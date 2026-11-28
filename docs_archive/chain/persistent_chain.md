@@ -361,6 +361,32 @@ the chain keeps the old transport anchor, and nothing signals "re-key
 merged, block gone" today. Planned: a status flag for that case and an
 eviction re-key once the card is dead.
 
+### 7.4 The rank at one height (v0.1.5)
+
+From the activation height H two valid blocks at one height compare by
+class first, then by the lower identity as before
+(`docs/rejoin_completion_plan.md` §C.4c, `chain/rank.rs`):
+
+| class | block |
+|---|---|
+| 0 | a cut (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) with a valid signature of every roster seat |
+| 1 | a `Restored` membership block |
+| 2 | anything else, `BranchChosen` included (the chosen guard applies within the class) |
+
+- Activation: the feature key `height-rank`, enabled by a `set_features`
+  vote that is put up and signed only when every seat announced
+  `molt-height-rank-v1`, `block-v2` is on and no cut is open. H is the
+  height after the first cut above the enabling block, so H lies on the
+  prefix both contenders share. Below H the rule is byte-for-byte today's.
+- Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
+  anchor cut (kept, no divergence mark, our branch served), `try_reorg`
+  at the fork height. A seat pruned at the contested cut cannot see H but
+  never leaves its anchor; the seats that hold the other block rank.
+- A displaced card or restore returns to the vote and re-seals above.
+- Downgrade wall: a chain that enables the key raises the manifest to
+  `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused.
+  New foundings do not ratify the key yet; they enable it by the vote.
+
 ## 8. Threshold and recovery fall out of the chain
 
 - **Real threshold, no FROST.** A gated change is authorized iff its block

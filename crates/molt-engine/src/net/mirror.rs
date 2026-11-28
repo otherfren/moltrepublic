@@ -59,6 +59,7 @@ fn own_caps(lock: bool) -> Vec<String> {
     let mut caps = vec![
         molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string(),
         molt_core::chain::BLOCK_V2_CAP.to_string(),
+        molt_core::chain::RANK_CAP.to_string(),
     ];
     if lock {
         caps.push(molt_core::chain::CHAIN_LOCK_CAP.to_string());

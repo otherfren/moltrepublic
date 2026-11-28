@@ -177,7 +177,10 @@ impl State {
         }
         // a device that cannot follow the v2 identity would join the MLS
         // group and never follow the chain
-        if self.block_v2_from().is_some() && !caps.iter().any(|c| c == molt_core::chain::BLOCK_V2_CAP) {
+        // nor the rank: it would compare blocks by identity alone
+        let older = (self.block_v2_from().is_some() && !caps.iter().any(|c| c == molt_core::chain::BLOCK_V2_CAP))
+            || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP));
+        if older {
             if !self.recovery.attempts.is_spent(&attempt) && proven() {
                 self.refuse_recover_request(&member, &sender_npub, crate::chain::older_device(&member), &attempt);
             }

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The rank at one height (`docs/rejoin_completion_plan.md` §C.4c,
+//! `docs/chain/merge_chain_design.md` §4.4): a cut with every roster
+//! signature, then a `Restored`, then any other block; one class falls
+//! through to the lower identity. Active from the height after the first
+//! cut above the block that enables [`molt_core::chain::RANK_FEATURE`].
+
+use std::cmp::Ordering;
+
+use super::*;
+
+/// What the rank compares before the identity, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RankClass {
+    Cut,
+    Restored,
+    Other,
+}
+
+/// A cut's state enables `key`: the founding set or a `set_features`.
+fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
+    blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key))
+        || blob
+            .applied
+            .iter()
+            .filter(|(s, _)| *s == Surface::Organization)
+            .any(|(_, list)| list.iter().any(|(_, p)| payload_sets_feature(p, key)))
+}
+
+impl State {
+    /// The first height the rank applies at on this chain. A pruned holder
+    /// whose cut state enables the key places that cut at its anchor at the
+    /// latest: it cannot see an earlier one, and never leaves its anchor.
+    pub(crate) fn rank_from(&self) -> Option<u64> {
+        let key = molt_core::chain::RANK_FEATURE;
+        let mut enabled = self.chain.checkpoint_blob.as_ref().is_some_and(|c| blob_enables(c, key));
+        for b in &self.chain.blocks {
+            if enabled && CutKind::of(&b.change).is_some() {
+                return Some(b.height.saturating_add(1));
+            }
+            enabled = enabled
+                || match &b.change {
+                    ChainChange::Genesis { features, .. } => features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)),
+                    change => sets_feature(change, key),
+                };
+        }
+        None
+    }
+
+    /// The chain enabled the key (active or not yet).
+    pub(crate) fn rank_enabled(&self) -> bool {
+        self.effective_features().iter().any(|f| f == molt_core::chain::RANK_FEATURE)
+    }
+
+    /// `block`'s class at its height on this chain's prefix. The head
+    /// roster is the prefix roster: a `Restored` never moves an identity key.
+    pub(crate) fn rank_class(&self, block: &ChainBlock) -> RankClass {
+        match &block.change {
+            ChainChange::Membership { op: MembershipOp::Restored, .. } => RankClass::Restored,
+            change if CutKind::of(change).is_some() && self.signed_by_every_seat(block) => RankClass::Cut,
+            _ => RankClass::Other,
+        }
+    }
+
+    fn signed_by_every_seat(&self, block: &ChainBlock) -> bool {
+        self.chain.head.as_ref().is_some_and(|h| {
+            block_signers(&self.republic_id(), &h.identities, block, h.block_v2_from)
+                .is_ok_and(|s| s.len() >= h.identities.len())
+        })
+    }
+
+    /// How `ours` ranks against `theirs` at `height` when the class
+    /// decides (`Less` = ours wins); `None` below H or within one class.
+    pub(crate) fn rank_decides(&self, height: u64, ours: &ChainBlock, theirs: &ChainBlock) -> Option<Ordering> {
+        if !self.rank_from().is_some_and(|h| height >= h) {
+            return None;
+        }
+        let ord = self.rank_class(ours).cmp(&self.rank_class(theirs));
+        (ord != Ordering::Equal).then_some(ord)
+    }
+
+    /// This seat's anchor is a cut of a ranking chain and `theirs` is not:
+    /// the anchor holds (R2) whether or not H lies at or below it.
+    pub(crate) fn anchor_cut_holds(&self, theirs: &ChainBlock) -> bool {
+        let key = molt_core::chain::RANK_FEATURE;
+        self.chain.checkpoint_blob.as_ref().is_some_and(|c| blob_enables(c, key))
+            && self.chain.blocks.first().is_some_and(|a| {
+                a.height == theirs.height
+                    && self.rank_class(a) == RankClass::Cut
+                    && self.rank_class(theirs) != RankClass::Cut
+            })
+    }
+
+    /// Why the key cannot be enabled now, `None` when it can: every seat
+    /// announced the capability, `block-v2` is on, no cut is open.
+    pub(crate) fn rank_not_ready(&self) -> Option<String> {
+        if self.block_v2_from().is_none() {
+            return Some("needs block-v2".to_string());
+        }
+        let cut_open = self.chain.proposal_changes.iter().any(|(id, c)| {
+            CutKind::of(c).is_some() && self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed && !p.withdrawn)
+        });
+        if cut_open {
+            return Some("a cut is open".to_string());
+        }
+        #[cfg(test)]
+        if let Some(all) = self.chain.rank_caps_override {
+            return (!all).then(|| "a seat runs an older build".to_string());
+        }
+        let me = self.member();
+        let cap = molt_core::chain::RANK_CAP;
+        let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
+        self.roster().into_iter().filter(|m| *m != me).find_map(|m| match known.and_then(|k| k.get(&m)) {
+            None => Some(format!("{m} has not announced")),
+            Some(c) if !c.iter().any(|c| c == cap) => Some(format!("{m} runs an older build")),
+            Some(_) => None,
+        })
+    }
+
+    /// Why this seat neither proposes nor signs `change` now: it enables
+    /// the rank while a gate is shut.
+    pub(crate) fn rank_enable_blocker(&self, change: &ChainChange) -> Option<String> {
+        if !sets_feature(change, molt_core::chain::RANK_FEATURE) || self.rank_enabled() {
+            return None;
+        }
+        self.rank_not_ready()
+    }
+}

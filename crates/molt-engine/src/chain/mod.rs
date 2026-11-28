@@ -42,6 +42,7 @@ mod lock_explore_tests;
 mod lock_wire;
 mod membership;
 mod projection;
+mod rank;
 mod sync;
 pub(crate) mod vault_base;
 mod verify;
@@ -69,6 +70,8 @@ mod membership_tests;
 mod open_cap_tests;
 #[cfg(test)]
 mod projection_tests;
+#[cfg(test)]
+mod rank_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
