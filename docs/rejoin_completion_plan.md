@@ -1,8 +1,9 @@
 # Finishing the rejoin
 
 **Status: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
-decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the rest waits
-for the decisions on the chain whitepaper.** Inventory taken on tag v0.1.3 (`3ad6790d`);
+decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the chain route
+is decided (2026-11-28): route 3 including the effect gate, for v0.1.5
+(§D4).** Inventory taken on tag v0.1.3 (`3ad6790d`);
 re-baselined 2026-11-27 on master `4e4256a1`, after the user decided
 every question in §F. Fork prevention is REJECTED and not part of this
 release: forks below the threshold stay possible, are healed and made
@@ -528,6 +529,25 @@ Not in it:
 Seen in the gates and not fixed: `chain_lock::a_stopped_leader_is_completed_with_the_same_change`
 failed three times in loaded batches on two lanes and passed 5 of 5 on
 master; the mode is dark.
+
+## D4. v0.1.5: route 3 (owner decision 2026-11-28)
+
+The owner chose route 3 of `docs/chain/merge_chain_design.md` §4.4,
+including D. Today's chain model stays; no invariant is overridden.
+Routes 1 and 2 and Strict Order Mode are not scheduled.
+
+| # | lane | source | after | state |
+|---|---|---|---|---|
+| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 and G6 after OD2 and OD3 | `docs/chain/effect_gate_plan.md` | - | G1 started |
+| 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | started |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | started |
+| 4 | N3: an old device stops on its own seat's restore | §C2 | - | not started |
+| 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
+| 6 | field run on a copy of a real republic | - | 1-5 | not started |
+
+Not decided: C.1 (`docs/transport/` holds the fourth review's hold and a
+counter-proposal, both unpushed until discussed). The branch choice stays
+dark; 5f is closed by lane 2.
 
 ## E. Out of scope
 

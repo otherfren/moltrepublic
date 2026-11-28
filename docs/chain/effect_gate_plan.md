@@ -1,0 +1,188 @@
+# The effect gate: no irreversible effect before its block is final
+
+**Status: PLAN, APPROVED 2026-11-28 as the first step of route 3 (owner
+decision); target v0.1.5; building starts with G1. OD1 is taken as
+recommended (`max(a, c)`); OD2 and OD3 are open and gate only G2 and G6.**
+Describes master 654ab8f6. Background: `docs/chain/chain_whitepaper.md`
+§7 ("side effects") and §13.6 alternative D; the route discussion is in
+`docs/chain/merge_chain_design.md`, which points here for D.
+
+Tags:
+- **[VERIFIED in code]**: read on 654ab8f6; file:line in the tables and in §9.
+- **[INFERRED]**: my deduction.
+- **[FROM SPEC]**: from a document.
+
+Seats A, B, C are invented. Field figures are counts from
+`docs/rejoin_completion_plan.md` §A3.
+
+## 0. Summary
+
+- **What the gate does.** Every effect that leaves the process or destroys data when a block applies waits until that block is final. Final means: the block is at or below this seat's final height `F` (§2). Exceptions are named in §4.
+- **No new consensus.** No wire change and no signed-layout change. Old builds are unaffected (§6).
+- **The rule.** `F = max(anchor cut, min over every roster seat of the height it last showed on this seat's branch)`.
+  - It uses evidence the engine already records (`peer_on_branch`, `sync.rs:1420-1426`).
+  - With every seat online, a block is typically final within one beacon round (~5-6 min).
+  - While any seat is silent, nothing new becomes final.
+- **Six effects found, two of them destroy data today** and were not on the whitepaper's list:
+  - **Mirror pieces.** Mirrored pieces are deleted within 5 s once a reorg drops the persist block that kept them (§1, E-M).
+  - **Chat retention.** A not-yet-final shorter retention physically deletes chat (§1, E-R).
+- **The vault's ask path must be gated too.** Readers ask every 10 s and holders answer each ask (`grant.rs:18, 307-330`). Gating only the commit path would be bypassed within 10 s.
+- **Estimate: ~68 agent-hours** including review, fix round, field run and docs.
+- **Three owner decisions block the code** (§8).
+
+## 1. The effects
+
+| id | effect | fires today (file:line) | orphan schedule today (2 of 3) | under the gate |
+|---|---|---|---|---|
+| E-V | vault answer: this holder's share, sealed to the reader, published | commit: `vault/grant.rs:418-453` (answer at 446); every ask: `grant.rs:307-330`; queued flush: `grant.rs:389-400` [VERIFIED in code] | grant g applied at h on A, B and C; A and C answer; a lower block at h from a partitioned seat wins; g returns to the vote (`sync.rs:1029-1044`) and is declined or superseded by a replace (`deposit.rs:339-380`). The reader holds 2 shares of a grant the republic no longer approves | answer on commit, on ask and on flush only when g's block <= F; the reader's asks keep coming every 10 s (`grant.rs:366-385`), so the answer leaves at the first ask after F passes |
+| E-W1 | wallet: key ceremony start and its round frames | `wallet_run.rs:1099-1116` (start at 1105), `wallet_start` `wallet_run.rs:622` | init I1 applied, run started, I1 displaced by I2: a wasted run; records of other runs pruned only when the purse is final below a cut (`wallet_run.rs:1187-1200`) | **not gated**: harmless today, and a key ceremony needs every seat online, so waiting would only add a round trip [INFERRED] |
+| E-W2 | wallet: purse address committed, `WalletCreated` emitted, address shown | `wallet_run.rs:1119-1155` (emit 1123) | purse C1 applied, the address shown, members deposit; a reorg makes C2's run the purse; once C2 is final, C1's key records are pruned (`wallet_run.rs:1187-1200`) and the deposit at C1's address is lost | `WalletCreated` and the shown address only when the purse block <= F; before that the status shows the address as pending |
+| E-F | files delete: the sharer forgets the share path (prefs written) | `governance.rs:1265-1266` -> `files_state.rs:287-294` -> `chat.rs:747-756` | delete applied, path forgotten and persisted; the delete block is displaced and re-voted down; the share reads persistent but its only holder no longer knows the file (gap 24's shape) | forget only once the delete block <= F |
+| E-M | mirror pieces deleted from disk (`remove_dir_all`) | every 5 s: `net/mirror.rs:305-330` via `mirror_job_gone` `mirror.rs:293-299`, deletion `mirror.rs:434-452` | a persist block is displaced: the fold no longer knows the share (`None` = gone), and every mirroring seat deletes its pieces within 5 s; the persist re-seals and the pieces must be fetched again, and are lost for good if the sharer is gone. The same for a delete or an unpersist that a reorg later drops | a series goes only when it is gone in the current fold AND in the fold at F (the files fold over blocks <= F); `None` counts as gone only when it is `None` at F too |
+| E-R | chat physically dropped by retention | `compaction.rs:69-72` (cutoff from `org_effective().retention_days`), thread grace `compaction.rs:144` [VERIFIED in code] | a `set_chat_retention` that shortens the window (365 -> 1 day) applies; compaction drops everything past the short window; the block is displaced; the chat is gone | the physical cutoff uses the LONGER of the current and the final window (chat and thread retention); the read filter (`proposals.rs:2265`) is unchanged |
+| E-K | restore: coordinator MLS re-key, Welcome, the chain sent to the rejoiner | `governance.rs:1279-1309` -> `chain/membership.rs:1330-1346`, `1475-1483` | the field's case (§A3): `Restored` applied, re-key ran, the block lost against a card at one height; the device stayed in the group, unanchored, for 17 h | **not gated** (§4) |
+| E-A | agent wake: runs the operator's `wake_command` | kanban apply `governance.rs:1247-1251`, `checkpoint.rs:520`; spawn `wake.rs:119-160` | a task block applied, the agent woken, the block displaced: the agent reads a board that changes back | **not gated**: a wake is a hint, the agent re-reads state and acts only through votes [INFERRED] |
+| - | pokes, vote-pending wakes, `Event::Applied` to MCP clients, logo/avatar files, relay pool adoption, vault receipts | `chat.rs:1104, 1115`; `governance.rs:1259-1262`; `session.rs:1916-1930`; `projection.rs:296-318`; `vault/receipts.rs:253-261` | re-derived from the chain on every refold, or chat (ephemeral), or informational | not gated |
+| - | the cut's own prune; base and vault-payload pruning at a cut | `governance.rs:1335-1360`; `vault/receipts.rs:265-273` | - | already final by definition |
+
+## 2. What "final" means on today's chain
+
+Today a reorg reaches down to this seat's last cut and no further; the
+fork rule compares block identities at the first differing height, with no
+depth bound (whitepaper R1, R2; `sync.rs:672-822`) [VERIFIED in code].
+
+| candidate | definition | protects against | does not protect against | waits, all seats online | one seat away 1 day / 1 week |
+|---|---|---|---|---|---|
+| (a) below a cut | block height <= this seat's anchor cut | everything: a seat never reorgs below its cut; the cut covers a prefix every seat shared when it signed (n-of-n) | nothing | until the next cut: only the lowest seat proposes, after 32 blocks, with no card open (`checkpoint.rs:49-95`); the field ran 224 blocks without one [FROM SPEC] | waits 1 day / 1 week, and longer, because the lowest seat and "no card open" also gate it |
+| (b) k blocks deep | head - height >= k | a competitor that arrives before k more blocks seal locally | any later competitor: the tie-break has no depth bound. The field's longest fork stayed open 19.4 h and its rebase dropped 36 decisions [FROM SPEC], so k >= 40 for that case alone. A partition beats any k | k blocks: minutes when busy, days in a quiet republic | does not wait for the seat, and is exactly unsafe then: the absent seat is the one that may hold the competitor |
+| (c) every seat reports it | every roster seat other than me last showed, in a frame, a head at or above the block on this seat's branch (`peer_on_branch`, recorded from applied blocks `sync.rs:196`, duplicates `sync.rs:1057`, every catch-up request and the ~300 s beacon `sync.rs:1395-1409, 452-460`; `lib.rs:1398`) [VERIFIED in code] | every honest seat: once all heads are at or above h on one branch, no honest seat is at h-1 to seal a competitor, and an in-flight competitor already lost at its sealer [INFERRED] | a second live device of one seat (old device still running, partitioned) holding position signatures at h-1: the restore case N3 exists for | about one beacon round (300-360 s) | waits 1 day / 1 week |
+| (a) or (c) | `F = max(anchor, min over seats of their on-branch height)`, my own head counted | as (c), and (a) where reports are missing after a restart (reports are not persisted; the anchor is) | as (c) | as (c) | as (c) |
+
+**Recommendation: `F = max(a, c)` for every gated effect.** (b) is rejected:
+it is unsafe in precisely the case the gate exists for.
+
+Notes on the rule:
+
+- On a reorg, F is recomputed. A pending effect whose block is gone is simply no longer pending.
+- A seat in a lasting split (5f) never reports on this seat's branch, so (c) stalls rather than lies. (a) stays sound because a cut covers the shared prefix below its own height [INFERRED].
+- A restored seat's new incarnation clears its old reports (`sync.rs:1225-1233`) [VERIFIED in code]. F then waits for the new device's first frame.
+
+Liveness cost of `max(a, c)`:
+
+| situation | gated effects |
+|---|---|
+| all seats online | final ~5-6 min after the block (beacon) |
+| one seat away 1 day | nothing new final for 1 day: the reader waits, deletes and mirror drops wait (disk only), the purse address shows pending |
+| one seat away 1 week, or lost and not restored | the same for the whole absence; the only exits are the seat's return or the operator release (§3, decision OD3) |
+
+## 3. What the user sees
+
+| where | content |
+|---|---|
+| `status.chain_sync.final_height` | F |
+| `status.chain_sync.final_wait` | the seats whose report holds F back, e.g. `["c"]` |
+| `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` |
+| one line (GUI Organization > Status, `read_session` notice) | `3 effects wait for C` (one line, no per-item remedy) |
+| the purse | `address pending final` until E-W2 fires |
+| the reader | the grant card: `answers wait for C` |
+
+**Operator release (OD3):** a seat-scope command `release_effects` fires
+every pending effect of THIS seat now. It is a human act with this seat's
+own risk, it is logged `effects=released count=…`, and it is an MCP tool
+and a GUI button (the co-equality test requires both).
+
+## 4. Effects that cannot wait
+
+| effect | why it cannot wait | what protects it instead |
+|---|---|---|
+| E-K restore re-key, Welcome | in 2 of 3 one survivor restores; waiting for every seat's report means waiting for the lost seat, i.e. forever (decided Q12, `docs/rejoin_completion_plan.md` §F) | the existing gate: refused while the seat was heard in 120 s or a divergence is seen (`chain/membership.rs:572-597`); MLS concurrent commits converge by lowest digest (`crates/molt-net/CLAUDE.md:26-32`); a displaced restore re-registers its change and consent (`sync.rs:985-1027`); still needed: C.3 (evict an unanchored device), N3 (the old device stops), C.10 (a displaced restore re-seals). Outside this plan |
+| E-W1 key ceremony | not irreversible in effect; waiting buys nothing | records kept until the purse is final (`wallet_run.rs:1187-1200`) |
+| E-A wakes | hints only | the agent acts through votes |
+
+## 5. Persistence and displacement
+
+| item | rule |
+|---|---|
+| what is pending | DERIVED, never stored: the applied blocks above F whose kind is gated. It survives a restart by construction, because the chain is on disk |
+| not firing twice: E-F, E-M, E-R, E-W2 | idempotent (forgetting a forgotten path, deleting a deleted folder, a cutoff, a display); no state needed |
+| not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
+| a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
+| an effect fired, then its block displaced | possible only in (c)'s residual (§2) or after an operator release; the existing audit lines stay (`vault_displaced`, `grant.rs:455-476`) |
+| restart between F moving and the effect | F is recomputed from the anchor at open (reports come back with the next frames); E-V's persisted set prevents a second answer |
+
+## 6. Compatibility
+
+| item | state |
+|---|---|
+| wire | no change: reads `peer_on_branch` from frames that exist today; the vault answers the existing ask frame later |
+| signed layouts | none touched |
+| storage | one additive `#[serde(default)]` field (E-V); no `STORAGE_VERSION` bump; an older build ignores the field |
+| old builds in the group | unaffected. An older holder still answers at once; an older reader keeps asking every 10 s and receives the gated holders' answers once final |
+| exception | none found. The status fields and the MCP tool are additive (an output schema grows, nothing on the wire) |
+
+## 7. Staging
+
+| step | what | owner files | after | h |
+|---|---|---|---|---|
+| G1 | `final_height()`, `final_wait()`, status fields | new `chain/finality.rs`, `chain/sync.rs` (read only), `molt-core/src/lib.rs` (status) | - | 6 |
+| G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
+| G3 | E-F and E-M: forget and mirror drop against the fold at F | `files_state.rs`, `net/mirror.rs`, `chat.rs` | G1 | 9 |
+| G4 | E-R: the longer of the current and final windows | `compaction.rs`, `proposals.rs` (`org_effective` at F) | G1 | 4 |
+| G5 | E-W2: purse pending until final; `WalletCreated` at final | `wallet_run.rs`, `molt-ui` wallet line | G1 | 5 |
+| G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
+| G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
+| review + fix round | independent review of G1-G7 | - | all | 12 |
+| docs | vault, files, wallet specs; `persistent_chain.md` finality note | `docs_archive/...` | all | 3 |
+| field run | a copy of a real republic on a local relay: one seat stopped, then started | - | all | 3 |
+| **total** | | | | **~68** |
+
+G2-G5 run in parallel after G1.
+
+Red tests, written first (one keystone per effect):
+
+- G1: F is the anchor when no seat has reported; F rises to the lowest reported on-branch height; a seat on another branch holds F at the anchor; a restored seat's new incarnation holds F until its first frame.
+- G2: **a vault grant whose block is displaced before F passes never sends a share** (commit path AND ask path); a grant answered before a restart is not answered again after it; a grant pending at shutdown is answered after the restart once F passes.
+- G3: **a files delete whose block is displaced never forgets the path**; **a persist block displaced by a fork never deletes a mirrored piece**; a delete that is final deletes the pieces within one planning beat.
+- G4: **a shorter retention whose block is displaced never drops chat older than the old window**.
+- G5: **a purse block displaced before F never emits `WalletCreated`**; the address shows pending until final.
+- G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once.
+- Unchanged, pinned: the restore re-key still runs before final; a kanban wake still fires on apply.
+
+## 8. Owner decisions (OD2 and OD3 open; they block G2 and G6)
+
+| # | decision | options | consequence | recommendation |
+|---|---|---|---|---|
+| OD1 | what "final" means | (a) below a cut; (b) k deep; (c) every seat reports; **max(a, c)** | (a) waits for days even with everyone online; (b) unsafe in a partition; max(a, c): ~5 min with everyone online, nothing while any seat is silent | **max(a, c)** |
+| OD2 | gate the vault answer | (a) gate (commit, ask, flush); (b) answer at once (today) | (a) no disclosure while any seat is silent (a reader may wait a week); (b) a grant a fork later drops may already have reached its reader | **(a)**, with OD3 as the exit |
+| OD3 | an operator release | (a) `release_effects` per seat; (b) none | (a) a holder can unblock a reader while a seat is lost, at its own risk; (b) a lost seat blocks answers and deletes until it is restored | **(a)** |
+
+Not decisions (no product trade):
+
+- E-F, E-M, E-R, E-W2 gated: waiting costs disk or a "pending" label only.
+- E-K, E-W1, E-A not gated: §4.
+
+## 9. Code references (master 654ab8f6)
+
+| claim | file:line |
+|---|---|
+| vault answer on commit, on ask, on flush; ask every 10 s | `crates/molt-engine/src/vault/grant.rs:18, 229-263, 307-330, 366-385, 389-400, 418-453` |
+| `answered` in memory; applied grants count as answered at open | `crates/molt-engine/src/vault/grant.rs:26-33, 121-129` |
+| displaced audit persisted | `crates/molt-engine/src/vault/grant.rs:402-413, 455-476`; `crates/molt-core/src/lib.rs:2463-2465` |
+| wallet start, settle, emit, prune when final | `crates/molt-engine/src/wallet_run.rs:622, 1099-1155, 1187-1200` |
+| files delete forgets the path | `crates/molt-engine/src/chain/governance.rs:1265-1266`; `crates/molt-engine/src/files_state.rs:287-294`; `crates/molt-engine/src/chat.rs:747-756` |
+| files fold: delete not terminal | `crates/molt-engine/src/files_state.rs:236-271` |
+| mirror drop every 5 s on gone / unknown | `crates/molt-engine/src/net/mirror.rs:293-299, 305-330, 434-452` |
+| retention: physical cutoff, thread grace, read filter | `crates/molt-engine/src/compaction.rs:69-72, 144`; `crates/molt-engine/src/proposals.rs:2265` |
+| restore re-key at apply; gate | `crates/molt-engine/src/chain/governance.rs:1279-1309`; `crates/molt-engine/src/chain/membership.rs:572-597, 1330-1346, 1475-1483` |
+| wakes | `crates/molt-engine/src/chain/governance.rs:1247-1251`; `crates/molt-engine/src/chain/checkpoint.rs:520`; `crates/molt-engine/src/wake.rs:119-160`; `crates/molt-engine/src/chat.rs:1104, 1115` |
+| on-branch evidence and beacon | `crates/molt-engine/src/lib.rs:1398`; `crates/molt-engine/src/chain/sync.rs:196, 452-460, 1057, 1225-1233, 1395-1409, 1420-1426` |
+| reorg floor and deep reorg | `crates/molt-engine/src/chain/sync.rs:672-822` |
+| displaced card and restore return | `crates/molt-engine/src/chain/sync.rs:985-1044` |
+| automatic cut conditions | `crates/molt-engine/src/chain/checkpoint.rs:49-95` |
+| prune at the cut | `crates/molt-engine/src/chain/governance.rs:1335-1360` |
+
+Not verified:
+
+- That `peer_on_branch` is refreshed by every beacon of every seat in practice was read from the code, not measured.
+- The "in-flight competitor already lost at its sealer" argument (§2 c) is traced, not run.
+- The field figures are from the plans.
