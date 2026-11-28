@@ -735,7 +735,7 @@ impl State {
     /// The member's last announced capabilities, kept in the prefs (they
     /// travel with an export, so a restored copy still mints v2). Only the
     /// ones this build knows: a peer's list must not outgrow the prefs cap.
-    fn remember_caps(&mut self, from: &MemberId, mut caps: Vec<String>) {
+    pub(crate) fn remember_caps(&mut self, from: &MemberId, mut caps: Vec<String>) {
         let Some(a) = &mut self.active else {
             return;
         };

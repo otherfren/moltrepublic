@@ -243,8 +243,8 @@ fn a_chain_without_the_key_never_ranks() {
 }
 
 /// A seat that pruned to the cut and sealed above it keeps its anchor
-/// when the lower card arrives: no divergence mark, and it serves the
-/// sender its branch.
+/// when the lower card arrives, marks the sender until it re-bases, and
+/// serves it our branch.
 #[test]
 fn a_seat_on_its_anchor_cut_keeps_it_and_serves_the_card_seat() {
     let b = ranked();
@@ -260,7 +260,7 @@ fn a_seat_on_its_anchor_cut_keeps_it_and_serves_the_card_seat() {
     let sent = a.next_seq;
     wire(&mut a, "c", 12, WorkspaceEvent::Committed(card));
     assert_eq!(tip(&a), (above.height, id_of(&on_cut, &above)), "the anchor holds");
-    assert!(!a.chain.diverged.contains_key("c"), "no divergence mark");
+    assert!(a.chain.diverged.contains_key("c"), "marked until it re-bases");
     assert!(a.next_seq > sent, "our branch is served");
 }
 
@@ -333,4 +333,138 @@ fn a_device_without_the_rank_is_refused_a_restore() {
     let caps = vec![molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string()];
     recover_request(&mut coord, &b, caps);
     assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
+}
+
+/// `name` holding `b`'s blocks below `cut`, then the cut (it prunes) and
+/// one more block on it; returns the seat and the builder on the cut.
+fn pruned_and_extended(name: &str, b: &Builder, cut: &ChainBlock) -> (crate::State, Builder) {
+    let mut st = seat(name, b);
+    wire(&mut st, "b", 10, WorkspaceEvent::Committed(cut.clone()));
+    assert!(st.chain.checkpoint_blob.is_some(), "pruned to the cut");
+    let mut on_cut = b.clone();
+    on_cut.push(cut.clone());
+    let above = on_cut.commit(note(77), &["a", "b"]);
+    wire(&mut st, "b", 11, WorkspaceEvent::Committed(above));
+    (st, on_cut)
+}
+
+/// Review 1: enabled by a vote, the first cut after it is not ranked yet
+/// (H = c + 1). A seat pruned at that cut that meets a lower card there
+/// marks the sender: the card seats keep the card by identity.
+#[test]
+fn a_seat_pruned_at_the_first_cut_marks_a_lower_card_as_a_split() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    b.commit_org(1, "set_features", RANK_FEATURE, &["a", "b"]);
+    let cut = next_cut(&b);
+    let card = card_beside(&b, &cut, true, &["b", "c"]);
+    let (mut a, _) = pruned_and_extended("a", &b, &cut);
+    wire(&mut a, "c", 12, WorkspaceEvent::Committed(card.clone()));
+    assert!(a.chain.diverged.contains_key("c"), "the split is marked");
+    let mut bs = seat("b", &b);
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card.clone()));
+    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(cut));
+    assert_eq!(tip(&bs), (card.height, id_of(&b, &card)), "below H the card holds");
+}
+
+/// The original 5f field shape on a chain that ranks: the race at its
+/// first cut keeps today's outcome. The pruned seat stays on the cut, the
+/// card seat on the card, and the pruned seat marks the card's sender.
+#[test]
+fn the_race_at_the_first_cut_keeps_todays_split() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    b.commit_applied(1, &["a", "b"]);
+    let cut = next_cut(&b);
+    let card = card_beside(&b, &cut, true, &["b", "c"]);
+    let mut a = seat("a", &b);
+    wire(&mut a, "b", 10, WorkspaceEvent::Committed(cut.clone()));
+    wire(&mut a, "c", 11, WorkspaceEvent::Committed(card.clone()));
+    let mut bs = seat("b", &b);
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card.clone()));
+    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(cut.clone()));
+    assert_eq!(tip(&a), (cut.height, id_of(&b, &cut)));
+    assert_eq!(tip(&bs), (card.height, id_of(&b, &card)));
+    let mut on_card = b.clone();
+    on_card.push(card);
+    let next = on_card.commit(note(99), &["b", "c"]);
+    wire(&mut a, "c", 12, WorkspaceEvent::Committed(next));
+    assert!(a.chain.diverged.contains_key("c"), "the split is marked");
+}
+
+/// Review 4: the production shape. A seat pruned at an earlier cut ranks
+/// a contest above its anchor from its cut state alone.
+#[test]
+fn a_seat_pruned_at_an_earlier_cut_ranks_above_it() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    b.commit_applied(1, &["a", "b"]);
+    let cut = next_cut(&b);
+    let (mut a, on_cut) = pruned_and_extended("a", &b, &cut);
+    assert!(a.chain.blocks.iter().all(|x| !matches!(x.change, ChainChange::Genesis { .. })), "no genesis held");
+    let restore = restore_of_c(&on_cut, &"dd".repeat(32));
+    let card = card_beside(&on_cut, &restore, true, &["b", "c"]);
+    wire(&mut a, "c", 12, WorkspaceEvent::Committed(card));
+    wire(&mut a, "b", 13, WorkspaceEvent::Committed(restore.clone()));
+    assert_eq!(tip(&a), (restore.height, id_of(&on_cut, &restore)));
+}
+
+/// Review 4: a cut held with only m signatures is not class 0; the lower
+/// card keeps its height.
+#[test]
+fn a_cut_with_m_signatures_ranks_as_any_block() {
+    let b = ranked();
+    let full = next_cut(&b);
+    let short = b.seal(full.height, full.change.clone(), &["a", "b"]);
+    let card = card_beside(&b, &short, true, &["b", "c"]);
+    let mut bs = seat("b", &b);
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card.clone()));
+    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(short));
+    assert_eq!(tip(&bs), (card.height, id_of(&b, &card)));
+}
+
+/// Review 4: without the key a pruned anchor and a lower card are a split,
+/// marked as today.
+#[test]
+fn without_the_key_a_pruned_anchor_marks_the_split() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    b.commit_applied(1, &["a", "b"]);
+    let cut = next_cut(&b);
+    let card = card_beside(&b, &cut, true, &["b", "c"]);
+    let (mut a, _) = pruned_and_extended("a", &b, &cut);
+    let sent = a.next_seq;
+    wire(&mut a, "c", 12, WorkspaceEvent::Committed(card));
+    assert!(a.chain.diverged.contains_key("c"));
+    assert_eq!(a.next_seq, sent, "nothing served: no rank claims the anchor");
+}
+
+/// Review 4: two cuts at one height are one class; the identity decides.
+#[test]
+fn two_cuts_at_one_height_fall_through_to_the_identity() {
+    let b = ranked();
+    let cut = next_cut(&b);
+    let ChainChange::Checkpoint { upto, .. } = cut.change else {
+        panic!("a cut");
+    };
+    let other = b.seal(cut.height, ChainChange::Checkpoint { upto, state_hash: "00".repeat(32) }, &SEATS);
+    let card = card_beside(&b, &cut, true, &["b", "c"]);
+    let a = seat("a", &b);
+    assert_eq!(a.rank_decides(cut.height, &cut, &other), None);
+    assert_eq!(a.rank_decides(cut.height, &cut, &card), Some(std::cmp::Ordering::Less));
+}
+
+/// Review 3: a restore accepted for a device overwrites what its seat
+/// announced before: a seat restored onto an older build holds the vote.
+#[test]
+fn a_restore_request_replaces_the_seats_capabilities() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    let (mut coord, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &SEATS);
+    let all = vec![molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string()];
+    for m in ["b", "c"] {
+        coord.active.as_mut().expect("active").prefs.seat_caps.insert(m.to_string(), all.clone());
+    }
+    assert_eq!(coord.rank_not_ready(), None);
+    coord.recovery.tickets.insert("t".to_string(), "c".to_string());
+    recover_request(&mut coord, &b, vec![molt_core::chain::BLOCK_V2_CAP.to_string()]);
+    assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
+    assert_eq!(coord.rank_not_ready().as_deref(), Some("c runs an older build"));
 }

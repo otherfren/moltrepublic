@@ -188,6 +188,10 @@ impl State {
         }
         // item 7: what the device runs decides at the seal whether it is
         // welcomed (the mode may be enabled while the card is open)
+        // the device being restored is what the seat runs from now on
+        if proven() {
+            self.remember_caps(&member, caps.clone());
+        }
         self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
         self.recovery.rejoiner_caps.push_back((attempt.clone(), caps));
         while self.recovery.rejoiner_caps.len() > REJOINER_CAPS_MAX {
