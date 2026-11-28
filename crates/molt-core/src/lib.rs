@@ -9271,6 +9271,10 @@ pub struct ChainSync {
     /// Why `block-v2` cannot be enabled now ("" = it can, or it is on).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub block_v2_wait: String,
+    /// The first height the rank at one height applies at (0 = not
+    /// active: off, or enabled with no cut above the enabling block yet).
+    #[serde(default)]
+    pub rank_since: u64,
     /// The seats an open cut still waits for, and why if known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut_wait: Vec<CutWait>,

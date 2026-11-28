@@ -289,12 +289,14 @@ class 1, design §4.4):
 |---|---|
 | key, capability, wall | `height-rank`, `molt-height-rank-v1` (mirror declaration and recover request), manifest `STORAGE_VERSION_RANK = 6` |
 | H | the height after the first cut whose height lies above the enabling block, on the prefix below the contested height. Both contenders share that prefix, so both sides compute the same H |
-| a holder pruned at the contested cut | cannot see below its anchor, so cannot tell H = anchor + 1 from H <= anchor. It needs no H: it never leaves its anchor (R2) and keeps the cut either way. Only the seats that hold the card must rank, and they hold the prefix. Its anchor case (no divergence mark, serve our branch) therefore runs only when the blob enables the key |
+| a holder pruned at the contested cut | cannot see below its anchor, so cannot tell H = anchor + 1 from H <= anchor. It never leaves its anchor (R2) and keeps the cut either way; the seats that hold the card decide, from the prefix. Its anchor case (the blob enables the key) keeps the divergence mark and also serves our branch, so a split below H stays visible |
+| first-cut residual | with H = c + 1 the race at the first cut above the enabling block runs under today's rule: a 5f split stays possible there, marked. Review proposal H = e + 1: open, the owner decides |
 | class 0 | a cut kind (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) whose valid signers against the head roster number the roster size; a `Restored` never moves an identity key, so the head roster is the prefix roster |
 | `BranchChosen` | the class decides first; within one class today's rule, the chosen guard included. So a cut and a `Restored` both outrank a chosen block (the literal "anything else = 2"; branch choice is dark) |
 | sites | `tie_break` at the tip; `tie_break` below the tip at the anchor cut; `try_reorg` at the fork. Not sites: the catch-up and fork buffers (one slot per height, no decision), the catch-up serve, evidence adopt (extends only), the anchor bootstrap |
-| new foundings | not in the charter yet: a founding enables the key by the same vote. Charter ratification needs the joiners' capabilities in the ritual (an older joiner refuses an unknown key) |
-| an older build | before the vote: the gate (every seat announced the capability). After it: refuses the workspace (manifest 6); a rejoiner without the capability is refused. A seat on an older build that slipped past would keep today's rule from H: the split of the mixed-version row |
+| new foundings | open, the owner decides: ratify the key in the charter (needs the joiners' capabilities in the ritual; an older joiner refuses an unknown key) or keep the vote. Today a founding enables it by the vote |
+| status | `chain_sync.rank_since` = H (0 = not active) |
+| an older build | before the vote: the gate (every seat announced the capability; a proven restore request replaces its seat's announced capabilities). After it: refuses the workspace (manifest 6); a rejoiner without the capability is refused. A seat on an older build that slipped past would keep today's rule from H: the split of the mixed-version row |
 
 **C.5 The reopen tail** (gap 10). The probe needs a bound tied to the sender being heard (§13 v0.1.4 list). The same doc names the simpler step: the ack sheet carries the sender's own log end. A receiver below it asks the existing gap want, with no listing protocol and no exemption. Decided 2026-11-27 (Q5): the sheet field; the probe stays off.
 
@@ -308,6 +310,7 @@ Tests:
 - Pause rule (Q6): seats that approved an open choice seal nothing else until it seals or fails, so a stale-card race cannot void it.
 - The exit (decided 2026-11-28): an approver withdraws its own approval, on command, no clock; its pause ends. The signature it already sent cannot be recalled, so the card may still seal; once the withdrawer seals something else the card is `stale` and a new card is needed. No decline vote and no expiry in this release.
 - Field run: copies of a split republic chose a branch, rejoined by link, one head, a vote seals.
+- Open before it goes live: with the rank active, `tie_break` can pop a `BranchChosen` for a better class while `apply_branch_choice` re-applies the choice with no rank check (a possible ping-pong). Rank the re-apply or exempt the choice.
 
 **C.7 A restore nobody can use** (gap 21). Options for the user (Q10):
 

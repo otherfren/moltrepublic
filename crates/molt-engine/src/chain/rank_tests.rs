@@ -216,8 +216,11 @@ fn a_vote_activates_the_rank_after_the_next_cut() {
     wire(&mut a, "b", 10, WorkspaceEvent::Committed(restore.clone()));
     wire(&mut a, "c", 11, WorkspaceEvent::Committed(card.clone()));
     assert_eq!(tip(&a), (card.height, id_of(&b, &card)), "enabled, not yet active");
+    assert_eq!(a.chain_sync().rank_since, 0);
     let cut = next_cut(&b);
+    let since = cut.height + 1;
     b.push(cut);
+    assert_eq!(seat("a", &b).chain_sync().rank_since, since);
     let restore = restore_of_c(&b, &"dd".repeat(32));
     let card = card_beside(&b, &restore, true, &["b", "c"]);
     let mut a = seat("a", &b);

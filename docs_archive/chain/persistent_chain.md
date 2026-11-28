@@ -379,13 +379,20 @@ class first, then by the lower identity as before
   height after the first cut above the enabling block, so H lies on the
   prefix both contenders share. Below H the rule is byte-for-byte today's.
 - Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
-  anchor cut (kept, no divergence mark, our branch served), `try_reorg`
-  at the fork height. A seat pruned at the contested cut cannot see H but
-  never leaves its anchor; the seats that hold the other block rank.
+  anchor cut (kept and our branch served; the sender stays marked as
+  diverged), `try_reorg` at the fork height. A seat pruned at the
+  contested cut cannot see whether H lies at or below its anchor; it
+  keeps its anchor either way (R2), and the seats holding the other block
+  decide from the prefix.
+- First-cut residual: the race at the first cut above the enabling block
+  is decided by today's rule, so a 5f split stays possible there (marked).
 - A displaced card or restore returns to the vote and re-seals above.
+- Status: `chain_sync.rank_since` = H (0 = not active).
 - Downgrade wall: a chain that enables the key raises the manifest to
-  `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused.
-  New foundings do not ratify the key yet; they enable it by the vote.
+  `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused,
+  and a proven restore request replaces its seat's announced capabilities.
+- Open (owner decision): whether new foundings ratify the key in the
+  charter; today they enable it by the vote.
 
 ## 8. Threshold and recovery fall out of the chain
 

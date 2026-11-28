@@ -1325,6 +1325,7 @@ impl State {
             block_v2: self.block_v2_from().is_some(),
             block_v2_since,
             block_v2_wait,
+            rank_since: self.rank_from().unwrap_or(0),
             ahead_peer,
             ahead_height,
             lock_active,
