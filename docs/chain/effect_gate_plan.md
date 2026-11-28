@@ -2,7 +2,9 @@
 
 **Status: PLAN, APPROVED 2026-11-28 as the first step of route 3 (owner
 decision); target v0.1.5; building starts with G1. OD1 is taken as
-recommended (`max(a, c)`); OD2 and OD3 are open and gate only G2 and G6.**
+recommended (`max(a, c)`). Decided by the owner 2026-11-28: OD2 yes, the
+vault answer waits for final, at most 24 h after its block applied; OD3
+yes, `release_effects`.**
 Describes master 654ab8f6. Background: `docs/chain/chain_whitepaper.md`
 §7 ("side effects") and §13.6 alternative D; the route discussion is in
 `docs/chain/merge_chain_design.md`, which points here for D.
@@ -148,13 +150,13 @@ Red tests, written first (one keystone per effect):
 - G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once.
 - Unchanged, pinned: the restore re-key still runs before final; a kanban wake still fires on apply.
 
-## 8. Owner decisions (OD2 and OD3 open; they block G2 and G6)
+## 8. Owner decisions (all taken, 2026-11-28)
 
 | # | decision | options | consequence | recommendation |
 |---|---|---|---|---|
 | OD1 | what "final" means | (a) below a cut; (b) k deep; (c) every seat reports; **max(a, c)** | (a) waits for days even with everyone online; (b) unsafe in a partition; max(a, c): ~5 min with everyone online, nothing while any seat is silent | **max(a, c)** |
-| OD2 | gate the vault answer | (a) gate (commit, ask, flush); (b) answer at once (today) | (a) no disclosure while any seat is silent (a reader may wait a week); (b) a grant a fork later drops may already have reached its reader | **(a)**, with OD3 as the exit |
-| OD3 | an operator release | (a) `release_effects` per seat; (b) none | (a) a holder can unblock a reader while a seat is lost, at its own risk; (b) a lost seat blocks answers and deletes until it is restored | **(a)** |
+| OD2 | gate the vault answer | (a) gate (commit, ask, flush); (b) answer at once (today) | (a) no disclosure while any seat is silent (a reader may wait a week); (b) a grant a fork later drops may already have reached its reader | **DECIDED: (a)**, capped: a grant still applied 24 h after its block applied is answered even if not final. The apply time is persisted per grant, so a restart does not restart the clock; a displaced grant never answers. OD3 is the earlier exit |
+| OD3 | an operator release | (a) `release_effects` per seat; (b) none | (a) a holder can unblock a reader while a seat is lost, at its own risk; (b) a lost seat blocks answers and deletes until it is restored | **DECIDED: (a)** |
 
 Not decisions (no product trade):
 
