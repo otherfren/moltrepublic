@@ -1316,6 +1316,8 @@ impl State {
             catchup_from: self.chain.catchup_from.unwrap_or(0),
             catchup_since: if self.chain.catchup_from.is_some() { self.chain.catchup_since } else { 0 },
             catchup_unheld: self.chain.catchup_unheld,
+            final_height: self.final_height(),
+            final_wait: self.final_wait(),
             fork_candidates: u32::try_from(self.chain.fork_candidates.len()).unwrap_or(u32::MAX),
             fork_lowest: self.chain.fork_candidates.keys().next().copied().unwrap_or(0),
             fork_highest: self.chain.fork_candidates.keys().next_back().copied().unwrap_or(0),
