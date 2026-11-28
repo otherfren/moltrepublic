@@ -2,6 +2,7 @@
 
 //! G1: the final height `F` (`docs/chain/effect_gate_plan.md` §2, §7).
 
+use super::finality::AppliedAt;
 use super::*;
 use crate::chain::test_support::*;
 use molt_core::{HeightHash, Surface, WorkspaceEvent};
@@ -21,32 +22,8 @@ fn walter_at_three() -> (crate::State, Builder) {
     (walter, b)
 }
 
-/// A catch-up request whose top sample is the block at `height` of `b`.
-fn report(b: &Builder, height: u64) -> WorkspaceEvent {
-    let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
-    WorkspaceEvent::ChainRequest {
-        from_height: height + 1,
-        known: vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }],
-    }
-}
-
-fn waits(st: &crate::State) -> Vec<String> {
-    st.final_wait()
-}
-
-#[test]
-fn f_is_the_anchor_when_no_seat_has_reported() {
-    let (walter, _) = walter_at_three();
-    assert_eq!(walter.final_height(), 0, "the genesis is the anchor");
-    assert_eq!(waits(&walter), vec!["dora", "petra"]);
-    assert!(walter.is_final(0));
-    assert!(!walter.is_final(1));
-}
-
-/// After a cut the anchor is the cut block; a report of a pruned block
-/// is no evidence and never pulls F below it.
-#[test]
-fn f_is_the_cut_after_a_checkpoint() {
+/// A 2-of-2 holder after a sealed cut at 2 (upto 1) and one block above it.
+fn walter_after_a_cut() -> (crate::State, Builder) {
     let mut b = Builder::new(&["petra", "walter"], 2);
     b.commit_applied(1, &["petra", "walter"]);
     let mut walter = chain_signer("walter", &b, b.blocks.clone());
@@ -63,9 +40,44 @@ fn f_is_the_cut_after_a_checkpoint() {
     walter.chain_sign_and_gossip_approval(41);
     assert_eq!(walter.chain.blocks.first().expect("anchor").height, 2, "the cut is the anchor");
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 3);
+    (walter, b)
+}
 
+/// A catch-up request whose top sample is the block at `height` of `b`.
+fn report(b: &Builder, height: u64) -> WorkspaceEvent {
+    let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
+    request(&[(height, block_hash(&b.republic_id, block))])
+}
+
+/// A catch-up request carrying exactly these samples.
+fn request(samples: &[(u64, String)]) -> WorkspaceEvent {
+    let top = samples.iter().map(|(h, _)| *h).max().unwrap_or(0);
+    WorkspaceEvent::ChainRequest {
+        from_height: top + 1,
+        known: samples.iter().map(|(height, hash)| HeightHash { height: *height, hash: hash.clone() }).collect(),
+    }
+}
+
+fn note(id: u64, title: &str) -> ChainChange {
+    applied(id, json!({ "op": "add_note", "title": title }))
+}
+
+#[test]
+fn f_is_the_anchor_when_no_seat_has_reported() {
+    let (walter, _) = walter_at_three();
+    assert_eq!(walter.final_height(), 0, "the genesis is the anchor");
+    assert_eq!(walter.final_wait(), vec!["dora", "petra"]);
+    assert!(walter.is_final(0));
+    assert!(!walter.is_final(1));
+}
+
+/// After a cut the anchor is the cut block; a report of a pruned block
+/// is no evidence and never pulls F below it.
+#[test]
+fn f_is_the_cut_after_a_checkpoint() {
+    let (mut walter, b) = walter_after_a_cut();
     assert_eq!(walter.final_height(), 2);
-    assert_eq!(waits(&walter), vec!["petra"]);
+    assert_eq!(walter.final_wait(), vec!["petra"]);
     wire(&mut walter, "petra", 1, report(&b, 1));
     assert_eq!(walter.final_height(), 2, "a pruned block proves nothing");
 }
@@ -75,28 +87,149 @@ fn f_rises_to_the_lowest_reported_on_branch_height() {
     let (mut walter, b) = walter_at_three();
     wire(&mut walter, "petra", 1, report(&b, 3));
     assert_eq!(walter.final_height(), 0, "dora has not reported");
-    assert_eq!(waits(&walter), vec!["dora"]);
+    assert_eq!(walter.final_wait(), vec!["dora"]);
     wire(&mut walter, "dora", 1, report(&b, 2));
     assert_eq!(walter.final_height(), 2, "the lowest report");
-    assert_eq!(waits(&walter), vec!["dora"]);
+    assert_eq!(walter.final_wait(), vec!["dora"]);
     assert!(walter.is_final(2));
     assert!(!walter.is_final(3));
     wire(&mut walter, "dora", 2, report(&b, 3));
     assert_eq!(walter.final_height(), 3, "everyone at my head");
-    assert!(waits(&walter).is_empty());
+    assert!(walter.final_wait().is_empty());
 }
 
-/// My own head bounds F: a peer ahead of me finalizes nothing I lack.
+/// With no other seat, F is my own head: the head bounds F.
 #[test]
-fn my_own_head_is_counted() {
+fn a_lone_seat_finalizes_up_to_its_own_head() {
+    let (mut walter, _) = walter_at_three();
+    if let Some(r) = walter.replica.as_mut() {
+        r.roster = vec!["walter".to_string()];
+    }
+    assert_eq!(walter.final_height(), 3);
+    assert!(walter.final_wait().is_empty());
+    assert!(!walter.is_final(4));
+}
+
+/// A report of a block this seat lacks is no evidence.
+#[test]
+fn a_report_above_my_head_is_not_recorded() {
     let (mut walter, mut b) = walter_at_three();
     b.commit_applied(4, &["petra", "dora"]);
     wire(&mut walter, "petra", 1, report(&b, 4));
     wire(&mut walter, "dora", 1, report(&b, 4));
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 3, "walter lags");
-    assert_eq!(walter.final_height(), 0, "a block walter lacks is no report");
+    assert_eq!(walter.final_height(), 0);
     wire(&mut walter, "petra", 2, report(&b, 3));
     wire(&mut walter, "dora", 2, report(&b, 3));
+    assert_eq!(walter.final_height(), 3);
+}
+
+/// A block a seat sent that applied here is its report.
+#[test]
+fn an_applied_block_records_its_sender() {
+    let mut b = Builder::new(&SEATS, 2);
+    for id in 1..=2 {
+        b.commit_applied(id, &["petra", "walter"]);
+    }
+    let mut walter = chain_peer_3("walter", &b);
+    b.commit_applied(3, &["petra", "dora"]);
+    wire(&mut walter, "dora", 1, WorkspaceEvent::Committed(b.blocks[3].clone()));
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 3);
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    assert_eq!(walter.final_height(), 3);
+}
+
+/// A duplicate of a held block is its sender's report.
+#[test]
+fn a_duplicate_block_records_its_sender() {
+    let (mut walter, b) = walter_at_three();
+    wire(&mut walter, "dora", 1, WorkspaceEvent::Committed(b.blocks[3].clone()));
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    assert_eq!(walter.final_height(), 2);
+}
+
+/// A tip swap displaces the reported block: F falls to the shared prefix.
+#[test]
+fn a_tip_swap_lowers_f_to_the_shared_prefix() {
+    let mut b = Builder::new(&SEATS, 2);
+    for id in 1..=2 {
+        b.commit_applied(id, &["petra", "walter"]);
+    }
+    let (x, y) = (b.seal(3, note(3, "x"), &["petra", "walter"]), b.seal(3, note(4, "y"), &["petra", "dora"]));
+    let rid = b.republic_id.clone();
+    let (win, lose) = if block_hash(&rid, &x) < block_hash(&rid, &y) { (x, y) } else { (y, x) };
+    let mut held = b.clone();
+    held.push(lose);
+    let mut walter = chain_peer_3("walter", &held);
+    wire(&mut walter, "petra", 1, report(&held, 3));
+    wire(&mut walter, "dora", 1, report(&held, 3));
+    assert_eq!(walter.final_height(), 3);
+    walter.receive_block_from("petra", win.clone());
+    assert_eq!(walter.chain.blocks.last().map(|t| block_hash(&rid, t)), Some(block_hash(&rid, &win)), "swapped");
+    assert_eq!(walter.final_height(), 2);
+    assert_eq!(walter.final_wait(), vec!["dora", "petra"]);
+}
+
+/// A deep re-base displaces the reported blocks: F falls below the fork.
+#[test]
+fn a_deep_rebase_lowers_f_below_the_fork() {
+    let mut base = Builder::new(&SEATS, 2);
+    base.commit_applied(1, &["petra", "walter"]);
+    let (mut a, mut c) = (base.clone(), base.clone());
+    for id in [2, 3] {
+        a.commit_applied(id, &["petra", "walter"]);
+    }
+    for id in [12, 13] {
+        c.commit_applied(id, &["petra", "dora"]);
+    }
+    let rid = base.republic_id.clone();
+    let (win, lose) = if block_hash(&rid, &a.blocks[2]) < block_hash(&rid, &c.blocks[2]) { (a, c) } else { (c, a) };
+    let mut walter = chain_peer_3("walter", &lose);
+    wire(&mut walter, "petra", 1, report(&lose, 3));
+    wire(&mut walter, "dora", 1, report(&lose, 3));
+    assert_eq!(walter.final_height(), 3);
+    for blk in [&win.blocks[3], &win.blocks[2]] {
+        walter.receive_block_from("petra", blk.clone());
+    }
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.hash.clone()), Some(block_hash(&rid, &win.blocks[3])), "re-based");
+    assert_eq!(walter.final_height(), 1);
+}
+
+/// A beacon whose sample at a held height is foreign lowers the seat's
+/// report to its highest held sample below it.
+#[test]
+fn a_foreign_sample_in_a_beacon_lowers_the_report() {
+    let (mut walter, b) = walter_at_three();
+    let held = |h: u64| (h, block_hash(&b.republic_id, &b.blocks[usize::try_from(h).expect("small")]));
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    assert_eq!(walter.final_height(), 3);
+    wire(&mut walter, "dora", 2, request(&[held(1), held(2), (3, "ab".repeat(32))]));
+    assert_eq!(walter.final_height(), 2, "dora holds 2, not my 3");
+    wire(&mut walter, "dora", 3, request(&[(2, "cd".repeat(32))]));
+    assert_eq!(walter.final_height(), 0, "no held sample below the foreign one");
+    assert_eq!(walter.final_wait(), vec!["dora"]);
+}
+
+/// A recorded report naming a block no longer held (a path that replaced
+/// blocks without capping, e.g. a blob re-anchor) counts as none.
+#[test]
+fn a_report_of_a_block_no_longer_held_counts_as_none() {
+    let (mut walter, b) = walter_at_three();
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 2, "ef".repeat(32)));
+    assert_eq!(walter.final_height(), 0);
+    assert_eq!(walter.final_wait(), vec!["dora"]);
+}
+
+/// A seat merely ahead of me on my branch is not capped.
+#[test]
+fn a_seat_ahead_on_my_branch_keeps_its_report() {
+    let (mut walter, b) = walter_at_three();
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    let top = (3, block_hash(&b.republic_id, &b.blocks[3]));
+    wire(&mut walter, "dora", 2, request(&[top, (5, "ab".repeat(32))]));
     assert_eq!(walter.final_height(), 3);
 }
 
@@ -104,24 +237,20 @@ fn my_own_head_is_counted() {
 fn a_seat_on_another_branch_holds_f_at_the_anchor() {
     let (mut walter, b) = walter_at_three();
     wire(&mut walter, "petra", 1, report(&b, 3));
-    let foreign = WorkspaceEvent::ChainRequest {
-        from_height: 4,
-        known: vec![HeightHash { height: 3, hash: "ab".repeat(32) }],
-    };
-    wire(&mut walter, "dora", 1, foreign);
+    wire(&mut walter, "dora", 1, request(&[(3, "ab".repeat(32))]));
     assert_eq!(walter.final_height(), 0, "a foreign head is no report");
-    assert_eq!(waits(&walter), vec!["dora"]);
+    assert_eq!(walter.final_wait(), vec!["dora"]);
 
     // an on-branch report, then a newer block of another branch
     let (mut walter, b) = walter_at_three();
     wire(&mut walter, "petra", 1, report(&b, 3));
     wire(&mut walter, "dora", 1, report(&b, 3));
     assert_eq!(walter.final_height(), 3);
-    let other = b.seal_on(4, &"cd".repeat(32), applied(9, json!({"op": "add_note", "title": "other"})), &["petra", "dora"]);
+    let other = b.seal_on(4, &"cd".repeat(32), note(9, "other"), &["petra", "dora"]);
     wire(&mut walter, "dora", 2, WorkspaceEvent::Committed(other));
     assert!(walter.chain.diverged.contains_key("dora"));
     assert_eq!(walter.final_height(), 0, "a diverged seat holds F at the anchor");
-    assert_eq!(waits(&walter), vec!["dora"]);
+    assert_eq!(walter.final_wait(), vec!["dora"]);
 }
 
 #[test]
@@ -132,7 +261,7 @@ fn a_restored_seats_new_incarnation_holds_f_until_its_first_frame() {
     assert_eq!(walter.final_height(), 3);
     walter.reset_peer_accept_window(&"dora".to_string());
     assert_eq!(walter.final_height(), 0, "the old device's report is gone");
-    assert_eq!(waits(&walter), vec!["dora"]);
+    assert_eq!(walter.final_wait(), vec!["dora"]);
     wire(&mut walter, "dora", 1, report(&b, 3));
     assert_eq!(walter.final_height(), 3, "the new device's first frame counts");
 }
@@ -151,7 +280,7 @@ fn a_reopen_starts_f_at_the_anchor() {
     let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
     assert_eq!(back.chain.head.as_ref().expect("head").height, 3);
     assert_eq!(back.final_height(), 0);
-    assert_eq!(waits(&back), vec!["dora", "petra"]);
+    assert_eq!(back.final_wait(), vec!["dora", "petra"]);
 }
 
 #[test]
@@ -167,12 +296,12 @@ fn status_carries_f_and_its_wait() {
     assert_eq!(sync.final_wait, vec!["petra"]);
 }
 
+/// Across a real cut: a decision below the anchor is final and pruned,
+/// one above it is held at its height, an unknown one is absent.
 #[test]
-fn the_height_of_an_applied_change() {
-    let (walter, _) = walter_at_three();
-    let of = |id: u64| {
-        walter.block_height_where(|c| matches!(c, ChainChange::Applied { proposal_id, .. } if *proposal_id == id))
-    };
-    assert_eq!(of(2), Some(2));
-    assert_eq!(of(9), None);
+fn an_applied_decision_is_found_across_a_cut() {
+    let (walter, _) = walter_after_a_cut();
+    assert_eq!(walter.applied_at(1), AppliedAt::BelowAnchor);
+    assert_eq!(walter.applied_at(41), AppliedAt::Held(3));
+    assert_eq!(walter.applied_at(999), AppliedAt::Absent);
 }

@@ -9221,8 +9221,8 @@ pub struct ChainSync {
     /// A catch-up height every heard peer reported not holding (0 = none).
     #[serde(default)]
     pub catchup_unheld: u64,
-    /// The final height: no block at or below it can be displaced
-    /// (`docs/chain/effect_gate_plan.md` §2).
+    /// The final height: no honest seat can displace a block at or below
+    /// it (`docs/chain/effect_gate_plan.md` §2).
     #[serde(default)]
     pub final_height: u64,
     /// The seats whose report holds `final_height` back.
