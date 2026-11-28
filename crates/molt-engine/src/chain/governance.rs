@@ -1357,6 +1357,15 @@ impl State {
                         }
                         self.set_checkpoint_blob(Some(blob));
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
+                        // a restore below the cut is final; a returned one still waits
+                        let open: Vec<u64> = self
+                            .chain
+                            .sealed_restores
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .filter(|id| self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed))
+                            .collect();
+                        self.chain.sealed_restores.retain(|(id, _)| open.contains(id));
                         self.apply_chain_to_state();
                         // A4: the cut re-based every open patch; it killed none
                         self.mark_open_wiki_patches_rebased();
@@ -1396,11 +1405,17 @@ impl State {
             .filter(|(_, p)| p.state == ProposalState::Proposed && is_membership_card(p, *op, member))
             .map(|(id, _)| *id)
             .collect();
+        let before = self.chain.sealed_restores.len();
         for id in ids.iter().filter(|id| self.chain.proposal_changes.get(*id) == Some(sealed)) {
-            self.chain.sealed_restores.push_back((*id, sealed.clone()));
+            if !self.chain.sealed_restores.iter().any(|(i, c)| i == id && c == sealed) {
+                self.chain.sealed_restores.push_back((*id, sealed.clone()));
+            }
         }
         while self.chain.sealed_restores.len() > SEALED_RESTORES_KEPT {
             self.chain.sealed_restores.pop_front();
+        }
+        if self.chain.sealed_restores.len() != before {
+            self.snapshot_to_disk();
         }
         for id in ids {
             if let Some(p) = self.proposals.get_mut(&id) {

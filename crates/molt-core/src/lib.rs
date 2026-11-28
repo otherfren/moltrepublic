@@ -3884,6 +3884,11 @@ pub struct EngineStateDump {
     /// arrived yet: the card must arrive withdrawn after a restart too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_withdrawals: Vec<(u64, MemberId, u64)>,
+    /// `(card, change)` of each `Restored` block that sealed here above
+    /// the last cut, oldest first: a fork that displaces one reopens that
+    /// card after a restart too (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed_restores: Vec<(u64, ChainChange)>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot

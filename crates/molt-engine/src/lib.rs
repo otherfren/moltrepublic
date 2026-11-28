@@ -1400,8 +1400,9 @@ pub(crate) struct ChainProjection {
     /// The `(cut id, reason)` this seat already told its proposer.
     pub(crate) cut_refused_sent: std::collections::BTreeSet<(u64, String)>,
     /// The restore cards a sealed `Restored` block closed by its own
-    /// change, newest last: a displaced block reopens exactly these.
-    /// Runtime only; bounded.
+    /// change, newest last: a displaced block reopens exactly these, and
+    /// one listed re-keyed already (C.10). Persisted, pruned at a cut;
+    /// bounded.
     pub(crate) sealed_restores: std::collections::VecDeque<(u64, molt_core::ChainChange)>,
     /// Test-only: every seat announced the v2 capability (or not).
     #[cfg(test)]

@@ -678,6 +678,7 @@ impl State {
                 v.sort();
                 v
             },
+            sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
         }
     }
 
@@ -826,6 +827,7 @@ impl State {
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
         }
+        self.chain.sealed_restores.extend(dump.sealed_restores.iter().cloned());
         for (id, by, ts) in dump.parked_withdrawals.iter().take(crate::proposals::PARKED_DECLINE_IDS_MAX) {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
