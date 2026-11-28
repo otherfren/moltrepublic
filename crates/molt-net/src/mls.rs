@@ -314,6 +314,25 @@ impl CommitKey {
     }
 }
 
+/// The SHA-256 of raw commit bytes (the [`CommitKey`] digest).
+#[must_use]
+pub fn commit_digest(commit_bytes: &[u8]) -> [u8; 32] {
+    CommitKey::new(commit_bytes).digest
+}
+
+/// The winning commit of a contest this seat decided, for the winner echo
+/// (`rekey_binding_plan.md` §4.1): its bytes and the exporter of the epoch
+/// it was made at, the one its laggards still open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitEcho {
+    /// The contested epoch.
+    pub epoch: u64,
+    /// The winning commit's raw bytes.
+    pub commit: Vec<u8>,
+    /// The exporter secret of `epoch`.
+    pub exporter: [u8; 32],
+}
+
 /// The v4 snapshot's persisted key: a stamp that no longer orders anything.
 #[derive(Serialize, Deserialize)]
 struct CommitKeyV4 {
@@ -365,7 +384,17 @@ pub struct MlsMember {
     /// reset may not be on disk. The list, not a message in flight, is
     /// what the caller drains.
     rekeyed: Vec<String>,
+    /// The raw bytes of the commit the prior slot's key names, when this
+    /// session saw them; runtime-only.
+    slot_commit: Option<Vec<u8>>,
+    /// Contest winners not taken yet ([`Self::take_echoes`]); runtime-only.
+    echoes: Vec<CommitEcho>,
+    /// Own commits a contest rolled back, not taken yet; runtime-only.
+    lost_own: Vec<[u8; 32]>,
 }
+
+/// Untaken contest reports kept; a mesh-only caller never takes them.
+const CONTEST_REPORTS_MAX: usize = 8;
 
 /// The self-contained persistence blob: the provider's whole key-value map plus
 /// the handles needed to rehydrate the signer and group. bincode (not JSON):
@@ -472,6 +501,9 @@ impl MlsMember {
             exporter_ring: Vec::new(),
             exporter_ring_epochs: Vec::new(),
             rekeyed: Vec::new(),
+            slot_commit: None,
+            echoes: Vec::new(),
+            lost_own: Vec::new(),
         })
     }
 
@@ -944,6 +976,7 @@ impl MlsMember {
         let epoch = self.epoch();
         let snapshot = self.snapshot()?;
         self.prior = Some((epoch, snapshot, CommitKey::new(commit_bytes), removed, committer));
+        self.slot_commit = Some(commit_bytes.to_vec());
         Ok(())
     }
 
@@ -960,6 +993,7 @@ impl MlsMember {
         let Some(ours) = self.prior.take() else {
             return Err(MlsError::NoGroup);
         };
+        let ours_bytes = self.slot_commit.take();
         let current = self.snapshot()?;
         let ring = (self.exporter_ring.clone(), self.exporter_ring_epochs.clone());
         self.provider_swap(MlsMember::restore(&ours.1)?);
@@ -982,7 +1016,9 @@ impl MlsMember {
             match outcome {
                 // the winner merged — but say WHOSE work was dropped doing so
                 Ok(MlsIncoming::Commit { readmitted }) => {
-                    return Ok(MlsIncoming::CommitRewound { readmitted })
+                    let lost = (ours.4 == self.name).then_some(ours.2.digest);
+                    self.note_contest(ours.0, Some(wire.to_vec()), lost);
+                    return Ok(MlsIncoming::CommitRewound { readmitted });
                 }
                 // …and if the winner removed our own leaf, that outranks it
                 Ok(evicted @ MlsIncoming::Evicted { .. }) => return Ok(evicted),
@@ -992,7 +1028,13 @@ impl MlsMember {
         self.provider_swap(MlsMember::restore(&current)?);
         self.rekeyed = rekeyed;
         (self.exporter_ring, self.exporter_ring_epochs) = ring;
+        let epoch = ours.0;
         self.prior = Some(ours);
+        self.slot_commit.clone_from(&ours_bytes);
+        // only a real competitor that lost earns an echo, never junk
+        if matches!(outcome, Ok(MlsIncoming::Commit { .. } | MlsIncoming::Evicted { .. })) {
+            self.note_contest(epoch, ours_bytes, None);
+        }
         match outcome {
             Ok(MlsIncoming::Commit { .. } | MlsIncoming::Evicted { .. }) => Ok(MlsIncoming::CommitSuperseded),
             // a higher digest was never a threat: no need to say it was junk
@@ -1020,6 +1062,30 @@ impl MlsMember {
     /// Take the seats re-keyed since the last call; the caller resets each.
     pub fn take_rekeyed(&mut self) -> Vec<String> {
         std::mem::take(&mut self.rekeyed)
+    }
+
+    /// Take the winners of the contests decided since the last call.
+    pub fn take_echoes(&mut self) -> Vec<CommitEcho> {
+        std::mem::take(&mut self.echoes)
+    }
+
+    /// Take the digests of this seat's own commits a contest rolled back.
+    pub fn take_lost_own(&mut self) -> Vec<[u8; 32]> {
+        std::mem::take(&mut self.lost_own)
+    }
+
+    /// A contest at `epoch` ended with `winner` standing.
+    fn note_contest(&mut self, epoch: u64, winner: Option<Vec<u8>>, lost_own: Option<[u8; 32]>) {
+        if let Some((commit, exporter)) = winner.zip(self.exporter_for_epoch(epoch)) {
+            self.echoes.push(CommitEcho { epoch, commit, exporter });
+            let over = self.echoes.len().saturating_sub(CONTEST_REPORTS_MAX);
+            self.echoes.drain(..over);
+        }
+        if let Some(d) = lost_own {
+            self.lost_own.push(d);
+            let over = self.lost_own.len().saturating_sub(CONTEST_REPORTS_MAX);
+            self.lost_own.drain(..over);
+        }
     }
 
     /// The anchored identity signature key per roster member (raw bytes,
@@ -1206,6 +1272,9 @@ impl MlsMember {
             exporter_ring: snap.exporter_ring,
             exporter_ring_epochs: snap.exporter_ring_epochs,
             rekeyed: Vec::new(),
+            slot_commit: None,
+            echoes: Vec::new(),
+            lost_own: Vec::new(),
         })
     }
 }
@@ -2538,6 +2607,62 @@ mod tests {
             }
             other => panic!("the group forked — bob cannot read alice: {other:?}"),
         }
+    }
+
+    /// The winner echo's source: every seat whose contest ended reports the
+    /// WINNING commit once, sealed under the contested epoch; a committer
+    /// whose own commit lost reports its digest. A re-delivery reports
+    /// nothing, and nothing is rolled back beyond the contest itself.
+    #[test]
+    fn a_contest_reports_its_winner_and_a_lost_own_commit() {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        founder.create_group().expect("create group");
+        let mut alice = MlsMember::new(&key(2), "alice").expect("alice");
+        let mut bob = MlsMember::new(&key(3), "bob").expect("bob");
+        let carol = MlsMember::new(&key(4), "carol").expect("carol");
+        let dave = MlsMember::new(&key(5), "dave").expect("dave");
+        let welcome = founder
+            .add_members(&[
+                alice.key_package().expect("kp"),
+                bob.key_package().expect("kp"),
+                carol.key_package().expect("kp"),
+                dave.key_package().expect("kp"),
+            ])
+            .expect("add")
+            .expect("welcome");
+        alice.join_from_welcome(&welcome).expect("alice joins");
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let at = alice.epoch();
+        let exporter_at = alice.exporter_secret().expect("exporter");
+        let (commit_a, _) = alice
+            .restore_member("carol", &MlsMember::new(&key(4), "carol").expect("c").key_package().expect("kp"))
+            .expect("alice re-keys carol");
+        let (commit_b, _) = bob
+            .restore_member("dave", &MlsMember::new(&key(5), "dave").expect("d").key_package().expect("kp"))
+            .expect("bob re-keys dave");
+        let a_wins = CommitKey::new(&commit_a) < CommitKey::new(&commit_b);
+        let (winner, loser) = if a_wins { (&commit_a, &commit_b) } else { (&commit_b, &commit_a) };
+        let echo = |commit: &Vec<u8>| vec![CommitEcho { epoch: at, commit: commit.clone(), exporter: exporter_at }];
+        alice.decrypt(&commit_b).expect("alice takes bob's");
+        bob.decrypt(&commit_a).expect("bob takes alice's");
+        for (seat, own) in [(&mut alice, &commit_a), (&mut bob, &commit_b)] {
+            assert_eq!(seat.take_echoes(), echo(winner), "{}: the winner, once", seat.name());
+            let lost = if own == loser { vec![CommitKey::new(own).digest] } else { Vec::new() };
+            assert_eq!(seat.take_lost_own(), lost, "{}", seat.name());
+            assert!(seat.take_echoes().is_empty(), "taken once");
+        }
+        // a bystander that merged the loser first ends on the winner too
+        assert!(matches!(founder.decrypt(loser), Ok(MlsIncoming::Commit { .. })));
+        assert!(founder.take_echoes().is_empty(), "a plain merge is no contest");
+        assert!(matches!(founder.decrypt(winner), Ok(MlsIncoming::CommitRewound { .. })));
+        assert_eq!(founder.take_echoes(), echo(winner));
+        assert!(founder.take_lost_own().is_empty(), "not its own commit");
+        // the winner again, and the loser again (its secrets spent here)
+        assert!(matches!(founder.decrypt(winner), Ok(MlsIncoming::CommitSuperseded)));
+        assert!(founder.take_echoes().is_empty(), "a re-delivery is no contest");
+        assert!(matches!(founder.decrypt(loser), Ok(MlsIncoming::CommitSuperseded)));
+        assert!(founder.take_echoes().is_empty(), "a spent loser is no competitor");
+        assert_eq!(founder.epoch(), alice.epoch());
     }
 
     /// The rewind is TRANSACTIONAL and the tiebreak is commit-only. The

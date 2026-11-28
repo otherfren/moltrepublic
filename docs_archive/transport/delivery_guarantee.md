@@ -822,9 +822,15 @@ trusted: every later restore of that seat reaches it as a merge.
   merge resets the bystanders' window for the seat; what they sent at the
   old epoch meanwhile reaches the coordinator by re-send. The `Restored`
   block is applied in the same handler, before the re-key, and rides the
-  same outbox ahead of it. Not re-sent: the Welcome - the reopened
-  coordinator answers the device `link outdated`, and a restore by a new
-  link re-keys on top. The delivery of commit and Welcome starts again on
+  same outbox ahead of it. The owed Welcome rides the same writer step
+  (`append_rekey_blocking`, `TransportState::rekey_welcomes`) and is
+  re-sent at every open, commit first, on the group's relays plus the
+  restore card's, until a relay took it (`NetWelcomeDelivered`); meanwhile
+  the waiting device is never answered `link outdated`. A record ends
+  only on positive evidence: a later `Restored` of the seat for another
+  device, or the own commit rewound by a contest
+  (`docs/transport/rekey_binding_plan.md` stage 1). An older build drops
+  the record on rewrite and only loses the re-send. The delivery of commit and Welcome starts again on
   the relays this node may dial whenever that set moves, and ends with the
   workspace (`a_rekey_delivery_moves_to_a_relay_allowed_after_its_own_were_withdrawn`).
   That link mints only once the seat was silent for
@@ -832,13 +838,20 @@ trusted: every later restore of that seat reaches it as a merge.
   (`restore_gate`); the test sets the window to 0. Founding's `add_members` is written whole at the
   seal (the ritual's first disk write). Pins:
   `a_coordinator_killed_right_after_its_rekey_reopens_at_the_new_epoch`,
-  `a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reopen`.
-- **v0.1.3 note.** (a) A durable pending re-key (commit + Welcome, re-sent
-  at the reopen until the Welcome landed) would close the Welcome gap.
-  (b) A seat behind its own commit is detectable at the open (the last own
-  `MlsCommit` was made at an epoch >= the ratchet's); today it shows only
-  as `N new messages unreadable` - the frames' epoch sits inside the outer
-  layer, so the inbound side cannot tell "newer epoch" from opaque.
+  `a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_the_reopen`,
+  `an_owed_welcome_ends_only_on_positive_evidence`,
+  `an_owed_welcome_ends_when_its_own_commit_loses`,
+  `a_rekey_welcome_reaches_a_relay_only_the_restore_card_names`.
+- **v0.1.3 note.** (a) Closed by the owed Welcome above. (b) A seat
+  behind the group's key reports `mls_behind` (status, and the health
+  line `behind the group's key - restore this seat`) once live frames
+  stood unreadable past one resend round while its own frames went
+  unacked; a quiet seat never fires and still shows only as `N new
+  messages unreadable`. (d) A seat that decided a contest re-publishes the
+  winning commit once per session on its own relays (the winner echo,
+  `a_winner_crosses_to_a_seat_only_a_bridging_seat_reaches`): a copy is a
+  no-op wherever the winner merged, an older build handles it like a
+  resend, and the contest rule is unchanged.
   (c) An own commit that never left races a later one. Coordinator C makes
   K_C at epoch N, persists, dies before any relay took it; the device gets
   a new link from seat S, which makes K_S at N. C reopens and re-offers

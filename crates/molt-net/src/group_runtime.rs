@@ -330,6 +330,9 @@ pub struct GroupHealth {
     /// A stored replay - the first or a reconnect's - is still coming in
     /// and not yet read through.
     pub replaying: bool,
+    /// This seat is behind the group's key: live frames it cannot read
+    /// stood past one resend round while its own frames went unacked.
+    pub mls_behind: bool,
 }
 
 /// A running group runtime.
@@ -673,6 +676,7 @@ where
         health,
         ack_wake,
         stop_rx,
+        cfg.resend_after,
     ));
     GroupHandle {
         stop,
@@ -2396,6 +2400,34 @@ impl<L: OutboxLog, S: StateStore, K: EngineSink> crate::epoch_hold::HeldIngest<(
     }
 }
 
+/// `mls_behind`'s second half: own frames went out and no peer's ack
+/// covers the published tail.
+async fn own_frames_unacked<S: StateStore>(store: &S) -> bool {
+    let state = store.load().await;
+    let offered = state.group.map_or(0, |g| g.offered);
+    offered > 0 && state.outbound.values().all(|c| c.acked_floor < offered)
+}
+
+/// **The winner echo** (`rekey_binding_plan.md` §4.1): a contest this seat
+/// decided re-publishes the winning commit once per session on its own
+/// relays, sealed under the contested epoch at the triggering frame's stamp
+/// (its `h` window). A copy is a no-op wherever the winner already merged,
+/// so it only moves a winner across relays a bridging seat reaches.
+fn echo_winners(mls: &MlsChannel, channel: &GroupChannel, at: u64, echoed: &mut std::collections::HashSet<[u8; 32]>) {
+    for echo in mls.take_echoes() {
+        if !echoed.insert(crate::mls::commit_digest(&echo.commit)) {
+            continue;
+        }
+        tracing::info!(epoch = echo.epoch, at, "commit_echo=published");
+        let channel = channel.clone();
+        tokio::spawn(async move {
+            if let Err(e) = channel.publish_frame_at(&echo.exporter, &echo.commit, at).await {
+                tracing::debug!(epoch = echo.epoch, error = %e, "commit_echo=unsent");
+            }
+        });
+    }
+}
+
 /// Gap 22: stamped before this device's restore join (`joined_at`, 0 = not
 /// restored), so sealed under a key it never held.
 fn before_join(joined_at: u64, at: u64) -> bool {
@@ -2414,6 +2446,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     health: watch::Sender<GroupHealth>,
     ack_wake: std::sync::Arc<tokio::sync::Notify>,
     mut stop: watch::Receiver<bool>,
+    resend_after: Duration,
 ) {
     let mut sub = match channel.subscribe().await {
         Ok(s) => {
@@ -2430,6 +2463,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                 before_join: 0,
                 catching_up: false,
                 replaying: false,
+                mls_behind: false,
             });
             return;
         }
@@ -2445,12 +2479,19 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
         before_join: 0,
         catching_up: true,
         replaying: true,
+        mls_behind: false,
     };
     let _ = health.send(state.clone());
     // frames whose commit has not arrived yet — see `retry_epoch_hold`
     let mut hold: Vec<(String, u64)> = Vec::new();
     // exact-duplicate turnaround (relay re-deliveries) — runtime-only
     let mut seen = SeenCiphertexts::new();
+    // winners this session already echoed
+    let mut echoed = std::collections::HashSet::new();
+    // gap 12: since when live frames stand unreadable, and whether a peer's
+    // sheet opened meanwhile (then this seat holds the group's key)
+    let mut behind_since: Option<tokio::time::Instant> = None;
+    let mut heard_ack = false;
     loop {
         if state.catching_up && sub.replayed() {
             state.catching_up = false;
@@ -2459,6 +2500,24 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
         let replaying = sub.replaying();
         if state.replaying != replaying {
             state.replaying = replaying;
+            let _ = health.send(state.clone());
+        }
+        if hold.iter().any(|(_, at)| live(*at)) {
+            let since = *behind_since.get_or_insert_with(|| {
+                heard_ack = false;
+                tokio::time::Instant::now()
+            });
+            if !state.mls_behind
+                && !heard_ack
+                && since.elapsed() >= resend_after
+                && own_frames_unacked(&store).await
+            {
+                state.mls_behind = true;
+                let _ = health.send(state.clone());
+                tracing::warn!(me = %me, "mls_behind");
+            }
+        } else if behind_since.take().is_some() && state.mls_behind {
+            state.mls_behind = false;
             let _ = health.send(state.clone());
         }
         let recv = tokio::select! {
@@ -2528,9 +2587,13 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         // a drained hold may have applied a sheet
                         ack_wake.notify_one();
                     }
-                    Ingest::Acked => ack_wake.notify_one(),
+                    Ingest::Acked => {
+                        heard_ack = true;
+                        ack_wake.notify_one();
+                    }
                     Ingest::Delivered | Ingest::Nothing => {}
                 }
+                echo_winners(&mls, &channel, created_at, &mut echoed);
             }
             GroupRecv::Idle => {}
             GroupRecv::Deaf(why) => {
@@ -3210,6 +3273,139 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         handle.shutdown().await;
+    }
+
+    /// **The winner echo keystone** (`rekey_binding_plan.md` §4.1, R6): two
+    /// re-keys of one seat at one epoch. Petra merged walter's X and reads
+    /// relay A only; sara's K_S, the lower digest, sits on relay B only.
+    /// Walter reads both: he rewinds onto K_S and echoes it on his relays, so
+    /// petra ends on K_S too. Without the echo nothing carries K_S to A.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_winner_crosses_to_a_seat_only_a_bridging_seat_reaches() {
+        use crate::mls::{CommitKey, MlsMember};
+        use ed25519_dalek::SigningKey;
+        use nostr_relay_builder::MockRelay;
+
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut walter = MlsMember::new(&key(31), "walter").expect("walter");
+        let mut petra = MlsMember::new(&key(32), "petra").expect("petra");
+        let mut sara = MlsMember::new(&key(33), "sara").expect("sara");
+        let dora = MlsMember::new(&key(34), "dora").expect("dora");
+        walter.create_group().expect("group");
+        let welcome = walter
+            .add_members(&[
+                petra.key_package().expect("kp"),
+                sara.key_package().expect("kp"),
+                dora.key_package().expect("kp"),
+            ])
+            .expect("add")
+            .expect("a welcome");
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        sara.join_from_welcome(&welcome).expect("sara joins");
+        let at = walter.epoch();
+        let exporter_at = walter.exporter_secret().expect("exporter");
+        let (x, _) = walter
+            .restore_member("dora", &MlsMember::new(&key(34), "dora").expect("d").key_package().expect("kp"))
+            .expect("walter re-keys dora");
+        let sara_at = sara.snapshot().expect("snapshot");
+        let (sara, k_s) = (0..64)
+            .find_map(|_| {
+                let mut s = MlsMember::restore(&sara_at).expect("restore");
+                let kp = MlsMember::new(&key(34), "dora").expect("d").key_package().expect("kp");
+                let (k, _) = s.restore_member("dora", &kp).expect("sara re-keys dora");
+                (CommitKey::new(&k) < CommitKey::new(&x)).then_some((s, k))
+            })
+            .expect("a lower digest within 64 tries");
+        assert!(matches!(petra.decrypt(&x), Ok(crate::mls::MlsIncoming::Commit { .. })), "petra on X");
+        assert_eq!(walter.epoch(), at + 1);
+
+        let relay_a = MockRelay::run().await.expect("relay a");
+        let relay_b = MockRelay::run().await.expect("relay b");
+        let (url_a, url_b) = (relay_a.url().await.to_string(), relay_b.url().await.to_string());
+        let seed = [9u8; 32];
+        let chan = |urls: Vec<String>| crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), urls, seed);
+        let petra = std::sync::Arc::new(std::sync::Mutex::new(petra));
+        let walter = std::sync::Arc::new(std::sync::Mutex::new(walter));
+        let mut handles = Vec::new();
+        for (me, mls, urls) in [
+            ("walter", walter.clone(), vec![url_a.clone(), url_b.clone()]),
+            ("petra", petra.clone(), vec![url_a.clone()]),
+        ] {
+            let (_wake, wake_rx) = watch::channel(0u64);
+            let (health_tx, _health) = watch::channel(GroupHealth::default());
+            handles.push(spawn_group(
+                chan(urls),
+                MlsChannel::from_shared(mls),
+                GroupNetConfig::fast(me.into(), vec!["walter".into(), "petra".into(), "sara".into()]),
+                crate::MemLog::default(),
+                crate::MemStateStore::default(),
+                NullSink,
+                wake_rx,
+                health_tx,
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        chan(vec![url_b])
+            .publish_frame(&exporter_at, &k_s)
+            .await
+            .expect("sara publishes K_S on b");
+        let want = sara.exporter_secret().expect("sara's exporter");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while petra.lock().expect("petra").exporter_secret().ok() != Some(want) {
+            assert!(tokio::time::Instant::now() < deadline, "petra stayed on X: nobody carried K_S to relay a");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        // the echoes came back to both: no-ops, nobody moved past K_S
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        for seat in [&walter, &petra] {
+            let m = seat.lock().expect("seat");
+            assert_eq!((m.epoch(), m.exporter_secret().ok()), (at + 1, Some(want)), "{}", m.name());
+        }
+        for h in handles {
+            h.shutdown().await;
+        }
+    }
+
+    /// **`mls_behind` needs both halves** (gap 12): live frames held past
+    /// one resend round read as behind only while this seat's own published
+    /// frames go unacked. A quiet seat never fires (the accepted weakness).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn mls_behind_needs_unacked_own_frames_as_well_as_held_ones() {
+        for own_frame in [false, true] {
+            let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+            let url = relay.url().await.to_string();
+            let mut walter = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[41; 32]), "walter")
+                .expect("walter");
+            walter.create_group().expect("group");
+            let log = crate::MemLog::default();
+            if own_frame {
+                log.push(walter_event(1));
+            }
+            let (_wake, wake_rx) = watch::channel(0u64);
+            let (health_tx, health_rx) = watch::channel(GroupHealth::default());
+            let handle = spawn_group(
+                crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]),
+                MlsChannel::new(walter),
+                GroupNetConfig::fast("walter".into(), vec!["petra".into()])
+                    .with_resend(std::time::Duration::from_millis(300), std::time::Duration::from_secs(5)),
+                log,
+                crate::MemStateStore::default(),
+                NullSink,
+                wake_rx,
+                health_tx,
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            let alien = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+            alien.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("publish the alien frame");
+            // the hold is re-checked per received frame or idle slice
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+            while tokio::time::Instant::now() < deadline && !health_rx.borrow().mls_behind {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            let behind = health_rx.borrow().mls_behind;
+            handle.shutdown().await;
+            assert_eq!(behind, own_frame, "own_frame={own_frame}");
+        }
     }
 
     /// Bob's runtime meets one frame no epoch opens, then the commit whose

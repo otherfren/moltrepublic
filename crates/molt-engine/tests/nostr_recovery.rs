@@ -2996,15 +2996,16 @@ async fn wait_epoch(w: &WalletHandle, want: u64, what: &str) {
     }
 }
 
-/// **Killed after the re-key persisted, before anything was published.**
-/// The coordinator reopens AHEAD of the group (the Restored block sealed,
-/// the commit and Welcome never sent). At the reopen its outbox publishes
-/// the logged commit: vera merges it and resets the restored seat's window;
-/// what vera sent at the old epoch meanwhile reaches the coordinator once;
-/// the unwelcomed device is refused as outdated, and a second restore by a
-/// new link works on top of the first re-key.
+/// **Killed after the re-key persisted, before anything was published**
+/// (`rekey_binding_plan.md` stage 1, the keystone). The coordinator reopens
+/// AHEAD of the group (the Restored block sealed, the commit and Welcome
+/// never sent) and stays there - nothing is rolled back. At the reopen the
+/// logged commit goes out: vera merges it and resets the restored seat's
+/// window; what vera sent at the old epoch meanwhile reaches the coordinator
+/// once; the owed Welcome is re-sent and the waiting device joins WITHOUT a
+/// new link. A second restore by a new link still works on top.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reopen() {
+async fn a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_the_reopen() {
     let (_relay, url) = roomy_relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b, v, petra_phrase) = found_three_as(tmp.path(), &url, 2, true).await;
@@ -3065,10 +3066,25 @@ async fn a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reop
     let early = read_chat_bodies(&a2).await.iter().filter(|m| m.starts_with("while down")).count();
     eprintln!("outage_frames_read_before_resend={early}");
     assert!(sees_batch_once(&a2, "while down", 5, 180).await, "vera's old-epoch frames from the outage");
-    // (d) no Welcome: the device never opens; the reopened coordinator
-    // answers its retried request as outdated
-    let s = wait_for_secs(&c, "the unwelcomed device to be refused", 120, |s| s.notice.starts_with("recover-failed:")).await;
-    assert!(s.notice.ends_with("link outdated") && s.screen != molt_core::Screen::Main, "{:?} {:?}", s.screen, s.notice);
+    // (d) the owed Welcome went out again: the waiting device joins
+    let s = wait_for_secs(&c, "the device to join on the re-sent Welcome", 120, |s| {
+        (s.screen == molt_core::Screen::Main && !s.workspaces.is_empty()) || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert!(!s.notice.starts_with("recover-failed:"), "the device joins without a new link: {:?}", s.notice);
+    assert_eq!(status_of(&a2).await.mls_epoch, base + 1, "the coordinator never left its commit");
+    send_batch(&c, "device", 3).await;
+    assert!(sees_batch_once(&v, "device", 3, 60).await, "vera reads the device");
+    assert!(sees_batch_once(&a2, "device", 3, 60).await, "the coordinator reads the device");
+    send_batch(&a2, "coordinator back", 3).await;
+    assert!(sees_batch_once(&c, "coordinator back", 3, 60).await, "the device reads the coordinator");
+    // (e) the relay took it: the record ended on disk
+    let a_dir = molt_storage::find_workspace_dir(&root_a, &read_session(&a2).await.workspaces[0].id).expect("dir");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while molt_storage::peek_transport_state(&a_dir).is_some_and(|ts| !ts.rekey_welcomes.is_empty()) {
+        assert!(tokio::time::Instant::now() < deadline, "the delivered Welcome is still owed on disk");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     drop(c);
     let link = mint_for_petra(&a2).await;
     let c2 = engine(&tmp.path().join("rejoiner2"));

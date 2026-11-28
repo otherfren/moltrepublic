@@ -1,6 +1,6 @@
 # Binding a restore re-key to its block
 
-**Status: PLAN, describes master d13ca746. DECIDED by the owner 2026-11-28: stage 1 only, with the winner echo; the shelf lane is given up; stage 2 is not built. Nothing built yet.**
+**Status: PLAN, describes master d13ca746. DECIDED by the owner 2026-11-28: stage 1 only, with the winner echo; the shelf lane is given up; stage 2 is not built. Stage 1 (1.1-1.5) built, its independent review (§8 "1 review") open.**
 
 Answers `docs/transport/pending_rekey_review_4.md` §7 ("decide B1 at the
 receivers"). Tags: [VERIFIED] = read in code, file:line in Appendix A;

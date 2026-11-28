@@ -4885,6 +4885,7 @@ impl State {
             mls_epoch: self.group_net.as_ref().and_then(|g| g.mls.lock().ok().map(|m| m.epoch())).unwrap_or(0),
             persistent_files: u32::try_from(persistent.len()).unwrap_or(u32::MAX),
             evicted: self.delivery.evicted,
+            mls_behind: self.delivery.mls_behind,
             open_proposals,
             open_proposals_max,
             behind: self.delivery.behind.clone(),

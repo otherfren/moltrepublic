@@ -1327,7 +1327,7 @@ impl State {
     /// ([`State::coordinator_rekey_nostr`]): it has no `NetRuntime`, its group
     /// MLS lives on `GroupNet`, its commit rides a 445 at a pinned stamp and
     /// its Welcome is a gift wrap rather than a reply queue.
-    pub(super) fn coordinator_rekey(&mut self, member: &str) {
+    pub(super) fn coordinator_rekey(&mut self, member: &str, height: u64) {
         let Some(pending) = self.recovery.pending.remove(member) else {
             return;
         };
@@ -1337,7 +1337,11 @@ impl State {
         };
         // F2 remembers a run only once its re-key really happened
         if self.group_net.is_some() {
-            if self.coordinator_rekey_nostr(member, &kp) {
+            let link_relays = match &pending.card {
+                ChainChange::Membership { relays, .. } => relays.clone(),
+                _ => Vec::new(),
+            };
+            if self.coordinator_rekey_nostr(member, &kp, &link_relays, height) {
                 self.note_rekeyed_run(member, &pending);
             } else {
                 self.restore_interrupted(member, &pending);
@@ -1423,34 +1427,19 @@ impl State {
     /// that never returns). None dialable: it waits for the next move.
     pub(crate) fn restart_rekey_deliveries(&mut self) {
         self.recovery.rekey_deliveries.retain(|d| !d.task.as_ref().is_some_and(tokio::task::JoinHandle::is_finished));
-        if self.recovery.rekey_deliveries.is_empty() {
-            return;
-        }
-        let relays = self.dialable_group_relays();
-        let wire = self.dialer_for().ok().zip(self.nostr.as_ref()).and_then(|(dialer, nostr)| {
-            let net = molt_net::ritual_net::RitualNet::new(dialer.clone(), relays.clone(), &nostr.sk).ok()?;
-            let channel = molt_net::ritual_net::GroupChannel::new(dialer, relays.clone(), nostr.rotation_seed)
-                .with_group_expiry();
-            Some((channel, net))
-        });
-        for d in &mut self.recovery.rekey_deliveries {
+        let mut deliveries = std::mem::take(&mut self.recovery.rekey_deliveries);
+        for d in &mut deliveries {
             if let Some(task) = d.task.take() {
                 task.abort();
             }
-            let Some((channel, net)) = wire.clone().filter(|_| !relays.is_empty()) else {
-                continue;
-            };
-            tracing::info!(member = %d.member, relays = relays.len(), "rekey_delivery=restarted");
-            d.task = Some(crate::nostr_ritual::spawn_rekey_delivery(
-                channel,
-                net,
-                d.to.clone(),
-                d.rekey.clone(),
-                d.payload.clone(),
-                d.member.clone(),
-                self.cmd_tx.clone(),
-            ));
+            d.task = self.rekey_delivery_task(d);
+            if d.task.is_some() {
+                tracing::info!(member = %d.member, "rekey_delivery=restarted");
+            }
         }
+        self.recovery.rekey_deliveries = deliveries;
+        // an owed Welcome the open could not send yet, or whose task ended undelivered
+        self.respawn_owed_welcomes();
     }
 
     /// **The Nostr coordinator's re-key** (N4b step 6c).
@@ -1472,7 +1461,7 @@ impl State {
     /// Steps 2 and 3 are off the actor; 1 and 4 are on it. Every failure is
     /// named — a recovery that quietly does nothing leaves a member locked out
     /// with no way to find out why.
-    fn coordinator_rekey_nostr(&mut self, member: &str, key_package: &[u8]) -> bool {
+    fn coordinator_rekey_nostr(&mut self, member: &str, key_package: &[u8], link_relays: &[String], height: u64) -> bool {
         // **Everything that can fail is resolved BEFORE the group is touched.**
         //
         // `nostr_rekey` advances the epoch and evicts the old leaf, and there
@@ -1504,9 +1493,10 @@ impl State {
             .take(molt_net::welcome::MAX_PAYLOAD_RELAYS)
             .cloned()
             .collect();
+        // the Welcome also where the device listens (gap 9); the commit only the group's
         let net = match molt_net::ritual_net::RitualNet::new(
             dialer.clone(),
-            relays.clone(),
+            self.welcome_relays(link_relays),
             &nostr.sk,
         ) {
             Ok(n) => n,
@@ -1572,13 +1562,33 @@ impl State {
                 self.group_mls_parked = Some(mls.clone());
             }
         }
-        // no peer sends a seat its own commit back: the logged commit and the
-        // merged epoch are on disk BEFORE anything is published. A kill
-        // after that leaves this seat at most an epoch ahead, and the outbox
-        // re-offers the logged commit; never an epoch behind (§11)
-        if !self.record_own_commit(commit_env, &mls) {
+        // no peer sends a seat its own commit back: the logged commit, the
+        // merged epoch and the owed Welcome are on disk in ONE step BEFORE
+        // anything is published. A kill after that leaves this seat at most
+        // an epoch ahead; the outbox re-offers the commit and the next open
+        // re-sends the Welcome (§11, gap 1)
+        let welcomes = self.owe_welcome(molt_core::PendingRekeyWelcome {
+            member: member.to_string(),
+            to: to.clone(),
+            height,
+            commit: rekey.commit.clone(),
+            stamp: rekey.stamp,
+            welcome: rekey.welcome.clone(),
+            link_relays: link_relays.to_vec(),
+            founded_ts: payload.founded_ts,
+            block_v2: payload.block_v2,
+        });
+        if !self.record_own_rekey(commit_env, &mls, Some(welcomes)) {
             tracing::warn!(%member, "rekey_persist=unconfirmed");
         }
+        // an older delivery of the seat is moot: its record was just replaced
+        self.recovery.rekey_deliveries.retain(|d| {
+            let moot = d.member == member;
+            if let (true, Some(task)) = (moot, d.task.as_ref()) {
+                task.abort();
+            }
+            !moot
+        });
         if !parked {
             let task = crate::nostr_ritual::spawn_rekey_delivery(
                 channel,
@@ -1594,6 +1604,7 @@ impl State {
                 to,
                 rekey,
                 payload,
+                link_relays: link_relays.to_vec(),
                 task: Some(task),
             });
         }

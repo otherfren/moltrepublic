@@ -122,6 +122,91 @@ async fn an_undisturbed_confirm_probe_confirms() {
     assert!(confirmed(&st, &proxy.url));
 }
 
+/// Gap 9: a Welcome goes out on the group's dialable relays AND the
+/// restore card's, each through this node's dial gate.
+#[test]
+fn the_welcome_rides_the_union_of_link_and_group_relays() {
+    let mut st = plain_state();
+    let (group, link, gated) = ("ws://group.example", "ws://link.example", "ws://gated.example");
+    st.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![1u8; 32]),
+        relays: vec![group.to_string()],
+        rotation_seed: [7u8; 32],
+    });
+    st.session.settings.relays = [(group, true), (link, true), (gated, false)]
+        .into_iter()
+        .map(|(url, confirmed)| molt_core::relay::RelayEntry { url: url.to_string(), confirmed })
+        .collect();
+    st.clearnet_session = true;
+    assert_eq!(st.welcome_relays(&[link.to_string(), gated.to_string()]), vec![group.to_string(), link.to_string()]);
+    assert_eq!(st.welcome_relays(&[]), vec![group.to_string()]);
+}
+
+/// Gap 9 on the wire: a re-key delivery publishes the commit on the
+/// group's relay and the Welcome on the card's relay too - a device that
+/// listens only there gets it - and reports the delivery once a relay took
+/// it. A card relay the pool does not confirm is never dialed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rekey_welcome_reaches_a_relay_only_the_restore_card_names() {
+    let (_relay, target) = relay().await;
+    let group = HeldProxy::run(target.clone(), false).await;
+    let link = HeldProxy::run(target.clone(), false).await;
+    let gated = HeldProxy::run(target, false).await;
+    let mut st = plain_state();
+    let (_tx, mut rx) = wire(&mut st);
+    st.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![1u8; 32]),
+        relays: vec![group.url.clone()],
+        rotation_seed: [7u8; 32],
+    });
+    st.session.settings.relays = [(&group.url, true), (&link.url, true), (&gated.url, false)]
+        .into_iter()
+        .map(|(url, confirmed)| molt_core::relay::RelayEntry { url: url.clone(), confirmed })
+        .collect();
+    st.clearnet_session = true;
+    let to = molt_net::ritual_net::RitualNet::new(molt_net::dial::Dialer::direct(), vec![link.url.clone()], &[2u8; 32])
+        .expect("the device's endpoint")
+        .pk_hex();
+    let commit = vec![5u8; 48];
+    let delivery = crate::nostr_ritual::RekeyDelivery {
+        member: "dora".to_string(),
+        to,
+        rekey: crate::chain::NostrRekey {
+            commit: commit.clone(),
+            welcome: vec![1, 2, 3],
+            prev_exporter: [6u8; 32],
+            stamp: molt_storage::now_secs(),
+        },
+        payload: molt_net::welcome::WelcomePayload {
+            welcome: vec![1, 2, 3],
+            rotation_seed: [7u8; 32],
+            relays: vec![group.url.clone()],
+            founded_ts: 0,
+            block_v2: false,
+        },
+        link_relays: vec![link.url.clone(), gated.url.clone()],
+        task: None,
+    };
+    let _task = st.rekey_delivery_task(&delivery).expect("a dialable relay");
+    let env = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+        .await
+        .expect("a delivery report in time")
+        .expect("channel open");
+    match env.cmd {
+        molt_core::Command::NetWelcomeDelivered { member, commit: digest } => {
+            assert_eq!((member.as_str(), digest), ("dora", molt_net::commit_digest(&commit)));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while link.accepts() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(group.accepts() >= 1, "the commit's relay");
+    assert!(link.accepts() >= 1, "the Welcome never reached the card's relay");
+    assert_eq!(gated.accepts(), 0, "a relay the pool does not confirm was dialed");
+}
+
 /// L3: the channels the engine hands its relay tasks - downloads, vault and
 /// wiki base fetches, mirrors (`nostr_file_channel`), recovery frames and
 /// the seat inbox (`recover_net`) - taken BEFORE a revoke dial nothing

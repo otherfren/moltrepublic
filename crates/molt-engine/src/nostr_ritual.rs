@@ -515,6 +515,8 @@ pub(crate) struct RekeyDelivery {
     pub(crate) to: String,
     pub(crate) rekey: crate::chain::NostrRekey,
     pub(crate) payload: molt_net::welcome::WelcomePayload,
+    /// The restore card's relays: the Welcome also goes out there (gap 9).
+    pub(crate) link_relays: Vec<String>,
     /// `None` while no relay is dialable.
     pub(crate) task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -576,6 +578,10 @@ pub(crate) fn spawn_rekey_delivery(
             match net.send_welcome(&to_npub, &payload).await {
                 Ok(report) => {
                     tracing::info!(%member, relays = report.accepted.len(), "recover_welcome=published");
+                    if !report.accepted.is_empty() {
+                        let commit = molt_net::commit_digest(&rekey.commit);
+                        send_cmd(&tx, Command::NetWelcomeDelivered { member, commit }).await;
+                    }
                     return;
                 }
                 Err(e) => {
