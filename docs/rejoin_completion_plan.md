@@ -282,6 +282,20 @@ out is to restore the stranded seat by link from a seat on the other chain.
 | design review | before any code: the feature key's name; a `BranchChosen` with m signatures against a cut with n at the same height when every chooser also signed the cut (§C.4b says cut over chosen); the relink of a displaced card above the cut |
 | tests | red first: every arrival order of a cut and a lower-identity card at one height ends on the cut; a seat never crosses its anchor cut; a displaced card returns to the vote and re-seals above the cut; the ignored `a_cut_and_a_card_at_one_height_end_on_one_chain` turns green; the rank applies from H and not below; no wire layout changes |
 
+Checked against the code before building (route 3 adds `Restored` as
+class 1, design §4.4):
+
+| item | as built |
+|---|---|
+| key, capability, wall | `height-rank`, `molt-height-rank-v1` (mirror declaration and recover request), manifest `STORAGE_VERSION_RANK = 6` |
+| H | the height after the first cut whose height lies above the enabling block, on the prefix below the contested height. Both contenders share that prefix, so both sides compute the same H |
+| a holder pruned at the contested cut | cannot see below its anchor, so cannot tell H = anchor + 1 from H <= anchor. It needs no H: it never leaves its anchor (R2) and keeps the cut either way. Only the seats that hold the card must rank, and they hold the prefix. Its anchor case (no divergence mark, serve our branch) therefore runs only when the blob enables the key |
+| class 0 | a cut kind (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) whose valid signers against the head roster number the roster size; a `Restored` never moves an identity key, so the head roster is the prefix roster |
+| `BranchChosen` | the class decides first; within one class today's rule, the chosen guard included. So a cut and a `Restored` both outrank a chosen block (the literal "anything else = 2"; branch choice is dark) |
+| sites | `tie_break` at the tip; `tie_break` below the tip at the anchor cut; `try_reorg` at the fork. Not sites: the catch-up and fork buffers (one slot per height, no decision), the catch-up serve, evidence adopt (extends only), the anchor bootstrap |
+| new foundings | not in the charter yet: a founding enables the key by the same vote. Charter ratification needs the joiners' capabilities in the ritual (an older joiner refuses an unknown key) |
+| an older build | before the vote: the gate (every seat announced the capability). After it: refuses the workspace (manifest 6); a rejoiner without the capability is refused. A seat on an older build that slipped past would keep today's rule from H: the split of the mixed-version row |
+
 **C.5 The reopen tail** (gap 10). The probe needs a bound tied to the sender being heard (§13 v0.1.4 list). The same doc names the simpler step: the ack sheet carries the sender's own log end. A receiver below it asks the existing gap want, with no listing protocol and no exemption. Decided 2026-11-27 (Q5): the sheet field; the probe stays off.
 
 Tests:
