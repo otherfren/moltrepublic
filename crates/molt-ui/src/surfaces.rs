@@ -2210,6 +2210,10 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         (crate::wallet::consent_notes(lang), false)
     } else if enables_block_v2(&p.payload) {
         (Lexicon::of(lang).os_bv2_card.to_string(), false)
+    } else if p.sole_files > 0 {
+        let template = if p.sole_files == 1 { lex.pc_sole_file } else { lex.pc_sole_files };
+        let seat = p.payload.get("member").and_then(serde_json::Value::as_str).unwrap_or_default();
+        (template.replace("{n}", &p.sole_files.to_string()).replace("{s}", seat), true)
     } else {
         kanban_notes(lang, p)
     };
