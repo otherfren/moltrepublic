@@ -859,10 +859,11 @@ impl State {
             self.recovery.rekey_ahead.clear();
             self.recovery.rekey_ahead_for.clear();
             self.recovery.rekey_provisional.clear();
-            self.recovery.unkeyed.clear();
+            self.recovery.owed.clear();
             return;
         }
         self.recovery.rekey_provisional.remove(member);
+        self.taint_unowned_flag(member);
         let anchor = anchor.unwrap_or_default();
         // C.10: a returned restore re-sealing; its re-key merged already,
         // and no stale token of the seat may pass to a later restore
@@ -872,15 +873,51 @@ impl State {
             return;
         }
         // gap 23: a token keyed by this restore's anchor is its own re-key;
-        // a token names no restore for sure, so it is no C.10 evidence
+        // it may belong to a later restore of the seat, so it taints
         if let Some(hedged) = self.recovery.rekey_ahead_for.remove(&(member.to_string(), anchor.clone())) {
             if hedged {
                 self.recovery.rekey_provisional.insert(member.to_string());
             }
-        } else if !self.recovery.rekey_ahead.remove(member) {
+            self.recovery.owed.entry(member.to_string()).or_default().tainted = true;
+        } else if self.recovery.rekey_ahead.remove(member) {
+            self.recovery.owed.entry(member.to_string()).or_default().tainted = true;
+        } else {
             self.recovery.unfinished.insert(member.to_string());
-            self.recovery.unkeyed.entry(member.to_string()).or_default().insert(anchor);
+            let owed = self.recovery.owed.entry(member.to_string()).or_default();
+            // a re-seal of the same restore owes no second re-key
+            if owed.anchors.insert(anchor) {
+                owed.count += 1;
+            }
         }
+    }
+
+    /// A flag with nothing owed on record (a store from before C.10): one
+    /// re-key owed for an unknown restore, so the seat is ambiguous.
+    pub(crate) fn taint_unowned_flag(&mut self, member: &str) {
+        if self.recovery.unfinished.contains(member) && !self.recovery.owed.contains_key(member) {
+            let owed = crate::OwedRekeys { count: 1, anchors: Default::default(), tainted: true };
+            self.recovery.owed.insert(member.to_string(), owed);
+        }
+    }
+
+    /// A merge settles one owed re-key; it proves the anchor only when it
+    /// settles the last one, alone and untainted (anchors accumulate until
+    /// then, so an earlier ambiguous merge leaves two). `false`: nothing owed.
+    fn settle_owed_rekey(&mut self, member: &str) -> bool {
+        let Some(owed) = self.recovery.owed.get_mut(member) else { return false };
+        if owed.count == 0 {
+            return false;
+        }
+        owed.count -= 1;
+        if owed.count > 0 {
+            return true;
+        }
+        let sole = (!owed.tainted && owed.anchors.len() == 1).then(|| owed.anchors.first().cloned()).flatten();
+        self.recovery.owed.remove(member);
+        if let Some(anchor) = sole {
+            self.note_rekeyed_anchor(member, anchor);
+        }
+        true
     }
 
     /// C.10's evidence: the restore of `member` to `anchor` re-keyed here.
@@ -913,13 +950,9 @@ impl State {
                 _ => None,
             })
             .collect();
-        let cleared = self.recovery.unfinished.remove(member);
-        // C.10 evidence only where one restore awaited a re-key: the merge
-        // does not say which restore it re-keyed
-        let waiting = self.recovery.unkeyed.remove(member).unwrap_or_default();
-        if let (true, [anchor]) = (cleared, waiting.into_iter().collect::<Vec<_>>().as_slice()) {
-            self.note_rekeyed_anchor(member, anchor.clone());
-        }
+        let flagged = self.recovery.unfinished.remove(member);
+        // a merge that settles an owed re-key is no re-key ahead of its block
+        let cleared = self.settle_owed_rekey(member) || flagged;
         if !cleared && self.recovery.rekey_provisional.remove(member) {
             // the own re-key of the block a hedged token matched
         } else if !cleared && open.is_empty() {

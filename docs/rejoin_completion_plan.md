@@ -327,11 +327,16 @@ device the restore had put in the group. Built: a seat that sealed this
 exact card (`sealed_restores`: id and change, persisted, pruned at a cut
 to the cards still open) and whose re-key merged here is held only by
 `chain diverged`; the same gate runs under Strict Order Mode. The re-key
-counts only as positive evidence: `(seat, anchor)` recorded when the
-merge clears the seat's flag while exactly one applied restore of that
-seat awaits a re-key (a merge does not say which restore it re-keyed;
-two waiting restores record nothing, and the re-key tokens record
-nothing), persisted, never the flag's absence. A seat judging its own
+counts only as positive evidence, never the flag's absence. A merge does
+not say which restore it re-keyed, so each seat keeps the re-keys its
+applied restores still owe (a re-seal of the same anchor owes no second
+one), their anchors since the last settle, and a taint: a re-key token
+consumed by a block, or a flag from a store older than this record,
+taints the seat. A merge proves `(seat, anchor)` only when it settles the
+last owed re-key, with a single anchor, untainted; settling clears both. A
+displaced restore never re-keyed keeps the seat owed, so held while
+heard, until the seat's own restore or a workspace reset. All of it is
+persisted. A seat judging its own
 restore passes only holding the restored anchor's key. A restart
 re-registers the open card's change from that record.
 Open, owned by C.1: a re-key that merged and then lost the MLS contest
@@ -557,7 +562,7 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 |---|---|---|---|---|
 | 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1 built and reviewed (merge after fixes), fix round done, not merged |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; open with the owner: the activation height, the charter of new foundings |
-| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), third fix round done, not merged; cause: the restore gate held the returned card while the restored device was heard |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), fourth fix round done, not merged; cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | not started |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |

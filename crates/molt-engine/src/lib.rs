@@ -928,6 +928,16 @@ pub(crate) struct RelayProbe {
     pub(crate) withdrawn: bool,
 }
 
+/// C.10: the re-keys a seat's applied restores still owe here. A merge
+/// names no restore, so it proves an anchor only when it settles the last
+/// owed re-key, of a single anchor, with no token or older flag since.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct OwedRekeys {
+    pub(crate) count: u32,
+    pub(crate) anchors: std::collections::BTreeSet<String>,
+    pub(crate) tainted: bool,
+}
+
 /// This seat's live Nostr transport material for the open workspace.
 ///
 /// It exists because the sealed `transport.state` was being read at open and
@@ -1511,9 +1521,9 @@ pub(crate) struct RecoveryState {
     /// `(seat, anchor)` of the restores whose re-key merged here, oldest
     /// first (C.10). Persisted.
     pub(crate) rekeyed_anchors: std::collections::VecDeque<(String, String)>,
-    /// Seat -> the anchors of its applied restores awaiting a re-key here
-    /// (C.10: evidence needs exactly one). Persisted.
-    pub(crate) unkeyed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Seat -> the re-keys its applied restores still owe here (C.10).
+    /// Persisted.
+    pub(crate) owed: std::collections::BTreeMap<String, OwedRekeys>,
     /// Gap 22: the Welcome time of the restore being materialized.
     pub(crate) welcomed_at: Option<u64>,
     /// Seat -> the anchor of the `Restored` block this coordinator could not
@@ -2179,7 +2189,7 @@ impl State {
                 rekey_ahead_for: std::collections::BTreeMap::new(),
                 rekey_provisional: std::collections::BTreeSet::new(),
                 rekeyed_anchors: std::collections::VecDeque::new(),
-                unkeyed: std::collections::BTreeMap::new(),
+                owed: std::collections::BTreeMap::new(),
                 interrupted: std::collections::BTreeMap::new(),
                 swept: HashMap::new(),
                 withdrawn: std::collections::VecDeque::new(),

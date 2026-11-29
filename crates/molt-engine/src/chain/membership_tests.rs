@@ -3373,6 +3373,105 @@ fn a_rekey_before_one_rebase_of_two_restores_proves_neither() {
     assert!(!r2_returns_and_re_seals(&b, &mut walter, &r1, &r2), "held");
 }
 
+fn owed_seat() -> crate::State {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    chain_signer("walter", &b, b.blocks.clone())
+}
+
+fn applied(st: &mut crate::State, anchor: &str) {
+    st.note_restored_block("dora", Some(anchor.repeat(32)));
+}
+
+fn proven(st: &crate::State, anchor: &str) -> bool {
+    st.rekeyed_for("dora", &anchor.repeat(32))
+}
+
+#[test]
+fn one_restore_and_its_rekey_prove_its_anchor() {
+    let mut st = owed_seat();
+    applied(&mut st, "a1");
+    st.note_rekey_merged("dora");
+    assert!(proven(&st, "a1"));
+}
+
+#[test]
+fn a_late_rekey_after_an_ambiguous_merge_proves_nothing() {
+    let mut st = owed_seat();
+    applied(&mut st, "a1");
+    applied(&mut st, "a2");
+    st.note_rekey_merged("dora");
+    applied(&mut st, "a3");
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a1") && !proven(&st, "a2") && !proven(&st, "a3"));
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a3"), "the taint outlives the count");
+    applied(&mut st, "a4");
+    st.note_rekey_merged("dora");
+    assert!(proven(&st, "a4"), "settled at zero, the next restore proves again");
+}
+
+#[test]
+fn a_restore_re_sealed_before_its_rekey_is_owed_once() {
+    let mut st = owed_seat();
+    applied(&mut st, "a1");
+    applied(&mut st, "a1");
+    st.note_rekey_merged("dora");
+    assert!(proven(&st, "a1"));
+}
+
+#[test]
+fn a_displaced_restore_never_re_keyed_keeps_the_seat_ambiguous_until_its_own_restore() {
+    let mut st = owed_seat();
+    applied(&mut st, "a1");
+    applied(&mut st, "a2");
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a2"));
+    applied(&mut st, "a3");
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a3"));
+    st.note_restored_block("walter", None);
+    applied(&mut st, "a5");
+    st.note_rekey_merged("dora");
+    assert!(proven(&st, "a5"));
+}
+
+#[test]
+fn a_rekey_merged_before_any_block_neither_underflows_nor_pre_pays() {
+    let mut st = owed_seat();
+    st.note_rekey_merged("dora");
+    st.note_rekey_merged("dora");
+    applied(&mut st, "a1");
+    assert!(!proven(&st, "a1"));
+    applied(&mut st, "a2");
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a2"), "the early merge may have been a2's");
+    applied(&mut st, "a3");
+    st.note_rekey_merged("dora");
+    assert!(proven(&st, "a3"));
+}
+
+#[test]
+fn a_flag_from_an_older_store_taints_the_seat_on_apply() {
+    let mut st = owed_seat();
+    st.recovery.unfinished.insert("dora".into());
+    applied(&mut st, "a2");
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a2"));
+}
+
+#[test]
+fn a_flag_from_an_older_store_taints_the_seat_on_load() {
+    let mut old = owed_seat().dump();
+    old.restore_unfinished = vec!["dora".into()];
+    let json = serde_json::to_value(&old).expect("json");
+    assert!(json.get("restore_owed").is_none(), "an older file has no such field");
+    let mut st = owed_seat();
+    st.restore_dump(serde_json::from_value(json).expect("an older file loads"));
+    applied(&mut st, "a2");
+    st.note_rekey_merged("dora");
+    assert!(!proven(&st, "a2"));
+}
+
 /// N3: the re-seal of a re-keyed restore consumes the seat's stale tokens,
 /// so no later restore of the seat inherits them.
 #[test]
