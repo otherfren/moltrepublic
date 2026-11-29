@@ -26,6 +26,47 @@ fn the_effects_line_reads_for_one_and_several_seats() {
     }
 }
 
+/// 5c: the open cut's waiting line names each seat that has a reason;
+/// a seat without one is a signature still on its way (every cut has
+/// those for a round trip), and the own seat reads as this seat.
+#[test]
+fn the_cut_line_names_each_seat_and_why() {
+    use crate::surfaces::cut_line;
+    let wait = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(s, r)| molt_core::CutWait { seat: (*s).to_string(), reason: (*r).to_string() })
+            .collect::<Vec<_>>()
+    };
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+    let cases: [Case; 4] = [
+        (&[], "", ""),
+        (&[("b", "unknown"), ("a", "unknown")], "", ""),
+        (
+            &[("b", "base loading"), ("c", "offline"), ("d", "unknown")],
+            "Checkpoint waits for b (base loading), c (offline)",
+            "Checkpoint wartet auf b (Basis lädt), c (offline)",
+        ),
+        (
+            &[("a", "base loading")],
+            "Checkpoint waits for this seat (base loading)",
+            "Checkpoint wartet auf diesen Sitz (Basis lädt)",
+        ),
+    ];
+    for (w, en, de) in cases {
+        assert_eq!(cut_line(0, "a", &wait(w)), en);
+        assert_eq!(cut_line(1, "a", &wait(w)), de);
+    }
+}
+
+/// 24: a persisted share on one seat names it; otherwise nothing.
+#[test]
+fn the_only_holder_line_names_the_seat() {
+    use crate::surfaces::only_on_label;
+    assert_eq!(only_on_label(0, ""), "");
+    assert_eq!(only_on_label(0, "walter"), "only on walter");
+    assert_eq!(only_on_label(1, "walter"), "nur auf walter");
+}
+
 /// M2: an open fork refuses the release like an evicted seat, so the
 /// button hides; its refusal reads in German.
 #[test]
@@ -129,6 +170,7 @@ fn a_feature_diff_never_shows_a_removal_and_renders_labels() {
         advisories: Vec::new(),
         rendered: Vec::new(),
         moot: None,
+        sole_files: 0,
     };
     let row = proposal_row(0, &pv);
     assert!(
@@ -286,6 +328,7 @@ fn applied_log_lines_carry_their_patch_id() {
             advisories: Vec::new(),
             rendered: Vec::new(),
             moot: None,
+            sole_files: 0,
         }],
         channels: Vec::new(),
         has_archive: false,
@@ -530,6 +573,7 @@ fn upload(user: &str, name: &str, checksum: &str, ts: u64, bytes: u64) -> Upload
         mirrors: 1,
         mirror_held: 0,
         mirror_of: 0,
+        only_on: String::new(),
         id: String::new(),
         user: user.to_string(),
         date: format!("{}", u64::MAX - ts),
@@ -782,6 +826,7 @@ fn outcome_snapshot(pending: usize, applied: usize, declined: usize) -> molt_cor
                 advisories: Vec::new(),
                 rendered: Vec::new(),
                 moot: None,
+                sole_files: 0,
             })
             .collect()
     };
@@ -970,6 +1015,7 @@ fn a_decided_row_carries_its_decision_date() {
         advisories: Vec::new(),
         rendered: Vec::new(),
         moot: None,
+        sole_files: 0,
     };
     let ts = 1_750_000_000;
     let applied = proposal_row(0, &view(ProposalState::Applied, ts, 0));
@@ -1336,6 +1382,30 @@ fn a_moot_files_vote_is_marked_with_its_reason() {
     }
     let fine = proposal_row(0, &view(None));
     assert!(!fine.moot && fine.blocked.is_empty());
+}
+
+/// 24: a restore card renders the engine's count of files only its seat
+/// holds, in both languages; `proposal_row` is the one renderer the
+/// Organization table and the decision header share.
+#[test]
+fn a_restore_card_renders_the_files_only_its_seat_holds() {
+    let view = |sole_files: u32| molt_core::ProposalView {
+        surface: Surface::Organization,
+        payload: serde_json::json!({ "op": "restore_member", "member": "b" }),
+        sole_files,
+        ..super::channels::view_of(4, "a", ProposalState::Proposed)
+    };
+    for (lang, n, note) in [
+        (0, 2, "2 persistent files only on b"),
+        (1, 2, "2 dauerhafte Dateien nur auf b"),
+        (0, 1, "1 persistent file only on b"),
+        (1, 1, "1 dauerhafte Datei nur auf b"),
+    ] {
+        let row = proposal_row(lang, &view(n));
+        assert_eq!((row.notes.as_str(), row.notes_bad), (note, true));
+    }
+    let none = proposal_row(0, &view(0));
+    assert_eq!((none.notes.as_str(), none.notes_bad), ("", false));
 }
 
 /// "Who decides" names the republic's own rule.

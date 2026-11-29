@@ -608,6 +608,95 @@ fn a_replacing_status_that_drops_the_only_hold_warns() {
     assert!(log.contains(&id.to_string()), "{log}");
 }
 
+/// Gap 24: an open restore card counts the persisted shares its seat
+/// alone holds; a second holder, another seat or another card reads 0.
+#[test]
+fn a_restore_card_counts_the_shares_only_its_seat_holds() {
+    let mut st = plain_state();
+    let peers: Vec<MemberId> = st.roster().into_iter().filter(|m| *m != st.member()).collect();
+    let (a, b) = (peers[0].clone(), peers[1].clone());
+    let one = persisted(&mut st, 31, &a);
+    let two = persisted(&mut st, 32, &a);
+    st.cmd_net_mirror_status(&a, vec![whole(one), whole(two)], 1, 0, 1).expect("status");
+    let card = |st: &mut State, id: u64, op: &str, member: &str| {
+        let rec = ProposalRecord::new(Surface::Organization, json!({ "op": op, "member": member }), b.clone());
+        st.proposals.insert(id, rec.clone());
+        st.view(id, &rec).sole_files
+    };
+    assert_eq!(card(&mut st, 901, "restore_member", &a), 2, "both only on a");
+    assert_eq!(card(&mut st, 902, "restore_member", &b), 0, "b holds nothing alone");
+    assert_eq!(card(&mut st, 903, "add_member", &a), 0, "not a restore");
+    assert_eq!(card(&mut st, 904, "set_name", &a), 0, "not a membership card");
+    st.cmd_net_mirror_status(&b, vec![whole(one)], 1, 0, 1).expect("status");
+    assert_eq!(card(&mut st, 905, "restore_member", &a), 1, "one has a second holder now");
+    let (_, log) = captured(|| st.note_restore_card(905, &a));
+    assert!(log.contains("restore_card") && log.contains("905") && log.contains(&a) && log.contains("sole_files"), "{log}");
+    let (_, quiet) = captured(|| st.note_restore_card(902, &b));
+    assert!(quiet.is_empty(), "nothing to say: {quiet}");
+}
+
+/// A decided restore card carries no count.
+#[test]
+fn a_decided_restore_card_counts_nothing() {
+    let mut st = plain_state();
+    let a = st.roster().into_iter().find(|m| *m != st.member()).expect("a peer");
+    let id = persisted(&mut st, 33, &a);
+    st.cmd_net_mirror_status(&a, vec![whole(id)], 1, 0, 1).expect("status");
+    let mut rec = ProposalRecord::new(Surface::Organization, json!({ "op": "restore_member", "member": a }), a.clone());
+    rec.settle_applied();
+    assert_eq!(st.view(906, &rec).sole_files, 0);
+}
+
+/// A share a vote moved back to temporary is not counted, even with one
+/// holder.
+#[test]
+fn an_unpersisted_share_on_one_seat_counts_nothing() {
+    let mut st = plain_state();
+    let a = st.roster().into_iter().find(|m| *m != st.member()).expect("a peer");
+    let kept = persisted(&mut st, 34, &a);
+    let id = persisted(&mut st, 35, &a);
+    st.applied.entry(Surface::Files).or_default().push((None, json!({
+        "op": "unpersist", "id": id.to_string(), "at": now_secs(), "name": "a.bin", "kind": "BIN",
+        "size": 5, "checksum": "ab".repeat(32), "by": a, "shared_ts": now_secs()
+    })));
+    st.cmd_net_mirror_status(&a, vec![whole(kept), whole(id)], 1, 0, 1).expect("status");
+    assert_eq!(st.sole_files_of(&a), 1, "only the persistent one");
+}
+
+/// The restore card's WARN fires where cards register: once on the
+/// proposer, once on a receiver, not again for a repeated gossip.
+#[test]
+fn a_registered_restore_card_logs_once() {
+    use crate::chain::test_support::{chain_signer, Builder};
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let seat = |name: &str| {
+        let mut st = chain_signer(name, &b, b.blocks.clone());
+        let id = persisted(&mut st, 36, "walter");
+        st.cmd_net_mirror_status(&"walter".to_string(), vec![whole(id)], 1, 0, 1).expect("status");
+        st
+    };
+    let count = |log: &str| log.matches("restore_card").count();
+    let mut petra = seat("petra");
+    let (_, log) = captured(|| {
+        petra.propose_membership(molt_core::MembershipOp::Restored, "walter", &b.pk("walter"), None, Vec::new(), None)
+    });
+    assert_eq!(count(&log), 1, "the proposer: {log}");
+    assert!(log.contains("sole_files"), "{log}");
+    let mut dora = seat("dora");
+    let receive = |st: &mut State| {
+        captured(|| {
+            st.receive_membership_proposal(41, molt_core::MembershipOp::Restored, "walter", &b.pk("walter"), None, Vec::new(), None);
+        })
+        .1
+    };
+    assert_eq!(count(&receive(&mut dora)), 1, "a receiver");
+    assert_eq!(count(&receive(&mut dora)), 0, "a repeat says nothing");
+    let (_, joined) = captured(|| {
+        dora.receive_membership_proposal(42, molt_core::MembershipOp::Joined, "walter", &b.pk("walter"), None, Vec::new(), None);
+    });
+    assert_eq!(count(&joined), 0, "not a restore");
+}
+
 /// Gap 24 review: a temporary share with one holder names nobody.
 #[test]
 fn a_temporary_share_with_one_holder_names_nobody() {

@@ -2374,7 +2374,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "list_proposals",
             command: "list_proposals",
             scope: Scope::Seat,
-            description: "List proposals - by default the OPEN ones, the cards a vote can still change (`proposed`, a held seal, a re-based patch). HEADERS: id, surface, by, state (`withdrawn` when the proposer pulled it back), approvals/threshold, the votes, `applied_at`/`declined_at` (when it was decided; unix secs, 0 = unknown), `payload.summary`, the `paths` a wiki patch touches, `channel`. `surface` keeps one surface's cards (`files` = the persist/unpersist/delete votes). `state` picks `open` (default), `decided` (applied, rejected, withdrawn, superseded - applied cards since the founding; the others age out with their discussion, two chat retention windows after the decision) or `all`; `limit` (default 100, max 500) and `cursor` (continue after this id; ids ascend) page the answer, `total` counts the whole filter and `next_cursor` is absent on the last page. The patch and the before/after texts are left out (a 9 KB patch was answered three times over); `with_patch: true` includes them, read_proposal {id} fetches ONE in full. Ids are minted per seat (seat k of n takes every n-th number), so gaps in the sequence are normal, not lost proposals. `moot` (absent unless set) marks an open files vote THIS seat can never approve: `gone`, `expired`, `deleted` or `persistent` - only a decline or a withdraw ends it. `superseded` says what the moved base did to a wiki patch: `\"rebase\"` = it still applies - open, votable, its votes kept, re-anchored by the engine; `\"conflict\"` = a committed change touched its paths and it no longer applies (dead, `state: \"superseded\"`); `null` = nothing moved under it, and on every decided card.",
+            description: "List proposals - by default the OPEN ones, the cards a vote can still change (`proposed`, a held seal, a re-based patch). HEADERS: id, surface, by, state (`withdrawn` when the proposer pulled it back), approvals/threshold, the votes, `applied_at`/`declined_at` (when it was decided; unix secs, 0 = unknown), `payload.summary`, the `paths` a wiki patch touches, `channel`. `surface` keeps one surface's cards (`files` = the persist/unpersist/delete votes). `state` picks `open` (default), `decided` (applied, rejected, withdrawn, superseded - applied cards since the founding; the others age out with their discussion, two chat retention windows after the decision) or `all`; `limit` (default 100, max 500) and `cursor` (continue after this id; ids ascend) page the answer, `total` counts the whole filter and `next_cursor` is absent on the last page. The patch and the before/after texts are left out (a 9 KB patch was answered three times over); `with_patch: true` includes them, read_proposal {id} fetches ONE in full. Ids are minted per seat (seat k of n takes every n-th number), so gaps in the sequence are normal, not lost proposals. `moot` (absent unless set) marks an open files vote THIS seat can never approve: `gone`, `expired`, `deleted` or `persistent` - only a decline or a withdraw ends it. `sole_files` (absent = 0) = on an open restore_member card, the persistent files only that seat holds. `superseded` says what the moved base did to a wiki patch: `\"rebase\"` = it still applies - open, votable, its votes kept, re-anchored by the engine; `\"conflict\"` = a committed change touched its paths and it no longer applies (dead, `state: \"superseded\"`); `null` = nothing moved under it, and on every decided card.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -5318,6 +5318,19 @@ pub(crate) mod tests {
         for word in ["block_v2_since", "block_v2_wait", "block_v2`", "cut_wait", "rank_since"] {
             assert!(status.contains(word), "status never explains {word}");
         }
+    }
+
+    /// Gap 24: a restore card's count of files only its seat holds is
+    /// described and survives the header compaction.
+    #[test]
+    fn a_restore_card_carries_its_sole_files() {
+        assert!(tool_named("list_proposals").description.contains("`sole_files`"));
+        let reply = json!({ "reply": "proposals", "proposals": [
+            { "id": 3, "state": "proposed", "withdrawn": false, "sole_files": 2,
+              "payload": { "op": "restore_member", "member": "b" } }
+        ] });
+        let list = present("list_proposals", &json!({}), reply).expect("presents");
+        assert_eq!(list["proposals"][0]["sole_files"], 2);
     }
 
     /// The final height and what holds it back are explained in status.

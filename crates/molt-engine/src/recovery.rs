@@ -595,11 +595,7 @@ pub async fn run_rejoin<T: Transport>(
         version: String::new(),
         started: 0,
         // D4: the loopback twin declares what this build runs
-        caps: if crate::chain::CHAIN_LOCK_AVAILABLE {
-            vec![molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string(), molt_core::chain::CHAIN_LOCK_CAP.to_string()]
-        } else {
-            vec![molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string()]
-        },
+        caps: crate::net::mirror::own_caps(crate::chain::CHAIN_LOCK_AVAILABLE),
     });
     let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     supervisor::send_framed(

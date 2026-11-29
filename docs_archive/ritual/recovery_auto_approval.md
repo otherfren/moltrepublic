@@ -316,10 +316,23 @@ coordinator still proposes a v1 request (its seat proof binds the
 relays). What changes: no node **auto-signs a v1 consent** - neither a
 survivor nor the coordinator, which proposes it without its own
 co-signature - it binds neither relays nor position, so it gets the
-human card, like a consent-less restore. Residual (accepted, recorded in known debt): a
-hostile member holding m - 1 voices can still seal a block around a v1
-consent from the chain; closing that needs a cutoff height, which a v1-era
-chain cannot be retrofitted with.
+human card, like a consent-less restore. **v1 cutoff (gap 18, built
+2026-11-29):** from the rank activation H = e + 1, the height after the
+enabling block (`persistent_chain.md` §7.4), a v1
+consent is no voice: the verifier rejects the block (`consent_v1`), no
+card registers, a registered one is dropped when H arrives, and the
+coordinator mints v2 whatever it heard announced. A returner whose card
+is dropped (v1 at H, or a stale v2) is refused `restore consent is v1 -
+mint a new one` (or `is stale`); a v1 request after H gets `restore
+consent is v1 for <seat> - mint a new one`. A card dropped as spent
+refuses nothing: the spent anchor may be the returner's own sealed
+restore. The enabling vote of
+`height-rank` is signed only once every seat announced
+`molt-height-rank-v1`, whose builds all mint v2, so it is the chain
+record of "every seat announced v2" (Q8); a local announcement alone
+never changes what verifies. Residual (recorded in known debt): below H,
+and on a chain that never enables the key, a hostile member holding
+m - 1 voices can still seal a block around a v1 consent from the chain.
 
 **New rejoiners emit v2** whenever their link (or the detached reattach
 context) carries a `ConsentAnchor`; a link minted by an older build, or

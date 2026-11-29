@@ -8150,6 +8150,10 @@ pub struct ProposalView {
     /// only - nothing closes it but a decline or a withdraw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moot: Option<String>,
+    /// An open `restore_member` card: the persisted shares only its seat
+    /// holds whole (0 for every other card). Display only.
+    #[serde(default, skip_serializing_if = "u32_is_zero")]
+    pub sole_files: u32,
 }
 
 /// One chat channel as the engine enumerates it for the read contract

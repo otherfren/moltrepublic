@@ -1341,6 +1341,110 @@ fn a_v1_consent_chain_still_verifies() {
     verify_chain(&chain).expect("a v1 consent still counts");
 }
 
+/// dora's restore onto `NEW_NPK` with a v1 consent.
+fn restore_v1(b: &Builder) -> ChainChange {
+    ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "dora".to_string(),
+        identity_pk: b.pk("dora"),
+        nostr_pk: Some(NEW_NPK.to_string()),
+        relays: Vec::new(),
+        consent: Some(consent_for(b, "dora", NEW_NPK)),
+    }
+}
+
+const RANK_SEATS: [&str; 3] = ["petra", "walter", "dora"];
+
+/// A 2-of-3 chain on the v2 identity, the rank not yet enabled.
+fn unranked() -> Builder {
+    Builder::new_with_features(&RANK_SEATS, 2, &[molt_core::chain::BLOCK_V2_FEATURE], false)
+}
+
+/// The `set_features` vote that enables the rank, at the next height.
+fn enable_rank(b: &mut Builder, id: u64) {
+    b.commit_org(id, "set_features", molt_core::chain::RANK_FEATURE, &["petra", "walter"]);
+}
+
+/// Seal a cut over everything `b` holds; its blob, for a suffix walk.
+fn push_cut(b: &mut Builder) -> molt_core::CheckpointState {
+    let upto = b.blocks.last().expect("blocks").height;
+    let state = checkpoint_state(&b.blocks, upto).expect("state");
+    let cut = b.seal(upto + 1, ChainChange::Checkpoint { upto, state_hash: checkpoint_state_hash(&state) }, &RANK_SEATS);
+    b.push(cut);
+    state
+}
+
+/// The full walk's verdict, then the suffix walk's from each of `blobs`.
+fn verdicts(b: &Builder, blobs: &[molt_core::CheckpointState]) -> Vec<Result<(), String>> {
+    let mut out = vec![verify_chain(&b.blocks).map(|_| ())];
+    for blob in blobs {
+        let at = usize::try_from(blob.upto + 1).expect("small chain");
+        out.push(verify_suffix_chain(blob, &b.blocks[at..], &b.republic_id, None).map(|_| ()));
+    }
+    out
+}
+
+fn all_refuse_v1(v: &[Result<(), String>]) {
+    for r in v {
+        let err = r.as_ref().expect_err("a v1 consent at or above H");
+        assert_eq!(crate::chain::refusal_rule(err), "consent_v1", "{err}");
+    }
+}
+
+/// Gap 18 (Q8): H = e + 1. A v1 consent right after the enabling block is
+/// no voice.
+#[test]
+fn a_v1_consent_right_after_the_enabling_block_is_refused() {
+    let mut b = unranked();
+    b.commit_applied(1, &["petra", "walter"]);
+    enable_rank(&mut b, 2);
+    b.commit(restore_v1(&b), &["petra"]);
+    all_refuse_v1(&verdicts(&b, &[]));
+}
+
+/// A founding that ratifies the key: H = 1.
+#[test]
+fn a_founding_with_the_rank_refuses_a_v1_consent_at_once() {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let mut b = Builder::new_with_features(&RANK_SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    b.commit(restore_v1(&b), &["petra"]);
+    all_refuse_v1(&verdicts(&b, &[]));
+}
+
+/// Full and suffix walkers agree: anchored above the enabling block (the
+/// blob enables, the suffix places H at its anchor) and below it (the
+/// suffix folds the enabling block itself).
+#[test]
+fn full_and_suffix_walkers_refuse_the_same_v1_consent() {
+    let mut above = unranked();
+    above.commit_applied(1, &["petra", "walter"]);
+    enable_rank(&mut above, 2);
+    let blob = push_cut(&mut above);
+    above.commit(restore_v1(&above), &["petra"]);
+    all_refuse_v1(&verdicts(&above, &[blob]));
+
+    let mut below = unranked();
+    below.commit_applied(1, &["petra", "walter"]);
+    let blob = push_cut(&mut below);
+    enable_rank(&mut below, 3);
+    below.commit(restore_v1(&below), &["petra"]);
+    all_refuse_v1(&verdicts(&below, &[blob]));
+}
+
+/// Below H nothing changes, on either walk.
+#[test]
+fn a_v1_consent_below_the_rank_activation_still_counts() {
+    let mut b = unranked();
+    b.commit_applied(1, &["petra", "walter"]);
+    b.commit(restore_v1(&b), &["petra"]);
+    enable_rank(&mut b, 3);
+    let blob = push_cut(&mut b);
+    b.commit_applied(5, &["petra", "walter"]);
+    for r in verdicts(&b, &[blob]) {
+        r.expect("H lies above the v1 block");
+    }
+}
+
 /// The export walk applies the single-use rule from the membership blocks
 /// it ships.
 #[test]

@@ -1157,6 +1157,11 @@ lexicon! {
     os_effects_wait_for: "{n} effects wait for {c}", "{n} Aktionen warten auf {c}";
     os_effect_waits_for: "{n} effect waits for {c}", "{n} Aktion wartet auf {c}";
     os_release: "Release now", "Jetzt freigeben";
+    // the open cut's waiting line: {c} the seats, each with its reason
+    os_cut_waits_for: "Checkpoint waits for {c}", "Checkpoint wartet auf {c}";
+    os_cut_base_loading: "base loading", "Basis lädt";
+    os_cut_offline: "offline", "offline";
+    os_cut_this_seat: "this seat", "diesen Sitz";
     os_release_title: "Release waiting effects?", "Wartende Aktionen freigeben?";
     os_release_body: "They run now, at this seat's risk - a fork cannot undo them.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung macht sie nicht rückgängig.";
     pc_moot: "moot here - decline or withdraw", "hier gegenstandslos - ablehnen oder zurückziehen";
@@ -1214,6 +1219,10 @@ lexicon! {
     ou_empty_persistent: "No persistent uploads yet.", "Noch keine dauerhaften Uploads.";
     ou_note_persistent: "A vote pinned these shares: no expiry, listed for good - the bytes stay with the sharer. Unpersist restarts the clock.", "Eine Abstimmung hat diese Shares fixiert: kein Ablauf, dauerhaft gelistet - die Bytes bleiben beim Teilenden. Befristen startet die Frist neu.";
     ou_col_mirrors: "Mirrored by", "Gespiegelt von";
+    ou_only_on: "only on {s}", "nur auf {s}";
+    // a restore card: {n} persisted shares only seat {s} holds
+    pc_sole_files: "{n} persistent files only on {s}", "{n} dauerhafte Dateien nur auf {s}";
+    pc_sole_file: "{n} persistent file only on {s}", "{n} dauerhafte Datei nur auf {s}";
     ou_mirror_switch: "Mirror persistent files", "Dauerhafte Dateien spiegeln";
     ou_mirror_quota: "Quota (GB)", "Quota (GB)";
     ou_mirror_apply: "Apply", "Übernehmen";

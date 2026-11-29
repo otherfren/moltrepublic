@@ -474,7 +474,7 @@ impl State {
         true
     }
 
-    fn refuse_recover_request(&mut self, member: &str, sender_npub: &str, e: String, attempt: &str) {
+    pub(crate) fn refuse_recover_request(&mut self, member: &str, sender_npub: &str, e: String, attempt: &str) {
         self.session.notice = format!("recover-refused:{member}:{e}");
         self.emit_session(SessionScope::Full);
         tracing::warn!(%member, error = %e, "dropping an invalid recovery request");
