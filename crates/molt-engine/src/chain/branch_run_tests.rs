@@ -209,6 +209,30 @@ fn a_split_is_repaired_by_two_seats_and_the_third_rejoins() {
     assert!(!c2.branch_abandoned());
 }
 
+/// G1 coupling: a report on the dropped tail is capped to the chosen tip,
+/// so its seat counts as left by the choice until it shows up again.
+#[test]
+fn a_report_on_the_dropped_tail_leaves_its_seat_by_choice() {
+    super::branch::ARMED_HERE.with(|a| a.set(true));
+    let (mut x, _y, _, _, c) = seats();
+    x.commit_applied(202, &["a", "b"]);
+    let mut a = genesis_seat("a", &x, x.blocks.clone());
+    let mut b = genesis_seat("b", &x, x.blocks.clone());
+    let top = molt_core::HeightHash { height: 4, hash: hash(&x, 4) };
+    super::test_support::wire(&mut a, "b", 1, WorkspaceEvent::ChainRequest { from_height: 5, known: vec![top] });
+    assert_eq!(a.chain.peer_on_branch.get("b").map(|r| r.1), Some(4), "b reported x's head");
+    a.import_bundle(&bundle_of(&c)).expect("a holds y");
+    let (id, digest) = chosen(&mut a, 1, &hash(&x, 2));
+    b.import_bundle(&bundle_of(&a)).expect("b imports");
+    a.cmd_approve_branch(id, &digest, false).expect("a approves");
+    b.cmd_approve_branch(id, &digest, false).expect("b approves");
+    let sig = b.chain.branch.file.cards[&id].sigs["b"].clone();
+    a.receive_branch_sig(id, "b", &sig);
+    assert_eq!(a.chain.head.as_ref().map(|h| h.height), Some(3), "sealed on x's first block");
+    assert_eq!(a.chain.peer_on_branch.get("b").map(|r| r.1), Some(2), "capped to the chosen tip");
+    assert!(a.seat_left_by_choice("b"));
+}
+
 /// §2: the shared seat signs one choice per fork point - also across a
 /// crash between the record and the send.
 #[test]

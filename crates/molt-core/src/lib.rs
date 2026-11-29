@@ -9227,6 +9227,13 @@ pub struct ChainSync {
     /// A catch-up height every heard peer reported not holding (0 = none).
     #[serde(default)]
     pub catchup_unheld: u64,
+    /// The final height: no honest seat can displace a block at or below
+    /// it (`docs/chain/effect_gate_plan.md` §2).
+    #[serde(default)]
+    pub final_height: u64,
+    /// The seats whose report holds `final_height` back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_wait: Vec<MemberId>,
     /// Buffered blocks of another branch.
     #[serde(default)]
     pub fork_candidates: u32,
