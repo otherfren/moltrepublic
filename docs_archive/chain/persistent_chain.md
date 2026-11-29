@@ -321,6 +321,8 @@ state; a signature is only its expression at one head+1.
   `chain_catchup=requested` / `served` lines carry the first and last hash
   of their range. An identical line goes out once per key per minute, the
   next one carries `repeated=<n>`.
+- One frame, `ChainRequest`, in three forms told apart by `from_height` against the top sample t: the OPEN request (an open or a rejoin, also with a catch-up mark standing) asks from t; the beacon (every 300-360 s) from t+1; any other catch-up request from what it needs, but never from t (a heal retry or reorg ask that would asks from t-1); a head STATEMENT from t+2. A server holding a sample serves all three alike (from the highest held sample + 1); one holding none serves from `from_height`, which a new build reads as t+1 for the open and the statement (so an open at the anchor - 1 gets the suffix, not the blob) - an older build serves a statement from t+2, so that gap waits up to one beacon round, and an open request from t, which is a competitor at a held height (fork path) or a duplicate (dropped quietly).
+- Only the OPEN request is answered with a report, and only by a fresh, level server (requester's top at or below its head, nothing to serve): one statement at once, or when the 10 s answer window ends - never dropped, one answer covering every request owed; only a head report of this seat (a request or a statement) settles an owed answer, its own seal does not. Statements: a head moved by anything but this seat's own seal, once it stood still 2 s or at most 5 s after the move; and the answers. Neither on a locked-out seat. So F follows a block in seconds and a reopened seat regains it from its open (`docs/chain/effect_gate_plan.md` §2). An early statement never goes out while the chain is unsettled - a diverged live peer, a block buffered in `pending_blocks` (a dead branch's included), an open `catchup_from` (a tip swap during the open's catch-up); those fall back to the beacon.
 - A request at or beyond the server's head gets no answer on the wire
   (`chain_catchup=not_served`, debug). The asker retires an open catch-up
   above its head once every heard peer has reported its own head below
@@ -355,6 +357,10 @@ returns to the vote like an applied card: the card it sealed reopens with
 the block's change, consent included (a consent binds neither height nor
 `prev`; a v2 one is re-judged at the new height), and the seat's stance
 re-signs. The coordinator's MLS re-key already ran and is not repeated.
+`seat still active` does not hold it (C.10): a seat that sealed this
+exact card (`sealed_restores`, persisted until a cut) and recorded its
+re-key merging for that anchor hears the restored device; only a fork
+holds it. The seat itself passes only holding the restored anchor's key.
 Known gap: if the reopened card then fails - declined, withdrawn, or its
 v2 consent's window passed - the new device stays in the MLS group while
 the chain keeps the old transport anchor, and nothing signals "re-key

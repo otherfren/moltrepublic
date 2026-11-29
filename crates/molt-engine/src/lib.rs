@@ -39,6 +39,7 @@ mod compaction;
 mod chat;
 mod configstore;
 mod events;
+mod effects;
 mod files_state;
 mod founding;
 mod image_fit;
@@ -928,6 +929,16 @@ pub(crate) struct RelayProbe {
     pub(crate) withdrawn: bool,
 }
 
+/// C.10: the re-keys a seat's applied restores still owe here. A merge
+/// names no restore, so it proves an anchor only when it settles the last
+/// owed re-key, of a single anchor, with no token or older flag since.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct OwedRekeys {
+    pub(crate) count: u32,
+    pub(crate) anchors: std::collections::BTreeSet<String>,
+    pub(crate) tainted: bool,
+}
+
 /// This seat's live Nostr transport material for the open workspace.
 ///
 /// It exists because the sealed `transport.state` was being read at open and
@@ -1372,6 +1383,14 @@ pub(crate) struct ChainProjection {
     pub(crate) heal_next_at: u64,
     pub(crate) heal_backoff: u64,
     pub(crate) beacon_at: u64,
+    /// The head (height, link hash) this seat last stated in a frame, and
+    /// since when a newer one waits to be reported (0 = none).
+    pub(crate) stated_head: Option<(u64, String)>,
+    pub(crate) head_report_since: u64,
+    /// When this seat last answered an open's request, and when an owed
+    /// answer goes out (0 = none).
+    pub(crate) answered_last: u64,
+    pub(crate) answer_due: u64,
     /// S4a: the next anchor re-push check.
     pub(crate) repush_check_at: u64,
     /// S5: per proposal, the height it became sealable at here and when;
@@ -1406,8 +1425,9 @@ pub(crate) struct ChainProjection {
     /// The `(cut id, reason)` this seat already told its proposer.
     pub(crate) cut_refused_sent: std::collections::BTreeSet<(u64, String)>,
     /// The restore cards a sealed `Restored` block closed by its own
-    /// change, newest last: a displaced block reopens exactly these.
-    /// Runtime only; bounded.
+    /// change, newest last: a displaced block reopens exactly these, and
+    /// one listed re-keyed already (C.10). Persisted, pruned at a cut;
+    /// bounded.
     pub(crate) sealed_restores: std::collections::VecDeque<(u64, molt_core::ChainChange)>,
     /// Test-only: every seat announced the v2 capability (or not).
     #[cfg(test)]
@@ -1518,6 +1538,15 @@ pub(crate) struct RecoveryState {
     pub(crate) rekey_ahead_for: std::collections::BTreeMap<(String, String), bool>,
     /// Seats whose newest block a hedged re-key matched. Persisted.
     pub(crate) rekey_provisional: std::collections::BTreeSet<String>,
+    /// `(seat, anchor)` of the restores whose re-key merged here, oldest
+    /// first (C.10). Persisted.
+    pub(crate) rekeyed_anchors: std::collections::VecDeque<(String, String)>,
+    /// Seat -> the re-keys its applied restores still owe here (C.10).
+    /// Persisted.
+    pub(crate) owed: std::collections::BTreeMap<String, OwedRekeys>,
+    /// Seat -> what its last merged re-key changed, and whether the ratchet
+    /// that merged it is queued to disk (C.10). Persisted once it is.
+    pub(crate) merge_steps: std::collections::BTreeMap<String, Vec<(molt_core::DumpedMergeStep, bool)>>,
     /// Gap 22: the Welcome time of the restore being materialized.
     pub(crate) welcomed_at: Option<u64>,
     /// Seat -> the anchor of the `Restored` block this coordinator could not
@@ -2185,6 +2214,9 @@ impl State {
                 rekey_ahead: std::collections::BTreeSet::new(),
                 rekey_ahead_for: std::collections::BTreeMap::new(),
                 rekey_provisional: std::collections::BTreeSet::new(),
+                rekeyed_anchors: std::collections::VecDeque::new(),
+                owed: std::collections::BTreeMap::new(),
+                merge_steps: std::collections::BTreeMap::new(),
                 interrupted: std::collections::BTreeMap::new(),
                 swept: HashMap::new(),
                 withdrawn: std::collections::VecDeque::new(),
@@ -2946,6 +2978,7 @@ impl State {
             Command::VaultReseal { secret_id } => self.cmd_vault_reseal(secret_id),
             Command::VaultGrant { secret_id, reader } => self.cmd_vault_grant(secret_id, reader),
             Command::VaultRead { secret_id } => self.cmd_vault_read(secret_id),
+            Command::ReleaseEffects => self.cmd_release_effects(),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
@@ -3243,6 +3276,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::VaultReseal { .. }
                 | Command::VaultGrant { .. }
                 | Command::VaultRead { .. }
+                | Command::ReleaseEffects
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

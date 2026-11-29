@@ -1092,6 +1092,7 @@ impl State {
         let me = self.member();
         let env = self.make_env(me, WorkspaceEvent::Committed(block.clone()));
         self.record(env);
+        self.note_head_stated();
         self.rebase_pending_approvals();
         // an accepted VOTE posts its summary into its discussion (story
         // 2026-08-09) — minted exactly once, by the sealer (a passively
@@ -1283,6 +1284,7 @@ impl State {
             ChainChange::Membership {
                 op: MembershipOp::Restored,
                 member,
+                nostr_pk,
                 ..
             } => {
                 // the approval surface (recovery approval design, 2026-08-08):
@@ -1292,9 +1294,11 @@ impl State {
                 // pattern (the committer also cleans by id upstream).
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
-                self.note_restored_block(member);
+                self.note_restored_block(member, nostr_pk.clone());
                 // guard (i): an owed Welcome for another device is moot now
                 self.drop_superseded_welcomes();
+                // the record and the seat's flag reach the disk together
+                self.snapshot_to_disk();
                 // item 7: a device without Strict Order Mode is not welcomed
                 // into a republic that runs it
                 let unwelcomed = self.coordinates_restore(member, &block.change)
@@ -1363,6 +1367,15 @@ impl State {
                         }
                         self.set_checkpoint_blob(Some(blob));
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
+                        // only a returned (open) card's record outlives a cut
+                        let open: Vec<u64> = self
+                            .chain
+                            .sealed_restores
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .filter(|id| self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed))
+                            .collect();
+                        self.chain.sealed_restores.retain(|(id, _)| open.contains(id));
                         self.apply_chain_to_state();
                         // A4: the cut re-based every open patch; it killed none
                         self.mark_open_wiki_patches_rebased();
@@ -1389,10 +1402,11 @@ impl State {
     /// record that describes exactly this change to `Applied` and drop the
     /// matching vote bookkeeping. Content-matched (a Membership block carries
     /// no proposal id), so the sealer, every passive applier and a catch-up
-    /// all settle identically.
-    pub(super) fn settle_membership_records(&mut self, sealed: &ChainChange) {
+    /// all settle identically. `true`: a record joined `sealed_restores`;
+    /// the caller snapshots once its own bookkeeping is done.
+    pub(super) fn settle_membership_records(&mut self, sealed: &ChainChange) -> bool {
         let ChainChange::Membership { op, member, .. } = sealed else {
-            return;
+            return false;
         };
         // R10: a new device behind a seat: everyone declares again for it
         self.mirror_audience_changed();
@@ -1402,12 +1416,17 @@ impl State {
             .filter(|(_, p)| p.state == ProposalState::Proposed && is_membership_card(p, *op, member))
             .map(|(id, _)| *id)
             .collect();
-        for id in ids.iter().filter(|id| self.chain.proposal_changes.get(*id) == Some(sealed)) {
-            self.chain.sealed_restores.push_back((*id, sealed.clone()));
+        let before = self.chain.sealed_restores.len();
+        let restored = *op == MembershipOp::Restored;
+        for id in ids.iter().filter(|id| restored && self.chain.proposal_changes.get(*id) == Some(sealed)) {
+            if !self.chain.sealed_restores.iter().any(|(i, c)| i == id && c == sealed) {
+                self.chain.sealed_restores.push_back((*id, sealed.clone()));
+            }
         }
         while self.chain.sealed_restores.len() > SEALED_RESTORES_KEPT {
             self.chain.sealed_restores.pop_front();
         }
+        let recorded = self.chain.sealed_restores.len() != before;
         for id in ids {
             if let Some(p) = self.proposals.get_mut(&id) {
                 p.settle_applied();
@@ -1418,6 +1437,7 @@ impl State {
             });
         }
         self.forget_votes_for(sealed);
+        recorded
     }
 
     /// Re-sign this node's standing approvals at the new head+1: an approval

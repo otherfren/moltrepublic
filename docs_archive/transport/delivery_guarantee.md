@@ -826,10 +826,14 @@ trusted: every later restore of that seat reaches it as a merge.
   (`append_rekey_blocking`, `TransportState::rekey_welcomes`). A reopen
   re-sends it, commit first, on the group's relays plus the restore
   card's, but only after its first catch-up: n-m peers other than the
-  restored seat reported their head since the open, none is ahead and
+  restored seat reported their head since the open, on this seat's
+  branch (a block it holds; a report off it may hide a later restore
+  sealed there), none is ahead and
   nothing is pending (`release_owed_welcomes`, on the beat). A later
   restore this seat did not sign has a signer among any n-m of them. With
-  fewer peers heard it waits; nothing gives up. The record ends when a
+  fewer peers heard it waits; nothing gives up. Level peers answer the
+  open's catch-up request with their head report (`persistent_chain.md`
+  §7.2), so with them online the wait is seconds, not a beacon round. The record ends when a
   relay took the Welcome - one of the card's dialable relays when the
   card names any (`NetWelcomeDelivered`; after a group relay's OK the
   re-sends go to the card's relays only) - or when a frame from the
@@ -845,7 +849,7 @@ trusted: every later restore of that seat reaches it as a merge.
   record without `from` holds instead of ending. A held record does not
   mute the old link's device (it hears `link outdated` again). Displaced
   with its own card gone from the vote too, the restore died: the record
-  ends once n-m peers reported their head since the hold began (a
+  ends once n-m peers reported their head on this branch since the hold began (a
   catch-up may still bring the card back right after a displacement).
   An older build drops the record on rewrite and only loses the re-send.
   A delivery restart that overtakes a queued delivery report sends one

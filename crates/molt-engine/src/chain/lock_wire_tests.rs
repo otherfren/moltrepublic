@@ -1895,6 +1895,31 @@ fn a_restored_seats_acceptance_never_counts_for_its_restore() {
     assert!(!counted, "walter is no voice for his own restore");
 }
 
+/// C.10 under the lock: a restore that sealed here and returned (its
+/// re-key merged) is a subject and passes the gate while its device is heard.
+#[test]
+fn a_returned_restore_passes_the_lock_while_its_device_is_heard() {
+    let b = Builder::new(&SEATS, 2);
+    let mut x = seat("dora", &b);
+    x.seat_active.store(0, std::sync::atomic::Ordering::SeqCst);
+    let rid = b.republic_id.clone();
+    let kp_hex = kp_hex_for(&b, "walter");
+    let proof = crate::make_seat_proof(b.key("walter"), "ticket", &kp_hex, &rid, "", &[]);
+    let consent = consent_v2_for(&b, "walter", "", &[], 0, &"cc".repeat(32));
+    let id = x
+        .verify_and_propose_restore("walter", &b.pk("walter"), &kp_hex, "ticket", &proof, "", &[], &consent, "")
+        .expect("proposed");
+    let change = x.chain.proposal_changes.get(&id).cloned().expect("the restore");
+    x.seat_active.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    let now = x.presence_now();
+    x.recovery.frame_heard.insert("walter".into(), now);
+    assert!(x.lock_gate(id, &change, 1, false).is_some(), "never sealed here: held");
+    x.chain.sealed_restores.push_back((id, change.clone()));
+    crate::chain::membership_tests::note_rekeyed(&mut x, &change);
+    assert!(x.lock_subjects().seats().contains("walter"), "a subject");
+    assert_eq!(x.lock_gate(id, &change, 1, false), None, "not held");
+}
+
 fn evidence_of(b: &Builder, member: &str, change: &ChainChange) -> molt_core::chain::LockEvidence {
     molt_core::chain::LockEvidence { member: member.into(), sig: identity_sign(b.key(member), &approval_bytes(&b.republic_id, 1, change)) }
 }

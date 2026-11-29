@@ -316,7 +316,9 @@ impl State {
             tokio::spawn(async move { group.handle.shutdown().await });
             let snap = self.ratchet_snapshot(&mls);
             if let (Some(active), Some(snap)) = (self.active.as_ref(), snap) {
-                let _ = active.handle.merge_mls_async(snap);
+                if active.handle.merge_mls_async(snap) {
+                    self.ratchet_queued();
+                }
             }
             self.group_mls_parked = Some(mls);
         }

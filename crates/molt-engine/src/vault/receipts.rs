@@ -267,6 +267,7 @@ pub(crate) fn tick(st: &mut crate::State, now: u64) {
         return;
     }
     sweep(st);
+    super::grant::sweep(st, now);
     let anchor = st.chain.checkpoint_blob.as_ref().map(|b| b.upto);
     if anchor.is_some() && anchor != st.vault_rx.pruned_at && prune_at_cut(st) {
         st.vault_rx.pruned_at = anchor;
@@ -349,6 +350,7 @@ pub(crate) fn prune_at_cut(st: &mut crate::State) -> bool {
     if before != lens(&rx.status) {
         persist(st);
     }
+    super::grant::prune_answers(st);
     true
 }
 

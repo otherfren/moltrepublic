@@ -607,8 +607,46 @@ impl State {
         self.chat.get_mut(pos)
     }
 
+    /// The recovery books as the disk may hold them: a merge whose ratchet
+    /// is not queued yet is inverted, so no proof lands ahead of it (C.10).
+    #[allow(clippy::type_complexity)]
+    fn durable_recovery_books(
+        &self,
+    ) -> (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeMap<(String, String), bool>,
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeMap<String, crate::OwedRekeys>,
+        std::collections::VecDeque<(String, String)>,
+    ) {
+        let r = &self.recovery;
+        let mut b = (
+            r.unfinished.clone(),
+            r.rekey_ahead.clone(),
+            r.rekey_ahead_for.clone(),
+            r.rekey_provisional.clone(),
+            r.owed.clone(),
+            r.rekeyed_anchors.clone(),
+        );
+        let mut view = crate::net::recovery::SeatBooks {
+            unfinished: &mut b.0,
+            ahead: &mut b.1,
+            ahead_for: &mut b.2,
+            provisional: &mut b.3,
+            owed: &mut b.4,
+            proofs: &mut b.5,
+        };
+        // newest first: each step inverts onto what came after it
+        for (step, _) in r.merge_steps.values().flat_map(|s| s.iter().rev()).filter(|(_, durable)| !durable) {
+            view.invert(step);
+        }
+        b
+    }
+
     /// Serialize the actor's workspace state — the snapshot payload.
     pub(crate) fn dump(&self) -> EngineStateDump {
+        let books = self.durable_recovery_books();
         let replica = self.replica.clone().unwrap_or_default();
         EngineStateDump {
             name: replica.name,
@@ -676,10 +714,10 @@ impl State {
                 v
             },
             minted_tickets: self.recovery.attempts.minted.iter().cloned().collect(),
-            restore_unfinished: self.recovery.unfinished.iter().cloned().collect(),
-            rekey_ahead: self.recovery.rekey_ahead.iter().cloned().collect(),
-            rekey_ahead_for: self.recovery.rekey_ahead_for.iter().map(|((m, a), h)| (m.clone(), a.clone(), *h)).collect(),
-            rekey_provisional: self.recovery.rekey_provisional.iter().cloned().collect(),
+            restore_unfinished: books.0.iter().cloned().collect(),
+            rekey_ahead: books.1.iter().cloned().collect(),
+            rekey_ahead_for: books.2.iter().map(|((m, a), h)| (m.clone(), a.clone(), *h)).collect(),
+            rekey_provisional: books.3.iter().cloned().collect(),
             restore_interrupted: self.recovery.interrupted.iter().map(|(m, a)| (m.clone(), a.clone())).collect(),
             seal_first_seats: {
                 let mut v: Vec<(String, String)> = self.recovery.seal_first_seats.iter().cloned().collect();
@@ -694,6 +732,14 @@ impl State {
                 v.sort();
                 v
             },
+            sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
+            rekeyed_anchors: books.5.iter().cloned().collect(),
+            restore_owed: books
+                .4
+                .iter()
+                .map(|(m, o)| (m.clone(), o.count, o.anchors.iter().cloned().collect(), o.tainted))
+                .collect(),
+            merge_steps: self.recovery.merge_steps.values().flatten().filter(|(_, d)| *d).map(|(s, _)| s.clone()).collect(),
         }
     }
 
@@ -838,9 +884,28 @@ impl State {
         self.recovery.rekey_ahead.extend(dump.rekey_ahead.iter().cloned());
         self.recovery.rekey_ahead_for.extend(dump.rekey_ahead_for.iter().map(|(m, a, h)| ((m.clone(), a.clone()), *h)));
         self.recovery.rekey_provisional.extend(dump.rekey_provisional.iter().cloned());
+        self.recovery.rekeyed_anchors.extend(dump.rekeyed_anchors.iter().cloned());
+        for (m, count, anchors, tainted) in &dump.restore_owed {
+            let anchors = anchors.iter().cloned().collect();
+            self.recovery.owed.insert(m.clone(), crate::OwedRekeys { count: *count, anchors, tainted: *tainted });
+        }
+        for s in &dump.merge_steps {
+            self.recovery.merge_steps.insert(s.member.clone(), vec![(s.clone(), true)]);
+        }
+        let flagged: Vec<String> = self.recovery.unfinished.iter().cloned().collect();
+        for m in flagged {
+            self.taint_unowned_flag(&m);
+        }
         self.recovery.interrupted.extend(dump.restore_interrupted.iter().cloned());
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
+        }
+        self.chain.sealed_restores.extend(dump.sealed_restores.iter().cloned());
+        // C.10: a returned card's change is re-served by nobody
+        for (id, change) in &dump.sealed_restores {
+            if self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed) {
+                self.chain.proposal_changes.insert(*id, change.clone());
+            }
         }
         for (id, by, ts) in dump.parked_withdrawals.iter().take(crate::proposals::PARKED_DECLINE_IDS_MAX) {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
@@ -1057,6 +1122,10 @@ impl State {
         self.chain.heal_next_at = 0;
         self.chain.heal_backoff = 0;
         self.chain.beacon_at = 0;
+        self.chain.stated_head = None;
+        self.chain.head_report_since = 0;
+        self.chain.answered_last = 0;
+        self.chain.answer_due = 0;
         self.recovery.repushes.clear();
         self.recovery.seal_first_seats.clear();
         self.recovery.opened_at = 0;
@@ -1075,6 +1144,9 @@ impl State {
         self.recovery.rekey_ahead.clear();
         self.recovery.rekey_ahead_for.clear();
         self.recovery.rekey_provisional.clear();
+        self.recovery.rekeyed_anchors.clear();
+        self.recovery.owed.clear();
+        self.recovery.merge_steps.clear();
         self.recovery.interrupted.clear();
         self.recovery.swept.clear();
         self.recovery.withdrawn.clear();

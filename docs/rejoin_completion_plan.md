@@ -315,19 +315,60 @@ Tests:
 **C.10 A displaced restore is proposed again (Q11 and Q12, decided
 2026-11-28).** The re-key into the group keeps running before the
 `Restored` block is final. When a fork displaces that block:
-- the displaced `Restored` returns as an open card by the standing rule
-  for displaced cards (`return_displaced_card`), and the device is named
-  in `status` as waiting for it (C.3's flag);
-- the survivors' standing approvals apply, and the restored device, which
-  is in the group, signs its consent again at the new height;
+- the displaced `Restored` returns as an open card
+  (`return_displaced_restore`) with the block's change, consent included;
+  a consent binds neither height nor `prev`, a v2 one is re-judged at the
+  new height, so the device signs nothing again;
+- the survivors' standing approvals apply;
 - the sealer seals it like any m-1-plus-consent restore; no new link.
-Tests, red first, in the field's shape: a `Restored` block and an
-ordinary card at one height, the card takes the tip; the restore is then
-proposed again, consented and sealed within the usual bounds, the device
-is anchored again, and a cut can seal afterwards. Whatever kept the
-field's restore from being re-sealed (the consent's re-sign, a
-`restore_gate` refusal, a card that did not return) is found on the way
-and pinned by a red test.
+Cause of the field case (found 2026-11-28): `restore_gate` held the
+returned card with `seat still active`, counting the frames of the very
+device the restore had put in the group. Built: a seat that sealed this
+exact card (`sealed_restores`: id and change, persisted, pruned at a cut
+to the cards still open) and whose re-key merged here is held only by
+`chain diverged`; the same gate runs under Strict Order Mode. The re-key
+counts only as positive evidence, never the flag's absence. A merge does
+not say which restore it re-keyed, so each seat keeps the re-keys its
+applied restores still owe (a re-seal of the same anchor owes no second
+one), their anchors since the last settle, and a taint: a re-key token
+consumed by a block, or a flag from a store older than this record,
+taints the seat. A merge proves `(seat, anchor)` only when it settles the
+last owed re-key, with a single anchor, untainted; settling clears both. A
+displaced restore never re-keyed keeps the seat owed, so held while
+heard, until the seat's own restore or a workspace reset. All of it is
+persisted. A seat judging its own
+restore passes only holding the restored anchor's key. A restart
+re-registers the open card's change from that record.
+A re-key that merged and then lost the MLS contest is rewound with it:
+the group state names the seats whose taken re-key a rewind rolled back
+(`take_rewound`, committer and bystander alike; one not taken yet just
+leaves the re-keyed list), handled before the same drain's merges, and
+the engine undoes exactly what that merge changed: the proof withdrawn,
+the re-key owed again with its anchor, the flag raised, its token
+withdrawn, and a block that consumed that token owed its re-key; what
+happened since stays. The seat is held while heard until the re-issued
+re-key merges. A merge reaches the disk only behind the ratchet that
+merged it (one ordered writer): until that ratchet is queued, the dump
+writes the seat with every such merge inverted (a list per seat; the
+inverse steps commute), so a hard kill reopens unproven and the
+re-delivered commit proves it again or loses its contest. A merge while
+an open card of the seat names an anchor not owed here taints the seat:
+that re-key may be the card's. Open: C.3's status flag for a card that
+then fails. Residuals:
+- a later restore's re-key that merges before its block, on a survivor
+  that never registered that card, still settles an older owed restore;
+  closed properly only by binding the KeyPackage into the change (a
+  layout bump, a later version).
+- a crash between the ratchet write and the engine snapshot loses the
+  proof; it errs toward holding, and on the coordinator the returned
+  restore then seals only once the device goes quiet.
+- the loopback mesh persist paths (`net/delivery.rs` debounced persist,
+  `net/mod.rs` close) do not call `ratchet_queued()`: test transport only. Pinned: `tests/displaced_restore.rs` (the device online,
+offline, the coordinator restarted; `restore_unfinished` clear and a cut
+sealing afterwards), the unit tests in `chain/membership_tests.rs`, and
+`a_returned_restore_passes_the_lock_while_its_device_is_heard`. The
+tests run without the `height-rank` key: with it a `Restored` outranks
+the card at one height.
 
 **C.8 The evidence exchange (decided 2026-11-27, after field feedback).**
 Seats exchange the evidence of a second branch themselves, without a
@@ -540,8 +581,8 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 |---|---|---|---|---|
 | 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1 built and reviewed (merge after fixes), fix round done, not merged |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; open with the owner: the activation height, the charter of new foundings |
-| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; cause found: the restore gate holds the returned card while the restored device is heard |
-| 4 | N3: an old device stops on its own seat's restore | §C2 | - | built, not reviewed, not merged |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), seventh fix round done (F3 closed on C.1, the merge behind its ratchet), not merged; cause: the restore gate held the returned card while the restored device was heard |
+| 4 | N3: an old device stops on its own seat's restore | §C2 | - | built and reviewed (merge after fixes), fix round done, not merged |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |
 

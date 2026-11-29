@@ -569,8 +569,12 @@ impl State {
             .filter(|b| matches!(b.change, ChainChange::Membership { .. }))
             .map(|b| b.change.clone())
             .collect();
+        let mut recorded = false;
         for change in membership {
-            self.settle_membership_records(&change);
+            recorded |= self.settle_membership_records(&change);
+        }
+        if recorded {
+            self.snapshot_to_disk();
         }
     }
 

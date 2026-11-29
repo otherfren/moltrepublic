@@ -646,3 +646,29 @@ fn a_suffix_holder_refuses_a_vault_block_before_enabling() {
     assert_eq!(st.chain.blocks.len(), len + 2, "adopted after the enabling block");
     assert!(st.is_vault_republic());
 }
+
+/// Effect gate E-V: a workspace written before the gate opens base-pending;
+/// the grants in the base count as answered once it lands, never re-sent.
+#[test]
+fn a_pre_gate_open_counts_the_late_base_grants_as_answered() {
+    let rt = runtime();
+    let _g = rt.enter();
+    let mut b = Builder::vault();
+    let (x, xf) = deposit(&b, "a", "a", "x", "one");
+    b.commit(applied(10, op(&x)), &["a", "b"]);
+    let sid = secret_id(&b.republic_id, &x);
+    b.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    let mut holder = seat("a", &b);
+    hold(&mut holder, &b, &x, &xf);
+    seal_cut(&mut holder, &b, false);
+
+    let mut c = seat_on("c", &b, holder.chain.checkpoint_blob.clone(), holder.chain.blocks.clone());
+    assert!(c.vault_base_pending());
+    c.vault_load_grants(&molt_core::TransportState::default());
+    c.cmd_net_vault_base_fetched(base_bytes(&holder)).expect("ack");
+    assert!(!c.vault_base_pending());
+    crate::vault::grant::sweep(&mut c, crate::now_secs());
+    let gid = molt_core::vault::grant_id(&sid, "d", 12);
+    assert!(c.vault_grants.answered.contains(&gid), "the base grant counts as answered");
+    assert!(!c.vault_grants.sent.iter().any(|f| matches!(f, molt_net::vault_frames::VaultFrame::Resp(_))));
+}
