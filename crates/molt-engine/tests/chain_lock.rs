@@ -170,6 +170,38 @@ async fn lock_on(seats: &[&WalletHandle], on: bool) {
     }
 }
 
+/// Wait until each seat has heard every seat (its sealing line is whole).
+async fn every_seat_heard(seats: &[&WalletHandle]) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    for w in seats {
+        loop {
+            let s = read_session(w).await;
+            let ws = s.workspaces.iter().find(|x| x.id == s.active_workspace).expect("the active workspace");
+            if ws.members.len() == seats.len() && ws.members.iter().all(|m| m.last_seen != molt_core::MemberInfo::NEVER) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "a seat was never heard: {:?}", ws.members);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// Wait until every seat sees `leader`'s ballot at its head+1.
+async fn leads_next(seats: &[&WalletHandle], leader: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let suffix = format!(":{leader}");
+    for w in seats {
+        loop {
+            let ballot = status(w).await.chain_sync.lock_ballot;
+            if ballot.ends_with(&suffix) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{leader} never led the next slot: {ballot:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
 /// Propose `pages` per seat, approve everything, until every seat holds
 /// `want` applied blocks on one head. Returns the summed fork decisions.
 async fn burst(seats: &[&WalletHandle], names: &[&str], tag: &str, pages: usize, want: usize, secs: u64) -> u64 {
@@ -252,6 +284,16 @@ async fn a_stopped_leader_is_completed_with_the_same_change() {
     for w in [&mara, &walter, &dora] {
         w.__lock_timing(15, 3);
     }
+    // a seat that ticked before any sighting led its own line at height 1
+    // (§5); dora is the default leader only of a slot opened once every
+    // seat is heard
+    let all = [&mara, &walter, &dora];
+    every_seat_heard(&all).await;
+    mara.execute(Command::Propose { surface: molt_core::Surface::Memory, payload: add_page(&format!("{}.md", "zero"), "zero") })
+        .await
+        .expect("proposes");
+    converge(&all, 1, 180).await;
+    leads_next(&all, "dora").await;
     dora.__lock_stop_after_accept();
     let Reply::Proposed { id, .. } = mara
         .execute(Command::Propose { surface: molt_core::Surface::Memory, payload: add_page(&format!("{}.md", "one"), "one") })
@@ -270,12 +312,12 @@ async fn a_stopped_leader_is_completed_with_the_same_change() {
     let mut sealed = None;
     while sealed.is_none() {
         let c = chain(&walter).await;
-        sealed = c.iter().find(|(_, pid, _)| *pid != 0).map(|(h, pid, _)| (*h, *pid));
+        sealed = c.iter().find(|(h, _, _)| *h == 2).map(|(h, pid, _)| (*h, *pid));
         assert!(tokio::time::Instant::now() < deadline, "the slot never sealed without its leader");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert_eq!(sealed, Some((1, id.0)), "the same change at the same height");
-    let forks = converge(&[&mara, &walter], 1, 60).await;
+    assert_eq!(sealed, Some((2, id.0)), "the same change at the same height");
+    let forks = converge(&[&mara, &walter], 2, 60).await;
     assert_eq!(forks, 0);
 }
 

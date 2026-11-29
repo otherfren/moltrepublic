@@ -588,9 +588,15 @@ Not in it:
   5b/5c strings, C.5 with 11, 16, the lag guard, the field runs over Tor.
   A rejoiner that dies before its Welcome still needs a new link (21).
 
-Seen in the gates and not fixed: `chain_lock::a_stopped_leader_is_completed_with_the_same_change`
-failed three times in loaded batches on two lanes and passed 5 of 5 on
-master; the mode is dark.
+`chain_lock::a_stopped_leader_is_completed_with_the_same_change`
+(fixed 2026-11-29, the test's assumption): a seat whose lock ticked
+before any sighting led its own line at height 1 (design §5, "lowest
+seat seen"); walter's `1:walter` outranked dora's `1:dora` and sealed
+the card, so dora never sent the `Accept` the test waited on (3 of 20
+loaded runs). The test now waits until every seat is heard and dora
+leads the slot after a first block;
+`ballots_opened_before_any_sighting_leave_one_leader` pins the engine
+side (one ballot holds the slot, the default leader takes it back).
 
 ## D4. v0.1.5: route 3 (owner decision 2026-11-28)
 
