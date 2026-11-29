@@ -15,7 +15,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{adopt_relay, read_session, wait_for};
+use common::{adopt_relay, read_session, relay, wait_for};
 use molt_core::{ChainBlockView, Command, Reply, Surface};
 use molt_engine::WalletHandle;
 
@@ -190,8 +190,7 @@ async fn field_shape(shape: Shape, secs: u64) -> bool {
 /// survivors within `secs`. `None`: no card sorted below the restore.
 async fn displaced_restore(shape: Shape, secs: u64) -> Option<bool> {
     trace();
-    let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b, c, phrase) = found_three(tmp.path(), &url).await;
 

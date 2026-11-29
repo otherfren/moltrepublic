@@ -369,15 +369,14 @@ async fn an_envelope_chained_to_an_accepted_prev_crosses_a_log_flood_without_a_r
     for seq in first + 1..second {
         log.push(foreign(seq));
     }
-    log.push(own_chat(second, first, "zwei"));
 
     let sink = CaptureSink::default();
     let store = MemStateStore::new();
-    let (_wake, wake_rx) = watch::channel(0u64);
+    let (wake, wake_rx) = watch::channel(0u64);
     let _member_sup = supervisor::spawn(
         hub.clone(),
         NetConfig::fast("member-b".to_string(), vec![link.clone()], 21),
-        log,
+        log.clone(),
         store.clone(),
         sink.clone(),
         wake_rx,
@@ -393,6 +392,10 @@ async fn an_envelope_chained_to_an_accepted_prev_crosses_a_log_flood_without_a_r
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // only now: the loopback hub delivers each block from its own task, so
+    // two sent together may arrive swapped and `zwei` would seed first contact
+    log.push(own_chat(second, first, "zwei"));
+    wake.send_modify(|n| *n += 1);
 
     // the flooded envelope: accepted, the sheet's high rises, the sender's
     // floor moves past the whole flood
