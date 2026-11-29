@@ -3,7 +3,10 @@
 **Status: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
 decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the chain route
 is decided (2026-11-28): route 3 including the effect gate, for v0.1.5
-(§D4).** Inventory taken on tag v0.1.3 (`3ad6790d`);
+(§D4). v0.1.5 as of 2026-11-29: G1-G7, C.1 stage 1, C.10, the rank rule
+and the prompt head report MERGED; N3 MERGED; C.3 a
+design draft awaiting owner decisions; the field run and the release
+open.** Inventory taken on tag v0.1.3 (`3ad6790d`);
 re-baselined 2026-11-27 on master `4e4256a1`, after the user decided
 every question in §F. Fork prevention is REJECTED and not part of this
 release: forks below the threshold stay possible, are healed and made
@@ -597,15 +600,17 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 
 | # | lane | source | after | state |
 |---|---|---|---|---|
-| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1 built and reviewed (merge after fixes), fix round done, not merged |
-| 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; open with the owner: the activation height, the charter of new foundings |
-| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), seventh fix round done (F3 closed on C.1, the merge behind its ratchet), not merged; cause: the restore gate held the returned card while the restored device was heard |
-| 4 | N3: an old device stops on its own seat's restore | §C2 | - | built and reviewed (merge after fixes), fix round done, not merged |
-| 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
+| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1-G7 MERGED (`9201e0c0`, `3ae2ecdf`, `15d5435c`, `dd97b269`, `93d97f6f`, `fdadc8ba`, `4c2569de`); the post-review fix round open |
+| 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | MERGED (`85f72523`); open with the owner: the activation height, the charter of new foundings |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | MERGED (`03048f3d`); cause: the restore gate held the returned card while the restored device was heard |
+| 4 | N3: an old device stops on its own seat's restore | §C2 | - | MERGED (`f704a6fa`) |
+| 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | design draft on a side branch, awaiting owner decisions |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |
+| 7 | C.1 stage 1 with the winner echo; the prompt head report | `docs/transport/rekey_binding_plan.md` | - | MERGED (`f157c2b7`; head report `d1b6a6e9`) |
+| 8 | release v0.1.5 | - | 1-7 | open |
 
 C.1 (decided 2026-11-28): stage 1 of `docs/transport/rekey_binding_plan.md`
-only, with the winner echo (lane 7, first build open, not committed, not reviewed); the shelf lane is given up
+only, with the winner echo (lane 7, merged); the shelf lane is given up
 (`docs/transport/pending_rekey_review_4.md`), stage 2 is not built. The branch choice stays
 dark; 5f is closed by lane 2.
 

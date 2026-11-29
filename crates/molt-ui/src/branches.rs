@@ -121,6 +121,7 @@ pub(crate) fn reason_de(t: &str) -> String {
         "not available in this build" => "in diesem Build nicht verfügbar",
         "no chain yet" => "noch keine Kette",
         "branch abandoned" => "Zweig aufgegeben",
+        "a fork is open" => "eine Gabelung ist offen",
         "no second branch" => "kein zweiter Zweig",
         "below a cut" => "unter einem Schnitt",
         "amnesiac: this device was restored above the fork point" => {

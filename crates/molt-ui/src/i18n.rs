@@ -140,7 +140,7 @@ fn strict_order_de(t: &str) -> &str {
 
 /// A refusal reason in German: Strict Order Mode, or a feature gate
 /// (`block-v2`, `height-rank`), naming the seat that holds it back.
-fn refusal_de(t: &str) -> String {
+pub(crate) fn refusal_de(t: &str) -> String {
     match t {
         "a seat runs an older build" => return "ein Sitz läuft mit einer älteren Version".to_string(),
         "needs block-v2" => return "braucht Blockformat v2".to_string(),
@@ -1156,8 +1156,6 @@ lexicon! {
     // the effect gate's waiting line: {n} effects, {c} the seats
     os_effects_wait_for: "{n} effects wait for {c}", "{n} Aktionen warten auf {c}";
     os_effect_waits_for: "{n} effect waits for {c}", "{n} Aktion wartet auf {c}";
-    os_effects_wait: "{n} effects wait", "{n} Aktionen warten";
-    os_effect_waits: "{n} effect waits", "{n} Aktion wartet";
     os_release: "Release now", "Jetzt freigeben";
     os_release_title: "Release waiting effects?", "Wartende Aktionen freigeben?";
     os_release_body: "They run now, at this seat's risk - a fork cannot undo them.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung macht sie nicht rückgängig.";

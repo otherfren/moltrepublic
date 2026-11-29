@@ -438,6 +438,39 @@ fn with_one_seat_silent_the_line_names_it_and_a_release_fires_the_pending_once()
     assert!(session(&mut walter).effects_wait.is_none(), "the line is gone");
 }
 
+/// M2: a waited-for seat on another branch, or a fork candidate, means the
+/// current fold may lose: the release is refused and fires nothing; once
+/// settled it fires.
+#[test]
+fn a_release_is_refused_while_a_fork_is_open() {
+    let (mut walter, mut b) = walter_mirroring();
+    walter.files.share_paths.insert(MINE, std::path::PathBuf::from("/nonexistent/b.bin"));
+    walter.receive_block_from("petra", b.commit(files_of(MINE, 40, "delete", "walter"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 11, 4);
+    let refused = |st: &mut crate::State| {
+        matches!(st.handle(molt_core::Command::ReleaseEffects), Err(molt_core::MoltError::Branch(r)) if r == "a fork is open")
+    };
+    let other = molt_core::ChainDivergence { peer: "dora".to_string(), since_height: 2, seen_ts: 1 };
+    walter.chain.diverged.insert("dora".to_string(), other);
+    assert!(refused(&mut walter), "dora, waited for, is on another branch");
+    assert!(walter.files.share_paths.contains_key(&MINE), "nothing fired");
+    let line = session(&mut walter).effects_wait;
+    assert_eq!(line.line, "1 effect waits for dora - other branch");
+    assert_eq!(line.other_branch, vec!["dora".to_string()]);
+    let s = status(&mut walter);
+    assert_eq!(s.chain_sync.final_wait_diverged, vec!["dora".to_string()]);
+    assert!(s.chain_sync.fork_open);
+    walter.chain.diverged.clear();
+    let rival = b.seal(4, files(41, "delete", "petra"), &["petra", "dora"]);
+    walter.chain.fork_candidates.insert(4, rival);
+    assert!(refused(&mut walter), "a fork candidate is buffered");
+    assert!(status(&mut walter).chain_sync.fork_open);
+    walter.chain.fork_candidates.clear();
+    assert!(!status(&mut walter).chain_sync.fork_open);
+    assert_eq!(released(&mut walter), 1, "settled: it fires");
+    assert!(!walter.files.share_paths.contains_key(&MINE));
+}
+
 /// E-F: a displaced delete is never pending and never released.
 #[test]
 fn a_release_never_forgets_the_path_of_a_displaced_delete() {

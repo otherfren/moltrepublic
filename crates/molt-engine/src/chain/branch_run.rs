@@ -1088,7 +1088,7 @@ impl State {
             b.sigs.iter().any(|a| a.member == member)
                 || matches!(&b.change, ChainChange::Membership { op: MembershipOp::Restored, member: m, .. } if m == member)
         });
-        let seen = self.chain.peer_on_branch.get(member).is_some_and(|(_, h, _)| *h > choice.height);
+        let seen = self.chain.peer_on_branch.get(member).is_some_and(|(_, h, _, _)| *h > choice.height);
         !back && !seen
     }
 

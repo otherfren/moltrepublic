@@ -3187,7 +3187,7 @@ fn walter_reports(coord: &mut crate::State, ahead: u64) {
 fn on_branch_at_head(coord: &mut crate::State, who: &str, seq: u64) {
     let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
     let id = coord.chain.blocks.iter().find(|b| b.height == head).map(|b| coord.block_id_of(b)).expect("the head");
-    coord.chain.peer_on_branch.insert(who.to_string(), (seq, head, id));
+    coord.chain.peer_on_branch.insert(who.to_string(), (seq, head, id, coord.presence_now()));
 }
 
 /// **Review 1 (Q5):** a reopened coordinator publishes nothing it owes
@@ -3341,6 +3341,30 @@ fn a_reopen_waits_for_n_minus_m_head_reports() {
         reports_level(&mut coord, who);
         assert_eq!(!coord.recovery.rekey_deliveries.is_empty(), sent, "after {who}");
     }
+}
+
+/// M1: a head claim naming no block (a vote refusal, a lock nack) is no
+/// fresh on-branch evidence: walter's only on-branch report predates the
+/// reopen, so the Welcome stays held until a frame shows its block again.
+#[test]
+fn a_head_claim_naming_no_block_does_not_release_a_reopen() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    coord.presence.clock_override = Some(1_800_000_000);
+    reports_level(&mut coord, "walter");
+    coord.presence.clock_override = Some(1_800_000_100);
+    reopen(&mut coord, &dir);
+    let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
+    let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
+    // what `VoteRefused` does: a head, no block
+    coord.note_peer_claim("walter", head, Some(seq), crate::chain::PeerClaim::Head);
+    coord.chain_heal_tick();
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "an on-branch report older than the reopen releases nothing");
+    reports_level(&mut coord, "walter");
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "a fresh on-branch report releases it");
 }
 
 /// The reopen's catch-up request is answered by a level peer with its head

@@ -296,20 +296,22 @@ impl crate::State {
 
     /// Valid grants this holder owes an answer it has not given.
     fn vault_unanswered(&self) -> Vec<LiveGrant> {
+        #[cfg(test)]
+        crate::effects::test_hooks::VAULT_PART.with(|c| c.set(c.get() + 1));
         if self.vault_base_pending() || self.vault_seed.is_none() {
             return Vec::new();
         }
         let me = self.member();
         let answered = self.grants_rt_ref().map(|rt| &rt.answered);
-        let ids: BTreeSet<String> = self
-            .vault_state()
+        let vs = self.vault_state();
+        let ids: BTreeSet<String> = vs
             .grants
             .iter()
             .filter(|g| !g.void && g.grant.reader != me && !answered.is_some_and(|a| a.contains(&g.grant.grant_id)))
             .map(|g| g.grant.grant_id.clone())
             .collect();
         ids.iter()
-            .filter_map(|g| self.live_grant(g))
+            .filter_map(|g| Self::live_grant_in(&vs, g))
             .filter(|l| l.valid && l.deposit.holders.contains(&me))
             .collect()
     }
@@ -346,7 +348,10 @@ impl crate::State {
 
     /// The committed grant `grant_id` and its version.
     pub(crate) fn live_grant(&self, grant_id: &str) -> Option<LiveGrant> {
-        let vs = self.vault_state();
+        Self::live_grant_in(&self.vault_state(), grant_id)
+    }
+
+    fn live_grant_in(vs: &super::deposit::VaultState, grant_id: &str) -> Option<LiveGrant> {
         let g = vs.grants.iter().rev().find(|g| g.grant.grant_id == grant_id)?;
         let v = vs.versions.get(&g.grant.secret_id)?;
         Some(LiveGrant {

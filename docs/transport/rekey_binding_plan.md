@@ -1,6 +1,6 @@
 # Binding a restore re-key to its block
 
-**Status: PLAN, describes master d13ca746. DECIDED by the owner 2026-11-28: stage 1 only, with the winner echo; the shelf lane is given up; stage 2 is not built. Stage 1 (1.1-1.5) built, reviewed twice, both rounds' fixes in (guard (i) reads the projection and holds on the pre-restore anchor; the re-send waits for head reports from n-m peers = Q5; a card relay or a frame from the seat ends the record; `mls_behind` needs a peer ack at the epoch; eviction ends the records). Not built: Q6 (no extra `h`-tag subscription).**
+**Status: stage 1 ON MASTER (`f157c2b7`, 2026-11-28); describes master d13ca746. DECIDED by the owner 2026-11-28: stage 1 only, with the winner echo; the shelf lane is given up; stage 2 is not built. Open: Q6 (below); a coordinator locked out of the group is not covered; the accepted-window reset is not undone on a rewind; no winner echo for a slot armed before a restart. Stage 1 (1.1-1.5) built, reviewed twice, both rounds' fixes in (guard (i) reads the projection and holds on the pre-restore anchor; the re-send waits for head reports from n-m peers = Q5; a card relay or a frame from the seat ends the record; `mls_behind` needs a peer ack at the epoch; eviction ends the records). Q6 is the extra `h`-tag subscription.**
 
 Answers `docs/transport/pending_rekey_review_4.md` §7 ("decide B1 at the
 receivers"). Tags: [VERIFIED] = read in code, file:line in Appendix A;

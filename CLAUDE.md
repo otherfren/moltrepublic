@@ -249,6 +249,18 @@ finding, the same as a bug.
   send` pipeline when its inbound work is done, and aborting those tasks drops
   it — the peer waits forever (an intermittent, load-dependent deadlock). Drop
   the sender, `.await` the task, abort only the inbound reader.
+- **`TransportState` has more than one owner.** `SaveTransport` merges only
+  the supervisor's allow-list (the cursors); a field the ENGINE owns gets its
+  own writer message (`SaveAccepted`, `SaveVaultAnswers`,
+  `SaveWalletAnnounced`, the owed Welcomes via `SetRekeyWelcomes`) and never
+  rides the allow-list, or a stale supervisor clone writes it back.
+- **A new irreversible effect on apply goes through the effect gate**: it
+  fires only once `applied_at`/`is_final` say its block is final, and it is
+  listed in `effects_waiting` (`docs/chain/effect_gate_plan.md`).
+- **`ChainRequest` has three forms, told apart by `from_height`** against the
+  top sample: open request, catch-up request, head statement
+  (`docs_archive/chain/persistent_chain.md` §7). A new sender picks its form
+  on purpose; only the open request is answered with a report.
 
 ## The founding ritual is the security-critical core
 

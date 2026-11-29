@@ -282,29 +282,37 @@ pub(crate) struct OrgStats {
     /// seats `F` waits for, whether a release fires any, and the line.
     pub(crate) effects: usize,
     pub(crate) effects_wait: Vec<String>,
+    pub(crate) effects_other_branch: Vec<String>,
     pub(crate) effects_releasable: bool,
     pub(crate) effects_line: String,
 }
 
 /// Whether a release would fire anything: a retention is never released,
-/// and an evicted seat or an abandoned branch refuses it.
+/// and an evicted seat, an abandoned branch or an open fork refuses it.
 pub(crate) fn effects_releasable(waiting: &[molt_core::EffectWaiting], refused: bool) -> bool {
     !refused && waiting.iter().any(|e| e.effect != molt_core::GatedEffect::Retention)
 }
 
-/// The effect gate's waiting line: `3 effects wait for b, c`; "" for none.
-pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String]) -> String {
-    if count == 0 {
+/// Whether the engine would refuse `release_effects` (`cmd_release_effects`).
+pub(crate) fn release_refused(evicted: bool, sync: &molt_core::ChainSync) -> bool {
+    evicted || sync.abandoned.is_some() || sync.fork_open
+}
+
+/// The effect gate's waiting line, as [`molt_core::effects_wait_line`]:
+/// `3 effects wait for b, c`, then `- other branch` (all) or `- other
+/// branch: c` (some); "" for none.
+pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String], other: &[String]) -> String {
+    if count == 0 || seats.is_empty() {
         return String::new();
     }
     let l = Lexicon::of(lang);
-    let template = match (count == 1, seats.is_empty()) {
-        (true, true) => l.os_effect_waits,
-        (false, true) => l.os_effects_wait,
-        (true, false) => l.os_effect_waits_for,
-        (false, false) => l.os_effects_wait_for,
-    };
-    template.replace("{n}", &count.to_string()).replace("{c}", &seats.join(", "))
+    let template = if count == 1 { l.os_effect_waits_for } else { l.os_effects_wait_for };
+    let line = template.replace("{n}", &count.to_string()).replace("{c}", &seats.join(", "));
+    match other.len() {
+        0 => line,
+        n if n == seats.len() => format!("{line} - {}", l.os_other_branch),
+        _ => format!("{line} - {}: {}", l.os_other_branch, other.join(", ")),
+    }
 }
 
 /// One rendered row of the Organization → Status seat table.
@@ -442,20 +450,12 @@ pub(crate) fn seat_rows(
 /// The seat `block_v2_wait` names (none for an open restore), and why in
 /// the active language.
 fn block_v2_waiting(lang: i32, wait: &str) -> Option<(Option<String>, String)> {
-    let de = lang == 1;
-    if let Some(seat) = wait.strip_suffix(" has not announced") {
-        let why = if de { "hat sich noch nicht gemeldet" } else { "has not announced" };
-        return Some((Some(seat.to_string()), format!("{seat} {why}")));
+    if wait.is_empty() {
+        return None;
     }
-    if let Some(seat) = wait.strip_suffix(" runs an older build") {
-        let why = if de { "läuft mit einer älteren Version" } else { "runs an older build" };
-        return Some((Some(seat.to_string()), format!("{seat} {why}")));
-    }
-    match wait {
-        "" => None,
-        "a restore is open" if de => Some((None, "eine Wiederherstellung ist offen".to_string())),
-        other => Some((None, other.to_string())),
-    }
+    let seat = wait.strip_suffix(" has not announced").or_else(|| wait.strip_suffix(" runs an older build"));
+    let why = if lang == 1 { crate::i18n::refusal_de(wait) } else { wait.to_string() };
+    Some((seat.map(str::to_string), why))
 }
 
 /// "Who decides" in the republic's own rule ("" = unknown).
@@ -1272,7 +1272,8 @@ pub(crate) async fn gather_surfaces(
                 relay_refusals: s.relay_refusals,
                 effects: s.effects_waiting.len(),
                 effects_wait: s.chain_sync.final_wait.clone(),
-                effects_releasable: effects_releasable(&s.effects_waiting, s.evicted || s.chain_sync.abandoned.is_some()),
+                effects_other_branch: s.chain_sync.final_wait_diverged.clone(),
+                effects_releasable: effects_releasable(&s.effects_waiting, release_refused(s.evicted, &s.chain_sync)),
                 effects_line: String::new(),
             },
             (s.seats, s.persistent_files, s.inbound_held, s.behind),
@@ -1513,7 +1514,8 @@ pub(crate) async fn gather_surfaces(
         .split_once(':')
         .and_then(|(m, n)| Some(who_decides(lang, m.parse().ok()?, n.parse().ok()?)))
         .unwrap_or_default();
-    org_stats.effects_line = effects_line(lang, org_stats.effects, &org_stats.effects_wait);
+    org_stats.effects_line =
+        effects_line(lang, org_stats.effects, &org_stats.effects_wait, &org_stats.effects_other_branch);
     org_stats.builds_note = builds_note(
         lang,
         org_stats.builds_mixed,

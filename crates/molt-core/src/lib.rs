@@ -4752,6 +4752,9 @@ pub struct EffectsWait {
     pub count: u32,
     /// The seats the final height waits for.
     pub seats: Vec<MemberId>,
+    /// Those of `seats` on another branch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_branch: Vec<MemberId>,
     /// [`effects_wait_line`].
     pub line: String,
 }
@@ -4767,17 +4770,19 @@ fn nothing_waits(v: &[EffectWaiting]) -> bool {
     v.is_empty()
 }
 
-/// `3 effects wait for c`, `1 effect waits for b, c`, `2 effects wait`
-/// (no seat named); `""` for none.
-pub fn effects_wait_line(count: usize, seats: &[MemberId]) -> String {
-    if count == 0 {
+/// `3 effects wait for c`, `1 effect waits for b, c`; with seats of them on
+/// another branch `... for c - other branch` (all) or `... for b, c - other
+/// branch: c` (some); `""` for none or no seat to name.
+pub fn effects_wait_line(count: usize, seats: &[MemberId], other_branch: &[MemberId]) -> String {
+    if count == 0 || seats.is_empty() {
         return String::new();
     }
     let (noun, verb) = if count == 1 { ("effect", "waits") } else { ("effects", "wait") };
-    if seats.is_empty() {
-        format!("{count} {noun} {verb}")
-    } else {
-        format!("{count} {noun} {verb} for {}", seats.join(", "))
+    let line = format!("{count} {noun} {verb} for {}", seats.join(", "));
+    match other_branch.len() {
+        0 => line,
+        n if n == seats.len() => format!("{line} - other branch"),
+        _ => format!("{line} - other branch: {}", other_branch.join(", ")),
     }
 }
 
@@ -9435,6 +9440,14 @@ pub struct ChainSync {
     /// The seats whose report holds `final_height` back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub final_wait: Vec<MemberId>,
+    /// Those of `final_wait` on another branch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_wait_diverged: Vec<MemberId>,
+    /// A fork is open here (a buffered rival, a heard seat on another
+    /// branch, or a waited-for seat there): the current fold may lose, so
+    /// `release_effects` refuses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork_open: bool,
     /// Buffered blocks of another branch.
     #[serde(default)]
     pub fork_candidates: u32,
@@ -10083,10 +10096,13 @@ mod tests {
     #[test]
     fn the_effects_line_names_the_seats_compactly() {
         let seats = |s: &[&str]| s.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
-        assert_eq!(effects_wait_line(0, &seats(&["c"])), "");
-        assert_eq!(effects_wait_line(3, &seats(&[])), "3 effects wait");
-        assert_eq!(effects_wait_line(1, &seats(&["c"])), "1 effect waits for c");
-        assert_eq!(effects_wait_line(3, &seats(&["b", "c"])), "3 effects wait for b, c");
+        let none = seats(&[]);
+        assert_eq!(effects_wait_line(0, &seats(&["c"]), &none), "");
+        assert_eq!(effects_wait_line(3, &none, &none), "", "no seat to name");
+        assert_eq!(effects_wait_line(1, &seats(&["c"]), &none), "1 effect waits for c");
+        assert_eq!(effects_wait_line(3, &seats(&["b", "c"]), &none), "3 effects wait for b, c");
+        assert_eq!(effects_wait_line(3, &seats(&["c"]), &seats(&["c"])), "3 effects wait for c - other branch");
+        assert_eq!(effects_wait_line(3, &seats(&["b", "c"]), &seats(&["c"])), "3 effects wait for b, c - other branch: c");
         let v = serde_json::to_value(EffectWaiting { effect: GatedEffect::FileForget, id: "x".into(), height: 4 }).expect("json");
         assert_eq!(v, serde_json::json!({ "effect": "file_forget", "id": "x", "height": 4 }));
         let quiet = serde_json::to_value(SessionView::default()).expect("json");

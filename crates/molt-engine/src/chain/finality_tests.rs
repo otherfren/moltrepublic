@@ -184,7 +184,7 @@ fn a_tip_swap_drops_a_report_of_an_unheld_block() {
     held.push(lose);
     let mut walter = chain_peer_3("walter", &held);
     wire(&mut walter, "petra", 1, report(&held, 3));
-    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 3, "ef".repeat(32)));
+    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 3, "ef".repeat(32), 0));
     assert_eq!(walter.final_height(), 0);
     walter.receive_block_from("petra", win.clone());
     assert_eq!(walter.chain.blocks.last().map(|t| block_hash(&rid, t)), Some(block_hash(&rid, &win)), "swapped");
@@ -206,7 +206,7 @@ fn a_replace_drops_a_report_of_an_unheld_block() {
     }
     let mut walter = chain_peer_3("walter", &a);
     wire(&mut walter, "petra", 1, report(&a, 3));
-    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 3, "ef".repeat(32)));
+    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 3, "ef".repeat(32), 0));
     assert_eq!(walter.final_height(), 0);
     walter.adopt_chain(c.blocks.clone());
     assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(3), "replaced");
@@ -255,13 +255,27 @@ fn a_foreign_sample_in_a_beacon_lowers_the_report() {
     assert_eq!(walter.final_wait(), vec!["dora"]);
 }
 
+/// L1: a removed report keeps its seq floor: a late, older `Committed`
+/// frame does not re-create a report for a branch the seat has left.
+#[test]
+fn a_late_older_frame_does_not_revive_a_removed_report() {
+    let (mut walter, b) = walter_at_three();
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    wire(&mut walter, "dora", 3, request(&[(2, "cd".repeat(32))]));
+    assert!(!walter.chain.peer_on_branch.contains_key("dora"), "removed by the cap");
+    wire(&mut walter, "dora", 2, WorkspaceEvent::Committed(b.blocks[3].clone()));
+    assert!(!walter.chain.peer_on_branch.contains_key("dora"), "an older frame revives nothing");
+    assert_eq!(walter.final_height(), 0);
+}
+
 /// A recorded report naming a block no longer held (a path that replaced
 /// blocks without capping, e.g. a blob re-anchor) counts as none.
 #[test]
 fn a_report_of_a_block_no_longer_held_counts_as_none() {
     let (mut walter, b) = walter_at_three();
     wire(&mut walter, "petra", 1, report(&b, 3));
-    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 2, "ef".repeat(32)));
+    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 2, "ef".repeat(32), 0));
     assert_eq!(walter.final_height(), 0);
     assert_eq!(walter.final_wait(), vec!["dora"]);
 }
@@ -741,4 +755,66 @@ fn the_open_request_goes_out_with_a_catch_up_mark_standing() {
     walter.chain.catchup_from = Some(4);
     walter.request_catchup_on_open();
     assert_eq!(report_froms(&walter), vec![3]);
+}
+
+/// M3: with `F` at the head nothing can wait; the list is empty without
+/// entering the vault part.
+#[test]
+fn with_f_at_the_head_no_effect_part_runs() {
+    use crate::effects::test_hooks::VAULT_PART;
+    let (mut walter, b) = walter_at_three();
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    assert_eq!(walter.final_height(), 3);
+    VAULT_PART.with(|c| c.set(0));
+    assert!(walter.effects_waiting().is_empty());
+    assert!(walter.effects_wait().is_none());
+    walter.effects_tick();
+    assert_eq!(VAULT_PART.with(std::cell::Cell::get), 0, "the vault part never ran");
+}
+
+/// M3: one session read computes `F` once, however many parts ask for it.
+#[test]
+fn a_session_read_computes_f_once() {
+    use crate::effects::test_hooks::FINALITY_RUNS;
+    let (mut walter, b) = walter_at_three();
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    assert_eq!(walter.final_height(), 0, "dora silent");
+    FINALITY_RUNS.with(|c| c.set(0));
+    let _ = walter.effects_wait();
+    assert_eq!(FINALITY_RUNS.with(std::cell::Cell::get), 1);
+}
+
+/// M3 timing (not a pin): the 1 s tick and a session read over ~300
+/// applied blocks with a ~70 KB image block at the head. Run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "timing only"]
+fn effects_tick_cost_over_a_long_chain() {
+    let mut b = Builder::new(&SEATS, 2);
+    for id in 1..=300 {
+        b.commit_applied(id, &["petra", "walter"]);
+    }
+    let change = ChainChange::Applied {
+        proposal_id: 301,
+        surface: Surface::Organization,
+        payload: json!({"op": "set_image", "bytes_b64": "QUJD".repeat(17_500)}),
+    };
+    b.commit(change, &["petra", "walter"]);
+    let mut walter = chain_peer_3("walter", &b);
+    let head = u64::try_from(b.blocks.len() - 1).expect("small");
+    wire(&mut walter, "petra", 1, report(&b, head));
+    let time = |walter: &mut crate::State, label: &str| {
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            walter.effects_seen = (u64::MAX, 0, false);
+            walter.effects_tick();
+            let _ = walter.effects_wait();
+        }
+        println!("{label}: {:?} per tick+read", start.elapsed() / 200);
+    };
+    time(&mut walter, "F < head (dora silent)");
+    wire(&mut walter, "dora", 1, report(&b, head));
+    assert_eq!(walter.final_height(), head);
+    time(&mut walter, "F == head");
 }
