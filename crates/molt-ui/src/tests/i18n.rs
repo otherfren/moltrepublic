@@ -478,6 +478,9 @@ fn branch_and_block_format_texts_render_german_and_compact() {
         de(&MoltError::BadPayload("bo has not announced".into())),
         "Ungültige Payload: bo hat sich noch nicht gemeldet"
     );
+    assert_eq!(de(&MoltError::BadPayload("needs block-v2".into())), "Ungültige Payload: braucht Blockformat v2");
+    assert_eq!(de(&MoltError::CannotSign("a cut is open".into())), "Stimme nicht signiert: ein Checkpoint ist offen");
+    assert_eq!(de(&MoltError::BadPayload("a restore is open".into())), "Ungültige Payload: eine Wiederherstellung ist offen");
     let toast = |lang, n: &str| crate::branches::notice_toast(lang, n).expect("a branch notice");
     assert_eq!(toast(0, "branch-exported:/tmp/a"), ("Evidence saved: /tmp/a".to_string(), false));
     assert_eq!(toast(1, "branch-imported:2:1"), ("Beweise gelesen: 2 Zweige, 1 Karten".to_string(), false));

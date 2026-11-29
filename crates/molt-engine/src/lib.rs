@@ -1151,6 +1151,9 @@ pub(crate) struct FilePlane {
     /// T4: per seat, the sender clock of the capabilities taken last and
     /// this node's clock then (runtime only).
     pub(crate) caps_at: HashMap<MemberId, (u64, u64)>,
+    /// Per seat, the restored anchor whose block already dropped the old
+    /// device's capabilities: a re-base re-applies it (runtime only).
+    pub(crate) caps_forgotten: HashMap<MemberId, String>,
     pub(crate) mirror_caps_ask_at: u64,
     pub(crate) mirror_caps_backoff: u64,
     /// The mirror worker (§3.3): the running fetch per series, the series
@@ -1436,6 +1439,9 @@ pub(crate) struct ChainProjection {
     /// Test-only: every seat announced the v2 capability (or not).
     #[cfg(test)]
     pub(crate) block_v2_caps_override: Option<bool>,
+    /// Test-only: every seat announced the rank capability (or not).
+    #[cfg(test)]
+    pub(crate) rank_caps_override: Option<bool>,
     /// The latest fork decision (S1 diagnostics).
     pub(crate) last_fork: Option<molt_core::ForkDecision>,
     /// WP2: the head+1 at which each own standing signature was last
@@ -2153,6 +2159,7 @@ impl State {
                 mirror_who_asked: false,
                 mirror_decl_due: false,
                 caps_at: HashMap::new(),
+                caps_forgotten: HashMap::new(),
                 mirror_caps_ask_at: 0,
                 mirror_caps_backoff: 0,
                 mirror_fetches: HashMap::new(),

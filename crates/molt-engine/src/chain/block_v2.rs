@@ -7,26 +7,41 @@
 
 use super::*;
 
+/// Why an enabling vote waits: the open card's device may run an older build.
+pub(crate) const RESTORE_OPEN: &str = "a restore is open";
+
 /// Why a device on a build without the v2 identity is not let in.
 pub(crate) fn older_device(member: &str) -> String {
     format!("{member}'s device runs an older build")
 }
 
 impl State {
+    /// A `Restored` card is open: its device's build is known only to the
+    /// coordinator until the seal. A change with no card record holds
+    /// nothing: nobody could see or decline it.
+    pub(crate) fn restore_open(&self) -> bool {
+        self.chain.proposal_changes.iter().any(|(id, c)| {
+            matches!(c, ChainChange::Membership { op: MembershipOp::Restored, .. })
+                && self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed && !p.withdrawn)
+        })
+    }
+
     /// The first seat that keeps `block-v2` off, and why; `None` when every
     /// other seat announced the capability.
     pub(crate) fn block_v2_not_capable(&self) -> Option<String> {
+        if self.restore_open() {
+            return Some(RESTORE_OPEN.to_string());
+        }
         #[cfg(test)]
         if let Some(all) = self.chain.block_v2_caps_override {
             return (!all).then(|| "a seat runs an older build".to_string());
         }
         let me = self.member();
         let cap = molt_core::chain::BLOCK_V2_CAP;
-        let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
-        self.roster().into_iter().filter(|m| *m != me).find_map(|m| match known.and_then(|k| k.get(&m)) {
+        self.roster().into_iter().filter(|m| *m != me).find_map(|m| match self.seat_announced(&m, cap) {
             None => Some(format!("{m} has not announced")),
-            Some(c) if !c.iter().any(|c| c == cap) => Some(format!("{m} runs an older build")),
-            Some(_) => None,
+            Some(false) => Some(format!("{m} runs an older build")),
+            Some(true) => None,
         })
     }
 

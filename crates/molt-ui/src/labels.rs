@@ -523,6 +523,10 @@ pub(crate) fn feature_name(lang: i32, key: &str) -> String {
     if key == molt_core::chain::CHAIN_LOCK_FEATURE {
         return if lang == 1 { "Kettensperre" } else { "Chain lock" }.to_string();
     }
+    if key == molt_core::chain::RANK_FEATURE {
+        let de = "Checkpoints und Wiederherstellungen gewinnen Gleichstände";
+        return if lang == 1 { de } else { "Checkpoints and restores win ties" }.to_string();
+    }
     if key == molt_core::chain::BLOCK_V2_FEATURE {
         return crate::i18n::Lexicon::of(lang).feat_block_v2.to_string();
     }

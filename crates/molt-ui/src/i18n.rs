@@ -138,11 +138,15 @@ fn strict_order_de(t: &str) -> &str {
     }
 }
 
-/// A refusal reason in German: Strict Order Mode, or the `block-v2` gate
-/// naming the seat that holds it back.
+/// A refusal reason in German: Strict Order Mode, or a feature gate
+/// (`block-v2`, `height-rank`), naming the seat that holds it back.
 fn refusal_de(t: &str) -> String {
-    if t == "a seat runs an older build" {
-        return "ein Sitz läuft mit einer älteren Version".to_string();
+    match t {
+        "a seat runs an older build" => return "ein Sitz läuft mit einer älteren Version".to_string(),
+        "needs block-v2" => return "braucht Blockformat v2".to_string(),
+        "a cut is open" => return "ein Checkpoint ist offen".to_string(),
+        "a restore is open" => return "eine Wiederherstellung ist offen".to_string(),
+        _ => {}
     }
     if let Some(seat) = t.strip_suffix(" has not announced") {
         return format!("{seat} hat sich noch nicht gemeldet");

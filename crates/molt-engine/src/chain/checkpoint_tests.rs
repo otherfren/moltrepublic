@@ -1450,24 +1450,29 @@ fn a_workspace_reset_forgets_the_cut_waits() {
     assert_eq!(walter.files.base_fetch_logged, None);
 }
 
-/// Investigation (rejoin plan): a cut and an ordinary card sealed at the
-/// SAME height on different seats. Walter applies the cut first and
-/// prunes to it; the card block has the lower identity. Do all seats end
-/// on one chain?
+/// 5f (rejoin plan §C.4c): a cut and an ordinary card sealed at the SAME
+/// height on different seats of a chain that ranks. Walter applies the cut
+/// first and prunes to it; the card block has the lower identity. Every
+/// seat ends on the cut.
 #[test]
-#[ignore = "red until the user decides the deterministic cut-versus-card rule at one height"]
 fn a_cut_and_a_card_at_one_height_end_on_one_chain() {
-    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let all = ["petra", "walter", "dora"];
+    let mut b = Builder::new_with_features(&all, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
     b.commit_applied(1, &["petra", "walter"]);
-    b.commit_applied(2, &["petra", "walter"]);
-    let state = checkpoint_state(&b.blocks, 2).expect("state");
-    let cut = b.seal(3, ChainChange::Checkpoint { upto: 2, state_hash: checkpoint_state_hash(&state) }, &["petra", "walter", "dora"]);
+    // the first cut activates the rank from the height after it
+    let first = checkpoint_state(&b.blocks, 1).expect("state");
+    b.commit(ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&first) }, &all);
+    b.commit_applied(3, &["petra", "walter"]);
+    let state = checkpoint_state(&b.blocks, 3).expect("state");
+    let cut = b.seal(4, ChainChange::Checkpoint { upto: 3, state_hash: checkpoint_state_hash(&state) }, &all);
+    let id = |c: &ChainBlock| block_id(&b.republic_id, c, b.v2_from);
     let card = (0..40u64)
         .map(|i| {
             let change = ChainChange::Applied { proposal_id: 50 + i, surface: Surface::Memory, payload: json!({ "op": "add_note", "id": i }) };
-            b.seal(3, change, &["petra", "dora"])
+            b.seal(4, change, &["petra", "dora"])
         })
-        .find(|c| block_hash(&b.republic_id, c) < block_hash(&b.republic_id, &cut))
+        .find(|c| id(c) < id(&cut))
         .expect("a lower card block");
     // walter: the cut first (prunes), then the lower card block
     let mut walter = chain_peer_3("walter", &b);
@@ -1486,16 +1491,18 @@ fn a_cut_and_a_card_at_one_height_end_on_one_chain() {
         &["petra", "dora"],
     );
     wire(&mut walter, "dora", 12, WorkspaceEvent::Committed(next.clone()));
-    wire(&mut petra, "dora", 12, WorkspaceEvent::Committed(next));
+    wire(&mut petra, "dora", 12, WorkspaceEvent::Committed(next.clone()));
+    // dora: the card and the block above it, then the cut below her tip
+    let mut dora = chain_peer_3("dora", &b);
+    wire(&mut dora, "petra", 10, WorkspaceEvent::Committed(card));
+    wire(&mut dora, "petra", 11, WorkspaceEvent::Committed(next));
+    wire(&mut dora, "walter", 12, WorkspaceEvent::Committed(cut.clone()));
     let tip = |st: &crate::State| st.chain.head.as_ref().map(|h| (h.height, h.hash.clone())).expect("head");
-    eprintln!(
-        "probe cut_vs_card walter={:?} pruned={} petra={:?} walter_diverged={:?}",
-        tip(&walter),
-        walter.chain.checkpoint_blob.is_some(),
-        tip(&petra),
-        walter.chain.diverged.keys().collect::<Vec<_>>()
-    );
-    assert_eq!(tip(&walter), tip(&petra), "one chain");
+    let want = (cut.height, id(&cut));
+    assert_eq!(tip(&walter), want, "walter keeps the cut");
+    assert_eq!(tip(&petra), want, "petra swaps onto it");
+    assert_eq!(tip(&dora), want, "dora re-bases onto it");
+    assert!(petra.chain.checkpoint_blob.is_some() && dora.chain.checkpoint_blob.is_some(), "both pruned to the cut");
 }
 
 /// Builder at height 2, a cut at 3 and a card at 3 whose identity is

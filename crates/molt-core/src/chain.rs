@@ -450,6 +450,15 @@ pub const BLOCK_V2_FEATURE: &str = "block-v2";
 /// [`BLOCK_V2_FEATURE`] chain; enabling it needs every seat's.
 pub const BLOCK_V2_CAP: &str = "molt-block-identity-v2";
 
+/// The feature key of the rank at one height (cut, then `Restored`, then
+/// any other block, then the lower identity), active from the height after
+/// the first cut above the enabling block. Not a surface key.
+pub const RANK_FEATURE: &str = "height-rank";
+
+/// The capability a seat announces when its build ranks by
+/// [`RANK_FEATURE`]; enabling it needs every seat's.
+pub const RANK_CAP: &str = "molt-height-rank-v1";
+
 /// A lock ballot on the wire: ordered by round, then leader name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockBallot {

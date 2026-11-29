@@ -1078,6 +1078,7 @@ impl State {
         self.files.mirror_who_asked = false;
         self.files.mirror_decl_due = false;
         self.files.caps_at.clear();
+        self.files.caps_forgotten.clear();
         self.seat_reports.clear();
         self.files.mirror_caps_ask_at = 0;
         self.files.mirror_caps_backoff = 0;
