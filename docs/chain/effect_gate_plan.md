@@ -76,8 +76,9 @@ Residuals of (c) [INFERRED]:
 Notes on the rule:
 
 - On a reorg, F is recomputed. A pending effect whose block is gone is simply no longer pending.
-- A report on a displaced block falls to the shared prefix below the first changed height (every `adopt_chain` and the tip swap) [VERIFIED in code: `finality_tests.rs`].
+- A report on a displaced block falls to the shared prefix below the first changed height (every `adopt_chain` and the tip swap); a report at or above that height naming no block of the replaced chain is dropped, never promoted [VERIFIED in code: `finality_tests.rs`].
 - A fresh catch-up request with a sample above the anchor naming a block not held here caps that seat's report at its highest held sample below it; a seat merely ahead keeps its report [VERIFIED in code].
+- Foreign samples only above my head leave a stale report in place: it reads as a seat ahead on my branch. The sealer argument in (c) bounds it [INFERRED].
 - A seat in a lasting split (5f) never reports on this seat's branch, so (c) stalls rather than lies. (a) stays sound because a cut covers the shared prefix below its own height [INFERRED].
 - A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame.
 
@@ -152,6 +153,8 @@ and a GUI button (the co-equality test requires both).
 | **total** | | | | **~68** |
 
 G2-G5 run in parallel after G1.
+
+G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 
 Red tests, written first (one keystone per effect):
 

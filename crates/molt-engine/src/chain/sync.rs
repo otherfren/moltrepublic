@@ -1145,6 +1145,8 @@ impl State {
             let ids = (existing_id, applied_id(&block));
             self.note_fork(from, block.height, "tip_swapped", &current, &incoming, ids);
             // the incoming block wins the tip; swap it in and re-verify
+            let old: std::collections::BTreeMap<u64, String> =
+                self.chain.blocks.last().map(|b| (b.height, self.block_id_of(b))).into_iter().collect();
             let displaced = self.chain.blocks.pop();
             self.chain.blocks.push(block.clone());
             // the walk too: a kept stale walk still holds the displaced id
@@ -1152,7 +1154,7 @@ impl State {
                 self.chain.head = Some(walk.head.clone());
                 self.chain.walk = Some(walk);
                 self.chain.head_moved_at = self.presence_now();
-                self.cap_reports_from(block.height);
+                self.cap_reports_from(block.height, &old);
                 self.apply_chain_to_state();
                 if let Some((ChainChange::Applied { proposal_id, .. }, b)) =
                     displaced.as_ref().map(|b| (&b.change, b))

@@ -170,6 +170,50 @@ fn a_tip_swap_lowers_f_to_the_shared_prefix() {
     assert_eq!(walter.final_wait(), vec!["dora", "petra"]);
 }
 
+/// A report naming a block never held is not promoted by a tip swap.
+#[test]
+fn a_tip_swap_drops_a_report_of_an_unheld_block() {
+    let mut b = Builder::new(&SEATS, 2);
+    for id in 1..=2 {
+        b.commit_applied(id, &["petra", "walter"]);
+    }
+    let (x, y) = (b.seal(3, note(3, "x"), &["petra", "walter"]), b.seal(3, note(4, "y"), &["petra", "dora"]));
+    let rid = b.republic_id.clone();
+    let (win, lose) = if block_hash(&rid, &x) < block_hash(&rid, &y) { (x, y) } else { (y, x) };
+    let mut held = b.clone();
+    held.push(lose);
+    let mut walter = chain_peer_3("walter", &held);
+    wire(&mut walter, "petra", 1, report(&held, 3));
+    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 3, "ef".repeat(32)));
+    assert_eq!(walter.final_height(), 0);
+    walter.receive_block_from("petra", win.clone());
+    assert_eq!(walter.chain.blocks.last().map(|t| block_hash(&rid, t)), Some(block_hash(&rid, &win)), "swapped");
+    assert_eq!(walter.final_height(), 0, "dora's report counts as none");
+    assert!(!walter.chain.peer_on_branch.contains_key("dora"));
+}
+
+/// A report naming a block never held is not promoted by a replace.
+#[test]
+fn a_replace_drops_a_report_of_an_unheld_block() {
+    let mut base = Builder::new(&SEATS, 2);
+    base.commit_applied(1, &["petra", "walter"]);
+    let (mut a, mut c) = (base.clone(), base.clone());
+    for id in [2, 3] {
+        a.commit_applied(id, &["petra", "walter"]);
+    }
+    for id in [12, 13] {
+        c.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_peer_3("walter", &a);
+    wire(&mut walter, "petra", 1, report(&a, 3));
+    walter.chain.peer_on_branch.insert("dora".to_string(), (1, 3, "ef".repeat(32)));
+    assert_eq!(walter.final_height(), 0);
+    walter.adopt_chain(c.blocks.clone());
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(3), "replaced");
+    assert_eq!(walter.final_height(), 0, "dora's report counts as none");
+    assert!(!walter.chain.peer_on_branch.contains_key("dora"));
+}
+
 /// A deep re-base displaces the reported blocks: F falls below the fork.
 #[test]
 fn a_deep_rebase_lowers_f_below_the_fork() {

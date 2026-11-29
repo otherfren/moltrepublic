@@ -77,9 +77,8 @@ impl State {
         (f, wait)
     }
 
-    /// The height `seat` last showed on this branch; a seat seen on
-    /// another branch since, or whose report names a block no longer held,
-    /// shows nothing.
+    /// The height `seat` last showed on this branch: nothing when diverged
+    /// or its block is no longer held (a foreign sample caps it on arrival).
     fn on_branch_height(&self, seat: &str) -> Option<u64> {
         if self.chain.diverged.contains_key(seat) {
             return None;
@@ -104,17 +103,21 @@ impl State {
         let new: BTreeMap<u64, String> = self.chain.blocks.iter().map(|b| (b.height, self.block_id_of(b))).collect();
         let changed = old.iter().filter(|(h, _)| **h >= anchor).find(|(h, id)| new.get(h) != Some(id));
         if let Some((f, _)) = changed {
-            self.cap_reports_from(*f);
+            self.cap_reports_from(*f, old);
         }
     }
 
-    /// Reports at or above `fork` fall to the held block at `fork - 1`.
-    pub(crate) fn cap_reports_from(&mut self, fork: u64) {
+    /// Reports at or above `fork` on the replaced chain `old` fall to the
+    /// held block at `fork - 1`; the rest named no held block and go.
+    pub(crate) fn cap_reports_from(&mut self, fork: u64, old: &BTreeMap<u64, String>) {
         let below = fork.checked_sub(1).and_then(|h| self.chain.blocks.iter().find(|b| b.height == h));
         let below = below.map(|b| (b.height, self.block_id_of(b)));
         self.chain.peer_on_branch.retain(|_, (_, height, hash)| {
             if *height < fork {
                 return true;
+            }
+            if old.get(height) != Some(hash) {
+                return false;
             }
             match &below {
                 Some((h, id)) => {
