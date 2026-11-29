@@ -340,7 +340,8 @@ fn a_cut_latches_the_restore_it_prunes() {
     let mut st = genesis_seat("dora", &b, b.blocks.clone());
     on_device(&mut st, d1_sk);
     st.note_seat_restored_at_open();
-    assert!(!st.seat_stopped(), "D1's restore is not final here yet");
+    assert!(st.seat_stopped(), "restored again on this branch: stopped before any finality");
+    assert!(st.delivery.anchor_final.is_empty(), "not final yet: nothing latched");
     let state = crate::chain::checkpoint_state(&b.blocks, 2).expect("state");
     let cut = ChainChange::Checkpoint { upto: 2, state_hash: crate::chain::checkpoint_state_hash(&state) };
     let cut = b.commit(cut, &["petra", "walter"]);

@@ -10,8 +10,9 @@ pub(crate) const SEAT_RESTORED_ELSEWHERE: &str = "seat-restored-elsewhere";
 
 impl State {
     /// N3: the chain anchors this seat on another key while this device's
-    /// key was its anchor at a final height, or a displacement of that
-    /// restore is not final yet. Never without a transport key (loopback).
+    /// key anchored it on this branch (or is latched final), or a
+    /// displacement of that restore is not final yet. Never without a
+    /// transport key (loopback).
     pub(crate) fn seat_restored_elsewhere(&self) -> bool {
         self.anchored_elsewhere() || self.stop_held()
     }
@@ -38,7 +39,8 @@ impl State {
             return false;
         };
         let me = self.member();
-        self.working_nostr_pk(&me) != mine && self.anchor_was_final(&me, &mine)
+        self.working_nostr_pk(&me) != mine
+            && (self.delivery.anchor_final == mine || self.anchored_on_record(&me, &mine, u64::MAX))
     }
 
     fn stop_held(&self) -> bool {
@@ -46,16 +48,12 @@ impl State {
         at > 0 && self.nostr.is_some() && !self.is_final(at)
     }
 
-    /// `pk` anchored `member` at a final height: the founding, a cut, a
-    /// final block, or this device's persisted latch.
-    fn anchor_was_final(&self, member: &str, pk: &str) -> bool {
-        if self.delivery.anchor_final == pk {
-            return true;
-        }
-        let f = self.final_height();
+    /// `pk` anchored `member` on this branch at or below `upto`: the
+    /// founding, a cut, or a held block (a displaced one is not held).
+    fn anchored_on_record(&self, member: &str, pk: &str, upto: u64) -> bool {
         self.anchors_on_record()
             .into_iter()
-            .any(|(m, a, at)| m == member && a == pk && at.map_or(true, |h| h <= f))
+            .any(|(m, a, at)| m == member && a == pk && at.map_or(true, |h| h <= upto))
     }
 
     /// The height of the block that anchors `member` on `pk`; the chain's
@@ -74,7 +72,8 @@ impl State {
         let before = (self.delivery.anchor_final.clone(), self.delivery.stop_held_at);
         if let Some(mine) = self.device_nostr_pk() {
             let me = self.member();
-            if self.delivery.anchor_final != mine && self.anchor_was_final(&me, &mine) {
+            // the latch only takes what no fork can displace
+            if self.delivery.anchor_final != mine && self.anchored_on_record(&me, &mine, self.final_height()) {
                 self.delivery.anchor_final = mine;
             }
             if self.anchored_elsewhere() {

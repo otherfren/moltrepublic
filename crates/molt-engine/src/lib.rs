@@ -1843,8 +1843,8 @@ pub(crate) struct State {
     /// "this IS one but its transport secret did not load" are different
     /// faults and must not share a refusal.
     pub(crate) nostr: Option<NostrTransport>,
-    /// The public half of `nostr.sk`, keyed by a hash of the secret.
-    pub(crate) device_pk: std::sync::Mutex<Option<(u64, String)>>,
+    /// The public half of `nostr.sk`, cached beside the secret it came from.
+    pub(crate) device_pk: std::sync::Mutex<Option<(zeroize::Zeroizing<Vec<u8>>, String)>>,
     /// The vault test seams the handle reaches (never a `Command`).
     pub(crate) vault_seams: std::sync::Arc<net::vault_payload::VaultSeams>,
     /// The purse run's test seams (never a `Command`).

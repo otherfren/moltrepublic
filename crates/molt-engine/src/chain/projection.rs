@@ -149,17 +149,13 @@ impl State {
     /// This device's own transport anchor, the public half of its secret;
     /// `None` without a Nostr transport.
     pub(crate) fn device_nostr_pk(&self) -> Option<String> {
-        use std::hash::{Hash, Hasher};
         let sk = &self.nostr.as_ref()?.sk;
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        sk.as_slice().hash(&mut h);
-        let tag = h.finish();
         let mut cache = self.device_pk.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, pk)) = cache.as_ref().filter(|(t, _)| *t == tag) {
+        if let Some((_, pk)) = cache.as_ref().filter(|(s, _)| s.as_slice() == sk.as_slice()) {
             return Some(pk.clone());
         }
         let pk = molt_net::nostr_pk_for_sk(sk).ok()?;
-        *cache = Some((tag, pk.clone()));
+        *cache = Some((sk.clone(), pk.clone()));
         Some(pk)
     }
 
