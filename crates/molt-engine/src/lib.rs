@@ -39,6 +39,7 @@ mod compaction;
 mod chat;
 mod configstore;
 mod events;
+mod effects;
 mod files_state;
 mod founding;
 mod image_fit;
@@ -2952,6 +2953,7 @@ impl State {
             Command::VaultReseal { secret_id } => self.cmd_vault_reseal(secret_id),
             Command::VaultGrant { secret_id, reader } => self.cmd_vault_grant(secret_id, reader),
             Command::VaultRead { secret_id } => self.cmd_vault_read(secret_id),
+            Command::ReleaseEffects => self.cmd_release_effects(),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
@@ -3249,6 +3251,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::VaultReseal { .. }
                 | Command::VaultGrant { .. }
                 | Command::VaultRead { .. }
+                | Command::ReleaseEffects
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

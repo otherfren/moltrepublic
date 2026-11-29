@@ -242,6 +242,61 @@ pub struct VaultDisplacedGrant {
     pub reader: MemberId,
 }
 
+/// Since when an applied grant's answer waits for final (effect gate E-V).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultApplyMark {
+    /// The block that applied it; another block restarts the wait.
+    pub block: String,
+    /// Seconds this seat observed waiting, each beat counted at most a cap.
+    pub waited: u64,
+}
+
+/// One change to the persisted answer state, applied in queue order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VaultAnswerOp {
+    /// These grants were answered (also ends the pre-gate open rule).
+    Answered(Vec<String>),
+    /// Set a grant's apply mark.
+    Mark(String, VaultApplyMark),
+    /// Drop a grant's apply mark.
+    Unmark(String),
+    /// Keep only these answered ids and these marks.
+    Prune {
+        /// Answered ids kept.
+        answered: Vec<String>,
+        /// Marks kept.
+        applied: Vec<String>,
+    },
+}
+
+/// Apply `ops` to the persisted answer state; whether anything changed.
+pub fn apply_answer_ops(ts: &mut crate::TransportState, ops: &[VaultAnswerOp]) -> bool {
+    let before = (ts.vault_answered.clone(), ts.vault_applied.clone());
+    for op in ops {
+        let answered = ts.vault_answered.get_or_insert_with(Vec::new);
+        match op {
+            VaultAnswerOp::Answered(ids) => {
+                for id in ids {
+                    if !answered.contains(id) {
+                        answered.push(id.clone());
+                    }
+                }
+            }
+            VaultAnswerOp::Mark(id, mark) => {
+                ts.vault_applied.insert(id.clone(), mark.clone());
+            }
+            VaultAnswerOp::Unmark(id) => {
+                ts.vault_applied.remove(id);
+            }
+            VaultAnswerOp::Prune { answered: keep, applied } => {
+                answered.retain(|id| keep.contains(id));
+                ts.vault_applied.retain(|id, _| applied.contains(id));
+            }
+        }
+    }
+    before != (ts.vault_answered.clone(), ts.vault_applied.clone())
+}
+
 /// Validate a deposit name: trimmed, non-empty, at most
 /// [`VAULT_NAME_MAX`] chars, no control characters.
 pub fn check_vault_name(name: &str) -> Result<(), String> {

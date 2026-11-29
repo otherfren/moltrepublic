@@ -2473,6 +2473,13 @@ pub struct TransportState {
     /// Grants this seat applied that a reorg displaced (plan 1.4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vault_displaced: Vec<vault::VaultDisplacedGrant>,
+    /// Grant ids this seat answered (effect gate E-V). `None`: written
+    /// before the gate, so every applied grant counts as answered once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_answered: Option<Vec<String>>,
+    /// Grant id -> its apply mark: the 24 h answer bound.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vault_applied: BTreeMap<String, vault::VaultApplyMark>,
     /// Each seat's key part status as its last status frame said.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub wallet_status: BTreeMap<MemberId, wallet::ShareStatus>,
@@ -5923,6 +5930,9 @@ pub enum Command {
         /// The granted version.
         secret_id: String,
     },
+    /// Fire every effect of this seat still waiting for its block to be
+    /// final, now, at this seat's risk (`Reply::Released`).
+    ReleaseEffects,
     /// A vault payload file arrived off the actor (engine-internal).
     NetVaultPayloadFetched {
         /// Its hash, lowercase hex.
@@ -7489,6 +7499,11 @@ pub enum Reply {
         have: u8,
         /// Shares needed.
         need: u8,
+    },
+    /// `ReleaseEffects`: how many waiting effects fired.
+    Released {
+        /// Effects fired.
+        count: usize,
     },
     /// A proposal was created.
     Proposed {

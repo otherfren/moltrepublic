@@ -152,7 +152,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | step | what | owner files | after | h |
 |---|---|---|---|---|
 | G1 | `final_height()`, `final_wait()`, `is_final()`, `applied_at()`, status fields (built) | new `chain/finality.rs`, `chain/sync.rs` + `chain/projection.rs` (report caps), `molt-core/src/lib.rs` (status) | - | 6 |
-| G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
+| G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule (built; the beat sweep and the G6 seam below) | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
 | G3 | E-F and E-M: forget and mirror drop need final evidence (fold at F); 24 h orphan grace; mirrors start on the current fold (built) | `files_state.rs` (`files_state_final`, `forget_final_deletes`), `net/mirror.rs` (`settle_gone_shares`, `mirror_job_gone`, `mirror_candidate`, `own_mirror_holds`); `chat.rs` unchanged | G1 | 9 |
 | G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
@@ -164,6 +164,23 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | **total** | | | | **~68** |
 
 G2-G5 run in parallel after G1.
+
+G2 as built [VERIFIED in code: `vault/grant_tests.rs`]:
+
+| item | built |
+|---|---|
+| gate | `answer_gate`: due when the grant's block is final, or below the anchor (in the folded base), or when it is still applied in the SAME block after `FINAL_WAIT_MAX_SECS` (24 h) of waiting this seat observed. A grant not applied on this branch never answers. On an abandoned branch (`branch_abandoned()`) there is no 24 h exit |
+| observed wait (OD2) | each grant's mark `VaultApplyMark { block, waited }` counts seconds per presence beat, each beat at most `BEAT_STEP_MAX_SECS` (60 s, two beats): a clock jump, a stale boot clock or a sleeping box adds one capped beat. A seat that is off does not advance it, so the bound runs late by that much (accepted). Nothing accrues while the branch is abandoned (a lost `branch.state` must not time it out). `waited` reaches the disk every 300 s |
+| paths | commit (`on_commit`), ask (`cmd_net_vault_ask`, throttled only when answered), flush (`vault_flush_queued`), and a sweep on the presence beat (`grant::sweep`, every 30 s): a holder answers once F passes even when the reader is not asking. An answer on ask counts as answered. An answer `vault_answer` refuses (own share does not verify, not queued) is skipped by the beat for the rest of the incarnation; the reader's ask still retries it |
+| persisted | `TransportState.vault_answered: Option<Vec<String>>` - `None` (written before the gate) is how the open rule tells an older snapshot from an empty set; `vault_applied: BTreeMap<grant_id, VaultApplyMark>`. Written as ops (`VaultAnswerOp`: answered, mark, unmark, prune) through the storage writer's own message `SaveVaultAnswers`, applied to the file state in queue order, so an older op never resurrects a removed mark. A mark is dropped when its grant is displaced or answered; pruned at a cut (`prune_answers`) to grants still applied (answered ids: also those audited as displaced) |
+| block-keyed wait (decided) | a mark names the block that applied its grant: a grant a reorg keeps but in ANOTHER block waits afresh |
+| open rule | `vault_load_grants`: `None` -> every applied grant counts as answered, once, and the set is written; a mark survives only for a grant still applied, unanswered, in the same block; an applied, unanswered grant without one starts at zero (never an immediate 24 h exit) |
+| release (OD3, engine + MCP half) | `Command::ReleaseEffects`, MCP tool `release_effects` (seat scope; the read-only key and a woken agent's wake script never reach it), `effects.rs::cmd_release_effects`: one line per gated effect (`vault_answer` via `vault_release_answers()`; G3/G5 add theirs - G3's `settle_gone_shares()` decides against the fold at F, so its release needs a current-fold variant: G6), logged `effects=released count=… by=…`, answers `Reply::Released {count}`. It fires only what waits: never a displaced grant, never a final one (the beat's), nothing a second time; refused for an evicted seat and on an abandoned branch. GUI button and waiting line stay with G6 |
+| G6 seam | `vault_answers_waiting()` (status `effects_waiting`) |
+| pre-gate open, base pending | the base's grants count as answered when it lands (`grant::on_base_adopted`); the set is written then, not at the open |
+| residual | ops are queued, not synced: a crash right after an answer re-sends the same share to the same reader once. A pre-gate, base-pending open that commits a new grant and restarts before the base lands re-sends the base's grants once |
+| dropped | the per-incarnation "displaced line means answered earlier" heuristic in `on_commit`: the persisted set replaces it |
+| end-to-end reads | with the prompt head report on master (`d1b6a6e9`) the all-online reads pass at their unchanged deadlines (`vault_grant.rs`, `vault_recovery.rs`, `vault_late_enable.rs`, `molt-mcp/tests/vault_tools.rs`); `the_reader_decrypts_with_one_seat_dead` goes through the release |
 
 G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 
