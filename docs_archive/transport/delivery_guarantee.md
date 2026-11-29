@@ -829,7 +829,9 @@ trusted: every later restore of that seat reaches it as a merge.
   restored seat reported their head since the open, none is ahead and
   nothing is pending (`release_owed_welcomes`, on the beat). A later
   restore this seat did not sign has a signer among any n-m of them. With
-  fewer peers heard it waits; nothing gives up. The record ends when a
+  fewer peers heard it waits; nothing gives up. Level peers answer the
+  open's catch-up request with their head report (`persistent_chain.md`
+  §7.2), so with them online the wait is seconds, not a beacon round. The record ends when a
   relay took the Welcome - one of the card's dialable relays when the
   card names any (`NetWelcomeDelivered`; after a group relay's OK the
   re-sends go to the card's relays only) - or when a frame from the

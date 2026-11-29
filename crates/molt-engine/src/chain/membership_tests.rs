@@ -3172,6 +3172,52 @@ fn a_reopen_waits_for_n_minus_m_head_reports() {
     }
 }
 
+/// The reopen's catch-up request is answered by a level peer with its head
+/// report: that answer releases the owed Welcome, no beacon needed.
+#[test]
+fn a_reopen_is_released_by_a_level_peers_answer_to_its_open_request() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    let t = 1_800_000_000;
+    coord.presence.clock_override = Some(t);
+    reopen(&mut coord, &dir);
+    coord.chain.lock.outbox.clear();
+    coord.request_catchup_on_open();
+    let ask = coord
+        .chain
+        .lock
+        .outbox
+        .iter()
+        .find(|e| matches!(e.body, WorkspaceEvent::ChainRequest { .. }))
+        .expect("the open's request")
+        .body
+        .clone();
+    coord.chain_heal_tick();
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "held before any head report");
+    let mut walter = chain_peer_3("walter", &b);
+    walter.presence.clock_override = Some(t);
+    walter.chain_heal_tick();
+    walter.chain.lock.outbox.clear();
+    wire(&mut walter, "petra", 1_000, ask);
+    let answer = walter
+        .chain
+        .lock
+        .outbox
+        .iter()
+        .find(|e| matches!(e.body, WorkspaceEvent::ChainRequest { .. }))
+        .expect("walter answers the open")
+        .body
+        .clone();
+    let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
+    wire(&mut coord, "walter", seq, answer);
+    assert_eq!(coord.chain.peer_head_at.get("walter"), Some(&t), "the answer stamps the head report");
+    coord.chain_heal_tick();
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "released on the next beat");
+}
+
 /// **Re-review 2:** an open restore card for the seat naming another device
 /// holds the record; once it is gone the Welcome goes out.
 #[test]
