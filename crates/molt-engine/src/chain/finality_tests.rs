@@ -657,3 +657,88 @@ fn early_reports_to_a_seat_ahead_are_served_once_per_debounce() {
     assert_eq!(committed_sent(&petra), 4, "blocks 7 and 8, twice");
     assert!(report_froms(&petra).is_empty(), "a serving seat adds no report");
 }
+
+/// `st`'s held block at `height` as a sample.
+fn held_sample(st: &crate::State, height: u64) -> HeightHash {
+    let block = st.chain.blocks.iter().find(|x| x.height == height).expect("a held block");
+    HeightHash { height, hash: st.block_id_of(block) }
+}
+
+/// The responder's own seal states only a `Holds` claim: an owed answer
+/// still goes out when its window ends.
+#[test]
+fn an_own_seal_does_not_cancel_an_owed_answer() {
+    let (mut walter, b) = walter_after_a_cut();
+    walter.presence.clock_override = Some(5_000);
+    walter.chain_heal_tick();
+    walter.chain.lock.outbox.clear();
+    let ask = WorkspaceEvent::ChainRequest { from_height: 3, known: vec![held_sample(&walter, 3)] };
+    wire(&mut walter, "petra", 1, ask.clone());
+    assert_eq!(report_froms(&walter), vec![5], "answered at once");
+    walter.presence.clock_override = Some(5_004);
+    wire(&mut walter, "petra", 2, ask);
+    let payload = json!({"op": "add_note", "title": "sealed here"});
+    walter.receive_proposed(42, Surface::Memory, payload.clone(), "peer");
+    let change = ChainChange::Applied { proposal_id: 42, surface: Surface::Memory, payload };
+    let sig = identity_sign(b.key("petra"), &approval_bytes(&b.republic_id, 4, &change));
+    walter.receive_approval(42, "petra", 4, &sig);
+    walter.chain_sign_and_gossip_approval(42);
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 4, "sealed");
+    for t in 5_005..=5_012 {
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(report_froms(&walter), vec![5, 6], "the owed answer, naming the new head");
+}
+
+/// A heal retry from a candidate at head+1 would ask from the head - the
+/// open's form; it asks one lower, still covering the head's block.
+#[test]
+fn a_heal_retry_is_never_in_the_open_form() {
+    let (mut walter, b) = walter_ticking(1_000);
+    let cand = b.seal(4, note(9, "other"), &["petra", "dora"]);
+    walter.chain.fork_candidates.insert(4, cand);
+    for t in 1_001..=1_070 {
+        tick_at(&mut walter, t);
+    }
+    let asks: Vec<(u64, u64)> = walter
+        .chain
+        .lock
+        .outbox
+        .iter()
+        .filter_map(|e| match &e.body {
+            WorkspaceEvent::ChainRequest { from_height, known } => known.iter().map(|k| k.height).max().map(|t| (*from_height, t)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks, vec![(2, 3)], "the retry from below the head");
+}
+
+/// The open's form asking from the anchor - 1 with no held sample is
+/// served like a request: the suffix from the anchor, no blob.
+#[test]
+fn an_open_request_below_the_anchor_gets_no_blob() {
+    let (mut walter, _) = walter_after_a_cut();
+    walter.presence.clock_override = Some(5_000);
+    walter.chain.lock.outbox.clear();
+    let ask = WorkspaceEvent::ChainRequest { from_height: 1, known: vec![HeightHash { height: 1, hash: "ab".repeat(32) }] };
+    wire(&mut walter, "petra", 1, ask);
+    let blob = walter
+        .chain
+        .lock
+        .outbox
+        .iter()
+        .filter(|e| matches!(e.body, WorkspaceEvent::CheckpointServed { .. } | WorkspaceEvent::CheckpointServedPart { .. }))
+        .count();
+    assert_eq!(blob, 0, "no blob fan-out");
+    assert_eq!(committed_sent(&walter), 2, "the anchor and the block above it");
+}
+
+/// A rejoin whose catch-up mark already stands still sends the open's
+/// request, so level peers answer.
+#[test]
+fn the_open_request_goes_out_with_a_catch_up_mark_standing() {
+    let (mut walter, _) = walter_ticking(1_000);
+    walter.chain.catchup_from = Some(4);
+    walter.request_catchup_on_open();
+    assert_eq!(report_froms(&walter), vec![3]);
+}

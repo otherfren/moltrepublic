@@ -291,11 +291,12 @@ impl State {
     /// itself, the one form a level peer answers with its head report.
     pub(crate) fn request_catchup_on_open(&mut self) {
         let Some(head) = self.chain.head.as_ref().map(|h| h.height) else { return };
-        if self.chain.catchup_from == Some(head.saturating_add(1)) {
-            return;
+        // a standing mark still gets the open's request (a rejoin's answers)
+        if self.chain.catchup_from != Some(head.saturating_add(1)) {
+            self.open_catchup(head.saturating_add(1), self.presence_now());
         }
-        self.open_catchup(head.saturating_add(1), self.presence_now());
-        self.send_chain_request(head, false);
+        let known = self.known_heads();
+        self.record_chain_request(head, known, false);
     }
 
     fn open_catchup(&mut self, from: u64, now: u64) {
@@ -387,6 +388,14 @@ impl State {
     /// (the retry and the beacon), with dense samples when asked.
     fn send_chain_request(&mut self, from: u64, dense: bool) {
         let known = if dense { self.dense_known_heads() } else { self.known_heads() };
+        // only the open asks from its top sample; one lower still covers it
+        let top = known.first().map(|k| k.height);
+        let from = if top == Some(from) { from.saturating_sub(1) } else { from };
+        self.record_chain_request(from, known, dense);
+    }
+
+    /// Record a `ChainRequest`: a head report every peer stamps.
+    fn record_chain_request(&mut self, from: u64, known: Vec<molt_core::HeightHash>, dense: bool) {
         let me = self.member();
         self.chain.requests_sent = self.chain.requests_sent.wrapping_add(1);
         let first = known.first().map(|k| short_hash(&k.hash).to_string()).unwrap_or_default();
@@ -398,14 +407,14 @@ impl State {
         let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known });
         self.record(env);
         self.note_head_stated();
+        // a head report answers an owed request too; a seal does not
+        self.chain.answer_due = 0;
     }
 
     /// A frame of this seat just showed its head (a request or its own seal).
     pub(crate) fn note_head_stated(&mut self) {
         self.chain.stated_head = self.chain.head.as_ref().map(|h| (h.height, h.hash.clone()));
         self.chain.head_report_since = 0;
-        // any later frame with the head answers an owed request too
-        self.chain.answer_due = 0;
     }
 
     /// B3: serve our branch from `fork` to a peer that lost the fork,
@@ -562,6 +571,7 @@ impl State {
         let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: top.saturating_add(2), known });
         self.record(env);
         self.note_head_stated();
+        self.chain.answer_due = 0;
     }
 
     /// An open's request (from its top sample) this seat had nothing to

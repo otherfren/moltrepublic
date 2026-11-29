@@ -107,7 +107,7 @@ impl State {
         Owed::Gone
     }
 
-    /// n-m peers other than `seat` reported their head since `since`, none
+    /// n-m peers other than `seat` reported their head on this branch since `since`, none
     /// is ahead and nothing is pending: a block or card this seat lacks
     /// would have reached it by now (a signer is among any n-m of them).
     fn level_with_peers_since(&self, seat: &str, since: u64) -> bool {
@@ -118,6 +118,8 @@ impl State {
             .iter()
             .filter(|m| **m != me && m.as_str() != seat)
             .filter(|m| self.chain.peer_head_at.get(*m).is_some_and(|t| *t >= since))
+            // a report off this branch may hide a later restore sealed there
+            .filter(|m| self.on_branch_height(m).is_some_and(|h| self.chain.peer_heights.get(*m) == Some(&h)))
             .count();
         reported >= need
             && self.furthest_peer_ahead().is_none()

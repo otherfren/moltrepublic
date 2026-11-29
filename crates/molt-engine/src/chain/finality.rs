@@ -79,7 +79,7 @@ impl State {
 
     /// The height `seat` last showed on this branch: nothing when diverged
     /// or its block is no longer held (a foreign sample caps it on arrival).
-    fn on_branch_height(&self, seat: &str) -> Option<u64> {
+    pub(crate) fn on_branch_height(&self, seat: &str) -> Option<u64> {
         if self.chain.diverged.contains_key(seat) {
             return None;
         }

@@ -3017,7 +3017,15 @@ fn walter_reports(coord: &mut crate::State, ahead: u64) {
     let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
     let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
     coord.note_peer_claim("walter", head + ahead, Some(seq), crate::chain::PeerClaim::Head);
+    on_branch_at_head(coord, "walter", seq);
     coord.chain_heal_tick();
+}
+
+/// `who`'s frame `seq` showed it holding this seat's head block.
+fn on_branch_at_head(coord: &mut crate::State, who: &str, seq: u64) {
+    let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
+    let id = coord.chain.blocks.iter().find(|b| b.height == head).map(|b| coord.block_id_of(b)).expect("the head");
+    coord.chain.peer_on_branch.insert(who.to_string(), (seq, head, id));
 }
 
 /// **Review 1 (Q5):** a reopened coordinator publishes nothing it owes
@@ -3087,6 +3095,7 @@ fn reports_level(coord: &mut crate::State, who: &str) {
     let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
     let seq = coord.chain.peer_claim_seq.get(who).map_or(1, |s| s + 1);
     coord.note_peer_claim(who, head, Some(seq), crate::chain::PeerClaim::Head);
+    on_branch_at_head(coord, who, seq);
     coord.chain_heal_tick();
 }
 
@@ -3216,6 +3225,32 @@ fn a_reopen_is_released_by_a_level_peers_answer_to_its_open_request() {
     assert_eq!(coord.chain.peer_head_at.get("walter"), Some(&t), "the answer stamps the head report");
     coord.chain_heal_tick();
     assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "released on the next beat");
+}
+
+/// A head report counts toward the release only on this seat's branch: a
+/// peer at the coordinator's height on another branch holds the Welcome
+/// (a later restore may be sealed there); the same peer level releases it.
+#[test]
+fn a_diverged_peers_report_does_not_release_a_reopen() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    reopen(&mut coord, &dir);
+    let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
+    let held = coord.chain.blocks.iter().find(|x| x.height == head).map(|x| coord.block_id_of(x)).expect("the head");
+    let at = |hash: String| WorkspaceEvent::ChainRequest {
+        from_height: head + 2,
+        known: vec![molt_core::HeightHash { height: head, hash }],
+    };
+    let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
+    wire(&mut coord, "walter", seq, at("ab".repeat(32)));
+    coord.chain_heal_tick();
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "a report off this branch releases nothing");
+    wire(&mut coord, "walter", seq + 1, at(held));
+    coord.chain_heal_tick();
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "level: released");
 }
 
 /// **Re-review 2:** an open restore card for the seat naming another device

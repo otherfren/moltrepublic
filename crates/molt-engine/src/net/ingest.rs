@@ -715,9 +715,11 @@ impl State {
                 // R5: a requester on another branch names what it holds; serve
                 // from the fork point it lets us find, not from its estimate
                 let raw_from = from_height;
-                // a statement asks from two past its top: served like a request
+                // the open (from its top) and a statement (two past it) are
+                // served like a request: no blob for an open at the anchor - 1
                 let next = known.iter().map(|k| k.height.saturating_add(1)).max().unwrap_or(from_height);
-                let from_height = self.serve_from_for(from_height.min(next), &known);
+                let asked = if from_height.saturating_add(1) >= next { next } else { from_height };
+                let from_height = self.serve_from_for(asked, &known);
                 // an AMPLIFIER (review C3): one frame makes every member record
                 // the whole chain + blob + open cards. Nothing above the head
                 // to serve, and one requester at most once per debounce
