@@ -962,6 +962,12 @@ impl State {
                     return Err(MoltError::BadPayload(why));
                 }
             }
+            let rank = molt_core::chain::RANK_FEATURE;
+            if proposed.contains(rank) && !current.iter().any(|c| c == rank) {
+                if let Some(why) = self.rank_not_ready() {
+                    return Err(MoltError::BadPayload(why));
+                }
+            }
         }
         // the proposer co-signs below: a seat that cannot sign must not put
         // up a card that reads as its own vote while counting as nobody's

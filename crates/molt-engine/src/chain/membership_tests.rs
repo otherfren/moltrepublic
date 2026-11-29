@@ -2530,6 +2530,167 @@ fn an_open_restore_holds_the_enabling_vote() {
     assert_eq!(walter.lock_not_capable().as_deref(), Some(super::lock_wire::LOCK_RESTORE_PENDING));
 }
 
+/// The same hold for `block-v2` and the rank: the open card's device may
+/// run a build without them, and only its coordinator saw its request.
+#[test]
+fn an_open_restore_holds_the_block_v2_and_rank_votes() {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    for (features, key) in [(&[][..], BLOCK_V2_FEATURE), (&[BLOCK_V2_FEATURE][..], RANK_FEATURE)] {
+        let b = Builder::new_with_features(&seats, 2, features, false);
+        let (frame, _) = dora_card_frame(&b, 8);
+        let mut walter = chain_signer("walter", &b, b.blocks.clone());
+        walter.chain.block_v2_caps_override = Some(true);
+        walter.chain.rank_caps_override = Some(true);
+        on_nostr(&mut walter, 10_000);
+        wire(&mut walter, "petra", 1, frame);
+        assert!(walter.chain.proposal_changes.contains_key(&8), "the card is open");
+        let mut set = walter.effective_features();
+        set.push(key.to_string());
+        let vote = json!({ "op": "set_features", "value": set.join(" ") });
+        let refused = walter.cmd_propose(Surface::Organization, vote);
+        assert!(
+            matches!(&refused, Err(molt_core::MoltError::BadPayload(why)) if why == super::RESTORE_OPEN),
+            "{key}: {refused:?}"
+        );
+    }
+}
+
+/// Re-review 3: a `Restored` change with no card record behind it (none
+/// anyone could see or decline) does not hold the enabling votes.
+#[test]
+fn an_orphaned_restore_change_holds_no_vote() {
+    use molt_core::chain::BLOCK_V2_FEATURE;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new_with_features(&["petra", "walter", "dora"], 2, &[BLOCK_V2_FEATURE], false);
+    let (frame, _) = dora_card_frame(&b, 8);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.chain.rank_caps_override = Some(true);
+    walter.chain.lock.caps_override = Some(true);
+    walter.lock_force(true);
+    on_nostr(&mut walter, 10_000);
+    wire(&mut walter, "petra", 1, frame);
+    assert_eq!(walter.rank_not_ready().as_deref(), Some(super::RESTORE_OPEN));
+    walter.proposals.remove(&8);
+    assert!(walter.chain.proposal_changes.contains_key(&8));
+    assert_eq!(walter.rank_not_ready(), None);
+    assert_eq!(walter.lock_not_capable(), None);
+}
+
+/// A restore that seals into a chain running `block-v2` or the rank does
+/// not welcome a device without it; a welcomed device's gate
+/// capabilities become the seat's, its other announced ones stay.
+#[test]
+fn a_restore_does_not_welcome_a_device_behind_the_chain() {
+    use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, RANK_CAP, RANK_FEATURE, RESTORE_CONSENT_V2_CAP};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    let cases: [(bool, &[&str], bool); 4] = [
+        (false, &[], false),
+        (false, &[BLOCK_V2_CAP], true),
+        (true, &[BLOCK_V2_CAP], false),
+        (true, &[BLOCK_V2_CAP, RANK_CAP], true),
+    ];
+    for (rank, caps, welcomed) in cases {
+        let mut b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE], false);
+        if rank {
+            b.commit_org(1, "set_features", RANK_FEATURE, &["petra", "walter"]);
+        }
+        let features = if rank { "rank" } else { "block-v2" };
+        let (_, change) = dora_card_frame(&b, 8);
+        let (mut coord, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "petra", &seats);
+        let before = vec![RESTORE_CONSENT_V2_CAP.to_string(), molt_core::chain::CHAIN_LOCK_CAP.to_string()];
+        coord.active.as_mut().expect("active").prefs.seat_caps.insert("dora".to_string(), before);
+        coord.recovery.pending.insert(
+            "dora".to_string(),
+            PendingRecovery { key_package: "beef".to_string(), reply: String::new(), card: change.clone(), ticket: "t".to_string() },
+        );
+        let caps: Vec<String> = caps.iter().map(|c| c.to_string()).collect();
+        coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps.clone()));
+        // a Welcome still owed to the seat's earlier device
+        let earlier = coord.working_nostr_pk("dora");
+        coord.recovery.rekey_welcomes.push(molt_core::PendingRekeyWelcome {
+            member: "dora".to_string(),
+            to: earlier,
+            from: "ee".repeat(32),
+            height: 1,
+            commit: vec![1],
+            stamp: 0,
+            welcome: vec![2],
+            link_relays: Vec::new(),
+            founded_ts: 0,
+            block_v2: true,
+        });
+        let height = b.blocks.last().map_or(0, |x| x.height) + 1;
+        coord.receive_block(b.seal(height, change, &["petra", "walter"]));
+        assert_eq!(coord.chain.head.as_ref().map(|h| h.height), Some(height), "{features:?}: the restore sealed");
+        let notice = coord.session.notice.clone();
+        assert_eq!(notice == "restore-unwelcomed:dora", !welcomed, "{features:?} {caps:?}: {notice}");
+        // the old device's gate caps are gone; a welcomed one's stand
+        let held = coord.active.as_ref().expect("active").prefs.seat_caps.get("dora").cloned();
+        let mut want = vec![RESTORE_CONSENT_V2_CAP.to_string()];
+        if welcomed {
+            want.extend(caps.iter().cloned());
+        }
+        want.sort();
+        assert_eq!(held, Some(want), "{features:?} {caps:?}");
+        if !welcomed {
+            // no re-key for the refused device, and nothing owed is left behind
+            assert!(!coord.recovery.pending.contains_key("dora"));
+            assert!(coord.recovery.rekey_welcomes.is_empty(), "{features:?}: {:?}", coord.recovery.rekey_welcomes);
+        }
+        let heard = coord.seat_announced("dora", BLOCK_V2_CAP);
+        assert_eq!(heard, welcomed.then_some(true), "{features:?} {caps:?}");
+    }
+}
+
+/// Re-review 3: every seat that applies a `Restored` block forgets what
+/// the seat's previous device declared; the new device's declaration
+/// restores it, and a re-apply of the same block does not wipe it again.
+#[test]
+fn a_restored_seat_has_not_announced_until_its_new_device_declares() {
+    use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, CHAIN_LOCK_CAP, RANK_CAP, RESTORE_CONSENT_V2_CAP};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    let b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE], false);
+    let (_, change) = dora_card_frame(&b, 8);
+    let (mut walter, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "walter", &seats);
+    let all: Vec<String> = [BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP, RESTORE_CONSENT_V2_CAP].iter().map(|c| c.to_string()).collect();
+    for m in ["petra", "dora"] {
+        walter.active.as_mut().expect("active").prefs.seat_caps.insert(m.to_string(), all.clone());
+    }
+    assert_eq!(walter.rank_not_ready(), None);
+    let height = b.blocks.last().map_or(0, |x| x.height) + 1;
+    let block = b.seal(height, change, &["petra", "walter"]);
+    walter.receive_block(block.clone());
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(height), "the restore sealed");
+    assert_eq!(walter.rank_not_ready().as_deref(), Some("dora has not announced"));
+    // after a restart the mark is gone: other words, the same refusal
+    let mut restarted = walter.files.caps_forgotten.clone();
+    walter.files.caps_forgotten.clear();
+    assert_eq!(walter.rank_not_ready().as_deref(), Some("dora runs an older build"));
+    std::mem::swap(&mut walter.files.caps_forgotten, &mut restarted);
+    // the consent capability is the last announcement's (§7e): v2 links go on
+    assert!(walter.consent_anchor_for("dora").is_some());
+    // R2: the forgotten seat is asked to declare at once
+    assert!(walter.seats_without_caps().contains(&"dora".to_string()));
+    // R1: before its re-key merged here, a declaration is the old device's
+    let dora = "dora".to_string();
+    walter.cmd_net_mirror_decl(&dora, false, 0, 1, all.clone(), 100, "").expect("old declaration");
+    assert_eq!(walter.rank_not_ready().as_deref(), Some("dora has not announced"), "the old device is not heard");
+    walter.note_rekey_merged("dora");
+    walter.cmd_net_mirror_decl(&dora, false, 0, 1, all.clone(), 200, "").expect("declaration");
+    assert_eq!(walter.rank_not_ready(), None, "the new device declared");
+    assert!(!walter.seats_without_caps().contains(&dora));
+    walter.after_block_applied(&block);
+    assert_eq!(walter.rank_not_ready(), None, "a re-apply keeps the declaration");
+}
+
 /// Explorer (3): a seat's old device never accepts its own restore, also
 /// when it arrives forced with two real acceptances behind it.
 #[test]

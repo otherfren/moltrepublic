@@ -1172,6 +1172,13 @@ fn the_block_format_row_names_its_state_and_who_holds_it_back() {
     );
     assert_eq!(builds_note(0, true, 5, ""), "", "on: the plain line");
     assert_eq!(builds_note(0, false, 0, "bo runs an older build"), "", "no mixed builds, no line");
+    // an open restore names no seat
+    assert_eq!(
+        block_format_row(1, true, false, 0, "a restore is open"),
+        (2, "v1 - wartet".to_string(), "eine Wiederherstellung ist offen".to_string())
+    );
+    assert_eq!(block_format_row(0, true, false, 0, "a restore is open").1, "v1 - waiting");
+    assert_eq!(builds_note(0, true, 0, "a restore is open"), "", "the plain line");
 }
 
 /// On but the enabling block cut away: plain "new"; off: old, whatever
@@ -1276,6 +1283,11 @@ fn the_block_format_vote_reads_as_what_it_does() {
     assert_eq!(display_title(0, &serde_json::json!({ "op": "set_features", "value": " memory" })), "Features");
     assert_eq!(crate::labels::feature_name(0, "block-v2"), "One block per decision (v2)");
     assert_eq!(crate::labels::feature_name(1, "block-v2"), "Ein Block pro Entscheidung (v2)");
+    assert_eq!(crate::labels::feature_name(0, molt_core::chain::RANK_FEATURE), "Checkpoints and restores win ties");
+    assert_eq!(
+        crate::labels::feature_name(1, molt_core::chain::RANK_FEATURE),
+        "Checkpoints und Wiederherstellungen gewinnen Gleichstände"
+    );
 }
 
 /// The branch diagnostics: one line per fork, ours named, the tables

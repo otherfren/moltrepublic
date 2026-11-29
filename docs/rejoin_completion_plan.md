@@ -282,6 +282,23 @@ out is to restore the stranded seat by link from a seat on the other chain.
 | design review | before any code: the feature key's name; a `BranchChosen` with m signatures against a cut with n at the same height when every chooser also signed the cut (§C.4b says cut over chosen); the relink of a displaced card above the cut |
 | tests | red first: every arrival order of a cut and a lower-identity card at one height ends on the cut; a seat never crosses its anchor cut; a displaced card returns to the vote and re-seals above the cut; the ignored `a_cut_and_a_card_at_one_height_end_on_one_chain` turns green; the rank applies from H and not below; no wire layout changes |
 
+Checked against the code before building (route 3 adds `Restored` as
+class 1, design §4.4):
+
+| item | as built |
+|---|---|
+| key, capability, wall | `height-rank`, `molt-height-rank-v1` (mirror declaration and recover request), manifest `STORAGE_VERSION_RANK = 6` |
+| H | the height after the first cut whose height lies above the enabling block, on the prefix below the contested height. Both contenders share that prefix, so both sides compute the same H |
+| a holder pruned at the contested cut | cannot see below its anchor, so cannot tell H = anchor + 1 from H <= anchor. It never leaves its anchor (R2) and keeps the cut either way; the seats that hold the card decide, from the prefix. Its anchor case (the blob enables the key) keeps the divergence mark and also serves our branch, so a split below H stays visible |
+| first-cut residual | with H = c + 1 the race at the first cut above the enabling block runs under today's rule: a 5f split stays possible there, marked. Review proposal H = e + 1: open, the owner decides |
+| class 0 | a cut kind (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) whose valid signers against the head roster number the roster size; a `Restored` never moves an identity key, so the head roster is the prefix roster |
+| `BranchChosen` | the class decides first; within one class today's rule, the chosen guard included. So a cut and a `Restored` both outrank a chosen block (the literal "anything else = 2"; branch choice is dark) |
+| sites | `tie_break` at the tip; `tie_break` below the tip at the anchor cut; `try_reorg` at the fork. Not sites: the catch-up and fork buffers (one slot per height, no decision), the catch-up serve, evidence adopt (extends only), the anchor bootstrap |
+| new foundings | open, the owner decides: ratify the key in the charter (needs the joiners' capabilities in the ritual; an older joiner refuses an unknown key) or keep the vote. Today a founding enables it by the vote |
+| status | `chain_sync.rank_since` = H (0 = not active) |
+| residuals | R1: a restored seat's declarations count only once its re-key merged on this seat (`restore_unfinished`), so the old device is not heard. R2: a new device's declaration taken before this seat applied the block is forgotten; the seat is asked again at once |
+| an older build | before the vote: the gate (every seat announced the capability; the vote waits while a restore card is open; a sealed restore welcomes its device only if it runs every gate the chain runs (lock, block-v2, rank), and every seat forgets the old device's gate capabilities until the new one declares (the coordinator keeps the welcomed device's gate capabilities)). After it: refuses the workspace (manifest 6); a rejoiner without the capability is refused. A seat on an older build that slipped past would keep today's rule from H: the split of the mixed-version row |
+
 **C.5 The reopen tail** (gap 10). The probe needs a bound tied to the sender being heard (§13 v0.1.4 list). The same doc names the simpler step: the ack sheet carries the sender's own log end. A receiver below it asks the existing gap want, with no listing protocol and no exemption. Decided 2026-11-27 (Q5): the sheet field; the probe stays off.
 
 Tests:
@@ -294,6 +311,7 @@ Tests:
 - Pause rule (Q6): seats that approved an open choice seal nothing else until it seals or fails, so a stale-card race cannot void it.
 - The exit (decided 2026-11-28): an approver withdraws its own approval, on command, no clock; its pause ends. The signature it already sent cannot be recalled, so the card may still seal; once the withdrawer seals something else the card is `stale` and a new card is needed. No decline vote and no expiry in this release.
 - Field run: copies of a split republic chose a branch, rejoined by link, one head, a vote seals.
+- Open before it goes live: with the rank active, `tie_break` can pop a `BranchChosen` for a better class while `apply_branch_choice` re-applies the choice with no rank check (a possible ping-pong). Rank the re-apply or exempt the choice.
 
 **C.7 A restore nobody can use** (gap 21). Options for the user (Q10):
 

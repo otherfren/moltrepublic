@@ -166,7 +166,7 @@ pub fn import_stage(
             manifest.format
         )));
     }
-    if manifest.version > molt_core::STORAGE_VERSION_BLOCK_V2 {
+    if manifest.version > molt_core::STORAGE_VERSION_RANK {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     if manifest.workspace.id != archive.header.workspace_id {
@@ -559,11 +559,10 @@ impl ImportStaging {
         }
         // the v2 identity's wall travels with the chain, not with the
         // exporter's manifest (an export made before the activation)
-        if self.manifest.version < molt_core::STORAGE_VERSION_BLOCK_V2
-            && crate::chain_runs_block_v2(self.checkpoint.as_ref(), &self.chain)
-        {
+        let wall = crate::chain_wall(self.checkpoint.as_ref(), &self.chain);
+        if let Some(wall) = wall.filter(|v| self.manifest.version < *v) {
             let mut raised = self.manifest.clone();
-            raised.version = molt_core::STORAGE_VERSION_BLOCK_V2;
+            raised.version = wall;
             crate::write_manifest(&self.dir, &raised)?;
             self.manifest = raised;
         }

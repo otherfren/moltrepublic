@@ -57,11 +57,17 @@ const PLAN_EVERY_SECS: u64 = 5;
 /// bottleneck, and one at a time IS the pull pacing.
 const MIRROR_FETCHES_AT_ONCE: usize = 1;
 
+/// A capability an enabling vote waits for and a restore request names.
+fn is_gate_cap(c: &str) -> bool {
+    [molt_core::chain::BLOCK_V2_CAP, molt_core::chain::RANK_CAP, molt_core::chain::CHAIN_LOCK_CAP].contains(&c)
+}
+
 /// What this build knows and, with `lock`, announces in its declaration.
 fn own_caps(lock: bool) -> Vec<String> {
     let mut caps = vec![
         molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string(),
         molt_core::chain::BLOCK_V2_CAP.to_string(),
+        molt_core::chain::RANK_CAP.to_string(),
     ];
     if lock {
         caps.push(molt_core::chain::CHAIN_LOCK_CAP.to_string());
@@ -144,11 +150,15 @@ impl State {
         }
     }
 
-    /// Roster seats this seat has no declaration from.
+    /// Roster seats this seat has no declaration from, or none since their
+    /// restore handed them to a new device.
     pub(crate) fn seats_without_caps(&self) -> Vec<MemberId> {
         let me = self.member();
         let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
-        self.roster().into_iter().filter(|m| *m != me && !known.is_some_and(|k| k.contains_key(m))).collect()
+        self.roster()
+            .into_iter()
+            .filter(|m| *m != me && (!known.is_some_and(|k| k.contains_key(m)) || self.seat_unheard(m)))
+            .collect()
     }
 
     /// R10: the audience changed (a seat restored or joined): declare again
@@ -774,7 +784,8 @@ impl State {
             self.files.mirror.decls.insert(from.clone(), MirrorDecl { on, quota, rev });
             self.persist_mirror();
         }
-        if self.caps_fresh(from, at) {
+        // until its re-key merged here a restored seat speaks with its old leaf
+        if !self.recovery.unfinished.contains(from) && self.caps_fresh(from, at) {
             self.remember_caps(from, caps);
             self.note_seat_build(from, build);
         }
@@ -816,6 +827,50 @@ impl State {
         }
         a.prefs.seat_caps.insert(from.clone(), caps);
         a.handle.set_prefs(a.prefs.clone());
+    }
+
+    /// A `Restored` block hands `member`'s seat to a new device: the old
+    /// one's gate capabilities no longer hold and the seat counts as unheard
+    /// until it declares. The consent capability stays (§7e counts the
+    /// last announcement). Once per restored anchor.
+    pub(crate) fn forget_seat_caps(&mut self, member: &str, anchor: &str) {
+        if member == self.member() || self.files.caps_forgotten.get(member).is_some_and(|a| a == anchor) {
+            return;
+        }
+        self.files.caps_forgotten.insert(member.to_string(), anchor.to_string());
+        self.files.caps_at.remove(member);
+        let kept = self.active.as_ref().and_then(|a| a.prefs.seat_caps.get(member)).cloned();
+        if let Some(mut kept) = kept {
+            kept.retain(|c| !is_gate_cap(c));
+            self.remember_caps(&member.to_string(), kept);
+        }
+    }
+
+    /// Whether seat `m` announced `cap`; `None` = never, or not since its
+    /// restore handed it to a new device.
+    pub(crate) fn seat_announced(&self, m: &str, cap: &str) -> Option<bool> {
+        if self.seat_unheard(m) {
+            return None;
+        }
+        let known = self.active.as_ref().and_then(|a| a.prefs.seat_caps.get(m))?;
+        Some(known.iter().any(|c| c == cap))
+    }
+
+    /// A restore forgot the seat's gate capabilities and nothing was heard since.
+    fn seat_unheard(&self, m: &str) -> bool {
+        self.files.caps_forgotten.contains_key(m) && !self.files.caps_at.contains_key(m)
+    }
+
+    /// A welcomed restore's request named only the gate capabilities its
+    /// device runs: those replace the seat's, the rest stay until it declares.
+    pub(crate) fn replace_gate_caps(&mut self, from: &MemberId, caps: &[String]) {
+        let mut kept = self.active.as_ref().and_then(|a| a.prefs.seat_caps.get(from)).cloned().unwrap_or_default();
+        kept.retain(|c| !is_gate_cap(c));
+        kept.extend(caps.iter().filter(|c| is_gate_cap(c)).cloned());
+        self.remember_caps(from, kept);
+        // heard: an unstamped take, so any later declaration still wins
+        let now = self.presence_now();
+        self.files.caps_at.insert(from.clone(), (0, now));
     }
 
     /// A member's hold status landed - one page of a generation: the

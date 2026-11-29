@@ -29,7 +29,7 @@ use crate::State;
 
 pub(crate) mod blob_parts;
 mod block_v2;
-pub(crate) use block_v2::older_device;
+pub(crate) use block_v2::{older_device, RESTORE_OPEN};
 pub(crate) use verify::block_v2_after;
 pub(crate) mod branch;
 mod branch_run;
@@ -43,6 +43,7 @@ mod lock_explore_tests;
 mod lock_wire;
 mod membership;
 mod projection;
+mod rank;
 mod sync;
 pub(crate) mod vault_base;
 mod verify;
@@ -72,6 +73,8 @@ mod membership_tests;
 mod open_cap_tests;
 #[cfg(test)]
 mod projection_tests;
+#[cfg(test)]
+mod rank_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

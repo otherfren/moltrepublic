@@ -291,6 +291,9 @@ impl State {
         if let Some(why) = self.block_v2_enable_blocker(&change) {
             return Some(why);
         }
+        if let Some(why) = self.rank_enable_blocker(&change) {
+            return Some(why);
+        }
         // item 3: a card registered before the mode turned on may be too
         // large for its lock frames - it stays open and withdrawable
         if let ChainChange::Applied { surface, payload, .. } = &change {
@@ -1295,8 +1298,10 @@ impl State {
                 self.drop_superseded_welcomes();
                 // the record and the seat's flag reach the disk together
                 self.snapshot_to_disk();
-                // item 7: a device without Strict Order Mode is not welcomed
-                // into a republic that runs it
+                // before the coordinator's seal adopts the welcomed device's
+                self.forget_seat_caps(member, nostr_pk.as_deref().unwrap_or_default());
+                // item 7: a device behind the chain's lock, block-v2 or rank
+                // is not welcomed
                 let unwelcomed = self.coordinates_restore(member, &block.change)
                     && self.recovery.pending.get(member).cloned().is_some_and(|p| self.restore_unwelcomed(member, &p));
                 if unwelcomed {
