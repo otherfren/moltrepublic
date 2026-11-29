@@ -381,19 +381,22 @@ class first, then by the lower identity as before
 
 - Activation: the feature key `height-rank`, enabled by a `set_features`
   vote that is put up and signed only when every seat announced
-  `molt-height-rank-v1`, `block-v2` is on and no cut is open. H is the
-  height after the first cut above the enabling block, so H lies on the
-  prefix both contenders share. Below H the rule is byte-for-byte today's.
+  `molt-height-rank-v1`, `block-v2` is on and no cut is open. H = e + 1,
+  e the height of the enabling block (owner decision 2026-11-29; a founding
+  that ratifies the key: e = 0). Every contest at or above H shares the
+  prefix through e, so both contenders compute the same H. Below H the rule
+  is byte-for-byte today's.
 - Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
   anchor cut (kept and our branch served; the sender stays marked as
-  diverged), `try_reorg` at the fork height. A seat pruned at the
-  contested cut cannot see whether H lies at or below its anchor; it
-  keeps its anchor either way (R2), and the seats holding the other block
-  decide from the prefix.
-- First-cut residual: the race at the first cut above the enabling block
-  is decided by today's rule, so a 5f split stays possible there (marked).
+  diverged), `try_reorg` at the fork height. A seat pruned at a cut whose
+  state enables the key knows H lies at or below its anchor; it keeps its
+  anchor (R2), and the seats holding the other block rank from the prefix.
+- The race at the first cut after the enabling block is ranked too (the
+  first-cut residual of the earlier H = c + 1 design is closed). A race at
+  the enabling block's own height keeps today's rule.
 - A displaced card or restore returns to the vote and re-seals above.
-- Status: `chain_sync.rank_since` = H (0 = not active).
+- Status: `chain_sync.rank_since` = H (0 = not enabled; a pruned holder
+  whose cut state enables the key by a vote reports its anchor).
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused,
   the enabling vote waits while a restore card is open, and a sealed restore

@@ -1460,7 +1460,7 @@ fn a_cut_and_a_card_at_one_height_end_on_one_chain() {
     let all = ["petra", "walter", "dora"];
     let mut b = Builder::new_with_features(&all, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
     b.commit_applied(1, &["petra", "walter"]);
-    // the first cut activates the rank from the height after it
+    // an earlier cut below the contested height
     let first = checkpoint_state(&b.blocks, 1).expect("state");
     b.commit(ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&first) }, &all);
     b.commit_applied(3, &["petra", "walter"]);
