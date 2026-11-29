@@ -1533,9 +1533,9 @@ pub(crate) struct RecoveryState {
     /// Seat -> the re-keys its applied restores still owe here (C.10).
     /// Persisted.
     pub(crate) owed: std::collections::BTreeMap<String, OwedRekeys>,
-    /// Seat -> its state before its last merged re-key (C.10, F3).
-    /// Persisted.
-    pub(crate) rekey_undo: std::collections::BTreeMap<String, molt_core::DumpedRekeyUndo>,
+    /// Seat -> what its last merged re-key changed, and whether the ratchet
+    /// that merged it is queued to disk (C.10). Persisted once it is.
+    pub(crate) merge_steps: std::collections::BTreeMap<String, (molt_core::DumpedMergeStep, bool)>,
     /// Gap 22: the Welcome time of the restore being materialized.
     pub(crate) welcomed_at: Option<u64>,
     /// Seat -> the anchor of the `Restored` block this coordinator could not
@@ -2205,7 +2205,7 @@ impl State {
                 rekey_provisional: std::collections::BTreeSet::new(),
                 rekeyed_anchors: std::collections::VecDeque::new(),
                 owed: std::collections::BTreeMap::new(),
-                rekey_undo: std::collections::BTreeMap::new(),
+                merge_steps: std::collections::BTreeMap::new(),
                 interrupted: std::collections::BTreeMap::new(),
                 swept: HashMap::new(),
                 withdrawn: std::collections::VecDeque::new(),

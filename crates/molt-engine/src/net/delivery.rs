@@ -474,6 +474,7 @@ impl State {
         let durable = self.record_with_welcomes(env, snap, welcomes);
         if durable {
             self.delivery.mls_persisted_at = self.presence_now();
+            self.ratchet_queued();
         }
         durable
     }
@@ -660,6 +661,7 @@ impl State {
             if let (Some(snap), Some(active)) = (snap, self.active.as_ref()) {
                 if active.handle.merge_mls_async(snap) {
                     self.delivery.mls_persisted_at = now;
+                    self.ratchet_queued();
                 }
             }
             return;

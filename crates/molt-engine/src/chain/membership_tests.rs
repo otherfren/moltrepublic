@@ -2804,6 +2804,7 @@ fn a_cleared_restore_flag_survives_a_reopen_from_an_older_snapshot() {
     walter.after_block_applied(&first);
     walter.snapshot_to_disk();
     walter.rekey_reset("dora");
+    walter.ratchet_queued();
     assert!(!unfinished(&walter, "dora"));
     let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
     assert!(!unfinished(&back, "dora"), "the clear was persisted");
@@ -3626,6 +3627,7 @@ fn a_restore_displaced_after_a_restart_reopens_its_card_and_re_seals() {
     let consent = consent_for(&b, "dora", "");
     let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
     petra.rekey_reset("dora");
+    petra.ratchet_queued();
     let restored = petra.chain.blocks[1].clone();
     let card = lower_card_unranked(&b, &restored, &["walter", "dora"]);
     b.push(restored.clone());
@@ -3649,6 +3651,7 @@ fn a_restore_displaced_after_a_hard_kill_returns_to_the_vote() {
     let consent = consent_for(&b, "dora", "");
     let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
     petra.rekey_reset("dora");
+    petra.ratchet_queued();
     let restored = petra.chain.blocks[1].clone();
     let card = lower_card_unranked(&b, &restored, &["walter", "dora"]);
     b.push(restored.clone());
@@ -3806,6 +3809,101 @@ fn a_rewound_rekey_is_withdrawn_and_owed_again_on_a_bystander() {
     assert!(walter.rekeyed_for(lost_seat, &anchor(lost_seat)), "the re-issued re-key proves it");
 }
 
+/// Walter, petra and dora in one group; `rekeyers` (seat, re-keyed seat,
+/// key seed) each build a re-key at the same epoch. Walter's group state
+/// and the commits in that order.
+fn rival_rekeys(rekeyers: &[(&str, &str, u8)]) -> (molt_net::MlsMember, Vec<Vec<u8>>) {
+    let key = |seed: u8| molt_storage::SigningKey::from_bytes(&[seed; 32]);
+    let seats = ["walter", "petra", "dora", "carol"];
+    let mut members: Vec<molt_net::MlsMember> =
+        seats.iter().zip(1u8..).map(|(s, i)| molt_net::MlsMember::new(&key(i), s).expect("member")).collect();
+    members[0].create_group().expect("group");
+    let kps: Vec<Vec<u8>> = members[1..].iter().map(|m| m.key_package().expect("kp")).collect();
+    let welcome = members[0].add_members(&kps).expect("add").expect("welcome");
+    for m in &mut members[1..] {
+        m.join_from_welcome(&welcome).expect("joins");
+    }
+    let commits = rekeyers
+        .iter()
+        .map(|(by, seat, seed)| {
+            let at = seats.iter().position(|s| s == by).expect("a seat");
+            let i = seats.iter().position(|s| s == seat).expect("a seat");
+            let kp = molt_net::MlsMember::new(&key(*seed), seats[i]).expect("new device").key_package().expect("kp");
+            members[at].restore_member(seat, &kp).expect("re-key").0
+        })
+        .collect();
+    (members.remove(0), commits)
+}
+
+/// U1: walter drains a re-key, is hard-killed before its ratchet persist,
+/// and reopens on the ratchet from before the merge. Whatever arrives
+/// first, the seat ends unproven while the loser's old leaf stands.
+#[test]
+fn a_reopen_on_a_ratchet_older_than_the_merge_proves_nothing_the_contest_undid() {
+    for loser_first in [false, true] {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _guard = rt.enter();
+        let b = Builder::new(&["petra", "walter", "dora"], 2);
+        let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+        let (wm, commits) = rival_rekeys(&[("petra", "dora", 11), ("dora", "petra", 12)]);
+        let before = wm.snapshot().expect("the ratchet before the merge");
+        let dora_wins = molt_net::commit_digest(&commits[1]) < molt_net::commit_digest(&commits[0]);
+        let (lost, won, lost_seat) =
+            if dora_wins { (&commits[0], &commits[1], "dora") } else { (&commits[1], &commits[0], "petra") };
+        walter.note_restored_block("dora", Some("d1".repeat(32)));
+        walter.note_restored_block("petra", Some("p1".repeat(32)));
+        walter.snapshot_to_disk();
+        let mls = std::sync::Arc::new(std::sync::Mutex::new(wm));
+        mls.lock().expect("lock").decrypt(lost).expect("merges the loser");
+        walter.drain_rekeys(&mls);
+        let anchor = if lost_seat == "dora" { "d1".repeat(32) } else { "p1".repeat(32) };
+        assert!(walter.rekeyed_for(lost_seat, &anchor), "proven before the kill");
+        let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
+        let mls = std::sync::Arc::new(std::sync::Mutex::new(molt_net::MlsMember::restore(&before).expect("restores")));
+        let order = if loser_first { [lost, won] } else { [won, lost] };
+        for commit in order {
+            let _ = mls.lock().expect("lock").decrypt(commit);
+            walter.drain_rekeys(&mls);
+        }
+        assert!(!walter.rekeyed_for(lost_seat, &anchor), "loser_first={loser_first}: unproven");
+        assert!(unfinished(&walter, lost_seat), "loser_first={loser_first}: still owed");
+    }
+}
+
+/// U2: the rewind undoes its merge as one step; what came after stays.
+/// The merge ran ahead of R1's block, R1 then consumed its token: rewound,
+/// R1 is applied and not re-keyed, so the seat is owed and flagged.
+#[test]
+fn a_rewind_after_its_token_was_consumed_owes_that_restore() {
+    let mut st = owed_seat();
+    st.note_rekey_merged("dora");
+    applied(&mut st, "a1");
+    assert!(!unfinished(&st, "dora"), "the token covered it");
+    st.note_rekey_rewound("dora");
+    assert!(unfinished(&st, "dora"), "owed again");
+    assert!(!proven(&st, "a1"));
+}
+
+/// The rewind of a seat is handled before the winner's merge of the same
+/// seat, so the winner's merge is the one a later rewind undoes.
+#[test]
+fn a_rewind_is_handled_before_the_same_seats_winning_merge() {
+    let (wm, commits) = rival_rekeys(&[("petra", "dora", 11), ("carol", "dora", 12)]);
+    let first_wins = molt_net::commit_digest(&commits[0]) < molt_net::commit_digest(&commits[1]);
+    let (lost, won) = if first_wins { (&commits[1], &commits[0]) } else { (&commits[0], &commits[1]) };
+    let mut walter = owed_seat();
+    applied(&mut walter, "a1");
+    let mls = std::sync::Arc::new(std::sync::Mutex::new(wm));
+    mls.lock().expect("lock").decrypt(lost).expect("merges the loser");
+    walter.drain_rekeys(&mls);
+    assert!(proven(&walter, "a1"));
+    mls.lock().expect("lock").decrypt(won).expect("the contest");
+    walter.drain_rekeys(&mls);
+    assert!(proven(&walter, "a1"), "the winner re-keyed it");
+    walter.note_rekey_rewound("dora");
+    assert!(!proven(&walter, "a1"), "a later rewind undoes the winner's merge");
+}
+
 /// F3, the worst case: the re-key that proved the restore is rewound, the
 /// block displaced, the old device heard: the returned restore is held,
 /// until the re-issued re-key merges.
@@ -3835,6 +3933,7 @@ fn a_rekey_rewound_after_a_hard_kill_is_withdrawn() {
     open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
     seal_card(&mut walter, &b, 5);
     walter.rekey_reset("dora");
+    walter.ratchet_queued();
     let restored = walter.chain.blocks[1].clone();
     let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
     b.push(restored.clone());
@@ -4032,6 +4131,7 @@ fn a_hard_killed_survivor_with_the_rekey_re_seals_the_returned_restore() {
     open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
     seal_card(&mut walter, &b, 5);
     walter.rekey_reset("dora");
+    walter.ratchet_queued();
     let restored = walter.chain.blocks[1].clone();
     let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
     b.push(restored.clone());
@@ -4058,6 +4158,7 @@ fn a_returned_restore_re_seals_after_a_restart_while_its_device_is_heard() {
         open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
         seal_card(&mut walter, &b, 5);
         walter.rekey_reset("dora");
+        walter.ratchet_queued();
         let restored = walter.chain.blocks[1].clone();
         let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
         wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card.clone()));
