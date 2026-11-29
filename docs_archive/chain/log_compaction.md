@@ -98,6 +98,22 @@ an objection):
   tail replay holds the legacy-id keystones" is the FIRST commit of the
   WP4a implementation (red = design stop), before any compactor code.
 
+Retention waits for final (effect gate, v0.1.5,
+`docs_archive/chain/persistent_chain.md` §7.5):
+
+- Every physical deletion reads `compaction_windows`: per window (chat,
+  thread) the longer of the head's value and the value folded over the
+  blocks at or below `F` (`retention_at_final`). So a shortening vote
+  deletes nothing by its shorter window until its block is final; a
+  lengthening one applies at once.
+- Readers of it: the content cutoff, the thread grace, the peer grace
+  (F4), the ack clock (F4b), the share expiry that deletes
+  (`share_gone_in`: the sharer's path, the mirror drop) and dropping
+  thread forget marks.
+- The read filter is unchanged: it reads the head's window.
+- While waiting, `status.effects_waiting` lists a `retention` row per
+  shortened window. `release_effects` never releases it.
+
 ## A.3 Segment keys (F3 design)
 
 - One random data key (DEK) per segment; the frames of a segment

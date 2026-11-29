@@ -122,7 +122,13 @@ every consumer reads it: `uploads_view`, `download_file`'s `FileExpired`
 gate, the sharer's serve refusal (`net/files.rs`), the member upload
 counts, and compaction's share forgetting (a persisted or not-yet-expired
 unpersisted id keeps its `share_paths` / `prefs.shared_files` entry even
-when its message is pruned). `share_identity(&self, id)` is the message
+when its message is pruned). The callers that delete (compaction's share
+forgetting, the mirror drop) read `share_gone_in` instead: the same rule
+under the longer of the current and the final retention window
+(`compaction_windows`), so a shortened window deletes nothing before its
+block is final (effect gate, `docs_archive/chain/persistent_chain.md`
+§7.5). Mirrors start at apply and drop only at final
+(`docs_archive/files/mirroring.md` §3.3). `share_identity(&self, id)` is the message
 or the block (also when a tombstone took the file); `adopt_share_paths`,
 the serve path and the `FileServed` ingest gate all read it.
 

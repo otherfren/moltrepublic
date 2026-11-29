@@ -4,10 +4,12 @@
 the evidence bundle, `branch_status`, the vote with the durable choice
 record, the seal and its adoption, the stop of a left-behind seat and the
 `restore_gate` exemption are in the engine and on MCP (`chain/branch.rs`,
-`chain/branch_run.rs`). Open: the GUI (Branches table, card, abandoned
-banner), the founding gate of the majority rule (agent B), the
+`chain/branch_run.rs`). Built since: the founding gate of the majority
+rule (`3b66e3c6`); the GUI's Branches table with evidence export and
+import (`abae7e4f`). Open: the GUI's card and abandoned banner, the
 `molt-branch-choice-v1` capability gate, a multi-member restore commit
-(§7.2), a relay keystone of the full split; Q7 not built.
+(§7.2), a relay keystone of the full split. Q7 is superseded by the
+effect gate (`docs/chain/effect_gate_plan.md`, built).
 It ships DARK (`BRANCH_CHOICE_AVAILABLE = false`, review 2026-11-24):
 choose/approve are refused, cards and signatures ignored, and a
 `BranchChosen` block is refused in verification; status, export and

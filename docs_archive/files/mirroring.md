@@ -230,9 +230,20 @@ Per open republic, a planning beat every 5 s on the 1 s delivery tick
 - **Quota reached**: the worker stops, ONE notice on the session channel
   (`mirror-quota:<used>:<quota>`); a raised quota, a switch or a dropped
   job re-arms it.
-- **Unpersist**: a job whose share is unpersisted and past its window, or
-  whose share the fold no longer knows, loses its fetch, its folder and
-  its job on the next beat; the sharer's own file is not in this folder.
+- **Start at apply, drop at final** (effect gate, v0.1.5,
+  `docs_archive/chain/persistent_chain.md` §7.5): the choice reads the
+  current fold, so a mirror starts or resumes as soon as a persist
+  applies. A job loses its fetch, its folder and its job
+  (`settle_gone_shares`, `mirror_job_gone`) only when its share is gone
+  in the current fold AND in the fold at `F` (`files_state_final`): a
+  delete, or an unpersist whose window ended (`share_gone_in`, which
+  reads the longer of the current and the final retention window,
+  `compaction_windows`). The sharer's own file is not in this folder.
+- **Orphans**: a job whose share no fold knows goes only after
+  `MIRROR_ORPHAN_GRACE_SECS` (24 h) during which F stood at the head and
+  no open Files card named it, continuously (a displaced persist may
+  re-seal). The orphan clock is runtime-only: a restart restarts it.
+  A release (`release_effects`) never drops an orphan.
 - **Own shares** are never mirrored; they count as held whole. The status
   frame (§3.4) carries the mirrored series with their verified count.
 

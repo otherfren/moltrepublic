@@ -12,11 +12,12 @@ every question in §F. Fork prevention is REJECTED and not part of this
 release: forks below the threshold stay possible, are healed and made
 visible, and are counted in the field. Built on master: 5a, 5b, 5c
 (engine side; their GUI line built 2026-11-29, as are gap 24's line and restore-card count). Merged 2026-11-28: the base trickle and the close drain
-(5d, 20; `cc9febf1`), the evidence exchange (§C.8; `d2fb9442`). Built
-on side branches, not merged (§D2): the accepted window's cap deadlock
-(25), the durable pending re-key (C.1), the governance gossip flood
-(26), the branch choice's capability gate, `amnesia_ack`, pause rule and
-keystones (step 7). Parked by recommendation after its review: the lag
+(5d, 20; `cc9febf1`), the evidence exchange (§C.8; `d2fb9442`). Shipped
+in v0.1.4: the accepted window's cap deadlock (25) and the governance
+gossip flood (26). C.1: the shelf lane was given up; stage 1 of
+`docs/transport/rekey_binding_plan.md` is merged (`f157c2b7`). Built on
+side branches, not merged (§D2): the branch choice's capability gate,
+`amnesia_ack`, pause rule and keystones (step 7). Parked by recommendation after its review: the lag
 guard (§C.9). Questions Q11
 and Q12 decided 2026-11-28: a displaced restore is proposed again
 (§C.10). Field evidence from a second seat's dump of the
@@ -146,10 +147,10 @@ Size in agent-hours. "Off/hint" means built but switched off, or only a hint.
 
 | # | gap | where | operator sees today | severity | off/hint | fix | h | decision |
 |---|---|---|---|---|---|---|---|---|
-| 1 | coordinator dies after the persist, before the Welcome leaves: the Welcome is never re-sent; the delivery task is memory-only | `nostr_ritual.rs:505, 530-586`; `membership.rs:1575-1580`; `delivery_guarantee.md` §11 (:779); `pending_rekey_plan.md` §1-§3 (shelf reverted: cut off v0.1.0-v0.1.2 seats at upgrade) | device: `link outdated`; coordinator: `rekey_commit=unsent` | does not finish by itself (a new link: 6-8 s) | plan only | C.1: durable pending re-key | 20 | no |
+| 1 | coordinator dies after the persist, before the Welcome leaves: the Welcome is never re-sent; the delivery task is memory-only | `nostr_ritual.rs:505, 530-586`; `membership.rs:1575-1580`; `delivery_guarantee.md` §11 (:779); `pending_rekey_plan.md` §1-§3 (shelf reverted: cut off v0.1.0-v0.1.2 seats at upgrade) | device: `link outdated`; coordinator: `rekey_commit=unsent` | does not finish by itself (a new link: 6-8 s) | built: C.1 stage 1.1 (`f157c2b7`), the owed Welcome is re-sent at the reopen | C.1: durable pending re-key | 20 | no |
 | 2 | restore sealed while the coordinator cannot reach the group (consent off, no relay, no route): the request and KeyPackage are consumed | `membership.rs:1331, 1339-1351, 1484-1492`; `net/recovery.rs:885-901` | toast "Restore of {seat} interrupted - create a new link", status `restore_unfinished` | does not finish by itself (field R6; a new link: 6 s) | hint | C.2: keep the request, re-key when the group is reachable again | 10 | yes, by itself (Q3) |
 | 3 | a displaced restore reopens, then fails: the new device stays in the MLS group, the chain keeps the old anchor | `sync.rs:989-1026` `return_displaced_restore`; `docs_archive/chain/persistent_chain.md` §7.3 (second §7.3, :339-350) | `restore=displaced` (log) | degrades (a reader the chain does not anchor) | planned, not built | C.3: status flag + eviction re-key; field 2026-11-27 (§A3): a `Restored` block lost against a card at one height, the device stayed in the group 17 h signing nothing and blocked every cut | 12 | yes, on command (Q2); Q11 and Q12 decided 2026-11-28 (§C.10) |
-| 4 | an own commit that never left races a later one and can undo a second restore | `delivery_guarantee.md` §11 (:796-805); `pending_rekey_plan.md` §1 (B1) | nothing until the device is deaf | blocks | plan only | with C.1 | (in 1) | no |
+| 4 | an own commit that never left races a later one and can undo a second restore | `delivery_guarantee.md` §11 (:796-805); `pending_rekey_plan.md` §1 (B1) | nothing until the device is deaf | blocks | built: C.1 stage 1 (`f157c2b7`: drop guards, winner echo); the height binding (stage 2) is not built | with C.1 | (in 1) | no |
 | 5a | KNOWN (`crates/molt-engine/tests/rejoin_cut.rs`, branch commit `abc53f80`, three green tests at small scale): a restored seat DOES sign the next cut once its base is in. Covered: restored after a folded cut; restored far above its anchor (42 pages back 46 s after the restore); restored with no cut at all | `rejoin_cut.rs:176, 208, 233` | - | - | built | keep the tests | 0 | no |
 | 5b | DONE on master (`9659d9fd`); its GUI line is 5c's (built 2026-11-29): a cut refused while the base is pending waits and is judged again when the base arrives (wiki and vault); a head that moved meanwhile drops it; an arriving base proposes no cut. Pinned by `a_cut_refused_while_the_base_is_pending_is_signed_once_it_arrives` (`chain/checkpoint_tests.rs:1318`, green) | `chain/checkpoint.rs`, `net/wiki_base.rs`, `net/vault_base.rs` | - | - | built | - | 1 | no |
 | 5c | DONE (`9659d9fd`; GUI 2026-11-29: Organization > Status, above the effect gate's line, `Checkpoint waits for b (base loading), c (offline)`, `surfaces::cut_line`; a seat without a reason is left out, since every cut waits a round trip for its signatures; open: a cut stuck with every seat online shows no line (a seat whose state differs only logs a warning and sends no refusal, `note_cut_refusal` folds other reasons into `unknown`) until the engine exposes the open cut's age or a `state differs` reason): `status.chain_sync.cut_wait: [{seat, reason}]` with reason `base loading` / `offline` / `unknown` (`molt-core/src/lib.rs:9130, 9149`); the refusing seat tells the proposer once per cut via an additive `reason` on `VoteRefused`; the base fetch logs once per state change at INFO | `molt-core/src/lib.rs:9130-9160` | `cut_wait` in status, the Status line | - | built | - | 1 | no |
@@ -159,10 +160,10 @@ Size in agent-hours. "Off/hint" means built but switched off, or only a hint.
 | 6 | `seat still active`: a link is refused while the old device was heard within 120 s, plus a 120 s catch-up grace after opening (up to about 4 min) | `sync.rs:110`; `membership.rs:238, 572-596`; `net/recovery.rs:296-307` | `seat still active` | degrades (field: 116-145 s, 150 s with the old device running) | - | BUILT 2026-11-29 (option C, every signer overrides for itself; not merged): `override_restore_hold { proposal }` and `recover_invite_start { override_hold }` lift THIS seat's `seat still active` for one card, nothing on the wire, runtime only, not under Strict Order Mode (the lock path stays held: its subjects must agree on every seat); this seat signs nothing for the card until it overrides, so m-1 overrides seal and plain approves do not; the old device stops (`docs_archive/ritual/recovery_auto_approval.md` §3a) | 4 | yes (Q4) |
 | 7 | the first device of a stranded restore keeps nothing before its Welcome and says nothing after a restart; the coordinator's `restore-abandoned` needs a `RecoverFailed` a killed process never sends | `lifecycles.rs:1715-1770`; `nostr_ritual.rs:1523-1525, 1639`; `recovery_ritual.md` F2 (:235-241) | device: fresh start; coordinator: waits | degrades | - | decided against as a persistence (Q10: not B); folded into C.7: the same link is the resume, the coordinator names the superseded attempt | with 21 | decided |
 | 8 | `cmd_recover_start` has no idle guard: a second start replaces the running one | `recovery_ritual.md:12-17` | silent replace | cosmetic | open question there | refuse while running (`a restore is running`). Built 2026-11-29: refused while the rejoin task runs; a seal, a failure report or a cancel ends the run; pinned by `a_second_recover_start_is_refused_while_one_runs` (`tests/recovery_tests.rs`); a restart leaves no run by construction (the task handle lives in memory only), so no test pins it; nothing open | 1 | no |
-| 9 | the Welcome travels on the coordinator's dialable group relays; the device listens on link relays ∩ its pool; disjoint sets never meet; a mismatch is only logged | `nostr_ritual.rs:397, 1039-1041, 1501, 1622-1630`; `membership.rs:1484-1506`; `lifecycles.rs:1799-1816` | device waits | degrades | - | publish the Welcome on the union of the link's relays and the group's | 3 | no |
+| 9 | the Welcome travels on the coordinator's dialable group relays; the device listens on link relays ∩ its pool; disjoint sets never meet; a mismatch is only logged | `nostr_ritual.rs:397, 1039-1041, 1501, 1622-1630`; `membership.rs:1484-1506`; `lifecycles.rs:1799-1816` | device waits | degrades | built: C.1 stage 1.3 (`f157c2b7`) | publish the Welcome on the union of the link's relays and the group's | 3 | no |
 | 10 | reopen after a burst misses the tail beyond the window until `resync_seat`; the open probe is built and OFF; held frames are memory-only and fetched twice after a restart; field: kill -9 mid-burst levelled 10.7 s after restart but `behind` was never set | `net/delivery.rs:56-62, 211, 739-744`; `delivery_guarantee.md` §13 (:1026-1077) | `behind`, then "Fetch history again" | degrades | off | C.5 | 12 | yes, the sheet field (Q5) |
 | 11 | a legacy `resync_seat` re-acts old catch-up requests (one per 5 min of history, served at most once per 30 s); `served_at` kept and `clear_divergence` bound to `peer_on_branch` not built | `delivery_guarantee.md` §11 (:864-869) | slow catch-up after a resync | degrades | - | as the note says | 4 | no |
-| 12 | a seat behind its OWN commit shows only "N new messages unreadable" | `delivery_guarantee.md` §11 (:792-795); `pending_rekey_plan.md` §5 `mls_behind` | an unreadable count | degrades | plan only | `mls_behind` in status, with C.1 | 3 | no |
+| 12 | a seat behind its OWN commit shows only "N new messages unreadable" | `delivery_guarantee.md` §11 (:792-795); `pending_rekey_plan.md` §5 `mls_behind` | an unreadable count | degrades | built: C.1 stage 1.4 (`f157c2b7`) | `mls_behind` in status, with C.1 | 3 | no |
 | 13 | a restored seat's own open cards: only Files votes are marked `moot`; other surfaces' cards it cannot re-sign stay open unexplained | `files_state.rs:556`; `proposals.rs` `vote_moot` | "moot here - decline or withdraw" | cosmetic | built for v0.1.5 as far as a rule exists: `moot` = a LASTING refusal of this seat's approve door, per surface. Files as before; Organization `no_vault` (a `set_features` adding the vault where no vote can: `needs a newer republic` or the bounds). A card that can no longer take effect is already terminal elsewhere: wiki `superseded` conflict, vault `supersede_stale_vault_cards` (stale deposit, grant on a replaced version), wallet `wallet_supersede_dead` (a second init, a created card once the purse committed); none of these is ever moot. OPEN, no rule defined: Organization LWW values (a value equal to the current one is approvable, `current`/`proposed` already show it), Quests (`advisories`/`void` cover it), a wallet `created` card a restored device can never check (its run records are gone, but the same refusal is transient on a seat mid-run). "Every card whose stance this device lost" needs N1's data (§C2) | 4 | no |
 | 14 | branch choice: built and DARK. Open: GUI, `molt-branch-choice-v1` capability gate, `amnesia_ack` not in the signed bytes, a multi-member restore commit, a relay keystone with an MLS-split group and three branches, no vault test on the choice path; governance on the kept branch does not pause, so a seal makes an open card stale | `branch.rs:16-69`; `branch_run.rs:315-320, 691, 726, 942`; `chain_rescue_plan.md` status, §6, §7; `tests/branch_rescue.rs:222, 339` | refused while dark | blocks S | off | C.6, with C.8 | 30 | yes, live; pause rule yes (Q6, Q7) |
 | 15 | seats on a dropped branch keep READING the group until restored: `stopped_when_abandoned` blocks governance and restore commands only [INFERRED: no ingest gate found] | `branch.rs:39-52` | abandoned banner (MCP) | degrades | - | with C.3: the choice's coordinator evicts after the rejoin, or on command | (in 3) | with Q2 |
@@ -308,7 +309,7 @@ Tests:
 - a seat killed in a burst of 2,000 frames reopens and holds them all without `resync_seat`;
 - a v0.1.3 sender (no field) changes nothing.
 
-**C.6 Branch choice goes live** (gap 14). Decided 2026-11-27 (Q6, Q7): live in v0.1.4, after the keystones and the field run, with the pause rule. Between split groups its transport is the evidence exchange (§C.8).
+**C.6 Branch choice goes live** (gap 14). Decided 2026-11-27 (Q6, Q7): live after the keystones and the field run, with the pause rule. Fact: it shipped dark in v0.1.4 and stays dark on master (`BRANCH_CHOICE_AVAILABLE = false`, §D4); the decision to go live is open. Between split groups its transport is the evidence exchange (§C.8).
 - Close the capability gate, put `amnesia_ack` into the signed bytes (pin), build the GUI rows.
 - Keystones: MLS-split with three branches over a relay; 3-of-5 with forks at two heights; a vault grant on a dropped branch.
 - Pause rule (Q6): seats that approved an open choice seal nothing else until it seals or fails, so a stale-card race cannot void it.
@@ -588,9 +589,15 @@ Not in it:
   5b/5c strings, C.5 with 11, 16, the lag guard, the field runs over Tor.
   A rejoiner that dies before its Welcome still needs a new link (21).
 
-Seen in the gates and not fixed: `chain_lock::a_stopped_leader_is_completed_with_the_same_change`
-failed three times in loaded batches on two lanes and passed 5 of 5 on
-master; the mode is dark.
+`chain_lock::a_stopped_leader_is_completed_with_the_same_change`
+(fixed 2026-11-29, the test's assumption): a seat whose lock ticked
+before any sighting led its own line at height 1 (design §5, "lowest
+seat seen"); walter's `1:walter` outranked dora's `1:dora` and sealed
+the card, so dora never sent the `Accept` the test waited on (3 of 20
+loaded runs). The test now waits until every seat is heard and dora
+leads the slot after a first block;
+`ballots_opened_before_any_sighting_leave_one_leader` pins the engine
+side (one ballot holds the slot, the default leader takes it back).
 
 ## D4. v0.1.5: route 3 (owner decision 2026-11-28)
 
@@ -600,7 +607,7 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 
 | # | lane | source | after | state |
 |---|---|---|---|---|
-| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1-G7 MERGED (`9201e0c0`, `3ae2ecdf`, `15d5435c`, `dd97b269`, `93d97f6f`, `fdadc8ba`, `4c2569de`); the post-review fix round open |
+| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1-G7 MERGED (`9201e0c0`, `3ae2ecdf`, `15d5435c`, `dd97b269`, `93d97f6f`, `fdadc8ba`, `4c2569de`); the review fix round MERGED (`249bfe86`) |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | MERGED (`85f72523`); activation H = e + 1 (owner decision 2026-11-29); open with the owner: the charter of new foundings |
 | 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | MERGED (`03048f3d`); cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | MERGED (`f704a6fa`) |
@@ -636,7 +643,7 @@ dark; 5f is closed by lane 2.
 | Q4 | `seat still active`: keep 120 s, shorten, or an override | keep, plus an override by the minting operator: `the running device will be removed`; 2026-11-29 refined to option C: every signer overrides for itself, no peer frame lowers another seat's gate (built, §B gap 6) |
 | Q5 | the open probe in v0.1.4, or the ack-sheet log-end field | the sheet field; the probe stays off |
 | Q6 | the pause rule: approvers of an open branch choice seal nothing else until it ends | yes |
-| Q7 | branch choice live in v0.1.4, or "back from a dropped branch" by link only | live, after C.6's keystones and field run |
+| Q7 | branch choice live in v0.1.4, or "back from a dropped branch" by link only | live, after C.6's keystones and field run; not done: dark in v0.1.4 and on master, going live is open (§C.6) |
 | Q8 | v2 restore consent required once every seat announced it | yes (also a no-split prerequisite) |
 | Q9 | the cut-versus-card rule at one height (§C.4b): "at one height a checkpoint cut with n distinct roster signatures outranks a non-cut block, otherwise the lower identity wins; activated with the no-split plan's activation height, not as a plain fix"; and does a cut outrank a `BranchChosen` at the same height? | yes, and cut over chosen. Decided 2026-11-27: with its own chain-recorded activation (§C.4c), one vote, one downgrade wall. Until it is active the race stays open and rare; the way out is a restore by link. Not the signing lock: it freezes cards behind any cut a single seat cannot sign |
 | Q10 | a rejoiner that dies before its Welcome (C.7): A seal only after a fresh "still here", B persist the request state on the device, C the link stays valid until the Welcome is acknowledged | A + C; not B (it breaks the ritual's ephemerality) |

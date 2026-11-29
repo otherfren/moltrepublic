@@ -1,6 +1,6 @@
 # Merge, do not rebase: the decision DAG, and the routes beside it
 
-**Status: DESIGN for discussion, rev 2, after review (`docs/chain/merge_chain_review.md`), 2026-11-28; describes master 654ab8f6 (chain code identical to cb4ea528, where rev 1 was read). DECIDED by the owner 2026-11-28: route 3 including D (§4.4, §4.8), for v0.1.5. Routes 1 and 2 and A are not scheduled; §4.8 names what would reopen route 2. Nothing built.**
+**Status: DESIGN for discussion, rev 2, after review (`docs/chain/merge_chain_review.md`), 2026-11-28; describes master 654ab8f6 (chain code identical to cb4ea528, where rev 1 was read). DECIDED by the owner 2026-11-28: route 3 including D (§4.4, §4.8), for v0.1.5. Routes 1 and 2 and A are not scheduled; §4.8 names what would reopen route 2. Route 3 on master: D (`docs/chain/effect_gate_plan.md`), the rank rule (`docs_archive/chain/persistent_chain.md` §7.4), C.10 and N3 merged; C.3 not built.**
 
 Tags: **[VERIFIED in code]** (read on cb4ea528/654ab8f6, Appendix A),
 **[FROM SPEC]** (a document says so), **[INFERRED]** (my deduction),

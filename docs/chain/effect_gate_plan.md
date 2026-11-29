@@ -1,10 +1,12 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status: G1-G7 BUILT on master (2026-11-29; target v0.1.5). Open: the
-spec updates for the vault, files and wallet in `docs_archive`; the field
-run; the unstaged keystones (G1 restored incarnation, G4); the E-W2
-file-restore residual (§4); the post-review fix round (M1-M3, L1-L5).
-Owner decisions taken 2026-11-28: OD1 `max(a, c)`, OD2 the vault answer
+**Status: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
+fix round landed (`eaa3fe8b`); the shipped behaviour is specified in
+`docs_archive/chain/persistent_chain.md` §7.5 and the vault, files, chat
+retention and wallet specs; both late keystones (G1 restored incarnation,
+G4) are staged. Open: the field run; one test gap (G1: no mutant pins that
+a kept `peer_on_branch_floor` blocks the new device's report). The E-W2
+file-restore case (§4) is a declared residual. Owner decisions taken 2026-11-28: OD1 `max(a, c)`, OD2 the vault answer
 waits for final (at most 24 h), OD3 `release_effects`.**
 Describes master 654ab8f6. Background: `docs/chain/chain_whitepaper.md`
 §7 ("side effects") and §13.6 alternative D; the route discussion is in
@@ -187,9 +189,9 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI (built: `effects.rs`, the release per effect in §3) | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
-| G7 | keystones (below) (built, except: G1 restored incarnation, G4 - see G7 below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
+| G7 | keystones (below) (built) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |
-| docs | vault, files, wallet specs; `persistent_chain.md` finality note | `docs_archive/...` | all | 3 |
+| docs | vault, files, wallet specs; `persistent_chain.md` finality note (built: `persistent_chain.md` §7.5, `vault_threshold_disclosure.md` §8, `delete_upload.md` D1, `mirroring.md` §3.3, `persistent_uploads.md` D2, `log_compaction.md` A.2, `chat_threads_lifecycle.md`, `wallet_treasury_design.md` §3.5/§6) | `docs_archive/...` | all | 3 |
 | field run | a copy of a real republic on a local relay: one seat stopped, then started | - | all | 3 |
 | **total** | | | | **~68** |
 
@@ -217,12 +219,13 @@ G7 as built (`tests/effect_gate.rs`, real engines over one relay):
 | item | built |
 |---|---|
 | fork staging | one way: the seats sealing the gated block hear the others, never back (`__cut_off`). The rival at its height is a `set_name` card chosen among several by its predicted block-v2 identity, so it wins (displaces) or loses the tie-break by construction. A seat whose stance would re-seal the displaced decision at once is closed first where the test needs the decision to stay displaced |
-| G1 | anchor without reports + lowest report; another branch holds F |
+| G1 | anchor without reports + lowest report; another branch holds F; restored incarnation: a seat that does not hear the new device drops the old device's report at the re-key (F falls below its height and waits for the seat) and counts the new device's first report |
 | G2 | displaced grant (commit + ask, also after the re-seal one height up); pending at shutdown answered after the restart; answered not answered again (one beat) |
 | G3 | displaced delete keeps the path; displaced persist keeps the mirrored pieces; a final delete drops them in one beat |
+| G4 | a shorter retention not final: the daily beat and the close keep chat the short window drops, a release fires nothing; final: the next beat drops it (test seam `__compaction_clock_ahead`: compaction runs days ahead) |
 | G5 | displaced purse: no address, no `WalletCreated`, also after the re-seal |
 | G6 | vault part: `final_wait` names the silent seat; `release_effects` fires once |
-| not staged | G1 restored incarnation: a cut-off seat drops the new incarnation's frames before the reset, so reset and silence look the same; G4: retention is whole days (`parse_retention_days`), no seam backdates chat |
+| not staged | nothing |
 | G6, added with G6 | `with_one_seat_silent_status_lists_the_effect_and_the_line_names_it`, `the_release_forgets_the_waiting_path_once` (d closed, a's delete above F) |
 
 G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
@@ -232,7 +235,7 @@ Red tests, written first (one keystone per effect):
 - G1: F is the anchor when no seat has reported; F rises to the lowest reported on-branch height; a seat on another branch holds F at the anchor; a restored seat's new incarnation holds F until its first frame.
 - G2: **a vault grant whose block is displaced before F passes never sends a share** (commit path AND ask path); a grant answered before a restart is not answered again after it; a grant pending at shutdown is answered after the restart once F passes.
 - G3: **a files delete whose block is displaced never forgets the path**; **a persist block displaced by a fork never deletes a mirrored piece**; a delete that is final deletes the pieces within one planning beat.
-- G4: **a shorter retention whose block is displaced never drops chat older than the old window** (built: `compaction.rs` tests).
+- G4: **a shorter retention whose block is displaced never drops chat older than the old window** (built: `compaction.rs` tests; end to end in `effect_gate.rs`).
 - G5: **a purse block displaced before F never emits `WalletCreated`**; the address shows pending until final.
 - G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once (built: `files_gate_tests.rs` `with_one_seat_silent_the_line_names_it_and_a_release_fires_the_pending_once`).
 - Unchanged, pinned: the restore re-key still runs before final; a kanban wake still fires on apply.

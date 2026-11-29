@@ -475,6 +475,50 @@ fn two_simultaneous_takeovers_back_off_and_one_wins() {
     assert_eq!(net.seats[1].chain.fork_decisions + net.seats[2].chain.fork_decisions, 0);
 }
 
+/// §5 at open: no seat heard yet, so each one's line is itself and every
+/// seat opens a ballot. The highest ballot holds the slot alone; once the
+/// seats are heard the default leader takes it back and seals.
+#[test]
+fn ballots_opened_before_any_sighting_leave_one_leader() {
+    let b = Builder::new(&SEATS, 2);
+    let mut net = Net::new(&b);
+    for s in &mut net.seats {
+        hear(s, T, &[]);
+        s.lock_tick();
+    }
+    for s in &net.seats {
+        assert_eq!(sent_kinds(s), vec!["prepare"], "{} leads its own line", s.member());
+    }
+    net.pump();
+    let runs: Vec<String> = net.seats.iter().filter(|s| s.chain.lock.run.is_some()).map(crate::State::member).collect();
+    assert_eq!(runs, vec!["walter".to_string()], "the highest ballot alone");
+    for s in &net.seats {
+        assert_eq!(s.chain_sync().lock_ballot, "1:walter", "{}", s.member());
+    }
+    let mut now = T;
+    for _ in 0..60 {
+        if net.seats.iter().all(|s| s.chain_sync().lock_ballot.ends_with(":dora")) {
+            break;
+        }
+        now += 5;
+        net.tick(now);
+    }
+    for s in &net.seats {
+        assert!(s.chain_sync().lock_ballot.ends_with(":dora"), "{}: {:?}", s.member(), s.chain_sync().lock_ballot);
+    }
+    let id = note(&mut net.seats[1], "page");
+    net.pump();
+    net.seats[2].chain_sign_and_gossip_approval(id);
+    net.pump();
+    assert_eq!(net.heights(), vec![1, 1, 1]);
+    let heads = net.heads();
+    assert!(heads.iter().all(|h| *h == heads[0]), "one head");
+    for s in &net.seats {
+        assert_eq!(applied_id(s, 1), Some(id));
+        assert_eq!(s.chain.fork_decisions, 0);
+    }
+}
+
 /// A leader stops after its `Accept` left, one acceptance in; the next
 /// seat in line takes over after its grace and seals the SAME change.
 #[test]

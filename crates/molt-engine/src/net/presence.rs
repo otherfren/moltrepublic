@@ -520,7 +520,7 @@ impl State {
         // WP4a: the DAILY compaction beat rides this tick (F8) — expired chat
         // stops existing on this device, it does not merely leave the read
         // filter. Gated to one round a day; the work itself is off-actor.
-        self.maybe_compact(self.presence_now());
+        self.maybe_compact(self.drop_seam.compaction_clock(self.presence_now()));
         Ok(Reply::Ack)
     }
 

@@ -5,7 +5,8 @@ Status: SHIPPING SPEC, rev 5 (2026-10-06), built 2026-10-06 per
 D17 is plan Q1, user-confirmed default) and `vault_late_enable.md`
 (executed; D11 rewritten, D14 extended). The product decisions in §2
 were ratified by the user on 2026-10-05, D11/D14 as amended on
-2026-10-06. Open: V6 share refresh (§9.6, `docs/reviews/known_debt.md`).
+2026-10-06. Since v0.1.5 an answer waits for its grant's block to be
+final (§8). Open: V6 share refresh (§9.6, `docs/reviews/known_debt.md`).
 Rev 1 (2026-08-16) is superseded: its primitives stand, its framing
 ("succession insurance" with an implied depositor protection) and its
 storage story (bundles inline in the chain) do not. §12 lists what
@@ -403,7 +404,7 @@ verify learned one share each of a secret that never entered the vault.
    version the voters did not see, and a grant can never commit against
    content nobody holds any more.
 3. **Unseal:** when a seat sees a committed grant — and again whenever the
-   reader asks — it sends `resp_i = HPKE_seal(vault_pk_reader, share_i,
+   reader asks — once the grant's block is final (below) it sends `resp_i = HPKE_seal(vault_pk_reader, share_i,
    aad = "molt-vault-resp-v1" ‖ republic_id ‖ grant_id ‖ seat_i)` over the
    group channel. The AAD binds the answer to this grant (and through
    `grant_id`, to this version and this reader). The answer frame carries
@@ -425,6 +426,39 @@ again. The plaintext is never persisted either.
 
 Everyone else's client shows the grant as an audit entry — name, reader,
 when — with the content locked.
+
+**The answer waits for final (effect gate, v0.1.5;
+`docs_archive/chain/persistent_chain.md` §7.5).** A holder answers a
+grant only when `answer_gate` opens (`vault/grant.rs`), on every path:
+the commit, the reader's ask, the queued flush, and the presence beat
+(`grant::sweep`, every 30 s), so the answer leaves once the gate opens
+even when the reader is not asking.
+
+- **Due** when the grant's block is final, or the grant sits below the
+  anchor (in the folded vault base), or it is still applied in the same
+  block after `FINAL_WAIT_MAX_SECS` (24 h) of waiting.
+- **Waiting is observed runtime, not wall clock.** Each beat adds the
+  time since the last beat, at most `BEAT_STEP_MAX_SECS` (60 s): a clock
+  jump or a sleeping box adds one capped step, and a seat that is off
+  adds nothing. Nothing accrues on an abandoned branch, which has no
+  24 h exit.
+- **Block-keyed.** The wait (`VaultApplyMark { block, waited }`) names
+  the block that applied the grant; a grant a reorg keeps in another
+  block waits afresh. A grant not applied on this branch never answers.
+- **Persisted** in `transport.state` as `vault_answered` (the answered
+  grant ids) and `vault_applied` (the marks), written as ordered ops
+  (`VaultAnswerOp`) through the writer's own message
+  `SaveVaultAnswers`; `waited` reaches the disk every 300 s. A restart
+  neither answers twice nor restarts the wait. A snapshot without
+  `vault_answered` counts every applied grant as answered, once. At a cut
+  both are pruned to grants still applied (answered ids also to those
+  audited as displaced).
+- **The reader** sees on its committed grant card `answers wait for c`
+  (`VaultGrantView.answers_wait`, the seats this seat's final height waits
+  for) while it lacks shares and the grant's block is not final here.
+- **Release.** `release_effects` answers every waiting grant at once, at
+  the holder's own risk; a released grant a fork later displaces logs
+  `effect=released_then_displaced kind=vault_answer`.
 
 ## 9. Storage, cut, recovery, backup
 
