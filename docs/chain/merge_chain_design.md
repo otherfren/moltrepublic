@@ -125,7 +125,7 @@ Detailed in §5. In short:
 | two restores of one seat | both certified; the first sealed spends the anchor; the second fails consent (`verify.rs:513-530`) and is voided. MLS mismatch as in every route, so C.3 |
 | cut versus card | the rank puts the cut first; the card's DC is re-sealed above the cut. 5f closed |
 | catch-up | today's linear catch-up and samples; a hash chain, so completeness as today |
-| activation | feature key, capability, H = the first cut above the enabling block (as §C.4c); storage version 6; an older build stops at the first sealer block (unknown variant) |
+| activation | feature key, capability, H = the height after the enabling block (as §C.4c); storage version 6; an older build stops at the first sealer block (unknown variant) |
 | layouts | decision, decision signature, seal block, cut with n check; checkpoint-v11 (consumed decision ids alongside proposal ids) |
 | deletes (of the 30) | 5 parking, 6 per-block re-sign (now per K/2), 7 re-send, 19 heal-loop counting, 26 branch choice (F3 converges), 28 lag guard, 29 (absorbed by the rank). Shrinks: 22-23 (return-to-vote becomes re-seal queue), 24, 21. Keeps: 1-4 (fewer forks = fewer reorders), 8-9 (simpler returns), 11-18, 20, 25, 27, 30 |
 | lines | about -1,800 (branch choice 1,400 + ~400), +2,500 [INFERRED] |
@@ -135,7 +135,7 @@ Detailed in §5. In short:
 | item | content |
 |---|---|
 | D | §3 |
-| rank rule | at one height: (cut with n signatures 0, `Restored` 1, other 2), then lower identity. The cut part is §C.4c (decided); the `Restored` part is new. **A consensus rule: one chain-recorded activation for both** (§C.4c's design: H = c+1). A content class, nothing to grind |
+| rank rule | at one height: (cut with n signatures 0, `Restored` 1, other 2), then lower identity. The cut part is §C.4c (decided); the `Restored` part is new. **A consensus rule: one chain-recorded activation for both** (§C.4c: H = e+1, owner decision 2026-11-29). A content class, nothing to grind |
 | C.10 | the consent and the survivors' stances already survive displacement: `return_displaced_restore` re-registers the change with its consent and restores the own approval (`sync.rs:985-1027`), and `resign_standing_approvals` re-signs it (`governance.rs:371-383`) [VERIFIED in code]. The field failure is unexplained; the one path that loses it is `card=unknown` (`sync.rs:1010-1013`, the sealed-restore record forgotten). Work: pin the field shape red, persist `sealed_restores`, fix what the test finds |
 | prerequisites | C.3 (evict the device the chain does not anchor), N3 (an old device stops on its own seat's restore), D (`effect_gate_plan.md`) |
 | deletes | none; adds ~600-900 lines [INFERRED] |
@@ -332,7 +332,7 @@ files) [INFERRED].
 
 | item | content |
 |---|---|
-| activation | feature key, every seat's capability, `block-v2` active; H = the first cut above the enabling block |
+| activation | feature key, every seat's capability, `block-v2` active; H = the height after the enabling block |
 | a republic with a lost seat or a lasting fork | never activates. **The legacy code stays until every republic has activated** (MEDIUM-5), so nothing of §5.7 is deleted on a release timer |
 | wall | storage version 6; an older build stops at the first merge block |
 | rollback | none after H |

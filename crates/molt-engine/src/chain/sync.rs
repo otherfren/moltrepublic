@@ -1251,8 +1251,8 @@ impl State {
             .rank_decides(block.height, existing, &block)
             .or(anchor_holds.then_some(std::cmp::Ordering::Less));
         if anchor_holds && !is_tip {
-            // the anchor never moves (R2); below H the sender keeps its
-            // block, so the split stays marked either way
+            // the anchor never moves (R2); the sender stays marked until
+            // it re-bases
             self.note_divergence(from, block.height, &block);
             self.serve_branch_to(from, block.height);
             return;
