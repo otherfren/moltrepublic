@@ -6315,6 +6315,19 @@ pub enum Command {
     RecoverInviteStart {
         /// The returning member's seat handle (must be an anchored roster member).
         member: MemberId,
+        /// Lift THIS seat's `seat still active` hold for the link's restore:
+        /// the running device will be removed. Local, never sent.
+        #[serde(default)]
+        override_hold: bool,
+    },
+    /// Lift THIS seat's `seat still active` hold on one open `Restored`
+    /// card (`docs_archive/ritual/recovery_auto_approval.md` §3a): the
+    /// running device will be removed. Every other gate still applies;
+    /// nothing crosses the wire, and it ends with the card or a restart.
+    /// A human decision: a tool on both surfaces.
+    OverrideRestoreHold {
+        /// The `Restored` card.
+        proposal: ProposalId,
     },
     /// A member who **lost its device** rejoins from a coordinator-minted
     /// `molt://recover/…` link and its recovery phrase (`recovery_ritual.md`
@@ -8150,6 +8163,14 @@ pub struct ProposalView {
     /// only - nothing closes it but a decline or a withdraw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moot: Option<String>,
+    /// An open `Restored` card THIS seat holds, and why (`seat still
+    /// active`, `chain diverged`, ...). Reader-relative, display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    /// THIS seat lifted its `seat still active` hold on the card
+    /// (`Command::OverrideRestoreHold`). Reader-relative.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_overridden: bool,
 }
 
 /// One chat channel as the engine enumerates it for the read contract

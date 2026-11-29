@@ -2374,7 +2374,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "list_proposals",
             command: "list_proposals",
             scope: Scope::Seat,
-            description: "List proposals - by default the OPEN ones, the cards a vote can still change (`proposed`, a held seal, a re-based patch). HEADERS: id, surface, by, state (`withdrawn` when the proposer pulled it back), approvals/threshold, the votes, `applied_at`/`declined_at` (when it was decided; unix secs, 0 = unknown), `payload.summary`, the `paths` a wiki patch touches, `channel`. `surface` keeps one surface's cards (`files` = the persist/unpersist/delete votes). `state` picks `open` (default), `decided` (applied, rejected, withdrawn, superseded - applied cards since the founding; the others age out with their discussion, two chat retention windows after the decision) or `all`; `limit` (default 100, max 500) and `cursor` (continue after this id; ids ascend) page the answer, `total` counts the whole filter and `next_cursor` is absent on the last page. The patch and the before/after texts are left out (a 9 KB patch was answered three times over); `with_patch: true` includes them, read_proposal {id} fetches ONE in full. Ids are minted per seat (seat k of n takes every n-th number), so gaps in the sequence are normal, not lost proposals. `moot` (absent unless set) marks an open files vote THIS seat can never approve: `gone`, `expired`, `deleted` or `persistent` - only a decline or a withdraw ends it. `superseded` says what the moved base did to a wiki patch: `\"rebase\"` = it still applies - open, votable, its votes kept, re-anchored by the engine; `\"conflict\"` = a committed change touched its paths and it no longer applies (dead, `state: \"superseded\"`); `null` = nothing moved under it, and on every decided card.",
+            description: "List proposals - by default the OPEN ones, the cards a vote can still change (`proposed`, a held seal, a re-based patch). HEADERS: id, surface, by, state (`withdrawn` when the proposer pulled it back), approvals/threshold, the votes, `applied_at`/`declined_at` (when it was decided; unix secs, 0 = unknown), `payload.summary`, the `paths` a wiki patch touches, `channel`. `surface` keeps one surface's cards (`files` = the persist/unpersist/delete votes). `state` picks `open` (default), `decided` (applied, rejected, withdrawn, superseded - applied cards since the founding; the others age out with their discussion, two chat retention windows after the decision) or `all`; `limit` (default 100, max 500) and `cursor` (continue after this id; ids ascend) page the answer, `total` counts the whole filter and `next_cursor` is absent on the last page. The patch and the before/after texts are left out (a 9 KB patch was answered three times over); `with_patch: true` includes them, read_proposal {id} fetches ONE in full. Ids are minted per seat (seat k of n takes every n-th number), so gaps in the sequence are normal, not lost proposals. `moot` (absent unless set) marks an open files vote THIS seat can never approve: `gone`, `expired`, `deleted` or `persistent` - only a decline or a withdraw ends it. `hold` (absent unless set) = why THIS seat holds an open restore card (`seat still active`: override_restore_hold lifts it here); `hold_overridden` = this seat lifted it. `superseded` says what the moved base did to a wiki patch: `\"rebase\"` = it still applies - open, votable, its votes kept, re-anchored by the engine; `\"conflict\"` = a committed change touched its paths and it no longer applies (dead, `state: \"superseded\"`); `null` = nothing moved under it, and on every decided card.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -3248,16 +3248,34 @@ pub fn tools() -> Vec<ToolDef> {
             name: "recover_invite_start",
             command: "recover_invite_start",
             scope: Scope::Seat,
-            description: "As a surviving member, mint a single-use recovery link for a fellow member who lost their device (a manually-granted re-admission for an existing seat). The returning member does NOT need to be online. The engine listens for their request - on Nostr over the republic's relays, on the legacy shape over a fresh mesh queue - and the outcome arrives on the session notice (read_session): 'recovery-link:<link>' with the molt://recover/… link to share off-band, or 'recovery-link-failed:<reason>' naming what this node is missing. The returning member proves its seat with a re-derived-identity signature, then the group re-admits it by threshold. The call errors with 'seat still active' while this node heard the seat in the last 2 minutes, and with 'chain diverged' while it holds a fork.",
+            description: "As a surviving member, mint a single-use recovery link for a fellow member who lost their device (a manually-granted re-admission for an existing seat). The returning member does NOT need to be online. The engine listens for their request - on Nostr over the republic's relays, on the legacy shape over a fresh mesh queue - and the outcome arrives on the session notice (read_session): 'recovery-link:<link>' with the molt://recover/… link to share off-band, or 'recovery-link-failed:<reason>' naming what this node is missing. The returning member proves its seat with a re-derived-identity signature, then the group re-admits it by threshold. The call errors with 'seat still active' while this node heard the seat in the last 2 minutes (`override_hold: true` mints anyway and lifts this node's hold for that restore: the running device will be removed), and with 'chain diverged' while it holds a fork.",
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "member": { "type": "string", "description": "the returning member's seat handle (an anchored roster member)" }
+                    "member": { "type": "string", "description": "the returning member's seat handle (an anchored roster member)" },
+                    "override_hold": { "type": "boolean", "description": "lift this node's `seat still active` hold: the running device will be removed" }
                 },
                 "required": ["member"]
             }),
             build: |args| Ok(Command::RecoverInviteStart {
                 member: str_arg(args, "member")?,
+                override_hold: args.get("override_hold").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            }),
+        },
+        ToolDef {
+            name: "override_restore_hold",
+            command: "override_restore_hold",
+            scope: Scope::Seat,
+            description: "Lift THIS seat's `seat still active` hold on one open restore card (`hold` in list_proposals) so this seat signs and seals it under every other rule: the running device will be removed. Local to this seat and card; it ends when the card closes or the node restarts.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "proposal_id": { "type": "integer" }
+                },
+                "required": ["proposal_id"]
+            }),
+            build: |args| Ok(Command::OverrideRestoreHold {
+                proposal: ProposalId(u64_arg(args, "proposal_id")?),
             }),
         },
         ToolDef {

@@ -568,6 +568,8 @@ impl State {
         self.stash_voted(id);
         self.chain.pending_sigs.remove(&id);
         self.chain.proposal_changes.remove(&id);
+        // gap 6: a displaced restore reopens under this id, unlifted
+        self.recovery.overrides.remove(&id);
     }
 
     /// [`State::forget_vote`] for a sealed change that carries no proposal

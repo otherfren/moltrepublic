@@ -1758,6 +1758,7 @@ export component AppWindow inherits Window {
     callback approve(int);
     callback decline(int);
     callback withdraw(int); // pull back an OWN pending proposal
+    callback override-hold(int); // lift this seat's `seat still active` hold on a restore card
     // select the main-view surface (routed to a SelectSurface command; the
     // sub-view resets to the surface's default)
     callback select-surface(string);
@@ -2294,6 +2295,8 @@ export component AppWindow inherits Window {
     // "recovery-link:" (the link) or "recovery-link-failed:" (a calm,
     // localized failed state — never an error toast) fills it in
     callback recover-invite(string);
+    // the same mint, lifting this seat's `seat still active` hold
+    callback recover-invite-override(string);
     // rejoiner side — rejoin from link + phrase (RecoverStart)
     callback recover-start(string, string);
     callback recover-cancel();
@@ -5979,6 +5982,9 @@ export component AppWindow inherits Window {
                                 withdraw => {
                                     root.withdraw(root.selected-decision.id);
                                 }
+                                override-hold => {
+                                    root.override-hold(root.selected-decision.id);
+                                }
                                 view-patch => {
                                     root.patch-view-text = root.selected-decision.proposed;
                                     root.patch-view-open = true;
@@ -8029,6 +8035,9 @@ export component AppWindow inherits Window {
                                             withdraw => {
                                                 root.withdraw(p.id);
                                             }
+                                            override-hold => {
+                                                root.override-hold(p.id);
+                                            }
                                             decline => {
                                                 root.decline(p.id);
                                             }
@@ -8335,6 +8344,9 @@ export component AppWindow inherits Window {
                                             }
                                             withdraw => {
                                                 root.withdraw(p.id);
+                                            }
+                                            override-hold => {
+                                                root.override-hold(p.id);
                                             }
                                             decline => {
                                                 root.decline(p.id);
@@ -12518,6 +12530,17 @@ export component AppWindow inherits Window {
             color: Theme.dim;
             font-size: Theme.fs-body;
             wrap: word-wrap;
+        }
+        // gap 6: the minting operator's own override
+        if root.recovery-link-error == "seat still active" && root.recover-link-member != "": HorizontalLayout {
+            alignment: start;
+            AppButton {
+                emoji: "⚠️";
+                label: Strings.pc-override-hold;
+                clicked => {
+                    root.recover-invite-override(root.recover-link-member);
+                }
+            }
         }
         // the pending state: quiet progress line where the link will appear
         if root.recovery-link-error == "" && root.recovery-link == "": Text {

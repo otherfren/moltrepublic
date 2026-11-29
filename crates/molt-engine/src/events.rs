@@ -984,6 +984,8 @@ impl State {
         self.delivery.locked_out_noted = false;
         self.recovery.held_approvals.clear();
         self.recovery.held_seals.clear();
+        self.recovery.overrides.clear();
+        self.recovery.override_tickets.clear();
         // a runtime-derived Degraded belongs to the mesh that just ended —
         // it resets with its backing maps (a Down verdict is the open/config
         // path's and stays until the next resolve)

@@ -1522,6 +1522,12 @@ pub(crate) struct RecoveryState {
     pub(crate) settle: HashMap<u64, u64>,
     /// B3: `Restored` cards whose seal a gate holds, already reported.
     pub(crate) held_seals: std::collections::BTreeSet<u64>,
+    /// Gap 6: open `Restored` cards whose `seat still active` hold this
+    /// seat's operator lifted. Memory only, dropped with the card.
+    pub(crate) overrides: std::collections::BTreeSet<u64>,
+    /// Gap 6: tickets minted with that override; the card a request on
+    /// one proposes inherits it.
+    pub(crate) override_tickets: std::collections::BTreeSet<String>,
     /// Recoveries this node is coordinating, keyed by the returning **member**
     /// (so the trigger fires whether this node commits the Restored block or
     /// receives it): the fresh KeyPackage + reply queue, kept until the Restored
@@ -2228,6 +2234,8 @@ impl State {
                 unsolicited_cooldown: std::collections::HashMap::new(),
                 held_approvals: std::collections::BTreeSet::new(),
                 held_seals: std::collections::BTreeSet::new(),
+                overrides: std::collections::BTreeSet::new(),
+                override_tickets: std::collections::BTreeSet::new(),
                 welcomed_at: None,
                 pending: HashMap::new(),
                 rejoiner_caps: std::collections::VecDeque::new(),
@@ -3097,7 +3105,10 @@ impl State {
                     generation,
                 })
             }
-            Command::RecoverInviteStart { member } => self.cmd_recover_invite_start(member),
+            Command::RecoverInviteStart { member, override_hold } => {
+                self.cmd_recover_invite_start(member, override_hold)
+            }
+            Command::OverrideRestoreHold { proposal } => self.cmd_override_restore_hold(proposal),
             Command::ResyncSeat { member, give_up } => self.cmd_resync_seat(member, give_up),
             Command::RecoverStart { link, phrase, relays } => {
                 self.cmd_recover_start(link, phrase, relays)
@@ -3308,6 +3319,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry
                 | Command::RecoverInviteStart { .. }
+                | Command::OverrideRestoreHold { .. }
         ),
     }
 }

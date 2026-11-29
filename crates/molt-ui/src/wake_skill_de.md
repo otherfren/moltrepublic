@@ -241,6 +241,7 @@ DENY_TOOLS=(propose withdraw wiki_edit quests_propose propose_checkpoint poke
             restore_start restore_cancel restore_finish
             create_start create_cancel create_propose create_finish
             recover_invite_start recover_start recover_cancel confirm_seed_backup resync_seat
+            override_restore_hold
             join_start join_confirm_charter join_decline_charter join_finish join_cancel
             wiki_draft_save wiki_draft_load quests_draft_save quests_draft_load
             branch_status branch_export branch_import choose_branch approve_branch

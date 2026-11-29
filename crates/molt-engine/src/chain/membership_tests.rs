@@ -1554,7 +1554,7 @@ fn an_unfinished_restore_is_recognized_by_its_anchor() {
 
 /// B3 fixture: `st`'s presence clock reads `now`, and it heard `member` at
 /// `at` (an active workspace entry carrying the roster's pills).
-fn heard(st: &mut crate::State, member: &str, at: u64, now: u64) {
+pub(super) fn heard(st: &mut crate::State, member: &str, at: u64, now: u64) {
     st.presence.clock_override = Some(now);
     let id = "w-gate".to_string();
     if st.session.workspaces.iter().all(|w| w.id != id) {
@@ -1717,7 +1717,7 @@ fn a_link_is_not_minted_for_a_live_seat_or_on_a_fork() {
     let mut coord = genesis_seat("petra", &b, b.blocks.clone());
     heard(&mut coord, "dora", 10_000 - 10, 10_000);
     // D3: a verdict known at mint time answers the command itself
-    let refused = coord.cmd_recover_invite_start("dora".to_string());
+    let refused = coord.cmd_recover_invite_start("dora".to_string(), false);
     assert!(
         matches!(&refused, Err(molt_core::MoltError::Recover(why)) if why == "seat still active"),
         "{refused:?}"
@@ -1730,7 +1730,7 @@ fn a_link_is_not_minted_for_a_live_seat_or_on_a_fork() {
         "walter".to_string(),
         molt_core::ChainDivergence { peer: "walter".to_string(), since_height: 0, seen_ts: 1 },
     );
-    let refused = coord.cmd_recover_invite_start("dora".to_string());
+    let refused = coord.cmd_recover_invite_start("dora".to_string(), false);
     assert!(
         matches!(&refused, Err(molt_core::MoltError::Recover(why)) if why == "chain diverged"),
         "{refused:?}"
@@ -1841,7 +1841,7 @@ fn a_restore_held_on_a_claim_the_peer_since_lowered_is_signed() {
 
 /// The `MembershipProposed` frame of a v2 card for dora, as petra (the
 /// coordinator) sends it, and the change it registers.
-fn dora_card_frame(b: &Builder, id: u64) -> (molt_core::WorkspaceEvent, ChainChange) {
+pub(super) fn dora_card_frame(b: &Builder, id: u64) -> (molt_core::WorkspaceEvent, ChainChange) {
     let npk = "dd".repeat(32);
     let consent = consent_v2_for(b, "dora", &npk, &[], 0, &"cc".repeat(32));
     let frame = molt_core::WorkspaceEvent::MembershipProposed {

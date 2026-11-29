@@ -338,7 +338,7 @@ fn an_abandoned_seat_refuses_everything_and_stays_so() {
         Command::Decline { proposal: ProposalId(1), note: None },
         Command::Withdraw { proposal: ProposalId(1), note: None },
         Command::ProposeCheckpoint,
-        Command::RecoverInviteStart { member: "a".to_string() },
+        Command::RecoverInviteStart { member: "a".to_string(), override_hold: false },
         Command::ChooseBranch { base_height: 1, tip_hash: hash(&x, 3), amnesia_ack: false },
         Command::ApproveBranch { id: ProposalId(id), dropped_digest: digest.clone(), amnesia_ack: false },
     ];

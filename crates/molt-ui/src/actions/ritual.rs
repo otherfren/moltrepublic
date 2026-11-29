@@ -255,8 +255,16 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             cx.issue(
                 Command::RecoverInviteStart {
                     member: member.to_string(),
+                    override_hold: false,
                 },
             );
+        });
+    }
+
+    {
+        let cx = ctx.clone();
+        ui.on_recover_invite_override(move |member| {
+            cx.issue(Command::RecoverInviteStart { member: member.to_string(), override_hold: true });
         });
     }
 

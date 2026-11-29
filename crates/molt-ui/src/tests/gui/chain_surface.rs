@@ -258,6 +258,67 @@ fn a_moot_vote_card_says_so_and_names_why() {
     assert_eq!(ui.global::<HintTip>().get_label(), "the share expired here");
 }
 
+/// Gap 6: a restore card held for `seat still active` says so, and its
+/// override is labelled with the consequence and fires for that card.
+#[test]
+fn a_held_restore_card_offers_the_override() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    ui.window().set_size(slint::PhysicalSize::new(1400, 900));
+    ui.set_screen(AppScreen::Main);
+    ui.set_selected_surface("organization".into());
+    ui.set_selected_view("pending".into());
+    let row = |id: i32, can_override: bool| ProposalRow {
+        id,
+        text: "Restore seat: cy".into(),
+        threshold: 2,
+        hold: "held: seat still active".into(),
+        can_override,
+        ..ProposalRow::default()
+    };
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab {
+        key: "organization".into(),
+        gated: true,
+        pending_count: 2,
+        pending: ModelRc::new(VecModel::from(vec![row(4, false), row(7, true)])),
+        ..SurfaceTab::default()
+    }])));
+    apply_strings(&ui, 0);
+    let fired = std::rc::Rc::new(std::cell::Cell::new(0));
+    let f = fired.clone();
+    ui.on_override_hold(move |id| f.set(id));
+    let _shown = show_headless(&ui);
+    rail_settled();
+    let lines = Handle::find_by_accessible_label(&ui, "held: seat still active").filter(|e| e.size().width > 0.0);
+    assert_eq!(lines.count(), 2, "both cards name the hold");
+    let buttons: Vec<Handle> = Handle::find_by_accessible_label(&ui, "The running device will be removed")
+        .filter(|e| e.size().width > 0.0)
+        .collect();
+    assert_eq!(buttons.len(), 1, "only the card not yet lifted offers it");
+    super::click(&ui, &buttons[0]);
+    assert_eq!(fired.get(), 7);
+}
+
+/// The row reads the engine's hold, localized; lifted, the button goes.
+#[test]
+fn a_held_restore_row_reads_the_hold() {
+    use crate::surfaces::proposal_row;
+    let view = |hold: Option<&str>, overridden: bool| molt_core::ProposalView {
+        payload: serde_json::json!({ "op": "restore_member", "member": "cy" }),
+        hold: hold.map(str::to_string),
+        hold_overridden: overridden,
+        ..crate::tests::channels::view_of(4, "a", molt_core::ProposalState::Proposed)
+    };
+    let row = proposal_row(0, &view(Some("seat still active"), false));
+    assert_eq!((row.hold.as_str(), row.can_override), ("held: seat still active", true));
+    let de = proposal_row(1, &view(Some("seat still active"), false));
+    assert_eq!(de.hold, "angehalten: Sitz noch aktiv");
+    let diverged = proposal_row(0, &view(Some("chain diverged"), true));
+    assert_eq!((diverged.hold.as_str(), diverged.can_override), ("held: chain diverged", false));
+    let lifted = proposal_row(0, &view(None, true));
+    assert_eq!((lifted.hold.as_str(), lifted.can_override), ("", false));
+}
+
 /// A clean close may wait for the relays: the window says so until the
 /// command returns.
 #[test]

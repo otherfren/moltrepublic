@@ -548,6 +548,13 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             );
         });
     }
+
+    {
+        let cx = ctx.clone();
+        ui.on_override_hold(move |id| {
+            cx.issue(Command::OverrideRestoreHold { proposal: ProposalId(id as u64) });
+        });
+    }
 }
 
 /// Toast WHICH file did not read - no Debug dump at the user.

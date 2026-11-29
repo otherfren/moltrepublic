@@ -592,7 +592,7 @@ fn an_evicted_seat_refuses_what_it_could_never_send() {
         Command::Withdraw { proposal: ProposalId(id), note: None },
         Command::ProposeCheckpoint,
         Command::Poke { member: "petra".to_string() },
-        Command::RecoverInviteStart { member: "petra".to_string() },
+        Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false },
         edit(false),
     ];
     let (chat, cards) = (st.chat.len(), st.proposals.len());

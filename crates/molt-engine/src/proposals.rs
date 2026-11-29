@@ -1403,6 +1403,7 @@ impl State {
         self.chain.seal_held.remove(&id);
         self.recovery.held_approvals.remove(&id);
         self.recovery.held_seals.remove(&id);
+        self.recovery.overrides.remove(&id);
         WithdrawOutcome::Withdrawn
     }
 
@@ -2108,7 +2109,22 @@ impl State {
                 .then(|| self.files_vote_moot(&p.payload))
                 .flatten()
                 .map(str::to_string),
+            hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
+            hold_overridden: self.restore_overridden(id),
         }
+    }
+
+    /// Gap 6: why this seat holds open restore card `id` (`None` for its
+    /// own seat's card: it never signs that one).
+    fn restore_hold(&self, id: u64) -> Option<&'static str> {
+        let change = self.chain.proposal_changes.get(&id)?;
+        let molt_core::ChainChange::Membership { op: molt_core::MembershipOp::Restored, member, .. } = change else {
+            return None;
+        };
+        if *member == self.member() {
+            return None;
+        }
+        self.restore_gate_here(id, change, member)
     }
 
     /// The republic's EFFECTIVE display state: fold the applied

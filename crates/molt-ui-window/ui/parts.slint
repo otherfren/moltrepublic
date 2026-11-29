@@ -1703,6 +1703,8 @@ export component ProposalCard inherits Rectangle {
     callback decline();
     // pull back an OWN pending proposal (proposer only)
     callback withdraw();
+    // lift THIS seat's `seat still active` hold on a restore card
+    callback override-hold();
     // jump into the proposal's discussion — its patch channel on the chat
     // bus (channels are views over the ONE log, chat_bus.md)
     callback discuss();
@@ -2182,6 +2184,19 @@ export component ProposalCard inherits Rectangle {
                             HintTip.hide(self.tip-gen);
                         }
                     }
+                }
+            }
+            if !root.read-only && root.p.hold != "": Text {
+                text: root.p.hold;
+                color: Theme.warn;
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+            }
+            if !root.read-only && root.p.can-override: AppButton {
+                emoji: "⚠️";
+                label: Strings.pc-override-hold;
+                clicked => {
+                    root.override-hold();
                 }
             }
             if !root.read-only: AppButton {
