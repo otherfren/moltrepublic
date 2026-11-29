@@ -75,7 +75,8 @@ share's identity; a live share only), unpersist {id, at: unix now} (a \
 persistent share only), delete {id} (a temporary share - gone for good); \
 quests kanban_ops {summary, base_rev, ops} (typed: quests_propose; read: \
 quests_view); the vault has its own tools \
-(vault_seal, vault_reseal, vault_grant, vault_read), the purse too (wallet_init, \
+(vault_seal, vault_reseal, vault_grant, vault_read; release_effects fires what \
+waits for final), the purse too (wallet_init, \
 wallet_consent, wallet_retry, wallet_acknowledge_loss). Woken by the wake command \
 (MOLT_WAKE_REASON set)? read_actions lists what is due; wake_skill is the guide to build that wake script. Traps: founding/join/recovery need a confirmed relay \
 (relay_add, then confirm); mark_channel_read moves your PRIVATE cursor while \
@@ -1830,6 +1831,14 @@ pub fn tools() -> Vec<ToolDef> {
                 "required": ["secret_id"]
             }),
             build: |args| Ok(Command::VaultRead { secret_id: str_arg(args, "secret_id")? }),
+        },
+        ToolDef {
+            name: "release_effects",
+            command: "release_effects",
+            scope: Scope::Seat,
+            description: "Fire now every effect of this seat that waits for its block to be final (today: vault answers), at this seat's risk: a block a fork later drops may already have acted. Answers `released` {count}.",
+            schema: || json!({ "type": "object", "properties": {} }),
+            build: |_| Ok(Command::ReleaseEffects),
         },
         ToolDef {
             name: "wallet_init",
@@ -3787,6 +3796,15 @@ pub(crate) mod tests {
             assert_eq!(t.scope, Scope::Seat, "{name}");
             assert!(INSTRUCTIONS.contains(name), "instructions miss {name}");
         }
+    }
+
+    /// OD3: the release is a seat act, never on the read-only key.
+    #[test]
+    fn release_effects_is_a_seat_tool() {
+        let t = tools().into_iter().find(|t| t.name == "release_effects").expect("listed");
+        assert_eq!(t.scope, Scope::Seat);
+        assert!(matches!((t.build)(&json!({})), Ok(Command::ReleaseEffects)));
+        assert!(INSTRUCTIONS.contains("release_effects"));
     }
 
     /// `vault_read` answers what its description names: the text as a

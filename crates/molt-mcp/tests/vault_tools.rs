@@ -256,7 +256,7 @@ async fn the_read_only_key_never_reaches_vault_read() {
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(!names.is_empty());
-    for tool in ["vault_seal", "vault_reseal", "vault_grant", "vault_read", "read_state", "approve"] {
+    for tool in ["vault_seal", "vault_reseal", "vault_grant", "vault_read", "release_effects", "read_state", "approve"] {
         assert!(!names.contains(&tool), "the read key lists {tool}");
         let err = call(port, READ, tool, json!({ "secret_id": "ab".repeat(32) })).await.expect_err("refused");
         assert!(err.contains("read-only"), "{tool}: {err}");

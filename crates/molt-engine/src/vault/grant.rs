@@ -49,6 +49,9 @@ pub(crate) struct GrantRuntime {
     pub(crate) answered: BTreeSet<String>,
     /// Grant id -> unix secs it first applied here (persisted, OD2).
     pub(crate) applied: BTreeMap<String, u64>,
+    /// Opened before the gate while base-pending: the base's grants count
+    /// as answered when it lands.
+    legacy_base: bool,
     /// `(grant_id, asker)` -> when last answered on request.
     asked: BTreeMap<(String, MemberId), u64>,
     /// Reader side: `grant_id` -> when this seat last asked.
@@ -157,12 +160,14 @@ impl crate::State {
     /// At open, after the chain: the displaced audit and the answered set.
     /// A snapshot from before the gate has no set: every applied grant then
     /// counts as answered, once. An applied grant with no apply time starts
-    /// its clock now.
+    /// its clock now. Base-pending, the base's grants join once it lands.
     pub(crate) fn vault_load_grants(&mut self, ts: &molt_core::TransportState) {
         let applied: Vec<String> = self.vault_state().grants.iter().map(|g| g.grant.grant_id.clone()).collect();
         let now = crate::now_secs();
-        let legacy = ts.vault_answered.is_none() && !applied.is_empty();
+        let legacy_base = ts.vault_answered.is_none() && self.vault_base_pending();
+        let legacy = ts.vault_answered.is_none() && !applied.is_empty() && !legacy_base;
         let rt = self.grants_rt();
+        rt.legacy_base = legacy_base;
         rt.displaced.clone_from(&ts.vault_displaced);
         rt.answered.extend(ts.vault_answered.clone().unwrap_or_else(|| applied.clone()));
         rt.applied.clone_from(&ts.vault_applied);
@@ -270,8 +275,7 @@ impl crate::State {
     }
 
     /// OD3: answer every waiting grant now, at this seat's risk; returns
-    /// how many left (G6 wires `release_effects` to it).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lane G6 calls it"))]
+    /// how many left (`release_effects`).
     pub(crate) fn vault_release_answers(&mut self) -> usize {
         let now = crate::now_secs();
         let mut released = 0;
@@ -583,6 +587,16 @@ impl crate::State {
             store.update(|s| merge_answers(s, &answered, &applied, prune)).await;
         });
     }
+}
+
+/// The vault base landed: a pre-gate open counts its grants as answered.
+pub(crate) fn on_base_adopted(st: &mut crate::State) {
+    if !std::mem::take(&mut st.grants_rt().legacy_base) {
+        return;
+    }
+    let ids: Vec<String> = st.vault_state().grants.into_iter().map(|g| g.grant.grant_id).collect();
+    st.grants_rt().answered.extend(ids);
+    st.persist_vault_answers(false);
 }
 
 /// The presence beat: answer every grant whose gate opened since.

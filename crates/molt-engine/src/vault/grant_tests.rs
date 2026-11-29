@@ -776,7 +776,15 @@ fn the_24_hour_bound_never_answers_a_displaced_grant() {
     assert!(answers_sent(&c).is_empty(), "the displaced apply's clock carried over");
 }
 
-/// OD3 seam (G6 wires it): a release answers every waiting grant once.
+fn released(st: &mut crate::State) -> usize {
+    match st.cmd_release_effects().expect("release") {
+        Reply::Released { count } => count,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// OD3: `release_effects` answers exactly the waiting grants, once; a
+/// second release is a no-op.
 #[test]
 fn a_release_answers_every_waiting_grant_once() {
     let (b, _, _, _) = granted(&[12, 14]);
@@ -785,10 +793,25 @@ fn a_release_answers_every_waiting_grant_once() {
         wire(&mut c, "a", u64::try_from(i + 1).expect("small"), WorkspaceEvent::Committed(blk.clone()));
     }
     assert_eq!(c.vault_answers_waiting(crate::now_secs()).len(), 2);
-    assert_eq!(c.vault_release_answers(), 2);
-    assert_eq!(c.vault_release_answers(), 0);
-    settle(&mut c);
+    assert!(answers_sent(&c).is_empty());
+    assert_eq!(released(&mut c), 2);
     assert_eq!(answers_sent(&c).len(), 2);
+    assert_eq!(released(&mut c), 0, "a second release fires nothing");
+    settle(&mut c);
+    assert_eq!(answers_sent(&c).len(), 2, "answered again once final");
+}
+
+/// OD3: a release never answers a grant a reorg displaced.
+#[test]
+fn a_release_never_answers_a_displaced_grant() {
+    let (b, _, _, sid) = deposited();
+    let mut lose = b.clone();
+    let g_block = lose.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    let mut c = seat("c", &b, b.blocks.clone());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
+    wire(&mut c, "b", 1, WorkspaceEvent::Committed(contender(&b, &g_block)));
+    assert_eq!(released(&mut c), 0);
+    assert!(answers_sent(&c).is_empty(), "a displaced grant was released");
 }
 
 /// At a cut the persisted sets keep only grants still live or audited.

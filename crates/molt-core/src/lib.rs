@@ -5881,6 +5881,9 @@ pub enum Command {
         /// The granted version.
         secret_id: String,
     },
+    /// Fire every effect of this seat still waiting for its block to be
+    /// final, now, at this seat's risk (`Reply::Released`).
+    ReleaseEffects,
     /// A vault payload file arrived off the actor (engine-internal).
     NetVaultPayloadFetched {
         /// Its hash, lowercase hex.
@@ -7447,6 +7450,11 @@ pub enum Reply {
         have: u8,
         /// Shares needed.
         need: u8,
+    },
+    /// `ReleaseEffects`: how many waiting effects fired.
+    Released {
+        /// Effects fired.
+        count: usize,
     },
     /// A proposal was created.
     Proposed {
