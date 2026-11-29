@@ -34,13 +34,11 @@ impl State {
     }
 
     /// Whether the block at `height` is final.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lanes G2-G5 call it"))]
     pub(crate) fn is_final(&self, height: u64) -> bool {
         height <= self.final_height()
     }
 
     /// Where proposal `proposal_id`'s decision stands.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lanes G2-G5 call it"))]
     pub(crate) fn applied_at(&self, proposal_id: u64) -> AppliedAt {
         let held = self.chain.blocks.iter().rev().find(|b| {
             matches!(&b.change, ChainChange::Applied { proposal_id: id, .. } if *id == proposal_id)

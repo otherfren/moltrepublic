@@ -141,7 +141,7 @@ and a GUI button (the co-equality test requires both).
 | step | what | owner files | after | h |
 |---|---|---|---|---|
 | G1 | `final_height()`, `final_wait()`, `is_final()`, `applied_at()`, status fields (built) | new `chain/finality.rs`, `chain/sync.rs` + `chain/projection.rs` (report caps), `molt-core/src/lib.rs` (status) | - | 6 |
-| G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
+| G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule (built; the beat sweep and the G6 seam below) | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
 | G3 | E-F and E-M: forget and mirror drop against the fold at F | `files_state.rs`, `net/mirror.rs`, `chat.rs` | G1 | 9 |
 | G4 | E-R: the longer of the current and final windows | `compaction.rs`, `proposals.rs` (`org_effective` at F) | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final | `wallet_run.rs`, `molt-ui` wallet line | G1 | 5 |
@@ -153,6 +153,18 @@ and a GUI button (the co-equality test requires both).
 | **total** | | | | **~68** |
 
 G2-G5 run in parallel after G1.
+
+G2 as built [VERIFIED in code: `vault/grant_tests.rs`]:
+
+| item | built |
+|---|---|
+| gate | `answer_gate`: due when the grant's block is final, below the anchor (in the folded base), or still applied `FINAL_WAIT_MAX_SECS` (24 h) after it first applied here; a grant not applied on this branch never answers |
+| paths | commit (`on_commit`), ask (`cmd_net_vault_ask`, throttled only when answered), flush (`vault_flush_queued`), and a sweep on the presence beat (`grant::sweep`, every 30 s): a holder answers once F passes even when the reader is not asking. An answer on ask counts as answered |
+| persisted | `TransportState.vault_answered: Option<Vec<String>>` - `None` (written before the gate) is how the open rule tells an older snapshot from an empty set; `vault_applied: BTreeMap<grant_id, unix secs>` - the OD2 clock, dropped when the grant is displaced, so a re-apply starts a fresh one. Both pruned at a cut (`prune_answers`) to grants still applied (answered: or audited as displaced) |
+| open rule | `vault_load_grants`: `None` -> every applied grant counts as answered, once, and the set is written; an applied, unanswered grant without an apply time starts its clock at the open |
+| G6 seam | `vault_answers_waiting(now)` (status `effects_waiting`), `vault_release_answers()` (OD3) |
+| dropped | the per-incarnation "displaced line means answered earlier" heuristic in `on_commit`: the persisted set replaces it |
+| OPEN | a seat that applies a block it did not seal reports its head only on the next beacon (300-360 s), so even with every seat online a read waits that long. The end-to-end reads in `tests/vault_grant.rs` (3 of 4 red at their 120 s deadline), and likely `vault_recovery.rs`, `vault_late_enable.rs` and `molt-mcp/tests/vault_tools.rs`, need a decision: report the head on apply (G1, `sync.rs`), longer deadlines, or the G6 release; `the_reader_decrypts_with_one_seat_dead` cannot pass before 24 h without G6 |
 
 G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 

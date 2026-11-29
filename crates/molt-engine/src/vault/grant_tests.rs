@@ -82,6 +82,31 @@ fn answers_sent(st: &crate::State) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every other seat reports this seat's head: F reaches it.
+fn final_all(st: &mut crate::State) {
+    let head = st.chain.blocks.last().expect("a head").clone();
+    let id = st.block_id_of(&head);
+    let me = st.member();
+    for s in SEATS.iter().filter(|s| **s != me) {
+        st.chain.peer_on_branch.insert((*s).to_string(), (0, head.height, id.clone()));
+    }
+}
+
+/// F reaches the head, then the presence beat answers what is due.
+fn settle(st: &mut crate::State) {
+    final_all(st);
+    sweep(st, crate::now_secs());
+}
+
+/// What `st` would have on disk for its answers.
+fn on_disk(st: &crate::State) -> molt_core::TransportState {
+    let mut ts = molt_core::TransportState::default();
+    merge_displaced(&mut ts, &st.vault_grants.displaced);
+    let answered: Vec<String> = st.vault_grants.answered.iter().cloned().collect();
+    merge_answers(&mut ts, &answered, &st.vault_grants.applied, false);
+    serde_json::from_str(&serde_json::to_string(&ts).expect("json")).expect("json")
+}
+
 fn grant_card_of<'a>(v: &'a VaultView, gid: &str) -> &'a VaultGrantView {
     v.grants.iter().find(|g| g.grant_id == gid).expect("the grant card")
 }
@@ -131,13 +156,15 @@ fn a_grant_on_a_replaced_version_is_void_and_unanswered() {
     let live = b.commit(applied(12, grant_op(&sid_x, "d", 12)), &["a", "b"]);
     let mut c = seat("c", &b, b.blocks[..2].to_vec());
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(live));
-    assert_eq!(answers_sent(&c).len(), 1, "a valid grant is answered on commit");
+    settle(&mut c);
+    assert_eq!(answers_sent(&c).len(), 1, "a valid grant is answered once final");
 
     let (y, _) = deposit_over(&b, "a", "n", "two", &sid_x);
     let replace = b.commit(applied(14, op(&y)), &["a", "b"]);
     let void = b.commit(applied(16, grant_op(&sid_x, "d", 16)), &["a", "b"]);
     wire(&mut c, "a", 2, WorkspaceEvent::Committed(replace));
     wire(&mut c, "a", 3, WorkspaceEvent::Committed(void));
+    settle(&mut c);
     assert_eq!(c.chain.head.as_ref().map(|h| h.height), Some(4));
     assert_eq!(answers_sent(&c).len(), 1, "a void grant is not answered");
 
@@ -167,6 +194,7 @@ fn answers_of(member: &str, b: &Builder) -> Vec<(String, String)> {
     let mut st = seat(member, b, b.blocks[..2].to_vec());
     for (i, blk) in b.blocks[2..].iter().enumerate() {
         wire(&mut st, "a", u64::try_from(i + 1).expect("small"), WorkspaceEvent::Committed(blk.clone()));
+        settle(&mut st);
     }
     answers_sent(&st)
 }
@@ -227,6 +255,7 @@ fn answers_seal_to_the_founding_vault_pk_of_the_reader() {
         }
     }
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    settle(&mut c);
     let (_, enc) = answers_sent(&c).pop().expect("c answered");
     let enc = hex::decode(enc).expect("hex");
     let aad = resp_aad(&b.republic_id, &g, "c");
@@ -369,6 +398,7 @@ fn opened_shares_are_never_persisted() {
         b.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
         let mut c = seat("c", &b, b.blocks[..2].to_vec());
         wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+        settle(&mut c);
         let (_, enc) = answers_sent(&c).pop().expect("c answered");
         let mut d = reader(&b, &x, &xf);
         d.cmd_net_vault_resp(&"c".to_string(), grant_id(&sid, "d", 12), SecretHex(enc)).expect("ack");
@@ -393,6 +423,7 @@ fn a_reorged_grant_is_not_answered_twice_and_stays_audited() {
     let g_block = lose.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
     let mut c = seat("c", &b, b.blocks.clone());
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
+    settle(&mut c);
     assert_eq!(answers_sent(&c).len(), 1);
 
     let z = contender(&fork_base, &g_block);
@@ -407,6 +438,7 @@ fn a_reorged_grant_is_not_answered_twice_and_stays_audited() {
     win.push(z);
     let again = win.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
     wire(&mut c, "b", 2, WorkspaceEvent::Committed(again));
+    settle(&mut c);
     assert_eq!(c.chain.head.as_ref().map(|h| h.height), Some(3));
     assert_eq!(answers_sent(&c).len(), 1, "answered once");
     let v = c.vault_view();
@@ -437,6 +469,7 @@ fn a_base_pending_seat_queues_its_answer() {
     let mut c = seat("c", &b, b.blocks[..2].to_vec());
     c.vault_seams.set_base_pending(true);
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    final_all(&mut c);
     assert!(answers_sent(&c).is_empty());
     c.vault_seams.set_base_pending(false);
     c.vault_flush_queued();
@@ -464,7 +497,7 @@ fn displaced_persists_merge_in_any_order_and_survive_a_reopen() {
         serde_json::from_str(&serde_json::to_string(&ts).expect("json")).expect("json");
 
     let mut c = seat("c", &b, b.blocks.clone());
-    c.vault_load_displaced(on_disk.vault_displaced);
+    c.vault_load_grants(&on_disk);
     let v = c.vault_view();
     for g in [&g1, &g2] {
         assert_eq!(grant_card_of(&v, g).state, VaultGrantState::Displaced);
@@ -497,11 +530,13 @@ fn a_grant_recommitted_after_a_reopen_is_not_answered_again() {
     let mut chain = b.blocks.clone();
     chain.push(lose);
     let mut c = seat("c", &b, chain);
-    c.vault_load_displaced(Vec::new());
+    // an older snapshot: no answered set yet
+    c.vault_load_grants(&molt_core::TransportState::default());
 
     // the same grant at the same height wins the tie-break: kept, re-applied
     wire(&mut c, "b", 1, WorkspaceEvent::Committed(win.clone()));
     assert_eq!(c.chain.blocks.last(), Some(&win), "the twin was adopted");
+    settle(&mut c);
     assert!(answers_sent(&c).is_empty(), "answered again after a reopen");
 }
 
@@ -512,6 +547,7 @@ fn an_answer_that_was_not_queued_is_not_counted() {
     let mut c = seat("c", &b, b.blocks[..2].to_vec());
     c.grants_rt().publish_fails = true;
     wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    settle(&mut c);
     assert!(!c.vault_grants.answered.contains(&gid), "a dropped answer counts as answered");
 
     c.cmd_net_vault_ask(&"d".to_string(), gid.clone()).expect("ack");
@@ -541,6 +577,7 @@ fn a_grant_queued_then_displaced_is_answered_once_when_it_recommits() {
     win.push(z);
     let again = win.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
     wire(&mut c, "b", 2, WorkspaceEvent::Committed(again));
+    settle(&mut c);
     assert_eq!(answers_sent(&c).len(), 1, "answered exactly once");
 }
 
@@ -595,4 +632,179 @@ fn a_grant_at_the_open_cap_is_refused() {
     let r = c.cmd_vault_grant(sid, "d".into());
     assert!(matches!(r, Err(MoltError::OpenProposalsCap(64))), "{r:?}");
     assert_eq!((c.next_seq, c.next_id), (seq, next_id), "nothing recorded or minted");
+}
+
+/// G2 KEYSTONE (effect gate E-V): a grant displaced before F passes never
+/// sends a share, neither on commit, nor on an ask, nor on the beat.
+#[test]
+fn a_grant_displaced_before_final_never_sends_a_share() {
+    let (b, _, _, sid) = deposited();
+    let gid = grant_id(&sid, "d", 12);
+    let mut lose = b.clone();
+    let g_block = lose.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    let mut c = seat("c", &b, b.blocks.clone());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
+    assert!(!c.is_final(2), "b and d have not reported");
+    sweep(&mut c, crate::now_secs());
+    c.cmd_net_vault_ask(&"d".to_string(), gid.clone()).expect("ack");
+    assert!(answers_sent(&c).is_empty(), "a share left before final");
+    assert_eq!(c.vault_answers_waiting(crate::now_secs()), vec![(gid.clone(), 2)]);
+
+    wire(&mut c, "b", 1, WorkspaceEvent::Committed(contender(&b, &g_block)));
+    settle(&mut c);
+    c.cmd_net_vault_ask(&"d".to_string(), gid).expect("ack");
+    assert!(answers_sent(&c).is_empty(), "a displaced grant was answered");
+    assert!(c.vault_answers_waiting(crate::now_secs()).is_empty());
+}
+
+/// Once final, the reader's ask is answered, and the beat answers a grant
+/// nobody asked for; an ask counts as the answer.
+#[test]
+fn a_final_grant_is_answered_once_by_the_ask_or_the_beat() {
+    let (b, _, _, sid) = granted(&[12]);
+    let gid = grant_id(&sid, "d", 12);
+    let mut c = seat("c", &b, b.blocks[..2].to_vec());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    assert!(answers_sent(&c).is_empty());
+    final_all(&mut c);
+    c.cmd_net_vault_ask(&"d".to_string(), gid).expect("ack");
+    assert_eq!(answers_sent(&c).len(), 1, "the first ask after final is answered");
+    sweep(&mut c, crate::now_secs());
+    assert_eq!(answers_sent(&c).len(), 1, "the beat does not answer again");
+
+    let mut e = seat("b", &b, b.blocks[..2].to_vec());
+    wire(&mut e, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    settle(&mut e);
+    settle(&mut e);
+    assert_eq!(answers_sent(&e).len(), 1, "the beat answers once");
+}
+
+/// G2 KEYSTONE: a grant answered before a restart is not answered again.
+#[test]
+fn a_grant_answered_before_a_restart_is_not_answered_again() {
+    let (b, _, _, _) = granted(&[12]);
+    let mut c = seat("c", &b, b.blocks[..2].to_vec());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    settle(&mut c);
+    assert_eq!(answers_sent(&c).len(), 1);
+    let ts = on_disk(&c);
+
+    let mut again = seat("c", &b, b.blocks.clone());
+    again.vault_load_grants(&ts);
+    settle(&mut again);
+    assert!(answers_sent(&again).is_empty(), "answered again after a restart");
+}
+
+/// G2 KEYSTONE: a grant pending at shutdown is answered after the restart
+/// once F passes, and not before.
+#[test]
+fn a_grant_pending_at_shutdown_is_answered_after_the_restart_once_final() {
+    let (b, _, _, _) = granted(&[12]);
+    let mut c = seat("c", &b, b.blocks[..2].to_vec());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    assert!(answers_sent(&c).is_empty());
+    let ts = on_disk(&c);
+    assert_eq!(ts.vault_answered, Some(Vec::new()), "the gate's set is written");
+
+    let mut again = seat("c", &b, b.blocks.clone());
+    again.vault_load_grants(&ts);
+    sweep(&mut again, crate::now_secs());
+    assert!(answers_sent(&again).is_empty(), "answered before final");
+    settle(&mut again);
+    assert_eq!(answers_sent(&again).len(), 1, "never answered after the restart");
+}
+
+/// A workspace written before the gate keeps the old open rule once: every
+/// applied grant counts as answered, and the set is written from then on.
+#[test]
+fn an_older_snapshot_counts_every_applied_grant_as_answered() {
+    let (b, _, _, sid) = granted(&[12]);
+    let mut c = seat("c", &b, b.blocks.clone());
+    c.vault_load_grants(&molt_core::TransportState::default());
+    settle(&mut c);
+    assert!(answers_sent(&c).is_empty());
+    assert_eq!(on_disk(&c).vault_answered, Some(vec![grant_id(&sid, "d", 12)]));
+}
+
+/// G2 KEYSTONE (OD2): a grant still applied 24 h after it applied here is
+/// answered unfinal; the clock is the persisted apply time, not the open.
+#[test]
+fn a_grant_unfinal_for_24_hours_is_answered_from_the_persisted_apply_time() {
+    let (b, _, _, sid) = granted(&[12]);
+    let gid = grant_id(&sid, "d", 12);
+    let mut c = seat("c", &b, b.blocks[..2].to_vec());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    let now = crate::now_secs();
+    let applied_at = *c.vault_grants.applied.get(&gid).expect("the apply time is kept");
+    assert!(now.saturating_sub(applied_at) < 5);
+
+    sweep(&mut c, applied_at + FINAL_WAIT_MAX_SECS - 1);
+    assert!(answers_sent(&c).is_empty(), "answered before the bound");
+
+    // a restart a day later: the bound runs from the apply, not the open
+    let mut ts = on_disk(&c);
+    ts.vault_applied.insert(gid, now - FINAL_WAIT_MAX_SECS);
+    let mut again = seat("c", &b, b.blocks.clone());
+    again.vault_load_grants(&ts);
+    assert!(!again.is_final(2));
+    sweep(&mut again, now);
+    assert_eq!(answers_sent(&again).len(), 1, "the bound did not answer");
+    assert!(again.vault_answers_waiting(now).is_empty());
+}
+
+/// The bound never answers a displaced grant, and a re-applied one starts
+/// a fresh clock.
+#[test]
+fn the_24_hour_bound_never_answers_a_displaced_grant() {
+    let (b, _, _, sid) = deposited();
+    let gid = grant_id(&sid, "d", 12);
+    let mut lose = b.clone();
+    let g_block = lose.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    let mut c = seat("c", &b, b.blocks.clone());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
+    let z = contender(&b, &g_block);
+    wire(&mut c, "b", 1, WorkspaceEvent::Committed(z.clone()));
+    assert!(!c.vault_grants.applied.contains_key(&gid), "the clock is dropped with the block");
+    sweep(&mut c, crate::now_secs() + 2 * FINAL_WAIT_MAX_SECS);
+    assert!(answers_sent(&c).is_empty());
+
+    let mut win = b;
+    win.push(z);
+    let again = win.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    wire(&mut c, "b", 2, WorkspaceEvent::Committed(again));
+    sweep(&mut c, crate::now_secs() + FINAL_WAIT_MAX_SECS - 60);
+    assert!(answers_sent(&c).is_empty(), "the displaced apply's clock carried over");
+}
+
+/// OD3 seam (G6 wires it): a release answers every waiting grant once.
+#[test]
+fn a_release_answers_every_waiting_grant_once() {
+    let (b, _, _, _) = granted(&[12, 14]);
+    let mut c = seat("c", &b, b.blocks[..2].to_vec());
+    for (i, blk) in b.blocks[2..].iter().enumerate() {
+        wire(&mut c, "a", u64::try_from(i + 1).expect("small"), WorkspaceEvent::Committed(blk.clone()));
+    }
+    assert_eq!(c.vault_answers_waiting(crate::now_secs()).len(), 2);
+    assert_eq!(c.vault_release_answers(), 2);
+    assert_eq!(c.vault_release_answers(), 0);
+    settle(&mut c);
+    assert_eq!(answers_sent(&c).len(), 2);
+}
+
+/// At a cut the persisted sets keep only grants still live or audited.
+#[test]
+fn the_answer_sets_are_pruned_to_live_grants() {
+    let (b, _, _, sid) = granted(&[12]);
+    let gid = grant_id(&sid, "d", 12);
+    let mut c = seat("c", &b, b.blocks.clone());
+    let mut ts = molt_core::TransportState::default();
+    let stale = BTreeMap::from([("gone".to_string(), 1)]);
+    merge_answers(&mut ts, &[gid.clone(), "gone".to_string()], &stale, false);
+    c.vault_load_grants(&ts);
+    prune_answers(&mut c);
+    assert_eq!(c.vault_grants.answered, BTreeSet::from([gid.clone()]));
+    assert!(c.vault_grants.applied.is_empty());
+    let answered: Vec<String> = c.vault_grants.answered.iter().cloned().collect();
+    assert!(merge_answers(&mut ts, &answered, &c.vault_grants.applied, true));
+    assert_eq!((ts.vault_answered, ts.vault_applied.len()), (Some(vec![gid]), 0));
 }
