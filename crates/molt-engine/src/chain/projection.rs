@@ -146,6 +146,33 @@ impl State {
             .unwrap_or_default()
     }
 
+    /// This device's own transport anchor, the public half of its secret;
+    /// `None` without a Nostr transport.
+    pub(crate) fn device_nostr_pk(&self) -> Option<String> {
+        self.nostr.as_ref().and_then(|n| molt_net::nostr_pk_for_sk(&n.sk).ok())
+    }
+
+    /// Every transport anchor `member` held on record: the founding one,
+    /// the cut's, and each anchoring block since.
+    pub(crate) fn anchor_history(&self, member: &str) -> Vec<String> {
+        let founding = self
+            .replica
+            .as_ref()
+            .and_then(|r| r.identities.iter().find(|i| i.member == member))
+            .map(|i| i.nostr_pk.clone());
+        let cut = self
+            .chain
+            .checkpoint_blob
+            .as_ref()
+            .and_then(|b| b.anchors.iter().find(|(m, _)| m == member))
+            .map(|(_, pk)| pk.clone());
+        let blocks = self.chain.blocks.iter().filter_map(|b| match &b.change {
+            ChainChange::Membership { member: m, nostr_pk: Some(pk), .. } if m == member => Some(pk.clone()),
+            _ => None,
+        });
+        founding.into_iter().chain(cut).chain(blocks).filter(|pk| !pk.is_empty()).collect()
+    }
+
     /// The relays `member` is on record as reaching (R3b, the ledger): its
     /// declared pool if a `Membership` block carried one, else the ratified
     /// GROUP pool — a founding member never declared anything because the
@@ -627,6 +654,7 @@ impl State {
         self.adopt_pool_change();
         self.adopt_head_roster();
         self.drop_superseded_welcomes();
+        self.note_seat_restored_elsewhere();
     }
 
     /// Surface a chain workspace that opened without its local signing key: it

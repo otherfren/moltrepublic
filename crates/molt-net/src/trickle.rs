@@ -70,9 +70,18 @@ pub struct TrickleHandle {
     wake: Arc<Notify>,
     stop: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
+    paused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl TrickleHandle {
+    /// Publish nothing while paused (a muted seat); resuming wakes the loop.
+    pub fn set_paused(&self, paused: bool) {
+        let was = self.paused.swap(paused, std::sync::atomic::Ordering::SeqCst);
+        if was && !paused {
+            self.wake();
+        }
+    }
+
     /// Something was enqueued (or a gate lifted): look now, not at the
     /// next interval.
     pub fn wake(&self) {
@@ -211,8 +220,9 @@ pub fn spawn_trickle<S: StateStore>(
     let wake = Arc::new(Notify::new());
     let status = TrickleStatus::default();
     let (stop, stop_rx) = watch::channel(false);
-    let task = tokio::spawn(trickle_loop(chan, store, busy, cfg, wake.clone(), stop_rx, status.clone()));
-    TrickleHandle { status, wake, stop, task: Some(task) }
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = tokio::spawn(trickle_loop(chan, store, busy, cfg, wake.clone(), stop_rx, status.clone(), paused.clone()));
+    TrickleHandle { status, wake, stop, task: Some(task), paused }
 }
 
 /// Why the loop did not publish this tick.
@@ -225,6 +235,7 @@ enum Hold {
     Failed,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn trickle_loop<S: StateStore>(
     chan: GroupChannel,
     store: S,
@@ -233,6 +244,7 @@ async fn trickle_loop<S: StateStore>(
     wake: Arc<Notify>,
     mut stop: watch::Receiver<bool>,
     status: TrickleStatus,
+    paused: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let mut manifests: HashMap<String, Manifest> = HashMap::new();
     let mut idle = false;
@@ -251,6 +263,10 @@ async fn trickle_loop<S: StateStore>(
         }
         if *stop.borrow() {
             return;
+        }
+        if paused.load(std::sync::atomic::Ordering::SeqCst) {
+            idle = true;
+            continue;
         }
         match tick(&chan, &store, &busy, &cfg, &mut manifests, &mut last, &status, &mut turn).await {
             Ok(()) => {

@@ -275,6 +275,9 @@ impl State {
         if self.branch_abandoned() {
             return Some(super::branch_run::ABANDONED.to_string());
         }
+        if self.seat_stopped() {
+            return Some(molt_core::MoltError::SeatEvicted.to_string());
+        }
         // G: a chain that runs the lock is beyond this build: no signature
         if self.lock_chain_unsupported() {
             return Some(crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string());
@@ -709,7 +712,7 @@ impl State {
             return;
         };
         // a chain that runs the lock is extended by the lock only
-        if self.lock_chain_unsupported() || self.branch_abandoned() {
+        if self.lock_chain_unsupported() || self.branch_abandoned() || self.seat_stopped() {
             return;
         }
         // already committed?
@@ -1196,6 +1199,7 @@ impl State {
     pub(super) fn after_block_applied(&mut self, block: &ChainBlock) {
         self.settle_block(block);
         self.rebase_pending_approvals();
+        self.note_seat_restored_elsewhere();
     }
 
     /// [`Self::after_block_applied`] without the re-base: the block's own
@@ -1297,7 +1301,7 @@ impl State {
                     && self.recovery.pending.get(member).cloned().is_some_and(|p| self.restore_unwelcomed(member, &p));
                 if unwelcomed {
                     self.recovery.pending.remove(member);
-                } else if self.coordinates_restore(member, &block.change) {
+                } else if self.coordinates_restore(member, &block.change) && !self.seat_stopped() {
                     // the completed checklist, BEFORE the re-key consumes the
                     // pending entry: the live per-approval frames stop at the
                     // seal (`push_recover_progress` reports only while the

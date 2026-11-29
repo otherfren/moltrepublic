@@ -848,6 +848,8 @@ pub(crate) fn apply_session(
             ui.invoke_show_toast_error(s.get_toast_detached());
         } else if sv.notice == "seat-evicted" {
             ui.invoke_show_toast_error(s.get_toast_seat_evicted());
+        } else if sv.notice == "seat-restored-elsewhere" {
+            ui.invoke_show_toast_error(crate::labels::seat_restored_elsewhere(lang).into());
         } else if sv.notice == "seat-locked-out" {
             ui.invoke_show_toast_error(s.get_toast_seat_locked_out());
         } else if let Some(err) = sv.notice.strip_prefix("backup-failed:") {

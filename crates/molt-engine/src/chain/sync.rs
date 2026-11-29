@@ -369,6 +369,10 @@ impl State {
     /// Send a catch-up request outside the dedup of [`Self::request_catchup`]
     /// (the retry and the beacon), with dense samples when asked.
     fn send_chain_request(&mut self, from: u64, dense: bool) {
+        // N3: a muted outbox would only pile beacons up for later
+        if self.seat_restored_elsewhere() {
+            return;
+        }
         let known = if dense { self.dense_known_heads() } else { self.known_heads() };
         let me = self.member();
         self.chain.requests_sent = self.chain.requests_sent.wrapping_add(1);

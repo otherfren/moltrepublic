@@ -1039,6 +1039,8 @@ pub(crate) struct DeliveryState {
     /// B2: a merged commit removed this seat's own leaf. Derived again at
     /// open from the stored (inactive) group; reset with the workspace.
     pub(crate) evicted: bool,
+    /// N3: the last derived [`State::seat_restored_elsewhere`], for its edges only.
+    pub(crate) restored_elsewhere: bool,
     /// B3: the self-heal signature was reported this session.
     pub(crate) locked_out_noted: bool,
     /// The runtime last reported `mls_behind` (gap 12); mirrored into status.
@@ -2356,7 +2358,7 @@ impl State {
 
     /// Dispatch one command to its module.
     fn handle(&mut self, cmd: Command) -> Result<Reply, MoltError> {
-        if self.delivery.evicted && needs_the_group(&cmd) {
+        if (needs_the_group(&cmd) || chain::branch::stopped_when_abandoned(&cmd)) && self.seat_stopped() {
             return Err(MoltError::SeatEvicted);
         }
         if self.branch_abandoned() && chain::branch::stopped_when_abandoned(&cmd) {

@@ -10,6 +10,9 @@ use super::*;
 /// The `net_health` reason of an evicted seat.
 pub(crate) const SEAT_EVICTED: &str = "seat evicted";
 
+/// N3: the notice of a seat the chain anchors on another device.
+pub(crate) const SEAT_RESTORED_ELSEWHERE: &str = "seat-restored-elsewhere";
+
 /// B3: a group runtime's lock-out verdict.
 #[derive(Debug, Default)]
 pub(crate) struct LockOut {
@@ -175,6 +178,61 @@ impl State {
         self.delivery.evicted || self.group_net.as_ref().is_some_and(|g| g.lockout.active)
     }
 
+    /// N3: the chain anchors this seat on another key, and this device's
+    /// key is one the seat held before. Derived, so a displaced restore
+    /// lifts it; a seat without a transport key (loopback) never has it.
+    pub(crate) fn seat_restored_elsewhere(&self) -> bool {
+        let me = self.member();
+        // only a re-anchored seat can have moved off this device
+        let Some(working) = self.chain.anchors.get(&me) else {
+            return false;
+        };
+        let Some(mine) = self.device_nostr_pk() else {
+            return false;
+        };
+        *working != mine && self.anchor_history(&me).contains(&mine)
+    }
+
+    /// The seat does not speak from this device: its leaf was removed
+    /// (final), or the chain anchors it elsewhere (N3, reversible).
+    pub(crate) fn seat_stopped(&self) -> bool {
+        self.delivery.evicted || self.seat_restored_elsewhere()
+    }
+
+    /// N3 edges, wherever the projection moves: the notice and the mute
+    /// on entry, both lifted on exit.
+    pub(crate) fn note_seat_restored_elsewhere(&mut self) {
+        let now = self.seat_restored_elsewhere();
+        if now == self.delivery.restored_elsewhere {
+            return;
+        }
+        self.delivery.restored_elsewhere = now;
+        if now {
+            let anchor = self.working_nostr_pk(&self.member());
+            tracing::warn!(anchor = %anchor.get(..8).unwrap_or(&anchor), "seat_restored_elsewhere");
+            self.session.notice = SEAT_RESTORED_ELSEWHERE.to_string();
+            for d in &mut self.recovery.rekey_deliveries {
+                if let Some(task) = d.task.take() {
+                    task.abort();
+                }
+            }
+        } else {
+            tracing::info!("seat_restored_elsewhere=lifted");
+            if self.session.notice == SEAT_RESTORED_ELSEWHERE {
+                self.session.notice.clear();
+            }
+            self.restart_rekey_deliveries();
+        }
+        self.push_outbox_reach();
+        self.emit_session(SessionScope::Full);
+    }
+
+    /// At open the stop is derived again, never read from disk.
+    pub(crate) fn note_seat_restored_at_open(&mut self) {
+        self.delivery.restored_elsewhere = false;
+        self.note_seat_restored_elsewhere();
+    }
+
     /// Owed peers not heard within the activity window: the chain's own
     /// `silent` verdict, or the restore gates' test-seam window.
     fn silent_peers(&self) -> std::collections::BTreeSet<MemberId> {
@@ -199,11 +257,14 @@ impl State {
         let Some(g) = self.group_net.as_ref() else {
             return;
         };
+        let muted = self.seat_restored_elsewhere();
         let reach = molt_net::group_runtime::OutboxReach {
             silent: self.silent_peers(),
             locked_out: self.cannot_reach_group(),
+            muted,
         };
         g.handle.set_reach(reach);
+        g.trickle.set_paused(muted);
     }
 
     /// A merged re-key commit re-admitted `member` as a new incarnation

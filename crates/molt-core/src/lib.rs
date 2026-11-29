@@ -9107,6 +9107,10 @@ pub struct StatusView {
     /// gone, it neither reads nor publishes. A rejoin with a link clears it.
     #[serde(default)]
     pub evicted: bool,
+    /// A sealed restore anchors this seat on another device: this one
+    /// signs and publishes nothing until a fork displaces that restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored_elsewhere: bool,
     /// This seat is behind the group's key: its own frames go unacked while
     /// live group frames stay unreadable past one resend round.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
