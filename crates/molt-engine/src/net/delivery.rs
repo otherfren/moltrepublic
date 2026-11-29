@@ -1226,8 +1226,9 @@ impl State {
         {
             return;
         }
-        // a full page, or a range that reached its width: there may be more
-        hold.probe = hold.probe
+        // a full page, or a range that reached its width: there may be more,
+        // also on an ask sent before the probe armed
+        hold.probe = (hold.probe || probe_on)
             && (own.len() >= molt_net::gap::GAP_LIST_MAX || through >= after.saturating_add(molt_net::gap::GAP_RANGE_MAX));
         hold.probe_more = hold.probe;
         hold.probe_asks = 0;
@@ -1645,6 +1646,35 @@ mod probe_tests {
         st.delivery.inbound.insert(bob.clone(), hold(true));
         st.cmd_net_gap_listed(&bob, &me, 10, 10, Vec::new());
         assert!(!st.delivery.inbound[&bob].probe && !st.delivery.inbound[&bob].probe_more, "level: nothing above");
+    }
+
+    /// A full page answering an ask sent before the probe armed (a replay
+    /// still coming in) still promises more: delivering it must not clear
+    /// `behind` before the next page is asked. With the switch off nothing
+    /// arms.
+    #[test]
+    fn a_full_page_before_the_probe_armed_stays_behind_once_delivered() {
+        for force in [true, false] {
+            let mut st = crate::net::test_support::presence_fixture();
+            st.drop_seam.force_probe.store(force, std::sync::atomic::Ordering::SeqCst);
+            let bob = "bob".to_string();
+            let me = st.member();
+            st.delivery.inbound.insert(bob.clone(), hold(false));
+            let full: Vec<u64> = (11..).take(molt_net::gap::GAP_LIST_MAX).collect();
+            let through = *full.last().expect("full");
+            st.cmd_net_gap_listed(&bob, &me, 10, through, full);
+            let mut w = molt_core::AcceptedWindow::default();
+            for s in 1..=through {
+                assert!(w.accept(s));
+            }
+            st.delivery.accepted.insert(bob.clone(), w);
+            let h = st.delivery.inbound.get_mut(&bob).expect("hold");
+            h.raise(through);
+            assert!(h.listing.is_none(), "the page is delivered");
+            let behind = if force { vec![bob.clone()] } else { Vec::new() };
+            assert_eq!(st.behind_peers(), behind, "more was promised: force={force}");
+            assert_eq!(st.delivery.inbound[&bob].probe, force, "the next page is asked: force={force}");
+        }
     }
 
     /// `behind` holds while a listed own seq is not here, whatever its age,
