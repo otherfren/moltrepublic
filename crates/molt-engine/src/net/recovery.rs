@@ -188,10 +188,6 @@ impl State {
         }
         // item 7: what the device runs decides at the seal whether it is
         // welcomed (the mode may be enabled while the card is open)
-        // the device being restored is what the seat runs from now on
-        if proven() {
-            self.replace_gate_caps(&member, &caps);
-        }
         self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
         self.recovery.rejoiner_caps.push_back((attempt.clone(), caps));
         while self.recovery.rejoiner_caps.len() > REJOINER_CAPS_MAX {
@@ -439,20 +435,27 @@ impl State {
     /// the rejoiner (WP6) - answered only behind the ticket + PoP gates, so
     /// an unknown ticket stays a silent drop; the ticket is NOT spent (the
     /// same link with the right phrase still works).
-    /// Item 7: a restore sealed under Strict Order Mode for a device
-    /// without it: the device is not welcomed (it would sign freely beside
-    /// the lock). Both sides are told; the seat needs a new link once the
-    /// device runs a newer build. `true` = withheld.
+    /// Item 7: a restore sealed for a device without Strict Order Mode,
+    /// `block-v2` or the rank where the chain runs it is not welcomed. Both
+    /// sides are told; the seat needs a new link once the device runs a
+    /// newer build. `true` = withheld; else the device's gate capabilities
+    /// become the seat's.
     pub(crate) fn restore_unwelcomed(&mut self, member: &str, pending: &crate::chain::PendingRecovery) -> bool {
-        if !self.lock_enabled() {
-            return false;
-        }
+        use molt_core::chain::{BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP};
         let attempt = molt_net::invite::recover_attempt_id(&pending.key_package);
         let caps = self.recovery.rejoiner_caps.iter().find(|(a, _)| *a == attempt).map(|(_, c)| c.clone());
-        if caps.is_some_and(|c| c.iter().any(|c| c == molt_core::chain::CHAIN_LOCK_CAP)) {
+        let lacks = |cap: &str| !caps.as_ref().is_some_and(|c| c.iter().any(|c| c == cap));
+        let why = if self.lock_enabled() && lacks(CHAIN_LOCK_CAP) {
+            crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string()
+        } else if (self.block_v2_from().is_some() && lacks(BLOCK_V2_CAP)) || (self.rank_enabled() && lacks(RANK_CAP)) {
+            crate::chain::older_device(member)
+        } else {
+            if let Some(caps) = caps {
+                self.replace_gate_caps(&member.to_string(), &caps);
+            }
             return false;
-        }
-        tracing::warn!(%member, reason = crate::chain::LOCK_CHAIN_UNSUPPORTED, "restore=unwelcomed");
+        };
+        tracing::warn!(%member, reason = %why, "restore=unwelcomed");
         self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
         self.recovery.tickets.remove(&pending.ticket);
         self.recovery.spent_tickets.insert(pending.ticket.clone());
@@ -460,7 +463,7 @@ impl State {
             molt_core::ChainChange::Membership { nostr_pk: Some(npk), .. } => npk.clone(),
             _ => String::new(),
         };
-        self.refuse_recover_request(member, &npub, crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string(), &attempt);
+        self.refuse_recover_request(member, &npub, why, &attempt);
         self.session.notice = format!("restore-unwelcomed:{member}");
         self.emit_session(SessionScope::Full);
         true

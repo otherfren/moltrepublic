@@ -2530,6 +2530,83 @@ fn an_open_restore_holds_the_enabling_vote() {
     assert_eq!(walter.lock_not_capable().as_deref(), Some(super::lock_wire::LOCK_RESTORE_PENDING));
 }
 
+/// The same hold for `block-v2` and the rank: the open card's device may
+/// run a build without them, and only its coordinator saw its request.
+#[test]
+fn an_open_restore_holds_the_block_v2_and_rank_votes() {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    for (features, key) in [(&[][..], BLOCK_V2_FEATURE), (&[BLOCK_V2_FEATURE][..], RANK_FEATURE)] {
+        let b = Builder::new_with_features(&seats, 2, features, false);
+        let (frame, _) = dora_card_frame(&b, 8);
+        let mut walter = chain_signer("walter", &b, b.blocks.clone());
+        walter.chain.block_v2_caps_override = Some(true);
+        walter.chain.rank_caps_override = Some(true);
+        on_nostr(&mut walter, 10_000);
+        wire(&mut walter, "petra", 1, frame);
+        assert!(walter.chain.proposal_changes.contains_key(&8), "the card is open");
+        let mut set = walter.effective_features();
+        set.push(key.to_string());
+        let vote = json!({ "op": "set_features", "value": set.join(" ") });
+        let refused = walter.cmd_propose(Surface::Organization, vote);
+        assert!(
+            matches!(&refused, Err(molt_core::MoltError::BadPayload(why)) if why == super::RESTORE_OPEN),
+            "{key}: {refused:?}"
+        );
+    }
+}
+
+/// A restore that seals into a chain running `block-v2` or the rank does
+/// not welcome a device without it; a welcomed device's gate
+/// capabilities become the seat's, its other announced ones stay.
+#[test]
+fn a_restore_does_not_welcome_a_device_behind_the_chain() {
+    use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, RANK_CAP, RANK_FEATURE, RESTORE_CONSENT_V2_CAP};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    let cases: [(bool, &[&str], bool); 4] = [
+        (false, &[], false),
+        (false, &[BLOCK_V2_CAP], true),
+        (true, &[BLOCK_V2_CAP], false),
+        (true, &[BLOCK_V2_CAP, RANK_CAP], true),
+    ];
+    for (rank, caps, welcomed) in cases {
+        let mut b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE], false);
+        if rank {
+            b.commit_org(1, "set_features", RANK_FEATURE, &["petra", "walter"]);
+        }
+        let features = if rank { "rank" } else { "block-v2" };
+        let (_, change) = dora_card_frame(&b, 8);
+        let (mut coord, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "petra", &seats);
+        let before = vec![RESTORE_CONSENT_V2_CAP.to_string(), molt_core::chain::CHAIN_LOCK_CAP.to_string()];
+        coord.active.as_mut().expect("active").prefs.seat_caps.insert("dora".to_string(), before);
+        coord.recovery.pending.insert(
+            "dora".to_string(),
+            PendingRecovery { key_package: "beef".to_string(), reply: String::new(), card: change.clone(), ticket: "t".to_string() },
+        );
+        let caps: Vec<String> = caps.iter().map(|c| c.to_string()).collect();
+        coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps.clone()));
+        let height = b.blocks.last().map_or(0, |x| x.height) + 1;
+        coord.receive_block(b.seal(height, change, &["petra", "walter"]));
+        assert_eq!(coord.chain.head.as_ref().map(|h| h.height), Some(height), "{features:?}: the restore sealed");
+        let notice = coord.session.notice.clone();
+        assert_eq!(notice == "restore-unwelcomed:dora", !welcomed, "{features:?} {caps:?}: {notice}");
+        let mut held = coord.active.as_ref().expect("active").prefs.seat_caps.get("dora").cloned().unwrap_or_default();
+        held.sort();
+        let mut want = vec![RESTORE_CONSENT_V2_CAP.to_string()];
+        if welcomed {
+            want.extend(caps.iter().cloned());
+        } else {
+            want.push(molt_core::chain::CHAIN_LOCK_CAP.to_string());
+        }
+        want.sort();
+        assert_eq!(held, want, "{features:?} {caps:?}");
+    }
+}
+
 /// Explorer (3): a seat's old device never accepts its own restore, also
 /// when it arrives forced with two real acceptances behind it.
 #[test]

@@ -93,7 +93,7 @@ impl State {
     }
 
     /// Why the key cannot be enabled now, `None` when it can: every seat
-    /// announced the capability, `block-v2` is on, no cut is open.
+    /// announced the capability, `block-v2` is on, no cut or restore is open.
     pub(crate) fn rank_not_ready(&self) -> Option<String> {
         if self.block_v2_from().is_none() {
             return Some("needs block-v2".to_string());
@@ -103,6 +103,9 @@ impl State {
         });
         if cut_open {
             return Some("a cut is open".to_string());
+        }
+        if self.restore_open() {
+            return Some(super::RESTORE_OPEN.to_string());
         }
         #[cfg(test)]
         if let Some(all) = self.chain.rank_caps_override {

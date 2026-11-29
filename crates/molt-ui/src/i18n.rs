@@ -145,6 +145,7 @@ fn refusal_de(t: &str) -> String {
         "a seat runs an older build" => return "ein Sitz läuft mit einer älteren Version".to_string(),
         "needs block-v2" => return "braucht Blockformat v2".to_string(),
         "a cut is open" => return "ein Checkpoint ist offen".to_string(),
+        "a restore is open" => return "eine Wiederherstellung ist offen".to_string(),
         _ => {}
     }
     if let Some(seat) = t.strip_suffix(" has not announced") {

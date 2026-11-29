@@ -535,11 +535,7 @@ impl State {
             return Some(LOCK_NEEDS_FEWER.to_string());
         }
         // item 7: a restore in flight may welcome a device without the mode
-        let restoring = self.chain.proposal_changes.iter().any(|(id, c)| {
-            matches!(c, ChainChange::Membership { op: MembershipOp::Restored, .. })
-                && self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed && !p.withdrawn)
-        });
-        if restoring && !self.lock_seam(&self.lock_seams.ignore_open_restore) {
+        if self.restore_open() && !self.lock_seam(&self.lock_seams.ignore_open_restore) {
             return Some(LOCK_RESTORE_PENDING.to_string());
         }
         #[cfg(test)]

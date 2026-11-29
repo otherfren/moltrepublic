@@ -751,8 +751,8 @@ impl State {
         a.handle.set_prefs(a.prefs.clone());
     }
 
-    /// A restore request names only the gate capabilities its device runs:
-    /// those replace the seat's, the rest stay until it declares again.
+    /// A welcomed restore's request named only the gate capabilities its
+    /// device runs: those replace the seat's, the rest stay until it declares.
     pub(crate) fn replace_gate_caps(&mut self, from: &MemberId, caps: &[String]) {
         use molt_core::chain::{BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP};
         let gate = |c: &String| [BLOCK_V2_CAP, RANK_CAP, CHAIN_LOCK_CAP].contains(&c.as_str());

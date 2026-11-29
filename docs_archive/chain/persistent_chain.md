@@ -390,7 +390,9 @@ class first, then by the lower identity as before
 - Status: `chain_sync.rank_since` = H (0 = not active).
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused,
-  and a proven restore request replaces its seat's gate capabilities (block-v2, rank, lock).
+  the enabling vote waits while a restore card is open, and a sealed restore
+  welcomes its device only if it runs the rank (its gate capabilities then
+  become the seat's).
 - Open (owner decision): whether new foundings ratify the key in the
   charter; today they enable it by the vote.
 

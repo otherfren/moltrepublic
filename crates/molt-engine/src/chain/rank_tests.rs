@@ -457,25 +457,28 @@ fn two_cuts_at_one_height_fall_through_to_the_identity() {
     assert!(pruned.anchor_cut_holds(&card));
 }
 
-/// Review 3: a restore accepted for a device overwrites what its seat
-/// announced before: a seat restored onto an older build holds the vote.
+/// Re-review 2: a request (or a relay's replay of it) leaves the seat's
+/// capabilities to the seal; the enabling vote waits for the open card.
 #[test]
-fn a_restore_request_replaces_the_seats_capabilities() {
+fn a_restore_request_holds_the_vote_and_leaves_the_capabilities() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let _guard = rt.enter();
     let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
     let (mut coord, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &SEATS);
-    let consent = molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string();
-    let all = vec![consent.clone(), molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string()];
+    let all = vec![
+        molt_core::chain::BLOCK_V2_CAP.to_string(),
+        molt_core::chain::RANK_CAP.to_string(),
+        molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string(),
+    ];
     for m in ["b", "c"] {
         coord.active.as_mut().expect("active").prefs.seat_caps.insert(m.to_string(), all.clone());
     }
     assert_eq!(coord.rank_not_ready(), None);
     coord.recovery.tickets.insert("t".to_string(), "c".to_string());
-    recover_request(&mut coord, &b, vec![molt_core::chain::BLOCK_V2_CAP.to_string()]);
+    for _ in 0..2 {
+        recover_request(&mut coord, &b, vec![molt_core::chain::BLOCK_V2_CAP.to_string()]);
+    }
     assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
-    assert_eq!(coord.rank_not_ready().as_deref(), Some("c runs an older build"));
-    // a request names only the gate capabilities; the others stay
-    let caps = coord.active.as_ref().expect("active").prefs.seat_caps.get("c").cloned().unwrap_or_default();
-    assert!(caps.contains(&consent), "{caps:?}");
+    assert_eq!(coord.rank_not_ready().as_deref(), Some(super::RESTORE_OPEN));
+    assert_eq!(coord.active.as_ref().expect("active").prefs.seat_caps.get("c"), Some(&all));
 }

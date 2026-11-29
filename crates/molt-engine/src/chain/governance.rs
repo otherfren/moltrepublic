@@ -1292,8 +1292,8 @@ impl State {
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
                 self.note_restored_block(member);
-                // item 7: a device without Strict Order Mode is not welcomed
-                // into a republic that runs it
+                // item 7: a device behind the chain's lock, block-v2 or rank
+                // is not welcomed
                 let unwelcomed = self.coordinates_restore(member, &block.change)
                     && self.recovery.pending.get(member).cloned().is_some_and(|p| self.restore_unwelcomed(member, &p));
                 if unwelcomed {
