@@ -430,6 +430,71 @@ class first, then by the lower identity as before
 - Open (owner decision): whether new foundings ratify the key in the
   charter; today they enable it by the vote.
 
+### 7.5 Finality and the effect gate (v0.1.5)
+
+An applied block's irreversible effects wait until the block is final on
+this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
+`docs/chain/effect_gate_plan.md`). No wire or signed-layout change.
+
+- **The final height** `F = max(anchor, min(own head, the on-branch height
+  of every other roster seat))` (`final_height`). The anchor is the lowest
+  held block (the last cut, or 0). A block at height h is final iff
+  h <= F (`is_final`).
+- **On-branch height** of a seat: the height and block id it last showed
+  in a frame (`peer_on_branch`), counted only while this seat still holds
+  that block and the seat is not marked diverged; otherwise the anchor.
+  Evidence comes from a block it delivered that extended this chain, a
+  duplicate of a held block, and the top sample of its newest fresh
+  `ChainRequest` (all three forms of §7.2) when that sample is held here.
+  A frame older than the sender's newest counted one is ignored
+  (`peer_on_branch_floor`).
+- **Head report** = a `ChainRequest` of this seat: the open request, the
+  beacon, any catch-up request, and the head statement (§7.2 for the
+  forms and when each goes out). Reports are runtime-only: after a restart
+  F starts at the anchor and returns with the first reports; the open
+  request is answered at once or within 10 s by every level peer.
+- **`final_wait`**: while F is below the head, the seats whose
+  on-branch height is at or below F (sorted); empty when F reaches the
+  head.
+- **Caps.** When the chain is replaced (`adopt_chain`, the tip swap), a
+  report on a block that changed falls to the held block just below the
+  first changed height; a report there naming no block of the replaced
+  chain is dropped. A fresh request with a sample above the anchor naming
+  a block not held here caps that seat's report, if at or above it, at its
+  highest held sample below, or drops it. A new incarnation of a seat
+  (`forget_peer_claim`) clears its report.
+- **Status** (`status.chain_sync`): `final_height`; `final_wait`;
+  `final_wait_diverged` (those of `final_wait` on another branch);
+  `fork_open` (a buffered rival block, a heard seat on another branch, or
+  a waited-for seat there). `status.effects_waiting`: this seat's gated
+  effects whose block is above F, `{effect, id, height}`, lowest height
+  first; `effect` is `vault_answer`, `purse`, `file_forget`,
+  `mirror_drop` or `retention`. Derived from the chain, never stored. The
+  read-only MCP key never sees a `purse` row.
+- **The waiting line** (`read_session.effects_wait`, GUI Organization
+  status): `3 effects wait for c`, `1 effect waits for b, c`; with waited
+  seats on another branch `... - other branch` (all) or `... - other
+  branch: c` (some); none while nothing waits (`effects_wait_line`). The
+  1 s delivery tick pushes the session when F, the count or `fork_open`
+  changes.
+- **`release_effects`** (MCP seat tool, GUI button beside the line):
+  fires now, at this seat's risk, every listed `vault_answer`, `purse`
+  (announces the address), `file_forget` and `mirror_drop`; answers
+  `released {count}`, logs `effects=released count= by=`. It fires only
+  what is listed: never a displaced decision, never an orphaned mirror
+  job, nothing twice. It never releases a `retention`. Refused while
+  `fork_open` (`a fork is open`), on an abandoned branch, and on an
+  evicted seat. The GUI hides the button when only a retention waits or
+  a release would be refused.
+- **Not gated**: the restore re-key and Welcome, the wallet key ceremony's
+  start, agent wakes.
+- **Gated effects, specified where they live**: the vault answer
+  (`docs_archive/vault/vault_threshold_disclosure.md` §8), the path
+  forget and mirror drop (`docs_archive/files/delete_upload.md` D1,
+  `docs_archive/files/mirroring.md` §3.3), chat retention
+  (`docs_archive/chain/log_compaction.md` A.2), the purse address
+  (`docs_archive/chain/wallet_treasury_design.md` §3.5).
+
 ## 8. Threshold and recovery fall out of the chain
 
 - **Real threshold, no FROST.** A gated change is authorized iff its block
@@ -566,6 +631,8 @@ Having verified a chain, a member knows — not trusts — that:
 - **Verification** — `crates/molt-engine/src/chain.rs` (`verify_chain`,
   `block_hash`, `ChainHead`; a strict generalization of
   `founding.rs::verify_sealed_roster`).
+- **Finality and the effect gate** (§7.5) —
+  `crates/molt-engine/src/chain/finality.rs`, `crates/molt-engine/src/effects.rs`.
 
 The founding that produces block 0 is `founding_ritual.md`; the transport that
 will carry blocks and gossip is `concept-transport-simplex-tor.md`.

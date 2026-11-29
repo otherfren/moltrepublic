@@ -326,6 +326,22 @@ all n valid attestations proposes the terminal change — founding position
   every other run are deleted once the purse block is final (below a
   checkpoint cut, where no reorg reaches): until then a re-base may make
   another run the purse.
+- **The address waits for final** (effect gate, v0.1.5,
+  `docs_archive/chain/persistent_chain.md` §7.5). Until the purse's block
+  is final here, `WalletView.address` is empty and
+  `WalletView.address_pending` is set; the GUI's purse stage and Receive
+  pane read `Address pending - waits for all members`. `WalletCreated`
+  goes out once the block is final, once per address: the announced
+  address is persisted as `TransportState.wallet_announced` through the
+  writer's own message `SaveWalletAnnounced`, and an address this seat
+  announced stays shown after a restart or a re-seal at another height.
+  A displaced purse never announces. `release_effects` announces a
+  waiting purse at once.
+- **Accepted residual:** the gate covers the purse view and
+  `WalletCreated`, not the `wallet_created` card's payload. Its address
+  stays readable before final in `read_chain`, `list_proposals`,
+  `read_proposal` and the applied rows, because every member must see the
+  vote's data to sign what it sees.
 
 ### 3.6 What chain verification does NOT do
 
@@ -404,6 +420,9 @@ Two files, because one secret must never be lost and the rest is cheap:
 - Version skew: an older build exports without the keys file (it does not
   know it) and refuses to import a blob that carries it. Release notes say
   so.
+- A backup never carries `transport.state`, so a file-restored seat has
+  no `wallet_announced`: its purse address shows pending until its peers'
+  reports make the purse block final again, or `release_effects`.
 
 ## 7. Watching the purse
 

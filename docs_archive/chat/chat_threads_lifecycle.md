@@ -207,6 +207,10 @@ channel-aware without touching the segment mechanics:
 | Thread, forgotten on this seat | at the next compactor run, without grace |
 | Vote discussion | unchanged, as today |
 
+Each window here is the longer of the head's and the final one
+(`compaction_windows`, `docs_archive/chain/log_compaction.md` A.2): a
+shortened window deletes nothing before its block is final.
+
 The grace protects as before against clock skew and policy changes. When
 forgetting none is needed, for it is the seat's own, local decision.
 The WP4a invariants hold unchanged: `seq` is never

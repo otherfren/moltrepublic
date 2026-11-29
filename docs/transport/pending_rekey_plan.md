@@ -1,7 +1,10 @@
 # A durable pending re-key
 
-**Status: PLAN, not started, not for v0.1.3.** Replaces the shelf built and
-reverted for v0.1.3 (review 2026-11-24). Shipping behaviour stays v0.1.2's:
+**Status: SUPERSEDED (2026-11-28).** This shelf lane was built on a side
+branch, never merged, and given up by the owner; its
+successor is `docs/transport/rekey_binding_plan.md` stage 1 (on master,
+`f157c2b7`). Replaced the shelf built and reverted for v0.1.3 (review
+2026-11-24). Shipping behaviour stays v0.1.2's:
 `docs_archive/transport/delivery_guarantee.md` §11 - a logged own commit is
 re-offered at the reopen.
 
