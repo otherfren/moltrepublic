@@ -131,24 +131,45 @@ impl GapAsk {
         }
     }
 
-    /// Older seqs (a turn's remainder): only the lowest stay.
+    /// Older seqs (a turn's remainder): only the lowest stay. A reserved
+    /// seq lies above a full base, so none of them displaces it.
     fn keep(&mut self, older: impl IntoIterator<Item = u64>) {
         self.seqs.extend(older);
-        self.seqs.extend(self.reserved);
         while self.seqs.len() > crate::gap::GAP_MAX_SEQS - 1 {
             self.seqs.pop_last();
         }
-        self.reserved = self.reserved.filter(|r| !self.seqs.contains(r));
     }
 
-    /// One turn of at most `room` frames, ascending (its first and last seq
-    /// bound the log read), and the rest.
-    fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<u64>) {
-        let mut now: Vec<u64> = self.reserved.into_iter().chain(self.seqs).filter(|s| servable(*s)).collect();
-        let later = now.split_off(room.min(now.len()));
-        now.sort_unstable();
-        (now, later)
+    /// One turn of at most `room` frames: the reserved seq, the lowest
+    /// (ascending), and the rest.
+    fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Option<u64>, Vec<u64>, Vec<u64>) {
+        let reserved = self.reserved.filter(|r| room > 0 && servable(*r));
+        let mut base: Vec<u64> = self.seqs.into_iter().filter(|s| servable(*s)).collect();
+        let later = base.split_off(room.saturating_sub(usize::from(reserved.is_some())).min(base.len()));
+        (reserved, base, later)
     }
+}
+
+/// A turn's seqs to answer, ascending, and the log reads that cover them:
+/// the lowest within one window below their highest (one under it is
+/// unknown here, not absent - the asker asks again), the reserved seq in
+/// that read or, beyond it, its own.
+fn turn_reads(reserved: Option<u64>, base: &[u64]) -> (Vec<u64>, Vec<(u64, u64)>) {
+    let (mut serve, mut reads) = (Vec::new(), Vec::new());
+    if let (Some(&lo), Some(&hi)) = (base.first(), base.last()) {
+        let start = lo.max(hi.saturating_sub(crate::gap::GAP_RANGE_MAX));
+        serve.extend(base.iter().copied().filter(|s| *s >= start));
+        reads.push((start, hi));
+    }
+    if let Some(r) = reserved {
+        match reads.first_mut() {
+            Some((start, hi)) if r <= start.saturating_add(crate::gap::GAP_RANGE_MAX) => *hi = (*hi).max(r),
+            _ => reads.push((r, r)),
+        }
+        serve.push(r);
+    }
+    serve.sort_unstable();
+    (serve, reads)
 }
 
 /// The pending gap asks, one entry per asker, served round-robin.
@@ -848,23 +869,20 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             .saturating_sub(w.1)
             .min(GAP_TURN_FRAMES)
             .min(GAP_FRAMES_PER_MIN.saturating_sub(minute.1));
-        let (now_seqs, later) = ask.split(room, |s| s <= cursor && !refused.contains_key(&(to.clone(), s)));
+        let (reserved, base, later) = ask.split(room, |s| s <= cursor && !refused.contains_key(&(to.clone(), s)));
         // cut by the turn: back into the queue behind the other askers; cut
         // by a budget: dropped, the asker asks again
         if !later.is_empty() && room == GAP_TURN_FRAMES {
             asks.requeue(&to, later);
         }
-        let (Some(&lo), Some(&hi)) = (now_seqs.first(), now_seqs.last()) else { continue };
-        let start = lo.max(hi.saturating_sub(crate::gap::GAP_RANGE_MAX));
-        let below: Vec<u64> = now_seqs.iter().copied().filter(|s| *s < start).collect();
-        if !below.is_empty() {
-            asks.requeue(&to, below);
+        let (serve, reads) = turn_reads(reserved, &base);
+        let mut envs = Vec::new();
+        for (from, upto) in reads {
+            envs.extend(log.read_range(from, upto).await);
         }
-        let envs = log.read_range(start, hi).await;
+        envs.sort_by_key(|e| e.seq);
         let (mut resent, mut gone) = (Vec::new(), Vec::new());
-        // `gone` only for a seq the read covered: one below it is unknown
-        // here, not absent - queued again above
-        for seq in now_seqs.into_iter().filter(|s| *s >= start) {
+        for seq in serve {
             let env = envs
                 .binary_search_by_key(&seq, |e| e.seq)
                 .ok()
@@ -5572,8 +5590,8 @@ mod tests {
 
     /// H1: a named ask wider than one window. The sender reads one window
     /// below its highest seq; a seq under that read is unknown to it, not
-    /// absent - it is never answered `gone` (it was, and the asker gave the
-    /// seq up for good), but queued again for a later turn.
+    /// absent - it is neither resent nor answered `gone` (it was, and the
+    /// asker gave the seq up for good).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_seq_below_the_read_window_is_never_answered_gone() {
         use crate::gap::{GapAnswer, GapFrame};
@@ -5662,10 +5680,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(walter.answer_gap("petra".into(), vec![5, 1_100], None));
-        let (_, answers) = wait(0, 2).await;
+        let (_, answers) = wait(0, 1).await;
         assert_eq!(answers[0].resent, vec![1_100], "the seq in the read is resent");
         assert!(answers[0].gone.is_empty(), "a seq below the read is not gone: {:?}", answers[0].gone);
-        assert_eq!(answers[1].resent, vec![5], "a seq below the read is served in a later turn");
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
@@ -5915,8 +5932,21 @@ mod tests {
             GapAsk::keep(self, later);
         }
         fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<u64>) {
-            GapAsk::split(self, room, servable)
+            let (reserved, base, later) = GapAsk::split(self, room, servable);
+            (turn_reads(reserved, &base).0, later)
         }
+    }
+
+    /// One turn as `gap_loop` takes it: the seqs answered, the log reads,
+    /// the remainder. Every answered seq is read, no read is wider than a
+    /// window, no seq is answered twice.
+    fn gap_turn(q: GapAsk, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<(u64, u64)>, Vec<u64>) {
+        let (reserved, base, later) = q.split(room, servable);
+        let (serve, reads) = turn_reads(reserved, &base);
+        assert!(serve.windows(2).all(|w| w[0] < w[1]), "a seq answered twice: {serve:?}");
+        assert!(reads.iter().all(|(a, b)| a <= b && b - a <= crate::gap::GAP_RANGE_MAX), "too wide: {reads:?}");
+        assert!(serve.iter().all(|s| reads.iter().any(|(a, b)| a <= s && s <= b)), "unread: {serve:?} {reads:?}");
+        (serve, reads, later)
     }
 
     /// The v0.1.4 queue: the lowest 64, a remainder kept whole.
@@ -6018,16 +6048,18 @@ mod tests {
     }
 
     /// A want above a full queue whose lower seqs the sender never serves:
-    /// it is served one seq per turn - the v0.1.4 queue dropped it on every
-    /// ask.
+    /// its lowest left-out seq is served each next turn - the v0.1.4 queue
+    /// dropped it on every ask.
     #[test]
     fn a_seq_named_above_a_full_queue_is_served_within_bounded_turns() {
+        let above = |q: &GapAsk| q.reserved.map_or(true, |r| q.seqs.iter().all(|s| *s < r));
         let mut high: std::collections::BTreeSet<u64> = (300..=303).collect();
         let mut q = GapAsk::default();
         for _ in 0..4 {
             q.name((1..=64).collect());
             q.name(high.iter().copied().collect());
-            let (now, later) = std::mem::take(&mut q).split(GAP_TURN_FRAMES, |s| s >= 300);
+            assert!(above(&q), "the reserved seq lies above the base: {q:?}");
+            let (now, _, later) = gap_turn(std::mem::take(&mut q), GAP_TURN_FRAMES, |s| s >= 300);
             q.keep(later);
             for s in now {
                 high.remove(&s);
@@ -6040,9 +6072,38 @@ mod tests {
         q.name((65..=128).collect());
         q.name(vec![302]);
         q.keep(129..=200);
+        q.keep(vec![302, 5]);
+        assert!(above(&q), "the reserved seq lies above the base: {q:?}");
         assert_eq!(q.seqs.len() + usize::from(q.reserved.is_some()), crate::gap::GAP_MAX_SEQS, "one want long");
-        let (now, _) = q.split(GAP_TURN_FRAMES, |_| true);
+        let (now, _, _) = gap_turn(q, GAP_TURN_FRAMES, |_| true);
         assert!(now.contains(&302) && now.contains(&1), "the next turn serves it beside the lowest: {now:?}");
+
+        // a want whose lowest is queued already reserves what it leaves out
+        let mut q = GapAsk::default();
+        q.name((1..=64).collect());
+        q.name(vec![5, 400]);
+        assert_eq!(q.reserved, Some(400));
+        assert!(above(&q), "the reserved seq lies above the base: {q:?}");
+        gap_turn(q, GAP_TURN_FRAMES, |_| true);
+    }
+
+    /// Stale low seqs and a new want far above them every turn: the low
+    /// slice keeps its own read and is answered, the reserved seq is read
+    /// on its own - one wide read answered only the reserved seq.
+    #[test]
+    fn a_reserved_seq_far_above_the_lowest_is_read_on_its_own() {
+        let mut q = GapAsk::default();
+        let mut answered = std::collections::BTreeSet::new();
+        for turn in 0..4u64 {
+            q.name((1..=63).collect());
+            q.name(vec![5_000 + turn]);
+            let (now, reads, later) = gap_turn(std::mem::take(&mut q), GAP_TURN_FRAMES, |_| true);
+            assert!(now.contains(&(5_000 + turn)), "the reserved seq: {now:?}");
+            assert_eq!(reads.len(), 2, "two reads: {reads:?}");
+            answered.extend(now);
+            q.keep(later);
+        }
+        assert!((1..=15).all(|s| answered.contains(&s)), "the low slice is answered: {answered:?}");
     }
 
     /// A seat that concluded it is locked out re-offers nothing, not even

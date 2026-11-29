@@ -27,8 +27,8 @@ async fn bodies(w: &molt_engine::WalletHandle) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_seq_settled_at_the_order_bound_is_still_delivered_with_the_probe_off() {
     let log = CapturedLog::install("warn");
-    // only gap answers for the first 90 s, past the 60 s order bound
-    molt_net::group_runtime::__set_resend_backoff(Duration::from_secs(90), Duration::from_secs(90));
+    // only gap answers for the first 65 s, past the 60 s order bound
+    molt_net::group_runtime::__set_resend_backoff(Duration::from_secs(65), Duration::from_secs(65));
     let db = Arc::new(nostr_relay_builder::prelude::MemoryDatabase::with_opts(
         nostr_relay_builder::prelude::MemoryDatabaseOptions { events: true, max_events: None },
     ));
@@ -79,7 +79,7 @@ async fn a_seq_settled_at_the_order_bound_is_still_delivered_with_the_probe_off(
     let skipped = fallbacks(&log);
     eprintln!("tail_after={:?} fallbacks={skipped}", sent.elapsed());
     // the asker names a settled seq no more: what the sender's queue still
-    // held serves it, the 90 s resend round the rest
+    // held serves it, the 65 s resend round the rest
     assert!(skipped > 0, "the order bound settled no named seq: the scenario did not happen");
 
     a.execute(Command::CloseWorkspace).await.expect("close a");

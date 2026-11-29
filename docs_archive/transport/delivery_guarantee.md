@@ -1210,8 +1210,8 @@ probe.
 **A named seq above a full queue (v0.1.5).** The sender keeps one queue
 of at most 64 named seqs per asker. The asker names, per 1 s tick, up to
 64 of its lowest missing seqs not named in the last 10 s, never above
-`frontier + 1024`, and a seq settled for order only once a page lists it
-again (probe on) - a long tail
+`frontier + 1024`. A seq settled for order is not named again; with the
+probe on, a page that lists it makes it owed again. So a long tail
 arrives as ascending wants. The queue kept the lowest 64, so while more
 than 64 lower seqs were outstanding a higher named one was dropped on
 every ask (2026-11-29: one seq asked six times, never served, settled at
@@ -1220,10 +1220,12 @@ reserved slot for the lowest seq of the newest want that those 63 leave
 out; a turn serves the reserved seq first, then the lowest. Lowest first
 moves the asker's frontier fastest (serving the newest want first cut it
 from 58 to 16 seqs at 60 s for 200 missing at 1 s a frame); the reserve
-costs it at most one frame per turn, and a want above a full queue is
-served one seq per turn while the asker keeps naming it. A turn's
-remainder never displaces the reserved seq; a seq below one read window
-of the turn's highest is queued again, never answered `gone`. Budgets
+costs it at most one frame per turn. The lowest seq the newest want
+leaves out is served the next turn; each later want that leaves one out
+takes the slot, and a seq inside a chunk of lower ones waits for them -
+it may settle at the order bound, then the resend round brings it. A
+reserved seq beyond one window above the turn's lowest is read on its
+own, so the lowest keep their read. Budgets
 (64 frames per asker per 10 s, 384 per minute, the 60 s per-seq refusal)
 and the wire are unchanged. With the probe off, a seq the order bound
 settled is not named again but stays owed: the frontier never passes it,
@@ -1243,7 +1245,8 @@ probe's own), `group_runtime::tests::{a_seq_below_the_read_window_is_never_answe
 a_spent_budget_names_the_peers_owed_the_tail,
 a_named_seq_above_a_full_queue_is_served_inside_the_budget,
 a_long_tail_moves_the_frontier_as_lowest_first_does,
-a_seq_named_above_a_full_queue_is_served_within_bounded_turns}`,
+a_seq_named_above_a_full_queue_is_served_within_bounded_turns,
+a_reserved_seq_far_above_the_lowest_is_read_on_its_own}`,
 `crates/molt-engine/tests/nostr_settled_gap.rs` (the probe-off settle
 path: a settled seq still arrives),
 `gap::tests::a_gap_want_is_bounded_and_never_names_seq_zero` (the empty
