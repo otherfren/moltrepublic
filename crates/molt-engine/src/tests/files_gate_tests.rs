@@ -168,9 +168,10 @@ fn an_incomplete_job_resumes_after_a_restart_while_f_is_at_the_anchor() {
     assert_eq!(walter.mirror_candidate(&now).map(|(id, _)| id), Some(S), "resumed");
 }
 
-/// Orphan rule (a): a job no fold knows goes once its chat window ended.
+/// The chat window says nothing about a job: it exists only for a share
+/// that was persistent once.
 #[test]
-fn an_orphan_job_goes_once_its_chat_window_ended() {
+fn an_orphan_job_is_never_dropped_by_its_chat_window() {
     let (mut walter, _) = walter_at_two();
     let (young, old) = (MessageId([6u8; 16]), MessageId([7u8; 16]));
     let ages = [(young, crate::now_secs()), (old, crate::now_secs() - 400 * 86_400)];
@@ -182,32 +183,148 @@ fn an_orphan_job_goes_once_its_chat_window_ended() {
         walter.apply(&env);
         walter.files.mirror.jobs.insert(id.to_string(), a_job());
     }
-    assert!(walter.final_height() < 2, "rule (a) needs no final head");
     walter.settle_gone_shares();
     assert!(walter.files.mirror.jobs.contains_key(&young.to_string()), "window open: kept");
-    assert!(!walter.files.mirror.jobs.contains_key(&old.to_string()), "window ended: dropped");
+    assert!(walter.files.mirror.jobs.contains_key(&old.to_string()), "window ended: kept");
 }
 
-/// Orphan rule (b): a job of unknown age goes only with F at the head and
-/// no open Files card naming the share.
-#[test]
-fn an_orphan_job_of_unknown_age_goes_only_when_final_at_the_head_and_no_card_is_open() {
-    let (mut walter, b) = walter_at_two();
-    walter.files.mirror.jobs.insert(S.to_string(), a_job());
-    walter.settle_gone_shares();
-    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "F below the head: kept");
+const T: u64 = 1_800_000_000;
+const HOUR: u64 = 3_600;
 
+fn persist_payload() -> serde_json::Value {
     let ChainChange::Applied { payload, .. } = files(30, "persist", "petra") else {
         panic!("an applied change");
     };
-    assert!(walter.receive_proposed(30, Surface::Files, payload, "petra"), "the card registers");
+    payload
+}
+
+/// `seat` shows `block` on walter's branch.
+fn report_block(walter: &mut crate::State, b: &Builder, seat: &str, seq: u64, block: &ChainBlock) {
+    let known = vec![HeightHash { height: block.height, hash: block_hash(&b.republic_id, block) }];
+    wire(walter, seat, seq, WorkspaceEvent::ChainRequest { from_height: block.height + 1, known });
+}
+
+/// Walter's mirror folder for `S` under a stored workspace, one piece in it.
+fn mirror_folder(walter: &mut crate::State, b: &Builder) -> (tempfile::TempDir, std::path::PathBuf) {
+    let (mut stored, tmp, _) = stored_chain_signer(b, "walter", &["petra", "walter", "dora"]);
+    walter.active = stored.active.take();
+    let root = tmp.path().join("mirror");
+    if let Some(active) = walter.active.as_mut() {
+        active.prefs.mirror_dir = root.display().to_string();
+    }
+    let folder = root.join(S.to_string());
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("0"), b"piece").expect("piece");
+    (tmp, folder)
+}
+
+/// Walter's persist of `S` at 3 displaced, F at the winner (the head);
+/// `card` registers the vote first (else the card is materialized).
+fn displaced_persist(card: bool) -> (crate::State, Builder) {
+    let (mut walter, b) = walter_at_two();
+    walter.presence.clock_override = Some(T);
+    if card {
+        assert!(walter.receive_proposed(30, Surface::Files, persist_payload(), "petra"));
+    }
+    let persist = b.seal(3, files(30, "persist", "petra"), &["petra", "walter"]);
+    walter.receive_block_from("petra", persist.clone());
+    walter.files.mirror.jobs.insert(S.to_string(), a_job());
+    let win = winner_over(&b, 3, &persist);
+    walter.receive_block_from("dora", win.clone());
+    report_block(&mut walter, &b, "petra", 20, &win);
+    report_block(&mut walter, &b, "dora", 20, &win);
+    assert!(!walter.is_persistent_share(&S), "the persist was displaced");
+    assert_eq!(walter.final_height(), 3, "F at the head");
+    (walter, b)
+}
+
+fn open_card(walter: &crate::State) -> bool {
+    walter.proposals.values().any(|p| {
+        p.surface == Surface::Files
+            && p.state == molt_core::ProposalState::Proposed
+            && p.payload.get("id").and_then(serde_json::Value::as_str) == Some(S.to_string().as_str())
+    })
+}
+
+/// Review probe A: an old share whose persist card reopened on
+/// displacement keeps its job and pieces.
+#[tokio::test]
+async fn an_old_share_with_its_card_open_again_keeps_its_pieces() {
+    let (mut walter, b) = displaced_persist(true);
+    let (_tmp, folder) = mirror_folder(&mut walter, &b);
+    let env = walter.make_env(
+        "petra".to_string(),
+        WorkspaceEvent::Chat(molt_core::ChatMessage::text(S, "petra", "a share", T - 400 * 86_400)),
+    );
+    walter.apply(&env);
+    assert!(open_card(&walter), "the displaced card is open again");
+    walter.presence.clock_override = Some(T + 48 * HOUR);
+    walter.settle_gone_shares();
+    tokio::task::yield_now().await;
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "the job stays");
+    assert!(folder.join("0").is_file(), "the pieces stay");
+}
+
+/// Review probe B: a materialized card is gone on displacement; the job
+/// stays through the grace and goes after 24 h as a continuous orphan.
+#[test]
+fn an_orphan_with_a_materialized_card_goes_only_after_the_grace() {
+    let (mut walter, _) = displaced_persist(false);
+    assert!(!open_card(&walter), "this seat never heard the vote");
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "the grace starts");
+    walter.presence.clock_override = Some(T + 23 * HOUR);
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "within the grace");
+    walter.presence.clock_override = Some(T + 24 * HOUR);
+    walter.settle_gone_shares();
+    assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "24 h an orphan: dropped");
+}
+
+/// The grace restarts when a card naming the share opens in between.
+#[test]
+fn the_orphan_grace_restarts_when_a_card_opens() {
+    let (mut walter, _) = displaced_persist(false);
+    walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 12 * HOUR);
+    assert!(walter.receive_proposed(31, Surface::Files, persist_payload(), "petra"));
+    walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 13 * HOUR);
+    walter.proposals.remove(&31);
+    walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 36 * HOUR);
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "23 h since the card closed");
+    walter.presence.clock_override = Some(T + 37 * HOUR);
+    walter.settle_gone_shares();
+    assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "24 h continuous: dropped");
+}
+
+/// A job of unknown age is an orphan only with F at the head and no open
+/// Files card naming the share.
+#[test]
+fn an_orphan_job_of_unknown_age_needs_f_at_the_head_and_no_open_card() {
+    let (mut walter, b) = walter_at_two();
+    walter.presence.clock_override = Some(T);
+    walter.files.mirror.jobs.insert(S.to_string(), a_job());
+    walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 48 * HOUR);
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "F below the head: kept");
+
+    assert!(walter.receive_proposed(30, Surface::Files, persist_payload(), "petra"), "the card registers");
     report(&mut walter, &b, "petra", 10, 2);
     report(&mut walter, &b, "dora", 10, 2);
     assert_eq!(walter.final_height(), 2, "F at the head");
     walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 96 * HOUR);
+    walter.settle_gone_shares();
     assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "an open card: kept");
 
     walter.proposals.remove(&30);
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "the grace starts");
+    walter.presence.clock_override = Some(T + 120 * HOUR);
     walter.settle_gone_shares();
     assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "orphaned for good: dropped");
 }

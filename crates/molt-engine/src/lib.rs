@@ -1139,6 +1139,8 @@ pub(crate) struct FilePlane {
     pub(crate) mirror_fetches: HashMap<molt_core::MessageId, tokio::task::AbortHandle>,
     pub(crate) mirror_pending: HashMap<molt_core::MessageId, u64>,
     pub(crate) mirror_planned_at: u64,
+    /// E-M: when each job no fold knows became an orphan (runtime only).
+    pub(crate) mirror_orphans: HashMap<molt_core::MessageId, u64>,
     /// `PieceWanted` episodes per share: `(first seen, answered at)`.
     pub(crate) piece_wants: HashMap<molt_core::MessageId, (u64, Option<u64>)>,
     /// K6: the running fetch of the folded wiki base (at most one).
@@ -2110,6 +2112,7 @@ impl State {
                 mirror_fetches: HashMap::new(),
                 mirror_pending: HashMap::new(),
                 mirror_planned_at: 0,
+                mirror_orphans: HashMap::new(),
                 piece_wants: HashMap::new(),
                 mirror_quota_noted: false,
                 mirror_progress: HashMap::new(),

@@ -30,6 +30,9 @@ const CAPS_ASK_MIN_SECS: u64 = 10;
 const CAPS_ASK_MAX_SECS: u64 = 3_600;
 /// A half-collected status generation is dropped after this.
 const PAGES_STALE_SECS: u64 = 600;
+/// How long a job no fold knows stays an orphan before its pieces go:
+/// the vault answer's OD2 cap (`docs/chain/effect_gate_plan.md` §8).
+const MIRROR_ORPHAN_GRACE_SECS: u64 = 24 * 3_600;
 /// A `FileWanted` the worker sent for a series' stamp is asked again
 /// after this if no announcement came.
 const PENDING_RETRY_SECS: u64 = 600;
@@ -317,16 +320,21 @@ impl State {
                 Some(FileState::Persistent(_)) => false,
                 Some(FileState::Unpersisted(..)) => self.share_gone_in(at_final, &id),
                 Some(FileState::Deleted(_)) => true,
-                None => now.get(&id).is_none() && self.mirror_orphan_gone(now, &id),
+                None => {
+                    self.mirror_orphan(now, at_final, &id)
+                        && self.files.mirror_orphans.get(&id).is_some_and(|since| {
+                            self.presence_now().saturating_sub(*since) >= MIRROR_ORPHAN_GRACE_SECS
+                        })
+                }
             }
     }
 
-    /// A job no fold knows: its chat window ended, or - age unknown - `F`
-    /// is the head and no open Files card (a displaced persist reopens
-    /// one) names it.
-    fn mirror_orphan_gone(&self, now: &FilesState, id: &MessageId) -> bool {
-        if self.chat_by_id(id).is_ok_and(|(_, m)| m.ts != 0) {
-            return self.share_gone_in(now, id);
+    /// A job no fold knows, with `F` at the head and no open Files card
+    /// naming it (a displaced persist reopens one, unless it was
+    /// materialized here - hence the grace).
+    fn mirror_orphan(&self, now: &FilesState, at_final: &FilesState, id: &MessageId) -> bool {
+        if now.contains_key(id) || at_final.contains_key(id) {
+            return false;
         }
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let hex = id.to_string();
@@ -346,6 +354,19 @@ impl State {
         let now = self.files_state();
         let at_final = self.files_state_final();
         self.forget_final_deletes(&now, &at_final);
+        let clock = self.presence_now();
+        let orphans: Vec<MessageId> = self
+            .files
+            .mirror
+            .jobs
+            .keys()
+            .filter_map(|series| series.parse::<MessageId>().ok())
+            .filter(|id| self.mirror_orphan(&now, &at_final, id))
+            .collect();
+        self.files.mirror_orphans.retain(|id, _| orphans.contains(id));
+        for id in orphans {
+            self.files.mirror_orphans.entry(id).or_insert(clock);
+        }
         let gone: Vec<String> = self
             .files
             .mirror
@@ -355,6 +376,9 @@ impl State {
             .cloned()
             .collect();
         for series in gone {
+            if let Ok(id) = series.parse::<MessageId>() {
+                self.files.mirror_orphans.remove(&id);
+            }
             self.drop_mirror(&series);
         }
         (now, at_final)
