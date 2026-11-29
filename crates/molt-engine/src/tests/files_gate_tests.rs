@@ -5,6 +5,7 @@
 
 use crate::chain::block_hash;
 use crate::chain::test_support::*;
+use super::support::stored_chain_signer;
 use molt_core::{ChainBlock, ChainChange, HeightHash, MessageId, MirrorJob, Surface, WorkspaceEvent};
 use serde_json::json;
 
@@ -115,31 +116,111 @@ fn walter_mirroring() -> (crate::State, Builder) {
     (walter, b)
 }
 
-/// E-M keystone: a persist sealed above F starts no mirror, so a fork
-/// that displaces it finds no piece to delete.
-#[test]
-fn a_persist_block_displaced_by_a_fork_never_deletes_a_mirrored_piece() {
+/// E-M keystone: a job on a persist above F - its folder on disk - survives
+/// the fork that displaces the persist.
+#[tokio::test]
+async fn a_persist_block_displaced_by_a_fork_never_deletes_a_mirrored_piece() {
     let (mut walter, b) = walter_at_two();
+    let (mut stored, tmp, _) = stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+    walter.active = stored.active.take();
+    let root = tmp.path().join("mirror");
+    if let Some(active) = walter.active.as_mut() {
+        active.prefs.mirror_dir = root.display().to_string();
+    }
+    let folder = root.join(S.to_string());
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("0"), b"piece").expect("piece");
+
     let persist = b.seal(3, files(30, "persist", "petra"), &["petra", "walter"]);
     walter.receive_block_from("petra", persist.clone());
-    assert!(walter.is_persistent_share(&S), "the current fold reads it persistent");
-    let (now, at_final) = walter.settle_gone_shares();
-    assert!(walter.mirror_candidate(&now, &at_final).is_none(), "not final: no fetch starts");
-
+    walter.files.mirror.jobs.insert(S.to_string(), a_job());
+    assert!(!walter.is_final(3), "the persist sits above F");
     walter.receive_block_from("dora", winner_over(&b, 3, &persist));
     assert!(!walter.is_persistent_share(&S), "the persist was displaced");
-    let (now, at_final) = walter.settle_gone_shares();
-    assert!(walter.mirror_candidate(&now, &at_final).is_none());
-    assert!(walter.files.mirror.jobs.is_empty(), "nothing was ever fetched");
+    walter.settle_gone_shares();
+    tokio::task::yield_now().await;
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "the job survives");
+    assert!(folder.join("0").is_file(), "the pieces survive");
 }
 
-/// The other half: a persist that is final is mirrored.
+/// A mirror starts on a persist that is not final yet: waiting costs disk,
+/// never durability.
 #[test]
-fn a_final_persist_is_a_mirror_candidate() {
-    let (mut walter, _) = walter_mirroring();
-    walter.files.mirror.jobs.clear();
-    let (now, at_final) = walter.settle_gone_shares();
-    assert_eq!(walter.mirror_candidate(&now, &at_final).map(|(id, _)| id), Some(S));
+fn a_mirror_starts_on_a_persist_that_is_not_yet_final() {
+    let (mut walter, b) = walter_at_two();
+    let persist = b.seal(3, files(30, "persist", "petra"), &["petra", "walter"]);
+    walter.receive_block_from("petra", persist);
+    assert!(!walter.is_final(3));
+    let (now, _) = walter.settle_gone_shares();
+    assert_eq!(walter.mirror_candidate(&now).map(|(id, _)| id), Some(S));
+}
+
+/// After a restart F is back at the anchor: an incomplete job resumes.
+#[test]
+fn an_incomplete_job_resumes_after_a_restart_while_f_is_at_the_anchor() {
+    let (_, mut b) = walter_at_two();
+    b.commit(files(30, "persist", "petra"), &["petra", "walter"]);
+    let mut walter = chain_peer_3("walter", &b);
+    assert_eq!(walter.final_height(), 0, "no report yet");
+    walter.files.mirror.jobs.insert(S.to_string(), MirrorJob { complete: false, held: vec![0], ..a_job() });
+    let (now, _) = walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "kept");
+    assert_eq!(walter.mirror_candidate(&now).map(|(id, _)| id), Some(S), "resumed");
+}
+
+/// Orphan rule (a): a job no fold knows goes once its chat window ended.
+#[test]
+fn an_orphan_job_goes_once_its_chat_window_ended() {
+    let (mut walter, _) = walter_at_two();
+    let (young, old) = (MessageId([6u8; 16]), MessageId([7u8; 16]));
+    let ages = [(young, crate::now_secs()), (old, crate::now_secs() - 400 * 86_400)];
+    for (id, ts) in ages {
+        let env = walter.make_env(
+            "petra".to_string(),
+            WorkspaceEvent::Chat(molt_core::ChatMessage::text(id, "petra", "a share", ts)),
+        );
+        walter.apply(&env);
+        walter.files.mirror.jobs.insert(id.to_string(), a_job());
+    }
+    assert!(walter.final_height() < 2, "rule (a) needs no final head");
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&young.to_string()), "window open: kept");
+    assert!(!walter.files.mirror.jobs.contains_key(&old.to_string()), "window ended: dropped");
+}
+
+/// Orphan rule (b): a job of unknown age goes only with F at the head and
+/// no open Files card naming the share.
+#[test]
+fn an_orphan_job_of_unknown_age_goes_only_when_final_at_the_head_and_no_card_is_open() {
+    let (mut walter, b) = walter_at_two();
+    walter.files.mirror.jobs.insert(S.to_string(), a_job());
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "F below the head: kept");
+
+    let ChainChange::Applied { payload, .. } = files(30, "persist", "petra") else {
+        panic!("an applied change");
+    };
+    assert!(walter.receive_proposed(30, Surface::Files, payload, "petra"), "the card registers");
+    report(&mut walter, &b, "petra", 10, 2);
+    report(&mut walter, &b, "dora", 10, 2);
+    assert_eq!(walter.final_height(), 2, "F at the head");
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "an open card: kept");
+
+    walter.proposals.remove(&30);
+    walter.settle_gone_shares();
+    assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "orphaned for good: dropped");
+}
+
+/// A deleted share is not advertised as held.
+#[test]
+fn a_deleted_share_leaves_the_own_holds() {
+    let (mut walter, b) = walter_mirroring();
+    assert!(walter.own_mirror_holds().iter().any(|h| h.id == S));
+    let delete = b.seal(4, files(40, "delete", "petra"), &["petra", "walter"]);
+    walter.receive_block_from("petra", delete);
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "not final: kept on disk");
+    assert!(!walter.own_mirror_holds().iter().any(|h| h.id == S), "but not advertised");
 }
 
 /// E-M: a delete above F keeps the pieces, and keeps them when a fork
