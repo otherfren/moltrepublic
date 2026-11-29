@@ -3287,6 +3287,109 @@ fn a_survivor_restarted_before_the_displacement_reopens_the_card() {
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2");
 }
 
+/// A note card at `height` on `prev_chain`'s head sealed by petra and dora,
+/// with a lower identity than `than`.
+fn lower_card_at(prev_chain: &Builder, height: u64, than: &ChainBlock) -> ChainBlock {
+    (0..40u64)
+        .map(|i| {
+            let change = ChainChange::Applied { proposal_id: 700 + i, surface: Surface::Memory, payload: json!({ "op": "add_note", "id": i }) };
+            prev_chain.seal(height, change, &["petra", "dora"])
+        })
+        .find(|c| block_hash(&prev_chain.republic_id, c) < block_hash(&prev_chain.republic_id, than))
+        .expect("a lower card")
+}
+
+/// Walter's returned card 8 (R2, anchor d2) asks to re-seal at 3, dora
+/// heard; `true` = it sealed.
+fn r2_returns_and_re_seals(b: &Builder, walter: &mut crate::State, r1: &ChainBlock, r2: &ChainBlock) -> bool {
+    use molt_core::{ProposalState, WorkspaceEvent};
+    let mut on_r1 = b.clone();
+    on_r1.push(r1.clone());
+    wire(walter, "dora", 60, WorkspaceEvent::Committed(lower_card_at(&on_r1, 2, r2)));
+    assert_eq!(walter.proposals[&8].state, ProposalState::Proposed, "R2 returns");
+    hear_dora(walter);
+    let change = walter.proposal_change(8).expect("its change");
+    let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(3, &change));
+    walter.receive_approval(8, "petra", 3, &sig);
+    walter.chain.head.as_ref().expect("head").height == 3
+}
+
+/// N1: two restores of one seat applied, then ONE re-key merges (R1's or
+/// R2's - it does not say): no evidence for either, so the returned R2
+/// stays held while the seat is heard.
+#[test]
+fn a_rekey_after_two_restores_of_one_seat_proves_neither() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    restore_card(&mut walter, &b, 5, &"d1".repeat(32), None);
+    seal_card(&mut walter, &b, 5);
+    restore_card(&mut walter, &b, 8, &"d2".repeat(32), None);
+    seal_card(&mut walter, &b, 8);
+    walter.rekey_reset("dora");
+    let (r1, r2) = (walter.chain.blocks[1].clone(), walter.chain.blocks[2].clone());
+    assert!(!r2_returns_and_re_seals(&b, &mut walter, &r1, &r2), "held");
+}
+
+/// N1, the one-re-base variant: R1's re-key merges while only R2's card
+/// is open here, then one re-base adopts R1 and R2 together.
+#[test]
+fn a_rekey_before_one_rebase_of_two_restores_proves_neither() {
+    use molt_core::WorkspaceEvent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    let c2 = restore_card(&mut walter, &b, 8, &"d2".repeat(32), None);
+    let ChainChange::Membership { op, member, identity_pk, relays, consent, .. } = c2.clone() else {
+        panic!("membership");
+    };
+    let c1 = ChainChange::Membership { op, member, identity_pk, nostr_pk: Some("d1".repeat(32)), relays, consent };
+    walter.rekey_reset("dora");
+    let mut theirs = b.clone();
+    let r1 = theirs.commit(c1, &["petra", "walter"]);
+    let r2 = theirs.commit(c2, &["petra", "walter"]);
+    // walter's own branch: two notes, the first above R1
+    let mut ours = b.clone();
+    let x = (0..40u64)
+        .map(|i| {
+            let change = ChainChange::Applied { proposal_id: 600 + i, surface: Surface::Memory, payload: json!({ "op": "add_note", "id": i }) };
+            ours.seal(1, change, &["petra", "dora"])
+        })
+        .find(|c| block_hash(&b.republic_id, c) > block_hash(&b.republic_id, &r1))
+        .expect("a higher note");
+    ours.push(x.clone());
+    let y = ours.commit(
+        ChainChange::Applied { proposal_id: 690, surface: Surface::Memory, payload: json!({ "op": "add_note", "id": 690 }) },
+        &["petra", "dora"],
+    );
+    wire(&mut walter, "petra", 40, WorkspaceEvent::Committed(x));
+    wire(&mut walter, "petra", 41, WorkspaceEvent::Committed(y));
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 2);
+    wire(&mut walter, "petra", 42, WorkspaceEvent::Committed(r2.clone()));
+    wire(&mut walter, "petra", 43, WorkspaceEvent::Committed(r1.clone()));
+    assert_eq!(walter.chain.blocks[2].change, r2.change, "one re-base adopted R1 and R2");
+    assert!(!r2_returns_and_re_seals(&b, &mut walter, &r1, &r2), "held");
+}
+
+/// N3: the re-seal of a re-keyed restore consumes the seat's stale tokens,
+/// so no later restore of the seat inherits them.
+#[test]
+fn a_re_seal_with_evidence_consumes_the_seats_tokens() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (_, mut petra, _, restored) = coordinator_sealed(true);
+    let ChainChange::Membership { nostr_pk, .. } = &restored.change else { panic!("membership") };
+    assert!(petra.rekeyed_for("dora", &nostr_pk.clone().unwrap_or_default()), "evidence");
+    petra.recovery.rekey_ahead.insert("dora".into());
+    petra.recovery.rekey_ahead_for.insert(("dora".into(), "e1".repeat(32)), false);
+    petra.note_restored_block("dora", nostr_pk.clone());
+    assert!(!petra.recovery.rekey_ahead.contains("dora"));
+    assert!(!petra.recovery.rekey_ahead_for.keys().any(|(m, _)| m == "dora"));
+    assert!(!unfinished(&petra, "dora"));
+}
+
 /// Judging its OWN returned restore, a device passes only holding the
 /// restored anchor's key: the old, never-evicted device stays held.
 #[test]

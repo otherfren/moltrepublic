@@ -680,6 +680,7 @@ impl State {
             },
             sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
             rekeyed_anchors: self.recovery.rekeyed_anchors.iter().cloned().collect(),
+            restore_unkeyed: self.recovery.unkeyed.iter().flat_map(|(m, s)| s.iter().map(|a| (m.clone(), a.clone()))).collect(),
         }
     }
 
@@ -825,6 +826,9 @@ impl State {
         self.recovery.rekey_ahead_for.extend(dump.rekey_ahead_for.iter().map(|(m, a, h)| ((m.clone(), a.clone()), *h)));
         self.recovery.rekey_provisional.extend(dump.rekey_provisional.iter().cloned());
         self.recovery.rekeyed_anchors.extend(dump.rekeyed_anchors.iter().cloned());
+        for (m, a) in &dump.restore_unkeyed {
+            self.recovery.unkeyed.entry(m.clone()).or_default().insert(a.clone());
+        }
         self.recovery.interrupted.extend(dump.restore_interrupted.iter().cloned());
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
@@ -1064,6 +1068,7 @@ impl State {
         self.recovery.rekey_ahead_for.clear();
         self.recovery.rekey_provisional.clear();
         self.recovery.rekeyed_anchors.clear();
+        self.recovery.unkeyed.clear();
         self.recovery.interrupted.clear();
         self.recovery.swept.clear();
         self.recovery.withdrawn.clear();

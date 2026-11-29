@@ -1509,6 +1509,9 @@ pub(crate) struct RecoveryState {
     /// `(seat, anchor)` of the restores whose re-key merged here, oldest
     /// first (C.10). Persisted.
     pub(crate) rekeyed_anchors: std::collections::VecDeque<(String, String)>,
+    /// Seat -> the anchors of its applied restores awaiting a re-key here
+    /// (C.10: evidence needs exactly one). Persisted.
+    pub(crate) unkeyed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Gap 22: the Welcome time of the restore being materialized.
     pub(crate) welcomed_at: Option<u64>,
     /// Seat -> the anchor of the `Restored` block this coordinator could not
@@ -2173,6 +2176,7 @@ impl State {
                 rekey_ahead_for: std::collections::BTreeMap::new(),
                 rekey_provisional: std::collections::BTreeSet::new(),
                 rekeyed_anchors: std::collections::VecDeque::new(),
+                unkeyed: std::collections::BTreeMap::new(),
                 interrupted: std::collections::BTreeMap::new(),
                 swept: HashMap::new(),
                 withdrawn: std::collections::VecDeque::new(),

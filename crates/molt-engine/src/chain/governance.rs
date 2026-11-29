@@ -1279,6 +1279,7 @@ impl State {
             ChainChange::Membership {
                 op: MembershipOp::Restored,
                 member,
+                nostr_pk,
                 ..
             } => {
                 // the approval surface (recovery approval design, 2026-08-08):
@@ -1288,7 +1289,7 @@ impl State {
                 // pattern (the committer also cleans by id upstream).
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
-                self.note_restored_block(member);
+                self.note_restored_block(member, nostr_pk.clone());
                 // the record and the seat's flag reach the disk together
                 self.snapshot_to_disk();
                 // item 7: a device without Strict Order Mode is not welcomed

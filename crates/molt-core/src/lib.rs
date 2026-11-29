@@ -3893,6 +3893,9 @@ pub struct EngineStateDump {
     /// first: the evidence a returned restore re-seals on (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekeyed_anchors: Vec<(MemberId, String)>,
+    /// `(seat, anchor)` of each applied restore awaiting its re-key here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_unkeyed: Vec<(MemberId, String)>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot

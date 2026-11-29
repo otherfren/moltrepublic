@@ -1591,8 +1591,9 @@ mod tests {
     }
 
     /// Current behaviour, pinned until C.1's loser signal: a committer lists
-    /// its re-key at the commit, and losing the contest withdraws nothing -
-    /// the rewind lists only the winner's seat.
+    /// its re-key at the commit, a bystander at the merge of whichever commit
+    /// came first, and losing the contest withdraws nothing - the rewind
+    /// lists only the winner's seat.
     #[test]
     fn a_rewound_rekey_stays_listed_as_merged() {
         let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
@@ -1619,10 +1620,17 @@ mod tests {
         assert_eq!(alice.take_rekeyed(), vec!["carol".to_string()]);
         assert_eq!(bob.take_rekeyed(), vec!["dave".to_string()]);
         let a_wins = CommitKey::new(&commit_a) < CommitKey::new(&commit_b);
-        let (loser, wire, winner_seat) =
-            if a_wins { (&mut bob, &commit_a, "carol") } else { (&mut alice, &commit_b, "dave") };
+        let (lost_wire, won_wire, lost_seat) =
+            if a_wins { (&commit_b, &commit_a, "dave") } else { (&commit_a, &commit_b, "carol") };
+        // the bystander merges the losing commit first and drains it
+        assert!(matches!(founder.decrypt(lost_wire).expect("merge"), MlsIncoming::Commit { .. }));
+        assert_eq!(founder.take_rekeyed(), vec![lost_seat.to_string()]);
+        assert!(matches!(founder.decrypt(won_wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
+        let won_seat = if a_wins { "carol" } else { "dave" };
+        assert_eq!(founder.take_rekeyed(), vec![won_seat.to_string()], "the bystander: nothing names the lost re-key");
+        let (loser, wire) = if a_wins { (&mut bob, &commit_a) } else { (&mut alice, &commit_b) };
         assert!(matches!(loser.decrypt(wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
-        assert_eq!(loser.take_rekeyed(), vec![winner_seat.to_string()], "nothing names the lost re-key");
+        assert_eq!(loser.take_rekeyed(), vec![won_seat.to_string()], "the committer: nothing names the lost re-key");
     }
 
     /// Every merged re-key - received or committed - stays listed until the
