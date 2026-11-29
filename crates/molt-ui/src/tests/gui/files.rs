@@ -604,6 +604,27 @@ fn a_long_holder_name_reads_in_full_on_hover() {
     assert_eq!(ui.global::<HintTip>().get_label().to_string(), FULL, "the full name on hover");
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(1.0, 1.0) });
     assert_eq!(ui.global::<HintTip>().get_label().to_string(), "", "gone on leave");
+    ui.set_org_persistent(ModelRc::new(VecModel::from(vec![UploadRow {
+        id: "cc".repeat(16).into(),
+        name: "plan.pdf".into(),
+        user: "bo".into(),
+        available: true,
+        persistent: true,
+        mirrors: 1,
+        mirror_held: 1,
+        mirror_of: 1,
+        only_on: "only on bo".into(),
+        ..UploadRow::default()
+    }])));
+    let short = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "only on bo")
+        .find(|e| e.size().width > 0.0)
+        .expect("the short holder shows");
+    let at = slint::LogicalPosition::new(
+        short.absolute_position().x + short.size().width / 2.0,
+        short.absolute_position().y + short.size().height / 2.0,
+    );
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+    assert_eq!(ui.global::<HintTip>().get_label().to_string(), "", "a name that fits needs no tip");
 }
 
 /// **The uploads filter's text sits on the box's centre line, at every
