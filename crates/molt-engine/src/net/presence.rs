@@ -259,6 +259,7 @@ impl State {
             }
             self.group_mls_parked = Some(mls);
         }
+        self.drop_all_owed_welcomes("evicted");
         if !self.delivery.evicted {
             self.delivery.evicted = true;
             tracing::warn!(by, "seat_evicted");

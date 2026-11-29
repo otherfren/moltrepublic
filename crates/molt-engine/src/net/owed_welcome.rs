@@ -5,7 +5,7 @@
 //! (a later `Restored` of the seat, or its own commit rewound), never
 //! because a relay lacks something.
 
-use molt_core::{ChainChange, MembershipOp, MoltError, PendingRekeyWelcome, Reply};
+use molt_core::{MoltError, PendingRekeyWelcome, Reply};
 
 use crate::State;
 
@@ -15,13 +15,22 @@ impl State {
     /// gate (gap 9). The commit stays on the group's.
     pub(crate) fn welcome_relays(&self, link_relays: &[String]) -> Vec<String> {
         let mut relays = self.dialable_group_relays();
-        for v in molt_core::relay::diagnose_invite_relays(link_relays, &self.session.settings.relays, self.clearnet_session)
-        {
-            if v.blocked.is_none() && !relays.contains(&v.url) {
-                relays.push(v.url);
+        for url in self.dialable_card_relays(link_relays) {
+            if !relays.contains(&url) {
+                relays.push(url);
             }
         }
         relays
+    }
+
+    /// The restore card's relays this node may dial: one of them must take
+    /// the Welcome before the record ends.
+    pub(crate) fn dialable_card_relays(&self, link_relays: &[String]) -> Vec<String> {
+        molt_core::relay::diagnose_invite_relays(link_relays, &self.session.settings.relays, self.clearnet_session)
+            .into_iter()
+            .filter(|v| v.blocked.is_none())
+            .map(|v| v.url)
+            .collect()
     }
 
     /// Whether this node owes the device at `anchor` its Welcome for `member`:
@@ -46,14 +55,31 @@ impl State {
         Ok(Reply::Ack)
     }
 
-    /// Guard (i): a later `Restored` block of `member` for another device
-    /// (`anchor`) makes every older owed Welcome of the seat moot. The same
-    /// device's card re-based to a new height keeps it.
-    pub(crate) fn drop_welcomes_restored_past(&mut self, member: &str, height: u64, anchor: Option<&str>) {
-        self.drop_owed_welcomes(
-            |w| w.member == member && w.height < height && anchor != Some(w.to.as_str()),
-            "restored_again",
-        );
+    /// Guard (i): the projection names another device for the seat (a
+    /// later `Restored`, applied, caught up, re-based or folded into a cut).
+    /// An empty projection is absence, never evidence.
+    pub(crate) fn drop_superseded_welcomes(&mut self) {
+        if self.recovery.rekey_welcomes.is_empty() {
+            return;
+        }
+        let gone: Vec<(String, String)> = self
+            .recovery
+            .rekey_welcomes
+            .iter()
+            .filter(|w| {
+                let now = self.working_nostr_pk(&w.member);
+                !now.is_empty() && now != w.to
+            })
+            .map(|w| (w.member.clone(), w.to.clone()))
+            .collect();
+        if !gone.is_empty() {
+            self.drop_owed_welcomes(|w| gone.contains(&(w.member.clone(), w.to.clone())), "superseded");
+        }
+    }
+
+    /// An evicted seat publishes nothing: every owed Welcome ends.
+    pub(crate) fn drop_all_owed_welcomes(&mut self, why: &str) {
+        self.drop_owed_welcomes(|_| true, why);
     }
 
     /// Guard (ii): this node's own re-key lost a contest; its Welcome would
@@ -91,6 +117,13 @@ impl State {
         self.persist_owed_welcomes();
     }
 
+    /// Test seam: replace the owed list, on disk too.
+    #[cfg(test)]
+    pub(crate) fn persist_owed_for_test(&mut self, owed: Vec<PendingRekeyWelcome>) -> bool {
+        self.recovery.rekey_welcomes = owed;
+        self.active.as_ref().is_some_and(|a| a.handle.set_rekey_welcomes_blocking(self.recovery.rekey_welcomes.clone()))
+    }
+
     /// Write the owed-Welcome list through the writer, synced.
     pub(crate) fn persist_owed_welcomes(&self) {
         if let Some(active) = self.active.as_ref() {
@@ -100,22 +133,52 @@ impl State {
         }
     }
 
-    /// At the open: every owed Welcome a later `Restored` of its seat has
-    /// not made moot goes out again, its commit first (gap 1).
+    /// The reopen: the owed list from disk. Nothing goes out before the
+    /// first catch-up says this node is level ([`Self::release_owed_welcomes`]).
+    pub(crate) fn load_owed_welcomes(&mut self, owed: Vec<PendingRekeyWelcome>) {
+        self.recovery.rekey_welcomes = owed;
+        self.recovery.owed_wait_since = (!self.recovery.rekey_welcomes.is_empty()).then(|| self.presence_now());
+    }
+
+    /// On the beat: a reopened node releases its owed Welcomes once every
+    /// online peer reported its head since the reopen and none is ahead. A
+    /// seat alone online waits for the first peer; nothing gives up.
+    pub(crate) fn release_owed_welcomes(&mut self) {
+        self.drop_superseded_welcomes();
+        let Some(since) = self.recovery.owed_wait_since else {
+            return;
+        };
+        if self.recovery.rekey_welcomes.is_empty() {
+            self.recovery.owed_wait_since = None;
+            return;
+        }
+        let me = self.member();
+        let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
+        let reported = |m: &String| self.chain.peer_head_at.get(m).is_some_and(|t| *t >= since);
+        let peers: Vec<String> = self.roster().into_iter().filter(|m| *m != me).collect();
+        let heard_any = peers.iter().any(reported);
+        let all_online_reported = peers.iter().filter(|m| !silent.contains(m)).all(reported);
+        let level = self.furthest_peer_ahead().is_none()
+            && self.chain.pending_blocks.is_empty()
+            && self.chain.fork_candidates.is_empty()
+            && !self.chain_unsettled();
+        if heard_any && all_online_reported && level {
+            tracing::info!(owed = self.recovery.rekey_welcomes.len(), "rekey_welcome=released");
+            self.recovery.owed_wait_since = None;
+            self.respawn_owed_welcomes();
+        }
+    }
+
+    /// Every owed Welcome the projection still names goes out again, its
+    /// commit first (gap 1). Held while a reopen waits for its catch-up.
     pub(crate) fn respawn_owed_welcomes(&mut self) {
-        let restored: Vec<(String, u64, Option<String>)> = self
-            .chain
-            .blocks
-            .iter()
-            .filter_map(|b| match &b.change {
-                ChainChange::Membership { op: MembershipOp::Restored, member, nostr_pk, .. } => {
-                    Some((member.clone(), b.height, nostr_pk.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        for (member, height, anchor) in restored {
-            self.drop_welcomes_restored_past(&member, height, anchor.as_deref());
+        if self.delivery.evicted {
+            self.drop_all_owed_welcomes("evicted");
+            return;
+        }
+        self.drop_superseded_welcomes();
+        if self.recovery.owed_wait_since.is_some() {
+            return;
         }
         let owed = self.recovery.rekey_welcomes.clone();
         for w in owed {
@@ -196,6 +259,7 @@ impl State {
             d.rekey.clone(),
             d.payload.clone(),
             d.member.clone(),
+            self.dialable_card_relays(&d.link_relays),
             self.cmd_tx.clone(),
         ))
     }

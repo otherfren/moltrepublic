@@ -1597,6 +1597,7 @@ impl State {
                 rekey.clone(),
                 payload.clone(),
                 member.to_string(),
+                self.dialable_card_relays(link_relays),
                 self.cmd_tx.clone(),
             );
             self.recovery.rekey_deliveries.push(crate::nostr_ritual::RekeyDelivery {

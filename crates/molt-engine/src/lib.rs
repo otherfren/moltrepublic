@@ -1468,6 +1468,9 @@ pub(crate) struct RecoveryState {
     pub(crate) rekey_deliveries: Vec<crate::nostr_ritual::RekeyDelivery>,
     /// The durable mirror of the owed Welcomes (`TransportState::rekey_welcomes`).
     pub(crate) rekey_welcomes: Vec<molt_core::PendingRekeyWelcome>,
+    /// Set at a reopen that loaded owed Welcomes: they wait for the first
+    /// catch-up (`Some(open stamp)`), runtime-only.
+    pub(crate) owed_wait_since: Option<u64>,
     /// `(member, new_anchor) → unix stamp` of the last refusal sent to a
     /// link-less request: relays replay 1059 wraps on every resubscribe,
     /// and each replay is answered at most once per window.
@@ -2160,6 +2163,7 @@ impl State {
                 seat_inbox: None,
                 rekey_deliveries: Vec::new(),
                 rekey_welcomes: Vec::new(),
+                owed_wait_since: None,
                 unsolicited_cooldown: std::collections::HashMap::new(),
                 held_approvals: std::collections::BTreeSet::new(),
                 held_seals: std::collections::BTreeSet::new(),

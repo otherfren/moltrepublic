@@ -947,6 +947,7 @@ impl State {
         }
         // on disk; the next open of that workspace re-sends them
         self.recovery.rekey_welcomes.clear();
+        self.recovery.owed_wait_since = None;
         if let Some(task) = self.recovery.seat_inbox.take() {
             task.abort();
         }

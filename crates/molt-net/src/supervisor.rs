@@ -173,6 +173,11 @@ impl MlsChannel {
         out
     }
 
+    /// The group's current epoch (0 when unreadable).
+    pub(crate) fn epoch(&self) -> u64 {
+        self.member.lock().map(|m| m.epoch()).unwrap_or(0)
+    }
+
     /// The contest winners decided since the last call (the winner echo).
     pub(crate) fn take_echoes(&self) -> Vec<crate::mls::CommitEcho> {
         self.member.lock().map(|mut m| m.take_echoes()).unwrap_or_default()

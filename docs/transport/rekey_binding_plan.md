@@ -1,6 +1,6 @@
 # Binding a restore re-key to its block
 
-**Status: PLAN, describes master d13ca746. DECIDED by the owner 2026-11-28: stage 1 only, with the winner echo; the shelf lane is given up; stage 2 is not built. Stage 1 (1.1-1.5) built; its independent review (§8 "1 review") open. Not built: Q5 (the re-send starts at the open, not after the first catch-up) and Q6 (no extra `h`-tag subscription).**
+**Status: PLAN, describes master d13ca746. DECIDED by the owner 2026-11-28: stage 1 only, with the winner echo; the shelf lane is given up; stage 2 is not built. Stage 1 (1.1-1.5) built and reviewed once; the review's fixes are in (guard (i) reads the projection, the re-send waits for the first catch-up = Q5, the card relay must take the Welcome, `mls_behind` needs a peer ack at the epoch, eviction ends the records). Not built: Q6 (no extra `h`-tag subscription).**
 
 Answers `docs/transport/pending_rekey_review_4.md` §7 ("decide B1 at the
 receivers"). Tags: [VERIFIED] = read in code, file:line in Appendix A;

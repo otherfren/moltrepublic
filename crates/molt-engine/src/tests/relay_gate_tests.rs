@@ -207,6 +207,60 @@ async fn a_rekey_welcome_reaches_a_relay_only_the_restore_card_names() {
     assert_eq!(gated.accepts(), 0, "a relay the pool does not confirm was dialed");
 }
 
+/// **Review 2:** the device listens on its card's relay. A group relay's
+/// OK alone does not end the record: no delivery report, and the Welcome
+/// goes out again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_welcome_only_a_group_relay_took_is_sent_again() {
+    let (_relay, target) = relay().await;
+    let group = HeldProxy::run(target, false).await;
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        format!("ws://127.0.0.1:{}", l.local_addr().expect("addr").port())
+    };
+    let mut st = plain_state();
+    let (_tx, mut rx) = wire(&mut st);
+    st.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![1u8; 32]),
+        relays: vec![group.url.clone()],
+        rotation_seed: [7u8; 32],
+    });
+    st.session.settings.relays = [&group.url, &dead]
+        .into_iter()
+        .map(|url| molt_core::relay::RelayEntry { url: url.clone(), confirmed: true })
+        .collect();
+    st.clearnet_session = true;
+    let to = molt_net::ritual_net::RitualNet::new(molt_net::dial::Dialer::direct(), vec![dead.clone()], &[2u8; 32])
+        .expect("the device's endpoint")
+        .pk_hex();
+    let delivery = crate::nostr_ritual::RekeyDelivery {
+        member: "dora".to_string(),
+        to,
+        rekey: crate::chain::NostrRekey {
+            commit: vec![5u8; 48],
+            welcome: vec![1, 2, 3],
+            prev_exporter: [6u8; 32],
+            stamp: molt_storage::now_secs(),
+        },
+        payload: molt_net::welcome::WelcomePayload {
+            welcome: vec![1, 2, 3],
+            rotation_seed: [7u8; 32],
+            relays: vec![group.url.clone()],
+            founded_ts: 0,
+            block_v2: false,
+        },
+        link_relays: vec![dead],
+        task: None,
+    };
+    let task = st.rekey_delivery_task(&delivery).expect("a dialable relay");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Ok(Some(env)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        assert!(!matches!(env.cmd, molt_core::Command::NetWelcomeDelivered { .. }), "ended on a group relay's OK");
+    }
+    assert!(group.accepts() >= 3, "the commit, the Welcome and its re-send: {}", group.accepts());
+    task.abort();
+}
+
 /// L3: the channels the engine hands its relay tasks - downloads, vault and
 /// wiki base fetches, mirrors (`nostr_file_channel`), recovery frames and
 /// the seat inbox (`recover_net`) - taken BEFORE a revoke dial nothing

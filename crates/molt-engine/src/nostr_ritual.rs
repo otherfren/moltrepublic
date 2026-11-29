@@ -537,6 +537,7 @@ pub(crate) fn hold_rekey_delivery(to: &str, hold: bool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one delivery task's whole context
 pub(crate) fn spawn_rekey_delivery(
     channel: GroupChannel,
     net: RitualNet,
@@ -544,6 +545,7 @@ pub(crate) fn spawn_rekey_delivery(
     rekey: crate::chain::NostrRekey,
     payload: molt_net::welcome::WelcomePayload,
     member: String,
+    card_relays: Vec<String>,
     tx: mpsc::WeakSender<Envelope>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -576,13 +578,16 @@ pub(crate) fn spawn_rekey_delivery(
         loop {
             attempt = attempt.saturating_add(1);
             match net.send_welcome(&to_npub, &payload).await {
-                Ok(report) => {
+                Ok(report) if welcome_landed(&report.accepted, &card_relays) => {
                     tracing::info!(%member, relays = report.accepted.len(), "recover_welcome=published");
-                    if !report.accepted.is_empty() {
-                        let commit = molt_net::commit_digest(&rekey.commit);
-                        send_cmd(&tx, Command::NetWelcomeDelivered { member, commit }).await;
-                    }
+                    let commit = molt_net::commit_digest(&rekey.commit);
+                    send_cmd(&tx, Command::NetWelcomeDelivered { member, commit }).await;
                     return;
+                }
+                Ok(report) => {
+                    // the device listens on its card's relays: a group relay's OK alone is not delivery
+                    tracing::info!(%member, attempt, accepted = report.accepted.len(), retry_in_s = wait.as_secs(), "recover_welcome=card_relay_missed");
+                    tokio::time::sleep(wait).await;
                 }
                 Err(e) => {
                     tracing::warn!(%member, attempt, error = %e, retry_in_s = wait.as_secs(), "recover_welcome=unsent");
@@ -597,6 +602,14 @@ pub(crate) fn spawn_rekey_delivery(
             wait = (wait * 2).min(PUBLISH_RETRY_CAP);
         }
     })
+}
+
+/// A Welcome landed when a relay took it, and one of the card's dialable
+/// relays among them when the card named any (gap 9).
+pub(crate) fn welcome_landed(accepted: &[String], card_relays: &[String]) -> bool {
+    let norm = |u: &str| u.trim_end_matches('/').to_string();
+    !accepted.is_empty()
+        && (card_relays.is_empty() || accepted.iter().any(|a| card_relays.iter().any(|c| norm(c) == norm(a))))
 }
 
 /// MLS-encrypt one RitualMsg, ONCE: a retry republishes these bytes (see

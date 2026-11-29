@@ -3074,6 +3074,8 @@ async fn a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_t
     adopt_relay(&a2, &url).await;
     a2.execute(Command::OpenWorkspace { id: a_ws }).await.expect("the coordinator reopens");
     assert_eq!(status_of(&a2).await.mls_epoch, base + 1, "the coordinator reopened behind its own commit");
+    // the owed Welcome waits for vera's head (her next beacon)
+    v.__beacon_now();
     // (a) the logged commit goes out at the reopen
     wait_epoch(&v, base + 1, "vera merging the re-published commit").await;
     // (c) the late merge reset vera's window for the restored seat
@@ -3128,6 +3130,51 @@ async fn a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_t
     send_batch(&c2, "second device", 5).await;
     assert!(sees_batch_once(&v, "second device", 5, 60).await, "vera reads the second device");
     assert!(sees_batch_once(&a2, "second device", 5, 60).await, "the coordinator reads the second device");
+}
+
+/// **Respawn keystone** (review 1 and 5): the coordinator dies with the
+/// Welcome owed to a device that listens only on its card relay. The reopen
+/// holds it until vera reported her head, then sends it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_relay() {
+    let (_relay, url) = roomy_relay().await;
+    let card = MockRelay::run().await.expect("card relay");
+    let card_url = card.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, v, petra_phrase) = found_three_as(tmp.path(), &url, 2, true).await;
+    let a_ws = read_session(&a).await.workspaces[0].id.clone();
+    drop(b);
+    adopt_relay(&a, &card_url).await;
+    a.__park_rekey_publish(true);
+    let height = chain_len(&a).await;
+    let link = mint_for_petra(&a).await;
+    let shape =
+        RunShape { declared: Some(vec![card_url.clone(), url.clone()]), listen: Some(vec![card_url.clone()]), ..RunShape::default() };
+    let mut r = ManualRejoiner::start_as(&url, &link, &petra_phrase, false, shape).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(150);
+    while chain_len(&a).await <= height {
+        assert!(tokio::time::Instant::now() < deadline, "the coordinator never applied the restore");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let root_a = tmp.path().join("founder");
+    common::hard_kill(a, &root_a, &a_ws).await;
+    let a2 = engine(&root_a);
+    a2.__seat_active_secs(0);
+    for u in [&url, &card_url] {
+        adopt_relay(&a2, u).await;
+    }
+    a2.execute(Command::OpenWorkspace { id: a_ws }).await.expect("the coordinator reopens");
+    v.__beacon_now();
+    loop {
+        match r.next_within("the re-sent Welcome", Duration::from_secs(150)).await.expect("the re-sent Welcome") {
+            molt_net::ritual_net::RitualDelivery::Welcome(w, _) => {
+                r.mls.join_from_welcome(&w.welcome).expect("the device joins");
+                break;
+            }
+            molt_net::ritual_net::RitualDelivery::Msg(molt_net::invite::RitualMsg::RecoverAnchor { .. }, _) => {}
+            other => panic!("expected the Welcome: {other:?}"),
+        }
+    }
 }
 
 /// **A re-key delivery follows the relays this node may dial.** The link

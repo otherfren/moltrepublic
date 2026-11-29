@@ -823,14 +823,21 @@ trusted: every later restore of that seat reaches it as a merge.
   old epoch meanwhile reaches the coordinator by re-send. The `Restored`
   block is applied in the same handler, before the re-key, and rides the
   same outbox ahead of it. The owed Welcome rides the same writer step
-  (`append_rekey_blocking`, `TransportState::rekey_welcomes`) and is
-  re-sent at every open, commit first, on the group's relays plus the
-  restore card's, until a relay took it (`NetWelcomeDelivered`); meanwhile
-  the waiting device is never answered `link outdated`. A record ends
-  only on positive evidence: a later `Restored` of the seat for another
-  device, or the own commit rewound by a contest
-  (`docs/transport/rekey_binding_plan.md` stage 1). An older build drops
-  the record on rewrite and only loses the re-send. The delivery of commit and Welcome starts again on
+  (`append_rekey_blocking`, `TransportState::rekey_welcomes`). A reopen
+  re-sends it, commit first, on the group's relays plus the restore
+  card's, but only after its first catch-up: every online peer reported
+  its head since the open and none is ahead (`release_owed_welcomes`, on
+  the beat). A seat alone online waits for the first peer; nothing gives
+  up. The record ends when a relay took the Welcome - one of the card's
+  dialable relays when the card names any (`NetWelcomeDelivered`); until
+  then the waiting device is never answered `link outdated`. It also ends
+  when the projection names another device for the seat
+  (`working_nostr_pk`, checked on every block applied, every projection
+  rebuild and every beat), when the own commit lost a contest, and when
+  this seat is evicted (`docs/transport/rekey_binding_plan.md` stage 1).
+  An older build drops the record on rewrite and only loses the re-send.
+  A delivery restart that overtakes a queued delivery report sends one
+  duplicate Welcome; the device ignores it (`NotForUs` or already in). The delivery of commit and Welcome starts again on
   the relays this node may dial whenever that set moves, and ends with the
   workspace (`a_rekey_delivery_moves_to_a_relay_allowed_after_its_own_were_withdrawn`).
   That link mints only once the seat was silent for
@@ -842,21 +849,30 @@ trusted: every later restore of that seat reaches it as a merge.
   `an_owed_welcome_ends_only_on_positive_evidence`,
   `an_owed_welcome_ends_when_its_own_commit_loses`,
   `an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again`,
+  `a_reopened_coordinator_owes_nothing_out_before_the_catch_up`,
+  `a_restore_known_only_from_a_checkpoint_ends_the_owed_welcome`,
+  `an_evicted_coordinator_ends_its_owed_welcomes`,
   `a_rekey_welcome_reaches_a_relay_only_the_restore_card_names`,
-  `a_rekey_welcome_reaches_a_device_listening_only_on_its_card_relay`.
+  `a_welcome_only_a_group_relay_took_is_sent_again`,
+  `a_rekey_welcome_reaches_a_device_listening_only_on_its_card_relay`,
+  `a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_relay`.
 - **v0.1.3 note.** (a) Closed by the owed Welcome above. (b) A seat
   behind the group's key reports `mls_behind` (status, and the health
-  line `behind the group's key - restore this seat`) once live frames
-  stood unreadable past one resend round while its own frames went
-  unacked, and clears once the held frames open
-  (`mls_behind_needs_unacked_own_frames_as_well_as_held_ones`,
-  `mls_behind_clears_once_the_missed_commit_opens_the_held_frame`); a
-  quiet seat never fires and still shows only as `N new messages
-  unreadable`. (d) A seat that decided a contest re-publishes the
-  winning commit once per session on its own relays (the winner echo,
-  `a_winner_crosses_to_a_seat_only_a_bridging_seat_reaches`): a copy is a
+  line `behind the group's key - restore this seat`) once a peer acked it
+  at its current epoch, then live frames stood unreadable past one resend
+  round while its own frames went unacked. It clears on the next peer ack
+  or once the held frames open (`mls_behind_rises_on_a_missed_commit_and_clears_with_it`,
+  `a_peer_ack_clears_mls_behind`). A junk frame with no peer heard is no
+  lag (`a_junk_frame_alone_online_is_not_mls_behind`); a quiet seat never
+  fires and still shows only as `N new messages unreadable`. (d) A seat
+  that decided a contest re-publishes the winning commit once per session
+  on its own relays (the winner echo,
+  `a_winner_crosses_to_a_seat_only_a_bridging_seat_reaches`), stamped
+  with the frame that decided it, or with the time when the contest was
+  decided off the inbox (drained on the next idle slice). A copy is a
   no-op wherever the winner merged, an older build handles it like a
-  resend, and the contest rule is unchanged.
+  resend, and the contest rule is unchanged. A slot armed before a
+  restart has no commit bytes, so a contest it wins is not echoed.
   (c) An own commit that never left races a later one. Coordinator C makes
   K_C at epoch N, persists, dies before any relay took it; the device gets
   a new link from seat S, which makes K_S at N. C reopens and re-offers
@@ -865,9 +881,12 @@ trusted: every later restore of that seat reaches it as a merge.
   during the outage the others ignore K_C and C stays split. v0.1.1 had
   the same (its log re-offered the commit too). v0.1.3 keeps the re-offer;
   a shelf built for it was reverted (it touched states older builds wrote
-  and could not replay a re-key of an earlier day). The owed Welcome
-  leaves this race as it was: the digest decides (stage 2 of
-  `docs/transport/rekey_binding_plan.md` is not built).
+  and could not replay a re-key of an earlier day). The digest still
+  decides this race (stage 2 of `docs/transport/rekey_binding_plan.md` is
+  not built). The owed Welcome adds one case: C re-sends it only after its
+  catch-up, and drops it once the projection names the second device. If
+  every seat holding the second restore is offline at C's reopen and K_C
+  wins the digest, C's device joins while the chain names the other one.
 - Pins: `mls::tests::the_evicted_leaf_cannot_speak_after_the_rekey` and
   the exporter-ring test (an old-epoch frame is refused after the merge),
   `mls::tests::a_merged_rekey_stays_listed_until_taken`,

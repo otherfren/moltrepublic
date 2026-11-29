@@ -2946,9 +2946,9 @@ fn owed_on_disk(dir: &std::path::Path) -> Vec<molt_core::PendingRekeyWelcome> {
 
 /// **Gap 1:** the coordinator's re-key writes the owed Welcome with the
 /// commit and its ratchet. An unanswering relay, a delivery report for
-/// another commit and a re-based card of the SAME device end nothing; a
-/// later restore of another device ends it, and so does a relay taking it,
-/// on disk too. No MLS state moves back.
+/// another commit and the seat still on the same device end nothing; the
+/// chain naming another device ends it, and so does a relay taking it, on
+/// disk too. No MLS state moves back.
 #[test]
 fn an_owed_welcome_ends_only_on_positive_evidence() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
@@ -2967,29 +2967,128 @@ fn an_owed_welcome_ends_only_on_positive_evidence() {
         // the relay never answers: nothing is concluded from that
         std::thread::sleep(std::time::Duration::from_millis(300));
         coord.cmd_net_welcome_delivered("dora", &[9u8; 32]).expect("ack");
-        coord.drop_welcomes_restored_past("dora", 2, Some(&owed[0].to));
+        coord.drop_superseded_welcomes();
         coord.recovery.rekey_deliveries.clear();
         coord.respawn_owed_welcomes();
         assert_eq!(owed_on_disk(&dir), owed, "still owed");
-        assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sent at the open");
+        assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sent");
         if ends_by_restore {
-            coord.drop_welcomes_restored_past("dora", 2, Some(&"ee".repeat(32)));
+            coord.chain.anchors.insert("dora".to_string(), "ee".repeat(32));
+            coord.drop_superseded_welcomes();
         } else {
             coord.cmd_net_welcome_delivered("dora", &digest).expect("ack");
         }
         assert!(coord.recovery.rekey_welcomes.is_empty() && coord.recovery.rekey_deliveries.is_empty());
         assert!(owed_on_disk(&dir).is_empty(), "ended on disk");
         // a reopen loads what is on disk: nothing goes out again
-        coord.recovery.rekey_welcomes = owed_on_disk(&dir);
-        coord.respawn_owed_welcomes();
-        assert!(coord.recovery.rekey_deliveries.is_empty(), "re-sent after the restart");
+        reopen(&mut coord, &dir);
+        walter_reports(&mut coord, 0);
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing goes out after the restart");
         assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "no MLS state moved back");
     }
 }
 
-/// **Guard (i) at the open:** the reopen reads the chain. The same device's
-/// `Restored` block keeps the owed Welcome; a later one for another device
-/// ends it.
+/// The reopen as `session.rs` does it: the owed list from disk.
+fn reopen(coord: &mut crate::State, dir: &std::path::Path) {
+    coord.recovery.rekey_deliveries.clear();
+    coord.load_owed_welcomes(owed_on_disk(dir));
+}
+
+/// Walter reports its head `ahead` blocks above the coordinator's, then a beat.
+fn walter_reports(coord: &mut crate::State, ahead: u64) {
+    let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
+    let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
+    coord.note_peer_claim("walter", head + ahead, Some(seq), crate::chain::PeerClaim::Head);
+    coord.chain_heal_tick();
+}
+
+/// **Review 1 (Q5):** a reopened coordinator publishes nothing it owes
+/// before the catch-up says it is level: a peer ahead holds it back, and the
+/// later restore of the seat for another device that arrives by catch-up
+/// ends the record. Nothing ever left.
+#[test]
+fn a_reopened_coordinator_owes_nothing_out_before_the_catch_up() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    reopen(&mut coord, &dir);
+    coord.chain_heal_tick();
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing before a peer reported its head");
+    walter_reports(&mut coord, 1);
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing while a peer is ahead");
+    let block = {
+        b.commit_restored("dora", &"ee".repeat(32), &["petra", "walter"]);
+        b.blocks.last().cloned().expect("the block")
+    };
+    coord.receive_block_from("walter", block);
+    walter_reports(&mut coord, 0);
+    assert!(owed_on_disk(&dir).is_empty(), "the chain names another device");
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing left");
+}
+
+/// **Review 1:** level after the reopen, the seat still on the record's
+/// device: the Welcome goes out, with the card's relays.
+#[test]
+fn a_reopened_coordinator_resends_once_level() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    let mut owed = owed_on_disk(&dir);
+    owed[0].link_relays = vec!["ws://card.example".to_string()];
+    assert!(coord.persist_owed_for_test(owed.clone()));
+    reopen(&mut coord, &dir);
+    walter_reports(&mut coord, 0);
+    assert_eq!(owed_on_disk(&dir), owed, "kept");
+    let d = coord.recovery.rekey_deliveries.first().expect("re-sent once level");
+    assert_eq!(d.link_relays, owed[0].link_relays, "with the card's relays");
+}
+
+/// **Review 1:** a later restore of the seat folded into a checkpoint is
+/// in the projection, not in the blocks: the reopen ends the record.
+#[test]
+fn a_restore_known_only_from_a_checkpoint_ends_the_owed_welcome() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    // what a checkpoint's anchors seed (`apply_chain_to_state`)
+    coord.chain.anchors.insert("dora".to_string(), "ee".repeat(32));
+    reopen(&mut coord, &dir);
+    walter_reports(&mut coord, 0);
+    assert!(owed_on_disk(&dir).is_empty(), "the projection names another device");
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing went out");
+}
+
+/// **Review 4:** an evicted coordinator owes nothing: the eviction ends
+/// its records, and a reopen while evicted sends none.
+#[test]
+fn an_evicted_coordinator_ends_its_owed_welcomes() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    for at_reopen in [false, true] {
+        let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+        coord.coordinator_rekey("dora", 1);
+        if at_reopen {
+            coord.delivery.evicted = true;
+            reopen(&mut coord, &dir);
+            walter_reports(&mut coord, 0);
+        } else {
+            coord.enter_evicted("walter");
+        }
+        assert!(owed_on_disk(&dir).is_empty(), "at_reopen={at_reopen}");
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "at_reopen={at_reopen}");
+    }
+}
+
+/// **Guard at the open:** the reopen reads the projection. The same
+/// device's `Restored` block keeps the owed Welcome; a later one for another
+/// device ends it.
 #[test]
 fn an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
@@ -3003,13 +3102,14 @@ fn an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again() {
     b.commit_applied(99, &["petra", "walter"]);
     b.commit_restored("dora", &to, &["petra", "walter"]);
     coord.chain.blocks.clone_from(&b.blocks);
-    coord.recovery.rekey_deliveries.clear();
-    coord.respawn_owed_welcomes();
+    coord.apply_chain_to_state();
+    reopen(&mut coord, &dir);
+    walter_reports(&mut coord, 0);
     assert_eq!(owed_on_disk(&dir).len(), 1, "its own device's block keeps it");
     assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sent");
     b.commit_restored("dora", &"ee".repeat(32), &["petra", "walter"]);
     coord.chain.blocks.clone_from(&b.blocks);
-    coord.respawn_owed_welcomes();
+    coord.apply_chain_to_state();
     assert!(owed_on_disk(&dir).is_empty() && coord.recovery.rekey_deliveries.is_empty(), "another device's block ends it");
 }
 

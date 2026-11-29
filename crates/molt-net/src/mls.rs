@@ -1021,7 +1021,11 @@ impl MlsMember {
                     return Ok(MlsIncoming::CommitRewound { readmitted });
                 }
                 // …and if the winner removed our own leaf, that outranks it
-                Ok(evicted @ MlsIncoming::Evicted { .. }) => return Ok(evicted),
+                Ok(evicted @ MlsIncoming::Evicted { .. }) => {
+                    let lost = (ours.4 == self.name).then_some(ours.2.digest);
+                    self.note_contest(ours.0, None, lost);
+                    return Ok(evicted);
+                }
                 _ => {}
             }
         }
@@ -2663,6 +2667,31 @@ mod tests {
         assert!(matches!(founder.decrypt(loser), Ok(MlsIncoming::CommitSuperseded)));
         assert!(founder.take_echoes().is_empty(), "a spent loser is no competitor");
         assert_eq!(founder.epoch(), alice.epoch());
+    }
+
+    /// **Review 4:** a contest that evicts this seat still reports its own
+    /// commit as lost (the owed Welcome must end with it).
+    #[test]
+    fn an_eviction_reports_the_own_commit_it_rolled_back() {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        founder.create_group().expect("create group");
+        let mut alice = MlsMember::new(&key(2), "alice").expect("alice");
+        let mut bob = MlsMember::new(&key(3), "bob").expect("bob");
+        let carol = MlsMember::new(&key(4), "carol").expect("carol");
+        let welcome = founder
+            .add_members(&[alice.key_package().expect("kp"), bob.key_package().expect("kp"), carol.key_package().expect("kp")])
+            .expect("add")
+            .expect("welcome");
+        alice.join_from_welcome(&welcome).expect("alice joins");
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let (own, _) = alice
+            .restore_member("carol", &MlsMember::new(&key(4), "carol").expect("c").key_package().expect("kp"))
+            .expect("alice re-keys carol");
+        let (evicting, _) = bob
+            .restore_member("alice", &MlsMember::new(&key(2), "alice").expect("a").key_package().expect("kp"))
+            .expect("bob re-keys alice");
+        assert!(matches!(alice.decrypt(&evicting), Ok(MlsIncoming::Evicted { .. })));
+        assert_eq!(alice.take_lost_own(), vec![CommitKey::new(&own).digest]);
     }
 
     /// The rewind is TRANSACTIONAL and the tiebreak is commit-only. The
