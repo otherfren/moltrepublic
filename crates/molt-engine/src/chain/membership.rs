@@ -239,6 +239,14 @@ pub(crate) const SEAT_STILL_ACTIVE: &str = "seat still active";
 pub(crate) const CHAIN_DIVERGED: &str = "chain diverged";
 pub(crate) const REJOIN_NEEDS_A_LINK: &str = "rejoin needs a link";
 
+/// Gap 6 refusals of [`State::cmd_override_restore_hold`].
+pub(crate) const NOT_A_RESTORE_CARD: &str = "not a restore card";
+pub(crate) const NOT_HELD_ACTIVE: &str = "not held for seat still active";
+pub(crate) const OWN_SEAT: &str = "own seat";
+pub(crate) const HELD_BY_THE_LOCK: &str = "held by Strict Order Mode";
+/// Gap 6: this seat holds the card and has not lifted it.
+pub(crate) const OVERRIDE_FIRST: &str = "held: seat still active - override first";
+
 impl State {
     /// Propose a membership change (re-admit a returning member, or add a seat)
     /// and co-sign it — the producer for `Membership` blocks (recovery step ❹).
@@ -255,11 +263,12 @@ impl State {
         consent: Option<String>,
     ) -> u64 {
         let cosign = self.config.self_cosign;
-        self.propose_membership_with(op, member, identity_pk, nostr_pk, relays, consent, cosign)
+        self.propose_membership_with(op, member, identity_pk, nostr_pk, relays, consent, (cosign, false))
     }
 
-    /// [`State::propose_membership`], the proposer's own co-signature chosen.
-    #[allow(clippy::too_many_arguments)] // one change's fields plus the cosign choice
+    /// [`State::propose_membership`], the proposer's own co-signature and
+    /// the gap-6 override its link carried chosen.
+    #[allow(clippy::too_many_arguments)] // one change's fields plus the two choices
     fn propose_membership_with(
         &mut self,
         op: MembershipOp,
@@ -268,20 +277,23 @@ impl State {
         nostr_pk: Option<String>,
         relays: Vec<String>,
         consent: Option<String>,
-        cosign: bool,
+        (cosign, overridden): (bool, bool),
     ) -> u64 {
         let id = self.mint_proposal_id();
-        self.chain.proposal_changes.insert(
-            id,
-            ChainChange::Membership {
-                op,
-                member: member.to_string(),
-                identity_pk: identity_pk.to_string(),
-                nostr_pk: nostr_pk.clone(),
-                relays: relays.clone(),
-                consent: consent.clone(),
-            },
-        );
+        let change = ChainChange::Membership {
+            op,
+            member: member.to_string(),
+            identity_pk: identity_pk.to_string(),
+            nostr_pk: nostr_pk.clone(),
+            relays: relays.clone(),
+            consent: consent.clone(),
+        };
+        // before the own record and co-signature: either may seal at once
+        if overridden {
+            self.recovery.overrides.insert(id, change.clone());
+            tracing::info!(%id, %member, "restore_override");
+        }
+        self.chain.proposal_changes.insert(id, change);
         // announce the proposal over the mesh so every member registers + signs
         // the SAME change (the membership twin of a gated `Proposed`)
         let me = self.member();
@@ -600,7 +612,7 @@ impl State {
         self.restore_unsettled(member)
     }
 
-    fn restore_unsettled(&self, member: &str) -> Option<&'static str> {
+    pub(crate) fn restore_unsettled(&self, member: &str) -> Option<&'static str> {
         // the restored seat's own entry clears only once it is back
         let unsettled = if self.seat_left_by_choice(member) {
             self.unsettled_besides_left(member)
@@ -623,6 +635,85 @@ impl State {
             }
             why => why,
         }
+    }
+
+    /// Gap 6: [`Self::restore_gate_for`] as this seat applies it to its own
+    /// signature and seal: its operator's override of card `id` lifts
+    /// `seat still active` and nothing else. The lock reads the unlifted gate.
+    pub(crate) fn restore_gate_here(&self, id: u64, change: &ChainChange, member: &str) -> Option<&'static str> {
+        match self.restore_gate_for(id, change, member) {
+            Some(SEAT_STILL_ACTIVE) if self.restore_overridden(id) => self.restore_unsettled(member),
+            why => why,
+        }
+    }
+
+    /// Gap 6: this seat holds card `id` for `seat still active` and has not
+    /// lifted it, so no signature of it goes out for that card. Under the
+    /// lock its own gates decide, as before.
+    pub(crate) fn restore_sign_hold(&self, id: u64, change: &ChainChange) -> Option<&'static str> {
+        let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = change else {
+            return None;
+        };
+        if *member == self.member() || self.restore_override_locked() {
+            return None;
+        }
+        (self.restore_gate_here(id, change, member) == Some(SEAT_STILL_ACTIVE)).then_some(OVERRIDE_FIRST)
+    }
+
+    /// Gap 6: this seat's operator lifted the hold on open card `id`.
+    pub(crate) fn restore_overridden(&self, id: u64) -> bool {
+        self.recovery.overrides.get(&id).is_some_and(|c| self.chain.proposal_changes.get(&id) == Some(c))
+            && !self.restore_override_locked()
+    }
+
+    /// Gap 6: a link minted with the override, still live.
+    fn ticket_overridden(&self, ticket: &str) -> bool {
+        self.recovery.override_tickets.contains(ticket)
+            && self.recovery.tickets.contains_key(ticket)
+            && !self.restore_override_locked()
+    }
+
+    /// Under the lock a restore is chosen by a quorum whose subjects the
+    /// hold decides alike on every seat; a local lift would split that.
+    pub(crate) fn restore_override_locked(&self) -> bool {
+        self.lock_mode(self.next_chain_height()) == super::LockMode::Lock
+    }
+
+    /// Gap 6: the operator lifts THIS seat's `seat still active` hold on
+    /// open restore card `proposal`; nothing crosses the wire.
+    pub(crate) fn cmd_override_restore_hold(&mut self, proposal: ProposalId) -> Result<molt_core::Reply, molt_core::MoltError> {
+        let id = proposal.0;
+        let change = self.chain.proposal_changes.get(&id).cloned();
+        match self.proposals.get(&id) {
+            Some(p) if p.state != ProposalState::Proposed || p.withdrawn => {
+                return Err(molt_core::MoltError::AlreadyTerminal(proposal, p.state));
+            }
+            None if change.is_none() => return Err(molt_core::MoltError::UnknownProposal(proposal)),
+            _ => {}
+        }
+        let Some(change @ ChainChange::Membership { op: MembershipOp::Restored, .. }) = change else {
+            return Err(molt_core::MoltError::Recover(NOT_A_RESTORE_CARD.to_string()));
+        };
+        let ChainChange::Membership { member, .. } = &change else {
+            return Err(molt_core::MoltError::Recover(NOT_A_RESTORE_CARD.to_string()));
+        };
+        let member = member.clone();
+        if member == self.member() {
+            return Err(molt_core::MoltError::Recover(OWN_SEAT.to_string()));
+        }
+        if self.restore_override_locked() {
+            return Err(molt_core::MoltError::Recover(HELD_BY_THE_LOCK.to_string()));
+        }
+        if self.restore_gate_for(id, &change, &member) != Some(SEAT_STILL_ACTIVE) {
+            return Err(molt_core::MoltError::Recover(NOT_HELD_ACTIVE.to_string()));
+        }
+        if self.recovery.overrides.insert(id, change.clone()).as_ref() != Some(&change) {
+            tracing::info!(%id, %member, "restore_override");
+        }
+        self.auto_approve_restore(id);
+        self.try_commit(id);
+        self.emit_session(crate::SessionScope::Full);
+        Ok(molt_core::Reply::Ack)
     }
 
     /// The re-key of `change` merged here; for this seat's own restore,
@@ -651,7 +742,7 @@ impl State {
             self.chain.seal_held.insert(id);
             return true;
         }
-        let Some(why) = self.restore_gate_for(id, change, member) else {
+        let Some(why) = self.restore_gate_here(id, change, member) else {
             self.recovery.held_seals.remove(&id);
             if settle && self.restore_settling(id) {
                 self.chain.seal_held.insert(id);
@@ -714,6 +805,8 @@ impl State {
 
     /// B3: retry the auto-approvals a gate held back (presence tick).
     pub(crate) fn retry_held_restore_approvals(&mut self) {
+        let open = &self.chain.proposal_changes;
+        self.recovery.overrides.retain(|id, c| open.get(id) == Some(c));
         let held: Vec<u64> = self.recovery.held_approvals.iter().copied().collect();
         for id in held {
             if self.chain.proposal_changes.contains_key(&id) {
@@ -927,7 +1020,7 @@ impl State {
             }
         }
         // B3: never co-sign the restore of a live seat or on a fork
-        if let Some(why) = self.restore_gate_for(id, &change, &member) {
+        if let Some(why) = self.restore_gate_here(id, &change, &member) {
             if self.recovery.held_approvals.insert(id) {
                 tracing::warn!(%id, %member, reason = why, "restore_held");
             }
@@ -1003,7 +1096,16 @@ impl State {
         );
         // §7e: a v1 consent binds neither relays nor position - the human card
         let cosign = self.config.self_cosign && (v2 || consent.is_none());
-        Ok(self.propose_membership_with(MembershipOp::Restored, member, &anchored, anchor, relays, consent, cosign))
+        let overridden = self.ticket_overridden(ticket);
+        Ok(self.propose_membership_with(
+            MembershipOp::Restored,
+            member,
+            &anchored,
+            anchor,
+            relays,
+            consent,
+            (cosign, overridden),
+        ))
     }
 
     /// Review R2: the rejoiner withdrew the run whose card this node
@@ -1048,6 +1150,8 @@ impl State {
         }
         self.recovery.pending.remove(member);
         self.recovery.anchor_first_seats.remove(&(member.to_string(), sender.to_string()));
+        // gap 6: a re-run on this link needs a new decision
+        self.recovery.override_tickets.remove(&ticket);
         if self.recovery.spent_tickets.remove(&ticket) {
             self.recovery.tickets.insert(ticket.clone(), member.to_string());
             self.show_link_notice(&ticket);
@@ -1197,7 +1301,11 @@ impl State {
             }
         }
         // B3: behind the proof, so only the seat's phrase holder learns it
-        if let Some(why) = self.restore_gate(member) {
+        let held = match self.restore_gate(member) {
+            Some(SEAT_STILL_ACTIVE) if self.ticket_overridden(ticket) => self.restore_unsettled(member),
+            why => why,
+        };
+        if let Some(why) = held {
             return Err(why.to_string());
         }
         Ok((change, v2))

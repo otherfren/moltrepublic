@@ -202,7 +202,7 @@ async fn a_two_of_three_split_is_repaired_by_vote_and_link() {
     walter.__cut_off(&[]);
     mara.__seat_active_secs(0);
     walter.__seat_active_secs(0);
-    mara.execute(Command::RecoverInviteStart { member: "dora".to_string() }).await.expect("mint");
+    mara.execute(Command::RecoverInviteStart { member: "dora".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&mara, "the link", |s| s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")).await;
     let link = s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("mint: {:?}", s.notice)).to_string();
     let dora = common::engine(&tmp.path().join("dora-new"));
@@ -236,7 +236,7 @@ async fn a_two_of_three_split_is_repaired_by_vote_and_link() {
 
 /// A seat left behind rejoins with a link minted by `by` on a fresh device.
 async fn rejoin(by: &WalletHandle, voters: &[&WalletHandle], member: &str, phrase: &str, url: &str, dir: &std::path::Path) -> WalletHandle {
-    by.execute(Command::RecoverInviteStart { member: member.to_string() }).await.expect("mint");
+    by.execute(Command::RecoverInviteStart { member: member.to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(by, "the link", |s| s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")).await;
     let link = s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("mint: {:?}", s.notice)).to_string();
     let w = common::engine(dir);

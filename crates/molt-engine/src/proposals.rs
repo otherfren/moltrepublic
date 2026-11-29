@@ -1403,6 +1403,7 @@ impl State {
         self.chain.seal_held.remove(&id);
         self.recovery.held_approvals.remove(&id);
         self.recovery.held_seals.remove(&id);
+        self.recovery.overrides.remove(&id);
         WithdrawOutcome::Withdrawn
     }
 
@@ -2108,6 +2109,12 @@ impl State {
                 .then(|| self.vote_moot(p.surface, &p.payload))
                 .flatten()
                 .map(str::to_string),
+            hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
+            hold_overridden: self.restore_overridden(id),
+            hold_heard_secs: (p.state == ProposalState::Proposed).then(|| self.restore_hold_heard_secs(id)).flatten(),
+            hold_locked: p.state == ProposalState::Proposed
+                && self.restore_hold(id) == Some(crate::chain::SEAT_STILL_ACTIVE)
+                && self.restore_override_locked(),
             sole_files: self.restore_sole_files(p),
         }
     }
@@ -2121,6 +2128,31 @@ impl State {
             Surface::Organization => self.vault_enable_refusal(surface, payload).map(|_| "no_vault"),
             _ => None,
         }
+    }
+
+    /// Gap 6: why this seat holds open restore card `id` (`None` for its
+    /// own seat's card: it never signs that one).
+    fn restore_hold(&self, id: u64) -> Option<&'static str> {
+        let change = self.chain.proposal_changes.get(&id)?;
+        let molt_core::ChainChange::Membership { op: molt_core::MembershipOp::Restored, member, .. } = change else {
+            return None;
+        };
+        if *member == self.member() {
+            return None;
+        }
+        self.restore_gate_here(id, change, member)
+    }
+
+    /// Gap 6: while this seat holds card `id` for `seat still active`, how
+    /// long ago it last heard that seat.
+    fn restore_hold_heard_secs(&self, id: u64) -> Option<u64> {
+        if self.restore_hold(id) != Some(crate::chain::SEAT_STILL_ACTIVE) {
+            return None;
+        }
+        let Some(molt_core::ChainChange::Membership { member, .. }) = self.chain.proposal_changes.get(&id) else {
+            return None;
+        };
+        Some(self.presence_now().saturating_sub(self.restore_heard_at(member)))
     }
 
     /// The republic's EFFECTIVE display state: fold the applied

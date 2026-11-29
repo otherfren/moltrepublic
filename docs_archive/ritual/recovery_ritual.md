@@ -375,7 +375,10 @@ The group gets the complementary guarantees:
   MLS-authenticated frame of the seat's current leaf) or while it holds a
   divergence or fork candidates (`chain diverged`). A displaced restore's
   returned card that this seat sealed before, with its re-key recorded as
-  merged here for that anchor, is held only by `chain diverged` (C.10). A link-less request is
+  merged here for that anchor, is held only by `chain diverged` (C.10).
+  Each seat's operator may lift its OWN `seat still active` hold for one
+  card (gap 6, `recovery_auto_approval.md` §3a): local, never on the wire,
+  not under Strict Order Mode, gone with the card or a restart. A link-less request is
   answered `rejoin needs a link`; no node sends one. A still-running old
   device whose leaf a re-key removed reports `seat-evicted` and stops
   publishing (B2).
@@ -473,7 +476,7 @@ The product never uses the seam.
   ticket). Operational states are notices; caller errors (unknown seat,
   no republic, no chain) and the B3 gate verdicts known at mint time
   (`seat still active`, `chain diverged`, D3) also answer the command as
-  an error. Pinned by
+  an error; `override_hold` lifts the first for this seat (gap 6). Pinned by
   `a_link_mint_without_a_running_mesh_reports_calmly_instead_of_erroring`
   (`two_instances.rs`) and
   `a_failed_queue_provisioning_reports_back_instead_of_silence` (`recovery.rs`).

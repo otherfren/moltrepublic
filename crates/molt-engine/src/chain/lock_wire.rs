@@ -785,7 +785,9 @@ impl State {
         // signature is base-agnostic and would count free where it holds
         let a = &self.chain.lock.acceptor;
         if !a.may_sign_freely(height) && !a.signed_freely(height) {
-            tracing::warn!(height, "lock=refused_free reason=lock_state");
+            if !self.chain.quiet_sign {
+                tracing::warn!(height, "lock=refused_free reason=lock_state");
+            }
             return false;
         }
         // W7: no free mark, no amnesia where the chain never enabled the lock
@@ -793,17 +795,23 @@ impl State {
             return true;
         }
         if self.chain.lock.passive.contains(&height) {
-            tracing::warn!(height, "lock=passive reason=conflict");
+            if !self.chain.quiet_sign {
+                tracing::warn!(height, "lock=passive reason=conflict");
+            }
             return false;
         }
         if self.lock_amnesiac_at(height) {
-            tracing::info!(height, "lock=passive reason=amnesia");
+            if !self.chain.quiet_sign {
+                tracing::info!(height, "lock=passive reason=amnesia");
+            }
             return false;
         }
         let before = self.chain.lock.acceptor.clone();
         match self.chain.lock.acceptor.sign_freely(height) {
             None => {
-                tracing::warn!(height, "lock=refused_free reason=lock_state");
+                if !self.chain.quiet_sign {
+                    tracing::warn!(height, "lock=refused_free reason=lock_state");
+                }
                 false
             }
             Some(false) => true,

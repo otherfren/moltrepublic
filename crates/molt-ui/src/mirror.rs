@@ -269,6 +269,22 @@ pub(crate) enum RecoverNotice {
     Refused(String),
 }
 
+/// Gap 6: the held seat's last sighting for the mint override's confirm,
+/// from the same `last_seen` an MCP client reads ("" = never heard).
+pub(crate) fn link_heard_note(lang: i32, sv: &SessionView, member: &str) -> String {
+    let seen = sv
+        .workspaces
+        .iter()
+        .find(|w| w.id == sv.active_workspace)
+        .and_then(|w| w.members.iter().find(|m| m.name == member))
+        .map_or(molt_core::MemberInfo::NEVER, |m| m.last_seen);
+    if seen == molt_core::MemberInfo::NEVER {
+        return String::new();
+    }
+    let ago = crate::labels::seen_label(lang, crate::labels::unix_now(), seen, "");
+    crate::surfaces::heard_note(lang, member, &ago)
+}
+
 /// Split a session notice into its recovery reading (verbatim payload —
 /// an error may itself contain colons).
 pub(crate) fn parse_recover_notice(notice: &str) -> RecoverNotice {
@@ -784,6 +800,8 @@ pub(crate) fn apply_session(
                 // THIS node — same dialog, calm failed state (never a toast;
                 // the returning member's presence is irrelevant to a mint)
                 ui.set_recovery_link("".into());
+                let member = ui.get_recover_link_member().to_string();
+                ui.set_recover_link_heard(link_heard_note(lang, sv, &member).into());
                 ui.set_recovery_link_error(reason.into());
                 ui.set_recover_link_open(true);
             }

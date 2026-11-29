@@ -1253,6 +1253,7 @@ impl State {
     pub(crate) fn cmd_recover_invite_start(
         &mut self,
         member: MemberId,
+        override_hold: bool,
     ) -> Result<Reply, MoltError> {
         // recovery only exists for a chain-governed republic (the returning
         // member re-verifies the handed-over chain from genesis)
@@ -1283,10 +1284,42 @@ impl State {
         let republic_id = replica.republic_id.clone();
         // B3: no link for a seat that is running, nor from a fork
         // D3: a verdict known now answers the command too, not only the notice
-        if let Some(why) = self.restore_gate(&member) {
+        // a running seat is its own device: its restore is another seat's call
+        if member == self.member() {
+            return Err(MoltError::Recover(crate::chain::OWN_SEAT.to_string()));
+        }
+        // gap 6: the operator's override lifts this seat's own hold only
+        let mut lifted = false;
+        let held = match self.restore_gate(&member) {
+            Some(crate::chain::SEAT_STILL_ACTIVE) if override_hold && !self.restore_override_locked() => {
+                lifted = true;
+                self.restore_unsettled(&member)
+            }
+            why => why,
+        };
+        if let Some(why) = held {
             self.cmd_net_recover_link_failed(member, why.to_string(), String::new(), None)?;
             return Err(MoltError::Recover(why.to_string()));
         }
+        if lifted {
+            let before: std::collections::BTreeSet<String> = self.recovery.tickets.keys().cloned().collect();
+            let reply = self.mint_recovery_link(member, republic, republic_id);
+            let live = &self.recovery.tickets;
+            self.recovery.override_tickets.retain(|t| live.contains_key(t));
+            let minted: Vec<String> = live.keys().filter(|t| !before.contains(*t)).cloned().collect();
+            self.recovery.override_tickets.extend(minted);
+            return reply;
+        }
+        self.mint_recovery_link(member, republic, republic_id)
+    }
+
+    /// The mint behind [`Self::cmd_recover_invite_start`]'s gates.
+    fn mint_recovery_link(
+        &mut self,
+        member: MemberId,
+        republic: String,
+        republic_id: String,
+    ) -> Result<Reply, MoltError> {
         // announce the attempt on the recovery notice channel: the frontends
         // render a calm pending state until the real outcome (`recovery-link:`
         // or `recovery-link-failed:`) replaces it — and because pending and

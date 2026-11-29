@@ -98,6 +98,82 @@ E2E keystone (`tests/nostr_recovery.rs`): 3-of-3 republic, all survivors
 online, petra recovers — completes with **no** `Command::Approve` anywhere.
 Red today (hangs), green with WP1.
 
+## 3a. The `seat still active` override (gap 6, built 2026-11-29)
+
+The B3 hold (`docs_archive/ritual/recovery_ritual.md` §6) holds a restore
+on every seat that heard the old device within the window. Owner decision
+2026-11-29 (`docs/rejoin_completion_plan.md` Q4, option C): **every signer
+overrides for itself**. Nothing about an override crosses the wire, no
+signed or hashed layout changes, and a peer can neither carry nor trigger
+one.
+
+- Until this seat lifts the hold, NO signature of it goes out for that
+  card: `sign_blocker` refuses with `held: seat still active - override
+  first` on every path that signs (`approve`, auto-approval, the re-signing
+  of a standing approval after a re-base, the coordinator's co-signature).
+  A plain approve is refused. An
+  automatic decision already standing (the coordinator's co-signature)
+  stays standing and is signed when the hold lifts: the override, the seat
+  going quiet, or C.10's evidence.
+- `override_restore_hold { proposal }` (MCP tool; GUI: the card's `The
+  running device will be removed` / `Das laufende Gerät wird entfernt`
+  behind a confirm `Remove the running device?` / `Laufendes Gerät
+  entfernen?` naming `<seat>: last heard <ago>` / `<seat>: zuletzt gehört
+  <ago>`) lifts THIS seat's `seat still active` hold on that one open
+  `Restored` card: its signature, auto-approval and seal hold then run as
+  if that reason were absent. Every other rule stands: consent
+  verification and v1-to-the-human, catching up (F2), the settle (F1), the
+  threshold m, the sealer line, block-v2 and the rank; `chain diverged`
+  holds auto-approval and the seal, not a human or standing signature
+  (unchanged).
+  Refusals: `unknown proposal`, `not a restore card`, `not held for seat
+  still active`, `own seat`, `held by Strict Order Mode`, `already
+  rejected/applied`. MCP has no confirm step; the tool description states
+  the consequence.
+- The minting operator decides the same at mint:
+  `recover_invite_start { member, override_hold: true }` (GUI: the same
+  button and confirm in the link dialog's `seat still active` state). A
+  seat never mints for itself (`own seat`, with or without the override).
+  The ticket carries the decision to the coordinator's request check while
+  it is live, and the card that ticket proposes inherits it before the
+  coordinator's own record and co-signature. A withdrawn run re-arms its
+  ticket without the override: a re-run needs a new decision.
+- The property: a survivor that heard the old device in the last 120 s
+  signs and seals that restore only after its own operator overrides it
+  (GUI or a seat-token MCP client, never a peer frame); a survivor that did
+  not hear it signs automatically as before. So the overrides needed are
+  m-1 minus the survivors that did not hear the device. In 2-of-3 a
+  coordinator that does not hear the old device mints without an override,
+  and its co-signature plus the consent seal: zero overrides. While held,
+  a seat shows `hold: seat still active` and `hold_heard_secs` (MCP
+  `list_proposals`, the GUI card line `held: seat still active`);
+  `hold_overridden` marks a seat that lifted it, `hold_locked` one under
+  Strict Order Mode, where no override is offered.
+- One log line per card and seat: `restore_override id= member=`.
+- Lifetime: bound to the card's id AND content; a different change
+  registered under the id is not lifted. It survives a re-base of the same
+  card (same id, same change), so a re-signed approval needs no second
+  click, and only while the gate still holds does it matter. Dropped when
+  the card closes (sealed, withdrawn, rejected; a displaced restore that
+  C.10 reopens under the same id comes back held) and at a workspace close.
+  Runtime only: a restart asks the human again. The decision names a device
+  that is running NOW; a persisted override would outlive the evidence it
+  was made on.
+- Under Strict Order Mode the override is not honoured and the signature
+  rule above stays off: the lock's subjects and acceptance read the
+  unlifted gate on every seat alike (`lock_subjects`, `lock_gate`); a local
+  lift there would make seats disagree on a restore's subjects, which needs
+  design work first.
+- C.10's exemption for a returned restore whose re-key merged here stays
+  separate and needs no override (its re-seal signs without one); the old
+  device stops once the restore seals (B2 eviction or N3
+  `seat_stopped()`); the restore re-key stays ungated by the effect gate
+  (E-K), the override fires nothing else.
+
+Pinned: `chain/restore_override_tests.rs` (17) and
+`nostr_recovery::a_heard_seat_restores_two_of_three_on_the_minting_override`,
+`a_heard_seat_restores_three_of_five_on_two_overrides_not_on_plain_approves`.
+
 ## 4. WP2 — the rejoiner's checklist (engine + wire)
 
 The rejoiner sits OUTSIDE the group; only the coordinator can tell it where

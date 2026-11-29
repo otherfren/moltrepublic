@@ -194,6 +194,12 @@ export struct ProposalRow {
     blocked: string,
     blocked-tip: string, // why `blocked` holds ("" = none)
     moot: bool, // a files vote this seat can never approve
+    // a restore card this seat holds, as its line ("" = not held)
+    hold: string,
+    // held for `seat still active` and not yet lifted here: offer the override
+    can-override: bool,
+    // the override's confirm: the seat and its last sighting
+    hold-note: string,
     // kanban: the acts, impact and would-void lines; an applied void's reason
     notes: string,
     notes-bad: bool,
@@ -1556,6 +1562,12 @@ export global Strings {
     in property <string> pc-moot-expired;
     in property <string> pc-moot-deleted;
     in property <string> pc-moot-persistent;
+    in property <string> pc-held;
+    in property <string> pc-hold-active;
+    in property <string> pc-hold-diverged;
+    in property <string> pc-override-hold;
+    in property <string> pc-override-title;
+    in property <string> pc-heard;
     in property <string> pc-moot-no-vault;
     in property <string> os-restore-unfinished;
     in property <string> os-resync;

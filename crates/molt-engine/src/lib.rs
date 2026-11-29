@@ -1456,6 +1456,11 @@ pub(crate) struct ChainProjection {
     /// WP2: > 0 while a batch of blocks is applied; the re-sign runs once
     /// at the batch's final head.
     pub(crate) resign_hold: u32,
+    /// Gap 6: a lifted restore's re-sign already logged its refusal at
+    /// this `(card, head+1)`; the 1 s retry stays quiet there.
+    pub(crate) lifted_noted: std::collections::BTreeSet<(u64, u64)>,
+    /// Set while such a retry runs: the refusal logs stay quiet.
+    pub(crate) quiet_sign: bool,
     /// H1: the last refused blocks (bounded), newest last.
     pub(crate) refusals: std::collections::VecDeque<molt_core::BlockRefusal>,
     /// G3: catch-up rounds repeating without progress, one per (peer, side).
@@ -1528,6 +1533,13 @@ pub(crate) struct RecoveryState {
     pub(crate) settle: HashMap<u64, u64>,
     /// B3: `Restored` cards whose seal a gate holds, already reported.
     pub(crate) held_seals: std::collections::BTreeSet<u64>,
+    /// Gap 6: open `Restored` cards, by id and content, whose `seat still
+    /// active` hold this seat's operator lifted. Memory only, dropped with
+    /// the card.
+    pub(crate) overrides: std::collections::BTreeMap<u64, molt_core::ChainChange>,
+    /// Gap 6: tickets minted with that override; the card a request on
+    /// one proposes inherits it.
+    pub(crate) override_tickets: std::collections::BTreeSet<String>,
     /// Recoveries this node is coordinating, keyed by the returning **member**
     /// (so the trigger fires whether this node commits the Restored block or
     /// receives it): the fresh KeyPackage + reply queue, kept until the Restored
@@ -2234,6 +2246,8 @@ impl State {
                 unsolicited_cooldown: std::collections::HashMap::new(),
                 held_approvals: std::collections::BTreeSet::new(),
                 held_seals: std::collections::BTreeSet::new(),
+                overrides: std::collections::BTreeMap::new(),
+                override_tickets: std::collections::BTreeSet::new(),
                 welcomed_at: None,
                 pending: HashMap::new(),
                 rejoiner_caps: std::collections::VecDeque::new(),
@@ -3103,7 +3117,10 @@ impl State {
                     generation,
                 })
             }
-            Command::RecoverInviteStart { member } => self.cmd_recover_invite_start(member),
+            Command::RecoverInviteStart { member, override_hold } => {
+                self.cmd_recover_invite_start(member, override_hold)
+            }
+            Command::OverrideRestoreHold { proposal } => self.cmd_override_restore_hold(proposal),
             Command::ResyncSeat { member, give_up } => self.cmd_resync_seat(member, give_up),
             Command::RecoverStart { link, phrase, relays } => {
                 self.cmd_recover_start(link, phrase, relays)
@@ -3314,6 +3331,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry
                 | Command::RecoverInviteStart { .. }
+                | Command::OverrideRestoreHold { .. }
         ),
     }
 }

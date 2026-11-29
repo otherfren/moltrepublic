@@ -147,7 +147,7 @@ where
 
 /// Restore petra on a fresh device by walter's link.
 async fn restore_petra(a: &WalletHandle, root: &std::path::Path, url: &str, phrase: String) -> WalletHandle {
-    a.execute(Command::RecoverInviteStart { member: "petra".to_string() }).await.expect("mint");
+    a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(a, "the link", |s| s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")).await;
     let link = s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("{:?}", s.notice)).to_string();
     let c = engine(&root.join("petra-new"));

@@ -70,6 +70,8 @@ mod governance_tests;
 #[cfg(test)]
 mod membership_tests;
 #[cfg(test)]
+mod restore_override_tests;
+#[cfg(test)]
 mod open_cap_tests;
 #[cfg(test)]
 mod projection_tests;
@@ -174,7 +176,7 @@ pub(crate) fn is_base_entry_op(payload: &serde_json::Value) -> bool {
     )
 }
 pub(crate) use governance::{ParkedApproval, PendingApproval, RELAYS_WAIT};
-pub(crate) use membership::{AnchorFirst, AttemptBook, NostrRekey, MINTED_TICKETS, RecoverSendCounts, PendingRecovery, RecoverProgressReport, REJOIN_NEEDS_A_LINK};
+pub(crate) use membership::{AnchorFirst, AttemptBook, NostrRekey, MINTED_TICKETS, RecoverSendCounts, PendingRecovery, RecoverProgressReport, REJOIN_NEEDS_A_LINK, OWN_SEAT, SEAT_STILL_ACTIVE};
 #[cfg(test)]
 pub(crate) use membership::RECOVER_PART_MAX;
 pub(crate) use lock_wire::{LockMode, LockRuntime, LockSeams, CHAIN_LOCK_AVAILABLE, LOCK_CHAIN_UNSUPPORTED};

@@ -169,6 +169,10 @@ fn patch_title_and_state_survive_the_proposal_leaving_pending() {
         advisories: Vec::new(),
         rendered: Vec::new(),
         moot: None,
+        hold: None,
+        hold_overridden: false,
+        hold_heard_secs: None,
+        hold_locked: false,
         sole_files: 0,
     };
     let mut known = HashMap::new();
@@ -269,6 +273,10 @@ pub(super) fn view_of(id: u64, title: &str, state: ProposalState) -> ProposalVie
         advisories: Vec::new(),
         rendered: Vec::new(),
         moot: None,
+        hold: None,
+        hold_overridden: false,
+        hold_heard_secs: None,
+        hold_locked: false,
         sole_files: 0,
     }
 }

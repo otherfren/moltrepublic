@@ -442,7 +442,7 @@ async fn a_consented_restore_under_the_lock_needs_both_survivors() {
     drop(dora);
     let ws = read_session(&walter).await.active_workspace.clone();
     let walter_dir = hard_kill(walter, &tmp.path().join("walter"), &ws).await;
-    mara.execute(Command::RecoverInviteStart { member: "dora".to_string() }).await.expect("mint");
+    mara.execute(Command::RecoverInviteStart { member: "dora".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&mara, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -568,7 +568,7 @@ async fn a_restored_seat_learns_every_capability_and_approves_the_enabling_vote(
         w.__seat_active_secs(0);
     }
     drop(dora);
-    mara.execute(Command::RecoverInviteStart { member: "dora".to_string() }).await.expect("mint");
+    mara.execute(Command::RecoverInviteStart { member: "dora".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&mara, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -618,7 +618,7 @@ async fn a_restored_seat_learns_every_capability_and_approves_the_enabling_vote(
     adopt_relay(&mara, &url).await;
     mara.execute(Command::OpenWorkspace { id: ws }).await.expect("mara reopens");
     mara.__seat_active_secs(0);
-    mara.execute(Command::RecoverInviteStart { member: "walter".to_string() }).await.expect("mint");
+    mara.execute(Command::RecoverInviteStart { member: "walter".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&mara, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -649,7 +649,7 @@ async fn a_chosen_restore_seals_after_its_withdrawal_and_is_reported() {
     drop(dora);
     mara.__lock_stop_after_own_accept();
     let epoch = status(&walter).await.mls_epoch;
-    walter.execute(Command::RecoverInviteStart { member: "dora".to_string() }).await.expect("mint");
+    walter.execute(Command::RecoverInviteStart { member: "dora".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&walter, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -731,7 +731,7 @@ async fn a_rejoiner_on_a_build_without_the_mode_is_refused() {
     every_seat_announced(&[&mara, &walter, &dora]).await;
     mara.__seat_active_secs(0);
     drop(dora);
-    mara.execute(Command::RecoverInviteStart { member: "dora".to_string() }).await.expect("mint");
+    mara.execute(Command::RecoverInviteStart { member: "dora".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&mara, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -748,7 +748,7 @@ async fn a_rejoiner_on_a_build_without_the_mode_is_refused() {
 
 /// Mint a recovery link for `member` on `w`.
 async fn mint_link(w: &WalletHandle, member: &str) -> String {
-    w.execute(Command::RecoverInviteStart { member: member.to_string() }).await.expect("mint");
+    w.execute(Command::RecoverInviteStart { member: member.to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(w, "the recovery link", |s| s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")).await;
     s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("mint: {:?}", s.notice)).to_string()
 }

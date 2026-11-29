@@ -224,6 +224,7 @@ async fn a_recovery_still_verifies_after_a_sealed_pool_edit() {
     drop(b);
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint");
@@ -454,6 +455,7 @@ async fn a_bystander_that_slept_through_a_recovery_still_hears_the_rejoiner() {
     drop(b);
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint");
@@ -551,6 +553,7 @@ async fn minting_a_recovery_link_over_relays_renders_a_v2_link() {
     // petra lost her device; walter mints her a fresh recovery link
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("the human's decision is acked, never a command error");
@@ -630,6 +633,7 @@ async fn a_dialable_relay_the_group_does_not_use_is_not_a_shared_relay() {
 
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("acked");
@@ -676,6 +680,7 @@ async fn a_coordinator_that_cannot_reach_the_group_relays_says_which_switch() {
     let health_before = read_session(&a).await.net_health.clone();
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("the decision is still acked — this is an operational state");
@@ -772,6 +777,7 @@ async fn a_lost_seat_rejoins_the_republic_over_relays() {
 
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("the mint is acked");
@@ -867,6 +873,7 @@ async fn a_double_recovery_of_the_same_seat_still_converges_both_ways() {
     // ---- recovery ONE ----
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint 1");
@@ -905,6 +912,7 @@ async fn a_double_recovery_of_the_same_seat_still_converges_both_ways() {
     // ---- recovery TWO, fresh link, fresh device ----
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint 2");
@@ -1018,6 +1026,7 @@ async fn a_request_wrapped_by_another_key_is_refused_and_leaves_the_ticket_unspe
 
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("the mint is acked");
@@ -1131,6 +1140,7 @@ async fn a_recovery_needs_no_human_approval_when_survivors_are_online() {
     drop(b);
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint");
@@ -1207,6 +1217,7 @@ async fn a_wrong_phrase_fails_the_rejoiner_fast_with_the_reason() {
 
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint");
@@ -1266,6 +1277,7 @@ async fn the_founders_own_seat_recovers_over_relays() {
     drop(a);
     b.execute(Command::RecoverInviteStart {
         member: "walter".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint");
@@ -1332,6 +1344,7 @@ async fn a_recovery_replaces_a_local_copy_of_the_seat() {
     for round in 0..2u8 {
         a.execute(Command::RecoverInviteStart {
             member: "petra".to_string(),
+            override_hold: false,
         })
         .await
         .expect("mint");
@@ -1387,6 +1400,7 @@ async fn a_recovery_keeps_the_key_parts_of_the_local_copy() {
     for round in 0..2u8 {
         a.execute(Command::RecoverInviteStart {
             member: "petra".to_string(),
+            override_hold: false,
         })
         .await
         .expect("mint");
@@ -1487,7 +1501,7 @@ async fn a_restored_workspace_stays_detached_and_rejoins_with_a_link() {
     }
 
     // the operator rejoins with a link
-    a.execute(Command::RecoverInviteStart { member: "petra".to_string() }).await.expect("mint");
+    a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&a, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -1567,7 +1581,7 @@ async fn a_seat_restored_while_its_old_node_runs_is_told_and_goes_quiet() {
     v.execute(Command::NetEvicted { by: "walter".to_string(), generation: None }).await.expect("ack");
     assert!(!status_of(&v).await.evicted, "a live group is not evicted by a report");
 
-    a.execute(Command::RecoverInviteStart { member: "petra".to_string() }).await.expect("mint");
+    a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&a, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -1693,7 +1707,7 @@ async fn a_link_less_request_from_an_older_build_is_refused_and_answered() {
     let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
     drop(b);
     // walter's working anchor, as the older node's chain names it
-    a.execute(Command::RecoverInviteStart { member: "petra".to_string() }).await.expect("mint");
+    a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&a, "a link naming walter's anchor", |s| s.notice.starts_with("recovery-link:")).await;
     let link = s.notice.strip_prefix("recovery-link:").expect("link").to_string();
     let h = molt_engine::RecoveryInvite::parse(&link).expect("link").handover.expect("v2 handover");
@@ -1765,7 +1779,7 @@ async fn a_link_for_a_seat_heard_seconds_ago_is_refused() {
     })
     .await;
     // D3: the command itself answers the refusal; the notice stays
-    let refused = a.execute(Command::RecoverInviteStart { member: "petra".to_string() }).await;
+    let refused = a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await;
     assert!(
         matches!(&refused, Err(molt_core::MoltError::Recover(why)) if why == "seat still active"),
         "{refused:?}"
@@ -1786,6 +1800,7 @@ async fn a_rejoin_over_a_slowly_replaying_relay_still_comes_back() {
 
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("the mint is acked");
@@ -1835,6 +1850,7 @@ async fn a_rejoin_drains_a_backlog_larger_than_the_subscription_buffer() {
 
     a.execute(Command::RecoverInviteStart {
         member: "petra".to_string(),
+        override_hold: false,
     })
     .await
     .expect("the mint is acked");
@@ -1904,7 +1920,7 @@ async fn open_proposals(w: &WalletHandle) -> usize {
 
 /// Mint a link for petra on `a` and return it.
 async fn mint_for_petra(a: &WalletHandle) -> String {
-    a.execute(Command::RecoverInviteStart { member: "petra".to_string() }).await.expect("mint");
+    a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(a, "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
@@ -3296,4 +3312,126 @@ async fn a_rekey_delivery_moves_to_a_relay_allowed_after_its_own_were_withdrawn(
     })
     .await;
     assert!(!s.notice.starts_with("recover-failed:"), "recovery: {:?}", s.notice);
+}
+
+// ---- gap 6: every signer overrides `seat still active` for itself ---------
+
+/// The open restore card of `member` on `w`, as this seat sees it.
+async fn restore_card(w: &WalletHandle, member: &str) -> Option<molt_core::ProposalView> {
+    match w.execute(Command::LIST_ALL_PROPOSALS).await.expect("list") {
+        Reply::Proposals { proposals, .. } => proposals.into_iter().find(|p| {
+            p.state == molt_core::ProposalState::Proposed
+                && p.payload.get("op").and_then(|v| v.as_str()) == Some("restore_member")
+                && p.payload.get("member").and_then(|v| v.as_str()) == Some(member)
+        }),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// A seat restored while its old device keeps talking: each survivor
+/// holds `seat still active` until its own operator lifts it, and a plain
+/// approve is refused until then. The minting operator's override and
+/// those of m-2 more survivors seal it (the consent is the m-th voice),
+/// and the old device stops.
+async fn a_heard_seat_restores_on_m_minus_one_overrides(names: &[&str], m: u8) {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (seats, phrases) = common::found_seats(tmp.path(), &url, names, m).await;
+    every_seat_announced(&seats.iter().collect::<Vec<_>>()).await;
+    let lost = *names.last().expect("seats");
+    let old = seats.last().expect("old device");
+    let survivors = &seats[..seats.len() - 1];
+    for w in &seats {
+        w.__seat_active_secs(600);
+    }
+    old.execute(Command::Chat { body: "still running".to_string(), quote: None, channel: molt_core::ChannelRef::Group })
+        .await
+        .expect("the old device speaks");
+    for w in survivors {
+        wait_for(w, "the old device to be heard", |s| {
+            s.workspaces.iter().any(|ws| ws.members.iter().any(|x| x.name == lost && x.last_seen > 0))
+        })
+        .await;
+    }
+    let a = &survivors[0];
+    let mint = |override_hold| Command::RecoverInviteStart { member: lost.to_string(), override_hold };
+    let refused = a.execute(mint(false)).await;
+    assert!(matches!(&refused, Err(molt_core::MoltError::Recover(w)) if w == "seat still active"), "{refused:?}");
+    a.execute(Command::ClearNotice).await.expect("clear");
+    a.execute(mint(true)).await.expect("the override mints");
+    let s = wait_for(a, "the link", |s| {
+        s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
+    })
+    .await;
+    let link = s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("mint: {:?}", s.notice)).to_string();
+    let height = chain_len(a).await;
+    let c = engine(&tmp.path().join("rejoiner"));
+    adopt_relay(&c, &url).await;
+    c.execute(Command::RecoverStart { link, phrase: phrases.last().expect("phrase").clone(), relays: Vec::new() })
+        .await
+        .expect("recover start");
+
+    // the coordinator's card is open for at least its 5 s settle
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let own = loop {
+        if let Some(p) = restore_card(a, lost).await {
+            break p;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no card on the coordinator");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(own.hold_overridden && own.hold.is_none(), "the minting operator lifted its own hold: {own:?}");
+    let card = loop {
+        if let Some(p) = restore_card(&survivors[1], lost).await {
+            if p.hold.as_deref() == Some("seat still active") {
+                break p;
+            }
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no held card on a survivor");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(card.hold_heard_secs.is_some(), "the hold says when the device was heard");
+    if m > 2 {
+        // one override and plain approves: refused, nothing seals
+        for w in &survivors[1..] {
+            let refused = w.execute(Command::Approve { proposal: card.id, note: None }).await;
+            assert!(
+                matches!(&refused, Err(molt_core::MoltError::CannotSign(why)) if why.contains("override first")),
+                "{refused:?}"
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(chain_len(a).await, height, "fewer than m-1 overrides: no seal");
+        let p = restore_card(&survivors[1], lost).await.expect("still open");
+        assert_eq!((p.hold.as_deref(), p.hold_overridden), (Some("seat still active"), false));
+    }
+    for w in &survivors[1..usize::from(m) - 1] {
+        w.execute(Command::OverrideRestoreHold { proposal: card.id }).await.expect("override");
+    }
+    let s = wait_for_secs(&c, "the restored device to enter", 120, |s| {
+        (s.screen == molt_core::Screen::Main && !s.workspaces.is_empty()) || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert!(!s.notice.starts_with("recover-failed:"), "recovery: {:?}", s.notice);
+    assert!(chain_len(a).await > height, "the restore sealed");
+    wait_for_secs(old, "the old device to stop", 120, |s| {
+        s.notice == "seat-evicted" || s.notice == "seat-restored-elsewhere"
+    })
+    .await;
+    let st = status_of(old).await;
+    assert!(st.evicted || st.restored_elsewhere, "the running device was removed");
+    for w in survivors {
+        assert!(restore_card(w, lost).await.is_none(), "the card closed everywhere");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heard_seat_restores_two_of_three_on_the_minting_override() {
+    a_heard_seat_restores_on_m_minus_one_overrides(&["ada", "ben", "cy"], 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heard_seat_restores_three_of_five_on_two_overrides_not_on_plain_approves() {
+    a_heard_seat_restores_on_m_minus_one_overrides(&["ada", "ben", "cy", "dee", "eve"], 3).await;
 }

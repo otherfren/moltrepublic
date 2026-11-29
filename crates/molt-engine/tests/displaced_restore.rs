@@ -219,7 +219,7 @@ async fn displaced_restore(shape: Shape, secs: u64) -> Option<bool> {
     b.__cut_off(&["ana", "cai"]);
     drop(c);
 
-    a.execute(Command::RecoverInviteStart { member: "cai".to_string() }).await.expect("mint");
+    a.execute(Command::RecoverInviteStart { member: "cai".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&a, "the link", |s| s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")).await;
     let link = s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("{:?}", s.notice)).to_string();
     let rid = molt_engine::RecoveryInvite::parse(&link).expect("link").republic_id;

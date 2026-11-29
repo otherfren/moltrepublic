@@ -118,7 +118,7 @@ async fn enable_then_cut_then_recover_and_read() {
     drop(d);
     // B3: the lost seat was heard a moment ago (production: 120 s)
     all[0].__seat_active_secs(0);
-    all[0].execute(Command::RecoverInviteStart { member: "d".to_string() }).await.expect("mint");
+    all[0].execute(Command::RecoverInviteStart { member: "d".to_string(), override_hold: false }).await.expect("mint");
     let s = wait_for(&all[0], "the recovery link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })

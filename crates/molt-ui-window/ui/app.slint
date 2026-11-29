@@ -1780,6 +1780,7 @@ export component AppWindow inherits Window {
     callback approve(int);
     callback decline(int);
     callback withdraw(int); // pull back an OWN pending proposal
+    callback override-hold(int); // lift this seat's `seat still active` hold on a restore card
     // select the main-view surface (routed to a SelectSurface command; the
     // sub-view resets to the surface's default)
     callback select-surface(string);
@@ -2005,6 +2006,7 @@ export component AppWindow inherits Window {
         || root.relay-clearnet-modal-open
         || root.nt-open
         || root.recover-link-open
+        || root.override-ask-open
         || root.mp-img-open
         || root.mp-desc-open
         || root.vt-seal-open
@@ -2316,6 +2318,8 @@ export component AppWindow inherits Window {
     // "recovery-link:" (the link) or "recovery-link-failed:" (a calm,
     // localized failed state — never an error toast) fills it in
     callback recover-invite(string);
+    // the same mint, lifting this seat's `seat still active` hold
+    callback recover-invite-override(string);
     // rejoiner side — rejoin from link + phrase (RecoverStart)
     callback recover-start(string, string);
     callback recover-cancel();
@@ -2434,6 +2438,13 @@ export component AppWindow inherits Window {
         root.clear-notice();
     }
     in-out property <string> recover-link-member;
+    // the held seat's last sighting, for the override's confirm ("" = none)
+    in-out property <string> recover-link-heard;
+    // gap 6: the override asks once; id 0 = the mint in the link dialog
+    in-out property <bool> override-ask-open: false;
+    in-out property <int> override-ask-id: 0;
+    in-out property <string> override-ask-member;
+    in-out property <string> override-ask-note;
     // the rejoiner's recovery link (the peer way on the Restore screen; the
     // phrase is the shared rw-seed) …
     in-out property <string> rv-link;
@@ -3025,6 +3036,8 @@ export component AppWindow inherits Window {
     function handle-escape() {
         if (root.wizard-log-open) {
             root.wizard-log-open = false;
+        } else if (root.override-ask-open) {
+            root.override-ask-open = false;
         } else if (root.recover-link-open) {
             root.close-recover-link();
         } else if (root.skill-open) {
@@ -6001,6 +6014,11 @@ export component AppWindow inherits Window {
                                 withdraw => {
                                     root.withdraw(root.selected-decision.id);
                                 }
+                                override-hold => {
+                                    root.override-ask-id = root.selected-decision.id;
+                                    root.override-ask-note = root.selected-decision.hold-note;
+                                    root.override-ask-open = true;
+                                }
                                 view-patch => {
                                     root.patch-view-text = root.selected-decision.proposed;
                                     root.patch-view-open = true;
@@ -8057,6 +8075,11 @@ export component AppWindow inherits Window {
                                             withdraw => {
                                                 root.withdraw(p.id);
                                             }
+                                            override-hold => {
+                                                root.override-ask-id = p.id;
+                                                root.override-ask-note = p.hold-note;
+                                                root.override-ask-open = true;
+                                            }
                                             decline => {
                                                 root.decline(p.id);
                                             }
@@ -8363,6 +8386,11 @@ export component AppWindow inherits Window {
                                             }
                                             withdraw => {
                                                 root.withdraw(p.id);
+                                            }
+                                            override-hold => {
+                                                root.override-ask-id = p.id;
+                                                root.override-ask-note = p.hold-note;
+                                                root.override-ask-open = true;
                                             }
                                             decline => {
                                                 root.decline(p.id);
@@ -12540,12 +12568,27 @@ export component AppWindow inherits Window {
         // condition (the known mesh reason gets its full text; anything
         // else is wrapped generically)
         if root.recovery-link-error != "": Text {
-            text: root.recovery-link-error == "mesh-not-running"
-                ? Strings.rlk-failed-mesh
+            text: root.recovery-link-error == "mesh-not-running" ? Strings.rlk-failed-mesh
+                : root.recovery-link-error == "seat still active" ? "\{Strings.rlk-failed-prefix}\{Strings.pc-hold-active}"
+                : root.recovery-link-error == "chain diverged" ? "\{Strings.rlk-failed-prefix}\{Strings.pc-hold-diverged}"
                 : "\{Strings.rlk-failed-prefix}\{root.recovery-link-error}";
             color: Theme.dim;
             font-size: Theme.fs-body;
             wrap: word-wrap;
+        }
+        // gap 6: the minting operator's own override
+        if root.recovery-link-error == "seat still active" && root.recover-link-member != "": HorizontalLayout {
+            alignment: start;
+            AppButton {
+                emoji: "⚠️";
+                label: Strings.pc-override-hold;
+                clicked => {
+                    root.override-ask-id = 0;
+                    root.override-ask-member = root.recover-link-member;
+                    root.override-ask-note = root.recover-link-heard;
+                    root.override-ask-open = true;
+                }
+            }
         }
         // the pending state: quiet progress line where the link will appear
         if root.recovery-link-error == "" && root.recovery-link == "": Text {
@@ -12576,6 +12619,25 @@ export component AppWindow inherits Window {
             color: Theme.warn;
             font-size: Theme.fs-cap;
             wrap: word-wrap;
+        }
+    }
+
+    // Modal: gap 6 - lifting this seat's `seat still active` hold displaces
+    // a running device for good, so it asks once (card and link dialog)
+    if root.override-ask-open: ConfirmModal {
+        title: Strings.pc-override-title;
+        body: root.override-ask-note;
+        confirm-label: Strings.pc-override-hold;
+        dismissed => {
+            root.override-ask-open = false;
+        }
+        confirmed => {
+            root.override-ask-open = false;
+            if (root.override-ask-id > 0) {
+                root.override-hold(root.override-ask-id);
+            } else {
+                root.recover-invite-override(root.override-ask-member);
+            }
         }
     }
 

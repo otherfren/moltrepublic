@@ -2319,6 +2319,7 @@ async fn recovery_flows_over_a_coordinator_minted_link() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint recovery link");
@@ -2493,6 +2494,7 @@ async fn recovery_completes_end_to_end_and_the_rejoiner_materializes() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint recovery link");
@@ -2842,6 +2844,7 @@ async fn a_second_recovery_round_after_a_dead_first_attempt_succeeds() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint the first recovery link");
@@ -2946,6 +2949,7 @@ async fn a_second_recovery_round_after_a_dead_first_attempt_succeeds() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint the second recovery link");
@@ -3174,6 +3178,7 @@ async fn recovery_distributes_the_rekey_commit_to_a_live_survivor() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint recovery link");
@@ -4242,6 +4247,7 @@ async fn a_malformed_announce_does_not_burn_the_recovery_window() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint recovery link");
@@ -4450,6 +4456,7 @@ async fn a_mesh_rebuild_does_not_kill_an_outstanding_recovery() {
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-c".to_string(),
+        override_hold: false,
     })
     .await
     .expect("mint recovery link");
@@ -4962,6 +4969,7 @@ async fn a_link_mint_without_a_running_mesh_reports_calmly_instead_of_erroring()
     a.__seat_active_secs(0);
     a.execute(Command::RecoverInviteStart {
         member: "member-b".to_string(),
+        override_hold: false,
     })
     .await
     .expect("a mint without a running mesh is not a command error");

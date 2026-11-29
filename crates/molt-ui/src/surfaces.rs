@@ -1229,6 +1229,12 @@ pub(crate) struct ProposalRowData {
     pub(crate) blocked_tip: String,
     /// A files vote this seat can never approve (`ProposalView::moot`).
     pub(crate) moot: bool,
+    /// A restore card this seat holds, as its line ("" = not held).
+    pub(crate) hold: String,
+    /// Held for `seat still active`, not lifted here yet.
+    pub(crate) can_override: bool,
+    /// The override's confirm line: the seat and its last sighting.
+    pub(crate) hold_note: String,
     /// Kanban: a pending card's acts and advisories, an applied void's reason.
     pub(crate) notes: String,
     /// The notes say it would void, or did.
@@ -2107,6 +2113,9 @@ pub(crate) fn to_proposal_row(p: &ProposalRowData) -> ProposalRow {
         blocked: p.blocked.as_str().into(),
         blocked_tip: p.blocked_tip.as_str().into(),
         moot: p.moot,
+        hold: p.hold.as_str().into(),
+        can_override: p.can_override,
+        hold_note: p.hold_note.as_str().into(),
         notes: p.notes.as_str().into(),
         notes_bad: p.notes_bad,
     }
@@ -2313,9 +2322,40 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         }
         .to_string(),
         moot: p.moot.is_some(),
+        hold: restore_hold_line(lang, p.hold.as_deref()),
+        can_override: p.hold.as_deref() == Some(HOLD_ACTIVE) && !p.hold_overridden && !p.hold_locked,
+        hold_note: hold_note(lang, p),
         notes,
         notes_bad,
     }
+}
+
+/// The engine's `seat still active` hold reason (`ProposalView::hold`).
+pub(crate) const HOLD_ACTIVE: &str = "seat still active";
+
+/// Gap 6: a held restore card's line, localized ("" = not held).
+pub(crate) fn restore_hold_line(lang: i32, hold: Option<&str>) -> String {
+    let lex = Lexicon::of(lang);
+    match hold {
+        None => String::new(),
+        Some(HOLD_ACTIVE) => format!("{}{}", lex.pc_held, lex.pc_hold_active),
+        Some("chain diverged") => format!("{}{}", lex.pc_held, lex.pc_hold_diverged),
+        Some(other) => format!("{}{other}", lex.pc_held),
+    }
+}
+
+/// Gap 6: `<seat>: last heard <ago>`, the override's confirm line.
+pub(crate) fn heard_note(lang: i32, member: &str, ago: &str) -> String {
+    format!("{member}: {} {ago}", Lexicon::of(lang).pc_heard)
+}
+
+fn hold_note(lang: i32, p: &molt_core::ProposalView) -> String {
+    let (Some(secs), Some(member)) = (p.hold_heard_secs, p.payload.get("member").and_then(serde_json::Value::as_str))
+    else {
+        return String::new();
+    };
+    let ago = crate::labels::ago_label(lang, u32::try_from(secs / 60).unwrap_or(u32::MAX));
+    heard_note(lang, member, &ago)
 }
 
 /// A kanban card's lines (§8 `proposals`) and whether they warn of a void.

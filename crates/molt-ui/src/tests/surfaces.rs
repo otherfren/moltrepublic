@@ -170,6 +170,10 @@ fn a_feature_diff_never_shows_a_removal_and_renders_labels() {
         advisories: Vec::new(),
         rendered: Vec::new(),
         moot: None,
+        hold: None,
+        hold_overridden: false,
+        hold_heard_secs: None,
+        hold_locked: false,
         sole_files: 0,
     };
     let row = proposal_row(0, &pv);
@@ -328,6 +332,10 @@ fn applied_log_lines_carry_their_patch_id() {
             advisories: Vec::new(),
             rendered: Vec::new(),
             moot: None,
+            hold: None,
+            hold_overridden: false,
+            hold_heard_secs: None,
+            hold_locked: false,
             sole_files: 0,
         }],
         channels: Vec::new(),
@@ -826,6 +834,10 @@ fn outcome_snapshot(pending: usize, applied: usize, declined: usize) -> molt_cor
                 advisories: Vec::new(),
                 rendered: Vec::new(),
                 moot: None,
+                hold: None,
+                hold_overridden: false,
+                hold_heard_secs: None,
+                hold_locked: false,
                 sole_files: 0,
             })
             .collect()
@@ -1015,6 +1027,10 @@ fn a_decided_row_carries_its_decision_date() {
         advisories: Vec::new(),
         rendered: Vec::new(),
         moot: None,
+        hold: None,
+        hold_overridden: false,
+        hold_heard_secs: None,
+        hold_locked: false,
         sole_files: 0,
     };
     let ts = 1_750_000_000;
