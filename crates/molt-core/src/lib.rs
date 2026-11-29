@@ -2475,6 +2475,9 @@ pub struct TransportState {
     /// phrase-only recovery). Sensitive like `vault_seed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet_view: Option<vault::SecretBytes>,
+    /// The purse address `WalletCreated` went out for (effect gate E-W2).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wallet_announced: String,
     /// Per peer: when its compaction hold last moved
     /// (`docs_archive/chain/log_compaction.md` F4b). Written only by the
     /// compaction round.

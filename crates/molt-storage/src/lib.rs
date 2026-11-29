@@ -3626,6 +3626,8 @@ enum WriterMsg {
     /// The engine's purse statuses and handed-over view key (wallet plan
     /// §7.8), its own message for the reason of `SaveAccepted`.
     SaveWalletSeat(WalletSeat),
+    /// The purse address `WalletCreated` went out for.
+    SaveWalletAnnounced(String),
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
@@ -3944,6 +3946,11 @@ impl StorageHandle {
         view: Option<molt_core::vault::SecretBytes>,
     ) {
         let _ = self.try_queue(WriterMsg::SaveWalletSeat(WalletSeat { status, view }), "wallet seat save");
+    }
+
+    /// Persist the purse address `WalletCreated` went out for, touching nothing else.
+    pub fn save_wallet_announced(&self, address: String) {
+        let _ = self.try_queue(WriterMsg::SaveWalletAnnounced(address), "wallet announced save");
     }
 
     /// Persist the vault receipts into `transport.state`, touching nothing
@@ -4530,6 +4537,17 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.wallet_view = seat.view;
                             if let Err(e) = ws.write_transport_state(&ts) {
                                 fail(&failed_flag, "wallet seat write", &e);
+                            }
+                        }
+                    }
+                    Ok(WriterMsg::SaveWalletAnnounced(address)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge wallet announced save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            ts.wallet_announced = address;
+                            if let Err(e) = ws.write_transport_state(&ts) {
+                                fail(&failed_flag, "wallet announced write", &e);
                             }
                         }
                     }
@@ -6836,6 +6854,21 @@ mod tests {
         let ts = ws.read_transport_state();
         assert_eq!(ts.wallet_status, status);
         assert_eq!(ts.wallet_view, view);
+    }
+
+    #[test]
+    fn a_stale_transport_save_keeps_the_announced_purse() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_wallet_announced("4abc".to_string());
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_transport_state().wallet_announced, "4abc");
     }
 
     /// Vault S5: a re-derived seed rides the transport save; a later save

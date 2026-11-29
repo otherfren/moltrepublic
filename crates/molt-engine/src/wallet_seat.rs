@@ -109,6 +109,7 @@ impl State {
     /// Load what a reopen keeps.
     pub(crate) fn wallet_load_seat(&mut self, ts: &molt_core::TransportState) {
         self.purse.seat.statuses = ts.wallet_status.clone();
+        self.purse.run.announced.clone_from(&ts.wallet_announced);
         self.purse.seat.view = ts.wallet_view.as_ref().and_then(|v| <[u8; 32]>::try_from(v.0.as_slice()).ok()).map(Zeroizing::new);
     }
 

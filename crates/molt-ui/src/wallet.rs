@@ -154,6 +154,16 @@ pub(crate) fn qr_image(address: &str) -> slint::Image {
     slint::Image::from_rgb8(buf)
 }
 
+/// E-W2: the purse's block is not final yet, so no address. Rust-side:
+/// the run line carries it, no `Strings` slot.
+pub(crate) fn address_pending(lang: i32) -> &'static str {
+    if lang == 1 {
+        "Adresse ausstehend - wartet auf alle Mitglieder"
+    } else {
+        "Address pending - waits for all members"
+    }
+}
+
 fn phase_index(phase: WalletPhase) -> i32 {
     match phase {
         WalletPhase::Off => 0,
@@ -171,7 +181,8 @@ pub(crate) fn apply_wallet(ui: &AppWindow, lang: i32, ws: &str, view: Option<&Wa
     let empty = WalletView::default();
     let v = view.unwrap_or(&empty);
     let p = ui.global::<Purse>();
-    p.set_phase(phase_index(v.phase));
+    // a pending purse stays on the stage: the run line says why
+    p.set_phase(phase_index(if v.address_pending { WalletPhase::Init } else { v.phase }));
     p.set_founding(v.founding);
     p.set_can_watch(v.can_watch);
     p.set_balance(xmr(lang, v.balance).into());
@@ -243,19 +254,21 @@ fn apply_run(ui: &AppWindow, lang: i32, ws: &str, v: &WalletView) {
         p.set_panel_dismissed(false);
     }
     let (was_active, was_aborted, was_asking) = (p.get_run_active(), p.get_run_aborted(), p.get_needs_consent());
-    let run = v.run.as_ref().filter(|_| v.phase != WalletPhase::Ready);
+    let ready = v.phase == WalletPhase::Ready && !v.address_pending;
+    let run = v.run.as_ref().filter(|_| !ready);
     let can_start = run.is_none() && v.can_start;
     let line = match run {
+        _ if v.address_pending => StageLine { text: address_pending(lang).to_string(), progress: 0.95, ..StageLine::default() },
         Some(r) => stage_line(lang, r),
         None if can_start => StageLine { text: Lexicon::of(lang).wl_not_running.to_string(), ..StageLine::default() },
         None => StageLine { text: Lexicon::of(lang).wl_waiting.to_string(), ..StageLine::default() },
     };
-    let active = run.is_some_and(|r| r.stage != RunStage::Done);
+    let active = v.address_pending || run.is_some_and(|r| r.stage != RunStage::Done);
     let asking = run.is_some_and(|r| r.needs_consent);
     if (active && !line.aborted && (!was_active || was_aborted)) || (asking && !was_asking) {
         p.set_panel_dismissed(false);
     }
-    p.set_run_finished(v.phase == WalletPhase::Ready && (was_active || p.get_run_finished()));
+    p.set_run_finished(ready && (was_active || p.get_run_finished()));
     p.set_run_active(active);
     p.set_run_line(line.text.into());
     p.set_run_missing(line.missing.into());

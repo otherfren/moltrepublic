@@ -15,7 +15,7 @@ use molt_net::monero_rpc::stub::{StubConfig, StubDaemon};
 use nostr_relay_builder::MockRelay;
 
 mod vault_support;
-use vault_support::{adopt_relay, engine, found_n_prepared, read_session, reveal_seed, wait_for, wallet, NAMES};
+use vault_support::{adopt_relay, beacon_often, engine, found_n_prepared, read_session, reveal_seed, wait_for, wallet, NAMES};
 
 const DEADLINE: u64 = 30;
 
@@ -120,8 +120,9 @@ async fn a_founding_with_wallet_runs_the_purse_stage() {
     let (all, _ds) = founded(&url, tmp.path(), &["memory", "wallet"], [true; 3]).await;
     let mut events = all[2].subscribe();
     let mut address = String::new();
+    beacon_often(&all);
     for w in &all {
-        let v = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready).await;
+        let v = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await;
         assert!(v.founding, "the wizard ends with the purse stage");
         assert!(v.can_watch);
         assert_eq!(stage(&v), Some(RunStage::Done));
@@ -279,8 +280,9 @@ async fn a_phrase_only_recovery_is_watch_only_and_gets_the_view_key() {
     let url = relay.url().await.to_string();
     let (mut all, _ds) = founded(&url, tmp.path(), &["memory", "wallet"], [true; 3]).await;
     let mut address = String::new();
+    beacon_often(&all);
     for w in &all {
-        address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready).await.address;
+        address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await.address;
     }
     for w in &all {
         wait_wallet(w, "every key part seen", |v| NAMES[..3].iter().all(|n| status_of(v, n) == ShareStatus::Held)).await;
@@ -321,8 +323,9 @@ async fn a_backup_restore_keeps_the_share() {
     let url = relay.url().await.to_string();
     let (all, _ds) = founded(&url, tmp.path(), &["memory", "wallet"], [true; 3]).await;
     let mut address = String::new();
+    beacon_often(&all);
     for w in &all {
-        address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready).await.address;
+        address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await.address;
     }
     let ws = read_session(&all[1]).await.active_workspace.clone();
     let blob = tmp.path().join("b.molt.enc");
@@ -348,7 +351,9 @@ async fn a_backup_restore_keeps_the_share() {
     assert_eq!(s.restore.run.outcome, 1, "{:?}", s.restore.run.log);
     fresh.execute(Command::RestoreFinish).await.expect("restore finish");
     let v = wait_wallet(&fresh, "the restored purse", |v| v.phase == WalletPhase::Ready).await;
-    assert_eq!(v.address, address);
+    // E-W2: no peer has reported the purse block to this device yet
+    assert!(v.address.is_empty() && v.address_pending, "pending until final");
+    assert!(!address.is_empty());
     assert_eq!(status_of(&v, "b"), ShareStatus::Held, "the backup keeps the key part");
     assert!(v.can_watch);
     assert!(!v.founding);
