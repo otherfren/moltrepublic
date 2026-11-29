@@ -841,13 +841,18 @@ trusted: every later restore of that seat reaches it as a merge.
   `a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_the_reopen`,
   `an_owed_welcome_ends_only_on_positive_evidence`,
   `an_owed_welcome_ends_when_its_own_commit_loses`,
-  `a_rekey_welcome_reaches_a_relay_only_the_restore_card_names`.
+  `an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again`,
+  `a_rekey_welcome_reaches_a_relay_only_the_restore_card_names`,
+  `a_rekey_welcome_reaches_a_device_listening_only_on_its_card_relay`.
 - **v0.1.3 note.** (a) Closed by the owed Welcome above. (b) A seat
   behind the group's key reports `mls_behind` (status, and the health
   line `behind the group's key - restore this seat`) once live frames
   stood unreadable past one resend round while its own frames went
-  unacked; a quiet seat never fires and still shows only as `N new
-  messages unreadable`. (d) A seat that decided a contest re-publishes the
+  unacked, and clears once the held frames open
+  (`mls_behind_needs_unacked_own_frames_as_well_as_held_ones`,
+  `mls_behind_clears_once_the_missed_commit_opens_the_held_frame`); a
+  quiet seat never fires and still shows only as `N new messages
+  unreadable`. (d) A seat that decided a contest re-publishes the
   winning commit once per session on its own relays (the winner echo,
   `a_winner_crosses_to_a_seat_only_a_bridging_seat_reaches`): a copy is a
   no-op wherever the winner merged, an older build handles it like a
@@ -860,8 +865,9 @@ trusted: every later restore of that seat reaches it as a merge.
   during the outage the others ignore K_C and C stays split. v0.1.1 had
   the same (its log re-offered the commit too). v0.1.3 keeps the re-offer;
   a shelf built for it was reverted (it touched states older builds wrote
-  and could not replay a re-key of an earlier day). The plan:
-  `docs/transport/pending_rekey_plan.md`.
+  and could not replay a re-key of an earlier day). The owed Welcome
+  leaves this race as it was: the digest decides (stage 2 of
+  `docs/transport/rekey_binding_plan.md` is not built).
 - Pins: `mls::tests::the_evicted_leaf_cannot_speak_after_the_rekey` and
   the exporter-ring test (an old-epoch frame is refused after the merge),
   `mls::tests::a_merged_rekey_stays_listed_until_taken`,

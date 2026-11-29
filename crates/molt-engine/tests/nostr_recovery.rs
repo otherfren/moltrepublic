@@ -1882,6 +1882,9 @@ struct ManualRejoiner {
 struct RunShape {
     /// The relays the request declares (default: the test relay).
     declared: Option<Vec<String>>,
+    /// The relays its inbox reads (default: the test relay); the request
+    /// still goes out on the test relay.
+    listen: Option<Vec<String>>,
     /// The run's start stamp.
     started: u64,
 }
@@ -1910,8 +1913,10 @@ impl ManualRejoiner {
             h.consent_anchor.as_ref(),
         );
         let dialer = molt_net::dial::Dialer::resolve("none", "local", 0).expect("direct dialer");
+        let listen = shape.listen.unwrap_or_else(|| vec![url.to_string()]);
+        let inbox_net = molt_net::ritual_net::RitualNet::new(dialer.clone(), listen, &anchor_sk).expect("transport");
         let net = molt_net::ritual_net::RitualNet::new(dialer, vec![url.to_string()], &anchor_sk).expect("transport");
-        let mut inbox = net.inbox().await.expect("inbox");
+        let mut inbox = inbox_net.inbox().await.expect("inbox");
         assert!(inbox.first_read(Duration::from_secs(10)).await.any(), "the inbox is readable");
         let attempt = molt_net::invite::recover_attempt_id(&kp_hex);
         let request = molt_net::invite::RitualMsg::Recover(molt_net::invite::RecoverRequest {
@@ -2121,6 +2126,27 @@ async fn an_older_rejoiner_still_gets_the_seal_first_order() {
         other => panic!("seal-first sends the Welcome, no anchor piece: {other:?}"),
     }
     assert_eq!(chain_len(&a).await, 2, "sealed before the Welcome, as before");
+}
+
+/// **Gap 9 keystone** (`rekey_binding_plan.md` 1.3): the device listens
+/// only on a card relay the coordinator confirmed but the group does not
+/// use; the Welcome reaches it there. (The card also names the group relay:
+/// a declaration sharing nothing with the others is refused, R5.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rekey_welcome_reaches_a_device_listening_only_on_its_card_relay() {
+    let group = MockRelay::run().await.expect("group relay");
+    let card = MockRelay::run().await.expect("card relay");
+    let (url, card_url) = (group.url().await.to_string(), card.url().await.to_string());
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    adopt_relay(&a, &card_url).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let link = mint_for_petra(&a).await;
+    let shape = RunShape { declared: Some(vec![card_url.clone(), url.clone()]), listen: Some(vec![card_url]), ..RunShape::default() };
+    let mut r = ManualRejoiner::start_as(&url, &link, &petra_phrase, false, shape).await;
+    r.join_welcome().await.expect("the device joins from the Welcome on its card relay");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key");
 }
 
 /// **B4: a new rejoiner against an older (seal-first) coordinator**
@@ -2362,7 +2388,7 @@ async fn a_retry_on_the_same_link_is_not_ended_by_an_earlier_runs_refusal() {
     drop(b);
     let link = mint_for_petra(&a).await;
     // run 1 declares a relay nobody else uses: refused, the ticket stays
-    let shape = RunShape { declared: Some(vec!["wss://nowhere.invalid".to_string()]), started: 1 };
+    let shape = RunShape { declared: Some(vec!["wss://nowhere.invalid".to_string()]), started: 1, ..RunShape::default() };
     let mut first = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, shape).await;
     match first.next("the refusal").await {
         molt_net::ritual_net::RitualDelivery::Msg(molt_net::invite::RitualMsg::RecoverRefused { reason, .. }, _) => {

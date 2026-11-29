@@ -2979,8 +2979,38 @@ fn an_owed_welcome_ends_only_on_positive_evidence() {
         }
         assert!(coord.recovery.rekey_welcomes.is_empty() && coord.recovery.rekey_deliveries.is_empty());
         assert!(owed_on_disk(&dir).is_empty(), "ended on disk");
+        // a reopen loads what is on disk: nothing goes out again
+        coord.recovery.rekey_welcomes = owed_on_disk(&dir);
+        coord.respawn_owed_welcomes();
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "re-sent after the restart");
         assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "no MLS state moved back");
     }
+}
+
+/// **Guard (i) at the open:** the reopen reads the chain. The same device's
+/// `Restored` block keeps the owed Welcome; a later one for another device
+/// ends it.
+#[test]
+fn an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    let height = u64::try_from(b.blocks.len()).expect("small chain");
+    coord.coordinator_rekey("dora", height);
+    let to = owed_on_disk(&dir).first().expect("owed").to.clone();
+    // its card re-based one height up
+    b.commit_applied(99, &["petra", "walter"]);
+    b.commit_restored("dora", &to, &["petra", "walter"]);
+    coord.chain.blocks.clone_from(&b.blocks);
+    coord.recovery.rekey_deliveries.clear();
+    coord.respawn_owed_welcomes();
+    assert_eq!(owed_on_disk(&dir).len(), 1, "its own device's block keeps it");
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sent");
+    b.commit_restored("dora", &"ee".repeat(32), &["petra", "walter"]);
+    coord.chain.blocks.clone_from(&b.blocks);
+    coord.respawn_owed_welcomes();
+    assert!(owed_on_disk(&dir).is_empty() && coord.recovery.rekey_deliveries.is_empty(), "another device's block ends it");
 }
 
 /// **Guard (ii):** the coordinator's own re-key loses a contest to a

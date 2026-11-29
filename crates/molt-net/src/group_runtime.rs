@@ -3408,6 +3408,61 @@ mod tests {
         }
     }
 
+    /// **`mls_behind` clears** once the commit it missed arrives: alice
+    /// re-keyed at N and speaks at N+1; bob, with an unacked own frame, holds
+    /// her frame and is behind until the commit opens it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn mls_behind_clears_once_the_missed_commit_opens_the_held_frame() {
+        let (alice, bob, commit) = alice_rekeys_cara();
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+        let alice_mls = MlsChannel::new(alice);
+        let commit_frame = alice_mls
+            .group_frame(&molt_core::EventEnvelope {
+                prev_seq: 0,
+                seq: 1,
+                ts: 1_751_000_000,
+                by: "alice".to_string(),
+                body: molt_core::WorkspaceEvent::MlsCommit { commit: hex::encode(&commit), stamp: 0 },
+            })
+            .expect("commit frame");
+        let chat = alice_mls
+            .group_frame(&molt_core::EventEnvelope { by: "alice".to_string(), ..walter_event(2) })
+            .expect("chat frame");
+        let log = crate::MemLog::default();
+        log.push(molt_core::EventEnvelope { by: "bob".to_string(), ..walter_event(1) });
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health_tx, health_rx) = watch::channel(GroupHealth::default());
+        let handle = spawn_group(
+            chan(),
+            MlsChannel::new(bob),
+            GroupNetConfig::fast("bob".into(), vec!["alice".into()])
+                .with_resend(std::time::Duration::from_millis(300), std::time::Duration::from_secs(5)),
+            log,
+            crate::MemStateStore::default(),
+            NullSink,
+            wake_rx,
+            health_tx,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        chan().publish_frame(&chat.exporter, &chat.ciphertext).await.expect("publish alice's frame");
+        let wait = |want: bool, what: &'static str| {
+            let rx = health_rx.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+                while rx.borrow().mls_behind != want {
+                    assert!(tokio::time::Instant::now() < deadline, "{what}");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        };
+        wait(true, "bob never reported mls_behind").await;
+        chan().publish_frame(&commit_frame.exporter, &commit_frame.ciphertext).await.expect("publish the commit");
+        wait(false, "mls_behind stayed after the commit opened the held frame").await;
+        handle.shutdown().await;
+    }
+
     /// Bob's runtime meets one frame no epoch opens, then the commit whose
     /// retry proves it lost; `historic` publishes that frame before bob
     /// subscribes, stamped ten minutes back.
