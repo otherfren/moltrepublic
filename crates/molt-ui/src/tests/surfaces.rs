@@ -1276,6 +1276,11 @@ fn the_block_format_vote_reads_as_what_it_does() {
     assert_eq!(display_title(0, &serde_json::json!({ "op": "set_features", "value": " memory" })), "Features");
     assert_eq!(crate::labels::feature_name(0, "block-v2"), "One block per decision (v2)");
     assert_eq!(crate::labels::feature_name(1, "block-v2"), "Ein Block pro Entscheidung (v2)");
+    assert_eq!(crate::labels::feature_name(0, molt_core::chain::RANK_FEATURE), "Checkpoints and restores win ties");
+    assert_eq!(
+        crate::labels::feature_name(1, molt_core::chain::RANK_FEATURE),
+        "Checkpoints und Wiederherstellungen gewinnen Gleichstände"
+    );
 }
 
 /// The branch diagnostics: one line per fork, ours named, the tables
