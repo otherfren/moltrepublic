@@ -1257,7 +1257,7 @@ listing); with the probe forced on: `nostr_inbound_gap.rs`
 `a_lost_probe_ask_is_asked_again`,
 `two_seats_probing_one_sender_both_get_the_tail`), `nostr_open_probe.rs`.
 
-## 14. Which seat the tail waits for (v0.1.5)
+## 14. Which seat the tail waits for; the sender keepalive (v0.1.5)
 
 Field 2026-11-29: one seat's floor stood still for ~18 h over 80 re-offer
 rounds, and the give-up warning named every member, so the stuck one was
@@ -1274,3 +1274,17 @@ the_give_up_warning_names_only_the_seat_that_pins_the_floor,
 a_silent_seat_is_not_blamed_for_the_floor,
 seats_that_never_ack_are_never_named}`,
 `net::seat_report_tests::status_shows_each_seats_acked_floor_and_the_seat_that_pins_it`.
+
+**Sender keepalive (v0.1.5).** Once `KEEPALIVE_SPAN` (512, half the
+window) log positions passed since a seat's last own ackable envelope,
+the next record appends a head statement (the beacon's `ChainRequest`
+form, which every build accepts and applies without a serve to a level
+peer), so a receiver older than v0.1.4 - which holds anything above
+`frontier + 1024` even when chained - never sees two of its envelopes,
+or two around one lost one, wider apart than its window. A quiet log
+sends none, a stopped or locked-out seat none, and since a keepalive
+adds at most one position to another seat's log, n seats send at most
+n·E/(511-n) of them for E positions of other traffic. Pins:
+`net::keepalive_tests` (the gap, a quiet log, a stopped seat, three
+seats bounded and settling, and an older receiver's cap emulated by the
+`legacy_cap` seam).

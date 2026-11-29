@@ -1277,6 +1277,8 @@ mod recovery_tests;
 #[cfg(test)]
 mod restore_reset_tests;
 #[cfg(test)]
+mod keepalive_tests;
+#[cfg(test)]
 mod seat_report_tests;
 #[cfg(test)]
 mod seat_restored_tests;

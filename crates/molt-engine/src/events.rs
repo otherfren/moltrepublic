@@ -109,6 +109,21 @@ impl State {
         mls: Option<Vec<u8>>,
         welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
     ) -> bool {
+        let seq = env.seq;
+        let durable = self.append_recorded(env, mls, welcomes);
+        // an envelope made but not yet recorded must keep its place in the log
+        if seq.saturating_add(1) == self.next_seq {
+            self.keepalive_if_due();
+        }
+        durable
+    }
+
+    fn append_recorded(
+        &mut self,
+        env: EventEnvelope,
+        mls: Option<Vec<u8>>,
+        welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
+    ) -> bool {
         #[cfg(test)]
         match &env.body {
             WorkspaceEvent::Committed(b) => {

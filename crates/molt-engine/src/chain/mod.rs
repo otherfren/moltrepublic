@@ -181,6 +181,8 @@ pub(crate) use membership::{AnchorFirst, AttemptBook, NostrRekey, MINTED_TICKETS
 pub(crate) use membership::RECOVER_PART_MAX;
 pub(crate) use lock_wire::{LockMode, LockRuntime, LockSeams, CHAIN_LOCK_AVAILABLE, LOCK_CHAIN_UNSUPPORTED};
 pub(crate) use sync::{refusal_rule, PeerClaim};
+#[cfg(test)]
+pub(crate) use sync::KEEPALIVE_SPAN;
 #[cfg(feature = "measure")]
 pub(crate) use governance::RESIGNS;
 #[cfg(feature = "measure")]

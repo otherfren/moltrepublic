@@ -779,7 +779,11 @@ impl State {
         // frozen, the sender's tail re-offered forever).
         // `prev_seq == 0`: a pre-G7 sender or a chain start, unordered as
         // ever - and never proof.
-        let linked = envelope.prev_seq != 0 && !prev_missing;
+        #[cfg(test)]
+        let legacy = self.delivery.legacy_cap;
+        #[cfg(not(test))]
+        let legacy = false;
+        let linked = envelope.prev_seq != 0 && !prev_missing && !legacy;
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
         if wait {

@@ -1033,6 +1033,9 @@ pub(crate) struct DeliveryState {
     pub(crate) ratchet_held: u64,
     /// Test override of `HOLD_BYTES_MAX` (`None` = the constant).
     pub(crate) hold_bytes_cap: Option<usize>,
+    /// Test seam: the cap of a build older than v0.1.4 (no chain link).
+    #[cfg(test)]
+    pub(crate) legacy_cap: bool,
     /// Since when no stored replay is coming in (gap wants wait for it).
     pub(crate) replay_quiet_since: Option<u64>,
     /// `presence_now` of the last persisted accept-window save (debounce).
