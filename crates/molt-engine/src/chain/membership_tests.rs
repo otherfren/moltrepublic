@@ -4034,6 +4034,50 @@ fn owed_seat() -> crate::State {
     chain_signer("walter", &b, b.blocks.clone())
 }
 
+/// V1: two merges of one seat before any ratchet persist; a hard kill
+/// keeps neither proof on disk.
+#[test]
+fn two_merges_before_the_ratchet_persist_leave_no_proof_on_disk() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+    applied(&mut walter, "a1");
+    walter.snapshot_to_disk();
+    walter.rekey_reset("dora");
+    walter.rekey_reset("dora");
+    assert!(proven(&walter, "a1"), "proven in memory");
+    let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
+    assert!(!proven(&back, "a1"), "not on disk ahead of its ratchet");
+    assert!(unfinished(&back, "dora"));
+}
+
+/// V2: R1 is owed here; the re-key that merges while R2's card is open
+/// may be R2's, so it proves nothing for R1, nor once R2's block applies.
+#[test]
+fn a_rekey_merging_while_another_card_of_the_seat_is_open_proves_nothing() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    applied(&mut walter, "a1");
+    restore_card(&mut walter, &b, 8, &"a2".repeat(32), None);
+    walter.note_rekey_merged("dora");
+    assert!(!proven(&walter, "a1"));
+    applied(&mut walter, "a2");
+    assert!(!proven(&walter, "a1") && !proven(&walter, "a2"));
+}
+
+/// V2's cost: R1's own re-key merging while an unrelated card of the seat
+/// is open proves nothing either - held, the safe side.
+#[test]
+fn an_unrelated_open_card_withholds_the_proof_of_a_legit_rekey() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    applied(&mut walter, "a1");
+    restore_card(&mut walter, &b, 8, &"a9".repeat(32), None);
+    walter.note_rekey_merged("dora");
+    assert!(!proven(&walter, "a1"), "held");
+}
+
 fn applied(st: &mut crate::State, anchor: &str) {
     st.note_restored_block("dora", Some(anchor.repeat(32)));
 }

@@ -637,7 +637,8 @@ impl State {
             owed: &mut b.4,
             proofs: &mut b.5,
         };
-        for (step, _) in r.merge_steps.values().filter(|(_, durable)| !durable) {
+        // newest first: each step inverts onto what came after it
+        for (step, _) in r.merge_steps.values().flat_map(|s| s.iter().rev()).filter(|(_, durable)| !durable) {
             view.invert(step);
         }
         b
@@ -738,7 +739,7 @@ impl State {
                 .iter()
                 .map(|(m, o)| (m.clone(), o.count, o.anchors.iter().cloned().collect(), o.tainted))
                 .collect(),
-            merge_steps: self.recovery.merge_steps.values().filter(|(_, d)| *d).map(|(s, _)| s.clone()).collect(),
+            merge_steps: self.recovery.merge_steps.values().flatten().filter(|(_, d)| *d).map(|(s, _)| s.clone()).collect(),
         }
     }
 
@@ -889,7 +890,7 @@ impl State {
             self.recovery.owed.insert(m.clone(), crate::OwedRekeys { count: *count, anchors, tainted: *tainted });
         }
         for s in &dump.merge_steps {
-            self.recovery.merge_steps.insert(s.member.clone(), (s.clone(), true));
+            self.recovery.merge_steps.insert(s.member.clone(), vec![(s.clone(), true)]);
         }
         let flagged: Vec<String> = self.recovery.unfinished.iter().cloned().collect();
         for m in flagged {

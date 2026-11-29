@@ -1543,7 +1543,7 @@ pub(crate) struct RecoveryState {
     pub(crate) owed: std::collections::BTreeMap<String, OwedRekeys>,
     /// Seat -> what its last merged re-key changed, and whether the ratchet
     /// that merged it is queued to disk (C.10). Persisted once it is.
-    pub(crate) merge_steps: std::collections::BTreeMap<String, (molt_core::DumpedMergeStep, bool)>,
+    pub(crate) merge_steps: std::collections::BTreeMap<String, Vec<(molt_core::DumpedMergeStep, bool)>>,
     /// Gap 22: the Welcome time of the restore being materialized.
     pub(crate) welcomed_at: Option<u64>,
     /// Seat -> the anchor of the `Restored` block this coordinator could not

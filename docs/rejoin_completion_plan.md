@@ -349,9 +349,21 @@ withdrawn, and a block that consumed that token owed its re-key; what
 happened since stays. The seat is held while heard until the re-issued
 re-key merges. A merge reaches the disk only behind the ratchet that
 merged it (one ordered writer): until that ratchet is queued, the dump
-writes the seat with the merge inverted, so a hard kill reopens
-unproven and the re-delivered commit proves it again or loses its
-contest. Open: C.3's status flag for a card that then fails. Pinned: `tests/displaced_restore.rs` (the device online,
+writes the seat with every such merge inverted (a list per seat; the
+inverse steps commute), so a hard kill reopens unproven and the
+re-delivered commit proves it again or loses its contest. A merge while
+an open card of the seat names an anchor not owed here taints the seat:
+that re-key may be the card's. Open: C.3's status flag for a card that
+then fails. Residuals:
+- a later restore's re-key that merges before its block, on a survivor
+  that never registered that card, still settles an older owed restore;
+  closed properly only by binding the KeyPackage into the change (a
+  layout bump, a later version).
+- a crash between the ratchet write and the engine snapshot loses the
+  proof; it errs toward holding, and on the coordinator the returned
+  restore then seals only once the device goes quiet.
+- the loopback mesh persist paths (`net/delivery.rs` debounced persist,
+  `net/mod.rs` close) do not call `ratchet_queued()`: test transport only. Pinned: `tests/displaced_restore.rs` (the device online,
 offline, the coordinator restarted; `restore_unfinished` clear and a cut
 sealing afterwards), the unit tests in `chain/membership_tests.rs`, and
 `a_returned_restore_passes_the_lock_while_its_device_is_heard`. The
@@ -569,7 +581,7 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 |---|---|---|---|---|
 | 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1 built and reviewed (merge after fixes), fix round done, not merged |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; open with the owner: the activation height, the charter of new foundings |
-| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), sixth fix round done (F3 closed on C.1, the merge behind its ratchet), not merged; cause: the restore gate held the returned card while the restored device was heard |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), seventh fix round done (F3 closed on C.1, the merge behind its ratchet), not merged; cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | not started |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |

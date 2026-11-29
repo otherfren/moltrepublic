@@ -935,7 +935,7 @@ impl State {
     /// A block consumed a re-key token: if the seat's last merge minted it,
     /// its rewind owes that block's re-key.
     fn note_token_consumed(&mut self, member: &str, anchor: &str, minted: impl Fn(&molt_core::DumpedMergeStep) -> bool) {
-        if let Some((step, _)) = self.recovery.merge_steps.get_mut(member).filter(|(s, _)| minted(s)) {
+        if let Some((step, _)) = self.recovery.merge_steps.get_mut(member).and_then(|s| s.last_mut()).filter(|(s, _)| minted(s)) {
             step.consumed_by.push(anchor.to_string());
         }
     }
@@ -944,8 +944,13 @@ impl State {
     /// their steps may reach the disk now, behind it in the writer.
     pub(crate) fn ratchet_queued(&mut self) {
         let mut moved = false;
-        for (_, durable) in self.recovery.merge_steps.values_mut() {
-            moved |= !std::mem::replace(durable, true);
+        for steps in self.recovery.merge_steps.values_mut() {
+            for (_, durable) in steps.iter_mut() {
+                moved |= !std::mem::replace(durable, true);
+            }
+            // only the newest merge can still be rewound
+            let older = steps.len().saturating_sub(1);
+            steps.drain(..older);
         }
         if moved {
             self.snapshot_to_disk();
@@ -971,7 +976,7 @@ impl State {
     /// A contest rewound the merged re-key of `member`'s seat: that merge's
     /// step is undone, its proof withdrawn.
     pub(crate) fn note_rekey_rewound(&mut self, member: &str) {
-        let Some((step, _)) = self.recovery.merge_steps.remove(member) else {
+        let Some((step, _)) = self.recovery.merge_steps.get_mut(member).and_then(Vec::pop) else {
             tracing::debug!(%member, "rekey=rewound step=none");
             return;
         };
@@ -1003,6 +1008,12 @@ impl State {
                 _ => None,
             })
             .collect();
+        // V2: an open card owed nothing here may be what this re-key is for
+        if let Some(owed) = self.recovery.owed.get_mut(member) {
+            if open.iter().any(|a| !owed.anchors.contains(a)) {
+                owed.tainted = true;
+            }
+        }
         let flagged = self.recovery.unfinished.remove(member);
         // a merge that settles an owed re-key is no re-key ahead of its block
         let (settled, proven) = self.settle_owed_rekey(member);
@@ -1020,7 +1031,10 @@ impl State {
                 }
             }
         }
-        self.recovery.merge_steps.insert(member.to_string(), (step, false));
+        // a durable step is superseded; one not on disk yet must still invert
+        let steps = self.recovery.merge_steps.entry(member.to_string()).or_default();
+        steps.retain(|(_, durable)| !durable);
+        steps.push((step, false));
         if self.recovery.interrupted.remove(member).is_some()
             && self.session.notice == format!("{RECOVER_INTERRUPTED}{member}")
         {
