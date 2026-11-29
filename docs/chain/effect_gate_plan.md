@@ -180,7 +180,7 @@ G2 as built [VERIFIED in code: `vault/grant_tests.rs`]:
 | pre-gate open, base pending | the base's grants count as answered when it lands (`grant::on_base_adopted`); the set is written then, not at the open |
 | residual | ops are queued, not synced: a crash right after an answer re-sends the same share to the same reader once. A pre-gate, base-pending open that commits a new grant and restarts before the base lands re-sends the base's grants once |
 | dropped | the per-incarnation "displaced line means answered earlier" heuristic in `on_commit`: the persisted set replaces it |
-| OPEN | a seat that applies a block it did not seal reports its head only on the next beacon (300-360 s), so even with every seat online a read waits that long. Decided: the head report goes out debounced right after the head moves (a separate change); until it lands the all-online reads in `tests/vault_grant.rs`, and likely `vault_recovery.rs`, `vault_late_enable.rs` and `molt-mcp/tests/vault_tools.rs`, stay red. `the_reader_decrypts_with_one_seat_dead` now goes through the release |
+| end-to-end reads | with the prompt head report on master (`d1b6a6e9`) the all-online reads pass at their unchanged deadlines (`vault_grant.rs`, `vault_recovery.rs`, `vault_late_enable.rs`, `molt-mcp/tests/vault_tools.rs`); `the_reader_decrypts_with_one_seat_dead` goes through the release |
 
 G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 
