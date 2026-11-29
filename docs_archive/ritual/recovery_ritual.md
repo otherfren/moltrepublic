@@ -374,7 +374,9 @@ The group gets the complementary guarantees:
   mint, ingest, auto-approve or seal a `Restored` for a seat it heard
   within `SILENT_AFTER_SECS` (`seat still active`; "heard" = an
   MLS-authenticated frame of the seat's current leaf) or while it holds a
-  divergence or fork candidates (`chain diverged`). A link-less request is
+  divergence or fork candidates (`chain diverged`). A displaced restore's
+  returned card that this seat sealed before, with its re-key merged here,
+  is held only by `chain diverged` (C.10). A link-less request is
   answered `rejoin needs a link`; no node sends one. A still-running old
   device whose leaf a re-key removed reports `seat-evicted` and stops
   publishing (B2).

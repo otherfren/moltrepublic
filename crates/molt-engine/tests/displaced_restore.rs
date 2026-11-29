@@ -8,6 +8,8 @@
 //! seals a card ana signed at h, and the card's identity is the lower. On
 //! the heal the card takes h on ana, the restore returns as an open card
 //! with its consent, and it must seal again above h with no human acting.
+//! The chain carries no `height-rank` key: at one height the lower
+//! identity wins, so a card can displace a `Restored` block.
 
 mod common;
 
@@ -162,9 +164,31 @@ struct Shape {
     restart_coordinator: bool,
 }
 
-/// The field shape; returns whether the restore re-sealed above h on both
-/// survivors within `secs`.
-async fn displaced_restore(shape: Shape, secs: u64) -> bool {
+/// Whether a survivor's seat-sync row flags cai unfinished.
+async fn cai_unfinished(w: &WalletHandle) -> bool {
+    match w.execute(Command::Status).await.expect("status") {
+        Reply::Status(s) => s.seats.iter().any(|x| x.member == "cai" && x.restore_unfinished),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// A cut above `h` on `w`.
+async fn cut_above(w: &WalletHandle, h: u64) -> bool {
+    chain(w).await.iter().any(|b| b.kind == "checkpoint" && b.height > h)
+}
+
+/// [`displaced_restore`] until ana signed a card below the restore.
+async fn field_shape(shape: Shape, secs: u64) -> bool {
+    loop {
+        if let Some(resealed) = displaced_restore(shape, secs).await {
+            return resealed;
+        }
+    }
+}
+
+/// The field shape; whether the restore re-sealed above h on both
+/// survivors within `secs`. `None`: no card sorted below the restore.
+async fn displaced_restore(shape: Shape, secs: u64) -> Option<bool> {
     trace();
     let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
     let url = relay.url().await.to_string();
@@ -213,11 +237,7 @@ async fn displaced_restore(shape: Shape, secs: u64) -> bool {
     let prev = restored.prev.clone();
 
     // ben seals the card whose identity at h is lower than the restore's
-    let (card, payload) = cards
-        .iter()
-        .find(|(id, p)| card_identity(&rid, h, &prev, *id, p) < restored.hash)
-        .cloned()
-        .expect("a card below the restore");
+    let (card, payload) = cards.iter().find(|(id, p)| card_identity(&rid, h, &prev, *id, p) < restored.hash).cloned()?;
     let want = card_identity(&rid, h, &prev, card, &payload);
     // ana still holds ben's sealing line until silent: shorten the fallback
     b.__lock_timing(1, 0);
@@ -256,38 +276,41 @@ async fn displaced_restore(shape: Shape, secs: u64) -> bool {
         }
     })
     .await;
-    eprintln!(
-        "probe c10 online={} restart={} resealed={resealed} ana_top={} ben_top={}",
-        shape.device_online,
-        shape.restart_coordinator,
-        top(&a).await,
-        top(&b).await
-    );
-    if let Some(c2) = c2.as_ref() {
-        if resealed {
-            within("the device holds its restore", 120, || async { restore_above(c2, h).await }).await;
-        }
+    if let Some(c2) = c2.as_ref().filter(|_| resealed) {
+        within("the device holds its restore", 120, || async { restore_above(c2, h).await }).await;
+        within("no survivor flags cai unfinished", 60, || async { !cai_unfinished(&a).await && !cai_unfinished(&b).await }).await;
+        let head = top(&a).await;
+        within("every seat at the head", 120, || async { top_is(&b, head).await && top_is(c2, head).await }).await;
+        a.execute(Command::ProposeCheckpoint).await.expect("cut");
+        within("a cut seals after the re-seal", 180, || async {
+            cut_above(&a, h).await && cut_above(&b, h).await && cut_above(c2, h).await
+        })
+        .await;
     }
-    resealed
+    Some(resealed)
+}
+
+async fn top_is(w: &WalletHandle, height: u64) -> bool {
+    top(w).await == height
 }
 
 /// The field shape (§A3): the restored device is in the group and online.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_displaced_restore_reseals_while_its_device_is_online() {
-    let resealed = displaced_restore(Shape { device_online: true, restart_coordinator: false }, 240).await;
+    let resealed = field_shape(Shape { device_online: true, restart_coordinator: false }, 240).await;
     assert!(resealed, "the displaced restore never sealed again");
 }
 
 /// The device went quiet after its restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_displaced_restore_reseals_while_its_device_is_offline() {
-    let resealed = displaced_restore(Shape { device_online: false, restart_coordinator: false }, 240).await;
+    let resealed = field_shape(Shape { device_online: false, restart_coordinator: false }, 240).await;
     assert!(resealed, "the displaced restore never sealed again");
 }
 
 /// The coordinator restarted between the seal and the displacement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_displaced_restore_reseals_after_the_coordinator_restarted() {
-    let resealed = displaced_restore(Shape { device_online: true, restart_coordinator: true }, 240).await;
+    let resealed = field_shape(Shape { device_online: true, restart_coordinator: true }, 240).await;
     assert!(resealed, "the displaced restore never sealed again");
 }

@@ -3006,44 +3006,82 @@ fn a_displaced_consented_restore_re_seals_with_its_consent() {
     verify_chain(&petra.chain.blocks).expect("verifies");
 }
 
-/// A decision at height 1 sealed by walter and dora with a lower identity
-/// than `than`.
-fn lower_card(b: &Builder, than: &ChainBlock) -> ChainBlock {
+
+// C.10 runs on a chain without the `height-rank` key: at one height the
+// lower identity wins, so a card can displace a `Restored` block.
+
+/// A decision at height 1 sealed by `signers` with a lower identity than
+/// `than` (no `height-rank` key).
+fn lower_card_unranked(b: &Builder, than: &ChainBlock, signers: &[&str]) -> ChainBlock {
     (0..20u64)
         .map(|i| {
             let change = ChainChange::Applied { proposal_id: 900 + i, surface: Surface::Memory, payload: json!({ "op": "add_note", "id": i }) };
-            b.seal(1, change, &["walter", "dora"])
+            b.seal(1, change, signers)
         })
         .find(|c| block_hash(&b.republic_id, c) < block_hash(&b.republic_id, than))
         .expect("a lower contender")
 }
 
-/// C.10, the field shape (§A3): the restored device is in the group and
-/// heard when a card displaces its block on the coordinator. Its frames are
-/// the new device's (the re-key ran), so the gate that protects a live old
-/// device must not hold the re-seal.
-#[test]
-fn a_displaced_restore_re_seals_while_its_device_is_heard() {
-    use molt_core::WorkspaceEvent;
+/// Dora's frames reach `st` now.
+fn hear_dora(st: &mut crate::State) {
+    let now = st.presence_now();
+    st.note_frame_heard("dora", now);
+}
+
+/// Petra seals dora's consented restore at 1; `rekeyed`: its re-key merged
+/// here (else it failed or never ran).
+fn coordinator_sealed(rekeyed: bool) -> (Builder, crate::State, u64, ChainBlock) {
     let b = Builder::new(&["petra", "walter", "dora"], 2);
     let mut petra = chain_signer("petra", &b, b.blocks.clone());
     let consent = consent_for(&b, "dora", "");
-    petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
+    let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 1, "sealed at 1");
+    if rekeyed {
+        petra.rekey_reset("dora");
+    }
     let restored = petra.chain.blocks[1].clone();
-    let now = petra.presence_now();
-    petra.note_frame_heard("dora", now);
-    wire(&mut petra, "walter", 50, WorkspaceEvent::Committed(lower_card(&b, &restored)));
-    assert_eq!(petra.chain.head.as_ref().expect("head").height, 2, "re-sealed at the new height");
-    assert_eq!(petra.chain.blocks[2].change, restored.change);
+    (b, petra, id, restored)
 }
 
-/// C.10 on a seat that did not coordinate, through a deep re-base: walter
-/// sealed dora's restore and a later block; the other branch drops both.
-/// Petra's standing re-signature seals it again although dora is heard.
+/// C.10, the field shape (§A3): a card displaces the restore on the
+/// coordinator while the restored device is heard. Its frames are the new
+/// device's (the re-key merged here), so it seals again, and the seat is
+/// not flagged unfinished after the second apply.
 #[test]
-fn a_rebased_restore_re_seals_on_a_survivor_while_its_device_is_heard() {
+fn a_displaced_restore_re_seals_while_its_device_is_heard() {
+    use molt_core::WorkspaceEvent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (b, mut petra, _, restored) = coordinator_sealed(true);
+    hear_dora(&mut petra);
+    wire(&mut petra, "walter", 50, WorkspaceEvent::Committed(lower_card_unranked(&b, &restored, &["walter", "dora"])));
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 2, "re-sealed at the new height");
+    assert_eq!(petra.chain.blocks[2].change, restored.change);
+    assert!(!unfinished(&petra, "dora"), "its re-key merged before the return");
+}
+
+/// The re-key failed or never merged here: the seat heard may be the old
+/// device, so the returned restore stays held.
+#[test]
+fn a_displaced_restore_without_its_rekey_stays_held_while_the_seat_is_heard() {
+    use molt_core::WorkspaceEvent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (b, mut petra, id, restored) = coordinator_sealed(false);
+    hear_dora(&mut petra);
+    wire(&mut petra, "walter", 50, WorkspaceEvent::Committed(lower_card_unranked(&b, &restored, &["walter", "dora"])));
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 1, "held");
+    assert_eq!(petra.proposals[&id].state, molt_core::ProposalState::Proposed, "returned, not sealed");
+}
+
+/// Walter seals dora's restore at 1 and a later block; the other branch
+/// (no `height-rank` key) drops both. `rekeyed` as in [`coordinator_sealed`].
+fn survivor_rebased(rekeyed: bool) -> (Builder, crate::State, u64) {
     use molt_core::{ProposalState, WorkspaceEvent};
     let (b, mut walter, id) = sealed_restore();
+    if rekeyed {
+        walter.rekey_reset("dora");
+    }
     let restored = walter.chain.blocks[1].clone();
     let mut ours = b.clone();
     ours.push(restored.clone());
@@ -3052,21 +3090,116 @@ fn a_rebased_restore_re_seals_on_a_survivor_while_its_device_is_heard() {
         &["petra", "dora"],
     );
     wire(&mut walter, "petra", 40, WorkspaceEvent::Committed(later));
-    let now = walter.presence_now();
-    walter.note_frame_heard("dora", now);
-    wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(lower_contender(&b, &restored)));
+    hear_dora(&mut walter);
+    wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(lower_card_unranked(&b, &restored, &["petra", "dora"])));
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "re-based onto the other branch");
     assert_eq!(walter.proposals[&id].state, ProposalState::Proposed, "back to the vote");
     let change = walter.proposal_change(id).expect("change");
     let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
     walter.receive_approval(id, "petra", 2, &sig);
+    (b, walter, id)
+}
+
+/// C.10 on a seat that did not coordinate, through a deep re-base: petra's
+/// standing re-signature seals it again although dora is heard.
+#[test]
+fn a_rebased_restore_re_seals_on_a_survivor_while_its_device_is_heard() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (_, walter, id) = survivor_rebased(true);
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2");
-    assert_eq!(walter.proposals[&id].state, ProposalState::Applied);
+    assert_eq!(walter.proposals[&id].state, molt_core::ProposalState::Applied);
+    assert!(!unfinished(&walter, "dora"));
+}
+
+/// The same on a survivor that never merged the re-key: held.
+#[test]
+fn a_rebased_restore_stays_held_on_a_survivor_without_its_rekey() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (_, walter, _) = survivor_rebased(false);
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "held");
+}
+
+/// Petra holds dora's open restore (never sealed here) while dora is heard.
+fn held_open_restore() -> (crate::State, u64, ChainChange) {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    hear_dora(&mut petra);
+    let consent = consent_for(&b, "dora", "");
+    let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "held: the seat is live");
+    let change = petra.chain.proposal_changes[&id].clone();
+    (petra, id, change)
+}
+
+/// A restore that never sealed here still waits for a live seat.
+#[test]
+fn an_open_restore_still_waits_for_a_heard_seat() {
+    let (mut petra, _, _) = held_open_restore();
+    petra.drain_held_seals();
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 0);
+}
+
+/// The record names the card AND its change: another change under the
+/// same id lifts nothing.
+#[test]
+fn a_record_of_another_change_does_not_lift_the_hold() {
+    let (mut petra, id, change) = held_open_restore();
+    let ChainChange::Membership { op, member, identity_pk, relays, consent, .. } = change else {
+        panic!("membership");
+    };
+    let other = ChainChange::Membership { op, member, identity_pk, nostr_pk: Some("d9".repeat(32)), relays, consent };
+    petra.chain.sealed_restores.push_back((id, other));
+    petra.drain_held_seals();
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "still held");
+}
+
+/// A fork holds even a returned restore; once settled it seals.
+#[test]
+fn a_returned_restore_still_waits_for_a_fork() {
+    let (mut petra, id, change) = held_open_restore();
+    petra.chain.sealed_restores.push_back((id, change));
+    let fork = petra.chain.blocks[0].clone();
+    petra.chain.fork_candidates.insert(5, fork);
+    petra.drain_held_seals();
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "held on a fork");
+    petra.chain.fork_candidates.clear();
+    petra.drain_held_seals();
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 1, "sealed once settled");
+}
+
+/// A cut makes the restores below it final: their records go.
+#[test]
+fn a_cut_prunes_the_sealed_restores() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (b, mut walter, _) = sealed_restore();
+    assert_eq!(walter.chain.sealed_restores.len(), 1);
+    let hash = checkpoint_state_hash(&checkpoint_state(&walter.chain.blocks, 1).expect("state"));
+    walter.receive_checkpoint_proposal(40, 1, &hash, false);
+    let change = ChainChange::Checkpoint { upto: 1, state_hash: hash };
+    for peer in ["petra", "dora"] {
+        let sig = molt_storage::identity_sign(b.key(peer), &walter.signing_bytes_at(2, &change));
+        walter.receive_approval(40, peer, 2, &sig);
+    }
+    assert_eq!(walter.chain.blocks.len(), 1, "the cut sealed and pruned");
+    assert!(walter.chain.sealed_restores.is_empty(), "the record went with the cut");
+}
+
+/// Only `Restored` blocks are recorded.
+#[test]
+fn a_joined_block_is_not_recorded() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    let id = petra.propose_membership(MembershipOp::Joined, "erik", &"ee".repeat(32), None, Vec::new(), None);
+    let change = petra.chain.proposal_changes[&id].clone();
+    petra.settle_membership_records(&change);
+    assert!(petra.chain.sealed_restores.is_empty());
 }
 
 /// C.10 across a restart between the seal and the displacement: the
-/// reopened coordinator reopens the card the block sealed and seals it
-/// again, the device heard.
+/// record survives, the card returns and seals again, the device heard.
 #[test]
 fn a_restore_displaced_after_a_restart_reopens_its_card_and_re_seals() {
     use molt_core::{ProposalState, WorkspaceEvent};
@@ -3076,20 +3209,20 @@ fn a_restore_displaced_after_a_restart_reopens_its_card_and_re_seals() {
     let (mut petra, _tmp, dir) = crate::tests::stored_chain_signer(&b, "petra", &["petra", "walter", "dora"]);
     let consent = consent_for(&b, "dora", "");
     let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
+    petra.rekey_reset("dora");
     let restored = petra.chain.blocks[1].clone();
-    let card = lower_card(&b, &restored);
+    let card = lower_card_unranked(&b, &restored, &["walter", "dora"]);
     b.push(restored.clone());
     let mut petra = crate::tests::reopen_chain_signer(petra, &dir, &b, "petra", true);
     assert_eq!(petra.chain.sealed_restores.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![id], "the record survives");
-    let now = petra.presence_now();
-    petra.note_frame_heard("dora", now);
+    hear_dora(&mut petra);
     wire(&mut petra, "walter", 50, WorkspaceEvent::Committed(card));
     assert_eq!(petra.chain.head.as_ref().expect("head").height, 2, "re-sealed at the new height");
     assert_eq!(petra.proposals[&id].state, ProposalState::Applied);
 }
 
-/// The same restart with the device quiet, hard-killed (the log alone):
-/// the card is found, not `card=unknown`, and seals again.
+/// Hard-killed, and the record lost (a store of an older build): the
+/// fallback finds the card, records it, and it seals again, the device heard.
 #[test]
 fn a_restore_displaced_after_a_hard_kill_returns_to_the_vote() {
     use molt_core::{ProposalState, WorkspaceEvent};
@@ -3099,10 +3232,13 @@ fn a_restore_displaced_after_a_hard_kill_returns_to_the_vote() {
     let (mut petra, _tmp, dir) = crate::tests::stored_chain_signer(&b, "petra", &["petra", "walter", "dora"]);
     let consent = consent_for(&b, "dora", "");
     let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
+    petra.rekey_reset("dora");
     let restored = petra.chain.blocks[1].clone();
-    let card = lower_card(&b, &restored);
+    let card = lower_card_unranked(&b, &restored, &["walter", "dora"]);
     b.push(restored.clone());
     let mut petra = crate::tests::reopen_chain_signer(petra, &dir, &b, "petra", false);
+    petra.chain.sealed_restores.clear();
+    hear_dora(&mut petra);
     wire(&mut petra, "walter", 50, WorkspaceEvent::Committed(card));
     assert_eq!(petra.chain.head.as_ref().expect("head").height, 2, "re-sealed at the new height");
     assert_eq!(petra.proposals[&id].state, ProposalState::Applied);
@@ -3117,11 +3253,10 @@ fn a_survivor_restarted_before_the_displacement_reopens_the_card() {
     let _guard = rt.enter();
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
-    let npk = "d1".repeat(32);
-    open_restore_vote(&mut walter, &b, 5, &npk);
+    open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
     seal_card(&mut walter, &b, 5);
     let restored = walter.chain.blocks[1].clone();
-    let card = lower_contender(&b, &restored);
+    let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
     b.push(restored.clone());
     let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
     wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card));
@@ -3132,54 +3267,30 @@ fn a_survivor_restarted_before_the_displacement_reopens_the_card() {
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2");
 }
 
-/// The record outlives a restart AFTER the return: the reopened survivor
-/// still seals the returned card although the device is heard.
+/// A restart AFTER the return, nobody re-serving the card: the reopened
+/// survivor still holds its change and seals it, the device heard.
 #[test]
 fn a_returned_restore_re_seals_after_a_restart_while_its_device_is_heard() {
     use molt_core::{ProposalState, WorkspaceEvent};
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    let _guard = rt.enter();
-    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
-    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
-    open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
-    seal_card(&mut walter, &b, 5);
-    let restored = walter.chain.blocks[1].clone();
-    let card = lower_contender(&b, &restored);
-    wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card.clone()));
-    assert_eq!(walter.proposals[&5].state, ProposalState::Proposed, "the card returns");
-    b.push(card);
-    let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
-    // the open card's change is runtime state: the proposer's re-serve
-    wire(
-        &mut walter,
-        "petra",
-        60,
-        WorkspaceEvent::MembershipProposed {
-            id: molt_core::ProposalId(5),
-            op: MembershipOp::Restored,
-            member: "dora".to_string(),
-            identity_pk: b.pk("dora"),
-            nostr_pk: Some("d1".repeat(32)),
-            relays: Vec::new(),
-            consent: None,
-        },
-    );
-    let now = walter.presence_now();
-    walter.note_frame_heard("dora", now);
-    let change = walter.proposal_change(5).expect("its change");
-    let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
-    walter.receive_approval(5, "petra", 2, &sig);
-    assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2");
-}
-
-/// A restore that never sealed here still waits for a live seat.
-#[test]
-fn an_open_restore_still_waits_for_a_heard_seat() {
-    let b = Builder::new(&["petra", "walter", "dora"], 2);
-    let mut petra = chain_signer("petra", &b, b.blocks.clone());
-    let now = petra.presence_now();
-    petra.note_frame_heard("dora", now);
-    let consent = consent_for(&b, "dora", "");
-    petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
-    assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "held: the seat is live");
+    for with_snapshot in [true, false] {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _guard = rt.enter();
+        let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+        let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+        open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
+        seal_card(&mut walter, &b, 5);
+        walter.rekey_reset("dora");
+        let restored = walter.chain.blocks[1].clone();
+        let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
+        wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card.clone()));
+        assert_eq!(walter.proposals[&5].state, ProposalState::Proposed, "the card returns");
+        b.push(card);
+        let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", with_snapshot);
+        hear_dora(&mut walter);
+        let change = walter.proposal_change(5).expect("its change survives");
+        let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
+        walter.receive_approval(5, "petra", 2, &sig);
+        assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2 (snapshot={with_snapshot})");
+        assert!(!unfinished(&walter, "dora"));
+    }
 }

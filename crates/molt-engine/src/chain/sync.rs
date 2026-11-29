@@ -1043,6 +1043,14 @@ impl State {
         if recorded.is_none() {
             self.chain.sealed_restores.push_back((id, displaced.change.clone()));
         }
+        // its re-key merged already: the re-seal must not flag the seat again
+        if !self.recovery.unfinished.contains(member) {
+            let anchor = match &displaced.change {
+                ChainChange::Membership { nostr_pk, .. } => nostr_pk.clone().unwrap_or_default(),
+                _ => String::new(),
+            };
+            self.recovery.rekey_ahead_for.insert((member.clone(), anchor), false);
+        }
         let me = self.member();
         self.chain.proposal_changes.insert(id, displaced.change.clone());
         if let Some(p) = self.proposals.get_mut(&id) {
@@ -1054,6 +1062,7 @@ impl State {
             }
         }
         tracing::info!(%member, id, height = displaced.height, "restore=displaced");
+        self.snapshot_to_disk();
     }
 
     fn return_displaced_card(&mut self, proposal_id: u64, displaced: &ChainBlock) {

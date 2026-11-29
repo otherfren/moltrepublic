@@ -456,7 +456,7 @@ impl State {
             // in its own view a seat is always "active": it stays a subject
             let alive = !strict
                 && *member != me
-                && self.restore_gate(member) == Some(super::membership::SEAT_STILL_ACTIVE);
+                && self.restore_gate_for(*id, change, member) == Some(super::membership::SEAT_STILL_ACTIVE);
             if !open || alive {
                 continue;
             }
@@ -1013,7 +1013,8 @@ impl State {
                 if let Err(why) = self.restore_consent_at(change, height) {
                     return Some(why.to_string());
                 }
-                if let Some(why) = self.restore_gate(member) {
+                // C.10: a card displaced before the lock may return under it
+                if let Some(why) = self.restore_gate_for(id, change, member) {
                     return Some(why.to_string());
                 }
             }

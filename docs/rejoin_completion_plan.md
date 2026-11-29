@@ -315,19 +315,26 @@ Tests:
 **C.10 A displaced restore is proposed again (Q11 and Q12, decided
 2026-11-28).** The re-key into the group keeps running before the
 `Restored` block is final. When a fork displaces that block:
-- the displaced `Restored` returns as an open card by the standing rule
-  for displaced cards (`return_displaced_card`), and the device is named
-  in `status` as waiting for it (C.3's flag);
-- the survivors' standing approvals apply, and the restored device, which
-  is in the group, signs its consent again at the new height;
+- the displaced `Restored` returns as an open card
+  (`return_displaced_restore`) with the block's change, consent included;
+  a consent binds neither height nor `prev`, a v2 one is re-judged at the
+  new height, so the device signs nothing again;
+- the survivors' standing approvals apply;
 - the sealer seals it like any m-1-plus-consent restore; no new link.
-Tests, red first, in the field's shape: a `Restored` block and an
-ordinary card at one height, the card takes the tip; the restore is then
-proposed again, consented and sealed within the usual bounds, the device
-is anchored again, and a cut can seal afterwards. Whatever kept the
-field's restore from being re-sealed (the consent's re-sign, a
-`restore_gate` refusal, a card that did not return) is found on the way
-and pinned by a red test.
+Cause of the field case (found 2026-11-28): `restore_gate` held the
+returned card with `seat still active`, counting the frames of the very
+device the restore had put in the group. Built: a seat that sealed this
+exact card (`sealed_restores`: id and change, persisted, pruned at a cut
+to the cards still open) and whose re-key merged here (the seat is not
+`restore_unfinished`) is held only by `chain diverged`; the same gate
+runs under Strict Order Mode. A restart re-registers the open card's
+change from that record. Only C.3's status flag for a card that then
+fails stays open. Pinned: `tests/displaced_restore.rs` (the device online,
+offline, the coordinator restarted; `restore_unfinished` clear and a cut
+sealing afterwards), the unit tests in `chain/membership_tests.rs`, and
+`a_returned_restore_passes_the_lock_while_its_device_is_heard`. The
+tests run without the `height-rank` key: with it a `Restored` outranks
+the card at one height.
 
 **C.8 The evidence exchange (decided 2026-11-27, after field feedback).**
 Seats exchange the evidence of a second branch themselves, without a
@@ -540,7 +547,7 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 |---|---|---|---|---|
 | 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1 built and reviewed (merge after fixes), fix round done, not merged |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; open with the owner: the activation height, the charter of new foundings |
-| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; cause found: the restore gate holds the returned card while the restored device is heard |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), fix round done, not merged; cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | not started |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |

@@ -1357,7 +1357,7 @@ impl State {
                         }
                         self.set_checkpoint_blob(Some(blob));
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
-                        // a restore below the cut is final; a returned one still waits
+                        // only a returned (open) card's record outlives a cut
                         let open: Vec<u64> = self
                             .chain
                             .sealed_restores
@@ -1406,7 +1406,8 @@ impl State {
             .map(|(id, _)| *id)
             .collect();
         let before = self.chain.sealed_restores.len();
-        for id in ids.iter().filter(|id| self.chain.proposal_changes.get(*id) == Some(sealed)) {
+        let restored = *op == MembershipOp::Restored;
+        for id in ids.iter().filter(|id| restored && self.chain.proposal_changes.get(*id) == Some(sealed)) {
             if !self.chain.sealed_restores.iter().any(|(i, c)| i == id && c == sealed) {
                 self.chain.sealed_restores.push_back((*id, sealed.clone()));
             }

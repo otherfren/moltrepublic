@@ -828,6 +828,12 @@ impl State {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
         }
         self.chain.sealed_restores.extend(dump.sealed_restores.iter().cloned());
+        // C.10: a returned card's change is re-served by nobody
+        for (id, change) in &dump.sealed_restores {
+            if self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed) {
+                self.chain.proposal_changes.insert(*id, change.clone());
+            }
+        }
         for (id, by, ts) in dump.parked_withdrawals.iter().take(crate::proposals::PARKED_DECLINE_IDS_MAX) {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }

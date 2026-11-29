@@ -601,15 +601,24 @@ impl State {
     }
 
     /// C.10: [`Self::restore_gate`] for card `id`. A restore whose block
-    /// sealed here and was displaced re-keyed already: the seat heard is
-    /// the device it restores, so only a fork holds it.
-    fn restore_gate_for(&self, id: u64, change: &ChainChange, member: &str) -> Option<&'static str> {
+    /// sealed here, was displaced, and whose re-key merged here: the seat
+    /// heard is the device it restores, so only a fork holds it.
+    pub(crate) fn restore_gate_for(&self, id: u64, change: &ChainChange, member: &str) -> Option<&'static str> {
         match self.restore_gate(member) {
-            Some(SEAT_STILL_ACTIVE) if self.chain.sealed_restores.iter().any(|(i, c)| *i == id && c == change) => {
+            Some(SEAT_STILL_ACTIVE)
+                if self.chain.sealed_restores.iter().any(|(i, c)| *i == id && c == change)
+                    && self.rekey_merged_for(member) =>
+            {
                 self.restore_unsettled(member)
             }
             why => why,
         }
+    }
+
+    /// The re-key of a `Restored` of `member` that applied here merged
+    /// here: every apply flags the seat until its merge clears it.
+    fn rekey_merged_for(&self, member: &str) -> bool {
+        !self.recovery.unfinished.contains(member)
     }
 
     /// B3, the sealer's hook: hold a `Restored` card while
