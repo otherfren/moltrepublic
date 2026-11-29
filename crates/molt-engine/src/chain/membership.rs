@@ -821,6 +821,15 @@ impl State {
                     let member = member.clone();
                     if let Some(p) = self.recovery.pending.remove(&member) {
                         tracing::info!(%member, "recovery set aside with its card");
+                        // a spent consent may be this returner's own sealed restore
+                        if matches!(why, "consent is v1" | "consent is stale") {
+                            let npub = match &p.card {
+                                ChainChange::Membership { nostr_pk: Some(npk), .. } => npk.clone(),
+                                _ => String::new(),
+                            };
+                            let attempt = molt_net::invite::recover_attempt_id(&p.key_package);
+                            self.refuse_recover_request(&member, &npub, format!("restore {why} - mint a new one"), &attempt);
+                        }
                         self.recovery.swept.insert(member, p);
                     }
                 }
@@ -1158,8 +1167,10 @@ impl State {
         // the rejoiner's consent, verified HERE over the exact change the
         // block will carry: present-but-invalid is fail-closed
         if consent.is_some() {
-            self.restore_consent_at(&change, self.next_chain_height())
-                .map_err(|why| format!("restore {why} for {member}"))?;
+            self.restore_consent_at(&change, self.next_chain_height()).map_err(|why| match why {
+                "consent is v1" => format!("restore {why} for {member} - mint a new one"),
+                _ => format!("restore {why} for {member}"),
+            })?;
         }
         // R5 — the re-join gate: a declaration that shares no relay with
         // some member would commit the very split R4 exists to detect. The

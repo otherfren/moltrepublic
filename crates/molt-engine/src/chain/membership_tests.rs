@@ -424,8 +424,8 @@ fn a_v1_consent_is_left_to_the_human_vote() {
     );
 }
 
-/// 2-of-3 on petra, walter, dora founded with the rank key; the cut at 2
-/// makes it active from 3.
+/// 2-of-3 on petra, walter, dora; the `set_features` vote at 2 enables
+/// the rank, so H = 3.
 fn ranked() -> Builder {
     let mut b = Builder::new_with_features(&ROSTER, 2, &[molt_core::chain::BLOCK_V2_FEATURE], false);
     b.commit_applied(1, &["petra", "walter"]);
@@ -470,6 +470,55 @@ fn a_branch_run_refuses_a_v1_consent_from_the_rank_height() {
     fork.blocks.truncate(2);
     fork.head_hash = block_id(&b.republic_id, &b.blocks[1], b.v2_from);
     walter.verify_run(&[v1_restore_block(&fork, 2)]).expect("below the enabling block");
+}
+
+/// Gap 18: a run that carries the enabling block itself refuses the v1
+/// consent after it.
+#[test]
+fn a_branch_run_with_its_own_enabling_block_refuses_a_v1_consent() {
+    let b = ranked();
+    let walter = genesis_seat("walter", &b, b.blocks[..2].to_vec());
+    assert_eq!(walter.rank_from(), None);
+    let err = walter
+        .verify_run(&[b.blocks[2].clone(), v1_restore_block(&b, 3)])
+        .expect_err("the run enables the rank");
+    assert!(err.contains("consent is v1"), "{err}");
+}
+
+/// Dora's v1 restore request on `coord`, proposed or refused.
+fn propose_v1(coord: &mut crate::State, b: &Builder) -> Result<u64, String> {
+    let rid = b.republic_id.clone();
+    let kp_hex = &kp_hex_for(b, "dora");
+    let proof = crate::make_seat_proof(b.key("dora"), "t", kp_hex, &rid, "", &[]);
+    let consent = consent_for(b, "dora", "");
+    coord.verify_and_propose_restore("dora", &b.pk("dora"), kp_hex, "t", &proof, "", &[], &consent, "")
+}
+
+/// Gap 18 review: a v1 link minted before H and used after it is refused
+/// with the remedy.
+#[test]
+fn a_v1_request_after_h_is_refused_with_the_remedy() {
+    let b = ranked();
+    let mut petra = genesis_seat("petra", &b, b.blocks.clone());
+    let err = propose_v1(&mut petra, &b).expect_err("above H");
+    assert_eq!(err, "restore consent is v1 for dora - mint a new one");
+}
+
+/// Gap 18 review: the coordinator whose v1 card is dropped at H refuses
+/// the returner, so its ritual ends with a reason.
+#[test]
+fn a_v1_card_dropped_at_h_refuses_the_returner() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = ranked();
+    let mut petra = genesis_seat("petra", &b, b.blocks[..2].to_vec());
+    propose_v1(&mut petra, &b).expect("below H it proposes");
+    assert!(petra.recovery.pending.contains_key("dora"));
+    let enabling = b.blocks[2].clone();
+    assert!(petra.append_committed_block(enabling.clone()));
+    petra.after_block_applied(&enabling);
+    assert!(!petra.recovery.pending.contains_key("dora"), "set aside with its card");
+    assert_eq!(petra.session.notice, "recover-refused:dora:restore consent is v1 - mint a new one");
 }
 
 /// Gap 18 (Q8): from the rank activation a v1 card never registers, so
@@ -788,6 +837,7 @@ fn a_foreign_card_neither_keeps_nor_consumes_the_coordinators_recovery() {
     coord.after_block_applied(&block);
     assert!(!coord.chain.proposal_changes.contains_key(&own), "the own card is swept");
     assert!(!coord.recovery.pending.contains_key("dora"), "its recovery goes with it");
+    assert_eq!(coord.session.notice, "recover-refused:dora:restore consent is stale - mint a new one");
     assert!(!coord.readmission_in_flight("dora"), "a foreign card keeps nothing in flight");
 
     let height = u64::try_from(b.blocks.len()).expect("height");

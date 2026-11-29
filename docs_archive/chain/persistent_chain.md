@@ -398,7 +398,11 @@ class first, then by the lower identity as before
   it cannot judge them differently. `set_features` occupies no last-write
   slot, so a blob keeps every enabling vote. A wiki export does not apply
   the rule: it need not ship the enabling block (no completeness), and a
-  `Restored` block moves no identity key nor any wiki payload.
+  `Restored` block moves no identity key nor any wiki payload. The
+  coupling rests on `own_caps` (`net/mirror.rs`): every list that carries
+  `molt-height-rank-v1` carries `molt-restore-consent-v2`, pinned by a
+  test. A future rank key does not carry the v1 cutoff along; it stays
+  tied to `height-rank`.
 - Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
   anchor cut (kept and our branch served; the sender stays marked as
   diverged), `try_reorg` at the fork height. A seat pruned at a cut whose

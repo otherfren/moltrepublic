@@ -39,6 +39,7 @@ pub(crate) fn rank_seed(blob: &molt_core::CheckpointState, anchor: Option<u64>) 
     if blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)) {
         return Some(1);
     }
+    debug_assert_ne!(anchor, Some(0), "a cut state beside a held genesis would rank from 0");
     anchor
 }
 

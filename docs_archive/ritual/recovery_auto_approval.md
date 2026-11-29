@@ -321,7 +321,12 @@ human card, like a consent-less restore. **v1 cutoff (gap 18, built
 enabling block (`persistent_chain.md` §7.4), a v1
 consent is no voice: the verifier rejects the block (`consent_v1`), no
 card registers, a registered one is dropped when H arrives, and the
-coordinator mints v2 whatever it heard announced. The enabling vote of
+coordinator mints v2 whatever it heard announced. A returner whose card
+is dropped (v1 at H, or a stale v2) is refused `restore consent is v1 -
+mint a new one` (or `is stale`); a v1 request after H gets `restore
+consent is v1 for <seat> - mint a new one`. A card dropped as spent
+refuses nothing: the spent anchor may be the returner's own sealed
+restore. The enabling vote of
 `height-rank` is signed only once every seat announced
 `molt-height-rank-v1`, whose builds all mint v2, so it is the chain
 record of "every seat announced v2" (Q8); a local announcement alone
