@@ -23,7 +23,7 @@ Seats A, B, C are invented. Field figures are counts from
 - **No new consensus.** No wire change and no signed-layout change. Old builds are unaffected (§6).
 - **The rule.** `F = max(anchor cut, min over every roster seat of the height it last showed on this seat's branch)`.
   - It uses evidence the engine already records (`peer_on_branch`, `sync.rs:1420-1426`).
-  - With every seat online, a block is typically final within one beacon round (~5-6 min).
+  - With every seat online, a block is typically final within seconds (an early head report; the beacon is the fallback).
   - While any seat is silent, nothing new becomes final.
 - **Six effects found, two of them destroy data today** and were not on the whitepaper's list:
   - **Mirror pieces.** Mirrored pieces are deleted within 5 s once a reorg drops the persist block that kept them (§1, E-M).
@@ -57,7 +57,7 @@ depth bound (whitepaper R1, R2; `sync.rs:672-822`) [VERIFIED in code].
 |---|---|---|---|---|---|
 | (a) below a cut | block height <= this seat's anchor cut | everything: a seat never reorgs below its cut; the cut covers a prefix every seat shared when it signed (n-of-n) | nothing | until the next cut: only the lowest seat proposes, after 32 blocks, with no card open (`checkpoint.rs:49-95`); the field ran 224 blocks without one [FROM SPEC] | waits 1 day / 1 week, and longer, because the lowest seat and "no card open" also gate it |
 | (b) k blocks deep | head - height >= k | a competitor that arrives before k more blocks seal locally | any later competitor: the tie-break has no depth bound. The field's longest fork stayed open 19.4 h and its rebase dropped 36 decisions [FROM SPEC], so k >= 40 for that case alone. A partition beats any k | k blocks: minutes when busy, days in a quiet republic | does not wait for the seat, and is exactly unsafe then: the absent seat is the one that may hold the competitor |
-| (c) every seat reports it | every roster seat other than me last showed, in a frame, a head at or above the block on this seat's branch (`peer_on_branch` `lib.rs:1423`, recorded from applied blocks `sync.rs:196`, duplicates `sync.rs:1086`, every fresh catch-up request and the ~300 s beacon `sync.rs:1452` via `net/ingest.rs:726`, beacon `sync.rs:483-488`) [VERIFIED in code] | every honest seat: an honest seat seals only at its own head+1, and the tie-break is a total order. A block that displaces h is a competitor at some g <= h; the sealer of the earliest one stood at g-1 when it sealed, so its counted report is at most g-1, or it has since shown only foreign samples, which cap its report (notes below) [INFERRED] | see the residuals below the table | about one beacon round (300-360 s) | waits 1 day / 1 week |
+| (c) every seat reports it | every roster seat other than me last showed, in a frame, a head at or above the block on this seat's branch (`peer_on_branch` `lib.rs:1423`, recorded from applied blocks `sync.rs:196`, duplicates `sync.rs:1086`, every fresh catch-up request and the ~300 s beacon `sync.rs:1452` via `net/ingest.rs:726`, beacon `sync.rs:483-488`) [VERIFIED in code] | every honest seat: an honest seat seals only at its own head+1, and the tie-break is a total order. A block that displaces h is a competitor at some g <= h; the sealer of the earliest one stood at g-1 when it sealed, so its counted report is at most g-1, or it has since shown only foreign samples, which cap its report (notes below) [INFERRED] | see the residuals below the table | seconds: a moved head is reported 2-5 s later; without that report one beacon round (300-360 s) | waits 1 day / 1 week |
 | (a) or (c) | `F = max(anchor, min over seats of their on-branch height)`, my own head counted | as (c), and (a) where reports are missing after a restart (reports are not persisted; the anchor is) | as (c) | as (c) | as (c) |
 
 **Recommendation: `F = max(a, c)` for every gated effect.** (b) is rejected:
@@ -86,7 +86,7 @@ Liveness cost of `max(a, c)`:
 
 | situation | gated effects |
 |---|---|
-| all seats online | final ~5-6 min after the block (beacon) |
+| all seats online | final within seconds of the block: a seat whose head moved reports it 2-5 s later (measured 1.8 s, `tests/finality_liveness.rs`); after a reopen, every level peer answers the open's request at once, or within 10 s if it answered another open just before (measured 0.2 s); the beacon stays the fallback |
 | one seat away 1 day | nothing new final for 1 day: the reader waits, path forgets and mirror drops wait (they hold disk; mirrors still start, so durability is unaffected), the purse address shows pending |
 | one seat away 1 week, or lost and not restored | the same for the whole absence; the only exits are the seat's return or the operator release (§3, decision OD3) |
 
@@ -135,7 +135,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
 | a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
 | an effect fired, then its block displaced | possible only in (c)'s residual (§2) or after an operator release; the existing audit lines stay (`vault_displaced`, `grant.rs:455-476`) |
-| restart between F moving and the effect | F is recomputed from the anchor at open (reports come back with the next frames); E-V's persisted set prevents a second answer |
+| restart between F moving and the effect | F is recomputed from the anchor at open; every level peer answers the open's catch-up request (its own form, asking from the top sample) with its head report, at once or within 10 s, never dropped, so F is back within seconds (measured 0.2 s, `tests/finality_liveness.rs`) and every report it holds is stamped after the open; E-V's persisted set prevents a second answer |
 
 ## 6. Compatibility
 
@@ -181,7 +181,7 @@ Red tests, written first (one keystone per effect):
 
 | # | decision | options | consequence | recommendation |
 |---|---|---|---|---|
-| OD1 | what "final" means | (a) below a cut; (b) k deep; (c) every seat reports; **max(a, c)** | (a) waits for days even with everyone online; (b) unsafe in a partition; max(a, c): ~5 min with everyone online, nothing while any seat is silent | **max(a, c)** |
+| OD1 | what "final" means | (a) below a cut; (b) k deep; (c) every seat reports; **max(a, c)** | (a) waits for days even with everyone online; (b) unsafe in a partition; max(a, c): seconds with everyone online (measured 1.8 s), nothing while any seat is silent | **max(a, c)** |
 | OD2 | gate the vault answer | (a) gate (commit, ask, flush); (b) answer at once (today) | (a) no disclosure while any seat is silent (a reader may wait a week); (b) a grant a fork later drops may already have reached its reader | **DECIDED: (a)**, capped: a grant still applied 24 h after its block applied is answered even if not final. The apply time is persisted per grant, so a restart does not restart the clock; a displaced grant never answers. OD3 is the earlier exit |
 | OD3 | an operator release | (a) `release_effects` per seat; (b) none | (a) a holder can unblock a reader while a seat is lost, at its own risk; (b) a lost seat blocks answers and deletes until it is restored | **DECIDED: (a)** |
 

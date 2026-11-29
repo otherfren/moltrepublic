@@ -670,6 +670,63 @@ pub async fn found_pair(
     (a, b)
 }
 
+/// A real republic of `names` (the first founds) at threshold `m`;
+/// returns the seats in order and every joiner's phrase.
+pub async fn found_seats(root: &Path, url: &str, names: &[&str], m: u8) -> (Vec<WalletHandle>, Vec<String>) {
+    let a = engine(&root.join(names[0]));
+    adopt_relay(&a, url).await;
+    a.execute(Command::CreateStart {
+        name: "Club".to_string(),
+        member: names[0].to_string(),
+        members: u8::try_from(names.len()).expect("few"),
+        threshold: m,
+        relays: Vec::new(),
+    })
+    .await
+    .expect("create start");
+    let s = wait_for(&a, "seat links", |s| {
+        s.create.seats.len() >= names.len() - 1
+            && s.create.seats.iter().all(|seat| molt_engine::FoundingInvite::parse(&seat.link).is_ok())
+    })
+    .await;
+    let links: Vec<String> = s.create.seats.iter().map(|seat| seat.link.clone()).collect();
+    let mut joiners = Vec::new();
+    for (name, link) in names[1..].iter().zip(links) {
+        let w = engine(&root.join(name));
+        adopt_relay(&w, url).await;
+        w.execute(Command::JoinStart { invite: link, member: (*name).to_string(), relays: Vec::new() })
+            .await
+            .expect("join start");
+        joiners.push(w);
+    }
+    let mut phrases = Vec::new();
+    for w in &joiners {
+        phrases.push(wait_for(w, "a phrase", |s| !s.join.seed.is_empty()).await.join.seed.clone());
+    }
+    wait_for(&a, "every join", |s| s.create.can_propose).await;
+    a.execute(Command::CreatePropose { name: "Club".to_string(), agenda: String::new(), features: vec!["memory".to_string()] })
+        .await
+        .expect("charter");
+    let seed = read_session(&a).await.create.seed.clone();
+    a.execute(Command::ConfirmSeedBackup { phrase: seed }).await.expect("founder backup");
+    for w in &joiners {
+        wait_for(w, "the charter", |s| s.join.awaiting_ratify).await;
+        w.execute(Command::JoinConfirmCharter).await.expect("ratify");
+        let seed = read_session(w).await.join.seed.clone();
+        w.execute(Command::ConfirmSeedBackup { phrase: seed }).await.expect("backup");
+    }
+    wait_for(&a, "the seal", |s| s.create.run.outcome == 1).await;
+    a.execute(Command::CreateFinish).await.expect("finish");
+    for w in &joiners {
+        wait_for(w, "the join seal", |s| s.join.run.outcome == 1 && !s.join.sealed_id.is_empty()).await;
+        w.execute(Command::JoinFinish).await.expect("join finish");
+        wait_for(w, "in", |s| s.screen == molt_core::Screen::Main && !s.workspaces.is_empty()).await;
+    }
+    let mut seats = vec![a];
+    seats.extend(joiners);
+    (seats, phrases)
+}
+
 /// What a member signs for `change` at `height` on `w`'s head: the
 /// `molt-chain-change-v3` bytes every founding of this build ratifies.
 #[allow(dead_code)]
