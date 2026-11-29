@@ -1,10 +1,11 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status: G1-G7 BUILT on master (2026-11-29; target v0.1.5). Open: the
-spec updates for the vault, files and wallet in `docs_archive`; the field
-run; the unstaged keystones (G1 restored incarnation, G4); the E-W2
-file-restore residual (§4); the post-review fix round (M1-M3, L1-L5).
-Owner decisions taken 2026-11-28: OD1 `max(a, c)`, OD2 the vault answer
+**Status: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
+fix round landed (`eaa3fe8b`); the shipped behaviour is specified in
+`docs_archive/chain/persistent_chain.md` §7.5 and the vault, files, chat
+retention and wallet specs. Open: the field
+run; the unstaged keystones (G1 restored incarnation, G4). The E-W2
+file-restore case (§4) is a declared residual. Owner decisions taken 2026-11-28: OD1 `max(a, c)`, OD2 the vault answer
 waits for final (at most 24 h), OD3 `release_effects`.**
 Describes master 654ab8f6. Background: `docs/chain/chain_whitepaper.md`
 §7 ("side effects") and §13.6 alternative D; the route discussion is in
@@ -189,7 +190,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI (built: `effects.rs`, the release per effect in §3) | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
 | G7 | keystones (below) (built, except: G1 restored incarnation, G4 - see G7 below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |
-| docs | vault, files, wallet specs; `persistent_chain.md` finality note | `docs_archive/...` | all | 3 |
+| docs | vault, files, wallet specs; `persistent_chain.md` finality note (built: `persistent_chain.md` §7.5, `vault_threshold_disclosure.md` §8, `delete_upload.md` D1, `mirroring.md` §3.3, `persistent_uploads.md` D2, `log_compaction.md` A.2, `chat_threads_lifecycle.md`, `wallet_treasury_design.md` §3.5/§6) | `docs_archive/...` | all | 3 |
 | field run | a copy of a real republic on a local relay: one seat stopped, then started | - | all | 3 |
 | **total** | | | | **~68** |
 

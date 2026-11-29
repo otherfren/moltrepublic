@@ -1,6 +1,8 @@
 # Pure engine state machines and a deterministic simulator
 
-**Status: PLAN, not started; follows v0.1.1.** Decision (user,
+**Status: PLAN, not started. Its order rules (§7) predate route 3
+(`docs/chain/merge_chain_design.md`, v0.1.5) and name work that has
+since moved on; re-plan the order before starting.** Decision (user,
 2026-11-22): speed up development and catch protocol bugs earlier by
 moving decision logic into pure, I/O-free, clock-free state machines
 that a deterministic multi-seat simulator drives, the way

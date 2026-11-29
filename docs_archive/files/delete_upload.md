@@ -65,9 +65,17 @@ republic pinned them, so "unpersist first" (the existing rule for
   - The chat read overlays `file.available = false` on the carrying
     message (`applied_values`, chat arm), so a chat bubble shows the file
     as unavailable on every frontend without touching the log.
-  - `after_block_applied` on a Files delete: the sharer forgets its share
-    path at once (`forget_share_path`); every mirror drops the job on the
-    next planning beat (the `gone` filter reads the fold).
+  - A delete stops serving at once (every serve door reads the current
+    fold). The irreversible parts wait for final evidence (effect gate,
+    v0.1.5, `docs_archive/chain/persistent_chain.md` §7.5): the sharer
+    forgets its share path (`forget_final_deletes`) and every mirror
+    drops the job (`mirror_job_gone`, `docs_archive/files/mirroring.md`
+    §3.3) only once the share reads deleted both in the current fold and
+    in the fold over the blocks at or below `F` (`files_state_final`):
+    in `after_files_applied` or on a later planning beat. A displaced
+    delete forgets nothing. A deleted share is not advertised as held.
+    While waiting, `status.effects_waiting` lists `file_forget` and
+    `mirror_drop`; `release_effects` fires them at once.
 - What stays: the user's own source file on the sharer's disk (never
   touched, as with every other path), downloaded copies in members'
   exchange folders (their files), and pieces already published to relays
