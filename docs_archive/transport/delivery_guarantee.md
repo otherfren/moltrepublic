@@ -1284,16 +1284,24 @@ seats_that_never_ack_are_never_named}`,
 `net::seat_report_tests::{status_shows_each_seats_acked_floor_and_the_seat_that_pins_it,
 send_ok_lifts_the_pin_send_failed_set}`.
 
-**Sender keepalive (v0.1.5).** Once `KEEPALIVE_SPAN` (512, half the
+**Sender keepalive (v0.1.5).** Once `KEEPALIVE_SPAN` (384, 3/8 of the
 window) log positions passed since a seat's last own ackable envelope,
-the next record appends a head statement (the beacon's `ChainRequest`
-form, which every build accepts and applies without a serve to a level
-peer), so a receiver older than v0.1.4 - which holds anything above
-`frontier + 1024` even when chained - never sees two of its envelopes,
-or two around one lost one, wider apart than its window. A quiet log
-sends none, a stopped or locked-out seat none, and since a keepalive
-adds at most one position to another seat's log, n seats send at most
-n·E/(511-n) of them for E positions of other traffic. Pins:
-`net::keepalive_tests` (the gap, a quiet log, a stopped seat, three
-seats bounded and settling, and an older receiver's cap emulated by the
-`legacy_cap` seam).
+the next record appends `ChainRequest { from_height: u64::MAX, known: []
+}`, so a receiver older than v0.1.4 - which holds anything above
+`frontier + 1024` even when chained - never sees two of its envelopes
+further apart than the window, not even around one lost keepalive plus
+the envelope in flight. Every build accepts and acks it; none serves:
+v0.1.0-v0.1.3 read it as beyond their head with no sample (no claim, no
+chain serve, no `serve_open_governance`), this build drops it right
+after the accept point (no serve, no head claim, no finality report).
+It therefore adds no position to any other seat's log, so keepalives
+never cascade and a seat that is behind (catching up) may send them too;
+a quiet log sends none, a stopped or locked-out seat none. A seat whose
+own last envelope was compacted away, or a restored device, starts with
+no own envelope known (`last_own_ackable` 0): no keepalive until its next
+own envelope - at the latest its 300 s beacon - and a restored device is
+first contact for its peers anyway. Pins: `net::keepalive_tests`
+(the span's margin is a compile-time assertion; the gap, a quiet log, a
+stopped seat, three seats bounded and settling under a worst-case echo,
+`a_keepalive_is_accepted_and_inert_at_a_peer_ahead_and_a_level_one`,
+and an older receiver's cap emulated by the `legacy_cap` seam).

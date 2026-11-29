@@ -7,6 +7,11 @@ use crate::chain::test_support::{chain_peer_3, Builder};
 use crate::chain::KEEPALIVE_SPAN;
 use molt_core::{ChatMessage, EventEnvelope, MessageId, WorkspaceEvent};
 
+fn keepalive_body() -> WorkspaceEvent {
+    WorkspaceEvent::ChainRequest { from_height: u64::MAX, known: Vec::new() }
+}
+
+
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
 }
@@ -40,8 +45,8 @@ fn walter() -> crate::State {
     st
 }
 
-/// Foreign positions pass and the seat sends nothing: a head statement
-/// goes out every `KEEPALIVE_SPAN` positions, never later.
+/// Foreign positions pass and the seat sends nothing: a keepalive goes
+/// out every `KEEPALIVE_SPAN` positions, never later.
 #[test]
 fn a_keepalive_goes_out_before_the_window_fills() {
     let rt = rt();
@@ -59,12 +64,7 @@ fn a_keepalive_goes_out_before_the_window_fills() {
         assert_eq!(k.by, "walter");
         assert_eq!(k.prev_seq, prev, "chained to the previous own envelope");
         assert!(k.seq - prev <= KEEPALIVE_SPAN, "gap {}", k.seq - prev);
-        assert!(
-            matches!(&k.body, WorkspaceEvent::ChainRequest { from_height, known }
-                if known.first().is_some_and(|t| *from_height == t.height + 2)),
-            "a head statement: {:?}",
-            k.body
-        );
+        assert_eq!(k.body, keepalive_body(), "the inert request");
         prev = k.seq;
     }
 }
@@ -192,4 +192,39 @@ fn an_older_receivers_cap_never_holds_the_next_envelope_after_a_flood() {
     }
     let window = petra.delivery.accepted.get("walter").expect("a window");
     assert!(window.is_accepted(last.seq), "the chat after the flood was held");
+}
+
+/// The keepalive is accepted and acked like any envelope and does nothing
+/// else: no serve from a peer ahead, none from a level peer, no head
+/// claim for the sender - so a seat that is behind may send it too.
+#[test]
+fn a_keepalive_is_accepted_and_inert_at_a_peer_ahead_and_a_level_one() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer_3("walter", &b);
+    let mut petra = chain_peer_3("petra", &b);
+    for id in 0..3 {
+        b.commit_applied(100 + id, &["petra", "dora"]);
+    }
+    let mut dora = chain_peer_3("dora", &b);
+    let own = chat(&mut walter, "walter", 1);
+    walter.record(own);
+    walter.chain.lock.outbox.clear();
+    for _ in 0..KEEPALIVE_SPAN {
+        foreign(&mut walter, "petra");
+    }
+    let sent = keepalives(&mut walter);
+    assert_eq!(sent.len(), 1);
+    let k = sent[0].clone();
+    for peer in [&mut dora, &mut petra] {
+        let (seq, served) = (peer.next_seq, peer.chain.lock.outbox.len());
+        peer.cmd_net_delivered("walter".to_string(), k.clone(), None).expect("delivered");
+        let window = peer.delivery.accepted.get("walter").expect("a window");
+        assert!(window.is_accepted(k.seq), "accepted, so acked");
+        assert_eq!((peer.next_seq, peer.chain.lock.outbox.len()), (seq, served), "nothing recorded or served");
+        assert!(!peer.chain.peer_heights.contains_key("walter"), "no head claim");
+        assert!(!peer.chain.governance_claim.contains_key("walter"), "no governance serve");
+        assert!(!peer.chain.request_seq.contains_key("walter"), "not a catch-up request");
+    }
 }

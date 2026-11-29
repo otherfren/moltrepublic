@@ -56,9 +56,10 @@ const HEAL_STUCK_SECS: u64 = 900;
 const CHAIN_BEACON_SECS: u64 = 300;
 
 /// Log positions after an own ackable envelope at which the next one is
-/// due: half the accepted window, so one lost envelope between two still
-/// leaves the gap inside an older receiver's cap.
-pub(crate) const KEEPALIVE_SPAN: u64 = molt_core::ACCEPT_WINDOW_BITS / 2;
+/// due: two gaps (one keepalive lost) plus the envelope in flight stay
+/// strictly inside an older receiver's `frontier + 1024`.
+pub(crate) const KEEPALIVE_SPAN: u64 = molt_core::ACCEPT_WINDOW_BITS * 3 / 8;
+const _: () = assert!(2 * KEEPALIVE_SPAN + 1 < molt_core::ACCEPT_WINDOW_BITS);
 
 /// A moved head is reported once it stood still this long, or at the
 /// latest this long after it first moved (a burst yields one report).
@@ -591,18 +592,22 @@ impl State {
     /// Delivery guarantee §14: an own ackable envelope before
     /// [`KEEPALIVE_SPAN`] log positions pass without one, so a receiver
     /// older than v0.1.4 (cap without the chain link) never holds this
-    /// seat's next envelope above its window. The envelope is a head
-    /// statement: every build applies it as a beacon.
+    /// seat's next envelope above its window. The envelope is a request
+    /// from `u64::MAX` without samples: beyond every head, so no build
+    /// serves or records anything for it.
     pub(crate) fn keepalive_if_due(&mut self) {
         let last = self.delivery.last_own_ackable;
         if last == 0 || self.next_seq.saturating_sub(last) < KEEPALIVE_SPAN {
             return;
         }
+        // seat_stopped: a seat restored elsewhere is not `cannot_reach_group`
         if self.seat_stopped() || self.cannot_reach_group() {
             return;
         }
-        tracing::debug!(last_own = last, next = self.next_seq, "keepalive=head_statement");
-        self.send_head_statement();
+        tracing::debug!(last_own = last, next = self.next_seq, "keepalive=sent");
+        let me = self.member();
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: u64::MAX, known: Vec::new() });
+        self.record(env);
     }
 
     /// An open's request (from its top sample) this seat had nothing to
