@@ -317,7 +317,7 @@ impl crate::State {
 mod tests {
     use super::*;
     use crate::chain::test_support::{chain_signer, genesis_seat, wire, Builder};
-    use molt_core::{ProposalId, Surface, WorkspaceEvent};
+    use molt_core::{ProposalId, ProposalState, Surface, WorkspaceEvent};
     use serde_json::json;
 
     fn add_vault() -> Value {
@@ -351,6 +351,39 @@ mod tests {
         // a card that got in anyway (an older build's pool) is never signed
         st.proposals.insert(6, card(add_vault(), by));
         refused_with(st.cmd_approve(ProposalId(6), None), want);
+        assert_eq!(moot(st, 6).as_deref(), Some("no_vault"), "the open card says why");
+    }
+
+    fn moot(st: &crate::State, id: u64) -> Option<String> {
+        st.view(id, &st.proposals[&id]).moot
+    }
+
+    /// Gap 13: the card is moot only while the vault cannot be added - an
+    /// older peer's applied mock enable makes it votable again.
+    #[test]
+    fn a_vault_enable_card_is_moot_only_where_no_vote_can_add_it() {
+        let mut b = Builder::new(&["petra", "walter"], 2);
+        let mut st = genesis_seat("petra", &b, b.blocks.clone());
+        st.proposals.insert(6, card(add_vault(), "walter"));
+        st.proposals.insert(8, card(json!({ "op": "set_features", "value": "memory" }), "walter"));
+        assert_eq!(moot(&st, 6).as_deref(), Some("no_vault"));
+        assert_eq!(moot(&st, 8), None, "a features vote without the vault");
+
+        b.commit_org(10, "set_features", "memory vault", &["petra", "walter"]);
+        st.adopt_chain(b.blocks.clone());
+        assert_eq!(moot(&st, 6), None, "the mock is effective: naming it adds nothing");
+
+        let open = Builder::new_with_features(&["a", "b", "c", "d"], 2, &["memory"], true);
+        let mut st = genesis_seat("a", &open, open.blocks.clone());
+        st.proposals.insert(6, card(add_vault(), "b"));
+        assert_eq!(moot(&st, 6), None, "a prepared republic within the bounds");
+
+        let b5 = Builder::new(&["petra", "walter"], 2);
+        let mut st = genesis_seat("petra", &b5, b5.blocks.clone());
+        let mut done = card(add_vault(), "walter");
+        done.state = ProposalState::Rejected;
+        st.proposals.insert(6, done);
+        assert_eq!(moot(&st, 6), None, "a decided card is never moot");
     }
 
     /// E4: a roster-v5 genesis has no keys, so no vote can add the vault.

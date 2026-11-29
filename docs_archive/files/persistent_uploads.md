@@ -201,7 +201,13 @@ a share another vote already pinned). It is computed locally on every
 read and closes nothing: the card ends only by a decline or a withdraw,
 like every vote. A moot vote blocks no new persist: the open-vote guard
 fires only where the share identity is live, which is where the open vote
-is approvable; a share put up again is a new message id anyway.
+is approvable; a share put up again is a new message id anyway. Since
+v0.1.5 (rejoin plan gap 13) the marker is not files-only: an open
+`set_features` card adding the vault to a republic that cannot hold one
+reads `no_vault` (the approve door's `needs a newer republic` or bounds
+refusal). Wiki, vault and wallet cards that can no longer take effect are
+superseded instead (`superseded`, a terminal state), so they are never
+moot; Organization LWW values and Quests carry no moot rule.
 
 ## Keystones (red first)
 

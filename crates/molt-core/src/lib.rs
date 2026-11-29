@@ -8145,9 +8145,10 @@ pub struct ProposalView {
     /// its value now (`kanban_review::render_acts`). Display only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rendered: Vec<String>,
-    /// An open files vote THIS seat can never approve, and why: `gone`,
-    /// `expired`, `deleted` or `persistent`. Reader-relative and display
-    /// only - nothing closes it but a decline or a withdraw.
+    /// An open card THIS seat can never approve, and why: a files vote's
+    /// `gone`, `expired`, `deleted` or `persistent`, a vault enable's
+    /// `no_vault`. Reader-relative and display only - nothing closes it
+    /// but a decline or a withdraw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moot: Option<String>,
     /// An open `restore_member` card: the persisted shares only its seat

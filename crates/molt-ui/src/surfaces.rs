@@ -2307,6 +2307,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
             Some("expired") => lex.pc_moot_expired,
             Some("deleted") => lex.pc_moot_deleted,
             Some("persistent") => lex.pc_moot_persistent,
+            Some("no_vault") => lex.pc_moot_no_vault,
             Some(other) => other,
             None => "",
         }

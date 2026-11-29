@@ -1408,6 +1408,22 @@ fn a_restore_card_renders_the_files_only_its_seat_holds() {
     assert_eq!((none.notes.as_str(), none.notes_bad), ("", false));
 }
 
+/// Gap 13: a features vote no seat here can sign reads like a moot files vote.
+#[test]
+fn a_moot_vault_enable_is_marked_with_its_reason() {
+    let view = molt_core::ProposalView {
+        surface: Surface::Organization,
+        payload: serde_json::json!({ "op": "set_features", "value": "memory vault" }),
+        moot: Some("no_vault".to_string()),
+        ..super::channels::view_of(4, "a", ProposalState::Proposed)
+    };
+    let row = proposal_row(0, &view);
+    assert!(row.moot);
+    assert_eq!((row.blocked.as_str(), row.blocked_tip.as_str()), ("moot here - decline or withdraw", "this republic cannot hold a vault"));
+    let de = proposal_row(1, &view);
+    assert_eq!(de.blocked_tip, "diese Republik kann keinen Vault haben");
+}
+
 /// "Who decides" names the republic's own rule.
 #[test]
 fn the_switch_names_the_republic_s_rule() {
