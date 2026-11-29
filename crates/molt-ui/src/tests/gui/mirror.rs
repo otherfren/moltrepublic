@@ -125,6 +125,26 @@ fn the_effects_line_clears_when_nothing_waits() {
     assert!(!ui.get_org_effects_releasable(), "the button goes");
 }
 
+/// 5c: the cut's waiting line follows the bundle both ways.
+#[test]
+fn the_cut_line_clears_when_no_cut_waits() {
+    i_slint_backend_testing::init_no_event_loop();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = founded(&rt, tmp.path());
+    let ui = AppWindow::new().expect("headless window");
+    let chat_ui: Arc<Mutex<ChatUiState>> = Arc::new(Mutex::new(ChatUiState::default()));
+    let mut b = rt.block_on(gather_surfaces(&w, &chat_ui)).expect("surfaces").1;
+    assert_eq!(b.org_stats.cut_line, "", "no cut is open on a fresh republic");
+    b.org_stats.cut_line = "Checkpoint waits for d (offline)".to_string();
+    apply_surfaces(&ui, &b);
+    assert_eq!(ui.get_org_cut_line(), "Checkpoint waits for d (offline)");
+    b.org_stats.cut_line = String::new();
+    apply_surfaces(&ui, &b);
+    assert_eq!(ui.get_org_cut_line(), "", "the line clears");
+}
+
 /// A new chat line lands IN the existing log model: same instance, one
 /// row more. The alternative (a fresh model) is what made one message
 /// cost the whole pane.

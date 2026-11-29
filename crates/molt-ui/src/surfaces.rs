@@ -285,6 +285,9 @@ pub(crate) struct OrgStats {
     pub(crate) effects_other_branch: Vec<String>,
     pub(crate) effects_releasable: bool,
     pub(crate) effects_line: String,
+    /// The seats the open cut waits for (`chain_sync.cut_wait`) and the line.
+    pub(crate) cut_wait: Vec<molt_core::CutWait>,
+    pub(crate) cut_line: String,
 }
 
 /// Whether a release would fire anything: a retention is never released,
@@ -313,6 +316,37 @@ pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String], other: &[S
         n if n == seats.len() => format!("{line} - {}", l.os_other_branch),
         _ => format!("{line} - {}: {}", l.os_other_branch, other.join(", ")),
     }
+}
+
+/// The open cut's waiting line: `Checkpoint waits for b (base loading),
+/// c (offline)`; "" for none. A seat without a reason is left out: every
+/// cut waits a round trip for its signatures.
+pub(crate) fn cut_line(lang: i32, me: &str, wait: &[molt_core::CutWait]) -> String {
+    let l = Lexicon::of(lang);
+    let seats: Vec<String> = wait
+        .iter()
+        .filter_map(|w| {
+            let why = match w.reason.as_str() {
+                "base loading" => l.os_cut_base_loading,
+                "offline" => l.os_cut_offline,
+                _ => return None,
+            };
+            let seat = if w.seat == me { l.os_cut_this_seat } else { w.seat.as_str() };
+            Some(format!("{seat} ({why})"))
+        })
+        .collect();
+    if seats.is_empty() {
+        return String::new();
+    }
+    l.os_cut_waits_for.replace("{c}", &seats.join(", "))
+}
+
+/// A persisted share one seat holds: `only on b`; "" otherwise.
+pub(crate) fn only_on_label(lang: i32, seat: &str) -> String {
+    if seat.is_empty() {
+        return String::new();
+    }
+    Lexicon::of(lang).ou_only_on.replace("{s}", seat)
 }
 
 /// One rendered row of the Organization → Status seat table.
@@ -601,6 +635,8 @@ pub(crate) struct UploadRowData {
     /// This seat's verified pieces and the series' piece count.
     pub(crate) mirror_held: i32,
     pub(crate) mirror_of: i32,
+    /// [`only_on_label`] ("" = none).
+    pub(crate) only_on: String,
     /// The status cell's two bars (< 0 = none) and its tooltip.
     pub(crate) dl_own: f32,
     pub(crate) dl_sharer: f32,
@@ -1275,6 +1311,8 @@ pub(crate) async fn gather_surfaces(
                 effects_other_branch: s.chain_sync.final_wait_diverged.clone(),
                 effects_releasable: effects_releasable(&s.effects_waiting, release_refused(s.evicted, &s.chain_sync)),
                 effects_line: String::new(),
+                cut_wait: s.chain_sync.cut_wait.clone(),
+                cut_line: String::new(),
             },
             (s.seats, s.persistent_files, s.inbound_held, s.behind),
         ),
@@ -1363,6 +1401,7 @@ pub(crate) async fn gather_surfaces(
                 mirrors: i32::try_from(u.mirrors).unwrap_or(i32::MAX),
                 mirror_held: i32::try_from(u.mirror_held).unwrap_or(i32::MAX),
                 mirror_of: i32::try_from(u.mirror_of).unwrap_or(i32::MAX),
+                only_on: only_on_label(lang, &u.only_on),
                 id: u.id.to_string(),
                 user: u.member,
                 date: file_date_label(u.ts),
@@ -1516,6 +1555,7 @@ pub(crate) async fn gather_surfaces(
         .unwrap_or_default();
     org_stats.effects_line =
         effects_line(lang, org_stats.effects, &org_stats.effects_wait, &org_stats.effects_other_branch);
+    org_stats.cut_line = cut_line(lang, &member, &org_stats.cut_wait);
     org_stats.builds_note = builds_note(
         lang,
         org_stats.builds_mixed,
@@ -2170,6 +2210,10 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         (crate::wallet::consent_notes(lang), false)
     } else if enables_block_v2(&p.payload) {
         (Lexicon::of(lang).os_bv2_card.to_string(), false)
+    } else if p.sole_files > 0 {
+        let template = if p.sole_files == 1 { lex.pc_sole_file } else { lex.pc_sole_files };
+        let seat = p.payload.get("member").and_then(serde_json::Value::as_str).unwrap_or_default();
+        (template.replace("{n}", &p.sole_files.to_string()).replace("{s}", seat), true)
     } else {
         kanban_notes(lang, p)
     };

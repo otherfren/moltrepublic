@@ -2108,6 +2108,7 @@ impl State {
                 .then(|| self.files_vote_moot(&p.payload))
                 .flatten()
                 .map(str::to_string),
+            sole_files: self.restore_sole_files(p),
         }
     }
 

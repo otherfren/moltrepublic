@@ -298,6 +298,9 @@ impl State {
             },
         );
         self.record(env);
+        if op == MembershipOp::Restored {
+            self.note_restore_card(id, member);
+        }
         if cosign {
             self.chain_sign_and_gossip_approval(id);
         }
@@ -348,6 +351,9 @@ impl State {
                 });
             }
             return;
+        }
+        if op == MembershipOp::Restored && !self.chain.proposal_changes.contains_key(&id) {
+            self.note_restore_card(id, member);
         }
         self.chain.proposal_changes.insert(id, change);
         // L2: signatures that OUTRAN this change become displayable now
