@@ -45,7 +45,7 @@ Rev 1's table, re-tested against the code and the review.
 | K7 | the old or stolen device keeps the key for life | `verify.rs:319-332` [VERIFIED in code]. Today it signs and seals positions as that seat; under routes 1/2 it signs and seals DCs. Equal power; N3 (it stops on its own seat's restore) is a prerequisite in every route | accepted; added to §4.5 |
 | K8 | "verify is hard-reject, all-or-nothing" and "signatures are position-bound" (CLAUDE.md) are overridden | route 1 breaks both; route 2 only the second; route 3 neither | accepted; route 1/2 need an ADR (QR2) |
 | K9 | untrusted catch-up loses its completeness proof | route 1: a server can serve a downward-closed sub-DAG, a state no seat had (review MEDIUM-3). Route 2 keeps the hash chain: a stale prefix is a real state | accepted for route 1 |
-| K10 | migration strands the republics that need it most | activation needs an n-of-n cut; a republic with a lost seat never activates (review MEDIUM-5) | accepted: legacy code stays until every republic has activated; nothing is deleted on a timer |
+| K10 | migration strands the republics that need it most | activation needs every seat's capability; a republic with a lost seat never activates (review MEDIUM-5) | accepted: legacy code stays until every republic has activated; nothing is deleted on a timer |
 | K11 | non-I-confluent kinds (purse, ids, anchors) need consensus to be stable (BEC Theorem 3.1) | routes 1/2 hold them by deterministic voiding, which is NOT the I-confluent merge Kleppmann proves things about; it is plain deterministic replay with undo | accepted; rev 1 over-cited the paper |
 
 **Fatal: none.** Route 1 is not unsound with the fixes, but its cost and
