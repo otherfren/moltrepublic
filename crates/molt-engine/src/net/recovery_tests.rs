@@ -297,66 +297,180 @@ impl std::io::Write for LogLines {
     }
 }
 
-/// The lines `f` logs at INFO and above.
-fn info_logs(f: impl FnOnce()) -> String {
+/// The lines `f` logs at DEBUG and above that name a refusal.
+fn refusal_lines(f: impl FnOnce()) -> Vec<String> {
     let captured = LogLines::default();
     let sink = captured.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(tracing::Level::DEBUG)
         .with_writer(move || sink.clone())
         .finish();
     tracing::subscriber::with_default(subscriber, f);
     let bytes = captured.0.lock().expect("lock").clone();
-    String::from_utf8(bytes).expect("utf8")
+    String::from_utf8(bytes).expect("utf8").lines().filter(|l| l.contains("recover_refused")).map(str::to_string).collect()
 }
 
-/// Delivery hardening (b): a run that proposed, and a run answered `link
-/// outdated`, stay silent when a relay replays them after a restart - a
-/// hard kill too. A new run of the same seat is still answered.
+/// A run id as `recover_attempt_id` makes it.
+fn run_id(i: u32) -> String {
+    molt_net::invite::recover_attempt_id(&format!("kp-{i}"))
+}
+
+/// A state whose recovery frames have a relay endpoint to go out on.
+fn with_recover_net(st: &mut crate::State) {
+    let url = "ws://127.0.0.1:9".to_string();
+    st.transport_kind = Some(molt_core::TransportKind::Nostr);
+    st.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![1u8; 32]),
+        relays: vec![url.clone()],
+        rotation_seed: [7u8; 32],
+    });
+    st.session.settings.relays = vec![molt_core::relay::RelayEntry { url, confirmed: true }];
+    st.clearnet_session = true;
+    assert!(st.recover_net().is_some(), "a recovery endpoint");
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
+}
+
+/// Delivery hardening (b): a run that proposed stays silent when a relay
+/// replays its Want/Ready after a restart, a hard kill too.
 #[test]
-fn an_answered_run_stays_silent_after_a_restart() {
+fn a_proposed_run_stays_silent_after_a_restart() {
+    let rt = runtime();
+    let _guard = rt.enter();
     let sender = "ab".repeat(32);
     for with_snapshot in [false, true] {
         let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
         let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
         walter.recovery.attempts.note_minted("t");
-        walter.note_spent_run("run-proposed");
-        walter.cmd_net_recover_ready("petra", "t", "run-answered", &sender, None).expect("ready");
-        assert_eq!(walter.recovery.unsolicited_cooldown.len(), 1, "answered before the restart");
+        walter.note_spent_run(&run_id(1));
         let mut back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", with_snapshot);
-        let logs = info_logs(|| {
-            for run in ["run-proposed", "run-answered"] {
-                back.cmd_net_recover_want("petra", "t", &[0], run, &sender, None).expect("want");
-                back.cmd_net_recover_ready("petra", "t", run, &sender, None).expect("ready");
-            }
+        with_recover_net(&mut back);
+        let lines = refusal_lines(|| {
+            back.cmd_net_recover_want("petra", "t", &[0], &run_id(1), &sender, None).expect("want");
+            back.cmd_net_recover_ready("petra", "t", &run_id(1), &sender, None).expect("ready");
         });
-        assert!(logs.is_empty(), "with_snapshot={with_snapshot}: {logs}");
+        assert!(lines.is_empty(), "with_snapshot={with_snapshot}: {lines:?}");
         assert!(back.recovery.unsolicited_cooldown.is_empty(), "with_snapshot={with_snapshot}: nothing sent");
-        let logs = info_logs(|| {
-            back.cmd_net_recover_ready("petra", "t", "run-new", &sender, None).expect("ready");
-        });
-        assert!(logs.contains("recover_refused"), "with_snapshot={with_snapshot}: {logs}");
-        assert!(
-            back.recovery.unsolicited_cooldown.keys().any(|(k, _)| k == "outdated:petra:run-new"),
-            "with_snapshot={with_snapshot}: a new run is answered"
-        );
     }
 }
 
-/// Delivery hardening (b): the answered runs kept across a restart are
-/// the newest `SPENT_ATTEMPTS`.
+/// Delivery hardening (b): a run refused `link outdated` before a restart
+/// is answered again (its answer may have been lost), once per window and
+/// at debug; a new run is answered at warn.
 #[test]
-fn the_answered_runs_kept_are_bounded() {
+fn a_refused_run_is_answered_again_quietly_after_a_restart() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let sender = "ab".repeat(32);
+    for with_snapshot in [false, true] {
+        let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
+        let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
+        with_recover_net(&mut walter);
+        walter.recovery.attempts.note_minted("t");
+        let lines = refusal_lines(|| {
+            walter.cmd_net_recover_ready("petra", "t", &run_id(2), &sender, None).expect("ready");
+        });
+        assert!(lines.len() == 1 && lines[0].contains("WARN"), "{lines:?}");
+        let mut back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", with_snapshot);
+        with_recover_net(&mut back);
+        let ready = |st: &mut crate::State, run: &str| {
+            refusal_lines(|| {
+                st.cmd_net_recover_ready("petra", "t", run, &sender, None).expect("ready");
+            })
+        };
+        let lines = ready(&mut back, &run_id(2));
+        assert!(lines.len() == 1 && lines[0].contains("DEBUG"), "with_snapshot={with_snapshot}: {lines:?}");
+        assert!(ready(&mut back, &run_id(2)).is_empty(), "with_snapshot={with_snapshot}: once per window");
+        for t in back.recovery.unsolicited_cooldown.values_mut() {
+            *t = t.saturating_sub(1_801);
+        }
+        let lines = ready(&mut back, &run_id(2));
+        assert!(lines.len() == 1 && lines[0].contains("DEBUG"), "with_snapshot={with_snapshot}: {lines:?}");
+        let lines = ready(&mut back, &run_id(3));
+        assert!(lines.len() == 1 && lines[0].contains("WARN"), "with_snapshot={with_snapshot}: {lines:?}");
+    }
+}
+
+/// Delivery hardening (b): with no relay endpoint nothing went out, so
+/// the run is not noted as answered.
+#[test]
+fn a_refusal_that_never_went_out_is_not_noted() {
+    let mut st = crate::tests::plain_state();
+    st.recovery.attempts.note_minted("t");
+    st.cmd_net_recover_ready("petra", "t", &run_id(4), &"ab".repeat(32), None).expect("ready");
+    assert!(!st.recovery.attempts.is_answered(&run_id(4)));
+}
+
+/// Delivery hardening (b): a stopped device refuses every request before
+/// any proof check, so it notes nothing.
+#[test]
+fn a_stopped_device_refuses_without_noting_the_run() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut st = crate::tests::plain_state();
+    with_recover_net(&mut st);
+    st.delivery.stop_held_at = 99;
+    assert!(st.seat_restored_elsewhere(), "stopped");
+    st.cmd_net_recover_requested(
+        "petra".to_string(),
+        String::new(),
+        "kp-anything".to_string(),
+        "t".to_string(),
+        String::new(),
+        String::new(),
+        Vec::new(),
+        String::new(),
+        String::new(),
+        "ab".repeat(32),
+        (true, 0, Vec::new()),
+        None,
+    )
+    .expect("request");
+    assert_eq!(st.recovery.unsolicited_cooldown.len(), 1, "refused");
+    assert!(st.recovery.attempts.answered.is_empty() && st.recovery.attempts.spent.is_empty(), "nothing noted");
+}
+
+/// Delivery hardening (b): a frame's claimed id is kept only in the
+/// shape `recover_attempt_id` makes.
+#[test]
+fn a_malformed_or_oversized_attempt_is_not_noted() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut st = crate::tests::plain_state();
+    with_recover_net(&mut st);
+    st.recovery.attempts.note_minted("t");
+    for bad in ["a".repeat(100_000), "AB".repeat(16), "zz".repeat(16), "ab".repeat(15)] {
+        st.cmd_net_recover_ready("petra", "t", &bad, &"ab".repeat(32), None).expect("ready");
+    }
+    assert_eq!(st.recovery.unsolicited_cooldown.len(), 4, "each answered");
+    assert!(st.recovery.attempts.answered.is_empty(), "none noted");
+}
+
+/// Delivery hardening (b): both rings keep the newest `SPENT_ATTEMPTS`,
+/// at runtime and when a larger dump is restored.
+#[test]
+fn the_kept_runs_are_bounded() {
     let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
     let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
     for i in 0..200 {
-        walter.note_spent_run(&format!("run-{i}"));
+        walter.note_spent_run(&run_id(i));
+        walter.recovery.attempts.note_answered(&run_id(1_000 + i));
     }
     let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
-    assert_eq!(back.recovery.attempts.spent.len(), crate::chain::SPENT_ATTEMPTS);
-    assert!(back.recovery.attempts.is_spent("run-199"), "the newest stays");
-    assert!(!back.recovery.attempts.is_spent("run-0"), "the oldest went");
+    let cap = crate::chain::SPENT_ATTEMPTS;
+    assert_eq!((back.recovery.attempts.spent.len(), back.recovery.attempts.answered.len()), (cap, cap));
+    assert!(back.recovery.attempts.is_spent(&run_id(199)), "the newest stays");
+    assert!(!back.recovery.attempts.is_spent(&run_id(0)), "the oldest went");
+    let mut dump = back.dump();
+    dump.spent_attempts = (0..200).map(run_id).collect();
+    dump.answered_attempts = (1_000..1_200).map(run_id).collect();
+    let mut st = crate::tests::plain_state();
+    st.restore_dump(dump);
+    assert_eq!((st.recovery.attempts.spent.len(), st.recovery.attempts.answered.len()), (cap, cap));
+    assert!(st.recovery.attempts.is_spent(&run_id(199)) && st.recovery.attempts.is_answered(&run_id(1_199)));
 }
 
 /// Delivery hardening (b): a snapshot written before the answered runs
@@ -368,12 +482,15 @@ fn a_snapshot_without_answered_runs_loads() {
         name: "Chess Club".to_string(),
         minted_tickets: vec!["print".to_string()],
         spent_attempts: vec!["run".to_string()],
+        answered_attempts: vec!["refused".to_string()],
         ..molt_core::EngineStateDump::default()
     };
     let mut json = serde_json::to_value(&dump).expect("json");
-    assert!(json.as_object_mut().expect("an object").remove("spent_attempts").is_some(), "written when non-empty");
+    for field in ["spent_attempts", "answered_attempts"] {
+        assert!(json.as_object_mut().expect("an object").remove(field).is_some(), "{field} written when non-empty");
+    }
     let older: molt_core::EngineStateDump = serde_json::from_value(json.clone()).expect("an older snapshot loads");
-    assert!(older.spent_attempts.is_empty());
+    assert!(older.spent_attempts.is_empty() && older.answered_attempts.is_empty());
     assert_eq!(older.minted_tickets, dump.minted_tickets);
     json.as_object_mut().expect("an object").insert("a_later_field".to_string(), serde_json::json!([1]));
     serde_json::from_value::<molt_core::EngineStateDump>(json).expect("an unknown field is ignored");

@@ -216,10 +216,12 @@ started earlier; it answers only a sender that proved the seat - a valid
 seat proof, or a Want/Ready for a ticket it minted (fingerprints of the
 last 64 ride the snapshot) - and keeps one answer per run and 30 min, at
 most 256. A new run on a link whose re-admission sealed hears `link
-outdated` naming it; the spending run's replay stays silent. The ids of
-the last 64 runs that proposed or were answered ride the snapshot too
-(v0.1.5), so a replay of one stays silent after a restart; a run with a
-new id is judged as before.
+outdated` naming it; the spending run's replay stays silent. Two rings
+of run ids ride the snapshot (v0.1.5, the last 64 each, only ids of the
+`recover_attempt_id` shape): runs that proposed stay silent after a
+restart too; runs only refused are answered again past the window (a
+refusal can be lost), logged at debug. A stopped device (N3) refuses
+without noting. A run with a new id is judged as before.
 
 **Withdrawal.** `recover_cancel` (or a new run) ends `R`'s task after one
 `RecoverFailed` carrying its attempt. `S` drops the open attempt, or -

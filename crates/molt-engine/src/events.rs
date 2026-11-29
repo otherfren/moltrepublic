@@ -702,6 +702,7 @@ impl State {
             },
             minted_tickets: self.recovery.attempts.minted.iter().cloned().collect(),
             spent_attempts: self.recovery.attempts.spent.iter().cloned().collect(),
+            answered_attempts: self.recovery.attempts.answered.iter().cloned().collect(),
             restore_unfinished: books.0.iter().cloned().collect(),
             rekey_ahead: books.1.iter().cloned().collect(),
             rekey_ahead_for: books.2.iter().map(|((m, a), h)| (m.clone(), a.clone(), *h)).collect(),
@@ -906,14 +907,9 @@ impl State {
             .rev()
             .cloned()
             .collect();
-        self.recovery.attempts.spent = dump
-            .spent_attempts
-            .iter()
-            .rev()
-            .take(crate::chain::SPENT_ATTEMPTS)
-            .rev()
-            .cloned()
-            .collect();
+        let newest = |ids: &[String]| ids.iter().rev().take(crate::chain::SPENT_ATTEMPTS).rev().cloned().collect();
+        self.recovery.attempts.spent = newest(&dump.spent_attempts);
+        self.recovery.attempts.answered = newest(&dump.answered_attempts);
         self.lock_restore_intents(&dump.intents);
         let me = self.member();
         for v in dump.votes {

@@ -2831,9 +2831,14 @@ async fn a_finished_run_replayed_after_a_restart_stays_silent() {
     first.send(first.ready()).await;
     eventually("the seal", 60, 2, || chain_len(&a)).await;
     first.join_welcome().await.expect("the run's Welcome");
-    // the coordinator hears the relay took it: no Welcome is owed any more
-    tokio::time::sleep(Duration::from_secs(2)).await;
     let id = read_session(&a).await.workspaces[0].id.clone();
+    // no Welcome is owed any more: an owed one would hold the refusal anyway
+    let a_dir = molt_storage::find_workspace_dir(&tmp.path().join("founder"), &id).expect("dir");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while molt_storage::peek_transport_state(&a_dir).is_some_and(|ts| !ts.rekey_welcomes.is_empty()) {
+        assert!(tokio::time::Instant::now() < deadline, "the delivered Welcome is still owed on disk");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     a.execute(Command::CloseWorkspace).await.expect("close");
     a.execute(Command::OpenWorkspace { id }).await.expect("reopen");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

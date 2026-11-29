@@ -3911,10 +3911,14 @@ pub struct EngineStateDump {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub minted_tickets: Vec<String>,
     /// Attempt ids (`recover_attempt_id`) of the restore runs this node
-    /// proposed or answered, newest last (bounded): a relay's replay of
-    /// one stays silent after a restart.
+    /// proposed, newest last (bounded): a relay's replay of one stays
+    /// silent after a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spent_attempts: Vec<String>,
+    /// Attempt ids of the restore runs this node only refused, newest
+    /// last (bounded): answered again after a restart, quietly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered_attempts: Vec<String>,
     /// `(seat, new anchor)` this node restored seal-first: it alone
     /// re-pushes that anchor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
