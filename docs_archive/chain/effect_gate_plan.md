@@ -1,6 +1,8 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
+**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the G1 test gap, the declared residuals) are carried in `docs/01_rejoin_v016.md`.**
+
+**Status before archiving: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
 fix round landed (`eaa3fe8b`); the shipped behaviour is specified in
 `docs_archive/chain/persistent_chain.md` §7.5 and the vault, files, chat
 retention and wallet specs; both late keystones (G1 restored incarnation,
@@ -8,9 +10,9 @@ G4) are staged. Open: the field run; one test gap (G1: no mutant pins that
 a kept `peer_on_branch_floor` blocks the new device's report). The E-W2
 file-restore case (§4) is a declared residual. Owner decisions taken 2026-11-28: OD1 `max(a, c)`, OD2 the vault answer
 waits for final (at most 24 h), OD3 `release_effects`.**
-Describes master 654ab8f6. Background: `docs/chain/chain_whitepaper.md`
+Describes master 654ab8f6. Background: `docs_archive/chain/chain_whitepaper.md`
 §7 ("side effects") and §13.6 alternative D; the route discussion is in
-`docs/chain/merge_chain_design.md`, which points here for D.
+`docs_archive/chain/merge_chain_design.md`, which points here for D.
 
 Tags:
 - **[VERIFIED in code]**: read on 654ab8f6; file:line in the tables and in §9.
@@ -18,7 +20,7 @@ Tags:
 - **[FROM SPEC]**: from a document.
 
 Seats A, B, C are invented. Field figures are counts from
-`docs/rejoin_completion_plan.md` §A3.
+`docs_archive/rejoin/rejoin_completion_plan.md` §A3.
 
 ## 0. Summary
 
@@ -142,7 +144,7 @@ purse; the file and purse cases stay visible only as their absent block.
 
 | effect | why it cannot wait | what protects it instead |
 |---|---|---|
-| E-K restore re-key, Welcome | in 2 of 3 one survivor restores; waiting for every seat's report means waiting for the lost seat, i.e. forever (decided Q12, `docs/rejoin_completion_plan.md` §F) | the existing gate: refused while the seat was heard in 120 s or a divergence is seen (`chain/membership.rs:572-597`); m-1 survivors can each override the first for themselves (gap 6, `docs_archive/ritual/recovery_auto_approval.md` §3a), so an overridden restore evicts a live device on a block that is not final, and C.10 re-seals one a fork displaced; MLS concurrent commits converge by lowest digest (`crates/molt-net/CLAUDE.md:26-32`); a displaced restore re-registers its change and consent (`sync.rs:985-1027`); still needed: C.3 (evict an unanchored device), N3 (the old device stops), C.10 (a displaced restore re-seals). Outside this plan |
+| E-K restore re-key, Welcome | in 2 of 3 one survivor restores; waiting for every seat's report means waiting for the lost seat, i.e. forever (decided Q12, `docs_archive/rejoin/rejoin_completion_plan.md` §F) | the existing gate: refused while the seat was heard in 120 s or a divergence is seen (`chain/membership.rs:572-597`); m-1 survivors can each override the first for themselves (gap 6, `docs_archive/ritual/recovery_auto_approval.md` §3a), so an overridden restore evicts a live device on a block that is not final, and C.10 re-seals one a fork displaced; MLS concurrent commits converge by lowest digest (`crates/molt-net/CLAUDE.md:26-32`); a displaced restore re-registers its change and consent (`sync.rs:985-1027`); still needed: C.3 (evict an unanchored device), N3 (the old device stops), C.10 (a displaced restore re-seals). Outside this plan |
 | E-W1 key ceremony | not irreversible in effect; waiting buys nothing | records kept until the purse is final (`wallet_run.rs:1187-1200`) |
 | E-A wakes | hints only | the agent acts through votes |
 

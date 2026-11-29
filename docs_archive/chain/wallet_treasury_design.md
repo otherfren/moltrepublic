@@ -10,7 +10,7 @@ Status: **SPEC of shipping Stage 1 behaviour (built 2026-10-10)** - found
 the purse, receive, watch; executed plan
 `docs_archive/chain/multi-sig-wallet-plan.md`. Stage 2 (spending, §8) stays
 gated on upstream and is unplanned; open items in
-`docs/reviews/known_debt.md`. Rev 3 (2026-10-06), decisions W1-W11 (§0) by
+`docs/10_known_debt.md`. Rev 3 (2026-10-06), decisions W1-W11 (§0) by
 the user; rev 1 and rev 2 are superseded, §13 lists what changed.
 
 ---

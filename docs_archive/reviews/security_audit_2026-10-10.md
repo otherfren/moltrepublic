@@ -3,7 +3,7 @@
 Status: EXECUTED - audit log, 2026-10-10. Fixes landed on master
 `3d79122c`..`5541059b` (2026-10-10/11, audit base `fdd8c48b`), the
 decided follow-ups 2026-10-11 at the end. What is
-still open is carried by `docs/reviews/known_debt.md`; nothing here is
+still open is carried by `docs/10_known_debt.md`; nothing here is
 open work on its own.
 
 ## Scope
@@ -140,7 +140,7 @@ Accepted residuals (no work planned):
 - **No idle cap on authenticated line sessions** (#11): the pre-auth
   timeout bounds only unauthenticated peers.
 
-Still open, in `docs/reviews/known_debt.md`: the v1 restore-consent
+Still open, in `docs/10_known_debt.md`: the v1 restore-consent
 residual and ASCII look-alike handles (#20).
 
 Final gate: every crate's tests and per-crate clippy, molt-ui on the

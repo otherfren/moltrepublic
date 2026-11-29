@@ -4,7 +4,7 @@ Status: **EXECUTED 2026-09-06.** Steps 1-6 are on master (step 1
 b37a3dbe + c56575f8, step 2 9e14fe0d, step 3 6fe781bf + fb4ec783, steps 4
 and 6 badcc389, step 5 2bb3b3da). What stays open is not engineering: the
 renderer measurement on the live nodes (§4 step 5), tracked in
-`docs/reviews/known_debt.md`.
+`docs/10_known_debt.md`.
 
 Reported live (2026-09-06, three `moltd` nodes on the "Second Wiki Test"
 republic, 125 pages / 9 folders / 293 KB): the wiki pane is sluggish

@@ -1,8 +1,10 @@
 # A durable pending re-key
 
-**Status: SUPERSEDED (2026-11-28).** This shelf lane was built on a side
+**Status (archived 2026-11-29): SUPERSEDED by `docs_archive/transport/rekey_binding_plan.md` stage 1.**
+
+**Status before archiving: SUPERSEDED (2026-11-28).** This shelf lane was built on a side
 branch, never merged, and given up by the owner; its
-successor is `docs/transport/rekey_binding_plan.md` stage 1 (on master,
+successor is `docs_archive/transport/rekey_binding_plan.md` stage 1 (on master,
 `f157c2b7`). Replaced the shelf built and reverted for v0.1.3 (review
 2026-11-24). Shipping behaviour stays v0.1.2's:
 `docs_archive/transport/delivery_guarantee.md` §11 - a logged own commit is

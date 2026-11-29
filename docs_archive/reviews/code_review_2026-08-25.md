@@ -1,7 +1,7 @@
 # Code review 2026-08-25 (security, correctness, style, refactoring)
 
 Status: ARCHIVED 2026-09-06 - what is still open from it is the eleven
-items `docs/reviews/known_debt.md` carries (C3, E3, R4, R9, M1, M2, T10,
+items `docs/10_known_debt.md` carries (C3, E3, R4, R9, M1, M2, T10,
 S1, F7, P8, P10 - design or product calls and residuals, each with its fix
 direction there); nothing here is open work on its own. Everything
 else landed on master: the CRITICAL/HIGH fixes the same night
@@ -15,7 +15,7 @@ independent read-only passes (one per area), each finding verified
 against the code before it was accepted, the CRITICAL/HIGH ones
 reproduced by a red test before the fix. Items already listed in
 `docs_archive/reviews/total_review.md` (L1-L15) or
-`docs/reviews/known_debt.md` are not repeated.
+`docs/10_known_debt.md` are not repeated.
 
 Severity: CRITICAL = threshold/authorization bypass · HIGH = a single
 insider or planted file breaks a security promise or availability · MEDIUM

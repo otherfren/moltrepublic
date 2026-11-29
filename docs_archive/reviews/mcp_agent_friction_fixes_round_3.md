@@ -251,7 +251,7 @@ compiled window carries no Slint element info, so EVERY `ElementHandle`
 test is live-preview-only (73 of them; a diagnostic in the normal
 profile read 0 descendants); these two had lost their gate (b37a3dbe
 slid it onto the neighbouring test). Gated, the rule is in CLAUDE.md,
-the way to test the generated window is in `known_debt.md`.
+the way to test the generated window is in `docs/10_known_debt.md`.
 
 G2 CLAUDE.md: `cargo build -p molt-app --features ui-testing` is a second
 window build; `cargo clippy` on molt-ui in the normal profile check-builds
@@ -305,4 +305,4 @@ clippy 0, compact user-facing text, report with numbers.
   build that folds the same way (Part A; a cut needs n-of-n, so the older
   seat holds it back rather than forking).
 - The compiled window is invisible to the testing backend's element
-  queries (`known_debt.md`, "The compiled window is invisible").
+  queries (`docs/10_known_debt.md`, "The compiled window is invisible").

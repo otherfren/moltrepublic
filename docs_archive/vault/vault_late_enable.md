@@ -116,7 +116,7 @@ scripts/vault_lab.py: `join --no-vault` (headless founder proposes
 `vault`); recipe in spec-adjacent doc and this plan.
 
 Docs: spec rev 5 (D11 rewritten, D14 extended, §3, §6, §12),
-`charter_features.md` amendment line, `known_debt.md` line, CLAUDE.md
+`charter_features.md` amendment line, `docs/10_known_debt.md` line, CLAUDE.md
 roster-v6 line.
 
 ## 3. Red tests (written first, each seen failing)

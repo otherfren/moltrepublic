@@ -1,6 +1,8 @@
 # Finishing the rejoin
 
-**Status: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
+**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below; every open item, with its gap id, moved to `docs/01_rejoin_v016.md`. Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
+
+**Status before archiving: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
 decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the chain route
 is decided (2026-11-28): route 3 including the effect gate, for v0.1.5
 (§D4). v0.1.5 as of 2026-11-29: G1-G7, C.1 stage 1, C.10, the rank rule
@@ -15,7 +17,7 @@ visible, and are counted in the field. Built on master: 5a, 5b, 5c
 (5d, 20; `cc9febf1`), the evidence exchange (§C.8; `d2fb9442`). Shipped
 in v0.1.4: the accepted window's cap deadlock (25) and the governance
 gossip flood (26). C.1: the shelf lane was given up; stage 1 of
-`docs/transport/rekey_binding_plan.md` is merged (`f157c2b7`). Built on
+`docs_archive/transport/rekey_binding_plan.md` is merged (`f157c2b7`). Built on
 side branches, not merged (§D2): the branch choice's capability gate,
 `amnesia_ack`, pause rule and keystones (step 7). Parked by recommendation after its review: the lag
 guard (§C.9). Questions Q11
@@ -52,7 +54,7 @@ Disturbances R2 must survive:
 | two seats restore at once | field: level; same coordinator 34 s, two coordinators 102 s (a 60 s fallback-sealer wait) (B.17) |
 | a cut before or after the restore | field (fresh): a cut sealed after a restore, the next auto-proposed; real history: two devices at 0 wiki documents after 10 min (B.5d) |
 | mixed versions (v0.1.3 peers) | per step below |
-| a second restore of the same seat | field: level 7.3 s; the coordinator-crash race of `docs/transport/pending_rekey_plan.md` §1 (B.4) NOT RUN |
+| a second restore of the same seat | field: level 7.3 s; the coordinator-crash race of `docs_archive/transport/pending_rekey_plan.md` §1 (B.4) NOT RUN |
 
 Not part of "done":
 - chat history (ephemeral by design, `docs_archive/ritual/recovery_ritual.md`);
@@ -169,7 +171,7 @@ Size in agent-hours. "Off/hint" means built but switched off, or only a hint.
 | 15 | seats on a dropped branch keep READING the group until restored: `stopped_when_abandoned` blocks governance and restore commands only [INFERRED: no ingest gate found] | `branch.rs:39-52` | abandoned banner (MCP) | degrades | - | with C.3: the choice's coordinator evicts after the rejoin, or on command | (in 3) | with Q2 |
 | 16 | catch-up from far below the head: one `Committed` envelope per block, no batching, 30 s serve debounce; the only figure is 367 blocks in about 1 s on a local relay | `sync.rs:886-921`; `net/ingest.rs:17`; `rejoin_divergence_findings.md` §6 | minutes over Tor [unmeasured] | degrades | - | measure first (Tor, 1,000 blocks); batch only if the publish rate dominates | 8 | no |
 | 17 | two seats restoring at once: no design, no test | - | level (field: 34 s / 102 s) | degrades (the 60 s fallback wait) | - | keystone; fix what it finds | 6 | no |
-| 18 | a v1 restore consent still counts (an m = 2 hostile `Restored`) | `docs/reviews/known_debt.md:45` | - | security | - | require v2 once every seat announced it (the cap exists). Built 2026-11-29 on the `height-rank` activation: its enabling vote needs every seat's `molt-height-rank-v1`, whose builds all mint v2, so H = e + 1 (the rank's own H, one fold `rank_seed`/`rank_after` for `State::rank_from`, the full and suffix walks and a branch run) is the chain record of the announcements; from H a v1 consent rejects the block (`consent_v1`), never registers, a registered card is dropped at H, the coordinator mints v2. Verification reads only the chain. Pinned by `verify_tests::{a_v1_consent_right_after_the_enabling_block_is_refused, a_founding_with_the_rank_refuses_a_v1_consent_at_once, full_and_suffix_walkers_refuse_the_same_v1_consent, a_v1_consent_below_the_rank_activation_still_counts}`, `membership_tests::{the_local_v1_cutoff_is_the_rank_height, a_branch_run_refuses_a_v1_consent_from_the_rank_height, a_v1_consent_is_refused_once_the_rank_is_active, a_v1_card_is_dropped_when_the_rank_turns_active, a_rank_chain_mints_a_v2_consent_without_announcements}`. Not applied by `verify_wiki_export`: a bundle need not ship the enabling block, and a `Restored` in it moves no identity key nor wiki payload (`persistent_chain.md` §7.4). A card dropped as v1 or stale refuses its returner (`restore consent is v1 - mint a new one`); a v1 request after H is refused `restore consent is v1 for <seat> - mint a new one`. Open: below H and on a chain without the key the residual stays (`known_debt.md`); a card dropped as spent still refuses nothing (the spent anchor may be the returner's own sealed restore; telling the two apart needs the sealed card's attempt) | 3 | yes (Q8) |
+| 18 | a v1 restore consent still counts (an m = 2 hostile `Restored`) | `docs/10_known_debt.md:45` | - | security | - | require v2 once every seat announced it (the cap exists). Built 2026-11-29 on the `height-rank` activation: its enabling vote needs every seat's `molt-height-rank-v1`, whose builds all mint v2, so H = e + 1 (the rank's own H, one fold `rank_seed`/`rank_after` for `State::rank_from`, the full and suffix walks and a branch run) is the chain record of the announcements; from H a v1 consent rejects the block (`consent_v1`), never registers, a registered card is dropped at H, the coordinator mints v2. Verification reads only the chain. Pinned by `verify_tests::{a_v1_consent_right_after_the_enabling_block_is_refused, a_founding_with_the_rank_refuses_a_v1_consent_at_once, full_and_suffix_walkers_refuse_the_same_v1_consent, a_v1_consent_below_the_rank_activation_still_counts}`, `membership_tests::{the_local_v1_cutoff_is_the_rank_height, a_branch_run_refuses_a_v1_consent_from_the_rank_height, a_v1_consent_is_refused_once_the_rank_is_active, a_v1_card_is_dropped_when_the_rank_turns_active, a_rank_chain_mints_a_v2_consent_without_announcements}`. Not applied by `verify_wiki_export`: a bundle need not ship the enabling block, and a `Restored` in it moves no identity key nor wiki payload (`persistent_chain.md` §7.4). A card dropped as v1 or stale refuses its returner (`restore consent is v1 - mint a new one`); a v1 request after H is refused `restore consent is v1 for <seat> - mint a new one`. Open: below H and on a chain without the key the residual stays (`docs/10_known_debt.md`); a card dropped as spent still refuses nothing (the spent anchor may be the returner's own sealed restore; telling the two apart needs the sealed card's attempt) | 3 | yes (Q8) |
 | 19 | the block-v2 wall: an OLD-build rejoiner after activation is not specified; the refusal rule is named `threshold` in `persistent_chain.md` §5.1 but `link` in `docs_archive/chain/block_identity_plan.md` | `persistent_chain.md:170-173` | an old binary refuses a v5 workspace | cosmetic | - | test + one doc line; fix the name. Built 2026-11-28: the code says `threshold` (H links, its signatures cover `prev`), both docs now do; `an_older_build_rejoiner_refuses_a_served_chain_after_the_activation` pins the refusal before anything is materialized; nothing open | 2 | no |
 | 20 | a clean close does not drain a withdrawal, a plain drop or `shutdown()` | `delivery_guarantee.md` §12 (:998-1004) | sent at the next start | cosmetic | - | built and merged 2026-11-28 (`cc9febf1`) | 0 | no |
 | 21 | the rejoiner dies after its request or after the anchor: the restore is still SEALED and the group RE-KEYED TO THE DEAD DEVICE (epoch +1); the restarted device has no workspace (the ritual is ephemeral, no disk write before the final seal); the same link is refused. The republic completes a restore nobody can use | field R5; `nostr_ritual.rs:1523-1525, 1639`; `net/recovery.rs:128-143` (attempt spent); `chain/membership.rs` auto-approval | survivors: a held stream for that seat (`from_start`); device: `link already used by an earlier attempt - mint a new one` | does not finish by itself (a new link: 6.6-8.3 s) | - | C.7 | 10 | yes, A + C (Q10) |
@@ -395,7 +397,7 @@ the card at one height.
 **C.8 The evidence exchange (decided 2026-11-27, after field feedback).**
 Seats exchange the evidence of a second branch themselves, without a
 passphrase; the seat table shows it per seat; adopting needs one
-confirmation. Design: `docs/chain/chain_rescue_plan.md` §5a. Built on a
+confirmation. Design: `docs_archive/chain/chain_rescue_plan.md` §5a. Built on a
 side branch on 2026-11-27 and merged 2026-11-28 (`d2fb9442`) after four
 review passes. Open with it: the per-seat column in Organization > Status
 > Seats and its confirmation control (step 7).
@@ -559,7 +561,7 @@ both change it.
 
 Released as tag `v0.1.4` on `d1e8e0ff`: the delivery fixes and the
 small gaps. Everything that depends on the chain's design waits for the
-user's decisions on `docs/chain/chain_whitepaper.md`.
+user's decisions on `docs_archive/chain/chain_whitepaper.md`.
 
 | in v0.1.4 | merge |
 |---|---|
@@ -601,24 +603,24 @@ side (one ballot holds the slot, the default leader takes it back).
 
 ## D4. v0.1.5: route 3 (owner decision 2026-11-28)
 
-The owner chose route 3 of `docs/chain/merge_chain_design.md` §4.4,
+The owner chose route 3 of `docs_archive/chain/merge_chain_design.md` §4.4,
 including D. Today's chain model stays; no invariant is overridden.
 Routes 1 and 2 and Strict Order Mode are not scheduled.
 
 | # | lane | source | after | state |
 |---|---|---|---|---|
-| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1-G7 MERGED (`9201e0c0`, `3ae2ecdf`, `15d5435c`, `dd97b269`, `93d97f6f`, `fdadc8ba`, `4c2569de`); the review fix round MERGED (`249bfe86`) |
+| 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs_archive/chain/effect_gate_plan.md` | - | G1-G7 MERGED (`9201e0c0`, `3ae2ecdf`, `15d5435c`, `dd97b269`, `93d97f6f`, `fdadc8ba`, `4c2569de`); the review fix round MERGED (`249bfe86`) |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | MERGED (`85f72523`); activation H = e + 1 (owner decision 2026-11-29); open with the owner: the charter of new foundings |
 | 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | MERGED (`03048f3d`); cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | MERGED (`f704a6fa`) |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | design draft on a side branch, awaiting owner decisions |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |
-| 7 | C.1 stage 1 with the winner echo; the prompt head report | `docs/transport/rekey_binding_plan.md` | - | MERGED (`f157c2b7`; head report `d1b6a6e9`) |
+| 7 | C.1 stage 1 with the winner echo; the prompt head report | `docs_archive/transport/rekey_binding_plan.md` | - | MERGED (`f157c2b7`; head report `d1b6a6e9`) |
 | 8 | release v0.1.5 | - | 1-7 | open |
 
-C.1 (decided 2026-11-28): stage 1 of `docs/transport/rekey_binding_plan.md`
+C.1 (decided 2026-11-28): stage 1 of `docs_archive/transport/rekey_binding_plan.md`
 only, with the winner echo (lane 7, merged); the shelf lane is given up
-(`docs/transport/pending_rekey_review_4.md`), stage 2 is not built. The branch choice stays
+(`docs_archive/transport/pending_rekey_review_4.md`), stage 2 is not built. The branch choice stays
 dark; 5f is closed by lane 2.
 
 ## E. Out of scope
@@ -628,9 +630,9 @@ dark; 5f is closed by lane 2.
 | fork prevention | REJECTED by the user on 2026-11-27 (the restore cost); the design rests in `docs_archive/chain/no_split_plan.md`. Forks below the threshold stay possible: this release heals them, makes them visible and counts them |
 | a restore attempt persisted on the device (gap 7's first fix, Q10's option B) | decided against: it breaks the ritual's ephemerality; the same link is the resume |
 | finality (rescue Q7) | not about coming back |
-| wiki search (`docs/BM25.md`), Robo-Scrum | after this release |
+| wiki search (`docs/07_wiki_search.md`), Robo-Scrum | after this release |
 | chat history, own upload bytes, mirrored pieces, wallet key part for a restored device | by design (§A) |
-| diagnostics on request (`docs/diagnostics_request_plan.md`) | design first |
+| diagnostics on request (`docs/08_diagnostics_request.md`) | design first |
 | draining a clean close (gap 20) | built and merged 2026-11-28 (`cc9febf1`) |
 
 ## F. Open questions

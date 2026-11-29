@@ -1,6 +1,8 @@
 # Review of the merge chain design
 
-**Status: REVIEW of 2026-11-28 against the untracked design draft; verdict: not sound as written, fixable with named changes.**
+**Status (archived 2026-11-29): ANALYSIS CONSUMED by rev 2 of `docs_archive/chain/merge_chain_design.md` (Appendix B there lists each finding's disposition).**
+
+**Status before archiving: REVIEW of 2026-11-28 against the untracked design draft; verdict: not sound as written, fixable with named changes.**
 
 Adversarial, read-only review of the merge chain design ("merge, do not
 rebase"). Tags: **[VERIFIED in code]** (read on master df312a19),

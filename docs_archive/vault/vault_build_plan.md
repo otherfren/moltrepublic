@@ -1203,7 +1203,7 @@ worktree and reruns its verification before merging.
   moved from `docs/vault/` to a new `docs_archive/vault/` directory),
   this plan (status: EXECUTED, moved beside it), every code comment
   citing `docs/vault/…` (`molt-core/src/lib.rs`, `surfaces.slint`, the
-  new vault code), `docs/reviews/known_debt.md` (Vault removed from the
+  new vault code), `docs/10_known_debt.md` (Vault removed from the
   "Story 14 remainder" mock list; V6 share refresh and anything deferred
   added).
 - **Steps:** run the gate list (section 4), a code review over the whole

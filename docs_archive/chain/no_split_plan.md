@@ -5,11 +5,11 @@ on master = tag v0.1.3). The user rejected the trade in §7 on 2026-11-27:
 in 2-of-3 a restore would need both other members online, two lost seats
 would mean refounding, an import could not vote until restored. Restores
 stay possible with one surviving seat and consent; the existing model is
-improved instead (`docs/rejoin_completion_plan.md`). Kept as the analysis
+improved instead (`docs_archive/rejoin/rejoin_completion_plan.md`). Kept as the analysis
 of how two blocks get sealed at one height today (§1.1) and of the design
 space (§3, §4); do not build from it. One piece is reused: the activation
 of §6 for the rule that a cut outranks a card at one height
-(`docs/rejoin_completion_plan.md` §C.4c).**
+(`docs_archive/rejoin/rejoin_completion_plan.md` §C.4c).**
 
 Threat model: honest seats on unmodified builds; crashes, restarts, device
 changes, imports; loss, delay, duplication, reordering and partitions of
@@ -48,7 +48,7 @@ gaps (`chain_divergence_plan.md` C6/C7) and seats away for days: forks at
 | mechanism | heals by itself | this plan | remains for |
 |---|---|---|---|
 | chain fork: two blocks at one height | yes, by the fork rule (`tie_break`, `try_reorg`), displacing applied decisions | prevented from the activation height H | heights below H; republics that never activate; modified builds (branch choice) |
-| lasting split: seats never converge (an unreadable branch, different cuts, relay gaps) | no | prevented where it starts as a fork (T1-T5); a cut can no longer differ | catch-up/relay defects: `docs/rejoin_completion_plan.md` O1/O2 |
+| lasting split: seats never converge (an unreadable branch, different cuts, relay gaps) | no | prevented where it starts as a fork (T1-T5); a cut can no longer differ | catch-up/relay defects: `docs_archive/rejoin/rejoin_completion_plan.md` O1/O2 |
 | MLS group split: branch-local restores re-key each other out (finding N1) | no | prevented: one `Restored` per height, and a restore needs a survivor quorum (§4.3), so a lone seat cannot restore | concurrent re-key commits, a lost Welcome, a stale leaf: the rejoin plan C.1-C.3 |
 
 ### 1.3 The goal as testable properties
@@ -306,7 +306,7 @@ blocks as evidence, reports `two decisions at height <h> - chain stopped`
 | new foundings | on by default, H = 1 (Q4); the wizard shows the restore cost in one row |
 | existing republics | H = c + 1, c = the first cut above the enabling block (issue #12's suggestion). A cut needs every seat, so every seat is on the enabling block's lineage when c seals |
 | the window between enable and cut | the old rule, plus one change to the fork rule for heights < H: a cut outranks every other block at its height. The cut is then final on every seat: a seat that sealed a card at c re-bases onto the cut instead of splitting from seats already pruned to it |
-| the cut-versus-card race | the same rule closes `docs/rejoin_completion_plan.md` gap 5f (a cut and a card sealed at one height); it outranks only with n distinct roster signatures on the cut. A fix without activation (reorg across the cut) was built and rejected: runtime-dependent rollback, a window open until the next n-of-n cut, R2 and wallet I16 broken (rejoin plan §C.4b, Q9) |
+| the cut-versus-card race | the same rule closes `docs_archive/rejoin/rejoin_completion_plan.md` gap 5f (a cut and a card sealed at one height); it outranks only with n distinct roster signatures on the cut. A fix without activation (reorg across the cut) was built and rejected: runtime-dependent rollback, a window open until the next n-of-n cut, R2 and wallet I16 broken (rejoin plan §C.4b, Q9) |
 | both rules at once | never: below H B6, from H the mode, H a function of a final block |
 | an older build | cannot be a seat at activation (the gate); the first record write raises the manifest version, so a downgrade refuses the workspace; a rejoiner without the capability gets no Welcome (A-F2 precedent); an old build that receives a v4 block refuses it and stops extending |
 | `block-v2` | prerequisite; v4 replaces v3 from H |
@@ -364,7 +364,7 @@ older build, the restore gate.
   monotonic tick; effects = persist, send, seal, status. "Send only after
   persisted" is a core rule. The engine adapter translates and signs and
   decides nothing. A `stateright` `Actor` wraps the same core. Fits
-  `docs/engine_state_machines_plan.md` (pure, clock-free modules).
+  `docs/09_engine_state_machines.md` (pure, clock-free modules).
 - **Model scope**, red first: n = 3/4/5 with majority m, two heights, two
   cards, three rounds; actions: approve, decline, withdraw, crash (keeps
   `Storage`), device loss + restore (new incarnation), import (same
@@ -399,7 +399,7 @@ older build, the restore gate.
 
 ## 9. Staging
 
-Prerequisites from `docs/rejoin_completion_plan.md`, before S3: C.1
+Prerequisites from `docs_archive/rejoin/rejoin_completion_plan.md`, before S3: C.1
 (durable re-key: a restore now needs more survivors and must not be lost
 to a crash), N3 (the old device stops), C.4 (cuts seal after a restore: an
 existing republic activates only through a cut), gap 18 (v2 consent). N2

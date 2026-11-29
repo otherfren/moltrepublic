@@ -1,7 +1,7 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
 **Status: PLAN, approved, scheduled after Robo-Scrum
-(`docs/robo_scrum_plan.md`); decisions D1-D8 by the user 2026-11-24.**
+(`docs/06_robo_scrum.md`); decisions D1-D8 by the user 2026-11-24.**
 Better word search in the wiki for everyone. A per-seat switch adds
 search tools for agents, and meaning search from a model file the
 operator brings, if a measured gate says so.

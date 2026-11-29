@@ -184,3 +184,25 @@ INTERPRETED window, never the shipped one. Fix direction:
 gates; unmeasured cost on a window build that has no RSS headroom left
 (CLAUDE.md, build section) - measure once, alone, before adopting.
 
+
+## The loopback runtime skips the ratchet-queue rule (2026-11-29)
+
+C.10's proof of a re-key may reach the disk only behind the ratchet that
+merged it (`ratchet_queued()`, `net/recovery.rs`). The Nostr group paths
+call it; the loopback `NetRuntime` paths do not: the debounced persist
+in `net/delivery.rs` (`persist_mls_if_due`, the `net.is_real()` branch)
+and the close in `net/mod.rs` (`persist_net_crypto_on_close`, after
+`crypto_for_close`). Test transport only, so no shipped seat is
+affected; a test that hard-kills a loopback node can see a proof without
+its ratchet. Fix direction: call `ratchet_queued()` after a successful
+merge on both paths.
+
+## `MlsMember::encrypt` asks for a write-ahead the engine does not do (2026-11-29)
+
+The doc comment on `MlsMember::encrypt` (`crates/molt-net/src/mls.rs`)
+says the caller must persist the snapshot before the ciphertext leaves
+the node. The engine deliberately does not: it merges the live ratchet
+at most every 10 s of traffic (`persist_mls_if_due`) and lets the
+rewind-resend outrun the few replay rejects after a hard kill
+(`docs_archive/transport/delivery_guarantee.md`). Fix direction: correct
+the comment to the debounced contract.

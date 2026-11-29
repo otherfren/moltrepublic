@@ -18,7 +18,7 @@ L7 (corrupt ≠ absent, open refuses), L8 (read_capped across all
 Surface::ALL↔tag), L15 (canonical writers panic instead of framing empty,
 incl. molt-storage republic_id). The ONLY item still open is the second half
 of H3 (broadcast does not wait for confirmed persistence) — extracted
-to `known_debt.md`; this document is therefore archive material.
+to `docs/10_known_debt.md`; this document is therefore archive material.
 
 **Addendum 2026-08-07 — the deferred list is worked off.** Both
 HIGH (H3, H5), all open MEDIUM (M5, M6, M7, M8, M9, M11, M12, M13) and

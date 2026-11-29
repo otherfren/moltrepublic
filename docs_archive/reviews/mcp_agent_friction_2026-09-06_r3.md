@@ -240,7 +240,7 @@ dropped them silently - `read_proposal` on 209/198/201/222/260 showed
   2026-08-26 audit: the relay step is fixed (5fca28b8: the dev relay is
   pre-confirmed in the config), the seed step (`confirm_seed_backup` needs
   `join.seed`, never serialized) is not fixable in the script. Recorded in
-  `docs/reviews/known_debt.md`; phases 3-5 of the walk unverified since the
+  `docs/10_known_debt.md`; phases 3-5 of the walk unverified since the
   audit.
 - D2 [V] Two molt-ui GUI tests fail in the NORMAL profile (generated
   window) and pass in the live-preview flavour:

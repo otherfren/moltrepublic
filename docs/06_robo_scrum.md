@@ -1,7 +1,7 @@
 # Robo-Scrum - implementation plan
 
 **Status: PLAN, open work, not built (2026-11-21).** Implements the
-concept in `docs/robo_scrum.md` (cited below as C§n). Nothing here is
+concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). Nothing here is
 built. The decisions in §2 were settled with the user on 2026-11-21;
 the first step is S1.
 
@@ -324,7 +324,7 @@ of C§7. GUI tests: the red dot appears with a problem mark; the filter
 select shows "nothing matches" with the clear action; one board shows
 no management view.
 
-**S10 - Documents.** `docs/robo_scrum.md` moves to
+**S10 - Documents.** `docs/robo_scrum/robo_scrum_concept.md` moves to
 `docs_archive/robo_scrum/` as the spec and replaces
 `kanban_workflows.md` in the read-first list of `CLAUDE.md`; the old
 `docs_archive/kanban/` documents move there marked superseded; the

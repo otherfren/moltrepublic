@@ -6,7 +6,7 @@ D17 is plan Q1, user-confirmed default) and `vault_late_enable.md`
 (executed; D11 rewritten, D14 extended). The product decisions in §2
 were ratified by the user on 2026-10-05, D11/D14 as amended on
 2026-10-06. Since v0.1.5 an answer waits for its grant's block to be
-final (§8). Open: V6 share refresh (§9.6, `docs/reviews/known_debt.md`).
+final (§8). Open: V6 share refresh (§9.6, `docs/10_known_debt.md`).
 Rev 1 (2026-08-16) is superseded: its primitives stand, its framing
 ("succession insurance" with an implied depositor protection) and its
 storage story (bundles inline in the chain) do not. §12 lists what

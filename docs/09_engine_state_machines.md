@@ -1,7 +1,7 @@
 # Pure engine state machines and a deterministic simulator
 
 **Status: PLAN, not started. Its order rules (§7) predate route 3
-(`docs/chain/merge_chain_design.md`, v0.1.5) and name work that has
+(`docs_archive/chain/merge_chain_design.md`, v0.1.5) and name work that has
 since moved on; re-plan the order before starting.** Decision (user,
 2026-11-22): speed up development and catch protocol bugs earlier by
 moving decision logic into pure, I/O-free, clock-free state machines
@@ -103,7 +103,7 @@ from commit history, which was not checked).
 | sans-IO style (pattern: `quinn-proto`, `rustls`; ours: `lock.rs`, `AcceptedWindow`) | state machine takes inputs incl. time, returns outputs | the target shape | take (the rule in §4) |
 | own seeded harness | `lock_tests.rs` splitmix64 + chaos loop | proven, no dependency | take as the simulator core, generalized |
 
-A consensus crate is not the answer (evaluated twice, `docs/chain/chain_lock_design.md` §1):
+A consensus crate is not the answer (evaluated twice, `docs_archive/chain/chain_lock_design.md` §1):
 an acceptance here is a signed vote in an existing byte format that a seat
 may withhold, and quorums are m-of-n with n-of-n cuts and consented
 restores; every Raft/Paxos/BFT library owns its own log and accepts any
@@ -360,10 +360,10 @@ Dropped: `chain/projection.rs` (a fold, not a decision under faults;
 
 | open work | rule |
 |---|---|
-| lock wiring, v0.1.1 (`docs/chain/chain_lock_wiring_plan.md`, branch `wip/chain-lock-wiring`) | nothing here starts before it is merged and released; S2-S4 touch the same code |
+| lock wiring, v0.1.1 (`docs_archive/chain/chain_lock_wiring_plan.md`, branch `wip/chain-lock-wiring`) | nothing here starts before it is merged and released; S2-S4 touch the same code |
 | delivery rework (other branch) | S0's `Timing` seam must not touch `net/delivery.rs` until it is merged; S7 starts after |
-| rescue (`docs/chain/chain_rescue_plan.md`) | its design can start any time; its build must not run beside S5 or S6 (same files). Recommended: S0-S3, then the rescue built and tested in Sim-A, then S4-S8 |
-| Robo-Scrum (`docs/robo_scrum_plan.md`) | touches `proposals.rs` and `lib.rs`; may run beside S0-S3, never beside S1's seams in `lib.rs` in the same week |
+| rescue (`docs_archive/chain/chain_rescue_plan.md`) | its design can start any time; its build must not run beside S5 or S6 (same files). Recommended: S0-S3, then the rescue built and tested in Sim-A, then S4-S8 |
+| Robo-Scrum (`docs/06_robo_scrum.md`) | touches `proposals.rs` and `lib.rs`; may run beside S0-S3, never beside S1's seams in `lib.rs` in the same week |
 
 ## 8. Risks
 

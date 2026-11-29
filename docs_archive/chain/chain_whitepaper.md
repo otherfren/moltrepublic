@@ -1,6 +1,8 @@
 # The chain: how it agrees, why honest seats split
 
-**Status: ANALYSIS for discussion, 2026-11-28; describes master 2239e162.
+**Status (archived 2026-11-29): ANALYSIS CONSUMED by the route decision of 2026-11-28 (`docs_archive/chain/merge_chain_design.md`, route 3).**
+
+**Status before archiving: ANALYSIS for discussion, 2026-11-28; describes master 2239e162.
 §13.6 corrected the same day (§13.7).**
 
 Every claim carries one tag: **[VERIFIED in code]** (read in the source on
@@ -495,8 +497,8 @@ neither safe nor live [INFERRED, from that review].
 ## Appendix B. Not verified
 
 - Field counts (fork rates, 19.4 h, 36 decisions, 17 h, 224 blocks, three
-  branches): taken from `docs/chain/chain_divergence_plan.md` and
-  `docs/rejoin_completion_plan.md`, not re-derived.
+  branches): taken from `docs_archive/chain/chain_divergence_plan.md` and
+  `docs_archive/rejoin/rejoin_completion_plan.md`, not re-derived.
 - F5 (old and new device racing): from `no_split_plan.md` §1.1, not
   traced in code.
 - The evidence exchange, the lag guard and the review findings against

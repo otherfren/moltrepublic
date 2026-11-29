@@ -1,6 +1,8 @@
 # Issue claims against the code (#10 comment, #11, #12, #13)
 
-**Status: ANALYSIS for the v0.1.3 plans; no code.** Each claim in the
+**Status (archived 2026-11-29): ANALYSIS CONSUMED by the v0.1.3 plans it names and, since, by the effect gate and the rank rule.**
+
+**Status before archiving: ANALYSIS for the v0.1.3 plans; no code.** Each claim in the
 public issues #11-#13 and the new comment on #10 is checked against
 local master. The issues are static reads of v0.1.2 plus a toy model,
 "not verified in running code". Line numbers below are master's; the

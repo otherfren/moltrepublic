@@ -2,7 +2,7 @@
 
 Status: **EXECUTED (Stage 1 built 2026-10-10).** The spec of the shipping
 behaviour is `docs_archive/chain/wallet_treasury_design.md`; open items are
-in `docs/reviews/known_debt.md`.
+in `docs/10_known_debt.md`.
 
 As of: **Revision 3, 2026-10-06**, anchors checked against master `0f0cb30d`.
 Replaces revision 2 (same day); §17 lists the changes.
@@ -776,7 +776,7 @@ fork heights fixed. Until then `can_spend = false`, no `sign.rs`.
    Tests: `tests/wallet.rs`, `tests/gui/wallet.rs` (live-preview).
 10. [x] clippy per crate = 0; suites green; review over the whole diff;
     master (2026-10-10). The three-instance manual walk (§16) is open,
-    in `docs/reviews/known_debt.md`.
+    in `docs/10_known_debt.md`.
 
 ## 15. Known traps
 
