@@ -920,11 +920,11 @@ fn the_mirror_sweep_drops_a_deleted_job() {
     });
     st.applied.entry(Surface::Files).or_default().push((None, block("persist")));
     assert!(
-        !st.mirror_job_gone(&st.files_state(), &id.to_string()),
+        !st.mirror_job_gone(&st.files_state(), &st.files_state_final(), &id.to_string()),
         "a persistent share is worth holding"
     );
     st.applied.entry(Surface::Files).or_default().push((None, block("delete")));
-    assert!(st.mirror_job_gone(&st.files_state(), &id.to_string()), "the delete drops it");
+    assert!(st.mirror_job_gone(&st.files_state(), &st.files_state_final(), &id.to_string()), "the delete drops it");
 }
 
 /// The status table counts per seat the PERSISTENT files it holds whole.

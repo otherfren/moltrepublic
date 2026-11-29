@@ -5,9 +5,9 @@
 //! reads, and the two doors a Files proposal passes - propose (the identity
 //! is written here) and approve (it is checked here).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use molt_core::{MessageId, MoltError, ProposalState, Surface};
+use molt_core::{ChainChange, MessageId, MoltError, ProposalState, Surface};
 use serde_json::Value;
 
 use crate::State;
@@ -212,6 +212,58 @@ fn validate_series_material(v: &Value) -> Result<(), MoltError> {
     Ok(())
 }
 
+/// The Files fold: last op per id wins.
+fn fold_files<'a>(entries: impl Iterator<Item = &'a Value>) -> FilesState {
+    let mut out = FilesState::new();
+    for v in entries {
+        let Some(id) = parse_id(v) else {
+            continue;
+        };
+        match v.get("op").and_then(Value::as_str) {
+            Some("persist") => {
+                if let Some(mut meta) = ShareIdentity::from_payload(v) {
+                    if let Some(prev) = out.get(&id) {
+                        meta.adopt_material(prev.identity());
+                    }
+                    out.insert(id, FileState::Persistent(meta));
+                }
+            }
+            // the identity rides the unpersist too (a cut keeps only
+            // the latest op per share); the prior persist is the
+            // fallback for a block that predates that rule
+            Some("unpersist") => {
+                let Some(at) = v.get("at").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let meta = ShareIdentity::from_payload(v)
+                    .or_else(|| out.get(&id).map(|prev| prev.identity().clone()));
+                if let Some(mut meta) = meta {
+                    if let Some(prev) = out.get(&id) {
+                        meta.adopt_material(prev.identity());
+                    }
+                    // the window never restarts before the share existed
+                    let at = at.max(meta.shared_ts);
+                    out.insert(id, FileState::Unpersisted(meta, at));
+                }
+            }
+            // terminal: the identity rides it, so a cut that kept only
+            // this op still knows the share is gone
+            Some("delete") => {
+                let meta = ShareIdentity::from_payload(v)
+                    .or_else(|| out.get(&id).map(|prev| prev.identity().clone()));
+                if let Some(mut meta) = meta {
+                    if let Some(prev) = out.get(&id) {
+                        meta.adopt_material(prev.identity());
+                    }
+                    out.insert(id, FileState::Deleted(meta));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 impl State {
     /// The Files applied log, borrowed (the legacy projection and the chain
     /// projection - one of them is always empty for a workspace).
@@ -227,54 +279,45 @@ impl State {
     /// The fold of the Files applied log. Deterministic from the log alone,
     /// so recovery, catch-up and a checkpoint-seeded holder rebuild it.
     pub(crate) fn files_state(&self) -> FilesState {
-        let mut out = FilesState::new();
-        for v in self.applied_files_entries() {
-            let Some(id) = parse_id(v) else {
-                continue;
-            };
-            match v.get("op").and_then(Value::as_str) {
-                Some("persist") => {
-                    if let Some(mut meta) = ShareIdentity::from_payload(v) {
-                        if let Some(prev) = out.get(&id) {
-                            meta.adopt_material(prev.identity());
-                        }
-                        out.insert(id, FileState::Persistent(meta));
-                    }
-                }
-                // the identity rides the unpersist too (a cut keeps only
-                // the latest op per share); the prior persist is the
-                // fallback for a block that predates that rule
-                Some("unpersist") => {
-                    let Some(at) = v.get("at").and_then(Value::as_u64) else {
-                        continue;
-                    };
-                    let meta = ShareIdentity::from_payload(v)
-                        .or_else(|| out.get(&id).map(|prev| prev.identity().clone()));
-                    if let Some(mut meta) = meta {
-                        if let Some(prev) = out.get(&id) {
-                            meta.adopt_material(prev.identity());
-                        }
-                        // the window never restarts before the share existed
-                        let at = at.max(meta.shared_ts);
-                        out.insert(id, FileState::Unpersisted(meta, at));
-                    }
-                }
-                // terminal: the identity rides it, so a cut that kept only
-                // this op still knows the share is gone
-                Some("delete") => {
-                    let meta = ShareIdentity::from_payload(v)
-                        .or_else(|| out.get(&id).map(|prev| prev.identity().clone()));
-                    if let Some(mut meta) = meta {
-                        if let Some(prev) = out.get(&id) {
-                            meta.adopt_material(prev.identity());
-                        }
-                        out.insert(id, FileState::Deleted(meta));
-                    }
-                }
-                _ => {}
-            }
+        fold_files(self.applied_files_entries())
+    }
+
+    /// The fold over the decisions final here (`effect_gate_plan.md` E-F,
+    /// E-M): a chain entry whose block sits above `F` is left out.
+    pub(crate) fn files_state_final(&self) -> FilesState {
+        let f = self.final_height();
+        let above: HashSet<u64> = self
+            .chain
+            .blocks
+            .iter()
+            .filter(|b| b.height > f)
+            .filter_map(|b| match &b.change {
+                ChainChange::Applied { proposal_id, surface: Surface::Files, .. } => Some(*proposal_id),
+                _ => None,
+            })
+            .collect();
+        let legacy = self.applied.get(&Surface::Files).into_iter().flatten();
+        let chain = self.chain.applied.get(&Surface::Files).into_iter().flatten();
+        fold_files(
+            legacy
+                .chain(chain.filter(|(pid, _)| pid.map_or(true, |p| !above.contains(&p))))
+                .map(|(_, v)| v),
+        )
+    }
+
+    /// E-F: forget the source path of my shares deleted in both folds.
+    pub(crate) fn forget_final_deletes(&mut self, now: &FilesState, at_final: &FilesState) {
+        let deleted = |f: &FilesState, id: &MessageId| matches!(f.get(id), Some(FileState::Deleted(_)));
+        let gone: Vec<MessageId> = self
+            .files
+            .share_paths
+            .keys()
+            .filter(|id| deleted(now, id) && deleted(at_final, id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.forget_share_path(&id);
         }
-        out
     }
 
     pub(crate) fn share_deleted(&self, id: &MessageId) -> bool {
@@ -282,15 +325,15 @@ impl State {
     }
 
     /// A Files block just applied: a delete stops the sharer serving at
-    /// once (`delete_upload.md` D1) - every other seat's mirror drops the
-    /// job on its next planning beat, which reads the fold.
+    /// once (`delete_upload.md` D1; every serve door reads the fold); its
+    /// path and the mirrors' pieces go once it is final - here, or on a
+    /// later planning beat.
     pub(crate) fn after_files_applied(&mut self, payload: &Value) {
         if payload.get("op").and_then(Value::as_str) != Some("delete") {
             return;
         }
-        if let Some(id) = parse_id(payload) {
-            self.forget_share_path(&id);
-        }
+        let (now, at_final) = (self.files_state(), self.files_state_final());
+        self.forget_final_deletes(&now, &at_final);
     }
 
     pub(crate) fn is_persistent_share(&self, id: &MessageId) -> bool {

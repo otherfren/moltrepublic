@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::*;
-use crate::files_state::FileState;
+use crate::files_state::{FileState, FilesState, ShareIdentity};
 use molt_core::{MirrorDecl, MirrorFileView, MirrorHold, MirrorMemberView, MirrorView};
 use molt_net::mirror_gossip::{MirrorDeclFrame, MirrorStatusFrame, MirrorWhoFrame};
 use molt_net::supervisor::StateStore as _;
@@ -295,19 +295,76 @@ impl State {
         Some((self.mirror_dir()?.join(id.to_string()), true))
     }
 
-    /// Whether a mirror job's share is no longer worth holding: an
-    /// unpersisted window that ended, a deleted share, or one the fold does
-    /// not know (the sharer's own file is never in the mirror folder).
-    pub(crate) fn mirror_job_gone(&self, states: &crate::files_state::FilesState, series: &str) -> bool {
-        series.parse::<MessageId>().map_or(true, |id| match states.get(&id) {
+    /// Whether a mirror job's share is no longer worth holding: gone in the
+    /// current fold AND in the fold at `F` (effect gate E-M) - an unpersisted
+    /// window that ended, a deleted share, or one the fold does not know.
+    pub(crate) fn mirror_job_gone(&self, now: &FilesState, at_final: &FilesState, series: &str) -> bool {
+        series
+            .parse::<MessageId>()
+            .map_or(true, |id| self.share_gone_in(now, &id) && self.share_gone_in(at_final, &id))
+    }
+
+    fn share_gone_in(&self, states: &FilesState, id: &MessageId) -> bool {
+        match states.get(id) {
             Some(FileState::Persistent(_)) => false,
-            Some(FileState::Unpersisted(..)) => self.share_expired_in(states, &id),
+            Some(FileState::Unpersisted(..)) => self.share_expired_in(states, id),
             Some(FileState::Deleted(_)) | None => true,
-        })
+        }
+    }
+
+    /// The beat's destructive half, decided against the fold at `F`: my
+    /// deleted shares' paths are forgotten (E-F), gone series dropped
+    /// (E-M; the sharer's own file is never in the mirror folder). Hands
+    /// back both folds.
+    pub(crate) fn settle_gone_shares(&mut self) -> (FilesState, FilesState) {
+        let now = self.files_state();
+        let at_final = self.files_state_final();
+        self.forget_final_deletes(&now, &at_final);
+        let gone: Vec<String> = self
+            .files
+            .mirror
+            .jobs
+            .keys()
+            .filter(|series| self.mirror_job_gone(&now, &at_final, series))
+            .cloned()
+            .collect();
+        for series in gone {
+            self.drop_mirror(&series);
+        }
+        (now, at_final)
+    }
+
+    /// The next share to mirror: persistent v2 shares of others, persisted
+    /// in a FINAL block too (a displaced persist never leaves pieces), that
+    /// this seat does not hold complete and is not fetching; the least
+    /// mirrored first, the older share on a tie.
+    pub(crate) fn mirror_candidate(&self, now: &FilesState, at_final: &FilesState) -> Option<(MessageId, ShareIdentity)> {
+        let me = self.member();
+        let holders = self.mirror_holders();
+        now.iter()
+            .filter_map(|(id, st)| match st {
+                FileState::Persistent(ident) => Some((*id, ident.clone())),
+                FileState::Unpersisted(..) | FileState::Deleted(_) => None,
+            })
+            .filter(|(id, ident)| {
+                ident.by != me
+                    && !ident.key_b64.is_empty()
+                    && matches!(at_final.get(id), Some(FileState::Persistent(_)))
+                    && !self.files.mirror.jobs.get(&id.to_string()).is_some_and(|j| j.complete)
+                    && !self.files.mirror_fetches.contains_key(id)
+                    && !self.files.mirror_pending.contains_key(id)
+                    && !self.files.mirror_failed.contains_key(id)
+            })
+            .map(|(id, ident)| {
+                let mirrors = holders.get(&id).map_or(0, Vec::len);
+                (mirrors, ident.shared_ts, id, ident)
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.to_string().cmp(&b.2.to_string())))
+            .map(|(_, _, id, ident)| (id, ident))
     }
 
     /// The worker's planning beat (`docs_archive/files/mirroring.md` §3.3), every
-    /// five seconds: drop what an unpersist freed, resume or start the
+    /// five seconds: drop what a final unpersist or delete freed, resume or start the
     /// least-mirrored persistent share this seat does not hold (one fetch
     /// at a time), stop at the quota with ONE notice.
     pub(crate) fn mirror_worker_tick(&mut self, now: u64) {
@@ -321,52 +378,14 @@ impl State {
             .mirror_pending
             .retain(|_, asked| now.saturating_sub(*asked) < PENDING_RETRY_SECS);
         self.files.mirror_failed.retain(|_, until| *until > now);
-        let states = self.files_state();
-        // an unpersisted share whose window ended, or one the fold no
-        // longer knows: its pieces go (the sharer's own file is never
-        // touched - it is not in this folder)
-        let gone: Vec<String> = self
-            .files
-            .mirror
-            .jobs
-            .keys()
-            .filter(|series| self.mirror_job_gone(&states, series))
-            .cloned()
-            .collect();
-        for series in gone {
-            self.drop_mirror(&series);
-        }
+        let (now_fold, at_final) = self.settle_gone_shares();
         if !self.files.mirror.on {
             return;
         }
         if self.files.mirror_fetches.len() >= MIRROR_FETCHES_AT_ONCE {
             return;
         }
-        let me = self.member();
-        let holders = self.mirror_holders();
-        // candidates: persistent v2 shares of others this seat does not
-        // hold complete and is not fetching; the least mirrored first,
-        // the older share on a tie
-        let candidate = states
-            .iter()
-            .filter_map(|(id, st)| match st {
-                FileState::Persistent(ident) => Some((*id, ident.clone())),
-                FileState::Unpersisted(..) | FileState::Deleted(_) => None,
-            })
-            .filter(|(id, ident)| {
-                ident.by != me
-                    && !ident.key_b64.is_empty()
-                    && !self.files.mirror.jobs.get(&id.to_string()).is_some_and(|j| j.complete)
-                    && !self.files.mirror_fetches.contains_key(id)
-                    && !self.files.mirror_pending.contains_key(id)
-                    && !self.files.mirror_failed.contains_key(id)
-            })
-            .map(|(id, ident)| {
-                let mirrors = holders.get(&id).map_or(0, Vec::len);
-                (mirrors, ident.shared_ts, id, ident)
-            })
-            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.to_string().cmp(&b.2.to_string())));
-        let Some((_, _, id, ident)) = candidate else {
+        let Some((id, ident)) = self.mirror_candidate(&now_fold, &at_final) else {
             return;
         };
         let used = self.mirror_used();
@@ -384,7 +403,7 @@ impl State {
             None => {
                 // the sharer's stamp is what the fetch subscribes from
                 self.files.mirror_pending.insert(id, now);
-                let env = self.make_env(me, WorkspaceEvent::FileWanted { id });
+                let env = self.make_env(self.member(), WorkspaceEvent::FileWanted { id });
                 self.record(env);
             }
         }
