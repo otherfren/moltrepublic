@@ -755,6 +755,28 @@ fn the_switch_off_keeps_v0_1_2_gap_timing_and_a_parked_seq_never_holds() {
     assert_eq!(listed_hole(true, true), ["base", "held"], "a parked seq does not hold");
 }
 
+/// A hole settled at the order bound before a listing named it (a live
+/// frame above the first page) is owed again once a page lists it: with
+/// the probe on it is asked for, else the probe stays behind forever on a
+/// seq nobody asks. Off, v0.1.2 timing: the settled hole stays settled.
+#[test]
+fn a_hole_settled_before_its_page_is_owed_again_when_listed() {
+    let owed_after_listing = |force: bool| {
+        let mut st = presence_fixture();
+        st.drop_seam.force_probe.store(force, std::sync::atomic::Ordering::SeqCst);
+        land(&mut st, chat_env(1, 0, "base"));
+        land(&mut st, chat_env(3, 2, "live"));
+        at(&mut st, crate::net::GAP_FALLBACK_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(bodies(&st), ["base", "live"], "unlisted, the hole settles at the bound");
+        let (bob, ada) = ("bob".to_string(), "ada".to_string());
+        st.cmd_net_gap_listed(&bob, &ada, 1, 3, vec![2, 3]);
+        st.inbound_held_view().iter().map(|h| h.missing).sum::<u32>()
+    };
+    assert_eq!(owed_after_listing(true), 1, "on: the listed hole is owed and asked again");
+    assert_eq!(owed_after_listing(false), 0, "off: v0.1.2 keeps it settled");
+}
+
 /// H1, the asker's side against an older sender: a `gone` for a seq
 /// outside `(frontier, cap]` is no answer - the seq stays owed.
 #[test]
