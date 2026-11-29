@@ -865,6 +865,7 @@ impl State {
             self.recovery.rekey_ahead_for.clear();
             self.recovery.rekey_provisional.clear();
             self.recovery.owed.clear();
+            self.recovery.rekey_undo.clear();
             return;
         }
         self.recovery.rekey_provisional.remove(member);
@@ -907,22 +908,24 @@ impl State {
 
     /// A merge settles one owed re-key; it proves the anchor only when it
     /// settles the last one, alone and untainted (anchors accumulate until
-    /// then, so an earlier ambiguous merge leaves two). `false`: nothing owed.
-    fn settle_owed_rekey(&mut self, member: &str) -> bool {
-        let Some(owed) = self.recovery.owed.get_mut(member) else { return false };
+    /// then, so an earlier ambiguous merge leaves two). `false`: nothing
+    /// owed; the anchor: newly proven.
+    fn settle_owed_rekey(&mut self, member: &str) -> (bool, Option<String>) {
+        let Some(owed) = self.recovery.owed.get_mut(member) else { return (false, None) };
         if owed.count == 0 {
-            return false;
+            return (false, None);
         }
         owed.count -= 1;
         if owed.count > 0 {
-            return true;
+            return (true, None);
         }
         let sole = (!owed.tainted && owed.anchors.len() == 1).then(|| owed.anchors.first().cloned()).flatten();
         self.recovery.owed.remove(member);
-        if let Some(anchor) = sole {
-            self.note_rekeyed_anchor(member, anchor);
+        let proven = sole.filter(|a| !self.rekeyed_for(member, a));
+        if let Some(anchor) = &proven {
+            self.note_rekeyed_anchor(member, anchor.clone());
         }
-        true
+        (true, proven)
     }
 
     /// C.10's evidence: the restore of `member` to `anchor` re-keyed here.
@@ -941,6 +944,63 @@ impl State {
         }
     }
 
+    /// A contest rewound the merged re-key of `member`'s seat: the seat's
+    /// state goes back to before that merge, its proof withdrawn.
+    pub(crate) fn note_rekey_rewound(&mut self, member: &str) {
+        let Some(undo) = self.recovery.rekey_undo.remove(member) else {
+            tracing::debug!(%member, "rekey=rewound undo=none");
+            return;
+        };
+        let seat = member.to_string();
+        let set = |on: bool, s: &mut std::collections::BTreeSet<String>| {
+            if on {
+                s.insert(seat.clone());
+            } else {
+                s.remove(&seat);
+            }
+        };
+        set(undo.flagged, &mut self.recovery.unfinished);
+        set(undo.ahead, &mut self.recovery.rekey_ahead);
+        set(undo.provisional, &mut self.recovery.rekey_provisional);
+        self.recovery.rekey_ahead_for.retain(|(m, _), _| m != member);
+        for (a, hedged) in undo.ahead_for {
+            self.recovery.rekey_ahead_for.insert((seat.clone(), a), hedged);
+        }
+        match undo.owed {
+            Some((count, anchors, tainted)) => {
+                let owed = crate::OwedRekeys { count, anchors: anchors.into_iter().collect(), tainted };
+                self.recovery.owed.insert(seat.clone(), owed);
+            }
+            None => {
+                self.recovery.owed.remove(member);
+            }
+        }
+        if let Some(a) = undo.proven {
+            self.recovery.rekeyed_anchors.retain(|(m, x)| !(m == member && *x == a));
+        }
+        tracing::info!(%member, "rekey=rewound");
+        self.snapshot_to_disk();
+    }
+
+    /// The seat's recovery state as a rewind of the next merge restores it.
+    fn rekey_undo_of(&self, member: &str) -> molt_core::DumpedRekeyUndo {
+        molt_core::DumpedRekeyUndo {
+            member: member.to_string(),
+            flagged: self.recovery.unfinished.contains(member),
+            ahead: self.recovery.rekey_ahead.contains(member),
+            ahead_for: self
+                .recovery
+                .rekey_ahead_for
+                .iter()
+                .filter(|((m, _), _)| m == member)
+                .map(|((_, a), h)| (a.clone(), *h))
+                .collect(),
+            provisional: self.recovery.rekey_provisional.contains(member),
+            owed: self.recovery.owed.get(member).map(|o| (o.count, o.anchors.iter().cloned().collect(), o.tainted)),
+            proven: None,
+        }
+    }
+
     /// A merged commit re-keyed `member`'s seat.
     pub(crate) fn note_rekey_merged(&mut self, member: &str) {
         // gap 23: the re-key names no restore; an open card of the seat may
@@ -955,9 +1015,13 @@ impl State {
                 _ => None,
             })
             .collect();
+        let mut undo = self.rekey_undo_of(member);
         let flagged = self.recovery.unfinished.remove(member);
         // a merge that settles an owed re-key is no re-key ahead of its block
-        let cleared = self.settle_owed_rekey(member) || flagged;
+        let (settled, proven) = self.settle_owed_rekey(member);
+        undo.proven = proven;
+        self.recovery.rekey_undo.insert(member.to_string(), undo);
+        let cleared = settled || flagged;
         if !cleared && self.recovery.rekey_provisional.remove(member) {
             // the own re-key of the block a hedged token matched
         } else if !cleared && open.is_empty() {

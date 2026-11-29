@@ -3935,6 +3935,36 @@ pub struct EngineStateDump {
     /// restores still owe a re-key here (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restore_owed: Vec<(MemberId, u32, Vec<String>, bool)>,
+    /// What each seat's last merged re-key changed here, so a contest that
+    /// rewinds it can restore it (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekey_undo: Vec<DumpedRekeyUndo>,
+}
+
+/// A seat's recovery state before its last merged re-key, and the anchor
+/// that merge proved ([`EngineStateDump::rekey_undo`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DumpedRekeyUndo {
+    /// The seat.
+    pub member: MemberId,
+    /// It was flagged `restore_unfinished`.
+    #[serde(default)]
+    pub flagged: bool,
+    /// It held an anchorless re-key-ahead token.
+    #[serde(default)]
+    pub ahead: bool,
+    /// Its `(anchor, hedged)` re-key-ahead tokens.
+    #[serde(default)]
+    pub ahead_for: Vec<(String, bool)>,
+    /// It was provisional (a hedged token matched).
+    #[serde(default)]
+    pub provisional: bool,
+    /// `(re-keys owed, anchors, tainted)`.
+    #[serde(default)]
+    pub owed: Option<(u32, Vec<String>, bool)>,
+    /// The anchor the merge proved.
+    #[serde(default)]
+    pub proven: Option<String>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot

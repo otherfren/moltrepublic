@@ -3769,6 +3769,86 @@ fn a_rekey_before_one_rebase_of_two_restores_proves_neither() {
     assert!(!r2_returns_and_re_seals(&b, &mut walter, &r1, &r2), "held");
 }
 
+/// F3 through the real drain: walter, a bystander, merges and drains the
+/// re-key that then loses the contest; the drain of the rewind withdraws
+/// its evidence and owes it again, the winner's stands.
+#[test]
+fn a_rewound_rekey_is_withdrawn_and_owed_again_on_a_bystander() {
+    let key = |seed: u8| molt_storage::SigningKey::from_bytes(&[seed; 32]);
+    let mut wm = molt_net::MlsMember::new(&key(1), "walter").expect("walter");
+    let mut pm = molt_net::MlsMember::new(&key(2), "petra").expect("petra");
+    let mut dm = molt_net::MlsMember::new(&key(3), "dora").expect("dora");
+    wm.create_group().expect("group");
+    let welcome = wm.add_members(&[pm.key_package().expect("kp"), dm.key_package().expect("kp")]).expect("add").expect("welcome");
+    pm.join_from_welcome(&welcome).expect("petra joins");
+    dm.join_from_welcome(&welcome).expect("dora joins");
+    let dora2 = molt_net::MlsMember::new(&key(4), "dora").expect("dora2").key_package().expect("kp");
+    let petra2 = molt_net::MlsMember::new(&key(5), "petra").expect("petra2").key_package().expect("kp");
+    let (by_petra, _w) = pm.restore_member("dora", &dora2).expect("petra re-keys dora");
+    let (by_dora, _w) = dm.restore_member("petra", &petra2).expect("dora re-keys petra");
+    let petra_wins = molt_net::commit_digest(&by_petra) < molt_net::commit_digest(&by_dora);
+    let (lost, won, lost_seat, won_seat) =
+        if petra_wins { (by_dora, by_petra, "petra", "dora") } else { (by_petra, by_dora, "dora", "petra") };
+    let mut walter = owed_seat();
+    walter.note_restored_block("dora", Some("d1".repeat(32)));
+    walter.note_restored_block("petra", Some("p1".repeat(32)));
+    let anchor = |seat: &str| if seat == "dora" { "d1".repeat(32) } else { "p1".repeat(32) };
+    wm.decrypt(&lost).expect("merges the loser");
+    let mls = std::sync::Arc::new(std::sync::Mutex::new(wm));
+    walter.drain_rekeys(&mls);
+    assert!(walter.rekeyed_for(lost_seat, &anchor(lost_seat)), "proven at the merge");
+    mls.lock().expect("lock").decrypt(&won).expect("the contest");
+    walter.drain_rekeys(&mls);
+    assert!(!walter.rekeyed_for(lost_seat, &anchor(lost_seat)), "withdrawn");
+    assert!(unfinished(&walter, lost_seat), "owed again");
+    assert!(walter.rekeyed_for(won_seat, &anchor(won_seat)), "the winner's stands");
+    walter.note_rekey_merged(lost_seat);
+    assert!(walter.rekeyed_for(lost_seat, &anchor(lost_seat)), "the re-issued re-key proves it");
+}
+
+/// F3, the worst case: the re-key that proved the restore is rewound, the
+/// block displaced, the old device heard: the returned restore is held,
+/// until the re-issued re-key merges.
+#[test]
+fn a_returned_restore_whose_rekey_was_rewound_is_held() {
+    use molt_core::WorkspaceEvent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (b, mut petra, _, restored) = coordinator_sealed(true);
+    petra.note_rekey_rewound("dora");
+    hear_dora(&mut petra);
+    wire(&mut petra, "walter", 50, WorkspaceEvent::Committed(lower_card_unranked(&b, &restored, &["walter", "dora"])));
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 1, "held");
+    petra.rekey_reset("dora");
+    petra.drain_held_seals();
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 2, "the re-issued re-key lets it seal");
+}
+
+/// The rewind's undo survives a hard kill between the merge and the contest.
+#[test]
+fn a_rekey_rewound_after_a_hard_kill_is_withdrawn() {
+    use molt_core::{ProposalState, WorkspaceEvent};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+    open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
+    seal_card(&mut walter, &b, 5);
+    walter.rekey_reset("dora");
+    let restored = walter.chain.blocks[1].clone();
+    let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
+    b.push(restored.clone());
+    let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
+    walter.note_rekey_rewound("dora");
+    hear_dora(&mut walter);
+    wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card));
+    assert_eq!(walter.proposals[&5].state, ProposalState::Proposed, "the card returns");
+    let change = walter.proposal_change(5).expect("its change");
+    let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
+    walter.receive_approval(5, "petra", 2, &sig);
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "held");
+}
+
 fn owed_seat() -> crate::State {
     let b = Builder::new(&["petra", "walter", "dora"], 2);
     chain_signer("walter", &b, b.blocks.clone())

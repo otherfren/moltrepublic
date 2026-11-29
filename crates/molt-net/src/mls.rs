@@ -391,6 +391,9 @@ pub struct MlsMember {
     echoes: Vec<CommitEcho>,
     /// Own commits a contest rolled back, not taken yet; runtime-only.
     lost_own: Vec<[u8; 32]>,
+    /// Seats whose re-key a rewind rolled back after the caller took it
+    /// ([`Self::take_rewound`]); runtime-only.
+    rewound: Vec<String>,
 }
 
 /// Untaken contest reports kept; a mesh-only caller never takes them.
@@ -504,6 +507,7 @@ impl MlsMember {
             slot_commit: None,
             echoes: Vec::new(),
             lost_own: Vec::new(),
+            rewound: Vec::new(),
         })
     }
 
@@ -1018,12 +1022,14 @@ impl MlsMember {
                 Ok(MlsIncoming::Commit { readmitted }) => {
                     let lost = (ours.4 == self.name).then_some(ours.2.digest);
                     self.note_contest(ours.0, Some(wire.to_vec()), lost);
+                    self.unlist_rekeys(rekeyed, &ours.3);
                     return Ok(MlsIncoming::CommitRewound { readmitted });
                 }
                 // …and if the winner removed our own leaf, that outranks it
                 Ok(evicted @ MlsIncoming::Evicted { .. }) => {
                     let lost = (ours.4 == self.name).then_some(ours.2.digest);
                     self.note_contest(ours.0, None, lost);
+                    self.unlist_rekeys(rekeyed, &ours.3);
                     return Ok(evicted);
                 }
                 _ => {}
@@ -1060,7 +1066,7 @@ impl MlsMember {
     /// Whether a merged re-key waits to be taken.
     #[must_use]
     pub fn rekeys_pending(&self) -> bool {
-        !self.rekeyed.is_empty()
+        !self.rekeyed.is_empty() || !self.rewound.is_empty()
     }
 
     /// Take the seats re-keyed since the last call; the caller resets each.
@@ -1071,6 +1077,27 @@ impl MlsMember {
     /// Take the winners of the contests decided since the last call.
     pub fn take_echoes(&mut self) -> Vec<CommitEcho> {
         std::mem::take(&mut self.echoes)
+    }
+
+    /// A rewind rolled back the re-keys of `rolled_back`: one still listed
+    /// in `before` is unlisted, one already taken is reported rewound.
+    fn unlist_rekeys(&mut self, mut before: Vec<String>, rolled_back: &[String]) {
+        let theirs = self.rekeyed.split_off(before.len().min(self.rekeyed.len()));
+        for seat in rolled_back {
+            match before.iter().position(|s| s == seat) {
+                Some(i) => {
+                    before.remove(i);
+                }
+                None => self.rewound.push(seat.clone()),
+            }
+        }
+        before.extend(theirs);
+        self.rekeyed = before;
+    }
+
+    /// Take the seats whose taken re-key a rewind rolled back.
+    pub fn take_rewound(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rewound)
     }
 
     /// Take the digests of this seat's own commits a contest rolled back.
@@ -1279,6 +1306,7 @@ impl MlsMember {
             slot_commit: None,
             echoes: Vec::new(),
             lost_own: Vec::new(),
+            rewound: Vec::new(),
         })
     }
 }
@@ -1663,12 +1691,9 @@ mod tests {
         );
     }
 
-    /// Current behaviour, pinned until C.1's loser signal: a committer lists
-    /// its re-key at the commit, a bystander at the merge of whichever commit
-    /// came first, and losing the contest withdraws nothing - the rewind
-    /// lists only the winner's seat.
-    #[test]
-    fn a_rewound_rekey_stays_listed_as_merged() {
+    /// Two re-keys at one epoch: alice re-keys carol, bob dave; the founder
+    /// a bystander. `(founder, alice, bob, commit_a, commit_b, a_wins)`.
+    fn crossed_rekeys() -> (MlsMember, MlsMember, MlsMember, Vec<u8>, Vec<u8>, bool) {
         let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
         founder.create_group().expect("create group");
         let mut alice = MlsMember::new(&key(2), "alice").expect("alice");
@@ -1690,20 +1715,46 @@ mod tests {
         let dave_again = MlsMember::new(&key(5), "dave").expect("dave again");
         let (commit_a, _w) = alice.restore_member("carol", &carol_again.key_package().expect("kp")).expect("a");
         let (commit_b, _w) = bob.restore_member("dave", &dave_again.key_package().expect("kp")).expect("b");
-        assert_eq!(alice.take_rekeyed(), vec!["carol".to_string()]);
-        assert_eq!(bob.take_rekeyed(), vec!["dave".to_string()]);
         let a_wins = CommitKey::new(&commit_a) < CommitKey::new(&commit_b);
-        let (lost_wire, won_wire, lost_seat) =
-            if a_wins { (&commit_b, &commit_a, "dave") } else { (&commit_a, &commit_b, "carol") };
-        // the bystander merges the losing commit first and drains it
+        (founder, alice, bob, commit_a, commit_b, a_wins)
+    }
+
+    /// F3: the committer took its re-key; losing the contest names it as
+    /// rewound, and only the winner's seat as re-keyed.
+    #[test]
+    fn a_committer_learns_its_taken_rekey_was_rewound() {
+        let (_, mut alice, mut bob, commit_a, commit_b, a_wins) = crossed_rekeys();
+        let (loser, wire, lost_seat, won_seat) =
+            if a_wins { (&mut bob, &commit_a, "dave", "carol") } else { (&mut alice, &commit_b, "carol", "dave") };
+        assert_eq!(loser.take_rekeyed(), vec![lost_seat.to_string()]);
+        assert!(matches!(loser.decrypt(wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
+        assert_eq!(loser.take_rewound(), vec![lost_seat.to_string()]);
+        assert_eq!(loser.take_rekeyed(), vec![won_seat.to_string()]);
+    }
+
+    /// F3 on a bystander that merged and took the losing re-key first.
+    #[test]
+    fn a_bystander_learns_its_taken_rekey_was_rewound() {
+        let (mut founder, _, _, commit_a, commit_b, a_wins) = crossed_rekeys();
+        let (lost_wire, won_wire, lost_seat, won_seat) =
+            if a_wins { (&commit_b, &commit_a, "dave", "carol") } else { (&commit_a, &commit_b, "carol", "dave") };
         assert!(matches!(founder.decrypt(lost_wire).expect("merge"), MlsIncoming::Commit { .. }));
         assert_eq!(founder.take_rekeyed(), vec![lost_seat.to_string()]);
         assert!(matches!(founder.decrypt(won_wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
-        let won_seat = if a_wins { "carol" } else { "dave" };
-        assert_eq!(founder.take_rekeyed(), vec![won_seat.to_string()], "the bystander: nothing names the lost re-key");
-        let (loser, wire) = if a_wins { (&mut bob, &commit_a) } else { (&mut alice, &commit_b) };
-        assert!(matches!(loser.decrypt(wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
-        assert_eq!(loser.take_rekeyed(), vec![won_seat.to_string()], "the committer: nothing names the lost re-key");
+        assert_eq!(founder.take_rewound(), vec![lost_seat.to_string()]);
+        assert_eq!(founder.take_rekeyed(), vec![won_seat.to_string()]);
+    }
+
+    /// A losing re-key nobody took yet is simply no longer listed.
+    #[test]
+    fn an_untaken_rewound_rekey_is_dropped_not_reported() {
+        let (mut founder, _, _, commit_a, commit_b, a_wins) = crossed_rekeys();
+        let (lost_wire, won_wire, won_seat) =
+            if a_wins { (&commit_b, &commit_a, "carol") } else { (&commit_a, &commit_b, "dave") };
+        assert!(matches!(founder.decrypt(lost_wire).expect("merge"), MlsIncoming::Commit { .. }));
+        assert!(matches!(founder.decrypt(won_wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
+        assert!(founder.take_rewound().is_empty());
+        assert_eq!(founder.take_rekeyed(), vec![won_seat.to_string()]);
     }
 
     /// Every merged re-key - received or committed - stays listed until the

@@ -702,6 +702,7 @@ impl State {
                 .iter()
                 .map(|(m, o)| (m.clone(), o.count, o.anchors.iter().cloned().collect(), o.tainted))
                 .collect(),
+            rekey_undo: self.recovery.rekey_undo.values().cloned().collect(),
         }
     }
 
@@ -850,6 +851,9 @@ impl State {
         for (m, count, anchors, tainted) in &dump.restore_owed {
             let anchors = anchors.iter().cloned().collect();
             self.recovery.owed.insert(m.clone(), crate::OwedRekeys { count: *count, anchors, tainted: *tainted });
+        }
+        for u in &dump.rekey_undo {
+            self.recovery.rekey_undo.insert(u.member.clone(), u.clone());
         }
         let flagged: Vec<String> = self.recovery.unfinished.iter().cloned().collect();
         for m in flagged {
@@ -1100,6 +1104,7 @@ impl State {
         self.recovery.rekey_provisional.clear();
         self.recovery.rekeyed_anchors.clear();
         self.recovery.owed.clear();
+        self.recovery.rekey_undo.clear();
         self.recovery.interrupted.clear();
         self.recovery.swept.clear();
         self.recovery.withdrawn.clear();
