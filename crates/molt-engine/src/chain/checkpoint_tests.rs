@@ -563,8 +563,9 @@ fn a_lagging_holder_re_anchors_on_a_served_blob() {
 }
 
 /// A delete vote that arrives inside a served suffix (the re-anchor path
-/// applies blocks wholesale) still makes the sharer forget its serve
-/// path - the block-by-block hook's one Files duty.
+/// applies blocks wholesale) stops the serving at once and makes the
+/// sharer forget its path once final - the block-by-block hook's one
+/// Files duty.
 #[test]
 fn a_re_anchor_applies_a_delete_block_to_the_sharers_share_path() {
     let mut b = Builder::new(&["petra", "walter"], 2);
@@ -594,10 +595,15 @@ fn a_re_anchor_applies_a_delete_block_to_the_sharers_share_path() {
     let mut lag = chain_peer("walter", &b, b.blocks[..1].to_vec());
     lag.files.share_paths.insert(id, std::path::PathBuf::from("/tmp/a.txt"));
     lag.receive_checkpoint_blob(blob);
-    lag.receive_block(delete);
+    lag.receive_block(delete.clone());
     lag.receive_block(anchor);
     assert_eq!(lag.chain.head.as_ref().expect("head").height, 3, "re-anchored");
-    assert!(!lag.files.share_paths.contains_key(&id), "the deleted share is not served any more");
+    assert!(lag.share_expired(&id), "the deleted share is not served any more");
+    assert!(lag.files.share_paths.contains_key(&id), "effect gate E-F: forgotten once final");
+    let known = vec![molt_core::HeightHash { height: 3, hash: block_hash(&b.republic_id, &delete) }];
+    wire(&mut lag, "petra", 1, molt_core::WorkspaceEvent::ChainRequest { from_height: 4, known });
+    lag.settle_gone_shares();
+    assert!(!lag.files.share_paths.contains_key(&id), "final: the path is forgotten");
 }
 
 /// Review pins: an id collision must never turn the auto-cosign into

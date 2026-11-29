@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::*;
-use crate::files_state::FileState;
-use molt_core::{MirrorDecl, MirrorFileView, MirrorHold, MirrorMemberView, MirrorView};
+use crate::files_state::{FileState, FilesState, ShareIdentity};
+use molt_core::{MirrorDecl, MirrorFileView, MirrorHold, MirrorMemberView, MirrorView, ProposalState, Surface};
 use molt_net::mirror_gossip::{MirrorDeclFrame, MirrorStatusFrame, MirrorWhoFrame};
 use molt_net::supervisor::StateStore as _;
 
@@ -30,6 +30,9 @@ const CAPS_ASK_MIN_SECS: u64 = 10;
 const CAPS_ASK_MAX_SECS: u64 = 3_600;
 /// A half-collected status generation is dropped after this.
 const PAGES_STALE_SECS: u64 = 600;
+/// How long a job no fold knows stays an orphan before its pieces go:
+/// the vault answer's OD2 cap (`docs/chain/effect_gate_plan.md` §8).
+const MIRROR_ORPHAN_GRACE_SECS: u64 = 24 * 3_600;
 /// A `FileWanted` the worker sent for a series' stamp is asked again
 /// after this if no announcement came.
 const PENDING_RETRY_SECS: u64 = 600;
@@ -198,11 +201,12 @@ impl State {
         let mut ids: Vec<MessageId> = self.files.share_paths.keys().copied().collect();
         ids.sort_unstable_by_key(|id| id.to_string());
         let states = self.files_state();
+        let deleted = |id: &MessageId| matches!(states.get(id), Some(FileState::Deleted(_)));
         let mut out: Vec<MirrorHold> = ids
             .into_iter()
             .filter_map(|id| {
                 let (ident, available) = self.share_identity_in(&states, &id).ok()?;
-                (ident.by == me && available && !ident.key_b64.is_empty())
+                (ident.by == me && available && !ident.key_b64.is_empty() && !deleted(&id))
                     .then_some(MirrorHold { id, held: ident.pieces, of: ident.pieces })
             })
             .collect();
@@ -210,6 +214,9 @@ impl State {
             let Ok(id) = series.parse::<MessageId>() else {
                 continue;
             };
+            if deleted(&id) {
+                continue;
+            }
             let held = if job.complete {
                 job.count
             } else {
@@ -296,60 +303,96 @@ impl State {
         Some((self.mirror_dir()?.join(id.to_string()), true))
     }
 
-    /// Whether a mirror job's share is no longer worth holding: an
-    /// unpersisted window that ended, a deleted share, or one the fold does
-    /// not know (the sharer's own file is never in the mirror folder).
-    pub(crate) fn mirror_job_gone(&self, states: &crate::files_state::FilesState, series: &str) -> bool {
-        series.parse::<MessageId>().map_or(true, |id| match states.get(&id) {
+    /// Whether a mirror job's share is no longer worth holding (effect gate
+    /// E-M): gone in the current fold AND gone by evidence final at `F` - a
+    /// delete, or an unpersisted window that ended. A share no fold knows
+    /// goes only under the orphan rule.
+    pub(crate) fn mirror_job_gone(&self, now: &FilesState, at_final: &FilesState, series: &str) -> bool {
+        let Ok(id) = series.parse::<MessageId>() else {
+            return true;
+        };
+        let gone_now = match now.get(&id) {
             Some(FileState::Persistent(_)) => false,
-            Some(FileState::Unpersisted(..)) => self.share_expired_in(states, &id),
+            Some(FileState::Unpersisted(..)) => self.share_gone_in(now, &id),
             Some(FileState::Deleted(_)) | None => true,
-        })
+        };
+        gone_now
+            && match at_final.get(&id) {
+                Some(FileState::Persistent(_)) => false,
+                Some(FileState::Unpersisted(..)) => self.share_gone_in(at_final, &id),
+                Some(FileState::Deleted(_)) => true,
+                None => {
+                    self.mirror_orphan(now, at_final, &id)
+                        && self.files.mirror_orphans.get(&id).is_some_and(|since| {
+                            self.presence_now().saturating_sub(*since) >= MIRROR_ORPHAN_GRACE_SECS
+                        })
+                }
+            }
     }
 
-    /// The worker's planning beat (`docs_archive/files/mirroring.md` §3.3), every
-    /// five seconds: drop what an unpersist freed, resume or start the
-    /// least-mirrored persistent share this seat does not hold (one fetch
-    /// at a time), stop at the quota with ONE notice.
-    pub(crate) fn mirror_worker_tick(&mut self, now: u64) {
-        if self.group_net.is_none() || now.saturating_sub(self.files.mirror_planned_at) < PLAN_EVERY_SECS {
-            return;
+    /// A job no fold knows, with `F` at the head and no open Files card
+    /// naming it (a displaced persist reopens one, unless it was
+    /// materialized here - hence the grace).
+    fn mirror_orphan(&self, now: &FilesState, at_final: &FilesState, id: &MessageId) -> bool {
+        if now.contains_key(id) || at_final.contains_key(id) {
+            return false;
         }
-        self.files.mirror_planned_at = now;
-        self.files.mirror_fetches.retain(|_, h| !h.is_finished());
-        // an unanswered ask is asked again; a failure's backoff expires
-        self.files
-            .mirror_pending
-            .retain(|_, asked| now.saturating_sub(*asked) < PENDING_RETRY_SECS);
-        self.files.mirror_failed.retain(|_, until| *until > now);
-        let states = self.files_state();
-        // an unpersisted share whose window ended, or one the fold no
-        // longer knows: its pieces go (the sharer's own file is never
-        // touched - it is not in this folder)
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let hex = id.to_string();
+        self.final_height() == head
+            && !self.proposals.values().any(|p| {
+                p.surface == Surface::Files
+                    && p.state == ProposalState::Proposed
+                    && p.payload.get("id").and_then(serde_json::Value::as_str) == Some(hex.as_str())
+            })
+    }
+
+    /// The beat's destructive half, decided against the fold at `F`: my
+    /// deleted shares' paths are forgotten (E-F), gone series dropped
+    /// (E-M; the sharer's own file is never in the mirror folder). Hands
+    /// back both folds.
+    pub(crate) fn settle_gone_shares(&mut self) -> (FilesState, FilesState) {
+        let now = self.files_state();
+        let at_final = self.files_state_final();
+        self.forget_final_deletes(&now, &at_final);
+        let clock = self.presence_now();
+        let orphans: Vec<MessageId> = self
+            .files
+            .mirror
+            .jobs
+            .keys()
+            .filter_map(|series| series.parse::<MessageId>().ok())
+            .filter(|id| self.mirror_orphan(&now, &at_final, id))
+            .collect();
+        self.files.mirror_orphans.retain(|id, _| orphans.contains(id));
+        for id in orphans {
+            self.files.mirror_orphans.entry(id).or_insert(clock);
+        }
         let gone: Vec<String> = self
             .files
             .mirror
             .jobs
             .keys()
-            .filter(|series| self.mirror_job_gone(&states, series))
+            .filter(|series| self.mirror_job_gone(&now, &at_final, series))
             .cloned()
             .collect();
         for series in gone {
+            if let Ok(id) = series.parse::<MessageId>() {
+                self.files.mirror_orphans.remove(&id);
+            }
             self.drop_mirror(&series);
         }
-        if !self.files.mirror.on {
-            return;
-        }
-        if self.files.mirror_fetches.len() >= MIRROR_FETCHES_AT_ONCE {
-            return;
-        }
+        (now, at_final)
+    }
+
+    /// The next share to mirror: persistent v2 shares of others in the
+    /// current fold (not waiting for final: that would cost durability)
+    /// that this seat does not hold complete and is not fetching; the
+    /// least mirrored first, the older share on a tie.
+    pub(crate) fn mirror_candidate(&self, now: &FilesState) -> Option<(MessageId, ShareIdentity)> {
         let me = self.member();
         let holders = self.mirror_holders();
-        // candidates: persistent v2 shares of others this seat does not
-        // hold complete and is not fetching; the least mirrored first,
-        // the older share on a tie
-        let candidate = states
-            .iter()
+        now.iter()
             .filter_map(|(id, st)| match st {
                 FileState::Persistent(ident) => Some((*id, ident.clone())),
                 FileState::Unpersisted(..) | FileState::Deleted(_) => None,
@@ -366,8 +409,33 @@ impl State {
                 let mirrors = holders.get(&id).map_or(0, Vec::len);
                 (mirrors, ident.shared_ts, id, ident)
             })
-            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.to_string().cmp(&b.2.to_string())));
-        let Some((_, _, id, ident)) = candidate else {
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.to_string().cmp(&b.2.to_string())))
+            .map(|(_, _, id, ident)| (id, ident))
+    }
+
+    /// The worker's planning beat (`docs_archive/files/mirroring.md` §3.3), every
+    /// five seconds: drop what a final unpersist or delete freed, resume or start the
+    /// least-mirrored persistent share this seat does not hold (one fetch
+    /// at a time), stop at the quota with ONE notice.
+    pub(crate) fn mirror_worker_tick(&mut self, now: u64) {
+        if self.group_net.is_none() || now.saturating_sub(self.files.mirror_planned_at) < PLAN_EVERY_SECS {
+            return;
+        }
+        self.files.mirror_planned_at = now;
+        self.files.mirror_fetches.retain(|_, h| !h.is_finished());
+        // an unanswered ask is asked again; a failure's backoff expires
+        self.files
+            .mirror_pending
+            .retain(|_, asked| now.saturating_sub(*asked) < PENDING_RETRY_SECS);
+        self.files.mirror_failed.retain(|_, until| *until > now);
+        let (now_fold, _) = self.settle_gone_shares();
+        if !self.files.mirror.on {
+            return;
+        }
+        if self.files.mirror_fetches.len() >= MIRROR_FETCHES_AT_ONCE {
+            return;
+        }
+        let Some((id, ident)) = self.mirror_candidate(&now_fold) else {
             return;
         };
         let used = self.mirror_used();
@@ -385,7 +453,7 @@ impl State {
             None => {
                 // the sharer's stamp is what the fetch subscribes from
                 self.files.mirror_pending.insert(id, now);
-                let env = self.make_env(me, WorkspaceEvent::FileWanted { id });
+                let env = self.make_env(self.member(), WorkspaceEvent::FileWanted { id });
                 self.record(env);
             }
         }

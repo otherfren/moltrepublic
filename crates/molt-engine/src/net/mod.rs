@@ -957,6 +957,7 @@ impl State {
         }
         self.files.mirror_pending.clear();
         self.files.mirror_planned_at = 0;
+        self.files.mirror_orphans.clear();
     }
 
     /// Restart the group runtime on the current dialable set, or park its
