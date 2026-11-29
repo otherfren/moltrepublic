@@ -1456,6 +1456,11 @@ pub(crate) struct ChainProjection {
     /// WP2: > 0 while a batch of blocks is applied; the re-sign runs once
     /// at the batch's final head.
     pub(crate) resign_hold: u32,
+    /// Gap 6: a lifted restore's re-sign already logged its refusal at
+    /// this `(card, head+1)`; the 1 s retry stays quiet there.
+    pub(crate) lifted_noted: std::collections::BTreeSet<(u64, u64)>,
+    /// Set while such a retry runs: the refusal logs stay quiet.
+    pub(crate) quiet_sign: bool,
     /// H1: the last refused blocks (bounded), newest last.
     pub(crate) refusals: std::collections::VecDeque<molt_core::BlockRefusal>,
     /// G3: catch-up rounds repeating without progress, one per (peer, side).

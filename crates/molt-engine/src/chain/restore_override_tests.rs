@@ -169,6 +169,11 @@ fn an_override_is_not_honoured_under_the_lock() {
     let change = card(&walter, CARD);
     assert_eq!(walter.restore_gate_here(CARD, &change, "dora"), Some(SEAT_STILL_ACTIVE));
     assert_eq!(refusal(walter.cmd_override_restore_hold(ProposalId(OTHER))), HELD_BY_THE_LOCK);
+    let v = walter.view(OTHER, walter.proposals.get(&OTHER).expect("record"));
+    assert!(v.hold_locked, "the view offers no override under the lock");
+    walter.chain.lock.enabled_override = Some(false);
+    let v = walter.view(OTHER, walter.proposals.get(&OTHER).expect("record"));
+    assert!(!v.hold_locked);
 }
 
 #[test]

@@ -2112,6 +2112,9 @@ impl State {
             hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
             hold_overridden: self.restore_overridden(id),
             hold_heard_secs: (p.state == ProposalState::Proposed).then(|| self.restore_hold_heard_secs(id)).flatten(),
+            hold_locked: p.state == ProposalState::Proposed
+                && self.restore_hold(id) == Some(crate::chain::SEAT_STILL_ACTIVE)
+                && self.restore_override_locked(),
             sole_files: self.restore_sole_files(p),
         }
     }

@@ -8176,6 +8176,10 @@ pub struct ProposalView {
     /// heard that seat's device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_heard_secs: Option<u64>,
+    /// Held for `seat still active` under Strict Order Mode: no override
+    /// is offered (the lock decides alike on every seat).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_locked: bool,
     /// An open `restore_member` card: the persisted shares only its seat
     /// holds whole (0 for every other card). Display only.
     #[serde(default, skip_serializing_if = "u32_is_zero")]

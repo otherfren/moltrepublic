@@ -2323,7 +2323,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         .to_string(),
         moot: p.moot.is_some(),
         hold: restore_hold_line(lang, p.hold.as_deref()),
-        can_override: p.hold.as_deref() == Some(HOLD_ACTIVE) && !p.hold_overridden,
+        can_override: p.hold.as_deref() == Some(HOLD_ACTIVE) && !p.hold_overridden && !p.hold_locked,
         hold_note: hold_note(lang, p),
         notes,
         notes_bad,

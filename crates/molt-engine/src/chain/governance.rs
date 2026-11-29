@@ -448,8 +448,14 @@ impl State {
                 ) && self.sign_blocker(*id).is_none()
             })
             .collect();
+        let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else {
+            return;
+        };
+        self.chain.lifted_noted.retain(|(_, h)| *h == target);
         for id in lifted {
+            self.chain.quiet_sign = !self.chain.lifted_noted.insert((id, target));
             self.chain_sign_and_gossip_approval(id);
+            self.chain.quiet_sign = false;
         }
     }
 
@@ -511,7 +517,9 @@ impl State {
             }
             LockMode::Free => {
                 if !self.lock_sign_freely(height) {
-                    tracing::warn!(id, height, "approval not signed reason=lock");
+                    if !self.chain.quiet_sign {
+                        tracing::warn!(id, height, "approval not signed reason=lock");
+                    }
                     return;
                 }
             }

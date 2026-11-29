@@ -377,6 +377,9 @@ fn a_held_restore_row_reads_the_hold() {
     assert_eq!((diverged.hold.as_str(), diverged.can_override), ("held: chain diverged", false));
     let lifted = proposal_row(0, &view(None, true));
     assert_eq!((lifted.hold.as_str(), lifted.can_override), ("", false));
+    let locked = molt_core::ProposalView { hold_locked: true, ..view(Some("seat still active"), false) };
+    let locked = proposal_row(0, &locked);
+    assert_eq!((locked.hold.as_str(), locked.can_override), ("held: seat still active", false), "no override under the lock");
     let heard = |lang, secs| {
         let v = molt_core::ProposalView { hold_heard_secs: Some(secs), ..view(Some("seat still active"), false) };
         proposal_row(lang, &v).hold_note

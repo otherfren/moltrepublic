@@ -111,7 +111,7 @@ one.
   card: `sign_blocker` refuses with `held: seat still active - override
   first` on every path that signs (`approve`, auto-approval, the re-signing
   of a standing approval after a re-base, the coordinator's co-signature).
-  So m-1 humans must act, each for itself; a plain approve is refused. An
+  A plain approve is refused. An
   automatic decision already standing (the coordinator's co-signature)
   stays standing and is signed when the hold lifts: the override, the seat
   going quiet, or C.10's evidence.
@@ -122,8 +122,10 @@ one.
   <ago>`) lifts THIS seat's `seat still active` hold on that one open
   `Restored` card: its signature, auto-approval and seal hold then run as
   if that reason were absent. Every other rule stands: consent
-  verification and v1-to-the-human, `chain diverged`, catching up (F2),
-  the settle (F1), the threshold m, the sealer line, block-v2 and the rank.
+  verification and v1-to-the-human, catching up (F2), the settle (F1), the
+  threshold m, the sealer line, block-v2 and the rank; `chain diverged`
+  holds auto-approval and the seal, not a human or standing signature
+  (unchanged).
   Refusals: `unknown proposal`, `not a restore card`, `not held for seat
   still active`, `own seat`, `held by Strict Order Mode`, `already
   rejected/applied`. MCP has no confirm step; the tool description states
@@ -136,11 +138,17 @@ one.
   it is live, and the card that ticket proposes inherits it before the
   coordinator's own record and co-signature. A withdrawn run re-arms its
   ticket without the override: a re-run needs a new decision.
-- With threshold m the consent is one voice, so m-1 survivors must
-  override (the minting one included); with fewer the card stays open
-  and each holding seat shows `hold: seat still active` and
-  `hold_heard_secs` (MCP `list_proposals`, the GUI card line `held: seat
-  still active`). `hold_overridden` marks a seat that lifted it.
+- The property: a survivor that heard the old device in the last 120 s
+  signs and seals that restore only after its own operator overrides it
+  (GUI or a seat-token MCP client, never a peer frame); a survivor that did
+  not hear it signs automatically as before. So the overrides needed are
+  m-1 minus the survivors that did not hear the device. In 2-of-3 a
+  coordinator that does not hear the old device mints without an override,
+  and its co-signature plus the consent seal: zero overrides. While held,
+  a seat shows `hold: seat still active` and `hold_heard_secs` (MCP
+  `list_proposals`, the GUI card line `held: seat still active`);
+  `hold_overridden` marks a seat that lifted it, `hold_locked` one under
+  Strict Order Mode, where no override is offered.
 - One log line per card and seat: `restore_override id= member=`.
 - Lifetime: bound to the card's id AND content; a different change
   registered under the id is not lifted. It survives a re-base of the same

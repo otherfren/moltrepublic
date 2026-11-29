@@ -387,7 +387,7 @@ async fn a_restored_seat_holds_f_until_its_new_device_reports() {
 
     close(&cai).await;
     ben.__cut_off(&["cai"]);
-    ana.execute(Command::RecoverInviteStart { member: "cai".to_string() }).await.expect("mint");
+    ana.execute(Command::RecoverInviteStart { member: "cai".to_string(), override_hold: false }).await.expect("mint");
     let s = common::wait_for(&ana, "the link", |s| {
         s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
     })
