@@ -10,7 +10,7 @@ mod common;
 mod file_support;
 
 use common::read_session;
-use file_support::{found_pair, pattern, read_mirror, share, uploads, wait_mirror};
+use file_support::{found_pair, pattern, read_mirror, share, uploads, wait_mirror, wait_mirror_for, HOLDS_BEAT_SECS};
 
 use molt_core::Command;
 use nostr_relay_builder::MockRelay;
@@ -47,7 +47,7 @@ async fn a_declaration_and_a_whole_hold_reach_the_peer_and_persist() {
     let src = tmp.path().join("zwei.bin");
     std::fs::write(&src, &bytes).expect("write source");
     let (id, _) = share(&a, &b, &src).await;
-    wait_mirror(&b, "petra as the holder", |v| {
+    wait_mirror_for(&b, "petra as the holder", HOLDS_BEAT_SECS, |v| {
         v.files.iter().any(|f| f.id == id && f.holders == vec!["petra".to_string()] && f.of == 2)
     })
     .await;
@@ -85,7 +85,7 @@ async fn a_seat_that_reopens_holding_nothing_clears_its_old_claim() {
     let src = tmp.path().join("eins.bin");
     std::fs::write(&src, pattern(1000)).expect("write source");
     let (id, _) = share(&a, &b, &src).await;
-    wait_mirror(&b, "petra as the holder", |v| {
+    wait_mirror_for(&b, "petra as the holder", HOLDS_BEAT_SECS, |v| {
         v.files.iter().any(|f| f.id == id && f.holders == vec!["petra".to_string()])
     })
     .await;
