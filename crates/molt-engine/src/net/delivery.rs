@@ -670,27 +670,21 @@ impl State {
         if !net.is_real() {
             return;
         }
-        // only when the ratchet could have moved: something went out, or
-        // something was heard (receive ratchets advance on decrypt)
-        let heard = self
-            .roster()
-            .iter()
-            .filter(|m| **m != self.member())
-            .map(|m| self.member_last_seen(m))
-            .max()
-            .unwrap_or(0);
-        if self.delivery.last_mesh_out < self.delivery.mls_persisted_at && heard < self.delivery.mls_persisted_at {
+        // only when the ratchet moved: an own control frame (ack, mirror
+        // gossip) advances it without any logged event
+        let Some(group) = net.group_arc() else { return };
+        let Some(moves) = group.lock().ok().map(|m| m.moves()) else { return };
+        if self.delivery.mls_persisted_moves == Some(moves) {
             return;
         }
-        let Some((Some(mls), _creds)) = net.crypto_for_close() else {
-            return;
-        };
+        let Some(mls) = group.lock().ok().and_then(|m| m.snapshot().ok()) else { return };
         if let Some(active) = self.active.as_ref() {
             // only a really-enqueued merge advances the debounce stamp — a
             // dropped one (writer backpressure) retries on the next beat
             if active.handle.merge_mls_async(mls) {
                 tracing::debug!("live MLS ratchet persist (debounced)");
                 self.delivery.mls_persisted_at = now;
+                self.delivery.mls_persisted_moves = Some(moves);
             }
         }
     }

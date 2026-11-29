@@ -187,17 +187,17 @@ async fn a_hard_killed_founder_resumes_the_mesh_on_reopen() {
     let tmp = tempfile::tempdir().expect("tmp");
     let root_a = tmp.path().join("founder");
     let (a, hub, member_mesh, member_mls, id) = found_with_mesh(&root_a).await;
+    a.__ratchet_debounce_secs(Some(2));
     a.execute(Command::CreateFinish).await.expect("enter");
 
-    // Settle one debounced live-ratchet beat (MLS_PERSIST_SECS = 10, riding
-    // the 1 s delivery tick): the founding fan-out ENCRYPTS after mesh-up,
-    // and a kill before the next persist regressed the resumed ratchet by
-    // those generations — the member (ack-less here, the mixed-version pin)
-    // then replay-rejected the post-resume chat under load. That
-    // seconds-after-mesh-up kill edge is covered WITH the production heal
-    // (acks + rewind-resend) by delivery_guarantee.rs's hard-kill keystone;
-    // this test pins the resume itself, deterministically.
-    tokio::time::sleep(Duration::from_secs(11)).await;
+    // Kill after a live-ratchet beat covered every frame sent so far: a
+    // regressed ratchet re-uses generations the ack-less member (the
+    // mixed-version pin) already consumed, and it drops those frames - that
+    // edge, healed by acks + rewind-resend, is delivery_guarantee.rs's
+    // hard-kill keystone. A 2 s beat settles the mesh-up control frames well
+    // before the caps ask's 10 s rung; with the 10 s constant that ask lands
+    // right after the beat, so no kill instant is settled.
+    tokio::time::sleep(Duration::from_secs(5)).await;
 
     // HARD kill the founder (the loopback hub — standing in for the SMP
     // server — survives in `hub`, exactly like a real server would)
@@ -307,6 +307,55 @@ async fn a_hard_killed_founder_resumes_the_mesh_on_reopen() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// A control frame (here the mirror caps ask on its 10 s rung) moves the
+/// sender ratchet like an event: the debounced persist must cover it, or
+/// the resumed founder re-encrypts at a generation the member already
+/// consumed and the member drops that frame as a replay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ratchet_persist_covers_control_frames() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root_a = tmp.path().join("founder");
+    let (a, hub, member_mesh, member_mls, id) = found_with_mesh(&root_a).await;
+    a.__ratchet_debounce_secs(Some(2));
+    a.execute(Command::CreateFinish).await.expect("enter");
+    // past the caps ask at +10 s and the beat after it; no own event since founding
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let dir = hard_kill(a, &root_a, &id).await;
+
+    // the member consumes every frame the founder sent before the kill
+    let links: Vec<PeerLink> = member_mesh.iter().filter_map(PeerLink::from_mesh).collect();
+    let member_group = std::sync::Arc::new(std::sync::Mutex::new(
+        MlsMember::restore(&member_mls).expect("restore member MLS"),
+    ));
+    let member_sink = RecordSink::default();
+    let (_member_wake, member_wake_rx) = watch::channel(0u64);
+    let _member_sup = supervisor::spawn(
+        hub,
+        NetConfig::fast("member-b".to_string(), links, 11),
+        MemLog::new(),
+        MemStateStore::new(),
+        member_sink.clone(),
+        member_wake_rx,
+        Some(MlsChannel::from_shared(member_group.clone())),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while member_sink.messages().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "the founding fan-out never reached the member");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let (ws, _loaded) = molt_storage::open_workspace(&dir).expect("open raw");
+    let mls = ws.read_transport_state().mls.expect("the persisted ratchet");
+    let mut founder = MlsMember::restore(&mls).expect("restore founder MLS");
+    let probe = founder.encrypt(b"probe").expect("encrypt");
+    let read = member_group.lock().expect("lock").decrypt(&probe);
+    assert!(
+        matches!(read, Ok(molt_net::MlsIncoming::Application { .. })),
+        "the persisted ratchet re-used a sent generation: {read:?}"
+    );
 }
 
 fn genesis(member: &str) -> EventEnvelope {
