@@ -1287,21 +1287,33 @@ send_ok_lifts_the_pin_send_failed_set}`.
 **Sender keepalive (v0.1.5).** Once `KEEPALIVE_SPAN` (384, 3/8 of the
 window) log positions passed since a seat's last own ackable envelope,
 the next record appends `ChainRequest { from_height: u64::MAX, known: []
-}`, so a receiver older than v0.1.4 - which holds anything above
-`frontier + 1024` even when chained - never sees two of its envelopes
-further apart than the window, not even around one lost keepalive plus
-the envelope in flight. Every build accepts and acks it; none serves:
-v0.1.0-v0.1.3 read it as beyond their head with no sample (no claim, no
-chain serve, no `serve_open_governance`), this build drops it right
-after the accept point (no serve, no head claim, no finality report).
-It therefore adds no position to any other seat's log, so keepalives
-never cascade and a seat that is behind (catching up) may send them too;
-a quiet log sends none, a stopped or locked-out seat none. A seat whose
-own last envelope was compacted away, or a restored device, starts with
-no own envelope known (`last_own_ackable` 0): no keepalive until its next
-own envelope - at the latest its 300 s beacon - and a restored device is
-first contact for its peers anyway. Pins: `net::keepalive_tests`
-(the span's margin is a compile-time assertion; the gap, a quiet log, a
-stopped seat, three seats bounded and settling under a worst-case echo,
+}`, so a receiver on v0.1.1-v0.1.3 (v0.1.0 has no cap) - which holds
+anything above `frontier + 1024` even when chained - never sees two of
+its envelopes further apart than the window, not even around one lost
+keepalive plus the envelope in flight. Per receiving build:
+
+| build | what the keepalive does there |
+|---|---|
+| v0.1.0, v0.1.1 | accepted, acked, beyond its head with no sample: not served; two INFO lines |
+| v0.1.2, v0.1.3 | the same, plus `request_seq` advances and the server-side heal loop for the sender is dropped |
+| v0.1.4 | accepted, acked; the gap-26 rule finds no claim and serves the open votes ONCE per sender per session (DEBUG), never again until close or `forget_peer_claim` |
+| v0.1.5 | dropped right after the accept point: no serve, no claim, no finality report |
+
+So the only positions it adds to another log are v0.1.4's one serve per
+sender and session: keepalives do not cascade, and a seat that is behind
+(catching up) may send them too. Two LOW side effects on older builds:
+on v0.1.2-v0.1.4 each keepalive drops that seat's heal loop for the
+sender, so it never raises "heal stuck" about a v0.1.5 seat; on v0.1.2+
+a real request with a lower seq arriving after a keepalive is dropped as
+stale (the next retry gets through). A quiet log sends none, a stopped or
+locked-out seat none, and the keepalive never sends another from inside
+its own record (a guard, not only the raised `last_own_ackable`). The
+open records its own catch-up request (`request_catchup_on_open`), so
+`last_own_ackable` is set at once even when compaction removed the last
+own envelope; a restored device is first contact for its peers. Pins:
+`net::keepalive_tests` (the span's margin is a compile-time assertion;
+the gap, a quiet log, a stopped seat, three seats bounded and settling
+under a worst-case echo,
 `a_keepalive_is_accepted_and_inert_at_a_peer_ahead_and_a_level_one`,
-and an older receiver's cap emulated by the `legacy_cap` seam).
+`a_keepalive_never_recurses_into_another`, and an older receiver's cap
+emulated by the `legacy_cap` seam).

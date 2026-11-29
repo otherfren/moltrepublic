@@ -228,3 +228,17 @@ fn a_keepalive_is_accepted_and_inert_at_a_peer_ahead_and_a_level_one() {
         assert!(!peer.chain.request_seq.contains_key("walter"), "not a catch-up request");
     }
 }
+
+/// A keepalive that did not count as own ackable would be due again inside
+/// its own record: the guard sends exactly one and does not recurse.
+#[test]
+fn a_keepalive_never_recurses_into_another() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let mut st = walter();
+    st.delivery.keepalive_unowned = true;
+    for _ in 1..KEEPALIVE_SPAN {
+        foreign(&mut st, "petra");
+    }
+    assert_eq!(keepalives(&mut st).len(), 1);
+}

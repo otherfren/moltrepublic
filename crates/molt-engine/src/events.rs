@@ -565,9 +565,21 @@ impl State {
         if env.seq > self.delivery.last_own_ackable
             && env.by == self.member()
             && !molt_core::unowed_on_the_wire(&env.body)
+            && !self.keepalive_seam_skips()
         {
             self.delivery.last_own_ackable = env.seq;
         }
+    }
+
+    #[cfg(test)]
+    fn keepalive_seam_skips(&self) -> bool {
+        self.delivery.keepalive_unowned && self.delivery.keepalive_busy
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    fn keepalive_seam_skips(&self) -> bool {
+        false
     }
 
     /// The **sender ordinal** the legacy id formula hashes: how many messages

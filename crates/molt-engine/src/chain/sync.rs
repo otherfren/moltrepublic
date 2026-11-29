@@ -591,13 +591,15 @@ impl State {
 
     /// Delivery guarantee §14: an own ackable envelope before
     /// [`KEEPALIVE_SPAN`] log positions pass without one, so a receiver
-    /// older than v0.1.4 (cap without the chain link) never holds this
+    /// on v0.1.1-v0.1.3 (cap without the chain link) never holds this
     /// seat's next envelope above its window. The envelope is a request
-    /// from `u64::MAX` without samples: beyond every head, so no build
-    /// serves or records anything for it.
+    /// from `u64::MAX` without samples: beyond every head of a build up to
+    /// v0.1.3, served open votes once per sender by v0.1.4, dropped after
+    /// the accept point by this build (§14).
     pub(crate) fn keepalive_if_due(&mut self) {
         let last = self.delivery.last_own_ackable;
-        if last == 0 || self.next_seq.saturating_sub(last) < KEEPALIVE_SPAN {
+        // its own record must never send another one
+        if self.delivery.keepalive_busy || last == 0 || self.next_seq.saturating_sub(last) < KEEPALIVE_SPAN {
             return;
         }
         // seat_stopped: a seat restored elsewhere is not `cannot_reach_group`
@@ -607,7 +609,9 @@ impl State {
         tracing::debug!(last_own = last, next = self.next_seq, "keepalive=sent");
         let me = self.member();
         let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: u64::MAX, known: Vec::new() });
+        self.delivery.keepalive_busy = true;
         self.record(env);
+        self.delivery.keepalive_busy = false;
     }
 
     /// An open's request (from its top sample) this seat had nothing to

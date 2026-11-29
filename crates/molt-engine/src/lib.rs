@@ -1036,6 +1036,11 @@ pub(crate) struct DeliveryState {
     /// Test seam: the cap of a build older than v0.1.4 (no chain link).
     #[cfg(test)]
     pub(crate) legacy_cap: bool,
+    /// Test seam: the keepalive does not raise `last_own_ackable`.
+    #[cfg(test)]
+    pub(crate) keepalive_unowned: bool,
+    /// A keepalive is being recorded (no second one inside it).
+    pub(crate) keepalive_busy: bool,
     /// Since when no stored replay is coming in (gap wants wait for it).
     pub(crate) replay_quiet_since: Option<u64>,
     /// `presence_now` of the last persisted accept-window save (debounce).
