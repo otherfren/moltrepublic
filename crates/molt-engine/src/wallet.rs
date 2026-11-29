@@ -277,11 +277,15 @@ impl State {
         };
         let scan = self.wallet_scan_shown();
         let watch = purse.is_some() && self.wallet_held_view().is_some();
+        // E-W2: no address before its block is final; once announced it stays
+        let shown = purse
+            .as_ref()
+            .filter(|p| self.purse.run.announced == p.created.address || self.wallet_purse_final(p));
         WalletView {
-            address: purse.as_ref().map(|p| p.created.address.clone()).unwrap_or_default(),
+            address: shown.map(|p| p.created.address.clone()).unwrap_or_default(),
+            address_pending: purse.is_some() && shown.is_none(),
             // Stage 1 cannot spend: the address never travels without this
-            address_warning: purse
-                .as_ref()
+            address_warning: shown
                 .map(|_| molt_core::wallet::ADDRESS_WARNING.to_string())
                 .unwrap_or_default(),
             balance: if watch { scan.balance } else { 0 },

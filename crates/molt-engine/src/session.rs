@@ -1438,6 +1438,8 @@ impl State {
             if let Some(blob) = transport_state.mls.as_deref() {
                 self.group_net = self.build_group_net(blob);
             }
+            // gap 1: a Welcome a crash left unsent goes out again
+            self.load_owed_welcomes(transport_state.rekey_welcomes.clone());
             // the standing seat inbox rides the same standup: a restored
             // seat elsewhere can announce itself (detached_reattach.md §2.1)
             self.spawn_seat_inbox_if_nostr();
@@ -1749,10 +1751,8 @@ impl State {
         self.note_governance_readiness();
         // pull any blocks committed while we were away — a broadcast request the
         // outbox delivers once the resumed mesh connects; any survivor re-serves
-        // its chain suffix (no-op when we are already current)
-        if let Some(height) = self.chain.head.as_ref().map(|h| h.height) {
-            self.request_catchup(height + 1);
-        }
+        // its chain suffix; a level peer answers with its head report
+        self.request_catchup_on_open();
         self.refresh_active_entry();
         // the size is stamped outside refresh_active_entry on purpose: at
         // open the directory is quiescent (nothing queued on the writer yet)

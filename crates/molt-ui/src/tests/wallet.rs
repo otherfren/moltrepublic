@@ -446,3 +446,27 @@ fn the_purse_buttons_are_the_seat_tools() {
     assert!(matches!(PurseAct::Retry.command(), Command::WalletRetry));
     assert!(matches!(PurseAct::AcknowledgeLoss.command(), Command::WalletAcknowledgeLoss));
 }
+
+/// E-W2: a purse whose block is not final shows no address; the stage
+/// stays up with the pending line, and turns into the finished purse.
+#[test]
+fn a_pending_purse_shows_no_address_until_final() {
+    let ui = window();
+    let p = ui.global::<Purse>();
+    let pending = WalletView {
+        address: String::new(),
+        address_pending: true,
+        run: Some(run(RunStage::Done, 3, 3)),
+        ..purse()
+    };
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&pending));
+    assert_eq!(p.get_phase(), 3, "on the stage, not the ready purse");
+    assert_eq!(p.get_address(), "");
+    assert_eq!(p.get_run_line(), "Address pending - waits for all members");
+    assert!(p.get_run_active() && !p.get_run_finished());
+    crate::wallet::apply_wallet(&ui, 1, "w", Some(&pending));
+    assert_eq!(p.get_run_line(), "Adresse ausstehend - wartet auf alle Mitglieder");
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&WalletView { run: Some(run(RunStage::Done, 3, 3)), ..purse() }));
+    assert_eq!((p.get_phase(), p.get_address().as_str()), (4, ADDRESS));
+    assert!(p.get_run_finished(), "final: the finished purse");
+}

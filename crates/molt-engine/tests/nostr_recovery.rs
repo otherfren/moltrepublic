@@ -1882,6 +1882,9 @@ struct ManualRejoiner {
 struct RunShape {
     /// The relays the request declares (default: the test relay).
     declared: Option<Vec<String>>,
+    /// The relays its inbox reads (default: the test relay); the request
+    /// still goes out on the test relay.
+    listen: Option<Vec<String>>,
     /// The run's start stamp.
     started: u64,
 }
@@ -1910,8 +1913,10 @@ impl ManualRejoiner {
             h.consent_anchor.as_ref(),
         );
         let dialer = molt_net::dial::Dialer::resolve("none", "local", 0).expect("direct dialer");
+        let listen = shape.listen.unwrap_or_else(|| vec![url.to_string()]);
+        let inbox_net = molt_net::ritual_net::RitualNet::new(dialer.clone(), listen, &anchor_sk).expect("transport");
         let net = molt_net::ritual_net::RitualNet::new(dialer, vec![url.to_string()], &anchor_sk).expect("transport");
-        let mut inbox = net.inbox().await.expect("inbox");
+        let mut inbox = inbox_net.inbox().await.expect("inbox");
         assert!(inbox.first_read(Duration::from_secs(10)).await.any(), "the inbox is readable");
         let attempt = molt_net::invite::recover_attempt_id(&kp_hex);
         let request = molt_net::invite::RitualMsg::Recover(molt_net::invite::RecoverRequest {
@@ -2121,6 +2126,27 @@ async fn an_older_rejoiner_still_gets_the_seal_first_order() {
         other => panic!("seal-first sends the Welcome, no anchor piece: {other:?}"),
     }
     assert_eq!(chain_len(&a).await, 2, "sealed before the Welcome, as before");
+}
+
+/// **Gap 9 keystone** (`rekey_binding_plan.md` 1.3): the device listens
+/// only on a card relay the coordinator confirmed but the group does not
+/// use; the Welcome reaches it there. (The card also names the group relay:
+/// a declaration sharing nothing with the others is refused, R5.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rekey_welcome_reaches_a_device_listening_only_on_its_card_relay() {
+    let group = MockRelay::run().await.expect("group relay");
+    let card = MockRelay::run().await.expect("card relay");
+    let (url, card_url) = (group.url().await.to_string(), card.url().await.to_string());
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    adopt_relay(&a, &card_url).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let link = mint_for_petra(&a).await;
+    let shape = RunShape { declared: Some(vec![card_url.clone(), url.clone()]), listen: Some(vec![card_url]), ..RunShape::default() };
+    let mut r = ManualRejoiner::start_as(&url, &link, &petra_phrase, false, shape).await;
+    r.join_welcome().await.expect("the device joins from the Welcome on its card relay");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key");
 }
 
 /// **B4: a new rejoiner against an older (seal-first) coordinator**
@@ -2362,7 +2388,7 @@ async fn a_retry_on_the_same_link_is_not_ended_by_an_earlier_runs_refusal() {
     drop(b);
     let link = mint_for_petra(&a).await;
     // run 1 declares a relay nobody else uses: refused, the ticket stays
-    let shape = RunShape { declared: Some(vec!["wss://nowhere.invalid".to_string()]), started: 1 };
+    let shape = RunShape { declared: Some(vec!["wss://nowhere.invalid".to_string()]), started: 1, ..RunShape::default() };
     let mut first = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, shape).await;
     match first.next("the refusal").await {
         molt_net::ritual_net::RitualDelivery::Msg(molt_net::invite::RitualMsg::RecoverRefused { reason, .. }, _) => {
@@ -2996,15 +3022,16 @@ async fn wait_epoch(w: &WalletHandle, want: u64, what: &str) {
     }
 }
 
-/// **Killed after the re-key persisted, before anything was published.**
-/// The coordinator reopens AHEAD of the group (the Restored block sealed,
-/// the commit and Welcome never sent). At the reopen its outbox publishes
-/// the logged commit: vera merges it and resets the restored seat's window;
-/// what vera sent at the old epoch meanwhile reaches the coordinator once;
-/// the unwelcomed device is refused as outdated, and a second restore by a
-/// new link works on top of the first re-key.
+/// **Killed after the re-key persisted, before anything was published**
+/// (`rekey_binding_plan.md` stage 1, the keystone). The coordinator reopens
+/// AHEAD of the group (the Restored block sealed, the commit and Welcome
+/// never sent) and stays there - nothing is rolled back. At the reopen the
+/// logged commit goes out: vera merges it and resets the restored seat's
+/// window; what vera sent at the old epoch meanwhile reaches the coordinator
+/// once; the owed Welcome is re-sent and the waiting device joins WITHOUT a
+/// new link. A second restore by a new link still works on top.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reopen() {
+async fn a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_the_reopen() {
     let (_relay, url) = roomy_relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b, v, petra_phrase) = found_three_as(tmp.path(), &url, 2, true).await;
@@ -3047,6 +3074,8 @@ async fn a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reop
     adopt_relay(&a2, &url).await;
     a2.execute(Command::OpenWorkspace { id: a_ws }).await.expect("the coordinator reopens");
     assert_eq!(status_of(&a2).await.mls_epoch, base + 1, "the coordinator reopened behind its own commit");
+    // the owed Welcome waits for vera's head (her next beacon)
+    v.__beacon_now();
     // (a) the logged commit goes out at the reopen
     wait_epoch(&v, base + 1, "vera merging the re-published commit").await;
     // (c) the late merge reset vera's window for the restored seat
@@ -3065,10 +3094,25 @@ async fn a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reop
     let early = read_chat_bodies(&a2).await.iter().filter(|m| m.starts_with("while down")).count();
     eprintln!("outage_frames_read_before_resend={early}");
     assert!(sees_batch_once(&a2, "while down", 5, 180).await, "vera's old-epoch frames from the outage");
-    // (d) no Welcome: the device never opens; the reopened coordinator
-    // answers its retried request as outdated
-    let s = wait_for_secs(&c, "the unwelcomed device to be refused", 120, |s| s.notice.starts_with("recover-failed:")).await;
-    assert!(s.notice.ends_with("link outdated") && s.screen != molt_core::Screen::Main, "{:?} {:?}", s.screen, s.notice);
+    // (d) the owed Welcome went out again: the waiting device joins
+    let s = wait_for_secs(&c, "the device to join on the re-sent Welcome", 120, |s| {
+        (s.screen == molt_core::Screen::Main && !s.workspaces.is_empty()) || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert!(!s.notice.starts_with("recover-failed:"), "the device joins without a new link: {:?}", s.notice);
+    assert_eq!(status_of(&a2).await.mls_epoch, base + 1, "the coordinator never left its commit");
+    send_batch(&c, "device", 3).await;
+    assert!(sees_batch_once(&v, "device", 3, 60).await, "vera reads the device");
+    assert!(sees_batch_once(&a2, "device", 3, 60).await, "the coordinator reads the device");
+    send_batch(&a2, "coordinator back", 3).await;
+    assert!(sees_batch_once(&c, "coordinator back", 3, 60).await, "the device reads the coordinator");
+    // (e) the relay took it: the record ended on disk
+    let a_dir = molt_storage::find_workspace_dir(&root_a, &read_session(&a2).await.workspaces[0].id).expect("dir");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while molt_storage::peek_transport_state(&a_dir).is_some_and(|ts| !ts.rekey_welcomes.is_empty()) {
+        assert!(tokio::time::Instant::now() < deadline, "the delivered Welcome is still owed on disk");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     drop(c);
     let link = mint_for_petra(&a2).await;
     let c2 = engine(&tmp.path().join("rejoiner2"));
@@ -3086,6 +3130,70 @@ async fn a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reop
     send_batch(&c2, "second device", 5).await;
     assert!(sees_batch_once(&v, "second device", 5, 60).await, "vera reads the second device");
     assert!(sees_batch_once(&a2, "second device", 5, 60).await, "the coordinator reads the second device");
+}
+
+/// **Respawn keystone** (review 1 and 5): the coordinator dies with the
+/// Welcome owed to a device that listens only on its card relay. The reopen
+/// holds it until vera reported her head, then sends it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_relay() {
+    reopened_coordinator_welcomes_on_the_card_relay(true).await;
+}
+
+/// The same with no beacon: vera's answer to the open's catch-up request
+/// is the head report that releases the Welcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reopened_coordinator_welcomes_without_a_beacon() {
+    let took = reopened_coordinator_welcomes_on_the_card_relay(false).await;
+    eprintln!("welcome_after_reopen_ms={}", took.as_millis());
+}
+
+/// The card-relay respawn; the time from the reopen to the Welcome.
+async fn reopened_coordinator_welcomes_on_the_card_relay(beacon: bool) -> Duration {
+    let (_relay, url) = roomy_relay().await;
+    let card = MockRelay::run().await.expect("card relay");
+    let card_url = card.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, v, petra_phrase) = found_three_as(tmp.path(), &url, 2, true).await;
+    let a_ws = read_session(&a).await.workspaces[0].id.clone();
+    drop(b);
+    adopt_relay(&a, &card_url).await;
+    a.__park_rekey_publish(true);
+    let height = chain_len(&a).await;
+    let link = mint_for_petra(&a).await;
+    let shape =
+        RunShape { declared: Some(vec![card_url.clone(), url.clone()]), listen: Some(vec![card_url.clone()]), ..RunShape::default() };
+    let mut r = ManualRejoiner::start_as(&url, &link, &petra_phrase, false, shape).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(150);
+    while chain_len(&a).await <= height {
+        assert!(tokio::time::Instant::now() < deadline, "the coordinator never applied the restore");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let root_a = tmp.path().join("founder");
+    common::hard_kill(a, &root_a, &a_ws).await;
+    let a2 = engine(&root_a);
+    a2.__seat_active_secs(0);
+    for u in [&url, &card_url] {
+        adopt_relay(&a2, u).await;
+    }
+    let opened = tokio::time::Instant::now();
+    a2.execute(Command::OpenWorkspace { id: a_ws }).await.expect("the coordinator reopens");
+    if beacon {
+        v.__beacon_now();
+    }
+    // without a beacon well inside one beacon round (300 s)
+    let wait = if beacon { 150 } else { 60 };
+    loop {
+        match r.next_within("the re-sent Welcome", Duration::from_secs(wait)).await.expect("the re-sent Welcome") {
+            molt_net::ritual_net::RitualDelivery::Welcome(w, _) => {
+                r.mls.join_from_welcome(&w.welcome).expect("the device joins");
+                break;
+            }
+            molt_net::ritual_net::RitualDelivery::Msg(molt_net::invite::RitualMsg::RecoverAnchor { .. }, _) => {}
+            other => panic!("expected the Welcome: {other:?}"),
+        }
+    }
+    opened.elapsed()
 }
 
 /// **A re-key delivery follows the relays this node may dial.** The link

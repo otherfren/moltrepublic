@@ -54,6 +54,12 @@ const HEAL_BACKOFF_MAX_SECS: u64 = 600;
 const HEAL_STUCK_SECS: u64 = 900;
 /// S4: the head beacon's period (plus a per-seat offset below a minute).
 const CHAIN_BEACON_SECS: u64 = 300;
+/// A moved head is reported once it stood still this long, or at the
+/// latest this long after it first moved (a burst yields one report).
+const HEAD_REPORT_QUIET_SECS: u64 = 2;
+const HEAD_REPORT_MAX_SECS: u64 = 5;
+/// An open's request is answered at most this often; a later one waits.
+const HEAD_ANSWER_SECS: u64 = 10;
 /// S4: a retry names this many recent heights one by one.
 const DENSE_KNOWN_HEADS: u64 = 64;
 /// S4a: a seal-first restore's anchor is re-pushed this often while the
@@ -281,6 +287,18 @@ impl State {
         self.send_chain_request(from, false);
     }
 
+    /// The open's (and a rejoin's) catch-up request: asks from the head
+    /// itself, the one form a level peer answers with its head report.
+    pub(crate) fn request_catchup_on_open(&mut self) {
+        let Some(head) = self.chain.head.as_ref().map(|h| h.height) else { return };
+        // a standing mark still gets the open's request (a rejoin's answers)
+        if self.chain.catchup_from != Some(head.saturating_add(1)) {
+            self.open_catchup(head.saturating_add(1), self.presence_now());
+        }
+        let known = self.known_heads();
+        self.record_chain_request(head, known, false);
+    }
+
     fn open_catchup(&mut self, from: u64, now: u64) {
         self.chain.catchup_from = Some(from);
         self.chain.catchup_since = now;
@@ -370,6 +388,14 @@ impl State {
     /// (the retry and the beacon), with dense samples when asked.
     fn send_chain_request(&mut self, from: u64, dense: bool) {
         let known = if dense { self.dense_known_heads() } else { self.known_heads() };
+        // only the open asks from its top sample; one lower still covers it
+        let top = known.first().map(|k| k.height);
+        let from = if top == Some(from) { from.saturating_sub(1) } else { from };
+        self.record_chain_request(from, known, dense);
+    }
+
+    /// Record a `ChainRequest`: a head report every peer stamps.
+    fn record_chain_request(&mut self, from: u64, known: Vec<molt_core::HeightHash>, dense: bool) {
         let me = self.member();
         self.chain.requests_sent = self.chain.requests_sent.wrapping_add(1);
         let first = known.first().map(|k| short_hash(&k.hash).to_string()).unwrap_or_default();
@@ -380,6 +406,15 @@ impl State {
         }
         let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known });
         self.record(env);
+        self.note_head_stated();
+        // a head report answers an owed request too; a seal does not
+        self.chain.answer_due = 0;
+    }
+
+    /// A frame of this seat just showed its head (a request or its own seal).
+    pub(crate) fn note_head_stated(&mut self) {
+        self.chain.stated_head = self.chain.head.as_ref().map(|h| (h.height, h.hash.clone()));
+        self.chain.head_report_since = 0;
     }
 
     /// B3: serve our branch from `fork` to a peer that lost the fork,
@@ -487,12 +522,91 @@ impl State {
             let offset = self.member().bytes().map(u64::from).sum::<u64>() % 60;
             self.chain.beacon_at = now.saturating_add(CHAIN_BEACON_SECS + offset);
         }
+        self.head_report_tick(now);
+        self.answer_tick(now);
         if now >= self.chain.repush_check_at {
             self.chain.repush_check_at = now.saturating_add(60);
             self.repush_unfinished_restores(now);
         }
         self.evidence_tick(now);
         self.refresh_sync_feedback(now);
+        self.release_owed_welcomes();
+    }
+
+    /// The head moved since this seat last stated it: send the beacon's
+    /// frame early, so the other seats' final height follows in seconds.
+    fn head_report_tick(&mut self, now: u64) {
+        let Some(head) = self.chain.head.as_ref().map(|h| (h.height, h.hash.clone())) else {
+            return;
+        };
+        let Some(stated) = &self.chain.stated_head else {
+            // a fresh open states nothing early; the beacon covers it
+            self.chain.stated_head = Some(head);
+            return;
+        };
+        if *stated == head || self.cannot_reach_group() {
+            self.chain.head_report_since = 0;
+            return;
+        }
+        if self.chain.head_report_since == 0 {
+            self.chain.head_report_since = now;
+        }
+        let quiet = now.saturating_sub(self.chain.head_moved_at) >= HEAD_REPORT_QUIET_SECS;
+        let overdue = now.saturating_sub(self.chain.head_report_since) >= HEAD_REPORT_MAX_SECS;
+        // a catch-up asks by itself; an early ask would re-serve its suffix
+        let catching_up =
+            self.chain.catchup_from.is_some() || !self.chain.pending_blocks.is_empty() || self.chain_unsettled();
+        if (quiet || overdue) && !catching_up {
+            tracing::debug!(height = head.0, quiet, "chain_head=reported");
+            self.send_head_statement();
+        }
+    }
+
+    /// A head report asking from two past its top sample: no peer answers
+    /// it with a report; a peer ahead still serves what it lacks.
+    fn send_head_statement(&mut self) {
+        let known = self.known_heads();
+        let Some(top) = known.first().map(|k| k.height) else { return };
+        let me = self.member();
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: top.saturating_add(2), known });
+        self.record(env);
+        self.note_head_stated();
+        self.chain.answer_due = 0;
+    }
+
+    /// An open's request (from its top sample) this seat had nothing to
+    /// serve for, from a level requester: answer with the head report, at
+    /// once or when the answer window ends - one answer covers all owed.
+    pub(crate) fn answer_open_request(&mut self, from: &str, from_height: u64, known: &[molt_core::HeightHash]) {
+        let Some(top) = known.iter().map(|k| k.height).max() else { return };
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        if from.is_empty() || from_height != top || top > head {
+            return;
+        }
+        let now = self.presence_now();
+        let open_at = self.chain.answered_last.saturating_add(HEAD_ANSWER_SECS);
+        if self.chain.answered_last == 0 || now >= open_at {
+            self.send_head_answer(from, now);
+        } else if self.chain.answer_due == 0 {
+            self.chain.answer_due = open_at;
+        }
+    }
+
+    /// The owed answer once its window ended (delivery tick).
+    fn answer_tick(&mut self, now: u64) {
+        if self.chain.answer_due != 0 && now >= self.chain.answer_due {
+            self.send_head_answer("owed", now);
+        }
+    }
+
+    fn send_head_answer(&mut self, peer: &str, now: u64) {
+        self.chain.answer_due = 0;
+        if self.cannot_reach_group() {
+            return;
+        }
+        self.chain.answered_last = now;
+        tracing::debug!(%peer, "chain_head=answered");
+        self.send_head_statement();
     }
 
     /// R2/R3 (`recovery_feedback_plan.md`): the catch-up and each seat's
