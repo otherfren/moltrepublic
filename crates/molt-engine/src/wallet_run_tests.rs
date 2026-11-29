@@ -97,8 +97,9 @@ fn wallet_created_without_n_attestations_is_ignored() {
     assert_eq!(st.wallet_purse(), None);
     assert_eq!(st.wallet_view().phase, WalletPhase::Init);
     commit(&mut b, 8, created_value(&c));
-    let st = genesis_seat("a", &b, b.blocks.clone());
+    let mut st = genesis_seat("a", &b, b.blocks.clone());
     assert_eq!(st.wallet_purse().map(|p| p.id), Some(Some(8)), "the first VALID one");
+    finalize(&mut st);
     assert_eq!(st.wallet_view().address, c.address);
 }
 
@@ -147,6 +148,7 @@ fn an_anchor_rejoiner_computes_the_same_purse() {
     commit(&mut after, 6, created_value(&c));
     let full = genesis_seat("c", &after, after.blocks.clone());
     let anchored = rejoined(&mut after, 2, None);
+    assert!(anchored.wallet_purse().is_some_and(|p| anchored.wallet_purse_final(&p)), "below the cut: final");
     assert_eq!(anchored.wallet_purse(), full.wallet_purse(), "cut after the purse");
     assert_eq!(anchored.wallet_view().address, c.address);
 }
@@ -162,7 +164,8 @@ fn racing_wallet_created_cards_leave_one_purse() {
     let mut both = b.clone();
     commit(&mut both, 6, created_value(&first));
     commit(&mut both, 7, created_value(&second));
-    let st = genesis_seat("a", &both, both.blocks.clone());
+    let mut st = genesis_seat("a", &both, both.blocks.clone());
+    finalize(&mut st);
     assert_eq!(st.wallet_view().address, first.address, "first wins, later ignored");
 
     let mut st = genesis_seat("a", &b, b.blocks.clone());
@@ -1080,7 +1083,8 @@ fn an_open_init_card_dies_when_another_init_applies() {
 #[test]
 fn the_address_carries_the_warning() {
     assert!(with_init_view().address_warning.is_empty(), "no address, no warning");
-    let (st, _) = seat_with_purse("a", &[]);
+    let (mut st, _) = seat_with_purse("a", &[]);
+    finalize(&mut st);
     let v = st.wallet_view();
     assert!(!v.address.is_empty());
     assert_eq!(v.address_warning, molt_core::wallet::ADDRESS_WARNING);
@@ -1160,4 +1164,162 @@ fn forged_starts_leave_a_bounded_set_of_runs() {
     assert_eq!(s[1].purse.run.run.as_ref().map(|r| r.nonce[0]), Some(0), "the lowest start is current");
     assert!(s[1].purse.run.left.len() <= LEFT_MAX, "left={}", s[1].purse.run.left.len());
     assert!(s[1].purse.run.seen.len() <= LEFT_MAX + 1, "seen={}", s[1].purse.run.seen.len());
+}
+
+/// Every other seat reports `st`'s head: F reaches it (effect gate G1).
+pub(crate) fn finalize(st: &mut crate::State) {
+    let head = st.chain.blocks.last().expect("a block").clone();
+    let id = st.block_id_of(&head);
+    let me = st.member();
+    for seat in st.roster().into_iter().filter(|s| *s != me) {
+        st.chain.peer_on_branch.insert(seat, (1, head.height, id.clone()));
+    }
+    assert!(st.is_final(head.height));
+}
+
+/// The `WalletCreated` addresses `rx` holds.
+fn announced(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::WalletCreated { address } = ev {
+            out.push(address);
+        }
+    }
+    out
+}
+
+/// `b`'s chain with the purse `c` applied at height 2, on seat `a`.
+fn pending_purse(b: &Builder, c: &Created) -> (crate::State, tokio::sync::broadcast::Receiver<Event>) {
+    let mut chain = b.clone();
+    commit(&mut chain, 6, created_value(c));
+    let mut st = genesis_seat("a", &chain, chain.blocks.clone());
+    let rx = st.ev_tx.subscribe();
+    st.wallet_on_open(Ok(Vec::new()));
+    st.wallet_on_commit();
+    (st, rx)
+}
+
+/// G5 keystone (E-W2): a purse block displaced before F never emits
+/// `WalletCreated`; until final the address shows pending.
+#[test]
+fn a_purse_displaced_before_final_never_announces() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 17, 3000, Network::Mainnet);
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    assert!(st.wallet_purse().is_some(), "applied");
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), ("", true), "pending until final");
+    assert!(v.address_warning.is_empty());
+    st.wallet_run_tick(T0);
+    assert!(announced(&mut rx).is_empty(), "not final: no WalletCreated");
+
+    let mut other = base.clone();
+    other.commit_applied(9, &["a", "b"]);
+    st.adopt_chain(other.blocks.clone());
+    finalize(&mut st);
+    st.wallet_run_tick(T0 + 1);
+    st.wallet_on_commit();
+    assert_eq!(st.wallet_purse(), None, "displaced");
+    assert!(announced(&mut rx).is_empty(), "a displaced purse never announces");
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), ("", false));
+}
+
+/// E-W2: once its block is final the purse announces exactly once and
+/// the address shows.
+#[test]
+fn a_final_purse_announces_once() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 18, 3000, Network::Mainnet);
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    st.wallet_run_tick(T0);
+    assert!(st.wallet_view().address_pending && announced(&mut rx).is_empty(), "pending: no event");
+    finalize(&mut st);
+    st.wallet_run_tick(T0 + 1);
+    assert_eq!(announced(&mut rx), [st.wallet_view().address], "the event names the shown address");
+    st.wallet_run_tick(T0 + 2);
+    st.wallet_on_commit();
+    assert!(announced(&mut rx).is_empty(), "once");
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false));
+    assert_eq!(v.address_warning, molt_core::wallet::ADDRESS_WARNING);
+}
+
+/// E-W2 across a restart: pending at shutdown announces after the reopen
+/// once F passes; announced before it never again.
+#[test]
+fn a_restart_announces_a_pending_purse_once_and_an_announced_one_never() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 19, 3000, Network::Mainnet);
+    let reopen = |announced_before: &str| {
+        let mut chain = base.clone();
+        commit(&mut chain, 6, created_value(&c));
+        let mut st = genesis_seat("a", &chain, chain.blocks.clone());
+        let rx = st.ev_tx.subscribe();
+        let ts = molt_core::TransportState { wallet_announced: announced_before.to_string(), ..Default::default() };
+        st.wallet_load_seat(&ts);
+        st.wallet_on_open(Ok(Vec::new()));
+        (st, rx)
+    };
+
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    st.wallet_run_tick(T0);
+    assert!(announced(&mut rx).is_empty(), "pending at shutdown");
+    let (mut st, mut rx) = reopen(&st.purse.run.announced);
+    st.wallet_run_tick(T0);
+    assert!(announced(&mut rx).is_empty(), "F is the anchor after the reopen");
+    finalize(&mut st);
+    st.wallet_run_tick(T0 + 1);
+    st.wallet_run_tick(T0 + 2);
+    assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address), "announced after the reopen");
+
+    let (mut st, mut rx) = reopen(&st.purse.run.announced);
+    st.wallet_run_tick(T0);
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false), "announced: shown before F passes");
+    finalize(&mut st);
+    st.wallet_run_tick(T0 + 1);
+    st.wallet_on_commit();
+    assert!(announced(&mut rx).is_empty(), "announced before the restart: never again");
+    assert_eq!(st.wallet_view().address, c.address, "the address shows");
+}
+
+/// E-W2: an announced purse displaced and re-sealed higher with the same
+/// address stays shown and is not announced again.
+#[test]
+fn an_announced_purse_re_sealed_higher_stays_shown() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 21, 3000, Network::Mainnet);
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    finalize(&mut st);
+    st.wallet_run_tick(T0);
+    assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address));
+    let mut higher = base.clone();
+    higher.commit_applied(9, &["a", "b"]);
+    commit(&mut higher, 6, created_value(&c));
+    st.adopt_chain(higher.blocks.clone());
+    st.chain.peer_on_branch.clear();
+    st.wallet_run_tick(T0 + 1);
+    st.wallet_on_commit();
+    assert!(!st.is_final(3), "the re-sealed block is not final");
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false));
+    assert!(announced(&mut rx).is_empty(), "never announced twice");
+}
+
+/// The announced address reaches the disk.
+#[test]
+fn the_announced_purse_is_persisted() {
+    let mut b = with_init();
+    let (c, _) = purse_run(&b, 20, 3000, Network::Mainnet);
+    commit(&mut b, 6, created_value(&c));
+    let (mut stored, _tmp, dir) = crate::tests::support::stored_chain_signer(&b, "a", &ABC);
+    let mut st = genesis_seat("a", &b, b.blocks.clone());
+    st.active = stored.active.take();
+    st.wallet_on_open(Ok(Vec::new()));
+    finalize(&mut st);
+    st.wallet_run_tick(T0);
+    st.active.take().expect("active").handle.close(None);
+    let (ws, _) = molt_storage::open_workspace(&dir).expect("reopen");
+    assert_eq!(ws.read_transport_state().wallet_announced, c.address);
 }
