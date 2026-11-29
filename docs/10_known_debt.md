@@ -206,3 +206,11 @@ at most every 10 s of traffic (`persist_mls_if_due`) and lets the
 rewind-resend outrun the few replay rejects after a hard kill
 (`docs_archive/transport/delivery_guarantee.md`). Fix direction: correct
 the comment to the debounced contract.
+
+## A fresh share's hold waits for the next status beat (2026-11-29)
+
+`cmd_net_file_shared` (`crates/molt-engine/src/chat.rs`) does not call
+`note_mirror_holds_changed`; only the share-failure path does. A new
+hold therefore reaches the peers with the next `MirrorStatus` beat: up
+to 30 s, or up to about 90 s when an empty status went out just before
+(`STATUS_MIN_SECS`). Fix direction: call it on success as well.
