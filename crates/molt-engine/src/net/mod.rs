@@ -45,6 +45,7 @@ mod wiki_base;
 mod ingest;
 mod presence;
 pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
+mod owed_welcome;
 mod recovery;
 mod seat_report;
 pub(crate) use seat_report::SeatReports;

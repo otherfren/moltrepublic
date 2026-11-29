@@ -1290,6 +1290,8 @@ impl State {
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
                 self.note_restored_block(member, nostr_pk.clone());
+                // guard (i): an owed Welcome for another device is moot now
+                self.drop_superseded_welcomes();
                 // the record and the seat's flag reach the disk together
                 self.snapshot_to_disk();
                 // item 7: a device without Strict Order Mode is not welcomed
@@ -1307,7 +1309,7 @@ impl State {
                         self.send_recover_progress_frame(report);
                     }
                     let member = member.clone();
-                    self.coordinator_rekey(&member);
+                    self.coordinator_rekey(&member, block.height);
                 }
             }
             ChainChange::Membership {

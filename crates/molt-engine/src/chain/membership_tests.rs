@@ -2168,7 +2168,7 @@ fn a_failed_rekey_is_not_remembered_as_a_rekeyed_run() {
         on_nostr(&mut coord, 10_000);
         let _ = propose_dora(&mut coord, &b);
         coord.recovery.pending.get_mut("dora").expect("pending").key_package = kp.to_string();
-        coord.coordinator_rekey("dora");
+        coord.coordinator_rekey("dora", 1);
         assert!(coord.recovery.rekeyed.is_empty(), "kp {kp}: no re-key, no record");
     }
 }
@@ -2900,6 +2900,402 @@ fn a_restore_dropped_by_a_rebase_returns_to_the_vote() {
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "re-based onto the other branch");
     assert_eq!(walter.proposals[&id].state, ProposalState::Proposed, "back to the vote");
     assert!(walter.chain.proposal_changes.contains_key(&id), "its change is registered again");
+}
+
+/// A Nostr coordinator `petra` with a live group of petra, walter and
+/// dora, dora's restore proposed; returns walter's MLS member at the same
+/// epoch, the coordinator's group and its workspace dir (with its guard).
+#[allow(clippy::type_complexity)] // one fixture's parts
+fn rekeying_coordinator(
+    b: &Builder,
+) -> (
+    crate::State,
+    molt_net::MlsMember,
+    std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
+    tempfile::TempDir,
+    std::path::PathBuf,
+) {
+    rekeying_coordinator_in(b, &["petra", "walter", "dora"])
+}
+
+/// [`rekeying_coordinator`] on a chain roster of `roster` (the MLS group
+/// stays petra, walter and dora).
+#[allow(clippy::type_complexity)] // one fixture's parts
+fn rekeying_coordinator_in(
+    b: &Builder,
+    roster: &[&str],
+) -> (
+    crate::State,
+    molt_net::MlsMember,
+    std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
+    tempfile::TempDir,
+    std::path::PathBuf,
+) {
+    let mut coord = genesis_seat("petra", b, b.blocks.clone());
+    let (mut stored, tmp, dir) = crate::tests::support::stored_chain_signer(b, "petra", roster);
+    coord.active = stored.active.take();
+    on_nostr(&mut coord, 10_000);
+    coord.transport_kind = Some(molt_core::TransportKind::Nostr);
+    coord.session.settings.relays =
+        vec![molt_core::relay::RelayEntry { url: "ws://relay.example".to_string(), confirmed: true }];
+    coord.clearnet_session = true;
+    let mut petra = molt_net::MlsMember::new(b.key("petra"), "petra").expect("petra");
+    petra.create_group().expect("group");
+    let mut walter = molt_net::MlsMember::new(b.key("walter"), "walter").expect("walter");
+    let dora = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora");
+    let welcome = petra
+        .add_members(&[walter.key_package().expect("kp"), dora.key_package().expect("kp")])
+        .expect("add")
+        .expect("welcome");
+    walter.join_from_welcome(&welcome).expect("walter joins");
+    let mls = std::sync::Arc::new(std::sync::Mutex::new(petra));
+    coord.group_mls_parked = Some(mls.clone());
+    coord.rebuild_group_net_for_test();
+    assert!(coord.group_net.is_some(), "a running group");
+    let (_, _, npk, _) = propose_dora(&mut coord, b);
+    // what sealing the card folds in before the re-key runs
+    coord.chain.anchors.insert("dora".to_string(), npk);
+    (coord, walter, mls, tmp, dir)
+}
+
+fn owed_on_disk(dir: &std::path::Path) -> Vec<molt_core::PendingRekeyWelcome> {
+    molt_storage::peek_transport_state(dir).unwrap_or_default().rekey_welcomes
+}
+
+/// **Gap 1:** the coordinator's re-key writes the owed Welcome with the
+/// commit and its ratchet. An unanswering relay, a delivery report for
+/// another commit and the seat still on the same device end nothing; the
+/// chain naming another device ends it, and so does a relay taking it, on
+/// disk too. No MLS state moves back.
+#[test]
+fn an_owed_welcome_ends_only_on_positive_evidence() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    for ends_by_restore in [false, true] {
+        let (mut coord, _walter, mls, _tmp, dir) = rekeying_coordinator(&b);
+        let before = mls.lock().expect("mls").epoch();
+        coord.coordinator_rekey("dora", 1);
+        assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "re-keyed");
+        let owed = owed_on_disk(&dir);
+        assert_eq!(owed.len(), 1, "written with the commit");
+        assert_eq!((owed[0].member.as_str(), owed[0].height), ("dora", 1));
+        assert_eq!(coord.recovery.rekey_welcomes, owed);
+        let digest = molt_net::commit_digest(&owed[0].commit);
+        // the relay never answers: nothing is concluded from that
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        coord.cmd_net_welcome_delivered("dora", &[9u8; 32]).expect("ack");
+        coord.drop_superseded_welcomes();
+        coord.recovery.rekey_deliveries.clear();
+        coord.respawn_owed_welcomes();
+        assert_eq!(owed_on_disk(&dir), owed, "still owed");
+        assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sent");
+        if ends_by_restore {
+            coord.chain.anchors.insert("dora".to_string(), "ee".repeat(32));
+            coord.drop_superseded_welcomes();
+        } else {
+            coord.cmd_net_welcome_delivered("dora", &digest).expect("ack");
+        }
+        assert!(coord.recovery.rekey_welcomes.is_empty() && coord.recovery.rekey_deliveries.is_empty());
+        assert!(owed_on_disk(&dir).is_empty(), "ended on disk");
+        // a reopen loads what is on disk: nothing goes out again
+        reopen(&mut coord, &dir);
+        walter_reports(&mut coord, 0);
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing goes out after the restart");
+        assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "no MLS state moved back");
+    }
+}
+
+/// The reopen as `session.rs` does it: the owed list from disk.
+fn reopen(coord: &mut crate::State, dir: &std::path::Path) {
+    coord.recovery.rekey_deliveries.clear();
+    coord.load_owed_welcomes(owed_on_disk(dir));
+}
+
+/// Walter reports its head `ahead` blocks above the coordinator's, then a beat.
+fn walter_reports(coord: &mut crate::State, ahead: u64) {
+    let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
+    let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
+    coord.note_peer_claim("walter", head + ahead, Some(seq), crate::chain::PeerClaim::Head);
+    coord.chain_heal_tick();
+}
+
+/// **Review 1 (Q5):** a reopened coordinator publishes nothing it owes
+/// before the catch-up says it is level: a peer ahead holds it back, and the
+/// later restore of the seat for another device that arrives by catch-up
+/// ends the record. Nothing ever left.
+#[test]
+fn a_reopened_coordinator_owes_nothing_out_before_the_catch_up() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    reopen(&mut coord, &dir);
+    coord.chain_heal_tick();
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing before a peer reported its head");
+    walter_reports(&mut coord, 1);
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing while a peer is ahead");
+    let block = {
+        b.commit_restored("dora", &"ee".repeat(32), &["petra", "walter"]);
+        b.blocks.last().cloned().expect("the block")
+    };
+    coord.receive_block_from("walter", block);
+    walter_reports(&mut coord, 0);
+    assert!(owed_on_disk(&dir).is_empty(), "the chain names another device");
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing left");
+}
+
+/// **Review 1:** level after the reopen, the seat still on the record's
+/// device: the Welcome goes out, with the card's relays.
+#[test]
+fn a_reopened_coordinator_resends_once_level() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    let mut owed = owed_on_disk(&dir);
+    owed[0].link_relays = vec!["ws://card.example".to_string()];
+    assert!(coord.persist_owed_for_test(owed.clone()));
+    reopen(&mut coord, &dir);
+    walter_reports(&mut coord, 0);
+    assert_eq!(owed_on_disk(&dir), owed, "kept");
+    let d = coord.recovery.rekey_deliveries.first().expect("re-sent once level");
+    assert_eq!(d.link_relays, owed[0].link_relays, "with the card's relays");
+}
+
+/// **Review 1:** a later restore of the seat folded into a checkpoint is
+/// in the projection, not in the blocks: the reopen ends the record.
+#[test]
+fn a_restore_known_only_from_a_checkpoint_ends_the_owed_welcome() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    // what a checkpoint's anchors seed (`apply_chain_to_state`)
+    coord.chain.anchors.insert("dora".to_string(), "ee".repeat(32));
+    reopen(&mut coord, &dir);
+    walter_reports(&mut coord, 0);
+    assert!(owed_on_disk(&dir).is_empty(), "the projection names another device");
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "nothing went out");
+}
+
+/// `who` reports its head level with the coordinator, then a beat.
+fn reports_level(coord: &mut crate::State, who: &str) {
+    let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
+    let seq = coord.chain.peer_claim_seq.get(who).map_or(1, |s| s + 1);
+    coord.note_peer_claim(who, head, Some(seq), crate::chain::PeerClaim::Head);
+    coord.chain_heal_tick();
+}
+
+/// **Re-review 1:** a re-base that displaces the `Restored` block puts the
+/// seat back on its previous anchor. That is no other device: the record
+/// is held (nothing sent), and the re-seal sends it.
+#[test]
+fn a_displaced_restore_holds_the_owed_welcome_until_it_reseals() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    let device = coord.working_nostr_pk("dora");
+    coord.coordinator_rekey("dora", 1);
+    assert_eq!(owed_on_disk(&dir).first().expect("owed").to, device);
+    // displaced: the anchor falls back to the founding one
+    coord.chain.anchors.remove("dora");
+    reports_level(&mut coord, "walter");
+    assert_eq!(owed_on_disk(&dir).len(), 1, "a displaced restore is no other device");
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "held: nothing goes out");
+    coord.chain.anchors.insert("dora".to_string(), device);
+    reports_level(&mut coord, "walter");
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sealed: sent again");
+}
+
+/// **Third review (a):** a held record is no Welcome on its way: the old
+/// link's device is answered again, as without a record.
+#[test]
+fn a_held_owed_welcome_does_not_mute_the_old_links_device() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let device = coord.working_nostr_pk("dora");
+    coord.coordinator_rekey("dora", 1);
+    assert!(coord.welcome_owed_to("dora", &device), "owed and sendable");
+    coord.chain.anchors.remove("dora");
+    reports_level(&mut coord, "walter");
+    assert!(!coord.welcome_owed_to("dora", &device), "held: the device is not muted");
+}
+
+/// **Third review (b):** displaced, and its card left the vote (declined):
+/// the restore died. The held record ends - but only once n-m peers
+/// reported their head since the hold began, so a card a catch-up still
+/// brings back is not mistaken for gone.
+#[test]
+fn a_held_owed_welcome_ends_once_its_card_is_gone_and_the_seat_is_level() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.presence.clock_override = Some(1_800_000_000);
+    coord.coordinator_rekey("dora", 1);
+    reports_level(&mut coord, "walter");
+    // displaced: its card returns to the vote
+    coord.presence.clock_override = Some(1_800_000_100);
+    coord.chain.anchors.remove("dora");
+    coord.chain_heal_tick();
+    assert_eq!(owed_on_disk(&dir).len(), 1, "held while its card is open");
+    // declined: the card leaves the vote; walter's head is older than the hold
+    coord.chain.proposal_changes.retain(|_, c| !matches!(c, ChainChange::Membership { member, .. } if member == "dora"));
+    coord.chain_heal_tick();
+    assert_eq!(owed_on_disk(&dir).len(), 1, "no head report since the hold: not yet evidence");
+    reports_level(&mut coord, "walter");
+    assert!(owed_on_disk(&dir).is_empty(), "the restore died: the record ends");
+}
+
+/// **Re-review 2:** with n=5 and m=2 a later restore the coordinator did
+/// not sign has a signer among any 3 of walter, erin and fred: the reopen
+/// waits for 3 head reports, whatever `last_seen` says.
+#[test]
+fn a_reopen_waits_for_n_minus_m_head_reports() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let roster = ["petra", "walter", "dora", "erin", "fred"];
+    let b = Builder::new(&roster, 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator_in(&b, &roster);
+    coord.coordinator_rekey("dora", 1);
+    reopen(&mut coord, &dir);
+    for (who, sent) in [("walter", false), ("dora", false), ("erin", false), ("fred", true)] {
+        reports_level(&mut coord, who);
+        assert_eq!(!coord.recovery.rekey_deliveries.is_empty(), sent, "after {who}");
+    }
+}
+
+/// **Re-review 2:** an open restore card for the seat naming another device
+/// holds the record; once it is gone the Welcome goes out.
+#[test]
+fn a_restore_card_for_another_device_holds_the_owed_welcome() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    let card = ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "dora".to_string(),
+        identity_pk: b.pk("dora"),
+        nostr_pk: Some("ee".repeat(32)),
+        relays: Vec::new(),
+        consent: None,
+    };
+    coord.chain.proposal_changes.insert(777, card);
+    reopen(&mut coord, &dir);
+    reports_level(&mut coord, "walter");
+    assert!(coord.recovery.rekey_deliveries.is_empty(), "held while the card is open");
+    assert_eq!(owed_on_disk(&dir).len(), 1, "kept");
+    coord.chain.proposal_changes.remove(&777);
+    reports_level(&mut coord, "walter");
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "sent once the card is gone");
+}
+
+/// **Re-review 3:** a frame from the restored seat that opens at the re-key's
+/// epoch proves its device holds the group: the record ends.
+#[test]
+fn a_frame_from_the_restored_seat_ends_the_owed_welcome() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.coordinator_rekey("dora", 1);
+    let ts = 1_751_000_000;
+    let env = molt_core::EventEnvelope {
+        prev_seq: 0,
+        seq: 1,
+        ts,
+        by: "dora".to_string(),
+        body: molt_core::WorkspaceEvent::Chat(molt_core::ChatMessage::text(molt_core::MessageId([7u8; 16]), "dora", "back", ts)),
+    };
+    coord.cmd_net_delivered("dora".to_string(), env, None).expect("delivered");
+    assert!(owed_on_disk(&dir).is_empty(), "the device spoke at the new epoch");
+    assert!(coord.recovery.rekey_deliveries.is_empty());
+}
+
+/// **Review 4:** an evicted coordinator owes nothing: the eviction ends
+/// its records, and a reopen while evicted sends none.
+#[test]
+fn an_evicted_coordinator_ends_its_owed_welcomes() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    for at_reopen in [false, true] {
+        let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+        coord.coordinator_rekey("dora", 1);
+        if at_reopen {
+            coord.delivery.evicted = true;
+            reopen(&mut coord, &dir);
+            walter_reports(&mut coord, 0);
+        } else {
+            coord.enter_evicted("walter");
+        }
+        assert!(owed_on_disk(&dir).is_empty(), "at_reopen={at_reopen}");
+        assert!(coord.recovery.rekey_deliveries.is_empty(), "at_reopen={at_reopen}");
+    }
+}
+
+/// **Guard at the open:** the reopen reads the projection. The same
+/// device's `Restored` block keeps the owed Welcome; a later one for another
+/// device ends it.
+#[test]
+fn an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    let height = u64::try_from(b.blocks.len()).expect("small chain");
+    coord.coordinator_rekey("dora", height);
+    let to = owed_on_disk(&dir).first().expect("owed").to.clone();
+    // its card re-based one height up
+    b.commit_applied(99, &["petra", "walter"]);
+    b.commit_restored("dora", &to, &["petra", "walter"]);
+    coord.chain.blocks.clone_from(&b.blocks);
+    coord.apply_chain_to_state();
+    reopen(&mut coord, &dir);
+    walter_reports(&mut coord, 0);
+    assert_eq!(owed_on_disk(&dir).len(), 1, "its own device's block keeps it");
+    assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sent");
+    b.commit_restored("dora", &"ee".repeat(32), &["petra", "walter"]);
+    coord.chain.blocks.clone_from(&b.blocks);
+    coord.apply_chain_to_state();
+    assert!(owed_on_disk(&dir).is_empty() && coord.recovery.rekey_deliveries.is_empty(), "another device's block ends it");
+}
+
+/// **Guard (ii):** the coordinator's own re-key loses a contest to a
+/// lower-digest re-key of the same seat: the group rewinds onto the winner
+/// (the contest rule as before) and the owed Welcome ends with it, so no
+/// device is welcomed onto a branch nobody is on.
+#[test]
+fn an_owed_welcome_ends_when_its_own_commit_loses() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, walter, mls, _tmp, dir) = rekeying_coordinator(&b);
+    let at = walter.snapshot().expect("walter at the epoch");
+    coord.coordinator_rekey("dora", 1);
+    let own = owed_on_disk(&dir).first().expect("owed").commit.clone();
+    let lower = (0..64)
+        .find_map(|_| {
+            let mut w = molt_net::MlsMember::restore(&at).expect("restore");
+            let kp = molt_net::MlsMember::new(b.key("dora"), "dora").expect("d").key_package().expect("kp");
+            let (k, _) = w.restore_member("dora", &kp).expect("walter re-keys dora");
+            (molt_net::commit_digest(&k) < molt_net::commit_digest(&own)).then_some(k)
+        })
+        .expect("a lower digest within 64 tries");
+    let outcome = mls.lock().expect("mls").decrypt(&lower).expect("the contest");
+    assert!(matches!(outcome, molt_net::MlsIncoming::CommitRewound { .. }), "{outcome:?}");
+    coord.drain_rekeys(&mls);
+    assert!(coord.recovery.rekey_welcomes.is_empty(), "the lost commit's Welcome ends");
+    assert!(owed_on_disk(&dir).is_empty(), "on disk too");
 }
 
 /// Dora's restore card `id` with transport anchor `npk` on `st`, as the
