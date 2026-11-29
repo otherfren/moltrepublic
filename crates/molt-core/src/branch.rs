@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the branch choice shows (`docs/chain/chain_rescue_plan.md` §8):
+//! What the branch choice shows (`docs_archive/chain/chain_rescue_plan.md` §8):
 //! the forks this node can prove, the open choice cards, the own choices
 //! and the abandoned state. Display data, never consensus input.
 

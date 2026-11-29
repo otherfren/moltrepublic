@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! **The branch choice over a real relay** (`docs/chain/chain_rescue_plan.md`
+//! **The branch choice over a real relay** (`docs_archive/chain/chain_rescue_plan.md`
 //! §10): seats cut off from each other seal two branches at one height
 //! (the shared seat signs both while it hears neither seal), the split is
 //! repaired by a vote carried in bundle files, the left-behind seat stops

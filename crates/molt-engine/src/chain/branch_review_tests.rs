@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The review findings of 2026-11-24 on the branch choice, one rule per
-//! test (`docs/chain/chain_rescue_plan.md`).
+//! test (`docs_archive/chain/chain_rescue_plan.md`).
 
 use super::branch_run_tests::{bundle_of, chosen, hash, head_hash, seats};
 use super::branch_tests::{fork, fork_v1};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! G1: the final height `F` (`docs/chain/effect_gate_plan.md` §2, §7).
+//! G1: the final height `F` (`docs_archive/chain/effect_gate_plan.md` §2, §7).
 
 use super::finality::AppliedAt;
 use super::*;

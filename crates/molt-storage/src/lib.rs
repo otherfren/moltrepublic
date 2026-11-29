@@ -225,7 +225,7 @@ const CHAIN_LOCK_SEGMENT: u64 = u64::MAX - 13;
 /// The lowest reserved marker — a log file numbered at or above it is
 /// ignored (see [`list_sorted`]).
 const RESERVED_SEGMENT_FLOOR: u64 = branch::BRANCH_SEGMENT;
-/// B7: this seat's sealing-lock promises (`docs/chain/chain_lock_design.md`
+/// B7: this seat's sealing-lock promises (`docs_archive/chain/chain_lock_design.md`
 /// §6) - local, sealed, never exported.
 pub const CHAIN_LOCK_FILE: &str = "chain_lock.state";
 /// The content-bearing prefs of a phrase-sealed dir, sealed under the

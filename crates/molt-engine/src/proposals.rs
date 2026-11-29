@@ -2252,7 +2252,7 @@ impl State {
     }
 
     /// `(chat days, thread days)` folded at the final height `F`: an entry
-    /// sealed above `F` is left out (`docs/chain/effect_gate_plan.md` E-R).
+    /// sealed above `F` is left out (`docs_archive/chain/effect_gate_plan.md` E-R).
     pub(crate) fn retention_at_final(&self) -> (u64, u64) {
         let f = self.final_height();
         let open: std::collections::HashSet<u64> = self

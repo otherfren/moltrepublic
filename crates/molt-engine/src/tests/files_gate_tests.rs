@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! G3 of the effect gate (`docs/chain/effect_gate_plan.md` E-F, E-M):
+//! G3 of the effect gate (`docs_archive/chain/effect_gate_plan.md` E-F, E-M):
 //! forgetting a share path and dropping mirrored pieces wait for the
 //! fold at the final height `F`.
 

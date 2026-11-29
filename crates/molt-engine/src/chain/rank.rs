@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The rank at one height (`docs/rejoin_completion_plan.md` §C.4c,
-//! `docs/chain/merge_chain_design.md` §4.4): a cut with every roster
+//! The rank at one height (`docs_archive/rejoin/rejoin_completion_plan.md` §C.4c,
+//! `docs_archive/chain/merge_chain_design.md` §4.4): a cut with every roster
 //! signature, then a `Restored`, then any other block; one class falls
 //! through to the lower identity. Active from the height after the block
 //! that enables [`molt_core::chain::RANK_FEATURE`].

@@ -172,7 +172,7 @@ pub async fn status(w: &WalletHandle) -> molt_core::StatusView {
     }
 }
 
-/// `w`'s final height F (`docs/chain/effect_gate_plan.md` §2).
+/// `w`'s final height F (`docs_archive/chain/effect_gate_plan.md` §2).
 pub async fn final_height(w: &WalletHandle) -> u64 {
     status(w).await.chain_sync.final_height
 }

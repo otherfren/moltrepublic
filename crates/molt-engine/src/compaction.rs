@@ -64,7 +64,7 @@ fn ack_clock_for(window: u64, now: u64) -> molt_storage::AckClock {
 impl State {
     /// `(chat days, thread days)` that physical deletion uses: the longer
     /// of the head's and the final window, so a shorter one waits for final
-    /// (`docs/chain/effect_gate_plan.md` E-R).
+    /// (`docs_archive/chain/effect_gate_plan.md` E-R).
     pub(crate) fn compaction_windows(&self) -> (u64, u64) {
         let head = self.org_effective();
         let (chat, thread) = self.retention_at_final();
@@ -696,7 +696,7 @@ mod tests {
         (st, b, rival)
     }
 
-    /// G4 keystone (`docs/chain/effect_gate_plan.md` E-R): a shorter chat
+    /// G4 keystone (`docs_archive/chain/effect_gate_plan.md` E-R): a shorter chat
     /// retention whose block is displaced never drops chat older than the
     /// old window.
     #[test]

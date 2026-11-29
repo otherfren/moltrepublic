@@ -189,7 +189,7 @@ pub enum ChainChange {
         wiki_folded: bool,
     },
     /// m members chose which branch of a fork stays the chain
-    /// (`docs/chain/chain_rescue_plan.md` §1). Sealed at `tip_height + 1`
+    /// (`docs_archive/chain/chain_rescue_plan.md` §1). Sealed at `tip_height + 1`
     /// on the chosen branch; `tip_hash` binds it there, since member
     /// signatures do not cover `prev`.
     BranchChosen {
@@ -431,7 +431,7 @@ pub const RESTORE_CONSENT_WINDOW: u64 = 1024;
 pub const RESTORE_CONSENT_V2_CAP: &str = "molt-restore-consent-v2";
 
 /// The capability a seat announces when its build runs the sealing lock
-/// (`docs/chain/chain_lock_design.md` §8).
+/// (`docs_archive/chain/chain_lock_design.md` §8).
 pub const CHAIN_LOCK_CAP: &str = "molt-chain-lock-v1";
 
 /// The feature key that turns the sealing lock on: ratified at every

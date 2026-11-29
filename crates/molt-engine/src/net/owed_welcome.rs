@@ -1,4 +1,4 @@
-//! The durable owed re-key Welcome (`docs/transport/rekey_binding_plan.md`
+//! The durable owed re-key Welcome (`docs_archive/transport/rekey_binding_plan.md`
 //! stage 1, gaps 1 and 9): a coordinator that re-keyed the group for a
 //! restored seat keeps the Welcome on disk until a relay took it, and
 //! re-sends it at every open. It drops a record only on positive evidence

@@ -2,7 +2,7 @@
 #![allow(missing_docs)]
 
 //! **C.10: a displaced restore is proposed again and re-seals**
-//! (`docs/rejoin_completion_plan.md` §C.10, Q11). A 2-of-3 republic over a
+//! (`docs_archive/rejoin/rejoin_completion_plan.md` §C.10, Q11). A 2-of-3 republic over a
 //! local relay: cai's seat is restored on a fresh device, the coordinator
 //! ana seals the `Restored` block at height h while cut off from ben; ben
 //! seals a card ana signed at h, and the card's identity is the lower. On

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The rank at one height (`docs/rejoin_completion_plan.md` §C.4c,
-//! `docs/chain/merge_chain_design.md` §4.4): a cut with n signatures,
+//! The rank at one height (`docs_archive/rejoin/rejoin_completion_plan.md` §C.4c,
+//! `docs_archive/chain/merge_chain_design.md` §4.4): a cut with n signatures,
 //! then a `Restored`, then any other block, then the lower identity; from
 //! the height after the enabling block.
 

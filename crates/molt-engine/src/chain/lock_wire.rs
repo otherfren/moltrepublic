@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! **The sealing lock, wired** (`docs/chain/chain_lock_design.md`, B7b):
+//! **The sealing lock, wired** (`docs_archive/chain/chain_lock_design.md`, B7b):
 //! the per-height mode, the one gate of a free (B6) position signature,
 //! the acceptor's durable answers to the five lock frames, the leader and
 //! its takeover, the same-ballot seal, the amnesia floor and the status.

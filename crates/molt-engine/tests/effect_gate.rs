@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! **The effect gate end to end** (`docs/chain/effect_gate_plan.md` §7,
+//! **The effect gate end to end** (`docs_archive/chain/effect_gate_plan.md` §7,
 //! G7): real engines over one relay, real forks, real restarts. A block
 //! stays above F while a seat is not heard; a fork is staged one way only
 //! (the seats that seal the gated block hear the others, never the other

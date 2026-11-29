@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! S3 (`docs/chain/chain_divergence_plan.md`): a checkpoint blob too large
+//! S3 (`docs_archive/chain/chain_divergence_plan.md`): a checkpoint blob too large
 //! for one frame travels as [`WorkspaceEvent::CheckpointServedPart`]s and is
 //! reassembled, hash-checked, then handled like a `CheckpointServed`.
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! **The sealing lock** (`docs/chain/chain_lock_design.md`): Flexible Paxos
+//! **The sealing lock** (`docs_archive/chain/chain_lock_design.md`): Flexible Paxos
 //! per chain slot, pure - no I/O, no clock, no RNG.
 //!
 //! - [`Acceptor`]: one seat's durable promises and acceptances, plus the

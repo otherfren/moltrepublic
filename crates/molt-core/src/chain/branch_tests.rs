@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The branch choice's signed bytes (`docs/chain/chain_rescue_plan.md` §1).
+//! The branch choice's signed bytes (`docs_archive/chain/chain_rescue_plan.md` §1).
 
 use serde::Deserialize;
 use serde_json::Value;
