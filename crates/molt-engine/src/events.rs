@@ -130,19 +130,6 @@ impl State {
         if let Some(net) = &self.net {
             net.publish(&env);
         }
-        // `last_mesh_out` = "our own traffic crossed the wire since the last
-        // MLS snapshot" — its ONLY reader is `persist_mls_if_due`, which uses
-        // it to debounce the live ratchet persist (delivery guarantee §4.6).
-        // Only events WE authored advance our sender ratchet (the outbox sends
-        // authored events only — `NetRuntime::wants`), so a *received* peer
-        // event (`env.by != me`) must NOT stamp it. Stamped before the
-        // `active` borrow below so the mutation is conflict-free.
-        if self.net.as_ref().is_some_and(|n| n.is_real())
-            && crate::net::crosses_wire(&env.body)
-            && env.by == self.member()
-        {
-            self.delivery.last_mesh_out = self.presence_now();
-        }
         // delivery guarantee §4.6: the debounced live ratchet persist rides
         // RECORD (traffic-coupled), because the presence tick is a 30 s beat
         // — a hard kill between ticks would otherwise regress the ratchet by
@@ -976,7 +963,7 @@ impl State {
         // …and the read cursors, which belong to the OLD workspace (B2)
         self.read_cursors.clear();
         self.forgotten_threads.clear();
-        self.delivery.last_mesh_out = 0;
+        self.delivery.mls_persisted_moves = None;
         self.delivery.evicted = false;
         self.delivery.restored_elsewhere = false;
         self.delivery.anchor_final.clear();

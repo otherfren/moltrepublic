@@ -9497,7 +9497,7 @@ pub struct ChainSync {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub block_v2_wait: String,
     /// The first height the rank at one height applies at (0 = not
-    /// active: off, or enabled with no cut above the enabling block yet).
+    /// enabled).
     #[serde(default)]
     pub rank_since: u64,
     /// The seats an open cut still waits for, and why if known.

@@ -894,3 +894,17 @@ fn a_rebuild_drops_the_held_resend_note() {
     st.rebuild_group_net_for_test();
     assert!(st.delivery.resend_held.is_none());
 }
+
+/// A rebuilt runtime carries a fresh group whose move count restarts: the
+/// old persist mark must not make it look already persisted.
+#[test]
+fn a_runtime_rebuild_forgets_the_persist_mark() {
+    let mut st = presence_fixture();
+    st.delivery.mls_persisted_moves = Some(0);
+    let mls = std::sync::Arc::new(std::sync::Mutex::new(
+        molt_net::MlsMember::new(&molt_storage::SigningKey::from_bytes(&[9u8; 32]), "ada").expect("mls"),
+    ));
+    let hub = molt_net::LoopbackHub::new(molt_net::ChaosPolicy::default());
+    let _ = st.build_real_net_shared(hub.transport(), &[], mls);
+    assert_eq!(st.delivery.mls_persisted_moves, None);
+}

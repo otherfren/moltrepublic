@@ -3,7 +3,7 @@
 //! The rank at one height (`docs/rejoin_completion_plan.md` §C.4c,
 //! `docs/chain/merge_chain_design.md` §4.4): a cut with n signatures,
 //! then a `Restored`, then any other block, then the lower identity; from
-//! the height after the first cut above the enabling block.
+//! the height after the enabling block.
 
 use super::test_support::*;
 use super::*;
@@ -13,8 +13,8 @@ use serde_json::json;
 
 const SEATS: [&str; 3] = ["a", "b", "c"];
 
-/// 2-of-3 on `a`, `b`, `c`, founded with the key; the first cut at 2
-/// makes the rank active from 3; one more card at 3.
+/// 2-of-3 on `a`, `b`, `c`, founded with the key (active from 1); a cut
+/// at 2, one more card at 3.
 fn ranked() -> Builder {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
     b.commit_applied(1, &["a", "b"]);
@@ -183,50 +183,59 @@ fn one_class_falls_through_to_the_lower_identity() {
     }
 }
 
-/// Below H nothing changes: between the enabling founding and its first
-/// cut a lower card displaces a restore, and at the first cut's own
-/// height a lower card displaces the cut, on the seat that holds the card.
-#[test]
-fn below_the_activation_the_lower_identity_wins() {
-    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
-    b.commit_applied(1, &["a", "b"]);
-    let restore = restore_of_c(&b, &"dd".repeat(32));
-    let card = card_beside(&b, &restore, true, &["b", "c"]);
-    let mut a = seat("a", &b);
-    wire(&mut a, "b", 10, WorkspaceEvent::Committed(restore));
-    wire(&mut a, "c", 11, WorkspaceEvent::Committed(card.clone()));
-    assert_eq!(tip(&a), (card.height, id_of(&b, &card)), "no rank before the first cut");
-    let cut = next_cut(&b);
-    let card = card_beside(&b, &cut, true, &["b", "c"]);
-    let mut bs = seat("b", &b);
-    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card.clone()));
-    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(cut));
-    assert_eq!(tip(&bs), (card.height, id_of(&b, &card)), "the first cut is not ranked yet");
+/// The key's set_features card at the next height, its identity on the
+/// wanted side of `than`.
+fn enabling_beside(b: &Builder, than: &ChainBlock, lower: bool) -> ChainBlock {
+    let value = format!("{BLOCK_V2_FEATURE} {RANK_FEATURE}");
+    let h = b.blocks.last().expect("blocks").height + 1;
+    (0..64u64)
+        .map(|i| {
+            let payload = json!({ "op": "set_features", "value": value });
+            b.seal(h, ChainChange::Applied { proposal_id: 900 + i, surface: Surface::Organization, payload }, &["a", "b"])
+        })
+        .find(|c| (id_of(b, c) < id_of(b, than)) == lower)
+        .expect("an enabling card on the wanted side")
 }
 
-/// The key enabled by a vote on an existing republic: H is the height
-/// after the first cut above the enabling block, not the block after it.
+/// Below H nothing changes: at the enabling block's own height a restore
+/// does not outrank the lower enabling card, on the seat holding the card.
 #[test]
-fn a_vote_activates_the_rank_after_the_next_cut() {
+fn at_the_enabling_height_the_lower_identity_wins() {
+    let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    let restore = restore_of_c(&b, &"dd".repeat(32));
+    let enabling = enabling_beside(&b, &restore, true);
+    let mut a = seat("a", &b);
+    wire(&mut a, "b", 10, WorkspaceEvent::Committed(enabling.clone()));
+    assert_eq!(a.chain_sync().rank_since, enabling.height + 1);
+    wire(&mut a, "b", 11, WorkspaceEvent::Committed(restore));
+    assert_eq!(tip(&a), (enabling.height, id_of(&b, &enabling)), "not ranked at the enabling height");
+}
+
+/// The key enabled by a vote at e: H = e + 1, with no cut in between.
+#[test]
+fn a_vote_activates_the_rank_at_the_next_height() {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
     b.commit_org(1, "set_features", &format!("{BLOCK_V2_FEATURE} {RANK_FEATURE}"), &["a", "b"]);
+    let e = b.blocks.last().expect("blocks").height;
+    assert_eq!(seat("a", &b).chain_sync().rank_since, e + 1);
     let restore = restore_of_c(&b, &"dd".repeat(32));
     let card = card_beside(&b, &restore, true, &["b", "c"]);
     let mut a = seat("a", &b);
     wire(&mut a, "b", 10, WorkspaceEvent::Committed(restore.clone()));
     wire(&mut a, "c", 11, WorkspaceEvent::Committed(card.clone()));
-    assert_eq!(tip(&a), (card.height, id_of(&b, &card)), "enabled, not yet active");
-    assert_eq!(a.chain_sync().rank_since, 0);
-    let cut = next_cut(&b);
-    let since = cut.height + 1;
-    b.push(cut);
-    assert_eq!(seat("a", &b).chain_sync().rank_since, since);
-    let restore = restore_of_c(&b, &"dd".repeat(32));
-    let card = card_beside(&b, &restore, true, &["b", "c"]);
-    let mut a = seat("a", &b);
-    wire(&mut a, "b", 10, WorkspaceEvent::Committed(restore.clone()));
-    wire(&mut a, "c", 11, WorkspaceEvent::Committed(card));
-    assert_eq!(tip(&a), (restore.height, id_of(&b, &restore)), "active after the cut");
+    let mut bs = seat("b", &b);
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card));
+    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(restore.clone()));
+    let want = (restore.height, id_of(&b, &restore));
+    assert_eq!(tip(&a), want, "active at e + 1");
+    assert_eq!(tip(&bs), want, "active at e + 1");
+}
+
+/// A founding that ratifies the key ranks from height 1.
+#[test]
+fn a_founding_with_the_key_ranks_from_one() {
+    let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    assert_eq!(seat("a", &b).chain_sync().rank_since, 1);
 }
 
 /// A chain without the key keeps today's rule above any number of cuts.
@@ -351,29 +360,30 @@ fn pruned_and_extended(name: &str, b: &Builder, cut: &ChainBlock) -> (crate::Sta
     (st, on_cut)
 }
 
-/// Review 1: enabled by a vote, the first cut after it is not ranked yet
-/// (H = c + 1). A seat pruned at that cut that meets a lower card there
-/// marks the sender: the card seats keep the card by identity.
+/// The first-cut residual of H = c + 1, closed: enabled by a vote, the
+/// first cut after it races a lower card at its height. The seat pruned at
+/// the cut keeps it, the card seat swaps onto it, and the pruned seat
+/// reports its anchor as H.
 #[test]
-fn a_seat_pruned_at_the_first_cut_marks_a_lower_card_as_a_split() {
+fn the_race_at_the_first_cut_after_the_vote_ends_on_the_cut() {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
     b.commit_org(1, "set_features", RANK_FEATURE, &["a", "b"]);
     let cut = next_cut(&b);
     let card = card_beside(&b, &cut, true, &["b", "c"]);
     let (mut a, _) = pruned_and_extended("a", &b, &cut);
+    assert_eq!(a.chain_sync().rank_since, cut.height, "a pruned holder reports its anchor");
     wire(&mut a, "c", 12, WorkspaceEvent::Committed(card.clone()));
-    assert!(a.chain.diverged.contains_key("c"), "the split is marked");
+    assert_eq!(a.chain.blocks.first().map(|x| x.height), Some(cut.height), "the anchor holds");
     let mut bs = seat("b", &b);
-    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card.clone()));
-    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(cut));
-    assert_eq!(tip(&bs), (card.height, id_of(&b, &card)), "below H the card holds");
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card));
+    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(cut.clone()));
+    assert_eq!(tip(&bs), (cut.height, id_of(&b, &cut)), "the card seat takes the cut");
 }
 
-/// The original 5f field shape on a chain that ranks: the race at its
-/// first cut keeps today's outcome. The pruned seat stays on the cut, the
-/// card seat on the card, and the pruned seat marks the card's sender.
+/// The original 5f field shape on a chain founded with the key: the race
+/// at its first cut ends on the cut in both arrival orders.
 #[test]
-fn the_race_at_the_first_cut_keeps_todays_split() {
+fn the_race_at_the_first_cut_ends_on_the_cut() {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
     b.commit_applied(1, &["a", "b"]);
     let cut = next_cut(&b);
@@ -382,15 +392,11 @@ fn the_race_at_the_first_cut_keeps_todays_split() {
     wire(&mut a, "b", 10, WorkspaceEvent::Committed(cut.clone()));
     wire(&mut a, "c", 11, WorkspaceEvent::Committed(card.clone()));
     let mut bs = seat("b", &b);
-    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card.clone()));
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(card));
     wire(&mut bs, "a", 11, WorkspaceEvent::Committed(cut.clone()));
-    assert_eq!(tip(&a), (cut.height, id_of(&b, &cut)));
-    assert_eq!(tip(&bs), (card.height, id_of(&b, &card)));
-    let mut on_card = b.clone();
-    on_card.push(card);
-    let next = on_card.commit(note(99), &["b", "c"]);
-    wire(&mut a, "c", 12, WorkspaceEvent::Committed(next));
-    assert!(a.chain.diverged.contains_key("c"), "the split is marked");
+    let want = (cut.height, id_of(&b, &cut));
+    assert_eq!(tip(&a), want);
+    assert_eq!(tip(&bs), want);
 }
 
 /// Review 4: the production shape. A seat pruned at an earlier cut ranks
@@ -402,6 +408,7 @@ fn a_seat_pruned_at_an_earlier_cut_ranks_above_it() {
     let cut = next_cut(&b);
     let (mut a, on_cut) = pruned_and_extended("a", &b, &cut);
     assert!(a.chain.blocks.iter().all(|x| !matches!(x.change, ChainChange::Genesis { .. })), "no genesis held");
+    assert_eq!(a.chain_sync().rank_since, 1, "the cut state names the founding");
     let restore = restore_of_c(&on_cut, &"dd".repeat(32));
     let card = card_beside(&on_cut, &restore, true, &["b", "c"]);
     wire(&mut a, "c", 12, WorkspaceEvent::Committed(card));

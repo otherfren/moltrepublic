@@ -1042,11 +1042,9 @@ pub(crate) struct DeliveryState {
     /// Outbound legs whose sends keep failing (member → reason) — set by
     /// `NetSendFailed`, cleared by `NetSendOk` (Stage B).
     pub(crate) send_stuck: std::collections::BTreeMap<MemberId, String>,
-    /// `presence_now` of the last wire-crossing frame the engine emitted to a
-    /// real mesh (stamped in [`State::record`]). Read by the debounced live
-    /// MLS-ratchet persist (`persist_mls_if_due` — "did anything go out since
-    /// the last snapshot?"). Runtime-only; reset with the workspace.
-    pub(crate) last_mesh_out: u64,
+    /// The runtime group's `moves()` at the last debounced live persist
+    /// (`persist_mls_if_due`). Runtime-only; reset with the workspace.
+    pub(crate) mls_persisted_moves: Option<u64>,
     /// B2: a merged commit removed this seat's own leaf. Derived again at
     /// open from the stored (inactive) group; reset with the workspace.
     pub(crate) evicted: bool,

@@ -1150,6 +1150,8 @@ impl State {
         mesh: &[molt_core::MeshLink],
         mls_arc: Arc<Mutex<molt_net::MlsMember>>,
     ) -> Option<NetRuntime> {
+        // the group's move count is its own: a mark from another instance lies
+        self.delivery.mls_persisted_moves = None;
         self.arm_mls_roster_authority(&mls_arc);
         let active = self.active.as_ref()?;
         let links: Vec<PeerLink> = mesh.iter().filter_map(PeerLink::from_mesh).collect();
