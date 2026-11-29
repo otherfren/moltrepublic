@@ -404,10 +404,15 @@ impl State {
     /// source, so a lost `NetPeerRekeyed` loses nothing: every beat, every
     /// ratchet persist and every runtime rebuild drains it.
     pub(crate) fn drain_rekeys(&mut self, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) {
-        let (taken, lost) = mls.lock().map(|mut m| (m.take_rekeyed(), m.take_lost_own())).unwrap_or_default();
+        let (taken, lost, rewound) =
+            mls.lock().map(|mut m| (m.take_rekeyed(), m.take_lost_own(), m.take_rewound())).unwrap_or_default();
         // before any persist of the rewound state: its Welcome must not outlive it
         self.drop_lost_welcomes(&lost);
         let me = self.member();
+        // the rewind came before the winner's merge listed in `taken`
+        for member in rewound.into_iter().filter(|m| *m != me) {
+            self.note_rekey_rewound(&member);
+        }
         for member in taken.into_iter().filter(|m| *m != me) {
             self.rekey_reset(&member);
         }
@@ -469,6 +474,7 @@ impl State {
         let durable = self.record_with_welcomes(env, snap, welcomes);
         if durable {
             self.delivery.mls_persisted_at = self.presence_now();
+            self.ratchet_queued();
         }
         durable
     }
@@ -655,6 +661,7 @@ impl State {
             if let (Some(snap), Some(active)) = (snap, self.active.as_ref()) {
                 if active.handle.merge_mls_async(snap) {
                     self.delivery.mls_persisted_at = now;
+                    self.ratchet_queued();
                 }
             }
             return;

@@ -46,7 +46,7 @@ mod ingest;
 mod presence;
 pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
 mod owed_welcome;
-mod recovery;
+pub(crate) mod recovery;
 mod seat_report;
 pub(crate) use seat_report::SeatReports;
 pub(crate) mod vault_base;
@@ -824,7 +824,9 @@ impl State {
         if let Some(mls) = mls.filter(|_| ratchet_ok) {
             let snap = self.ratchet_snapshot(&mls);
             if let (Some(active), Some(snap)) = (self.active.as_ref(), snap) {
-                if !active.handle.persist_crypto_blocking(Some(snap), None) {
+                if active.handle.persist_crypto_blocking(Some(snap), None) {
+                    self.ratchet_queued();
+                } else {
                     tracing::error!("the group ratchet did not reach the disk on close");
                 }
             }
@@ -998,7 +1000,9 @@ impl State {
         // the stopped outbox may have advanced it since the last merge
         let snap = self.ratchet_snapshot(&mls);
         if let (Some(active), Some(snap)) = (self.active.as_ref(), snap) {
-            let _ = active.handle.merge_mls_async(snap);
+            if active.handle.merge_mls_async(snap) {
+                self.ratchet_queued();
+            }
         }
         self.group_mls_parked = Some(mls);
         self.session.net_health = self.group_down();

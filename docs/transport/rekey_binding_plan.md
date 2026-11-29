@@ -256,6 +256,7 @@ threshold it is reachable. **Per the acceptance rule I stop recommending Stage 2
 | a lost restore re-key is never re-issued (supervisor.rs:280-290 log says "re-issue at the new epoch"; nothing does) | `restore_unfinished` (gap 23) |
 | leaf HPKE key not anchored by the `Restored` block (pre-existing; a member holding the seat's KeyPackage chooses the leaf) | nothing |
 | R9 (if Stage 2 ships) | split seats: `mls_behind` / unreadable; restore those seats |
+| a rewound re-key does not undo the accept-window reset its merge triggered: the survivor's window for the seat was reset for an incarnation that never happened, the old device's acks regress and its tail is resent and accepted again (chat dedups by `MessageId`; other envelope kinds unchecked) | nothing |
 
 ## 8. Staging
 

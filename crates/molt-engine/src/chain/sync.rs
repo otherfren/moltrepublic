@@ -1134,13 +1134,11 @@ impl State {
         let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = &displaced.change else {
             return;
         };
-        // the card this change sealed; else (a restart forgot it) only a
-        // closed card whose own change is gone, never one that kept its own
-        let recorded = self.chain.sealed_restores.iter().rposition(|(_, c)| *c == displaced.change);
-        let card = match recorded {
-            Some(i) => self.chain.sealed_restores.remove(i).map(|(id, _)| id),
-            None => self
-                .proposals
+        // the card this change sealed, kept as the proof it re-keyed; else
+        // only a closed card whose own change is gone, never one that kept its own
+        let recorded = self.chain.sealed_restores.iter().rev().find(|(_, c)| *c == displaced.change).map(|(id, _)| *id);
+        let card = recorded.or_else(|| {
+            self.proposals
                 .iter()
                 .filter(|(id, p)| {
                     p.state == ProposalState::Applied
@@ -1149,13 +1147,16 @@ impl State {
                         && p.payload.get("member").and_then(serde_json::Value::as_str) == Some(member.as_str())
                 })
                 .map(|(id, _)| *id)
-                .max(),
-        };
+                .max()
+        });
         let Some(id) = card else {
             // the card comes back with the re-serve of the open governance
             tracing::info!(%member, height = displaced.height, "restore=displaced card=unknown");
             return;
         };
+        if recorded.is_none() {
+            self.chain.sealed_restores.push_back((id, displaced.change.clone()));
+        }
         let me = self.member();
         self.chain.proposal_changes.insert(id, displaced.change.clone());
         if let Some(p) = self.proposals.get_mut(&id) {
@@ -1167,6 +1168,7 @@ impl State {
             }
         }
         tracing::info!(%member, id, height = displaced.height, "restore=displaced");
+        self.snapshot_to_disk();
     }
 
     fn return_displaced_card(&mut self, proposal_id: u64, displaced: &ChainBlock) {

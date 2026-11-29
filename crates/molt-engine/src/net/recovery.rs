@@ -857,28 +857,141 @@ impl State {
     /// A `Restored` block for `member` applied: the seat stays
     /// `restore_unfinished` until its re-key merges here (it may have
     /// merged first). This node's own restore starts its view afresh.
-    pub(crate) fn note_restored_block(&mut self, member: &str) {
+    /// `anchor`: the block's own (a re-base applies its whole suffix first).
+    pub(crate) fn note_restored_block(&mut self, member: &str, anchor: Option<String>) {
         if member == self.member() {
             self.recovery.unfinished.clear();
             self.recovery.rekey_ahead.clear();
             self.recovery.rekey_ahead_for.clear();
             self.recovery.rekey_provisional.clear();
+            self.recovery.owed.clear();
+            self.recovery.merge_steps.clear();
             return;
         }
         self.recovery.rekey_provisional.remove(member);
-        let anchor = self.chain.blocks.iter().rev().find_map(|b| match &b.change {
-            molt_core::ChainChange::Membership { op: molt_core::MembershipOp::Restored, member: m, nostr_pk, .. }
-                if m == member => Some(nostr_pk.clone().unwrap_or_default()),
-            _ => None,
-        });
-        // gap 23: a token keyed by this restore's anchor is its own re-key
-        if let Some(hedged) = anchor.and_then(|a| self.recovery.rekey_ahead_for.remove(&(member.to_string(), a))) {
+        self.taint_unowned_flag(member);
+        let anchor = anchor.unwrap_or_default();
+        // C.10: a returned restore re-sealing; its re-key merged already,
+        // and no stale token of the seat may pass to a later restore
+        if self.rekeyed_for(member, &anchor) {
+            self.recovery.rekey_ahead.remove(member);
+            self.recovery.rekey_ahead_for.retain(|(m, _), _| m != member);
+            return;
+        }
+        // gap 23: a token keyed by this restore's anchor is its own re-key;
+        // it may belong to a later restore of the seat, so it taints
+        if let Some(hedged) = self.recovery.rekey_ahead_for.remove(&(member.to_string(), anchor.clone())) {
             if hedged {
                 self.recovery.rekey_provisional.insert(member.to_string());
             }
-        } else if !self.recovery.rekey_ahead.remove(member) {
+            self.recovery.owed.entry(member.to_string()).or_default().tainted = true;
+            self.note_token_consumed(member, &anchor, |s| s.minted_for.contains(&anchor));
+        } else if self.recovery.rekey_ahead.remove(member) {
+            self.recovery.owed.entry(member.to_string()).or_default().tainted = true;
+            self.note_token_consumed(member, &anchor, |s| s.minted_ahead);
+        } else {
             self.recovery.unfinished.insert(member.to_string());
+            let owed = self.recovery.owed.entry(member.to_string()).or_default();
+            // a re-seal of the same restore owes no second re-key
+            if owed.anchors.insert(anchor) {
+                owed.count += 1;
+            }
         }
+    }
+
+    /// A flag with nothing owed on record (a store from before C.10): one
+    /// re-key owed for an unknown restore, so the seat is ambiguous.
+    pub(crate) fn taint_unowned_flag(&mut self, member: &str) {
+        if self.recovery.unfinished.contains(member) && !self.recovery.owed.contains_key(member) {
+            let owed = crate::OwedRekeys { count: 1, anchors: Default::default(), tainted: true };
+            self.recovery.owed.insert(member.to_string(), owed);
+        }
+    }
+
+    /// A merge settles one owed re-key; it proves the anchor only when it
+    /// settles the last one, alone and untainted (anchors accumulate until
+    /// then, so an earlier ambiguous merge leaves two). `None`: nothing
+    /// owed; `Some(Some(..))`: the last one, with what it cleared.
+    #[allow(clippy::type_complexity)]
+    fn settle_owed_rekey(&mut self, member: &str) -> (Option<Option<(Vec<String>, bool)>>, Option<String>) {
+        let Some(owed) = self.recovery.owed.get_mut(member) else { return (None, None) };
+        if owed.count == 0 {
+            return (None, None);
+        }
+        owed.count -= 1;
+        if owed.count > 0 {
+            return (Some(None), None);
+        }
+        let sole = (!owed.tainted && owed.anchors.len() == 1).then(|| owed.anchors.first().cloned()).flatten();
+        let cleared = (owed.anchors.iter().cloned().collect(), owed.tainted);
+        self.recovery.owed.remove(member);
+        let proven = sole.filter(|a| !self.rekeyed_for(member, a));
+        if let Some(anchor) = &proven {
+            self.note_rekeyed_anchor(member, anchor.clone());
+        }
+        (Some(Some(cleared)), proven)
+    }
+
+    /// A block consumed a re-key token: if the seat's last merge minted it,
+    /// its rewind owes that block's re-key.
+    fn note_token_consumed(&mut self, member: &str, anchor: &str, minted: impl Fn(&molt_core::DumpedMergeStep) -> bool) {
+        if let Some((step, _)) = self.recovery.merge_steps.get_mut(member).and_then(|s| s.last_mut()).filter(|(s, _)| minted(s)) {
+            step.consumed_by.push(anchor.to_string());
+        }
+    }
+
+    /// The ratchet holding every merge drained so far is queued to disk:
+    /// their steps may reach the disk now, behind it in the writer.
+    pub(crate) fn ratchet_queued(&mut self) {
+        let mut moved = false;
+        for steps in self.recovery.merge_steps.values_mut() {
+            for (_, durable) in steps.iter_mut() {
+                moved |= !std::mem::replace(durable, true);
+            }
+            // only the newest merge can still be rewound
+            let older = steps.len().saturating_sub(1);
+            steps.drain(..older);
+        }
+        if moved {
+            self.snapshot_to_disk();
+        }
+    }
+
+    /// C.10's evidence: the restore of `member` to `anchor` re-keyed here.
+    pub(crate) fn rekeyed_for(&self, member: &str, anchor: &str) -> bool {
+        self.recovery.rekeyed_anchors.iter().any(|(m, a)| m == member && a == anchor)
+    }
+
+    fn note_rekeyed_anchor(&mut self, member: &str, anchor: String) {
+        const REKEYED_ANCHORS_KEPT: usize = 64;
+        if self.rekeyed_for(member, &anchor) {
+            return;
+        }
+        self.recovery.rekeyed_anchors.push_back((member.to_string(), anchor));
+        while self.recovery.rekeyed_anchors.len() > REKEYED_ANCHORS_KEPT {
+            self.recovery.rekeyed_anchors.pop_front();
+        }
+    }
+
+    /// A contest rewound the merged re-key of `member`'s seat: that merge's
+    /// step is undone, its proof withdrawn.
+    pub(crate) fn note_rekey_rewound(&mut self, member: &str) {
+        let Some((step, _)) = self.recovery.merge_steps.get_mut(member).and_then(Vec::pop) else {
+            tracing::debug!(%member, "rekey=rewound step=none");
+            return;
+        };
+        let r = &mut self.recovery;
+        let mut books = SeatBooks {
+            unfinished: &mut r.unfinished,
+            ahead: &mut r.rekey_ahead,
+            ahead_for: &mut r.rekey_ahead_for,
+            provisional: &mut r.rekey_provisional,
+            owed: &mut r.owed,
+            proofs: &mut r.rekeyed_anchors,
+        };
+        books.invert(&step);
+        tracing::info!(%member, "rekey=rewound");
+        self.snapshot_to_disk();
     }
 
     /// A merged commit re-keyed `member`'s seat.
@@ -895,16 +1008,33 @@ impl State {
                 _ => None,
             })
             .collect();
-        let cleared = self.recovery.unfinished.remove(member);
-        if !cleared && self.recovery.rekey_provisional.remove(member) {
-            // the own re-key of the block a hedged token matched
-        } else if !cleared && open.is_empty() {
-            self.recovery.rekey_ahead.insert(member.to_string());
-        } else {
-            for a in open {
-                self.recovery.rekey_ahead_for.insert((member.to_string(), a), cleared);
+        // V2: an open card owed nothing here may be what this re-key is for
+        if let Some(owed) = self.recovery.owed.get_mut(member) {
+            if open.iter().any(|a| !owed.anchors.contains(a)) {
+                owed.tainted = true;
             }
         }
+        let flagged = self.recovery.unfinished.remove(member);
+        // a merge that settles an owed re-key is no re-key ahead of its block
+        let (settled, proven) = self.settle_owed_rekey(member);
+        let cleared = settled.is_some() || flagged;
+        let mut step = molt_core::DumpedMergeStep { member: member.to_string(), flag_cleared: flagged, settled, proven, ..Default::default() };
+        if !cleared && self.recovery.rekey_provisional.remove(member) {
+            // the own re-key of the block a hedged token matched
+            step.provisional_cleared = true;
+        } else if !cleared && open.is_empty() {
+            step.minted_ahead = self.recovery.rekey_ahead.insert(member.to_string());
+        } else {
+            for a in open {
+                if self.recovery.rekey_ahead_for.insert((member.to_string(), a.clone()), cleared).is_none() {
+                    step.minted_for.push(a);
+                }
+            }
+        }
+        // a durable step is superseded; one not on disk yet must still invert
+        let steps = self.recovery.merge_steps.entry(member.to_string()).or_default();
+        steps.retain(|(_, durable)| !durable);
+        steps.push((step, false));
         if self.recovery.interrupted.remove(member).is_some()
             && self.session.notice == format!("{RECOVER_INTERRUPTED}{member}")
         {
@@ -1654,5 +1784,53 @@ impl State {
             tracing::warn!(%member, "mesh extension rebuild failed");
         }
         Ok(Reply::Ack)
+    }
+}
+
+/// One seat's recovery books, live or a copy for the dump.
+pub(crate) struct SeatBooks<'a> {
+    pub(crate) unfinished: &'a mut std::collections::BTreeSet<String>,
+    pub(crate) ahead: &'a mut std::collections::BTreeSet<String>,
+    pub(crate) ahead_for: &'a mut std::collections::BTreeMap<(String, String), bool>,
+    pub(crate) provisional: &'a mut std::collections::BTreeSet<String>,
+    pub(crate) owed: &'a mut std::collections::BTreeMap<String, crate::OwedRekeys>,
+    pub(crate) proofs: &'a mut std::collections::VecDeque<(String, String)>,
+}
+
+impl SeatBooks<'_> {
+    /// Undo exactly what `step` changed; what happened since stays.
+    pub(crate) fn invert(&mut self, step: &molt_core::DumpedMergeStep) {
+        let seat = &step.member;
+        if let Some(a) = &step.proven {
+            self.proofs.retain(|(m, x)| !(m == seat && x == a));
+        }
+        if let Some(cleared) = &step.settled {
+            let owed = self.owed.entry(seat.clone()).or_default();
+            owed.count += 1;
+            if let Some((anchors, tainted)) = cleared {
+                owed.anchors.extend(anchors.iter().cloned());
+                owed.tainted |= *tainted;
+            }
+        }
+        if step.flag_cleared {
+            self.unfinished.insert(seat.clone());
+        }
+        if step.provisional_cleared {
+            self.provisional.insert(seat.clone());
+        }
+        if step.minted_ahead {
+            self.ahead.remove(seat);
+        }
+        for a in &step.minted_for {
+            self.ahead_for.remove(&(seat.clone(), a.clone()));
+        }
+        // a block that took its token was applied with no re-key after all
+        for a in &step.consumed_by {
+            let owed = self.owed.entry(seat.clone()).or_default();
+            if owed.anchors.insert(a.clone()) {
+                owed.count += 1;
+            }
+            self.unfinished.insert(seat.clone());
+        }
     }
 }

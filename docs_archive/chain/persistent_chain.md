@@ -357,6 +357,10 @@ returns to the vote like an applied card: the card it sealed reopens with
 the block's change, consent included (a consent binds neither height nor
 `prev`; a v2 one is re-judged at the new height), and the seat's stance
 re-signs. The coordinator's MLS re-key already ran and is not repeated.
+`seat still active` does not hold it (C.10): a seat that sealed this
+exact card (`sealed_restores`, persisted until a cut) and recorded its
+re-key merging for that anchor hears the restored device; only a fork
+holds it. The seat itself passes only holding the restored anchor's key.
 Known gap: if the reopened card then fails - declined, withdrawn, or its
 v2 consent's window passed - the new device stays in the MLS group while
 the chain keeps the old transport anchor, and nothing signals "re-key

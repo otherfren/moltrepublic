@@ -929,6 +929,16 @@ pub(crate) struct RelayProbe {
     pub(crate) withdrawn: bool,
 }
 
+/// C.10: the re-keys a seat's applied restores still owe here. A merge
+/// names no restore, so it proves an anchor only when it settles the last
+/// owed re-key, of a single anchor, with no token or older flag since.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct OwedRekeys {
+    pub(crate) count: u32,
+    pub(crate) anchors: std::collections::BTreeSet<String>,
+    pub(crate) tainted: bool,
+}
+
 /// This seat's live Nostr transport material for the open workspace.
 ///
 /// It exists because the sealed `transport.state` was being read at open and
@@ -1413,8 +1423,9 @@ pub(crate) struct ChainProjection {
     /// The `(cut id, reason)` this seat already told its proposer.
     pub(crate) cut_refused_sent: std::collections::BTreeSet<(u64, String)>,
     /// The restore cards a sealed `Restored` block closed by its own
-    /// change, newest last: a displaced block reopens exactly these.
-    /// Runtime only; bounded.
+    /// change, newest last: a displaced block reopens exactly these, and
+    /// one listed re-keyed already (C.10). Persisted, pruned at a cut;
+    /// bounded.
     pub(crate) sealed_restores: std::collections::VecDeque<(u64, molt_core::ChainChange)>,
     /// Test-only: every seat announced the v2 capability (or not).
     #[cfg(test)]
@@ -1525,6 +1536,15 @@ pub(crate) struct RecoveryState {
     pub(crate) rekey_ahead_for: std::collections::BTreeMap<(String, String), bool>,
     /// Seats whose newest block a hedged re-key matched. Persisted.
     pub(crate) rekey_provisional: std::collections::BTreeSet<String>,
+    /// `(seat, anchor)` of the restores whose re-key merged here, oldest
+    /// first (C.10). Persisted.
+    pub(crate) rekeyed_anchors: std::collections::VecDeque<(String, String)>,
+    /// Seat -> the re-keys its applied restores still owe here (C.10).
+    /// Persisted.
+    pub(crate) owed: std::collections::BTreeMap<String, OwedRekeys>,
+    /// Seat -> what its last merged re-key changed, and whether the ratchet
+    /// that merged it is queued to disk (C.10). Persisted once it is.
+    pub(crate) merge_steps: std::collections::BTreeMap<String, Vec<(molt_core::DumpedMergeStep, bool)>>,
     /// Gap 22: the Welcome time of the restore being materialized.
     pub(crate) welcomed_at: Option<u64>,
     /// Seat -> the anchor of the `Restored` block this coordinator could not
@@ -2192,6 +2212,9 @@ impl State {
                 rekey_ahead: std::collections::BTreeSet::new(),
                 rekey_ahead_for: std::collections::BTreeMap::new(),
                 rekey_provisional: std::collections::BTreeSet::new(),
+                rekeyed_anchors: std::collections::VecDeque::new(),
+                owed: std::collections::BTreeMap::new(),
+                merge_steps: std::collections::BTreeMap::new(),
                 interrupted: std::collections::BTreeMap::new(),
                 swept: HashMap::new(),
                 withdrawn: std::collections::VecDeque::new(),

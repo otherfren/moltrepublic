@@ -3932,6 +3932,54 @@ pub struct EngineStateDump {
     /// arrived yet: the card must arrive withdrawn after a restart too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_withdrawals: Vec<(u64, MemberId, u64)>,
+    /// `(card, change)` of each `Restored` block that sealed here above
+    /// the last cut, oldest first: a fork that displaces one reopens that
+    /// card after a restart too (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed_restores: Vec<(u64, ChainChange)>,
+    /// `(seat, anchor)` of each restore whose re-key merged here, oldest
+    /// first: the evidence a returned restore re-seals on (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed_anchors: Vec<(MemberId, String)>,
+    /// `(seat, re-keys owed, anchors, tainted)` of each seat whose applied
+    /// restores still owe a re-key here (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_owed: Vec<(MemberId, u32, Vec<String>, bool)>,
+    /// What each seat's last merged re-key changed here, once the ratchet
+    /// that merged it is on disk, so a contest that rewinds it can undo it
+    /// (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_steps: Vec<DumpedMergeStep>,
+}
+
+/// What one merged re-key changed in a seat's recovery state
+/// ([`EngineStateDump::merge_steps`]); its inverse undoes exactly that.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DumpedMergeStep {
+    /// The seat.
+    pub member: MemberId,
+    /// It cleared the `restore_unfinished` flag.
+    #[serde(default)]
+    pub flag_cleared: bool,
+    /// It cleared the provisional mark.
+    #[serde(default)]
+    pub provisional_cleared: bool,
+    /// It settled one owed re-key; `Some(anchors, tainted)` when it was the
+    /// last, with what that settle cleared.
+    #[serde(default)]
+    pub settled: Option<Option<(Vec<String>, bool)>>,
+    /// The anchor it proved.
+    #[serde(default)]
+    pub proven: Option<String>,
+    /// It minted the anchorless re-key-ahead token.
+    #[serde(default)]
+    pub minted_ahead: bool,
+    /// The anchors of the re-key-ahead tokens it minted.
+    #[serde(default)]
+    pub minted_for: Vec<String>,
+    /// The anchors of the blocks that consumed a token it minted.
+    #[serde(default)]
+    pub consumed_by: Vec<String>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot
