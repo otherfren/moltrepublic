@@ -5294,6 +5294,7 @@ dependencies = [
  "molt-storage",
  "molt-ui-window",
  "molt-vault",
+ "nostr-relay-builder",
  "paste",
  "pulldown-cmark",
  "qrcode",

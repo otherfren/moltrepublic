@@ -570,6 +570,42 @@ fn a_share_on_one_seat_names_it_in_place_of_the_count() {
     assert!(span("1").is_some(), "the count is back");
 }
 
+/// 24: a holder name too long for the column is elided and reads in
+/// full on hover.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_long_holder_name_reads_in_full_on_hover() {
+    i_slint_backend_testing::init_no_event_loop();
+    const FULL: &str = "only on alexander";
+    let (ui, _shown) = files_window(Vec::new());
+    ui.window().set_size(slint::PhysicalSize::new(1060, 800));
+    ui.global::<Theme>().set_fs_app(14.0);
+    ui.set_selected_view("persistent".into());
+    ui.set_org_persistent(ModelRc::new(VecModel::from(vec![UploadRow {
+        id: "cc".repeat(16).into(),
+        name: "plan.pdf".into(),
+        user: "alexander".into(),
+        available: true,
+        persistent: true,
+        mirrors: 1,
+        mirror_held: 1,
+        mirror_of: 1,
+        only_on: FULL.into(),
+        ..UploadRow::default()
+    }])));
+    let text = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, FULL)
+        .find(|e| e.size().width > 0.0)
+        .expect("the holder shows");
+    let at = slint::LogicalPosition::new(
+        text.absolute_position().x + text.size().width / 2.0,
+        text.absolute_position().y + text.size().height / 2.0,
+    );
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+    assert_eq!(ui.global::<HintTip>().get_label().to_string(), FULL, "the full name on hover");
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(1.0, 1.0) });
+    assert_eq!(ui.global::<HintTip>().get_label().to_string(), "", "gone on leave");
+}
+
 /// **The uploads filter's text sits on the box's centre line, at every
 /// font size.** It used to be pinned at `y: 8px` while the box grew with
 /// `Theme.ui-scale` and the body font — so the larger the setting, the

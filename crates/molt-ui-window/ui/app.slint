@@ -1288,12 +1288,30 @@ component UploadsTable inherits Rectangle {
                         // a legacy share (no series material) cannot be
                         // mirrored: no count, not a zero; one holder is
                         // named instead of counted (the row has one line)
-                        Text {
-                            text: u.only-on != "" ? u.only-on : u.mirror-of > 0 ? "\{u.mirrors}" : "-";
-                            color: u.only-on != "" ? Theme.warn : Theme.dim;
-                            font-size: Theme.fs-cap;
-                            horizontal-alignment: center;
-                            overflow: elide;
+                        Rectangle {
+                            height: ou-holder.preferred-height;
+                            ou-holder := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: u.only-on != "" ? u.only-on : u.mirror-of > 0 ? "\{u.mirrors}" : "-";
+                                color: u.only-on != "" ? Theme.warn : Theme.dim;
+                                font-size: Theme.fs-cap;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            // an elided name reads in full on hover
+                            TouchArea {
+                                property <bool> tip-on: self.has-hover && ou-holder.width < ou-holder.preferred-width;
+                                property <int> tip-gen;
+                                changed tip-on => {
+                                    if (self.tip-on) {
+                                        self.tip-gen = HintTip.show(ou-holder.text, self.absolute-position.x,
+                                            self.absolute-position.y + self.height + 4px);
+                                    } else {
+                                        HintTip.hide(self.tip-gen);
+                                    }
+                                }
+                            }
                         }
                         if u.mirror-of > 0 && u.mirror-held > 0 && u.mirror-held < u.mirror-of: Rectangle {
                             height: 4px;

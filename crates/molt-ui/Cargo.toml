@@ -61,5 +61,7 @@ ttf-parser = "0.25"
 molt-net.workspace = true
 # TEST-ONLY: the vault fixtures derive each seat's real vault key.
 molt-vault.workspace = true
+# TEST-ONLY: the cut-wait test founds a real republic over an in-process relay.
+nostr-relay-builder.workspace = true
 # TEST-ONLY: captures the error toast's log event.
 tracing-subscriber.workspace = true
