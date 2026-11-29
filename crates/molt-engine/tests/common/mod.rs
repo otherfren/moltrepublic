@@ -900,3 +900,44 @@ pub async fn fetches_the_tail_and_says_so(
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
+
+/// Every log line at `filter` of this test process, kept and echoed to
+/// stderr; the first call in a process installs it.
+#[derive(Clone, Default)]
+pub struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl CapturedLog {
+    pub fn install(filter: &str) -> CapturedLog {
+        let log = CapturedLog::default();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_ansi(false)
+            .with_writer(log.clone())
+            .try_init();
+        log
+    }
+
+    /// Lines containing every one of `parts`.
+    pub fn count(&self, parts: &[&str]) -> usize {
+        let text = String::from_utf8_lossy(&self.0.lock().expect("log")).to_string();
+        text.lines().filter(|l| parts.iter().all(|p| l.contains(p))).count()
+    }
+}
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(buf);
+        std::io::Write::write_all(&mut std::io::stderr(), buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
+    type Writer = CapturedLog;
+    fn make_writer(&'a self) -> CapturedLog {
+        self.clone()
+    }
+}

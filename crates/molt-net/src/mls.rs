@@ -394,6 +394,8 @@ pub struct MlsMember {
     /// Seats whose re-key a rewind rolled back after the caller took it
     /// ([`Self::take_rewound`]); runtime-only.
     rewound: Vec<String>,
+    /// Calls that may have moved the group state; runtime-only.
+    moves: u64,
 }
 
 /// Untaken contest reports kept; a mesh-only caller never takes them.
@@ -508,6 +510,7 @@ impl MlsMember {
             echoes: Vec::new(),
             lost_own: Vec::new(),
             rewound: Vec::new(),
+            moves: 0,
         })
     }
 
@@ -566,6 +569,7 @@ impl MlsMember {
     /// is the only prior member and merges it locally. Every added member
     /// processes the same Welcome.
     pub fn add_members(&mut self, key_packages: &[Vec<u8>]) -> Result<Option<Vec<u8>>, MlsError> {
+        self.moves = self.moves.wrapping_add(1);
         if key_packages.is_empty() {
             return Ok(None);
         }
@@ -602,6 +606,7 @@ impl MlsMember {
         member: &str,
         new_key_package: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), MlsError> {
+        self.moves = self.moves.wrapping_add(1);
         let validated = validated_key_package(&self.provider, new_key_package)?;
         // the survivors' decrypt check, applied before merging: a leaf they
         // refuse would leave this node alone on the new epoch
@@ -703,6 +708,7 @@ impl MlsMember {
     /// the ratchet — the caller must persist [`snapshot`](MlsMember::snapshot)
     /// before the ciphertext leaves the node (write-ahead, concept §6).
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, MlsError> {
+        self.moves = self.moves.wrapping_add(1);
         let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
         let out = group
             .create_message(&self.provider, &self.signer, plaintext)
@@ -718,6 +724,7 @@ impl MlsMember {
     /// reaches the engine (write-ahead, concept §6). Untrusted input: parse and
     /// verification failures are `Err`, never panics.
     pub fn decrypt(&mut self, wire: &[u8]) -> Result<MlsIncoming, MlsError> {
+        self.moves = self.moves.wrapping_add(1);
         let msg = MlsMessageIn::tls_deserialize_exact(wire)
             .map_err(|e| MlsError::Wire(format!("parsing message: {e}")))?;
         let protocol: ProtocolMessage = match msg.extract() {
@@ -1069,6 +1076,12 @@ impl MlsMember {
         !self.rekeyed.is_empty() || !self.rewound.is_empty()
     }
 
+    /// Grows with every call that may move the ratchet: a persist is owed
+    /// while it differs from the value the last snapshot was taken at.
+    pub fn moves(&self) -> u64 {
+        self.moves
+    }
+
     /// Take the seats re-keyed since the last call; the caller resets each.
     pub fn take_rekeyed(&mut self) -> Vec<String> {
         std::mem::take(&mut self.rekeyed)
@@ -1307,6 +1320,7 @@ impl MlsMember {
             echoes: Vec::new(),
             lost_own: Vec::new(),
             rewound: Vec::new(),
+            moves: 0,
         })
     }
 }

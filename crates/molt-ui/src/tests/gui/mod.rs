@@ -16,6 +16,7 @@ mod agent_tab;
 #[cfg(feature = "live-preview")]
 mod chain_surface;
 mod chat;
+mod cut_wait;
 #[cfg(feature = "live-preview")]
 mod chat_replies;
 #[cfg(feature = "live-preview")]

@@ -424,6 +424,156 @@ fn a_v1_consent_is_left_to_the_human_vote() {
     );
 }
 
+/// 2-of-3 on petra, walter, dora; the `set_features` vote at 2 enables
+/// the rank, so H = 3.
+fn ranked() -> Builder {
+    let mut b = Builder::new_with_features(&ROSTER, 2, &[molt_core::chain::BLOCK_V2_FEATURE], false);
+    b.commit_applied(1, &["petra", "walter"]);
+    b.commit_org(2, "set_features", molt_core::chain::RANK_FEATURE, &["petra", "walter"]);
+    b
+}
+
+/// A v1 restore of dora at `height`, signed by petra, linked to `b`'s head.
+fn v1_restore_block(b: &Builder, height: u64) -> ChainBlock {
+    let npk = "dd".repeat(32);
+    let change = ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "dora".to_string(),
+        identity_pk: b.pk("dora"),
+        nostr_pk: Some(npk.clone()),
+        relays: Vec::new(),
+        consent: Some(consent_for(b, "dora", &npk)),
+    };
+    b.seal(height, change, &["petra"])
+}
+
+/// Gap 18: the local cutoff is `rank_from`, H = e + 1, to the height.
+#[test]
+fn the_local_v1_cutoff_is_the_rank_height() {
+    let b = ranked();
+    let walter = genesis_seat("walter", &b, b.blocks.clone());
+    assert_eq!(walter.rank_from(), Some(3));
+    let change = v1_restore_block(&b, 3).change;
+    assert_eq!(walter.restore_consent_at(&change, 2), Ok(crate::chain::ConsentKind::V1));
+    assert_eq!(walter.restore_consent_at(&change, 3), Err("consent is v1"));
+}
+
+/// Gap 18: a run of another branch is judged by the same H; an enabling
+/// block above the fork point is not the run's.
+#[test]
+fn a_branch_run_refuses_a_v1_consent_from_the_rank_height() {
+    let b = ranked();
+    let walter = genesis_seat("walter", &b, b.blocks.clone());
+    let err = walter.verify_run(&[v1_restore_block(&b, 3)]).expect_err("above H");
+    assert!(err.contains("consent is v1"), "{err}");
+    let mut fork = b.clone();
+    fork.blocks.truncate(2);
+    fork.head_hash = block_id(&b.republic_id, &b.blocks[1], b.v2_from);
+    walter.verify_run(&[v1_restore_block(&fork, 2)]).expect("below the enabling block");
+}
+
+/// Gap 18: a run that carries the enabling block itself refuses the v1
+/// consent after it.
+#[test]
+fn a_branch_run_with_its_own_enabling_block_refuses_a_v1_consent() {
+    let b = ranked();
+    let walter = genesis_seat("walter", &b, b.blocks[..2].to_vec());
+    assert_eq!(walter.rank_from(), None);
+    let err = walter
+        .verify_run(&[b.blocks[2].clone(), v1_restore_block(&b, 3)])
+        .expect_err("the run enables the rank");
+    assert!(err.contains("consent is v1"), "{err}");
+}
+
+/// Dora's v1 restore request on `coord`, proposed or refused.
+fn propose_v1(coord: &mut crate::State, b: &Builder) -> Result<u64, String> {
+    let rid = b.republic_id.clone();
+    let kp_hex = &kp_hex_for(b, "dora");
+    let proof = crate::make_seat_proof(b.key("dora"), "t", kp_hex, &rid, "", &[]);
+    let consent = consent_for(b, "dora", "");
+    coord.verify_and_propose_restore("dora", &b.pk("dora"), kp_hex, "t", &proof, "", &[], &consent, "")
+}
+
+/// Gap 18 review: a v1 link minted before H and used after it is refused
+/// with the remedy.
+#[test]
+fn a_v1_request_after_h_is_refused_with_the_remedy() {
+    let b = ranked();
+    let mut petra = genesis_seat("petra", &b, b.blocks.clone());
+    let err = propose_v1(&mut petra, &b).expect_err("above H");
+    assert_eq!(err, "restore consent is v1 for dora - mint a new one");
+}
+
+/// Gap 18 review: the coordinator whose v1 card is dropped at H refuses
+/// the returner, so its ritual ends with a reason.
+#[test]
+fn a_v1_card_dropped_at_h_refuses_the_returner() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = ranked();
+    let mut petra = genesis_seat("petra", &b, b.blocks[..2].to_vec());
+    propose_v1(&mut petra, &b).expect("below H it proposes");
+    assert!(petra.recovery.pending.contains_key("dora"));
+    let enabling = b.blocks[2].clone();
+    assert!(petra.append_committed_block(enabling.clone()));
+    petra.after_block_applied(&enabling);
+    assert!(!petra.recovery.pending.contains_key("dora"), "set aside with its card");
+    assert_eq!(petra.session.notice, "recover-refused:dora:restore consent is v1 - mint a new one");
+}
+
+/// Gap 18 (Q8): from the rank activation a v1 card never registers, so
+/// nobody signs or seals it.
+#[test]
+fn a_v1_consent_is_refused_once_the_rank_is_active() {
+    let b = ranked();
+    let mut walter = genesis_seat("walter", &b, b.blocks.clone());
+    assert_eq!(walter.rank_from(), Some(3));
+    walter.receive_membership_proposal(
+        7,
+        MembershipOp::Restored,
+        "dora",
+        &b.pk("dora"),
+        Some("dd".repeat(32)),
+        Vec::new(),
+        Some(consent_for(&b, "dora", &"dd".repeat(32))),
+    );
+    assert!(!walter.chain.proposal_changes.contains_key(&7), "a v1 card is refused");
+}
+
+/// Gap 18: a v1 card registered below H is dropped once the enabling block makes
+/// the rank active - it could never seal.
+#[test]
+fn a_v1_card_is_dropped_when_the_rank_turns_active() {
+    let b = ranked();
+    let mut walter = genesis_seat("walter", &b, b.blocks[..2].to_vec());
+    assert_eq!(walter.rank_from(), None);
+    walter.receive_membership_proposal(
+        7,
+        MembershipOp::Restored,
+        "dora",
+        &b.pk("dora"),
+        Some("dd".repeat(32)),
+        Vec::new(),
+        Some(consent_for(&b, "dora", &"dd".repeat(32))),
+    );
+    assert!(walter.chain.proposal_changes.contains_key(&7), "below H it registers");
+    wire(&mut walter, "petra", 40, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    assert_eq!(walter.rank_from(), Some(3));
+    assert!(!walter.chain.proposal_changes.contains_key(&7), "the sweep drops it");
+}
+
+/// Gap 18: on a rank chain every seat runs a v2 build, so the mint is v2
+/// whatever this node heard announced.
+#[test]
+fn a_rank_chain_mints_a_v2_consent_without_announcements() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = ranked();
+    let (petra, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "petra", &ROSTER);
+    assert_eq!(petra.rank_from(), Some(3));
+    assert!(matches!(minted_consent_kind(&petra, &b), crate::chain::ConsentKind::V2 { .. }));
+}
+
 /// Audit #5: a survivor signs only the relays the rejoiner declared.
 #[test]
 fn a_v2_consent_beside_swapped_relays_never_auto_signs() {
@@ -687,6 +837,7 @@ fn a_foreign_card_neither_keeps_nor_consumes_the_coordinators_recovery() {
     coord.after_block_applied(&block);
     assert!(!coord.chain.proposal_changes.contains_key(&own), "the own card is swept");
     assert!(!coord.recovery.pending.contains_key("dora"), "its recovery goes with it");
+    assert_eq!(coord.session.notice, "recover-refused:dora:restore consent is stale - mint a new one");
     assert!(!coord.readmission_in_flight("dora"), "a foreign card keeps nothing in flight");
 
     let height = u64::try_from(b.blocks.len()).expect("height");

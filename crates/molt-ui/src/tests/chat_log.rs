@@ -207,6 +207,7 @@ fn system_lines_interleave_by_time_and_tolerate_unknown_proposals() {
         moot: None,
         hold: None,
         hold_overridden: false,
+        sole_files: 0,
     };
     let first_seen = HashMap::from([(4u64, 150u64)]);
     let sys = patch_system_lines(0, 4, &[pv], &HashMap::new(), &first_seen);

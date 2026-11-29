@@ -255,6 +255,7 @@ export struct UploadRow {
     mirrors: int, // members holding the whole series, the sharer included
     mirror-held: int, // this seat's verified pieces
     mirror-of: int, // the series' piece count (0 = legacy share)
+    only-on: string, // "only on <seat>" for a persisted share one seat holds, "" otherwise
     dl-own: float, // this seat's download 0..1 (< 0 = no bar)
     dl-sharer: float, // the serving seat's publishing 0..1 (< 0 = no bar)
     status-tip: string, // what the status cell and its bars say
@@ -1548,6 +1549,10 @@ export global Strings {
     in property <string> os-effects-wait-for;
     in property <string> os-effect-waits-for;
     in property <string> os-release;
+    in property <string> os-cut-waits-for;
+    in property <string> os-cut-base-loading;
+    in property <string> os-cut-offline;
+    in property <string> os-cut-this-seat;
     in property <string> os-release-title;
     in property <string> os-release-body;
     in property <string> pc-moot;
@@ -1559,6 +1564,7 @@ export global Strings {
     in property <string> pc-hold-active;
     in property <string> pc-hold-diverged;
     in property <string> pc-override-hold;
+    in property <string> pc-moot-no-vault;
     in property <string> os-restore-unfinished;
     in property <string> os-resync;
     in property <string> os-resync-ask-pre;
@@ -1620,6 +1626,9 @@ export global Strings {
     in property <string> ou-empty-persistent;
     in property <string> ou-note-persistent;
     in property <string> ou-col-mirrors;
+    in property <string> ou-only-on;
+    in property <string> pc-sole-files;
+    in property <string> pc-sole-file;
     in property <string> ou-mirror-switch;
     in property <string> ou-mirror-quota;
     in property <string> ou-mirror-apply;

@@ -1687,6 +1687,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
         mirrors: u.mirrors,
         mirror_held: u.mirror_held,
         mirror_of: u.mirror_of,
+        only_on: u.only_on.as_str().into(),
         dl_own: u.dl_own,
         dl_sharer: u.dl_sharer,
         status_tip: u.status_tip.as_str().into(),
@@ -1728,6 +1729,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     ui.set_org_chain_governed(b.org_stats.chain_governed);
     ui.set_org_below_majority(b.org_stats.below_majority);
     ui.set_org_effects_line(b.org_stats.effects_line.as_str().into());
+    ui.set_org_cut_line(b.org_stats.cut_line.as_str().into());
     ui.set_org_effects_releasable(b.org_stats.effects_releasable);
     let feat_on = |key: &str| b.org_stats.features.iter().any(|f| f == key);
     ui.set_org_feat_memory(feat_on("memory"));

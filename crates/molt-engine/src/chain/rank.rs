@@ -28,25 +28,45 @@ fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
             .any(|(_, list)| list.iter().any(|(_, p)| payload_sets_feature(p, key)))
 }
 
+/// H as a holder anchored at `anchor` on `blob` starts it. A cut state
+/// that enables the key by a vote places H at the anchor: H lies at or
+/// below it, and nothing below it is seen.
+pub(crate) fn rank_seed(blob: &molt_core::CheckpointState, anchor: Option<u64>) -> Option<u64> {
+    let key = molt_core::chain::RANK_FEATURE;
+    if !blob_enables(blob, key) {
+        return None;
+    }
+    if blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)) {
+        return Some(1);
+    }
+    debug_assert_ne!(anchor, Some(0), "a cut state beside a held genesis would rank from 0");
+    anchor
+}
+
+/// H after `block` on a chain where it was `from`: the height after the
+/// enabling block, 1 for a founding with the key.
+pub(crate) fn rank_after(from: Option<u64>, block: &ChainBlock) -> Option<u64> {
+    if from.is_some() {
+        return from;
+    }
+    let key = molt_core::chain::RANK_FEATURE;
+    let enables = match &block.change {
+        ChainChange::Genesis { features, .. } => features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)),
+        change => sets_feature(change, key),
+    };
+    enables.then(|| block.height.saturating_add(1))
+}
+
 impl State {
-    /// The first height the rank applies at on this chain: the one after
-    /// the enabling block. A pruned holder whose cut state enables the key
-    /// reports its anchor: H lies at or below it, and nothing below it is seen.
+    /// The first height the rank applies at on this chain (`rank_seed`,
+    /// then `rank_after` over the held blocks - the walk's fold).
     pub(crate) fn rank_from(&self) -> Option<u64> {
-        let key = molt_core::chain::RANK_FEATURE;
-        if let Some(c) = self.chain.checkpoint_blob.as_ref().filter(|c| blob_enables(c, key)) {
-            if c.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)) {
-                return Some(1);
-            }
-            return self.chain.blocks.first().map(|a| a.height);
-        }
-        self.chain.blocks.iter().find_map(|b| {
-            let enables = match &b.change {
-                ChainChange::Genesis { features, .. } => features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)),
-                change => sets_feature(change, key),
-            };
-            enables.then(|| b.height.saturating_add(1))
-        })
+        let seed = self
+            .chain
+            .checkpoint_blob
+            .as_ref()
+            .and_then(|c| rank_seed(c, self.chain.blocks.first().map(|a| a.height)));
+        self.chain.blocks.iter().fold(seed, rank_after)
     }
 
     /// The chain enabled the key (active or not yet).

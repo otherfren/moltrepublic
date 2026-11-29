@@ -8158,9 +8158,10 @@ pub struct ProposalView {
     /// its value now (`kanban_review::render_acts`). Display only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rendered: Vec<String>,
-    /// An open files vote THIS seat can never approve, and why: `gone`,
-    /// `expired`, `deleted` or `persistent`. Reader-relative and display
-    /// only - nothing closes it but a decline or a withdraw.
+    /// An open card THIS seat can never approve, and why: a files vote's
+    /// `gone`, `expired`, `deleted` or `persistent`, a vault enable's
+    /// `no_vault`. Reader-relative and display only - nothing closes it
+    /// but a decline or a withdraw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moot: Option<String>,
     /// An open `Restored` card THIS seat holds, and why (`seat still
@@ -8171,6 +8172,10 @@ pub struct ProposalView {
     /// (`Command::OverrideRestoreHold`). Reader-relative.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold_overridden: bool,
+    /// An open `restore_member` card: the persisted shares only its seat
+    /// holds whole (0 for every other card). Display only.
+    #[serde(default, skip_serializing_if = "u32_is_zero")]
+    pub sole_files: u32,
 }
 
 /// One chat channel as the engine enumerates it for the read contract

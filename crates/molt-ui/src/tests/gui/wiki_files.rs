@@ -524,6 +524,7 @@ fn upload_row() -> UploadRowData {
         mirrors: 0,
         mirror_held: 0,
         mirror_of: 0,
+        only_on: String::new(),
     }
 }
 

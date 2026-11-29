@@ -65,8 +65,9 @@ fn is_gate_cap(c: &str) -> bool {
     [molt_core::chain::BLOCK_V2_CAP, molt_core::chain::RANK_CAP, molt_core::chain::CHAIN_LOCK_CAP].contains(&c)
 }
 
-/// What this build knows and, with `lock`, announces in its declaration.
-fn own_caps(lock: bool) -> Vec<String> {
+/// What this build knows and, with `lock`, announces in its declaration
+/// and its restore request.
+pub(crate) fn own_caps(lock: bool) -> Vec<String> {
     let mut caps = vec![
         molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string(),
         molt_core::chain::BLOCK_V2_CAP.to_string(),
@@ -1035,6 +1036,38 @@ impl State {
         out
     }
 
+    /// Gap 24: the persisted shares only `seat` holds whole.
+    pub(crate) fn sole_files_of(&self, seat: &str) -> u32 {
+        let holders = self.mirror_holders();
+        let n = self
+            .files_state()
+            .iter()
+            .filter(|(id, st)| {
+                matches!(st, FileState::Persistent(_))
+                    && holders.get(*id).is_some_and(|h| matches!(h.as_slice(), [one] if one == seat))
+            })
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// [`Self::sole_files_of`] for an open `restore_member` card, else 0.
+    pub(crate) fn restore_sole_files(&self, p: &molt_core::ProposalRecord) -> u32 {
+        let restore = p.state == ProposalState::Proposed
+            && p.payload.get("op").and_then(serde_json::Value::as_str) == Some("restore_member");
+        match p.payload.get("member").and_then(serde_json::Value::as_str) {
+            Some(seat) if restore => self.sole_files_of(seat),
+            _ => 0,
+        }
+    }
+
+    /// Log a registered restore card whose seat alone holds persisted shares.
+    pub(crate) fn note_restore_card(&self, id: u64, seat: &str) {
+        let n = self.sole_files_of(seat);
+        if n > 0 {
+            tracing::warn!(card = id, seat, sole_files = n, "restore_card");
+        }
+    }
+
     /// The persisted shares `member` alone held whole that `holds` (its
     /// replacing status) no longer holds.
     pub(crate) fn sole_holds_dropped(&self, member: &MemberId, holds: &[MirrorHold]) -> Vec<MessageId> {
@@ -1170,5 +1203,22 @@ mod status_due_tests {
         assert!(!status_due(false, true, false, STATUS_MIN_SECS - 1), "a change waits the minute");
         assert!(status_due(false, true, false, STATUS_MIN_SECS));
         assert!(status_due(false, false, true, STATUS_REPEAT_SECS));
+    }
+}
+
+#[cfg(test)]
+mod caps_tests {
+    use super::own_caps;
+    use molt_core::chain::{RANK_CAP, RESTORE_CONSENT_V2_CAP};
+
+    /// Gap 18 rests on it: a build that announces the rank mints v2, in
+    /// the declaration and in a restore request alike (both use `own_caps`).
+    #[test]
+    fn every_rank_capable_list_carries_the_v2_consent() {
+        for lock in [false, true] {
+            let caps = own_caps(lock);
+            assert!(caps.iter().any(|c| c == RANK_CAP));
+            assert!(caps.iter().any(|c| c == RESTORE_CONSENT_V2_CAP), "lock={lock}");
+        }
     }
 }

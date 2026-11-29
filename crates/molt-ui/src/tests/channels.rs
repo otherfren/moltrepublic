@@ -171,6 +171,7 @@ fn patch_title_and_state_survive_the_proposal_leaving_pending() {
         moot: None,
         hold: None,
         hold_overridden: false,
+        sole_files: 0,
     };
     let mut known = HashMap::new();
     // while pending: cached with title + progress
@@ -272,6 +273,7 @@ pub(super) fn view_of(id: u64, title: &str, state: ProposalState) -> ProposalVie
         moot: None,
         hold: None,
         hold_overridden: false,
+        sole_files: 0,
     }
 }
 
