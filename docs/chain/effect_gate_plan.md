@@ -40,7 +40,7 @@ Seats A, B, C are invented. Field figures are counts from
 | E-W1 | wallet: key ceremony start and its round frames | `wallet_run.rs:1099-1116` (start at 1105), `wallet_start` `wallet_run.rs:622` | init I1 applied, run started, I1 displaced by I2: a wasted run; records of other runs pruned only when the purse is final below a cut (`wallet_run.rs:1187-1200`) | **not gated**: harmless today, and a key ceremony needs every seat online, so waiting would only add a round trip [INFERRED] |
 | E-W2 | wallet: purse address committed, `WalletCreated` emitted, address shown | `wallet_run.rs:1119-1155` (emit 1123) | purse C1 applied, the address shown, members deposit; a reorg makes C2's run the purse; once C2 is final, C1's key records are pruned (`wallet_run.rs:1187-1200`) and the deposit at C1's address is lost | `WalletCreated` and the shown address only when the purse block <= F; before that the status shows the address as pending |
 | E-F | files delete: the sharer forgets the share path (prefs written) | `governance.rs:1265-1266` -> `files_state.rs:287-294` -> `chat.rs:747-756` | delete applied, path forgotten and persisted; the delete block is displaced and re-voted down; the share reads persistent but its only holder no longer knows the file (gap 24's shape) | forget only once the delete block <= F |
-| E-M | mirror pieces deleted from disk (`remove_dir_all`) | every 5 s: `net/mirror.rs:305-330` via `mirror_job_gone` `mirror.rs:293-299`, deletion `mirror.rs:434-452` | a persist block is displaced: the fold no longer knows the share (`None` = gone), and every mirroring seat deletes its pieces within 5 s; the persist re-seals and the pieces must be fetched again, and are lost for good if the sharer is gone. The same for a delete or an unpersist that a reorg later drops | a series goes only when it is gone in the current fold AND in the fold at F (the files fold over blocks <= F); `None` counts as gone only when it is `None` at F too |
+| E-M | mirror pieces deleted from disk (`remove_dir_all`) | every 5 s: `net/mirror.rs:305-330` via `mirror_job_gone` `mirror.rs:293-299`, deletion `mirror.rs:434-452` | a persist block is displaced: the fold no longer knows the share (`None` = gone), and every mirroring seat deletes its pieces within 5 s; the persist re-seals and the pieces must be fetched again, and are lost for good if the sharer is gone. The same for a delete or an unpersist that a reorg later drops | mirrors start and resume on the current fold, as before. A series goes only when it is gone in the current fold AND the fold at F (the files fold over blocks <= F) holds positive evidence: a delete, or an unpersist whose window ended. A share neither fold knows (`None`) goes only as an orphan: F at the head and no open Files card naming it, continuously for 24 h (a displaced persist reopens its card, but a card materialized from the block is dropped, so the grace covers a re-seal this seat never heard of). The orphan clock is runtime-only: a restart restarts it, which delays the drop and costs disk only; the chat window is no evidence. A deleted share is not advertised as held [built, G3] |
 | E-R | chat physically dropped by retention | `compaction.rs:69-72` (cutoff from `org_effective().retention_days`), thread grace `compaction.rs:144` [VERIFIED in code] | a `set_chat_retention` that shortens the window (365 -> 1 day) applies; compaction drops everything past the short window; the block is displaced; the chat is gone | the physical cutoff uses the LONGER of the current and the final window (chat and thread retention); the read filter (`proposals.rs:2265`) is unchanged |
 | E-K | restore: coordinator MLS re-key, Welcome, the chain sent to the rejoiner | `governance.rs:1279-1309` -> `chain/membership.rs:1330-1346`, `1475-1483` | the field's case (§A3): `Restored` applied, re-key ran, the block lost against a card at one height; the device stayed in the group, unanchored, for 17 h | **not gated** (§4) |
 | E-A | agent wake: runs the operator's `wake_command` | kanban apply `governance.rs:1247-1251`, `checkpoint.rs:520`; spawn `wake.rs:119-160` | a task block applied, the agent woken, the block displaced: the agent reads a board that changes back | **not gated**: a wake is a hint, the agent re-reads state and acts only through votes [INFERRED] |
@@ -87,7 +87,7 @@ Liveness cost of `max(a, c)`:
 | situation | gated effects |
 |---|---|
 | all seats online | final ~5-6 min after the block (beacon) |
-| one seat away 1 day | nothing new final for 1 day: the reader waits, deletes and mirror drops wait (disk only), the purse address shows pending |
+| one seat away 1 day | nothing new final for 1 day: the reader waits, path forgets and mirror drops wait (they hold disk; mirrors still start, so durability is unaffected), the purse address shows pending |
 | one seat away 1 week, or lost and not restored | the same for the whole absence; the only exits are the seat's return or the operator release (§3, decision OD3) |
 
 ## 3. What the user sees
@@ -143,9 +143,9 @@ and a GUI button (the co-equality test requires both).
 |---|---|---|---|---|
 | G1 | `final_height()`, `final_wait()`, `is_final()`, `applied_at()`, status fields (built) | new `chain/finality.rs`, `chain/sync.rs` + `chain/projection.rs` (report caps), `molt-core/src/lib.rs` (status) | - | 6 |
 | G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
-| G3 | E-F and E-M: forget and mirror drop against the fold at F | `files_state.rs`, `net/mirror.rs`, `chat.rs` | G1 | 9 |
-| G4 | E-R: the longer of the current and final windows | `compaction.rs`, `proposals.rs` (`org_effective` at F) | G1 | 4 |
-| G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, address hidden until final; emitted once per address, `TransportState.wallet_announced` keeps it across a restart) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line, no `.slint` change) | G1 | 5 |
+| G3 | E-F and E-M: forget and mirror drop need final evidence (fold at F); 24 h orphan grace; mirrors start on the current fold (built) | `files_state.rs` (`files_state_final`, `forget_final_deletes`), `net/mirror.rs` (`settle_gone_shares`, `mirror_job_gone`, `mirror_candidate`, `own_mirror_holds`); `chat.rs` unchanged | G1 | 9 |
+| G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
+| G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
 | G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |
@@ -162,7 +162,7 @@ Red tests, written first (one keystone per effect):
 - G1: F is the anchor when no seat has reported; F rises to the lowest reported on-branch height; a seat on another branch holds F at the anchor; a restored seat's new incarnation holds F until its first frame.
 - G2: **a vault grant whose block is displaced before F passes never sends a share** (commit path AND ask path); a grant answered before a restart is not answered again after it; a grant pending at shutdown is answered after the restart once F passes.
 - G3: **a files delete whose block is displaced never forgets the path**; **a persist block displaced by a fork never deletes a mirrored piece**; a delete that is final deletes the pieces within one planning beat.
-- G4: **a shorter retention whose block is displaced never drops chat older than the old window**.
+- G4: **a shorter retention whose block is displaced never drops chat older than the old window** (built: `compaction.rs` tests).
 - G5: **a purse block displaced before F never emits `WalletCreated`**; the address shows pending until final.
 - G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once.
 - Unchanged, pinned: the restore re-key still runs before final; a kanban wake still fires on apply.
@@ -177,7 +177,7 @@ Red tests, written first (one keystone per effect):
 
 Not decisions (no product trade):
 
-- E-F, E-M, E-R, E-W2 gated: waiting costs disk or a "pending" label only.
+- E-F, E-M, E-R, E-W2 gated: waiting holds disk or shows a "pending" label; mirrors still start before final, so no durability is lost.
 - E-K, E-W1, E-A not gated: §4.
 
 ## 9. Code references (master 654ab8f6)

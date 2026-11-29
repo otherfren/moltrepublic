@@ -45,6 +45,7 @@ mod wiki_base;
 mod ingest;
 mod presence;
 pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
+mod owed_welcome;
 mod recovery;
 mod seat_report;
 pub(crate) use seat_report::SeatReports;
@@ -957,6 +958,7 @@ impl State {
         }
         self.files.mirror_pending.clear();
         self.files.mirror_planned_at = 0;
+        self.files.mirror_orphans.clear();
     }
 
     /// Restart the group runtime on the current dialable set, or park its

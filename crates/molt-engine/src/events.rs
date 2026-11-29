@@ -98,6 +98,17 @@ impl State {
     /// one writer step when `mls` is given; `true` when that pair is
     /// durable (always `false` without a snapshot).
     pub(crate) fn record_with(&mut self, env: EventEnvelope, mls: Option<Vec<u8>>) -> bool {
+        self.record_with_welcomes(env, mls, None)
+    }
+
+    /// [`Self::record_with`]; `welcomes` replaces the owed re-key Welcomes
+    /// in the same writer step as `mls`.
+    pub(crate) fn record_with_welcomes(
+        &mut self,
+        env: EventEnvelope,
+        mls: Option<Vec<u8>>,
+        welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
+    ) -> bool {
         #[cfg(test)]
         match &env.body {
             WorkspaceEvent::Committed(b) => {
@@ -146,11 +157,16 @@ impl State {
         let wake_real = self.net.as_ref().is_some_and(|n| n.is_real());
         // keep a copy to wake the real mesh with after the append consumes `env`
         let wake_env = wake_real.then(|| env.clone());
-        let durable = match mls {
-            Some(mls) => active.handle.append_with_mls_blocking(env, mls),
-            None => {
+        let durable = match (mls, welcomes) {
+            (Some(mls), Some(w)) => active.handle.append_rekey_blocking(env, mls, w),
+            (Some(mls), None) => active.handle.append_with_mls_blocking(env, mls),
+            (None, welcomes) => {
                 if !active.handle.append(env) {
                     self.session.notice = "storage-lagging".to_string();
+                }
+                // no ratchet to pair with: the owed Welcome still lands
+                if let Some(w) = welcomes {
+                    let _ = active.handle.set_rekey_welcomes_blocking(w);
                 }
                 false
             }
@@ -929,6 +945,10 @@ impl State {
         for task in self.recovery.rekey_deliveries.drain(..).filter_map(|d| d.task) {
             task.abort();
         }
+        // on disk; the next open of that workspace re-sends them
+        self.recovery.rekey_welcomes.clear();
+        self.recovery.owed_wait_since = None;
+        self.recovery.owed_held_since.clear();
         if let Some(task) = self.recovery.seat_inbox.take() {
             task.abort();
         }
@@ -999,6 +1019,7 @@ impl State {
         self.files.mirror_pending.clear();
         self.files.piece_wants.clear();
         self.files.mirror_planned_at = 0;
+        self.files.mirror_orphans.clear();
         self.files.mirror_quota_noted = false;
         self.files.mirror_progress.clear();
         self.files.mirror_pages.clear();

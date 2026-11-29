@@ -404,7 +404,9 @@ impl State {
     /// source, so a lost `NetPeerRekeyed` loses nothing: every beat, every
     /// ratchet persist and every runtime rebuild drains it.
     pub(crate) fn drain_rekeys(&mut self, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) {
-        let taken = mls.lock().map(|mut m| m.take_rekeyed()).unwrap_or_default();
+        let (taken, lost) = mls.lock().map(|mut m| (m.take_rekeyed(), m.take_lost_own())).unwrap_or_default();
+        // before any persist of the rewound state: its Welcome must not outlive it
+        self.drop_lost_welcomes(&lost);
         let me = self.member();
         for member in taken.into_iter().filter(|m| *m != me) {
             self.rekey_reset(&member);
@@ -446,13 +448,25 @@ impl State {
     /// drained, their resets queued first). No peer sends a seat its own
     /// commit back, so it never leaves before its epoch is on disk.
     /// `false` = the pair is not durable; the commit is logged regardless.
+    #[cfg(test)]
     pub(crate) fn record_own_commit(
         &mut self,
         env: EventEnvelope,
         mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
     ) -> bool {
+        self.record_own_rekey(env, mls, None)
+    }
+
+    /// Log an own commit with the ratchet that merged it; `welcomes` (an
+    /// own re-key's owed Welcomes) ride the same writer step.
+    pub(crate) fn record_own_rekey(
+        &mut self,
+        env: EventEnvelope,
+        mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
+        welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
+    ) -> bool {
         let snap = self.ratchet_snapshot(mls);
-        let durable = self.record_with(env, snap);
+        let durable = self.record_with_welcomes(env, snap, welcomes);
         if durable {
             self.delivery.mls_persisted_at = self.presence_now();
         }
@@ -714,6 +728,7 @@ impl State {
             tracing::warn!(%from, claimed = %envelope.by, "dropping a delivery whose author does not match its link");
             return Ok(Reply::Ack);
         }
+        self.note_restored_seat_spoke(&from);
         // G7 in-order hold (§10). A sender we hold NO accepted history
         // with cannot be ordered against that history (N4b §3.1a: a
         // rejoiner enters mid-stream): its first envelope is the baseline.
