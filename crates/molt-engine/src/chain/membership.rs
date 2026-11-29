@@ -95,7 +95,7 @@ pub(crate) struct AnchorFirst {
 /// Runs remembered per ticket, spent runs and minted tickets: each a
 /// bounded ring, oldest out.
 const SEEN_PER_TICKET: usize = 16;
-const SPENT_ATTEMPTS: usize = 64;
+pub(crate) const SPENT_ATTEMPTS: usize = 64;
 pub(crate) const MINTED_TICKETS: usize = 64;
 
 /// Review R1-R4: what ties a frame to one rejoin run, and which senders
@@ -104,7 +104,8 @@ pub(crate) const MINTED_TICKETS: usize = 64;
 pub(crate) struct AttemptBook {
     /// Per ticket, the runs seen on it.
     pub seen: std::collections::HashMap<String, std::collections::VecDeque<String>>,
-    /// Runs that proposed (spent their ticket): a replay stays silent.
+    /// Runs that proposed (spent their ticket) or were answered: a replay
+    /// stays silent. Persisted.
     pub spent: std::collections::VecDeque<String>,
     /// Fingerprints of tickets this node minted: only their Want/Ready
     /// earn a `link outdated`. Persisted.
@@ -139,8 +140,9 @@ impl AttemptBook {
         self.seen.get(ticket).is_some_and(|r| r.iter().any(|x| x == attempt))
     }
 
-    pub(crate) fn note_spent(&mut self, attempt: &str) {
-        ring_note(&mut self.spent, attempt, SPENT_ATTEMPTS);
+    /// `true` when the run is new here.
+    pub(crate) fn note_spent(&mut self, attempt: &str) -> bool {
+        ring_note(&mut self.spent, attempt, SPENT_ATTEMPTS)
     }
 
     pub(crate) fn is_spent(&self, attempt: &str) -> bool {

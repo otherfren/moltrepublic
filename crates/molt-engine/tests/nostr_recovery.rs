@@ -2815,6 +2815,58 @@ async fn a_new_run_on_a_spent_link_hears_link_outdated() {
     }
 }
 
+/// Delivery hardening (b): the relays replay a finished run's request and
+/// Ready to a coordinator that restarted - it stays silent; a new run on
+/// the link still hears `link outdated`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_run_replayed_after_a_restart_stays_silent() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    let link = mint_for_petra(&a).await;
+    let mut first = ManualRejoiner::start(&url, &link, &petra_phrase, true).await;
+    first.anchor().await;
+    first.send(first.ready()).await;
+    eventually("the seal", 60, 2, || chain_len(&a)).await;
+    first.join_welcome().await.expect("the run's Welcome");
+    // the coordinator hears the relay took it: no Welcome is owed any more
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let id = read_session(&a).await.workspaces[0].id.clone();
+    a.execute(Command::CloseWorkspace).await.expect("close");
+    a.execute(Command::OpenWorkspace { id }).await.expect("reopen");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        if let Some(molt_net::ritual_net::RitualDelivery::Msg(
+            molt_net::invite::RitualMsg::RecoverRefused { reason, .. },
+            _,
+        )) = first.next_within("a replayed answer", left).await
+        {
+            panic!("the finished run was answered after the restart: {reason}");
+        }
+    }
+    let mut second = ManualRejoiner::start(&url, &link, &petra_phrase, true).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!left.is_zero(), "no answer to the new run");
+        if let Some(molt_net::ritual_net::RitualDelivery::Msg(
+            molt_net::invite::RitualMsg::RecoverRefused { reason, attempt, .. },
+            _,
+        )) = second.next_within("the answer", left).await
+        {
+            assert_eq!(reason, "link outdated");
+            assert_eq!(attempt, second.attempt, "names the run it answers");
+            break;
+        }
+    }
+}
+
 /// **Review R4:** a link-less request whose seat proof does not verify is
 /// dropped without an answer - only a sender that proved the seat learns
 /// anything.

@@ -280,3 +280,101 @@ fn a_backlog_frame_after_an_open_is_not_heard_now() {
     st.cmd_net_peer_seen("bob".to_string(), None).expect("seen");
     assert_eq!(st.restore_heard_at("bob"), T + 500, "past the grace a receipt counts");
 }
+
+/// Records every line a subscriber writes.
+#[derive(Clone, Default)]
+struct LogLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Ok(mut b) = self.0.lock() {
+            b.extend_from_slice(buf);
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The lines `f` logs at INFO and above.
+fn info_logs(f: impl FnOnce()) -> String {
+    let captured = LogLines::default();
+    let sink = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || sink.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    let bytes = captured.0.lock().expect("lock").clone();
+    String::from_utf8(bytes).expect("utf8")
+}
+
+/// Delivery hardening (b): a run that proposed, and a run answered `link
+/// outdated`, stay silent when a relay replays them after a restart - a
+/// hard kill too. A new run of the same seat is still answered.
+#[test]
+fn an_answered_run_stays_silent_after_a_restart() {
+    let sender = "ab".repeat(32);
+    for with_snapshot in [false, true] {
+        let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
+        let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
+        walter.recovery.attempts.note_minted("t");
+        walter.note_spent_run("run-proposed");
+        walter.cmd_net_recover_ready("petra", "t", "run-answered", &sender, None).expect("ready");
+        assert_eq!(walter.recovery.unsolicited_cooldown.len(), 1, "answered before the restart");
+        let mut back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", with_snapshot);
+        let logs = info_logs(|| {
+            for run in ["run-proposed", "run-answered"] {
+                back.cmd_net_recover_want("petra", "t", &[0], run, &sender, None).expect("want");
+                back.cmd_net_recover_ready("petra", "t", run, &sender, None).expect("ready");
+            }
+        });
+        assert!(logs.is_empty(), "with_snapshot={with_snapshot}: {logs}");
+        assert!(back.recovery.unsolicited_cooldown.is_empty(), "with_snapshot={with_snapshot}: nothing sent");
+        let logs = info_logs(|| {
+            back.cmd_net_recover_ready("petra", "t", "run-new", &sender, None).expect("ready");
+        });
+        assert!(logs.contains("recover_refused"), "with_snapshot={with_snapshot}: {logs}");
+        assert!(
+            back.recovery.unsolicited_cooldown.keys().any(|(k, _)| k == "outdated:petra:run-new"),
+            "with_snapshot={with_snapshot}: a new run is answered"
+        );
+    }
+}
+
+/// Delivery hardening (b): the answered runs kept across a restart are
+/// the newest `SPENT_ATTEMPTS`.
+#[test]
+fn the_answered_runs_kept_are_bounded() {
+    let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
+    for i in 0..200 {
+        walter.note_spent_run(&format!("run-{i}"));
+    }
+    let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
+    assert_eq!(back.recovery.attempts.spent.len(), crate::chain::SPENT_ATTEMPTS);
+    assert!(back.recovery.attempts.is_spent("run-199"), "the newest stays");
+    assert!(!back.recovery.attempts.is_spent("run-0"), "the oldest went");
+}
+
+/// Delivery hardening (b): a snapshot written before the answered runs
+/// were kept loads with none; one carrying a field this build does not
+/// know loads too.
+#[test]
+fn a_snapshot_without_answered_runs_loads() {
+    let dump = molt_core::EngineStateDump {
+        name: "Chess Club".to_string(),
+        minted_tickets: vec!["print".to_string()],
+        spent_attempts: vec!["run".to_string()],
+        ..molt_core::EngineStateDump::default()
+    };
+    let mut json = serde_json::to_value(&dump).expect("json");
+    assert!(json.as_object_mut().expect("an object").remove("spent_attempts").is_some(), "written when non-empty");
+    let older: molt_core::EngineStateDump = serde_json::from_value(json.clone()).expect("an older snapshot loads");
+    assert!(older.spent_attempts.is_empty());
+    assert_eq!(older.minted_tickets, dump.minted_tickets);
+    json.as_object_mut().expect("an object").insert("a_later_field".to_string(), serde_json::json!([1]));
+    serde_json::from_value::<molt_core::EngineStateDump>(json).expect("an unknown field is ignored");
+}

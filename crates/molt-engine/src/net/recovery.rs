@@ -391,7 +391,7 @@ impl State {
                 self.recovery.spent_tickets.insert(ticket.to_string());
                 // a relay re-delivers the request with the ticket spent: it
                 // is the same run, not one to answer
-                self.recovery.attempts.note_spent(&attempt);
+                self.note_spent_run(&attempt);
                 self.clear_link_notice(ticket);
                 tracing::info!(%member, "recovery seat proof verified - proposing re-admission");
                 // the first checklist frame: the rejoiner learns the roster,
@@ -403,6 +403,14 @@ impl State {
                 self.refuse_recover_request(member, sender_npub, e, &attempt);
                 false
             }
+        }
+    }
+
+    /// A run that needs no further answer: a relay's replay of it stays
+    /// silent, across a restart too.
+    pub(crate) fn note_spent_run(&mut self, attempt: &str) {
+        if !attempt.is_empty() && self.recovery.attempts.note_spent(attempt) {
+            self.snapshot_to_disk();
         }
     }
 
@@ -772,13 +780,27 @@ impl State {
     /// attempt, or the link's ticket is spent. Callers have authenticated
     /// the run (a seat proof, or a ticket this node minted).
     fn answer_link_outdated(&mut self, member: &str, attempt: &str, sender: &str) {
+        if !attempt.is_empty() && self.recovery.attempts.is_spent(attempt) {
+            tracing::debug!(%member, "recover_request=replayed");
+            return;
+        }
+        if self.send_link_outdated(member, attempt, sender) {
+            self.note_spent_run(attempt);
+        }
+    }
+
+    /// `true` once answered.
+    fn send_link_outdated(&mut self, member: &str, attempt: &str, sender: &str) -> bool {
         // the owed Welcome answers this device, never a refusal (gap 1)
         if self.welcome_owed_to(member, sender) {
             tracing::debug!(%member, "recover_refusal=held_for_owed_welcome");
-            return;
+            return false;
         }
-        if sender.is_empty() || !self.answer_once((format!("outdated:{member}:{attempt}"), sender.to_string())) {
-            return;
+        if sender.is_empty() {
+            return false;
+        }
+        if !self.answer_once((format!("outdated:{member}:{attempt}"), sender.to_string())) {
+            return true;
         }
         tracing::warn!(%member, reason = LINK_OUTDATED, "recover_refused");
         self.send_recover_frame(
@@ -789,6 +811,7 @@ impl State {
                 attempt: attempt.to_string(),
             },
         );
+        true
     }
 
     /// B3: answer a link-less (self-service) request - an older build
@@ -815,6 +838,7 @@ impl State {
                     attempt: attempt.to_string(),
                 },
             );
+            self.note_spent_run(attempt);
         }
     }
 
@@ -1083,7 +1107,8 @@ impl State {
         if sender.is_empty() || !self.recovery.interrupted.get(member).is_some_and(|a| a == sender) {
             return false;
         }
-        self.answer_link_outdated(member, attempt, sender);
+        // its run is spent, and it still waits
+        self.send_link_outdated(member, attempt, sender);
         true
     }
 
