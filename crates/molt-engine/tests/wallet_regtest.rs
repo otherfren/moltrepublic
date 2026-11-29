@@ -20,7 +20,7 @@ use nostr_relay_builder::MockRelay;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod vault_support;
-use vault_support::{found_n_prepared, read_session, wallet};
+use vault_support::{beacon_often, found_n_prepared, read_session, wallet};
 
 const TO_PURSE: u64 = 5;
 const UNLOCK: u64 = 60;
@@ -117,8 +117,9 @@ async fn a_regtest_daemon_mines_into_the_purse() {
         w.__wallet_scan_poll(Duration::from_millis(500));
     }
     let mut address = String::new();
+    beacon_often(&all);
     for w in &all {
-        address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready).await.address;
+        address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await.address;
     }
     eprintln!("regtest: purse after {:?}", started.elapsed());
 

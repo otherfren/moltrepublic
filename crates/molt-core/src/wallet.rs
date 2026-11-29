@@ -118,8 +118,10 @@ pub struct WalletTxView {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WalletView {
-    /// The deposit address; "" until the purse exists.
+    /// The deposit address; "" until the purse exists and its block is final.
     pub address: String,
+    /// The purse exists, its block is not final yet: no address shown.
+    pub address_pending: bool,
     /// [`ADDRESS_WARNING`] beside an address that cannot spend (W11).
     pub address_warning: String,
     /// `mainnet` | `stagenet` | `testnet`.
@@ -259,6 +261,7 @@ mod tests {
     fn wallet_view_json_shape_is_pinned() {
         let view = WalletView {
             address: "4a".to_string(),
+            address_pending: false,
             address_warning: ADDRESS_WARNING.to_string(),
             network: "mainnet".to_string(),
             balance: 5,
@@ -301,6 +304,7 @@ mod tests {
         };
         let want = json!({
             "address": "4a",
+            "address_pending": false,
             "address_warning": "spending does not work yet - money sent here is gone",
             "network": "mainnet",
             "balance": 5,

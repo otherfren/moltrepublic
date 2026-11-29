@@ -1380,6 +1380,14 @@ pub(crate) struct ChainProjection {
     pub(crate) heal_next_at: u64,
     pub(crate) heal_backoff: u64,
     pub(crate) beacon_at: u64,
+    /// The head (height, link hash) this seat last stated in a frame, and
+    /// since when a newer one waits to be reported (0 = none).
+    pub(crate) stated_head: Option<(u64, String)>,
+    pub(crate) head_report_since: u64,
+    /// When this seat last answered an open's request, and when an owed
+    /// answer goes out (0 = none).
+    pub(crate) answered_last: u64,
+    pub(crate) answer_due: u64,
     /// S4a: the next anchor re-push check.
     pub(crate) repush_check_at: u64,
     /// S5: per proposal, the height it became sealable at here and when;

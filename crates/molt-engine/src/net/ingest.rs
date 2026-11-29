@@ -714,7 +714,12 @@ impl State {
                 }
                 // R5: a requester on another branch names what it holds; serve
                 // from the fork point it lets us find, not from its estimate
-                let from_height = self.serve_from_for(from_height, &known);
+                let raw_from = from_height;
+                // the open (from its top) and a statement (two past it) are
+                // served like a request: no blob for an open at the anchor - 1
+                let next = known.iter().map(|k| k.height.saturating_add(1)).max().unwrap_or(from_height);
+                let asked = if from_height.saturating_add(1) >= next { next } else { from_height };
+                let from_height = self.serve_from_for(asked, &known);
                 // an AMPLIFIER (review C3): one frame makes every member record
                 // the whole chain + blob + open cards. Nothing above the head
                 // to serve, and one requester at most once per debounce
@@ -731,6 +736,9 @@ impl State {
                 if beyond_head || recently {
                     let reason = if beyond_head { "beyond_head" } else { "recently" };
                     tracing::debug!(%from, from_height, reason, "chain_catchup=not_served");
+                    if beyond_head {
+                        self.answer_open_request(&from, raw_from, &known);
+                    }
                 } else {
                     self.chain.served_at.insert(from.clone(), now);
                     self.serve_chain_from(&from, from_height);
