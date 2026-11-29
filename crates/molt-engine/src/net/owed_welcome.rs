@@ -117,7 +117,8 @@ impl State {
         let reported = roster
             .iter()
             .filter(|m| **m != me && m.as_str() != seat)
-            .filter(|m| self.chain.peer_head_at.get(*m).is_some_and(|t| *t >= since))
+            // M1: only a frame naming a held block counts; a bare head claim names none
+            .filter(|m| self.chain.peer_on_branch.get(*m).is_some_and(|r| r.3 >= since))
             // a report off this branch may hide a later restore sealed there
             .filter(|m| self.on_branch_height(m).is_some_and(|h| self.chain.peer_heights.get(*m) == Some(&h)))
             .count();

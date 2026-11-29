@@ -1,10 +1,11 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status: PLAN, APPROVED 2026-11-28 as the first step of route 3 (owner
-decision); target v0.1.5; building starts with G1. OD1 is taken as
-recommended (`max(a, c)`). Decided by the owner 2026-11-28: OD2 yes, the
-vault answer waits for final, at most 24 h after its block applied; OD3
-yes, `release_effects`.**
+**Status: G1-G7 BUILT on master (2026-11-29; target v0.1.5). Open: the
+spec updates for the vault, files and wallet in `docs_archive`; the field
+run; the unstaged keystones (G1 restored incarnation, G4); the E-W2
+file-restore residual (§4); the post-review fix round (M1-M3, L1-L5).
+Owner decisions taken 2026-11-28: OD1 `max(a, c)`, OD2 the vault answer
+waits for final (at most 24 h), OD3 `release_effects`.**
 Describes master 654ab8f6. Background: `docs/chain/chain_whitepaper.md`
 §7 ("side effects") and §13.6 alternative D; the route discussion is in
 `docs/chain/merge_chain_design.md`, which points here for D.
@@ -30,7 +31,7 @@ Seats A, B, C are invented. Field figures are counts from
   - **Chat retention.** A not-yet-final shorter retention physically deletes chat (§1, E-R).
 - **The vault's ask path must be gated too.** Readers ask every 10 s and holders answer each ask (`grant.rs:18, 307-330`). Gating only the commit path would be bypassed within 10 s.
 - **Estimate: ~68 agent-hours** including review, fix round, field run and docs.
-- **Three owner decisions block the code** (§8).
+- **Three owner decisions**, all taken 2026-11-28 (§8).
 
 ## 1. The effects
 
@@ -80,6 +81,7 @@ Notes on the rule:
 - A fresh catch-up request with a sample above the anchor naming a block not held here caps that seat's report at its highest held sample below it; a seat merely ahead keeps its report [VERIFIED in code].
 - Foreign samples only above my head leave a stale report in place: it reads as a seat ahead on my branch. The sealer argument in (c) bounds it [INFERRED].
 - A seat in a lasting split (5f) never reports on this seat's branch, so (c) stalls rather than lies. (a) stays sound because a cut covers the shared prefix below its own height [INFERRED].
+- A removed report keeps its sender's highest counted seq as a floor, so a late, older frame does not re-create it [VERIFIED in code: `finality_tests.rs`].
 - A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame.
 
 Liveness cost of `max(a, c)`:
@@ -97,7 +99,7 @@ Liveness cost of `max(a, c)`:
 | `status.chain_sync.final_height` | F |
 | `status.chain_sync.final_wait` | the seats whose report holds F back, e.g. `["c"]` |
 | `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` (built, G6; `status` and `read_session` are seat-scope, so the read-only key never reaches them; the MCP read-scope strip also drops a `purse` row, a belt that cannot trigger today) |
-| one line (GUI Organization > Status, `read_session.effects_wait`) | `3 effects wait for c`; one effect `1 effect waits for c`; several seats `for b, c`; no seat named `3 effects wait`; nothing waiting: no line (built, G6; German via the Lexicon) |
+| one line (GUI Organization > Status, `read_session.effects_wait`) | `3 effects wait for c`; one effect `1 effect waits for c`; several seats `for b, c`; seats on another branch `... - other branch` (all) or `... - other branch: c` (some); nothing waiting: no line (built, G6; German via the Lexicon) |
 | the purse | no address and the stage line `Address pending - waits for all members` until E-W2 fires (built, G5); the Receive pane says the same instead of "No purse yet" (built, G6) |
 | the reader | the grant card: `answers wait for c` while the grant's block is above this seat's `F` and answers are short (built, G6) |
 
@@ -117,6 +119,13 @@ tick), and after every release, so the line never outlives what it names.
 | `file_forget` | forgets the path of each own share deleted in the current fold, not at `F` |
 | `mirror_drop` | drops the pieces of each series gone by a vote in the current fold (a delete, or an unpersist whose window ended), not at `F`; never an orphan (no fold knows it: a displaced persist may re-seal) |
 | `retention` | **never released**: it is listed and counted, but a release would drop chat a fork may still want, and the plan never said a release covers it. Its button stays hidden when only a retention waits |
+
+Refused (`a fork is open`, the button hidden) while the chain is unsettled
+(a buffered rival, a heard seat on another branch) or a seat `F` waits for
+is on another branch: the current fold may be the losing one. The line
+then names it: `3 effects wait for c - other branch`, or with only some of
+the seats there `3 effects wait for b, c - other branch: c`; status
+carries `chain_sync.final_wait_diverged` and `chain_sync.fork_open`.
 
 Each row fires only what `effects_waiting` lists: never a displaced
 decision, never a final one (the beat's), and each once (a forgotten path,
@@ -199,7 +208,7 @@ G2 as built [VERIFIED in code: `vault/grant_tests.rs`]:
 | release (OD3, engine + MCP half) | `Command::ReleaseEffects`, MCP tool `release_effects` (seat scope; the read-only key and a woken agent's wake script never reach it), `effects.rs::cmd_release_effects`: one line per gated effect (`vault_answer` via `vault_release_answers()`; G3/G5 add theirs - G3's `settle_gone_shares()` decides against the fold at F, so its release needs a current-fold variant: G6), logged `effects=released count=… by=…`, answers `Reply::Released {count}`. It fires only what waits: never a displaced grant, never a final one (the beat's), nothing a second time; refused for an evicted seat and on an abandoned branch. GUI button and waiting line stay with G6 |
 | G6 seam | `vault_answers_waiting()` (status `effects_waiting`; wired in G6) |
 | pre-gate open, base pending | the base's grants count as answered when it lands (`grant::on_base_adopted`); the set is written then, not at the open |
-| residual | ops are queued, not synced: a crash right after an answer re-sends the same share to the same reader once. A pre-gate, base-pending open that commits a new grant and restarts before the base lands re-sends the base's grants once |
+| residual | ops are queued, not synced: a crash right after an answer re-sends the same share to the same reader once. A pre-gate, base-pending open that commits a new grant and restarts before the base lands re-sends the base's grants once. `SaveVaultAnswers` and `SaveWalletAnnounced` go through `try_queue` (queue 1024), so backpressure can drop an op, not only a crash; if even the first vault op of a workspace is lost, the open rule (`None`) counts a grant pending at shutdown as answered, and only the reader's ask sends it |
 | dropped | the per-incarnation "displaced line means answered earlier" heuristic in `on_commit`: the persisted set replaces it |
 | end-to-end reads | with the prompt head report on master (`d1b6a6e9`) the all-online reads pass at their unchanged deadlines (`vault_grant.rs`, `vault_recovery.rs`, `vault_late_enable.rs`, `molt-mcp/tests/vault_tools.rs`); `the_reader_decrypts_with_one_seat_dead` goes through the release |
 

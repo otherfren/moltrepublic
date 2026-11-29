@@ -53,6 +53,11 @@ impl State {
 
     /// `(F, the seats holding it back)`.
     pub(crate) fn finality(&self) -> (u64, Vec<MemberId>) {
+        if let Some(memo) = self.finality_memo.borrow().as_ref() {
+            return memo.clone();
+        }
+        #[cfg(test)]
+        crate::effects::test_hooks::FINALITY_RUNS.with(|c| c.set(c.get() + 1));
         let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let me = self.member();
@@ -80,7 +85,7 @@ impl State {
         if self.chain.diverged.contains_key(seat) {
             return None;
         }
-        let (_, height, hash) = self.chain.peer_on_branch.get(seat)?;
+        let (_, height, hash, _) = self.chain.peer_on_branch.get(seat)?;
         self.holds_block(*height, hash).then_some(*height)
     }
 
@@ -109,7 +114,7 @@ impl State {
     pub(crate) fn cap_reports_from(&mut self, fork: u64, old: &BTreeMap<u64, String>) {
         let below = fork.checked_sub(1).and_then(|h| self.chain.blocks.iter().find(|b| b.height == h));
         let below = below.map(|b| (b.height, self.block_id_of(b)));
-        self.chain.peer_on_branch.retain(|_, (_, height, hash)| {
+        self.chain.peer_on_branch.retain(|_, (_, height, hash, _)| {
             if *height < fork {
                 return true;
             }
@@ -140,21 +145,23 @@ impl State {
         let Some(g) = foreign else {
             return false;
         };
-        if self.chain.peer_on_branch.get(from).is_some_and(|(_, h, _)| *h >= g) {
+        if self.chain.peer_on_branch.get(from).is_some_and(|(_, h, _, _)| *h >= g) {
             let best = known
                 .iter()
                 .filter(|k| k.height < g && self.holds_block(k.height, &k.hash))
                 .max_by_key(|k| k.height);
             match best {
                 Some(k) => {
-                    let at = self.chain.peer_on_branch.get(from).map_or(seq, |(s, _, _)| seq.max(*s));
-                    self.chain.peer_on_branch.insert(from.to_string(), (at, k.height, k.hash.clone()));
+                    let (at, t) = self.chain.peer_on_branch.get(from).map_or((seq, 0), |(s, _, _, t)| (seq.max(*s), *t));
+                    self.chain.peer_on_branch.insert(from.to_string(), (at, k.height, k.hash.clone(), t));
                 }
                 None => {
                     self.chain.peer_on_branch.remove(from);
                 }
             }
         }
+        let floor = self.chain.peer_on_branch_floor.entry(from.to_string()).or_insert(seq);
+        *floor = (*floor).max(seq);
         true
     }
 }

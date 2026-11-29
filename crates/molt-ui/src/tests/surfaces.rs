@@ -3,24 +3,40 @@
 
 use super::*;
 
-/// G6: the waiting line for no, one and several seats, in both languages;
-/// the English one is the engine's `read_session` line.
+/// G6, M2: the waiting line for one and several seats, some or all on
+/// another branch, in both languages; the English one is the engine's
+/// `read_session` line.
 #[test]
-fn the_effects_line_reads_for_no_one_and_several_seats() {
+fn the_effects_line_reads_for_one_and_several_seats() {
     use crate::surfaces::effects_line;
     let seats = |v: &[&str]| v.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
-    let cases: [(usize, &[&str], &str, &str); 5] = [
-        (0, &["c"], "", ""),
-        (3, &[], "3 effects wait", "3 Aktionen warten"),
-        (1, &[], "1 effect waits", "1 Aktion wartet"),
-        (1, &["c"], "1 effect waits for c", "1 Aktion wartet auf c"),
-        (3, &["b", "c"], "3 effects wait for b, c", "3 Aktionen warten auf b, c"),
+    type Case<'a> = (usize, &'a [&'a str], &'a [&'a str], &'a str, &'a str);
+    let cases: [Case; 6] = [
+        (0, &["c"], &[], "", ""),
+        (3, &[], &[], "", ""),
+        (1, &["c"], &[], "1 effect waits for c", "1 Aktion wartet auf c"),
+        (3, &["b", "c"], &[], "3 effects wait for b, c", "3 Aktionen warten auf b, c"),
+        (3, &["c"], &["c"], "3 effects wait for c - other branch", "3 Aktionen warten auf c - anderer Zweig"),
+        (2, &["b", "c"], &["c"], "2 effects wait for b, c - other branch: c", "2 Aktionen warten auf b, c - anderer Zweig: c"),
     ];
-    for (n, s, en, de) in cases {
-        assert_eq!(effects_line(0, n, &seats(s)), en);
-        assert_eq!(effects_line(1, n, &seats(s)), de);
-        assert_eq!(molt_core::effects_wait_line(n, &seats(s)), en, "the engine's line");
+    for (n, s, o, en, de) in cases {
+        assert_eq!(effects_line(0, n, &seats(s), &seats(o)), en);
+        assert_eq!(effects_line(1, n, &seats(s), &seats(o)), de);
+        assert_eq!(molt_core::effects_wait_line(n, &seats(s), &seats(o)), en, "the engine's line");
     }
+}
+
+/// M2: an open fork refuses the release like an evicted seat, so the
+/// button hides; its refusal reads in German.
+#[test]
+fn an_open_fork_hides_the_release() {
+    let mut s = molt_core::ChainSync::default();
+    assert!(!crate::surfaces::release_refused(false, &s));
+    s.fork_open = true;
+    assert!(crate::surfaces::release_refused(false, &s));
+    let e = molt_core::MoltError::Branch("a fork is open".into());
+    assert_eq!(crate::i18n::localize_error(1, &e), "Zweig: eine Gabelung ist offen");
+    assert_eq!(crate::i18n::localize_error(0, &e), "branch: a fork is open");
 }
 
 /// G6: only a retention waiting, or a seat that would be refused, offers

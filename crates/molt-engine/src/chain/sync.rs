@@ -1401,6 +1401,7 @@ impl State {
         self.chain.peer_head_at.remove(member);
         self.chain.peer_claim_seq.remove(member);
         self.chain.peer_on_branch.remove(member);
+        self.chain.peer_on_branch_floor.remove(member);
         self.chain.request_seq.remove(member);
         self.chain.tombstones_served.remove(member);
         self.chain.governance_claim.remove(member);
@@ -1456,6 +1457,8 @@ impl State {
             catchup_from: self.chain.catchup_from.unwrap_or(0),
             catchup_since: if self.chain.catchup_from.is_some() { self.chain.catchup_since } else { 0 },
             catchup_unheld: self.chain.catchup_unheld,
+            final_wait_diverged: final_wait.iter().filter(|m| self.chain.diverged.contains_key(*m)).cloned().collect(),
+            fork_open: self.effects_fork_open(&final_wait),
             final_height,
             final_wait,
             fork_candidates: u32::try_from(self.chain.fork_candidates.len()).unwrap_or(u32::MAX),
@@ -1601,10 +1604,12 @@ impl State {
     /// F1: frame `seq` of `from` showed it holding our block at `height`.
     fn note_on_branch(&mut self, from: &str, seq: Option<u64>, height: u64, hash: String) {
         let Some(seq) = seq else { return };
-        if from.is_empty() || self.chain.peer_on_branch.get(from).is_some_and(|(at, _, _)| *at >= seq) {
+        if from.is_empty() || self.chain.peer_on_branch_floor.get(from).is_some_and(|floor| *floor >= seq) {
             return;
         }
-        self.chain.peer_on_branch.insert(from.to_string(), (seq, height, hash));
+        self.chain.peer_on_branch_floor.insert(from.to_string(), seq);
+        let now = self.presence_now();
+        self.chain.peer_on_branch.insert(from.to_string(), (seq, height, hash, now));
     }
 
     /// F1: a newer frame of `from` than this one showed it on our branch
@@ -1612,7 +1617,7 @@ impl State {
     /// block is from a branch `from` has left, not a divergence. Evidence
     /// below it is a shared prefix and proves nothing (review R4).
     fn left_that_branch(&self, from: &str, seq: Option<u64>, block_height: u64) -> bool {
-        let (Some(seq), Some((at, height, hash))) = (seq, self.chain.peer_on_branch.get(from)) else {
+        let (Some(seq), Some((at, height, hash, _))) = (seq, self.chain.peer_on_branch.get(from)) else {
             return false;
         };
         seq < *at && *height >= block_height && self.holds_block(*height, hash)

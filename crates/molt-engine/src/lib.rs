@@ -1449,8 +1449,11 @@ pub(crate) struct ChainProjection {
     /// G3: catch-up rounds repeating without progress, one per (peer, side).
     pub(crate) heal_loops: Vec<molt_core::HealLoop>,
     /// F1: per peer, the newest frame (seq, height, hash) that showed it on
-    /// this branch.
-    pub(crate) peer_on_branch: BTreeMap<MemberId, (u64, u64, String)>,
+    /// this branch, and when it arrived (presence clock).
+    pub(crate) peer_on_branch: BTreeMap<MemberId, (u64, u64, String, u64)>,
+    /// L1: per peer, the highest frame seq counted in `peer_on_branch`;
+    /// survives a removed report, so an older frame cannot revive it.
+    pub(crate) peer_on_branch_floor: BTreeMap<MemberId, u64>,
     /// The sender of each buffered block, for its refusal line.
     pub(crate) pending_from: BTreeMap<u64, MemberId>,
     /// A4: per log key the last text, when it went out, and how many
@@ -1740,8 +1743,11 @@ pub(crate) struct State {
     /// When the last log-compaction round ran (WP4a F8: one per day). 0 =
     /// none yet this session, so the first eligible tick runs one.
     pub(crate) compacted_at: u64,
-    /// `(F, effects waiting)` the frontends last saw ([`State::effects_tick`]).
-    pub(crate) effects_seen: (u64, usize),
+    /// `(F, effects waiting, fork open)` the frontends last saw ([`State::effects_tick`]).
+    pub(crate) effects_seen: (u64, usize, bool),
+    /// `(F, its waits)` while one effects pass runs: set and cleared by
+    /// [`State::effects_pending`], so every part reads one `F`.
+    pub(crate) finality_memo: std::cell::RefCell<Option<(u64, Vec<MemberId>)>>,
     /// Per sender, how many of its chat messages compaction dropped — the
     /// carry-forward that keeps synthesized legacy ids stable across a prune
     /// ([`molt_core::EngineStateDump::chat_pruned_counts`]).
@@ -2119,7 +2125,8 @@ impl State {
             chat_pruned: false,
             chat_pruned_counts: std::collections::BTreeMap::new(),
             compacted_at: 0,
-            effects_seen: (0, 0),
+            effects_seen: (0, 0, false),
+            finality_memo: std::cell::RefCell::new(None),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),
             seat_reports: net::SeatReports::default(),

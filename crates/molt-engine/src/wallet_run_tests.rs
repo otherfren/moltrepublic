@@ -1172,7 +1172,7 @@ pub(crate) fn finalize(st: &mut crate::State) {
     let id = st.block_id_of(&head);
     let me = st.member();
     for seat in st.roster().into_iter().filter(|s| *s != me) {
-        st.chain.peer_on_branch.insert(seat, (1, head.height, id.clone()));
+        st.chain.peer_on_branch.insert(seat, (1, head.height, id.clone(), 0));
     }
     assert!(st.is_final(head.height));
 }

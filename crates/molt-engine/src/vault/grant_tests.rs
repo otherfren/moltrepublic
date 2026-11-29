@@ -88,7 +88,7 @@ fn final_all(st: &mut crate::State) {
     let id = st.block_id_of(&head);
     let me = st.member();
     for s in SEATS.iter().filter(|s| **s != me) {
-        st.chain.peer_on_branch.insert((*s).to_string(), (0, head.height, id.clone()));
+        st.chain.peer_on_branch.insert((*s).to_string(), (0, head.height, id.clone(), 0));
     }
 }
 

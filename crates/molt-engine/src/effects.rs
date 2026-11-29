@@ -5,11 +5,36 @@
 //! of this seat waiting for final fires now. A retention waits but is never
 //! released: it would drop chat a fork may still want.
 
-use molt_core::{EffectWaiting, EffectsWait, GatedEffect, MoltError, Reply};
+use molt_core::{EffectWaiting, EffectsWait, GatedEffect, MemberId, MoltError, Reply};
+
+/// The release's refusal while [`crate::State::effects_fork_open`].
+pub(crate) const FORK_OPEN: &str = "a fork is open";
 
 impl crate::State {
     /// This seat's effects whose block sits above `F`, lowest first.
     pub(crate) fn effects_waiting(&self) -> Vec<EffectWaiting> {
+        self.effects_pending().1
+    }
+
+    /// `(F, the seats it waits for)` and [`Self::effects_waiting`], with `F`
+    /// computed once: every row needs a block above `F`.
+    pub(crate) fn effects_pending(&self) -> ((u64, Vec<MemberId>), Vec<EffectWaiting>) {
+        let fin = self.finality();
+        if fin.0 >= self.chain.head.as_ref().map_or(0, |h| h.height) {
+            return (fin, Vec::new());
+        }
+        struct Memo<'a>(&'a std::cell::RefCell<Option<(u64, Vec<MemberId>)>>);
+        impl Drop for Memo<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().take();
+            }
+        }
+        *self.finality_memo.borrow_mut() = Some(fin.clone());
+        let _memo = Memo(&self.finality_memo);
+        (fin, self.effects_rows())
+    }
+
+    fn effects_rows(&self) -> Vec<EffectWaiting> {
         let row = |effect, id: String, height| EffectWaiting { effect, id, height };
         let mut out: Vec<EffectWaiting> = Vec::new();
         out.extend(self.vault_answers_waiting().into_iter().map(|(id, h)| row(GatedEffect::VaultAnswer, id, h)));
@@ -23,9 +48,10 @@ impl crate::State {
     }
 
     /// F moves on a head report and the beat fires what passed it, neither
-    /// with an event: the 1 s tick tells the frontends once either changes.
+    /// with an event: the 1 s tick tells the frontends once either changes,
+    /// or the release button's fork guard does.
     pub(crate) fn effects_tick(&mut self) {
-        let seen = (self.final_height(), self.effects_waiting().len());
+        let seen = self.effects_seen_now();
         if seen != self.effects_seen {
             self.effects_seen = seen;
             self.emit_session(crate::SessionScope::Full);
@@ -34,21 +60,38 @@ impl crate::State {
 
     /// The waiting line: how many, and the seats `F` waits for.
     pub(crate) fn effects_wait(&self) -> EffectsWait {
-        let count = self.effects_waiting().len();
+        let ((_, seats), waiting) = self.effects_pending();
+        let count = waiting.len();
         if count == 0 {
             return EffectsWait::default();
         }
-        let seats = self.final_wait();
+        let other_branch: Vec<MemberId> = seats.iter().filter(|m| self.chain.diverged.contains_key(*m)).cloned().collect();
         EffectsWait {
             count: u32::try_from(count).unwrap_or(u32::MAX),
-            line: molt_core::effects_wait_line(count, &seats),
+            line: molt_core::effects_wait_line(count, &seats, &other_branch),
             seats,
+            other_branch,
         }
+    }
+
+    /// `(F, effects waiting, fork open while any waits)`.
+    fn effects_seen_now(&self) -> (u64, usize, bool) {
+        let ((f, wait), waiting) = self.effects_pending();
+        (f, waiting.len(), !waiting.is_empty() && self.effects_fork_open(&wait))
+    }
+
+    /// M2: the current fold may be the losing branch - a rival is buffered,
+    /// a heard seat is on another branch, or a seat `F` waits for is.
+    pub(crate) fn effects_fork_open(&self, final_wait: &[MemberId]) -> bool {
+        self.chain_unsettled() || final_wait.iter().any(|m| self.chain.diverged.contains_key(m))
     }
 
     pub(crate) fn cmd_release_effects(&mut self) -> Result<Reply, MoltError> {
         if self.branch_abandoned() {
             return Err(MoltError::Branch(crate::chain::branch::ABANDONED.to_string()));
+        }
+        if self.effects_fork_open(&self.final_wait()) {
+            return Err(MoltError::Branch(FORK_OPEN.to_string()));
         }
         let (forgot, dropped) = self.files_release();
         let released = [
@@ -61,8 +104,18 @@ impl crate::State {
         let by: Vec<String> = released.iter().filter(|(_, n)| *n > 0).map(|(e, n)| format!("{e}:{n}")).collect();
         tracing::info!(count, by = %by.join(","), "effects=released");
         // a stale button gets its answer: the line redraws either way
-        self.effects_seen = (self.final_height(), self.effects_waiting().len());
+        self.effects_seen = self.effects_seen_now();
         self.emit_session(crate::SessionScope::Full);
         Ok(Reply::Released { count })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    thread_local! {
+        /// How often the vault part of the list ran.
+        pub(crate) static VAULT_PART: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often `F` was computed (not served from the memo).
+        pub(crate) static FINALITY_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 }
