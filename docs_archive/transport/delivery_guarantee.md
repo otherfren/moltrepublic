@@ -1184,7 +1184,8 @@ after`, which this build sends and reads; a v0.1.1/v0.1.2 receiver drops
 it). An unanswered ask is judged when the next is due; a sender known to
 answer listings is asked again on 10 s doubling to 600 s; one not known
 gets one ask. With the probe on, listed seqs are exempt from the 60 s
-order bound (never a parked one), and a listing or a full page not yet
+order bound (never a parked one) - one settled at the bound before a page
+listed it is owed again - and a listing or a full page not yet
 followed by a short one shows as behind. A want or a listing is never
 charged to the hourly budget (its own bound: 64 frames per asker per 10 s,
 384 per minute, one listing per asker per 5 s).
@@ -1210,7 +1211,8 @@ Pins: `net::delivery_tests`
 `a_gone_outside_the_asked_window_is_ignored`,
 `a_rebuild_drops_the_held_resend_note`,
 `a_held_resend_is_its_own_note_and_never_a_lockout`,
-`a_lying_or_stale_listing_changes_nothing`),
+`a_lying_or_stale_listing_changes_nothing`,
+`a_hole_settled_before_its_page_is_owed_again_when_listed`),
 `net::delivery::probe_tests` (`a_named_ask_stays_inside_the_cap` and the
 probe's own), `group_runtime::tests::{a_seq_below_the_read_window_is_never_answered_gone,
 a_spent_budget_names_the_peers_owed_the_tail}`,

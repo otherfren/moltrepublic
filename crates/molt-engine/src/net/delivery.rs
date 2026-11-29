@@ -1219,6 +1219,7 @@ impl State {
         }
         let now = self.presence_now();
         let window = self.delivery.accepted.get(from).cloned().unwrap_or_default();
+        let probe_on = self.open_probe();
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return };
         hold.answers = true;
         hold.unanswered = 0;
@@ -1242,6 +1243,11 @@ impl State {
         let unlisted: Vec<u64> = hold.missing.range(..=through).map(|(s, _)| *s).filter(|s| !own.contains(s)).collect();
         for s in &own {
             if !window.is_accepted(*s) && !hold.refused.contains(s) {
+                // settled at the order bound before this page named it: nobody
+                // would ask for it again, and the probe would stay behind
+                if probe_on {
+                    hold.settled.remove(s);
+                }
                 hold.note_missing(*s, now);
             }
         }
