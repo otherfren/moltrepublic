@@ -456,6 +456,9 @@ pub(crate) fn seat_rows(
             if s.dup_streak > 0 {
                 notes.push(lex.os_dropped.to_string());
             }
+            if s.pins_floor {
+                notes.push(lex.os_not_acking.to_string());
+            }
             SeatRowData {
                 member: s.member.clone(),
                 me: s.member == me,

@@ -1,8 +1,7 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; none of (a)-(f) is in v0.1.5. Item (f) needs an
-owner decision.** Spec of the shipped behaviour:
-`docs_archive/transport/delivery_guarantee.md`.
+**Status: PLAN, not built; open: (d)-(f). Item (f) needs an owner decision.**
+Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
 
@@ -21,14 +20,6 @@ envelopes more than `ACCEPT_WINDOW_BITS = 1024` positions apart are held.
 The large proposals point at the size cliff of (f) as a second cause.
 
 ## Items
-
-**(a) Name the seat that pins the floor.** Status shows which seat holds
-the acked floor, and `send_failed` is raised only for peers still owed the
-tail, not for the whole outbox. 2-3 h.
-
-**(c) Sender keepalive.** Emit an own ackable envelope before 1024 log
-positions pass without one, so a receiver older than v0.1.4 never meets
-the cap deadlock. 4 h.
 
 **(d) Fresh frames first.** In a pass, publish never-offered frames before
 re-offers, and bound gap answers by what was offered, not by the rewound

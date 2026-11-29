@@ -695,6 +695,8 @@ impl State {
                     let _ = self.cmd_net_vote_refused(id, &from, head);
                 }
             }
+            // the sender keepalive (delivery guarantee §14): accepted, nothing more
+            WorkspaceEvent::ChainRequest { from_height: u64::MAX, ref known } if known.is_empty() => {}
             WorkspaceEvent::ChainRequest { from_height, known } if self.is_chain_governed() => {
                 // a re-delivered old request is history: no round, no serve,
                 // no clear, no seat head (review H1)

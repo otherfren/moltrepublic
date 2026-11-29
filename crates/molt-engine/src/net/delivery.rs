@@ -779,7 +779,11 @@ impl State {
         // frozen, the sender's tail re-offered forever).
         // `prev_seq == 0`: a pre-G7 sender or a chain start, unordered as
         // ever - and never proof.
-        let linked = envelope.prev_seq != 0 && !prev_missing;
+        #[cfg(test)]
+        let legacy = self.delivery.legacy_cap;
+        #[cfg(not(test))]
+        let legacy = false;
+        let linked = envelope.prev_seq != 0 && !prev_missing && !legacy;
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
         if wait {
@@ -1323,6 +1327,19 @@ impl State {
             Some((owed, self.delivery.resend_held.as_ref().map_or(now, |(_, since)| *since)))
         };
         self.recompute_net_health();
+        Ok(Reply::Ack)
+    }
+
+    /// The own outbox's floor report.
+    pub(crate) fn cmd_net_ack_floors(
+        &mut self,
+        floors: std::collections::BTreeMap<MemberId, u64>,
+        pinning: Vec<MemberId>,
+        generation: Option<u64>,
+    ) -> Result<Reply, MoltError> {
+        if self.net_generation_current(generation) {
+            self.delivery.ack_floors = molt_net::group_runtime::AckFloors { floors, pinning };
+        }
         Ok(Reply::Ack)
     }
 

@@ -54,6 +54,13 @@ const HEAL_BACKOFF_MAX_SECS: u64 = 600;
 const HEAL_STUCK_SECS: u64 = 900;
 /// S4: the head beacon's period (plus a per-seat offset below a minute).
 const CHAIN_BEACON_SECS: u64 = 300;
+
+/// Log positions after an own ackable envelope at which the next one is
+/// due: two gaps (one keepalive lost) plus the envelope in flight stay
+/// strictly inside an older receiver's `frontier + 1024`.
+pub(crate) const KEEPALIVE_SPAN: u64 = molt_core::ACCEPT_WINDOW_BITS * 3 / 8;
+const _: () = assert!(2 * KEEPALIVE_SPAN + 1 < molt_core::ACCEPT_WINDOW_BITS);
+
 /// A moved head is reported once it stood still this long, or at the
 /// latest this long after it first moved (a burst yields one report).
 const HEAD_REPORT_QUIET_SECS: u64 = 2;
@@ -580,6 +587,31 @@ impl State {
         self.record(env);
         self.note_head_stated();
         self.chain.answer_due = 0;
+    }
+
+    /// Delivery guarantee §14: an own ackable envelope before
+    /// [`KEEPALIVE_SPAN`] log positions pass without one, so a receiver
+    /// on v0.1.1-v0.1.3 (cap without the chain link) never holds this
+    /// seat's next envelope above its window. The envelope is a request
+    /// from `u64::MAX` without samples: beyond every head of a build up to
+    /// v0.1.3, served open votes once per sender by v0.1.4, dropped after
+    /// the accept point by this build (§14).
+    pub(crate) fn keepalive_if_due(&mut self) {
+        let last = self.delivery.last_own_ackable;
+        // its own record must never send another one
+        if self.delivery.keepalive_busy || last == 0 || self.next_seq.saturating_sub(last) < KEEPALIVE_SPAN {
+            return;
+        }
+        // seat_stopped: a seat restored elsewhere is not `cannot_reach_group`
+        if self.seat_stopped() || self.cannot_reach_group() {
+            return;
+        }
+        tracing::debug!(last_own = last, next = self.next_seq, "keepalive=sent");
+        let me = self.member();
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: u64::MAX, known: Vec::new() });
+        self.delivery.keepalive_busy = true;
+        self.record(env);
+        self.delivery.keepalive_busy = false;
     }
 
     /// An open's request (from its top sample) this seat had nothing to
@@ -1772,6 +1804,8 @@ impl State {
                     dup_streak: self.dup_streak(&member),
                     restore_unfinished: self.recovery.unfinished.contains(&member),
                     evidence: self.seat_evidence(&member),
+                    acked_floor: self.delivery.ack_floors.floors.get(&member).copied(),
+                    pins_floor: self.delivery.ack_floors.pinning.contains(&member),
                     member,
                     ..Default::default()
                 }

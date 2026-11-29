@@ -637,19 +637,20 @@ fn rewind_group_to(state: &mut TransportState, floor: u64) {
     }
 }
 
-/// The floor a re-offer round rewinds to: the lowest among the peers still
-/// owed an own-ackable envelope of `envs` that the round may reach (all of
-/// them during the open rounds). `Ok(None)` = nobody is owed any more,
-/// `Err` = a quiet round.
-fn reachable_floor(
-    state: &TransportState,
-    cfg: &GroupNetConfig,
-    envs: &[EventEnvelope],
-    reach: &OutboxReach,
-    open: bool,
-) -> Result<Option<u64>, Quiet> {
-    let owed: Vec<(&MemberId, u64)> = cfg
-        .members
+/// The acked floor this node holds per peer that ever acked, and the
+/// seats pinning the floor of an unacknowledged tail.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AckFloors {
+    /// Peer -> acked floor (a log position of this node).
+    pub floors: std::collections::BTreeMap<MemberId, u64>,
+    /// The heard owed seats whose own floor stood through
+    /// `PIN_MARK_ROUNDS` re-offer rounds.
+    pub pinning: Vec<MemberId>,
+}
+
+/// The peers still owed an own-ackable envelope of `envs`, with their floors.
+fn owed_floors<'a>(state: &TransportState, cfg: &'a GroupNetConfig, envs: &[EventEnvelope]) -> Vec<(&'a MemberId, u64)> {
+    cfg.members
         .iter()
         // a peer that stayed ahead through every give-up round is left
         // alone until a plausible sheet of it ends the episode
@@ -661,7 +662,37 @@ fn reachable_floor(
                 .map(|c| (m, c.acked_floor))
         })
         .filter(|(_, f)| envs.iter().any(|e| e.seq > *f && crate::supervisor::own_ackable(&cfg.member, e)))
-        .collect();
+        .collect()
+}
+
+/// [`owed_floors`], owned.
+fn owed_now(state: &TransportState, cfg: &GroupNetConfig, envs: &[EventEnvelope]) -> Vec<(MemberId, u64)> {
+    owed_floors(state, cfg, envs).into_iter().map(|(m, f)| (m.clone(), f)).collect()
+}
+
+/// Rounds a heard, owed seat's own floor must stand before status marks it.
+const PIN_MARK_ROUNDS: u32 = 3;
+
+/// The floors of the peers that ever acked.
+fn acked_floors(state: &TransportState, cfg: &GroupNetConfig) -> std::collections::BTreeMap<MemberId, u64> {
+    cfg.members
+        .iter()
+        .filter_map(|m| state.outbound.get(m).filter(|c| c.ack_seen).map(|c| (m.clone(), c.acked_floor)))
+        .collect()
+}
+
+/// The floor a re-offer round rewinds to: the lowest among the peers still
+/// owed an own-ackable envelope of `envs` that the round may reach (all of
+/// them during the open rounds). `Ok(None)` = nobody is owed any more,
+/// `Err` = a quiet round.
+fn reachable_floor(
+    state: &TransportState,
+    cfg: &GroupNetConfig,
+    envs: &[EventEnvelope],
+    reach: &OutboxReach,
+    open: bool,
+) -> Result<Option<u64>, Quiet> {
+    let owed = owed_floors(state, cfg, envs);
     if owed.is_empty() {
         return Ok(None);
     }
@@ -1474,6 +1505,11 @@ struct StallClock {
     quiet: Option<Quiet>,
     /// The owed seats last reported with a spent budget.
     spent_told: Vec<MemberId>,
+    /// The seats the loud warning currently names.
+    blamed: Vec<MemberId>,
+    /// Per heard owed seat: its floor at the last round and how many
+    /// rounds in a row it stood there.
+    stood: std::collections::BTreeMap<MemberId, (u64, u32)>,
 }
 
 /// Why a round was skipped.
@@ -1510,6 +1546,8 @@ impl StallClock {
             granted: 0,
             quiet: None,
             spent_told: Vec::new(),
+            blamed: Vec::new(),
+            stood: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1548,6 +1586,44 @@ impl StallClock {
     fn escalate(&mut self, now: tokio::time::Instant) {
         self.backoff.escalate();
         self.since = Some(now);
+    }
+
+    /// A round fired: count, per heard owed seat, the rounds its own floor
+    /// stood. A silent seat, a moved floor or a paid-off tail start over.
+    fn observe_stand(&mut self, owed: Vec<(MemberId, u64)>, reach: &OutboxReach) {
+        let stood = std::mem::take(&mut self.stood);
+        if reach.locked_out {
+            return;
+        }
+        self.stood = owed
+            .into_iter()
+            .filter(|(m, _)| !reach.silent.contains(m))
+            .map(|(m, f)| {
+                let n = stood.get(&m).filter(|(was, _)| *was == f).map_or(1, |(_, n)| n.saturating_add(1));
+                (m, (f, n))
+            })
+            .collect();
+    }
+
+    /// The heard seats still owed at the floor that stood `rounds` rounds.
+    fn pinning(
+        &self,
+        state: &TransportState,
+        cfg: &GroupNetConfig,
+        envs: &[EventEnvelope],
+        reach: &OutboxReach,
+        rounds: u32,
+    ) -> Vec<MemberId> {
+        if reach.locked_out {
+            return Vec::new();
+        }
+        owed_floors(state, cfg, envs)
+            .into_iter()
+            .filter(|(m, f)| {
+                !reach.silent.contains(*m) && self.stood.get(*m).is_some_and(|(was, n)| was == f && *n >= rounds)
+            })
+            .map(|(m, _)| m.clone())
+            .collect()
     }
 
     /// A granted round is one more without progress. `true` exactly once:
@@ -1894,6 +1970,7 @@ where
 {
     let mut stall = StallClock::with(Backoff::with(cfg.resend_after, cfg.resend_cap));
     let mut held = HeldFrame::new();
+    let mut told_floors: Option<AckFloors> = None;
     loop {
         // an evicted seat publishes nothing: no pass, no re-offer
         if mls.evicted() {
@@ -1929,7 +2006,7 @@ where
             // members it was raised against (naming this node would have
             // the surface blame the operator's own seat for a peer that
             // stopped acking)
-            for m in &cfg.members {
+            for m in cfg.members.iter().filter(|m| !stall.blamed.contains(m)) {
                 tell(&stop, sink.send_ok(m)).await;
             }
         }
@@ -1944,6 +2021,27 @@ where
             _ => Vec::new(),
         };
         let tail = envs.iter().any(|e| crate::supervisor::own_ackable(&cfg.member, e));
+        // blame follows each seat's OWN floor: one that stood through the
+        // rounds while heard and owed; a silent seat never blames another
+        let (marks, named) = {
+            let r = reach.borrow();
+            (
+                stall.pinning(&state, cfg, &envs, &r, PIN_MARK_ROUNDS),
+                stall.pinning(&state, cfg, &envs, &r, RESEND_GIVEUP_ROUNDS),
+            )
+        };
+        let report = AckFloors { floors: acked_floors(&state, cfg), pinning: marks };
+        if told_floors.as_ref() != Some(&report) {
+            tell(&stop, sink.ack_floors(&report)).await;
+            told_floors = Some(report);
+        }
+        for m in named.iter().filter(|m| !stall.blamed.contains(m)) {
+            tell(&stop, sink.send_failed(m, "not acknowledging deliveries - still resending")).await;
+        }
+        for m in stall.blamed.iter().filter(|m| !named.contains(m)) {
+            tell(&stop, sink.send_ok(m)).await;
+        }
+        stall.blamed = named;
         if stall_decision(tail, &held) == Action::Idle {
             stall.quiet = None;
             tracing::debug!(
@@ -2029,9 +2127,11 @@ where
         // and it is the one the unit tests pin. The floor is the lowest
         // among the owed peers this round may reach (`reachable_floor`).
         let mut round = StallRound::NoFloor;
+        let mut owed = Vec::new();
         let now_wall = wall_secs();
         store
             .update(|state| {
+                owed = owed_now(state, cfg, &envs);
                 round = plan_round(state, cfg, &envs, &reach_now, open, now_wall);
                 matches!(round, StallRound::Granted { .. })
             })
@@ -2041,6 +2141,7 @@ where
                 if !std::mem::take(&mut stall.spent_told).is_empty() {
                     tell(&stop, sink.resend_held(&[])).await;
                 }
+                stall.stood.clear();
                 stall.disarm();
                 continue;
             }
@@ -2054,11 +2155,8 @@ where
                     tracing::info!(me = %cfg.member, reason = q.reason(), ?floor, cursor, "outbox=quiet");
                 }
                 stall.quiet = Some(q);
-                if stall.round_granted() {
-                    for m in &cfg.members {
-                        tell(&stop, sink.send_failed(m, "not acknowledging deliveries")).await;
-                    }
-                }
+                stall.observe_stand(owed, &reach_now);
+                let _ = stall.round_granted();
                 stall.escalate(tokio::time::Instant::now());
                 continue;
             }
@@ -2091,7 +2189,8 @@ where
                 floor
             }
         };
-        let report = stall.round_granted();
+        stall.observe_stand(owed, &reach_now);
+        let _ = stall.round_granted();
         // routine until the give-up count; from there on it is the loud one
         if stall.rounds_without_progress >= RESEND_GIVEUP_ROUNDS {
             tracing::warn!(
@@ -2107,11 +2206,6 @@ where
                 attempt = stall.rounds_without_progress,
                 "unacknowledged deliveries — re-offering the tail"
             );
-        }
-        if report {
-            for m in &cfg.members {
-                tell(&stop, sink.send_failed(m, "not acknowledging deliveries - still resending")).await;
-            }
         }
         stall.escalate(tokio::time::Instant::now());
     }
@@ -6152,5 +6246,261 @@ mod tests {
         }
         walter.shutdown().await;
         petra.shutdown().await;
+    }
+
+    /// A seat pins the tail only while its OWN floor stands across rounds
+    /// in which it was heard and owed; a moving floor, silence, a lockout
+    /// or a paid-off tail restart the count. A silent seat blames nobody.
+    #[test]
+    fn a_seat_pins_only_while_its_own_floor_stands_heard_and_owed() {
+        let mut st = TransportState::default();
+        let cur = |f| OutboundCursor { acked_floor: f, ack_seen: true, ..Default::default() };
+        st.outbound.insert("petra".into(), cur(0));
+        st.outbound.insert("zoe".into(), cur(1));
+        let envs: Vec<_> = (1..=5).map(walter_event).collect();
+        let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into(), "zoe".into(), "olaf".into()]);
+        let reach = silent(&["petra"]);
+        let mut clock = StallClock::new();
+        let pins = |c: &StallClock, st: &TransportState, r: &OutboxReach, n| c.pinning(st, &cfg, &envs, r, n);
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &reach);
+        assert!(pins(&clock, &st, &reach, 2).is_empty(), "one round proves nothing");
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &reach);
+        assert_eq!(pins(&clock, &st, &reach, 2), vec!["zoe".to_string()], "the silent petra is not blamed");
+        st.outbound.insert("zoe".into(), cur(3));
+        assert!(pins(&clock, &st, &reach, 2).is_empty(), "a moved floor clears at once");
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &reach);
+        assert!(pins(&clock, &st, &reach, 2).is_empty(), "and the count starts again");
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &OutboxReach::default());
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &OutboxReach::default());
+        assert_eq!(pins(&clock, &st, &OutboxReach::default(), 2), vec!["petra".to_string(), "zoe".to_string()]);
+        let locked = OutboxReach { locked_out: true, ..OutboxReach::default() };
+        assert!(pins(&clock, &st, &locked, 2).is_empty(), "a locked-out seat blames nobody");
+
+        // the status mark: a floor that moves between every two rounds is
+        // never marked; one that stood through more than one round is
+        let mut clock = StallClock::new();
+        let none = OutboxReach::default();
+        for f in 0..4 {
+            st.outbound.insert("zoe".into(), cur(f));
+            clock.observe_stand(owed_now(&st, &cfg, &envs), &none);
+            assert!(!pins(&clock, &st, &none, PIN_MARK_ROUNDS).contains(&"zoe".to_string()), "a returning seat");
+        }
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &none);
+        assert!(!pins(&clock, &st, &none, PIN_MARK_ROUNDS).contains(&"zoe".to_string()), "one round stood");
+        clock.observe_stand(owed_now(&st, &cfg, &envs), &none);
+        assert!(pins(&clock, &st, &none, PIN_MARK_ROUNDS).contains(&"zoe".to_string()), "two rounds stood");
+        st.outbound.insert("petra".into(), cur(5));
+        st.outbound.insert("zoe".into(), cur(5));
+        assert!(pins(&clock, &st, &OutboxReach::default(), 2).is_empty(), "nobody owed");
+    }
+
+    /// Signals, the last report, every seat ever marked.
+    type Blames = (Signals, Option<AckFloors>, Vec<MemberId>);
+    #[derive(Clone, Default)]
+    struct BlameSink(std::sync::Arc<std::sync::Mutex<Blames>>);
+    impl EngineSink for BlameSink {
+        async fn deliver(&self, _f: &MemberId, _e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+            Ok(())
+        }
+        async fn peer_seen(&self, _m: &MemberId) {}
+        async fn send_failed(&self, m: &MemberId, r: &str) {
+            self.0.lock().expect("sink").0.push((m.clone(), Some(r.to_string())));
+        }
+        async fn send_ok(&self, m: &MemberId) {
+            self.0.lock().expect("sink").0.push((m.clone(), None));
+        }
+        async fn ack_floors(&self, floors: &AckFloors) {
+            let mut g = self.0.lock().expect("sink");
+            g.2.extend(floors.pinning.iter().cloned());
+            g.1 = Some(floors.clone());
+        }
+    }
+
+    impl BlameSink {
+        fn failed(&self) -> Vec<String> {
+            let seen = self.0.lock().expect("sink").0.clone();
+            let mut out: Vec<String> = seen.iter().filter(|(_, r)| r.is_some()).map(|(m, _)| m.clone()).collect();
+            out.dedup();
+            out
+        }
+
+        fn floors(&self) -> Option<AckFloors> {
+            self.0.lock().expect("sink").1.clone()
+        }
+
+        fn ever_marked(&self, m: &str) -> bool {
+            self.0.lock().expect("sink").2.iter().any(|p| p == m)
+        }
+
+        async fn until(&self, what: &str, ok: impl Fn(&BlameSink) -> bool) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while !ok(self) {
+                assert!(tokio::time::Instant::now() < deadline, "{what}: {:?}", self.0.lock().expect("sink").0);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// Walter alone in the group with two own events; petra and zoe at the
+    /// given floors, olaf an older build that never acked.
+    async fn stuck_trio(
+        floors: [(&str, u64); 2],
+        sink: BlameSink,
+    ) -> (GroupHandle, crate::MemStateStore, watch::Sender<u64>, nostr_relay_builder::MockRelay) {
+        let (h, st, w, r, _log) = stuck_trio_with(floors, sink, Duration::from_millis(10), Duration::from_millis(40)).await;
+        (h, st, w, r)
+    }
+
+    async fn stuck_trio_with(
+        floors: [(&str, u64); 2],
+        sink: BlameSink,
+        first: Duration,
+        cap: Duration,
+    ) -> (GroupHandle, crate::MemStateStore, watch::Sender<u64>, nostr_relay_builder::MockRelay, crate::MemLog) {
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+        let mut walter = MlsMember::new(&SigningKey::from_bytes(&[1u8; 32]), "walter").expect("walter");
+        walter.create_group().expect("group");
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let log = crate::MemLog::default();
+        for seq in 1..=2u64 {
+            log.push(walter_event(seq));
+        }
+        let store = crate::MemStateStore::default();
+        store
+            .update(|st| {
+                for (m, f) in floors {
+                    st.outbound.insert(m.into(), OutboundCursor { acked_floor: f, ack_seen: true, ..Default::default() });
+                }
+                true
+            })
+            .await;
+        let (wake, wake_rx) = watch::channel(0u64);
+        let (health, _h) = watch::channel(GroupHealth::default());
+        let handle = spawn_group(
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into(), "zoe".into(), "olaf".into()])
+                .with_resend(first, cap),
+            log.clone(),
+            store.clone(),
+            sink,
+            wake_rx,
+            health,
+        );
+        (handle, store, wake, relay, log)
+    }
+
+    /// **The loud warning names the seat that pins the floor, and only it.**
+    /// Field: one stuck peer, and the warning went out for every member.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_give_up_warning_names_only_the_seat_that_pins_the_floor() {
+        let sink = BlameSink::default();
+        let (walter, store, wake, _relay) = stuck_trio([("petra", 0), ("zoe", 2)], sink.clone()).await;
+        sink.until("petra was never named", |s| !s.failed().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sink.failed(), vec!["petra".to_string()], "zoe acked past the tail, olaf never acked");
+        let floors = sink.floors().expect("a floor report");
+        assert_eq!(floors.pinning, vec!["petra".to_string()]);
+        assert_eq!(floors.floors.get("petra"), Some(&0));
+        assert_eq!(floors.floors.get("zoe"), Some(&2));
+        assert_eq!(floors.floors.get("olaf"), None, "a seat that never acked has no floor");
+
+        // petra acks again: the mark and the warning clear
+        store
+            .update(|st| {
+                if let Some(c) = st.outbound.get_mut("petra") {
+                    c.acked_floor = 2;
+                }
+                true
+            })
+            .await;
+        let _ = wake.send(1);
+        sink.until("petra's warning never cleared", |s| {
+            s.0.lock().expect("sink").0.iter().any(|(m, r)| m == "petra" && r.is_none())
+        })
+        .await;
+        sink.until("the mark never cleared", |s| s.floors().is_some_and(|f| f.pinning.is_empty())).await;
+        walter.shutdown().await;
+    }
+
+    /// A silent seat below the floor is not blamed; the heard seat that
+    /// pins the round's floor is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_silent_seat_is_not_blamed_for_the_floor() {
+        let sink = BlameSink::default();
+        let (walter, _store, _wake, _relay) = stuck_trio([("petra", 0), ("zoe", 1)], sink.clone()).await;
+        walter.set_reach(silent(&["petra"]));
+        sink.until("zoe was never named", |s| !s.failed().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sink.failed(), vec!["zoe".to_string()]);
+        assert_eq!(sink.floors().expect("report").pinning, vec!["zoe".to_string()]);
+        walter.shutdown().await;
+    }
+
+    async fn set_floor(store: &crate::MemStateStore, m: &str, f: u64) {
+        store
+            .update(|st| {
+                if let Some(c) = st.outbound.get_mut(m) {
+                    c.acked_floor = f;
+                }
+                true
+            })
+            .await;
+    }
+
+    /// Review 2026-11-29: a silent seat holds the group floor for days and
+    /// a healthy seat acks every own message within moments. The healthy
+    /// seat is never warned and never marked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_healthy_seat_is_never_blamed_beside_a_silent_one() {
+        let sink = BlameSink::default();
+        let (walter, store, wake, _relay, log) =
+            stuck_trio_with([("petra", 0), ("zoe", 2)], sink.clone(), Duration::from_millis(100), Duration::from_millis(200))
+                .await;
+        walter.set_reach(silent(&["petra"]));
+        for seq in 3..=42u64 {
+            log.push(walter_event(seq));
+            let _ = wake.send(seq);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            set_floor(&store, "zoe", seq).await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        assert!(sink.failed().is_empty(), "{:?}", sink.0.lock().expect("sink").0);
+        assert!(!sink.ever_marked("zoe") && !sink.ever_marked("petra"));
+        walter.shutdown().await;
+    }
+
+    /// A returning seat working through its backlog moves its floor every
+    /// round: it is not shown as not acknowledging.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_returning_seat_with_a_moving_floor_is_not_marked() {
+        let sink = BlameSink::default();
+        let (walter, store, _wake, _relay, log) =
+            stuck_trio_with([("petra", 0), ("zoe", 60)], sink.clone(), Duration::from_millis(20), Duration::from_millis(40))
+                .await;
+        for seq in 3..=60u64 {
+            log.push(walter_event(seq));
+        }
+        for f in 1..=60u64 {
+            set_floor(&store, "petra", f).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sink.failed().is_empty(), "{:?}", sink.0.lock().expect("sink").0);
+        assert!(!sink.ever_marked("petra"));
+        walter.shutdown().await;
+    }
+
+    /// Nobody ever acked (older builds only): no floor, no round, nobody
+    /// named - the plain cursor behaviour.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn seats_that_never_ack_are_never_named() {
+        let sink = BlameSink::default();
+        let (walter, _store, _wake, _relay) = stuck_trio([("x", 0), ("y", 0)], sink.clone()).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(sink.failed().is_empty());
+        assert!(sink.floors().is_none_or(|f| f.floors.is_empty() && f.pinning.is_empty()));
+        walter.shutdown().await;
     }
 }

@@ -384,6 +384,9 @@ impl State {
     ) -> Result<Reply, MoltError> {
         if self.net_generation_current(generation) {
             self.delivery.send_stuck.remove(&member);
+            if self.delivery.unreachable.remove(&member) {
+                self.refresh_member_pills();
+            }
             self.recompute_net_health();
         }
         Ok(Reply::Ack)

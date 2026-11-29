@@ -109,6 +109,21 @@ impl State {
         mls: Option<Vec<u8>>,
         welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
     ) -> bool {
+        let seq = env.seq;
+        let durable = self.append_recorded(env, mls, welcomes);
+        // an envelope made but not yet recorded must keep its place in the log
+        if seq.saturating_add(1) == self.next_seq {
+            self.keepalive_if_due();
+        }
+        durable
+    }
+
+    fn append_recorded(
+        &mut self,
+        env: EventEnvelope,
+        mls: Option<Vec<u8>>,
+        welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
+    ) -> bool {
         #[cfg(test)]
         match &env.body {
             WorkspaceEvent::Committed(b) => {
@@ -550,9 +565,21 @@ impl State {
         if env.seq > self.delivery.last_own_ackable
             && env.by == self.member()
             && !molt_core::unowed_on_the_wire(&env.body)
+            && !self.keepalive_seam_skips()
         {
             self.delivery.last_own_ackable = env.seq;
         }
+    }
+
+    #[cfg(test)]
+    fn keepalive_seam_skips(&self) -> bool {
+        self.delivery.keepalive_unowned && self.delivery.keepalive_busy
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    fn keepalive_seam_skips(&self) -> bool {
+        false
     }
 
     /// The **sender ordinal** the legacy id formula hashes: how many messages
@@ -956,6 +983,7 @@ impl State {
         self.delivery.probed.clear();
         self.delivery.behind.clear();
         self.delivery.resend_held = None;
+        self.delivery.ack_floors = molt_net::group_runtime::AckFloors::default();
         self.delivery.dups.clear();
         self.delivery.seen_high.clear();
         // send-failure presence pins belong to the OLD workspace's mesh —

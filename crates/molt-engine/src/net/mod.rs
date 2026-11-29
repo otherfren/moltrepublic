@@ -446,6 +446,16 @@ impl EngineSink for CmdSink {
             .await;
     }
 
+    async fn ack_floors(&self, floors: &molt_net::group_runtime::AckFloors) {
+        let _ = self
+            .execute(Command::NetAckFloors {
+                floors: floors.floors.clone(),
+                pinning: floors.pinning.clone(),
+                generation: self.generation,
+            })
+            .await;
+    }
+
     async fn resend_held(&self, owed: &[MemberId]) {
         let _ = self
             .execute(Command::NetResendHeld {
@@ -992,8 +1002,9 @@ impl State {
         if self.drop_seam.parks_rekey() && self.group_net.is_none() {
             return;
         }
-        // the new outbox reports a spent budget afresh
+        // the new outbox reports a spent budget and its floors afresh
         self.delivery.resend_held = None;
+        self.delivery.ack_floors = molt_net::group_runtime::AckFloors::default();
         let mls = match self.group_net.take() {
             // the drop latches the stop; the old outbox ends at its next
             // poll and drains its in-flight publish unless a relay went away
@@ -1265,6 +1276,8 @@ mod presence_tests;
 mod recovery_tests;
 #[cfg(test)]
 mod restore_reset_tests;
+#[cfg(test)]
+mod keepalive_tests;
 #[cfg(test)]
 mod seat_report_tests;
 #[cfg(test)]
