@@ -14,9 +14,9 @@ use crate::labels::default_op;
 use crate::app::Ctx;
 use crate::{AppWindow, Strings};
 
-/// Show what the engine answered a resync: its refusal, or nothing (the
-/// row says `fetching history` once the stream is held).
-pub(crate) fn resync_outcome(ui: &AppWindow, outcome: Result<molt_core::Reply, molt_core::MoltError>) {
+/// A resync's or a release's refusal as a toast; success shows itself in
+/// the status rows.
+pub(crate) fn refusal_toast(ui: &AppWindow, outcome: Result<molt_core::Reply, molt_core::MoltError>) {
     if let Err(e) = outcome {
         ui.invoke_show_toast_error(error_toast(ui, &e));
     }
@@ -51,7 +51,22 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 let outcome = w.execute(Command::ResyncSeat { member, give_up }).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
-                        resync_outcome(&ui, outcome);
+                        refusal_toast(&ui, outcome);
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let cx = ctx.clone();
+        ui.on_release_effects(move || {
+            let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+            cx.rt.spawn(async move {
+                let outcome = w.execute(Command::ReleaseEffects).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        refusal_toast(&ui, outcome);
                     }
                 });
             });

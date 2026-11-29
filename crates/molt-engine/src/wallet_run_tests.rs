@@ -1245,6 +1245,56 @@ fn a_final_purse_announces_once() {
     assert_eq!(v.address_warning, molt_core::wallet::ADDRESS_WARNING);
 }
 
+fn release(st: &mut crate::State) -> usize {
+    match st.handle(molt_core::Command::ReleaseEffects).expect("release") {
+        molt_core::Reply::Released { count } => count,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// G6 (OD3): a pending purse is listed; the release announces it once and
+/// shows the address; a second release fires nothing.
+#[test]
+fn a_release_announces_a_pending_purse_once() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 22, 3000, Network::Mainnet);
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    let purse_id = st.wallet_purse().and_then(|p| p.id).expect("an applied purse");
+    let waiting: Vec<_> = st.effects_waiting().into_iter().map(|e| (e.effect, e.id)).collect();
+    assert_eq!(waiting, vec![(molt_core::GatedEffect::Purse, purse_id.to_string())]);
+    assert_eq!(release(&mut st), 1);
+    assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address));
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false), "shown at once");
+    assert!(st.effects_waiting().is_empty());
+    assert_eq!(release(&mut st), 0, "a second release fires nothing");
+    finalize(&mut st);
+    st.wallet_run_tick(T0);
+    st.wallet_on_commit();
+    assert!(announced(&mut rx).is_empty(), "final later: never again");
+}
+
+/// G6: a displaced purse is never released; a final one is not pending.
+#[test]
+fn a_release_never_announces_a_displaced_or_final_purse() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 23, 3000, Network::Mainnet);
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    let mut other = base.clone();
+    other.commit_applied(9, &["a", "b"]);
+    st.adopt_chain(other.blocks.clone());
+    st.wallet_on_commit();
+    assert!(st.effects_waiting().is_empty());
+    assert_eq!(release(&mut st), 0);
+    assert!(announced(&mut rx).is_empty(), "a displaced purse was released");
+
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    finalize(&mut st);
+    assert!(st.effects_waiting().is_empty(), "final: the beat's");
+    assert_eq!(release(&mut st), 0);
+    assert!(announced(&mut rx).is_empty());
+}
+
 /// E-W2 across a restart: pending at shutdown announces after the reopen
 /// once F passes; announced before it never again.
 #[test]

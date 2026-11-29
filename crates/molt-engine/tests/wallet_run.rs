@@ -14,7 +14,7 @@ use molt_net::monero_rpc::stub::{StubConfig, StubDaemon};
 use nostr_relay_builder::MockRelay;
 
 mod vault_support;
-use vault_support::{beacon_often, found_n_at, read_session, wallet, NAMES};
+use vault_support::{found_n_at, read_session, wallet, NAMES};
 
 /// Run deadlines in these tests: long enough for a loaded box, short
 /// enough for an abort test.
@@ -148,7 +148,6 @@ async fn three_seats_found_one_purse() {
     let (all, names, _ds) = three_with_init(&relay.url().await.to_string(), tmp.path(), 3).await;
     let mut events = all[2].subscribe();
     consent(&all[2]).await;
-    beacon_often(&all);
     let mut address = String::new();
     for w in &all {
         let v = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await;
@@ -160,9 +159,9 @@ async fn three_seats_found_one_purse() {
         assert!(v.address.starts_with('4'), "a standard main address");
         assert_eq!(stage(&v), Some(RunStage::Done));
     }
-    // WalletCreated goes out on the beat after F passes; the beacons may lag the stream
+    // WalletCreated goes out on the 1 s beat once F passes, when the address shows
     let mut saw = (false, false);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !saw.1 && tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(1), events.recv()).await {
             Ok(Ok(Event::WalletRunProgress { .. })) => saw.0 = true,
@@ -372,7 +371,6 @@ async fn a_restart_after_persist_re_attests_and_cosigns() {
     all[2].execute(Command::CloseWorkspace).await.expect("close");
     all[2].__wallet_withhold_attestation(false);
     all[2].execute(Command::OpenWorkspace { id }).await.expect("reopen");
-    beacon_often(&all);
     for w in &all {
         wait_wallet(w, "the purse after the restart", |v| v.phase == WalletPhase::Ready && !v.address_pending).await;
     }

@@ -3,6 +3,62 @@
 
 use super::*;
 
+/// G6: the waiting line for no, one and several seats, in both languages;
+/// the English one is the engine's `read_session` line.
+#[test]
+fn the_effects_line_reads_for_no_one_and_several_seats() {
+    use crate::surfaces::effects_line;
+    let seats = |v: &[&str]| v.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
+    let cases: [(usize, &[&str], &str, &str); 5] = [
+        (0, &["c"], "", ""),
+        (3, &[], "3 effects wait", "3 Aktionen warten"),
+        (1, &[], "1 effect waits", "1 Aktion wartet"),
+        (1, &["c"], "1 effect waits for c", "1 Aktion wartet auf c"),
+        (3, &["b", "c"], "3 effects wait for b, c", "3 Aktionen warten auf b, c"),
+    ];
+    for (n, s, en, de) in cases {
+        assert_eq!(effects_line(0, n, &seats(s)), en);
+        assert_eq!(effects_line(1, n, &seats(s)), de);
+        assert_eq!(molt_core::effects_wait_line(n, &seats(s)), en, "the engine's line");
+    }
+}
+
+/// G6: only a retention waiting, or a seat that would be refused, offers
+/// no release; anything else does.
+#[test]
+fn a_release_is_offered_unless_only_a_retention_waits() {
+    use molt_core::{EffectWaiting, GatedEffect as E};
+    let row = |effect| EffectWaiting { effect, id: "1".into(), height: 3 };
+    let offered = |w: &[EffectWaiting]| crate::surfaces::effects_releasable(w, false);
+    assert!(!offered(&[]));
+    assert!(!offered(&[row(E::Retention), row(E::Retention)]));
+    assert!(offered(&[row(E::Retention), row(E::FileForget)]));
+    assert!(offered(&[row(E::Purse)]));
+    assert!(!crate::surfaces::effects_releasable(&[row(E::FileForget)], true), "a refused release is not offered");
+}
+
+/// G6: a reader's committed grant whose block is not final says whom its
+/// answers wait for.
+#[test]
+fn a_grant_card_says_whom_its_answers_wait_for() {
+    use molt_core::vault::{VaultGrantState, VaultGrantView};
+    let g = VaultGrantView {
+        name: "one".into(),
+        reader: "b".into(),
+        state: VaultGrantState::Committed,
+        mine: true,
+        need: 2,
+        answers_wait: vec!["c".into(), "d".into()],
+        ..VaultGrantView::default()
+    };
+    let row = crate::surfaces::vault_grant_row(0, &crate::i18n::Lexicon::en(), &g, &[]);
+    assert_eq!(row.waiting.as_str(), "answers wait for c, d");
+    let row = crate::surfaces::vault_grant_row(1, &crate::i18n::Lexicon::de(), &g, &[]);
+    assert_eq!(row.waiting.as_str(), "Antworten warten auf c, d");
+    let row = crate::surfaces::vault_grant_row(0, &crate::i18n::Lexicon::en(), &VaultGrantView { answers_wait: Vec::new(), ..g }, &[]);
+    assert_eq!(row.waiting.as_str(), "", "nothing waits");
+}
+
 #[test]
 fn kanban_notes_join_rendered_lines_then_advisories_without_changing_empty_lines() {
     for (rendered, advisories, expected) in [

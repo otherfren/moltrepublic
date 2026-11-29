@@ -2186,6 +2186,27 @@ impl State {
         eff
     }
 
+    /// E-R waiting: `(proposal id, height)` of each shorter window applied
+    /// above `F` (a longer one applies at once).
+    pub(crate) fn retention_waiting(&self) -> Vec<(u64, u64)> {
+        let (f, head) = (self.final_height(), self.org_effective());
+        let (chat, thread) = self.retention_at_final();
+        [("set_chat_retention", head.retention_days < chat), ("set_thread_retention", head.thread_retention_days < thread)]
+            .into_iter()
+            .filter(|(_, shorter)| *shorter)
+            .filter_map(|(op, _)| {
+                self.chain.blocks.iter().rev().take_while(|b| b.height > f).find_map(|b| match &b.change {
+                    molt_core::ChainChange::Applied { proposal_id, surface: Surface::Organization, payload }
+                        if payload.get("op").and_then(Value::as_str) == Some(op) =>
+                    {
+                        Some((*proposal_id, b.height))
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
     /// `(chat days, thread days)` folded at the final height `F`: an entry
     /// sealed above `F` is left out (`docs/chain/effect_gate_plan.md` E-R).
     pub(crate) fn retention_at_final(&self) -> (u64, u64) {
@@ -4927,6 +4948,7 @@ impl State {
             bases: Box::new(molt_core::BaseStatus { serving: self.base_serving_view(), fetch: self.base_fetch_view() }),
             resend_held: self.delivery.resend_held.as_ref().map(|(o, _)| o.clone()).unwrap_or_default(),
             resend_held_since: self.delivery.resend_held.as_ref().map_or(0, |(_, s)| *s),
+            effects_waiting: Box::new(self.effects_waiting()),
         }
     }
 }

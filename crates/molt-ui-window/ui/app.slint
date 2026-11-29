@@ -1715,6 +1715,11 @@ export component AppWindow inherits Window {
     in property <bool> org-chain-governed: false;
     // founded before the majority rule (2m <= n)
     in property <bool> org-below-majority: false;
+    // effects waiting for final ("" = none); a release fires any but retention
+    in property <string> org-effects-line;
+    in property <bool> org-effects-releasable;
+    in-out property <bool> org-release-open;
+    callback release-effects();
 
     // ---- actions: each becomes a Command on the shared WalletHandle ----
     callback navigate(AppScreen);
@@ -1958,6 +1963,7 @@ export component AppWindow inherits Window {
         || root.org-retention-modal-open
         || root.org-relays-modal-open
         || root.os-resync-member != ""
+        || root.org-release-open
         || root.org-bv2-modal-open
         || root.org-branch-open >= 0
         || root.ob-ev-mode != ""
@@ -3079,6 +3085,8 @@ export component AppWindow inherits Window {
             root.org-relays-modal-open = false;
         } else if (root.os-resync-member != "") {
             root.os-resync-member = "";
+        } else if (root.org-release-open) {
+            root.org-release-open = false;
         } else if (root.ob-ev-mode != "") {
             root.ob-ev-mode = "";
         } else if (root.org-branch-open >= 0) {
@@ -6739,6 +6747,24 @@ export component AppWindow inherits Window {
                                     color: Theme.warn;
                                     font-size: Theme.fs-cap;
                                     wrap: word-wrap;
+                                }
+                                if root.org-effects-line != "": HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.org-effects-line;
+                                        color: Theme.warn;
+                                        font-size: Theme.fs-body;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.org-effects-releasable: AppButton {
+                                        label: Strings.os-release;
+                                        height: 24px * Theme.ui-scale;
+                                        pad: 8px * Theme.ui-scale;
+                                        clicked => {
+                                            root.org-release-open = true;
+                                        }
+                                    }
                                 }
                                 DetailGroup {
                                     title: Strings.const-charter-title;
@@ -12136,6 +12162,20 @@ export component AppWindow inherits Window {
         detail: "";
         progress: -1;
         cancel-label: "";
+    }
+
+    // the operator release: at this seat's own risk, one confirm
+    if root.org-release-open: ConfirmModal {
+        title: Strings.os-release-title;
+        body: Strings.os-release-body;
+        confirm-label: Strings.os-release;
+        dismissed => {
+            root.org-release-open = false;
+        }
+        confirmed => {
+            root.org-release-open = false;
+            root.release-effects();
+        }
     }
 
     // one line: a resync costs traffic and holds the seat's live messages
