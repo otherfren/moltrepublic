@@ -1836,7 +1836,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "release_effects",
             command: "release_effects",
             scope: Scope::Seat,
-            description: "Fire now every effect of this seat that waits for its block to be final (today: vault answers), at this seat's risk: a block a fork later drops may already have acted. Answers `released` {count}.",
+            description: "Fire now every effect of this seat that waits for its block to be final (vault answers), at this seat's risk: a block a fork later drops may already have acted. Answers `released` {count}.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReleaseEffects),
         },

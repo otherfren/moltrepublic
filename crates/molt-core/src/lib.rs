@@ -2472,9 +2472,9 @@ pub struct TransportState {
     /// before the gate, so every applied grant counts as answered once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_answered: Option<Vec<String>>,
-    /// Grant id -> unix secs it first applied here: the 24 h answer bound.
+    /// Grant id -> its apply mark: the 24 h answer bound.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub vault_applied: BTreeMap<String, u64>,
+    pub vault_applied: BTreeMap<String, vault::VaultApplyMark>,
     /// Each seat's key part status as its last status frame said.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub wallet_status: BTreeMap<MemberId, wallet::ShareStatus>,

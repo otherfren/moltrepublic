@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::vault::{
-    grant_id, resp_aad, SecretHex, VaultCtx, VaultDeposit, VaultDisplacedGrant, VaultGrant,
-    VaultGrantState, VaultGrantView, VaultOp, VaultRefusal, VaultView,
+    grant_id, resp_aad, SecretHex, VaultAnswerOp, VaultApplyMark, VaultCtx, VaultDeposit, VaultDisplacedGrant,
+    VaultGrant, VaultGrantState, VaultGrantView, VaultOp, VaultRefusal, VaultView,
 };
 use molt_core::{ChainChange, MemberId, MoltError, ProposalState, Reply, Surface};
 use molt_net::vault_frames::{VaultAskFrame, VaultFrame, VaultRespFrame, VAULT_V};
@@ -19,8 +19,16 @@ use crate::chain::finality::AppliedAt;
 /// A reader's ask is answered at most this often per (grant, asker).
 const ASK_EVERY_SECS: u64 = 10;
 
-/// OD2: an applied grant's answer waits for final at most this long.
+/// OD2: an applied grant's answer waits for final at most this long, in
+/// seconds this seat observed.
 pub(crate) const FINAL_WAIT_MAX_SECS: u64 = 24 * 3600;
+
+/// One beat counts at most this much waiting (two presence beats): a clock
+/// jump or a sleeping box never fast-forwards the bound.
+pub(crate) const BEAT_STEP_MAX_SECS: u64 = 60;
+
+/// The waited seconds reach the disk every this many.
+const WAITED_SAVE_SECS: u64 = 300;
 
 /// Whether this holder's answer to a grant may leave now (effect gate E-V).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +55,15 @@ pub(crate) struct GrantRuntime {
     scope: Option<u64>,
     /// Grants this seat answered (persisted).
     pub(crate) answered: BTreeSet<String>,
-    /// Grant id -> unix secs it first applied here (persisted, OD2).
-    pub(crate) applied: BTreeMap<String, u64>,
+    /// Grant id -> its apply mark (persisted, OD2).
+    pub(crate) applied: BTreeMap<String, VaultApplyMark>,
     /// Opened before the gate while base-pending: the base's grants count
     /// as answered when it lands.
     legacy_base: bool,
+    /// The last presence beat, for the observed waiting.
+    last_beat: Option<u64>,
+    /// Grants whose answer this incarnation refused: the beat skips them.
+    refused: BTreeSet<String>,
     /// `(grant_id, asker)` -> when last answered on request.
     asked: BTreeMap<(String, MemberId), u64>,
     /// Reader side: `grant_id` -> when this seat last asked.
@@ -87,24 +99,6 @@ pub(crate) fn merge_displaced(s: &mut molt_core::TransportState, lines: &[VaultD
             changed = true;
         }
     }
-    changed
-}
-
-/// Write the answered ids (a union, or exactly these when `prune`) and the
-/// apply times; whether anything changed.
-pub(crate) fn merge_answers(
-    s: &mut molt_core::TransportState,
-    answered: &[String],
-    applied: &BTreeMap<String, u64>,
-    prune: bool,
-) -> bool {
-    let mut set: BTreeSet<String> =
-        if prune { BTreeSet::new() } else { s.vault_answered.iter().flatten().cloned().collect() };
-    set.extend(answered.iter().cloned());
-    let next = Some(set.into_iter().collect::<Vec<_>>());
-    let changed = s.vault_answered != next || &s.vault_applied != applied;
-    s.vault_answered = next;
-    s.vault_applied.clone_from(applied);
     changed
 }
 
@@ -157,41 +151,70 @@ impl crate::State {
         (self.vault_grants.scope == Some(self.net_scope)).then_some(&self.vault_grants)
     }
 
-    /// At open, after the chain: the displaced audit and the answered set.
-    /// A snapshot from before the gate has no set: every applied grant then
-    /// counts as answered, once. An applied grant with no apply time starts
-    /// its clock now. Base-pending, the base's grants join once it lands.
+    /// At open, after the chain: the displaced audit, the answered set and
+    /// the apply marks. A snapshot from before the gate has no set: every
+    /// applied grant then counts as answered, once (base-pending: the base's
+    /// grants join when it lands). A mark survives only for a grant still
+    /// applied in the same block; an unmarked waiting grant starts at zero.
     pub(crate) fn vault_load_grants(&mut self, ts: &molt_core::TransportState) {
         let applied: Vec<String> = self.vault_state().grants.iter().map(|g| g.grant.grant_id.clone()).collect();
-        let now = crate::now_secs();
         let legacy_base = ts.vault_answered.is_none() && self.vault_base_pending();
-        let legacy = ts.vault_answered.is_none() && !applied.is_empty() && !legacy_base;
+        let legacy = ts.vault_answered.is_none() && !legacy_base;
+        let blocks: BTreeMap<String, String> =
+            applied.iter().filter_map(|g| self.grant_block(g).map(|(_, id)| (g.clone(), id))).collect();
         let rt = self.grants_rt();
         rt.legacy_base = legacy_base;
         rt.displaced.clone_from(&ts.vault_displaced);
-        rt.answered.extend(ts.vault_answered.clone().unwrap_or_else(|| applied.clone()));
-        rt.applied.clone_from(&ts.vault_applied);
-        for g in applied {
-            if !rt.answered.contains(&g) {
-                rt.applied.entry(g).or_insert(now);
+        rt.answered.extend(ts.vault_answered.clone().unwrap_or_else(|| if legacy { applied.clone() } else { Vec::new() }));
+        rt.applied = ts
+            .vault_applied
+            .iter()
+            .filter(|(g, m)| !rt.answered.contains(*g) && blocks.get(*g) == Some(&m.block))
+            .map(|(g, m)| (g.clone(), m.clone()))
+            .collect();
+        let mut ops = Vec::new();
+        if legacy && !applied.is_empty() {
+            ops.push(VaultAnswerOp::Answered(applied.clone()));
+        }
+        if rt.applied.len() != ts.vault_applied.len() {
+            let answered = rt.answered.iter().cloned().collect();
+            ops.push(VaultAnswerOp::Prune { answered, applied: rt.applied.keys().cloned().collect() });
+        }
+        for (g, block) in blocks {
+            if !rt.answered.contains(&g) && !rt.applied.contains_key(&g) {
+                let mark = VaultApplyMark { block, waited: 0 };
+                rt.applied.insert(g.clone(), mark.clone());
+                ops.push(VaultAnswerOp::Mark(g, mark));
             }
         }
-        if legacy || rt.applied != ts.vault_applied {
-            self.persist_vault_answers(false);
+        self.save_answer_ops(ops);
+    }
+
+    /// Queue `ops` to the disk, in order (no-op without storage).
+    fn save_answer_ops(&self, ops: Vec<VaultAnswerOp>) {
+        if ops.is_empty() {
+            return;
         }
+        if let Some(active) = self.active.as_ref() {
+            active.handle.save_vault_answers(ops);
+        }
+    }
+
+    /// The held block applying grant `grant_id`: `(proposal_id, block id)`.
+    fn grant_block(&self, grant_id: &str) -> Option<(u64, String)> {
+        self.chain.blocks.iter().rev().find_map(|b| match &b.change {
+            ChainChange::Applied { proposal_id, surface: Surface::Vault, payload } => {
+                matches!(serde_json::from_value::<VaultOp>(payload.clone()), Ok(VaultOp::Grant(g)) if g.grant_id == grant_id)
+                    .then(|| (*proposal_id, self.block_id_of(b)))
+            }
+            _ => None,
+        })
     }
 
     /// Where grant `grant_id`'s block stands: a grant in the folded base
     /// is below the anchor.
     fn grant_applied_at(&self, grant_id: &str) -> AppliedAt {
-        let held = self.chain.blocks.iter().rev().find_map(|b| match &b.change {
-            ChainChange::Applied { proposal_id, surface: Surface::Vault, payload } => {
-                matches!(serde_json::from_value::<VaultOp>(payload.clone()), Ok(VaultOp::Grant(g)) if g.grant_id == grant_id)
-                    .then_some(*proposal_id)
-            }
-            _ => None,
-        });
-        if let Some(id) = held {
+        if let Some((id, _)) = self.grant_block(grant_id) {
             return self.applied_at(id);
         }
         let in_base = self
@@ -204,28 +227,46 @@ impl crate::State {
         }
     }
 
-    /// E-V: final, or still applied [`FINAL_WAIT_MAX_SECS`] after it first
-    /// applied here.
-    fn answer_gate(&self, grant_id: &str, now: u64) -> Gate {
+    /// Mark `grant_id` as waiting from now when it has no mark for its
+    /// current block (a new apply, or a re-apply in another block).
+    fn mark_applied(&mut self, grant_id: &str) {
+        let Some((_, block)) = self.grant_block(grant_id) else {
+            return;
+        };
+        let rt = self.grants_rt();
+        if rt.applied.get(grant_id).is_some_and(|m| m.block == block) {
+            return;
+        }
+        let mark = VaultApplyMark { block, waited: 0 };
+        rt.applied.insert(grant_id.to_string(), mark.clone());
+        self.save_answer_ops(vec![VaultAnswerOp::Mark(grant_id.to_string(), mark)]);
+    }
+
+    /// E-V: final, or still applied in the same block after
+    /// [`FINAL_WAIT_MAX_SECS`] observed here. An abandoned branch never
+    /// times out: the republic chose another one.
+    fn answer_gate(&self, grant_id: &str) -> Gate {
         match self.grant_applied_at(grant_id) {
             AppliedAt::Absent => Gate::Gone,
             AppliedAt::BelowAnchor => Gate::Due,
             AppliedAt::Held(h) if self.is_final(h) => Gate::Due,
+            AppliedAt::Held(h) if self.branch_abandoned() => Gate::Wait(h),
             AppliedAt::Held(h) => {
-                let since = self.grants_rt_ref().and_then(|rt| rt.applied.get(grant_id)).copied().unwrap_or(now);
-                if now.saturating_sub(since) >= FINAL_WAIT_MAX_SECS {
-                    Gate::Due
-                } else {
-                    Gate::Wait(h)
+                let block = self.grant_block(grant_id).map(|(_, id)| id);
+                let mark = self.grants_rt_ref().and_then(|rt| rt.applied.get(grant_id));
+                match mark {
+                    Some(m) if Some(&m.block) == block.as_ref() && m.waited >= FINAL_WAIT_MAX_SECS => Gate::Due,
+                    _ => Gate::Wait(h),
                 }
             }
         }
     }
 
-    /// Answer `live` if its gate is open; records and persists the answer.
-    fn vault_answer_if_due(&mut self, live: &LiveGrant, now: u64) -> bool {
+    /// Answer `live` if its gate is open; records the answer, or the
+    /// refusal for the beat.
+    fn vault_answer_if_due(&mut self, live: &LiveGrant) -> bool {
         let gid = live.grant.grant_id.clone();
-        match self.answer_gate(&gid, now) {
+        match self.answer_gate(&gid) {
             Gate::Due => {}
             Gate::Wait(height) => {
                 tracing::debug!(grant_id = %gid, height, final_height = self.final_height(), "vault_answer=waiting");
@@ -234,12 +275,21 @@ impl crate::State {
             Gate::Gone => return false,
         }
         if !self.vault_answer(live) {
+            self.grants_rt().refused.insert(gid);
             return false;
         }
-        if self.grants_rt().answered.insert(gid) {
-            self.persist_vault_answers(false);
-        }
+        self.note_answered(gid);
         true
+    }
+
+    /// `grant_id` was answered: it never waits again.
+    fn note_answered(&mut self, grant_id: String) {
+        let rt = self.grants_rt();
+        rt.refused.remove(&grant_id);
+        rt.applied.remove(&grant_id);
+        if rt.answered.insert(grant_id.clone()) {
+            self.save_answer_ops(vec![VaultAnswerOp::Answered(vec![grant_id.clone()]), VaultAnswerOp::Unmark(grant_id)]);
+        }
     }
 
     /// Valid grants this holder owes an answer it has not given.
@@ -264,10 +314,10 @@ impl crate::State {
 
     /// `(grant_id, height)` of every answer waiting for final (G6 status).
     #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lane G6 calls it"))]
-    pub(crate) fn vault_answers_waiting(&self, now: u64) -> Vec<(String, u64)> {
+    pub(crate) fn vault_answers_waiting(&self) -> Vec<(String, u64)> {
         self.vault_unanswered()
             .iter()
-            .filter_map(|l| match self.answer_gate(&l.grant.grant_id, now) {
+            .filter_map(|l| match self.answer_gate(&l.grant.grant_id) {
                 Gate::Wait(h) => Some((l.grant.grant_id.clone(), h)),
                 _ => None,
             })
@@ -275,20 +325,19 @@ impl crate::State {
     }
 
     /// OD3: answer every waiting grant now, at this seat's risk; returns
-    /// how many left (`release_effects`).
+    /// how many left (`release_effects`). A final grant is the beat's.
     pub(crate) fn vault_release_answers(&mut self) -> usize {
-        let now = crate::now_secs();
+        if self.branch_abandoned() {
+            return 0;
+        }
         let mut released = 0;
         for live in self.vault_unanswered() {
-            if !matches!(self.answer_gate(&live.grant.grant_id, now), Gate::Wait(_)) || !self.vault_answer(&live) {
+            if !matches!(self.answer_gate(&live.grant.grant_id), Gate::Wait(_)) || !self.vault_answer(&live) {
                 continue;
             }
             tracing::info!(grant_id = %live.grant.grant_id, "vault_answer=released");
-            self.grants_rt().answered.insert(live.grant.grant_id);
+            self.note_answered(live.grant.grant_id);
             released += 1;
-        }
-        if released > 0 {
-            self.persist_vault_answers(false);
         }
         released
     }
@@ -488,7 +537,7 @@ impl crate::State {
             self.grants_rt().queued.insert(grant_id);
             return Ok(Reply::Ack);
         }
-        if self.vault_answer_if_due(&live, now) {
+        if self.vault_answer_if_due(&live) {
             self.grants_rt().asked.insert(key, now);
         }
         Ok(Reply::Ack)
@@ -555,10 +604,9 @@ impl crate::State {
         if self.vault_base_pending() {
             return;
         }
-        let now = crate::now_secs();
         for grant_id in std::mem::take(&mut self.grants_rt().queued) {
             if let Some(live) = self.live_grant(&grant_id) {
-                self.vault_answer_if_due(&live, now);
+                self.vault_answer_if_due(&live);
             }
         }
     }
@@ -575,18 +623,6 @@ impl crate::State {
                 .await;
         });
     }
-
-    fn persist_vault_answers(&self, prune: bool) {
-        let Some(store) = self.file_store() else {
-            return;
-        };
-        let answered: Vec<String> = self.vault_grants.answered.iter().cloned().collect();
-        let applied = self.vault_grants.applied.clone();
-        tokio::spawn(async move {
-            use molt_net::supervisor::StateStore as _;
-            store.update(|s| merge_answers(s, &answered, &applied, prune)).await;
-        });
-    }
 }
 
 /// The vault base landed: a pre-gate open counts its grants as answered.
@@ -595,14 +631,36 @@ pub(crate) fn on_base_adopted(st: &mut crate::State) {
         return;
     }
     let ids: Vec<String> = st.vault_state().grants.into_iter().map(|g| g.grant.grant_id).collect();
-    st.grants_rt().answered.extend(ids);
-    st.persist_vault_answers(false);
+    st.grants_rt().answered.extend(ids.iter().cloned());
+    st.save_answer_ops(vec![VaultAnswerOp::Answered(ids)]);
 }
 
-/// The presence beat: answer every grant whose gate opened since.
+/// The presence beat: count the waiting this seat observed (at most
+/// [`BEAT_STEP_MAX_SECS`] per beat), then answer what is due.
 pub(crate) fn sweep(st: &mut crate::State, now: u64) {
+    let rt = st.grants_rt();
+    let step = rt.last_beat.map_or(0, |t| now.saturating_sub(t).min(BEAT_STEP_MAX_SECS));
+    rt.last_beat = Some(now);
     for live in st.vault_unanswered() {
-        st.vault_answer_if_due(&live, now);
+        let gid = live.grant.grant_id.clone();
+        if st.grants_rt().refused.contains(&gid) {
+            continue;
+        }
+        if matches!(st.answer_gate(&gid), Gate::Wait(_)) {
+            st.mark_applied(&gid);
+            let rt = st.grants_rt();
+            if let Some(m) = rt.applied.get_mut(&gid) {
+                let before = m.waited;
+                m.waited = m.waited.saturating_add(step);
+                let crossed = before / WAITED_SAVE_SECS != m.waited / WAITED_SAVE_SECS
+                    || (before < FINAL_WAIT_MAX_SECS && m.waited >= FINAL_WAIT_MAX_SECS);
+                let mark = m.clone();
+                if crossed {
+                    st.save_answer_ops(vec![VaultAnswerOp::Mark(gid.clone(), mark)]);
+                }
+            }
+        }
+        st.vault_answer_if_due(&live);
     }
 }
 
@@ -616,7 +674,11 @@ pub(crate) fn prune_answers(st: &mut crate::State) {
     rt.answered.retain(|g| live.contains(g) || audited.contains(g));
     rt.applied.retain(|g, _| live.contains(g));
     if before != (rt.answered.len(), rt.applied.len()) {
-        st.persist_vault_answers(true);
+        let op = VaultAnswerOp::Prune {
+            answered: rt.answered.iter().cloned().collect(),
+            applied: rt.applied.keys().cloned().collect(),
+        };
+        st.save_answer_ops(vec![op]);
     }
 }
 
@@ -629,16 +691,14 @@ pub(crate) fn on_commit(st: &mut crate::State, grant_id: &str) {
     };
     let name = live.deposit.name.clone();
     let reader = live.grant.reader.clone();
-    let now = crate::now_secs();
     let rt = st.grants_rt();
     rt.seen.insert(
         grant_id.to_string(),
         VaultDisplacedGrant { grant_id: grant_id.to_string(), name, reader },
     );
     let done = rt.answered.contains(grant_id);
-    if !done && !rt.applied.contains_key(grant_id) {
-        rt.applied.insert(grant_id.to_string(), now);
-        st.persist_vault_answers(false);
+    if !done {
+        st.mark_applied(grant_id);
     }
     if !live.valid {
         tracing::info!(grant_id, "vault: grant void");
@@ -652,7 +712,7 @@ pub(crate) fn on_commit(st: &mut crate::State, grant_id: &str) {
         st.grants_rt().queued.insert(grant_id.to_string());
         return;
     }
-    st.vault_answer_if_due(&live, now);
+    st.vault_answer_if_due(&live);
     let sid = live.grant.secret_id;
     if live.grant.reader == st.member() && st.vault_have(&sid) >= live.deposit.m && st.grants_rt().readable.insert(sid.clone()) {
         st.emit(molt_core::Event::VaultReadable { secret_id: sid });
@@ -662,8 +722,10 @@ pub(crate) fn on_commit(st: &mut crate::State, grant_id: &str) {
 /// A reorg displaced an applied grant (plan 1.4): keep the audit line.
 pub(crate) fn on_displaced(st: &mut crate::State, grant_id: &str) {
     // a displaced grant never answers; a re-apply starts a fresh clock
-    if st.grants_rt().applied.remove(grant_id).is_some() {
-        st.persist_vault_answers(false);
+    let rt = st.grants_rt();
+    rt.refused.remove(grant_id);
+    if rt.applied.remove(grant_id).is_some() {
+        st.save_answer_ops(vec![VaultAnswerOp::Unmark(grant_id.to_string())]);
     }
     let line = st.grants_rt().seen.get(grant_id).cloned().or_else(|| {
         let g = st.proposals.values().find_map(|p| match serde_json::from_value::<VaultOp>(p.payload.clone()) {

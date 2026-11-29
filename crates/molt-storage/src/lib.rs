@@ -3629,6 +3629,9 @@ enum WriterMsg {
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
+    /// The engine's vault answer ops (effect gate E-V), applied to the
+    /// file state in queue order.
+    SaveVaultAnswers(Vec<molt_core::vault::VaultAnswerOp>),
     /// Rewrite `kanban_wakes.json` with these fired keys.
     SaveKanbanWakes(Vec<String>),
     /// Rewrite the sealed `kanban_draft.json` ("" removes it).
@@ -3950,6 +3953,11 @@ impl StorageHandle {
     /// else.
     pub fn save_vault_status(&self, status: molt_core::vault::VaultStatusStore) {
         let _ = self.try_queue(WriterMsg::SaveVaultStatus(Box::new(status)), "vault status save");
+    }
+
+    /// Apply vault answer ops to `transport.state`, touching nothing else.
+    pub fn save_vault_answers(&self, ops: Vec<molt_core::vault::VaultAnswerOp>) {
+        let _ = self.try_queue(WriterMsg::SaveVaultAnswers(ops), "vault answers save");
     }
 
     /// Persist the fired `task_start` keys (fire-and-forget like prefs: a
@@ -4541,6 +4549,18 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.vault_status = *status;
                             if let Err(e) = ws.write_transport_state(&ts) {
                                 fail(&failed_flag, "vault status write", &e);
+                            }
+                        }
+                    }
+                    Ok(WriterMsg::SaveVaultAnswers(ops)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge vault answers save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            if molt_core::vault::apply_answer_ops(&mut ts, &ops) {
+                                if let Err(e) = ws.write_transport_state(&ts) {
+                                    fail(&failed_flag, "vault answers write", &e);
+                                }
                             }
                         }
                     }
@@ -6854,6 +6874,49 @@ mod tests {
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");
         assert_eq!(ws.read_transport_state().vault_seed, Some(vault));
+    }
+
+    /// Effect gate E-V: the answer ops reach the disk, survive a stale
+    /// transport save, and apply in queue order.
+    #[test]
+    fn vault_answer_ops_survive_a_reopen_in_queue_order() {
+        use molt_core::vault::{VaultAnswerOp as Op, VaultApplyMark};
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let mark = |block: &str| VaultApplyMark { block: block.to_string(), waited: 5 };
+        handle.save_vault_answers(vec![Op::Mark("g".into(), mark("x")), Op::Mark("h".into(), mark("y"))]);
+        handle.save_vault_answers(vec![Op::Answered(vec!["a".into()])]);
+        handle.save_transport_state(TransportState::default());
+        // an older mark queued before its removal never resurrects it
+        handle.save_vault_answers(vec![Op::Mark("h".into(), mark("y2"))]);
+        handle.save_vault_answers(vec![Op::Unmark("h".into())]);
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        let ts = ws.read_transport_state();
+        assert_eq!(ts.vault_answered, Some(vec!["a".to_string()]));
+        assert_eq!(ts.vault_applied.into_iter().collect::<Vec<_>>(), vec![("g".to_string(), mark("x"))]);
+    }
+
+    /// A `transport.state` written before the gate opens as `None`.
+    #[test]
+    fn a_pre_gate_transport_file_has_no_answered_set() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let seed = molt_core::vault::SecretBytes(vec![7; 32]);
+        handle.save_transport_state(TransportState { vault_seed: Some(seed), ..TransportState::default() });
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        let ts = ws.read_transport_state();
+        assert!(ts.vault_seed.is_some(), "the file was written");
+        assert_eq!((ts.vault_answered, ts.vault_applied.len()), (None, 0));
     }
 
     #[test]
