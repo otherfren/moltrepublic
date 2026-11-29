@@ -4607,6 +4607,10 @@ pub struct SessionView {
     /// last dial/resolve outcome). Additive; defaults to [`NetHealth::Ok`].
     #[serde(default)]
     pub net_health: NetHealth,
+    /// The effect gate's waiting line (`effect_gate_plan.md` §3); absent
+    /// while nothing waits.
+    #[serde(default, skip_serializing_if = "EffectsWait::is_none")]
+    pub effects_wait: EffectsWait,
 }
 
 impl Default for SessionView {
@@ -4647,7 +4651,72 @@ impl Default for SessionView {
             create: CreateState::default(),
             join: JoinState::default(),
             net_health: NetHealth::default(),
+            effects_wait: EffectsWait::default(),
         }
+    }
+}
+
+/// An effect kind the effect gate holds until its block is final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatedEffect {
+    /// E-V: this holder's share sealed to a reader.
+    VaultAnswer,
+    /// E-W2: the purse address shown, `WalletCreated`.
+    Purse,
+    /// E-F: the sharer forgets a deleted share's path.
+    FileForget,
+    /// E-M: mirrored pieces deleted from disk.
+    MirrorDrop,
+    /// E-R: a shorter retention window; never released.
+    Retention,
+}
+
+/// One effect of this seat waiting for final ([`StatusView::effects_waiting`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectWaiting {
+    /// Its kind.
+    pub effect: GatedEffect,
+    /// The grant id, the share id, or the purse's or retention's proposal id.
+    pub id: String,
+    /// The height of the block that applied it.
+    pub height: u64,
+}
+
+/// How many effects wait, and for which seats ([`SessionView::effects_wait`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectsWait {
+    /// Effects waiting (0 = none).
+    pub count: u32,
+    /// The seats the final height waits for.
+    pub seats: Vec<MemberId>,
+    /// [`effects_wait_line`].
+    pub line: String,
+}
+
+impl EffectsWait {
+    /// Nothing waits.
+    pub fn is_none(&self) -> bool {
+        self.count == 0
+    }
+}
+
+// boxed: `Reply::Status` stays within the variant size lint
+fn nothing_waits(v: &[EffectWaiting]) -> bool {
+    v.is_empty()
+}
+
+/// `3 effects wait for c`, `1 effect waits for b, c`, `2 effects wait`
+/// (no seat named); `""` for none.
+pub fn effects_wait_line(count: usize, seats: &[MemberId]) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let (noun, verb) = if count == 1 { ("effect", "waits") } else { ("effects", "wait") };
+    if seats.is_empty() {
+        format!("{count} {noun} {verb}")
+    } else {
+        format!("{count} {noun} {verb} for {}", seats.join(", "))
     }
 }
 
@@ -9136,6 +9205,10 @@ pub struct StatusView {
     /// is refused until one of them leaves the vote.
     #[serde(default)]
     pub open_proposals_max: usize,
+    /// This seat's effects waiting for their block to be final, derived
+    /// from the applied blocks above `chain_sync.final_height`.
+    #[serde(default, skip_serializing_if = "nothing_waits")]
+    pub effects_waiting: Box<Vec<EffectWaiting>>,
 }
 
 /// One relay's refusals ([`StatusView::relay_refusals`]).
@@ -9932,6 +10005,20 @@ pub enum MoltError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The effect gate's line for no, one and several seats.
+    #[test]
+    fn the_effects_line_names_the_seats_compactly() {
+        let seats = |s: &[&str]| s.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
+        assert_eq!(effects_wait_line(0, &seats(&["c"])), "");
+        assert_eq!(effects_wait_line(3, &seats(&[])), "3 effects wait");
+        assert_eq!(effects_wait_line(1, &seats(&["c"])), "1 effect waits for c");
+        assert_eq!(effects_wait_line(3, &seats(&["b", "c"])), "3 effects wait for b, c");
+        let v = serde_json::to_value(EffectWaiting { effect: GatedEffect::FileForget, id: "x".into(), height: 4 }).expect("json");
+        assert_eq!(v, serde_json::json!({ "effect": "file_forget", "id": "x", "height": 4 }));
+        let quiet = serde_json::to_value(SessionView::default()).expect("json");
+        assert!(quiet.get("effects_wait").is_none(), "absent while nothing waits");
+    }
 
     /// A development build wrote other `proof` values, extra window fields
     /// and an older `stances` shape: all of it decodes, the unknown parts

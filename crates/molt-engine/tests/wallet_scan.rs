@@ -18,7 +18,7 @@ use molt_treasury::Network;
 use nostr_relay_builder::MockRelay;
 
 mod vault_support;
-use vault_support::{beacon_often, found_n_prepared, read_session, wallet};
+use vault_support::{found_n_prepared, read_session, wallet};
 
 const DEADLINE: u64 = 30;
 /// The chain the daemons serve before the purse exists; the birthday is
@@ -101,7 +101,6 @@ async fn purse(url: &str, tmp: &std::path::Path) -> (Vec<WalletHandle>, Vec<Stub
         w.__wallet_deadline(DEADLINE);
         w.__wallet_scan_poll(Duration::from_millis(200));
     }
-    beacon_often(&all);
     for w in &all {
         address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await.address;
     }

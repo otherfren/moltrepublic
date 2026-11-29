@@ -2800,6 +2800,7 @@ impl State {
                     self.clearnet_session,
                 );
                 view.clearnet_session = self.clearnet_session;
+                view.effects_wait = self.effects_wait();
                 Ok(Reply::Session(Box::new(view)))
             }
             Command::RelayAdd { url } => self.cmd_relay_add(url),

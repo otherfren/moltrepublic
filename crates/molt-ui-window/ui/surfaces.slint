@@ -4924,7 +4924,7 @@ export component WalletPane inherits VerticalLayout {
         PanePanel {
             if Purse.address != "": PurseAddress { }
             if Purse.address == "": VaultNote {
-                text: Strings.wl-no-address;
+                text: Purse.address-pending ? Strings.wl-address-pending : Strings.wl-no-address;
             }
         }
     }

@@ -56,6 +56,7 @@ fn grant(name: &str, reader: &str, state: VaultGrantState) -> VaultGrantView {
         answers: 0,
         need: 2,
         bad_answers: Vec::new(),
+        answers_wait: Vec::new(),
     }
 }
 

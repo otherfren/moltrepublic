@@ -1005,6 +1005,31 @@ fn a_release_answers_every_waiting_grant_once() {
     assert_eq!(answers_sent(&c).len(), 2, "the beat answered a released grant again");
 }
 
+/// G6: a waiting answer is listed in status; the reader's card names the
+/// seats its final height waits for, until final.
+#[test]
+fn a_waiting_answer_is_listed_and_the_readers_card_names_the_wait() {
+    let (b, _, _, sid) = granted(&[12]);
+    let gid = grant_id(&sid, "d", 12);
+    let mut c = seat("c", &b, b.blocks[..2].to_vec());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    let listed: Vec<_> = c.effects_waiting().into_iter().map(|e| (e.effect, e.id, e.height)).collect();
+    assert_eq!(listed, vec![(molt_core::GatedEffect::VaultAnswer, gid.clone(), 2)]);
+
+    let mut d = seat("d", &b, b.blocks[..2].to_vec());
+    wire(&mut d, "a", 1, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    let card_wait = |st: &crate::State| {
+        let mut view = VaultView::default();
+        fill(st, &mut view);
+        grant_card_of(&view, &gid).answers_wait.clone()
+    };
+    assert!(!d.final_wait().is_empty());
+    assert_eq!(card_wait(&d), d.final_wait(), "the reader's card names the wait");
+    assert!(card_wait(&c).is_empty(), "a holder's card does not");
+    final_all(&mut d);
+    assert!(card_wait(&d).is_empty(), "final: nothing waits");
+}
+
 /// A final grant is not the release's: it fires nothing, the beat answers.
 #[test]
 fn a_release_leaves_a_final_grant_to_the_beat() {

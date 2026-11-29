@@ -53,6 +53,9 @@ const PIECE_WANT_EPISODE_SECS: u64 = 2 * 3_600;
 const FAIL_BACKOFF_SECS: u64 = 600;
 /// The worker plans this often (rides the 1 s delivery tick).
 const PLAN_EVERY_SECS: u64 = 5;
+
+/// A share and the height of the block its effect waits on.
+type Waiting = (MessageId, u64);
 /// Mirror fetches running at once: the relays, not the disk, are the
 /// bottleneck, and one at a time IS the pull pacing.
 const MIRROR_FETCHES_AT_ONCE: usize = 1;
@@ -382,6 +385,69 @@ impl State {
             self.drop_mirror(&series);
         }
         (now, at_final)
+    }
+
+    /// E-F and E-M waiting for final, with the height of the newest Files
+    /// block above `F` naming the share: `(path forgets, mirror drops)`.
+    pub(crate) fn files_effects_waiting(&self) -> (Vec<Waiting>, Vec<Waiting>) {
+        let (now, at_final) = (self.files_state(), self.files_state_final());
+        let deleted = |f: &FilesState, id: &MessageId| matches!(f.get(id), Some(FileState::Deleted(_)));
+        let mut forgets: Vec<(MessageId, u64)> = self
+            .files
+            .share_paths
+            .keys()
+            .filter(|id| deleted(&now, id) && !deleted(&at_final, id))
+            .filter_map(|id| Some((*id, self.files_block_above_final(id)?)))
+            .collect();
+        // gone in the current fold by a vote, never an orphan: a displaced
+        // persist may re-seal
+        let gone_by_vote = |id: &MessageId| match now.get(id) {
+            Some(FileState::Deleted(_)) => true,
+            Some(FileState::Unpersisted(..)) => self.share_gone_in(&now, id),
+            Some(FileState::Persistent(_)) | None => false,
+        };
+        let mut drops: Vec<(MessageId, u64)> = self
+            .files
+            .mirror
+            .jobs
+            .keys()
+            .filter(|series| !self.mirror_job_gone(&now, &at_final, series))
+            .filter_map(|series| series.parse::<MessageId>().ok())
+            .filter(|id| gone_by_vote(id))
+            .filter_map(|id| Some((id, self.files_block_above_final(&id)?)))
+            .collect();
+        forgets.sort_unstable_by_key(|(id, h)| (*h, id.to_string()));
+        drops.sort_unstable_by_key(|(id, h)| (*h, id.to_string()));
+        (forgets, drops)
+    }
+
+    /// The newest held block above `F` applying a Files op on `id`.
+    fn files_block_above_final(&self, id: &MessageId) -> Option<u64> {
+        let (f, hex) = (self.final_height(), id.to_string());
+        self.chain.blocks.iter().rev().take_while(|b| b.height > f).find_map(|b| match &b.change {
+            molt_core::ChainChange::Applied { surface: Surface::Files, payload, .. }
+                if payload.get("id").and_then(serde_json::Value::as_str) == Some(hex.as_str()) =>
+            {
+                Some(b.height)
+            }
+            _ => None,
+        })
+    }
+
+    /// OD3 for E-F and E-M: what [`Self::files_effects_waiting`] lists
+    /// fires now; `(forgotten, dropped)`.
+    pub(crate) fn files_release(&mut self) -> (usize, usize) {
+        let (forgets, drops) = self.files_effects_waiting();
+        for (id, height) in &forgets {
+            tracing::info!(id = %id, height, "file_forget=released");
+            self.forget_share_path(id);
+        }
+        for (id, height) in &drops {
+            tracing::info!(id = %id, height, "mirror_drop=released");
+            self.files.mirror_orphans.remove(id);
+            self.drop_mirror(&id.to_string());
+        }
+        (forgets.len(), drops.len())
     }
 
     /// The next share to mirror: persistent v2 shares of others in the

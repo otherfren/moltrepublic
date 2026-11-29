@@ -467,6 +467,10 @@ pub struct VaultGrantView {
     pub need: u8,
     /// Seats whose answer failed Feldman.
     pub bad_answers: Vec<MemberId>,
+    /// The seats this seat's final height waits for while the committed
+    /// grant's block is not final (the reader's card).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers_wait: Vec<MemberId>,
 }
 
 /// The vault surface's read model (`SurfaceSnapshot.vault`).
@@ -915,6 +919,7 @@ mod tests {
                 answers: 1,
                 need: 2,
                 bad_answers: vec!["c".to_string()],
+                answers_wait: Vec::new(),
             }],
         };
         let want = json!({

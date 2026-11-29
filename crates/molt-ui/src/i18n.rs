@@ -1148,6 +1148,14 @@ lexicon! {
     os_give_up_ask_post: "'s history? Messages not fetched yet stay missing.", " warten? Noch nicht geholte Nachrichten bleiben verloren.";
     os_restore_unfinished: "restore unfinished - create a new link", "Wiederherstellung unvollständig - neuen Link erstellen";
     os_behind: "behind - fetch its history again if it stays", "liegt zurück - Verlauf neu holen, falls es bleibt";
+    // the effect gate's waiting line: {n} effects, {c} the seats
+    os_effects_wait_for: "{n} effects wait for {c}", "{n} Aktionen warten auf {c}";
+    os_effect_waits_for: "{n} effect waits for {c}", "{n} Aktion wartet auf {c}";
+    os_effects_wait: "{n} effects wait", "{n} Aktionen warten";
+    os_effect_waits: "{n} effect waits", "{n} Aktion wartet";
+    os_release: "Release now", "Jetzt freigeben";
+    os_release_title: "Release waiting effects?", "Wartende Aktionen freigeben?";
+    os_release_body: "They run now, at this seat's risk - a fork can still undo their votes.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung kann ihre Abstimmungen noch rückgängig machen.";
     pc_moot: "moot here - decline or withdraw", "hier gegenstandslos - ablehnen oder zurückziehen";
     pc_moot_gone: "the shared file is gone here", "die geteilte Datei ist hier weg";
     pc_moot_expired: "the share expired here", "die Freigabe ist hier abgelaufen";
@@ -1952,6 +1960,7 @@ lexicon! {
     vt_g_void: "void", "ungültig";
     vt_g_displaced: "released, then displaced", "freigegeben, dann verdrängt";
     vt_waiting: "waiting for answers", "warte auf Antworten";
+    vt_answers_wait: "answers wait for", "Antworten warten auf";
     vt_bad_answer: "bad answer from", "fehlerhafte Antwort von";
     // proposal titles (D8)
     vt_t_deposit: "deposit", "Einlage";

@@ -96,15 +96,29 @@ Liveness cost of `max(a, c)`:
 |---|---|
 | `status.chain_sync.final_height` | F |
 | `status.chain_sync.final_wait` | the seats whose report holds F back, e.g. `["c"]` |
-| `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` |
-| one line (GUI Organization > Status, `read_session` notice) | `3 effects wait for C` (one line, no per-item remedy) |
-| the purse | no address and the stage line `Address pending - waits for all members` until E-W2 fires (built, G5) |
-| the reader | the grant card: `answers wait for C` |
+| `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` (built, G6; the read-only key never sees a `purse` row) |
+| one line (GUI Organization > Status, `read_session.effects_wait`) | `3 effects wait for c`; one effect `1 effect waits for c`; several seats `for b, c`; no seat named `3 effects wait`; nothing waiting: no line (built, G6; German via the Lexicon) |
+| the purse | no address and the stage line `Address pending - waits for all members` until E-W2 fires (built, G5); the Receive pane says the same instead of "No purse yet" (built, G6) |
+| the reader | the grant card: `answers wait for c` while the grant's block is above this seat's `F` and answers are short (built, G6) |
 
 **Operator release (OD3):** a seat-scope command `release_effects` fires
 every pending effect of THIS seat now. It is a human act with this seat's
 own risk, it is logged `effects=released count=…`, and it is an MCP tool
-and a GUI button (the co-equality test requires both).
+and a GUI button (the co-equality test requires both). Built (G6): the
+button sits beside the waiting line and asks once.
+
+| effect | a release |
+|---|---|
+| `vault_answer` | answers every grant still applied above `F` (G2) |
+| `purse` | announces the purse now (`WalletCreated`, `wallet_announced` written): the address shows |
+| `file_forget` | forgets the path of each own share deleted in the current fold, not at `F` |
+| `mirror_drop` | drops the pieces of each series gone by a vote in the current fold (a delete, or an unpersist whose window ended), not at `F`; never an orphan (no fold knows it: a displaced persist may re-seal) |
+| `retention` | **never released**: it is listed and counted, but a release would drop chat a fork may still want, and the plan never said a release covers it. Its button stays hidden when only a retention waits |
+
+Each row fires only what `effects_waiting` lists: never a displaced
+decision, never a final one (the beat's), and each once (a forgotten path,
+a dropped job and an announced address are no longer listed). Refused on
+an abandoned branch and for an evicted seat.
 
 ## 4. Effects that cannot wait
 
@@ -122,7 +136,7 @@ because every member must see the vote's data to sign what it sees.
 E-W2 open item: a backup never carries `transport.state`, so a file-restored
 seat has neither peer reports nor `wallet_announced`. Its purse address stays
 pending until the seat rejoins and hears its peers, or the operator releases
-(`release_effects`, added by G2; hooking the purse into it is G6).
+(`release_effects`, added by G2; the purse is in it since G6).
 
 ## 5. Persistence and displacement
 
@@ -156,7 +170,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | G3 | E-F and E-M: forget and mirror drop need final evidence (fold at F); 24 h orphan grace; mirrors start on the current fold (built) | `files_state.rs` (`files_state_final`, `forget_final_deletes`), `net/mirror.rs` (`settle_gone_shares`, `mirror_job_gone`, `mirror_candidate`, `own_mirror_holds`); `chat.rs` unchanged | G1 | 9 |
 | G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
-| G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
+| G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI (built: `effects.rs`, the release per effect in §3) | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
 | G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |
 | docs | vault, files, wallet specs; `persistent_chain.md` finality note | `docs_archive/...` | all | 3 |
@@ -176,7 +190,7 @@ G2 as built [VERIFIED in code: `vault/grant_tests.rs`]:
 | block-keyed wait (decided) | a mark names the block that applied its grant: a grant a reorg keeps but in ANOTHER block waits afresh |
 | open rule | `vault_load_grants`: `None` -> every applied grant counts as answered, once, and the set is written; a mark survives only for a grant still applied, unanswered, in the same block; an applied, unanswered grant without one starts at zero (never an immediate 24 h exit) |
 | release (OD3, engine + MCP half) | `Command::ReleaseEffects`, MCP tool `release_effects` (seat scope; the read-only key and a woken agent's wake script never reach it), `effects.rs::cmd_release_effects`: one line per gated effect (`vault_answer` via `vault_release_answers()`; G3/G5 add theirs - G3's `settle_gone_shares()` decides against the fold at F, so its release needs a current-fold variant: G6), logged `effects=released count=… by=…`, answers `Reply::Released {count}`. It fires only what waits: never a displaced grant, never a final one (the beat's), nothing a second time; refused for an evicted seat and on an abandoned branch. GUI button and waiting line stay with G6 |
-| G6 seam | `vault_answers_waiting()` (status `effects_waiting`) |
+| G6 seam | `vault_answers_waiting()` (status `effects_waiting`; wired in G6) |
 | pre-gate open, base pending | the base's grants count as answered when it lands (`grant::on_base_adopted`); the set is written then, not at the open |
 | residual | ops are queued, not synced: a crash right after an answer re-sends the same share to the same reader once. A pre-gate, base-pending open that commits a new grant and restarts before the base lands re-sends the base's grants once |
 | dropped | the per-incarnation "displaced line means answered earlier" heuristic in `on_commit`: the persisted set replaces it |
@@ -191,7 +205,7 @@ Red tests, written first (one keystone per effect):
 - G3: **a files delete whose block is displaced never forgets the path**; **a persist block displaced by a fork never deletes a mirrored piece**; a delete that is final deletes the pieces within one planning beat.
 - G4: **a shorter retention whose block is displaced never drops chat older than the old window** (built: `compaction.rs` tests).
 - G5: **a purse block displaced before F never emits `WalletCreated`**; the address shows pending until final.
-- G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once.
+- G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once (built: `files_gate_tests.rs` `with_one_seat_silent_the_line_names_it_and_a_release_fires_the_pending_once`).
 - Unchanged, pinned: the restore re-key still runs before final; a kanban wake still fires on apply.
 
 ## 8. Owner decisions (all taken, 2026-11-28)

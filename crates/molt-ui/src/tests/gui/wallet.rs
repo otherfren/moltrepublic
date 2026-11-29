@@ -113,6 +113,18 @@ fn the_warning_sits_beside_the_address() {
     assert!(!shown(&ui, &s.get_set_close()), "nothing closes it");
 }
 
+/// E-W2: a committed purse not final yet reads pending on Receive, not
+/// "No purse yet".
+#[test]
+fn the_receive_pane_says_pending_while_the_purse_is_not_final() {
+    let pending = WalletView { address: String::new(), address_pending: true, ..ready() };
+    let (ui, _shown) = wallet_screen("receive", &pending);
+    assert!(shown(&ui, "Address pending - waits for all members"));
+    assert!(!shown(&ui, "No purse yet"));
+    let (ui, _shown) = wallet_screen("receive", &WalletView { address: String::new(), ..ready() });
+    assert!(shown(&ui, "No purse yet"));
+}
+
 /// U1-U2: without a purse the balance offers the set-up, with one the
 /// figure; pending only when > 0.
 #[test]

@@ -313,7 +313,6 @@ impl crate::State {
     }
 
     /// `(grant_id, height)` of every answer waiting for final (G6 status).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lane G6 calls it"))]
     pub(crate) fn vault_answers_waiting(&self) -> Vec<(String, u64)> {
         self.vault_unanswered()
             .iter()
@@ -788,6 +787,9 @@ pub(crate) fn fill(st: &crate::State, view: &mut VaultView) {
                 .and_then(|rt| rt.answers.get(&g.grant_id))
                 .map(|a| a.iter().filter(|(_, a)| matches!(a, Answer::Bad)).map(|(s, _)| s.clone()).collect())
                 .unwrap_or_default();
+            if c.answers < c.need && matches!(st.grant_applied_at(&g.grant_id), AppliedAt::Held(h) if !st.is_final(h)) {
+                c.answers_wait = st.final_wait();
+            }
         }
         c
     };

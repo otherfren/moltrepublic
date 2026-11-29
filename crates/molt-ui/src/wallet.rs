@@ -174,6 +174,7 @@ pub(crate) fn apply_wallet(ui: &AppWindow, lang: i32, ws: &str, view: Option<&Wa
     // a pending purse stays on the stage: the run line says why
     p.set_phase(phase_index(if v.address_pending { WalletPhase::Init } else { v.phase }));
     p.set_founding(v.founding);
+    p.set_address_pending(v.address_pending);
     p.set_can_watch(v.can_watch);
     p.set_balance(xmr(lang, v.balance).into());
     p.set_pending(if v.pending > 0 { format!("{} {}", xmr(lang, v.pending), l.wl_pending) } else { String::new() }.into());

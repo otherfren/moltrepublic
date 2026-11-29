@@ -1145,6 +1145,34 @@ impl State {
         }
     }
 
+    /// E-W2 waiting: `(proposal id, height)` of a purse applied above `F`
+    /// and not announced here.
+    pub(crate) fn wallet_purse_waiting(&self) -> Option<(u64, u64)> {
+        let purse = self.wallet_purse()?;
+        if self.purse.run.announced == purse.created.address {
+            return None;
+        }
+        let id = purse.id?;
+        match self.applied_at(id) {
+            AppliedAt::Held(h) if !self.is_final(h) => Some((id, h)),
+            _ => None,
+        }
+    }
+
+    /// OD3: announce the waiting purse now; 1 if it did.
+    pub(crate) fn wallet_release_purse(&mut self) -> usize {
+        let Some((id, height)) = self.wallet_purse_waiting() else {
+            return 0;
+        };
+        let Some(address) = self.wallet_purse().map(|p| p.created.address) else {
+            return 0;
+        };
+        tracing::info!(id, height, "purse=released");
+        self.purse.run.announce_due = None;
+        self.wallet_announce_now(address);
+        1
+    }
+
     /// E-W2: `WalletCreated` once the settled purse's block is final, once
     /// per address across restarts. Reads the settled id, never re-verifies.
     fn wallet_announce(&mut self) {
@@ -1161,11 +1189,16 @@ impl State {
         let Some(address) = self.purse.run.announce_due.take() else {
             return;
         };
+        tracing::info!(%address, "wallet_purse=final");
+        self.wallet_announce_now(address);
+    }
+
+    /// `WalletCreated` for `address`, remembered across restarts.
+    fn wallet_announce_now(&mut self, address: String) {
         self.purse.run.announced.clone_from(&address);
         if let Some(a) = self.active.as_ref() {
             a.handle.save_wallet_announced(address.clone());
         }
-        tracing::info!(%address, "wallet_purse=final");
         self.emit(Event::WalletCreated { address });
     }
 

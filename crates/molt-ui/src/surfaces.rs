@@ -278,6 +278,27 @@ pub(crate) struct OrgStats {
     pub(crate) branch_rows: Vec<crate::branches::BranchRowData>,
     /// Group relays that refused events (engine `StatusView.relay_refusals`).
     pub(crate) relay_refusals: Vec<molt_core::RelayRefusals>,
+    /// Effects waiting for final (engine `StatusView.effects_waiting`), the
+    /// seats `F` waits for, whether a release fires any, and the line.
+    pub(crate) effects: usize,
+    pub(crate) effects_wait: Vec<String>,
+    pub(crate) effects_releasable: bool,
+    pub(crate) effects_line: String,
+}
+
+/// The effect gate's waiting line: `3 effects wait for b, c`; "" for none.
+pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String]) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let l = Lexicon::of(lang);
+    let template = match (count == 1, seats.is_empty()) {
+        (true, true) => l.os_effect_waits,
+        (false, true) => l.os_effects_wait,
+        (true, false) => l.os_effect_waits_for,
+        (false, false) => l.os_effects_wait_for,
+    };
+    template.replace("{n}", &count.to_string()).replace("{c}", &seats.join(", "))
 }
 
 /// One rendered row of the Organization → Status seat table.
@@ -1233,6 +1254,11 @@ pub(crate) async fn gather_surfaces(
                 fork_lines: Vec::new(),
                 branch_rows: Vec::new(),
                 relay_refusals: s.relay_refusals,
+                effects: s.effects_waiting.len(),
+                effects_wait: s.chain_sync.final_wait.clone(),
+                // a retention is never released
+                effects_releasable: s.effects_waiting.iter().any(|e| e.effect != molt_core::GatedEffect::Retention),
+                effects_line: String::new(),
             },
             (s.seats, s.persistent_files, s.inbound_held, s.behind),
         ),
@@ -1472,6 +1498,7 @@ pub(crate) async fn gather_surfaces(
         .split_once(':')
         .and_then(|(m, n)| Some(who_decides(lang, m.parse().ok()?, n.parse().ok()?)))
         .unwrap_or_default();
+    org_stats.effects_line = effects_line(lang, org_stats.effects, &org_stats.effects_wait);
     org_stats.builds_note = builds_note(
         lang,
         org_stats.builds_mixed,
@@ -2522,7 +2549,9 @@ pub(crate) fn vault_grant_row(
         .filter(|_| g.state == G::Pending)
         .and_then(|id| i32::try_from(id).ok());
     let vote = proposal.and_then(|id| pending.iter().find(|p| p.id == id));
-    let waiting = if g.mine && g.state == G::Committed && g.answers > 0 && g.answers < g.need {
+    let waiting = if !g.answers_wait.is_empty() {
+        format!("{} {}", lex.vt_answers_wait, g.answers_wait.join(", "))
+    } else if g.mine && g.state == G::Committed && g.answers > 0 && g.answers < g.need {
         format!("{} {}/{}", lex.vt_waiting, g.answers, g.need)
     } else {
         String::new()
