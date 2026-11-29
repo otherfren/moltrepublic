@@ -155,7 +155,7 @@ fn a_seat_silent_past_the_coarse_window_goes_dark_again() {
 #[test]
 fn group_channel_health_names_relays_live_losses_and_catch_up() {
     let mut st = presence_fixture();
-    let h = |deaf: Option<&str>, opaque: u64, live: u64, catching_up: bool| {
+    let h_behind = |deaf: Option<&str>, opaque: u64, live: u64, catching_up: bool, behind: bool| {
         molt_net::group_runtime::GroupHealth {
             subscribed: true,
             deaf: deaf.map(|s| s.to_string()),
@@ -164,8 +164,10 @@ fn group_channel_health_names_relays_live_losses_and_catch_up() {
             before_join: 0,
             catching_up,
             replaying: catching_up,
+            mls_behind: behind,
         }
     };
+    let h = |deaf: Option<&str>, opaque: u64, live: u64, catching_up: bool| h_behind(deaf, opaque, live, catching_up, false);
     st.apply_group_health(h(Some("relay ws://r refused the sub"), 0, 0, false));
     match &st.session.net_health {
         molt_core::NetHealth::Degraded { reason } => {
@@ -187,6 +189,16 @@ fn group_channel_health_names_relays_live_losses_and_catch_up() {
         molt_core::NetHealth::Degraded { reason } => assert_eq!(reason, "3 new messages unreadable"),
         other => panic!("live losses must be loud, got {other:?}"),
     }
+    // gap 12: its own line, and the status fact
+    st.apply_group_health(h_behind(None, 0, 3, false, true));
+    assert!(st.status().mls_behind, "status carries the fact");
+    match &st.session.net_health {
+        molt_core::NetHealth::Degraded { reason } => assert!(reason.contains("behind the group's key"), "{reason}"),
+        other => panic!("mls_behind must surface, got {other:?}"),
+    }
+    st.apply_group_health(h(None, 0, 0, false));
+    assert!(!st.status().mls_behind, "frames open again: the fact clears");
+    assert_eq!(st.session.net_health, molt_core::NetHealth::Ok);
     st.apply_group_health(molt_net::group_runtime::GroupHealth {
         subscribed: false,
         deaf: Some("subscribe: connection refused".to_string()),

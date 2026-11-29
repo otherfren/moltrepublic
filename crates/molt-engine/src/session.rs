@@ -1438,6 +1438,8 @@ impl State {
             if let Some(blob) = transport_state.mls.as_deref() {
                 self.group_net = self.build_group_net(blob);
             }
+            // gap 1: a Welcome a crash left unsent goes out again
+            self.load_owed_welcomes(transport_state.rekey_welcomes.clone());
             // the standing seat inbox rides the same standup: a restored
             // seat elsewhere can announce itself (detached_reattach.md §2.1)
             self.spawn_seat_inbox_if_nostr();

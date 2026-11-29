@@ -2448,6 +2448,11 @@ pub struct TransportState {
     /// that would throw away `nostr_sk`, which nothing can re-derive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<GroupCursor>,
+    /// Re-key Welcomes this coordinator still owes (`rekey_binding_plan.md`
+    /// stage 1): re-sent at every open until a relay took one. An older
+    /// build drops the list on rewrite and only loses the re-send.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekey_welcomes: Vec<PendingRekeyWelcome>,
     /// The file plane's resumable jobs (`docs_archive/files/mirroring.md` §3.2):
     /// the trickle sender's publish queue and the running piece fetches.
     /// Additive like `group`.
@@ -2756,6 +2761,39 @@ impl MirrorJob {
     pub fn held_indices(&self) -> Vec<u32> {
         (0..self.count).filter(|i| self.holds(*i)).collect()
     }
+}
+
+/// A re-key Welcome a coordinator still owes a restored seat: what a
+/// restart needs to publish the commit again and re-send the Welcome.
+/// Lives only inside the encrypted `transport.state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingRekeyWelcome {
+    /// The restored seat.
+    pub member: MemberId,
+    /// The seat's new transport anchor (the Welcome's address).
+    pub to: String,
+    /// The seat's anchor before this restore: a displaced block falls back
+    /// to it, which holds the Welcome instead of ending it ("" = unknown).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// Height of the `Restored` block this re-key executes: a later one of
+    /// the same seat makes the Welcome moot.
+    pub height: u64,
+    /// The raw MLS commit, published ahead of the Welcome.
+    pub commit: Vec<u8>,
+    /// The commit's carrier stamp.
+    pub stamp: u64,
+    /// The MLS Welcome bytes.
+    pub welcome: Vec<u8>,
+    /// The relays the restore card declared (where the device listens).
+    #[serde(default)]
+    pub link_relays: Vec<String>,
+    /// The republic's founding stamp for the rejoiner (0 = unknown).
+    #[serde(default)]
+    pub founded_ts: u64,
+    /// The coordinator's chain runs the new block format.
+    #[serde(default)]
+    pub block_v2: bool,
 }
 
 /// The broadcast transport's send position and its resend budget.
@@ -4759,6 +4797,14 @@ pub enum Command {
     /// "3 s" ACK debounce a 33 s latency, losing the race against the
     /// sender's 30 s resend timer (E7 review).
     NetDeliveryTick,
+    /// A relay took a re-key Welcome this coordinator owed (engine-internal,
+    /// from the delivery task): the durable record ends. Never an MCP tool.
+    NetWelcomeDelivered {
+        /// The restored seat.
+        member: MemberId,
+        /// SHA-256 of the re-key commit the Welcome belongs to.
+        commit: [u8; 32],
+    },
     /// Sending to a member's queue keeps failing; the outbox is backing
     /// off and retrying (engine-internal transport health).
     NetSendFailed {
@@ -9058,6 +9104,10 @@ pub struct StatusView {
     /// gone, it neither reads nor publishes. A rejoin with a link clears it.
     #[serde(default)]
     pub evicted: bool,
+    /// This seat is behind the group's key: its own frames go unacked while
+    /// live group frames stay unreadable past one resend round.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mls_behind: bool,
     /// The group's MLS epoch (0 = no group on this node).
     #[serde(default)]
     pub mls_epoch: u64,
@@ -9999,6 +10049,34 @@ mod tests {
                 "default state must not serialize `{key}` — legacy shape preserved"
             );
         }
+    }
+
+    /// A v0.1.4 `transport.state` opens with nothing owed, an owed Welcome
+    /// round-trips, and an empty list keeps the old shape.
+    #[test]
+    fn an_owed_welcome_is_additive_in_the_transport_state() {
+        let v014 = serde_json::to_value(TransportState { version: 4, ..TransportState::default() }).expect("encode");
+        assert!(!v014.as_object().expect("object").contains_key("rekey_welcomes"));
+        let st: TransportState = serde_json::from_value(v014).expect("a v0.1.4 state loads");
+        assert!(st.rekey_welcomes.is_empty());
+        let owed = TransportState {
+            rekey_welcomes: vec![PendingRekeyWelcome {
+                member: "b".to_string(),
+                to: "ab".repeat(32),
+                from: "cd".repeat(32),
+                height: 7,
+                commit: vec![1, 2],
+                stamp: 1_751_000_000,
+                welcome: vec![3],
+                link_relays: vec!["ws://a.example".to_string()],
+                founded_ts: 1,
+                block_v2: true,
+            }],
+            ..TransportState::default()
+        };
+        let back: TransportState =
+            serde_json::from_value(serde_json::to_value(&owed).expect("encode")).expect("decode");
+        assert_eq!(back, owed);
     }
 
     /// Version 4 is the current marker (v4 added `kind`/`relays`/

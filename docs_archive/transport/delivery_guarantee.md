@@ -822,9 +822,34 @@ trusted: every later restore of that seat reaches it as a merge.
   merge resets the bystanders' window for the seat; what they sent at the
   old epoch meanwhile reaches the coordinator by re-send. The `Restored`
   block is applied in the same handler, before the re-key, and rides the
-  same outbox ahead of it. Not re-sent: the Welcome - the reopened
-  coordinator answers the device `link outdated`, and a restore by a new
-  link re-keys on top. The delivery of commit and Welcome starts again on
+  same outbox ahead of it. The owed Welcome rides the same writer step
+  (`append_rekey_blocking`, `TransportState::rekey_welcomes`). A reopen
+  re-sends it, commit first, on the group's relays plus the restore
+  card's, but only after its first catch-up: n-m peers other than the
+  restored seat reported their head since the open, none is ahead and
+  nothing is pending (`release_owed_welcomes`, on the beat). A later
+  restore this seat did not sign has a signer among any n-m of them. With
+  fewer peers heard it waits; nothing gives up. The record ends when a
+  relay took the Welcome - one of the card's dialable relays when the
+  card names any (`NetWelcomeDelivered`; after a group relay's OK the
+  re-sends go to the card's relays only) - or when a frame from the
+  restored seat opens here past the re-key's epoch. Until then the waiting
+  device is never answered `link outdated`. It also ends when the
+  projection names a third device for the seat (`working_nostr_pk`,
+  checked on every block applied, every projection rebuild and every
+  beat), when the own commit lost a contest, and when this seat is
+  evicted (`docs/transport/rekey_binding_plan.md` stage 1). It is held
+  (nothing sent) while the projection is back on the seat's pre-restore
+  anchor (`from`: a displaced `Restored` block that re-seals without a
+  new re-key) or a restore card for the seat names another device; a
+  record without `from` holds instead of ending. A held record does not
+  mute the old link's device (it hears `link outdated` again). Displaced
+  with its own card gone from the vote too, the restore died: the record
+  ends once n-m peers reported their head since the hold began (a
+  catch-up may still bring the card back right after a displacement).
+  An older build drops the record on rewrite and only loses the re-send.
+  A delivery restart that overtakes a queued delivery report sends one
+  duplicate Welcome; the device ignores it (`NotForUs` or already in). The delivery of commit and Welcome starts again on
   the relays this node may dial whenever that set moves, and ends with the
   workspace (`a_rekey_delivery_moves_to_a_relay_allowed_after_its_own_were_withdrawn`).
   That link mints only once the seat was silent for
@@ -832,13 +857,41 @@ trusted: every later restore of that seat reaches it as a merge.
   (`restore_gate`); the test sets the window to 0. Founding's `add_members` is written whole at the
   seal (the ritual's first disk write). Pins:
   `a_coordinator_killed_right_after_its_rekey_reopens_at_the_new_epoch`,
-  `a_coordinator_killed_before_its_rekey_went_out_publishes_it_at_the_reopen`.
-- **v0.1.3 note.** (a) A durable pending re-key (commit + Welcome, re-sent
-  at the reopen until the Welcome landed) would close the Welcome gap.
-  (b) A seat behind its own commit is detectable at the open (the last own
-  `MlsCommit` was made at an epoch >= the ratchet's); today it shows only
-  as `N new messages unreadable` - the frames' epoch sits inside the outer
-  layer, so the inbound side cannot tell "newer epoch" from opaque.
+  `a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_the_reopen`,
+  `an_owed_welcome_ends_only_on_positive_evidence`,
+  `an_owed_welcome_ends_when_its_own_commit_loses`,
+  `an_owed_welcome_ends_at_the_open_when_the_chain_restored_the_seat_again`,
+  `a_reopened_coordinator_owes_nothing_out_before_the_catch_up`,
+  `a_restore_known_only_from_a_checkpoint_ends_the_owed_welcome`,
+  `an_evicted_coordinator_ends_its_owed_welcomes`,
+  `a_displaced_restore_holds_the_owed_welcome_until_it_reseals`,
+  `a_reopen_waits_for_n_minus_m_head_reports`,
+  `a_restore_card_for_another_device_holds_the_owed_welcome`,
+  `a_held_owed_welcome_does_not_mute_the_old_links_device`,
+  `a_held_owed_welcome_ends_once_its_card_is_gone_and_the_seat_is_level`,
+  `a_frame_from_the_restored_seat_ends_the_owed_welcome`,
+  `a_rekey_welcome_reaches_a_relay_only_the_restore_card_names`,
+  `a_welcome_only_a_group_relay_took_is_sent_again_to_the_card_relay`,
+  `a_rekey_welcome_reaches_a_device_listening_only_on_its_card_relay`,
+  `a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_relay`.
+- **v0.1.3 note.** (a) Closed by the owed Welcome above. (b) A seat
+  behind the group's key reports `mls_behind` (status, and the health
+  line `behind the group's key - restore this seat`) once a peer acked it
+  at its current epoch, then live frames stood unreadable past one resend
+  round while its own frames went unacked. It clears on the next peer ack
+  or once the held frames open (`mls_behind_rises_on_a_missed_commit_and_clears_with_it`,
+  `a_peer_ack_clears_mls_behind`). A junk frame with no peer heard is no
+  lag (`a_junk_frame_alone_online_is_not_mls_behind`); a quiet seat
+  (`a_quiet_seat_with_an_unreadable_frame_is_not_mls_behind`) never
+  fires and still shows only as `N new messages unreadable`. (d) A seat
+  that decided a contest re-publishes the winning commit once per session
+  on its own relays (the winner echo,
+  `a_winner_crosses_to_a_seat_only_a_bridging_seat_reaches`), stamped
+  with the frame that decided it, or with the time when the contest was
+  decided off the inbox (drained on the next idle slice). A copy is a
+  no-op wherever the winner merged, an older build handles it like a
+  resend, and the contest rule is unchanged. A slot armed before a
+  restart has no commit bytes, so a contest it wins is not echoed.
   (c) An own commit that never left races a later one. Coordinator C makes
   K_C at epoch N, persists, dies before any relay took it; the device gets
   a new link from seat S, which makes K_S at N. C reopens and re-offers
@@ -847,8 +900,13 @@ trusted: every later restore of that seat reaches it as a merge.
   during the outage the others ignore K_C and C stays split. v0.1.1 had
   the same (its log re-offered the commit too). v0.1.3 keeps the re-offer;
   a shelf built for it was reverted (it touched states older builds wrote
-  and could not replay a re-key of an earlier day). The plan:
-  `docs/transport/pending_rekey_plan.md`.
+  and could not replay a re-key of an earlier day). The digest still
+  decides this race (stage 2 of `docs/transport/rekey_binding_plan.md` is
+  not built). The owed Welcome adds one case: C re-sends it only after its
+  catch-up from n-m peers besides the restored seat, and drops it once the
+  projection names the second device; any n-m of them include a signer of
+  the second restore. With m=1 no reopen ever releases (the device then
+  needs a new link).
 - Pins: `mls::tests::the_evicted_leaf_cannot_speak_after_the_rekey` and
   the exporter-ring test (an old-epoch frame is refused after the merge),
   `mls::tests::a_merged_rekey_stays_listed_until_taken`,
