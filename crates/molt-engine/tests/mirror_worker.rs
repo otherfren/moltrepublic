@@ -11,7 +11,7 @@ mod common;
 mod file_support;
 
 use common::{read_session, wait_for};
-use file_support::{found_pair, pattern, persist, read_mirror, share, wait_mirror};
+use file_support::{found_pair, pattern, persist, read_mirror, share, wait_mirror_for, HOLDS_BEAT_SECS};
 use std::time::Duration;
 
 use molt_core::Command;
@@ -34,7 +34,7 @@ async fn a_persisted_share_is_mirrored_by_the_second_seat() {
     let (id, key) = share(&a, &b, &src).await;
     persist(&a, &b, id).await;
 
-    wait_mirror(&a, "walter as a whole holder", |v| {
+    wait_mirror_for(&a, "walter as a whole holder", HOLDS_BEAT_SECS, |v| {
         v.files
             .iter()
             .any(|f| f.id == id && f.holders == vec!["petra".to_string(), "walter".to_string()])
