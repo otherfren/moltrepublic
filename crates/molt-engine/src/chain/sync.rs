@@ -58,8 +58,8 @@ const CHAIN_BEACON_SECS: u64 = 300;
 /// latest this long after it first moved (a burst yields one report).
 const HEAD_REPORT_QUIET_SECS: u64 = 2;
 const HEAD_REPORT_MAX_SECS: u64 = 5;
-/// A level requester is answered at most this often (plus up to 9 s).
-const HEAD_ANSWER_SECS: u64 = 60;
+/// An open's request is answered at most this often; a later one waits.
+const HEAD_ANSWER_SECS: u64 = 10;
 /// S4: a retry names this many recent heights one by one.
 const DENSE_KNOWN_HEADS: u64 = 64;
 /// S4a: a seal-first restore's anchor is re-pushed this often while the
@@ -287,6 +287,17 @@ impl State {
         self.send_chain_request(from, false);
     }
 
+    /// The open's (and a rejoin's) catch-up request: asks from the head
+    /// itself, the one form a level peer answers with its head report.
+    pub(crate) fn request_catchup_on_open(&mut self) {
+        let Some(head) = self.chain.head.as_ref().map(|h| h.height) else { return };
+        if self.chain.catchup_from == Some(head.saturating_add(1)) {
+            return;
+        }
+        self.open_catchup(head.saturating_add(1), self.presence_now());
+        self.send_chain_request(head, false);
+    }
+
     fn open_catchup(&mut self, from: u64, now: u64) {
         self.chain.catchup_from = Some(from);
         self.chain.catchup_since = now;
@@ -393,6 +404,8 @@ impl State {
     pub(crate) fn note_head_stated(&mut self) {
         self.chain.stated_head = self.chain.head.as_ref().map(|h| (h.height, h.hash.clone()));
         self.chain.head_report_since = 0;
+        // any later frame with the head answers an owed request too
+        self.chain.answer_due = 0;
     }
 
     /// B3: serve our branch from `fork` to a peer that lost the fork,
@@ -501,6 +514,7 @@ impl State {
             self.chain.beacon_at = now.saturating_add(CHAIN_BEACON_SECS + offset);
         }
         self.head_report_tick(now);
+        self.answer_tick(now);
         if now >= self.chain.repush_check_at {
             self.chain.repush_check_at = now.saturating_add(60);
             self.repush_unfinished_restores(now);
@@ -538,8 +552,8 @@ impl State {
         }
     }
 
-    /// A head report that asks for nothing: `from_height` two past its top
-    /// sample, which no request carries, so no peer answers it.
+    /// A head report asking from two past its top sample: no peer answers
+    /// it with a report; a peer ahead still serves what it lacks.
     fn send_head_statement(&mut self) {
         let known = self.known_heads();
         let Some(top) = known.first().map(|k| k.height) else { return };
@@ -549,22 +563,38 @@ impl State {
         self.note_head_stated();
     }
 
-    /// A fresh catch-up request this seat had nothing to serve for: a
-    /// level requester gets the head report, once per requester per minute.
-    pub(crate) fn answer_level_request(&mut self, from: &str, from_height: u64, known: &[molt_core::HeightHash]) {
+    /// An open's request (from its top sample) this seat had nothing to
+    /// serve for, from a level requester: answer with the head report, at
+    /// once or when the answer window ends - one answer covers all owed.
+    pub(crate) fn answer_open_request(&mut self, from: &str, from_height: u64, known: &[molt_core::HeightHash]) {
         let Some(top) = known.iter().map(|k| k.height).max() else { return };
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        // a statement (two past its top) is never answered: no ping-pong
-        if from.is_empty() || from_height > top.saturating_add(1) || top > head || self.cannot_reach_group() {
+        if from.is_empty() || from_height != top || top > head {
             return;
         }
         let now = self.presence_now();
-        let jitter = format!("{}:{from}", self.member()).bytes().map(u64::from).sum::<u64>() % 10;
-        if self.chain.answered_at.get(from).is_some_and(|t| now.saturating_sub(*t) < HEAD_ANSWER_SECS + jitter) {
+        let open_at = self.chain.answered_last.saturating_add(HEAD_ANSWER_SECS);
+        if self.chain.answered_last == 0 || now >= open_at {
+            self.send_head_answer(from, now);
+        } else if self.chain.answer_due == 0 {
+            self.chain.answer_due = open_at;
+        }
+    }
+
+    /// The owed answer once its window ended (delivery tick).
+    fn answer_tick(&mut self, now: u64) {
+        if self.chain.answer_due != 0 && now >= self.chain.answer_due {
+            self.send_head_answer("owed", now);
+        }
+    }
+
+    fn send_head_answer(&mut self, peer: &str, now: u64) {
+        self.chain.answer_due = 0;
+        if self.cannot_reach_group() {
             return;
         }
-        self.chain.answered_at.insert(from.to_string(), now);
-        tracing::debug!(peer = %from, height = head, "chain_head=answered");
+        self.chain.answered_last = now;
+        tracing::debug!(%peer, "chain_head=answered");
         self.send_head_statement();
     }
 
@@ -1339,7 +1369,6 @@ impl State {
         self.chain.peer_head_at.remove(member);
         self.chain.peer_claim_seq.remove(member);
         self.chain.peer_on_branch.remove(member);
-        self.chain.answered_at.remove(member);
         self.chain.request_seq.remove(member);
         self.chain.tombstones_served.remove(member);
         self.chain.governance_claim.remove(member);

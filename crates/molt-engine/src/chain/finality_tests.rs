@@ -485,32 +485,51 @@ fn committed_sent(st: &crate::State) -> usize {
     st.chain.lock.outbox.iter().filter(|e| matches!(e.body, WorkspaceEvent::Committed(_))).count()
 }
 
-/// A level peer answers a fresh catch-up request with its head report,
-/// once per requester per minute.
+/// An open's catch-up request: its samples, asking from its top.
+fn open_request(b: &Builder, height: u64) -> WorkspaceEvent {
+    let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
+    WorkspaceEvent::ChainRequest {
+        from_height: height,
+        known: vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }],
+    }
+}
+
+/// A level peer answers an open's request at once, a second one when the
+/// ten-second window ends - never dropped, never faster.
 #[test]
-fn a_level_peer_answers_a_fresh_request_once_per_minute() {
+fn an_open_request_is_answered_and_never_dropped() {
+    let (mut walter, b) = walter_ticking(1_000);
+    wire(&mut walter, "petra", 1, open_request(&b, 3));
+    assert_eq!(report_froms(&walter), vec![5], "answered with its head");
+    walter.presence.clock_override = Some(1_004);
+    wire(&mut walter, "dora", 1, open_request(&b, 3));
+    wire(&mut walter, "petra", 2, open_request(&b, 3));
+    for t in 1_005..1_010 {
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(report_froms(&walter), vec![5], "inside the window");
+    tick_at(&mut walter, 1_010);
+    assert_eq!(report_froms(&walter), vec![5, 5], "one answer covers both");
+    for t in 1_011..1_040 {
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(report_froms(&walter), vec![5, 5]);
+}
+
+/// Beacons and statements are not the open's form: answered by none.
+#[test]
+fn a_beacon_or_a_statement_is_not_answered() {
     let (mut walter, b) = walter_ticking(1_000);
     wire(&mut walter, "petra", 1, report(&b, 3));
-    assert_eq!(head_reports(&walter), vec![3], "answered with its head");
-    walter.presence.clock_override = Some(1_030);
-    wire(&mut walter, "petra", 2, report(&b, 3));
-    wire(&mut walter, "dora", 1, report(&b, 3));
-    assert_eq!(head_reports(&walter), vec![3, 3], "petra debounced, dora answered");
-    walter.presence.clock_override = Some(1_075);
-    wire(&mut walter, "petra", 3, report(&b, 3));
-    assert_eq!(head_reports(&walter), vec![3, 3, 3], "a minute later petra again");
-}
-
-/// A report sent in answer is not a request: it is answered by none.
-#[test]
-fn an_answer_is_not_answered() {
-    let (mut walter, b) = walter_ticking(1_000);
-    wire(&mut walter, "petra", 1, statement(&b, 3));
+    wire(&mut walter, "dora", 1, statement(&b, 3));
+    for t in 1_001..1_030 {
+        tick_at(&mut walter, t);
+    }
     assert!(head_reports(&walter).is_empty());
-    assert_eq!(walter.final_wait(), vec!["dora"], "the answer still counts as petra's report");
+    assert!(walter.final_wait().is_empty(), "both still count as reports");
 }
 
-/// Two level seats over a simulated minute: one request, one answer.
+/// Two level seats over a simulated minute: the open request, one answer.
 #[test]
 fn two_level_seats_exchange_one_request_and_one_answer() {
     let (mut walter, b) = walter_ticking(1_000);
@@ -518,7 +537,7 @@ fn two_level_seats_exchange_one_request_and_one_answer() {
     petra.presence.clock_override = Some(1_000);
     petra.chain_heal_tick();
     petra.chain.lock.outbox.clear();
-    petra.request_catchup(4);
+    petra.request_catchup_on_open();
     let (mut seq_w, mut seq_p, mut frames) = (0u64, 0u64, 0usize);
     for t in 1_000..1_060 {
         let out_p: Vec<_> = std::mem::take(&mut petra.chain.lock.outbox);
@@ -537,15 +556,77 @@ fn two_level_seats_exchange_one_request_and_one_answer() {
         tick_at(&mut petra, t);
     }
     assert_eq!(frames, 2, "petra's request and walter's answer");
+    assert!(!petra.final_wait().iter().any(|s| s == "walter"), "the answer counts at petra");
 }
 
-/// An evicted seat answers nothing.
+/// An evicted seat answers nothing, now or when the window ends.
 #[test]
 fn an_evicted_seat_does_not_answer() {
     let (mut walter, b) = walter_ticking(1_000);
     walter.delivery.evicted = true;
-    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "petra", 1, open_request(&b, 3));
+    for t in 1_001..1_030 {
+        tick_at(&mut walter, t);
+    }
     assert!(head_reports(&walter).is_empty());
+}
+
+/// A server holding none of the samples serves a statement like a
+/// request: from the top sample's next height, not two past it.
+#[test]
+fn a_statement_with_no_held_sample_is_served_from_the_next_height() {
+    let (mut walter, _) = walter_ticking(1_000);
+    let foreign = WorkspaceEvent::ChainRequest {
+        from_height: 4,
+        known: vec![HeightHash { height: 2, hash: "ab".repeat(32) }],
+    };
+    wire(&mut walter, "petra", 1, foreign);
+    assert_eq!(committed_sent(&walter), 1, "block 3 served");
+}
+
+/// What an older build serves an open's request it holds no sample of is
+/// its block at the top; a duplicate of a held block is dropped quietly.
+#[test]
+fn a_served_duplicate_of_the_head_is_dropped_quietly() {
+    let (mut walter, b) = walter_ticking(1_000);
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Committed(b.blocks[3].clone()));
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 3);
+    assert!(walter.chain.diverged.is_empty());
+    assert!(walter.chain.fork_candidates.is_empty());
+    assert!(walter.session.notice.is_empty(), "{}", walter.session.notice);
+    assert_eq!(walter.chain_sync().fork_decisions, 0);
+}
+
+/// A head that moves while the chain is not settled is stated only once
+/// it settles: a catch-up open, a buffered block, a fork candidate.
+type Unsettle = fn(&mut crate::State, &Builder);
+
+#[test]
+fn no_early_report_while_catching_up() {
+    let cases: [(&str, Unsettle); 3] = [
+        ("catchup", |st, _| st.chain.catchup_from = Some(10)),
+        ("pending", |st, b| {
+            st.chain.pending_blocks.insert(9, b.blocks[1].clone());
+        }),
+        ("unsettled", |st, b| {
+            st.chain.fork_candidates.insert(9, b.blocks[1].clone());
+        }),
+    ];
+    for (name, unsettle) in cases {
+        let (mut walter, mut b) = walter_ticking(1_000);
+        b.commit_applied(4, &["petra", "dora"]);
+        wire(&mut walter, "petra", 1, WorkspaceEvent::Committed(b.blocks[4].clone()));
+        unsettle(&mut walter, &b);
+        for t in 1_001..=1_020 {
+            tick_at(&mut walter, t);
+        }
+        assert!(report_froms(&walter).is_empty(), "{name}: held back");
+        walter.chain.catchup_from = None;
+        walter.chain.pending_blocks.clear();
+        walter.chain.fork_candidates.clear();
+        tick_at(&mut walter, 1_021);
+        assert_eq!(report_froms(&walter), vec![6], "{name}: stated once it settles");
+    }
 }
 
 /// A peer that serves blocks states its head with them, nothing extra.

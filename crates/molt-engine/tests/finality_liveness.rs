@@ -104,5 +104,13 @@ async fn a_reopened_seat_is_final_again_within_seconds() {
     dora.execute(Command::OpenWorkspace { id }).await.expect("reopen");
     let took = final_everywhere(&[dora], height).await;
     assert_eq!(head(&seats[0]).await, height, "no head moved");
+    // the close cleared every report: each level peer's is from after the open
+    let Reply::Status(s) = dora.execute(Command::Status).await.expect("status") else {
+        panic!("status");
+    };
+    for peer in ["petra", "walter"] {
+        let seat = s.seats.iter().find(|x| x.member == peer).expect("a seat row");
+        assert_eq!(seat.head_height, Some(height), "{peer} reported after the open");
+    }
     eprintln!("time_to_final_after_reopen_ms={}", took.as_millis());
 }

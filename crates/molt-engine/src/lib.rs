@@ -1372,8 +1372,10 @@ pub(crate) struct ChainProjection {
     /// since when a newer one waits to be reported (0 = none).
     pub(crate) stated_head: Option<(u64, String)>,
     pub(crate) head_report_since: u64,
-    /// When each level requester last got this seat's head report.
-    pub(crate) answered_at: BTreeMap<MemberId, u64>,
+    /// When this seat last answered an open's request, and when an owed
+    /// answer goes out (0 = none).
+    pub(crate) answered_last: u64,
+    pub(crate) answer_due: u64,
     /// S4a: the next anchor re-push check.
     pub(crate) repush_check_at: u64,
     /// S5: per proposal, the height it became sealable at here and when;
