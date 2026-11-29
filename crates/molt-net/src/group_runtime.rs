@@ -3506,6 +3506,29 @@ mod tests {
         pair.walter.shutdown().await;
     }
 
+    /// **A quiet seat is no lag** (gap 12, both halves): petra acked walter
+    /// at this epoch and went away; a frame stands unreadable, but walter
+    /// sent nothing since, so nothing of his goes unacked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_quiet_seat_with_an_unreadable_frame_is_not_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.shutdown().await;
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the unreadable frame");
+        // the cursor reaches the store on its save interval
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        assert!(!pair.health.borrow().mls_behind, "a quiet seat read as behind");
+        pair.walter.shutdown().await;
+    }
+
     /// **An ack clears it:** petra acked, went away, a junk frame stands
     /// and walter's frames go unacked (behind); petra comes back and acks:
     /// walter holds the group's key, so the flag clears with the junk held.

@@ -2772,6 +2772,10 @@ pub struct PendingRekeyWelcome {
     pub member: MemberId,
     /// The seat's new transport anchor (the Welcome's address).
     pub to: String,
+    /// The seat's anchor before this restore: a displaced block falls back
+    /// to it, which holds the Welcome instead of ending it ("" = unknown).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// Height of the `Restored` block this re-key executes: a later one of
     /// the same seat makes the Welcome moot.
     pub height: u64,
@@ -10059,6 +10063,7 @@ mod tests {
             rekey_welcomes: vec![PendingRekeyWelcome {
                 member: "b".to_string(),
                 to: "ab".repeat(32),
+                from: "cd".repeat(32),
                 height: 7,
                 commit: vec![1, 2],
                 stamp: 1_751_000_000,

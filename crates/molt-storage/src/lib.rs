@@ -5898,6 +5898,7 @@ mod tests {
         let owed = molt_core::PendingRekeyWelcome {
             member: "b".to_string(),
             to: "cd".repeat(32),
+            from: String::new(),
             height: 4,
             commit: vec![5; 8],
             stamp: 1_751_000_000,

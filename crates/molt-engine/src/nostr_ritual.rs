@@ -545,7 +545,7 @@ pub(crate) fn spawn_rekey_delivery(
     rekey: crate::chain::NostrRekey,
     payload: molt_net::welcome::WelcomePayload,
     member: String,
-    card_relays: Vec<String>,
+    card: CardRelays,
     tx: mpsc::WeakSender<Envelope>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -575,6 +575,9 @@ pub(crate) fn spawn_rekey_delivery(
         }
         let mut wait = PUBLISH_RETRY_INITIAL;
         let mut attempt = 0u32;
+        let CardRelays { relays: card_relays, net: card_net } = card;
+        let mut net = net;
+        let mut card_net = card_net;
         loop {
             attempt = attempt.saturating_add(1);
             match net.send_welcome(&to_npub, &payload).await {
@@ -587,6 +590,10 @@ pub(crate) fn spawn_rekey_delivery(
                 Ok(report) => {
                     // the device listens on its card's relays: a group relay's OK alone is not delivery
                     tracing::info!(%member, attempt, accepted = report.accepted.len(), retry_in_s = wait.as_secs(), "recover_welcome=card_relay_missed");
+                    // the group's relays have it: only the card's are owed
+                    if let Some(card_only) = card_net.take() {
+                        net = card_only;
+                    }
                     tokio::time::sleep(wait).await;
                 }
                 Err(e) => {
@@ -602,6 +609,13 @@ pub(crate) fn spawn_rekey_delivery(
             wait = (wait * 2).min(PUBLISH_RETRY_CAP);
         }
     })
+}
+
+/// The restore card's dialable relays, and a transport on them alone for
+/// the re-sends once a group relay took the Welcome.
+pub(crate) struct CardRelays {
+    pub(crate) relays: Vec<String>,
+    pub(crate) net: Option<RitualNet>,
 }
 
 /// A Welcome landed when a relay took it, and one of the card's dialable

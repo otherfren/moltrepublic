@@ -728,6 +728,7 @@ impl State {
             tracing::warn!(%from, claimed = %envelope.by, "dropping a delivery whose author does not match its link");
             return Ok(Reply::Ack);
         }
+        self.note_restored_seat_spoke(&from);
         // G7 in-order hold (§10). A sender we hold NO accepted history
         // with cannot be ordered against that history (N4b §3.1a: a
         // rejoiner enters mid-stream): its first envelope is the baseline.

@@ -207,17 +207,24 @@ async fn a_rekey_welcome_reaches_a_relay_only_the_restore_card_names() {
     assert_eq!(gated.accepts(), 0, "a relay the pool does not confirm was dialed");
 }
 
-/// **Review 2:** the device listens on its card's relay. A group relay's
-/// OK alone does not end the record: no delivery report, and the Welcome
-/// goes out again.
+/// **Review 2, re-review 3:** the device listens on its card's relay. A
+/// group relay's OK alone does not end the record, and the re-sends go to
+/// the card's relay only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_welcome_only_a_group_relay_took_is_sent_again() {
+async fn a_welcome_only_a_group_relay_took_is_sent_again_to_the_card_relay() {
     let (_relay, target) = relay().await;
     let group = HeldProxy::run(target, false).await;
-    let dead = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        format!("ws://127.0.0.1:{}", l.local_addr().expect("addr").port())
-    };
+    // a card relay that drops every connection, counted
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let dead = format!("ws://127.0.0.1:{}", listener.local_addr().expect("addr").port());
+    let card_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits = card_hits.clone();
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(conn);
+        }
+    });
     let mut st = plain_state();
     let (_tx, mut rx) = wire(&mut st);
     st.nostr = Some(crate::NostrTransport {
@@ -253,11 +260,13 @@ async fn a_welcome_only_a_group_relay_took_is_sent_again() {
         task: None,
     };
     let task = st.rekey_delivery_task(&delivery).expect("a dialable relay");
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
     while let Ok(Some(env)) = tokio::time::timeout_at(deadline, rx.recv()).await {
         assert!(!matches!(env.cmd, molt_core::Command::NetWelcomeDelivered { .. }), "ended on a group relay's OK");
     }
-    assert!(group.accepts() >= 3, "the commit, the Welcome and its re-send: {}", group.accepts());
+    let hits = card_hits.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(hits >= 3, "the Welcome was not re-sent to the card relay: {hits}");
+    assert!(group.accepts() <= 2, "re-sent to the group relay: {}", group.accepts());
     task.abort();
 }
 

@@ -1570,6 +1570,7 @@ impl State {
         let welcomes = self.owe_welcome(molt_core::PendingRekeyWelcome {
             member: member.to_string(),
             to: to.clone(),
+            from: self.anchor_before(member, height),
             height,
             commit: rekey.commit.clone(),
             stamp: rekey.stamp,
@@ -1597,7 +1598,7 @@ impl State {
                 rekey.clone(),
                 payload.clone(),
                 member.to_string(),
-                self.dialable_card_relays(link_relays),
+                self.card_relays(link_relays),
                 self.cmd_tx.clone(),
             );
             self.recovery.rekey_deliveries.push(crate::nostr_ritual::RekeyDelivery {
