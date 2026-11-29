@@ -904,11 +904,14 @@ fn a_grant_kept_in_another_block_starts_a_fresh_wait() {
     let mut c = seat("c", &b, chain);
     c.vault_load_grants(&molt_core::TransportState { vault_answered: Some(Vec::new()), ..Default::default() });
     for m in c.grants_rt().applied.values_mut() {
-        m.waited = FINAL_WAIT_MAX_SECS - 1;
+        m.waited = FINAL_WAIT_MAX_SECS;
     }
     let before = c.vault_grants.applied.get(&gid).map(|m| m.block.clone());
     wire(&mut c, "b", 1, WorkspaceEvent::Committed(win.clone()));
     assert_eq!(c.chain.blocks.last(), Some(&win), "the twin was adopted");
+    // before any beat: the old block's full wait opens nothing
+    c.cmd_net_vault_ask(&"d".to_string(), gid.clone()).expect("ack");
+    assert!(answers_sent(&c).is_empty(), "another block's wait answered");
     let t = crate::now_secs();
     sweep(&mut c, t);
     sweep(&mut c, t + 60);
@@ -929,6 +932,40 @@ fn an_abandoned_branch_never_answers_by_the_bound() {
     assert!(answers_sent(&c).is_empty(), "answered on an abandoned branch");
     assert!(matches!(c.handle(molt_core::Command::ReleaseEffects), Err(MoltError::Branch(_))));
     assert!(answers_sent(&c).is_empty());
+
+    // nothing accrues there either: a lost branch.state must not time it out
+    let mut e = waiting(&b, FINAL_WAIT_MAX_SECS - BEAT_STEP_MAX_SECS);
+    e.chain.branch.file.abandoned = Some(molt_core::branch::BranchAbandoned { base_height: 1, by: vec!["a".into()], height: 3 });
+    let t = crate::now_secs();
+    sweep(&mut e, t);
+    sweep(&mut e, t + BEAT_STEP_MAX_SECS);
+    let waited: Vec<u64> = e.vault_grants.applied.values().map(|m| m.waited).collect();
+    assert_eq!(waited, vec![FINAL_WAIT_MAX_SECS - BEAT_STEP_MAX_SECS], "the wait accrued while abandoned");
+}
+
+/// No mark, no exit: a grant answered, displaced, then re-applied unfinal in
+/// a new block (the commit marks nothing, it counts as answered) is not
+/// answered on an ask.
+#[test]
+fn a_reapplied_answered_grant_without_a_mark_is_not_answered_on_ask() {
+    let (b, _, _, sid) = deposited();
+    let gid = grant_id(&sid, "d", 12);
+    let mut lose = b.clone();
+    let g_block = lose.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    let mut c = seat("c", &b, b.blocks.clone());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
+    settle(&mut c);
+    assert_eq!(answers_sent(&c).len(), 1);
+    let z = contender(&b, &g_block);
+    wire(&mut c, "b", 1, WorkspaceEvent::Committed(z.clone()));
+    let mut win = b;
+    win.push(z);
+    let again = win.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    wire(&mut c, "b", 2, WorkspaceEvent::Committed(again));
+    assert!(!c.is_final(3), "the re-apply is not final");
+    assert!(!c.vault_grants.applied.contains_key(&gid), "no mark");
+    c.cmd_net_vault_ask(&"d".to_string(), gid).expect("ack");
+    assert_eq!(answers_sent(&c).len(), 1, "an unmarked unfinal grant was answered");
 }
 
 /// A refused answer is remembered: the beat does not retry it each beat.

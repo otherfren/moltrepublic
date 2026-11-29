@@ -646,7 +646,8 @@ pub(crate) fn sweep(st: &mut crate::State, now: u64) {
         if st.grants_rt().refused.contains(&gid) {
             continue;
         }
-        if matches!(st.answer_gate(&gid), Gate::Wait(_)) {
+        // abandoned: nothing accrues, or a lost branch.state would time it out
+        if matches!(st.answer_gate(&gid), Gate::Wait(_)) && !st.branch_abandoned() {
             st.mark_applied(&gid);
             let rt = st.grants_rt();
             if let Some(m) = rt.applied.get_mut(&gid) {
