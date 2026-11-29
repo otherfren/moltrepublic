@@ -157,7 +157,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
-| G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
+| G7 | keystones (below) (built, except: G1 restored incarnation, G4, G6 line + non-vault release - see G7 below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |
 | docs | vault, files, wallet specs; `persistent_chain.md` finality note | `docs_archive/...` | all | 3 |
 | field run | a copy of a real republic on a local relay: one seat stopped, then started | - | all | 3 |
@@ -181,6 +181,18 @@ G2 as built [VERIFIED in code: `vault/grant_tests.rs`]:
 | residual | ops are queued, not synced: a crash right after an answer re-sends the same share to the same reader once. A pre-gate, base-pending open that commits a new grant and restarts before the base lands re-sends the base's grants once |
 | dropped | the per-incarnation "displaced line means answered earlier" heuristic in `on_commit`: the persisted set replaces it |
 | end-to-end reads | with the prompt head report on master (`d1b6a6e9`) the all-online reads pass at their unchanged deadlines (`vault_grant.rs`, `vault_recovery.rs`, `vault_late_enable.rs`, `molt-mcp/tests/vault_tools.rs`); `the_reader_decrypts_with_one_seat_dead` goes through the release |
+
+G7 as built (`tests/effect_gate.rs`, real engines over one relay):
+
+| item | built |
+|---|---|
+| fork staging | one way: the seats sealing the gated block hear the others, never back (`__cut_off`). The rival at its height is a `set_name` card chosen among several by its predicted block-v2 identity, so it wins (displaces) or loses the tie-break by construction. A seat whose stance would re-seal the displaced decision at once is closed first where the test needs the decision to stay displaced |
+| G1 | anchor without reports + lowest report; another branch holds F |
+| G2 | displaced grant (commit + ask, also after the re-seal one height up); pending at shutdown answered after the restart; answered not answered again (one beat) |
+| G3 | displaced delete keeps the path; displaced persist keeps the mirrored pieces; a final delete drops them in one beat |
+| G5 | displaced purse: no address, no `WalletCreated`, also after the re-seal |
+| G6 | vault part: `final_wait` names the silent seat; `release_effects` fires once |
+| not staged | G1 restored incarnation: a cut-off seat drops the new incarnation's frames before the reset, so reset and silence look the same; G4: retention is whole days (`parse_retention_days`), no seam backdates chat; G6 line, `effects_waiting`, non-vault release: not on master |
 
 G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 
