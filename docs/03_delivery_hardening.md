@@ -1,9 +1,7 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, partly built. Built in v0.1.5: (a) and (c)
-(`delivery_guarantee.md` §14). Open: (b), (d)-(f); item (f) needs an
-owner decision.** Spec of the shipped behaviour:
-`docs_archive/transport/delivery_guarantee.md`.
+**Status: PLAN, not built; open: (d)-(f). Item (f) needs an owner decision.**
+Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
 
@@ -22,14 +20,6 @@ envelopes more than `ACCEPT_WINDOW_BITS = 1024` positions apart are held.
 The large proposals point at the size cliff of (f) as a second cause.
 
 ## Items
-
-Built in v0.1.5: (a) name the seat that pins the floor, (c) sender
-keepalive (`delivery_guarantee.md` §14).
-
-**(b) Persist the spent restore runs.** `AttemptBook.spent`
-(`chain/membership.rs`) is a memory-only ring, so after a restart a relay's
-replay of an old restore request is judged again instead of staying
-silent. Persist it beside `minted`, additively. 2 h.
 
 **(d) Fresh frames first.** In a pass, publish never-offered frames before
 re-offers, and bound gap answers by what was offered, not by the rewound

@@ -216,7 +216,12 @@ started earlier; it answers only a sender that proved the seat - a valid
 seat proof, or a Want/Ready for a ticket it minted (fingerprints of the
 last 64 ride the snapshot) - and keeps one answer per run and 30 min, at
 most 256. A new run on a link whose re-admission sealed hears `link
-outdated` naming it; the spending run's replay stays silent.
+outdated` naming it; the spending run's replay stays silent. Two rings
+of run ids ride the snapshot (v0.1.5, the last 64 each, only ids of the
+`recover_attempt_id` shape): runs that proposed stay silent after a
+restart too; runs only refused are answered again past the window (a
+refusal can be lost), logged at debug. A stopped device (N3) refuses
+without noting. A run with a new id is judged as before.
 
 **Withdrawal.** `recover_cancel` (or a new run) ends `R`'s task after one
 `RecoverFailed` carrying its attempt. `S` drops the open attempt, or -
@@ -554,8 +559,9 @@ The product never uses the seam.
   binding and withdrawal in
   `a_retry_on_the_same_link_is_not_ended_by_an_earlier_runs_refusal`,
   `a_replayed_earlier_run_never_replaces_the_running_one`,
-  `a_cancel_after_ready_withdraws_the_unsealed_card` and
-  `a_new_run_on_a_spent_link_hears_link_outdated`; the settle and the
+  `a_cancel_after_ready_withdraws_the_unsealed_card`,
+  `a_new_run_on_a_spent_link_hears_link_outdated` and
+  `a_finished_run_replayed_after_a_restart_stays_silent`; the settle and the
   abandoned report (v0.1.1) in
   `a_cancel_right_after_ready_beats_an_auto_approving_bystander` and
   `a_cancel_after_the_rekey_is_reported_and_a_new_link_heals_it`.

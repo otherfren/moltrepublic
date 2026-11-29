@@ -140,9 +140,23 @@ pub async fn read_mirror(w: &WalletHandle) -> Box<molt_core::MirrorView> {
     }
 }
 
+/// A peer's holds ride its status beat: 60 s (`STATUS_MIN_SECS`) after its
+/// previous status, rounded up to the 30 s presence tick, plus a tick of slack.
+pub const HOLDS_BEAT_SECS: u64 = 60 + 30 + 30;
+
 /// Poll the mirror view until `pred` holds (30 s).
 pub async fn wait_mirror(w: &WalletHandle, what: &str, pred: impl Fn(&molt_core::MirrorView) -> bool) -> Box<molt_core::MirrorView> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    wait_mirror_for(w, what, 30, pred).await
+}
+
+/// Poll the mirror view until `pred` holds (`secs`).
+pub async fn wait_mirror_for(
+    w: &WalletHandle,
+    what: &str,
+    secs: u64,
+    pred: impl Fn(&molt_core::MirrorView) -> bool,
+) -> Box<molt_core::MirrorView> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
     loop {
         let v = read_mirror(w).await;
         if pred(&v) {

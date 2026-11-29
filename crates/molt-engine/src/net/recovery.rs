@@ -77,7 +77,8 @@ impl State {
         let attempt = molt_net::invite::recover_attempt_id(&key_package);
         // N3: a stopped device restores nobody; its tickets were spent
         if self.seat_restored_elsewhere() {
-            self.answer_link_outdated(&member, &attempt, &sender_npub);
+            // unproven here: answered, never noted
+            self.send_link_outdated(&member, &attempt, &sender_npub, false);
             return Ok(Reply::Ack);
         }
         // the ticket must be a live one this node minted for THIS seat
@@ -391,7 +392,7 @@ impl State {
                 self.recovery.spent_tickets.insert(ticket.to_string());
                 // a relay re-delivers the request with the ticket spent: it
                 // is the same run, not one to answer
-                self.recovery.attempts.note_spent(&attempt);
+                self.note_spent_run(&attempt);
                 self.clear_link_notice(ticket);
                 tracing::info!(%member, "recovery seat proof verified - proposing re-admission");
                 // the first checklist frame: the rejoiner learns the roster,
@@ -403,6 +404,14 @@ impl State {
                 self.refuse_recover_request(member, sender_npub, e, &attempt);
                 false
             }
+        }
+    }
+
+    /// A run that needs no further answer: a relay's replay of it stays
+    /// silent, across a restart too.
+    pub(crate) fn note_spent_run(&mut self, attempt: &str) {
+        if !attempt.is_empty() && self.recovery.attempts.note_spent(attempt) {
+            self.snapshot_to_disk();
         }
     }
 
@@ -772,15 +781,31 @@ impl State {
     /// attempt, or the link's ticket is spent. Callers have authenticated
     /// the run (a seat proof, or a ticket this node minted).
     fn answer_link_outdated(&mut self, member: &str, attempt: &str, sender: &str) {
+        if self.recovery.attempts.is_spent(attempt) {
+            tracing::debug!(%member, "recover_request=replayed");
+            return;
+        }
+        let again = self.recovery.attempts.is_answered(attempt);
+        if self.send_link_outdated(member, attempt, sender, again) {
+            self.note_answered_run(attempt);
+        }
+    }
+
+    /// `true` when a refusal went out; `quiet` = this run heard it before.
+    fn send_link_outdated(&mut self, member: &str, attempt: &str, sender: &str, quiet: bool) -> bool {
         // the owed Welcome answers this device, never a refusal (gap 1)
         if self.welcome_owed_to(member, sender) {
             tracing::debug!(%member, "recover_refusal=held_for_owed_welcome");
-            return;
+            return false;
         }
         if sender.is_empty() || !self.answer_once((format!("outdated:{member}:{attempt}"), sender.to_string())) {
-            return;
+            return false;
         }
-        tracing::warn!(%member, reason = LINK_OUTDATED, "recover_refused");
+        if quiet {
+            tracing::debug!(%member, reason = LINK_OUTDATED, again = true, "recover_refused");
+        } else {
+            tracing::warn!(%member, reason = LINK_OUTDATED, "recover_refused");
+        }
         self.send_recover_frame(
             sender.to_string(),
             molt_net::invite::RitualMsg::RecoverRefused {
@@ -788,7 +813,15 @@ impl State {
                 reason: LINK_OUTDATED.to_string(),
                 attempt: attempt.to_string(),
             },
-        );
+        )
+    }
+
+    /// A run refused: answered again past the window, quietly, across a
+    /// restart too.
+    fn note_answered_run(&mut self, attempt: &str) {
+        if self.recovery.attempts.note_answered(attempt) {
+            self.snapshot_to_disk();
+        }
     }
 
     /// B3: answer a link-less (self-service) request - an older build
@@ -805,16 +838,24 @@ impl State {
             tracing::debug!(%member, "recovery request already answered or proposed - dropped");
             return;
         }
-        tracing::warn!(%member, reason = crate::chain::REJOIN_NEEDS_A_LINK, "recover_refused");
+        let reason = crate::chain::REJOIN_NEEDS_A_LINK;
+        if self.recovery.attempts.is_answered(attempt) {
+            tracing::debug!(%member, reason, again = true, "recover_refused");
+        } else {
+            tracing::warn!(%member, reason, "recover_refused");
+        }
         if !sender_npub.is_empty() {
-            self.send_recover_frame(
+            let sent = self.send_recover_frame(
                 sender_npub.to_string(),
                 molt_net::invite::RitualMsg::RecoverRefused {
                     member: member.to_string(),
-                    reason: crate::chain::REJOIN_NEEDS_A_LINK.to_string(),
+                    reason: reason.to_string(),
                     attempt: attempt.to_string(),
                 },
             );
+            if sent {
+                self.note_answered_run(attempt);
+            }
         }
     }
 
@@ -1083,7 +1124,8 @@ impl State {
         if sender.is_empty() || !self.recovery.interrupted.get(member).is_some_and(|a| a == sender) {
             return false;
         }
-        self.answer_link_outdated(member, attempt, sender);
+        // its run is spent, and it still waits
+        self.send_link_outdated(member, attempt, sender, false);
         true
     }
 
@@ -1168,20 +1210,22 @@ impl State {
     /// Gift-wrap one recovery-side ritual frame to `to` over the group's
     /// dialable relays — the shared tail of the progress report and the
     /// refusal answer. Nostr only (the loopback test transport carries no
-    /// recovery side-channel); best-effort, off the actor.
-    fn send_recover_frame(&mut self, to: String, msg: molt_net::invite::RitualMsg) {
+    /// recovery side-channel); best-effort, off the actor. `true` = handed
+    /// to a publish task.
+    fn send_recover_frame(&mut self, to: String, msg: molt_net::invite::RitualMsg) -> bool {
         // N3: a stopped device only refuses
         if self.seat_restored_elsewhere() && !matches!(msg, molt_net::invite::RitualMsg::RecoverRefused { .. }) {
-            return;
+            return false;
         }
         let Some(net) = self.recover_net() else {
-            return;
+            return false;
         };
         tokio::spawn(async move {
             if let Err(e) = net.send_ritual(&to, &msg).await {
                 tracing::debug!(error = %e, "recovery frame did not publish");
             }
         });
+        true
     }
 
     /// This seat's gift-wrap endpoint over the group's dialable relays;
