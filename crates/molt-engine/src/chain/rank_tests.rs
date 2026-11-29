@@ -451,6 +451,10 @@ fn two_cuts_at_one_height_fall_through_to_the_identity() {
     let a = seat("a", &b);
     assert_eq!(a.rank_decides(cut.height, &cut, &other), None);
     assert_eq!(a.rank_decides(cut.height, &cut, &card), Some(std::cmp::Ordering::Less));
+    // a seat pruned at one of them claims its anchor over the card only
+    let (pruned, _) = pruned_and_extended("a", &b, &cut);
+    assert!(!pruned.anchor_cut_holds(&other));
+    assert!(pruned.anchor_cut_holds(&card));
 }
 
 /// Review 3: a restore accepted for a device overwrites what its seat
@@ -461,7 +465,8 @@ fn a_restore_request_replaces_the_seats_capabilities() {
     let _guard = rt.enter();
     let b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
     let (mut coord, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &SEATS);
-    let all = vec![molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string()];
+    let consent = molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string();
+    let all = vec![consent.clone(), molt_core::chain::BLOCK_V2_CAP.to_string(), molt_core::chain::RANK_CAP.to_string()];
     for m in ["b", "c"] {
         coord.active.as_mut().expect("active").prefs.seat_caps.insert(m.to_string(), all.clone());
     }
@@ -470,4 +475,7 @@ fn a_restore_request_replaces_the_seats_capabilities() {
     recover_request(&mut coord, &b, vec![molt_core::chain::BLOCK_V2_CAP.to_string()]);
     assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
     assert_eq!(coord.rank_not_ready().as_deref(), Some("c runs an older build"));
+    // a request names only the gate capabilities; the others stay
+    let caps = coord.active.as_ref().expect("active").prefs.seat_caps.get("c").cloned().unwrap_or_default();
+    assert!(caps.contains(&consent), "{caps:?}");
 }

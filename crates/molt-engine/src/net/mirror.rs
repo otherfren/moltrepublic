@@ -735,7 +735,7 @@ impl State {
     /// The member's last announced capabilities, kept in the prefs (they
     /// travel with an export, so a restored copy still mints v2). Only the
     /// ones this build knows: a peer's list must not outgrow the prefs cap.
-    pub(crate) fn remember_caps(&mut self, from: &MemberId, mut caps: Vec<String>) {
+    fn remember_caps(&mut self, from: &MemberId, mut caps: Vec<String>) {
         let Some(a) = &mut self.active else {
             return;
         };
@@ -749,6 +749,19 @@ impl State {
         }
         a.prefs.seat_caps.insert(from.clone(), caps);
         a.handle.set_prefs(a.prefs.clone());
+    }
+
+    /// A restore request names only the gate capabilities its device runs:
+    /// those replace the seat's, the rest stay until it declares again.
+    pub(crate) fn replace_gate_caps(&mut self, from: &MemberId, caps: &[String]) {
+        use molt_core::chain::{BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP};
+        let gate = |c: &String| [BLOCK_V2_CAP, RANK_CAP, CHAIN_LOCK_CAP].contains(&c.as_str());
+        let Some(mut kept) = self.active.as_ref().and_then(|a| a.prefs.seat_caps.get(from)).cloned() else {
+            return;
+        };
+        kept.retain(|c| !gate(c));
+        kept.extend(caps.iter().filter(|c| gate(c)).cloned());
+        self.remember_caps(from, kept);
     }
 
     /// A member's hold status landed - one page of a generation: the
