@@ -13,11 +13,16 @@ const S: MessageId = MessageId([5u8; 16]);
 
 /// A Files change for share `S` shared by `by`, with series material.
 fn files(pid: u64, op: &str, by: &str) -> ChainChange {
+    files_of(S, pid, op, by)
+}
+
+/// [`files`] for share `id`.
+fn files_of(id: MessageId, pid: u64, op: &str, by: &str) -> ChainChange {
     ChainChange::Applied {
         proposal_id: pid,
         surface: Surface::Files,
         payload: json!({
-            "op": op, "id": S.to_string(), "by": by, "name": "a.bin", "kind": "BIN",
+            "op": op, "id": id.to_string(), "by": by, "name": "a.bin", "kind": "BIN",
             "size": 1, "checksum": "ab".repeat(32), "shared_ts": 1,
             "key_b64": "A".repeat(43) + "=", "pieces": 1, "root": "cd".repeat(32)
         }),
@@ -370,4 +375,177 @@ fn a_final_files_delete_drops_the_pieces_within_one_planning_beat() {
     assert_eq!(walter.final_height(), 4);
     walter.settle_gone_shares();
     assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "final: one beat drops it");
+}
+
+// --- G6: the waiting line and the operator release ---
+
+/// Walter's own share.
+const MINE: MessageId = MessageId([8u8; 16]);
+
+fn status(st: &mut crate::State) -> molt_core::StatusView {
+    match st.handle(molt_core::Command::Status).expect("status") {
+        molt_core::Reply::Status(s) => s,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+fn session(st: &mut crate::State) -> molt_core::SessionView {
+    match st.handle(molt_core::Command::ReadSession).expect("session") {
+        molt_core::Reply::Session(s) => *s,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+fn released(st: &mut crate::State) -> usize {
+    match st.handle(molt_core::Command::ReleaseEffects).expect("release") {
+        molt_core::Reply::Released { count } => count,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+fn waiting(st: &mut crate::State) -> Vec<(molt_core::GatedEffect, String, u64)> {
+    status(st).effects_waiting.iter().cloned().map(|e| (e.effect, e.id, e.height)).collect()
+}
+
+/// G6 KEYSTONE: with dora silent, status names her in `final_wait` and the
+/// line reads `2 effects wait for dora`; a release forgets the path and
+/// drops the pieces once, a second release fires nothing.
+#[test]
+fn with_one_seat_silent_the_line_names_it_and_a_release_fires_the_pending_once() {
+    use molt_core::GatedEffect as E;
+    let (mut walter, mut b) = walter_mirroring();
+    walter.files.share_paths.insert(MINE, std::path::PathBuf::from("/nonexistent/b.bin"));
+    walter.receive_block_from("petra", b.commit(files_of(MINE, 40, "delete", "walter"), &["petra", "walter"]));
+    walter.receive_block_from("petra", b.commit(files(50, "delete", "petra"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 11, 5);
+    walter.settle_gone_shares();
+    assert_eq!(walter.final_height(), 3, "dora last showed 3");
+
+    let s = status(&mut walter);
+    assert_eq!(s.chain_sync.final_wait, vec!["dora".to_string()]);
+    assert_eq!(
+        waiting(&mut walter),
+        vec![(E::FileForget, MINE.to_string(), 4), (E::MirrorDrop, S.to_string(), 5)]
+    );
+    let line = session(&mut walter).effects_wait;
+    assert_eq!((line.count, line.line.as_str()), (2, "2 effects wait for dora"));
+
+    assert_eq!(released(&mut walter), 2);
+    assert!(!walter.files.share_paths.contains_key(&MINE), "the path is forgotten");
+    assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "the pieces are dropped");
+    assert_eq!(released(&mut walter), 0, "a second release fires nothing");
+    assert!(waiting(&mut walter).is_empty());
+    assert!(session(&mut walter).effects_wait.is_none(), "the line is gone");
+}
+
+/// E-F: a displaced delete is never pending and never released.
+#[test]
+fn a_release_never_forgets_the_path_of_a_displaced_delete() {
+    let (mut walter, b) = walter_at_two();
+    walter.files.share_paths.insert(S, std::path::PathBuf::from("/nonexistent/a.bin"));
+    let delete = b.seal(3, files(30, "delete", "walter"), &["petra", "walter"]);
+    walter.receive_block_from("petra", delete.clone());
+    assert_eq!(waiting(&mut walter), vec![(molt_core::GatedEffect::FileForget, S.to_string(), 3)]);
+    walter.receive_block_from("dora", winner_over(&b, 3, &delete));
+    assert!(waiting(&mut walter).is_empty(), "displaced: no longer pending");
+    assert_eq!(released(&mut walter), 0);
+    assert!(walter.files.share_paths.contains_key(&S), "the path stays");
+}
+
+/// E-F: a final delete is the beat's, not the release's.
+#[test]
+fn a_final_delete_is_not_pending() {
+    let (mut walter, mut b) = walter_at_two();
+    walter.files.share_paths.insert(S, std::path::PathBuf::from("/nonexistent/a.bin"));
+    walter.receive_block_from("petra", b.commit(files(30, "delete", "walter"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 10, 3);
+    report(&mut walter, &b, "dora", 10, 3);
+    assert!(waiting(&mut walter).is_empty());
+}
+
+/// E-M: a displaced delete keeps the pieces through a release.
+#[test]
+fn a_release_never_drops_pieces_of_a_displaced_delete() {
+    let (mut walter, b) = walter_mirroring();
+    let delete = b.seal(4, files(40, "delete", "petra"), &["petra", "walter"]);
+    walter.receive_block_from("petra", delete.clone());
+    assert_eq!(waiting(&mut walter), vec![(molt_core::GatedEffect::MirrorDrop, S.to_string(), 4)]);
+    walter.receive_block_from("dora", winner_over(&b, 4, &delete));
+    assert!(waiting(&mut walter).is_empty());
+    assert_eq!(released(&mut walter), 0);
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "the pieces stay");
+}
+
+/// E-M: a displaced persist (an orphan job) is never released: a re-seal
+/// may bring the share back.
+#[test]
+fn a_release_never_drops_an_orphan_job() {
+    let (mut walter, _) = displaced_persist(false);
+    walter.settle_gone_shares();
+    assert!(waiting(&mut walter).is_empty());
+    assert_eq!(released(&mut walter), 0);
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()));
+}
+
+fn session_changes(rx: &mut tokio::sync::broadcast::Receiver<molt_core::Event>) -> usize {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|e| matches!(e, molt_core::Event::SessionChanged { .. }))
+        .count()
+}
+
+/// F passes on a head report alone: the 1 s tick tells the frontends,
+/// once, so the line and its button do not go stale.
+#[test]
+fn a_head_report_that_raises_f_refreshes_the_frontends_once() {
+    let (mut walter, mut b) = walter_at_two();
+    walter.files.share_paths.insert(S, std::path::PathBuf::from("/nonexistent/a.bin"));
+    walter.receive_block_from("petra", b.commit(files(30, "delete", "walter"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 10, 3);
+    walter.effects_tick();
+    let mut rx = walter.subscribe_events();
+    walter.effects_tick();
+    assert_eq!(session_changes(&mut rx), 0, "nothing changed: no event");
+    report(&mut walter, &b, "dora", 10, 3);
+    assert_eq!(walter.final_height(), 3);
+    session_changes(&mut rx);
+    walter.effects_tick();
+    assert_eq!(session_changes(&mut rx), 1, "F passed: one refresh");
+    walter.effects_tick();
+    assert_eq!(session_changes(&mut rx), 0);
+}
+
+/// A stale button still gets an answer: a release with nothing to fire
+/// refreshes the frontends.
+#[test]
+fn a_release_with_nothing_to_fire_still_refreshes() {
+    let (mut walter, _) = walter_at_two();
+    let mut rx = walter.subscribe_events();
+    assert_eq!(released(&mut walter), 0);
+    assert_eq!(session_changes(&mut rx), 1);
+}
+
+/// A delete final at F is the beat's, even before the beat ran: neither
+/// listed nor released, the pieces stay for the beat.
+#[test]
+fn a_final_mirror_drop_is_neither_listed_nor_released() {
+    let (mut walter, mut b) = walter_mirroring();
+    walter.receive_block_from("petra", b.commit(files(40, "delete", "petra"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 11, 4);
+    report(&mut walter, &b, "dora", 11, 4);
+    assert_eq!(walter.final_height(), 4);
+    assert!(waiting(&mut walter).is_empty());
+    assert_eq!(released(&mut walter), 0);
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "left to the beat");
+}
+
+/// A release on an abandoned branch is refused and fires nothing.
+#[test]
+fn a_release_on_an_abandoned_branch_fires_no_file_effect() {
+    let (mut walter, b) = walter_at_two();
+    walter.files.share_paths.insert(S, std::path::PathBuf::from("/nonexistent/a.bin"));
+    walter.receive_block_from("petra", b.seal(3, files(30, "delete", "walter"), &["petra", "walter"]));
+    walter.chain.branch.file.abandoned =
+        Some(molt_core::branch::BranchAbandoned { base_height: 1, by: vec!["petra".into()], height: 3 });
+    assert!(matches!(walter.handle(molt_core::Command::ReleaseEffects), Err(molt_core::MoltError::Branch(_))));
+    assert!(walter.files.share_paths.contains_key(&S));
 }

@@ -1725,6 +1725,8 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     // the Members table offers "recovery link" only where recovery exists
     ui.set_org_chain_governed(b.org_stats.chain_governed);
     ui.set_org_below_majority(b.org_stats.below_majority);
+    ui.set_org_effects_line(b.org_stats.effects_line.as_str().into());
+    ui.set_org_effects_releasable(b.org_stats.effects_releasable);
     let feat_on = |key: &str| b.org_stats.features.iter().any(|f| f == key);
     ui.set_org_feat_memory(feat_on("memory"));
     ui.set_org_feat_quests(feat_on("quests"));

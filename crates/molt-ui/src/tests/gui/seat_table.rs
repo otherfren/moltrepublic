@@ -241,7 +241,7 @@ fn a_confirmed_resync_reaches_the_engine_and_a_second_says_running() {
             }
         }
     };
-    crate::actions::org::resync_outcome(&o.ui, Err(second));
+    crate::actions::org::refusal_toast(&o.ui, Err(second));
     assert!(o.ui.get_toast_text().contains("resync of mara running"), "{}", o.ui.get_toast_text());
 }
 
@@ -321,6 +321,56 @@ fn a_confirmed_stop_waiting_gives_up_and_the_row_returns_to_normal() {
 
     ui.set_org_seats(ModelRc::new(VecModel::from(vec![SeatRow { me: true, ..seat("ana", "0.1.2") }, seat("ed", "0.1.2")])));
     assert!(visible(&ui, "fetching history").is_empty() && visible(&ui, GIVE_UP).is_empty(), "back to normal");
+}
+
+const RELEASE: &str = "Release now";
+
+/// G6: the waiting line with its release button; one confirm states the
+/// risk and hands the release to the window's callback; Escape cancels.
+#[test]
+fn the_effects_line_releases_after_one_confirm() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    assert!(visible(&ui, RELEASE).is_empty(), "nothing waits: no line, no button");
+    ui.set_org_effects_line("2 effects wait for dora".into());
+    ui.set_org_effects_releasable(true);
+    assert_eq!(visible(&ui, "2 effects wait for dora").len(), 1, "one line");
+    let fired = Rc::new(RefCell::new(0));
+    let rec = fired.clone();
+    ui.on_release_effects(move || *rec.borrow_mut() += 1);
+
+    let button = Handle::find_by_accessible_label(&ui, RELEASE).find(|e| e.size().width > 0.0).expect("the button");
+    click(&ui, &button);
+    assert!(ui.get_org_release_open());
+    assert_eq!(*fired.borrow(), 0, "the button alone fires nothing");
+    press(&ui, slint::platform::Key::Escape);
+    assert!(!ui.get_org_release_open(), "Escape cancels");
+    assert_eq!(*fired.borrow(), 0);
+
+    click(&ui, &button);
+    assert_eq!(
+        visible(&ui, "They run now, at this seat's risk - a fork cannot undo them.").len(),
+        1,
+        "the one-line confirm states the risk"
+    );
+    let confirm = Handle::find_by_accessible_label(&ui, RELEASE)
+        .filter(|e| e.size().width > 0.0)
+        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .expect("the confirm button");
+    click(&ui, &confirm);
+    assert_eq!(*fired.borrow(), 1, "released once");
+    assert!(!ui.get_org_release_open(), "the confirm closes");
+}
+
+/// A line of only a retention offers no release: nothing would fire.
+#[test]
+fn a_line_with_nothing_releasable_offers_no_button() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    ui.set_org_effects_line("1 effect waits for dora".into());
+    ui.set_org_effects_releasable(false);
+    assert_eq!(visible(&ui, "1 effect waits for dora").len(), 1);
+    assert!(visible(&ui, RELEASE).is_empty());
 }
 
 /// No hints: no notes column, the table as before.

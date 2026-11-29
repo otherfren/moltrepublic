@@ -1541,6 +1541,13 @@ export global Strings {
     in property <string> os-dropped;
     in property <string> os-dropped-tip;
     in property <string> os-behind;
+    in property <string> os-effects-wait-for;
+    in property <string> os-effect-waits-for;
+    in property <string> os-effects-wait;
+    in property <string> os-effect-waits;
+    in property <string> os-release;
+    in property <string> os-release-title;
+    in property <string> os-release-body;
     in property <string> pc-moot;
     in property <string> pc-moot-gone;
     in property <string> pc-moot-expired;
@@ -2366,6 +2373,7 @@ export global Strings {
     in property <string> vt-g-void;
     in property <string> vt-g-displaced;
     in property <string> vt-waiting;
+    in property <string> vt-answers-wait;
     in property <string> vt-bad-answer;
     in property <string> vt-t-deposit;
     in property <string> vt-t-replace;
@@ -2477,6 +2485,7 @@ export global Purse {
     in property <string> pending; // "0.5 XMR pending" ("" = none)
     in property <bool> can-watch;
     in property <string> address;
+    in property <bool> address-pending; // committed, not final here
     in property <image> qr; // the monero: URI
     in property <[WalletTxRow]> history;
     in property <[WalletSeatRow]> seats;

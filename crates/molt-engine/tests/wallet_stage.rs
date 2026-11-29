@@ -15,7 +15,7 @@ use molt_net::monero_rpc::stub::{StubConfig, StubDaemon};
 use nostr_relay_builder::MockRelay;
 
 mod vault_support;
-use vault_support::{adopt_relay, beacon_often, engine, found_n_prepared, read_session, reveal_seed, wait_for, wallet, NAMES};
+use vault_support::{adopt_relay, engine, found_n_prepared, read_session, reveal_seed, wait_for, wallet, NAMES};
 
 const DEADLINE: u64 = 30;
 
@@ -120,7 +120,6 @@ async fn a_founding_with_wallet_runs_the_purse_stage() {
     let (all, _ds) = founded(&url, tmp.path(), &["memory", "wallet"], [true; 3]).await;
     let mut events = all[2].subscribe();
     let mut address = String::new();
-    beacon_often(&all);
     for w in &all {
         let v = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await;
         assert!(v.founding, "the wizard ends with the purse stage");
@@ -280,7 +279,6 @@ async fn a_phrase_only_recovery_is_watch_only_and_gets_the_view_key() {
     let url = relay.url().await.to_string();
     let (mut all, _ds) = founded(&url, tmp.path(), &["memory", "wallet"], [true; 3]).await;
     let mut address = String::new();
-    beacon_often(&all);
     for w in &all {
         address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await.address;
     }
@@ -323,7 +321,6 @@ async fn a_backup_restore_keeps_the_share() {
     let url = relay.url().await.to_string();
     let (all, _ds) = founded(&url, tmp.path(), &["memory", "wallet"], [true; 3]).await;
     let mut address = String::new();
-    beacon_often(&all);
     for w in &all {
         address = wait_wallet(w, "the purse", |v| v.phase == WalletPhase::Ready && !v.address_pending).await.address;
     }

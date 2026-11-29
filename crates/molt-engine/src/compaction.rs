@@ -848,6 +848,38 @@ mod tests {
         assert_eq!(st.chat.len(), 1);
     }
 
+    fn waiting(st: &crate::State) -> Vec<(molt_core::GatedEffect, String, u64)> {
+        st.effects_waiting().into_iter().map(|e| (e.effect, e.id, e.height)).collect()
+    }
+
+    /// G6: a shorter window above `F` waits and is listed, a release leaves
+    /// it (it would drop chat a fork may still want); final, it is not.
+    #[test]
+    fn a_shorter_retention_waits_and_is_never_released() {
+        use molt_core::GatedEffect as E;
+        let (mut st, b, _) = walter("set_thread_retention", "30", "1");
+        assert_eq!(waiting(&st), vec![(E::Retention, "2".to_string(), 2)]);
+        match st.handle(molt_core::Command::ReleaseEffects).expect("release") {
+            molt_core::Reply::Released { count } => assert_eq!(count, 0),
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(st.compaction_windows().1, 30, "the final window still holds");
+        assert_eq!(waiting(&st).len(), 1);
+        report(&mut st, &b, "dora", 2, 2);
+        assert!(waiting(&st).is_empty(), "final");
+    }
+
+    /// A longer window applies at once: nothing waits; nor for a displaced one.
+    #[test]
+    fn a_longer_or_displaced_retention_is_not_pending() {
+        let (st, _b, _) = walter("set_chat_retention", "1", "365");
+        assert!(waiting(&st).is_empty());
+        let (mut st, _b, rival) = walter("set_chat_retention", "365", "1");
+        assert_eq!(waiting(&st).len(), 1);
+        st.receive_block_from("petra", rival);
+        assert!(waiting(&st).is_empty(), "displaced");
+    }
+
     /// The daily gate (F8): without an open workspace nothing runs at all, and
     /// a round that just ran is not repeated until the day is up.
     #[test]

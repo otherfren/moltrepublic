@@ -28,7 +28,6 @@ impl State {
     }
 
     /// The seats whose report holds [`Self::final_height`] back, sorted.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lanes G2-G6 call it"))]
     pub(crate) fn final_wait(&self) -> Vec<MemberId> {
         self.finality().1
     }

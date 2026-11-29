@@ -64,6 +64,8 @@ pub(crate) struct GrantRuntime {
     last_beat: Option<u64>,
     /// Grants whose answer this incarnation refused: the beat skips them.
     refused: BTreeSet<String>,
+    /// Grants this incarnation released (OD3), for the displacement line.
+    released: BTreeSet<String>,
     /// `(grant_id, asker)` -> when last answered on request.
     asked: BTreeMap<(String, MemberId), u64>,
     /// Reader side: `grant_id` -> when this seat last asked.
@@ -313,7 +315,6 @@ impl crate::State {
     }
 
     /// `(grant_id, height)` of every answer waiting for final (G6 status).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the effect gate lane G6 calls it"))]
     pub(crate) fn vault_answers_waiting(&self) -> Vec<(String, u64)> {
         self.vault_unanswered()
             .iter()
@@ -336,6 +337,7 @@ impl crate::State {
                 continue;
             }
             tracing::info!(grant_id = %live.grant.grant_id, "vault_answer=released");
+            self.grants_rt().released.insert(live.grant.grant_id.clone());
             self.note_answered(live.grant.grant_id);
             released += 1;
         }
@@ -725,6 +727,9 @@ pub(crate) fn on_displaced(st: &mut crate::State, grant_id: &str) {
     // a displaced grant never answers; a re-apply starts a fresh clock
     let rt = st.grants_rt();
     rt.refused.remove(grant_id);
+    if rt.released.remove(grant_id) {
+        tracing::warn!(kind = "vault_answer", id = grant_id, "effect=released_then_displaced");
+    }
     if rt.applied.remove(grant_id).is_some() {
         st.save_answer_ops(vec![VaultAnswerOp::Unmark(grant_id.to_string())]);
     }
@@ -788,6 +793,9 @@ pub(crate) fn fill(st: &crate::State, view: &mut VaultView) {
                 .and_then(|rt| rt.answers.get(&g.grant_id))
                 .map(|a| a.iter().filter(|(_, a)| matches!(a, Answer::Bad)).map(|(s, _)| s.clone()).collect())
                 .unwrap_or_default();
+            if c.answers < c.need && matches!(st.grant_applied_at(&g.grant_id), AppliedAt::Held(h) if !st.is_final(h)) {
+                c.answers_wait = st.final_wait();
+            }
         }
         c
     };
