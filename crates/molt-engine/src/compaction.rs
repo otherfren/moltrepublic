@@ -66,11 +66,9 @@ impl State {
     /// of the head's and the final window, so a shorter one waits for final
     /// (`docs/chain/effect_gate_plan.md` E-R).
     pub(crate) fn compaction_windows(&self) -> (u64, u64) {
-        let (head, fin) = (self.org_effective(), self.org_effective_final());
-        (
-            head.retention_days.max(fin.retention_days),
-            head.thread_retention_days.max(fin.thread_retention_days),
-        )
+        let head = self.org_effective();
+        let (chat, thread) = self.retention_at_final();
+        (head.retention_days.max(chat), head.thread_retention_days.max(thread))
     }
 
     /// The instant before which chat content is **physically** dropped:
@@ -209,7 +207,7 @@ impl State {
         let states = self.files_state();
         let pinned: std::collections::HashSet<String> = states
             .keys()
-            .filter(|id| !self.share_expired_in(&states, id))
+            .filter(|id| !self.share_gone_in(&states, id))
             .map(|id| id.to_string())
             .collect();
         self.files
@@ -720,6 +718,112 @@ mod tests {
         let (st, _b, _) = walter("set_thread_retention", "30", "1");
         assert_eq!(st.org_effective().thread_retention_days, 1);
         assert_eq!(st.compaction_windows(), (molt_core::default_chat_retention_days(), 30));
+    }
+
+    /// A topic message 5 days old: its thread ended under a 1-day window.
+    fn ended_thread_message(st: &mut crate::State, now: u64) {
+        let ts = now - 5 * DAY;
+        let m = ChatMessage::text(molt_core::MessageId([8u8; 16]), "petra", "t", ts)
+            .with_channel(molt_core::ChannelRef::Topic { name: "t".into() });
+        st.apply(&molt_core::EventEnvelope { prev_seq: 0, seq: 2, ts, by: "petra".to_string(), body: molt_core::WorkspaceEvent::Chat(m) });
+    }
+
+    #[test]
+    fn a_not_final_shorter_thread_window_keeps_an_ended_threads_message() {
+        let (mut st, _b, _) = walter("set_thread_retention", "30", "1");
+        let now = crate::now_secs();
+        ended_thread_message(&mut st, now);
+        assert!(st.compact_chat_at(1, now).is_none(), "the thread grace is the final one");
+        assert_eq!(st.chat.len(), 1);
+    }
+
+    #[test]
+    fn a_not_final_shorter_thread_window_keeps_the_forget_mark() {
+        let (mut st, _b, _) = walter("set_thread_retention", "30", "1");
+        let now = crate::now_secs();
+        ended_thread_message(&mut st, now);
+        st.forgotten_threads.insert("t".to_string(), molt_core::MessageId([8u8; 16]));
+        st.persist_forgotten_threads();
+        assert!(st.forgotten_threads.contains_key("t"), "the mark outlives a window that is not final");
+    }
+
+    #[test]
+    fn a_not_final_shorter_retention_keeps_the_peer_and_ack_graces() {
+        let (mut st, _b, _) = walter("set_chat_retention", "365", "1");
+        let now = 1_000 * DAY;
+        let roster = st.roster();
+        st.session.active_workspace = "w".to_string();
+        let mut info = workspace_info("w", &roster, now);
+        for m in &mut info.members {
+            m.last_seen = if m.name == "dora" { now - 10 * DAY } else { now };
+        }
+        st.session.workspaces.push(info);
+        assert!(st.peers_holding_the_log(now).contains(&"dora".to_string()), "inside 2 x 365 days");
+        assert_eq!(st.ack_clock(42).stall_secs, 2 * 365 * DAY);
+    }
+
+    /// A share unpersisted 3 days ago, `share_paths` holding the sharer's
+    /// path, and one ancient message so a compaction round runs.
+    fn unpersisted_share(st: &mut crate::State, now: u64) -> molt_core::MessageId {
+        let id = molt_core::MessageId([9u8; 16]);
+        let block = |op: &str| serde_json::json!({
+            "op": op, "id": id.to_string(), "by": "walter", "name": "a.bin", "kind": "BIN",
+            "size": 5, "checksum": "ab".repeat(32), "shared_ts": now - 10 * DAY, "at": now - 3 * DAY
+        });
+        let files = st.applied.entry(molt_core::Surface::Files).or_default();
+        files.push((None, block("persist")));
+        files.push((None, block("unpersist")));
+        st.files.share_paths.insert(id, std::path::PathBuf::from("/tmp/a.bin"));
+        chat_at(st, 100);
+        id
+    }
+
+    /// Review G4 #1: share expiry that deletes reads the final window too.
+    #[test]
+    fn a_displaced_shorter_retention_never_drops_an_unpersisted_share() {
+        let (mut st, _b, rival) = walter("set_chat_retention", "365", "1");
+        let now = crate::now_secs();
+        let id = unpersisted_share(&mut st, now);
+        assert!(!st.mirror_job_gone(&st.files_state(), &id.to_string()), "the mirror keeps its pieces");
+        st.compact_chat_at(st.compaction_cutoff(now), now).expect("the ancient message drops");
+        assert!(st.files.share_paths.contains_key(&id), "the sharer keeps its path");
+        st.receive_block_from("petra", rival);
+        assert!(!st.mirror_job_gone(&st.files_state(), &id.to_string()));
+    }
+
+    #[test]
+    fn a_final_shorter_retention_ends_an_unpersisted_share() {
+        let (mut st, b, _) = walter("set_chat_retention", "365", "1");
+        report(&mut st, &b, "dora", 2, 2);
+        let now = crate::now_secs();
+        let id = unpersisted_share(&mut st, now);
+        assert!(st.mirror_job_gone(&st.files_state(), &id.to_string()));
+        st.compact_chat_at(st.compaction_cutoff(now), now).expect("the ancient message drops");
+        assert!(!st.files.share_paths.contains_key(&id));
+    }
+
+    fn workspace_info(id: &str, roster: &[String], now: u64) -> molt_core::WorkspaceInfo {
+        molt_core::WorkspaceInfo {
+            id: id.to_string(),
+            name: "Compaction".to_string(),
+            detail: String::new(),
+            synced: true,
+            state: 0,
+            last_sync_min: 0,
+            sync_queue: 0,
+            s3: false,
+            size_kib: 0,
+            last_backup_min: molt_core::WorkspaceInfo::NEVER,
+            backup_checked_min: molt_core::WorkspaceInfo::NEVER,
+            backup_copies: 0,
+            backup_error: String::new(),
+            has_seed: false,
+            net: "none".to_string(),
+            encrypted: false,
+            restored: false,
+            members: molt_core::roster_members(roster, now, |_| molt_core::MemberInfo::NEVER),
+            agenda: String::new(),
+        }
     }
 
     #[test]

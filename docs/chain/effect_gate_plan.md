@@ -143,7 +143,7 @@ and a GUI button (the co-equality test requires both).
 | G1 | `final_height()`, `final_wait()`, `is_final()`, `applied_at()`, status fields (built) | new `chain/finality.rs`, `chain/sync.rs` + `chain/projection.rs` (report caps), `molt-core/src/lib.rs` (status) | - | 6 |
 | G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
 | G3 | E-F and E-M: forget and mirror drop against the fold at F | `files_state.rs`, `net/mirror.rs`, `chat.rs` | G1 | 9 |
-| G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace and the ack clock (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`org_effective_final`) | G1 | 4 |
+| G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final | `wallet_run.rs`, `molt-ui` wallet line | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
 | G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
