@@ -39,6 +39,7 @@ mod compaction;
 mod chat;
 mod configstore;
 mod events;
+mod effects;
 mod files_state;
 mod founding;
 mod image_fit;
@@ -1373,6 +1374,14 @@ pub(crate) struct ChainProjection {
     pub(crate) heal_next_at: u64,
     pub(crate) heal_backoff: u64,
     pub(crate) beacon_at: u64,
+    /// The head (height, link hash) this seat last stated in a frame, and
+    /// since when a newer one waits to be reported (0 = none).
+    pub(crate) stated_head: Option<(u64, String)>,
+    pub(crate) head_report_since: u64,
+    /// When this seat last answered an open's request, and when an owed
+    /// answer goes out (0 = none).
+    pub(crate) answered_last: u64,
+    pub(crate) answer_due: u64,
     /// S4a: the next anchor re-push check.
     pub(crate) repush_check_at: u64,
     /// S5: per proposal, the height it became sealable at here and when;
@@ -2951,6 +2960,7 @@ impl State {
             Command::VaultReseal { secret_id } => self.cmd_vault_reseal(secret_id),
             Command::VaultGrant { secret_id, reader } => self.cmd_vault_grant(secret_id, reader),
             Command::VaultRead { secret_id } => self.cmd_vault_read(secret_id),
+            Command::ReleaseEffects => self.cmd_release_effects(),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
@@ -3248,6 +3258,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::VaultReseal { .. }
                 | Command::VaultGrant { .. }
                 | Command::VaultRead { .. }
+                | Command::ReleaseEffects
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

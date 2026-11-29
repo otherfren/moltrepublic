@@ -3137,6 +3137,19 @@ async fn a_coordinator_killed_before_its_rekey_went_out_welcomes_the_device_at_t
 /// holds it until vera reported her head, then sends it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_relay() {
+    reopened_coordinator_welcomes_on_the_card_relay(true).await;
+}
+
+/// The same with no beacon: vera's answer to the open's catch-up request
+/// is the head report that releases the Welcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reopened_coordinator_welcomes_without_a_beacon() {
+    let took = reopened_coordinator_welcomes_on_the_card_relay(false).await;
+    eprintln!("welcome_after_reopen_ms={}", took.as_millis());
+}
+
+/// The card-relay respawn; the time from the reopen to the Welcome.
+async fn reopened_coordinator_welcomes_on_the_card_relay(beacon: bool) -> Duration {
     let (_relay, url) = roomy_relay().await;
     let card = MockRelay::run().await.expect("card relay");
     let card_url = card.url().await.to_string();
@@ -3163,10 +3176,15 @@ async fn a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_rel
     for u in [&url, &card_url] {
         adopt_relay(&a2, u).await;
     }
+    let opened = tokio::time::Instant::now();
     a2.execute(Command::OpenWorkspace { id: a_ws }).await.expect("the coordinator reopens");
-    v.__beacon_now();
+    if beacon {
+        v.__beacon_now();
+    }
+    // without a beacon well inside one beacon round (300 s)
+    let wait = if beacon { 150 } else { 60 };
     loop {
-        match r.next_within("the re-sent Welcome", Duration::from_secs(150)).await.expect("the re-sent Welcome") {
+        match r.next_within("the re-sent Welcome", Duration::from_secs(wait)).await.expect("the re-sent Welcome") {
             molt_net::ritual_net::RitualDelivery::Welcome(w, _) => {
                 r.mls.join_from_welcome(&w.welcome).expect("the device joins");
                 break;
@@ -3175,6 +3193,7 @@ async fn a_reopened_coordinator_welcomes_a_device_listening_only_on_its_card_rel
             other => panic!("expected the Welcome: {other:?}"),
         }
     }
+    opened.elapsed()
 }
 
 /// **A re-key delivery follows the relays this node may dial.** The link

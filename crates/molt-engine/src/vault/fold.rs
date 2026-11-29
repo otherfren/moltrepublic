@@ -121,6 +121,7 @@ impl crate::State {
 
     /// The base arrived: what waited on it runs now.
     pub(crate) fn after_vault_base_adopted(&mut self) {
+        super::grant::on_base_adopted(self);
         self.vault_flush_queued();
         self.supersede_stale_vault_cards();
         self.bump_applied_epoch();

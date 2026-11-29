@@ -1092,6 +1092,7 @@ impl State {
         let me = self.member();
         let env = self.make_env(me, WorkspaceEvent::Committed(block.clone()));
         self.record(env);
+        self.note_head_stated();
         self.rebase_pending_approvals();
         // an accepted VOTE posts its summary into its discussion (story
         // 2026-08-09) — minted exactly once, by the sealer (a passively

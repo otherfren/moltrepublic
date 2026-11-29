@@ -2191,9 +2191,7 @@ impl State {
         //
         // After the runtime, because the request is an envelope the outbox has
         // to carry.
-        if let Some(height) = self.chain.head.as_ref().map(|h| h.height) {
-            self.request_catchup(height + 1);
-        }
+        self.request_catchup_on_open();
         // the seat is provably back (the Restored block sealed at m) — the
         // checklist finishes deterministically even when the last progress
         // frame lost the race against the Welcome

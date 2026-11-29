@@ -121,8 +121,9 @@ fn not_the_reader(r: Result<Reply, MoltError>) {
     }
 }
 
-/// KEYSTONE §14.4: 2-of-4, `c` closed before the grant commits; `d`
-/// combines its own share with `b`'s answer.
+/// KEYSTONE §14.4: 2-of-4, `c` closed before the grant commits, so the
+/// grant never turns final (effect gate E-V); `b` releases its answer
+/// (OD3) and `d` combines its own share with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_reader_decrypts_with_one_seat_dead() {
     let relay = MockRelay::run().await.expect("in-process relay");
@@ -136,6 +137,15 @@ async fn the_reader_decrypts_with_one_seat_dead() {
     c.execute(Command::CloseWorkspace).await.expect("c goes away");
     let gid = grant(b, a, &sid, "d").await;
     wait_grant(d, &gid).await;
+    wait_grant(b, &gid).await;
+    match d.execute(Command::VaultRead { secret_id: sid.clone() }).await.expect("read") {
+        Reply::VaultPending { have: 1, need: 2, .. } => {}
+        other => panic!("answered before final or a release: {other:?}"),
+    }
+    match b.execute(Command::ReleaseEffects).await.expect("release") {
+        Reply::Released { count: 1 } => {}
+        other => panic!("unexpected: {other:?}"),
+    }
     assert_eq!(read_text(d, &sid).await, text);
     let card = vault_view(d).await.grants.into_iter().find(|g| g.grant_id == gid).expect("card");
     assert!(card.mine && card.answers >= card.need && card.bad_answers.is_empty(), "{card:?}");
