@@ -142,7 +142,8 @@ impl State {
     /// compacted away, or the thread ended anyway), then write the working
     /// copy through to `prefs.toml`.
     pub(crate) fn persist_forgotten_threads(&mut self) {
-        let lives = self.thread_lives();
+        // dropping a mark waits for a final window (effect gate E-R)
+        let lives = self.thread_lives_with(self.compaction_windows().1);
         let now = now_secs();
         let chat_pos = &self.chat_pos;
         self.forgotten_threads.retain(|name, mark| {
