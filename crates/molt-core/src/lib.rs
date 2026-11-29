@@ -174,7 +174,7 @@ impl Surface {
     /// diagnosis (it is not "unknown", it is not optional), anything the
     /// vocabulary does not name is refused.
     fn check_feature_key(key: &str) -> Result<(), String> {
-        if key == crate::chain::CHAIN_LOCK_FEATURE || key == crate::chain::BLOCK_V2_FEATURE {
+        if key == crate::chain::CHAIN_LOCK_FEATURE || key == crate::chain::BLOCK_V2_FEATURE || key == crate::chain::RANK_FEATURE {
             return Ok(());
         }
         match Surface::parse(key) {
@@ -1779,8 +1779,14 @@ pub const STORAGE_VERSION_LOCK: u32 = 4;
 /// The manifest version a workspace is RAISED to when its chain on disk
 /// enables [`chain::BLOCK_V2_FEATURE`]: an older binary cannot verify the
 /// blocks above the activation, so it refuses the workspace at the manifest
-/// gate instead. The highest version this build opens.
+/// gate instead.
 pub const STORAGE_VERSION_BLOCK_V2: u32 = 5;
+
+/// The manifest version a workspace is RAISED to when its chain on disk
+/// enables [`chain::RANK_FEATURE`]: an older binary would compare competing
+/// blocks by identity alone and split from the newer seats. The highest
+/// version this build opens.
+pub const STORAGE_VERSION_RANK: u32 = 6;
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +
@@ -3932,6 +3938,54 @@ pub struct EngineStateDump {
     /// arrived yet: the card must arrive withdrawn after a restart too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_withdrawals: Vec<(u64, MemberId, u64)>,
+    /// `(card, change)` of each `Restored` block that sealed here above
+    /// the last cut, oldest first: a fork that displaces one reopens that
+    /// card after a restart too (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed_restores: Vec<(u64, ChainChange)>,
+    /// `(seat, anchor)` of each restore whose re-key merged here, oldest
+    /// first: the evidence a returned restore re-seals on (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed_anchors: Vec<(MemberId, String)>,
+    /// `(seat, re-keys owed, anchors, tainted)` of each seat whose applied
+    /// restores still owe a re-key here (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_owed: Vec<(MemberId, u32, Vec<String>, bool)>,
+    /// What each seat's last merged re-key changed here, once the ratchet
+    /// that merged it is on disk, so a contest that rewinds it can undo it
+    /// (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_steps: Vec<DumpedMergeStep>,
+}
+
+/// What one merged re-key changed in a seat's recovery state
+/// ([`EngineStateDump::merge_steps`]); its inverse undoes exactly that.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DumpedMergeStep {
+    /// The seat.
+    pub member: MemberId,
+    /// It cleared the `restore_unfinished` flag.
+    #[serde(default)]
+    pub flag_cleared: bool,
+    /// It cleared the provisional mark.
+    #[serde(default)]
+    pub provisional_cleared: bool,
+    /// It settled one owed re-key; `Some(anchors, tainted)` when it was the
+    /// last, with what that settle cleared.
+    #[serde(default)]
+    pub settled: Option<Option<(Vec<String>, bool)>>,
+    /// The anchor it proved.
+    #[serde(default)]
+    pub proven: Option<String>,
+    /// It minted the anchorless re-key-ahead token.
+    #[serde(default)]
+    pub minted_ahead: bool,
+    /// The anchors of the re-key-ahead tokens it minted.
+    #[serde(default)]
+    pub minted_for: Vec<String>,
+    /// The anchors of the blocks that consumed a token it minted.
+    #[serde(default)]
+    pub consumed_by: Vec<String>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot
@@ -9413,6 +9467,10 @@ pub struct ChainSync {
     /// Why `block-v2` cannot be enabled now ("" = it can, or it is on).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub block_v2_wait: String,
+    /// The first height the rank at one height applies at (0 = not
+    /// active: off, or enabled with no cut above the enabling block yet).
+    #[serde(default)]
+    pub rank_since: u64,
     /// The seats an open cut still waits for, and why if known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut_wait: Vec<CutWait>,

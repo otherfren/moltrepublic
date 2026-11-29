@@ -456,7 +456,7 @@ impl State {
             // in its own view a seat is always "active": it stays a subject
             let alive = !strict
                 && *member != me
-                && self.restore_gate(member) == Some(super::membership::SEAT_STILL_ACTIVE);
+                && self.restore_gate_for(*id, change, member) == Some(super::membership::SEAT_STILL_ACTIVE);
             if !open || alive {
                 continue;
             }
@@ -535,11 +535,7 @@ impl State {
             return Some(LOCK_NEEDS_FEWER.to_string());
         }
         // item 7: a restore in flight may welcome a device without the mode
-        let restoring = self.chain.proposal_changes.iter().any(|(id, c)| {
-            matches!(c, ChainChange::Membership { op: MembershipOp::Restored, .. })
-                && self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed && !p.withdrawn)
-        });
-        if restoring && !self.lock_seam(&self.lock_seams.ignore_open_restore) {
+        if self.restore_open() && !self.lock_seam(&self.lock_seams.ignore_open_restore) {
             return Some(LOCK_RESTORE_PENDING.to_string());
         }
         #[cfg(test)]
@@ -548,14 +544,13 @@ impl State {
         }
         let me = self.member();
         let cap = molt_core::chain::CHAIN_LOCK_CAP;
-        let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
         let Some(head) = self.chain.head.as_ref() else {
             return Some(LOCK_NOT_EVERYWHERE.to_string());
         };
-        head.identities.iter().filter(|i| i.member != me).find_map(|i| match known.and_then(|k| k.get(&i.member)) {
+        head.identities.iter().filter(|i| i.member != me).find_map(|i| match self.seat_announced(&i.member, cap) {
             None => Some(format!("{} has not announced", i.member)),
-            Some(c) if !c.iter().any(|c| c == cap) => Some(format!("{} runs a build without the lock", i.member)),
-            Some(_) => None,
+            Some(false) => Some(format!("{} runs a build without the lock", i.member)),
+            Some(true) => None,
         })
     }
 
@@ -1013,7 +1008,8 @@ impl State {
                 if let Err(why) = self.restore_consent_at(change, height) {
                     return Some(why.to_string());
                 }
-                if let Some(why) = self.restore_gate(member) {
+                // C.10: a card displaced before the lock may return under it
+                if let Some(why) = self.restore_gate_for(id, change, member) {
                     return Some(why.to_string());
                 }
             }

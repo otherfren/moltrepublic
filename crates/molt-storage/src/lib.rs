@@ -1756,8 +1756,11 @@ impl OpenedWorkspace {
         if blob.is_some() {
             self.bump_pruned_version()?;
         }
-        if block_v2 || chain_runs_block_v2(blob, chain) {
+        if block_v2 {
             self.bump_block_v2_version()?;
+        }
+        if let Some(wall) = chain_wall(blob, chain) {
+            self.raise_version(wall)?;
         }
         self.write_chain(blob, chain)
     }
@@ -1766,11 +1769,16 @@ impl OpenedWorkspace {
     /// before a chain that enables the v2 identity reaches the disk.
     /// Idempotent.
     pub fn bump_block_v2_version(&mut self) -> Result<(), StorageError> {
-        if self.manifest.version >= molt_core::STORAGE_VERSION_BLOCK_V2 {
+        self.raise_version(molt_core::STORAGE_VERSION_BLOCK_V2)
+    }
+
+    /// Raise the manifest to `version` once; idempotent.
+    pub fn raise_version(&mut self, version: u32) -> Result<(), StorageError> {
+        if self.manifest.version >= version {
             return Ok(());
         }
         let mut raised = self.manifest.clone();
-        raised.version = molt_core::STORAGE_VERSION_BLOCK_V2;
+        raised.version = version;
         write_manifest(&self.dir, &raised)?;
         self.manifest = raised;
         Ok(())
@@ -1797,8 +1805,8 @@ impl OpenedWorkspace {
         chain: &[molt_core::ChainBlock],
     ) -> Result<(), StorageError> {
         // an older binary must never open a chain it cannot verify
-        if self.manifest.version < molt_core::STORAGE_VERSION_BLOCK_V2 && chain_runs_block_v2(blob, chain) {
-            return Err(StorageError::Corrupt("a block-v2 chain under an older manifest".to_string()));
+        if chain_wall(blob, chain).is_some_and(|v| self.manifest.version < v) {
+            return Err(StorageError::Corrupt("a chain under an older manifest".to_string()));
         }
         let plaintext = match blob {
             // WP4b: a pruned holder persists the checkpoint blob next to
@@ -2647,7 +2655,27 @@ pub(crate) fn decode_chain_state(
 /// The chain enables [`molt_core::chain::BLOCK_V2_FEATURE`]: in the
 /// genesis, a checkpoint's state or a `set_features` block.
 pub(crate) fn chain_runs_block_v2(checkpoint: Option<&molt_core::CheckpointState>, blocks: &[molt_core::ChainBlock]) -> bool {
-    let key = molt_core::chain::BLOCK_V2_FEATURE;
+    chain_enables(checkpoint, blocks, molt_core::chain::BLOCK_V2_FEATURE)
+}
+
+/// The chain enables [`molt_core::chain::RANK_FEATURE`], found like
+/// [`chain_runs_block_v2`].
+pub(crate) fn chain_runs_rank(checkpoint: Option<&molt_core::CheckpointState>, blocks: &[molt_core::ChainBlock]) -> bool {
+    chain_enables(checkpoint, blocks, molt_core::chain::RANK_FEATURE)
+}
+
+/// The manifest version `chain` on disk needs, at least.
+pub(crate) fn chain_wall(checkpoint: Option<&molt_core::CheckpointState>, blocks: &[molt_core::ChainBlock]) -> Option<u32> {
+    if chain_runs_rank(checkpoint, blocks) {
+        Some(molt_core::STORAGE_VERSION_RANK)
+    } else if chain_runs_block_v2(checkpoint, blocks) {
+        Some(molt_core::STORAGE_VERSION_BLOCK_V2)
+    } else {
+        None
+    }
+}
+
+fn chain_enables(checkpoint: Option<&molt_core::CheckpointState>, blocks: &[molt_core::ChainBlock], key: &str) -> bool {
     let sets = |payload: &serde_json::Value| {
         payload.get("op").and_then(serde_json::Value::as_str) == Some("set_features")
             && payload
@@ -2982,7 +3010,7 @@ pub fn create_workspace(
 /// accident, and the typed [`StorageError::Sealed`] routes every frontend
 /// to the decrypt flow).
 fn openable_gate(manifest: &WorkspaceManifest) -> Result<(), StorageError> {
-    if manifest.version > molt_core::STORAGE_VERSION_BLOCK_V2 {
+    if manifest.version > molt_core::STORAGE_VERSION_RANK {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     // both sealed shapes route to the decrypt flow: S6 (unseal) and the S7
@@ -4763,10 +4791,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                         }
                         // the same order for the v2 identity's wall
-                        if ws.manifest.version < molt_core::STORAGE_VERSION_BLOCK_V2
-                            && chain_runs_block_v2(blob.as_ref(), &blocks)
-                        {
-                            if let Err(e) = ws.bump_block_v2_version() {
+                        if let Some(wall) = chain_wall(blob.as_ref(), &blocks) {
+                            if let Err(e) = ws.raise_version(wall) {
                                 fail(&failed_flag, "manifest version bump", &e);
                                 ok = false;
                             }
@@ -6388,7 +6414,7 @@ mod tests {
         let mut m = read_manifest(&dir).expect("manifest");
         // one past everything this build understands (S6 raised the ceiling
         // to STORAGE_VERSION_SEALED)
-        m.version = molt_core::STORAGE_VERSION_BLOCK_V2 + 1;
+        m.version = molt_core::STORAGE_VERSION_RANK + 1;
         {
             let text = toml::to_string_pretty(&m).expect("render");
             fs::write(dir.join("manifest.toml"), text).expect("write");
@@ -6424,6 +6450,38 @@ mod tests {
         assert!(handle.persist_chain_blocking(None, vec![block(1, "memory quests"), block(2, key)]), "durable");
         handle.close(None);
         assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_BLOCK_V2);
+        open_workspace(&dir).expect("this build opens it");
+    }
+
+    /// The rank's wall: a chain that enables it raises the manifest past
+    /// what a build without the rank opens.
+    #[test]
+    fn a_chain_enabling_the_rank_raises_the_manifest() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let ws = create_workspace(tmp.path(), &seed, &founded(44)).expect("create");
+        let dir = ws.dir().to_path_buf();
+        let handle = start_writer(ws);
+        let block = |h: u64, value: &str| molt_core::ChainBlock {
+            height: h,
+            prev: String::new(),
+            change: molt_core::ChainChange::Applied {
+                proposal_id: h,
+                surface: molt_core::Surface::Organization,
+                payload: serde_json::json!({ "op": "set_features", "value": value }),
+            },
+            sigs: Vec::new(),
+        };
+        let v2 = molt_core::chain::BLOCK_V2_FEATURE;
+        assert!(handle.persist_chain_blocking(None, vec![block(1, v2)]), "durable");
+        assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_BLOCK_V2);
+        let rank = molt_core::chain::RANK_FEATURE;
+        assert!(handle.persist_chain_blocking(None, vec![block(1, v2), block(2, rank)]), "durable");
+        handle.close(None);
+        const {
+            assert!(molt_core::STORAGE_VERSION_RANK > molt_core::STORAGE_VERSION_BLOCK_V2);
+        }
+        assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_RANK);
         open_workspace(&dir).expect("this build opens it");
     }
 

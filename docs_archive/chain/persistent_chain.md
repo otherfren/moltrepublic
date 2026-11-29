@@ -357,11 +357,58 @@ returns to the vote like an applied card: the card it sealed reopens with
 the block's change, consent included (a consent binds neither height nor
 `prev`; a v2 one is re-judged at the new height), and the seat's stance
 re-signs. The coordinator's MLS re-key already ran and is not repeated.
+`seat still active` does not hold it (C.10): a seat that sealed this
+exact card (`sealed_restores`, persisted until a cut) and recorded its
+re-key merging for that anchor hears the restored device; only a fork
+holds it. The seat itself passes only holding the restored anchor's key.
 Known gap: if the reopened card then fails - declined, withdrawn, or its
 v2 consent's window passed - the new device stays in the MLS group while
 the chain keeps the old transport anchor, and nothing signals "re-key
 merged, block gone" today. Planned: a status flag for that case and an
 eviction re-key once the card is dead.
+
+### 7.4 The rank at one height (v0.1.5)
+
+From the activation height H two valid blocks at one height compare by
+class first, then by the lower identity as before
+(`docs/rejoin_completion_plan.md` §C.4c, `chain/rank.rs`):
+
+| class | block |
+|---|---|
+| 0 | a cut (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) with a valid signature of every roster seat |
+| 1 | a `Restored` membership block |
+| 2 | anything else, `BranchChosen` included (the chosen guard applies within the class) |
+
+- Activation: the feature key `height-rank`, enabled by a `set_features`
+  vote that is put up and signed only when every seat announced
+  `molt-height-rank-v1`, `block-v2` is on and no cut is open. H is the
+  height after the first cut above the enabling block, so H lies on the
+  prefix both contenders share. Below H the rule is byte-for-byte today's.
+- Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
+  anchor cut (kept and our branch served; the sender stays marked as
+  diverged), `try_reorg` at the fork height. A seat pruned at the
+  contested cut cannot see whether H lies at or below its anchor; it
+  keeps its anchor either way (R2), and the seats holding the other block
+  decide from the prefix.
+- First-cut residual: the race at the first cut above the enabling block
+  is decided by today's rule, so a 5f split stays possible there (marked).
+- A displaced card or restore returns to the vote and re-seals above.
+- Status: `chain_sync.rank_since` = H (0 = not active).
+- Downgrade wall: a chain that enables the key raises the manifest to
+  `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused,
+  the enabling vote waits while a restore card is open, and a sealed restore
+  welcomes its device only if it runs the rank. Every seat that applies a
+  `Restored` block forgets the old device's gate capabilities ("has not
+  announced" until the new one declares); the coordinator keeps the
+  welcomed device's gate capabilities.
+- Residual R1: a seat ignores a restored seat's declarations until the
+  re-key merged there (`restore_unfinished`, persisted), so the old
+  device is not heard; a seat whose re-key never merges stays unheard.
+- Residual R2: a new device's declaration taken before this seat applied
+  the block is forgotten with the old one; the seat is asked again at once
+  (`seats_without_caps`), within the ask backoff, not the 6 h repeat.
+- Open (owner decision): whether new foundings ratify the key in the
+  charter; today they enable it by the vote.
 
 ## 8. Threshold and recovery fall out of the chain
 

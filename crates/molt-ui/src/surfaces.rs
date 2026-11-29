@@ -433,18 +433,23 @@ pub(crate) fn seat_rows(
         .collect()
 }
 
-/// The seat `block_v2_wait` names, and why in the active language.
-fn block_v2_waiting(lang: i32, wait: &str) -> Option<(String, String)> {
-    let (seat, why) = if let Some(seat) = wait.strip_suffix(" has not announced") {
-        (seat, if lang == 1 { "hat sich noch nicht gemeldet" } else { "has not announced" })
-    } else if let Some(seat) = wait.strip_suffix(" runs an older build") {
-        (seat, if lang == 1 { "läuft mit einer älteren Version" } else { "runs an older build" })
-    } else if wait.is_empty() {
-        return None;
-    } else {
-        ("?", wait)
-    };
-    Some((seat.to_string(), format!("{seat} {why}")))
+/// The seat `block_v2_wait` names (none for an open restore), and why in
+/// the active language.
+fn block_v2_waiting(lang: i32, wait: &str) -> Option<(Option<String>, String)> {
+    let de = lang == 1;
+    if let Some(seat) = wait.strip_suffix(" has not announced") {
+        let why = if de { "hat sich noch nicht gemeldet" } else { "has not announced" };
+        return Some((Some(seat.to_string()), format!("{seat} {why}")));
+    }
+    if let Some(seat) = wait.strip_suffix(" runs an older build") {
+        let why = if de { "läuft mit einer älteren Version" } else { "runs an older build" };
+        return Some((Some(seat.to_string()), format!("{seat} {why}")));
+    }
+    match wait {
+        "" => None,
+        "a restore is open" if de => Some((None, "eine Wiederherstellung ist offen".to_string())),
+        other => Some((None, other.to_string())),
+    }
 }
 
 /// "Who decides" in the republic's own rule ("" = unknown).
@@ -473,7 +478,12 @@ pub(crate) fn block_format_row(lang: i32, governed: bool, on: bool, since: u64, 
     }
     match block_v2_waiting(lang, wait) {
         Some((seat, why)) => {
-            let text = if de { format!("v1 - wartet auf {seat}") } else { format!("v1 - waiting for {seat}") };
+            let text = match (seat, de) {
+                (Some(seat), true) => format!("v1 - wartet auf {seat}"),
+                (Some(seat), false) => format!("v1 - waiting for {seat}"),
+                (None, true) => "v1 - wartet".to_string(),
+                (None, false) => "v1 - waiting".to_string(),
+            };
             (2, text, why)
         }
         None => (3, if de { "v1 - bereit zum Wechsel" } else { "v1 - ready to switch" }.to_string(), String::new()),
@@ -486,7 +496,7 @@ pub(crate) fn builds_note(lang: i32, mixed: bool, since: u64, wait: &str) -> Str
     if !mixed || since > 0 {
         return String::new();
     }
-    let Some((seat, _)) = block_v2_waiting(lang, wait) else { return String::new() };
+    let Some((Some(seat), _)) = block_v2_waiting(lang, wait) else { return String::new() };
     let lex = Lexicon::of(lang);
     if lang == 1 {
         format!("{} - {seat} hält Blockformat v2 auf", lex.os_builds_mixed)

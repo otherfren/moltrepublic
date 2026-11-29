@@ -879,7 +879,10 @@ impl State {
         // an attestation variant of the same decisions still relinks
         let chosen = self.chain.blocks.iter().any(|b| b.height >= f && matches!(b.change, ChainChange::BranchChosen { .. }))
             && !suffix.iter().all(|c| ours_at(self, c.height).map_or(true, |o| o.change == c.change));
-        if mine <= theirs || chosen {
+        // §C.4c: from H the class decides first, the chosen guard within a class
+        let ranked = self.rank_decides(f, &ours_f, &suffix[0]);
+        let chosen = chosen && ranked.is_none();
+        if ranked.map_or(mine <= theirs || chosen, std::cmp::Ordering::is_lt) {
             // ours wins at the fork (R1): the peer re-bases, not this node
             self.note_fork(from, f, if chosen { "chosen" } else { "kept" }, &mine, &theirs, ids);
             self.chain.fork_candidates.clear();
@@ -1134,13 +1137,11 @@ impl State {
         let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = &displaced.change else {
             return;
         };
-        // the card this change sealed; else (a restart forgot it) only a
-        // closed card whose own change is gone, never one that kept its own
-        let recorded = self.chain.sealed_restores.iter().rposition(|(_, c)| *c == displaced.change);
-        let card = match recorded {
-            Some(i) => self.chain.sealed_restores.remove(i).map(|(id, _)| id),
-            None => self
-                .proposals
+        // the card this change sealed, kept as the proof it re-keyed; else
+        // only a closed card whose own change is gone, never one that kept its own
+        let recorded = self.chain.sealed_restores.iter().rev().find(|(_, c)| *c == displaced.change).map(|(id, _)| *id);
+        let card = recorded.or_else(|| {
+            self.proposals
                 .iter()
                 .filter(|(id, p)| {
                     p.state == ProposalState::Applied
@@ -1149,13 +1150,16 @@ impl State {
                         && p.payload.get("member").and_then(serde_json::Value::as_str) == Some(member.as_str())
                 })
                 .map(|(id, _)| *id)
-                .max(),
-        };
+                .max()
+        });
         let Some(id) = card else {
             // the card comes back with the re-serve of the open governance
             tracing::info!(%member, height = displaced.height, "restore=displaced card=unknown");
             return;
         };
+        if recorded.is_none() {
+            self.chain.sealed_restores.push_back((id, displaced.change.clone()));
+        }
         let me = self.member();
         self.chain.proposal_changes.insert(id, displaced.change.clone());
         if let Some(p) = self.proposals.get_mut(&id) {
@@ -1167,6 +1171,7 @@ impl State {
             }
         }
         tracing::info!(%member, id, height = displaced.height, "restore=displaced");
+        self.snapshot_to_disk();
     }
 
     fn return_displaced_card(&mut self, proposal_id: u64, displaced: &ChainBlock) {
@@ -1233,6 +1238,18 @@ impl State {
             }
             return;
         }
+        // §C.4c: from H the class decides before the identity (Less = ours)
+        let anchor_holds = shared_prev && self.anchor_cut_holds(&block);
+        let ranked = self
+            .rank_decides(block.height, existing, &block)
+            .or(anchor_holds.then_some(std::cmp::Ordering::Less));
+        if anchor_holds && !is_tip {
+            // the anchor never moves (R2); below H the sender keeps its
+            // block, so the split stays marked either way
+            self.note_divergence(from, block.height, &block);
+            self.serve_branch_to(from, block.height);
+            return;
+        }
         if !shared_prev || !is_tip {
             if self.left_that_branch(from, seq, block.height) {
                 tracing::debug!(%from, height = block.height, "fork=stale_block");
@@ -1244,18 +1261,22 @@ impl State {
             self.try_reorg(from);
             return;
         }
-        if is_tip && incoming > current && signed {
+        let (wins, loses) = match ranked {
+            Some(o) => (o.is_gt(), o.is_lt()),
+            None => (incoming < current, incoming > current),
+        };
+        if is_tip && loses && signed {
             // ours keeps the tip: the sender swaps onto it and needs the
             // standing votes it dropped while its block stood
             self.resend_standing_approvals();
             return;
         }
-        if is_tip && incoming < current && !signed {
+        if is_tip && wins && !signed {
             let hash = self.note_refused(from, &block, "threshold");
             tracing::warn!(height = block.height, %hash, %from, rule = "threshold", "tie-break contender without a valid threshold - dropped");
             return;
         }
-        if is_tip && incoming < current && !existing_chosen {
+        if is_tip && wins && (ranked.is_some() || !existing_chosen) {
             let ids = (existing_id, applied_id(&block));
             self.note_fork(from, block.height, "tip_swapped", &current, &incoming, ids);
             // the incoming block wins the tip; swap it in and re-verify
@@ -1424,6 +1445,7 @@ impl State {
             block_v2: self.block_v2_from().is_some(),
             block_v2_since,
             block_v2_wait,
+            rank_since: self.rank_from().unwrap_or(0),
             ahead_peer,
             ahead_height,
             lock_active,

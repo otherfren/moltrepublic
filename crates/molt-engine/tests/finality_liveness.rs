@@ -10,24 +10,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{found_seats, read_session, wiki_docs};
+use common::{final_height, found_seats, head, read_session, wiki_docs};
 use molt_core::{Command, ProposalState, Reply};
 use molt_engine::WalletHandle;
 use nostr_relay_builder::MockRelay;
-
-async fn final_height(w: &WalletHandle) -> u64 {
-    match w.execute(Command::Status).await.expect("status") {
-        Reply::Status(s) => s.chain_sync.final_height,
-        other => panic!("unexpected: {other:?}"),
-    }
-}
-
-async fn head(w: &WalletHandle) -> u64 {
-    let Reply::Chain { blocks, .. } = w.execute(Command::ReadChain).await.expect("read chain") else {
-        panic!("read_chain answers Reply::Chain");
-    };
-    blocks.iter().map(|b| b.height).max().unwrap_or(0)
-}
 
 /// Found three seats and seal one block on all of them; its height.
 async fn three_seats_and_a_block(root: &std::path::Path, url: &str) -> (Vec<WalletHandle>, u64) {

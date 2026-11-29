@@ -587,12 +587,46 @@ impl State {
         if active {
             return Some(SEAT_STILL_ACTIVE);
         }
+        self.restore_unsettled(member)
+    }
+
+    fn restore_unsettled(&self, member: &str) -> Option<&'static str> {
         // the restored seat's own entry clears only once it is back
-        let unsettled = if left { self.unsettled_besides_left(member) } else { self.chain_unsettled_besides(Some(member)) };
-        if unsettled {
-            return Some(CHAIN_DIVERGED);
+        let unsettled = if self.seat_left_by_choice(member) {
+            self.unsettled_besides_left(member)
+        } else {
+            self.chain_unsettled_besides(Some(member))
+        };
+        unsettled.then_some(CHAIN_DIVERGED)
+    }
+
+    /// C.10: [`Self::restore_gate`] for card `id`. A restore whose block
+    /// sealed here, was displaced, and whose re-key merged here: the seat
+    /// heard is the device it restores, so only a fork holds it.
+    pub(crate) fn restore_gate_for(&self, id: u64, change: &ChainChange, member: &str) -> Option<&'static str> {
+        match self.restore_gate(member) {
+            Some(SEAT_STILL_ACTIVE)
+                if self.chain.sealed_restores.iter().any(|(i, c)| *i == id && c == change)
+                    && self.rekey_merged_for(member, change) =>
+            {
+                self.restore_unsettled(member)
+            }
+            why => why,
         }
-        None
+    }
+
+    /// The re-key of `change` merged here; for this seat's own restore,
+    /// this device holds the restored anchor's key.
+    fn rekey_merged_for(&self, member: &str, change: &ChainChange) -> bool {
+        let ChainChange::Membership { nostr_pk, .. } = change else {
+            return false;
+        };
+        let anchor = nostr_pk.clone().unwrap_or_default();
+        if member == self.member() {
+            let own = self.nostr.as_ref().and_then(|n| molt_net::nostr_pk_for_sk(&n.sk).ok());
+            return !anchor.is_empty() && own.as_deref() == Some(anchor.as_str());
+        }
+        self.rekeyed_for(member, &anchor)
     }
 
     /// B3, the sealer's hook: hold a `Restored` card while
@@ -607,7 +641,7 @@ impl State {
             self.chain.seal_held.insert(id);
             return true;
         }
-        let Some(why) = self.restore_gate(member) else {
+        let Some(why) = self.restore_gate_for(id, change, member) else {
             self.recovery.held_seals.remove(&id);
             if settle && self.restore_settling(id) {
                 self.chain.seal_held.insert(id);
@@ -853,22 +887,23 @@ impl State {
         if self.proposals.get(&id).is_some_and(|p| p.decliners.contains(&me)) {
             return;
         }
-        let change = self.chain.proposal_changes.get(&id).cloned();
-        match change.map(|c| self.restore_consent_at(&c, self.next_chain_height())) {
-            Some(Ok(ConsentKind::V2 { .. })) => {}
+        let Some(change) = self.chain.proposal_changes.get(&id).cloned() else {
+            return;
+        };
+        match self.restore_consent_at(&change, self.next_chain_height()) {
+            Ok(ConsentKind::V2 { .. }) => {}
             // binds neither relays nor position (§7e): the human card
-            Some(Ok(ConsentKind::V1)) => {
+            Ok(ConsentKind::V1) => {
                 tracing::info!(%id, %member, consent = "v1", "restore left to the human vote");
                 return;
             }
-            Some(Err(why)) => {
+            Err(why) => {
                 tracing::warn!(%id, %member, reason = why, "restore consent refused - not auto-signing");
                 return;
             }
-            None => return,
         }
         // B3: never co-sign the restore of a live seat or on a fork
-        if let Some(why) = self.restore_gate(&member) {
+        if let Some(why) = self.restore_gate_for(id, &change, &member) {
             if self.recovery.held_approvals.insert(id) {
                 tracing::warn!(%id, %member, reason = why, "restore_held");
             }

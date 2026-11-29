@@ -282,6 +282,23 @@ out is to restore the stranded seat by link from a seat on the other chain.
 | design review | before any code: the feature key's name; a `BranchChosen` with m signatures against a cut with n at the same height when every chooser also signed the cut (§C.4b says cut over chosen); the relink of a displaced card above the cut |
 | tests | red first: every arrival order of a cut and a lower-identity card at one height ends on the cut; a seat never crosses its anchor cut; a displaced card returns to the vote and re-seals above the cut; the ignored `a_cut_and_a_card_at_one_height_end_on_one_chain` turns green; the rank applies from H and not below; no wire layout changes |
 
+Checked against the code before building (route 3 adds `Restored` as
+class 1, design §4.4):
+
+| item | as built |
+|---|---|
+| key, capability, wall | `height-rank`, `molt-height-rank-v1` (mirror declaration and recover request), manifest `STORAGE_VERSION_RANK = 6` |
+| H | the height after the first cut whose height lies above the enabling block, on the prefix below the contested height. Both contenders share that prefix, so both sides compute the same H |
+| a holder pruned at the contested cut | cannot see below its anchor, so cannot tell H = anchor + 1 from H <= anchor. It never leaves its anchor (R2) and keeps the cut either way; the seats that hold the card decide, from the prefix. Its anchor case (the blob enables the key) keeps the divergence mark and also serves our branch, so a split below H stays visible |
+| first-cut residual | with H = c + 1 the race at the first cut above the enabling block runs under today's rule: a 5f split stays possible there, marked. Review proposal H = e + 1: open, the owner decides |
+| class 0 | a cut kind (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) whose valid signers against the head roster number the roster size; a `Restored` never moves an identity key, so the head roster is the prefix roster |
+| `BranchChosen` | the class decides first; within one class today's rule, the chosen guard included. So a cut and a `Restored` both outrank a chosen block (the literal "anything else = 2"; branch choice is dark) |
+| sites | `tie_break` at the tip; `tie_break` below the tip at the anchor cut; `try_reorg` at the fork. Not sites: the catch-up and fork buffers (one slot per height, no decision), the catch-up serve, evidence adopt (extends only), the anchor bootstrap |
+| new foundings | open, the owner decides: ratify the key in the charter (needs the joiners' capabilities in the ritual; an older joiner refuses an unknown key) or keep the vote. Today a founding enables it by the vote |
+| status | `chain_sync.rank_since` = H (0 = not active) |
+| residuals | R1: a restored seat's declarations count only once its re-key merged on this seat (`restore_unfinished`), so the old device is not heard. R2: a new device's declaration taken before this seat applied the block is forgotten; the seat is asked again at once |
+| an older build | before the vote: the gate (every seat announced the capability; the vote waits while a restore card is open; a sealed restore welcomes its device only if it runs every gate the chain runs (lock, block-v2, rank), and every seat forgets the old device's gate capabilities until the new one declares (the coordinator keeps the welcomed device's gate capabilities)). After it: refuses the workspace (manifest 6); a rejoiner without the capability is refused. A seat on an older build that slipped past would keep today's rule from H: the split of the mixed-version row |
+
 **C.5 The reopen tail** (gap 10). The probe needs a bound tied to the sender being heard (§13 v0.1.4 list). The same doc names the simpler step: the ack sheet carries the sender's own log end. A receiver below it asks the existing gap want, with no listing protocol and no exemption. Decided 2026-11-27 (Q5): the sheet field; the probe stays off.
 
 Tests:
@@ -294,6 +311,7 @@ Tests:
 - Pause rule (Q6): seats that approved an open choice seal nothing else until it seals or fails, so a stale-card race cannot void it.
 - The exit (decided 2026-11-28): an approver withdraws its own approval, on command, no clock; its pause ends. The signature it already sent cannot be recalled, so the card may still seal; once the withdrawer seals something else the card is `stale` and a new card is needed. No decline vote and no expiry in this release.
 - Field run: copies of a split republic chose a branch, rejoined by link, one head, a vote seals.
+- Open before it goes live: with the rank active, `tie_break` can pop a `BranchChosen` for a better class while `apply_branch_choice` re-applies the choice with no rank check (a possible ping-pong). Rank the re-apply or exempt the choice.
 
 **C.7 A restore nobody can use** (gap 21). Options for the user (Q10):
 
@@ -315,19 +333,60 @@ Tests:
 **C.10 A displaced restore is proposed again (Q11 and Q12, decided
 2026-11-28).** The re-key into the group keeps running before the
 `Restored` block is final. When a fork displaces that block:
-- the displaced `Restored` returns as an open card by the standing rule
-  for displaced cards (`return_displaced_card`), and the device is named
-  in `status` as waiting for it (C.3's flag);
-- the survivors' standing approvals apply, and the restored device, which
-  is in the group, signs its consent again at the new height;
+- the displaced `Restored` returns as an open card
+  (`return_displaced_restore`) with the block's change, consent included;
+  a consent binds neither height nor `prev`, a v2 one is re-judged at the
+  new height, so the device signs nothing again;
+- the survivors' standing approvals apply;
 - the sealer seals it like any m-1-plus-consent restore; no new link.
-Tests, red first, in the field's shape: a `Restored` block and an
-ordinary card at one height, the card takes the tip; the restore is then
-proposed again, consented and sealed within the usual bounds, the device
-is anchored again, and a cut can seal afterwards. Whatever kept the
-field's restore from being re-sealed (the consent's re-sign, a
-`restore_gate` refusal, a card that did not return) is found on the way
-and pinned by a red test.
+Cause of the field case (found 2026-11-28): `restore_gate` held the
+returned card with `seat still active`, counting the frames of the very
+device the restore had put in the group. Built: a seat that sealed this
+exact card (`sealed_restores`: id and change, persisted, pruned at a cut
+to the cards still open) and whose re-key merged here is held only by
+`chain diverged`; the same gate runs under Strict Order Mode. The re-key
+counts only as positive evidence, never the flag's absence. A merge does
+not say which restore it re-keyed, so each seat keeps the re-keys its
+applied restores still owe (a re-seal of the same anchor owes no second
+one), their anchors since the last settle, and a taint: a re-key token
+consumed by a block, or a flag from a store older than this record,
+taints the seat. A merge proves `(seat, anchor)` only when it settles the
+last owed re-key, with a single anchor, untainted; settling clears both. A
+displaced restore never re-keyed keeps the seat owed, so held while
+heard, until the seat's own restore or a workspace reset. All of it is
+persisted. A seat judging its own
+restore passes only holding the restored anchor's key. A restart
+re-registers the open card's change from that record.
+A re-key that merged and then lost the MLS contest is rewound with it:
+the group state names the seats whose taken re-key a rewind rolled back
+(`take_rewound`, committer and bystander alike; one not taken yet just
+leaves the re-keyed list), handled before the same drain's merges, and
+the engine undoes exactly what that merge changed: the proof withdrawn,
+the re-key owed again with its anchor, the flag raised, its token
+withdrawn, and a block that consumed that token owed its re-key; what
+happened since stays. The seat is held while heard until the re-issued
+re-key merges. A merge reaches the disk only behind the ratchet that
+merged it (one ordered writer): until that ratchet is queued, the dump
+writes the seat with every such merge inverted (a list per seat; the
+inverse steps commute), so a hard kill reopens unproven and the
+re-delivered commit proves it again or loses its contest. A merge while
+an open card of the seat names an anchor not owed here taints the seat:
+that re-key may be the card's. Open: C.3's status flag for a card that
+then fails. Residuals:
+- a later restore's re-key that merges before its block, on a survivor
+  that never registered that card, still settles an older owed restore;
+  closed properly only by binding the KeyPackage into the change (a
+  layout bump, a later version).
+- a crash between the ratchet write and the engine snapshot loses the
+  proof; it errs toward holding, and on the coordinator the returned
+  restore then seals only once the device goes quiet.
+- the loopback mesh persist paths (`net/delivery.rs` debounced persist,
+  `net/mod.rs` close) do not call `ratchet_queued()`: test transport only. Pinned: `tests/displaced_restore.rs` (the device online,
+offline, the coordinator restarted; `restore_unfinished` clear and a cut
+sealing afterwards), the unit tests in `chain/membership_tests.rs`, and
+`a_returned_restore_passes_the_lock_while_its_device_is_heard`. The
+tests run without the `height-rank` key: with it a `Restored` outranks
+the card at one height.
 
 **C.8 The evidence exchange (decided 2026-11-27, after field feedback).**
 Seats exchange the evidence of a second branch themselves, without a
@@ -540,7 +599,7 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 |---|---|---|---|---|
 | 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1 built and reviewed (merge after fixes), fix round done, not merged |
 | 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; open with the owner: the activation height, the charter of new foundings |
-| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), fix round open, not merged; cause found: the restore gate holds the returned card while the restored device is heard |
+| 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | built and reviewed (merge after fixes), seventh fix round done (F3 closed on C.1, the merge behind its ratchet), not merged; cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | not started |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | not started |
 | 6 | field run on a copy of a real republic | - | 1-5 | not started |
