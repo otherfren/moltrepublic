@@ -387,6 +387,10 @@ impl State {
     /// Send a catch-up request outside the dedup of [`Self::request_catchup`]
     /// (the retry and the beacon), with dense samples when asked.
     fn send_chain_request(&mut self, from: u64, dense: bool) {
+        // N3: a muted outbox would only pile beacons up for later
+        if self.seat_restored_elsewhere() {
+            return;
+        }
         let known = if dense { self.dense_known_heads() } else { self.known_heads() };
         // only the open asks from its top sample; one lower still covers it
         let top = known.first().map(|k| k.height);
@@ -565,6 +569,9 @@ impl State {
     /// A head report asking from two past its top sample: no peer answers
     /// it with a report; a peer ahead still serves what it lacks.
     fn send_head_statement(&mut self) {
+        if self.seat_restored_elsewhere() {
+            return;
+        }
         let known = self.known_heads();
         let Some(top) = known.first().map(|k| k.height) else { return };
         let me = self.member();

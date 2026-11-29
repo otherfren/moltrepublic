@@ -199,11 +199,14 @@ impl State {
         let Some(g) = self.group_net.as_ref() else {
             return;
         };
+        let muted = self.seat_restored_elsewhere();
         let reach = molt_net::group_runtime::OutboxReach {
             silent: self.silent_peers(),
             locked_out: self.cannot_reach_group(),
+            muted,
         };
         g.handle.set_reach(reach);
+        g.trickle.set_paused(muted);
     }
 
     /// A merged re-key commit re-admitted `member` as a new incarnation

@@ -2496,6 +2496,14 @@ pub struct TransportState {
     /// The purse address `WalletCreated` went out for (effect gate E-W2).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wallet_announced: String,
+    /// N3: this device's transport key, once the chain showed it as the
+    /// seat's anchor at a final height (a cut may prune that evidence).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub anchor_final: String,
+    /// N3: stopped for a restore sealed at this height; a displacement
+    /// lifts the stop only once this height is final. 0 = none.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub stop_held_at: u64,
     /// Per peer: when its compaction hold last moved
     /// (`docs_archive/chain/log_compaction.md` F4b). Written only by the
     /// compaction round.
@@ -9244,6 +9252,10 @@ pub struct StatusView {
     /// gone, it neither reads nor publishes. A rejoin with a link clears it.
     #[serde(default)]
     pub evicted: bool,
+    /// A sealed restore anchors this seat on another device: this one
+    /// signs and publishes nothing until a fork displaces that restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored_elsewhere: bool,
     /// This seat is behind the group's key: its own frames go unacked while
     /// live group frames stay unreadable past one resend round.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -10058,6 +10070,9 @@ pub enum MoltError {
     /// reaches the group.
     #[error("seat evicted - rejoin with a link")]
     SeatEvicted,
+    /// N3: the chain anchors this seat on another device; this one waits.
+    #[error("seat restored on another device")]
+    SeatRestoredElsewhere,
 }
 
 #[cfg(test)]

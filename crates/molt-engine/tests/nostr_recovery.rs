@@ -1633,6 +1633,56 @@ async fn a_seat_restored_while_its_old_node_runs_is_told_and_goes_quiet() {
     );
 }
 
+/// **N3: the old device learns its seat's restore from the chain alone**
+/// (the re-key reached no one): it says `seat-restored-elsewhere`, refuses
+/// what would publish, and nothing of it reaches the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_device_that_learns_its_restore_from_the_chain_alone_goes_quiet() {
+    let count = Count445::default();
+    let (_relay, url) = counting_relay(&count).await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, v, petra_phrase) = found_three(tmp.path(), &url).await;
+    a.__park_rekey_publish(true);
+    let height = chain_len(&a).await;
+    let link = mint_for_petra(&a).await;
+    let c = engine(&tmp.path().join("rejoiner"));
+    adopt_relay(&c, &url).await;
+    c.execute(Command::RecoverStart { link, phrase: petra_phrase, relays: Vec::new() })
+        .await
+        .expect("recover start");
+    let s = wait_for_secs(&b, "the old device to stop", 150, |s| s.notice == "seat-restored-elsewhere").await;
+    assert_ne!(s.net_health, molt_core::NetHealth::Down { reason: "seat evicted".to_string() });
+    assert!(chain_len(&b).await > height, "the restore came by the chain");
+    let st = status_of(&b).await;
+    assert!(st.restored_elsewhere && !st.evicted, "derived, not the final eviction");
+    assert!(!status_of(&v).await.restored_elsewhere, "a bystander does not stop");
+
+    drop(c);
+    for w in [&a, &v] {
+        w.execute(Command::CloseWorkspace).await.expect("close");
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let before = count.0.load(std::sync::atomic::Ordering::SeqCst);
+    let chat = || Command::Chat { body: "from the old device".to_string(), quote: None, channel: molt_core::ChannelRef::Group };
+    assert!(matches!(b.execute(chat()).await, Err(molt_core::MoltError::SeatRestoredElsewhere)));
+    b.__beacon_now();
+    // past the first resend round (10 s)
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(count.0.load(std::sync::atomic::Ordering::SeqCst), before, "the stopped device published nothing");
+
+    // a close and reopen derives the stop again and stays quiet
+    let id = read_session(&b).await.active_workspace;
+    b.execute(Command::ClearNotice).await.expect("clear");
+    b.execute(Command::CloseWorkspace).await.expect("close");
+    b.execute(Command::OpenWorkspace { id }).await.expect("reopen");
+    wait_for(&b, "the reopened device to name the stop", |s| s.notice == "seat-restored-elsewhere").await;
+    assert!(status_of(&b).await.restored_elsewhere, "still stopped after the reopen");
+    assert!(matches!(b.execute(chat()).await, Err(molt_core::MoltError::SeatRestoredElsewhere)));
+    b.__beacon_now();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(count.0.load(std::sync::atomic::Ordering::SeqCst), before, "the reopened device published nothing");
+}
+
 /// **B3: a link-less request - what an older build's self-heal sends - is
 /// refused with `rejoin needs a link` and answered**, never proposed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

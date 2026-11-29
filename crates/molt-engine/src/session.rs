@@ -1535,6 +1535,8 @@ impl State {
         if self.delivery.evicted {
             tracing::warn!(reopen = true, "seat_evicted");
             self.session.notice = "seat-evicted".to_string();
+        } else {
+            self.note_seat_restored_at_open();
         }
         // B2: the chat is materialized — load (and, first time, seed) the
         // seat's read cursors
@@ -1745,6 +1747,8 @@ impl State {
             &transport_state.relays,
             transport_state.rotation_seed.as_deref(),
         );
+        self.delivery.anchor_final.clone_from(&transport_state.anchor_final);
+        self.delivery.stop_held_at = transport_state.stop_held_at;
         // a crash may have separated an Approved frame from its Applied frame;
         // re-decide thresholds that were already met (legacy path only)
         self.recover_pending_applies();

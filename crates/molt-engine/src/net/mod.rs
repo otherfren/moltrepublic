@@ -48,6 +48,7 @@ pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
 mod owed_welcome;
 pub(crate) mod recovery;
 mod seat_report;
+mod seat_stop;
 pub(crate) use seat_report::SeatReports;
 pub(crate) mod vault_base;
 pub(crate) mod vault_payload;
@@ -1096,10 +1097,11 @@ impl State {
         let (health_tx, health) = watch::channel(molt_net::group_runtime::GroupHealth::default());
         let file_channel = channel.clone();
         let file_store = store.clone();
+        let muted = self.seat_restored_elsewhere();
         let handle = molt_net::group_runtime::spawn_group(
             channel,
             molt_net::supervisor::MlsChannel::from_shared(mls_arc.clone()),
-            molt_net::group_runtime::GroupNetConfig::new(owner, others).joined_at(self.group_joined_at()),
+            molt_net::group_runtime::GroupNetConfig::new(owner, others).joined_at(self.group_joined_at()).muted(muted),
             feed,
             store,
             // `generation: None`: the generation gate requires `self.net` to be
@@ -1119,6 +1121,7 @@ impl State {
                 self.session.settings.mirror_daily_bytes,
             ),
         );
+        trickle.set_paused(muted);
         // a (re)started seat speaks once: peers holding a tail for it
         // re-offer only to a seat they hear (delivery guarantee §4.4)
         let sheet = self.delivery.accepted.iter().map(|(m, w)| (m.clone(), w.for_sheet())).collect();
@@ -1256,3 +1259,5 @@ mod recovery_tests;
 mod restore_reset_tests;
 #[cfg(test)]
 mod seat_report_tests;
+#[cfg(test)]
+mod seat_restored_tests;

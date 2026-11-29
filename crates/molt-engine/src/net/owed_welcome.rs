@@ -305,7 +305,8 @@ impl State {
             return;
         }
         self.drop_superseded_welcomes();
-        if self.recovery.owed_wait_since.is_some() {
+        // N3: held, not dropped - a displaced restore sends them again
+        if self.recovery.owed_wait_since.is_some() || self.seat_restored_elsewhere() {
             return;
         }
         let owed: Vec<PendingRekeyWelcome> =
@@ -373,7 +374,7 @@ impl State {
     ) -> Option<tokio::task::JoinHandle<()>> {
         let group_relays = self.dialable_group_relays();
         let welcome_relays = self.welcome_relays(&d.link_relays);
-        if group_relays.is_empty() {
+        if group_relays.is_empty() || self.seat_restored_elsewhere() {
             return None;
         }
         let dialer = self.dialer_for().ok()?;

@@ -1050,6 +1050,12 @@ pub(crate) struct DeliveryState {
     /// B2: a merged commit removed this seat's own leaf. Derived again at
     /// open from the stored (inactive) group; reset with the workspace.
     pub(crate) evicted: bool,
+    /// N3: the last derived [`State::seat_restored_elsewhere`], for its edges only.
+    pub(crate) restored_elsewhere: bool,
+    /// N3: this device's key once the chain showed it final (persisted).
+    pub(crate) anchor_final: String,
+    /// N3: the height whose finality lifts a displaced stop (persisted).
+    pub(crate) stop_held_at: u64,
     /// B3: the self-heal signature was reported this session.
     pub(crate) locked_out_noted: bool,
     /// The runtime last reported `mls_behind` (gap 12); mirrored into status.
@@ -1839,6 +1845,8 @@ pub(crate) struct State {
     /// "this IS one but its transport secret did not load" are different
     /// faults and must not share a refusal.
     pub(crate) nostr: Option<NostrTransport>,
+    /// The public half of `nostr.sk`, cached beside the secret it came from.
+    pub(crate) device_pk: std::sync::Mutex<Option<(zeroize::Zeroizing<Vec<u8>>, String)>>,
     /// The vault test seams the handle reaches (never a `Command`).
     pub(crate) vault_seams: std::sync::Arc<net::vault_payload::VaultSeams>,
     /// The purse run's test seams (never a `Command`).
@@ -2191,6 +2199,7 @@ impl State {
             vault_rx: vault::receipts::ReceiptRuntime::default(),
             transport_kind: None,
             nostr: None,
+            device_pk: std::sync::Mutex::new(None),
             vault_seams: std::sync::Arc::default(),
             wallet_seams: std::sync::Arc::default(),
             seat_active: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
@@ -2398,8 +2407,10 @@ impl State {
 
     /// Dispatch one command to its module.
     fn handle(&mut self, cmd: Command) -> Result<Reply, MoltError> {
-        if self.delivery.evicted && needs_the_group(&cmd) {
-            return Err(MoltError::SeatEvicted);
+        if needs_the_group(&cmd) || chain::branch::stopped_when_abandoned(&cmd) {
+            if let Some(e) = self.seat_stop_error() {
+                return Err(e);
+            }
         }
         if self.branch_abandoned() && chain::branch::stopped_when_abandoned(&cmd) {
             return Err(MoltError::Branch(chain::branch::ABANDONED.to_string()));

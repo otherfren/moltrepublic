@@ -978,6 +978,9 @@ impl State {
         self.forgotten_threads.clear();
         self.delivery.last_mesh_out = 0;
         self.delivery.evicted = false;
+        self.delivery.restored_elsewhere = false;
+        self.delivery.anchor_final.clear();
+        self.delivery.stop_held_at = 0;
         self.delivery.locked_out_noted = false;
         self.recovery.held_approvals.clear();
         self.recovery.held_seals.clear();

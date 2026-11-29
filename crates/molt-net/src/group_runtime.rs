@@ -234,6 +234,9 @@ pub struct OutboxReach {
     pub silent: std::collections::BTreeSet<MemberId>,
     /// This seat concluded it is locked out of the group.
     pub locked_out: bool,
+    /// The chain anchors this seat on another device: nothing goes out,
+    /// not even a first offer, an ack, a control frame or a gap answer.
+    pub muted: bool,
 }
 
 /// Resend rounds allowed per hour.
@@ -262,6 +265,8 @@ pub struct GroupNetConfig {
     /// Unix seconds this device joined the group by a restore's Welcome;
     /// 0 = not restored.
     pub joined_at: u64,
+    /// Start muted ([`OutboxReach::muted`]), before the engine's first verdict.
+    pub muted: bool,
 }
 
 impl GroupNetConfig {
@@ -277,6 +282,7 @@ impl GroupNetConfig {
             resend_after,
             resend_cap,
             joined_at: 0,
+            muted: false,
         }
     }
 
@@ -284,6 +290,13 @@ impl GroupNetConfig {
     #[must_use]
     pub fn joined_at(mut self, joined_at: u64) -> Self {
         self.joined_at = joined_at;
+        self
+    }
+
+    /// The same, starting muted.
+    #[must_use]
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
         self
     }
 
@@ -385,7 +398,9 @@ impl GroupHandle {
     /// withdrawn channel publishes nothing. The caller has stopped
     /// recording, and nothing in the final pass calls back into it.
     pub async fn close(mut self) {
-        self.drain.store(true, std::sync::atomic::Ordering::SeqCst);
+        // a muted seat closes without its final pass
+        let drain = !self.reach.borrow().muted;
+        self.drain.store(drain, std::sync::atomic::Ordering::SeqCst);
         let _ = self.stop.send(true);
         self.join().await;
     }
@@ -414,6 +429,9 @@ impl GroupHandle {
     /// Queue a targeted resend of `seqs` for `to` (delivery guarantee
     /// §10); `false` = dropped, the queue is full - the asker asks again.
     pub fn answer_gap(&self, to: MemberId, seqs: Vec<u64>, range: Option<(u64, u64)>) -> bool {
+        if self.muted() {
+            return false;
+        }
         GAP_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if !seqs.is_empty() {
             GAP_NAMED_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -438,7 +456,14 @@ impl GroupHandle {
     /// sheet is full state, so dropping an unsent one in favour of a newer one
     /// loses nothing.
     pub fn publish_ack(&self, ack: crate::group_ack::GroupAck) {
-        let _ = self.acks.send(Some(ack));
+        if !self.muted() {
+            let _ = self.acks.send(Some(ack));
+        }
+    }
+
+    /// The last verdict muted this seat: every publish is dropped.
+    fn muted(&self) -> bool {
+        self.reach.borrow().muted
     }
 
     /// Queue one poke for publication (best-effort, non-blocking).
@@ -454,6 +479,10 @@ impl GroupHandle {
     /// non-blocking, like a poke); `false` = dropped, the queue is full or
     /// closed.
     pub fn publish_control(&self, frame: Vec<u8>) -> bool {
+        if self.muted() {
+            tracing::debug!("muted - control frame dropped");
+            return false;
+        }
         let queued = self.controls.try_send(frame).is_ok();
         if !queued {
             tracing::debug!("the control queue is full or closed - frame dropped");
@@ -650,7 +679,7 @@ where
         stop_rx.clone(),
     ));
     let (busy_tx, busy) = watch::channel(false);
-    let (reach, reach_rx) = watch::channel(OutboxReach::default());
+    let (reach, reach_rx) = watch::channel(OutboxReach { muted: cfg.muted, ..OutboxReach::default() });
     let outbox = tokio::spawn(outbox_loop(
         channel.clone(),
         mls.clone(),
@@ -1819,6 +1848,18 @@ where
         if outbox_held(&cfg.member) {
             return stop.wait_for(|s| *s).await.is_ok() || *stop.borrow();
         }
+        if reach.borrow().muted {
+            tracing::debug!(me = %cfg.member, "outbox=muted");
+            tokio::select! {
+                r = reach.wait_for(|r| !r.muted) => {
+                    if r.is_err() {
+                        return false;
+                    }
+                }
+                _ = stop.changed() => return true,
+            }
+            continue;
+        }
         match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut stop).await {
             PassOutcome::Stopped => return !mls.evicted(),
             PassOutcome::Held => stall.disarm(),
@@ -1917,6 +1958,9 @@ where
             continue;
         }
         let reach_now = reach.borrow_and_update().clone();
+        if reach_now.muted {
+            continue;
+        }
         let open = stall.granted < OPEN_ROUNDS;
         // decide and rewind as ONE state step (M7): the floor may have moved
         // during a sleep of up to ten minutes — rewinding to a stale
@@ -5389,7 +5433,7 @@ mod tests {
             chan(&url),
             MlsChannel::new(walter),
             GroupNetConfig::fast("walter".into(), vec!["petra".into(), "zoe".into()]).with_resend(first, cap),
-            log,
+            log.clone(),
             store,
             NullSink,
             wake_w_rx,
@@ -5409,14 +5453,14 @@ mod tests {
             wake_p_rx,
             health_p,
         );
-        Trio { walter: walter_handle, petra: petra_handle, sink, _keep: (relay, wake_w, wake_p) }
+        Trio { walter: walter_handle, petra: petra_handle, sink, _keep: (relay, wake_w, wake_p, log) }
     }
 
     struct Trio {
         walter: GroupHandle,
         petra: GroupHandle,
         sink: Sink,
-        _keep: (nostr_relay_builder::MockRelay, watch::Sender<u64>, watch::Sender<u64>),
+        _keep: (nostr_relay_builder::MockRelay, watch::Sender<u64>, watch::Sender<u64>, crate::MemLog),
     }
 
     fn count(sink: &Sink) -> usize {
@@ -5424,7 +5468,7 @@ mod tests {
     }
 
     fn silent(names: &[&str]) -> OutboxReach {
-        OutboxReach { silent: names.iter().map(|n| (*n).to_string()).collect(), locked_out: false }
+        OutboxReach { silent: names.iter().map(|n| (*n).to_string()).collect(), ..OutboxReach::default() }
     }
 
     /// A round rewinds to the lowest floor it may reach: zoe (silent) pins
@@ -5725,13 +5769,43 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_locked_out_seat_re_offers_nothing() {
         let Trio { walter, petra, sink, _keep } = trio(Duration::from_millis(50), Duration::from_millis(200)).await;
-        walter.set_reach(OutboxReach { silent: Default::default(), locked_out: true });
+        walter.set_reach(OutboxReach { locked_out: true, ..OutboxReach::default() });
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(count(&sink), 2, "only the first pass went out");
         walter.set_reach(OutboxReach::default());
         let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
         while count(&sink) < 4 {
             assert!(tokio::time::Instant::now() < deadline, "the lifted lock-out did not resume the re-offer");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        walter.shutdown().await;
+        petra.shutdown().await;
+    }
+
+    /// N3: a muted seat publishes nothing - no first offer of a new event,
+    /// no re-offer, no control frame, no gap answer - and resumes unmuted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_muted_seat_publishes_nothing_until_unmuted() {
+        let Trio { walter, petra, sink, _keep } = trio(Duration::from_millis(50), Duration::from_millis(200)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while count(&sink) < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "the first pass never arrived");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        walter.set_reach(OutboxReach { muted: true, ..OutboxReach::default() });
+        // a round already granted may still land
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let before = count(&sink);
+        _keep.3.push(walter_event(3));
+        let _ = _keep.1.send(3);
+        assert!(!walter.publish_control(b"x".to_vec()), "a control frame is dropped");
+        assert!(!walter.answer_gap("petra".into(), vec![1], None), "a gap answer is dropped");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(count(&sink), before, "nothing went out while muted");
+        walter.set_reach(OutboxReach::default());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while count(&sink) <= before {
+            assert!(tokio::time::Instant::now() < deadline, "unmuting did not resume the outbox");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         walter.shutdown().await;

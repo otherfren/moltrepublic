@@ -355,6 +355,8 @@ fn an_evicted_or_locked_out_seat_says_so() {
         ("de", "seat-evicted", "Sitz anderswo wiederhergestellt - mit Link neu beitreten."),
         ("en", "seat-locked-out", "Locked out of the group - rejoin with a link."),
         ("de", "seat-locked-out", "Aus der Gruppe ausgesperrt - mit Link neu beitreten."),
+        ("en", "seat-restored-elsewhere", "Seat restored on another device - this one is read-only."),
+        ("de", "seat-restored-elsewhere", "Sitz auf anderem Gerät wiederhergestellt - dieses ist schreibgeschützt."),
     ] {
         let ui = AppWindow::new().expect("headless window");
         apply_strings(&ui, i32::from(lang == "de"));

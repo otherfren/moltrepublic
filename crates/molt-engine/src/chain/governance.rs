@@ -275,6 +275,9 @@ impl State {
         if self.branch_abandoned() {
             return Some(super::branch_run::ABANDONED.to_string());
         }
+        if let Some(e) = self.seat_stop_error() {
+            return Some(e.to_string());
+        }
         // G: a chain that runs the lock is beyond this build: no signature
         if self.lock_chain_unsupported() {
             return Some(crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string());
@@ -371,7 +374,7 @@ impl State {
     /// WP2: sign every standing approval at the current head+1, once per
     /// (card, height) - a signed one stands. Held relay decisions wait for
     /// [`Self::sign_held_approvals`]; inside a block batch nothing signs.
-    pub(super) fn resign_standing_approvals(&mut self) {
+    pub(crate) fn resign_standing_approvals(&mut self) {
         if self.chain.head.is_none() || self.chain.resign_hold > 0 {
             return;
         }
@@ -712,7 +715,7 @@ impl State {
             return;
         };
         // a chain that runs the lock is extended by the lock only
-        if self.lock_chain_unsupported() || self.branch_abandoned() {
+        if self.lock_chain_unsupported() || self.branch_abandoned() || self.seat_stopped() {
             return;
         }
         // already committed?
@@ -1057,7 +1060,7 @@ impl State {
     /// receive side's cross-epoch retry — held until the commit merges — but
     /// this sender-side ordering keeps the BLOCK's delivery independent of
     /// that bounded buffer.) The recovery E2E with a live survivor pins this.
-    pub(super) fn adopt_committed_block(&mut self, block: ChainBlock, proposal_id: u64) {
+    pub(crate) fn adopt_committed_block(&mut self, block: ChainBlock, proposal_id: u64) {
         if !self.append_committed_block(block.clone()) {
             return;
         }
@@ -1067,6 +1070,8 @@ impl State {
         // The re-base waits for the `Committed` below (B6 D2): approvals
         // for the next height that outran their block were dropped.
         self.settle_block(&block);
+        // a seal of this seat's own restore stops it before anything goes out
+        self.note_seat_restored_elsewhere();
         let durable = self.persist_chain_now();
         // clean up the proposal we just committed — a Membership block carries
         // no proposal id for after_block_applied to key on, so drop it here
@@ -1200,6 +1205,7 @@ impl State {
     pub(super) fn after_block_applied(&mut self, block: &ChainBlock) {
         self.settle_block(block);
         self.rebase_pending_approvals();
+        self.note_seat_restored_elsewhere();
     }
 
     /// [`Self::after_block_applied`] without the re-base: the block's own
@@ -1306,7 +1312,7 @@ impl State {
                     && self.recovery.pending.get(member).cloned().is_some_and(|p| self.restore_unwelcomed(member, &p));
                 if unwelcomed {
                     self.recovery.pending.remove(member);
-                } else if self.coordinates_restore(member, &block.change) {
+                } else if self.coordinates_restore(member, &block.change) && !self.seat_stopped() {
                     // the completed checklist, BEFORE the re-key consumes the
                     // pending entry: the live per-approval frames stop at the
                     // seal (`push_recover_progress` reports only while the
@@ -1367,6 +1373,7 @@ impl State {
                             self.set_vault_base(Some(base));
                         }
                         self.set_checkpoint_blob(Some(blob));
+                        self.latch_pruned_anchor(anchor_height);
                         self.chain.blocks.retain(|b| b.height >= anchor_height);
                         // only a returned (open) card's record outlives a cut
                         let open: Vec<u64> = self

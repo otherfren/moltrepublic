@@ -494,6 +494,15 @@ pub(crate) fn recover_interrupted_copy(lang: i32, seat: &str) -> String {
     }
 }
 
+/// N3: the chain anchors this seat on another device.
+pub(crate) fn seat_restored_elsewhere(lang: i32) -> &'static str {
+    if lang == 1 {
+        "Sitz auf anderem Gerät wiederhergestellt - dieses ist schreibgeschützt."
+    } else {
+        "Seat restored on another device - this one is read-only."
+    }
+}
+
 /// A refused restore (`recover-refused:<seat>:<reason>`) for the link
 /// dialog's error slot.
 pub(crate) fn recover_refused_copy(lang: i32, rest: &str) -> String {
