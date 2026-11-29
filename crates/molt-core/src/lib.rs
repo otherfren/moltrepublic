@@ -4755,7 +4755,6 @@ impl EffectsWait {
     }
 }
 
-// boxed: `Reply::Status` stays within the variant size lint
 fn nothing_waits(v: &[EffectWaiting]) -> bool {
     v.is_empty()
 }
@@ -9261,6 +9260,7 @@ pub struct StatusView {
     pub open_proposals_max: usize,
     /// This seat's effects waiting for their block to be final, derived
     /// from the applied blocks above `chain_sync.final_height`.
+    // boxed: `Reply::Status` stays within the variant size lint
     #[serde(default, skip_serializing_if = "nothing_waits")]
     pub effects_waiting: Box<Vec<EffectWaiting>>,
 }

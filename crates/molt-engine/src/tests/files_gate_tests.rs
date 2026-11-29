@@ -487,6 +487,57 @@ fn a_release_never_drops_an_orphan_job() {
     assert!(walter.files.mirror.jobs.contains_key(&S.to_string()));
 }
 
+fn session_changes(rx: &mut tokio::sync::broadcast::Receiver<molt_core::Event>) -> usize {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|e| matches!(e, molt_core::Event::SessionChanged { .. }))
+        .count()
+}
+
+/// F passes on a head report alone: the 1 s tick tells the frontends,
+/// once, so the line and its button do not go stale.
+#[test]
+fn a_head_report_that_raises_f_refreshes_the_frontends_once() {
+    let (mut walter, mut b) = walter_at_two();
+    walter.files.share_paths.insert(S, std::path::PathBuf::from("/nonexistent/a.bin"));
+    walter.receive_block_from("petra", b.commit(files(30, "delete", "walter"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 10, 3);
+    walter.effects_tick();
+    let mut rx = walter.subscribe_events();
+    walter.effects_tick();
+    assert_eq!(session_changes(&mut rx), 0, "nothing changed: no event");
+    report(&mut walter, &b, "dora", 10, 3);
+    assert_eq!(walter.final_height(), 3);
+    session_changes(&mut rx);
+    walter.effects_tick();
+    assert_eq!(session_changes(&mut rx), 1, "F passed: one refresh");
+    walter.effects_tick();
+    assert_eq!(session_changes(&mut rx), 0);
+}
+
+/// A stale button still gets an answer: a release with nothing to fire
+/// refreshes the frontends.
+#[test]
+fn a_release_with_nothing_to_fire_still_refreshes() {
+    let (mut walter, _) = walter_at_two();
+    let mut rx = walter.subscribe_events();
+    assert_eq!(released(&mut walter), 0);
+    assert_eq!(session_changes(&mut rx), 1);
+}
+
+/// A delete final at F is the beat's, even before the beat ran: neither
+/// listed nor released, the pieces stay for the beat.
+#[test]
+fn a_final_mirror_drop_is_neither_listed_nor_released() {
+    let (mut walter, mut b) = walter_mirroring();
+    walter.receive_block_from("petra", b.commit(files(40, "delete", "petra"), &["petra", "walter"]));
+    report(&mut walter, &b, "petra", 11, 4);
+    report(&mut walter, &b, "dora", 11, 4);
+    assert_eq!(walter.final_height(), 4);
+    assert!(waiting(&mut walter).is_empty());
+    assert_eq!(released(&mut walter), 0);
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "left to the beat");
+}
+
 /// A release on an abandoned branch is refused and fires nothing.
 #[test]
 fn a_release_on_an_abandoned_branch_fires_no_file_effect() {

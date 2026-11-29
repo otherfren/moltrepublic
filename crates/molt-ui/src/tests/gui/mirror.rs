@@ -100,6 +100,31 @@ fn an_unchanged_surfaces_push_keeps_every_model_instance() {
     );
 }
 
+/// G6: the waiting line and its button follow the bundle both ways: an
+/// empty line clears what a previous push showed.
+#[test]
+fn the_effects_line_clears_when_nothing_waits() {
+    i_slint_backend_testing::init_no_event_loop();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = founded(&rt, tmp.path());
+    let ui = AppWindow::new().expect("headless window");
+    let chat_ui: Arc<Mutex<ChatUiState>> = Arc::new(Mutex::new(ChatUiState::default()));
+    let mut b = rt.block_on(gather_surfaces(&w, &chat_ui)).expect("surfaces").1;
+    assert_eq!(b.org_stats.effects_line, "", "nothing waits on a fresh republic");
+    b.org_stats.effects_line = "1 effect waits for d".to_string();
+    b.org_stats.effects_releasable = true;
+    apply_surfaces(&ui, &b);
+    assert_eq!(ui.get_org_effects_line(), "1 effect waits for d");
+    assert!(ui.get_org_effects_releasable());
+    b.org_stats.effects_line = String::new();
+    b.org_stats.effects_releasable = false;
+    apply_surfaces(&ui, &b);
+    assert_eq!(ui.get_org_effects_line(), "", "the line clears");
+    assert!(!ui.get_org_effects_releasable(), "the button goes");
+}
+
 /// A new chat line lands IN the existing log model: same instance, one
 /// row more. The alternative (a fresh model) is what made one message
 /// cost the whole pane.

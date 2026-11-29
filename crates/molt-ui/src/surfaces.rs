@@ -286,6 +286,12 @@ pub(crate) struct OrgStats {
     pub(crate) effects_line: String,
 }
 
+/// Whether a release would fire anything: a retention is never released,
+/// and an evicted seat or an abandoned branch refuses it.
+pub(crate) fn effects_releasable(waiting: &[molt_core::EffectWaiting], refused: bool) -> bool {
+    !refused && waiting.iter().any(|e| e.effect != molt_core::GatedEffect::Retention)
+}
+
 /// The effect gate's waiting line: `3 effects wait for b, c`; "" for none.
 pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String]) -> String {
     if count == 0 {
@@ -1266,8 +1272,7 @@ pub(crate) async fn gather_surfaces(
                 relay_refusals: s.relay_refusals,
                 effects: s.effects_waiting.len(),
                 effects_wait: s.chain_sync.final_wait.clone(),
-                // a retention is never released
-                effects_releasable: s.effects_waiting.iter().any(|e| e.effect != molt_core::GatedEffect::Retention),
+                effects_releasable: effects_releasable(&s.effects_waiting, s.evicted || s.chain_sync.abandoned.is_some()),
                 effects_line: String::new(),
             },
             (s.seats, s.persistent_files, s.inbound_held, s.behind),

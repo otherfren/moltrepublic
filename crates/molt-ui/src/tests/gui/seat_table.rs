@@ -349,7 +349,7 @@ fn the_effects_line_releases_after_one_confirm() {
 
     click(&ui, &button);
     assert_eq!(
-        visible(&ui, "They run now, at this seat's risk - a fork can still undo their votes.").len(),
+        visible(&ui, "They run now, at this seat's risk - a fork cannot undo them.").len(),
         1,
         "the one-line confirm states the risk"
     );

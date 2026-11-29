@@ -22,6 +22,16 @@ impl crate::State {
         out
     }
 
+    /// F moves on a head report and the beat fires what passed it, neither
+    /// with an event: the 1 s tick tells the frontends once either changes.
+    pub(crate) fn effects_tick(&mut self) {
+        let seen = (self.final_height(), self.effects_waiting().len());
+        if seen != self.effects_seen {
+            self.effects_seen = seen;
+            self.emit_session(crate::SessionScope::Full);
+        }
+    }
+
     /// The waiting line: how many, and the seats `F` waits for.
     pub(crate) fn effects_wait(&self) -> EffectsWait {
         let count = self.effects_waiting().len();
@@ -50,9 +60,9 @@ impl crate::State {
         let count: usize = released.iter().map(|(_, n)| n).sum();
         let by: Vec<String> = released.iter().filter(|(_, n)| *n > 0).map(|(e, n)| format!("{e}:{n}")).collect();
         tracing::info!(count, by = %by.join(","), "effects=released");
-        if count > 0 {
-            self.emit_session(crate::SessionScope::Full);
-        }
+        // a stale button gets its answer: the line redraws either way
+        self.effects_seen = (self.final_height(), self.effects_waiting().len());
+        self.emit_session(crate::SessionScope::Full);
         Ok(Reply::Released { count })
     }
 }

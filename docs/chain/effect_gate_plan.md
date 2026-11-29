@@ -96,7 +96,7 @@ Liveness cost of `max(a, c)`:
 |---|---|
 | `status.chain_sync.final_height` | F |
 | `status.chain_sync.final_wait` | the seats whose report holds F back, e.g. `["c"]` |
-| `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` (built, G6; the read-only key never sees a `purse` row) |
+| `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` (built, G6; `status` and `read_session` are seat-scope, so the read-only key never reaches them; the MCP read-scope strip also drops a `purse` row, a belt that cannot trigger today) |
 | one line (GUI Organization > Status, `read_session.effects_wait`) | `3 effects wait for c`; one effect `1 effect waits for c`; several seats `for b, c`; no seat named `3 effects wait`; nothing waiting: no line (built, G6; German via the Lexicon) |
 | the purse | no address and the stage line `Address pending - waits for all members` until E-W2 fires (built, G5); the Receive pane says the same instead of "No purse yet" (built, G6) |
 | the reader | the grant card: `answers wait for c` while the grant's block is above this seat's `F` and answers are short (built, G6) |
@@ -105,7 +105,10 @@ Liveness cost of `max(a, c)`:
 every pending effect of THIS seat now. It is a human act with this seat's
 own risk, it is logged `effects=released count=…`, and it is an MCP tool
 and a GUI button (the co-equality test requires both). Built (G6): the
-button sits beside the waiting line and asks once.
+button sits beside the waiting line and asks once; it is hidden while
+only a retention waits, on an evicted seat and on an abandoned branch.
+The frontends refresh once `F` or the waiting count changes (the 1 s
+tick), and after every release, so the line never outlives what it names.
 
 | effect | a release |
 |---|---|
@@ -118,7 +121,11 @@ button sits beside the waiting line and asks once.
 Each row fires only what `effects_waiting` lists: never a displaced
 decision, never a final one (the beat's), and each once (a forgotten path,
 a dropped job and an announced address are no longer listed). Refused on
-an abandoned branch and for an evicted seat.
+an abandoned branch and for an evicted seat. A released grant a fork later
+displaces logs `effect=released_then_displaced kind=vault_answer id=…`
+(beside the existing displaced audit). Not built for the other effects: no
+displacement hook names a forgotten path, a dropped series or an announced
+purse; the file and purse cases stay visible only as their absent block.
 
 ## 4. Effects that cannot wait
 
@@ -171,7 +178,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI (built: `effects.rs`, the release per effect in §3) | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
-| G7 | keystones (below) (built, except: G1 restored incarnation, G4, G6 line + non-vault release - see G7 below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
+| G7 | keystones (below) (built, except: G1 restored incarnation, G4 - see G7 below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |
 | docs | vault, files, wallet specs; `persistent_chain.md` finality note | `docs_archive/...` | all | 3 |
 | field run | a copy of a real republic on a local relay: one seat stopped, then started | - | all | 3 |
@@ -206,7 +213,8 @@ G7 as built (`tests/effect_gate.rs`, real engines over one relay):
 | G3 | displaced delete keeps the path; displaced persist keeps the mirrored pieces; a final delete drops them in one beat |
 | G5 | displaced purse: no address, no `WalletCreated`, also after the re-seal |
 | G6 | vault part: `final_wait` names the silent seat; `release_effects` fires once |
-| not staged | G1 restored incarnation: a cut-off seat drops the new incarnation's frames before the reset, so reset and silence look the same; G4: retention is whole days (`parse_retention_days`), no seam backdates chat; G6 line, `effects_waiting`, non-vault release: not on master |
+| not staged | G1 restored incarnation: a cut-off seat drops the new incarnation's frames before the reset, so reset and silence look the same; G4: retention is whole days (`parse_retention_days`), no seam backdates chat |
+| G6, added with G6 | `with_one_seat_silent_status_lists_the_effect_and_the_line_names_it`, `the_release_forgets_the_waiting_path_once` (d closed, a's delete above F) |
 
 G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 

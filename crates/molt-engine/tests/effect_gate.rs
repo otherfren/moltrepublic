@@ -21,7 +21,7 @@ use molt_core::vault::VaultGrantState;
 use molt_core::{ChainBlock, ChainBlockView, ChainChange, Command, Reply, Surface};
 use molt_engine::WalletHandle;
 use nostr_relay_builder::MockRelay;
-use vault_support::{approve_card, beacon_often, proposed, read_session, wait_vault};
+use vault_support::{approve_card, proposed, read_session, wait_vault};
 
 const TEXT: &str = "amber-falcon-31";
 
@@ -367,7 +367,6 @@ async fn a_displaced_grant_never_sends_a_share() {
     .await;
 
     heal(&[&c, &d]);
-    beacon_often(&[a.clone(), b.clone(), c.clone(), d.clone()]);
     let healed = Instant::now();
     assert_eq!(vault_support::read_text(&a, &sid).await, TEXT);
     eprintln!("secs={} answered_after_heal_ms={}", started.elapsed().as_secs(), healed.elapsed().as_millis());
@@ -399,7 +398,6 @@ async fn a_grant_survives_restarts_answered_exactly_once() {
     let ws_b = close(&b).await;
     reopen(&d, &ws_d).await;
     reopen(&b, &ws_b).await;
-    beacon_often(&all);
     let back = Instant::now();
     assert_eq!(vault_support::read_text(&a, &sid).await, TEXT);
     eprintln!("answered_after_restart_ms={}", back.elapsed().as_millis());
@@ -472,6 +470,63 @@ async fn files_vote(proposer: &WalletHandle, approver: &WalletHandle, payload: s
     id.0
 }
 
+/// a's share deleted by a and b while d is away: a's path forget waits for
+/// d alone. `(seats, share, a's workspace, the delete's height)`.
+async fn delete_with_d_away(root: &Path, url: &str) -> ([WalletHandle; 4], molt_core::MessageId, String, u64) {
+    let ([a, b, c, d], _) = four(root, url, &["memory"]).await;
+    let src = root.join("a.bin");
+    std::fs::write(&src, file_support::pattern(100)).expect("write source");
+    let (share, _) = file_support::share(&a, &b, &src).await;
+    let ws_a = read_session(&a).await.active_workspace.clone();
+    eventually("a keeps the path", 30, || async { shares_path(root, "a", &ws_a, share) }).await;
+    close(&d).await;
+    let pid = files_vote(&a, &b, serde_json::json!({ "op": "delete", "id": share.to_string() })).await;
+    let height = sealed_on(&[&a, &b, &c], pid).await.height;
+    eventually("a waits for d alone", 30, || async {
+        let s = status(&a).await.chain_sync;
+        s.final_wait == ["d"] && s.final_height < height
+    })
+    .await;
+    ([a, b, c, d], share, ws_a, height)
+}
+
+/// G6 keystone, the line: with d silent, a's status lists the waiting
+/// forget and `read_session` reads `1 effect waits for d`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_one_seat_silent_status_lists_the_effect_and_the_line_names_it() {
+    let started = Instant::now();
+    let relay = MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ([a, ..], share, _, height) = delete_with_d_away(tmp.path(), &url).await;
+    let want = molt_core::EffectWaiting { effect: molt_core::GatedEffect::FileForget, id: share.to_string(), height };
+    assert_eq!(*status(&a).await.effects_waiting, vec![want]);
+    assert_eq!(read_session(&a).await.effects_wait.line, "1 effect waits for d");
+    eprintln!("secs={}", started.elapsed().as_secs());
+}
+
+/// G6 keystone, a non-vault release end to end: the waiting forget fires
+/// once - the path goes from a's prefs - and a second release fires nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_release_forgets_the_waiting_path_once() {
+    let started = Instant::now();
+    let relay = MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ([a, ..], share, ws_a, _) = delete_with_d_away(tmp.path(), &url).await;
+    assert!(shares_path(tmp.path(), "a", &ws_a, share), "nothing forgotten before the release");
+    for want in [1, 0] {
+        match a.execute(Command::ReleaseEffects).await.expect("release") {
+            Reply::Released { count } => assert_eq!(count, want),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    eventually("the path is forgotten", 10, || async { !shares_path(tmp.path(), "a", &ws_a, share) }).await;
+    assert!(status(&a).await.effects_waiting.is_empty());
+    assert!(read_session(&a).await.effects_wait.is_none(), "the line is gone");
+    eprintln!("secs={}", started.elapsed().as_secs());
+}
+
 /// G3 keystone: a delete of a's share seals on a and b while c and d do
 /// not hear them; b goes away, a rival displaces the delete on a: a keeps
 /// the share's path. Healed, the delete re-seals, turns final, and a
@@ -502,7 +557,6 @@ async fn a_displaced_delete_never_forgets_the_path() {
 
     heal(&[&c, &d]);
     reopen(&b, &ws_b).await;
-    beacon_often(&[a.clone(), b.clone(), c.clone(), d.clone()]);
     eventually("the delete re-seals and turns final: the path goes", 90, || async {
         !shares_path(tmp.path(), "a", &ws_a, share)
     })
@@ -695,7 +749,6 @@ async fn a_displaced_purse_never_announces_its_address() {
     }
 
     heal(&all);
-    beacon_often(&[a.clone(), b.clone(), c.clone(), d.clone()]);
     for w in [&a, &b] {
         wait_wallet(w, "the purse final", |v| v.phase == WalletPhase::Ready && !v.address_pending && !v.address.is_empty()).await;
     }

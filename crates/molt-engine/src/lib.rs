@@ -1740,6 +1740,8 @@ pub(crate) struct State {
     /// When the last log-compaction round ran (WP4a F8: one per day). 0 =
     /// none yet this session, so the first eligible tick runs one.
     pub(crate) compacted_at: u64,
+    /// `(F, effects waiting)` the frontends last saw ([`State::effects_tick`]).
+    pub(crate) effects_seen: (u64, usize),
     /// Per sender, how many of its chat messages compaction dropped — the
     /// carry-forward that keeps synthesized legacy ids stable across a prune
     /// ([`molt_core::EngineStateDump::chat_pruned_counts`]).
@@ -2117,6 +2119,7 @@ impl State {
             chat_pruned: false,
             chat_pruned_counts: std::collections::BTreeMap::new(),
             compacted_at: 0,
+            effects_seen: (0, 0),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),
             seat_reports: net::SeatReports::default(),

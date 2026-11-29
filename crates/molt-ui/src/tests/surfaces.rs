@@ -23,6 +23,20 @@ fn the_effects_line_reads_for_no_one_and_several_seats() {
     }
 }
 
+/// G6: only a retention waiting, or a seat that would be refused, offers
+/// no release; anything else does.
+#[test]
+fn a_release_is_offered_unless_only_a_retention_waits() {
+    use molt_core::{EffectWaiting, GatedEffect as E};
+    let row = |effect| EffectWaiting { effect, id: "1".into(), height: 3 };
+    let offered = |w: &[EffectWaiting]| crate::surfaces::effects_releasable(w, false);
+    assert!(!offered(&[]));
+    assert!(!offered(&[row(E::Retention), row(E::Retention)]));
+    assert!(offered(&[row(E::Retention), row(E::FileForget)]));
+    assert!(offered(&[row(E::Purse)]));
+    assert!(!crate::surfaces::effects_releasable(&[row(E::FileForget)], true), "a refused release is not offered");
+}
+
 /// G6: a reader's committed grant whose block is not final says whom its
 /// answers wait for.
 #[test]

@@ -1159,7 +1159,7 @@ lexicon! {
     os_effect_waits: "{n} effect waits", "{n} Aktion wartet";
     os_release: "Release now", "Jetzt freigeben";
     os_release_title: "Release waiting effects?", "Wartende Aktionen freigeben?";
-    os_release_body: "They run now, at this seat's risk - a fork can still undo their votes.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung kann ihre Abstimmungen noch rückgängig machen.";
+    os_release_body: "They run now, at this seat's risk - a fork cannot undo them.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung macht sie nicht rückgängig.";
     pc_moot: "moot here - decline or withdraw", "hier gegenstandslos - ablehnen oder zurückziehen";
     pc_moot_gone: "the shared file is gone here", "die geteilte Datei ist hier weg";
     pc_moot_expired: "the share expired here", "die Freigabe ist hier abgelaufen";

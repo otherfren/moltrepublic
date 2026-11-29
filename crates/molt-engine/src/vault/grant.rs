@@ -64,6 +64,8 @@ pub(crate) struct GrantRuntime {
     last_beat: Option<u64>,
     /// Grants whose answer this incarnation refused: the beat skips them.
     refused: BTreeSet<String>,
+    /// Grants this incarnation released (OD3), for the displacement line.
+    released: BTreeSet<String>,
     /// `(grant_id, asker)` -> when last answered on request.
     asked: BTreeMap<(String, MemberId), u64>,
     /// Reader side: `grant_id` -> when this seat last asked.
@@ -335,6 +337,7 @@ impl crate::State {
                 continue;
             }
             tracing::info!(grant_id = %live.grant.grant_id, "vault_answer=released");
+            self.grants_rt().released.insert(live.grant.grant_id.clone());
             self.note_answered(live.grant.grant_id);
             released += 1;
         }
@@ -724,6 +727,9 @@ pub(crate) fn on_displaced(st: &mut crate::State, grant_id: &str) {
     // a displaced grant never answers; a re-apply starts a fresh clock
     let rt = st.grants_rt();
     rt.refused.remove(grant_id);
+    if rt.released.remove(grant_id) {
+        tracing::warn!(kind = "vault_answer", id = grant_id, "effect=released_then_displaced");
+    }
     if rt.applied.remove(grant_id).is_some() {
         st.save_answer_ops(vec![VaultAnswerOp::Unmark(grant_id.to_string())]);
     }

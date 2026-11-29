@@ -1056,6 +1056,22 @@ fn a_release_never_answers_a_displaced_grant() {
     assert!(answers_sent(&c).is_empty(), "a displaced grant was released");
 }
 
+/// A released grant that a fork then displaces is noted once (the
+/// `effect=released_then_displaced` line).
+#[test]
+fn a_released_then_displaced_grant_is_noted_once() {
+    let (b, _, _, sid) = deposited();
+    let gid = grant_id(&sid, "d", 12);
+    let mut lose = b.clone();
+    let g_block = lose.commit(applied(12, grant_op(&sid, "d", 12)), &["a", "b"]);
+    let mut c = seat("c", &b, b.blocks.clone());
+    wire(&mut c, "a", 1, WorkspaceEvent::Committed(g_block.clone()));
+    assert_eq!(released(&mut c), 1);
+    assert!(c.vault_grants.released.contains(&gid));
+    wire(&mut c, "b", 1, WorkspaceEvent::Committed(contender(&b, &g_block)));
+    assert!(!c.vault_grants.released.contains(&gid), "noted and dropped");
+}
+
 /// An evicted seat cannot release: the answer could never be sent.
 #[test]
 fn an_evicted_seat_cannot_release() {
