@@ -9,12 +9,11 @@
 > the loopback `two_instances.rs` recovery suite stays the fast twin. The
 > recovery UI shipped on both sides (§8).
 >
-> **Open ritual question (carried from `welcome_rework.md`, undecided):**
-> `cmd_recover_start` has no `guard_idle` — a second start supersedes the
-> run (generation bump drops the stale task's results, the task is
-> aborted). Whether the
-> right shape is a guard or the deliberate replace-the-run touches the
-> re-mint failover semantics; decide it there, not in passing.
+> **One restore at a time (built 2026-11-29, gap 8 of
+> `docs/rejoin_completion_plan.md`):** `cmd_recover_start` refuses with
+> `a restore is running` while this node's rejoin task runs. A run ends
+> by its seal, its failure report or a cancel; only then is a new start
+> accepted. Nothing of it is persisted, so a restart leaves no run.
 
 How a member who lost **everything but its recovery phrase** returns to a
 republic: re-authenticated, re-admitted to the encrypted group, and caught up to

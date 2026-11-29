@@ -1728,6 +1728,9 @@ impl State {
         if let Some(why) = self.ritual_busy() {
             return Err(MoltError::Recover(why.to_string()));
         }
+        if self.rejoin_running() {
+            return Err(MoltError::Recover("a restore is running".to_string()));
+        }
         let link = link.trim().to_string();
         // an actionable recovery link carries the coordinator's transport
         // handover — a bare preview link cannot reach anyone
@@ -1765,8 +1768,6 @@ impl State {
         self.invalidate_join();
         self.abandon_ritual("the founder started a recovery instead");
         self.ritual_attestations.clear();
-        // a restarted recovery supersedes the one in flight — bump the
-        // incarnation so the stale task's late result is dropped
         self.recovery.generation += 1;
         let generation = self.recovery.generation;
         let task_phrase = phrase.clone();
@@ -1842,9 +1843,6 @@ impl State {
         let Some(cmd_tx) = self.cmd_tx.upgrade() else {
             return self.cmd_net_recover_failed("engine stopped".to_string(), Some(generation));
         };
-        // a restarted recovery ends the previous incarnation's task: its
-        // generation-guarded results would be dropped anyway, and its run
-        // is withdrawn at the coordinator
         self.stop_rejoiner();
         let (quit, quit_rx) = tokio::sync::oneshot::channel();
         self.recovery.quit = Some(quit);
@@ -2112,6 +2110,7 @@ impl State {
         // the (finished) rejoin task can't touch the recovered state
         self.recovery.generation += 1;
         self.recovery.ctx = None;
+        self.end_rejoin_run();
         // recovery is NOT a full-roster live seal (unlike founding/join): only
         // the returning seat itself and the peers the re-established mesh
         // actually reached (`net_seed.1`, each an MLS-authenticated announce —
@@ -2217,6 +2216,7 @@ impl State {
         if generation != Some(self.recovery.generation) {
             return Ok(Reply::Ack);
         }
+        self.end_rejoin_run();
         tracing::warn!(error = %error, "recovery failed");
         self.session.notice = format!("recover-failed:{error}");
         self.emit_session(SessionScope::Full);
@@ -2272,6 +2272,18 @@ impl State {
         self.recovery.generation += 1;
         self.recovery.ctx = None;
         self.stop_rejoiner();
+    }
+
+    /// A rejoin of this node is in flight (gap 8: one at a time).
+    pub(crate) fn rejoin_running(&self) -> bool {
+        self.recovery.task.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// The run reported its end: the task may still send its withdrawal,
+    /// but it no longer counts as running.
+    fn end_rejoin_run(&mut self) {
+        self.recovery.quit = None;
+        self.recovery.task = None;
     }
 
     /// End the rejoiner task: it withdraws its run at the coordinator
@@ -2424,7 +2436,7 @@ impl State {
     /// Abort the running rejoin: the task stops and a late result of it is
     /// dropped by the bumped generation. Nothing was written yet.
     pub(crate) fn cmd_recover_cancel(&mut self) -> Result<Reply, MoltError> {
-        if !self.recovery.task.as_ref().is_some_and(|t| !t.is_finished()) {
+        if !self.rejoin_running() {
             return Err(MoltError::Recover("no rejoin running".to_string()));
         }
         // review R2: a sealed re-admission cannot be withdrawn

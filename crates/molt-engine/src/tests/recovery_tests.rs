@@ -652,3 +652,64 @@ fn a_cancel_after_ready_does_not_claim_a_clean_cancel() {
     st.cmd_recover_cancel().expect("cancel");
     assert_eq!(st.session.notice, format!("recover-failed:{}", crate::RECOVER_CANCELLED_MAYBE_READMITTED));
 }
+
+/// Gap 8: a second start is refused while a restore of this node runs, and
+/// accepted again once that run ended by a failure, a cancel or its seal.
+#[test]
+fn a_second_recover_start_is_refused_while_one_runs() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let phrase = molt_storage::generate_seed_phrase().expect("phrase");
+    let (chain, republic_id) = recovered_chain(&phrase);
+    let link = recover_link("bob", &republic_id);
+    let mut st = recovering_state(&tmp, "bob", &republic_id, &phrase);
+    let run = |st: &mut State| st.recovery.task = Some(tokio::spawn(std::future::pending::<()>()));
+    let start = |st: &mut State| st.cmd_recover_start(link.clone(), phrase.clone(), Vec::new());
+
+    run(&mut st);
+    let gen = st.recovery.generation;
+    let err = start(&mut st).expect_err("a second start while one runs");
+    assert_eq!(err.to_string(), "recover: a restore is running");
+    assert_eq!(st.recovery.generation, gen, "the running restore is untouched");
+    assert!(st.recovery.task.is_some() && st.recovery.ctx.is_some());
+
+    st.cmd_net_recover_failed("relay gone".to_string(), Some(gen)).expect("failed");
+    start(&mut st).expect("accepted after a real error");
+
+    run(&mut st);
+    st.cmd_recover_cancel().expect("cancel");
+    start(&mut st).expect("accepted after a cancel");
+
+    run(&mut st);
+    let gen = st.recovery.generation;
+    st.cmd_net_recover_sealed(
+        "bob".to_string(),
+        serde_json::to_string(&chain).expect("chain json"),
+        String::new(),
+        Vec::new(),
+        String::new(),
+        String::new(),
+        0,
+        false,
+        Some(gen),
+    )
+    .expect("the handler never errors");
+    assert_eq!(st.session.screen, Screen::Main, "{:?}", st.session.notice);
+    start(&mut st).expect("accepted after the seal");
+}
+
+/// Gap 8: nothing of a running restore survives a restart.
+#[test]
+fn a_restart_leaves_no_running_restore() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let phrase = molt_storage::generate_seed_phrase().expect("phrase");
+    let (_, republic_id) = recovered_chain(&phrase);
+    let mut st = recovering_state(&tmp, "bob", &republic_id, &phrase);
+    st.recovery.task = Some(tokio::spawn(std::future::pending::<()>()));
+    drop(st);
+    let st = recovering_state(&tmp, "bob", &republic_id, &phrase);
+    assert!(st.recovery.ctx.is_some(), "the restarted node accepts a start");
+}
