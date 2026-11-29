@@ -279,7 +279,7 @@ out is to restore the stranded seat by link from a seat on the other chain.
 |---|---|
 | rule | below the activation height nothing changes. From it: at one height a checkpoint cut carrying n distinct roster signatures outranks every other block, `BranchChosen` included; otherwise the lower block identity wins as today. rank = (is_cut ? 0 : 1, identity) |
 | where | `tie_break` at the tip; below the tip when the existing block is this seat's ANCHOR cut (the incoming non-cut loses, no divergence mark, serve our branch); `try_reorg` at the fork height |
-| activation | a chain-recorded height every seat computes the same way, built like `block-v2` (`docs_archive/chain/block_identity_plan.md`): a feature key set by one vote; gates: every seat announced the capability, `block-v2` active, no cut open. Existing republics: H = c + 1, c the first cut above the enabling block (every seat is on the enabling block's lineage when c seals); new foundings: with their first cut |
+| activation | a chain-recorded height every seat computes the same way, built like `block-v2` (`docs_archive/chain/block_identity_plan.md`): a feature key set by one vote; gates: every seat announced the capability, `block-v2` active, no cut open. H = e + 1, e the height of the enabling block (owner decision 2026-11-29, replacing H = c + 1); a founding that ratifies the key: H = 1 |
 | not covered | a fork BELOW the cut's height: the rejoin path |
 | mixed versions | a v0.1.3 seat that took the card first keeps it while new seats take the cut: a version-dependent split that does not exist today (today the cut-first seats strand). Who strands changes, not how many |
 | design review | before any code: the feature key's name; a `BranchChosen` with m signatures against a cut with n at the same height when every chooser also signed the cut (§C.4b says cut over chosen); the relink of a displaced card above the cut |
@@ -291,14 +291,14 @@ class 1, design §4.4):
 | item | as built |
 |---|---|
 | key, capability, wall | `height-rank`, `molt-height-rank-v1` (mirror declaration and recover request), manifest `STORAGE_VERSION_RANK = 6` |
-| H | the height after the first cut whose height lies above the enabling block, on the prefix below the contested height. Both contenders share that prefix, so both sides compute the same H |
-| a holder pruned at the contested cut | cannot see below its anchor, so cannot tell H = anchor + 1 from H <= anchor. It never leaves its anchor (R2) and keeps the cut either way; the seats that hold the card decide, from the prefix. Its anchor case (the blob enables the key) keeps the divergence mark and also serves our branch, so a split below H stays visible |
-| first-cut residual | with H = c + 1 the race at the first cut above the enabling block runs under today's rule: a 5f split stays possible there, marked. Review proposal H = e + 1: open, the owner decides |
+| H | e + 1, e the height of the enabling block. A contest at or above H shares the prefix through e, so both sides compute the same H; a contest at e itself compares by today's rule on both sides |
+| a holder pruned at the contested cut | its cut state enables the key, so H <= anchor; it reports its anchor as H (the genesis-ratified case: 1). It never leaves its anchor (R2), keeps the divergence mark and serves our branch |
+| first-cut residual | DECIDED 2026-11-29 (owner): H = e + 1, so the race at the first cut after the enabling block is ranked and 5f is closed there too. Left: a race at the enabling block's own height (a cut sealed against the enabling card) keeps today's rule |
 | class 0 | a cut kind (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) whose valid signers against the head roster number the roster size; a `Restored` never moves an identity key, so the head roster is the prefix roster |
 | `BranchChosen` | the class decides first; within one class today's rule, the chosen guard included. So a cut and a `Restored` both outrank a chosen block (the literal "anything else = 2"; branch choice is dark) |
 | sites | `tie_break` at the tip; `tie_break` below the tip at the anchor cut; `try_reorg` at the fork. Not sites: the catch-up and fork buffers (one slot per height, no decision), the catch-up serve, evidence adopt (extends only), the anchor bootstrap |
 | new foundings | open, the owner decides: ratify the key in the charter (needs the joiners' capabilities in the ritual; an older joiner refuses an unknown key) or keep the vote. Today a founding enables it by the vote |
-| status | `chain_sync.rank_since` = H (0 = not active) |
+| status | `chain_sync.rank_since` = H (0 = not enabled) |
 | residuals | R1: a restored seat's declarations count only once its re-key merged on this seat (`restore_unfinished`), so the old device is not heard. R2: a new device's declaration taken before this seat applied the block is forgotten; the seat is asked again at once |
 | an older build | before the vote: the gate (every seat announced the capability; the vote waits while a restore card is open; a sealed restore welcomes its device only if it runs every gate the chain runs (lock, block-v2, rank), and every seat forgets the old device's gate capabilities until the new one declares (the coordinator keeps the welcomed device's gate capabilities)). After it: refuses the workspace (manifest 6); a rejoiner without the capability is refused. A seat on an older build that slipped past would keep today's rule from H: the split of the mixed-version row |
 
@@ -601,7 +601,7 @@ Routes 1 and 2 and Strict Order Mode are not scheduled.
 | # | lane | source | after | state |
 |---|---|---|---|---|
 | 1 | D, the effect gate: G1 finality, then G3, G4, G5 in parallel; G2 (vault answer waits, at most 24 h) and G6 (`release_effects`) | `docs/chain/effect_gate_plan.md` | - | G1-G7 MERGED (`9201e0c0`, `3ae2ecdf`, `15d5435c`, `dd97b269`, `93d97f6f`, `fdadc8ba`, `4c2569de`); the post-review fix round open |
-| 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | MERGED (`85f72523`); open with the owner: the activation height, the charter of new foundings |
+| 2 | the rank rule at one height (cut, then `Restored`, then other, then lower identity), one chain-recorded activation | §C.4c, design §4.4 | - | MERGED (`85f72523`); activation H = e + 1 (owner decision 2026-11-29); open with the owner: the charter of new foundings |
 | 3 | C.10: the field shape pinned red, `sealed_restores` persisted | §C.10, design §4.4 | - | MERGED (`03048f3d`); cause: the restore gate held the returned card while the restored device was heard |
 | 4 | N3: an old device stops on its own seat's restore | §C2 | - | MERGED (`f704a6fa`) |
 | 5 | C.3: evict the device the chain does not anchor | §C.3 | 3 | design draft on a side branch, awaiting owner decisions |
