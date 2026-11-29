@@ -3625,7 +3625,15 @@ enum WriterMsg {
     Append(EventEnvelope),
     /// One envelope and the MLS snapshot that merged it, written and synced
     /// as one step: no log read sees the envelope before the snapshot.
-    AppendWithMls { env: EventEnvelope, mls: Vec<u8>, ack: mpsc::SyncSender<bool> },
+    /// `welcomes` also replaces the owed re-key Welcomes in the same step.
+    AppendWithMls {
+        env: EventEnvelope,
+        mls: Vec<u8>,
+        welcomes: Option<Vec<molt_core::PendingRekeyWelcome>>,
+        ack: mpsc::SyncSender<bool>,
+    },
+    /// Replace the owed re-key Welcomes, synced.
+    SetRekeyWelcomes { welcomes: Vec<molt_core::PendingRekeyWelcome>, ack: mpsc::SyncSender<bool> },
     Prefs(WorkspacePrefs),
     /// Rewrite the manifest's display name (an applied `set_name`): the
     /// plaintext identity card must agree with the replayed state so the
@@ -3654,6 +3662,8 @@ enum WriterMsg {
     /// The engine's purse statuses and handed-over view key (wallet plan
     /// §7.8), its own message for the reason of `SaveAccepted`.
     SaveWalletSeat(WalletSeat),
+    /// The purse address `WalletCreated` went out for.
+    SaveWalletAnnounced(String),
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
@@ -3974,6 +3984,11 @@ impl StorageHandle {
         let _ = self.try_queue(WriterMsg::SaveWalletSeat(WalletSeat { status, view }), "wallet seat save");
     }
 
+    /// Persist the purse address `WalletCreated` went out for, touching nothing else.
+    pub fn save_wallet_announced(&self, address: String) {
+        let _ = self.try_queue(WriterMsg::SaveWalletAnnounced(address), "wallet announced save");
+    }
+
     /// Persist the vault receipts into `transport.state`, touching nothing
     /// else.
     pub fn save_vault_status(&self, status: molt_core::vault::VaultStatusStore) {
@@ -4064,7 +4079,25 @@ impl StorageHandle {
     /// cannot leave before the epoch it moved to is on disk.
     #[must_use]
     pub fn append_with_mls_blocking(&self, env: EventEnvelope, mls: Vec<u8>) -> bool {
-        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, ack })
+        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, welcomes: None, ack })
+    }
+
+    /// [`Self::append_with_mls_blocking`] for an own re-key: the owed
+    /// Welcomes land in the same step as the commit and its ratchet.
+    #[must_use]
+    pub fn append_rekey_blocking(
+        &self,
+        env: EventEnvelope,
+        mls: Vec<u8>,
+        welcomes: Vec<molt_core::PendingRekeyWelcome>,
+    ) -> bool {
+        self.send_acked(|ack| WriterMsg::AppendWithMls { env, mls, welcomes: Some(welcomes), ack })
+    }
+
+    /// Replace the owed re-key Welcomes and BLOCK until durable.
+    #[must_use]
+    pub fn set_rekey_welcomes_blocking(&self, welcomes: Vec<molt_core::PendingRekeyWelcome>) -> bool {
+        self.send_acked(|ack| WriterMsg::SetRekeyWelcomes { welcomes, ack })
     }
 
     /// Fire-and-forget MLS-snapshot merge (delivery guarantee §4.6 / E6, the
@@ -4413,11 +4446,14 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 };
                 match msg {
-                    Ok(WriterMsg::AppendWithMls { env, mls, ack }) => {
+                    Ok(WriterMsg::AppendWithMls { env, mls, welcomes, ack }) => {
                         let ok = match ws.append(&env) {
                             Ok(()) => {
                                 let mut ts = ws.read_transport_state();
                                 ts.mls = Some(mls);
+                                if let Some(w) = welcomes {
+                                    ts.rekey_welcomes = w;
+                                }
                                 ws.write_transport_state(&ts).and_then(|()| ws.sync())
                             }
                             Err(e) => Err(e),
@@ -4561,6 +4597,17 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                         }
                     }
+                    Ok(WriterMsg::SaveWalletAnnounced(address)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge wallet announced save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            ts.wallet_announced = address;
+                            if let Err(e) = ws.write_transport_state(&ts) {
+                                fail(&failed_flag, "wallet announced write", &e);
+                            }
+                        }
+                    }
                     Ok(WriterMsg::SaveVaultStatus(status)) => {
                         if crypto_sealed {
                             tracing::debug!("ignoring a post-merge vault status save");
@@ -4660,6 +4707,18 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     }
                     Ok(WriterMsg::LoadTransport(reply)) => {
                         let _ = reply.send(ws.read_transport_state());
+                    }
+                    Ok(WriterMsg::SetRekeyWelcomes { welcomes, ack }) => {
+                        let mut ts = ws.read_transport_state();
+                        ts.rekey_welcomes = welcomes;
+                        let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                fail(&failed_flag, "owed welcome write", &e);
+                                false
+                            }
+                        };
+                        let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::Flush(ack)) => {
                         let ok = match ws.sync() {
@@ -5871,6 +5930,40 @@ mod tests {
         assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]), "with its ratchet");
     }
 
+    /// An own re-key's owed Welcome is written with the commit and its
+    /// ratchet; a runtime cursor save never drops it, an explicit clear does.
+    #[test]
+    fn an_owed_welcome_rides_the_commit_write_and_survives_cursor_saves() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let owed = molt_core::PendingRekeyWelcome {
+            member: "b".to_string(),
+            to: "cd".repeat(32),
+            from: String::new(),
+            height: 4,
+            commit: vec![5; 8],
+            stamp: 1_751_000_000,
+            welcome: vec![6; 8],
+            link_relays: Vec::new(),
+            founded_ts: 0,
+            block_v2: false,
+        };
+        let mut env = founded(9);
+        env.seq = 2;
+        assert!(handle.append_rekey_blocking(env, b"epoch-2".to_vec(), vec![owed.clone()]), "durable");
+        let ts = peek_transport_state(&dir).unwrap_or_default();
+        assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]));
+        assert_eq!(ts.rekey_welcomes, vec![owed.clone()], "in the same step");
+        handle.save_transport_state(molt_core::TransportState::default());
+        assert!(handle.flush_blocking());
+        assert_eq!(peek_transport_state(&dir).unwrap_or_default().rekey_welcomes, vec![owed]);
+        assert!(handle.set_rekey_welcomes_blocking(Vec::new()));
+        assert!(peek_transport_state(&dir).unwrap_or_default().rekey_welcomes.is_empty());
+    }
+
     /// **M5: a `transport.state` from a newer build stops the open, instead
     /// of being silently rewritten at this build's version.**
     ///
@@ -6894,6 +6987,30 @@ mod tests {
         let ts = ws.read_transport_state();
         assert_eq!(ts.wallet_status, status);
         assert_eq!(ts.wallet_view, view);
+    }
+
+    #[test]
+    fn a_stale_transport_save_keeps_the_announced_purse() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_wallet_announced("4abc".to_string());
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_transport_state().wallet_announced, "4abc");
+    }
+
+    #[test]
+    fn an_older_transport_state_reads_with_nothing_announced() {
+        let old = r#"{"version":4,"wallet_status":{"b":"held"}}"#;
+        let ts: TransportState = serde_json::from_str(old).expect("an older file decodes");
+        assert_eq!(ts.wallet_announced, "");
+        let back = serde_json::to_value(&ts).expect("encode");
+        assert!(back.get("wallet_announced").is_none(), "nothing announced: no key written");
     }
 
     /// Vault S5: a re-derived seed rides the transport save; a later save

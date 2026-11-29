@@ -259,6 +259,7 @@ impl State {
             }
             self.group_mls_parked = Some(mls);
         }
+        self.drop_all_owed_welcomes("evicted");
         if !self.delivery.evicted {
             self.delivery.evicted = true;
             tracing::warn!(by, "seat_evicted");
@@ -442,6 +443,7 @@ impl State {
     /// (the inbox loop returned; nothing re-subscribes until reopen).
     pub(crate) fn apply_group_health(&mut self, h: molt_net::group_runtime::GroupHealth) {
         self.delivery.before_join = h.before_join;
+        self.delivery.mls_behind = h.mls_behind;
         let health = if !h.subscribed {
             molt_core::NetHealth::Down {
                 reason: h.deaf.unwrap_or_else(|| "no 445 subscription".to_string()),
@@ -458,6 +460,9 @@ impl State {
                 // G4 (N5.4): LIVE traffic no held key opens is a named loss;
                 // a rejoiner's replayed day window is history, not trouble
                 parts.push(format!("{} new messages unreadable", h.live_opaque));
+            }
+            if h.mls_behind {
+                parts.push("behind the group's key - restore this seat".to_string());
             }
             if !self.delivery.behind.is_empty() {
                 parts.push(format!("behind: {}", self.delivery.behind.join(", ")));

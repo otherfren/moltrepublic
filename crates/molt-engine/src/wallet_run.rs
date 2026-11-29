@@ -22,6 +22,7 @@ use molt_treasury::rand_core::{RngCore, SeedableRng};
 use molt_treasury::{Ed25519, KeyMachine, Network, RunId, SecretShareMachine};
 use serde_json::{json, Value};
 
+use crate::chain::finality::AppliedAt;
 use crate::wallet::{parse_init, WALLET_CREATED};
 use crate::State;
 
@@ -137,6 +138,10 @@ pub(crate) struct RunRt {
     /// The projected purse's record is not held here.
     pub(crate) watch_only: bool,
     last_view: Option<WalletRunView>,
+    /// The address `WalletCreated` went out for (persisted).
+    pub(crate) announced: String,
+    /// The settled purse's address while it has not announced yet.
+    announce_due: Option<String>,
     /// Every frame this seat sent (unit tests).
     #[cfg(test)]
     pub(crate) sent: std::sync::Mutex<Vec<WalletFrame>>,
@@ -1118,12 +1123,50 @@ impl State {
 
     /// Wherever the purse may have committed: settle it once, and tell the frontends.
     pub(crate) fn wallet_on_commit(&mut self) {
-        if self.wallet_settle() {
-            if let Some(p) = self.wallet_purse() {
-                self.emit(Event::WalletCreated { address: p.created.address });
-            }
-        }
+        self.wallet_settle();
+        self.wallet_announce();
         self.wallet_progress();
+    }
+
+    /// E-W2: whether the purse's block is final here.
+    pub(crate) fn wallet_purse_final(&self, p: &Purse) -> bool {
+        self.wallet_id_final(p.id)
+    }
+
+    fn wallet_id_final(&self, id: Option<u64>) -> bool {
+        // no id: folded at a cut
+        let Some(id) = id else {
+            return true;
+        };
+        match self.applied_at(id) {
+            AppliedAt::Held(h) => self.is_final(h),
+            AppliedAt::BelowAnchor => true,
+            AppliedAt::Absent => false,
+        }
+    }
+
+    /// E-W2: `WalletCreated` once the settled purse's block is final, once
+    /// per address across restarts. Reads the settled id, never re-verifies.
+    fn wallet_announce(&mut self) {
+        let (Some(id), Some(address)) = (self.purse.run.settled, self.purse.run.announce_due.as_ref()) else {
+            return;
+        };
+        if self.purse.run.announced == *address {
+            self.purse.run.announce_due = None;
+            return;
+        }
+        if !self.wallet_id_final(id) {
+            return;
+        }
+        let Some(address) = self.purse.run.announce_due.take() else {
+            return;
+        };
+        self.purse.run.announced.clone_from(&address);
+        if let Some(a) = self.active.as_ref() {
+            a.handle.save_wallet_announced(address.clone());
+        }
+        tracing::info!(%address, "wallet_purse=final");
+        self.emit(Event::WalletCreated { address });
     }
 
     /// The purse committed: siblings die, the run is done, this seat's part
@@ -1136,6 +1179,7 @@ impl State {
             return false;
         }
         self.purse.run.settled = Some(purse.id);
+        self.purse.run.announce_due = Some(purse.created.address.clone());
         let c = &purse.created;
         self.wallet_supersede_dead();
         if self.wallet_purse_record(c).is_some() {
@@ -1148,7 +1192,7 @@ impl State {
             run.wipe();
         }
         self.purse.run.early.clear();
-        tracing::info!(address = %c.address, "wallet_purse=committed");
+        tracing::info!(id = ?purse.id, "wallet_purse=committed");
         self.wallet_prune_final();
         true
     }
@@ -1288,6 +1332,7 @@ impl State {
             if self.purse.run.run.as_ref().is_some_and(|r| r.stage != RunStage::Done) {
                 self.wallet_on_commit();
             }
+            self.wallet_announce();
             if now.saturating_sub(self.purse.run.resent_at) >= RESEND_SECS {
                 self.purse.run.resent_at = now;
                 self.wallet_prune_final();

@@ -626,6 +626,7 @@ impl State {
         // through (catch-up, restore) — adopt the governed pool it lands on
         self.adopt_pool_change();
         self.adopt_head_roster();
+        self.drop_superseded_welcomes();
     }
 
     /// Surface a chain workspace that opened without its local signing key: it

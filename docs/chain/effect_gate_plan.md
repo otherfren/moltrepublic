@@ -98,7 +98,7 @@ Liveness cost of `max(a, c)`:
 | `status.chain_sync.final_wait` | the seats whose report holds F back, e.g. `["c"]` |
 | `status.effects_waiting` | `[{effect, id, height}]`, effect in `vault_answer`, `purse`, `file_forget`, `mirror_drop`, `retention` |
 | one line (GUI Organization > Status, `read_session` notice) | `3 effects wait for C` (one line, no per-item remedy) |
-| the purse | `address pending final` until E-W2 fires |
+| the purse | no address and the stage line `Address pending - waits for all members` until E-W2 fires (built, G5) |
 | the reader | the grant card: `answers wait for C` |
 
 **Operator release (OD3):** a seat-scope command `release_effects` fires
@@ -114,13 +114,24 @@ and a GUI button (the co-equality test requires both).
 | E-W1 key ceremony | not irreversible in effect; waiting buys nothing | records kept until the purse is final (`wallet_run.rs:1187-1200`) |
 | E-A wakes | hints only | the agent acts through votes |
 
+E-W2 declared residual: the gate covers the purse view and `WalletCreated`, not
+the `wallet_created` card's payload. Its address stays readable in `read_chain`,
+the wallet applied and proposal rows, `list_proposals` and `read_proposal`,
+because every member must see the vote's data to sign what it sees.
+
+E-W2 open item: a backup never carries `transport.state`, so a file-restored
+seat has neither peer reports nor `wallet_announced`. Its purse address stays
+pending until the seat rejoins and hears its peers, or the operator releases
+(`release_effects`, added by G2; hooking the purse into it is G6).
+
 ## 5. Persistence and displacement
 
 | item | rule |
 |---|---|
 | what is pending | DERIVED, never stored: the applied blocks above F whose kind is gated. It survives a restart by construction, because the chain is on disk |
 | finding a decision's block | every gated effect is an `Applied` change; `applied_at(proposal_id)` returns `Held(h)` (final iff h <= F), `BelowAnchor` (in the checkpoint blob's `consumed_ids`: final, block pruned) or `Absent` (never applied on this branch, or displaced: do not fire) |
-| not firing twice: E-F, E-M, E-R, E-W2 | idempotent (forgetting a forgotten path, deleting a deleted folder, a cutoff, a display); no state needed |
+| not firing twice: E-F, E-M, E-R | idempotent (forgetting a forgotten path, deleting a deleted folder, a cutoff); no state needed |
+| not firing twice: E-W2 | the address shown is derived; `WalletCreated` goes out once per address: additive `TransportState.wallet_announced` (the address), written by its own writer message. An address this seat announced stays shown after a restart or a re-seal at another height, though F starts at the anchor again. A workspace without it (older snapshot, an import) announces its purse once more |
 | not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
 | a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
 | an effect fired, then its block displaced | possible only in (c)'s residual (§2) or after an operator release; the existing audit lines stay (`vault_displaced`, `grant.rs:455-476`) |
@@ -132,7 +143,7 @@ and a GUI button (the co-equality test requires both).
 |---|---|
 | wire | no change: reads `peer_on_branch` from frames that exist today; the vault answers the existing ask frame later |
 | signed layouts | none touched |
-| storage | one additive `#[serde(default)]` field (E-V); no `STORAGE_VERSION` bump; an older build ignores the field |
+| storage | two additive `#[serde(default)]` fields (E-V, E-W2); no `STORAGE_VERSION` bump; an older build ignores them |
 | old builds in the group | unaffected. An older holder still answers at once; an older reader keeps asking every 10 s and receives the gated holders' answers once final |
 | exception | none found. The status fields and the MCP tool are additive (an output schema grows, nothing on the wire) |
 
@@ -144,7 +155,7 @@ and a GUI button (the co-equality test requires both).
 | G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
 | G3 | E-F and E-M: forget and mirror drop need final evidence (fold at F); 24 h orphan grace; mirrors start on the current fold (built) | `files_state.rs` (`files_state_final`, `forget_final_deletes`), `net/mirror.rs` (`settle_gone_shares`, `mirror_job_gone`, `mirror_candidate`, `own_mirror_holds`); `chat.rs` unchanged | G1 | 9 |
 | G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
-| G5 | E-W2: purse pending until final; `WalletCreated` at final | `wallet_run.rs`, `molt-ui` wallet line | G1 | 5 |
+| G5 | E-W2: purse pending until final; `WalletCreated` at final (built: `WalletView.address_pending`, no address until final; `WalletCreated` once per address, `TransportState.wallet_announced` keeps it across a restart, and an address this seat already announced stays shown) | `wallet_run.rs`, `wallet.rs`, `molt-ui` wallet line (run line; one `Strings` slot in `theme.slint`) | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
 | G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
 | review + fix round | independent review of G1-G7 | - | all | 12 |

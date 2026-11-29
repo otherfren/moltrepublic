@@ -413,3 +413,17 @@ pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+/// Head beacons every 2 s on `nodes` for the rest of the test: the final
+/// height (effect gate) reaches the head without the 300 s beacon.
+pub fn beacon_often(nodes: &[WalletHandle]) {
+    let nodes = nodes.to_vec();
+    tokio::spawn(async move {
+        loop {
+            for n in &nodes {
+                n.__beacon_now();
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}

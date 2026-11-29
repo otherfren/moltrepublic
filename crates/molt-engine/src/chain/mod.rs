@@ -35,7 +35,7 @@ pub(crate) mod branch;
 mod branch_run;
 mod evidence;
 mod checkpoint;
-mod finality;
+pub(crate) mod finality;
 mod governance;
 mod lock;
 #[cfg(test)]

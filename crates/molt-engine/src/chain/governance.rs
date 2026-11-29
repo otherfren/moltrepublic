@@ -1293,6 +1293,8 @@ impl State {
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
                 self.note_restored_block(member);
+                // guard (i): an owed Welcome for another device is moot now
+                self.drop_superseded_welcomes();
                 // before the coordinator's seal adopts the welcomed device's
                 self.forget_seat_caps(member, nostr_pk.as_deref().unwrap_or_default());
                 // item 7: a device behind the chain's lock, block-v2 or rank
@@ -1310,7 +1312,7 @@ impl State {
                         self.send_recover_progress_frame(report);
                     }
                     let member = member.clone();
-                    self.coordinator_rekey(&member);
+                    self.coordinator_rekey(&member, block.height);
                 }
             }
             ChainChange::Membership {

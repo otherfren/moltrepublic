@@ -493,6 +493,7 @@ impl State {
         }
         self.evidence_tick(now);
         self.refresh_sync_feedback(now);
+        self.release_owed_welcomes();
     }
 
     /// R2/R3 (`recovery_feedback_plan.md`): the catch-up and each seat's

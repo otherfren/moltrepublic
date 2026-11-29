@@ -764,6 +764,11 @@ impl State {
     /// attempt, or the link's ticket is spent. Callers have authenticated
     /// the run (a seat proof, or a ticket this node minted).
     fn answer_link_outdated(&mut self, member: &str, attempt: &str, sender: &str) {
+        // the owed Welcome answers this device, never a refusal (gap 1)
+        if self.welcome_owed_to(member, sender) {
+            tracing::debug!(%member, "recover_refusal=held_for_owed_welcome");
+            return;
+        }
         if sender.is_empty() || !self.answer_once((format!("outdated:{member}:{attempt}"), sender.to_string())) {
             return;
         }
