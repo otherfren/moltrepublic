@@ -349,6 +349,94 @@ async fn a_seat_on_another_branch_holds_f() {
     eprintln!("secs={}", started.elapsed().as_secs());
 }
 
+/// A v2 recovery link needs every seat's capabilities.
+async fn announced(nodes: &[&WalletHandle]) {
+    for w in nodes {
+        eventually("every seat announced", 30, || async {
+            matches!(w.execute(Command::ReadMirror).await, Ok(Reply::Mirror(v)) if v.members.iter().all(|m| m.known))
+        })
+        .await;
+    }
+}
+
+/// G1 keystone: cai's seat is restored on a new device while ben does not
+/// hear it. The old device's report no longer counts on ben: F falls below
+/// the height it showed and waits for cai, also while the new device's
+/// report reaches ana; once ben hears the new device, its fresh report
+/// carries F past the restore.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_seat_holds_f_until_its_new_device_reports() {
+    let started = Instant::now();
+    let (_relay, url) = relay().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (seats, phrases) = common::found_seats(tmp.path(), &url, &["ana", "ben", "cai"], 2).await;
+    let [ana, ben, cai]: [WalletHandle; 3] = seats.try_into().unwrap_or_else(|_| panic!("three seats"));
+    announced(&[&ana, &ben, &cai]).await;
+    for w in [&ana, &ben, &cai] {
+        w.__seat_active_secs(0);
+    }
+    let payload = serde_json::json!({ "op": "wiki_patch", "value": common::wiki_add("a", "one"), "summary": "+1" });
+    let id = proposed(ana.execute(Command::Propose { surface: Surface::Memory, payload }).await.expect("propose"));
+    approve_card(&ben, Surface::Memory, id).await;
+    let shown = sealed_on(&[&ana, &ben, &cai], id.0).await.height;
+    eventually("the old device's report carries F on ben", 30, || async {
+        cai.__beacon_now();
+        final_height(&ben).await >= shown
+    })
+    .await;
+
+    close(&cai).await;
+    ben.__cut_off(&["cai"]);
+    ana.execute(Command::RecoverInviteStart { member: "cai".to_string() }).await.expect("mint");
+    let s = common::wait_for(&ana, "the link", |s| {
+        s.notice.starts_with("recovery-link:") || s.notice.starts_with("recovery-link-failed:")
+    })
+    .await;
+    let link = s.notice.strip_prefix("recovery-link:").unwrap_or_else(|| panic!("{:?}", s.notice)).to_string();
+    let fresh = common::engine(&tmp.path().join("cai-new"));
+    common::adopt_relay(&fresh, &url).await;
+    fresh.execute(Command::RecoverStart { link, phrase: phrases[1].clone(), relays: Vec::new() }).await.expect("recover");
+    let s = common::wait_for_secs(&fresh, "the restored republic", 120, |s| {
+        (s.screen == molt_core::Screen::Main && !s.workspaces.is_empty()) || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert!(!s.notice.starts_with("recover-failed:"), "{:?}", s.notice);
+    let restore = |w: &WalletHandle| {
+        let w = w.clone();
+        async move {
+            blocks(&w).await.into_iter().find(|b| b.height > shown && b.kind == "membership" && b.payload.to_string().contains("cai"))
+        }
+    };
+    eventually("the restore on ben", 90, || async { restore(&ben).await.is_some() }).await;
+    let restored = restore(&ben).await.expect("the restore").height;
+
+    eventually("ben forgets the old device's report", 60, || async {
+        let s = status(&ben).await.chain_sync;
+        s.final_height < shown && s.final_wait.iter().any(|m| m == "cai")
+    })
+    .await;
+    eventually("ana, hearing the new device, passes the restore", 60, || async {
+        fresh.__beacon_now();
+        final_height(&ana).await >= restored
+    })
+    .await;
+    // the new device reports within seconds (as ana just showed), beaconing on every look
+    throughout("unheard, the restored seat holds F on ben", 6, || async {
+        fresh.__beacon_now();
+        let s = status(&ben).await.chain_sync;
+        s.final_height < shown && s.final_wait.iter().any(|m| m == "cai")
+    })
+    .await;
+
+    ben.__cut_off(&[]);
+    eventually("the new device's report carries F on ben past the restore", 90, || async {
+        fresh.__beacon_now();
+        final_height(&ben).await >= restored
+    })
+    .await;
+    eprintln!("secs={}", started.elapsed().as_secs());
+}
+
 // ---- G2
 
 /// G2 keystone: a and b seal a grant to a while c and d do not hear
@@ -653,6 +741,67 @@ async fn a_final_delete_drops_the_pieces_within_a_beat() {
     assert!(dropped <= Duration::from_secs(8), "one planning beat, took {dropped:?}");
     eventually("petra forgets the path", 30, || async { !shares_path(&root, "founder", &ws_a, share) }).await;
     eprintln!("secs={} dropped_after_final_ms={}", started.elapsed().as_secs(), dropped.as_millis());
+}
+
+// ---- G4
+
+const DAY: u64 = 86_400;
+
+async fn chat_holds(w: &WalletHandle, body: &str) -> bool {
+    common::read_chat(w).await.iter().any(|m| m["body"] == body)
+}
+
+/// G4 keystone: retention 7 -> 1 day seals on petra and walter while dora
+/// is away. Until the block is final, petra's compaction keeps chat the
+/// short window would drop (the daily beat and the close), and a release
+/// fires nothing of it; once final, the next compaction drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shorter_retention_drops_chat_only_once_final() {
+    let started = Instant::now();
+    let (_relay, url) = relay().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (seats, _) = common::found_seats(tmp.path(), &url, &["petra", "walter", "dora"], 2).await;
+    let [petra, walter, dora]: [WalletHandle; 3] = seats.try_into().unwrap_or_else(|_| panic!("three seats"));
+    // dora's sealing turn passes on after 2 s
+    for w in [&petra, &walter] {
+        w.__lock_timing(2, 1);
+    }
+    let body = "before the vote";
+    petra.execute(Command::Chat { body: body.to_string(), quote: None, channel: molt_core::ChannelRef::default() }).await.expect("chat");
+    eventually("petra holds the chat", 30, || async { chat_holds(&petra, body).await }).await;
+    let ws_d = close(&dora).await;
+    let payload = serde_json::json!({ "op": "set_chat_retention", "value": "1" });
+    let pid = proposed(petra.execute(Command::Propose { surface: Surface::Organization, payload }).await.expect("propose"));
+    common::approve_op(&walter, "set_chat_retention").await;
+    let height = sealed_on(&[&petra, &walter], pid.0).await.height;
+    let want = molt_core::EffectWaiting { effect: molt_core::GatedEffect::Retention, id: pid.0.to_string(), height };
+    eventually("petra waits for dora with the retention", 30, || async {
+        let s = status(&petra).await;
+        s.chain_sync.final_wait == ["dora"] && *s.effects_waiting == [want.clone()]
+    })
+    .await;
+
+    // 3 days on: past the short window and its grace (2 days), inside the old one (14)
+    petra.__compaction_clock_ahead(3 * DAY);
+    match petra.execute(Command::ReleaseEffects).await.expect("release") {
+        Reply::Released { count } => assert_eq!(count, 0, "a retention is never released"),
+        other => panic!("unexpected: {other:?}"),
+    }
+    // the beat runs compaction once the clock jumped a day: one beat (30 s) and more
+    throughout("not final: the daily beat keeps the chat", 40, || async {
+        chat_holds(&petra, body).await && final_height(&petra).await < height
+    })
+    .await;
+    let ws_p = close(&petra).await;
+    reopen(&petra, &ws_p).await;
+    assert!(chat_holds(&petra, body).await, "not final: the close's compaction kept the chat");
+    assert_eq!(*status(&petra).await.effects_waiting, [want], "still waiting after the release");
+
+    reopen(&dora, &ws_d).await;
+    eventually("the retention final on petra", 60, || async { final_height(&petra).await >= height }).await;
+    petra.__compaction_clock_ahead(DAY);
+    eventually("final: the next beat drops the chat", 45, || async { !chat_holds(&petra, body).await }).await;
+    eprintln!("secs={}", started.elapsed().as_secs());
 }
 
 // ---- G5

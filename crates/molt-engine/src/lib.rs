@@ -413,6 +413,14 @@ impl WalletHandle {
         self.drop_seam.skip_rekey_reset.store(skip, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test seam: compaction (the daily beat and the close) runs `secs`
+    /// further ahead, so chat ages past a window without waiting. No
+    /// `Command` reaches it.
+    #[doc(hidden)]
+    pub fn __compaction_clock_ahead(&self, secs: u64) {
+        self.drop_seam.compaction_ahead.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Test seam: the open probe runs on this seat although the release
     /// switch is off. No `Command` reaches it.
     #[doc(hidden)]

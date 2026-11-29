@@ -95,6 +95,8 @@ pub(crate) struct DropSeam {
     pub(crate) drop_list_asks: std::sync::atomic::AtomicU64,
     /// How many open-governance envelopes this node has re-served.
     pub(crate) governance_served: std::sync::atomic::AtomicU64,
+    /// Compaction runs this many seconds ahead of the clock.
+    pub(crate) compaction_ahead: std::sync::atomic::AtomicU64,
 }
 
 impl DropSeam {
@@ -133,6 +135,10 @@ impl DropSeam {
             0 => default,
             v => v - 1,
         }
+    }
+
+    pub(crate) fn compaction_clock(&self, now: u64) -> u64 {
+        now.saturating_add(self.compaction_ahead.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     pub(crate) fn refuses_window_saves(&self) -> bool {
