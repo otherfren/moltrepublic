@@ -143,7 +143,7 @@ and a GUI button (the co-equality test requires both).
 | G1 | `final_height()`, `final_wait()`, `is_final()`, `applied_at()`, status fields (built) | new `chain/finality.rs`, `chain/sync.rs` + `chain/projection.rs` (report caps), `molt-core/src/lib.rs` (status) | - | 6 |
 | G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
 | G3 | E-F and E-M: forget and mirror drop need final evidence (fold at F); orphan rule; mirrors start on the current fold (built) | `files_state.rs` (`files_state_final`, `forget_final_deletes`), `net/mirror.rs` (`settle_gone_shares`, `mirror_job_gone`, `mirror_candidate`, `own_mirror_holds`); `chat.rs` unchanged | G1 | 9 |
-| G4 | E-R: the longer of the current and final windows | `compaction.rs`, `proposals.rs` (`org_effective` at F) | G1 | 4 |
+| G4 | E-R: the longer of the current and final windows, for the content cutoff, the thread grace, the peer grace, the ack clock, the share expiry that deletes (mirror drop, the sharer's path) and the forget marks (built) | `compaction.rs` (`compaction_windows`), `proposals.rs` (`retention_at_final`), `files_state.rs` (`share_gone_in`), `net/mirror.rs`, `threads.rs` | G1 | 4 |
 | G5 | E-W2: purse pending until final; `WalletCreated` at final | `wallet_run.rs`, `molt-ui` wallet line | G1 | 5 |
 | G6 | the waiting line, the grant card line, `release_effects` (if OD3) as MCP tool + GUI | `molt-mcp/src/lib.rs`, `molt-ui`, `.slint` (live-preview check) | G2-G5 | 10 |
 | G7 | keystones (below) | `crates/molt-engine/tests/effect_gate.rs` | G2-G5 | 8 |
@@ -161,7 +161,7 @@ Red tests, written first (one keystone per effect):
 - G1: F is the anchor when no seat has reported; F rises to the lowest reported on-branch height; a seat on another branch holds F at the anchor; a restored seat's new incarnation holds F until its first frame.
 - G2: **a vault grant whose block is displaced before F passes never sends a share** (commit path AND ask path); a grant answered before a restart is not answered again after it; a grant pending at shutdown is answered after the restart once F passes.
 - G3: **a files delete whose block is displaced never forgets the path**; **a persist block displaced by a fork never deletes a mirrored piece**; a delete that is final deletes the pieces within one planning beat.
-- G4: **a shorter retention whose block is displaced never drops chat older than the old window**.
+- G4: **a shorter retention whose block is displaced never drops chat older than the old window** (built: `compaction.rs` tests).
 - G5: **a purse block displaced before F never emits `WalletCreated`**; the address shows pending until final.
 - G6: with one seat silent, status names it in `final_wait` and the line reads `N effects wait for C`; `release_effects` fires exactly the pending effects of this seat once.
 - Unchanged, pinned: the restore re-key still runs before final; a kanban wake still fires on apply.

@@ -389,19 +389,22 @@ impl State {
             .is_some_and(|st| !live_share(msg).is_some_and(|(m, _)| st.identity().admits_live(&m)))
     }
 
-    fn retention_secs(&self) -> u64 {
-        self.org_effective().retention_days * 86_400
-    }
-
     /// When a share leaves the tables and the download gates: `None` =
     /// never (persistent), `Some(0)` = unknown age (kept), else the unix
     /// deadline - the chat window for a plain share, the unpersist stamp's
     /// window for an unpersisted one. `states` is one [`State::files_state`]
     /// fold, so a caller with many shares folds once.
     pub(crate) fn share_expiry_in(&self, states: &FilesState, id: &MessageId) -> Option<u64> {
+        let eff = self.org_effective();
+        self.share_expiry_with(states, id, (eff.retention_days, eff.thread_retention_days))
+    }
+
+    /// [`Self::share_expiry_in`] under `(chat days, thread days)`.
+    fn share_expiry_with(&self, states: &FilesState, id: &MessageId, (chat_days, thread_days): (u64, u64)) -> Option<u64> {
+        let retention_secs = chat_days * 86_400;
         match states.get(id) {
             Some(FileState::Persistent(_)) => None,
-            Some(FileState::Unpersisted(_, at)) => Some(at.saturating_add(self.retention_secs())),
+            Some(FileState::Unpersisted(_, at)) => Some(at.saturating_add(retention_secs)),
             // a delete ends the window at once: a deadline in the past
             Some(FileState::Deleted(_)) => Some(1),
             None => {
@@ -412,7 +415,7 @@ impl State {
                 // sooner than the chat window
                 let thread_end = msg.and_then(|m| match &m.channel {
                     molt_core::ChannelRef::Topic { name } => {
-                        let life = self.thread_lives().remove(name)?;
+                        let life = self.thread_lives_with(thread_days).remove(name)?;
                         if life.predates(m) {
                             return Some(1);
                         }
@@ -420,7 +423,7 @@ impl State {
                     }
                     _ => None,
                 });
-                let window = if ts == 0 { 0 } else { ts.saturating_add(self.retention_secs()) };
+                let window = if ts == 0 { 0 } else { ts.saturating_add(retention_secs) };
                 Some(match (window, thread_end) {
                     (0, Some(end)) => end,
                     (w, Some(end)) => w.min(end),
@@ -431,10 +434,13 @@ impl State {
     }
 
     pub(crate) fn share_expired_in(&self, states: &FilesState, id: &MessageId) -> bool {
-        match self.share_expiry_in(states, id) {
-            None | Some(0) => false,
-            Some(deadline) => deadline < crate::now_secs(),
-        }
+        expired_by(self.share_expiry_in(states, id))
+    }
+
+    /// [`Self::share_expired_in`] for a caller that deletes: under the
+    /// compaction windows, so a shorter one waits for final (effect gate E-R).
+    pub(crate) fn share_gone_in(&self, states: &FilesState, id: &MessageId) -> bool {
+        expired_by(self.share_expiry_with(states, id, self.compaction_windows()))
     }
 
     /// The NIP-40 deadline a share's pieces ask the relays for
@@ -623,5 +629,12 @@ impl State {
             _ => return Err(bad(FILES_OPS)),
         }
         Ok(())
+    }
+}
+
+fn expired_by(expiry: Option<u64>) -> bool {
+    match expiry {
+        None | Some(0) => false,
+        Some(deadline) => deadline < crate::now_secs(),
     }
 }

@@ -309,21 +309,16 @@ impl State {
         };
         let gone_now = match now.get(&id) {
             Some(FileState::Persistent(_)) => false,
-            Some(FileState::Unpersisted(..)) => self.share_window_ended(now, &id),
+            Some(FileState::Unpersisted(..)) => self.share_gone_in(now, &id),
             Some(FileState::Deleted(_)) | None => true,
         };
         gone_now
             && match at_final.get(&id) {
                 Some(FileState::Persistent(_)) => false,
-                Some(FileState::Unpersisted(..)) => self.share_window_ended(at_final, &id),
+                Some(FileState::Unpersisted(..)) => self.share_gone_in(at_final, &id),
                 Some(FileState::Deleted(_)) => true,
                 None => now.get(&id).is_none() && self.mirror_orphan_gone(now, &id),
             }
-    }
-
-    /// The one window check every destructive mirror decision reads.
-    fn share_window_ended(&self, states: &FilesState, id: &MessageId) -> bool {
-        self.share_expired_in(states, id)
     }
 
     /// A job no fold knows: its chat window ended, or - age unknown - `F`
@@ -331,7 +326,7 @@ impl State {
     /// one) names it.
     fn mirror_orphan_gone(&self, now: &FilesState, id: &MessageId) -> bool {
         if self.chat_by_id(id).is_ok_and(|(_, m)| m.ts != 0) {
-            return self.share_window_ended(now, id);
+            return self.share_gone_in(now, id);
         }
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let hex = id.to_string();
