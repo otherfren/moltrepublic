@@ -478,11 +478,12 @@ impl State {
     /// What a rejoiner's v2 consent binds, as this node sees the chain
     /// (`recovery_auto_approval.md` §7e): head height and the seat's
     /// working anchor. `None` before a chain exists, and while any other
-    /// seat has not announced the v2 capability (the rejoiner signs v1).
+    /// seat has not announced the v2 capability (the rejoiner signs v1);
+    /// a rank chain (gap 18) only runs v2 builds.
     pub(crate) fn consent_anchor_for(&self, member: &str) -> Option<molt_core::chain::ConsentAnchor> {
         let head = self.chain.head.as_ref()?;
         let missing = self.seats_without_consent_v2();
-        if !missing.is_empty() {
+        if !missing.is_empty() && !self.rank_enabled() && self.rank_from().is_none() {
             tracing::info!(seat = %member, missing = %missing.join(","), "restore consent v1: seats not v2-capable");
             return None;
         }
@@ -535,6 +536,9 @@ impl State {
             consent,
         )?;
         consent_spends(change, |m| self.working_nostr_pk(m))?;
+        if kind == ConsentKind::V1 && self.rank_from().is_some_and(|h| height >= h) {
+            return Err("consent is v1");
+        }
         Ok(kind)
     }
 
@@ -791,10 +795,15 @@ impl State {
             let ChainChange::Membership { consent: Some(consent), .. } = c else {
                 continue;
             };
-            let Some(molt_core::chain::RestoreConsent::V2 { anchor_height, .. }) =
-                molt_core::chain::parse_restore_consent(consent)
-            else {
-                continue;
+            let anchor_height = match molt_core::chain::parse_restore_consent(consent) {
+                Some(molt_core::chain::RestoreConsent::V2 { anchor_height, .. }) => anchor_height,
+                Some(molt_core::chain::RestoreConsent::V1 { .. }) => {
+                    if let Some(why @ "consent is v1") = self.consent_never_seals(c) {
+                        dead.push((*id, why));
+                    }
+                    continue;
+                }
+                None => continue,
             };
             if let Some(why) = self.consent_never_seals(c) {
                 dead.push((*id, why));
@@ -812,6 +821,15 @@ impl State {
                     let member = member.clone();
                     if let Some(p) = self.recovery.pending.remove(&member) {
                         tracing::info!(%member, "recovery set aside with its card");
+                        // a spent consent may be this returner's own sealed restore
+                        if matches!(why, "consent is v1" | "consent is stale") {
+                            let npub = match &p.card {
+                                ChainChange::Membership { nostr_pk: Some(npk), .. } => npk.clone(),
+                                _ => String::new(),
+                            };
+                            let attempt = molt_net::invite::recover_attempt_id(&p.key_package);
+                            self.refuse_recover_request(&member, &npub, format!("restore {why} - mint a new one"), &attempt);
+                        }
                         self.recovery.swept.insert(member, p);
                     }
                 }
@@ -1149,8 +1167,10 @@ impl State {
         // the rejoiner's consent, verified HERE over the exact change the
         // block will carry: present-but-invalid is fail-closed
         if consent.is_some() {
-            self.restore_consent_at(&change, self.next_chain_height())
-                .map_err(|why| format!("restore {why} for {member}"))?;
+            self.restore_consent_at(&change, self.next_chain_height()).map_err(|why| match why {
+                "consent is v1" => format!("restore {why} for {member} - mint a new one"),
+                _ => format!("restore {why} for {member}"),
+            })?;
         }
         // R5 — the re-join gate: a declaration that shares no relay with
         // some member would commit the very split R4 exists to detect. The
