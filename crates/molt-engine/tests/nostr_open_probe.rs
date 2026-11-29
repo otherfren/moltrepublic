@@ -9,13 +9,14 @@
 
 mod common;
 
-use common::{fetches_the_tail_and_says_so, found_pair, hold_tail_and_reopen, read_chat};
+use common::{fetches_the_tail_and_says_so, found_pair, hold_tail_and_reopen, read_chat, CapturedLog};
 use std::time::Duration;
 
 use molt_core::Command;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_sender_still_brings_the_whole_tail_and_behind_shows_until_it_has() {
+    let log = CapturedLog::install("warn");
     molt_net::group_runtime::__set_resend_backoff(Duration::from_secs(600), Duration::from_secs(600));
     let db = std::sync::Arc::new(nostr_relay_builder::prelude::MemoryDatabase::with_opts(
         nostr_relay_builder::prelude::MemoryDatabaseOptions { events: true, max_events: None },
@@ -41,7 +42,10 @@ async fn a_slow_sender_still_brings_the_whole_tail_and_behind_shows_until_it_has
     molt_net::group_runtime::__set_gap_delays(Duration::from_secs(3), Duration::from_millis(400));
     let reopened = hold_tail_and_reopen(&a, &[&b], SPAN, false).await;
     let took = fetches_the_tail_and_says_so(&b, "petra", SPAN, reopened, Duration::from_secs(30), Duration::from_secs(560)).await;
-    eprintln!("tail_after={took:?}");
+    let fallbacks = log.count(&["inbound_gap_skipped", "via=\"fallback\""]);
+    eprintln!("tail_after={took:?} fallbacks={fallbacks}");
+    // a seq named above a full queue is served, not settled at the bound
+    assert_eq!(fallbacks, 0, "a named seq waited out the order bound");
 
     a.execute(Command::CloseWorkspace).await.expect("close a");
     b.execute(Command::CloseWorkspace).await.expect("close b");

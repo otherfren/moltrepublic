@@ -112,8 +112,30 @@ pub fn __gap_named_asked() -> u64 {
 /// own entry.
 #[derive(Debug, Default)]
 struct GapAsk {
-    seqs: std::collections::BTreeSet<u64>,
+    /// Served front first: an asker names its lowest seqs first, so keeping
+    /// the lowest would starve any seq it names above a full queue.
+    seqs: Vec<u64>,
     range: Option<(u64, u64)>,
+}
+
+impl GapAsk {
+    /// A newer want goes first; what it leaves room for stays.
+    fn put_first(&mut self, newer: Vec<u64>) {
+        let older = std::mem::take(&mut self.seqs);
+        let newer: std::collections::BTreeSet<u64> = newer.into_iter().collect();
+        self.put_behind(newer.into_iter().chain(older));
+    }
+
+    fn put_behind(&mut self, older: impl IntoIterator<Item = u64>) {
+        for s in older {
+            if self.seqs.len() >= crate::gap::GAP_MAX_SEQS {
+                break;
+            }
+            if !self.seqs.contains(&s) {
+                self.seqs.push(s);
+            }
+        }
+    }
 }
 
 /// The pending gap asks, one entry per asker, served round-robin.
@@ -121,6 +143,16 @@ struct GapAsk {
 struct GapAsks {
     pending: std::sync::Mutex<std::collections::BTreeMap<MemberId, GapAsk>>,
     wake: tokio::sync::Notify,
+}
+
+impl GapAsks {
+    /// A turn's remainder, behind whatever the asker named since.
+    fn requeue(&self, to: &MemberId, later: Vec<u64>) {
+        if let Ok(mut p) = self.pending.lock() {
+            p.entry(to.clone()).or_default().put_behind(later);
+        }
+        self.wake.notify_one();
+    }
 }
 
 /// Test seam: ms slept before each listing answer and each re-published
@@ -438,10 +470,7 @@ impl GroupHandle {
         }
         let Ok(mut pending) = self.gaps.pending.lock() else { return false };
         let ask = pending.entry(to).or_default();
-        ask.seqs.extend(seqs);
-        while ask.seqs.len() > crate::gap::GAP_MAX_SEQS {
-            ask.seqs.pop_last();
-        }
+        ask.put_first(seqs);
         if range.is_some() {
             ask.range = range;
         }
@@ -813,13 +842,12 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             .filter(|s| *s <= cursor && !refused.contains_key(&(to.clone(), *s)))
             .collect();
         let later = now_seqs.split_off(room.min(now_seqs.len()));
-        // cut by the turn: back into the queue behind the other askers; cut
-        // by a budget: dropped, the asker asks again
+        now_seqs.sort_unstable();
+        // cut by the turn: back into the queue behind the other askers and
+        // behind this asker's newer want; cut by a budget: dropped, the
+        // asker asks again
         if !later.is_empty() && room == GAP_TURN_FRAMES {
-            if let Ok(mut p) = asks.pending.lock() {
-                p.entry(to.clone()).or_default().seqs.extend(later);
-            }
-            asks.wake.notify_one();
+            asks.requeue(&to, later);
         }
         let (Some(&lo), Some(&hi)) = (now_seqs.first(), now_seqs.last()) else { continue };
         let start = lo.max(hi.saturating_sub(crate::gap::GAP_RANGE_MAX));
@@ -5762,6 +5790,124 @@ mod tests {
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
+    }
+
+    /// The asker names its lowest seqs first and a high one later, while
+    /// more than a queue of lower ones is outstanding: the high one is
+    /// served (it was dropped on every ask), and a flood of wants still
+    /// gets no more than the window's 64 frames.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_named_seq_above_a_full_queue_is_served_inside_the_budget() {
+        use crate::gap::{GapAnswer, GapFrame};
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+
+        #[derive(Clone, Default)]
+        struct Cap(std::sync::Arc<std::sync::Mutex<(Vec<u64>, Vec<GapAnswer>)>>);
+        impl EngineSink for Cap {
+            async fn deliver(&self, _f: &MemberId, env: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+                self.0.lock().expect("cap").0.push(env.seq);
+                Ok(())
+            }
+            async fn peer_seen(&self, _m: &MemberId) {}
+            async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+            async fn gap_frame(&self, _m: &MemberId, frame: &GapFrame) {
+                if let GapFrame::Answer(a) = frame {
+                    self.0.lock().expect("cap").1.push(a.clone());
+                }
+            }
+        }
+
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut walter = MlsMember::new(&key(1), "walter").expect("walter");
+        let petra = MlsMember::new(&key(2), "petra").expect("petra");
+        walter.create_group().expect("group");
+        let welcome = walter.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut petra = petra;
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        let relay = nostr_relay_builder::LocalRelay::new(nostr_relay_builder::RelayBuilder::default().rate_limit(
+            nostr_relay_builder::builder::RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 },
+        ));
+        relay.run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+
+        let log = crate::MemLog::default();
+        for seq in 1..=400 {
+            log.push(walter_event(seq));
+        }
+        let (_ww, wake_w) = watch::channel(0u64);
+        let (hw, _hw) = watch::channel(GroupHealth::default());
+        let walter = spawn_group(
+            chan(),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()])
+                .with_resend(Duration::from_secs(600), Duration::from_secs(600)),
+            log,
+            crate::MemStateStore::default(),
+            NullSink,
+            wake_w,
+            hw,
+        );
+        let cap = Cap::default();
+        let (_wp, wake_p) = watch::channel(0u64);
+        let (hp, _hp) = watch::channel(GroupHealth::default());
+        let petra = spawn_group(
+            chan(),
+            MlsChannel::new(petra),
+            GroupNetConfig::fast("petra".into(), vec!["walter".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            cap.clone(),
+            wake_p,
+            hp,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while cap.0.lock().expect("cap").0.len() < 400 {
+            assert!(tokio::time::Instant::now() < deadline, "the first pass never landed");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(walter.answer_gap("petra".into(), (1..=64).collect(), None));
+        assert!(walter.answer_gap("petra".into(), (65..=128).collect(), None));
+        assert!(walter.answer_gap("petra".into(), vec![302], None));
+        let resent = |a: &[GapAnswer]| a.iter().flat_map(|x| x.resent.clone()).collect::<Vec<u64>>();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while resent(&cap.0.lock().expect("cap").1).len() < 64 {
+            assert!(tokio::time::Instant::now() < deadline, "the window's frames never all came");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(walter.answer_gap("petra".into(), (129..=192).collect(), None));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (_, answers) = cap.0.lock().expect("cap").clone();
+        let resent = resent(&answers);
+        assert!(resent.contains(&302), "the named high seq is served: {resent:?}");
+        assert_eq!(resent.len(), 64, "the window's budget holds: {resent:?}");
+        walter.shutdown().await;
+        petra.shutdown().await;
+        drop(relay);
+    }
+
+    /// The queue: a newer want goes first in full, older ones keep their
+    /// order behind it, a turn's remainder queues behind a newer want, and
+    /// nothing grows it past one want.
+    #[test]
+    fn a_newer_want_goes_first_and_the_queue_stays_one_want_long() {
+        let mut ask = GapAsk::default();
+        ask.put_first((1..=64).collect());
+        ask.put_first((65..=128).collect());
+        assert_eq!(ask.seqs, (65..=128).collect::<Vec<u64>>(), "a full newer want replaces the older");
+        ask.put_first(vec![302, 302]);
+        assert_eq!(ask.seqs[0], 302);
+        assert_eq!(ask.seqs[1..], (65..=127).collect::<Vec<u64>>()[..], "the older keep their order");
+        ask.put_behind(1..=16);
+        assert_eq!(ask.seqs.len(), crate::gap::GAP_MAX_SEQS, "a remainder never grows it");
+        let asks = GapAsks::default();
+        let petra: MemberId = "petra".into();
+        asks.pending.lock().expect("asks").entry(petra.clone()).or_default().put_first(vec![9]);
+        asks.requeue(&petra, vec![3, 9, 4]);
+        let seqs = asks.pending.lock().expect("asks").get(&petra).map(|a| a.seqs.clone());
+        assert_eq!(seqs, Some(vec![9, 3, 4]), "a remainder queues behind the newer want, once");
     }
 
     /// A seat that concluded it is locked out re-offers nothing, not even
