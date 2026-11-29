@@ -112,29 +112,42 @@ pub fn __gap_named_asked() -> u64 {
 /// own entry.
 #[derive(Debug, Default)]
 struct GapAsk {
-    /// Served front first: an asker names its lowest seqs first, so keeping
-    /// the lowest would starve any seq it names above a full queue.
-    seqs: Vec<u64>,
+    /// The lowest named seqs: served lowest first, they move the asker's
+    /// frontier.
+    seqs: std::collections::BTreeSet<u64>,
+    /// The lowest seq of the newest want that `seqs` leaves out, served
+    /// first in the next turn: else a seq named above a full queue is
+    /// dropped on every ask.
+    reserved: Option<u64>,
     range: Option<(u64, u64)>,
 }
 
 impl GapAsk {
-    /// A newer want goes first; what it leaves room for stays.
-    fn put_first(&mut self, newer: Vec<u64>) {
-        let older = std::mem::take(&mut self.seqs);
-        let newer: std::collections::BTreeSet<u64> = newer.into_iter().collect();
-        self.put_behind(newer.into_iter().chain(older));
+    /// A new want: its seqs join the lowest, its lowest left out is reserved.
+    fn name(&mut self, want: Vec<u64>) {
+        self.keep(want.iter().copied());
+        if let Some(s) = want.into_iter().filter(|s| !self.seqs.contains(s)).min() {
+            self.reserved = Some(s);
+        }
     }
 
-    fn put_behind(&mut self, older: impl IntoIterator<Item = u64>) {
-        for s in older {
-            if self.seqs.len() >= crate::gap::GAP_MAX_SEQS {
-                break;
-            }
-            if !self.seqs.contains(&s) {
-                self.seqs.push(s);
-            }
+    /// Older seqs (a turn's remainder): only the lowest stay.
+    fn keep(&mut self, older: impl IntoIterator<Item = u64>) {
+        self.seqs.extend(older);
+        self.seqs.extend(self.reserved);
+        while self.seqs.len() > crate::gap::GAP_MAX_SEQS - 1 {
+            self.seqs.pop_last();
         }
+        self.reserved = self.reserved.filter(|r| !self.seqs.contains(r));
+    }
+
+    /// One turn of at most `room` frames, ascending (its first and last seq
+    /// bound the log read), and the rest.
+    fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<u64>) {
+        let mut now: Vec<u64> = self.reserved.into_iter().chain(self.seqs).filter(|s| servable(*s)).collect();
+        let later = now.split_off(room.min(now.len()));
+        now.sort_unstable();
+        (now, later)
     }
 }
 
@@ -146,10 +159,10 @@ struct GapAsks {
 }
 
 impl GapAsks {
-    /// A turn's remainder, behind whatever the asker named since.
+    /// Seqs a turn did not serve, never displacing the reserved one.
     fn requeue(&self, to: &MemberId, later: Vec<u64>) {
         if let Ok(mut p) = self.pending.lock() {
-            p.entry(to.clone()).or_default().put_behind(later);
+            p.entry(to.clone()).or_default().keep(later);
         }
         self.wake.notify_one();
     }
@@ -470,7 +483,7 @@ impl GroupHandle {
         }
         let Ok(mut pending) = self.gaps.pending.lock() else { return false };
         let ask = pending.entry(to).or_default();
-        ask.put_first(seqs);
+        ask.name(seqs);
         if range.is_some() {
             ask.range = range;
         }
@@ -835,26 +848,22 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             .saturating_sub(w.1)
             .min(GAP_TURN_FRAMES)
             .min(GAP_FRAMES_PER_MIN.saturating_sub(minute.1));
-        let mut now_seqs: Vec<u64> = ask
-            .seqs
-            .iter()
-            .copied()
-            .filter(|s| *s <= cursor && !refused.contains_key(&(to.clone(), *s)))
-            .collect();
-        let later = now_seqs.split_off(room.min(now_seqs.len()));
-        now_seqs.sort_unstable();
-        // cut by the turn: back into the queue behind the other askers and
-        // behind this asker's newer want; cut by a budget: dropped, the
-        // asker asks again
+        let (now_seqs, later) = ask.split(room, |s| s <= cursor && !refused.contains_key(&(to.clone(), s)));
+        // cut by the turn: back into the queue behind the other askers; cut
+        // by a budget: dropped, the asker asks again
         if !later.is_empty() && room == GAP_TURN_FRAMES {
             asks.requeue(&to, later);
         }
         let (Some(&lo), Some(&hi)) = (now_seqs.first(), now_seqs.last()) else { continue };
         let start = lo.max(hi.saturating_sub(crate::gap::GAP_RANGE_MAX));
+        let below: Vec<u64> = now_seqs.iter().copied().filter(|s| *s < start).collect();
+        if !below.is_empty() {
+            asks.requeue(&to, below);
+        }
         let envs = log.read_range(start, hi).await;
         let (mut resent, mut gone) = (Vec::new(), Vec::new());
         // `gone` only for a seq the read covered: one below it is unknown
-        // here, not absent - the asker asks again
+        // here, not absent - queued again above
         for seq in now_seqs.into_iter().filter(|s| *s >= start) {
             let env = envs
                 .binary_search_by_key(&seq, |e| e.seq)
@@ -5563,8 +5572,8 @@ mod tests {
 
     /// H1: a named ask wider than one window. The sender reads one window
     /// below its highest seq; a seq under that read is unknown to it, not
-    /// absent - it is neither resent nor answered `gone` (it was, and the
-    /// asker gave the seq up for good).
+    /// absent - it is never answered `gone` (it was, and the asker gave the
+    /// seq up for good), but queued again for a later turn.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_seq_below_the_read_window_is_never_answered_gone() {
         use crate::gap::{GapAnswer, GapFrame};
@@ -5653,9 +5662,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(walter.answer_gap("petra".into(), vec![5, 1_100], None));
-        let (_, answers) = wait(0, 1).await;
+        let (_, answers) = wait(0, 2).await;
         assert_eq!(answers[0].resent, vec![1_100], "the seq in the read is resent");
         assert!(answers[0].gone.is_empty(), "a seq below the read is not gone: {:?}", answers[0].gone);
+        assert_eq!(answers[1].resent, vec![5], "a seq below the read is served in a later turn");
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
@@ -5868,46 +5878,171 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
+        let asked = tokio::time::Instant::now();
         assert!(walter.answer_gap("petra".into(), (1..=64).collect(), None));
         assert!(walter.answer_gap("petra".into(), (65..=128).collect(), None));
         assert!(walter.answer_gap("petra".into(), vec![302], None));
         let resent = |a: &[GapAnswer]| a.iter().flat_map(|x| x.resent.clone()).collect::<Vec<u64>>();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-        while resent(&cap.0.lock().expect("cap").1).len() < 64 {
-            assert!(tokio::time::Instant::now() < deadline, "the window's frames never all came");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !resent(&cap.0.lock().expect("cap").1).contains(&302) {
+            assert!(tokio::time::Instant::now() < deadline, "the named high seq was never served");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(walter.answer_gap("petra".into(), (129..=192).collect(), None));
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (_, answers) = cap.0.lock().expect("cap").clone();
         let resent = resent(&answers);
-        assert!(resent.contains(&302), "the named high seq is served: {resent:?}");
-        assert_eq!(resent.len(), 64, "the window's budget holds: {resent:?}");
+        // a slow run may span more than one budget window
+        let windows = usize::try_from(asked.elapsed().as_secs() / GAP_ANSWER_EVERY.as_secs() + 1).expect("windows");
+        assert!(resent.len() <= 64 * windows, "the budget holds: {} in {windows} windows", resent.len());
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
     }
 
-    /// The queue: a newer want goes first in full, older ones keep their
-    /// order behind it, a turn's remainder queues behind a newer want, and
-    /// nothing grows it past one want.
+    /// A gap queue as the sender's loop drives it.
+    trait GapQueue: Default {
+        fn name(&mut self, want: Vec<u64>);
+        fn keep(&mut self, later: Vec<u64>);
+        fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<u64>);
+    }
+
+    impl GapQueue for GapAsk {
+        fn name(&mut self, want: Vec<u64>) {
+            GapAsk::name(self, want);
+        }
+        fn keep(&mut self, later: Vec<u64>) {
+            GapAsk::keep(self, later);
+        }
+        fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<u64>) {
+            GapAsk::split(self, room, servable)
+        }
+    }
+
+    /// The v0.1.4 queue: the lowest 64, a remainder kept whole.
+    #[derive(Default)]
+    struct LowestFirst(std::collections::BTreeSet<u64>);
+
+    impl GapQueue for LowestFirst {
+        fn name(&mut self, want: Vec<u64>) {
+            self.0.extend(want);
+            while self.0.len() > crate::gap::GAP_MAX_SEQS {
+                self.0.pop_last();
+            }
+        }
+        fn keep(&mut self, later: Vec<u64>) {
+            self.0.extend(later);
+        }
+        fn split(self, room: usize, servable: impl Fn(u64) -> bool) -> (Vec<u64>, Vec<u64>) {
+            let mut now: Vec<u64> = self.0.into_iter().filter(|s| servable(*s)).collect();
+            let later = now.split_off(room.min(now.len()));
+            (now, later)
+        }
+    }
+
+    /// One asker short of `1..=n`, one sender re-publishing a frame per
+    /// `frame_ms`, in 100 ms steps: the asker names per 1 s tick its
+    /// lowest seqs missing 2 s and not named for 10 s (at most 64); the
+    /// sender's turns and budgets are `gap_loop`'s. The asker's contiguous
+    /// prefix at `at_ms`, and the turns taken.
+    fn gap_queue_run<Q: GapQueue>(n: u64, frame_ms: u64, at_ms: u64) -> (u64, u64) {
+        let mut asked: std::collections::BTreeMap<u64, Option<u64>> = (1..=n).map(|s| (s, None)).collect();
+        let mut landed = std::collections::BTreeSet::new();
+        let mut serving = std::collections::VecDeque::new();
+        let mut queue: Option<Q> = None;
+        let (mut window, mut minute) = ((0u64, 0usize), (0u64, 0usize));
+        let mut refused: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        let (mut busy_until, mut turns) = (0u64, 0u64);
+        for t in (0..=at_ms).step_by(100) {
+            while serving.front().is_some_and(|(at, _)| *at <= t) {
+                let Some((_, s)) = serving.pop_front() else { break };
+                landed.insert(s);
+                asked.remove(&s);
+            }
+            if t % 1_000 == 0 && t >= 2_000 {
+                let want: Vec<u64> = asked
+                    .iter()
+                    .filter(|(_, a)| a.map_or(true, |a| t - a >= 10_000))
+                    .map(|(s, _)| *s)
+                    .take(crate::gap::GAP_MAX_SEQS)
+                    .collect();
+                for s in &want {
+                    asked.insert(*s, Some(t));
+                }
+                if !want.is_empty() {
+                    queue.get_or_insert_with(Q::default).name(want);
+                }
+            }
+            if t < busy_until {
+                continue;
+            }
+            let Some(q) = queue.take() else { continue };
+            turns += 1;
+            if t - window.0 >= 10_000 {
+                window = (t, 0);
+            }
+            if t - minute.0 >= 60_000 {
+                minute = (t, 0);
+            }
+            refused.retain(|_, at| t - *at < 60_000);
+            let room = (crate::gap::GAP_MAX_SEQS - window.1).min(GAP_TURN_FRAMES).min(GAP_FRAMES_PER_MIN - minute.1);
+            let (now, later) = q.split(room, |s| !refused.contains_key(&s));
+            if !later.is_empty() && room == GAP_TURN_FRAMES {
+                queue.get_or_insert_with(Q::default).keep(later);
+            }
+            let mut at = t;
+            for s in now {
+                refused.insert(s, t);
+                at += frame_ms;
+                serving.push_back((at, s));
+                window.1 += 1;
+                minute.1 += 1;
+            }
+            busy_until = at;
+        }
+        let frontier = (1..).take_while(|s| landed.contains(s)).count();
+        (u64::try_from(frontier).expect("frontier"), turns)
+    }
+
+    /// Lowest first keeps the frontier moving: a long tail from a slow
+    /// sender is served in order, the reserve costing at most a frame per
+    /// turn against the v0.1.4 queue.
     #[test]
-    fn a_newer_want_goes_first_and_the_queue_stays_one_want_long() {
-        let mut ask = GapAsk::default();
-        ask.put_first((1..=64).collect());
-        ask.put_first((65..=128).collect());
-        assert_eq!(ask.seqs, (65..=128).collect::<Vec<u64>>(), "a full newer want replaces the older");
-        ask.put_first(vec![302, 302]);
-        assert_eq!(ask.seqs[0], 302);
-        assert_eq!(ask.seqs[1..], (65..=127).collect::<Vec<u64>>()[..], "the older keep their order");
-        ask.put_behind(1..=16);
-        assert_eq!(ask.seqs.len(), crate::gap::GAP_MAX_SEQS, "a remainder never grows it");
-        let asks = GapAsks::default();
-        let petra: MemberId = "petra".into();
-        asks.pending.lock().expect("asks").entry(petra.clone()).or_default().put_first(vec![9]);
-        asks.requeue(&petra, vec![3, 9, 4]);
-        let seqs = asks.pending.lock().expect("asks").get(&petra).map(|a| a.seqs.clone());
-        assert_eq!(seqs, Some(vec![9, 3, 4]), "a remainder queues behind the newer want, once");
+    fn a_long_tail_moves_the_frontier_as_lowest_first_does() {
+        for (n, frame_ms) in [(200, 1_000), (500, 300), (1_000, 100)] {
+            let (old, _) = gap_queue_run::<LowestFirst>(n, frame_ms, 60_000);
+            let (new, turns) = gap_queue_run::<GapAsk>(n, frame_ms, 60_000);
+            eprintln!("n={n} frame_ms={frame_ms} frontier_60s lowest_first={old} reserve={new} turns={turns}");
+            assert!(new + turns >= old, "n={n} frame_ms={frame_ms}: frontier {new} after {turns} turns, lowest first {old}");
+        }
+    }
+
+    /// A want above a full queue whose lower seqs the sender never serves:
+    /// it is served one seq per turn - the v0.1.4 queue dropped it on every
+    /// ask.
+    #[test]
+    fn a_seq_named_above_a_full_queue_is_served_within_bounded_turns() {
+        let mut high: std::collections::BTreeSet<u64> = (300..=303).collect();
+        let mut q = GapAsk::default();
+        for _ in 0..4 {
+            q.name((1..=64).collect());
+            q.name(high.iter().copied().collect());
+            let (now, later) = std::mem::take(&mut q).split(GAP_TURN_FRAMES, |s| s >= 300);
+            q.keep(later);
+            for s in now {
+                high.remove(&s);
+            }
+        }
+        assert!(high.is_empty(), "never served: {high:?}");
+
+        let mut q = GapAsk::default();
+        q.name((1..=64).collect());
+        q.name((65..=128).collect());
+        q.name(vec![302]);
+        q.keep(129..=200);
+        assert_eq!(q.seqs.len() + usize::from(q.reserved.is_some()), crate::gap::GAP_MAX_SEQS, "one want long");
+        let (now, _) = q.split(GAP_TURN_FRAMES, |_| true);
+        assert!(now.contains(&302) && now.contains(&1), "the next turn serves it beside the lowest: {now:?}");
     }
 
     /// A seat that concluded it is locked out re-offers nothing, not even

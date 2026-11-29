@@ -714,8 +714,8 @@ unseen owed seq loses it silently.
   `resent`/`gone`; a range is answered with `listing {after, through,
   own}` (≤ 256 seqs, never past its publish cursor), nothing re-published.
   Bounds per asker: each seq re-published at most once per 60 s, 64 frames
-  per 10 s, one listing per 5 s, a queue of 64 named seqs (newest want
-  first, §13); 384 re-published frames per minute in all; askers served
+  per 10 s, one listing per 5 s, a queue of 64 named seqs (lowest
+  first plus one reserved, §13); 384 re-published frames per minute in all; askers served
   round-robin, each read bounded to the asked span.
 - **Visibility.** `inbound_held member= missing_seq= held= frontier=
   since_s=` once per episode (after 2 s); a hold stuck for minutes repeats
@@ -1208,21 +1208,28 @@ carrying the sender's log end (additive) would show the gap without a
 probe.
 
 **A named seq above a full queue (v0.1.5).** The sender keeps one queue
-of at most 64 named seqs per asker. It kept the lowest 64; the asker
-names its lowest missing seqs first and the rest on the next ticks, so
-while more than 64 lower ones were outstanding a higher named seq was
-dropped on every ask (2026-11-29: one seq asked six times, never served,
-settled at the order bound). Rule: a new want goes first, in full; the
-older entries keep their order behind it as far as room remains; a turn's
-remainder queues behind whatever the asker named since; the slice a turn
-serves is read in ascending order. Nothing else changes: the budgets
-(64 frames per asker per 10 s, 384 per minute, the 60 s per-seq refusal),
-the wire, and the asker, which re-names every missing seq every 10 s, so
-a dropped older tail is named again. With the probe off, a seq the order
-bound settled is not named again but stays owed: the frontier never
-passes it, so the ack sheet never claims it, and the sender's resend
-round from its acked floor brings it - a delay of up to the round ladder
-(10..600 s, 12 rounds per hour), not a loss.
+of at most 64 named seqs per asker. The asker names, per 1 s tick, up to
+64 of its lowest missing seqs not named in the last 10 s, never above
+`frontier + 1024`, and a seq settled for order only once a page lists it
+again (probe on) - a long tail
+arrives as ascending wants. The queue kept the lowest 64, so while more
+than 64 lower seqs were outstanding a higher named one was dropped on
+every ask (2026-11-29: one seq asked six times, never served, settled at
+the order bound). Rule: the queue keeps the lowest 63 named seqs plus one
+reserved slot for the lowest seq of the newest want that those 63 leave
+out; a turn serves the reserved seq first, then the lowest. Lowest first
+moves the asker's frontier fastest (serving the newest want first cut it
+from 58 to 16 seqs at 60 s for 200 missing at 1 s a frame); the reserve
+costs it at most one frame per turn, and a want above a full queue is
+served one seq per turn while the asker keeps naming it. A turn's
+remainder never displaces the reserved seq; a seq below one read window
+of the turn's highest is queued again, never answered `gone`. Budgets
+(64 frames per asker per 10 s, 384 per minute, the 60 s per-seq refusal)
+and the wire are unchanged. With the probe off, a seq the order bound
+settled is not named again but stays owed: the frontier never passes it,
+so the ack sheet never claims it; what the sender's queue still holds
+serves it, else the resend round from the acked floor - a delay of up to
+the round ladder (10..600 s, 12 rounds per hour), not a loss.
 
 Pins: `net::delivery_tests`
 (`the_switch_off_keeps_v0_1_2_gap_timing_and_a_parked_seq_never_holds`,
@@ -1235,8 +1242,10 @@ Pins: `net::delivery_tests`
 probe's own), `group_runtime::tests::{a_seq_below_the_read_window_is_never_answered_gone,
 a_spent_budget_names_the_peers_owed_the_tail,
 a_named_seq_above_a_full_queue_is_served_inside_the_budget,
-a_newer_want_goes_first_and_the_queue_stays_one_want_long}`,
-`crates/molt-engine/tests/nostr_settled_gap.rs` (probe off),
+a_long_tail_moves_the_frontier_as_lowest_first_does,
+a_seq_named_above_a_full_queue_is_served_within_bounded_turns}`,
+`crates/molt-engine/tests/nostr_settled_gap.rs` (the probe-off settle
+path: a settled seq still arrives),
 `gap::tests::a_gap_want_is_bounded_and_never_names_seq_zero` (the empty
 listing); with the probe forced on: `nostr_inbound_gap.rs`
 (`a_restart_that_lost_a_far_ahead_hold_shows_it_is_behind_and_fetches_the_tail`,

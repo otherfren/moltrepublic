@@ -77,11 +77,10 @@ async fn a_seq_settled_at_the_order_bound_is_still_delivered_with_the_probe_off(
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     let skipped = fallbacks(&log);
-    let took = sent.elapsed();
-    eprintln!("tail_after={took:?} fallbacks={skipped}");
+    eprintln!("tail_after={:?} fallbacks={skipped}", sent.elapsed());
+    // the asker names a settled seq no more: what the sender's queue still
+    // held serves it, the 90 s resend round the rest
     assert!(skipped > 0, "the order bound settled no named seq: the scenario did not happen");
-    // nothing names a settled seq again: only the 90 s round brings it
-    assert!(took >= Duration::from_secs(90), "a settled seq came before the round: {took:?}");
 
     a.execute(Command::CloseWorkspace).await.expect("close a");
     b.execute(Command::CloseWorkspace).await.expect("close b");
