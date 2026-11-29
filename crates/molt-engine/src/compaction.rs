@@ -62,12 +62,23 @@ fn ack_clock_for(window: u64, now: u64) -> molt_storage::AckClock {
 }
 
 impl State {
+    /// `(chat days, thread days)` that physical deletion uses: the longer
+    /// of the head's and the final window, so a shorter one waits for final
+    /// (`docs/chain/effect_gate_plan.md` E-R).
+    pub(crate) fn compaction_windows(&self) -> (u64, u64) {
+        let (head, fin) = (self.org_effective(), self.org_effective_final());
+        (
+            head.retention_days.max(fin.retention_days),
+            head.thread_retention_days.max(fin.thread_retention_days),
+        )
+    }
+
     /// The instant before which chat content is **physically** dropped:
     /// `now - (1 + grace) × retention window`. Strictly older than the read
     /// filter's cutoff ([`State::chat_retention_cutoff`]), which is what the
     /// grace means.
     pub(crate) fn compaction_cutoff(&self, now: u64) -> u64 {
-        let window = self.org_effective().retention_days * 86_400;
+        let window = self.compaction_windows().0 * 86_400;
         now.saturating_sub(window.saturating_mul(1 + CONTENT_GRACE_WINDOWS))
     }
 
@@ -83,7 +94,7 @@ impl State {
     /// and drops nothing. The inverse phrasing would silently drop the log
     /// out from under exactly those peers.
     pub(crate) fn peers_holding_the_log(&self, now: u64) -> Vec<MemberId> {
-        let window = self.org_effective().retention_days * 86_400;
+        let window = self.compaction_windows().0 * 86_400;
         let grace = window.saturating_mul(PEER_GRACE_WINDOWS);
         let me = self.member();
         self.roster()
@@ -119,7 +130,7 @@ impl State {
 
     /// The ack-progress grace of a round at `now` (F4b).
     pub(crate) fn ack_clock(&self, now: u64) -> molt_storage::AckClock {
-        ack_clock_for(self.org_effective().retention_days * 86_400, now)
+        ack_clock_for(self.compaction_windows().0 * 86_400, now)
     }
 
     /// Physically drop expired chat from the LIVE state and return the
@@ -141,7 +152,7 @@ impl State {
     /// window after its end, the same grace F2 gives the age cutoff.
     pub(crate) fn compact_chat_at(&mut self, cutoff: u64, now: u64) -> Option<(EngineStateDump, usize)> {
         let mut dump = self.dump();
-        let grace = self.org_effective().thread_retention_days.saturating_mul(86_400);
+        let grace = self.compaction_windows().1.saturating_mul(86_400);
         let lives = molt_core::thread_lives(&dump.chat, grace);
         // forgetting is this seat's view: its OWN shares stay servable to
         // the members who kept the thread, until they end the normal way
@@ -308,6 +319,7 @@ impl State {
 mod tests {
     use molt_core::ChatMessage;
 
+    use crate::chain::test_support::{chain_peer_3, wire, Builder};
     use crate::tests::plain_state;
 
     /// The grace is the whole point of F2: content leaves the READ contract at
@@ -641,6 +653,95 @@ mod tests {
         let seen = reopened.read_transport_state().ack_progress["lurker"];
         assert_eq!(seen.checked, last, "every daily beat ran the round");
         assert_eq!(seen.since, first, "a daily beat is not our absence");
+    }
+
+    const DAY: u64 = 86_400;
+    const SEATS: [&str; 3] = ["petra", "walter", "dora"];
+
+    fn org(id: u64, op: &str, days: &str) -> molt_core::ChainChange {
+        molt_core::ChainChange::Applied {
+            proposal_id: id,
+            surface: molt_core::Surface::Organization,
+            payload: serde_json::json!({ "op": op, "value": days }),
+        }
+    }
+
+    /// `from` shows the held block at `height` (a catch-up request sample).
+    fn report(st: &mut crate::State, b: &Builder, from: &str, seq: u64, height: u64) {
+        let block = st.chain.blocks.iter().find(|x| x.height == height).expect("held").clone();
+        let hash = crate::chain::block_hash(&b.republic_id, &block);
+        let known = vec![molt_core::HeightHash { height, hash }];
+        wire(st, from, seq, molt_core::WorkspaceEvent::ChainRequest { from_height: height + 1, known });
+    }
+
+    fn chat_at(st: &mut crate::State, ts: u64) {
+        let m = ChatMessage::text(molt_core::MessageId([7u8; 16]), "petra", "old", ts);
+        st.apply(&molt_core::EventEnvelope { prev_seq: 0, seq: 1, ts, by: "petra".to_string(), body: molt_core::WorkspaceEvent::Chat(m) });
+    }
+
+    /// Walter holds `op = first` at 1 (final) and `op = second` at 2 (not
+    /// final); the returned rival displaces the block at 2.
+    fn walter(op: &str, first: &str, second: &str) -> (crate::State, Builder, molt_core::ChainBlock) {
+        let mut b = Builder::new(&SEATS, 2);
+        b.commit(org(1, op, first), &["petra", "walter"]);
+        let mine = b.seal(2, org(2, op, second), &["petra", "walter"]);
+        let rid = b.republic_id.clone();
+        let rival = (3..)
+            .map(|id| b.seal(2, org(id, "set_charter", &format!("rival {id}")), &["petra", "dora"]))
+            .find(|y| crate::chain::block_hash(&rid, y) < crate::chain::block_hash(&rid, &mine))
+            .expect("a winning rival");
+        b.push(mine);
+        let mut st = chain_peer_3("walter", &b);
+        report(&mut st, &b, "petra", 1, 2);
+        report(&mut st, &b, "dora", 1, 1);
+        assert_eq!(st.final_height(), 1, "the block at 2 is not final");
+        (st, b, rival)
+    }
+
+    /// G4 keystone (`docs/chain/effect_gate_plan.md` E-R): a shorter chat
+    /// retention whose block is displaced never drops chat older than the
+    /// old window.
+    #[test]
+    fn a_displaced_shorter_retention_never_drops_chat_older_than_the_old_window() {
+        let (mut st, _b, rival) = walter("set_chat_retention", "365", "1");
+        assert_eq!(st.org_effective().retention_days, 1, "the read filter follows the head");
+        let now = 1_000 * DAY;
+        chat_at(&mut st, now - 10 * DAY);
+        assert_eq!(st.compaction_cutoff(now), now - 2 * 365 * DAY, "the final window holds");
+        assert!(st.compact_chat_at(st.compaction_cutoff(now), now).is_none(), "nothing dropped");
+        st.receive_block_from("petra", rival);
+        assert_eq!(st.org_effective().retention_days, 365, "displaced");
+        assert_eq!(st.chat.len(), 1, "the chat survived the displaced block");
+    }
+
+    /// The same for the thread window: a not-final shorter one keeps the grace.
+    #[test]
+    fn a_shorter_thread_retention_waits_for_final() {
+        let (st, _b, _) = walter("set_thread_retention", "30", "1");
+        assert_eq!(st.org_effective().thread_retention_days, 1);
+        assert_eq!(st.compaction_windows(), (molt_core::default_chat_retention_days(), 30));
+    }
+
+    #[test]
+    fn a_final_shorter_retention_takes_effect() {
+        let (mut st, b, _) = walter("set_chat_retention", "365", "1");
+        report(&mut st, &b, "dora", 2, 2);
+        assert_eq!(st.final_height(), 2);
+        let now = 1_000 * DAY;
+        chat_at(&mut st, now - 10 * DAY);
+        assert_eq!(st.compaction_cutoff(now), now - 2 * DAY);
+        let (_, dropped) = st.compact_chat_at(st.compaction_cutoff(now), now).expect("dropped");
+        assert_eq!(dropped, 1);
+    }
+
+    #[test]
+    fn a_longer_retention_takes_effect_at_once() {
+        let (mut st, _b, _) = walter("set_chat_retention", "1", "365");
+        let now = 1_000 * DAY;
+        chat_at(&mut st, now - 10 * DAY);
+        assert_eq!(st.compaction_cutoff(now), now - 2 * 365 * DAY);
+        assert!(st.compact_chat_at(st.compaction_cutoff(now), now).is_none());
+        assert_eq!(st.chat.len(), 1);
     }
 
     /// The daily gate (F8): without an open workspace nothing runs at all, and

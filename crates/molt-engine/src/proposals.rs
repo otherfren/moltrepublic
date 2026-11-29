@@ -2112,6 +2112,34 @@ impl State {
     /// retention keeps the previous window, an empty name keeps the
     /// previous name.
     pub(crate) fn org_effective(&self) -> OrgEffective {
+        self.org_effective_over(self.applied_org_entries())
+    }
+
+    /// [`Self::org_effective`] at the final height `F`: an entry sealed
+    /// above `F` is left out (`docs/chain/effect_gate_plan.md` E-R).
+    pub(crate) fn org_effective_final(&self) -> OrgEffective {
+        let f = self.final_height();
+        let open: std::collections::HashSet<u64> = self
+            .chain
+            .blocks
+            .iter()
+            .rev()
+            .take_while(|b| b.height > f)
+            .filter_map(|b| match &b.change {
+                molt_core::ChainChange::Applied { proposal_id, surface: Surface::Organization, .. } => Some(*proposal_id),
+                _ => None,
+            })
+            .collect();
+        let legacy = self.applied.get(&Surface::Organization).into_iter().flatten();
+        let chain = self.chain.applied.get(&Surface::Organization).into_iter().flatten();
+        self.org_effective_over(
+            legacy
+                .chain(chain.filter(|(id, _)| !id.is_some_and(|id| open.contains(&id))))
+                .map(|(_, v)| v),
+        )
+    }
+
+    fn org_effective_over<'a>(&self, entries: impl Iterator<Item = &'a Value>) -> OrgEffective {
         let mut eff = OrgEffective {
             name: self.replica.as_ref().map(|r| r.name.clone()).unwrap_or_default(),
             agenda: self.replica.as_ref().map(|r| r.agenda.clone()).unwrap_or_default(),
@@ -2126,7 +2154,7 @@ impl State {
         // fold over the BORROWED applied entries (never clone — a `set_image`
         // entry carries the base64 image, so cloning the log here would copy
         // hundreds of KB on every read; we only read a couple of fields)
-        for v in self.applied_org_entries() {
+        for v in entries {
             let value = v.get("value").and_then(Value::as_str).unwrap_or_default();
             match v.get("op").and_then(Value::as_str) {
                 Some("set_name") => {
