@@ -1155,6 +1155,8 @@ impl State {
             let ids = (existing_id, applied_id(&block));
             self.note_fork(from, block.height, "tip_swapped", &current, &incoming, ids);
             // the incoming block wins the tip; swap it in and re-verify
+            let old: std::collections::BTreeMap<u64, String> =
+                self.chain.blocks.last().map(|b| (b.height, self.block_id_of(b))).into_iter().collect();
             let displaced = self.chain.blocks.pop();
             self.chain.blocks.push(block.clone());
             // the walk too: a kept stale walk still holds the displaced id
@@ -1162,6 +1164,7 @@ impl State {
                 self.chain.head = Some(walk.head.clone());
                 self.chain.walk = Some(walk);
                 self.chain.head_moved_at = self.presence_now();
+                self.cap_reports_from(block.height, &old);
                 self.apply_chain_to_state();
                 if let Some((ChainChange::Applied { proposal_id, .. }, b)) =
                     displaced.as_ref().map(|b| (&b.change, b))
@@ -1311,6 +1314,7 @@ impl State {
         let (lock_active, lock_ballot, lock_wait) = self.lock_status();
         let (ahead_peer, ahead_height) = self.furthest_peer_ahead().unwrap_or_default();
         let (block_v2_since, block_v2_wait) = self.block_v2_status();
+        let (final_height, final_wait) = self.finality();
         molt_core::ChainSync {
             cut_wait: self.cut_wait(),
             block_v2: self.block_v2_from().is_some(),
@@ -1326,6 +1330,8 @@ impl State {
             catchup_from: self.chain.catchup_from.unwrap_or(0),
             catchup_since: if self.chain.catchup_from.is_some() { self.chain.catchup_since } else { 0 },
             catchup_unheld: self.chain.catchup_unheld,
+            final_height,
+            final_wait,
             fork_candidates: u32::try_from(self.chain.fork_candidates.len()).unwrap_or(u32::MAX),
             fork_lowest: self.chain.fork_candidates.keys().next().copied().unwrap_or(0),
             fork_highest: self.chain.fork_candidates.keys().next_back().copied().unwrap_or(0),
@@ -1452,7 +1458,8 @@ impl State {
         beyond_head: bool,
     ) {
         let top = known.iter().max_by_key(|k| k.height);
-        if let Some(top) = top {
+        let foreign = self.cap_report_by_samples(from, seq, known);
+        if let Some(top) = top.filter(|_| !foreign) {
             if self.holds_block(top.height, &top.hash) {
                 self.note_on_branch(from, Some(seq), top.height, top.hash.clone());
             }

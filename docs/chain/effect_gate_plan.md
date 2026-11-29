@@ -57,17 +57,30 @@ depth bound (whitepaper R1, R2; `sync.rs:672-822`) [VERIFIED in code].
 |---|---|---|---|---|---|
 | (a) below a cut | block height <= this seat's anchor cut | everything: a seat never reorgs below its cut; the cut covers a prefix every seat shared when it signed (n-of-n) | nothing | until the next cut: only the lowest seat proposes, after 32 blocks, with no card open (`checkpoint.rs:49-95`); the field ran 224 blocks without one [FROM SPEC] | waits 1 day / 1 week, and longer, because the lowest seat and "no card open" also gate it |
 | (b) k blocks deep | head - height >= k | a competitor that arrives before k more blocks seal locally | any later competitor: the tie-break has no depth bound. The field's longest fork stayed open 19.4 h and its rebase dropped 36 decisions [FROM SPEC], so k >= 40 for that case alone. A partition beats any k | k blocks: minutes when busy, days in a quiet republic | does not wait for the seat, and is exactly unsafe then: the absent seat is the one that may hold the competitor |
-| (c) every seat reports it | every roster seat other than me last showed, in a frame, a head at or above the block on this seat's branch (`peer_on_branch`, recorded from applied blocks `sync.rs:196`, duplicates `sync.rs:1057`, every catch-up request and the ~300 s beacon `sync.rs:1395-1409, 452-460`; `lib.rs:1398`) [VERIFIED in code] | every honest seat: once all heads are at or above h on one branch, no honest seat is at h-1 to seal a competitor, and an in-flight competitor already lost at its sealer [INFERRED] | a second live device of one seat (old device still running, partitioned) holding position signatures at h-1: the restore case N3 exists for | about one beacon round (300-360 s) | waits 1 day / 1 week |
+| (c) every seat reports it | every roster seat other than me last showed, in a frame, a head at or above the block on this seat's branch (`peer_on_branch` `lib.rs:1423`, recorded from applied blocks `sync.rs:196`, duplicates `sync.rs:1086`, every fresh catch-up request and the ~300 s beacon `sync.rs:1452` via `net/ingest.rs:726`, beacon `sync.rs:483-488`) [VERIFIED in code] | every honest seat: an honest seat seals only at its own head+1, and the tie-break is a total order. A block that displaces h is a competitor at some g <= h; the sealer of the earliest one stood at g-1 when it sealed, so its counted report is at most g-1, or it has since shown only foreign samples, which cap its report (notes below) [INFERRED] | see the residuals below the table | about one beacon round (300-360 s) | waits 1 day / 1 week |
 | (a) or (c) | `F = max(anchor, min over seats of their on-branch height)`, my own head counted | as (c), and (a) where reports are missing after a restart (reports are not persisted; the anchor is) | as (c) | as (c) | as (c) |
 
 **Recommendation: `F = max(a, c)` for every gated effect.** (b) is rejected:
 it is unsafe in precisely the case the gate exists for.
 
+Residuals of (c) [INFERRED]:
+
+| residual | why (c) does not see it |
+|---|---|
+| a second live device of one seat | the old device, partitioned, holds position signatures at g-1 (N3 exists for it) |
+| a `BranchChosen` block | it outranks the hash in the fork rule, so the total-order argument does not hold across it |
+| seats with different block-v2 views | the same block has two identities; a report under the other identity is not recognized, or a tie-break orders differently |
+| stale signatures sealed at an old height | below the block-v2 activation `prev` is unsigned, so collected signatures can seal a block at an old height on another prefix |
+| a crash before a durable chain write | frames that reported a head went out, the head did not reach the disk; after restart the seat stands lower than its report |
+
 Notes on the rule:
 
 - On a reorg, F is recomputed. A pending effect whose block is gone is simply no longer pending.
+- A report on a displaced block falls to the shared prefix below the first changed height (every `adopt_chain` and the tip swap); a report at or above that height naming no block of the replaced chain is dropped, never promoted [VERIFIED in code: `finality_tests.rs`].
+- A fresh catch-up request with a sample above the anchor naming a block not held here caps that seat's report at its highest held sample below it; a seat merely ahead keeps its report [VERIFIED in code].
+- Foreign samples only above my head leave a stale report in place: it reads as a seat ahead on my branch. The sealer argument in (c) bounds it [INFERRED].
 - A seat in a lasting split (5f) never reports on this seat's branch, so (c) stalls rather than lies. (a) stays sound because a cut covers the shared prefix below its own height [INFERRED].
-- A restored seat's new incarnation clears its old reports (`sync.rs:1225-1233`) [VERIFIED in code]. F then waits for the new device's first frame.
+- A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame.
 
 Liveness cost of `max(a, c)`:
 
@@ -106,6 +119,7 @@ and a GUI button (the co-equality test requires both).
 | item | rule |
 |---|---|
 | what is pending | DERIVED, never stored: the applied blocks above F whose kind is gated. It survives a restart by construction, because the chain is on disk |
+| finding a decision's block | every gated effect is an `Applied` change; `applied_at(proposal_id)` returns `Held(h)` (final iff h <= F), `BelowAnchor` (in the checkpoint blob's `consumed_ids`: final, block pruned) or `Absent` (never applied on this branch, or displaced: do not fire) |
 | not firing twice: E-F, E-M, E-R, E-W2 | idempotent (forgetting a forgotten path, deleting a deleted folder, a cutoff, a display); no state needed |
 | not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
 | a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
@@ -126,7 +140,7 @@ and a GUI button (the co-equality test requires both).
 
 | step | what | owner files | after | h |
 |---|---|---|---|---|
-| G1 | `final_height()`, `final_wait()`, status fields | new `chain/finality.rs`, `chain/sync.rs` (read only), `molt-core/src/lib.rs` (status) | - | 6 |
+| G1 | `final_height()`, `final_wait()`, `is_final()`, `applied_at()`, status fields (built) | new `chain/finality.rs`, `chain/sync.rs` + `chain/projection.rs` (report caps), `molt-core/src/lib.rs` (status) | - | 6 |
 | G2 | E-V: commit, ask and flush gated; `vault_answered` persisted; open rule | `vault/grant.rs`, `molt-core/src/lib.rs` | G1 | 8 |
 | G3 | E-F and E-M: forget and mirror drop against the fold at F | `files_state.rs`, `net/mirror.rs`, `chat.rs` | G1 | 9 |
 | G4 | E-R: the longer of the current and final windows | `compaction.rs`, `proposals.rs` (`org_effective` at F) | G1 | 4 |
@@ -139,6 +153,8 @@ and a GUI button (the co-equality test requires both).
 | **total** | | | | **~68** |
 
 G2-G5 run in parallel after G1.
+
+G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat whose report was on the dropped tail counts as left by the choice until it shows up on the chosen branch [VERIFIED in code: `branch_run_tests.rs`].
 
 Red tests, written first (one keystone per effect):
 
@@ -177,8 +193,8 @@ Not decisions (no product trade):
 | retention: physical cutoff, thread grace, read filter | `crates/molt-engine/src/compaction.rs:69-72, 144`; `crates/molt-engine/src/proposals.rs:2265` |
 | restore re-key at apply; gate | `crates/molt-engine/src/chain/governance.rs:1279-1309`; `crates/molt-engine/src/chain/membership.rs:572-597, 1330-1346, 1475-1483` |
 | wakes | `crates/molt-engine/src/chain/governance.rs:1247-1251`; `crates/molt-engine/src/chain/checkpoint.rs:520`; `crates/molt-engine/src/wake.rs:119-160`; `crates/molt-engine/src/chat.rs:1104, 1115` |
-| on-branch evidence and beacon | `crates/molt-engine/src/lib.rs:1398`; `crates/molt-engine/src/chain/sync.rs:196, 452-460, 1057, 1225-1233, 1395-1409, 1420-1426` |
-| reorg floor and deep reorg | `crates/molt-engine/src/chain/sync.rs:672-822` |
+| on-branch evidence and beacon (re-read after G1) | `crates/molt-engine/src/lib.rs:1423`; `crates/molt-engine/src/chain/sync.rs:196, 483-488, 1086, 1262, 1440-1470`; `crates/molt-engine/src/net/ingest.rs:726`; `crates/molt-engine/src/net/delivery.rs:335` |
+| reorg floor and deep reorg (re-read after G1) | `crates/molt-engine/src/chain/sync.rs:701-856`; tip swap `sync.rs:1077-1185` |
 | displaced card and restore return | `crates/molt-engine/src/chain/sync.rs:985-1044` |
 | automatic cut conditions | `crates/molt-engine/src/chain/checkpoint.rs:49-95` |
 | prune at the cut | `crates/molt-engine/src/chain/governance.rs:1335-1360` |

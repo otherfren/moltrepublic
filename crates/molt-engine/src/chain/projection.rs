@@ -59,10 +59,14 @@ impl State {
         // the adoption pays for the next append too.
         match self.walk_own(&chain) {
             Ok(walk) => {
+                let old_ids = self.branch_ids();
                 self.chain.blocks = chain;
                 self.chain.head = Some(walk.head.clone());
                 self.chain.head_moved_at = self.presence_now();
                 self.chain.walk = Some(walk);
+                if let Some(old) = old_ids {
+                    self.cap_reports_after_replace(&old);
+                }
                 self.bump_next_id_past_chain();
                 self.apply_chain_to_state();
             }

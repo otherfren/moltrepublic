@@ -35,6 +35,7 @@ pub(crate) mod branch;
 mod branch_run;
 mod evidence;
 mod checkpoint;
+mod finality;
 mod governance;
 mod lock;
 #[cfg(test)]
@@ -59,6 +60,8 @@ mod branch_run_tests;
 mod branch_review_tests;
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod finality_tests;
 #[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
