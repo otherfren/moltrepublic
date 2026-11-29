@@ -7018,6 +7018,29 @@ mod tests {
         assert_eq!(ts.vault_applied.into_iter().collect::<Vec<_>>(), vec![("g".to_string(), mark("x"))]);
     }
 
+    /// The engine's own writer messages keep each other's fields, and a
+    /// plain transport save keeps both.
+    #[test]
+    fn vault_answers_and_wallet_announced_keep_each_other() {
+        use molt_core::vault::VaultAnswerOp as Op;
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_vault_answers(vec![Op::Answered(vec!["a".into()])]);
+        handle.save_wallet_announced("addr".to_string());
+        handle.save_vault_answers(vec![Op::Mark("g".into(), molt_core::vault::VaultApplyMark::default())]);
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        let ts = ws.read_transport_state();
+        assert_eq!(ts.vault_answered, Some(vec!["a".to_string()]));
+        assert!(ts.vault_applied.contains_key("g"));
+        assert_eq!(ts.wallet_announced, "addr");
+    }
+
     /// A `transport.state` written before the gate opens as `None`.
     #[test]
     fn a_pre_gate_transport_file_has_no_answered_set() {
