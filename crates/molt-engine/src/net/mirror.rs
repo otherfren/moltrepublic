@@ -301,7 +301,7 @@ impl State {
     pub(crate) fn mirror_job_gone(&self, states: &crate::files_state::FilesState, series: &str) -> bool {
         series.parse::<MessageId>().map_or(true, |id| match states.get(&id) {
             Some(FileState::Persistent(_)) => false,
-            Some(FileState::Unpersisted(..)) => self.share_expired_in(states, &id),
+            Some(FileState::Unpersisted(..)) => self.share_gone_in(states, &id),
             Some(FileState::Deleted(_)) | None => true,
         })
     }
