@@ -2180,6 +2180,35 @@ impl State {
         eff
     }
 
+    /// `(chat days, thread days)` folded at the final height `F`: an entry
+    /// sealed above `F` is left out (`docs/chain/effect_gate_plan.md` E-R).
+    pub(crate) fn retention_at_final(&self) -> (u64, u64) {
+        let f = self.final_height();
+        let open: std::collections::HashSet<u64> = self
+            .chain
+            .blocks
+            .iter()
+            .rev()
+            .take_while(|b| b.height > f)
+            .filter_map(|b| match &b.change {
+                molt_core::ChainChange::Applied { proposal_id, surface: Surface::Organization, .. } => Some(*proposal_id),
+                _ => None,
+            })
+            .collect();
+        let legacy = self.applied.get(&Surface::Organization).into_iter().flatten();
+        let chain = self.chain.applied.get(&Surface::Organization).into_iter().flatten();
+        let mut out = (molt_core::default_chat_retention_days(), molt_core::default_thread_retention_days());
+        for (_, v) in legacy.chain(chain.filter(|(id, _)| !id.is_some_and(|id| open.contains(&id)))) {
+            let days = v.get("value").and_then(Value::as_str).and_then(parse_retention_days);
+            match (v.get("op").and_then(Value::as_str), days) {
+                (Some("set_chat_retention"), Some(d)) => out.0 = d,
+                (Some("set_thread_retention"), Some(d)) => out.1 = d,
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// The EFFECTIVE per-member profile state: fold the applied
     /// Organization log for the member-profile ops, last write per seat and
     /// field (`member_profiles_plan.md` §4). Only members with something
