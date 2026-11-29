@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The automatic evidence exchange (`docs/chain/chain_rescue_plan.md`
+//! The automatic evidence exchange (`docs_archive/chain/chain_rescue_plan.md`
 //! §5a) on live seats, without the relay: the parts go in as the seat
 //! inbox hands them over.
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! **The automatic evidence exchange** (`docs/chain/chain_rescue_plan.md`
+//! **The automatic evidence exchange** (`docs_archive/chain/chain_rescue_plan.md`
 //! §5a): a seat sends the blocks a peer lacks over the seats' own wrapped
 //! channel (the ritual gift wrap to the peer's working anchor, outside the
 //! group), the peer verifies them like a file import and holds them; one

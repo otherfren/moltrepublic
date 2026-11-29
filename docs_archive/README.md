@@ -75,7 +75,25 @@ how forks arise today and of the design space.
 
 - `chain/no_split_plan.md` — Strict Order Mode in a smaller form; the user
   rejected its restore cost, the follow-up is
-  `docs/rejoin_completion_plan.md`
+  `docs_archive/rejoin/rejoin_completion_plan.md`
+
+**Moved 2026-11-29 (the v0.1.5 cut).** Open remainders live in the
+numbered files of `docs/`.
+
+- Partly executed, remainder in `docs/`: `rejoin/rejoin_completion_plan.md`
+  (→ `docs/01_rejoin_v016.md`), `chain/chain_rescue_plan.md`
+  (→ `docs/04_branch_choice_live.md`), `transport/rekey_binding_plan.md`
+  (stage 1 built, stage 2 dropped; residuals in 01)
+- Built and dark: `chain/chain_lock_design.md`,
+  `chain/chain_lock_wiring_plan.md` (open items in
+  `docs/05_strict_order_mode.md`)
+- Executed: `chain/effect_gate_plan.md`, `chain/chain_divergence_plan.md`
+- Superseded or consumed: `transport/pending_rekey_plan.md`,
+  `transport/pending_rekey_review_4.md`, `chain/merge_chain_design.md`,
+  `chain/merge_chain_review.md`, `chain/chain_issue_claims_check.md`,
+  `chain/chain_whitepaper.md`
+- `chain/0001-wallet-rev-2-of-design-and-plan-Stage-1-only-re-chec.patch`:
+  a patch of the wallet design's revision 2, archived on the owner's word
 
 ## Rules
 

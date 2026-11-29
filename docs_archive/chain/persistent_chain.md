@@ -303,7 +303,7 @@ state; a signature is only its expression at one head+1.
   `cut_state`, `cut_floor`, `cut_kind`, `threshold`, `consent_spent`,
   `consent_stale`, `consent_v1`, `consent_invalid`, `consent_malformed`, `consent_twice`,
   `consent_misplaced`, `unknown_member`, `restore_key`, `joined`, `vault`,
-  `branch`, `below_cut` (a branch choice, `docs/chain/chain_rescue_plan.md`),
+  `branch`, `below_cut` (a branch choice, `docs_archive/chain/chain_rescue_plan.md`),
   `far_future`, `other`.
 - A catch-up round that moves nothing is a heal round: on the server, the
   same peer asking from the same height with the same top sample; on the
@@ -323,7 +323,7 @@ state; a signature is only its expression at one head+1.
   of their range. An identical line goes out once per key per minute, the
   next one carries `repeated=<n>`.
 - One frame, `ChainRequest`, in three forms told apart by `from_height` against the top sample t: the OPEN request (an open or a rejoin, also with a catch-up mark standing) asks from t; the beacon (every 300-360 s) from t+1; any other catch-up request from what it needs, but never from t (a heal retry or reorg ask that would asks from t-1); a head STATEMENT from t+2. A server holding a sample serves all three alike (from the highest held sample + 1); one holding none serves from `from_height`, which a new build reads as t+1 for the open and the statement (so an open at the anchor - 1 gets the suffix, not the blob) - an older build serves a statement from t+2, so that gap waits up to one beacon round, and an open request from t, which is a competitor at a held height (fork path) or a duplicate (dropped quietly).
-- Only the OPEN request is answered with a report, and only by a fresh, level server (requester's top at or below its head, nothing to serve): one statement at once, or when the 10 s answer window ends - never dropped, one answer covering every request owed; only a head report of this seat (a request or a statement) settles an owed answer, its own seal does not. Statements: a head moved by anything but this seat's own seal, once it stood still 2 s or at most 5 s after the move; and the answers. Neither on a locked-out seat. So F follows a block in seconds and a reopened seat regains it from its open (`docs/chain/effect_gate_plan.md` §2). An early statement never goes out while the chain is unsettled - a diverged live peer, a block buffered in `pending_blocks` (a dead branch's included), an open `catchup_from` (a tip swap during the open's catch-up); those fall back to the beacon.
+- Only the OPEN request is answered with a report, and only by a fresh, level server (requester's top at or below its head, nothing to serve): one statement at once, or when the 10 s answer window ends - never dropped, one answer covering every request owed; only a head report of this seat (a request or a statement) settles an owed answer, its own seal does not. Statements: a head moved by anything but this seat's own seal, once it stood still 2 s or at most 5 s after the move; and the answers. Neither on a locked-out seat. So F follows a block in seconds and a reopened seat regains it from its open (`docs_archive/chain/effect_gate_plan.md` §2). An early statement never goes out while the chain is unsettled - a diverged live peer, a block buffered in `pending_blocks` (a dead branch's included), an open `catchup_from` (a tip swap during the open's catch-up); those fall back to the beacon.
 - A request at or beyond the server's head gets no answer on the wire
   (`chain_catchup=not_served`, debug). The asker retires an open catch-up
   above its head once every heard peer has reported its own head below
@@ -335,7 +335,7 @@ state; a signature is only its expression at one head+1.
 ### 7.3 A fork that does not heal: the branch choice (v0.1.3)
 
 - `ChainChange::BranchChosen` is sealed m-of-n at `tip_height + 1` on the
-  chosen branch (`docs/chain/chain_rescue_plan.md`). Its `tip_hash` must
+  chosen branch (`docs_archive/chain/chain_rescue_plan.md`). Its `tip_hash` must
   equal the block's `prev`, so the signed bytes name one branch; the walk
   checks `base_hash` and `chosen_root` against its own chain, never below
   its anchor or its last cut (for full and pruned holders alike), refuses
@@ -372,7 +372,7 @@ eviction re-key once the card is dead.
 
 From the activation height H two valid blocks at one height compare by
 class first, then by the lower identity as before
-(`docs/rejoin_completion_plan.md` §C.4c, `chain/rank.rs`):
+(`docs_archive/rejoin/rejoin_completion_plan.md` §C.4c, `chain/rank.rs`):
 
 | class | block |
 |---|---|
@@ -434,7 +434,7 @@ class first, then by the lower identity as before
 
 An applied block's irreversible effects wait until the block is final on
 this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
-`docs/chain/effect_gate_plan.md`). No wire or signed-layout change.
+`docs_archive/chain/effect_gate_plan.md`). No wire or signed-layout change.
 
 - **The final height** `F = max(anchor, min(own head, the on-branch height
   of every other roster seat))` (`final_height`). The anchor is the lowest

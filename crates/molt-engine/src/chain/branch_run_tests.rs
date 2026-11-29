@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The branch choice on live seats (`docs/chain/chain_rescue_plan.md`
+//! The branch choice on live seats (`docs_archive/chain/chain_rescue_plan.md`
 //! §2-§8): evidence, bundle, vote, seal, the stop, the rejoin gate.
 
 use super::branch_tests::fork;

@@ -31,7 +31,7 @@ const CAPS_ASK_MAX_SECS: u64 = 3_600;
 /// A half-collected status generation is dropped after this.
 const PAGES_STALE_SECS: u64 = 600;
 /// How long a job no fold knows stays an orphan before its pieces go:
-/// the vault answer's OD2 cap (`docs/chain/effect_gate_plan.md` §8).
+/// the vault answer's OD2 cap (`docs_archive/chain/effect_gate_plan.md` §8).
 const MIRROR_ORPHAN_GRACE_SECS: u64 = 24 * 3_600;
 /// A `FileWanted` the worker sent for a series' stamp is asked again
 /// after this if no announcement came.

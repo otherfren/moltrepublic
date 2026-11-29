@@ -1,11 +1,13 @@
 # Merge, do not rebase: the decision DAG, and the routes beside it
 
-**Status: DESIGN for discussion, rev 2, after review (`docs/chain/merge_chain_review.md`), 2026-11-28; describes master 654ab8f6 (chain code identical to cb4ea528, where rev 1 was read). DECIDED by the owner 2026-11-28: route 3 including D (§4.4, §4.8), for v0.1.5. Routes 1 and 2 and A are not scheduled; §4.8 names what would reopen route 2. Route 3 on master: D (`docs/chain/effect_gate_plan.md`), the rank rule (`docs_archive/chain/persistent_chain.md` §7.4), C.10 and N3 merged; C.3 not built.**
+**Status (archived 2026-11-29): DECISION CONSUMED. Route 3 including D is built for v0.1.5 (its last piece, C.3, is open in `docs/02_c3_unanchored_device.md`); routes 1 and 2 are not scheduled (§4.8 names what would reopen route 2).**
+
+**Status before archiving: DESIGN for discussion, rev 2, after review (`docs_archive/chain/merge_chain_review.md`), 2026-11-28; describes master 654ab8f6 (chain code identical to cb4ea528, where rev 1 was read). DECIDED by the owner 2026-11-28: route 3 including D (§4.4, §4.8), for v0.1.5. Routes 1 and 2 and A are not scheduled; §4.8 names what would reopen route 2. Route 3 on master: D (`docs_archive/chain/effect_gate_plan.md`), the rank rule (`docs_archive/chain/persistent_chain.md` §7.4), C.10 and N3 merged; C.3 not built.**
 
 Tags: **[VERIFIED in code]** (read on cb4ea528/654ab8f6, Appendix A),
 **[FROM SPEC]** (a document says so), **[INFERRED]** (my deduction),
 **[KNOWN]** (external system, §2a names the source). Seats are invented (A,
-B, C, D, E). Field figures are counts from `docs/rejoin_completion_plan.md`
+B, C, D, E). Field figures are counts from `docs_archive/rejoin/rejoin_completion_plan.md`
 §A3. Rev 1's claims that the review refuted are corrected in place;
 Appendix B lists every finding and its disposition.
 
@@ -26,7 +28,7 @@ Appendix B lists every finding and its disposition.
    - 5f;
    - partitions in old 2m <= n republics.
 6. **Three routes, each including D (68 h).** Route 1 (DAG merge) ~670 h. Route 2 (linear chain with position-free decisions) ~430 h. Route 3 (three targeted rules on today's model) ~166 h. A (no-split) has 164 h in its own plan, ~310 h by the same accounting. §4 compares them on F1-F7.
-7. **D comes first, on today's chain, as its own plan (`docs/chain/effect_gate_plan.md`, ~68 h, v0.1.4).** Final there means "below this seat's cut, or every seat has reported the block on this seat's branch". It needs no consensus change. Nothing new becomes final while any seat is silent; OD1-OD3 there are the owner's trade.
+7. **D comes first, on today's chain, as its own plan (`docs_archive/chain/effect_gate_plan.md`, ~68 h, v0.1.4).** Final there means "below this seat's cut, or every seat has reported the block on this seat's branch". It needs no consensus change. Nothing new becomes final while any seat is silent; OD1-OD3 there are the owner's trade.
 8. **Recommendation.** Route 3 now (D first). Decide route 2 on field data from route 3. Drop route 1. Do not schedule A.
 9. **What blocks the start.** D is blocked by OD1-OD3 in the effect gate plan. The route choice is blocked by QR1-QR4 (§9).
 
@@ -66,7 +68,7 @@ No crate supplies the stability property; it is the risk in routes 1 and 2.
 
 ## 3. D: effect gating on today's chain (any route, build first)
 
-**D is specified on its own in `docs/chain/effect_gate_plan.md`** (v0.1.4, ~68 h, owner decisions OD1-OD3). What the routes below take from it:
+**D is specified on its own in `docs_archive/chain/effect_gate_plan.md`** (v0.1.4, ~68 h, owner decisions OD1-OD3). What the routes below take from it:
 
 | item | content |
 |---|---|
@@ -341,7 +343,7 @@ files) [INFERRED].
 
 | step | what | owns | after | parallel | h |
 |---|---|---|---|---|---|
-| D | `docs/chain/effect_gate_plan.md` §7 (G1-G7) | `chain/finality.rs`, `vault/grant.rs`, `files_state.rs`, `net/mirror.rs`, `compaction.rs`, `wallet_run.rs` | OD1-OD3 | C.10, C.3 | 68 |
+| D | `docs_archive/chain/effect_gate_plan.md` §7 (G1-G7) | `chain/finality.rs`, `vault/grant.rs`, `files_state.rs`, `net/mirror.rs`, `compaction.rs`, `wallet_run.rs` | OD1-OD3 | C.10, C.3 | 68 |
 | C.10 | pin the field shape red; persist `sealed_restores`; fix what it finds | `chain/sync.rs`, `chain/governance.rs` | - | D | 16 |
 | C.3 + N3 | eviction of an unanchored device; an old device stops on its own restore | `chain/membership.rs`, `molt-net/src/mls.rs`, `net/presence.rs` | C.1 merged | D | 26 |
 | rank | (cut, `Restored`, other) at one height, one activation (§C.4c's design); the ignored `a_cut_and_a_card_at_one_height_end_on_one_chain` turns green | `chain/sync.rs` `tie_break`/`try_reorg`, `chain/projection.rs`, activation | D, C.10 | - | 24 |
@@ -403,7 +405,7 @@ Route 1 is now ~670 h with D, inside the review's 450-700 range.
 
 ## 9. Open questions
 
-**Block D:** OD1-OD3 in `docs/chain/effect_gate_plan.md` §8 (final = max(cut, every seat reports); gate the vault answer; an operator release). They block v0.1.4, not the route choice.
+**Block D:** OD1-OD3 in `docs_archive/chain/effect_gate_plan.md` §8 (final = max(cut, every seat reports); gate the vault answer; an operator release). They block v0.1.4, not the route choice.
 
 **Block the route choice:**
 

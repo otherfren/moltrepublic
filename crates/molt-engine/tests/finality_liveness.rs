@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! **F follows a block within seconds** (`docs/chain/effect_gate_plan.md`
+//! **F follows a block within seconds** (`docs_archive/chain/effect_gate_plan.md`
 //! §2): three online seats of a 2-of-3 republic seal a block, and every
 //! seat's final height reaches it long before one beacon round (300 s);
 //! a reopened seat gets it back the same way.

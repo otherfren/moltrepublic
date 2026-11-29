@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The branch choice on the open workspace (`docs/chain/chain_rescue_plan.md`
+//! The branch choice on the open workspace (`docs_archive/chain/chain_rescue_plan.md`
 //! §2-§8): the evidence of a second branch, the bundle, the card, the
 //! seat's one durable choice per fork point, the seal and its adoption,
 //! and the stop of a seat the choice leaves behind. Nothing here acts by

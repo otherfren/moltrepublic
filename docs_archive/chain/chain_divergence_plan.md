@@ -1,6 +1,8 @@
 # Chain divergence: diagnose, heal, prevent
 
-**Status: S1-S5, S7-S9 BUILT 2026-11-20 (release v0.0.18); S6 open
+**Status (archived 2026-11-29): EXECUTED (S1-S5, S7-S9 in v0.0.18). S6 (fork-free sealing) is SUPERSEDED: it became the dark chain lock, whose open work is `docs/05_strict_order_mode.md`.**
+
+**Status before archiving: S1-S5, S7-S9 BUILT 2026-11-20 (release v0.0.18); S6 open
 (research done, not built).** §6a records where the build deviates from
 the stages below. Every question is decided (§7). Threat model for this plan: **honest seats, faulty
 network** (user, 2026-11-20). Verification stays as it is: `verify_chain`

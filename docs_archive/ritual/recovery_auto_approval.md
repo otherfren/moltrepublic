@@ -102,7 +102,7 @@ Red today (hangs), green with WP1.
 
 The B3 hold (`docs_archive/ritual/recovery_ritual.md` §6) holds a restore
 on every seat that heard the old device within the window. Owner decision
-2026-11-29 (`docs/rejoin_completion_plan.md` Q4, option C): **every signer
+2026-11-29 (`docs_archive/rejoin/rejoin_completion_plan.md` Q4, option C): **every signer
 overrides for itself**. Nothing about an override crosses the wire, no
 signed or hashed layout changes, and a peer can neither carry nor trigger
 one.

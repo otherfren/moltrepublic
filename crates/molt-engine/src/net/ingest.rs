@@ -838,7 +838,7 @@ impl State {
                     self.receive_checkpoint_blob(blob);
                 }
             }
-            // B7 (`docs/chain/chain_lock_design.md` §7): the sealing lock;
+            // B7 (`docs_archive/chain/chain_lock_design.md` §7): the sealing lock;
             // the ballot's leader of a Prepare/Accept is the link sender
             WorkspaceEvent::LockPrepare { height, base, round } => {
                 self.lock_on_prepare(&from, height, base, round);

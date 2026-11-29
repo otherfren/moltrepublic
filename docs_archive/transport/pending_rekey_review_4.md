@@ -1,8 +1,10 @@
 # Fourth review of the durable pending re-key (C.1)
 
-**Status: REVIEW of 2026-11-28 against branch tip 4b7ea32b (not merged); verdict: HOLD.**
+**Status (archived 2026-11-29): REVIEW CONSUMED: its HOLD ended the shelf lane; its proposal became `docs_archive/transport/rekey_binding_plan.md`.**
 
-Design under review: `docs/transport/pending_rekey_plan.md`. Read-only review:
+**Status before archiving: REVIEW of 2026-11-28 against branch tip 4b7ea32b (not merged); verdict: HOLD.**
+
+Design under review: `docs_archive/transport/pending_rekey_plan.md`. Read-only review:
 no build, no test run. "Verified" = checked in the code at the cited
 file:line (paths relative to the worktree root). "Inferred" = reasoned from
 the code plus MLS/OpenMLS semantics, not executed.

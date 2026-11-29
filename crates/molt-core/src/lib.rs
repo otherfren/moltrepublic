@@ -1770,7 +1770,7 @@ pub const STORAGE_VERSION_PRUNED: u32 = 2;
 pub const STORAGE_VERSION_SEALED: u32 = 3;
 
 /// The manifest version a workspace is RAISED to on its first sealing-lock
-/// write (`docs/chain/chain_lock_design.md` §8): an older binary ignores
+/// write (`docs_archive/chain/chain_lock_design.md` §8): an older binary ignores
 /// `chain_lock.state` and would sign freely where this seat promised or
 /// accepted - a fork - so it refuses the whole workspace at the manifest
 /// gate instead.
@@ -3378,7 +3378,7 @@ pub enum WorkspaceEvent {
         #[serde(default)]
         known: Vec<HeightHash>,
     },
-    /// A branch choice was put forward (`docs/chain/chain_rescue_plan.md`
+    /// A branch choice was put forward (`docs_archive/chain/chain_rescue_plan.md`
     /// §8). Transport-only; unowed on the wire.
     BranchChoiceProposed {
         /// The card id.
@@ -3547,7 +3547,7 @@ pub enum WorkspaceEvent {
         /// The withdrawing proposer.
         by: MemberId,
     },
-    // B7 sealing lock (`docs/chain/chain_lock_design.md` §7): transport-only,
+    // B7 sealing lock (`docs_archive/chain/chain_lock_design.md` §7): transport-only,
     // never owed ([`unowed_on_the_wire`]); an older build drops each frame.
     /// Phase 1a: the sender leads `round` at slot `(height, base)`.
     LockPrepare {
@@ -5176,7 +5176,7 @@ pub enum Command {
     /// before co-signing (sign-what-you-see), and the block seals at m.
     ProposeCheckpoint,
     /// The forks this node can prove, the open branch choice cards and
-    /// this seat's choices (`docs/chain/chain_rescue_plan.md` §8).
+    /// this seat's choices (`docs_archive/chain/chain_rescue_plan.md` §8).
     BranchStatus,
     /// Write this seat's evidence (its branch from each fork point, the
     /// open choice cards and their signatures) to a passphrase-sealed
@@ -9468,7 +9468,7 @@ pub struct ChainSync {
     #[serde(default)]
     pub catchup_unheld: u64,
     /// The final height: no honest seat can displace a block at or below
-    /// it (`docs/chain/effect_gate_plan.md` §2).
+    /// it (`docs_archive/chain/effect_gate_plan.md` §2).
     #[serde(default)]
     pub final_height: u64,
     /// The seats whose report holds `final_height` back.

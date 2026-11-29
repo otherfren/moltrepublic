@@ -1,0 +1,234 @@
+# Finishing the rejoin: what is left for v0.1.6
+
+**Status: OPEN WORK, the remainder of
+`docs_archive/rejoin/rejoin_completion_plan.md` (PARTLY EXECUTED) after
+v0.1.5. Gap ids (§B there), designs (§C) and decisions (§F) keep their
+numbers; read the archived section before starting an item.**
+
+Built in v0.1.5 (details in the archived plan, §B and §D4): the effect gate
+G1-G7; C.1 stage 1 with the winner echo (gaps 1, 9, 12) and the prompt head
+report; C.10 (displaced restore re-proposed); the rank rule (5f) with
+v2-only restore consent from its activation (gap 18); N3 (the old device
+stops); gap 6's override; gaps 8, 13 (rule as far as defined), 19, 20,
+22-30; 5b-5d; the 5c and gap 24 GUI lines. Earlier: v0.1.4's delivery fixes.
+
+Sizes are agent-hours from the source where it gives one.
+
+## Restores that do not finish by themselves
+
+**C.3 (gaps 3, 15): a device the chain does not anchor.** The design draft
+is `docs/02_c3_unanchored_device.md` (six owner decisions open, OD1-OD6).
+Also open there: C.10's status flag for a returned restore card that then
+fails. About 35 h core, +10 for "keep this device", +4 for the one-leaf
+hardening. After: the owner's OD1-OD6.
+
+**C.7 (gaps 7, 21): a restore nobody can use.** The rejoiner dies after its
+request or after the anchor; the restore still seals and the group is
+re-keyed to the dead device; the same link is refused. Decided (Q10): A +
+C. A: seal and re-key only after the rejoiner's fresh signed "still here"
+over the attempt, after the anchor. C: the link stays valid until the
+device acknowledges its Welcome; a new run on the same link supersedes the
+dead attempt and re-keys again; the coordinator names the superseded
+attempt (gap 7 folds in; nothing persisted on the device). Tests: kill
+after the request: no seal, no re-key, the restarted device joins on the
+same link; kill after the Welcome: unchanged. 10 h. Depends on C.3's
+eviction for C's dead leaf.
+
+**C.2 (gap 2): re-key when the group is reachable again.** A restore sealed
+while the coordinator cannot reach the group (consent off, no relay)
+consumes the request and KeyPackage. Keep `pending` with its KeyPackage,
+sealed; run `coordinator_rekey` once the group is reachable. Decided (Q3):
+by itself, with a notice. Tests: consent off at the seal, then on: the
+device joins; the request expires only on withdraw or a superseding link.
+10 h.
+
+**Gap 17: two seats restoring at once.** No design, no test (field: level
+in 34 s with one coordinator, 102 s with two, a 60 s fallback-sealer
+wait). A keystone; fix what it finds. 6 h.
+
+## Reopen and catch-up
+
+**C.5 (gap 10): the reopen tail.** A reopen after a burst misses the tail
+beyond the window until `resync_seat`. Decided (Q5): the ack sheet carries
+the sender's own log end; a receiver below it asks the existing gap want.
+A v0.1.3 sender (no field) changes nothing. Separately, the open probe is
+built and off (`OPEN_PROBE = false`, `net/delivery.rs`); three probe
+defects were found and fixed on 2026-11-29, so it gets its own field run
+before it is switched on. Tests: a seat killed in a burst of 2,000 frames
+reopens and holds them all without `resync_seat`. 12 h.
+
+**Gap 11: legacy `resync_seat` re-acts old catch-up requests** (one per 5
+min of history, served at most once per 30 s); `served_at` kept and
+`clear_divergence` bound to `peer_on_branch` are not built
+(`docs_archive/transport/delivery_guarantee.md` §11). 4 h. After C.5.
+
+**Gap 16: catch-up from far below the head.** One `Committed` envelope per
+block, 30 s serve debounce; only figure: 367 blocks in about 1 s on a local
+relay. Measure first (Tor, 1,000 blocks); batch only if the publish rate
+dominates. 8 h.
+
+**Gap 26 residuals.** A peer that acked the governance serve and lost it in
+a hard kill waits for a claim move or its return; an absence longer than
+the compaction grace leaves a level seat without its open cards.
+
+**Gap 28 residual.** An ahead claim raised by a relayed block
+(`PeerClaim::Holds`) that its peer never re-reports needs R10's answer
+frame (a wire change).
+
+**Parked: the lag guard (§C.9).** Built on `worktree-agent-a9076529ed30a58c4`,
+review says fix first (a HIGH: two seats can seal different signature sets
+for one proposal). Merges only on the owner's word.
+
+## Cuts
+
+**5e: cuts stall behind the lowest seat.** `maybe_auto_checkpoint` fires
+only on the alphabetically lowest seat, after its own seal, never while
+any card is Proposed. Design: staggered by rank among heard seats (rank r
+may propose once the chain is 32 + 8·r blocks past the last cut); a cut
+may proceed while cards are open if this seat has no signatures pending
+for head+1. Test: the lowest seat is silent, another proposes. 6 h.
+
+**5c residual: a stuck cut with every seat online shows no line.** A seat
+whose state differs only logs a warning; `note_cut_refusal` folds other
+reasons into `unknown`. The engine needs the open cut's age or a `state
+differs` reason.
+
+**5d residuals.** A scaled field run (hundreds of pages, Tor): a base of a
+few MB arrives within one catch-up. `holders_heard` needs a seat id in the
+piece framing (a wire change); dropped from v0.1.5.
+
+**Rank rule residuals (§C.4c).** A race at the enabling block's own height
+keeps today's rule; R1/R2 of the declarations (a restored seat's
+declarations count only once its re-key merged; a declaration taken
+before the block applied is forgotten and asked again); a seat on an
+older build that slipped past the gate keeps today's rule from H.
+
+**Owner decision: `height-rank` in new foundings.** (a) ratify the key in
+the charter: needs the joiners' capabilities in the ritual, and an older
+joiner refuses an unknown key; (b) keep the vote (today).
+
+## Re-key (C.1) residuals
+
+Stage 2 of `docs_archive/transport/rekey_binding_plan.md` (the height
+binding) is dropped by owner decision; what stage 1 leaves open:
+
+- **Gap 4: a 50 % digest race.** An own commit that never left races a
+  later one and can undo a second restore; needs a kill inside the
+  persist-publish seam. Only stage 2 would close it.
+- **Q6: the extra `h`-tag subscription** for the newest own commit's day,
+  so a commit of an earlier UTC day reaches the coordinator (R3/R8 across
+  midnight). Recommended yes, read-only.
+- A coordinator locked out of the group is not covered.
+- The accepted-window reset of a rewound re-key is not undone (the
+  survivor's window was reset for an incarnation that never happened).
+- No winner echo for a contest slot armed before a restart.
+- Two own re-keys before any relay OK, then a kill (R10); a coordinator
+  behind its own commit with nothing of the epoch reachable (R11).
+- `mls_behind` misses a quiet seat.
+- A lost restore re-key is never re-issued (the supervisor log says
+  "re-issue at the new epoch"; nothing does).
+- The leaf HPKE key is not anchored by the `Restored` block.
+
+**KeyPackage binding (C.10 residual).** A later restore's re-key that
+merges before its block, on a survivor that never registered that card,
+still settles an older owed restore. Closed only by binding the KeyPackage
+into the change: a layout bump, a later version. Also declared: a crash
+between the ratchet write and the engine snapshot loses the proof (errs
+toward holding).
+
+## N3 open items
+
+- After an un-mute the peers' accept windows were reset for the new
+  incarnation, so the old device's sequence space collides (with C.3).
+- `anchor_seen_in_chain` (shared with N3's `anchors_on_record`) forgets
+  the keys a cut superseded; fixing it needs them in the checkpoint (a
+  layout change).
+- Accepted residuals, recorded in §C2 of the archived plan: (a) un-stop
+  liveness while any seat is silent; (b) another seat's restore sealed
+  while this device is stopped is never re-keyed by it; (c) during a hold
+  the survivors see the seat silent and let a fresh link through; (d) the
+  chain-evidence offer is the one ungated side channel.
+
+## Display and smaller residuals
+
+**N1 as display.** A restored device shows its seat's standing stances,
+marked "earlier device", never counted. Stopped before building: the
+`Restored` block re-bases every peer's `pending_sigs`, so the old device's
+signatures are gone before the new device hears anything. Needs: peers
+keep a seat's verified approval signatures on an open card across the
+re-base and re-serve them at their old height; the restored seat verifies
+each against that height's approval bytes and shows them apart from
+`pending_sigs`/`own_approvals` (a wire-semantics change). A decline has no
+signature, so showing it rests on a peer's word. 3 h plus the wire work.
+
+**Gap 13: moot cards, surfaces without a rule.** Organization LWW values,
+Quests, a wallet `created` card a restored device can never check. "Every
+card whose stance this device lost" needs N1's data.
+
+**Gap 6 residuals.** No override under Strict Order Mode (its subjects
+must agree on every seat). The link dialog's `last heard` reads the session
+`last_seen` while the gate uses `max(frame_heard, last_seen)`, so it can
+show an older sighting than the gate used.
+
+**Gap 18 residuals.** `verify_wiki_export` does not apply the v1 cutoff; below
+the rank height and on a chain without the key a v1 consent still counts
+(`docs/10_known_debt.md`); a card dropped as spent still refuses nothing.
+
+**Gap 22 residual.** Frames of peers still on a pre-join epoch but stamped
+after the join count as unreadable.
+
+**Gap 23 residuals.** A survivor that never saw the card keeps
+`restore_unfinished` when the re-key beats the block; a late re-key of the
+older restore can hide a newer one; a displaced `Restored` leaves the flag
+set.
+
+**Gap 24 residuals.** Ordering one device's complete holder statuses by
+`gen`; an old-format (pre-series) persisted share held only by the restored
+seat counts 0.
+
+**Gap 27.** Tell the MCP client's author about one session per call.
+
+**Owner decision, gap 29: `applied_at`.** Today the display stamp is the
+earliest `Committed` envelope (every holder names one moment); a served
+range carries the serve's moment. Options: keep it, or the local apply's
+stamp (gives up that convergence).
+
+## Effect gate leftovers
+
+From `docs_archive/chain/effect_gate_plan.md`:
+
+- The field run: a copy of a real republic on a local relay, one seat
+  stopped, then started. 3 h.
+- G1 test gap: no mutant pins that a kept `peer_on_branch_floor` blocks the
+  new device's report.
+- Declared residuals: a file-restored seat (no `transport.state`) keeps its
+  purse address pending until it rejoins or releases (E-W2); vault answer
+  ops are queued, not synced, so a crash or a full writer queue can re-send
+  one share once (G2).
+
+## Docs
+
+**Translate `docs_archive/transport/delivery_guarantee.md`.** Still German;
+gap 25 and C.1 have since changed it.
+
+## Acceptance
+
+Each statement is a test (MockRelay keystones with kill, partition and
+consent seams), then field runs on copies of a real republic over Tor;
+forks counted from the seat dumps.
+
+| # | statement |
+|---|---|
+| R1 | a seat restored by link ends with the head, a working group key, the wiki and vault, and can propose, vote, seal and co-sign the next cut |
+| R2 | R1 holds through every disturbance of the archived plan's §A table without a second link, bounded only by relay round trips and the operators' own acts |
+| R3 | when it cannot finish, coordinator and device say why and what to do, in one line, in status and over MCP |
+| O1 | a reopened seat receives every frame the republic still holds for it, without a resync |
+| O2 | a reopened seat behind in window or epoch says so (`behind`, `mls_behind`); a restored device counts no frame from before its incarnation as a fault |
+| S1 | a seat on a dropped branch is told, stops writing, and returns by link with R1's result |
+| S2 | a device the chain no longer anchors does not stay in the group silently; the republic never re-keys to a dead device |
+| F1 | a file shown as persisted is held by at least one seat besides its uploader's device, or says that it is not |
+
+Not run in the v0.1.3 field matrix: the coordinator killed between persist
+and publish; consent off on the rejoiner's side; mixed versions; 300 blocks
+of downtime; a seat offline across a format vote; the kill cases on a real
+history.

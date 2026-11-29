@@ -10,7 +10,7 @@
 > recovery UI shipped on both sides (§8).
 >
 > **One restore at a time (built 2026-11-29, gap 8 of
-> `docs/rejoin_completion_plan.md`):** `cmd_recover_start` refuses with
+> `docs_archive/rejoin/rejoin_completion_plan.md`):** `cmd_recover_start` refuses with
 > `a restore is running` while this node's rejoin task runs. A run ends
 > by its seal, its failure report or a cancel; only then is a new start
 > accepted. Nothing of it is persisted, so a restart leaves no run.

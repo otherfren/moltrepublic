@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The branch choice's two files (`docs/chain/chain_rescue_plan.md` §2, §5):
+//! The branch choice's two files (`docs_archive/chain/chain_rescue_plan.md` §2, §5):
 //! this seat's choice record (local, sealed, never exported - a restored
 //! device must not inherit it) and the passphrase-sealed evidence bundle
 //! the operators move between split seats.

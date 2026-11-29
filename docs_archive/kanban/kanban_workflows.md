@@ -2,7 +2,7 @@
 
 **Status: SUPERSEDED (2026-11-17).** Built 2026-10-09 but never
 released: the GUI marks Kanban "Work in Progress". The model is replaced
-by the Robo-Scrum concept, `docs/robo_scrum.md`; do not build new work
+by the Robo-Scrum concept, `docs/robo_scrum/robo_scrum_concept.md`; do not build new work
 from this document. It still describes the code in the tree until that
 concept replaces it.
 Revision 3 (2026-10-07, decisions 2026-10-08), every §11 question decided;
@@ -911,7 +911,7 @@ TDD, red first, each step green on master before the next.
   same `today`), a checkpoint cut keeps the fold, `quest:<id>` link targets in
   the wiki (`molt_core::wiki_refs`, one parser) with backlinks on read,
   clippy 0 per crate, `scripts/check-doc-refs.py` clean; the doc moves to
-  `docs_archive/` and the `known_debt.md` Story-14 entry is updated.
+  `docs_archive/` and the `docs/10_known_debt.md` Story-14 entry is updated.
   As built: a `quest:<hex>` link names a task by id or a unique prefix of
   8+ hex (`wiki_refs::quest_refs`); it is no wiki page edge. Every task
   read carries `referenced_by` (the pages linking it, from the wiki

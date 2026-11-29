@@ -82,8 +82,13 @@ user could mistake for real.
 ## Where documents live
 
 - **`docs/`** — open work ONLY (rule since 2026-08-16). If it is here, it is
-  a plan (or part of one) that is not built yet. A doc leaves for the archive
-  in the same change that finishes its last open item.
+  a plan (or part of one) that is not built yet. One level of numbered files
+  (`NN_name.md`), the number being the PRIORITY (since 2026-11-29); the
+  folder listing is the index, no README. A partly built plan goes to the
+  archive (status PARTLY EXECUTED) and leaves a REMAINDER file here holding
+  only its open items. Exception: non-plan companion material keeps its own
+  unnumbered folder (`docs/robo_scrum/`). A doc leaves for the archive in
+  the same change that finishes its last open item.
 - **`docs_archive/`** — everything else: the current specifications of
   shipping behaviour (the "read first" authorities CLAUDE.md points at),
   ADRs, executed plans, superseded designs (everything SMP/mesh), and
@@ -256,7 +261,8 @@ finding, the same as a bug.
   rides the allow-list, or a stale supervisor clone writes it back.
 - **A new irreversible effect on apply goes through the effect gate**: it
   fires only once `applied_at`/`is_final` say its block is final, and it is
-  listed in `effects_waiting` (`docs/chain/effect_gate_plan.md`).
+  listed in `effects_waiting` (`docs_archive/chain/persistent_chain.md`
+  §7.5).
 - **`ChainRequest` has three forms, told apart by `from_height`** against the
   top sample: open request, catch-up request, head statement
   (`docs_archive/chain/persistent_chain.md` §7). A new sender picks its form

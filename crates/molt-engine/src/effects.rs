@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the effect gate holds back (`docs/chain/effect_gate_plan.md` §3,
+//! What the effect gate holds back (`docs_archive/chain/effect_gate_plan.md` §3,
 //! §5: derived, never stored) and the operator release (OD3): every effect
 //! of this seat waiting for final fires now. A retention waits but is never
 //! released: it would drop chat a fork may still want.

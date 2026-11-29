@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The branch choice (`docs/chain/chain_rescue_plan.md`): the block's
+//! The branch choice (`docs_archive/chain/chain_rescue_plan.md`): the block's
 //! verification, the evidence, the vote, its application.
 
 use super::test_support::Builder;

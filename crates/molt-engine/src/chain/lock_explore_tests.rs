@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Exhaustive small-scope model checker of the sealing lock at ONE slot
-//! (`docs/chain/chain_lock_design.md` §4, §4.2, §6, §14). Explicit-state
+//! (`docs_archive/chain/chain_lock_design.md` §4, §4.2, §6, §14). Explicit-state
 //! BFS over every interleaving. Each seat runs the REAL `Acceptor` and
 //! `Leader` of `lock.rs`: a seat stores them compactly (the acceptor as
 //! its promise/acceptance/free mark at the slot, the leader as the log of

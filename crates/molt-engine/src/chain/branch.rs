@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! **The branch choice** (`docs/chain/chain_rescue_plan.md`): m members
+//! **The branch choice** (`docs_archive/chain/chain_rescue_plan.md`): m members
 //! vote which branch of a lasting fork stays the chain. The vote is the
 //! next block on the chosen branch, [`ChainChange::BranchChosen`].
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! **Cluster H — the security checks nothing observed** (`docs/transport/
+//! **Cluster H — the security checks nothing observed** (`docs_archive/transport/
 //! nostr_n4a_followup_plans.md` §H).
 //!
 //! Every check in here EXISTS in the shipping code and no test would have

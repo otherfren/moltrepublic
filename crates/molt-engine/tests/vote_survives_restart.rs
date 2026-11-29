@@ -2,7 +2,7 @@
 #![allow(missing_docs)]
 
 //! **An own vote survives a restart** (field report v0.0.11,
-//! `docs/reviews/known_debt.md`): an `approve` on an own open wiki
+//! `docs/10_known_debt.md`): an `approve` on an own open wiki
 //! proposal read `approved_by_me: true`; after a moltd restart the same
 //! proposal read open again. Two real engines of a 2-of-2 republic, so the
 //! vote stays open (one signature of two).

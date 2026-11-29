@@ -7,7 +7,7 @@
 //! dedup-ring slot per event, so one REQ may replay at most the bound. But a
 //! healthy relay of an active group legitimately holds more than that, so
 //! the bound ends the SESSION and the replay continues in pages backwards
-//! with `until` (`docs/chain/chain_divergence_plan.md` S2, C6/C7). Only a
+//! with `until` (`docs_archive/chain/chain_divergence_plan.md` S2, C6/C7). Only a
 //! relay whose pages do not move back is backed off - and even then its
 //! supervisor keeps running.
 

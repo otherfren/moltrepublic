@@ -2,7 +2,7 @@
 #![allow(missing_docs)]
 
 //! **B7b - the sealing lock over a real relay**
-//! (`docs/chain/chain_lock_design.md`): three seats of a 2-of-3 republic,
+//! (`docs_archive/chain/chain_lock_design.md`): three seats of a 2-of-3 republic,
 //! every one running the lock, end on one head with no fork decision;
 //! a stopped leader, a restarted seat, a cut, a consented restore, an
 //! older-build seat and a capability that flips mid-run.

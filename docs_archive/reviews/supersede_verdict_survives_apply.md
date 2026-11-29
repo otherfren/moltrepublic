@@ -98,7 +98,7 @@ the same directory with no closing snapshot).
   peer's signature: it dates the card on the peer, not here, and may be
   stale, so it would mark a `rebase` this seat never showed. Residual: a
   card registered after the last snapshot that this seat never signed
-  stays unmarked (`docs/reviews/known_debt.md`). Pinned by
+  stays unmarked (`docs/10_known_debt.md`). Pinned by
   `a_hard_kill_reopen_keeps_the_rebase_of_an_open_edit`
   (`checkpoint_under_load.rs`),
   `a_reopen_rebases_a_card_the_snapshot_held_before_the_block` and

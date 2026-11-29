@@ -1,13 +1,15 @@
 # The chain lock: fork-free sealing (B7)
 
-**Status: BUILT, dark, POSTPONED (user decision 2026-11-23): not
+**Status (archived 2026-11-29): BUILT, dark (`CHAIN_LOCK_AVAILABLE = false`); open items carried in `docs/05_strict_order_mode.md`.**
+
+**Status before archiving: BUILT, dark, POSTPONED (user decision 2026-11-23): not
 available in release builds; six review rounds, open design decisions in
 the wiring plan §12. Do not switch it on.
 (B7a pure state machine, B7b wiring, 2026-11-22). Review rounds three
 and four found a halt and a fork in 2-of-3 that are not fixed in the
 release tree. With the switch on the lock runs where the chain enabled
 it, always by a `set_features` vote: a founding starts without it
-(wiring plan §11; tests found locked through a seam) (§8); deviations in §14; plan `docs/chain/chain_lock_wiring_plan.md`.**
+(wiring plan §11; tests found locked through a seam) (§8); deviations in §14; plan `docs_archive/chain/chain_lock_wiring_plan.md`.**
 
 **The switch.** `CHAIN_LOCK_AVAILABLE = false` in `chain/lock_wire.rs`; a
 hidden engine seam (`__lock_available`) turns it on per engine, so the
@@ -28,7 +30,7 @@ Modules:
 `crates/molt-engine/src/chain/lock.rs` (simulation in `lock_tests.rs`),
 the wiring `chain/lock_wire.rs` (`lock_wire_tests.rs`), over a relay
 `crates/molt-engine/tests/chain_lock.rs`. Plan: `docs_archive/chain/rejoin_divergence_build_plan.md`
-B7; research: `docs/chain/chain_divergence_plan.md` S6. Threat model:
+B7; research: `docs_archive/chain/chain_divergence_plan.md` S6. Threat model:
 honest seats, faulty network (loss, delay, duplication, reordering,
 restarts). No signed layout changes.
 
@@ -309,7 +311,7 @@ frames (dropped), `Committed` blocks (verified and adopted as today).
 
 How the members switch it on once it is available (explicitly, in the UI
 under Organization, never by a founding default) is decided but not
-built: `docs/chain/chain_lock_wiring_plan.md` §11.
+built: `docs_archive/chain/chain_lock_wiring_plan.md` §11.
 
 The chain decides, not a belief: the lock runs at height h iff the
 effective feature set at h - 1 holds the key `chain-lock`

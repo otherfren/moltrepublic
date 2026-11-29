@@ -1,6 +1,8 @@
 # Chain rescue: m members choose a branch
 
-**Status: PARTLY BUILT (v0.1.3, 2026-11-24): the block, its verification,
+**Status (archived 2026-11-29): PARTLY EXECUTED. Built and dark (`BRANCH_CHOICE_AVAILABLE = false`); the open items for going live are in `docs/04_branch_choice_live.md`.**
+
+**Status before archiving: PARTLY BUILT (v0.1.3, 2026-11-24): the block, its verification,
 the evidence bundle, `branch_status`, the vote with the durable choice
 record, the seal and its adoption, the stop of a left-behind seat and the
 `restore_gate` exemption are in the engine and on MCP (`chain/branch.rs`,
@@ -9,7 +11,7 @@ rule (`3b66e3c6`); the GUI's Branches table with evidence export and
 import (`abae7e4f`). Open: the GUI's card and abandoned banner, the
 `molt-branch-choice-v1` capability gate, a multi-member restore commit
 (§7.2), a relay keystone of the full split. Q7 is superseded by the
-effect gate (`docs/chain/effect_gate_plan.md`, built).
+effect gate (`docs_archive/chain/effect_gate_plan.md`, built).
 It ships DARK (`BRANCH_CHOICE_AVAILABLE = false`, review 2026-11-24):
 choose/approve are refused, cards and signatures ignored, and a
 `BranchChosen` block is refused in verification; status, export and
@@ -44,7 +46,7 @@ chain back, they VOTE on which branch to keep. That vote is the next
 block on the chosen branch. The other n - m seats rejoin explicitly, by
 link. Every step is an operator action over MCP (and the co-equal GUI);
 nothing switches by itself. Strict Order Mode stays postponed
-(`docs/chain/chain_lock_wiring_plan.md` §12-§13).
+(`docs_archive/chain/chain_lock_wiring_plan.md` §12-§13).
 
 Evidence of the failure this rescues: `docs_archive/chain/rejoin_divergence_findings.md`.
 The first republic ended with three seats on three branches, because

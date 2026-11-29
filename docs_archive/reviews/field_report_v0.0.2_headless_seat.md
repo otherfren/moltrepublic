@@ -1,7 +1,7 @@
 # Field report v0.0.2: a headless agent seat over MCP (2026-09-07)
 
 Status: EXECUTED 2026-09-08 - the verdicts below are on master; F5's
-allowlist is in `docs/reviews/known_debt.md`. Source: an LLM agent that
+allowlist is in `docs/10_known_debt.md`. Source: an LLM agent that
 installed release v0.0.2 as a service (Debian trixie, `headless = true`,
 MCP over TCP, one onion relay, `network = "tor"`), ran the transport
 tests and joined a 2-of-3 republic end to end, GUI-free.

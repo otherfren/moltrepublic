@@ -843,7 +843,7 @@ trusted: every later restore of that seat reaches it as a merge.
   projection names a third device for the seat (`working_nostr_pk`,
   checked on every block applied, every projection rebuild and every
   beat), when the own commit lost a contest, and when this seat is
-  evicted (`docs/transport/rekey_binding_plan.md` stage 1). It is held
+  evicted (`docs_archive/transport/rekey_binding_plan.md` stage 1). It is held
   (nothing sent) while the projection is back on the seat's pre-restore
   anchor (`from`: a displaced `Restored` block that re-seals without a
   new re-key) or a restore card for the seat names another device; a
@@ -906,7 +906,7 @@ trusted: every later restore of that seat reaches it as a merge.
   the same (its log re-offered the commit too). v0.1.3 keeps the re-offer;
   a shelf built for it was reverted (it touched states older builds wrote
   and could not replay a re-key of an earlier day). The digest still
-  decides this race (stage 2 of `docs/transport/rekey_binding_plan.md` is
+  decides this race (stage 2 of `docs_archive/transport/rekey_binding_plan.md` is
   not built). The owed Welcome adds one case: C re-sends it only after its
   catch-up from n-m peers besides the restored seat, and drops it once the
   projection names the second device; any n-m of them include a signer of

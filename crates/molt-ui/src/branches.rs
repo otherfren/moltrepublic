@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The branch diagnostics (`docs/chain/chain_rescue_plan.md` §8, dark
+//! The branch diagnostics (`docs_archive/chain/chain_rescue_plan.md` §8, dark
 //! choice): the fork lines, the per-branch detail rows, the engine's
 //! branch reasons and notices in the active language.
 

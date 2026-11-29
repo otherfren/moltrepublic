@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The final height `F` (`docs/chain/effect_gate_plan.md` §2): the anchor
+//! The final height `F` (`docs_archive/chain/effect_gate_plan.md` §2): the anchor
 //! cut, or the lowest of my own head and the height every other roster
 //! seat last showed on this branch, whichever is higher.
 

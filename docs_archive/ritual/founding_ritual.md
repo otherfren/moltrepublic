@@ -18,7 +18,7 @@ later": a workspace only ever comes into being with its **complete, sealed
 member list**, signed by everyone, from its very first byte on disk.
 
 **The rule is a majority: 2m > n** (since v0.1.3, decided 2026-11-23,
-`docs/chain/chain_rescue_plan.md`), so any two deciding groups share a
+`docs_archive/chain/chain_rescue_plan.md`), so any two deciding groups share a
 seat; 3-of-5 founds, 2-of-5 does not. Every door of a NEW founding
 refuses 2m ≤ n with `needs a majority: at least <m> of <n>`, naming the
 smallest allowed m (`molt_core::majority`): the founder's `create_start`

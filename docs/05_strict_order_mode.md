@@ -2,7 +2,7 @@
 
 **Status: PLAN for discussion, 2026-11-28; describes master 92c202e4; not
 approved, nothing built beyond the dark mode. Scheduled (owner decision
-2026-11-28) AFTER route 3 (v0.1.5, `docs/rejoin_completion_plan.md` §D4).
+2026-11-28) AFTER route 3 (v0.1.5, `docs_archive/rejoin/rejoin_completion_plan.md` §D4).
 The mode stays an OPTION per republic, never a replacement of today's
 model, and a republic can leave it again.**
 
@@ -16,10 +16,10 @@ invented (A, B, C). Paths without a crate are under
 
 1. "Strict Order Mode" names two designs. **B7** is built and dark: a
    Flexible Paxos lock per height with no signed-layout change
-   (`docs/chain/chain_lock_design.md`). **A'** is the rejected rework:
+   (`docs_archive/chain/chain_lock_design.md`). **A'** is the rejected rework:
    majority quorums, a v4 layout with ballot and device incarnation
    (`docs_archive/chain/no_split_plan.md` §3.3). The ~310 h of
-   `docs/chain/merge_chain_design.md` §4.7 is A'. This plan builds on A'
+   `docs_archive/chain/merge_chain_design.md` §4.7 is A'. This plan builds on A'
    (OD1).
 2. **Exit, recommended: X1 + X2.** X1: m seats leave by an ordinary value
    that the mode itself decides; no fork, nothing below it undone. X2: a
@@ -97,7 +97,7 @@ invented (A, B, C). Paths without a crate are under
 | K7 | an exit makes the promise conditional (§4.7) | low with X1 alone; real with X2 |
 
 What route 3 already gives, and what only the mode adds
-(residuals from `docs/chain/merge_chain_design.md` §4.4):
+(residuals from `docs_archive/chain/merge_chain_design.md` §4.4):
 
 | residual | route 3 | the mode (A' + X1 + X2) |
 |---|---|---|
@@ -269,7 +269,7 @@ decide.
 
 | route 3 part | under the mode | basis |
 |---|---|---|
-| D, the effect gate (`docs/chain/effect_gate_plan.md`) | keep `F = max(cut, every seat reports)` unchanged. A mode block at h can lose only to an X2 restore from a seat whose head is below h; F needs every seat at or above h, which excludes that. Immediate finality only for a republic that refuses X2 (OD3) | [INFERRED] |
+| D, the effect gate (`docs_archive/chain/effect_gate_plan.md`) | keep `F = max(cut, every seat reports)` unchanged. A mode block at h can lose only to an X2 restore from a seat whose head is below h; F needs every seat at or above h, which excludes that. Immediate finality only for a republic that refuses X2 (OD3) | [INFERRED] |
 | rank rule (cut, `Restored`, other) | required: it decides X2 at mode heights and the cut-vs-card race while entering. Its activation must lie at or below the first mode height | [INFERRED]; [FROM SPEC] merge design §4.4 |
 | C.10 displaced restore re-proposed | needed below H and for the losing side of X2; idle above H otherwise | [INFERRED] |
 | N3 old device stops on its own restore | prerequisite of X2's bound and of A' §4.2 | [FROM SPEC] rejoin plan §C2 |
@@ -324,6 +324,32 @@ Inherited and still open from `docs_archive/chain/no_split_plan.md` §10:
 Q1 (imports passive), Q2 (incarnation = working anchor), Q7 (timer may
 trigger a takeover), Q8 (no mode where m = n or 2m <= n). Recommendations
 there stand.
+
+## 8a. Carried over from the lock wiring plan
+
+The dark B7 lock is built (`CHAIN_LOCK_AVAILABLE = false`). Its open
+items stay in the archived text,
+`docs_archive/chain/chain_lock_wiring_plan.md`; they are listed here so
+they are not lost:
+
+- §11 Activation by the members: the Organization modal and its MCP
+  data; the founding wizard's choice (default off).
+- §12 Not built, required before the mode leaves the dark: the answer
+  frame for a withheld acceptance; an approve control for a withdrawn
+  card; status texts for every not-ready state; the activation modal and
+  its MCP data; the rejoiner's new device in the simulation; two
+  simultaneous founding wallet inits; a Tor traffic measurement; a field
+  acceptance.
+- §12, sixth review, open design decisions:
+  - (a) the forced-value rule;
+  - (b) every import is amnesiac (two overlapping imports wait forever);
+  - (c) a ritual-restored device is not amnesiac;
+  - (d) completion cards can be flooded and misattributed;
+  - (e) review items #9, #10 and a lying amnesia answer;
+  - (f) the misbehaving-member row is unproven;
+  - (g) the alternative: one block signature per seat and round (E0, §13).
+
+OD1 (A' rebuild or finish B7) decides which of these still matter.
 
 ## 9. Not verified
 
