@@ -26,11 +26,6 @@ The large proposals point at the size cliff of (f) as a second cause.
 the acked floor, and `send_failed` is raised only for peers still owed the
 tail, not for the whole outbox. 2-3 h.
 
-**(b) Persist the spent restore runs.** `AttemptBook.spent`
-(`chain/membership.rs`) is a memory-only ring, so after a restart a relay's
-replay of an old restore request is judged again instead of staying
-silent. Persist it beside `minted`, additively. 2 h.
-
 **(c) Sender keepalive.** Emit an own ackable envelope before 1024 log
 positions pass without one, so a receiver older than v0.1.4 never meets
 the cap deadlock. 4 h.

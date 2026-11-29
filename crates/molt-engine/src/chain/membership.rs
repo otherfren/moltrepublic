@@ -95,7 +95,7 @@ pub(crate) struct AnchorFirst {
 /// Runs remembered per ticket, spent runs and minted tickets: each a
 /// bounded ring, oldest out.
 const SEEN_PER_TICKET: usize = 16;
-const SPENT_ATTEMPTS: usize = 64;
+pub(crate) const SPENT_ATTEMPTS: usize = 64;
 pub(crate) const MINTED_TICKETS: usize = 64;
 
 /// Review R1-R4: what ties a frame to one rejoin run, and which senders
@@ -105,7 +105,11 @@ pub(crate) struct AttemptBook {
     /// Per ticket, the runs seen on it.
     pub seen: std::collections::HashMap<String, std::collections::VecDeque<String>>,
     /// Runs that proposed (spent their ticket): a replay stays silent.
+    /// Persisted.
     pub spent: std::collections::VecDeque<String>,
+    /// Runs only refused (`link outdated`, `rejoin needs a link`): still
+    /// answered past the window, at debug. Persisted.
+    pub answered: std::collections::VecDeque<String>,
     /// Fingerprints of tickets this node minted: only their Want/Ready
     /// earn a `link outdated`. Persisted.
     pub minted: std::collections::VecDeque<String>,
@@ -121,6 +125,12 @@ fn ring_note(ring: &mut std::collections::VecDeque<String>, item: &str, cap: usi
         ring.pop_front();
     }
     true
+}
+
+/// The shape `recover_attempt_id` produces: a frame's claimed id is
+/// persisted only in it.
+pub(crate) fn is_attempt_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A minted ticket's fingerprint: never the ticket itself.
@@ -139,12 +149,22 @@ impl AttemptBook {
         self.seen.get(ticket).is_some_and(|r| r.iter().any(|x| x == attempt))
     }
 
-    pub(crate) fn note_spent(&mut self, attempt: &str) {
-        ring_note(&mut self.spent, attempt, SPENT_ATTEMPTS);
+    /// `true` when the run is new here. Only a well-formed id is kept.
+    pub(crate) fn note_spent(&mut self, attempt: &str) -> bool {
+        is_attempt_id(attempt) && ring_note(&mut self.spent, attempt, SPENT_ATTEMPTS)
     }
 
     pub(crate) fn is_spent(&self, attempt: &str) -> bool {
         self.spent.iter().any(|x| x == attempt)
+    }
+
+    /// `true` when the run is new here. Only a well-formed id is kept.
+    pub(crate) fn note_answered(&mut self, attempt: &str) -> bool {
+        is_attempt_id(attempt) && ring_note(&mut self.answered, attempt, SPENT_ATTEMPTS)
+    }
+
+    pub(crate) fn is_answered(&self, attempt: &str) -> bool {
+        self.answered.iter().any(|x| x == attempt)
     }
 
     pub(crate) fn note_minted(&mut self, ticket: &str) {
