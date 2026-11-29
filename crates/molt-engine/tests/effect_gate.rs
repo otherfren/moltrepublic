@@ -20,7 +20,6 @@ use common::{eventually, final_height, status, throughout};
 use molt_core::vault::VaultGrantState;
 use molt_core::{ChainBlock, ChainBlockView, ChainChange, Command, Reply, Surface};
 use molt_engine::WalletHandle;
-use nostr_relay_builder::MockRelay;
 use vault_support::{approve_card, beacon_often, proposed, read_session, wait_vault};
 
 const TEXT: &str = "amber-falcon-31";
@@ -140,7 +139,8 @@ async fn seal_rival(proposer: &WalletHandle, approver: &WalletHandle, rid: &str,
         "the predicted identity is the served one"
     );
     let mut tried = Vec::new();
-    for i in 0..64 {
+    // a winner must hash below `of`: n tries miss in about 1 of n+1 runs
+    for i in 0..1024 {
         let payload = serde_json::json!({ "op": "set_name", "value": format!("r{i}") });
         let id = proposed(
             proposer
@@ -159,7 +159,19 @@ async fn seal_rival(proposer: &WalletHandle, approver: &WalletHandle, rid: &str,
         }
         proposer.execute(Command::Withdraw { proposal: id, note: None }).await.expect("withdraw");
     }
-    panic!("no rival among 64 cards against {}: {tried:?}", &of.hash[..8]);
+    panic!("no rival among 1024 cards against {}: {tried:?}", &of.hash[..8]);
+}
+
+/// A relay without the default 60 notes a minute: a rival grind publishes
+/// three frames per card, and a throttled one lands after the resend backoff.
+async fn relay() -> (nostr_relay_builder::LocalRelay, String) {
+    use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
+    let relay = nostr_relay_builder::LocalRelay::new(
+        RelayBuilder::default().rate_limit(RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 }),
+    );
+    relay.run().await.expect("relay runs");
+    let url = relay.url().await.to_string();
+    (relay, url)
 }
 
 /// Four seats a, b, c, d at 2-of-4, every seal grace 2 s, and the
@@ -245,8 +257,7 @@ async fn close(w: &WalletHandle) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn f_is_the_anchor_without_reports_and_the_lowest_report_with_them() {
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let (seats, _) = common::found_seats(tmp.path(), &url, &["petra", "walter", "dora"], 2).await;
     let [petra, walter, dora]: [WalletHandle; 3] = seats.try_into().unwrap_or_else(|_| panic!("three seats"));
@@ -298,8 +309,7 @@ async fn f_is_the_anchor_without_reports_and_the_lowest_report_with_them() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_seat_on_another_branch_holds_f() {
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let ([a, b, c, d], rid) = four(tmp.path(), &url, &["memory"]).await;
     one_way(&c, &d);
@@ -336,8 +346,7 @@ async fn a_seat_on_another_branch_holds_f() {
 async fn a_displaced_grant_never_sends_a_share() {
     tap();
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let ([a, b, c, d], rid) = four(tmp.path(), &url, &["vault"]).await;
     // d deposits: a, b and c hold the shares
@@ -380,8 +389,7 @@ async fn a_displaced_grant_never_sends_a_share() {
 async fn a_grant_survives_restarts_answered_exactly_once() {
     tap();
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let all = vault_support::found_n_pre_lock(tmp.path(), &url, 4, 2, &["vault"]).await;
     let [a, b, c, d]: [WalletHandle; 4] = all.clone().try_into().unwrap_or_else(|_| panic!("four seats"));
@@ -424,8 +432,7 @@ async fn a_grant_survives_restarts_answered_exactly_once() {
 async fn the_release_fires_the_waiting_answer_once() {
     tap();
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let all = vault_support::found_n_pre_lock(tmp.path(), &url, 4, 2, &["vault"]).await;
     let [a, b, c, d]: [WalletHandle; 4] = all.try_into().unwrap_or_else(|_| panic!("four seats"));
@@ -479,8 +486,7 @@ async fn files_vote(proposer: &WalletHandle, approver: &WalletHandle, payload: s
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_displaced_delete_never_forgets_the_path() {
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let ([a, b, c, d], rid) = four(tmp.path(), &url, &["memory"]).await;
     let src = tmp.path().join("a.bin");
@@ -518,8 +524,7 @@ async fn a_displaced_delete_never_forgets_the_path() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_displaced_persist_never_deletes_a_mirrored_piece() {
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let ([a, b, c, d], rid) = four(tmp.path(), &url, &["memory"]).await;
     let src = tmp.path().join("a.bin");
@@ -553,8 +558,7 @@ async fn a_displaced_persist_never_deletes_a_mirrored_piece() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_final_delete_drops_the_pieces_within_a_beat() {
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let root = tmp.path().join("workspaces");
     let (a, b) = file_support::found_pair(&root, &url).await;
@@ -623,6 +627,17 @@ async fn purse_pends(a: &WalletHandle, b: &WalletHandle, rx: &mut [tokio::sync::
     ok && !created(ra) && !created(rb)
 }
 
+/// The partition's premise: c and d never collect b's attestation, so
+/// neither can propose the purse itself.
+async fn attest_incomplete(c: &WalletHandle, d: &WalletHandle) -> bool {
+    let mut ok = true;
+    for w in [c, d] {
+        let v = vault_support::wallet(w).await;
+        ok &= v.run.as_ref().is_some_and(|r| r.stage == molt_core::wallet::RunStage::Attest);
+    }
+    ok
+}
+
 fn purse_block(bs: &[ChainBlockView]) -> Option<ChainBlockView> {
     bs.iter().find(|x| x.payload["op"] == "wallet_created").cloned()
 }
@@ -636,8 +651,7 @@ async fn a_displaced_purse_never_announces_its_address() {
     use molt_core::wallet::{RunStage, WalletPhase};
     use molt_net::monero_rpc::stub::{StubConfig, StubDaemon};
     let started = Instant::now();
-    let relay = MockRelay::run().await.expect("relay");
-    let url = relay.url().await.to_string();
+    let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let ([a, b, c, d], rid) = four(tmp.path(), &url, &["memory"]).await;
     let all = [&a, &b, &c, &d];
@@ -678,6 +692,7 @@ async fn a_displaced_purse_never_announces_its_address() {
     let mut ok = true;
     for _ in 0..6 {
         ok &= purse_pends(&a, &b, &mut rx).await;
+        assert!(attest_incomplete(&c, &d).await, "c and d never hold b's attestation");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert!(ok, "not final: the address pends");
@@ -685,11 +700,14 @@ async fn a_displaced_purse_never_announces_its_address() {
     let rival = seal_rival(&c, &d, &rid, &block, true).await;
     displaced_on(&a, &block, rival).await;
     displaced_on(&b, &block, rival).await;
-    eventually("the purse re-seals above the rival", 60, || async {
-        purse_block(&blocks(&a).await).is_some_and(|x| x.height > block.height)
+    // both, or the lagging one reads "no purse" rather than "pending"
+    eventually("the purse re-seals above the rival on a and b", 60, || async {
+        let (x, y) = (purse_block(&blocks(&a).await), purse_block(&blocks(&b).await));
+        x.zip(y).is_some_and(|(x, y)| x.height > block.height && x.hash == y.hash)
     })
     .await;
     for _ in 0..12 {
+        assert!(attest_incomplete(&c, &d).await, "c and d never hold b's attestation");
         assert!(purse_pends(&a, &b, &mut rx).await, "displaced and re-sealed, not final: the address pends");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

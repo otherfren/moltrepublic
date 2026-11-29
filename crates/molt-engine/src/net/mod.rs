@@ -226,6 +226,11 @@ impl CmdSink {
         // queue); only a vanished engine stops the supervisor
         rx.await.map(|_| ()).map_err(|_| NetError::Closed)
     }
+
+    /// Test seam: `__cut_off` loses a cut peer's vault and wallet frames too.
+    fn cut(&self, member: &str) -> bool {
+        self.seam.as_ref().is_some_and(|s| s.cuts(member))
+    }
 }
 
 impl EngineSink for CmdSink {
@@ -361,6 +366,9 @@ impl EngineSink for CmdSink {
 
     async fn vault_frame(&self, member: &MemberId, frame: &molt_net::vault_frames::VaultFrame) {
         use molt_net::vault_frames::VaultFrame;
+        if self.cut(member) {
+            return;
+        }
         let from = member.clone();
         let generation = self.generation;
         let cmd = match frame {
@@ -392,6 +400,9 @@ impl EngineSink for CmdSink {
 
     async fn wallet_frame(&self, member: &MemberId, frame: &molt_net::wallet_frames::WalletFrame) {
         use molt_net::wallet_frames::WalletFrame;
+        if self.cut(member) {
+            return;
+        }
         let from = member.clone();
         let generation = self.generation;
         let cmd = match frame {
