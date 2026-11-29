@@ -150,11 +150,15 @@ impl State {
         }
     }
 
-    /// Roster seats this seat has no declaration from.
+    /// Roster seats this seat has no declaration from, or none since their
+    /// restore handed them to a new device.
     pub(crate) fn seats_without_caps(&self) -> Vec<MemberId> {
         let me = self.member();
         let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
-        self.roster().into_iter().filter(|m| *m != me && !known.is_some_and(|k| k.contains_key(m))).collect()
+        self.roster()
+            .into_iter()
+            .filter(|m| *m != me && (!known.is_some_and(|k| k.contains_key(m)) || self.seat_unheard(m)))
+            .collect()
     }
 
     /// R10: the audience changed (a seat restored or joined): declare again
@@ -780,7 +784,8 @@ impl State {
             self.files.mirror.decls.insert(from.clone(), MirrorDecl { on, quota, rev });
             self.persist_mirror();
         }
-        if self.caps_fresh(from, at) {
+        // until its re-key merged here a restored seat speaks with its old leaf
+        if !self.recovery.unfinished.contains(from) && self.caps_fresh(from, at) {
             self.remember_caps(from, caps);
             self.note_seat_build(from, build);
         }
@@ -844,11 +849,16 @@ impl State {
     /// Whether seat `m` announced `cap`; `None` = never, or not since its
     /// restore handed it to a new device.
     pub(crate) fn seat_announced(&self, m: &str, cap: &str) -> Option<bool> {
-        if self.files.caps_forgotten.contains_key(m) && !self.files.caps_at.contains_key(m) {
+        if self.seat_unheard(m) {
             return None;
         }
         let known = self.active.as_ref().and_then(|a| a.prefs.seat_caps.get(m))?;
         Some(known.iter().any(|c| c == cap))
+    }
+
+    /// A restore forgot the seat's gate capabilities and nothing was heard since.
+    fn seat_unheard(&self, m: &str) -> bool {
+        self.files.caps_forgotten.contains_key(m) && !self.files.caps_at.contains_key(m)
     }
 
     /// A welcomed restore's request named only the gate capabilities its

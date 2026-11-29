@@ -2677,8 +2677,16 @@ fn a_restored_seat_has_not_announced_until_its_new_device_declares() {
     std::mem::swap(&mut walter.files.caps_forgotten, &mut restarted);
     // the consent capability is the last announcement's (§7e): v2 links go on
     assert!(walter.consent_anchor_for("dora").is_some());
-    walter.cmd_net_mirror_decl(&"dora".to_string(), false, 0, 1, all.clone(), 100, "").expect("declaration");
+    // R2: the forgotten seat is asked to declare at once
+    assert!(walter.seats_without_caps().contains(&"dora".to_string()));
+    // R1: before its re-key merged here, a declaration is the old device's
+    let dora = "dora".to_string();
+    walter.cmd_net_mirror_decl(&dora, false, 0, 1, all.clone(), 100, "").expect("old declaration");
+    assert_eq!(walter.rank_not_ready().as_deref(), Some("dora has not announced"), "the old device is not heard");
+    walter.note_rekey_merged("dora");
+    walter.cmd_net_mirror_decl(&dora, false, 0, 1, all.clone(), 200, "").expect("declaration");
     assert_eq!(walter.rank_not_ready(), None, "the new device declared");
+    assert!(!walter.seats_without_caps().contains(&dora));
     walter.after_block_applied(&block);
     assert_eq!(walter.rank_not_ready(), None, "a re-apply keeps the declaration");
 }

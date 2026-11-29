@@ -397,6 +397,12 @@ class first, then by the lower identity as before
   `Restored` block forgets the old device's gate capabilities ("has not
   announced" until the new one declares); the coordinator keeps the
   welcomed device's gate capabilities.
+- Residual R1: a seat ignores a restored seat's declarations until the
+  re-key merged there (`restore_unfinished`, persisted), so the old
+  device is not heard; a seat whose re-key never merges stays unheard.
+- Residual R2: a new device's declaration taken before this seat applied
+  the block is forgotten with the old one; the seat is asked again at once
+  (`seats_without_caps`), within the ask backoff, not the 6 h repeat.
 - Open (owner decision): whether new foundings ratify the key in the
   charter; today they enable it by the vote.
 
