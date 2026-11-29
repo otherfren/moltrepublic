@@ -1,6 +1,6 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; open: (d)-(f). Item (f) needs an owner decision.**
+**Status: PLAN, not built; open: (d)-(g). Item (f) needs an owner decision.**
 Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -24,6 +24,12 @@ The large proposals point at the size cliff of (f) as a second cause.
 **(d) Fresh frames first.** In a pass, publish never-offered frames before
 re-offers, and bound gap answers by what was offered, not by the rewound
 cursor. 8-12 h.
+
+**(g) A want that lands while a gap turn is out.** It joins the lowest
+seqs behind the turn's remainder, is not reserved, and can meet a spent
+answer window; then the whole entry is dropped and the asker's 10 s
+re-ask brings it. Reserve it on requeue if that delay shows in the field.
+Small.
 
 **(e) Re-offer only what is missing.** Re-offer what the lagging peer's
 last ack sheet lacks instead of the whole tail. 10 h.

@@ -5995,8 +5995,15 @@ mod tests {
         assert!(walter.answer_gap("petra".into(), vec![302], None));
         let resent = |a: &[GapAnswer]| a.iter().flat_map(|x| x.resent.clone()).collect::<Vec<u64>>();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        // a want that lands while a turn is out joins the lowest and can meet
+        // a spent window: the asker names it again, as its 10 s re-ask does
+        let mut named = tokio::time::Instant::now();
         while !resent(&cap.0.lock().expect("cap").1).contains(&302) {
             assert!(tokio::time::Instant::now() < deadline, "the named high seq was never served");
+            if named.elapsed() >= Duration::from_secs(10) {
+                named = tokio::time::Instant::now();
+                assert!(walter.answer_gap("petra".into(), vec![302], None));
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(walter.answer_gap("petra".into(), (129..=192).collect(), None));
