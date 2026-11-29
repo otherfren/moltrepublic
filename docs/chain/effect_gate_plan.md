@@ -114,6 +114,16 @@ and a GUI button (the co-equality test requires both).
 | E-W1 key ceremony | not irreversible in effect; waiting buys nothing | records kept until the purse is final (`wallet_run.rs:1187-1200`) |
 | E-A wakes | hints only | the agent acts through votes |
 
+E-W2 declared residual: the gate covers the purse view and `WalletCreated`, not
+the `wallet_created` card's payload. Its address stays readable in `read_chain`,
+the wallet applied and proposal rows, `list_proposals` and `read_proposal`,
+because every member must see the vote's data to sign what it sees.
+
+E-W2 open item: a backup never carries `transport.state`, so a file-restored
+seat has neither peer reports nor `wallet_announced`. Its purse address stays
+pending until the seat rejoins and hears its peers, or the operator releases
+(`release_effects`, added by G2; hooking the purse into it is G6).
+
 ## 5. Persistence and displacement
 
 | item | rule |
@@ -121,7 +131,7 @@ and a GUI button (the co-equality test requires both).
 | what is pending | DERIVED, never stored: the applied blocks above F whose kind is gated. It survives a restart by construction, because the chain is on disk |
 | finding a decision's block | every gated effect is an `Applied` change; `applied_at(proposal_id)` returns `Held(h)` (final iff h <= F), `BelowAnchor` (in the checkpoint blob's `consumed_ids`: final, block pruned) or `Absent` (never applied on this branch, or displaced: do not fire) |
 | not firing twice: E-F, E-M, E-R | idempotent (forgetting a forgotten path, deleting a deleted folder, a cutoff); no state needed |
-| not firing twice: E-W2 | the address shown is derived; `WalletCreated` goes out once per address: additive `TransportState.wallet_announced` (the address), written by its own writer message. A workspace without it (older snapshot, an import) announces its purse once more |
+| not firing twice: E-W2 | the address shown is derived; `WalletCreated` goes out once per address: additive `TransportState.wallet_announced` (the address), written by its own writer message. An address this seat announced stays shown after a restart or a re-seal at another height, though F starts at the anchor again. A workspace without it (older snapshot, an import) announces its purse once more |
 | not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
 | a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
 | an effect fired, then its block displaced | possible only in (c)'s residual (§2) or after an operator release; the existing audit lines stay (`vault_displaced`, `grant.rs:455-476`) |

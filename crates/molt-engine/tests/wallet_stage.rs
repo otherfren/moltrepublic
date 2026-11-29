@@ -350,10 +350,10 @@ async fn a_backup_restore_keeps_the_share() {
     let s = wait_for(&fresh, "the restore", |s| s.restore.run.outcome != 0).await;
     assert_eq!(s.restore.run.outcome, 1, "{:?}", s.restore.run.log);
     fresh.execute(Command::RestoreFinish).await.expect("restore finish");
-    let v = wait_wallet(&fresh, "the restored purse", |v| v.phase == WalletPhase::Ready).await;
-    // E-W2: no peer has reported the purse block to this device yet
-    assert!(v.address.is_empty() && v.address_pending, "pending until final");
+    let not_rejoined = &fresh;
+    let v = wait_wallet(not_rejoined, "a file-restored seat that has not rejoined", |v| v.phase == WalletPhase::Ready).await;
     assert!(!address.is_empty());
+    assert!(v.address.is_empty() && v.address_pending, "a file-restored seat that has not rejoined: the address is pending");
     assert_eq!(status_of(&v, "b"), ShareStatus::Held, "the backup keeps the key part");
     assert!(v.can_watch);
     assert!(!v.founding);

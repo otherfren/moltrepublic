@@ -6946,6 +6946,15 @@ mod tests {
         assert_eq!(ws.read_transport_state().wallet_announced, "4abc");
     }
 
+    #[test]
+    fn an_older_transport_state_reads_with_nothing_announced() {
+        let old = r#"{"version":4,"wallet_status":{"b":"held"}}"#;
+        let ts: TransportState = serde_json::from_str(old).expect("an older file decodes");
+        assert_eq!(ts.wallet_announced, "");
+        let back = serde_json::to_value(&ts).expect("encode");
+        assert!(back.get("wallet_announced").is_none(), "nothing announced: no key written");
+    }
+
     /// Vault S5: a re-derived seed rides the transport save; a later save
     /// without one (a supervisor clone) keeps it.
     #[test]

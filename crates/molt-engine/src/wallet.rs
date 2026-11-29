@@ -277,8 +277,10 @@ impl State {
         };
         let scan = self.wallet_scan_shown();
         let watch = purse.is_some() && self.wallet_held_view().is_some();
-        // E-W2: no address before its block is final
-        let shown = purse.as_ref().filter(|p| self.wallet_purse_final(p));
+        // E-W2: no address before its block is final; once announced it stays
+        let shown = purse
+            .as_ref()
+            .filter(|p| self.purse.run.announced == p.created.address || self.wallet_purse_final(p));
         WalletView {
             address: shown.map(|p| p.created.address.clone()).unwrap_or_default(),
             address_pending: purse.is_some() && shown.is_none(),

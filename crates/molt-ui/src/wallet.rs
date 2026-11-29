@@ -154,16 +154,6 @@ pub(crate) fn qr_image(address: &str) -> slint::Image {
     slint::Image::from_rgb8(buf)
 }
 
-/// E-W2: the purse's block is not final yet, so no address. Rust-side:
-/// the run line carries it, no `Strings` slot.
-pub(crate) fn address_pending(lang: i32) -> &'static str {
-    if lang == 1 {
-        "Adresse ausstehend - wartet auf alle Mitglieder"
-    } else {
-        "Address pending - waits for all members"
-    }
-}
-
 fn phase_index(phase: WalletPhase) -> i32 {
     match phase {
         WalletPhase::Off => 0,
@@ -258,7 +248,7 @@ fn apply_run(ui: &AppWindow, lang: i32, ws: &str, v: &WalletView) {
     let run = v.run.as_ref().filter(|_| !ready);
     let can_start = run.is_none() && v.can_start;
     let line = match run {
-        _ if v.address_pending => StageLine { text: address_pending(lang).to_string(), progress: 0.95, ..StageLine::default() },
+        _ if v.address_pending => StageLine { text: Lexicon::of(lang).wl_address_pending.to_string(), progress: 0.95, ..StageLine::default() },
         Some(r) => stage_line(lang, r),
         None if can_start => StageLine { text: Lexicon::of(lang).wl_not_running.to_string(), ..StageLine::default() },
         None => StageLine { text: Lexicon::of(lang).wl_waiting.to_string(), ..StageLine::default() },

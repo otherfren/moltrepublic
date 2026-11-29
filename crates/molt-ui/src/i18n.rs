@@ -2002,6 +2002,7 @@ lexicon! {
     wl_confirming: "Confirming", "Bestätigung";
     wl_sealing: "Sealing", "Besiegeln";
     wl_ready: "The purse is ready", "Die Kasse steht";
+    wl_address_pending: "Address pending - waits for all members", "Adresse ausstehend - wartet auf alle Mitglieder";
     wl_try_again: "Try again", "Erneut versuchen";
     wl_not_running: "Set-up not running", "Einrichtung läuft nicht";
     wl_online: "Everyone must be online.", "Alle müssen online sein.";

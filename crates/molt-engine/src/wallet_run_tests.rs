@@ -1232,11 +1232,14 @@ fn a_final_purse_announces_once() {
     let base = with_init();
     let (c, _) = purse_run(&base, 18, 3000, Network::Mainnet);
     let (mut st, mut rx) = pending_purse(&base, &c);
-    finalize(&mut st);
     st.wallet_run_tick(T0);
+    assert!(st.wallet_view().address_pending && announced(&mut rx).is_empty(), "pending: no event");
+    finalize(&mut st);
     st.wallet_run_tick(T0 + 1);
+    assert_eq!(announced(&mut rx), [st.wallet_view().address], "the event names the shown address");
+    st.wallet_run_tick(T0 + 2);
     st.wallet_on_commit();
-    assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address));
+    assert!(announced(&mut rx).is_empty(), "once");
     let v = st.wallet_view();
     assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false));
     assert_eq!(v.address_warning, molt_core::wallet::ADDRESS_WARNING);
@@ -1271,11 +1274,37 @@ fn a_restart_announces_a_pending_purse_once_and_an_announced_one_never() {
     assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address), "announced after the reopen");
 
     let (mut st, mut rx) = reopen(&st.purse.run.announced);
-    finalize(&mut st);
     st.wallet_run_tick(T0);
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false), "announced: shown before F passes");
+    finalize(&mut st);
+    st.wallet_run_tick(T0 + 1);
     st.wallet_on_commit();
     assert!(announced(&mut rx).is_empty(), "announced before the restart: never again");
     assert_eq!(st.wallet_view().address, c.address, "the address shows");
+}
+
+/// E-W2: an announced purse displaced and re-sealed higher with the same
+/// address stays shown and is not announced again.
+#[test]
+fn an_announced_purse_re_sealed_higher_stays_shown() {
+    let base = with_init();
+    let (c, _) = purse_run(&base, 21, 3000, Network::Mainnet);
+    let (mut st, mut rx) = pending_purse(&base, &c);
+    finalize(&mut st);
+    st.wallet_run_tick(T0);
+    assert_eq!(announced(&mut rx), std::slice::from_ref(&c.address));
+    let mut higher = base.clone();
+    higher.commit_applied(9, &["a", "b"]);
+    commit(&mut higher, 6, created_value(&c));
+    st.adopt_chain(higher.blocks.clone());
+    st.chain.peer_on_branch.clear();
+    st.wallet_run_tick(T0 + 1);
+    st.wallet_on_commit();
+    assert!(!st.is_final(3), "the re-sealed block is not final");
+    let v = st.wallet_view();
+    assert_eq!((v.address.as_str(), v.address_pending), (c.address.as_str(), false));
+    assert!(announced(&mut rx).is_empty(), "never announced twice");
 }
 
 /// The announced address reaches the disk.
