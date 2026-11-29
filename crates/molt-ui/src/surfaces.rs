@@ -285,6 +285,9 @@ pub(crate) struct OrgStats {
     pub(crate) effects_other_branch: Vec<String>,
     pub(crate) effects_releasable: bool,
     pub(crate) effects_line: String,
+    /// The seats the open cut waits for (`chain_sync.cut_wait`) and the line.
+    pub(crate) cut_wait: Vec<molt_core::CutWait>,
+    pub(crate) cut_line: String,
 }
 
 /// Whether a release would fire anything: a retention is never released,
@@ -312,6 +315,64 @@ pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String], other: &[S
         0 => line,
         n if n == seats.len() => format!("{line} - {}", l.os_other_branch),
         _ => format!("{line} - {}: {}", l.os_other_branch, other.join(", ")),
+    }
+}
+
+/// The open cut's waiting line: `Checkpoint waits for b (base loading),
+/// c`; "" for none.
+pub(crate) fn cut_line(lang: i32, wait: &[molt_core::CutWait]) -> String {
+    if wait.is_empty() {
+        return String::new();
+    }
+    let l = Lexicon::of(lang);
+    let seats: Vec<String> = wait
+        .iter()
+        .map(|w| match w.reason.as_str() {
+            "base loading" => format!("{} ({})", w.seat, l.os_cut_base_loading),
+            "offline" => format!("{} ({})", w.seat, l.os_cut_offline),
+            _ => w.seat.clone(),
+        })
+        .collect();
+    l.os_cut_waits_for.replace("{c}", &seats.join(", "))
+}
+
+/// A persisted share one seat holds: `only on b`; "" otherwise.
+pub(crate) fn only_on_label(lang: i32, seat: &str) -> String {
+    if seat.is_empty() {
+        return String::new();
+    }
+    Lexicon::of(lang).ou_only_on.replace("{s}", seat)
+}
+
+/// 24: a pending restore card warns when its seat alone holds persisted
+/// shares (`sole` = seat -> count, from `read_uploads`' `only_on`).
+pub(crate) fn mark_sole_holder(
+    lang: i32,
+    rows: &mut [ProposalRowData],
+    pending: &[molt_core::ProposalView],
+    sole: &HashMap<String, usize>,
+) {
+    let l = Lexicon::of(lang);
+    for row in rows {
+        let Some(p) = pending.iter().find(|p| i64::from(row.id) == i64::try_from(p.id.0).unwrap_or(-1)) else {
+            continue;
+        };
+        if p.payload.get("op").and_then(serde_json::Value::as_str) != Some("restore_member") {
+            continue;
+        }
+        let Some((seat, n)) = p
+            .payload
+            .get("member")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|m| sole.get(m).map(|n| (m, *n)))
+            .filter(|(_, n)| *n > 0)
+        else {
+            continue;
+        };
+        let template = if n == 1 { l.pc_sole_file } else { l.pc_sole_files };
+        let note = template.replace("{n}", &n.to_string()).replace("{s}", seat);
+        row.notes = if row.notes.is_empty() { note } else { format!("{note}\n{}", row.notes) };
+        row.notes_bad = true;
     }
 }
 
@@ -601,6 +662,8 @@ pub(crate) struct UploadRowData {
     /// This seat's verified pieces and the series' piece count.
     pub(crate) mirror_held: i32,
     pub(crate) mirror_of: i32,
+    /// [`only_on_label`] ("" = none).
+    pub(crate) only_on: String,
     /// The status cell's two bars (< 0 = none) and its tooltip.
     pub(crate) dl_own: f32,
     pub(crate) dl_sharer: f32,
@@ -1275,6 +1338,8 @@ pub(crate) async fn gather_surfaces(
                 effects_other_branch: s.chain_sync.final_wait_diverged.clone(),
                 effects_releasable: effects_releasable(&s.effects_waiting, release_refused(s.evicted, &s.chain_sync)),
                 effects_line: String::new(),
+                cut_wait: s.chain_sync.cut_wait.clone(),
+                cut_line: String::new(),
             },
             (s.seats, s.persistent_files, s.inbound_held, s.behind),
         ),
@@ -1351,9 +1416,15 @@ pub(crate) async fn gather_surfaces(
         _ => Vec::new(),
     };
     let upload_now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+    let mut sole: HashMap<String, usize> = HashMap::new();
     let uploads: Vec<UploadRowData> = match wallet.execute(Command::ReadUploads).await {
         Ok(Reply::Uploads { uploads: rows }) => rows
             .into_iter()
+            .inspect(|u| {
+                if !u.only_on.is_empty() {
+                    *sole.entry(u.only_on.clone()).or_default() += 1;
+                }
+            })
             .map(|u| {
                 let cell = crate::download_status::status_cell(lang, u.download.as_deref(), u.serving.as_ref(), upload_now);
                 UploadRowData {
@@ -1363,6 +1434,7 @@ pub(crate) async fn gather_surfaces(
                 mirrors: i32::try_from(u.mirrors).unwrap_or(i32::MAX),
                 mirror_held: i32::try_from(u.mirror_held).unwrap_or(i32::MAX),
                 mirror_of: i32::try_from(u.mirror_of).unwrap_or(i32::MAX),
+                only_on: only_on_label(lang, &u.only_on),
                 id: u.id.to_string(),
                 user: u.member,
                 date: file_date_label(u.ts),
@@ -1516,6 +1588,7 @@ pub(crate) async fn gather_surfaces(
         .unwrap_or_default();
     org_stats.effects_line =
         effects_line(lang, org_stats.effects, &org_stats.effects_wait, &org_stats.effects_other_branch);
+    org_stats.cut_line = cut_line(lang, &org_stats.cut_wait);
     org_stats.builds_note = builds_note(
         lang,
         org_stats.builds_mixed,
@@ -1703,7 +1776,7 @@ pub(crate) async fn gather_surfaces(
     let surfaces: Vec<SurfaceData> = snaps
         .iter()
         .map(|(sf, snap)| {
-            surface_data(
+            let mut data = surface_data(
                 lang,
                 *sf,
                 snap,
@@ -1711,7 +1784,9 @@ pub(crate) async fn gather_surfaces(
                 (*sf == Surface::Chat).then_some(&ctx),
                 &unread,
                 &talk,
-            )
+            );
+            mark_sole_holder(lang, &mut data.pending, &snap.pending, &sole);
+            data
         })
         .collect();
     let selected_undiscussed = surfaces

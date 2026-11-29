@@ -26,6 +26,41 @@ fn the_effects_line_reads_for_one_and_several_seats() {
     }
 }
 
+/// 5c: the open cut's waiting line names each seat and why, in both
+/// languages; an unknown reason adds nothing.
+#[test]
+fn the_cut_line_names_each_seat_and_why() {
+    use crate::surfaces::cut_line;
+    let wait = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(s, r)| molt_core::CutWait { seat: (*s).to_string(), reason: (*r).to_string() })
+            .collect::<Vec<_>>()
+    };
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+    let cases: [Case; 3] = [
+        (&[], "", ""),
+        (&[("b", "unknown")], "Checkpoint waits for b", "Checkpoint wartet auf b"),
+        (
+            &[("b", "base loading"), ("c", "offline")],
+            "Checkpoint waits for b (base loading), c (offline)",
+            "Checkpoint wartet auf b (Basis lädt), c (offline)",
+        ),
+    ];
+    for (w, en, de) in cases {
+        assert_eq!(cut_line(0, &wait(w)), en);
+        assert_eq!(cut_line(1, &wait(w)), de);
+    }
+}
+
+/// 24: a persisted share on one seat names it; otherwise nothing.
+#[test]
+fn the_only_holder_line_names_the_seat() {
+    use crate::surfaces::only_on_label;
+    assert_eq!(only_on_label(0, ""), "");
+    assert_eq!(only_on_label(0, "walter"), "only on walter");
+    assert_eq!(only_on_label(1, "walter"), "nur auf walter");
+}
+
 /// M2: an open fork refuses the release like an evicted seat, so the
 /// button hides; its refusal reads in German.
 #[test]
@@ -530,6 +565,7 @@ fn upload(user: &str, name: &str, checksum: &str, ts: u64, bytes: u64) -> Upload
         mirrors: 1,
         mirror_held: 0,
         mirror_of: 0,
+        only_on: String::new(),
         id: String::new(),
         user: user.to_string(),
         date: format!("{}", u64::MAX - ts),
@@ -1336,6 +1372,31 @@ fn a_moot_files_vote_is_marked_with_its_reason() {
     }
     let fine = proposal_row(0, &view(None));
     assert!(!fine.moot && fine.blocked.is_empty());
+}
+
+/// 24: a restore card warns when its seat alone holds persisted shares;
+/// other cards and other seats stay as they were.
+#[test]
+fn a_restore_card_warns_when_its_seat_holds_shares_alone() {
+    use crate::surfaces::mark_sole_holder;
+    let view = |id: u64, op: &str, member: &str| molt_core::ProposalView {
+        surface: Surface::Organization,
+        payload: serde_json::json!({ "op": op, "member": member }),
+        ..super::channels::view_of(id, "a", ProposalState::Proposed)
+    };
+    let pending = [view(1, "restore_member", "b"), view(2, "restore_member", "c"), view(3, "add_member", "b")];
+    let sole: HashMap<String, usize> = [("b".to_string(), 2)].into();
+    for (lang, note) in [(0, "2 persistent files only on b"), (1, "2 dauerhafte Dateien nur auf b")] {
+        let mut rows: Vec<ProposalRowData> = pending.iter().map(|p| proposal_row(lang, p)).collect();
+        mark_sole_holder(lang, &mut rows, &pending, &sole);
+        assert_eq!((rows[0].notes.as_str(), rows[0].notes_bad), (note, true));
+        assert_eq!((rows[1].notes.as_str(), rows[1].notes_bad), ("", false), "c holds nothing alone");
+        assert_eq!((rows[2].notes.as_str(), rows[2].notes_bad), ("", false), "not a restore");
+    }
+    let one: HashMap<String, usize> = [("b".to_string(), 1)].into();
+    let mut rows: Vec<ProposalRowData> = pending.iter().map(|p| proposal_row(0, p)).collect();
+    mark_sole_holder(0, &mut rows, &pending, &one);
+    assert_eq!(rows[0].notes, "1 persistent file only on b");
 }
 
 /// "Who decides" names the republic's own rule.

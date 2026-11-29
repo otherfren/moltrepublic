@@ -362,6 +362,19 @@ fn the_effects_line_releases_after_one_confirm() {
     assert!(!ui.get_org_release_open(), "the confirm closes");
 }
 
+/// 5c: the cut's waiting line sits beside the effect gate's and leaves
+/// when nothing waits.
+#[test]
+fn the_cut_line_shows_while_a_cut_waits() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    const LINE: &str = "Checkpoint waits for dora (base loading)";
+    ui.set_org_cut_line(LINE.into());
+    assert_eq!(visible(&ui, LINE).len(), 1, "one line");
+    ui.set_org_cut_line("".into());
+    assert!(visible(&ui, LINE).is_empty(), "the line leaves");
+}
+
 /// A line of only a retention offers no release: nothing would fire.
 #[test]
 fn a_line_with_nothing_releasable_offers_no_button() {

@@ -513,6 +513,7 @@ fn the_persistent_table_carries_the_mirror_switch_quota_and_holder_count() {
         mirror(&w, &ui, &last, &chat_ui).await;
         let row = ui.get_org_persistent().row_data(0).expect("the persistent row");
         assert_eq!((row.mirrors, row.mirror_held, row.mirror_of), (1, 1, 1), "the sharer holds it whole");
+        assert_eq!(row.only_on.as_str(), "only on me", "24: one holder is named");
         assert!(ui.get_org_mirror_on(), "consent is on by default");
         assert_eq!(ui.get_org_mirror_quota().as_str(), "1.07", "1 GiB as a GB field");
 
@@ -525,6 +526,48 @@ fn the_persistent_table_carries_the_mirror_switch_quota_and_holder_count() {
         assert_eq!(ui.get_org_mirror_quota().as_str(), "2.5");
         assert!(ui.get_org_mirror_used().as_str().contains(" of "), "{}", ui.get_org_mirror_used());
     });
+}
+
+/// 24: a persisted share on one seat names it in place of the holder
+/// count, on the row's one line at every font size.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_share_on_one_seat_names_it_in_place_of_the_count() {
+    i_slint_backend_testing::init_no_event_loop();
+    let row = |only: &str| UploadRow {
+        id: "cc".repeat(16).into(),
+        name: "plan.pdf".into(),
+        user: "walter".into(),
+        available: true,
+        persistent: true,
+        mirrors: 1,
+        mirror_held: 1,
+        mirror_of: 1,
+        only_on: only.into(),
+        ..UploadRow::default()
+    };
+    let (ui, _shown) = files_window(Vec::new());
+    ui.window().set_size(slint::PhysicalSize::new(2400, 900));
+    ui.set_selected_view("persistent".into());
+    ui.set_org_persistent(ModelRc::new(VecModel::from(vec![row("only on walter")])));
+    let span = |label: &str| {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .find(|e| e.size().width > 0.0)
+            .map(|e| (e.absolute_position().y, e.size().height))
+    };
+    for font in [14.0_f32, 20.0, 28.0] {
+        ui.global::<Theme>().set_fs_app(font);
+        let (y, h) = span("only on walter").unwrap_or_else(|| panic!("font {font}: the name shows"));
+        let (ny, nh) = span("plan.pdf").expect("the file name");
+        assert!(
+            (y + h / 2.0 - (ny + nh / 2.0)).abs() < 1.0,
+            "font {font}: the holder sits on the row's line ({y}/{h} vs {ny}/{nh})"
+        );
+    }
+    assert!(span("1").is_none(), "named, not counted");
+    ui.set_org_persistent(ModelRc::new(VecModel::from(vec![row("")])));
+    assert!(span("only on walter").is_none(), "a second holder: no name");
+    assert!(span("1").is_some(), "the count is back");
 }
 
 /// **The uploads filter's text sits on the box's centre line, at every
