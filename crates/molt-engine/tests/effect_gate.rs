@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{eventually, final_height, status, throughout};
+use common::{eventually, final_height, relay, status, throughout};
 use molt_core::vault::VaultGrantState;
 use molt_core::{ChainBlock, ChainBlockView, ChainChange, Command, Reply, Surface};
 use molt_engine::WalletHandle;
@@ -160,18 +160,6 @@ async fn seal_rival(proposer: &WalletHandle, approver: &WalletHandle, rid: &str,
         proposer.execute(Command::Withdraw { proposal: id, note: None }).await.expect("withdraw");
     }
     panic!("no rival among 1024 cards against {}: {tried:?}", &of.hash[..8]);
-}
-
-/// A relay without the default 60 notes a minute: a rival grind publishes
-/// three frames per card, and a throttled one lands after the resend backoff.
-async fn relay() -> (nostr_relay_builder::LocalRelay, String) {
-    use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
-    let relay = nostr_relay_builder::LocalRelay::new(
-        RelayBuilder::default().rate_limit(RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 }),
-    );
-    relay.run().await.expect("relay runs");
-    let url = relay.url().await.to_string();
-    (relay, url)
 }
 
 /// Four seats a, b, c, d at 2-of-4, every seal grace 2 s, and the

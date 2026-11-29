@@ -11,7 +11,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{adopt_relay, found_seats as found, read_session, wait_for};
+use common::{adopt_relay, found_seats as found, read_session, relay, wait_for};
 use molt_core::{Command, ProposalState, Reply, StatusView};
 use molt_engine::WalletHandle;
 
@@ -25,18 +25,6 @@ fn trace() {
         )
         .with_test_writer()
         .try_init();
-}
-
-async fn relay() -> (nostr_relay_builder::LocalRelay, String) {
-    use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
-    use nostr_relay_builder::prelude::{MemoryDatabase, MemoryDatabaseOptions};
-    let db = std::sync::Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
-    let relay = nostr_relay_builder::LocalRelay::new(
-        RelayBuilder::default().database(db).rate_limit(RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 }),
-    );
-    relay.run().await.expect("relay runs");
-    let url = relay.url().await.to_string();
-    (relay, url)
 }
 
 fn page(path: &str, text: &str) -> serde_json::Value {

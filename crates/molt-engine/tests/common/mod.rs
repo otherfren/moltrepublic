@@ -381,6 +381,20 @@ impl nostr_relay_builder::builder::QueryPolicy for SlowReplay {
     }
 }
 
+/// A storing relay without `MockRelay`'s default 60 notes a minute per
+/// connection: a throttled seat lands only after the outbox's held-frame backoff.
+pub async fn relay() -> (nostr_relay_builder::LocalRelay, String) {
+    use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
+    use nostr_relay_builder::prelude::{MemoryDatabase, MemoryDatabaseOptions};
+    let db = Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
+    let relay = nostr_relay_builder::LocalRelay::new(
+        RelayBuilder::default().database(db).rate_limit(RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 }),
+    );
+    relay.run().await.expect("relay runs");
+    let url = relay.url().await.to_string();
+    (relay, url)
+}
+
 /// A relay that stores events (a late subscriber is served the history),
 /// behind `slow`. Keep the relay alive for the test's lifetime.
 pub async fn slow_relay(slow: &SlowReplay) -> (nostr_relay_builder::LocalRelay, String) {

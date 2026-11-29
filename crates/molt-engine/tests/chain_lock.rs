@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{adopt_relay, hard_kill, read_session, wait_for, wait_for_secs};
+use common::{adopt_relay, hard_kill, read_session, relay, wait_for, wait_for_secs};
 
 /// A node that runs the lock whatever the build default.
 fn engine(dir: &std::path::Path) -> WalletHandle {
@@ -37,19 +37,6 @@ fn trace() {
         )
         .with_test_writer()
         .try_init();
-}
-
-/// A storing relay without the notes-per-minute limit.
-async fn relay() -> (nostr_relay_builder::LocalRelay, String) {
-    use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
-    use nostr_relay_builder::prelude::{MemoryDatabase, MemoryDatabaseOptions};
-    let db = std::sync::Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
-    let relay = nostr_relay_builder::LocalRelay::new(
-        RelayBuilder::default().database(db).rate_limit(RateLimit { max_reqs: 500, notes_per_minute: 1_000_000 }),
-    );
-    relay.run().await.expect("relay runs");
-    let url = relay.url().await.to_string();
-    (relay, url)
 }
 
 /// Approve every open foreign card this seat sees.
