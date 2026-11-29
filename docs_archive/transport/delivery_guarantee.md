@@ -1263,17 +1263,26 @@ Field 2026-11-29: one seat's floor stood still for ~18 h over 80 re-offer
 rounds, and the give-up warning named every member, so the stuck one was
 not visible. The outbox now reports each peer's acked floor
 (`status.seats[].acked_floor`; absent = never acked, the plain-cursor
-peer of §4.8) and, once a round went out without progress, the heard
-owed seats at the lowest floor (`pins_floor`; a silent seat and a
-locked-out seat blame nobody). At the 8-round give-up `send_failed`
-(`not acknowledging deliveries - still resending`) names only those
-seats, follows them while the floor stands and clears with progress; a
-seat that acked past the tail and one that never acked are never named.
-Pins: `group_runtime::tests::{only_the_lowest_owed_heard_seat_pins_the_floor,
+peer of §4.8). Blame follows each seat's OWN floor, not the group's: at
+every re-offer round a seat that is heard and still owed the tail counts
+one more round if its floor stands where it stood at the last round; a
+moved floor, silence, a paid-off tail or a lockout start the count over.
+After 3 such rounds the seat is marked (`pins_floor`), after 8
+(`RESEND_GIVEUP_ROUNDS`) `send_failed` (`not acknowledging deliveries -
+still resending`) names it; both clear the moment its floor moves. So a
+silent seat holding the group floor for days never gets a healthy seat
+blamed for the moments it is owed a fresh message, and a returning seat
+working through its backlog is not marked. The `send_ok` that clears the
+warning also lifts the unreachable pin `send_failed` set. A seat that
+never acked is never named. Pins:
+`group_runtime::tests::{a_seat_pins_only_while_its_own_floor_stands_heard_and_owed,
 the_give_up_warning_names_only_the_seat_that_pins_the_floor,
 a_silent_seat_is_not_blamed_for_the_floor,
+a_healthy_seat_is_never_blamed_beside_a_silent_one,
+a_returning_seat_with_a_moving_floor_is_not_marked,
 seats_that_never_ack_are_never_named}`,
-`net::seat_report_tests::status_shows_each_seats_acked_floor_and_the_seat_that_pins_it`.
+`net::seat_report_tests::{status_shows_each_seats_acked_floor_and_the_seat_that_pins_it,
+send_ok_lifts_the_pin_send_failed_set}`.
 
 **Sender keepalive (v0.1.5).** Once `KEEPALIVE_SPAN` (512, half the
 window) log positions passed since a seat's last own ackable envelope,

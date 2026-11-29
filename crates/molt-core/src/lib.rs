@@ -9401,8 +9401,8 @@ pub struct SeatSync {
     /// envelopes; absent = it never acked (an older build, or not heard).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acked_floor: Option<u64>,
-    /// This node's unacknowledged tail waits for this seat: it holds the
-    /// lowest floor while a resend round went out without progress.
+    /// This node's unacknowledged tail waits for this seat: heard and owed,
+    /// its own floor stood through several resend rounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pins_floor: bool,
 }

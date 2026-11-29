@@ -1045,7 +1045,7 @@ pub(crate) struct DeliveryState {
     pub(crate) mls_persisted_at: u64,
     /// Members whose sends keep failing (outbox backoff): their pill is
     /// pinned unreachable (state 2) regardless of how fresh the last-seen
-    /// stamp is, until the next real sighting clears the pin. Runtime-only,
+    /// stamp is, until a real sighting or `NetSendOk` clears the pin. Runtime-only,
     /// active-workspace scope — [`State::reset_workspace_state`] clears it
     /// at the close/switch boundary so a pin never leaks into the next.
     pub(crate) unreachable: std::collections::HashSet<MemberId>,

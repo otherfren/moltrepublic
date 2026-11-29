@@ -144,3 +144,18 @@ fn status_shows_each_seats_acked_floor_and_the_seat_that_pins_it() {
     assert_eq!(seat(&seats, "petra").acked_floor, Some(9));
     assert!(!seat(&seats, "petra").pins_floor, "it acked again");
 }
+
+/// The outbox's warning pins a seat unreachable; the matching `send_ok`
+/// lifts that pin again, not only the warning.
+#[test]
+fn send_ok_lifts_the_pin_send_failed_set() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer_3("walter", &b);
+    walter.cmd_net_send_failed("petra".to_string(), "not acknowledging deliveries - still resending".to_string(), None).expect("failed");
+    assert!(walter.delivery.unreachable.contains("petra"));
+    walter.cmd_net_send_ok("petra".to_string(), None).expect("ok");
+    assert!(!walter.delivery.unreachable.contains("petra"));
+    assert!(!walter.delivery.send_stuck.contains_key("petra"));
+}
