@@ -1590,6 +1590,41 @@ mod tests {
         );
     }
 
+    /// Current behaviour, pinned until C.1's loser signal: a committer lists
+    /// its re-key at the commit, and losing the contest withdraws nothing -
+    /// the rewind lists only the winner's seat.
+    #[test]
+    fn a_rewound_rekey_stays_listed_as_merged() {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        founder.create_group().expect("create group");
+        let mut alice = MlsMember::new(&key(2), "alice").expect("alice");
+        let mut bob = MlsMember::new(&key(3), "bob").expect("bob");
+        let carol = MlsMember::new(&key(4), "carol").expect("carol");
+        let dave = MlsMember::new(&key(5), "dave").expect("dave");
+        let welcome = founder
+            .add_members(&[
+                alice.key_package().expect("kp"),
+                bob.key_package().expect("kp"),
+                carol.key_package().expect("kp"),
+                dave.key_package().expect("kp"),
+            ])
+            .expect("add")
+            .expect("welcome");
+        alice.join_from_welcome(&welcome).expect("alice joins");
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let carol_again = MlsMember::new(&key(4), "carol").expect("carol again");
+        let dave_again = MlsMember::new(&key(5), "dave").expect("dave again");
+        let (commit_a, _w) = alice.restore_member("carol", &carol_again.key_package().expect("kp")).expect("a");
+        let (commit_b, _w) = bob.restore_member("dave", &dave_again.key_package().expect("kp")).expect("b");
+        assert_eq!(alice.take_rekeyed(), vec!["carol".to_string()]);
+        assert_eq!(bob.take_rekeyed(), vec!["dave".to_string()]);
+        let a_wins = CommitKey::new(&commit_a) < CommitKey::new(&commit_b);
+        let (loser, wire, winner_seat) =
+            if a_wins { (&mut bob, &commit_a, "carol") } else { (&mut alice, &commit_b, "dave") };
+        assert!(matches!(loser.decrypt(wire).expect("contest"), MlsIncoming::CommitRewound { .. }));
+        assert_eq!(loser.take_rekeyed(), vec![winner_seat.to_string()], "nothing names the lost re-key");
+    }
+
     /// Every merged re-key - received or committed - stays listed until the
     /// caller takes it; a contested commit that loses lists nothing.
     #[test]

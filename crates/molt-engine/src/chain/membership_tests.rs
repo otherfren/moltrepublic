@@ -3121,7 +3121,14 @@ fn a_rebased_restore_stays_held_on_a_survivor_without_its_rekey() {
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "held");
 }
 
-/// Petra holds dora's open restore (never sealed here) while dora is heard.
+/// `st` holds the evidence that `change`'s re-key merged.
+pub(crate) fn note_rekeyed(st: &mut crate::State, change: &ChainChange) {
+    let ChainChange::Membership { member, nostr_pk, .. } = change else { panic!("membership") };
+    st.recovery.rekeyed_anchors.push_back((member.clone(), nostr_pk.clone().unwrap_or_default()));
+}
+
+/// Petra holds dora's open restore (never sealed here) while dora is heard;
+/// its re-key's evidence is in place.
 fn held_open_restore() -> (crate::State, u64, ChainChange) {
     let b = Builder::new(&["petra", "walter", "dora"], 2);
     let mut petra = chain_signer("petra", &b, b.blocks.clone());
@@ -3130,6 +3137,7 @@ fn held_open_restore() -> (crate::State, u64, ChainChange) {
     let id = petra.propose_membership(MembershipOp::Restored, "dora", &b.pk("dora"), None, Vec::new(), Some(consent));
     assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "held: the seat is live");
     let change = petra.chain.proposal_changes[&id].clone();
+    note_rekeyed(&mut petra, &change);
     (petra, id, change)
 }
 
@@ -3151,6 +3159,18 @@ fn a_record_of_another_change_does_not_lift_the_hold() {
     };
     let other = ChainChange::Membership { op, member, identity_pk, nostr_pk: Some("d9".repeat(32)), relays, consent };
     petra.chain.sealed_restores.push_back((id, other));
+    petra.drain_held_seals();
+    assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "still held");
+}
+
+/// A record with no flag and no evidence (a replayed `Committed` never runs
+/// `note_restored_block`): the absent flag proves no re-key, so it holds.
+#[test]
+fn a_record_without_rekey_evidence_does_not_lift_the_hold() {
+    let (mut petra, id, change) = held_open_restore();
+    petra.recovery.rekeyed_anchors.clear();
+    assert!(!unfinished(&petra, "dora"), "no flag either");
+    petra.chain.sealed_restores.push_back((id, change));
     petra.drain_held_seals();
     assert_eq!(petra.chain.head.as_ref().expect("head").height, 0, "still held");
 }
@@ -3265,6 +3285,86 @@ fn a_survivor_restarted_before_the_displacement_reopens_the_card() {
     let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
     walter.receive_approval(5, "petra", 2, &sig);
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2");
+}
+
+/// Judging its OWN returned restore, a device passes only holding the
+/// restored anchor's key: the old, never-evicted device stays held.
+#[test]
+fn only_the_restored_device_passes_its_own_returned_restore() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut dora = chain_signer("dora", &b, b.blocks.clone());
+    let sk = [7u8; 32];
+    let anchor = molt_net::nostr_pk_for_sk(&sk).expect("pk");
+    let change = ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "dora".into(),
+        identity_pk: b.pk("dora"),
+        nostr_pk: Some(anchor),
+        relays: Vec::new(),
+        consent: None,
+    };
+    dora.chain.sealed_restores.push_back((7, change.clone()));
+    let device = |sk: [u8; 32]| crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(sk.to_vec()),
+        relays: Vec::new(),
+        rotation_seed: [0; 32],
+    };
+    assert!(dora.restore_gate_for(7, &change, "dora").is_some(), "no transport key: held");
+    dora.nostr = Some(device([9; 32]));
+    assert!(dora.restore_gate_for(7, &change, "dora").is_some(), "the old device: held");
+    dora.nostr = Some(device(sk));
+    assert_eq!(dora.restore_gate_for(7, &change, "dora"), None, "the restored device passes");
+}
+
+/// A survivor hard-killed (no closing snapshot) after the seal, its re-key
+/// never merged: the device heard may be the old one, so the returned
+/// restore stays held.
+#[test]
+fn a_hard_killed_survivor_without_the_rekey_holds_the_returned_restore() {
+    use molt_core::{ProposalState, WorkspaceEvent};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+    open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
+    seal_card(&mut walter, &b, 5);
+    let restored = walter.chain.blocks[1].clone();
+    let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
+    b.push(restored.clone());
+    let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
+    assert!(unfinished(&walter, "dora"), "the flag reached the disk with the record");
+    hear_dora(&mut walter);
+    wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card));
+    assert_eq!(walter.proposals[&5].state, ProposalState::Proposed, "the card returns");
+    let change = walter.proposal_change(5).expect("its change");
+    let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
+    walter.receive_approval(5, "petra", 2, &sig);
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "held");
+}
+
+/// The same hard kill AFTER the re-key merged: the evidence survives on
+/// disk and the returned restore seals, the device heard.
+#[test]
+fn a_hard_killed_survivor_with_the_rekey_re_seals_the_returned_restore() {
+    use molt_core::WorkspaceEvent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+    open_restore_vote(&mut walter, &b, 5, &"d1".repeat(32));
+    seal_card(&mut walter, &b, 5);
+    walter.rekey_reset("dora");
+    let restored = walter.chain.blocks[1].clone();
+    let card = lower_card_unranked(&b, &restored, &["petra", "dora"]);
+    b.push(restored.clone());
+    let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
+    hear_dora(&mut walter);
+    wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(card));
+    let change = walter.proposal_change(5).expect("its change");
+    let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
+    walter.receive_approval(5, "petra", 2, &sig);
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2");
+    assert!(!unfinished(&walter, "dora"));
 }
 
 /// A restart AFTER the return, nobody re-serving the card: the reopened

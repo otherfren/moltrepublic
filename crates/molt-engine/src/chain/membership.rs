@@ -607,7 +607,7 @@ impl State {
         match self.restore_gate(member) {
             Some(SEAT_STILL_ACTIVE)
                 if self.chain.sealed_restores.iter().any(|(i, c)| *i == id && c == change)
-                    && self.rekey_merged_for(member) =>
+                    && self.rekey_merged_for(member, change) =>
             {
                 self.restore_unsettled(member)
             }
@@ -615,10 +615,18 @@ impl State {
         }
     }
 
-    /// The re-key of a `Restored` of `member` that applied here merged
-    /// here: every apply flags the seat until its merge clears it.
-    fn rekey_merged_for(&self, member: &str) -> bool {
-        !self.recovery.unfinished.contains(member)
+    /// The re-key of `change` merged here; for this seat's own restore,
+    /// this device holds the restored anchor's key.
+    fn rekey_merged_for(&self, member: &str, change: &ChainChange) -> bool {
+        let ChainChange::Membership { nostr_pk, .. } = change else {
+            return false;
+        };
+        let anchor = nostr_pk.clone().unwrap_or_default();
+        if member == self.member() {
+            let own = self.nostr.as_ref().and_then(|n| molt_net::nostr_pk_for_sk(&n.sk).ok());
+            return !anchor.is_empty() && own.as_deref() == Some(anchor.as_str());
+        }
+        self.rekeyed_for(member, &anchor)
     }
 
     /// B3, the sealer's hook: hold a `Restored` card while

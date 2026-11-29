@@ -861,18 +861,48 @@ impl State {
             return;
         }
         self.recovery.rekey_provisional.remove(member);
-        let anchor = self.chain.blocks.iter().rev().find_map(|b| match &b.change {
+        let anchor = self.restored_anchor(member);
+        // C.10: a returned restore re-sealing; its re-key merged already
+        if anchor.as_ref().is_some_and(|a| self.rekeyed_for(member, a)) {
+            return;
+        }
+        // gap 23: a token keyed by this restore's anchor is its own re-key
+        if let Some(hedged) = anchor.clone().and_then(|a| self.recovery.rekey_ahead_for.remove(&(member.to_string(), a))) {
+            if hedged {
+                self.recovery.rekey_provisional.insert(member.to_string());
+            } else {
+                self.note_rekeyed_anchor(member, anchor);
+            }
+        } else if self.recovery.rekey_ahead.remove(member) {
+            self.note_rekeyed_anchor(member, anchor);
+        } else {
+            self.recovery.unfinished.insert(member.to_string());
+        }
+    }
+
+    /// The anchor of the newest `Restored` block for `member` here.
+    fn restored_anchor(&self, member: &str) -> Option<String> {
+        self.chain.blocks.iter().rev().find_map(|b| match &b.change {
             molt_core::ChainChange::Membership { op: molt_core::MembershipOp::Restored, member: m, nostr_pk, .. }
                 if m == member => Some(nostr_pk.clone().unwrap_or_default()),
             _ => None,
-        });
-        // gap 23: a token keyed by this restore's anchor is its own re-key
-        if let Some(hedged) = anchor.and_then(|a| self.recovery.rekey_ahead_for.remove(&(member.to_string(), a))) {
-            if hedged {
-                self.recovery.rekey_provisional.insert(member.to_string());
-            }
-        } else if !self.recovery.rekey_ahead.remove(member) {
-            self.recovery.unfinished.insert(member.to_string());
+        })
+    }
+
+    /// C.10's evidence: the restore of `member` to `anchor` re-keyed here.
+    pub(crate) fn rekeyed_for(&self, member: &str, anchor: &str) -> bool {
+        self.recovery.rekeyed_anchors.iter().any(|(m, a)| m == member && a == anchor)
+    }
+
+    fn note_rekeyed_anchor(&mut self, member: &str, anchor: Option<String>) {
+        const REKEYED_ANCHORS_KEPT: usize = 64;
+        let Some(anchor) = anchor else { return };
+        if self.rekeyed_for(member, &anchor) {
+            return;
+        }
+        self.recovery.rekeyed_anchors.push_back((member.to_string(), anchor));
+        while self.recovery.rekeyed_anchors.len() > REKEYED_ANCHORS_KEPT {
+            self.recovery.rekeyed_anchors.pop_front();
         }
     }
 
@@ -891,8 +921,12 @@ impl State {
             })
             .collect();
         let cleared = self.recovery.unfinished.remove(member);
+        if cleared {
+            self.note_rekeyed_anchor(member, self.restored_anchor(member));
+        }
         if !cleared && self.recovery.rekey_provisional.remove(member) {
             // the own re-key of the block a hedged token matched
+            self.note_rekeyed_anchor(member, self.restored_anchor(member));
         } else if !cleared && open.is_empty() {
             self.recovery.rekey_ahead.insert(member.to_string());
         } else {

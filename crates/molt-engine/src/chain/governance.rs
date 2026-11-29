@@ -1289,6 +1289,8 @@ impl State {
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
                 self.note_restored_block(member);
+                // the record and the seat's flag reach the disk together
+                self.snapshot_to_disk();
                 // item 7: a device without Strict Order Mode is not welcomed
                 // into a republic that runs it
                 let unwelcomed = self.coordinates_restore(member, &block.change)
@@ -1392,10 +1394,11 @@ impl State {
     /// record that describes exactly this change to `Applied` and drop the
     /// matching vote bookkeeping. Content-matched (a Membership block carries
     /// no proposal id), so the sealer, every passive applier and a catch-up
-    /// all settle identically.
-    pub(super) fn settle_membership_records(&mut self, sealed: &ChainChange) {
+    /// all settle identically. `true`: a record joined `sealed_restores`;
+    /// the caller snapshots once its own bookkeeping is done.
+    pub(super) fn settle_membership_records(&mut self, sealed: &ChainChange) -> bool {
         let ChainChange::Membership { op, member, .. } = sealed else {
-            return;
+            return false;
         };
         // R10: a new device behind a seat: everyone declares again for it
         self.mirror_audience_changed();
@@ -1415,9 +1418,7 @@ impl State {
         while self.chain.sealed_restores.len() > SEALED_RESTORES_KEPT {
             self.chain.sealed_restores.pop_front();
         }
-        if self.chain.sealed_restores.len() != before {
-            self.snapshot_to_disk();
-        }
+        let recorded = self.chain.sealed_restores.len() != before;
         for id in ids {
             if let Some(p) = self.proposals.get_mut(&id) {
                 p.settle_applied();
@@ -1428,6 +1429,7 @@ impl State {
             });
         }
         self.forget_votes_for(sealed);
+        recorded
     }
 
     /// Re-sign this node's standing approvals at the new head+1: an approval

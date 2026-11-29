@@ -1915,6 +1915,7 @@ fn a_returned_restore_passes_the_lock_while_its_device_is_heard() {
     x.recovery.frame_heard.insert("walter".into(), now);
     assert!(x.lock_gate(id, &change, 1, false).is_some(), "never sealed here: held");
     x.chain.sealed_restores.push_back((id, change.clone()));
+    crate::chain::membership_tests::note_rekeyed(&mut x, &change);
     assert!(x.lock_subjects().seats().contains("walter"), "a subject");
     assert_eq!(x.lock_gate(id, &change, 1, false), None, "not held");
 }

@@ -3889,6 +3889,10 @@ pub struct EngineStateDump {
     /// card after a restart too (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sealed_restores: Vec<(u64, ChainChange)>,
+    /// `(seat, anchor)` of each restore whose re-key merged here, oldest
+    /// first: the evidence a returned restore re-seals on (C.10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed_anchors: Vec<(MemberId, String)>,
 }
 
 /// One collected approval signature of an open proposal, as a snapshot
