@@ -3,7 +3,7 @@
 //! Gap 6: an operator lifts its own seat's `seat still active` hold on one
 //! restore card (`docs_archive/ritual/recovery_auto_approval.md` §3a).
 
-use super::membership::{CHAIN_DIVERGED, HELD_BY_THE_LOCK, NOT_A_RESTORE_CARD, NOT_HELD_ACTIVE, OWN_SEAT};
+use super::membership::{CHAIN_DIVERGED, HELD_BY_THE_LOCK, NOT_A_RESTORE_CARD, NOT_HELD_ACTIVE, OVERRIDE_FIRST, OWN_SEAT};
 use super::membership_tests::{dora_card_frame, heard};
 use super::test_support::*;
 use super::*;
@@ -84,6 +84,8 @@ fn an_override_lifts_the_hold_on_its_own_card_only() {
     };
     assert_eq!(views(&walter, CARD), (None, true));
     assert_eq!(views(&walter, OTHER), (Some(SEAT_STILL_ACTIVE.to_string()), false));
+    let heard_secs = |id: u64| walter.view(id, walter.proposals.get(&id).expect("record")).hold_heard_secs;
+    assert_eq!((heard_secs(OTHER), heard_secs(CARD)), (Some(10), None), "the age only while held");
 }
 
 #[test]
@@ -328,4 +330,86 @@ fn a_returned_restore_passes_without_an_override() {
     walter.recovery.rekeyed_anchors.push_back(("dora".to_string(), anchor));
     assert!(walter.recovery.overrides.is_empty());
     assert_eq!(walter.restore_gate_here(CARD, &change, "dora"), None, "C.10 without an override");
+    assert_eq!(walter.sign_blocker(CARD), None, "C.10 re-signs without an override");
+}
+
+/// A running seat never mints a link for itself, override or not.
+#[test]
+fn a_seat_never_mints_its_own_restore() {
+    let _rt = rt();
+    let _g = _rt.enter();
+    let b = Builder::new(&SEATS, 3);
+    let mut petra = genesis_seat("petra", &b, b.blocks.clone());
+    for override_hold in [false, true] {
+        assert_eq!(refusal(petra.cmd_recover_invite_start("petra".to_string(), override_hold)), OWN_SEAT);
+    }
+    assert!(petra.recovery.tickets.is_empty() && petra.recovery.override_tickets.is_empty(), "no link to propose from");
+}
+
+/// Every path that signs for this seat waits for its own override: a
+/// plain approve and a re-signed standing approval alike.
+#[test]
+fn no_signature_of_this_seat_without_its_override() {
+    let _rt = rt();
+    let _g = _rt.enter();
+    let b = Builder::new(&SEATS, 3);
+    let mut walter = walter_holding(&b);
+    assert_eq!(walter.sign_blocker(CARD).as_deref(), Some(OVERRIDE_FIRST));
+    let refused = walter.cmd_approve(ProposalId(CARD), None);
+    assert!(matches!(&refused, Err(MoltError::CannotSign(w)) if w == OVERRIDE_FIRST), "{refused:?}");
+    assert!(!signed(&walter, CARD));
+    walter.chain.own_approvals.insert(CARD);
+    walter.resign_standing_approvals();
+    assert!(!signed(&walter, CARD), "a standing approval waits too");
+    walter.cmd_override_restore_hold(ProposalId(CARD)).expect("override");
+    assert!(signed(&walter, CARD));
+    assert_eq!(walter.sign_blocker(CARD), None);
+}
+
+/// The override names the card's content: another change registered
+/// under the same id is not lifted.
+#[test]
+fn an_override_is_bound_to_the_cards_content() {
+    let _rt = rt();
+    let _g = _rt.enter();
+    let b = Builder::new(&SEATS, 3);
+    let mut walter = walter_holding(&b);
+    walter.cmd_override_restore_hold(ProposalId(CARD)).expect("override");
+    assert!(walter.restore_overridden(CARD));
+    let mut other = card(&walter, CARD);
+    if let ChainChange::Membership { nostr_pk, .. } = &mut other {
+        *nostr_pk = Some("ee".repeat(32));
+    }
+    walter.chain.proposal_changes.insert(CARD, other.clone());
+    assert!(!walter.restore_overridden(CARD), "other content, no override");
+    assert_eq!(walter.restore_gate_here(CARD, &other, "dora"), Some(SEAT_STILL_ACTIVE));
+}
+
+/// A link's override lives only while its ticket is live, and a
+/// withdrawn run's re-armed ticket asks again.
+#[test]
+fn a_link_override_needs_a_live_ticket_and_dies_with_a_withdrawal() {
+    let _rt = rt();
+    let _g = _rt.enter();
+    let b = Builder::new(&SEATS, 3);
+    let mut petra = genesis_seat("petra", &b, b.blocks.clone());
+    heard(&mut petra, "dora", 10_000 - 10, 10_000);
+    let kp_hex = kp_hex_for(&b, "dora");
+    let npk = "dd".repeat(32);
+    let consent = consent_v2_for(&b, "dora", &npk, &[], 0, &"cc".repeat(32));
+    let proof = crate::make_seat_proof(b.key("dora"), "t", &kp_hex, &b.republic_id, &npk, &[]);
+    let request = |p: &mut crate::State| {
+        p.verify_and_propose_restore("dora", &b.pk("dora"), &kp_hex, "t", &proof, &npk, &[], &consent, "")
+    };
+    petra.recovery.override_tickets.insert("t".to_string());
+    assert_eq!(request(&mut petra), Err(SEAT_STILL_ACTIVE.to_string()), "a spent or unknown ticket carries nothing");
+    petra.recovery.tickets.insert("t".to_string(), "dora".to_string());
+    let id = request(&mut petra).expect("the live overridden ticket proposes");
+    petra.recovery.tickets.remove("t");
+    petra.recovery.spent_tickets.insert("t".to_string());
+    let attempt = molt_net::invite::recover_attempt_id(&kp_hex);
+    assert!(petra.withdraw_restore("dora", &attempt, &npk), "withdrawn");
+    assert!(petra.recovery.tickets.contains_key("t"), "the ticket is live again");
+    assert!(!petra.recovery.override_tickets.contains("t"), "a re-run needs a new decision");
+    assert!(!petra.restore_overridden(id));
 }

@@ -1174,6 +1174,8 @@ lexicon! {
     pc_hold_active: "seat still active", "Sitz noch aktiv";
     pc_hold_diverged: "chain diverged", "Kette gespalten";
     pc_override_hold: "The running device will be removed", "Das laufende Gerät wird entfernt";
+    pc_override_title: "Remove the running device?", "Laufendes Gerät entfernen?";
+    pc_heard: "last heard", "zuletzt gehört";
     pc_moot_no_vault: "this republic cannot hold a vault", "diese Republik kann keinen Vault haben";
     os_dropped_tip: "Likely a restore this node missed", "Vermutlich eine verpasste Wiederherstellung";
     oa_col_surface: "Surface", "Bereich";

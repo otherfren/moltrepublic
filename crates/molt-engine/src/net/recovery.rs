@@ -1284,6 +1284,10 @@ impl State {
         let republic_id = replica.republic_id.clone();
         // B3: no link for a seat that is running, nor from a fork
         // D3: a verdict known now answers the command too, not only the notice
+        // a running seat is its own device: its restore is another seat's call
+        if member == self.member() {
+            return Err(MoltError::Recover(crate::chain::OWN_SEAT.to_string()));
+        }
         // gap 6: the operator's override lifts this seat's own hold only
         let mut lifted = false;
         let held = match self.restore_gate(&member) {

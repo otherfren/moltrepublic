@@ -1520,9 +1520,10 @@ pub(crate) struct RecoveryState {
     pub(crate) settle: HashMap<u64, u64>,
     /// B3: `Restored` cards whose seal a gate holds, already reported.
     pub(crate) held_seals: std::collections::BTreeSet<u64>,
-    /// Gap 6: open `Restored` cards whose `seat still active` hold this
-    /// seat's operator lifted. Memory only, dropped with the card.
-    pub(crate) overrides: std::collections::BTreeSet<u64>,
+    /// Gap 6: open `Restored` cards, by id and content, whose `seat still
+    /// active` hold this seat's operator lifted. Memory only, dropped with
+    /// the card.
+    pub(crate) overrides: std::collections::BTreeMap<u64, molt_core::ChainChange>,
     /// Gap 6: tickets minted with that override; the card a request on
     /// one proposes inherits it.
     pub(crate) override_tickets: std::collections::BTreeSet<String>,
@@ -2232,7 +2233,7 @@ impl State {
                 unsolicited_cooldown: std::collections::HashMap::new(),
                 held_approvals: std::collections::BTreeSet::new(),
                 held_seals: std::collections::BTreeSet::new(),
-                overrides: std::collections::BTreeSet::new(),
+                overrides: std::collections::BTreeMap::new(),
                 override_tickets: std::collections::BTreeSet::new(),
                 welcomed_at: None,
                 pending: HashMap::new(),

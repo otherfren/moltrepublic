@@ -2111,6 +2111,7 @@ impl State {
                 .map(str::to_string),
             hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
             hold_overridden: self.restore_overridden(id),
+            hold_heard_secs: (p.state == ProposalState::Proposed).then(|| self.restore_hold_heard_secs(id)).flatten(),
             sole_files: self.restore_sole_files(p),
         }
     }
@@ -2137,6 +2138,18 @@ impl State {
             return None;
         }
         self.restore_gate_here(id, change, member)
+    }
+
+    /// Gap 6: while this seat holds card `id` for `seat still active`, how
+    /// long ago it last heard that seat.
+    fn restore_hold_heard_secs(&self, id: u64) -> Option<u64> {
+        if self.restore_hold(id) != Some(crate::chain::SEAT_STILL_ACTIVE) {
+            return None;
+        }
+        let Some(molt_core::ChainChange::Membership { member, .. }) = self.chain.proposal_changes.get(&id) else {
+            return None;
+        };
+        Some(self.presence_now().saturating_sub(self.restore_heard_at(member)))
     }
 
     /// The republic's EFFECTIVE display state: fold the applied

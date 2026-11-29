@@ -285,6 +285,9 @@ impl State {
         let Some(change) = self.proposal_change(id) else {
             return Some("change unknown here".to_string());
         };
+        if let Some(why) = self.restore_sign_hold(id, &change) {
+            return Some(why.to_string());
+        }
         if CutKind::of(&change).is_some() && (self.vault_base_pending() || self.wiki_base_pending()) {
             return Some("base still loading".to_string());
         }
@@ -427,6 +430,29 @@ impl State {
         out
     }
 
+    /// Gap 6: a standing approval of a restore card whose `seat still
+    /// active` hold kept it unsigned is signed once that hold lifts (the
+    /// override, the seat going quiet, C.10's evidence); no head move may
+    /// follow to re-sign it.
+    fn resign_lifted_restores(&mut self) {
+        if self.chain.resign_hold > 0 {
+            return;
+        }
+        let lifted: Vec<u64> = self
+            .standing_unsigned()
+            .into_iter()
+            .filter(|id| {
+                matches!(
+                    self.chain.proposal_changes.get(id),
+                    Some(ChainChange::Membership { op: MembershipOp::Restored, .. })
+                ) && self.sign_blocker(*id).is_none()
+            })
+            .collect();
+        for id in lifted {
+            self.chain_sign_and_gossip_approval(id);
+        }
+    }
+
     /// C5: [`APPROVAL_HELD`] while this seat's decision on `id` waits for
     /// the heal.
     pub(crate) fn approval_held(&self, id: u64) -> Option<String> {
@@ -440,7 +466,8 @@ impl State {
         if let Some(why) = self.sign_blocker(id) {
             // B5: the decision stands, the signature waits for the heal; no
             // Approved envelope carries it, so the snapshot does
-            if why == RELAYS_WAIT && self.chain.own_approvals.insert(id) {
+            // gap 6: so does a restore this seat holds, until the hold lifts
+            if (why == RELAYS_WAIT || why == super::membership::OVERRIDE_FIRST) && self.chain.own_approvals.insert(id) {
                 if let Some(active) = &self.active {
                     active.handle.snapshot(self.snapshot_now());
                 }
@@ -1025,6 +1052,7 @@ impl State {
     /// lands once the round has passed and is dropped once its proposal is
     /// no longer open (a peer sealed it, or it was withdrawn).
     pub(crate) fn drain_held_seals(&mut self) {
+        self.resign_lifted_restores();
         if let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) {
             self.prune_ready_at(target);
         }

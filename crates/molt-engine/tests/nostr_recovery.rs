@@ -3329,9 +3329,10 @@ async fn restore_card(w: &WalletHandle, member: &str) -> Option<molt_core::Propo
 }
 
 /// A seat restored while its old device keeps talking: each survivor
-/// holds `seat still active` until its own operator lifts it. The minting
-/// operator's override and those of m-2 more survivors seal it (the
-/// consent is the m-th voice), and the old device stops.
+/// holds `seat still active` until its own operator lifts it, and a plain
+/// approve is refused until then. The minting operator's override and
+/// those of m-2 more survivors seal it (the consent is the m-th voice),
+/// and the old device stops.
 async fn a_heard_seat_restores_on_m_minus_one_overrides(names: &[&str], m: u8) {
     let relay = MockRelay::run().await.expect("in-process relay");
     let url = relay.url().await.to_string();
@@ -3371,7 +3372,16 @@ async fn a_heard_seat_restores_on_m_minus_one_overrides(names: &[&str], m: u8) {
         .await
         .expect("recover start");
 
+    // the coordinator's card is open for at least its 5 s settle
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let own = loop {
+        if let Some(p) = restore_card(a, lost).await {
+            break p;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no card on the coordinator");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(own.hold_overridden && own.hold.is_none(), "the minting operator lifted its own hold: {own:?}");
     let card = loop {
         if let Some(p) = restore_card(&survivors[1], lost).await {
             if p.hold.as_deref() == Some("seat still active") {
@@ -3381,11 +3391,16 @@ async fn a_heard_seat_restores_on_m_minus_one_overrides(names: &[&str], m: u8) {
         assert!(tokio::time::Instant::now() < deadline, "no held card on a survivor");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    if let Some(own) = restore_card(a, lost).await {
-        assert!(own.hold_overridden && own.hold.is_none(), "the minting operator lifted its own hold: {own:?}");
-    }
+    assert!(card.hold_heard_secs.is_some(), "the hold says when the device was heard");
     if m > 2 {
-        // m-2 voices short: held, and it says so
+        // one override and plain approves: refused, nothing seals
+        for w in &survivors[1..] {
+            let refused = w.execute(Command::Approve { proposal: card.id, note: None }).await;
+            assert!(
+                matches!(&refused, Err(molt_core::MoltError::CannotSign(why)) if why.contains("override first")),
+                "{refused:?}"
+            );
+        }
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(chain_len(a).await, height, "fewer than m-1 overrides: no seal");
         let p = restore_card(&survivors[1], lost).await.expect("still open");
@@ -3417,6 +3432,6 @@ async fn a_heard_seat_restores_two_of_three_on_the_minting_override() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_heard_seat_restores_three_of_five_on_two_overrides() {
+async fn a_heard_seat_restores_three_of_five_on_two_overrides_not_on_plain_approves() {
     a_heard_seat_restores_on_m_minus_one_overrides(&["ada", "ben", "cy", "dee", "eve"], 3).await;
 }
