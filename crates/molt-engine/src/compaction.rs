@@ -784,11 +784,11 @@ mod tests {
         let (mut st, _b, rival) = walter("set_chat_retention", "365", "1");
         let now = crate::now_secs();
         let id = unpersisted_share(&mut st, now);
-        assert!(!st.mirror_job_gone(&st.files_state(), &id.to_string()), "the mirror keeps its pieces");
+        assert!(!st.mirror_job_gone(&st.files_state(), &st.files_state_final(), &id.to_string()), "the mirror keeps its pieces");
         st.compact_chat_at(st.compaction_cutoff(now), now).expect("the ancient message drops");
         assert!(st.files.share_paths.contains_key(&id), "the sharer keeps its path");
         st.receive_block_from("petra", rival);
-        assert!(!st.mirror_job_gone(&st.files_state(), &id.to_string()));
+        assert!(!st.mirror_job_gone(&st.files_state(), &st.files_state_final(), &id.to_string()));
     }
 
     #[test]
@@ -797,7 +797,7 @@ mod tests {
         report(&mut st, &b, "dora", 2, 2);
         let now = crate::now_secs();
         let id = unpersisted_share(&mut st, now);
-        assert!(st.mirror_job_gone(&st.files_state(), &id.to_string()));
+        assert!(st.mirror_job_gone(&st.files_state(), &st.files_state_final(), &id.to_string()));
         st.compact_chat_at(st.compaction_cutoff(now), now).expect("the ancient message drops");
         assert!(!st.files.share_paths.contains_key(&id));
     }
