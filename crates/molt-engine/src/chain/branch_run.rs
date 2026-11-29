@@ -336,6 +336,7 @@ impl State {
         let ids = self.run_ids(run);
         // the run's own activation, as in `run_ids`
         let mut v2 = self.block_v2_from().filter(|h| *h <= first.height);
+        let mut rank = self.rank_from().filter(|h| *h <= first.height);
         let mut prev: Option<(&ChainBlock, &String)> = None;
         for (b, id) in run.iter().zip(&ids) {
             if let Some((p, pid)) = prev {
@@ -349,7 +350,9 @@ impl State {
             check_shape(b)?;
             let need = if CutKind::of(&b.change).is_some() { head.identities.len() } else { usize::from(head.rule_m) };
             let signers = block_signers(&rid, &head.identities, b, v2)?;
+            consent_v1_refused(rank, b)?;
             v2 = block_v2_after(v2, b);
+            rank = super::rank::rank_after(rank, b);
             if signers.len() < need {
                 return Err(format!("block {} has {} valid approvals, threshold is {need}", b.height, signers.len()));
             }

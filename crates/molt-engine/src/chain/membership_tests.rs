@@ -427,13 +427,49 @@ fn a_v1_consent_is_left_to_the_human_vote() {
 /// 2-of-3 on petra, walter, dora founded with the rank key; the cut at 2
 /// makes it active from 3.
 fn ranked() -> Builder {
-    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
-    let mut b = Builder::new_with_features(&ROSTER, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    let mut b = Builder::new_with_features(&ROSTER, 2, &[molt_core::chain::BLOCK_V2_FEATURE], false);
     b.commit_applied(1, &["petra", "walter"]);
-    let state = checkpoint_state(&b.blocks, 1).expect("state@1");
-    let cut = b.seal(2, ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&state) }, &ROSTER);
-    b.push(cut);
+    b.commit_org(2, "set_features", molt_core::chain::RANK_FEATURE, &["petra", "walter"]);
     b
+}
+
+/// A v1 restore of dora at `height`, signed by petra, linked to `b`'s head.
+fn v1_restore_block(b: &Builder, height: u64) -> ChainBlock {
+    let npk = "dd".repeat(32);
+    let change = ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "dora".to_string(),
+        identity_pk: b.pk("dora"),
+        nostr_pk: Some(npk.clone()),
+        relays: Vec::new(),
+        consent: Some(consent_for(b, "dora", &npk)),
+    };
+    b.seal(height, change, &["petra"])
+}
+
+/// Gap 18: the local cutoff is `rank_from`, H = e + 1, to the height.
+#[test]
+fn the_local_v1_cutoff_is_the_rank_height() {
+    let b = ranked();
+    let walter = genesis_seat("walter", &b, b.blocks.clone());
+    assert_eq!(walter.rank_from(), Some(3));
+    let change = v1_restore_block(&b, 3).change;
+    assert_eq!(walter.restore_consent_at(&change, 2), Ok(crate::chain::ConsentKind::V1));
+    assert_eq!(walter.restore_consent_at(&change, 3), Err("consent is v1"));
+}
+
+/// Gap 18: a run of another branch is judged by the same H; an enabling
+/// block above the fork point is not the run's.
+#[test]
+fn a_branch_run_refuses_a_v1_consent_from_the_rank_height() {
+    let b = ranked();
+    let walter = genesis_seat("walter", &b, b.blocks.clone());
+    let err = walter.verify_run(&[v1_restore_block(&b, 3)]).expect_err("above H");
+    assert!(err.contains("consent is v1"), "{err}");
+    let mut fork = b.clone();
+    fork.blocks.truncate(2);
+    fork.head_hash = block_id(&b.republic_id, &b.blocks[1], b.v2_from);
+    walter.verify_run(&[v1_restore_block(&fork, 2)]).expect("below the enabling block");
 }
 
 /// Gap 18 (Q8): from the rank activation a v1 card never registers, so
@@ -455,7 +491,7 @@ fn a_v1_consent_is_refused_once_the_rank_is_active() {
     assert!(!walter.chain.proposal_changes.contains_key(&7), "a v1 card is refused");
 }
 
-/// Gap 18: a v1 card registered below H is dropped once the cut makes
+/// Gap 18: a v1 card registered below H is dropped once the enabling block makes
 /// the rank active - it could never seal.
 #[test]
 fn a_v1_card_is_dropped_when_the_rank_turns_active() {

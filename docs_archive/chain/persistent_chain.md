@@ -203,7 +203,8 @@ rejoiner that trusted a prefix could fork the republic's state. The checks:
   also binds the block's relays, lies in its window (`anchor_height < height
   <= anchor_height + 1024`) and names the seat's working anchor before the
   block - a sealed consent never seals twice, on full and suffix walks
-  alike. A v1 consent verifies as before.
+  alike. A v1 consent verifies as before, except from the rank activation
+  H = e + 1 (§7.4) on: there it rejects the block (`consent_v1`, gap 18).
 
 ### 6.1 Extending a prefix we already verified
 
@@ -300,7 +301,7 @@ state; a signature is only its expression at one head+1.
   `status.chain_sync.refused`. The `rule` codes are stable: `height`,
   `link`, `genesis_late`, `genesis_foreign`, `double_apply`, `cut_upto`,
   `cut_state`, `cut_floor`, `cut_kind`, `threshold`, `consent_spent`,
-  `consent_stale`, `consent_invalid`, `consent_malformed`, `consent_twice`,
+  `consent_stale`, `consent_v1`, `consent_invalid`, `consent_malformed`, `consent_twice`,
   `consent_misplaced`, `unknown_member`, `restore_key`, `joined`, `vault`,
   `branch`, `below_cut` (a branch choice, `docs/chain/chain_rescue_plan.md`),
   `far_future`, `other`.
@@ -386,6 +387,18 @@ class first, then by the lower identity as before
   that ratifies the key: e = 0). Every contest at or above H shares the
   prefix through e, so both contenders compute the same H. Below H the rule
   is byte-for-byte today's.
+- The same H ends the v1 restore consent (gap 18, Q8 of the rejoin plan):
+  from H a v1 consent is no voice. Every seat that enabled the key runs a
+  build that mints v2, so the enabling vote is the chain record of the
+  announcements Q8 names. One fold computes H everywhere (`rank_seed`,
+  `rank_after` in `chain/rank.rs`): `State::rank_from`, the full and suffix
+  walks, a branch run. A suffix walker whose blob enables the key places
+  H at its anchor a, the full walker at e + 1 <= a; it judges only heights
+  above a, where both agree. Blocks between e + 1 and a it never sees, so
+  it cannot judge them differently. `set_features` occupies no last-write
+  slot, so a blob keeps every enabling vote. A wiki export does not apply
+  the rule: it need not ship the enabling block (no completeness), and a
+  `Restored` block moves no identity key nor any wiki payload.
 - Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
   anchor cut (kept and our branch served; the sender stays marked as
   diverged), `try_reorg` at the fork height. A seat pruned at a cut whose

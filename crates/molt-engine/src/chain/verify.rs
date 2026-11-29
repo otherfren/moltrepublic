@@ -688,9 +688,7 @@ pub(crate) struct ChainWalk {
     pub(super) links: Vec<String>,
     /// The height of the last cut this walk folded or anchors on.
     pub(super) last_cut: u64,
-    /// The rank key is enabled at the walk's head.
-    rank_on: bool,
-    /// The rank's activation height, as `State::rank_from` computes it.
+    /// The rank's activation height, folded like `State::rank_from`.
     rank_from: Option<u64>,
 }
 
@@ -766,10 +764,7 @@ impl ChainWalk {
         self.links.push(head.hash.clone());
         self.head = head;
         self.folded += 1;
-        if self.rank_from.is_none() && self.rank_on && cut.is_some() {
-            self.rank_from = Some(block.height.saturating_add(1));
-        }
-        self.rank_on = self.rank_on || sets_feature(&block.change, molt_core::chain::RANK_FEATURE);
+        self.rank_from = super::rank::rank_after(self.rank_from, block);
         Ok(())
     }
 
@@ -1252,8 +1247,7 @@ pub(crate) fn walk_chain(blocks: &[ChainBlock]) -> Result<ChainWalk, String> {
         vault: crate::vault::ctx_from_founding(*rule_m, identities),
         links: Vec::new(),
         last_cut: 0,
-        rank_on: features.as_ref().is_some_and(|f| f.iter().any(|k| k == molt_core::chain::RANK_FEATURE)),
-        rank_from: None,
+        rank_from: super::rank::rank_after(None, genesis),
     };
     walk.links.push(walk.head.hash.clone());
     for block in rest {
@@ -1480,7 +1474,6 @@ pub(crate) fn walk_suffix_chain(
             blob.rule_m
         ));
     }
-    let rank_on = super::rank::blob_enables(blob, molt_core::chain::RANK_FEATURE);
     // the walk state, seeded from the blob (the anchor block itself is
     // state-neutral). `seen` MUST come from the blob's consumed ids: the
     // blocks carrying the pre-cut proposal ids are gone, so the surviving
@@ -1505,8 +1498,8 @@ pub(crate) fn walk_suffix_chain(
         vault: crate::vault::ctx_from_founding(blob.rule_m, &blob.founding_identities),
         links: Vec::new(),
         last_cut: anchor.height,
-        rank_on,
-        rank_from: rank_on.then(|| anchor.height.saturating_add(1)),
+        // the anchor is a cut, so the fold over it keeps the seed
+        rank_from: super::rank::rank_seed(blob, Some(anchor.height)),
     };
     walk.links.push(walk.head.hash.clone());
     for block in rest {

@@ -317,7 +317,8 @@ relays). What changes: no node **auto-signs a v1 consent** - neither a
 survivor nor the coordinator, which proposes it without its own
 co-signature - it binds neither relays nor position, so it gets the
 human card, like a consent-less restore. **v1 cutoff (gap 18, built
-2026-11-29):** from the rank activation H (`persistent_chain.md` §7.4) a v1
+2026-11-29):** from the rank activation H = e + 1, the height after the
+enabling block (`persistent_chain.md` §7.4), a v1
 consent is no voice: the verifier rejects the block (`consent_v1`), no
 card registers, a registered one is dropped when H arrives, and the
 coordinator mints v2 whatever it heard announced. The enabling vote of

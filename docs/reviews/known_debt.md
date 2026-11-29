@@ -46,12 +46,15 @@ republic (`kanban_workflows.md` §11 Q1).
 
 Audit #5, #6 closed for v2 (`recovery_auto_approval.md` §7e). Since
 2026-11-29 (gap 18) the cutoff exists: from the `height-rank` activation
-H a v1 consent is no voice (`persistent_chain.md` §7.4); an existing
-chain gets it by the enabling vote. Residual: below H, and on a chain
-that never enables the key, the verifier and sealer keep counting a v1
-consent, so on m = 2 a hostile member can still seal a `Restored` around
-a v1 consent taken from the chain (rolling the seat's anchor back or
-rewriting its relays). No node auto-signs one, the coordinator included.
+H = e + 1 (the height after the enabling block) a v1 consent is no voice
+(`persistent_chain.md` §7.4); an existing chain gets it by the enabling
+vote. Residual: below H, and on a chain that never enables the key, the
+verifier and sealer keep counting a v1 consent, so on m = 2 a hostile
+member can still seal a `Restored` around a v1 consent taken from the
+chain (rolling the seat's anchor back or rewriting its relays). No node
+auto-signs one, the coordinator included. A wiki export bundle does not
+apply the cutoff (it need not ship the enabling block); a `Restored` in
+it moves no identity key nor any wiki payload.
 
 ## Security audit 2026-10-10 - other open items
 
