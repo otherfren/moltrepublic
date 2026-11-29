@@ -507,6 +507,22 @@ pub(crate) fn verify_restore_consent(
     }
 }
 
+/// Gap 18 (Q8): from the rank activation a v1 consent is no voice; every
+/// seat that enabled the rank runs a build that mints v2.
+pub(crate) fn consent_v1_refused(rank_from: Option<u64>, block: &ChainBlock) -> Result<(), String> {
+    let ChainChange::Membership { member, consent: Some(consent), .. } = &block.change else {
+        return Ok(());
+    };
+    let v1 = matches!(
+        molt_core::chain::parse_restore_consent(consent),
+        Some(molt_core::chain::RestoreConsent::V1 { .. })
+    );
+    if v1 && rank_from.is_some_and(|h| block.height >= h) {
+        return Err(format!("block {}: {member}'s consent is v1", block.height));
+    }
+    Ok(())
+}
+
 /// Rule 3 of §7e: a v2 consent in `change` must replace exactly the seat's
 /// working anchor `working` resolves. A sealed restore moves that anchor,
 /// so the same consent never seals twice. `Ok` for every other change.
@@ -672,6 +688,10 @@ pub(crate) struct ChainWalk {
     pub(super) links: Vec<String>,
     /// The height of the last cut this walk folded or anchors on.
     pub(super) last_cut: u64,
+    /// The rank key is enabled at the walk's head.
+    rank_on: bool,
+    /// The rank's activation height, as `State::rank_from` computes it.
+    rank_from: Option<u64>,
 }
 
 impl ChainWalk {
@@ -698,6 +718,7 @@ impl ChainWalk {
         super::branch::check_on_walk(&self.links, self.last_cut, block)?;
         consent_spends(&block.change, |m| walk_working_anchor(&self.running, m))
             .map_err(|why| format!("block {}: {why}", block.height))?;
+        consent_v1_refused(self.rank_from, block)?;
         let cut = CutKind::of(&block.change);
         if let Some((_, _, kind)) = cut {
             // one variant per republic kind (plan 1.3.6)
@@ -745,6 +766,10 @@ impl ChainWalk {
         self.links.push(head.hash.clone());
         self.head = head;
         self.folded += 1;
+        if self.rank_from.is_none() && self.rank_on && cut.is_some() {
+            self.rank_from = Some(block.height.saturating_add(1));
+        }
+        self.rank_on = self.rank_on || sets_feature(&block.change, molt_core::chain::RANK_FEATURE);
         Ok(())
     }
 
@@ -1227,6 +1252,8 @@ pub(crate) fn walk_chain(blocks: &[ChainBlock]) -> Result<ChainWalk, String> {
         vault: crate::vault::ctx_from_founding(*rule_m, identities),
         links: Vec::new(),
         last_cut: 0,
+        rank_on: features.as_ref().is_some_and(|f| f.iter().any(|k| k == molt_core::chain::RANK_FEATURE)),
+        rank_from: None,
     };
     walk.links.push(walk.head.hash.clone());
     for block in rest {
@@ -1453,6 +1480,7 @@ pub(crate) fn walk_suffix_chain(
             blob.rule_m
         ));
     }
+    let rank_on = super::rank::blob_enables(blob, molt_core::chain::RANK_FEATURE);
     // the walk state, seeded from the blob (the anchor block itself is
     // state-neutral). `seen` MUST come from the blob's consumed ids: the
     // blocks carrying the pre-cut proposal ids are gone, so the surviving
@@ -1477,6 +1505,8 @@ pub(crate) fn walk_suffix_chain(
         vault: crate::vault::ctx_from_founding(blob.rule_m, &blob.founding_identities),
         links: Vec::new(),
         last_cut: anchor.height,
+        rank_on,
+        rank_from: rank_on.then(|| anchor.height.saturating_add(1)),
     };
     walk.links.push(walk.head.hash.clone());
     for block in rest {

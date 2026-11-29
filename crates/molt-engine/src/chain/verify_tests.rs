@@ -1341,6 +1341,55 @@ fn a_v1_consent_chain_still_verifies() {
     verify_chain(&chain).expect("a v1 consent still counts");
 }
 
+/// dora's restore onto `NEW_NPK` with a v1 consent.
+fn restore_v1(b: &Builder) -> ChainChange {
+    ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "dora".to_string(),
+        identity_pk: b.pk("dora"),
+        nostr_pk: Some(NEW_NPK.to_string()),
+        relays: Vec::new(),
+        consent: Some(consent_for(b, "dora", NEW_NPK)),
+    }
+}
+
+/// 2-of-3 founded with the rank key; the cut at 2 makes it active from 3.
+fn ranked_to_the_cut() -> Builder {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let seats = ["petra", "walter", "dora"];
+    let mut b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    b.commit_applied(1, &["petra", "walter"]);
+    let state = checkpoint_state(&b.blocks, 1).expect("state@1");
+    let cut = b.seal(2, ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&state) }, &seats);
+    b.push(cut);
+    b
+}
+
+/// Gap 18 (Q8): from the rank activation a v1 consent is no voice, on
+/// the full walk and on the suffix walk alike.
+#[test]
+fn a_v1_consent_is_refused_from_the_rank_activation() {
+    let mut b = ranked_to_the_cut();
+    let blob = checkpoint_state(&b.blocks, 1).expect("state@1");
+    b.commit(restore_v1(&b), &["petra"]);
+    let err = verify_chain(&b.blocks).expect_err("a v1 consent above H");
+    assert_eq!(crate::chain::refusal_rule(&err), "consent_v1", "{err}");
+    let suffix: Vec<ChainBlock> = b.blocks[2..].to_vec();
+    let err = verify_suffix_chain(&blob, &suffix, &b.republic_id, None).expect_err("the suffix agrees");
+    assert!(err.contains("consent is v1"), "{err}");
+}
+
+/// Below the activation nothing changes: a v1 consent on a chain whose
+/// rank key waits for its first cut still counts.
+#[test]
+fn a_v1_consent_below_the_rank_activation_still_counts() {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let mut b = Builder::new_with_features(&["petra", "walter", "dora"], 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    b.commit_applied(1, &["petra", "walter"]);
+    b.commit(restore_v1(&b), &["petra"]);
+    verify_chain(&b.blocks).expect("H lies above this block");
+}
+
 /// The export walk applies the single-use rule from the membership blocks
 /// it ships.
 #[test]

@@ -203,7 +203,8 @@ rejoiner that trusted a prefix could fork the republic's state. The checks:
   also binds the block's relays, lies in its window (`anchor_height < height
   <= anchor_height + 1024`) and names the seat's working anchor before the
   block - a sealed consent never seals twice, on full and suffix walks
-  alike. A v1 consent verifies as before.
+  alike. A v1 consent verifies as before, except from the rank activation
+  H (§7.4) on: there it rejects the block (`consent_v1`, gap 18).
 
 ### 6.1 Extending a prefix we already verified
 
@@ -300,7 +301,7 @@ state; a signature is only its expression at one head+1.
   `status.chain_sync.refused`. The `rule` codes are stable: `height`,
   `link`, `genesis_late`, `genesis_foreign`, `double_apply`, `cut_upto`,
   `cut_state`, `cut_floor`, `cut_kind`, `threshold`, `consent_spent`,
-  `consent_stale`, `consent_invalid`, `consent_malformed`, `consent_twice`,
+  `consent_stale`, `consent_v1`, `consent_invalid`, `consent_malformed`, `consent_twice`,
   `consent_misplaced`, `unknown_member`, `restore_key`, `joined`, `vault`,
   `branch`, `below_cut` (a branch choice, `docs/chain/chain_rescue_plan.md`),
   `far_future`, `other`.
@@ -384,6 +385,11 @@ class first, then by the lower identity as before
   `molt-height-rank-v1`, `block-v2` is on and no cut is open. H is the
   height after the first cut above the enabling block, so H lies on the
   prefix both contenders share. Below H the rule is byte-for-byte today's.
+- The same H ends the v1 restore consent (gap 18, Q8 of the rejoin plan):
+  from H a v1 consent is no voice. Every seat that enabled the key runs a
+  build that mints v2, so the announcements Q8 names are recorded in the
+  chain by the enabling vote; a pruned holder whose blob enables the key
+  places H at its anchor + 1 at the latest, like the rank.
 - Sites: `tie_break` at the tip, `tie_break` below the tip at this seat's
   anchor cut (kept and our branch served; the sender stays marked as
   diverged), `try_reorg` at the fork height. A seat pruned at the

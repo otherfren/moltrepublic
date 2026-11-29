@@ -19,7 +19,7 @@ pub(crate) enum RankClass {
 }
 
 /// A cut's state enables `key`: the founding set or a `set_features`.
-fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
+pub(super) fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
     blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key))
         || blob
             .applied

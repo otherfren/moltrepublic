@@ -90,6 +90,7 @@ pub(crate) fn refusal_rule(error: &str) -> &'static str {
         ("valid approvals, threshold is", "threshold"),
         ("consent is spent", "consent_spent"),
         ("consent is stale", "consent_stale"),
+        ("consent is v1", "consent_v1"),
         ("consent does not verify", "consent_invalid"),
         ("consent is malformed", "consent_malformed"),
         ("twice - consent plus", "consent_twice"),

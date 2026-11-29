@@ -424,6 +424,71 @@ fn a_v1_consent_is_left_to_the_human_vote() {
     );
 }
 
+/// 2-of-3 on petra, walter, dora founded with the rank key; the cut at 2
+/// makes it active from 3.
+fn ranked() -> Builder {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let mut b = Builder::new_with_features(&ROSTER, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    b.commit_applied(1, &["petra", "walter"]);
+    let state = checkpoint_state(&b.blocks, 1).expect("state@1");
+    let cut = b.seal(2, ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&state) }, &ROSTER);
+    b.push(cut);
+    b
+}
+
+/// Gap 18 (Q8): from the rank activation a v1 card never registers, so
+/// nobody signs or seals it.
+#[test]
+fn a_v1_consent_is_refused_once_the_rank_is_active() {
+    let b = ranked();
+    let mut walter = genesis_seat("walter", &b, b.blocks.clone());
+    assert_eq!(walter.rank_from(), Some(3));
+    walter.receive_membership_proposal(
+        7,
+        MembershipOp::Restored,
+        "dora",
+        &b.pk("dora"),
+        Some("dd".repeat(32)),
+        Vec::new(),
+        Some(consent_for(&b, "dora", &"dd".repeat(32))),
+    );
+    assert!(!walter.chain.proposal_changes.contains_key(&7), "a v1 card is refused");
+}
+
+/// Gap 18: a v1 card registered below H is dropped once the cut makes
+/// the rank active - it could never seal.
+#[test]
+fn a_v1_card_is_dropped_when_the_rank_turns_active() {
+    let b = ranked();
+    let mut walter = genesis_seat("walter", &b, b.blocks[..2].to_vec());
+    assert_eq!(walter.rank_from(), None);
+    walter.receive_membership_proposal(
+        7,
+        MembershipOp::Restored,
+        "dora",
+        &b.pk("dora"),
+        Some("dd".repeat(32)),
+        Vec::new(),
+        Some(consent_for(&b, "dora", &"dd".repeat(32))),
+    );
+    assert!(walter.chain.proposal_changes.contains_key(&7), "below H it registers");
+    wire(&mut walter, "petra", 40, WorkspaceEvent::Committed(b.blocks[2].clone()));
+    assert_eq!(walter.rank_from(), Some(3));
+    assert!(!walter.chain.proposal_changes.contains_key(&7), "the sweep drops it");
+}
+
+/// Gap 18: on a rank chain every seat runs a v2 build, so the mint is v2
+/// whatever this node heard announced.
+#[test]
+fn a_rank_chain_mints_a_v2_consent_without_announcements() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = ranked();
+    let (petra, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "petra", &ROSTER);
+    assert_eq!(petra.rank_from(), Some(3));
+    assert!(matches!(minted_consent_kind(&petra, &b), crate::chain::ConsentKind::V2 { .. }));
+}
+
 /// Audit #5: a survivor signs only the relays the rejoiner declared.
 #[test]
 fn a_v2_consent_beside_swapped_relays_never_auto_signs() {
