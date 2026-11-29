@@ -3,8 +3,8 @@
 //! The rank at one height (`docs/rejoin_completion_plan.md` §C.4c,
 //! `docs/chain/merge_chain_design.md` §4.4): a cut with every roster
 //! signature, then a `Restored`, then any other block; one class falls
-//! through to the lower identity. Active from the height after the first
-//! cut above the block that enables [`molt_core::chain::RANK_FEATURE`].
+//! through to the lower identity. Active from the height after the block
+//! that enables [`molt_core::chain::RANK_FEATURE`].
 
 use std::cmp::Ordering;
 
@@ -29,23 +29,24 @@ fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
 }
 
 impl State {
-    /// The first height the rank applies at on this chain. A pruned holder
-    /// whose cut state enables the key places that cut at its anchor at the
-    /// latest: it cannot see an earlier one, and never leaves its anchor.
+    /// The first height the rank applies at on this chain: the one after
+    /// the enabling block. A pruned holder whose cut state enables the key
+    /// reports its anchor: H lies at or below it, and nothing below it is seen.
     pub(crate) fn rank_from(&self) -> Option<u64> {
         let key = molt_core::chain::RANK_FEATURE;
-        let mut enabled = self.chain.checkpoint_blob.as_ref().is_some_and(|c| blob_enables(c, key));
-        for b in &self.chain.blocks {
-            if enabled && CutKind::of(&b.change).is_some() {
-                return Some(b.height.saturating_add(1));
+        if let Some(c) = self.chain.checkpoint_blob.as_ref().filter(|c| blob_enables(c, key)) {
+            if c.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)) {
+                return Some(1);
             }
-            enabled = enabled
-                || match &b.change {
-                    ChainChange::Genesis { features, .. } => features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)),
-                    change => sets_feature(change, key),
-                };
+            return self.chain.blocks.first().map(|a| a.height);
         }
-        None
+        self.chain.blocks.iter().find_map(|b| {
+            let enables = match &b.change {
+                ChainChange::Genesis { features, .. } => features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)),
+                change => sets_feature(change, key),
+            };
+            enables.then(|| b.height.saturating_add(1))
+        })
     }
 
     /// The chain enabled the key (active or not yet).
@@ -81,7 +82,7 @@ impl State {
     }
 
     /// This seat's anchor is a cut of a ranking chain and `theirs` is not:
-    /// the anchor holds (R2) whether or not H lies at or below it.
+    /// the anchor holds (R2); H lies at or below it.
     pub(crate) fn anchor_cut_holds(&self, theirs: &ChainBlock) -> bool {
         let key = molt_core::chain::RANK_FEATURE;
         self.chain.checkpoint_blob.as_ref().is_some_and(|c| blob_enables(c, key))
