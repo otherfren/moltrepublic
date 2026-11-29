@@ -349,3 +349,111 @@ fn an_applied_decision_is_found_across_a_cut() {
     assert_eq!(walter.applied_at(41), AppliedAt::Held(3));
     assert_eq!(walter.applied_at(999), AppliedAt::Absent);
 }
+
+/// The head reports this seat recorded for the wire, by top sample.
+fn head_reports(st: &crate::State) -> Vec<u64> {
+    st.chain
+        .lock
+        .outbox
+        .iter()
+        .filter_map(|e| match &e.body {
+            WorkspaceEvent::ChainRequest { known, .. } => known.iter().map(|k| k.height).max(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Walter at three, its clock at `t`, the beacon armed, the outbox empty.
+fn walter_ticking(t: u64) -> (crate::State, Builder) {
+    let (mut walter, b) = walter_at_three();
+    walter.presence.clock_override = Some(t);
+    walter.chain_heal_tick();
+    walter.chain.lock.outbox.clear();
+    (walter, b)
+}
+
+fn tick_at(st: &mut crate::State, t: u64) {
+    st.presence.clock_override = Some(t);
+    st.chain_heal_tick();
+}
+
+/// A peer's block moves the head: this seat states it within seconds,
+/// not a beacon round later.
+#[test]
+fn a_head_moved_by_a_peer_block_is_reported_within_seconds() {
+    let (mut walter, mut b) = walter_ticking(1_000);
+    b.commit_applied(4, &["petra", "dora"]);
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Committed(b.blocks[4].clone()));
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 4);
+    tick_at(&mut walter, 1_001);
+    assert!(head_reports(&walter).is_empty(), "debounced");
+    for t in 1_002..=1_010 {
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(head_reports(&walter), vec![4], "one report of the new head");
+}
+
+/// A burst of blocks yields one report, naming the last head.
+#[test]
+fn a_burst_of_blocks_is_reported_once() {
+    let (mut walter, mut b) = walter_ticking(1_000);
+    for id in 4..=8u64 {
+        b.commit_applied(id, &["petra", "dora"]);
+        let t = 1_000 + (id - 4) / 2;
+        walter.presence.clock_override = Some(t);
+        let block = b.blocks.last().expect("sealed").clone();
+        wire(&mut walter, "petra", id, WorkspaceEvent::Committed(block));
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 8);
+    for t in 1_003..=1_020 {
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(head_reports(&walter), vec![8]);
+}
+
+/// A report received moves no head and is answered by none.
+#[test]
+fn a_received_report_triggers_no_report() {
+    let (mut walter, b) = walter_ticking(1_000);
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    for t in 1_001..=1_020 {
+        tick_at(&mut walter, t);
+    }
+    assert!(head_reports(&walter).is_empty());
+}
+
+/// An evicted seat states nothing early.
+#[test]
+fn an_evicted_seat_sends_no_early_report() {
+    let (mut walter, mut b) = walter_ticking(1_000);
+    walter.delivery.evicted = true;
+    b.commit_applied(4, &["petra", "dora"]);
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Committed(b.blocks[4].clone()));
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 4);
+    for t in 1_001..=1_020 {
+        tick_at(&mut walter, t);
+    }
+    assert!(head_reports(&walter).is_empty());
+}
+
+/// A seat that sealed and broadcast the block has stated its head.
+#[test]
+fn an_own_seal_needs_no_report() {
+    let (mut walter, b) = walter_after_a_cut();
+    walter.presence.clock_override = Some(5_000);
+    walter.chain_heal_tick();
+    walter.chain.lock.outbox.clear();
+    let payload = json!({"op": "add_note", "title": "sealed here"});
+    walter.receive_proposed(42, Surface::Memory, payload.clone(), "peer");
+    let change = ChainChange::Applied { proposal_id: 42, surface: Surface::Memory, payload };
+    let sig = identity_sign(b.key("petra"), &approval_bytes(&b.republic_id, 4, &change));
+    walter.receive_approval(42, "petra", 4, &sig);
+    walter.chain_sign_and_gossip_approval(42);
+    for t in 5_001..=5_020 {
+        tick_at(&mut walter, t);
+    }
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 4, "sealed");
+    assert!(head_reports(&walter).is_empty());
+}

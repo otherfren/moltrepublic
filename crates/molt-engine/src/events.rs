@@ -1035,6 +1035,8 @@ impl State {
         self.chain.heal_next_at = 0;
         self.chain.heal_backoff = 0;
         self.chain.beacon_at = 0;
+        self.chain.stated_head = None;
+        self.chain.head_report_since = 0;
         self.recovery.repushes.clear();
         self.recovery.seal_first_seats.clear();
         self.recovery.opened_at = 0;
