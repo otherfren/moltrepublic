@@ -824,6 +824,9 @@ impl State {
     }
 
     fn lock_send(&mut self, body: WorkspaceEvent) {
+        if self.seat_stopped() {
+            return;
+        }
         let me = self.member();
         let env = self.make_env(me, body);
         self.record(env);

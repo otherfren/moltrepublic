@@ -569,6 +569,9 @@ impl State {
     /// A head report asking from two past its top sample: no peer answers
     /// it with a report; a peer ahead still serves what it lacks.
     fn send_head_statement(&mut self) {
+        if self.seat_restored_elsewhere() {
+            return;
+        }
         let known = self.known_heads();
         let Some(top) = known.first().map(|k| k.height) else { return };
         let me = self.member();

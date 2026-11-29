@@ -149,28 +149,37 @@ impl State {
     /// This device's own transport anchor, the public half of its secret;
     /// `None` without a Nostr transport.
     pub(crate) fn device_nostr_pk(&self) -> Option<String> {
-        self.nostr.as_ref().and_then(|n| molt_net::nostr_pk_for_sk(&n.sk).ok())
+        use std::hash::{Hash, Hasher};
+        let sk = &self.nostr.as_ref()?.sk;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        sk.as_slice().hash(&mut h);
+        let tag = h.finish();
+        let mut cache = self.device_pk.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, pk)) = cache.as_ref().filter(|(t, _)| *t == tag) {
+            return Some(pk.clone());
+        }
+        let pk = molt_net::nostr_pk_for_sk(sk).ok()?;
+        *cache = Some((tag, pk.clone()));
+        Some(pk)
     }
 
-    /// Every transport anchor `member` held on record: the founding one,
-    /// the cut's, and each anchoring block since.
-    pub(crate) fn anchor_history(&self, member: &str) -> Vec<String> {
-        let founding = self
-            .replica
-            .as_ref()
-            .and_then(|r| r.identities.iter().find(|i| i.member == member))
-            .map(|i| i.nostr_pk.clone());
+    /// Every transport anchor on record, `(seat, key, anchoring height)`:
+    /// the founding roster and the cut's working anchors carry no height
+    /// (both final), each anchoring block its own. A cut prunes the keys
+    /// it superseded.
+    pub(crate) fn anchors_on_record(&self) -> Vec<(&str, &str, Option<u64>)> {
+        let founding = self.replica.iter().flat_map(|r| r.identities.iter()).map(|i| (i.member.as_str(), i.nostr_pk.as_str(), None));
         let cut = self
             .chain
             .checkpoint_blob
-            .as_ref()
-            .and_then(|b| b.anchors.iter().find(|(m, _)| m == member))
-            .map(|(_, pk)| pk.clone());
+            .iter()
+            .flat_map(|b| b.anchors.iter())
+            .map(|(m, pk)| (m.as_str(), pk.as_str(), None));
         let blocks = self.chain.blocks.iter().filter_map(|b| match &b.change {
-            ChainChange::Membership { member: m, nostr_pk: Some(pk), .. } if m == member => Some(pk.clone()),
+            ChainChange::Membership { member, nostr_pk: Some(pk), .. } => Some((member.as_str(), pk.as_str(), Some(b.height))),
             _ => None,
         });
-        founding.into_iter().chain(cut).chain(blocks).filter(|pk| !pk.is_empty()).collect()
+        founding.chain(cut).chain(blocks).filter(|(_, pk, _)| !pk.is_empty()).collect()
     }
 
     /// The relays `member` is on record as reaching (R3b, the ledger): its

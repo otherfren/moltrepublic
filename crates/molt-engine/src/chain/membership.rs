@@ -623,7 +623,7 @@ impl State {
         };
         let anchor = nostr_pk.clone().unwrap_or_default();
         if member == self.member() {
-            let own = self.nostr.as_ref().and_then(|n| molt_net::nostr_pk_for_sk(&n.sk).ok());
+            let own = self.device_nostr_pk();
             return !anchor.is_empty() && own.as_deref() == Some(anchor.as_str());
         }
         self.rekeyed_for(member, &anchor)
@@ -1325,28 +1325,7 @@ impl State {
     }
 
     pub(crate) fn anchor_seen_in_chain(&self, pk: &str) -> bool {
-        if pk.is_empty() {
-            return false;
-        }
-        if self
-            .replica
-            .as_ref()
-            .is_some_and(|r| r.identities.iter().any(|i| i.nostr_pk == pk))
-        {
-            return true;
-        }
-        if self.chain.blocks.iter().any(|b| {
-            matches!(&b.change, ChainChange::Membership {
-                op: MembershipOp::Restored,
-                nostr_pk: Some(a),
-                ..
-            } if a == pk)
-        }) {
-            return true;
-        }
-        self.chain.checkpoint_blob
-            .as_ref()
-            .is_some_and(|blob| blob.anchors.iter().any(|(_, a)| a == pk))
+        !pk.is_empty() && self.anchors_on_record().into_iter().any(|(_, a, _)| a == pk)
     }
 
     /// The coordinator's MLS re-key once a `Restored` block committed: run

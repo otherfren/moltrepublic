@@ -1436,6 +1436,8 @@ impl State {
         self.save_accepted_if_due(now);
         self.persist_mls_if_due(now);
         self.flush_due_acks(now);
+        // N3: the final height moves without a block
+        self.note_seat_restored_elsewhere();
         // a peer falling silent has no event of its own: this beat carries it
         self.push_outbox_reach();
         // G7: settle or ask for the gaps a held stream waits on

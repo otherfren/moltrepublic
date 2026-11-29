@@ -75,6 +75,11 @@ impl State {
             return Ok(Reply::Ack);
         }
         let attempt = molt_net::invite::recover_attempt_id(&key_package);
+        // N3: a stopped device restores nobody; its tickets were spent
+        if self.seat_restored_elsewhere() {
+            self.answer_link_outdated(&member, &attempt, &sender_npub);
+            return Ok(Reply::Ack);
+        }
         // the ticket must be a live one this node minted for THIS seat
         // (review R8): a member holding its own phrase must not spend
         // another seat's link
@@ -548,6 +553,9 @@ impl State {
     /// once per `debounce`. The rejoiner was heard: it moves to the back of
     /// the eviction order.
     fn resend_anchor(&mut self, ticket: &str, wanted: Option<&[u32]>, debounce: std::time::Duration) {
+        if self.seat_restored_elsewhere() {
+            return;
+        }
         let now = tokio::time::Instant::now();
         let Some(a) = self.recovery.anchor_first.get_mut(ticket) else {
             return;
@@ -1152,6 +1160,10 @@ impl State {
     /// refusal answer. Nostr only (the loopback test transport carries no
     /// recovery side-channel); best-effort, off the actor.
     fn send_recover_frame(&mut self, to: String, msg: molt_net::invite::RitualMsg) {
+        // N3: a stopped device only refuses
+        if self.seat_restored_elsewhere() && !matches!(msg, molt_net::invite::RitualMsg::RecoverRefused { .. }) {
+            return;
+        }
         let Some(net) = self.recover_net() else {
             return;
         };

@@ -1663,12 +1663,24 @@ async fn an_old_device_that_learns_its_restore_from_the_chain_alone_goes_quiet()
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
     let before = count.0.load(std::sync::atomic::Ordering::SeqCst);
-    let chat = Command::Chat { body: "from the old device".to_string(), quote: None, channel: molt_core::ChannelRef::Group };
-    assert!(matches!(b.execute(chat).await, Err(molt_core::MoltError::SeatEvicted)));
+    let chat = || Command::Chat { body: "from the old device".to_string(), quote: None, channel: molt_core::ChannelRef::Group };
+    assert!(matches!(b.execute(chat()).await, Err(molt_core::MoltError::SeatRestoredElsewhere)));
     b.__beacon_now();
     // past the first resend round (10 s)
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(count.0.load(std::sync::atomic::Ordering::SeqCst), before, "the stopped device published nothing");
+
+    // a close and reopen derives the stop again and stays quiet
+    let id = read_session(&b).await.active_workspace;
+    b.execute(Command::ClearNotice).await.expect("clear");
+    b.execute(Command::CloseWorkspace).await.expect("close");
+    b.execute(Command::OpenWorkspace { id }).await.expect("reopen");
+    wait_for(&b, "the reopened device to name the stop", |s| s.notice == "seat-restored-elsewhere").await;
+    assert!(status_of(&b).await.restored_elsewhere, "still stopped after the reopen");
+    assert!(matches!(b.execute(chat()).await, Err(molt_core::MoltError::SeatRestoredElsewhere)));
+    b.__beacon_now();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(count.0.load(std::sync::atomic::Ordering::SeqCst), before, "the reopened device published nothing");
 }
 
 /// **B3: a link-less request - what an older build's self-heal sends - is

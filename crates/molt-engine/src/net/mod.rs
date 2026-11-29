@@ -48,6 +48,7 @@ pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
 mod owed_welcome;
 pub(crate) mod recovery;
 mod seat_report;
+mod seat_stop;
 pub(crate) use seat_report::SeatReports;
 pub(crate) mod vault_base;
 pub(crate) mod vault_payload;

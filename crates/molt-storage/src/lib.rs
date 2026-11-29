@@ -3636,6 +3636,8 @@ enum WriterMsg {
     SaveWalletSeat(WalletSeat),
     /// The purse address `WalletCreated` went out for.
     SaveWalletAnnounced(String),
+    /// N3: the device key latched final and the stop's hold height.
+    SaveSeatStop(String, u64),
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
@@ -3962,6 +3964,11 @@ impl StorageHandle {
     /// Persist the purse address `WalletCreated` went out for, touching nothing else.
     pub fn save_wallet_announced(&self, address: String) {
         let _ = self.try_queue(WriterMsg::SaveWalletAnnounced(address), "wallet announced save");
+    }
+
+    /// Persist N3's latched device key and hold height, touching nothing else.
+    pub fn save_seat_stop(&self, anchor_final: String, held_at: u64) {
+        let _ = self.try_queue(WriterMsg::SaveSeatStop(anchor_final, held_at), "seat stop save");
     }
 
     /// Persist the vault receipts into `transport.state`, touching nothing
@@ -4574,6 +4581,18 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.wallet_view = seat.view;
                             if let Err(e) = ws.write_transport_state(&ts) {
                                 fail(&failed_flag, "wallet seat write", &e);
+                            }
+                        }
+                    }
+                    Ok(WriterMsg::SaveSeatStop(anchor_final, held_at)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge seat stop save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            ts.anchor_final = anchor_final;
+                            ts.stop_held_at = held_at;
+                            if let Err(e) = ws.write_transport_state(&ts) {
+                                fail(&failed_flag, "seat stop write", &e);
                             }
                         }
                     }
@@ -6964,6 +6983,34 @@ mod tests {
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");
         assert_eq!(ws.read_transport_state().wallet_announced, "4abc");
+    }
+
+    /// N3: the seat stop survives a plain transport save and a reopen.
+    #[test]
+    fn a_stale_transport_save_keeps_the_seat_stop() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_seat_stop("ab".repeat(32), 7);
+        handle.save_wallet_announced("4abc".to_string());
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        let ts = ws.read_transport_state();
+        assert_eq!((ts.anchor_final, ts.stop_held_at), ("ab".repeat(32), 7));
+        assert_eq!(ts.wallet_announced, "4abc");
+    }
+
+    #[test]
+    fn an_older_transport_state_reads_without_a_seat_stop() {
+        let old = r#"{"version":4,"wallet_announced":"4abc"}"#;
+        let ts: TransportState = serde_json::from_str(old).expect("an older file decodes");
+        assert_eq!((ts.anchor_final.as_str(), ts.stop_held_at), ("", 0));
+        let back = serde_json::to_value(&ts).expect("encode");
+        assert!(back.get("anchor_final").is_none() && back.get("stop_held_at").is_none(), "no key written");
     }
 
     #[test]
