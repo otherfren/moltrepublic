@@ -391,8 +391,10 @@ class first, then by the lower identity as before
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_RANK = 6`; a rejoiner without the capability is refused,
   the enabling vote waits while a restore card is open, and a sealed restore
-  welcomes its device only if it runs the rank (its gate capabilities then
-  become the seat's).
+  welcomes its device only if it runs the rank. Every seat that applies a
+  `Restored` block forgets the old device's gate capabilities ("has not
+  announced" until the new one declares); the coordinator keeps the
+  welcomed device's gate capabilities.
 - Open (owner decision): whether new foundings ratify the key in the
   charter; today they enable it by the vote.
 

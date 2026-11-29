@@ -544,14 +544,13 @@ impl State {
         }
         let me = self.member();
         let cap = molt_core::chain::CHAIN_LOCK_CAP;
-        let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
         let Some(head) = self.chain.head.as_ref() else {
             return Some(LOCK_NOT_EVERYWHERE.to_string());
         };
-        head.identities.iter().filter(|i| i.member != me).find_map(|i| match known.and_then(|k| k.get(&i.member)) {
+        head.identities.iter().filter(|i| i.member != me).find_map(|i| match self.seat_announced(&i.member, cap) {
             None => Some(format!("{} has not announced", i.member)),
-            Some(c) if !c.iter().any(|c| c == cap) => Some(format!("{} runs a build without the lock", i.member)),
-            Some(_) => None,
+            Some(false) => Some(format!("{} runs a build without the lock", i.member)),
+            Some(true) => None,
         })
     }
 

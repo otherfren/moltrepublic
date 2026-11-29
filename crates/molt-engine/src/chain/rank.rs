@@ -113,11 +113,10 @@ impl State {
         }
         let me = self.member();
         let cap = molt_core::chain::RANK_CAP;
-        let known = self.active.as_ref().map(|a| &a.prefs.seat_caps);
-        self.roster().into_iter().filter(|m| *m != me).find_map(|m| match known.and_then(|k| k.get(&m)) {
+        self.roster().into_iter().filter(|m| *m != me).find_map(|m| match self.seat_announced(&m, cap) {
             None => Some(format!("{m} has not announced")),
-            Some(c) if !c.iter().any(|c| c == cap) => Some(format!("{m} runs an older build")),
-            Some(_) => None,
+            Some(false) => Some(format!("{m} runs an older build")),
+            Some(true) => None,
         })
     }
 

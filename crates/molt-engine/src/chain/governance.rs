@@ -1282,6 +1282,7 @@ impl State {
             ChainChange::Membership {
                 op: MembershipOp::Restored,
                 member,
+                nostr_pk,
                 ..
             } => {
                 // the approval surface (recovery approval design, 2026-08-08):
@@ -1292,6 +1293,8 @@ impl State {
                 self.settle_membership_records(&block.change);
                 self.recovery.mesh_extension_at.remove(member);
                 self.note_restored_block(member);
+                // before the coordinator's seal adopts the welcomed device's
+                self.forget_seat_caps(member, nostr_pk.as_deref().unwrap_or_default());
                 // item 7: a device behind the chain's lock, block-v2 or rank
                 // is not welcomed
                 let unwelcomed = self.coordinates_restore(member, &block.change)

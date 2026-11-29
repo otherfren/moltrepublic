@@ -2558,6 +2558,28 @@ fn an_open_restore_holds_the_block_v2_and_rank_votes() {
     }
 }
 
+/// Re-review 3: a `Restored` change with no card record behind it (none
+/// anyone could see or decline) does not hold the enabling votes.
+#[test]
+fn an_orphaned_restore_change_holds_no_vote() {
+    use molt_core::chain::BLOCK_V2_FEATURE;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new_with_features(&["petra", "walter", "dora"], 2, &[BLOCK_V2_FEATURE], false);
+    let (frame, _) = dora_card_frame(&b, 8);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.chain.rank_caps_override = Some(true);
+    walter.chain.lock.caps_override = Some(true);
+    walter.lock_force(true);
+    on_nostr(&mut walter, 10_000);
+    wire(&mut walter, "petra", 1, frame);
+    assert_eq!(walter.rank_not_ready().as_deref(), Some(super::RESTORE_OPEN));
+    walter.proposals.remove(&8);
+    assert!(walter.chain.proposal_changes.contains_key(&8));
+    assert_eq!(walter.rank_not_ready(), None);
+    assert_eq!(walter.lock_not_capable(), None);
+}
+
 /// A restore that seals into a chain running `block-v2` or the rank does
 /// not welcome a device without it; a welcomed device's gate
 /// capabilities become the seat's, its other announced ones stay.
@@ -2594,17 +2616,47 @@ fn a_restore_does_not_welcome_a_device_behind_the_chain() {
         assert_eq!(coord.chain.head.as_ref().map(|h| h.height), Some(height), "{features:?}: the restore sealed");
         let notice = coord.session.notice.clone();
         assert_eq!(notice == "restore-unwelcomed:dora", !welcomed, "{features:?} {caps:?}: {notice}");
-        let mut held = coord.active.as_ref().expect("active").prefs.seat_caps.get("dora").cloned().unwrap_or_default();
-        held.sort();
+        // the old device's gate caps are gone; a welcomed one's stand
+        let held = coord.active.as_ref().expect("active").prefs.seat_caps.get("dora").cloned();
         let mut want = vec![RESTORE_CONSENT_V2_CAP.to_string()];
         if welcomed {
             want.extend(caps.iter().cloned());
-        } else {
-            want.push(molt_core::chain::CHAIN_LOCK_CAP.to_string());
         }
         want.sort();
-        assert_eq!(held, want, "{features:?} {caps:?}");
+        assert_eq!(held, Some(want), "{features:?} {caps:?}");
+        let heard = coord.seat_announced("dora", BLOCK_V2_CAP);
+        assert_eq!(heard, welcomed.then_some(true), "{features:?} {caps:?}");
     }
+}
+
+/// Re-review 3: every seat that applies a `Restored` block forgets what
+/// the seat's previous device declared; the new device's declaration
+/// restores it, and a re-apply of the same block does not wipe it again.
+#[test]
+fn a_restored_seat_has_not_announced_until_its_new_device_declares() {
+    use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, CHAIN_LOCK_CAP, RANK_CAP, RESTORE_CONSENT_V2_CAP};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["petra", "walter", "dora"];
+    let b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE], false);
+    let (_, change) = dora_card_frame(&b, 8);
+    let (mut walter, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "walter", &seats);
+    let all: Vec<String> = [BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP, RESTORE_CONSENT_V2_CAP].iter().map(|c| c.to_string()).collect();
+    for m in ["petra", "dora"] {
+        walter.active.as_mut().expect("active").prefs.seat_caps.insert(m.to_string(), all.clone());
+    }
+    assert_eq!(walter.rank_not_ready(), None);
+    let height = b.blocks.last().map_or(0, |x| x.height) + 1;
+    let block = b.seal(height, change, &["petra", "walter"]);
+    walter.receive_block(block.clone());
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(height), "the restore sealed");
+    assert_eq!(walter.rank_not_ready().as_deref(), Some("dora has not announced"));
+    // the consent capability is the last announcement's (§7e): v2 links go on
+    assert!(walter.consent_anchor_for("dora").is_some());
+    walter.cmd_net_mirror_decl(&"dora".to_string(), false, 0, 1, all.clone(), 100, "").expect("declaration");
+    assert_eq!(walter.rank_not_ready(), None, "the new device declared");
+    walter.after_block_applied(&block);
+    assert_eq!(walter.rank_not_ready(), None, "a re-apply keeps the declaration");
 }
 
 /// Explorer (3): a seat's old device never accepts its own restore, also
