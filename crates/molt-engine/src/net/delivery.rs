@@ -1326,6 +1326,19 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// The own outbox's floor report.
+    pub(crate) fn cmd_net_ack_floors(
+        &mut self,
+        floors: std::collections::BTreeMap<MemberId, u64>,
+        pinning: Vec<MemberId>,
+        generation: Option<u64>,
+    ) -> Result<Reply, MoltError> {
+        if self.net_generation_current(generation) {
+            self.delivery.ack_floors = molt_net::group_runtime::AckFloors { floors, pinning };
+        }
+        Ok(Reply::Ack)
+    }
+
     /// A hold whose only content is a missing seq (a D7-refused first frame).
     #[cfg(test)]
     pub(crate) fn note_missing_for_test(&mut self, member: &str, seq: u64) {

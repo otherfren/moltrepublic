@@ -1016,6 +1016,8 @@ pub(crate) struct DeliveryState {
     pub(crate) behind: Vec<MemberId>,
     /// The own outbox's spent budget holds a tail: the owed seats, since.
     pub(crate) resend_held: Option<(Vec<MemberId>, u64)>,
+    /// The own outbox's last floor report (`status.seats[].acked_floor`).
+    pub(crate) ack_floors: molt_net::group_runtime::AckFloors,
     /// The group runtime's `before_join` (gap 22). Runtime-only.
     pub(crate) before_join: u64,
     /// Per sender: repeats a legacy window drops (`net/delivery.rs`).
@@ -2845,6 +2847,9 @@ impl State {
                 generation,
             } => self.cmd_net_send_failed(member, reason, generation),
             Command::NetResendHeld { owed, generation } => self.cmd_net_resend_held(owed, generation),
+            Command::NetAckFloors { floors, pinning, generation } => {
+                self.cmd_net_ack_floors(floors, pinning, generation)
+            }
             Command::NetLinkUp { member, generation } => {
                 self.cmd_net_link_up(member, generation)
             }

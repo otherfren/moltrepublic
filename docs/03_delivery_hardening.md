@@ -1,7 +1,8 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; none of (a)-(f) is in v0.1.5. Item (f) needs an
-owner decision.** Spec of the shipped behaviour:
+**Status: PLAN, partly built. Built in v0.1.5: (a)
+(`delivery_guarantee.md` §14). Open: (b)-(f); item (f) needs an owner
+decision.** Spec of the shipped behaviour:
 `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -22,9 +23,8 @@ The large proposals point at the size cliff of (f) as a second cause.
 
 ## Items
 
-**(a) Name the seat that pins the floor.** Status shows which seat holds
-the acked floor, and `send_failed` is raised only for peers still owed the
-tail, not for the whole outbox. 2-3 h.
+**(a) Name the seat that pins the floor.** Built in v0.1.5
+(`delivery_guarantee.md` §14).
 
 **(b) Persist the spent restore runs.** `AttemptBook.spent`
 (`chain/membership.rs`) is a memory-only ring, so after a restart a relay's

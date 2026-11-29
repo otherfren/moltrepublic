@@ -1772,6 +1772,8 @@ impl State {
                     dup_streak: self.dup_streak(&member),
                     restore_unfinished: self.recovery.unfinished.contains(&member),
                     evidence: self.seat_evidence(&member),
+                    acked_floor: self.delivery.ack_floors.floors.get(&member).copied(),
+                    pins_floor: self.delivery.ack_floors.pinning.contains(&member),
                     member,
                     ..Default::default()
                 }

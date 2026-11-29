@@ -709,6 +709,15 @@ pub trait EngineSink: Send + Sync + Clone + 'static {
         let _ = owed;
         async {}
     }
+    /// The acked floor per peer and the seats pinning it; sent on change.
+    /// Default no-op (additive).
+    fn ack_floors(
+        &self,
+        floors: &crate::group_runtime::AckFloors,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        let _ = floors;
+        async {}
+    }
     /// Sends to `member` keep failing; the outbox is backing off.
     fn send_failed(
         &self,

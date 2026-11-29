@@ -1231,6 +1231,7 @@ fn the_seat_table_shows_build_head_and_faults() {
         seat("di", 5, Some((4, "bbbbbbbbbbbb"))),
         SeatSync { build: None, dup_streak: 3, ..seat("ed", 5, None) },
         SeatSync { diverged: true, ..seat("fa", 5, None) },
+        SeatSync { acked_floor: Some(40), pins_floor: true, ..seat("go", 5, None) },
     ];
     let rows = seat_rows(&seats, 0, "ana", 0, now, &local);
     let row = |m: &str| rows.iter().find(|r| r.member == m).expect("a row").clone();
@@ -1248,9 +1249,11 @@ fn the_seat_table_shows_build_head_and_faults() {
     assert!(ed.note_tip == "Likely a restore this node missed", "{}", ed.note_tip);
     let fa = row("fa");
     assert_eq!((fa.fork, fa.note.as_str()), (true, "other branch"));
+    assert_eq!(row("go").note, "not acknowledging", "the seat this node's tail waits for");
     let de = seat_rows(&seats, 0, "ana", 1, now, &local);
     assert_eq!(de[1].note, "anderer Zweig bei 5");
     assert_eq!(de[4].note, "viele Wiederholungen von diesem Sitz - Verlauf neu holen, wenn Nachrichten fehlen");
+    assert_eq!(de[6].note, "bestätigt nicht");
 }
 
 /// A seat counts as fetching while this node holds its inbound stream.

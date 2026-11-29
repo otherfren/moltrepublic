@@ -119,3 +119,28 @@ fn a_malformed_build_or_head_hash_reads_unknown() {
     let petra = walter.status().seats.into_iter().find(|s| s.member == "petra").expect("petra");
     assert_eq!((petra.head_hash, petra.head_height), (None, None), "not hex");
 }
+
+/// The outbox's floor report reaches `status.seats[]`: each seat's acked
+/// floor, the seat that pins it marked, and the mark clears with the next
+/// report; a seat that never acked has no floor.
+#[test]
+fn status_shows_each_seats_acked_floor_and_the_seat_that_pins_it() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer_3("walter", &b);
+    let floors = |pairs: &[(&str, u64)]| pairs.iter().map(|(m, f)| ((*m).to_string(), *f)).collect();
+    walter.cmd_net_ack_floors(floors(&[("petra", 7)]), vec!["petra".to_string()], None).expect("report");
+    let seats = walter.status().seats;
+    assert_eq!(seat(&seats, "petra").acked_floor, Some(7));
+    assert!(seat(&seats, "petra").pins_floor);
+    assert_eq!(seat(&seats, "dora").acked_floor, None, "never acked");
+    assert!(!seat(&seats, "dora").pins_floor);
+    let json = serde_json::to_value(seat(&seats, "dora")).expect("json");
+    assert!(json.get("acked_floor").is_none() && json.get("pins_floor").is_none(), "absent: {json}");
+
+    walter.cmd_net_ack_floors(floors(&[("petra", 9), ("dora", 9)]), Vec::new(), None).expect("report");
+    let seats = walter.status().seats;
+    assert_eq!(seat(&seats, "petra").acked_floor, Some(9));
+    assert!(!seat(&seats, "petra").pins_floor, "it acked again");
+}

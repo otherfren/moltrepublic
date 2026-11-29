@@ -951,6 +951,7 @@ impl State {
         self.delivery.probed.clear();
         self.delivery.behind.clear();
         self.delivery.resend_held = None;
+        self.delivery.ack_floors = molt_net::group_runtime::AckFloors::default();
         self.delivery.dups.clear();
         self.delivery.seen_high.clear();
         // send-failure presence pins belong to the OLD workspace's mesh —

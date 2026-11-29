@@ -1256,3 +1256,21 @@ listing); with the probe forced on: `nostr_inbound_gap.rs`
 (`a_restart_that_lost_a_far_ahead_hold_shows_it_is_behind_and_fetches_the_tail`,
 `a_lost_probe_ask_is_asked_again`,
 `two_seats_probing_one_sender_both_get_the_tail`), `nostr_open_probe.rs`.
+
+## 14. Which seat the tail waits for (v0.1.5)
+
+Field 2026-11-29: one seat's floor stood still for ~18 h over 80 re-offer
+rounds, and the give-up warning named every member, so the stuck one was
+not visible. The outbox now reports each peer's acked floor
+(`status.seats[].acked_floor`; absent = never acked, the plain-cursor
+peer of §4.8) and, once a round went out without progress, the heard
+owed seats at the lowest floor (`pins_floor`; a silent seat and a
+locked-out seat blame nobody). At the 8-round give-up `send_failed`
+(`not acknowledging deliveries - still resending`) names only those
+seats, follows them while the floor stands and clears with progress; a
+seat that acked past the tail and one that never acked are never named.
+Pins: `group_runtime::tests::{only_the_lowest_owed_heard_seat_pins_the_floor,
+the_give_up_warning_names_only_the_seat_that_pins_the_floor,
+a_silent_seat_is_not_blamed_for_the_floor,
+seats_that_never_ack_are_never_named}`,
+`net::seat_report_tests::status_shows_each_seats_acked_floor_and_the_seat_that_pins_it`.

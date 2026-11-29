@@ -4970,6 +4970,17 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
+    /// The own outbox's acked floor per peer and the seats pinning it
+    /// (engine-internal; [`SeatSync::acked_floor`]).
+    NetAckFloors {
+        /// Peer -> acked floor, for the peers that ever acked.
+        floors: BTreeMap<MemberId, u64>,
+        /// The seats an unacknowledged tail waits for.
+        pinning: Vec<MemberId>,
+        /// Mesh incarnation (see [`Command::NetDelivered`]).
+        #[serde(default)]
+        generation: Option<u64>,
+    },
     /// A member's inbound subscription is live (engine-internal transport
     /// health; the resubscribe watchdog confirms the leg, clearing its
     /// degraded state).
@@ -9377,6 +9388,14 @@ pub struct SeatSync {
     /// The evidence exchange with this seat (`chain_rescue_plan.md` §5a).
     #[serde(default, skip_serializing_if = "branch::SeatEvidence::is_idle")]
     pub evidence: branch::SeatEvidence,
+    /// The log position up to which the seat acknowledged this node's own
+    /// envelopes; absent = it never acked (an older build, or not heard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acked_floor: Option<u64>,
+    /// This node's unacknowledged tail waits for this seat: it holds the
+    /// lowest floor while a resend round went out without progress.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pins_floor: bool,
 }
 
 /// Whether an own envelope stays out of the delivery guarantee and the G7
