@@ -495,8 +495,8 @@ impl WalletHandle {
         self.drop_seam.governance_served.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Test seam: a partition - every inbound envelope of `peers` is lost
-    /// on this node until the next call (empty heals it).
+    /// Test seam: a partition - every inbound envelope, vault and wallet
+    /// frame of `peers` is lost on this node until the next call (empty heals it).
     #[doc(hidden)]
     pub fn __cut_off(&self, peers: &[&str]) {
         if let Ok(mut cut) = self.drop_seam.cut.lock() {
