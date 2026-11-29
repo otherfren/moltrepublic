@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use common::{eventually, final_height, relay, status, throughout};
 use molt_core::vault::VaultGrantState;
-use molt_core::{ChainBlock, ChainBlockView, ChainChange, Command, Reply, Surface};
+use molt_core::{ChainBlock, ChainBlockView, ChainChange, Command, ProposalFilter, ProposalState, Reply, Surface};
 use molt_engine::WalletHandle;
 use vault_support::{approve_card, proposed, read_session, wait_vault};
 
@@ -117,15 +117,20 @@ fn surface_of(b: &ChainBlockView) -> Surface {
     *Surface::ALL.iter().find(|s| s.as_str() == b.surface).expect("a known surface")
 }
 
-async fn card_payload(w: &WalletHandle, id: u64) -> serde_json::Value {
-    let Reply::Proposals { proposals, .. } = w.execute(Command::LIST_ALL_PROPOSALS).await.expect("list") else {
+/// Card `id` on `w` - its state and stored payload - by id, whatever the
+/// number of cards before it.
+async fn card(w: &WalletHandle, id: u64) -> Option<(ProposalState, serde_json::Value)> {
+    let cmd = Command::ListProposals {
+        filter: ProposalFilter::All,
+        limit: 1,
+        cursor: id.checked_sub(1),
+        with_texts: false,
+        surface: None,
+    };
+    let Reply::Proposals { proposals, .. } = w.execute(cmd).await.expect("list") else {
         panic!("list_proposals answers Reply::Proposals");
     };
-    proposals
-        .into_iter()
-        .find(|p| p.id.0 == id && p.state == molt_core::ProposalState::Proposed)
-        .expect("the open card")
-        .payload
+    proposals.into_iter().find(|p| p.id.0 == id).map(|p| (p.state, p.payload))
 }
 
 /// `proposer` proposes `set_name` cards until one would seal at `of`'s
@@ -138,6 +143,15 @@ async fn seal_rival(proposer: &WalletHandle, approver: &WalletHandle, rid: &str,
         of.hash,
         "the predicted identity is the served one"
     );
+    // the prediction holds only on `of.prev` as the head of both seats
+    for w in [proposer, approver] {
+        eventually("both rival seats on the block's base", 90, || async {
+            let bs = blocks(w).await;
+            let top = bs.iter().filter(|b| !b.hash.is_empty()).map(|b| b.height).max();
+            top == Some(of.height - 1) && bs.iter().any(|b| b.height == of.height - 1 && b.hash == of.prev)
+        })
+        .await;
+    }
     let mut tried = Vec::new();
     // a winner must hash below `of`: n tries miss in about 1 of n+1 runs
     for i in 0..1024 {
@@ -148,7 +162,15 @@ async fn seal_rival(proposer: &WalletHandle, approver: &WalletHandle, rid: &str,
                 .await
                 .expect("propose a rival"),
         );
-        let stored = card_payload(proposer, id.0).await;
+        let stored = match card(proposer, id.0).await {
+            Some((ProposalState::Proposed, stored)) => stored,
+            // gone or closed before it was read: it cannot seal, try the next
+            Some((ProposalState::Rejected, _)) | None => {
+                tried.push((id.0, "gone".to_string()));
+                continue;
+            }
+            Some((state, _)) => panic!("rival {} {state} before any approval: {tried:?}", id.0),
+        };
         let rival = block_id(rid, of.height, &of.prev, id.0, Surface::Organization, &stored);
         tried.push((id.0, rival[..8].to_string()));
         if (rival < of.hash) == win {
@@ -157,7 +179,10 @@ async fn seal_rival(proposer: &WalletHandle, approver: &WalletHandle, rid: &str,
             assert_eq!((b.height, &b.hash), (of.height, &rival), "the rival sealed where predicted");
             return id.0;
         }
-        proposer.execute(Command::Withdraw { proposal: id, note: None }).await.expect("withdraw");
+        match proposer.execute(Command::Withdraw { proposal: id, note: None }).await {
+            Ok(_) | Err(molt_core::MoltError::AlreadyTerminal(..)) => {}
+            Err(e) => panic!("withdraw {}: {e}", id.0),
+        }
     }
     panic!("no rival among 1024 cards against {}: {tried:?}", &of.hash[..8]);
 }
