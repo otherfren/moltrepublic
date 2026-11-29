@@ -164,6 +164,54 @@ pub async fn read_session(w: &WalletHandle) -> Box<SessionView> {
     }
 }
 
+/// `w`'s status.
+pub async fn status(w: &WalletHandle) -> molt_core::StatusView {
+    match w.execute(Command::Status).await.expect("status") {
+        Reply::Status(s) => s,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// `w`'s final height F (`docs/chain/effect_gate_plan.md` §2).
+pub async fn final_height(w: &WalletHandle) -> u64 {
+    status(w).await.chain_sync.final_height
+}
+
+/// The highest block height `w` holds.
+pub async fn head(w: &WalletHandle) -> u64 {
+    let Reply::Chain { blocks, .. } = w.execute(Command::ReadChain).await.expect("read chain") else {
+        panic!("read_chain answers Reply::Chain");
+    };
+    blocks.iter().map(|b| b.height).max().unwrap_or(0)
+}
+
+/// Poll `check` every 200 ms until it holds, at most `secs`.
+pub async fn eventually<F, Fut>(what: &str, secs: u64, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Assert `check` on every look for `secs`: what must not happen, after
+/// the state it must not happen in was observed.
+pub async fn throughout<F, Fut>(what: &str, secs: u64, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let end = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < end {
+        assert!(check().await, "{what}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// An [`EngineSink`] that captures what a member-side supervisor delivers and
 /// every passive-presence (`peer_seen`) sighting — the observation point for
 /// mesh-resume and keepalive tests.
