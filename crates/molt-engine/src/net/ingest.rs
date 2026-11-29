@@ -714,6 +714,7 @@ impl State {
                 }
                 // R5: a requester on another branch names what it holds; serve
                 // from the fork point it lets us find, not from its estimate
+                let raw_from = from_height;
                 let from_height = self.serve_from_for(from_height, &known);
                 // an AMPLIFIER (review C3): one frame makes every member record
                 // the whole chain + blob + open cards. Nothing above the head
@@ -731,6 +732,9 @@ impl State {
                 if beyond_head || recently {
                     let reason = if beyond_head { "beyond_head" } else { "recently" };
                     tracing::debug!(%from, from_height, reason, "chain_catchup=not_served");
+                    if beyond_head {
+                        self.answer_level_request(&from, raw_from, &known);
+                    }
                 } else {
                     self.chain.served_at.insert(from.clone(), now);
                     self.serve_chain_from(&from, from_height);

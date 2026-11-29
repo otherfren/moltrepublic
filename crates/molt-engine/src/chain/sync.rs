@@ -58,6 +58,8 @@ const CHAIN_BEACON_SECS: u64 = 300;
 /// latest this long after it first moved (a burst yields one report).
 const HEAD_REPORT_QUIET_SECS: u64 = 2;
 const HEAD_REPORT_MAX_SECS: u64 = 5;
+/// A level requester is answered at most this often (plus up to 9 s).
+const HEAD_ANSWER_SECS: u64 = 60;
 /// S4: a retry names this many recent heights one by one.
 const DENSE_KNOWN_HEADS: u64 = 64;
 /// S4a: a seal-first restore's anchor is re-pushed this often while the
@@ -532,8 +534,38 @@ impl State {
             self.chain.catchup_from.is_some() || !self.chain.pending_blocks.is_empty() || self.chain_unsettled();
         if (quiet || overdue) && !catching_up {
             tracing::debug!(height = head.0, quiet, "chain_head=reported");
-            self.send_chain_request(head.0.saturating_add(1), false);
+            self.send_head_statement();
         }
+    }
+
+    /// A head report that asks for nothing: `from_height` two past its top
+    /// sample, which no request carries, so no peer answers it.
+    fn send_head_statement(&mut self) {
+        let known = self.known_heads();
+        let Some(top) = known.first().map(|k| k.height) else { return };
+        let me = self.member();
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: top.saturating_add(2), known });
+        self.record(env);
+        self.note_head_stated();
+    }
+
+    /// A fresh catch-up request this seat had nothing to serve for: a
+    /// level requester gets the head report, once per requester per minute.
+    pub(crate) fn answer_level_request(&mut self, from: &str, from_height: u64, known: &[molt_core::HeightHash]) {
+        let Some(top) = known.iter().map(|k| k.height).max() else { return };
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        // a statement (two past its top) is never answered: no ping-pong
+        if from.is_empty() || from_height > top.saturating_add(1) || top > head || self.cannot_reach_group() {
+            return;
+        }
+        let now = self.presence_now();
+        let jitter = format!("{}:{from}", self.member()).bytes().map(u64::from).sum::<u64>() % 10;
+        if self.chain.answered_at.get(from).is_some_and(|t| now.saturating_sub(*t) < HEAD_ANSWER_SECS + jitter) {
+            return;
+        }
+        self.chain.answered_at.insert(from.to_string(), now);
+        tracing::debug!(peer = %from, height = head, "chain_head=answered");
+        self.send_head_statement();
     }
 
     /// R2/R3 (`recovery_feedback_plan.md`): the catch-up and each seat's
@@ -1307,6 +1339,7 @@ impl State {
         self.chain.peer_head_at.remove(member);
         self.chain.peer_claim_seq.remove(member);
         self.chain.peer_on_branch.remove(member);
+        self.chain.answered_at.remove(member);
         self.chain.request_seq.remove(member);
         self.chain.tombstones_served.remove(member);
         self.chain.governance_claim.remove(member);

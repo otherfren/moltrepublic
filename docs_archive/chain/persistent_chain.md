@@ -321,7 +321,7 @@ state; a signature is only its expression at one head+1.
   `chain_catchup=requested` / `served` lines carry the first and last hash
   of their range. An identical line goes out once per key per minute, the
   next one carries `repeated=<n>`.
-- Every seat beacons its head (a `ChainRequest` from head+1) every 300-360 s; a head moved by anything but its own seal sends that frame early, once the head stood still 2 s or at most 5 s after the move, never while catching up or locked out, so the others' final height follows in seconds (`docs/chain/effect_gate_plan.md` §2).
+- Every seat beacons its head (a `ChainRequest` from head+1) every 300-360 s. Two head STATEMENTS use the same frame with `from_height` two past the top sample, which no request carries, so they are never answered: a head moved by anything but this seat's own seal (sent once the head stood still 2 s or at most 5 s after the move, not while catching up), and the answer to a fresh request this seat had nothing to serve for from a requester at or below its head (once per requester per 60-69 s). Neither goes out on a locked-out seat. So F follows a block in seconds, and a reopened seat regains it from its open's catch-up request (`docs/chain/effect_gate_plan.md` §2).
 - A request at or beyond the server's head gets no answer on the wire
   (`chain_catchup=not_served`, debug). The asker retires an open catch-up
   above its head once every heard peer has reported its own head below

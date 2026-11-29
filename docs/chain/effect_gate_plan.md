@@ -86,7 +86,7 @@ Liveness cost of `max(a, c)`:
 
 | situation | gated effects |
 |---|---|
-| all seats online | final within seconds of the block: a seat whose head moved reports it 2-5 s later (measured 1.8 s, `tests/finality_liveness.rs`); the beacon stays the fallback |
+| all seats online | final within seconds of the block: a seat whose head moved reports it 2-5 s later (measured 1.8 s, `tests/finality_liveness.rs`); after a reopen, level peers answer the open's request (measured 0.2 s); the beacon stays the fallback |
 | one seat away 1 day | nothing new final for 1 day: the reader waits, path forgets and mirror drops wait (they hold disk; mirrors still start, so durability is unaffected), the purse address shows pending |
 | one seat away 1 week, or lost and not restored | the same for the whole absence; the only exits are the seat's return or the operator release (§3, decision OD3) |
 
@@ -124,7 +124,7 @@ and a GUI button (the co-equality test requires both).
 | not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
 | a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
 | an effect fired, then its block displaced | possible only in (c)'s residual (§2) or after an operator release; the existing audit lines stay (`vault_displaced`, `grant.rs:455-476`) |
-| restart between F moving and the effect | F is recomputed from the anchor at open (reports come back with the next frames); E-V's persisted set prevents a second answer |
+| restart between F moving and the effect | F is recomputed from the anchor at open; level peers answer the open's catch-up request with their head reports, so F is back within seconds (measured 0.2 s, `tests/finality_liveness.rs`); E-V's persisted set prevents a second answer |
 
 ## 6. Compatibility
 

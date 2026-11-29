@@ -1038,6 +1038,7 @@ impl State {
         self.chain.beacon_at = 0;
         self.chain.stated_head = None;
         self.chain.head_report_since = 0;
+        self.chain.answered_at.clear();
         self.recovery.repushes.clear();
         self.recovery.seal_first_seats.clear();
         self.recovery.opened_at = 0;
