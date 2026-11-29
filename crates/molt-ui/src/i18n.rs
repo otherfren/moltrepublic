@@ -1164,6 +1164,7 @@ lexicon! {
     pc_moot_expired: "the share expired here", "die Freigabe ist hier abgelaufen";
     pc_moot_deleted: "the share was deleted by a vote", "die Freigabe wurde per Abstimmung gelöscht";
     pc_moot_persistent: "already persistent here", "hier schon dauerhaft";
+    pc_moot_no_vault: "this republic cannot hold a vault", "diese Republik kann keinen Vault haben";
     os_dropped_tip: "Likely a restore this node missed", "Vermutlich eine verpasste Wiederherstellung";
     oa_col_surface: "Surface", "Bereich";
     oa_pending: "Pending", "Offen";

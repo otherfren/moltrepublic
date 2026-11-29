@@ -2104,10 +2104,21 @@ impl State {
             } else {
                 Vec::new()
             },
-            moot: (p.surface == Surface::Files && p.state == ProposalState::Proposed)
-                .then(|| self.files_vote_moot(&p.payload))
+            moot: (p.state == ProposalState::Proposed)
+                .then(|| self.vote_moot(p.surface, &p.payload))
                 .flatten()
                 .map(str::to_string),
+        }
+    }
+
+    /// Why THIS seat can never approve an open card: the lasting refusals
+    /// of the approve door. A card that cannot take effect at all is
+    /// superseded instead (wiki, vault, wallet).
+    fn vote_moot(&self, surface: Surface, payload: &Value) -> Option<&'static str> {
+        match surface {
+            Surface::Files => self.files_vote_moot(payload),
+            Surface::Organization => self.vault_enable_refusal(surface, payload).map(|_| "no_vault"),
+            _ => None,
         }
     }
 
