@@ -3112,6 +3112,48 @@ fn a_displaced_restore_holds_the_owed_welcome_until_it_reseals() {
     assert_eq!(coord.recovery.rekey_deliveries.len(), 1, "re-sealed: sent again");
 }
 
+/// **Third review (a):** a held record is no Welcome on its way: the old
+/// link's device is answered again, as without a record.
+#[test]
+fn a_held_owed_welcome_does_not_mute_the_old_links_device() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir) = rekeying_coordinator(&b);
+    let device = coord.working_nostr_pk("dora");
+    coord.coordinator_rekey("dora", 1);
+    assert!(coord.welcome_owed_to("dora", &device), "owed and sendable");
+    coord.chain.anchors.remove("dora");
+    reports_level(&mut coord, "walter");
+    assert!(!coord.welcome_owed_to("dora", &device), "held: the device is not muted");
+}
+
+/// **Third review (b):** displaced, and its card left the vote (declined):
+/// the restore died. The held record ends - but only once n-m peers
+/// reported their head since the hold began, so a card a catch-up still
+/// brings back is not mistaken for gone.
+#[test]
+fn a_held_owed_welcome_ends_once_its_card_is_gone_and_the_seat_is_level() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, dir) = rekeying_coordinator(&b);
+    coord.presence.clock_override = Some(1_800_000_000);
+    coord.coordinator_rekey("dora", 1);
+    reports_level(&mut coord, "walter");
+    // displaced: its card returns to the vote
+    coord.presence.clock_override = Some(1_800_000_100);
+    coord.chain.anchors.remove("dora");
+    coord.chain_heal_tick();
+    assert_eq!(owed_on_disk(&dir).len(), 1, "held while its card is open");
+    // declined: the card leaves the vote; walter's head is older than the hold
+    coord.chain.proposal_changes.retain(|_, c| !matches!(c, ChainChange::Membership { member, .. } if member == "dora"));
+    coord.chain_heal_tick();
+    assert_eq!(owed_on_disk(&dir).len(), 1, "no head report since the hold: not yet evidence");
+    reports_level(&mut coord, "walter");
+    assert!(owed_on_disk(&dir).is_empty(), "the restore died: the record ends");
+}
+
 /// **Re-review 2:** with n=5 and m=2 a later restore the coordinator did
 /// not sign has a signer among any 3 of walter, erin and fred: the reopen
 /// waits for 3 head reports, whatever `last_seen` says.

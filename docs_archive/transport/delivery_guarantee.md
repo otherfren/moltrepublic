@@ -842,7 +842,11 @@ trusted: every later restore of that seat reaches it as a merge.
   (nothing sent) while the projection is back on the seat's pre-restore
   anchor (`from`: a displaced `Restored` block that re-seals without a
   new re-key) or a restore card for the seat names another device; a
-  record without `from` holds instead of ending.
+  record without `from` holds instead of ending. A held record does not
+  mute the old link's device (it hears `link outdated` again). Displaced
+  with its own card gone from the vote too, the restore died: the record
+  ends once n-m peers reported their head since the hold began (a
+  catch-up may still bring the card back right after a displacement).
   An older build drops the record on rewrite and only loses the re-send.
   A delivery restart that overtakes a queued delivery report sends one
   duplicate Welcome; the device ignores it (`NotForUs` or already in). The delivery of commit and Welcome starts again on
@@ -863,6 +867,8 @@ trusted: every later restore of that seat reaches it as a merge.
   `a_displaced_restore_holds_the_owed_welcome_until_it_reseals`,
   `a_reopen_waits_for_n_minus_m_head_reports`,
   `a_restore_card_for_another_device_holds_the_owed_welcome`,
+  `a_held_owed_welcome_does_not_mute_the_old_links_device`,
+  `a_held_owed_welcome_ends_once_its_card_is_gone_and_the_seat_is_level`,
   `a_frame_from_the_restored_seat_ends_the_owed_welcome`,
   `a_rekey_welcome_reaches_a_relay_only_the_restore_card_names`,
   `a_welcome_only_a_group_relay_took_is_sent_again_to_the_card_relay`,

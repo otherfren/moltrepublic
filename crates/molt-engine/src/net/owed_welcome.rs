@@ -14,6 +14,8 @@ use crate::State;
 enum Owed {
     Send,
     Hold,
+    /// Displaced and its card left the vote: ends once level.
+    Withdrawn,
     Gone,
 }
 
@@ -56,8 +58,9 @@ impl State {
 
     /// Whether this node owes the device at `anchor` its Welcome for `member`:
     /// its retried request is then not refused, the Welcome answers it.
+    /// A held record is no Welcome on its way: that device is answered.
     pub(crate) fn welcome_owed_to(&self, member: &str, anchor: &str) -> bool {
-        self.recovery.rekey_welcomes.iter().any(|w| w.member == member && w.to == anchor)
+        self.recovery.rekey_welcomes.iter().any(|w| w.member == member && w.to == anchor && self.owed_verdict(w) == Owed::Send)
     }
 
     /// Remember an owed Welcome in memory; a newer re-key of the seat
@@ -90,10 +93,37 @@ impl State {
         if now.is_empty() || now == w.to {
             return if other_card { Owed::Hold } else { Owed::Send };
         }
-        if w.from.is_empty() || now == w.from {
+        if w.from.is_empty() {
             return Owed::Hold;
         }
+        if now == w.from {
+            // displaced; with its card gone from the vote too, the restore died
+            let card_open = self.chain.proposal_changes.values().any(|c| {
+                matches!(c, ChainChange::Membership { op: MembershipOp::Restored, member, nostr_pk: Some(pk), .. }
+                    if *member == w.member && *pk == w.to)
+            });
+            return if card_open { Owed::Hold } else { Owed::Withdrawn };
+        }
         Owed::Gone
+    }
+
+    /// n-m peers other than `seat` reported their head since `since`, none
+    /// is ahead and nothing is pending: a block or card this seat lacks
+    /// would have reached it by now (a signer is among any n-m of them).
+    fn level_with_peers_since(&self, seat: &str, since: u64) -> bool {
+        let me = self.member();
+        let roster = self.roster();
+        let need = roster.len().saturating_sub(self.threshold());
+        let reported = roster
+            .iter()
+            .filter(|m| **m != me && m.as_str() != seat)
+            .filter(|m| self.chain.peer_head_at.get(*m).is_some_and(|t| *t >= since))
+            .count();
+        reported >= need
+            && self.furthest_peer_ahead().is_none()
+            && self.chain.pending_blocks.is_empty()
+            && self.chain.fork_candidates.is_empty()
+            && !self.chain_unsettled()
     }
 
     /// Guard (i), on every projection change and beat: end the records the
@@ -108,8 +138,24 @@ impl State {
             .iter()
             .map(|w| (molt_net::commit_digest(&w.commit), self.owed_verdict(w)))
             .collect();
+        // a withdrawn restore counts only once the seat is level since the hold
+        // began: right after a displacement a catch-up may still return its card
+        let now = self.presence_now();
+        let mut withdrawn = Vec::new();
+        for (d, v) in &verdicts {
+            if matches!(v, Owed::Hold | Owed::Withdrawn) {
+                let since = *self.recovery.owed_held_since.entry(*d).or_insert(now);
+                let seat = self.recovery.rekey_welcomes.iter().find(|w| molt_net::commit_digest(&w.commit) == *d);
+                if *v == Owed::Withdrawn && seat.is_some_and(|w| self.level_with_peers_since(&w.member, since)) {
+                    withdrawn.push(*d);
+                }
+            } else {
+                self.recovery.owed_held_since.remove(d);
+            }
+        }
         let of = |want: Owed| -> Vec<[u8; 32]> { verdicts.iter().filter(|(_, v)| *v == want).map(|(d, _)| *d).collect() };
-        let held = of(Owed::Hold);
+        let mut held = of(Owed::Hold);
+        held.extend(of(Owed::Withdrawn));
         self.recovery.rekey_deliveries.retain_mut(|d| {
             let hold = held.contains(&molt_net::commit_digest(&d.rekey.commit));
             if let (true, Some(task)) = (hold, d.task.take()) {
@@ -121,6 +167,9 @@ impl State {
         let gone = of(Owed::Gone);
         if !gone.is_empty() {
             self.drop_owed_welcomes(|w| gone.contains(&molt_net::commit_digest(&w.commit)), "superseded");
+        }
+        if !withdrawn.is_empty() {
+            self.drop_owed_welcomes(|w| withdrawn.contains(&molt_net::commit_digest(&w.commit)), "restore_withdrawn");
         }
     }
 
@@ -147,6 +196,7 @@ impl State {
 
     /// A frame from `member` opened here at or past an owed re-key's epoch:
     /// its device holds the group, the Welcome arrived some way.
+    // trap: relies on `max_past_epochs = 0`; with past-epoch decryption this must use the frame's epoch
     pub(crate) fn note_restored_seat_spoke(&mut self, member: &str) {
         if !self.recovery.rekey_welcomes.iter().any(|w| w.member == member) {
             return;
@@ -238,23 +288,8 @@ impl State {
             self.respawn_owed_welcomes();
             return;
         };
-        let me = self.member();
-        let roster = self.roster();
-        let need = roster.len().saturating_sub(self.threshold());
-        let reported = |seat: &str| {
-            roster
-                .iter()
-                .filter(|m| **m != me && m.as_str() != seat)
-                .filter(|m| self.chain.peer_head_at.get(*m).is_some_and(|t| *t >= since))
-                .count()
-        };
-        let heard = self.recovery.rekey_welcomes.iter().all(|w| reported(&w.member) >= need);
-        let level = self.furthest_peer_ahead().is_none()
-            && self.chain.pending_blocks.is_empty()
-            && self.chain.fork_candidates.is_empty()
-            && !self.chain_unsettled();
-        if heard && level {
-            tracing::info!(owed = self.recovery.rekey_welcomes.len(), need, "rekey_welcome=released");
+        if self.recovery.rekey_welcomes.iter().all(|w| self.level_with_peers_since(&w.member, since)) {
+            tracing::info!(owed = self.recovery.rekey_welcomes.len(), "rekey_welcome=released");
             self.recovery.owed_wait_since = None;
             self.respawn_owed_welcomes();
         }
