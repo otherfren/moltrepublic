@@ -825,8 +825,8 @@ where
 
 /// Answer gap wants, one asker per turn: a range want gets the listing of
 /// this node's own seqs in the span (nothing re-published); named seqs are
-/// re-published as fresh frames and answered `resent`/`gone`. Seqs past the
-/// publish cursor are the outbox's and left out. Bounded per asker (frames
+/// re-published as fresh frames and answered `resent`/`gone`. Seqs never
+/// offered are the outbox's and left out. Bounded per asker (frames
 /// per window, per-seq refusal, listings) and in all (frames per minute).
 async fn gap_loop<L: OutboxLog, S: StateStore>(
     channel: GroupChannel,
@@ -866,7 +866,9 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
         last = Some(to.clone());
         let now = Instant::now();
         refused.retain(|_, t| now.duration_since(*t) < GAP_RESEND_REFUSE);
-        let cursor = store.load().await.group.unwrap_or_default().log_seq;
+        // what was ever offered, not the rewound cursor: a round below it
+        // re-offers in log order, and the asker must not wait for it
+        let cursor = store.load().await.group.map_or(0, |g| g.log_seq.max(g.offered));
         if let Some((after, upto)) = ask.range.take() {
             if listed.get(&to).map_or(true, |t| now.duration_since(*t) >= GAP_LIST_EVERY) {
                 listed.insert(to.clone(), now);
@@ -1690,7 +1692,10 @@ enum PassOutcome {
 }
 
 /// One publish pass: read the log from the broadcast cursor, MLS-frame and
-/// publish every own envelope in order, persist the cursor.
+/// publish every own envelope, persist the cursor. A rewound cursor walks
+/// the re-offers in log order, and before each one up to
+/// [`FRESH_RUN_MAX`] never-offered envelopes go out (delivery guarantee
+/// §18).
 ///
 /// NO rewind here. It sat at the loop top through N5.2, where it was inert
 /// because nothing ever acked — N5.3's acks made it live, and a rewind on
@@ -1708,6 +1713,7 @@ async fn publish_pass<L, S, K>(
     sink: &K,
     held: &mut HeldFrame,
     busy: &watch::Sender<bool>,
+    wakeup: &mut watch::Receiver<u64>,
     stop: &mut watch::Receiver<bool>,
 ) -> PassOutcome
 where
@@ -1720,20 +1726,182 @@ where
     let start = cur.log_seq;
     let offered = cur.offered.max(start);
     let batch = log.read_from(start + 1).await;
-    let mut published_through = start;
-    // the flag the file trickle yields to: a round with own envelopes never
-    // offered before - a resend round is background (F2) - lowered at
+    // the flag the file trickle yields to: own envelopes never offered
+    // before are going out - a re-offer is background (F2) - lowered at
     // every exit
-    let _ = busy.send_replace(batch.iter().any(|e| e.by == cfg.member && e.seq > offered));
-    let outcome =
-        publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, batch, &mut published_through).await;
+    let first_offers = |batch: &[EventEnvelope], above: u64| batch.iter().any(|e| e.by == cfg.member && e.seq > above);
+    let outcome = if start == offered {
+        let _ = busy.send_replace(first_offers(&batch, offered));
+        let mut through = start;
+        publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, batch, &mut through, None::<&mut Fresh<'_, L>>).await
+    } else {
+        let (tail, above): (Vec<_>, Vec<_>) = batch.into_iter().partition(|e| e.seq <= offered);
+        let _ = busy.send_replace(false);
+        let mut fresh = Fresh { log, wakeup, busy, queue: above.into(), through: offered, blocked: false, woken: false };
+        let mut through = start;
+        match publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, tail, &mut through, Some(&mut fresh))
+            .await
+        {
+            PassOutcome::Done => {
+                // the tail is through: everything up to the fresh mark was
+                // offered, and what is left goes in log order
+                let from = fresh.through;
+                persist_cursor(store, start, from).await;
+                let rest = log.read_from(from + 1).await;
+                let _ = busy.send_replace(first_offers(&rest, from));
+                let mut through = from;
+                publish_batch(channel, mls, cfg, store, sink, held, stop, from, from, rest, &mut through, None::<&mut Fresh<'_, L>>).await
+            }
+            // what the run queued off a wakeup is still owed a pass
+            other => {
+                if fresh.woken {
+                    fresh.wakeup.mark_changed();
+                }
+                other
+            }
+        }
+    };
     let _ = busy.send_replace(false);
     outcome
 }
 
-/// The body of [`publish_pass`]: every own envelope of `batch` in order.
+/// A rewound pass publishes at most this many never-offered envelopes
+/// before each re-offer: a fresh frame waits for at most one re-offer, and
+/// any stream of fresh frames leaves the tail one re-offer per run.
+const FRESH_RUN_MAX: usize = 32;
+
+/// The never-offered envelopes of a rewound pass, published ahead of the
+/// re-offers.
+struct Fresh<'a, L> {
+    log: &'a L,
+    wakeup: &'a mut watch::Receiver<u64>,
+    busy: &'a watch::Sender<bool>,
+    queue: std::collections::VecDeque<EventEnvelope>,
+    /// Every envelope at or below it was offered at least once.
+    through: u64,
+    /// A first offer failed: the rest of them follow the tail in log order.
+    blocked: bool,
+    /// A wakeup was consumed here.
+    woken: bool,
+}
+
+impl<L: OutboxLog> Fresh<'_, L> {
+    /// Publish up to [`FRESH_RUN_MAX`] of them, after reading what was
+    /// recorded since; `Err` ends the pass. A failed publish is not reported
+    /// here: the same envelope is published again after the tail, and that
+    /// attempt reports.
+    #[allow(clippy::too_many_arguments)]
+    async fn run<S: StateStore, K: EngineSink>(
+        &mut self,
+        channel: &GroupChannel,
+        mls: &MlsChannel,
+        cfg: &GroupNetConfig,
+        store: &S,
+        sink: &K,
+        held: &mut HeldFrame,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(), PassOutcome> {
+        if self.blocked {
+            return Ok(());
+        }
+        if self.wakeup.has_changed().unwrap_or(false) {
+            self.wakeup.borrow_and_update();
+            self.woken = true;
+            let from = self.queue.back().map_or(self.through, |e| e.seq) + 1;
+            self.queue.extend(self.log.read_from(from).await);
+        }
+        let (mut sent, mut saved) = (0usize, self.through);
+        while sent < FRESH_RUN_MAX {
+            let Some(env) = self.queue.pop_front() else { break };
+            if env.by != cfg.member {
+                self.through = env.seq;
+                continue;
+            }
+            if *stop.borrow() {
+                self.queue.push_front(env);
+                persist_offered(store, self.through).await;
+                return Err(PassOutcome::Stopped);
+            }
+            let _ = self.busy.send_replace(true);
+            match publish_one(channel, mls, cfg, sink, held, stop, &env).await {
+                Ok(published) => {
+                    sent += usize::from(published);
+                    self.through = env.seq;
+                    if self.through - saved >= CURSOR_SAVE_EVERY {
+                        persist_offered(store, self.through).await;
+                        saved = self.through;
+                    }
+                }
+                Err(OneFail::Evicted | OneFail::Stopped) => {
+                    persist_offered(store, self.through).await;
+                    return Err(PassOutcome::Stopped);
+                }
+                Err(OneFail::Reserve | OneFail::Stall(_)) => {
+                    self.queue.push_front(env);
+                    self.blocked = true;
+                    break;
+                }
+            }
+        }
+        if self.through > saved {
+            persist_offered(store, self.through).await;
+        }
+        let _ = self.busy.send_replace(false);
+        Ok(())
+    }
+}
+
+/// Why one envelope did not go out.
+enum OneFail {
+    Evicted,
+    /// The disk refused the generation's reservation.
+    Reserve,
+    Stopped,
+    Stall(PublishStall),
+}
+
+/// Frame and publish one own envelope. `Ok(false)` = a local framing error,
+/// skipped (it is not resendable).
+async fn publish_one<K: EngineSink>(
+    channel: &GroupChannel,
+    mls: &MlsChannel,
+    cfg: &GroupNetConfig,
+    sink: &K,
+    held: &mut HeldFrame,
+    stop: &mut watch::Receiver<bool>,
+    env: &EventEnvelope,
+) -> Result<bool, OneFail> {
+    let Some(frame) = mls.group_frame(env) else {
+        // evicted: nothing this node frames can be read; hold the cursor
+        if mls.evicted() {
+            return Err(OneFail::Evicted);
+        }
+        if mls.reserve_refused() {
+            return Err(OneFail::Reserve);
+        }
+        tracing::error!(seq = env.seq, "MLS-framing a group frame failed — skipped");
+        return Ok(false);
+    };
+    outbox_seam_delay(&cfg.member).await;
+    match publish_with_backoff(channel, &frame, cfg, stop).await {
+        Ok(()) => {
+            tracing::debug!(me = %cfg.member, seq = env.seq, "group frame published");
+            count_published(&cfg.member);
+            if held.published() {
+                // the backoff exit — the channel publishes again
+                tell(stop, sink.send_ok(&cfg.member)).await;
+            }
+            Ok(true)
+        }
+        Err(PublishStall::Stopped) => Err(OneFail::Stopped),
+        Err(stall) => Err(OneFail::Stall(stall)),
+    }
+}
+
+/// The body of [`publish_pass`]: every own envelope of `batch` in order,
+/// each re-offer after a run of `fresh` ones.
 #[allow(clippy::too_many_arguments)]
-async fn publish_batch<S, K>(
+async fn publish_batch<L, S, K>(
     channel: &GroupChannel,
     mls: &MlsChannel,
     cfg: &GroupNetConfig,
@@ -1745,8 +1913,10 @@ async fn publish_batch<S, K>(
     offered: u64,
     batch: Vec<EventEnvelope>,
     published_through: &mut u64,
+    mut fresh: Option<&mut Fresh<'_, L>>,
 ) -> PassOutcome
 where
+    L: OutboxLog,
     S: StateStore,
     K: EngineSink,
 {
@@ -1768,55 +1938,39 @@ where
             *published_through = env.seq;
             continue;
         }
-        let Some(frame) = mls.group_frame(&env) else {
-            // evicted: nothing this node frames can be read; hold the cursor
-            if mls.evicted() {
+        if let Some(f) = fresh.as_deref_mut() {
+            if let Err(out) = f.run(channel, mls, cfg, store, sink, held, stop).await {
                 persist_cursor(store, start, *published_through).await;
-                return PassOutcome::Stopped;
+                return out;
             }
-            // the disk refused the generation's reservation: hold, retry
-            if mls.reserve_refused() {
-                held.failed(false);
-                persist_cursor(store, start, *published_through).await;
-                return PassOutcome::Held;
-            }
-            // a LOCAL framing error is not resendable — skipping it is the
-            // only way forward, and it is loud
-            tracing::error!(seq = env.seq, "MLS-framing a group frame failed — skipped");
-            *published_through = env.seq;
-            continue;
-        };
-        outbox_seam_delay(&cfg.member).await;
-        match publish_with_backoff(channel, &frame, cfg, stop).await {
-            Ok(()) => {
-                tracing::debug!(me = %cfg.member, seq = env.seq, "group frame published");
-                count_published(&cfg.member);
-                if held.published() {
-                    // the backoff exit — the channel publishes again
-                    tell(stop, sink.send_ok(&cfg.member)).await;
-                }
+        }
+        match publish_one(channel, mls, cfg, sink, held, stop, &env).await {
+            Ok(published) => {
                 *published_through = env.seq;
-                since_save += 1;
+                since_save += u64::from(published);
                 if since_save >= CURSOR_SAVE_EVERY {
                     persist_cursor(store, saved, *published_through).await;
                     saved = *published_through;
                     since_save = 0;
                 }
             }
+            Err(OneFail::Evicted | OneFail::Stopped) => {
+                // drain, don't discard: the frames that went out before the
+                // stop stay published (review M9)
+                persist_cursor(store, start, *published_through).await;
+                return PassOutcome::Stopped;
+            }
+            // the disk refused the generation's reservation: hold, retry
+            Err(OneFail::Reserve) => {
+                held.failed(false);
+                persist_cursor(store, start, *published_through).await;
+                return PassOutcome::Held;
+            }
             // hold the cursor exactly here in EVERY failure case: nothing
             // recovers a skipped envelope, so advancing past an
             // unpublished one would lose it permanently. What differs is
             // only what the operator is told.
-            Err(stall) => {
-                // a stop is a shutdown, not an outage — crying send_failed
-                // here painted a red pill onto every clean close that
-                // happened to catch a publish mid-backoff
-                if matches!(stall, PublishStall::Stopped) {
-                    // drain, don't discard: the frames that went out
-                    // before the stop stay published (review M9)
-                    persist_cursor(store, start, *published_through).await;
-                    return PassOutcome::Stopped;
-                }
+            Err(OneFail::Stall(stall)) => {
                 let permanent = matches!(stall, PublishStall::Permanent(_));
                 let reason = match stall {
                     // a wedge, not an outage: the node writes nothing more
@@ -1897,6 +2051,7 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
     let mut contiguous = true;
     let (mut sent, mut left) = (0u64, 0u64);
     let mut held = None;
+    let mut unreserved = false;
     for env in log.read_from(start + 1).await {
         if env.by != cfg.member {
             if contiguous {
@@ -1904,7 +2059,7 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
             }
             continue;
         }
-        if env.seq <= offered || sent >= CLOSE_FIRST_OFFERS_MAX || held.is_some() {
+        if env.seq <= offered || sent >= CLOSE_FIRST_OFFERS_MAX || held.is_some() || unreserved {
             contiguous = false;
             left += 1;
             continue;
@@ -1913,9 +2068,11 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
             if mls.evicted() {
                 break;
             }
-            // unreserved: owed from the cursor at the next start
+            // unreserved: owed from the cursor at the next start, and no
+            // later first offer may raise `offered` over it
             if mls.reserve_refused() {
                 contiguous = false;
+                unreserved = true;
                 left += 1;
                 continue;
             }
@@ -2018,7 +2175,7 @@ where
             }
             continue;
         }
-        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut stop).await {
+        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut wakeup, &mut stop).await {
             PassOutcome::Stopped => return !mls.evicted(),
             PassOutcome::Held => stall.disarm(),
             PassOutcome::Done => {}
@@ -2077,7 +2234,9 @@ where
                 "outbox idle — no own-ackable tail; sleeping on wakeup"
             );
             stall.disarm();
-            end_hold(&mut stall, cfg, sink, &stop, "acked").await;
+            if !tail {
+                end_hold(&mut stall, cfg, sink, &stop, "acked").await;
+            }
             // a HELD frame (the publish chain ran dry) below any proven floor
             // has no stall clock to bring it back: without its own timer it
             // waited for the next own append — on a quiet seat, never. The
@@ -4204,9 +4363,10 @@ mod tests {
         let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
         let (busy, _busy_rx) = watch::channel(false);
         let (_stop_tx, mut stop) = watch::channel(false);
+        let (_wake_tx, mut wake) = watch::channel(0u64);
         let mut held = HeldFrame::new();
         let outcome =
-            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut stop).await;
+            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
         assert_eq!(cursor(&store).await, 10);
         // what reached the relay, read back as petra
@@ -5093,9 +5253,10 @@ mod tests {
         floor_is(2).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let logged = String::from_utf8_lossy(&buf.0.lock().expect("log buffer")).to_string();
-        assert_eq!(logged.matches("outbox=resend_held ").count(), 1, "one line per hold: {logged}");
+        let told = held.0.lock().expect("held").clone();
+        assert_eq!(logged.matches("outbox=resend_held ").count(), 1, "one line per hold: {told:?} {logged}");
         assert!(!logged.contains("budget for this hour is spent"), "{logged}");
-        assert_eq!(held.0.lock().expect("held").clone(), vec![vec!["petra".to_string()]]);
+        assert_eq!(told, vec![vec!["petra".to_string()]], "{logged}");
 
         sheet(3).await;
         floor_is(3).await;
@@ -6729,5 +6890,286 @@ mod tests {
         assert!(sink.failed().is_empty());
         assert!(sink.floors().is_none_or(|f| f.floors.is_empty() && f.pinning.is_empty()));
         walter.shutdown().await;
+    }
+
+    /// What petra received from the sender, in arrival order, and the gap
+    /// answers addressed to her.
+    #[derive(Clone, Default)]
+    struct Arrivals(std::sync::Arc<std::sync::Mutex<(Vec<u64>, Vec<crate::gap::GapAnswer>)>>);
+    impl EngineSink for Arrivals {
+        async fn deliver(&self, _f: &MemberId, env: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+            self.0.lock().expect("arrivals").0.push(env.seq);
+            Ok(())
+        }
+        async fn peer_seen(&self, _m: &MemberId) {}
+        async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+        async fn gap_frame(&self, _m: &MemberId, frame: &crate::gap::GapFrame) {
+            if let crate::gap::GapFrame::Answer(a) = frame {
+                self.0.lock().expect("arrivals").1.push(a.clone());
+            }
+        }
+    }
+
+    impl Arrivals {
+        fn seqs(&self) -> Vec<u64> {
+            self.0.lock().expect("arrivals").0.clone()
+        }
+        fn answers(&self) -> Vec<crate::gap::GapAnswer> {
+            self.0.lock().expect("arrivals").1.clone()
+        }
+        async fn until(&self, what: &str, secs: u64, done: impl Fn(&[u64]) -> bool) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+            while !done(&self.seqs()) {
+                assert!(tokio::time::Instant::now() < deadline, "{what}: {} arrived", self.seqs().len());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    /// `who` with `n` own envelopes and the cursor `(log_seq, offered)`
+    /// (nothing at the relay yet), owed to petra at floor 0: its first stall
+    /// round re-offers the whole tail. Petra listens and never acks.
+    struct TailPair {
+        who: String,
+        sender: GroupHandle,
+        petra: GroupHandle,
+        arrivals: Arrivals,
+        log: crate::MemLog,
+        next: std::sync::atomic::AtomicU64,
+        wake: watch::Sender<u64>,
+        _relay: nostr_relay_builder::LocalRelay,
+    }
+
+    impl TailPair {
+        async fn new(who: &str, n: u64, cursor: (u64, u64)) -> TailPair {
+            use crate::mls::MlsMember;
+            use ed25519_dalek::SigningKey;
+            let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+            let mut sender = MlsMember::new(&key(1), who).expect("sender");
+            let petra = MlsMember::new(&key(2), "petra").expect("petra");
+            sender.create_group().expect("group");
+            let welcome = sender.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+            let mut petra = petra;
+            petra.join_from_welcome(&welcome).expect("petra joins");
+            let (relay, url) = roomy_relay().await;
+            let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+            let log = crate::MemLog::default();
+            for seq in 1..=n {
+                log.push(molt_core::EventEnvelope { by: who.to_string(), ..walter_event(seq) });
+            }
+            let store = crate::MemStateStore::default();
+            store
+                .update(|st| {
+                    st.group = Some(molt_core::GroupCursor { log_seq: cursor.0, offered: cursor.1, ..Default::default() });
+                    st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                    true
+                })
+                .await;
+            let arrivals = Arrivals::default();
+            let (_wp, wake_p) = watch::channel(0u64);
+            let (hp, _hp) = watch::channel(GroupHealth::default());
+            let petra = spawn_group(
+                chan(),
+                MlsChannel::new(petra),
+                GroupNetConfig::fast("petra".into(), vec![who.into()]),
+                crate::MemLog::default(),
+                crate::MemStateStore::default(),
+                arrivals.clone(),
+                wake_p,
+                hp,
+            );
+            // petra subscribes before anything goes out
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let (wake, wake_rx) = watch::channel(0u64);
+            let (hw, _hw) = watch::channel(GroupHealth::default());
+            let sender = spawn_group(
+                chan(),
+                MlsChannel::new(sender),
+                GroupNetConfig::fast(who.into(), vec!["petra".into()])
+                    .with_resend(Duration::from_millis(50), Duration::from_secs(600)),
+                log.clone(),
+                store,
+                NullSink,
+                wake_rx,
+                hw,
+            );
+            TailPair {
+                who: who.to_string(),
+                sender,
+                petra,
+                arrivals,
+                log,
+                next: std::sync::atomic::AtomicU64::new(n + 1),
+                wake,
+                _relay: relay,
+            }
+        }
+
+        /// Record one more own envelope and wake the outbox.
+        fn record(&self) -> u64 {
+            let seq = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.log.push(molt_core::EventEnvelope { by: self.who.clone(), ..walter_event(seq) });
+            self.wake.send_modify(|w| *w += 1);
+            seq
+        }
+
+        async fn shutdown(self) {
+            self.sender.shutdown().await;
+            self.petra.shutdown().await;
+        }
+    }
+
+    /// (d) **A fresh frame does not wait for a re-offered tail.** A round
+    /// re-offers a 200-envelope tail; an envelope recorded mid-round goes
+    /// out before the rest of the tail - within one re-offer - and the tail
+    /// still completes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fresh_frame_goes_out_before_a_long_owed_tail() {
+        const N: u64 = 200;
+        __set_outbox_delay("frida", 20);
+        let pair = TailPair::new("frida", N, (N, N)).await;
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 30).await;
+        let before = pair.arrivals.seqs().len();
+        let fresh = pair.record();
+        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("frida", 0);
+        pair.arrivals.until("the tail never completed", 60, |s| (1..=N).all(|q| s.contains(&q))).await;
+        eprintln!("fresh_after_reoffers={} tail={N}", at - before);
+        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        pair.shutdown().await;
+    }
+
+    /// (d) **The tail still moves under a steady stream of fresh frames**
+    /// recorded faster than the outbox publishes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_tail_moves_under_a_steady_stream_of_fresh_frames() {
+        const N: u64 = 20;
+        __set_outbox_delay("stella", 2);
+        let pair = std::sync::Arc::new(TailPair::new("stella", N, (N, N)).await);
+        let stream = {
+            let pair = pair.clone();
+            tokio::spawn(async move {
+                loop {
+                    pair.record();
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+        };
+        pair.arrivals.until("the tail starved", 120, |s| (1..=N).all(|q| s.contains(&q))).await;
+        stream.abort();
+        let _ = stream.await;
+        assert!(pair.arrivals.seqs().iter().any(|s| *s > N), "no fresh frame went out beside the tail");
+        __set_outbox_delay("stella", 0);
+        let pair = std::sync::Arc::into_inner(pair).expect("the stream is gone");
+        pair.shutdown().await;
+    }
+
+    /// (d) **A gap want is bounded by what was offered, not by the rewound
+    /// cursor**: a seq above the cursor but offered before is resent; one
+    /// never offered stays the outbox's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_gap_want_above_the_rewound_cursor_is_served() {
+        __hold_outbox("gustav", true);
+        let pair = TailPair::new("gustav", 60, (10, 50)).await;
+        assert!(pair.sender.answer_gap("petra".into(), vec![30, 55], None));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while pair.arrivals.answers().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "no gap answer: {:?}", pair.arrivals.seqs());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let answer = pair.arrivals.answers().remove(0);
+        assert_eq!((answer.resent, answer.gone), (vec![30], Vec::<u64>::new()));
+        assert_eq!(pair.arrivals.seqs(), vec![30]);
+        __hold_outbox("gustav", false);
+        pair.shutdown().await;
+    }
+
+    /// (d) A first offer that can never go out does not keep a rewound
+    /// pass from re-offering the tail; the pass then holds at it, reported.
+    #[tokio::test]
+    async fn a_fresh_frame_refused_for_good_leaves_the_tail_walk_and_holds_after_it() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let mut walter = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "walter").expect("mls");
+        walter.create_group().expect("group");
+        let log = crate::MemLog::default();
+        for seq in 1..=3u64 {
+            log.push(walter_event(seq));
+        }
+        let mut big = walter_event(4);
+        big.body = molt_core::WorkspaceEvent::Chat(molt_core::ChatMessage::text(
+            molt_core::MessageId([4; 16]),
+            "walter",
+            "x".repeat(256 * 1024),
+            1_751_000_000,
+        ));
+        log.push(big);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.group = Some(molt_core::GroupCursor { log_seq: 0, offered: 3, ..Default::default() });
+                true
+            })
+            .await;
+        let channel =
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![relay.url().await.to_string()], [7u8; 32]);
+        let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
+        let (busy, _busy_rx) = watch::channel(false);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let (_wake_tx, mut wake) = watch::channel(0u64);
+        let mut held = HeldFrame::new();
+        let sink = SignalSink::default();
+        let outcome = publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &sink, &mut held, &busy, &mut wake, &mut stop).await;
+        assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
+        assert!(held.permanent, "the refusal is reported as permanent");
+        let cur = store.load().await.group.unwrap_or_default();
+        assert_eq!((cur.log_seq, cur.offered), (3, 3), "the tail went out, the refused first offer did not");
+        assert_eq!(sink.0.lock().expect("sink").iter().filter(|(_, r)| r.is_some()).count(), 1, "reported once");
+    }
+
+    /// (d) A pass that queued fresh envelopes on a wakeup and then held at a
+    /// re-offer leaves the wakeup marked: the queued ones are not left to
+    /// the stall clock.
+    #[tokio::test]
+    async fn a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let mut walter = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "walter").expect("mls");
+        walter.create_group().expect("group");
+        let log = crate::MemLog::default();
+        log.push(walter_event(1));
+        let mut big = walter_event(2);
+        big.body = molt_core::WorkspaceEvent::Chat(molt_core::ChatMessage::text(
+            molt_core::MessageId([2; 16]),
+            "walter",
+            "x".repeat(256 * 1024),
+            1_751_000_000,
+        ));
+        log.push(big);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.group = Some(molt_core::GroupCursor { log_seq: 0, offered: 2, ..Default::default() });
+                true
+            })
+            .await;
+        let channel =
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![relay.url().await.to_string()], [7u8; 32]);
+        let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
+        let (busy, _busy_rx) = watch::channel(false);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let (wake_tx, mut wake) = watch::channel(0u64);
+        let mls = MlsChannel::new(walter);
+        let mut held = HeldFrame::new();
+        let last = 2 + 2 * u64::try_from(FRESH_RUN_MAX).expect("small") + 4;
+        for seq in 3..=last {
+            log.push(walter_event(seq));
+        }
+        wake_tx.send_modify(|w| *w += 1);
+        let outcome = publish_pass(&channel, &mls, &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut stop).await;
+        assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
+        let cur = store.load().await.group.unwrap_or_default();
+        assert_eq!(cur.log_seq, 1, "the tail holds at the refused re-offer");
+        assert!(cur.offered < last, "some fresh ones are still queued: {cur:?}");
+        assert!(wake.has_changed().expect("open"), "the queued fresh envelopes lost their wakeup");
     }
 }

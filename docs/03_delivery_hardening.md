@@ -1,6 +1,6 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; open: (d), (e), (g) and the residuals of (f).**
+**Status: PLAN, not built; open: (e), (g), (h) and the residuals of (f).**
 Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -21,9 +21,17 @@ The large proposals point at the size cliff of (f) as a second cause.
 
 ## Items
 
-**(d) Fresh frames first.** In a pass, publish never-offered frames before
-re-offers, and bound gap answers by what was offered, not by the rewound
-cursor. 8-12 h.
+(d) fresh frames first is built (`delivery_guarantee.md` §18).
+
+**(h) The stall ladder resets on every floor move.** `observe_floor`
+returns the ladder to its first step (10 s) whenever the floor rises, so a
+returning seat that acks part of each round draws a round every ~10 s and
+spends the 12 rounds of the hour (`RESEND_ROUNDS_PER_HOUR`, shared with the
+file series) in about two minutes, each re-offering the whole remaining
+tail. The budget bounds re-publish volume (tail x 13 per hour per relay);
+raising it would raise that bound. Reset the ladder only when the floor
+passes the round's end, or land (e) so a round re-offers only what is
+missing. Small.
 
 **(g) A want that lands while a gap turn is out.** It joins the lowest
 seqs behind the turn's remainder, is not reserved, and can meet a spent

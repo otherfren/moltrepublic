@@ -1495,3 +1495,92 @@ relay's learned cap, the partial frames, and a warning on a proposal
 larger than a known cap (`relay_pool.md` §5.3). Nothing re-offers such a
 frame on another path; a pool that holds only small-cap relays for some
 seat stays the operator's call.
+
+## 18. Fresh frames first (v0.1.6)
+
+Field 2026-11-29 (counts only): a seat's acked floor stood ~18 h while its
+cursor grew ~2,400 positions, 80 re-offer rounds. Each round rewound the
+cursor to the floor and walked the whole tail in log order; a frame
+recorded meanwhile went out after it - a whole walk late, and with the
+stall clock's deadline already due, the `select!` could start the next
+round first (measured: 370 re-offers before one fresh frame).
+
+**Rule.** The cursor pair already holds two cursors: `offered`, which a
+rewind never lowers, is the fresh cursor, and `log_seq` is the re-offer
+cursor. A pass whose `log_seq` equals `offered` is unchanged (log order).
+A rewound pass (`publish_pass`, `group_runtime.rs:1707`) walks the
+re-offers `(log_seq, offered]` in log order, and before each own re-offer
+publishes up to `FRESH_RUN_MAX` (32, `:1765`) own envelopes above
+`offered` (`Fresh::run`), reading what the log gained whenever the wakeup
+moved; each raises `offered` (saved every 32 and at the end of a run). So
+a fresh frame waits for at most the one re-offer in flight, and any stream
+of fresh frames leaves the tail at least one re-offer per 33 publishes.
+When the tail is through, `log_seq` jumps to the fresh mark and the rest
+goes in log order. A fresh publish that fails is not reported in the run:
+the run stops for this pass, the tail is still walked, and the envelope is
+published again after it, where the hold and its report happen as before
+(a frame refused for good does not keep the tail from going out). No wire
+change, no new field; the trickle's busy flag is up only while fresh
+frames go out. A pass that consumed a wakeup and then holds marks it
+again, so what it queued is not left to the stall clock. The close (§12)
+stops first offers at a refused reservation as it does at a held frame:
+a later first offer must not raise `offered` over it, now that `offered`
+bounds the gap answers.
+
+**Gap answers are bounded by `offered`** (`gap_loop`, `:871`, was
+`log_seq`): a named seq above the rewound cursor but offered before was
+neither served nor answered (`servable = s <= cursor`, `:910`) until the
+walk reached it, and a listing stopped at the cursor (`:875`). A seq above
+`offered` stays the outbox's.
+
+**Design answers.**
+
+1. *Receivers.* A fresh frame above a hole is what a lagging receiver
+   already sees between rounds (every frame recorded after the tail was
+   missed): order-free kinds apply at once, chat and stances wait for the
+   hole (`delivery.rs:811`) and the re-offers behind it fill it in the
+   same pass, buffered frames apply bottom-up as the frontier rises. If
+   the rest of the walk takes longer than the 60 s order bound
+   (`GAP_FALLBACK_SECS`), such a chat is released before older ones - the
+   same as between rounds today, so not new. A receiver that has the tail
+   applies the fresh frame at once (its `prev_seq` is accepted). Gap asks
+   the hole may draw are answered from the walk's range now (3.); the
+   keystone below counted 0..4 asks with and without this rule. v0.1.3..v0.1.5 (`git show <tag>:crates/molt-engine/src/net/delivery.rs`)
+   all buffer frames above a hole or above `frontier + 1024`
+   (`HOLD_BYTES_MAX`, 64 MiB) and apply them as the frontier rises; the
+   pre-v0.1.4 cap holds a fresh frame far above the frontier until the
+   walk moves it, which happens in the same pass. Their round detection
+   (§10 (c): a second arrival above the frontier, then the lowest
+   re-offered seq) sees fresh frames as first arrivals and the re-offers
+   still ascending from the floor. The keepalive's spacing is a property
+   of the log, not of the publish order. Not worse for any of them.
+2. *One pass, two existing cursors.* A second persisted cursor would
+   duplicate `offered`. `published_through` stays the re-offer walk's;
+   the held-frame retry, the per-relay breaker and the size refusal sit in
+   `publish_with_backoff`, shared by both through `publish_one`; the
+   reservation hold (§16) is the same `held.failed(false)`. The group
+   runtime has no `resend_epoch`: every publish is a fresh encryption.
+   MLS generations follow publish order, not seq order; a re-offer has
+   always taken a generation far above that of later seqs, and the
+   receivers' tolerance (5,000 back, 100,000 forward) is per generation.
+   Nothing reads generation order as seq order.
+3. *Gap bound:* `log_seq.max(offered)` for the named seqs and the listing.
+4. *Fairness:* fresh first, at most 32 per re-offer; the tail is never
+   starved and a fresh frame waits for at most one re-offer.
+
+**Measured** (local relay, 50 ms per publish, a 120-chat tail re-offered
+to a seat that missed it, a chat recorded mid-walk): it reached the
+healthy third seat after 2.7-6.5 s before this rule (59-131 publishes),
+0.11-0.17 s after (12-13 publishes, most of them in flight before it was
+recorded); the lagging seat ends complete, gap asks 0..4 both ways.
+
+**Residuals.** The re-offer still walks the whole tail (item (e) of
+`docs/03_delivery_hardening.md`); a chat released at the order bound
+during a walk longer than 60 s applies out of order, as between rounds.
+
+Pins: `group_runtime::tests::{a_fresh_frame_goes_out_before_a_long_owed_tail,
+the_tail_moves_under_a_steady_stream_of_fresh_frames,
+a_gap_want_above_the_rewound_cursor_is_served,
+a_fresh_frame_refused_for_good_leaves_the_tail_walk_and_holds_after_it,
+a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued}`,
+the keystone `crates/molt-engine/tests/nostr_fresh_first.rs`.
