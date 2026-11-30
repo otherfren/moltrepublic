@@ -2,7 +2,7 @@
 #![allow(missing_docs)]
 
 //! **Gap 17: two seats restored at once**
-//! (`docs/01_rejoin_v016.md`; `docs_archive/rejoin/rejoin_completion_plan.md`
+//! (`docs/02_rejoin_v017.md`; `docs_archive/rejoin/rejoin_completion_plan.md`
 //! §B gap 17). A 3-of-5 republic over a local relay loses two seats; both
 //! are restored by link at the same time while a threshold remains. Level:
 //! every node at one head, both restored devices read and are read in the
@@ -440,7 +440,7 @@ async fn displaced(split: Split) {
     ben.__lock_timing(1, 0);
     ana.__hold_restore_seals(false);
     // the group key is not cut off: ben re-keys after merging ana's re-key
-    // (two re-keys at one epoch: docs/01_rejoin_v016.md, gap 17)
+    // (two re-keys at one epoch: docs/02_rejoin_v017.md, gap 17)
     opened(&cai, "cai restored").await;
     let epoch = status(ana).await.mls_epoch;
     common::eventually("ben at ana's epoch", STEP_SECS, || async { status(ben).await.mls_epoch >= epoch }).await;
@@ -480,7 +480,7 @@ async fn a_displaced_restore_reseals_and_levels_without_hold_window_or_flag_chec
 /// is heard; a survivor that merged the re-key ahead of the block, and
 /// the other seat's new device, keep the seat `restore_unfinished`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "gap 17: returned card held, stale restore_unfinished (docs/01_rejoin_v016.md)"]
+#[ignore = "gap 17: returned card held, stale restore_unfinished (docs/02_rejoin_v017.md)"]
 async fn a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_flag() {
     displaced(Split { production: true, flags: true }).await;
 }

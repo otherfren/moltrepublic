@@ -1,6 +1,6 @@
 # Finishing the rejoin
 
-**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below, C.2 and C.7 (option C only) in v0.1.6; every open item, with its gap id, moved to `docs/01_rejoin_v016.md`. Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
+**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below, C.2 and C.7 (option C only) in v0.1.6; every open item, with its gap id, moved to `docs_archive/rejoin/rejoin_v016.md` (itself PARTLY EXECUTED in v0.1.6; open now: `docs/02_rejoin_v017.md`). Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
 
 **Status before archiving: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
 decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the chain route
@@ -350,7 +350,7 @@ whatever leaf the seat holds, found by credential
 (`crates/molt-net/src/mls.rs`, `restore_member`), pinned by
 `a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf`. No wire
 change, so mixed versions behave alike. Residuals:
-`docs/01_rejoin_v016.md`.
+`docs/02_rejoin_v017.md`.
 
 **C.10 A displaced restore is proposed again (Q11 and Q12, decided
 2026-11-28).** The re-key into the group keeps running before the

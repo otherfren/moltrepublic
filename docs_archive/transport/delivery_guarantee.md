@@ -1,4 +1,4 @@
-# Konzept: Zustellgarantie für Mesh-Nachrichten (at-least-once, Ende-zu-Ende)
+# Concept: Delivery guarantee for mesh messages (at-least-once, end to end)
 
 > **Scope note (2026-07-30, etappe N-demo):** the SMP transport was removed in
 > the Nostr transport replacement (`docs_archive/transport/nostr_transport_marmot.md`).
@@ -13,557 +13,555 @@
 > Stage-B/rotate rebuild machinery and the server-queue mechanics behind the
 > V1/V2-rotation/V8 loss paths in §2, replaced by the relay equivalents in N5.
 
-Status: **GEBAUT + REVIEWED 2026-07-28, E1–E7 auf master** (E7: zwei
-unabhängige adversariale Review-Läufe, 7 Findings gefixt — §8). Umsetzungs-Verfeinerungen gegenüber
-dem Erstentwurf sind inline markiert („BUILT, verfeinert"); die wichtigsten:
-ACK-Konsumption im Supervisor statt per Command (§4.3), Dup-getriggerte
-Re-ACKs statt Keepalive-Huckepack (§4.3), und der Live-Ratchet-Persist
-(MLS_PERSIST_SECS=10) hängt an `record()` UND am Presence-Tick — der Tick
-allein ist ein 30-s-Beat, ein Hard-Kill dazwischen hätte den Ratchet um einen
-ganzen Burst regressiert. E2E-Keystones:
-`crates/molt-engine/tests/delivery_guarantee.rs` (Clean-Close- und
-Hard-Kill-Variante, beide als echte Pins verifiziert: rot ohne
-Rewind/Persist, grün mit).
+Status: **BUILT + REVIEWED 2026-07-28, E1–E7 on master** (E7: two
+independent adversarial review runs, 7 findings fixed — §8). Implementation refinements over
+the first draft are marked inline ("BUILT, refined"); the main ones:
+ACK consumption in the supervisor instead of per command (§4.3), dup-triggered
+re-ACKs instead of a keepalive piggyback (§4.3), and the live-ratchet persist
+(MLS_PERSIST_SECS=10) hangs off `record()` AND the presence tick — the tick
+alone is a 30 s beat, a hard kill in between would have regressed the ratchet by a
+whole burst. E2E keystones:
+`crates/molt-engine/tests/delivery_guarantee.rs` (clean-close and
+hard-kill variants, both verified as real pins: red without
+rewind/persist, green with).
 
-Ursprünglich: BESCHLOSSEN 2026-07-28 (User-Auftrag im 3-Node-Livetest, Nodes
-`classic`/`dark`/`brutal`): *„Ich will eine Garantie, dass alle Nachrichten an
-alle verschickt werden — Chatnachrichten sollen gequeued werden und dann an den
-jeweiligen Client geschickt, sobald er wieder erreichbar ist. Das gilt für alle
-Arten von Nachrichten, auch Vote-Proposals, Votes etc. — generell immer für
-alle Nachrichten."* Ausführungsreif, test-first. Vorher lesen:
+Originally: DECIDED 2026-07-28 (user request in the 3-node live test, nodes
+`classic`/`dark`/`brutal`): *"I want a guarantee that all messages are sent to
+everyone - chat messages should be queued and then sent to the
+respective client as soon as it is reachable again. This applies to all
+kinds of messages, including vote proposals, votes etc. - in general always for
+all messages."* Execution-ready, test-first. Read first:
 `docs_archive/transport/mesh/stage_b.md`, `docs_archive/transport/mesh/mesh_selfheal.md`,
-`docs_archive/transport/mesh/mesh_rotation_trackc.md`, `docs_archive/chain/log_compaction.md` und den
-Transport-Abschnitt in `CLAUDE.md` — dieses Konzept baut direkt auf deren
-Maschinerie und ändert **nichts** an Ritual, Chain oder Roster.
+`docs_archive/transport/mesh/mesh_rotation_trackc.md`, `docs_archive/chain/log_compaction.md` and the
+transport section in `CLAUDE.md` - this concept builds directly on their
+machinery and changes **nothing** about the ritual, chain or roster.
 
-## 0. Auftrag, Produktentscheidung, Abgrenzung
+## 0. Mandate, product decision, scope
 
-**Garantie (neu):** Jedes Wire-Event, das ein Mitglied authored (Chat,
-Reaktionen, Deletes, ChatRead, FileRemoved, Proposed/Approved/Declined,
-Committed, Checkpoint-Gossip — alles in `crosses_wire`,
-`molt-engine/src/net.rs:495`), erreicht **jeden aktuellen Sitz** der Republik
-mindestens einmal (at-least-once, Empfänger dedupliziert), solange der
-Empfänger innerhalb des **Garantie-Horizonts** zurückkehrt. Der Horizont ist
-die bestehende WP4a-Peer-Karenz (2 × Retention-Window, Default 14 Tage,
-`peers_holding_the_log` in `compaction.rs`) — dieselbe Grenze, die schon
-heute bestimmt, wie lange ein abwesender Peer den Log hält. Seit 2026-10-11
-(Audit #32, `log_compaction.md` F4b) gilt sie auch für einen Peer, der in
-Kontakt ist, aber nicht ackt: bewegt sich sein acked floor 2 × Retention-Window
-lang nicht, hält er den Log nicht mehr, und die Garantie endet für den Teil
-unter dem Floor. Jenseits davon gilt weiterhin die ehrliche Lücke (bounded
-storage schlägt unbounded Queue).
+**Guarantee (new):** Every wire event a member authors (chat,
+reactions, deletes, ChatRead, FileRemoved, Proposed/Approved/Declined,
+Committed, checkpoint gossip - everything in `crosses_wire`,
+`molt-engine/src/net.rs:495`) reaches **every current seat** of the republic
+at least once (at-least-once, receiver deduplicates), as long as the
+receiver returns within the **guarantee horizon**. The horizon is
+the existing WP4a peer grace (2 × retention window, default 14 days,
+`peers_holding_the_log` in `compaction.rs`) - the same limit that already
+determines how long an absent peer holds the log. Since 2026-10-11
+(audit #32, `log_compaction.md` F4b) it also applies to a peer that is in
+contact but does not ack: if its acked floor does not move for 2 × retention window,
+it no longer holds the log, and the guarantee ends for the part
+below the floor. Beyond that the honest gap still applies (bounded
+storage beats unbounded queue).
 
-**Was das NICHT umkehrt:** `chat_bus.md` Q4 („kein History-Backfill") bleibt
-für **Total-Verlust-Rejoiner** (Recovery-Ritual, neues Gerät) bestehen: die
-Garantie ist *Sender-seitig* — jeder Sender liefert seine **eigenen**
-unbestätigten Events nach. Niemand rekonstruiert fremde Historie, nichts wird
-über Dritte relayed, ACKs landen nie im Log. Ein Recovery-Rejoiner bekommt wie
-bisher Chain, aber keine fremde Chat-Historie; was Peers ihm aber noch
-**schulden** (deren unbestätigte eigene Events innerhalb des Horizonts),
-bekommt er nach dem Re-Key nachgeliefert, soweit die neuen Epochen-Schlüssel
-das Entschlüsseln erlauben (Resends werden ohnehin frisch verschlüsselt, §4.5).
+**What this does NOT reverse:** `chat_bus.md` Q4 ("no history backfill") still holds
+for **total-loss rejoiners** (recovery ritual, new device): the
+guarantee is *sender-side* - every sender re-delivers its **own**
+unconfirmed events. Nobody reconstructs foreign history, nothing is relayed
+via third parties, ACKs never land in the log. A recovery rejoiner gets chain as
+before, but no foreign chat history; what peers still **owe** it, however
+(their unconfirmed own events within the horizon),
+it receives after the re-key, as far as the new epoch keys
+allow decryption (resends are freshly encrypted anyway, §4.5).
 
-## 1. Ist-Zustand: was schon trägt, mit Ankern
+## 1. Current state: what already holds, with anchors
 
-- **Die Outbox ist bereits eine persistente Per-Peer-Queue.** Der
-  verschlüsselte Workspace-Log IST das Sendejournal (`StorageLog`,
-  `molt-engine/src/net.rs:441-457`); pro Peer läuft ein `outbox_task`
-  (`molt-net/src/supervisor.rs:658-713`), der ab persistiertem Cursor
-  (`TransportState.outbound`, `molt-core/src/lib.rs:1466`) liest und **eigene**
-  Events (`env.by == me`, supervisor.rs:694) sendet. Transportfehler werden
-  endlos mit Jitter-Backoff retried (`send_one`, supervisor.rs:786-820) —
-  auf dieser Ebene geht nichts verloren.
-- **SMP-Queues sind serverseitig store-and-forward**: ein Peer, der offline
-  ist, dessen Queue aber lebt, bekommt alles beim Resubscribe (Stage B).
-- **Der Cursor rückt bei Server-Accept vor** (`advance_outbound`,
-  supervisor.rs:704, 837-852) — „der Server hat's" ist NICHT „der Peer hat's".
-  Das ist die Wurzel der strukturellen Verluste (§2 V2/V3).
-- **Empfangsseitig gibt es auf dem MLS-Pfad keine per-Sender-Buchführung**:
-  `env.seq` des Senders wird nie gelesen, `TransportState.inbound` nie
-  fortgeschrieben (supervisor.rs:1222-1232, der `continue` bei :1303);
-  Ordnung ist „MLS's job". Dedup existiert nur pro Event-Art (Chat per
-  `MessageId`, net.rs:1007-1029; MeshAnnounce per Nonce, net.rs:1190-1201) —
-  Reaktionen/Votes verlassen sich auf idempotente Applier.
-- **MLS-Fenster sind unkonfigurierte OpenMLS-Defaults**: `out_of_order_tolerance
+- **The outbox is already a persistent per-peer queue.** The
+  encrypted workspace log IS the send journal (`StorageLog`,
+  `molt-engine/src/net.rs:441-457`); per peer an `outbox_task` runs
+  (`molt-net/src/supervisor.rs:658-713`) that reads from the persisted cursor
+  (`TransportState.outbound`, `molt-core/src/lib.rs:1466`) and sends **own**
+  events (`env.by == me`, supervisor.rs:694). Transport errors are
+  retried endlessly with jitter backoff (`send_one`, supervisor.rs:786-820) -
+  nothing is lost at this level.
+- **SMP queues are store-and-forward on the server side**: a peer that is offline
+  but whose queue lives gets everything on resubscribe (Stage B).
+- **The cursor advances on server accept** (`advance_outbound`,
+  supervisor.rs:704, 837-852) - "the server has it" is NOT "the peer has it".
+  This is the root of the structural losses (§2 V2/V3).
+- **On the receiving side there is no per-sender bookkeeping on the MLS path**:
+  the sender's `env.seq` is never read, `TransportState.inbound` is never
+  advanced (supervisor.rs:1222-1232, the `continue` at :1303);
+  ordering is "MLS's job". Dedup exists only per event kind (chat by
+  `MessageId`, net.rs:1007-1029; MeshAnnounce by nonce, net.rs:1190-1201) -
+  reactions/votes rely on idempotent appliers.
+- **MLS windows are unconfigured OpenMLS defaults**: `out_of_order_tolerance
   = 5`, `maximum_forward_distance = 1000`, `max_past_epochs = 0`
-  (`molt-net/src/mls.rs:179-191`, :306; openmls 0.8.1 Defaults).
-- **Ciphertext-Cache**: ein MLS-Ciphertext pro Log-Seq, geteilt über alle
-  Peers, nie evicted, Lebensdauer = eine Supervisor-Inkarnation
-  (supervisor.rs:57, 97-116; `MlsChannel::from_shared` beginnt leer).
-- **msg_id ist auf `(me, peer, log_seq)` gekeyt** (supervisor.rs:745) — ein
-  Resend trägt dieselbe id wie das Original.
-- **Teardown = Abort**: `teardown_net` droppt das `JoinSet` (supervisor.rs:598),
-  Cursor-Fortschritt des laufenden Batches geht verloren → nächste Inkarnation
-  resendet ab Cursor (Dups, kein Verlust — der Empfänger-Dedup muss das aber
-  wirklich tragen, §2 V4).
+  (`molt-net/src/mls.rs:179-191`, :306; openmls 0.8.1 defaults).
+- **Ciphertext cache**: one MLS ciphertext per log seq, shared across all
+  peers, never evicted, lifetime = one supervisor incarnation
+  (supervisor.rs:57, 97-116; `MlsChannel::from_shared` starts empty).
+- **msg_id is keyed on `(me, peer, log_seq)`** (supervisor.rs:745) - a
+  resend carries the same id as the original.
+- **Teardown = abort**: `teardown_net` drops the `JoinSet` (supervisor.rs:598),
+  cursor progress of the running batch is lost → the next incarnation
+  resends from the cursor (dups, no loss - the receiver dedup must really
+  carry that, though, §2 V4).
 
-## 2. Verlustpfade (alle verifiziert, mit Ankern)
+## 2. Loss paths (all verified, with anchors)
 
-- **V1 — Cooldown-Burn beim Rotate-Broadcast** *(der Live-Log vom 2026-07-27)*:
-  `spawn_mesh_extension` stempelt den 60-s-Cooldown (`mesh_extension_at.insert`,
-  net.rs:1572) BEVOR `send_targets` prüft, ob der Announce überhaupt eine Queue
-  für uns trägt (net.rs:1578). Ein Stage-3-Rotate-Announce wird an ALLE
-  gebroadcastet (net.rs:1182-1216), trägt aber nur Queues für den einen
-  Ziel-Peer. Folge: brutals Announce-für-dark verbrennt bei classic den Slot
-  („carries no usable queue"), brutals Announce-für-classic 300 ms später wird
-  „inside the cooldown" verworfen, classic adoptiert nie, brutals Rotate läuft
-  in den 20-s-Timeout, die Leg bleibt pro Zyklus ≥ 60 s länger taub — und in
-  diesem Fenster füttert classic brutals tote Queue.
-- **V2 — Accepted ≠ Delivered + Rotation verwaist Queues**: Eine Queue, die
-  serverseitig lebt, deren Subscriber aber taub ist, frisst SENDs (Cursor
-  rückt vor). Rotiert der Peer danach auf frische Queues, wird die alte Leg
-  nur aus dem Mesh-Vec entfernt (net.rs:1719-1721), ihr Inhalt ist weg — der
-  Sender hält alles für zugestellt. (Die alten Queues werden außerdem nie
-  serverseitig gelöscht — Leak, V8.)
-- **V3 — Empfänger-Discard wird geackt**: Jeder MLS-Decrypt-Fehler (Replay,
-  > 5 hinter dem Ratchet, > 1000 voraus, falsche/ältere Epoche wegen
-  `max_past_epochs = 0`) wird klassifiziert als `Discard` → `warn` +
-  Prozess-Zähler → **`ack_all`** (supervisor.rs:1293-1301, 941-944). Für den
-  Transport ist die Nachricht damit zugestellt; sie ist endgültig weg.
-  Konkret verlustträchtig: App-Nachricht der Epoche N trifft ein, nachdem der
-  Commit auf N+1 (über eine andere Leg) schon gemerged ist.
-- **V4 — msg_id-Dedup verschluckt Resends**: Resend nach Rebuild = frische
-  Verschlüsselung, aber DIESELBE msg_id (seq-gekeyt). Steht die id noch im
-  256er-`completed`-Ring des Reassemblers (`chunk.rs:165-167, 38`), wird der
-  Resend **ungelesen weggeackt** — auch wenn der Erst-Decrypt fehlschlug (V3).
-  Resend-Heilung und V3 blockieren sich also gegenseitig.
-- **V5 — Forward-Fenster bricht die Leg dauerhaft**: > 1000 eigene Nachrichten
-  während eine Leg taub ist (der Sender-Ratchet läuft ja weiter, ein Advance
-  pro Log-Seq) → nach der Heilung liegt der Sprung über
-  `maximum_forward_distance` → jeder weitere Frame wird discarded (und per V3
-  geackt) → die Leg konvergiert nie wieder.
-- **V6 — Pruning-Horizont schreibt still ab**: Fällt ein Peer aus der
-  2×-Karenz, ignoriert `compact_once` seinen Cursor (`molt-storage/src/
-  lib.rs:2381-2391`), Segmente droppen, `read_log_from` überspringt den
-  Bereich **stumm** (lib.rs:1383-1423), der Cursor springt auf den ersten
-  überlebenden Seq. Bereits dokumentiert-akzeptiert (log_compaction.md:471) —
-  wird zum expliziten Garantie-Horizont (§0), aber das Gate muss künftig auf
-  dem ACK-Stand stehen, nicht auf dem Sende-Cursor (§4.9).
-- **V7 — Lokale Skips advancen trotzdem**: schlägt Encrypt/Chunk/Wrap lokal
-  fehl, wird der Seq übersprungen, der Log-Cursor rückt am Batch-Ende trotzdem
-  vor (supervisor.rs:689-704) — für diesen Peer dauerhaft weg. Pathologisch
-  (kaputter Ratchet), aber die Resend-Schleife (§4.4) heilt ihn jetzt gratis:
-  unbestätigt bleibt unbestätigt, der nächste Durchlauf versucht es erneut.
-- **V8 — Queue-Leak bei Rotation/Extension**: ersetzte Legs hinterlassen ihre
-  N Queues auf dem Server bis zum Idle-Expiry; `delete_queue` wird nur auf
-  Fehlerpfaden frisch geminteter Queues gerufen (net.rs:1610-1618, 1816-1827,
-  1898). Kein Nachrichtenverlust (die ACK-Mechanik deckt den Inhalt), aber
-  Hygiene + Server-Müll.
+- **V1 - Cooldown burn on the rotate broadcast** *(the live log of 2026-07-27)*:
+  `spawn_mesh_extension` stamps the 60 s cooldown (`mesh_extension_at.insert`,
+  net.rs:1572) BEFORE `send_targets` checks whether the announce carries a queue
+  for us at all (net.rs:1578). A stage-3 rotate announce is broadcast to ALL
+  (net.rs:1182-1216) but carries queues only for the one
+  target peer. Consequence: brutal's announce-for-dark burns the slot at classic
+  ("carries no usable queue"), brutal's announce-for-classic 300 ms later is
+  discarded as "inside the cooldown", classic never adopts, brutal's rotate runs
+  into the 20 s timeout, the leg stays deaf for ≥ 60 s longer per cycle - and in
+  that window classic feeds brutal's dead queue.
+- **V2 - Accepted ≠ delivered + rotation orphans queues**: A queue that lives
+  on the server but whose subscriber is deaf swallows SENDs (cursor
+  advances). If the peer then rotates to fresh queues, the old leg is
+  only removed from the mesh vec (net.rs:1719-1721), its content is gone - the
+  sender considers everything delivered. (The old queues are also never
+  deleted server-side - leak, V8.)
+- **V3 - Receiver discard is acked**: Every MLS decrypt error (replay,
+  > 5 behind the ratchet, > 1000 ahead, wrong/older epoch due to
+  `max_past_epochs = 0`) is classified as `Discard` → `warn` +
+  process counter → **`ack_all`** (supervisor.rs:1293-1301, 941-944). For the
+  transport the message is thereby delivered; it is gone for good.
+  Concretely lossy: an app message of epoch N arrives after the
+  commit to N+1 (via another leg) has already been merged.
+- **V4 - msg_id dedup swallows resends**: A resend after a rebuild is a fresh
+  encryption, but the SAME msg_id (seq-keyed). If the id is still in the
+  reassembler's 256-entry `completed` ring (`chunk.rs:165-167, 38`), the resend is
+  **acked away unread** - even if the first decrypt failed (V3).
+  Resend healing and V3 thus block each other.
+- **V5 - Forward window breaks the leg permanently**: > 1000 own messages
+  while a leg is deaf (the sender ratchet keeps running, one advance
+  per log seq) → after healing the jump is beyond
+  `maximum_forward_distance` → every further frame is discarded (and acked via
+  V3) → the leg never converges again.
+- **V6 - Pruning horizon writes off silently**: If a peer falls out of the
+  2× grace, `compact_once` ignores its cursor (`molt-storage/src/
+  lib.rs:2381-2391`), segments drop, `read_log_from` skips the
+  range **silently** (lib.rs:1383-1423), the cursor jumps to the first
+  surviving seq. Already documented-accepted (log_compaction.md:471) -
+  becomes the explicit guarantee horizon (§0), but the gate must from now on
+  sit on the ACK state, not on the send cursor (§4.9).
+- **V7 - Local skips advance anyway**: if encrypt/chunk/wrap fails locally,
+  the seq is skipped, the log cursor still advances at the batch end
+  (supervisor.rs:689-704) - gone for good for this peer. Pathological
+  (broken ratchet), but the resend loop (§4.4) now heals it for free:
+  unconfirmed stays unconfirmed, the next pass retries.
+- **V8 - Queue leak on rotation/extension**: replaced legs leave their
+  N queues on the server until idle expiry; `delete_queue` is only called
+  on error paths of freshly minted queues (net.rs:1610-1618, 1816-1827,
+  1898). No message loss (the ACK mechanics cover the content), but
+  hygiene + server garbage.
 
-## 3. Zielinvarianten (testbar, nummeriert)
+## 3. Target invariants (testable, numbered)
 
-- **G1 (at-least-once):** Jedes eigene Wire-Event erreicht jeden aktuellen
-  Sitz, der innerhalb des Horizonts wieder erreichbar wird — über Taubheit,
-  Rotation, Reopen, Hard-Kill des Senders, Epochen-Wechsel hinweg.
-- **G2 (exactly-once-Wirkung):** Resends/Fan-out-Kopien verändern den
-  Workspace-Zustand nie doppelt: Envelope-Dedup per `(Sender, env.seq)` im
-  Empfangsfenster, zusätzlich zu den bestehenden Art-Dedups.
-- **G3 (zugestellt = Engine hat akzeptiert):** Der ACK-Stand eines Peers
-  bewegt sich nur, wenn dessen **Engine** das Envelope nach Generation- und
-  Roster-Gate angenommen hat — nie durch Server-Accept, nie durch
-  Transport-Ack, nie durch einen Discard.
-- **G4 (kein stiller Verlust):** Jeder Pfad, der eine Nachricht endgültig
-  aufgibt (Horizont, Attempt-Cap, Roster-Rauswurf), tut das **laut** (WARN +
-  Session-Notice), nie durch stilles Cursor-Vorrücken.
-- **G5 (Additivität):** Alt-Knoten bleiben funktionsfähig: neue
-  `TransportState`-Felder serde-additiv, der ACK-Frame ist ein neuer
-  Control-Tag, den Alt-Knoten als Discard warnen-und-droppen; kein
-  Datenpfad-Wire-Format ändert sich. Die Garantie greift erst, wenn beide
-  Seiten das Update haben — vorher exakt heutiges Verhalten.
-- **G7 (in-order, nachgerüstet 2026-07-28 aus der Live-Evaluation):** Die
-  Events EINES Senders werden bei jedem Empfänger in Sende-Reihenfolge
-  sichtbar — ein nachgelieferter Vorgänger erscheint nie NACH seinem
-  Nachfolger. Reihenfolge über Sender hinweg bleibt wie bisher unversprochen.
-- **G6 (bounded):** Alle neuen Zustände sind beschränkt: Empfangsfenster W
-  Bits/Peer, Resend-Backoff gedeckelt, Cache-Eviction unter dem Min-ACK,
-  Horizont = Karenz. Keine unbounded Queues, keine unbounded Maps.
+- **G1 (at-least-once):** Every own wire event reaches every current
+  seat that becomes reachable again within the horizon - across deafness,
+  rotation, reopen, hard kill of the sender, epoch changes.
+- **G2 (exactly-once effect):** Resends/fan-out copies never change the
+  workspace state twice: envelope dedup by `(sender, env.seq)` in the
+  receive window, in addition to the existing per-kind dedups.
+- **G3 (delivered = engine accepted):** A peer's ACK state
+  moves only when its **engine** has accepted the envelope after the generation and
+  roster gate - never by server accept, never by
+  transport ack, never by a discard.
+- **G4 (no silent loss):** Every path that finally gives up on a message
+  (horizon, attempt cap, roster removal) does so **loudly** (WARN +
+  session notice), never by silently advancing the cursor.
+- **G5 (additivity):** Old nodes stay functional: new
+  `TransportState` fields serde-additive, the ACK frame is a new
+  control tag that old nodes warn-and-drop as a discard; no
+  data-path wire format changes. The guarantee only takes effect once both
+  sides have the update - before that exactly today's behavior.
+- **G7 (in-order, retrofitted 2026-07-28 from the live evaluation):** The
+  events of ONE sender become visible at every receiver in send order
+  - a re-delivered predecessor never appears AFTER its successor. Order across senders
+  stays unpromised as before.
+- **G6 (bounded):** All new state is bounded: receive window W
+  bits/peer, resend backoff capped, cache eviction below the min ACK,
+  horizon = grace. No unbounded queues, no unbounded maps.
 
 ## 4. Design
 
-### 4.1 Überblick
+### 4.1 Overview
 
-Drei Cursor-Ebenen pro Richtung einer Leg:
+Three cursor levels per direction of a leg:
 
 ```
-Sender:    log ──► sent-Cursor (heute: outbound.log_seq, Server-Accept)
-                └► acked-Floor (NEU: alles ≤ floor ist Engine-bestätigt)
-Empfänger: accepted-Window pro Sender (NEU: high + W-Bitmap über Log-Seqs)
-                └── dient ZUGLEICH als Envelope-Dedup (G2) und ACK-Quelle
+Sender:    log ──► sent cursor (today: outbound.log_seq, server accept)
+                └► acked floor (NEW: everything ≤ floor is engine-confirmed)
+Receiver:  accepted window per sender (NEW: high + W bitmap over log seqs)
+                └── serves BOTH as envelope dedup (G2) and ACK source
 ```
 
-Der Empfänger meldet sein Fenster periodisch als MLS-Control-Frame zurück
-(§4.3). Der Sender rechnet daraus seinen `acked`-Stand, rewindet bei jeder
-Leg-Neuetablierung auf den Floor und resendet unbestätigte eigene Seqs mit
-**frischer Verschlüsselung und frischer msg_id** (§4.4/4.5). Discards bleiben
-unbestätigt und werden dadurch geheilt statt beerdigt.
+The receiver periodically reports its window back as an MLS control frame
+(§4.3). From it the sender computes its `acked` state, rewinds to the floor on every
+leg re-establishment and resends unconfirmed own seqs with
+**fresh encryption and fresh msg_id** (§4.4/4.5). Discards stay
+unconfirmed and are thereby healed instead of buried.
 
-### 4.2 Accept-Punkt & Empfangsfenster (Empfänger)
+### 4.2 Accept point & receive window (receiver)
 
-**Accept-Punkt** ist `cmd_net_delivered` NACH dem Generation-Gate
-(net.rs:969-972) und dem Roster-/Impersonations-Gate (net.rs:973-984), VOR dem
-Art-spezifischen Arm: dort gilt „die Engine hat das Envelope authentifiziert
-angenommen" — auch für Arten, die der Arm danach bewusst ignoriert
-(Fall-through net.rs:1239) oder art-dedupliziert: Ignorieren ist Semantik,
-nicht Transportverlust. Ein Generation-Drop (alte Mesh-Inkarnation) markiert
-NICHT — das Envelope kommt per Resend wieder. Ein Roster-Drop markiert NICHT
-(der Sender läuft in den Attempt-Cap, G4 — ein entfernte Sitz ist kein
-Zustellziel mehr, §4.4).
+The **accept point** is `cmd_net_delivered` AFTER the generation gate
+(net.rs:969-972) and the roster/impersonation gate (net.rs:973-984), BEFORE the
+kind-specific arm: there "the engine accepted the envelope authenticated"
+holds - also for kinds the arm then deliberately ignores
+(fall-through net.rs:1239) or kind-dedups: ignoring is semantics,
+not transport loss. A generation drop (old mesh incarnation) does
+NOT mark - the envelope comes back via resend. A roster drop does NOT mark
+(the sender runs into the attempt cap, G4 - a removed seat is no longer a
+delivery target, §4.4).
 
-**Fensterzustand** pro Sender S (im Engine-State, persistiert §4.7):
+**Window state** per sender S (in the engine state, persisted §4.7):
 
 ```rust
-/// molt-core: additiv in TransportState
+/// molt-core: additive in TransportState
 pub struct AcceptedWindow {
-    pub high: u64,          // höchster akzeptierter env.seq von S
-    pub bits: Vec<u64>,     // W=1024 Bits: seq high-1 … high-W (1 = akzeptiert)
+    pub high: u64,          // highest accepted env.seq from S
+    pub bits: Vec<u64>,     // W=1024 bits: seq high-1 … high-W (1 = accepted)
 }
 ```
 
-Update bei Accept von seq s: s > high → Fenster nach oben schieben (Bits
-rutschen, high = s); s ≤ high ∧ Bit gesetzt → **Duplikat, Envelope droppen**
-(G2 — vor jedem Art-Arm); s ≤ high-W → unterhalb des Fensters: als Duplikat
-behandeln (konservativ; ein legitimer Erst-Empfang so tief unterm High ist
-mit Resend-Kadenz + Near-in-order praktisch ausgeschlossen, und die Art-Dedups
-fangen Chat/Announce zusätzlich). Wichtig: die Bits sind über den
-**Log-Seq-Raum des Senders** (der eigene Seqs nur sparse enthält — fremde
-Events, Non-Wire-Events dazwischen); Nullbits sind darum NICHT automatisch
-Verluste — nur der Sender kann sie gegen seine Sent-Menge diffen (§4.4).
+Update on accept of seq s: s > high → shift the window up (bits
+slide, high = s); s ≤ high ∧ bit set → **duplicate, drop the envelope**
+(G2 - before any kind arm); s ≤ high-W → below the window: treat as a duplicate
+(conservative; a legitimate first receipt this far below the high
+is practically ruled out by resend cadence + near-in-order, and the kind dedups
+additionally catch chat/announce). Important: the bits are over the
+**log-seq space of the sender** (which contains own seqs only sparsely - foreign
+events, non-wire events in between); zero bits are therefore NOT automatically
+losses - only the sender can diff them against its sent set (§4.4).
 
-### 4.3 Der ACK-Frame
+### 4.3 The ACK frame
 
-Neuer NUL-präfixierter Control-Tag neben Keepalive/Probe
+New NUL-prefixed control tag next to keepalive/probe
 (`molt-net/src/lib.rs:77`):
 
 ```rust
 pub const MESH_ACK_TAG: &[u8] = b"\x00molt-mesh-ack-v1";
-// Frame-Plaintext: MESH_ACK_TAG ‖ serde_json(AckPayload)
+// frame plaintext: MESH_ACK_TAG ‖ serde_json(AckPayload)
 pub struct AckPayload { pub high: u64, pub bits: Vec<u64> }  // = AcceptedWindow
 ```
 
-- MLS-App-Message auf der bestehenden Leg, gesendet wie ein Keepalive
-  (`send_ping`-Muster, net.rs:2555) — pro Paar, nie geloggt, nie relayed.
-- Der Payload beschreibt IMMER „was ich von DIR (dem Leg-Peer) akzeptiert
-  habe" — pairwise, kein Map-over-Members nötig.
-- **Kadenz (BUILT, verfeinert):** (a) debounced nach JEDER Zustellung —
-  frisch ODER Duplikat (`ACK_DEBOUNCE_SECS = 3`, ein Frame pro Burst): ein
-  Dup heißt „mein voriges ACK ist verloren/spät" — das Re-ACK ist es, was
-  die Resend-Schleife des Senders beendet, darum braucht es KEINEN
-  periodischen ACK; (b) sofort-fällig bei Leg-up (Flush auf dem nächsten
-  Presence-Tick), damit ein rewindender Peer seinen Resend-Umfang trimmt,
-  bevor die Resends fließen. Das ursprünglich skizzierte Keepalive-Huckepack
-  ist GESTRICHEN: es hätte im Mixed-Mesh das Queue-Warming der Alt-Knoten
-  ersetzt (die den ACK-Tag discarden) und so falsche Deaf-Alarme erzeugt.
-- **Konsumption (BUILT, verfeinert): im SUPERVISOR, nicht in der Engine.**
-  Decode-Arm `strip_prefix(MESH_ACK_TAG)` → `MlsDecode::Ack(from, window)`;
-  der Recv-Loop pinnt `from == leg-Peer`, stempelt Presence, liest den
-  eigenen Log ab dem alten Floor (`OutboxLog::read_from` — der Supervisor
-  besitzt Log UND Cursor) und advanct `outbound[peer].acked_floor`
-  monoton (`advance_acked_floor`/`record_acked`, supervisor.rs). KEIN neues
-  `Command`, Co-Equality unberührt; ein regressiertes ACK kann den Floor
-  nie zurückziehen (kein Resend-Sturm bestätigter Historie).
-- Alt-Knoten: unbekannter Plaintext → `Discard`-Warnung, geackt — harmlos
-  (G5); der Alt-Sender resendet nichts, verhält sich exakt wie heute.
+- MLS app message on the existing leg, sent like a keepalive
+  (`send_ping` pattern, net.rs:2555) - per pair, never logged, never relayed.
+- The payload ALWAYS describes "what I have accepted from YOU (the leg peer)"
+  - pairwise, no map over members needed.
+- **Cadence (BUILT, refined):** (a) debounced after EVERY delivery -
+  fresh OR duplicate (`ACK_DEBOUNCE_SECS = 3`, one frame per burst): a
+  dup means "my previous ACK was lost/late" - the re-ACK is what
+  ends the sender's resend loop, so there is NO need for a
+  periodic ACK; (b) immediately due on leg-up (flush on the next
+  presence tick), so a rewinding peer trims its resend extent
+  before the resends flow. The originally sketched keepalive piggyback
+  is DROPPED: in a mixed mesh it would have replaced the queue warming of old nodes
+  (which discard the ACK tag) and thus produced false deaf alarms.
+- **Consumption (BUILT, refined): in the SUPERVISOR, not in the engine.**
+  Decode arm `strip_prefix(MESH_ACK_TAG)` → `MlsDecode::Ack(from, window)`;
+  the recv loop pins `from == leg peer`, stamps presence, reads the
+  own log from the old floor (`OutboxLog::read_from` - the supervisor
+  owns log AND cursor) and advances `outbound[peer].acked_floor`
+  monotonically (`advance_acked_floor`/`record_acked`, supervisor.rs). NO new
+  `Command`, co-equality untouched; a regressed ACK can never pull the floor
+  back (no resend storm of confirmed history).
+- Old nodes: unknown plaintext → `Discard` warning, acked - harmless
+  (G5); the old sender resends nothing, behaves exactly as today.
 
-### 4.4 Sender: Floor, Rewind, Resend
+### 4.4 Sender: floor, rewind, resend
 
-**Zustand** (additiv an `OutboundCursor`, molt-core/src/lib.rs:1388):
+**State** (additive on `OutboundCursor`, molt-core/src/lib.rs:1388):
 
 ```rust
 pub struct OutboundCursor {
-    pub log_seq: u64,                     // wie heute: sent (Server-Accept)
-    pub wire_seq: u64,                    // wie heute (Plaintext-Pfad)
-    #[serde(default)] pub acked_floor: u64,   // alles Eigene ≤ floor bestätigt
-    #[serde(default)] pub resend_epoch: u32,  // msg_id-Salz, ++ pro Rewind
+    pub log_seq: u64,                     // as today: sent (server accept)
+    pub wire_seq: u64,                    // as today (plaintext path)
+    #[serde(default)] pub acked_floor: u64,   // everything own ≤ floor confirmed
+    #[serde(default)] pub resend_epoch: u32,  // msg_id salt, ++ per rewind
 }
 ```
 
-Bei `NetAckReceived`: Sent-Menge des Bereichs `(acked_floor, sent]` aus dem
-Log lesen (eigene Seqs, `MlsCommit`-Bodies ausgenommen — §4.5), gegen
-`high`+`bits` diffen, `acked_floor` = größtes f, sodass jede eigene gesendete
-Seq ≤ f bestätigt ist. Seqs unterhalb `high−W` ohne Bit gelten als bestätigt
-(Fenster-Aging, G6 — W ist groß gegen die Resend-Kadenz).
+On `NetAckReceived`: read the sent set of the range `(acked_floor, sent]` from the
+log (own seqs, `MlsCommit` bodies excepted - §4.5), diff it against
+`high`+`bits`, `acked_floor` = largest f such that every own sent
+seq ≤ f is confirmed. Seqs below `high−W` without a bit count as confirmed
+(window aging, G6 - W is large against the resend cadence).
 
-**Rewind-Regel (der Kern):** Bei JEDEM Supervisor-Build für Peer P (Reopen,
-Rotate-Adopt `cmd_net_mesh_extended`, Extension, Recovery-Fold) wird
-`outbound[P].log_seq` auf `acked_floor` zurückgesetzt und `resend_epoch`
-inkrementiert — die Outbox liest dann von selbst ab Floor+1 und sendet den
-unbestätigten Schwanz erneut (dieselbe Schleife wie heute, supervisor.rs:684).
-Das macht jede Heilung selbst-nachliefernd, ohne zweiten Sendepfad.
+**Rewind rule (the core):** On EVERY supervisor build for peer P (reopen,
+rotate adopt `cmd_net_mesh_extended`, extension, recovery fold)
+`outbound[P].log_seq` is reset to `acked_floor` and `resend_epoch`
+incremented - the outbox then reads from floor+1 on its own and resends the
+unconfirmed tail (the same loop as today, supervisor.rs:684).
+This makes every healing self-redelivering, without a second send path.
 
-**Periodischer Resend** (heilt V3-Discards bei GESUNDER Leg): ein Tick auf dem
-bestehenden Presence-Tick (wie `rotate_deaf_legs`, net.rs:2454): wenn für P
-`sent > acked_floor` länger als `RESEND_AFTER_SECS = 30` ohne ACK-Fortschritt
-UND die Leg up ist → Rewind wie oben. Backoff pro Peer verdoppelt sich ohne
-Fortschritt (Cap `RESEND_MAX_BACKOFF_SECS = 600`), reset bei Floor-Fortschritt.
-Leg down/Peer offline → KEIN Resend-Tick (die Outbox hängt ohnehin im
-send_one-Backoff; der Rebuild-Rewind deckt die Heilung).
+**Periodic resend** (heals V3 discards on a HEALTHY leg): a tick on the
+existing presence tick (like `rotate_deaf_legs`, net.rs:2454): if for P
+`sent > acked_floor` for longer than `RESEND_AFTER_SECS = 30` without ACK progress
+AND the leg is up → rewind as above. Backoff per peer doubles without
+progress (cap `RESEND_MAX_BACKOFF_SECS = 600`), reset on floor progress.
+Leg down/peer offline → NO resend tick (the outbox sits in the
+send_one backoff anyway; the rebuild rewind covers the healing).
 
-**Attempt-Cap (G4):** bleibt eine konkrete Seq über `RESEND_GIVEUP_EPOCHS = 8`
-Rewinds unbestätigt, WARN mit Seq+Peer und Session-Notice
-(`zustellung-haengt:<peer>`); weiter versuchen im Max-Backoff (die Garantie
-gibt nie still auf — endgültig beendet nur der Horizont §0 oder ein
-Membership-Rauswurf des Peers: entfernte Sitze werden aus `outbound`/
-Resend-Betrachtung gestrichen, wenn die Chain die Membership-Änderung
-appliziert).
+**Attempt cap (G4):** if a specific seq stays unconfirmed over `RESEND_GIVEUP_EPOCHS = 8`
+rewinds, WARN with seq+peer and session notice
+(`zustellung-haengt:<peer>`); keep trying at max backoff (the guarantee
+never gives up silently - only the horizon §0 or a
+membership removal of the peer ends it for good: removed seats are struck from `outbound`/
+resend consideration when the chain applies the membership change).
 
-### 4.5 msg_id, Ciphertext-Cache, MlsCommit
+### 4.5 msg_id, ciphertext cache, MlsCommit
 
-- **msg_id** wird `resend_epoch`-abhängig: `msg_id(me, peer, seq, epoch)`
-  (epoch 0 ⇒ byte-identisch zu heute — Kompat G5; Implementierung: bestehende
-  Ableitung, bei epoch > 0 zusätzliches Salz). Fan-out-Kopien EINER Runde
-  teilen die id (Ring-Dedup fängt Kopien), ein Rewind bekommt frische ids
-  (Ring-Dedup kann Resends nicht mehr verschlucken — V4 tot). Echte
-  inhaltliche Dups fängt das Empfangsfenster (G2).
-- **Cache**: bei Rewind für P werden die Cache-Einträge des Bereichs
-  `(floor, sent_P]` evicted → Resends sind IMMER frische Verschlüsselungen an
-  der aktuellen Ratchet-Position/Epoche (heilt V3-Epoche-Fälle und macht
-  MLS-Replay-Rejects für Resends unmöglich). Zusätzlich globale Eviction:
-  Einträge ≤ min(acked_floor über alle Peers) fliegen (endlich beschränkter
-  Cache — heutiges „grows with in-flight" ist damit auch behoben).
-- **MlsCommit ist ack-exempt**: sein Frame ist die rohen Commit-Bytes
-  (supervisor.rs:106-110), der Empfänger konsumiert ihn im Supervisor
-  (EpochAdvanced), ein Envelope erreicht die Engine nie → kann nie bestätigt
-  werden. Der Sender überspringt Commit-Seqs beim Floor-Diff und beim Resend.
-  Verlust-Modell für Commits bleibt MLS/Recovery (ein Peer, der einen Commit
-  verpasst, ist Epochen-detached und läuft in die bestehende
-  Recovery-Maschinerie — nicht Aufgabe dieser Garantie).
+- **msg_id** becomes `resend_epoch`-dependent: `msg_id(me, peer, seq, epoch)`
+  (epoch 0 ⇒ byte-identical to today - compat G5; implementation: existing
+  derivation, additional salt for epoch > 0). Fan-out copies of ONE round
+  share the id (ring dedup catches copies), a rewind gets fresh ids
+  (ring dedup can no longer swallow resends - V4 dead). Real
+  content dups are caught by the receive window (G2).
+- **Cache**: on rewind for P the cache entries of the range
+  `(floor, sent_P]` are evicted → resends are ALWAYS fresh encryptions at
+  the current ratchet position/epoch (heals the V3 epoch cases and makes
+  MLS replay rejects impossible for resends). Additionally global eviction:
+  entries ≤ min(acked_floor over all peers) go (finitely bounded
+  cache - today's "grows with in-flight" is thereby fixed too).
+- **MlsCommit is ack-exempt**: its frame is the raw commit bytes
+  (supervisor.rs:106-110), the receiver consumes it in the supervisor
+  (EpochAdvanced), an envelope never reaches the engine → it can never be
+  confirmed. The sender skips commit seqs in the floor diff and in the resend.
+  The loss model for commits stays MLS/recovery (a peer that
+  misses a commit is epoch-detached and runs into the existing
+  recovery machinery - not the job of this guarantee).
 
-### 4.6 MLS-Fensterkonfiguration (V5)
+### 4.6 MLS window configuration (V5)
 
-`SenderRatchetConfiguration` EXPLIZIT setzen (Create- UND Join-Config,
-mls.rs:179-191/:306): `out_of_order_tolerance = 5` (wie Default; Fan-out ist
-per-Runde, Skew klein), `maximum_forward_distance = 100_000` (Forward-Skip
-kostet nur Kettenableitung, keine Speicherung; 1000 ist gegen einen
-14-Tage-Horizont grob zu klein). `max_past_epochs` bleibt 0 (Forward Secrecy;
-Epochen-Discards heilt jetzt der Resend, nicht ein Schlüssel-Archiv).
+Set `SenderRatchetConfiguration` EXPLICITLY (create AND join config,
+mls.rs:179-191/:306): `out_of_order_tolerance = 5` (as default; fan-out is
+per round, skew small), `maximum_forward_distance = 100_000` (a forward skip
+costs only chain derivation, no storage; 1000 is far too small against a
+14-day horizon). `max_past_epochs` stays 0 (forward secrecy;
+epoch discards are now healed by the resend, not by a key archive).
 
-### 4.7 Persistenz & Additivität
+### 4.7 Persistence & additivity
 
-- `TransportState` (molt-core/src/lib.rs:1460): NEU
+- `TransportState` (molt-core/src/lib.rs:1460): NEW
   `#[serde(default)] accepted: BTreeMap<MemberId, AcceptedWindow>`;
-  `OutboundCursor` wie §4.4. Alte Dateien lesen sich mit Defaults (floor 0,
-  epoch 0, leeres accepted) — Verhalten wie heute, bis ACKs fließen.
-- Schreibwege wie gehabt: `SaveTransport` merged künftig `outbound`, `inbound`
-  UND `accepted` (molt-storage/src/lib.rs:2479-2499); `MergeCrypto`
-  unverändert. Fire-and-forget-Semantik bleibt: eine verlorene
-  Fenster-Persistierung regressiert `accepted` → der Peer resendet → das
-  Fenster dedupliziert erneut aufgebautes; nicht-idempotente Art-Applier sind
-  im Regressionsfenster theoretisch doppelt anwendbar — akzeptiertes
-  Restrisiko (klein: Debounce-Sekunden), dokumentiert hier.
-- Der ACK-Stand des SENDERS (`acked_floor`) regressiert bei verlorener
-  Persistierung nur nach unten → mehr Resend, nie Verlust.
+  `OutboundCursor` as in §4.4. Old files read with defaults (floor 0,
+  epoch 0, empty accepted) - behavior as today until ACKs flow.
+- Write paths as before: `SaveTransport` now merges `outbound`, `inbound`
+  AND `accepted` (molt-storage/src/lib.rs:2479-2499); `MergeCrypto`
+  unchanged. Fire-and-forget semantics stay: a lost
+  window persist regresses `accepted` → the peer resends → the
+  window deduplicates the rebuilt part; non-idempotent kind appliers
+  could in theory apply twice within the regression window - accepted
+  residual risk (small: debounce seconds), documented here.
+- The SENDER's ACK state (`acked_floor`) on a lost persist only
+  regresses downward → more resend, never loss.
 
-### 4.8 Kompatibilität Alt ↔ Neu
+### 4.8 Compatibility old ↔ new
 
-| Konstellation | Verhalten |
+| Constellation | Behavior |
 |---|---|
-| neu → alt | Alt discardet ACK-Frames (warn); Neu-Sender bekommt nie ACKs, `acked_floor` bleibt 0 → Rewinds resenden ab 0? NEIN: ohne jemals ein ACK von P gesehen zu haben (`accepted`-Gegenstelle unbekannt), bleibt der Rewind auf dem heutigen Verhalten (`log_seq` unangetastet). Erst das ERSTE ACK von P aktiviert Floor-Semantik für P. |
-| alt → neu | Neu ackt brav, Alt ignoriert (kennt den Tag nicht → Discard-warn) — heutiges Verhalten. |
-| neu → neu | volle Garantie. |
+| new → old | Old discards ACK frames (warn); the new sender never gets ACKs, `acked_floor` stays 0 → do rewinds resend from 0? NO: without ever having seen an ACK from P (`accepted` counterpart unknown), the rewind stays on today's behavior (`log_seq` untouched). Only the FIRST ACK from P activates floor semantics for P. |
+| old → new | New acks dutifully, old ignores (does not know the tag → discard-warn) - today's behavior. |
+| new → new | full guarantee. |
 
-Das „erst ab erstem ACK"-Gate (`ack_seen: bool` transient pro Peer, abgeleitet
-aus `accepted_floor > 0 ∨ ACK empfangen diese Session`) verhindert, dass ein
-Mixed-Mesh Alt-Peers mit Resend-Stürmen ab Seq 0 flutet.
+The "only from the first ACK" gate (`ack_seen: bool` transient per peer, derived
+from `accepted_floor > 0 ∨ ACK received this session`) prevents a
+mixed mesh from flooding old peers with resend storms from seq 0.
 
-### 4.9 Flankierende Fixes
+### 4.9 Flanking fixes
 
-- **V1-Fix:** `mesh_extension_at.insert` erst NACH erfolgreichem
-  `send_targets` (net.rs:1572→hinter :1584); der „carries no usable
-  queue"-Fall eines genonceten Relay-Announces wird `debug!` statt `warn!`
-  (erwarteter Fall: Broadcast trifft Nicht-Adressaten). Der Cooldown schützt
-  weiterhin das Teure (Queue-Mint + Rebuild) — genau das passiert im
-  No-Queue-Fall ja nie.
-- **V8-Fix:** in `cmd_net_mesh_extended` nach erfolgreichem Rebuild die
-  rcv-Queues der ERSETZTEN Leg best-effort `delete_queue`n (spawn, Fehler nur
-  loggen — es sind unsere eigenen Queues; Inhalt ist durch Rewind gedeckt).
-- **Pruning-Gate auf ACK-Stand (V6):** `compact_once` nimmt für haltende
-  Peers künftig `min(outbound[peer].acked_floor.max(bekanntes log_seq-Minimum))`
-  — konkret: der Floor-Kandidat pro Peer ist `acked_floor` falls je ein ACK
-  gesehen (sonst wie heute `log_seq`); unbestätigter Schwanz bleibt dadurch
-  segmentweise erhalten, bis der Peer bestätigt oder aus der Karenz fällt.
-  Der Horizont selbst (2×Retention) bleibt unverändert; seit 2026-10-11
-  zählt er auch ab dem letzten ACK-Fortschritt (F4b, §0).
+- **V1 fix:** `mesh_extension_at.insert` only AFTER a successful
+  `send_targets` (net.rs:1572→after :1584); the "carries no usable
+  queue" case of a nonce'd relay announce becomes `debug!` instead of `warn!`
+  (expected case: broadcast hits non-addressees). The cooldown still
+  protects the expensive part (queue mint + rebuild) - which in the
+  no-queue case never happens anyway.
+- **V8 fix:** in `cmd_net_mesh_extended` after a successful rebuild, best-effort
+  `delete_queue` the rcv queues of the REPLACED leg (spawn, only log
+  errors - they are our own queues; content is covered by the rewind).
+- **Pruning gate on ACK state (V6):** `compact_once` for holding
+  peers now takes `min(outbound[peer].acked_floor.max(known log_seq minimum))`
+  - concretely: the floor candidate per peer is `acked_floor` if an ACK was
+  ever seen (otherwise `log_seq` as today); the unconfirmed tail is thereby kept
+  segment-wise until the peer confirms or falls out of the grace.
+  The horizon itself (2×retention) stays unchanged; since 2026-10-11
+  it also counts from the last ACK progress (F4b, §0).
 
-### 4.10 Bewusste Nicht-Ziele
+### 4.10 Deliberate non-goals
 
-- Kein Relay über Dritte, kein Gossip-Repair — die Sender-Outbox ist die
-  einzige Wahrheit über eigene Events.
-- ACKs/Fenster erscheinen NIE im Event-Log (kein Log-Wachstum, keine
-  Chain-Berührung, `crosses_wire` unverändert).
-- Kein Ordering-Versprechen über Sender hinweg (wie bisher: konvergente
-  Anwendung, ids statt Indizes).
-- Keine Änderung an Ritual, Chain-Verify, Roster-Bytes, Recovery.
-- Plaintext-/Demo-Pfad (WireFrame + wire_seq) bleibt unangetastet — die
-  Garantie gilt dem realen MLS-Mesh.
+- No relay via third parties, no gossip repair - the sender outbox is the
+  only truth about own events.
+- ACKs/windows NEVER appear in the event log (no log growth, no
+  chain contact, `crosses_wire` unchanged).
+- No ordering promise across senders (as before: convergent
+  application, ids instead of indices).
+- No change to ritual, chain verify, roster bytes, recovery.
+- The plaintext/demo path (WireFrame + wire_seq) stays untouched - the
+  guarantee applies to the real MLS mesh.
 
-## 5. Teststrategie (TDD — rot vor Code)
+## 5. Test strategy (TDD - red before code)
 
-Reihenfolge = Etappenreihenfolge §6. Loopback bekommt zwei Test-Hebel im Hub:
-`kill_queue(id)` (simuliert Server-Expiry: SENDs schlagen fehl) und
-`mute_queue(id)` (Queue akzeptiert, liefert aber nicht mehr — simuliert die
-taube Subscription). Beide nur unter `#[cfg(any(test, feature = "test-hooks"))]`.
+Order = stage order §6. Loopback gets two test levers in the hub:
+`kill_queue(id)` (simulates server expiry: SENDs fail) and
+`mute_queue(id)` (queue accepts but no longer delivers - simulates the
+deaf subscription). Both only under `#[cfg(any(test, feature = "test-hooks"))]`.
 
-1. **V1 (unit, engine):** Rotate-Announce ohne eigene Queue verbrennt den
-   Cooldown nicht: erst Announce-für-anderen, dann Announce-für-uns im selben
-   Fenster → Extension läuft an (heute rot).
-2. **Fenster-Mechanik (unit, core/engine):** AcceptedWindow shift/dup/aging;
-   Envelope-Dup wird vor dem Art-Arm gedroppt; Accept nach Roster-Gate zählt,
-   Generation-Drop zählt nicht.
-3. **ACK-Roundtrip (unit, supervisor):** Ack-Frame decode → Sink; Alt-Pfad:
-   unbekannter Tag discardet wie bisher (Kompat-Pin).
-4. **Floor-Diff (unit):** sparse eigene Seqs + Commit-Exempt + Fenster-Aging →
-   korrekter `acked_floor`; kein Floor-Fortschritt ohne ACK (`ack_seen`-Gate).
-5. **Rewind + frische msg_id (unit, supervisor):** Rewind evicted Cache-Bereich,
-   resend trägt neue id (epoch > 0), Erstsendung epoch 0 = heutige id-Bytes
-   (Byte-Pin wie die Chat-Fixtures).
-6. **E2E mute→rotate (loopback, 3 Nodes):** dark sendet 5 Chats, brutals
-   Inbound wird ge`mute`t, brutal rotiert, Leg heilt → **alle 5 bei brutal**
-   (heute rot: verloren). Dito mit `kill_queue` (heute: hängt nur, grün durch
-   Retry — Pin gegen Regression).
-7. **E2E Epochen-Discard (loopback):** Nachricht der alten Epoche trifft nach
-   Commit ein → Discard → periodischer Resend liefert nach (heute rot).
-8. **E2E Reopen/Hard-Kill (loopback):** Sender hart getötet nach Server-Accept
-   in gemutete Queue, Reopen → Rewind liefert nach; Empfänger-Fenster
-   dedupliziert die Dups (Zustands-Assertion: exactly-once-Wirkung).
-9. **E2E Votes/Proposals:** dasselbe Muster mit Proposed/Approved statt Chat —
-   ein während der Taubheit abgegebenes Votum erreicht den Sammler, der Block
-   sealt (heute rot bei mute+rotate).
-10. **Pruning-Gate (storage-unit):** unbestätigter Schwanz hält den Floor,
-    bestätigter gibt frei; Karenz-Ablauf verhält sich wie heute.
-11. **Backlog > 1000 (unit, mls):** expliziter SenderRatchet-Config-Pin +
-    Decrypt nach 5-stelligem Forward-Sprung.
+1. **V1 (unit, engine):** A rotate announce without an own queue does not burn
+   the cooldown: first an announce for someone else, then an announce for us in the same
+   window → extension starts (red today).
+2. **Window mechanics (unit, core/engine):** AcceptedWindow shift/dup/aging;
+   an envelope dup is dropped before the kind arm; accept after the roster gate counts,
+   a generation drop does not.
+3. **ACK roundtrip (unit, supervisor):** ack frame decode → sink; old path:
+   an unknown tag discards as before (compat pin).
+4. **Floor diff (unit):** sparse own seqs + commit exempt + window aging →
+   correct `acked_floor`; no floor progress without an ACK (`ack_seen` gate).
+5. **Rewind + fresh msg_id (unit, supervisor):** rewind evicts the cache range,
+   resend carries a new id (epoch > 0), first send epoch 0 = today's id bytes
+   (byte pin like the chat fixtures).
+6. **E2E mute→rotate (loopback, 3 nodes):** dark sends 5 chats, brutal's
+   inbound is `mute`d, brutal rotates, leg heals → **all 5 at brutal**
+   (red today: lost). Likewise with `kill_queue` (today: only hangs, green through
+   retry - pin against regression).
+7. **E2E epoch discard (loopback):** a message of the old epoch arrives after a
+   commit → discard → periodic resend re-delivers (red today).
+8. **E2E reopen/hard kill (loopback):** sender hard-killed after server accept
+   into a muted queue, reopen → rewind re-delivers; receiver window
+   deduplicates the dups (state assertion: exactly-once effect).
+9. **E2E votes/proposals:** the same pattern with Proposed/Approved instead of chat -
+   a vote cast during the deafness reaches the collector, the block
+   seals (red today with mute+rotate).
+10. **Pruning gate (storage unit):** an unconfirmed tail holds the floor,
+    a confirmed one releases it; grace expiry behaves as today.
+11. **Backlog > 1000 (unit, mls):** explicit SenderRatchet config pin +
+    decrypt after a five-digit forward jump.
 
-Bestehende Keystones (Chat-Byte-Fixtures, co_equality, Determinismus) bleiben
-grün — nichts an Log-/Chain-Formaten ändert sich.
+Existing keystones (chat byte fixtures, co_equality, determinism) stay
+green - nothing in the log/chain formats changes.
 
-## 6. Etappen (jede endet grün + gepusht auf master)
+## 6. Stages (each ends green + pushed to master)
 
-- **E1 ✅ (82c27e7) — V1-Cooldown-Fix** (net.rs, Test 1).
-- **E2 ✅ (5f7198e) — Empfangsfenster + Envelope-Dedup** (molt-core
-  AcceptedWindow, TransportState additiv; engine Accept-Punkt; SaveAccepted-
-  Merge-Arm in molt-storage).
-- **E3 ✅ (6723292) — ACK-Frame** (MESH_ACK_TAG; Konsumption im SUPERVISOR —
-  kein neues Command, §4.3 verfeinert; Dup-getriggerte Re-ACKs; Leg-up-ACK).
-- **E4 ✅ (636b71e) — Sender-Floor, Build-Rewind, periodischer Resend mit
-  Backoff+Give-up-Loudness, msg_id-Epoche (Byte-Pin für Epoche 0),
-  Cache-Eviction (Rewind + Min-Floor).**
-- **E5 ✅ (0d8fc3e) — E2E-Keystone** (delivery_guarantee.rs Clean-Close;
-  Loopback revive_queue + hub()-Seam; Red-Check verifiziert).
-- **E6 ✅ (1c5aa73) — Live-Ratchet-Persist (record-gekoppelt) + Hard-Kill-
-  E2E-Pin + SenderRatchetConfiguration(5, 100k) + Pruning-Gate auf
-  Acked-Floor + V8-Queue-Delete.**
-- **E7 ✅ — Review-Runde über den Gesamt-Diff** (2 unabhängige adversariale
-  Läufe, 7 Findings gefixt inkl. 3× HIGH — §8), Doku-Closeout (dieses
-  Dokument, CLAUDE.md-Transportabschnitt, MEMORY.md).
+- **E1 ✅ (82c27e7) - V1 cooldown fix** (net.rs, test 1).
+- **E2 ✅ (5f7198e) - receive window + envelope dedup** (molt-core
+  AcceptedWindow, TransportState additive; engine accept point; SaveAccepted
+  merge arm in molt-storage).
+- **E3 ✅ (6723292) - ACK frame** (MESH_ACK_TAG; consumption in the SUPERVISOR -
+  no new command, §4.3 refined; dup-triggered re-ACKs; leg-up ACK).
+- **E4 ✅ (636b71e) - sender floor, build rewind, periodic resend with
+  backoff + give-up loudness, msg_id epoch (byte pin for epoch 0),
+  cache eviction (rewind + min floor).**
+- **E5 ✅ (0d8fc3e) - E2E keystone** (delivery_guarantee.rs clean-close;
+  loopback revive_queue + hub() seam; red check verified).
+- **E6 ✅ (1c5aa73) - live-ratchet persist (record-coupled) + hard-kill
+  E2E pin + SenderRatchetConfiguration(5, 100k) + pruning gate on
+  acked floor + V8 queue delete.**
+- **E7 ✅ - review round over the whole diff** (2 independent adversarial
+  runs, 7 findings fixed incl. 3× HIGH - §8), doc closeout (this
+  document, CLAUDE.md transport section, MEMORY.md).
 
-## 7. Risiken & Grenzfälle (entschieden)
+## 7. Risks & edge cases (decided)
 
-- **Resend-Duplikate bei Fenster-Regression** (§4.7): akzeptiert, klein,
-  dokumentiert; Chat/Announce doppelt gedeckt durch Art-Dedup.
-- **W=1024 zu klein bei extremem Log-Tempo:** Aging erklärt Unbestätigtes
-  unterhalb high−W für bestätigt — bei 3–9-Personen-Republiken und
-  Sekunden-Debounce praktisch unerreichbar; Konstante zentral, notfalls
-  hochdrehen.
-- **Poisoned message** (Roster-Drop, ewig unbestätigt): Attempt-Cap → laut +
-  Max-Backoff; endgültig bereinigt durch Horizont oder Membership-Block.
-- **Mixed-Version-Mesh:** `ack_seen`-Gate hält Alt-Peers auf heutigem
-  Verhalten; ACK-Discard-Warnungen beim Alt-Knoten sind kosmetisch und enden
-  mit dessen Update.
-- **ACK-Fälschung:** ausgeschlossen — der Frame ist MLS-authentifiziert
-  (Credential = Sender), und `NetAckReceived` ist INTERNAL (kein MCP-Zugriff).
-  Ein bösartiges Mitglied kann höchstens SEINE EIGENEN Acks lügen (Selbstschaden:
-  es verzichtet auf Nachlieferung bzw. erzwingt Resends an sich selbst —
-  gedeckelt durch Backoff-Cap).
+- **Resend duplicates on window regression** (§4.7): accepted, small,
+  documented; chat/announce doubly covered by kind dedup.
+- **W=1024 too small at extreme log pace:** aging declares unconfirmed
+  below high−W confirmed - practically unreachable with 3–9-person republics
+  and second-scale debounce; constant is central, raise it if needed.
+- **Poisoned message** (roster drop, unconfirmed forever): attempt cap → loud +
+  max backoff; finally cleaned up by the horizon or a membership block.
+- **Mixed-version mesh:** the `ack_seen` gate keeps old peers on today's
+  behavior; ACK discard warnings at the old node are cosmetic and end
+  with its update.
+- **ACK forgery:** excluded - the frame is MLS-authenticated
+  (credential = sender), and `NetAckReceived` is INTERNAL (no MCP access).
+  A malicious member can at most lie about ITS OWN acks (self-harm:
+  it forgoes re-delivery or forces resends to itself -
+  capped by the backoff cap).
 
-## 8. E7-Review (2026-07-28): 2 unabhängige adversariale Läufe, Findings + Auflösung
+## 8. E7 review (2026-07-28): 2 independent adversarial runs, findings + resolution
 
-Beide Reviewer bestätigten Kernmechanik, Bit-Mathematik, ACK-Authentisierung,
-msg_id-Epochen, Mixed-Version-Pfad und die Writer-Merge-Trennung als korrekt.
-Gefixt (alle mit Test):
+Both reviewers confirmed core mechanics, bit math, ACK authentication,
+msg_id epochs, the mixed-version path and the writer-merge separation as correct.
+Fixed (all with a test):
 
-1. **Recovery-Inkarnation vs. Accept-Fenster (HIGH):** Ein Recovery-Rejoin
-   startet den Seq-Raum neu; das alte Fenster der Survivor hätte JEDEN neuen
-   Envelope als Duplikat geschluckt und falsch geackt. Fix:
-   `reset_peer_accept_window` am authentifizierten One-Shot-Punkt des
-   Recovery-Announce. Die Restore-Variante des Findings ist NACHGEPRÜFT
-   GESCHLOSSEN (2026-07-28, Branch delivery-followups): ein Backup-Blob darf
-   per §3.3-Allowlist NIE ein `transport.state` tragen (import.rs hard-
-   reject; gepinnt in `stage_and_commit_round_trip_into_a_fresh_root` —
-   „no queue credentials are ever imported"), also öffnet JEDER Produkt-
-   Restore ohne Mesh-Creds → offline → Re-Attach nur übers Recovery-Ritual
-   → genau dort feuert dieser Reset. Der ursprünglich skizzierte
-   next_seq-Fast-Forward hätte zudem den WP4a-Integritätscheck (Key-Table
-   first_seq == Positionszählung, open-scan hard-reject) aufweichen müssen —
-   verworfen. Rest-Risiko: nur manuelles Verzeichnis-Kopieren am Produkt
-   vorbei (kein Produktpfad).
-2. **`seq 0`-Panik (HIGH):** u64-Underflow im Fenster (`overflow-checks`
-   gilt auch im Release) — ein craftetes Envelope eines Roster-Mitglieds
-   tötete den Actor, Redelivery = Crash-Loop. Fix: seq 0 ist nie gültig,
-   Reject im `accept`.
-3. **Seq-Raum-Verwechslung Floor↔Cursor (HIGH, beide Reviewer):** Der Floor
-   lebte im „eigene Events"-Raum, der Outbox-Cursor ist Ganz-Log-Position →
-   Dauer-Rewind-Loop + falsches Degraded für stille Zuhörer, und das
-   WP4a-Gate klemmte bei Lurker-Nodes wochenalt fest. Fix: der Floor IST
-   jetzt Log-Position (`advance_acked_floor` läuft über fremde/Commit-Seqs
-   frei hinweg; nur eigene unbestätigte ackbare Events stoppen ihn), und die
-   Outbox self-advanct über rein-fremde Spannen ohne ACK (ein gecachter
-   Log-Check pro (floor, head)-Spanne).
-4. **ACK-Kadenz hing am 30-s-Presence-Tick (MEDIUM):** Die „3 s"-Debounce
-   war real 3–33 s und verlor das Rennen gegen den 30-s-Resend-Timer. Fix:
-   eigener 1-s-`NetDeliveryTick` (INTERNAL) für ACK-Flush + die debounced
-   Persists; der Leg-up-Sofort-ACK wirkt damit wirklich sofort.
-5. **ACK-Spam-Amplification (MEDIUM):** Voll-Verarbeitung (Log-Read auf dem
-   Writer-Thread + Snapshot-Save) pro Frame. Fix: 500-ms-Drossel pro Peer,
-   Persist nur bei tatsächlichem Floor-/ack_seen-Fortschritt.
-6. **`merge_mls_async` blockte den Actor (LOW):** `send` auf vollem
-   Writer-Queue im `record()`-Hot-Path. Fix: `try_send` + Drop-Warn; der
-   Debounce-Stempel rückt nur bei wirklich enqueuetem Merge vor.
-7. **Hard-Kill-E2E war Jitter-grün (Test-Robustheit):** Der Persist-Beweis
-   hing an RNG-Timing. Fix: deterministisch — nach Ablauf der Debounce
-   erzwingt ein dritter Chat den record-gekoppelten Persist NACHWEISLICH vor
-   dem Kill; der ACK geht dreifach raus statt auf ein 700-ms-Fenster zu
-   hoffen; beide Nachlieferungen („zwei" + „drei") werden asserted.
+1. **Recovery incarnation vs. accept window (HIGH):** A recovery rejoin
+   restarts the seq space; the survivors' old window would have swallowed EVERY new
+   envelope as a duplicate and falsely acked it. Fix:
+   `reset_peer_accept_window` at the authenticated one-shot point of the
+   recovery announce. The restore variant of the finding is VERIFIED
+   CLOSED (2026-07-28, branch delivery-followups): a backup blob may
+   per the §3.3 allowlist NEVER carry a `transport.state` (import.rs hard
+   reject; pinned in `stage_and_commit_round_trip_into_a_fresh_root` -
+   "no queue credentials are ever imported"), so EVERY product
+   restore opens without mesh creds → offline → re-attach only via the recovery ritual
+   → exactly there this reset fires. The originally sketched
+   next_seq fast-forward would moreover have had to loosen the WP4a integrity check (key table
+   first_seq == position count, open-scan hard reject) -
+   discarded. Residual risk: only manual directory copying bypassing the product
+   (no product path).
+2. **`seq 0` panic (HIGH):** u64 underflow in the window (`overflow-checks`
+   applies in release too) - a crafted envelope from a roster member
+   killed the actor, redelivery = crash loop. Fix: seq 0 is never valid,
+   reject in `accept`.
+3. **Seq-space confusion floor↔cursor (HIGH, both reviewers):** The floor
+   lived in the "own events" space, the outbox cursor is a whole-log position →
+   permanent rewind loop + false degraded for silent listeners, and the
+   WP4a gate got stuck for weeks on lurker nodes. Fix: the floor IS
+   now a log position (`advance_acked_floor` runs freely over foreign/commit seqs;
+   only own unconfirmed ackable events stop it), and the
+   outbox self-advances over purely foreign spans without an ACK (one cached
+   log check per (floor, head) span).
+4. **ACK cadence hung off the 30 s presence tick (MEDIUM):** The "3 s"
+   debounce was really 3–33 s and lost the race against the 30 s resend timer. Fix:
+   a dedicated 1 s `NetDeliveryTick` (INTERNAL) for ACK flush + the debounced
+   persists; the leg-up immediate ACK now really is immediate.
+5. **ACK spam amplification (MEDIUM):** Full processing (log read on the
+   writer thread + snapshot save) per frame. Fix: 500 ms throttle per peer,
+   persist only on actual floor/ack_seen progress.
+6. **`merge_mls_async` blocked the actor (LOW):** `send` on a full
+   writer queue in the `record()` hot path. Fix: `try_send` + drop warn; the
+   debounce stamp only advances on a merge that was really enqueued.
+7. **Hard-kill E2E was jitter-green (test robustness):** The persist proof
+   hung on RNG timing. Fix: deterministic - after the debounce has elapsed
+   a third chat PROVABLY forces the record-coupled persist before
+   the kill; the ACK goes out three times instead of hoping for a 700 ms window;
+   both re-deliveries ("two" + "three") are asserted.
 
-Bekannte offene Kleinigkeiten (bewusst zurückgestellt, LOW):
-- Ein per Membership entferntes Mitglied hinterlässt bis zum Reopen einen
-  `ack_seen`-Cursor, der die Min-Floor-Cache-Eviction pinnt (nur RAM).
-- Der E2E heilt per `revive_queue` (gleiche Queue); der Rotate-Adopt-Pfad
-  mit Resend auf FRISCHE Queues ist nur unit-gepinnt (`rewind_unacked`) —
-  ein voller Rotate-E2E ist ein Follow-up.
+Known open small items (deliberately deferred, LOW):
+- A member removed via membership leaves an `ack_seen` cursor until the
+  reopen that pins the min-floor cache eviction (RAM only).
+- The E2E heals via `revive_queue` (same queue); the rotate-adopt path
+  with resend onto FRESH queues is only unit-pinned (`rewind_unacked`) -
+  a full rotate E2E is a follow-up.
 
-## 9. G7 — In-Order-Zustellung (Nachtrag aus der Live-Evaluation, 2026-07-28)
+## 9. G7 - In-order delivery (addendum from the live evaluation, 2026-07-28)
 
-Die Live-Validierung zeigte: at-least-once allein reicht nicht — ein per
-Resend geheiltes A erschien ~60 s NACH B. Der User-Auftrag dazu: *"Nachrichten
-dürfen nicht in der falschen Reihenfolge ankommen! Wenn A nicht an Client3
-geschickt werden kann, dann darf auch B nicht geschickt werden solange A nicht
-verschickt wurde."* Umsetzung (Branch delivery-followups):
+The live validation showed: at-least-once alone is not enough - an A healed by
+resend appeared ~60 s AFTER B. The user's request on this: *"Messages
+must not arrive in the wrong order! If A cannot be sent to client3, then B must not
+be sent either as long as A has not been
+sent."* Implementation (branch delivery-followups):
 
-- **`prev_seq`-Kette (additiv):** Jedes selbst-authored Envelope trägt die
-  Seq des vorherigen EIGENEN ackbaren Events (`make_env` stempelt; `apply`
-  leitet die Kette her — auch beim Replay; `MlsCommit`s sind ausgenommen,
-  ein Empfänger könnte sie nie akzeptieren). `0` = Kettenstart/Alt-Writer →
-  ungeordnet wie bisher; `skip_serializing_if` hält alle Alt-Bytes
-  (Fixtures, Log-Frames, Hashes) identisch. Re-recorded Peer-Events tragen
-  keine Kette (sie werden nie gefannt).
-- **Empfänger-Hold:** `cmd_net_delivered` parkt ein Envelope, dessen
-  `prev_seq` nicht im Accept-Fenster steht — UNMARKIERT: der Sender hält es
-  für unbestätigt, Floor stallt darunter, der Resend liefert den fehlenden
-  Vorgänger; ein Crash des Empfängers kostet nur den RAM-Park, den die
-  Resend-Maschine von selbst wieder füllt. Landet der Vorgänger, drainiert
-  der Park in Seq-Reihenfolge durch denselben `deliver_gated`-Pfad.
-  Dup-tolerant, vom Recovery-Fenster-Reset mitgeräumt. **Superseded by §10
+- **`prev_seq` chain (additive):** Every self-authored envelope carries the
+  seq of the previous OWN ackable event (`make_env` stamps; `apply`
+  derives the chain - on replay too; `MlsCommit`s are excepted,
+  a receiver could never accept them). `0` = chain start/old writer →
+  unordered as before; `skip_serializing_if` keeps all old bytes
+  (fixtures, log frames, hashes) identical. Re-recorded peer events carry
+  no chain (they are never fanned out).
+- **Receiver hold:** `cmd_net_delivered` parks an envelope whose
+  `prev_seq` is not in the accept window - UNMARKED: the sender
+  considers it unconfirmed, the floor stalls below it, the resend delivers the missing
+  predecessor; a crash of the receiver costs only the RAM park, which the
+  resend machinery refills by itself. Once the predecessor lands,
+  the park drains in seq order through the same `deliver_gated` path.
+  Dup-tolerant, cleared along with the recovery window reset. **Superseded by §10
   (v0.1.1):** only order-sensitive kinds wait, the gap is asked for, the
   900 s valve and the shed-newest cap are gone.
-- **Latenz-Flanken:** `out_of_order_tolerance` 5 → 5000 — die im Server
-  gespeicherten ORIGINALE des tauben Fensters kommen nach dem Heal mit
-  längst überholten Generationen an und wurden alle
-  `TooDistantInThePast`-verworfen (Live-Log: „292 < 415"); jetzt decrypten
-  sie sofort, der Resend ist nur noch Backstop. `RESEND_AFTER_SECS` 30 → 10
-  (die ACK-Latenz ist seit dem 1-s-Tick ≤ ~4 s), damit ein fehlender
-  Vorgänger seine Nachfolger nur Sekunden statt eine Minute verdeckt.
+- **Latency flanks:** `out_of_order_tolerance` 5 → 5000 - the ORIGINALS of the
+  deaf window stored on the server arrive after the heal with long-overtaken
+  generations and were all discarded as
+  `TooDistantInThePast` (live log: "292 < 415"); now
+  they decrypt immediately, the resend is only a backstop. `RESEND_AFTER_SECS` 30 → 10
+  (the ACK latency is ≤ ~4 s since the 1 s tick), so that a missing
+  predecessor hides its successors for seconds instead of a minute.
 - **Pins:** `a_successor_waits_for_its_predecessor_and_lands_in_order`
-  (rot-ohne-Hold verifiziert), `make_env_chains_own_ackable_events_and_
+  (verified red without the hold), `make_env_chains_own_ackable_events_and_
   skips_commits`, `the_park_clears_on_reset_and_releases_stale_entries`,
   `prev_seq_is_byte_invisible_at_zero_and_roundtrips_otherwise`,
   `frames_far_behind_the_ratchet_still_decrypt_after_the_heal`.

@@ -1,6 +1,6 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the declared residuals) are carried in `docs/01_rejoin_v016.md`.**
+**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the declared residuals) are carried in `docs/02_rejoin_v017.md`.**
 
 **Status before archiving: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
 fix round landed (`eaa3fe8b`); the shipped behaviour is specified in

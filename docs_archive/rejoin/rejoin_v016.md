@@ -1,9 +1,29 @@
 # Finishing the rejoin: what is left for v0.1.6
 
-**Status: OPEN WORK, the remainder of
+**Status: PARTLY EXECUTED (v0.1.6, 2026-11-30). Open items moved to
+`docs/02_rejoin_v017.md`; kept for the record of the residuals as v0.1.6
+left them.**
+
+Built in v0.1.6: C.7 option C (the same link heals a restore whose
+device never speaks), C.2 (a restore sealed while the group is
+unreachable keeps its request and re-keys later), both surviving a
+coordinator restart (spec: `docs_archive/ritual/recovery_ritual.md`,
+"Sealed, not yet re-keyed"); C.5's own-generation reservation and
+released listed seqs (`docs_archive/transport/delivery_guarantee.md`
+§15, §16); gap 17 (keystone `crates/molt-engine/tests/two_restores.rs`,
+a fresh restored seat at the tail of the sealing line, a lost re-key
+reported as `restore-rekey-lost` and healed on the same link); 5e (any
+seat proposes the cut by rank, staggered; cuts at one head settle on the
+lowest id, `persistent_chain.md` §7.6); the effect gate's lane H fixes.
+Dropped after review: C.7's "still here" gate (option A) and C.5's log
+end on the claim sheet; the open probe stays off. Not built: C.3, N1,
+the KeyPackage binding, the returned card's hold, gaps 11 and 16, the
+lag guard.
+
+Former status: OPEN WORK, the remainder of
 `docs_archive/rejoin/rejoin_completion_plan.md` (PARTLY EXECUTED) after
 v0.1.5. Gap ids (§B there), designs (§C) and decisions (§F) keep their
-numbers; read the archived section before starting an item.**
+numbers.
 
 Built in v0.1.5 (details in the archived plan, §B and §D4): the effect gate
 G1-G7; C.1 stage 1 with the winner echo (gaps 1, 9, 12) and the prompt head
@@ -17,7 +37,7 @@ Sizes are agent-hours from the source where it gives one.
 ## Restores that do not finish by themselves
 
 **C.3 (gaps 3, 15): a device the chain does not anchor.** The design draft
-is `docs/02_c3_unanchored_device.md` (six owner decisions open, OD1-OD6).
+is `docs/01_c3_unanchored_device.md` (six owner decisions open, OD1-OD6).
 Also open there: C.10's status flag for a returned restore card that then
 fails. About 35 h core, +10 for "keep this device", +4 for the one-leaf
 hardening. After: the owner's OD1-OD6.
@@ -118,7 +138,7 @@ Residuals, on the displaced shape (case 4):
     no group frame opened while live ones keep arriving, for one resend
     round (it also gives the device its R3 line); (b) an eviction commit
     justified by the chain's anchor (the C.3 draft,
-    `docs/02_c3_unanchored_device.md`).
+    `docs/01_c3_unanchored_device.md`).
   - The device says nothing (R3): `recovered:`, health ok, `mls_behind`
     false, its head one block short; it reads nothing and nothing reads
     it. Besides (a): the coordinator tells the run over its gift-wrap

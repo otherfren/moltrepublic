@@ -81,9 +81,9 @@ how forks arise today and of the design space.
 numbered files of `docs/`.
 
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_completion_plan.md`
-  (→ `docs/01_rejoin_v016.md`), `chain/chain_rescue_plan.md`
+  (→ `rejoin/rejoin_v016.md`), `chain/chain_rescue_plan.md`
   (→ `docs/04_branch_choice_live.md`), `transport/rekey_binding_plan.md`
-  (stage 1 built, stage 2 dropped; residuals in 01)
+  (stage 1 built, stage 2 dropped; residuals in `docs/02_rejoin_v017.md`)
 - Built and dark: `chain/chain_lock_design.md`,
   `chain/chain_lock_wiring_plan.md` (open items in
   `docs/05_strict_order_mode.md`)
@@ -94,6 +94,11 @@ numbered files of `docs/`.
   `chain/chain_whitepaper.md`
 - `chain/0001-wallet-rev-2-of-design-and-plan-Stage-1-only-re-chec.patch`:
   a patch of the wallet design's revision 2, archived on the owner's word
+
+**Moved 2026-11-30 (the v0.1.6 cut).**
+
+- Partly executed, remainder in `docs/`: `rejoin/rejoin_v016.md`
+  (→ `docs/02_rejoin_v017.md`; C.3 is `docs/01_c3_unanchored_device.md`)
 
 ## Rules
 

@@ -1,6 +1,6 @@
 # Merge, do not rebase: the decision DAG, and the routes beside it
 
-**Status (archived 2026-11-29): DECISION CONSUMED. Route 3 including D is built for v0.1.5 (its last piece, C.3, is open in `docs/02_c3_unanchored_device.md`); routes 1 and 2 are not scheduled (§4.8 names what would reopen route 2).**
+**Status (archived 2026-11-29): DECISION CONSUMED. Route 3 including D is built for v0.1.5 (its last piece, C.3, is open in `docs/01_c3_unanchored_device.md`); routes 1 and 2 are not scheduled (§4.8 names what would reopen route 2).**
 
 **Status before archiving: DESIGN for discussion, rev 2, after review (`docs_archive/chain/merge_chain_review.md`), 2026-11-28; describes master 654ab8f6 (chain code identical to cb4ea528, where rev 1 was read). DECIDED by the owner 2026-11-28: route 3 including D (§4.4, §4.8), for v0.1.5. Routes 1 and 2 and A are not scheduled; §4.8 names what would reopen route 2. Route 3 on master: D (`docs_archive/chain/effect_gate_plan.md`), the rank rule (`docs_archive/chain/persistent_chain.md` §7.4), C.10 and N3 merged; C.3 not built.**
 
