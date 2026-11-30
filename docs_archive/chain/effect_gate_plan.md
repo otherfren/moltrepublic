@@ -1,6 +1,6 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the G1 test gap, the declared residuals) are carried in `docs/01_rejoin_v016.md`.**
+**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the declared residuals) are carried in `docs/01_rejoin_v016.md`.**
 
 **Status before archiving: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
 fix round landed (`eaa3fe8b`); the shipped behaviour is specified in
@@ -86,7 +86,7 @@ Notes on the rule:
 - Foreign samples only above my head leave a stale report in place: it reads as a seat ahead on my branch. The sealer argument in (c) bounds it [INFERRED].
 - A seat in a lasting split (5f) never reports on this seat's branch, so (c) stalls rather than lies. (a) stays sound because a cut covers the shared prefix below its own height [INFERRED].
 - A removed report keeps its sender's highest counted seq as a floor, so a late, older frame does not re-create it [VERIFIED in code: `finality_tests.rs`].
-- A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame.
+- A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame. Since v0.1.6 F never falls below the height it reached on this branch; only blocks above it wait for the new device (`persistent_chain.md` §7.5).
 
 Liveness cost of `max(a, c)`:
 

@@ -1006,6 +1006,7 @@ impl State {
         self.delivery.anchor_final.clear();
         self.delivery.stop_held_at = 0;
         self.delivery.locked_out_noted = false;
+        self.final_reached.borrow_mut().take();
         self.recovery.held_approvals.clear();
         self.recovery.held_seals.clear();
         self.recovery.overrides.clear();

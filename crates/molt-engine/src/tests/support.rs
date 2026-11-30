@@ -452,8 +452,9 @@ pub(crate) fn reopen_chain_signer(
         active.handle.clone().close(with_snapshot.then_some(snap));
     }
     drop(st);
-    let (_opened, loaded) = molt_storage::open_workspace(dir).expect("reopen");
+    let (opened, loaded) = molt_storage::open_workspace(dir).expect("reopen");
     let mut back = plain_state();
+    back.load_final_reached(&opened.read_transport_state());
     back.replay_loaded(loaded.snapshot, &loaded.tail, &b.blocks);
     back.adopt_chain(b.blocks.clone());
     back.reverify_all_pending();

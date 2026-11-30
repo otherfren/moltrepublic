@@ -51,13 +51,28 @@ impl State {
         AppliedAt::Absent
     }
 
-    /// `(F, the seats holding it back)`.
+    /// `(F, the seats holding it back)`: the reports' `F`, never below
+    /// the `F` this seat reached on this branch (§7.5).
     pub(crate) fn finality(&self) -> (u64, Vec<MemberId>) {
         if let Some(memo) = self.finality_memo.borrow().as_ref() {
             return memo.clone();
         }
         #[cfg(test)]
         crate::effects::test_hooks::FINALITY_RUNS.with(|c| c.set(c.get() + 1));
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let (shown, seats) = self.shown_by_all();
+        let f = shown.max(self.ratchet_final(shown));
+        if f >= head {
+            return (f, Vec::new());
+        }
+        let mut wait: Vec<MemberId> = seats.into_iter().filter(|(_, h)| *h <= f).map(|(s, _)| s).collect();
+        wait.sort();
+        (f, wait)
+    }
+
+    /// The height every seat showed on this branch now (the reports alone)
+    /// and each other seat's on-branch height.
+    fn shown_by_all(&self) -> (u64, Vec<(MemberId, u64)>) {
         let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let me = self.member();
@@ -70,13 +85,47 @@ impl State {
                 (seat, shown)
             })
             .collect();
-        let f = seats.iter().map(|(_, h)| *h).fold(head, u64::min).max(anchor);
-        if f >= head {
-            return (f, Vec::new());
+        (seats.iter().map(|(_, h)| *h).fold(head, u64::min).max(anchor), seats)
+    }
+
+    /// Whether every other seat shows `height` now: a cut needs their
+    /// signatures, a reached `F` does not stand in for them.
+    pub(crate) fn shown_by_all_at(&self, height: u64) -> bool {
+        self.shown_by_all().0 >= height
+    }
+
+    /// Raise the reached `F` to `shown` and return it; a reached block no
+    /// longer held counts as nothing.
+    fn ratchet_final(&self, shown: u64) -> u64 {
+        let stored = self.final_reached.borrow().clone();
+        let held = stored.as_ref().filter(|(h, id)| self.holds_block(*h, id)).map_or(0, |(h, _)| *h);
+        // one not held waits for its cap on the replace, never overwritten lower
+        if stored.is_some_and(|(h, _)| h >= shown) {
+            return held;
         }
-        let mut wait: Vec<MemberId> = seats.into_iter().filter(|(_, h)| *h <= f).map(|(s, _)| s).collect();
-        wait.sort();
-        (f, wait)
+        let Some(id) = self.chain.blocks.iter().find(|b| b.height == shown).map(|b| self.block_id_of(b)) else {
+            return held;
+        };
+        self.store_final_reached(Some((shown, id)));
+        shown
+    }
+
+    fn store_final_reached(&self, reached: Option<(u64, String)>) {
+        if *self.final_reached.borrow() == reached {
+            return;
+        }
+        if let Some(active) = self.active.as_ref() {
+            let (h, id) = reached.clone().unwrap_or_default();
+            active.handle.save_final_reached(h, id);
+        }
+        *self.final_reached.borrow_mut() = reached;
+    }
+
+    /// The reached `F` a reopen keeps.
+    pub(crate) fn load_final_reached(&self, ts: &molt_core::TransportState) {
+        let reached = (ts.final_reached > 0 && !ts.final_reached_id.is_empty())
+            .then(|| (ts.final_reached, ts.final_reached_id.clone()));
+        *self.final_reached.borrow_mut() = reached;
     }
 
     /// The height `seat` last showed on this branch: nothing when diverged
@@ -92,7 +141,7 @@ impl State {
     /// Every held block's identity, taken before the chain is replaced;
     /// `None` when no report could need a cap.
     pub(crate) fn branch_ids(&self) -> Option<BTreeMap<u64, String>> {
-        if self.chain.peer_on_branch.is_empty() {
+        if self.chain.peer_on_branch.is_empty() && self.final_reached.borrow().is_none() {
             return None;
         }
         Some(self.chain.blocks.iter().map(|b| (b.height, self.block_id_of(b))).collect())
@@ -114,6 +163,13 @@ impl State {
     pub(crate) fn cap_reports_from(&mut self, fork: u64, old: &BTreeMap<u64, String>) {
         let below = fork.checked_sub(1).and_then(|h| self.chain.blocks.iter().find(|b| b.height == h));
         let below = below.map(|b| (b.height, self.block_id_of(b)));
+        let reached = self.final_reached.borrow().clone();
+        if let Some((height, hash)) = reached.filter(|(h, _)| *h >= fork) {
+            // the effect gate's premise broke: a block at or below F displaced
+            tracing::warn!(final_height = height, fork, "final=displaced");
+            let capped = below.clone().filter(|_| old.get(&height) == Some(&hash));
+            self.store_final_reached(capped);
+        }
         self.chain.peer_on_branch.retain(|_, (_, height, hash, _)| {
             if *height < fork {
                 return true;

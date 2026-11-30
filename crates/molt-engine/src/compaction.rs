@@ -838,6 +838,19 @@ mod tests {
         assert_eq!(dropped, 1);
     }
 
+    /// Field run v0.1.6: a retention that took effect is not widened again
+    /// nor listed when a seat's new incarnation has not reported yet.
+    #[test]
+    fn a_final_shorter_retention_stays_in_effect_across_a_new_incarnation() {
+        let (mut st, b, _) = walter("set_chat_retention", "365", "1");
+        report(&mut st, &b, "dora", 2, 2);
+        assert!(waiting(&st).is_empty());
+        st.reset_peer_accept_window(&"dora".to_string());
+        assert!(waiting(&st).is_empty(), "not listed again");
+        let now = 1_000 * DAY;
+        assert_eq!(st.compaction_cutoff(now), now - 2 * DAY, "not widened again");
+    }
+
     #[test]
     fn a_longer_retention_takes_effect_at_once() {
         let (mut st, _b, _) = walter("set_chat_retention", "1", "365");

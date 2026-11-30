@@ -170,6 +170,31 @@ fn a_tip_swap_lowers_f_to_the_shared_prefix() {
     assert_eq!(walter.final_wait(), vec!["dora", "petra"]);
 }
 
+/// The premise broken: a tip swap displaces the final block itself. The
+/// reached F falls to the shared prefix, no lower, though no report holds it.
+#[test]
+fn a_displaced_final_block_lowers_the_reached_f_to_the_fork() {
+    let mut b = Builder::new(&SEATS, 2);
+    for id in 1..=2 {
+        b.commit_applied(id, &["petra", "walter"]);
+    }
+    let (x, y) = (b.seal(3, note(3, "x"), &["petra", "walter"]), b.seal(3, note(4, "y"), &["petra", "dora"]));
+    let rid = b.republic_id.clone();
+    let (win, lose) = if block_hash(&rid, &x) < block_hash(&rid, &y) { (x, y) } else { (y, x) };
+    let mut held = b.clone();
+    held.push(lose);
+    let mut walter = chain_peer_3("walter", &held);
+    wire(&mut walter, "petra", 1, report(&held, 3));
+    wire(&mut walter, "dora", 1, report(&held, 3));
+    assert_eq!(walter.final_height(), 3);
+    walter.reset_peer_accept_window(&"petra".to_string());
+    walter.reset_peer_accept_window(&"dora".to_string());
+    walter.receive_block_from("petra", win);
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(3), "swapped");
+    assert_eq!(walter.final_height(), 2, "the shared prefix stays final");
+    assert_eq!(walter.final_wait(), vec!["dora", "petra"]);
+}
+
 /// A report naming a block never held is not promoted by a tip swap.
 #[test]
 fn a_tip_swap_drops_a_report_of_an_unheld_block() {
@@ -249,10 +274,10 @@ fn a_foreign_sample_in_a_beacon_lowers_the_report() {
     wire(&mut walter, "dora", 1, report(&b, 3));
     assert_eq!(walter.final_height(), 3);
     wire(&mut walter, "dora", 2, request(&[held(1), held(2), (3, "ab".repeat(32))]));
-    assert_eq!(walter.final_height(), 2, "dora holds 2, not my 3");
+    assert_eq!(walter.on_branch_height("dora"), Some(2), "dora holds 2, not my 3");
     wire(&mut walter, "dora", 3, request(&[(2, "cd".repeat(32))]));
-    assert_eq!(walter.final_height(), 0, "no held sample below the foreign one");
-    assert_eq!(walter.final_wait(), vec!["dora"]);
+    assert_eq!(walter.on_branch_height("dora"), None, "no held sample below the foreign one");
+    assert_eq!(walter.final_height(), 3, "the reached F stays");
 }
 
 /// L1: a removed report keeps its seq floor: a late, older `Committed`
@@ -307,38 +332,70 @@ fn a_seat_on_another_branch_holds_f_at_the_anchor() {
     let other = b.seal_on(4, &"cd".repeat(32), note(9, "other"), &["petra", "dora"]);
     wire(&mut walter, "dora", 2, WorkspaceEvent::Committed(other));
     assert!(walter.chain.diverged.contains_key("dora"));
-    assert_eq!(walter.final_height(), 0, "a diverged seat holds F at the anchor");
+    assert_eq!(walter.final_height(), 3, "a diverged seat takes back nothing reached");
+    let mut b = b;
+    b.commit_applied(4, &["petra", "walter"]);
+    wire(&mut walter, "petra", 2, WorkspaceEvent::Committed(b.blocks[4].clone()));
+    assert_eq!(walter.final_height(), 3, "a diverged seat holds F where it was");
     assert_eq!(walter.final_wait(), vec!["dora"]);
 }
 
+/// Field run v0.1.6: a restored device's new incarnation and its open
+/// request from the genesis do not pull F below what this seat reached;
+/// a block above it waits for the new device, whose fresh seq space counts.
 #[test]
-fn a_restored_seats_new_incarnation_holds_f_until_its_first_frame() {
-    let (mut walter, b) = walter_at_three();
+fn a_new_incarnation_keeps_f_and_holds_only_what_lies_above() {
+    let (mut walter, mut b) = walter_at_three();
     wire(&mut walter, "petra", 5, report(&b, 3));
     wire(&mut walter, "dora", 5, report(&b, 3));
     assert_eq!(walter.final_height(), 3);
     walter.reset_peer_accept_window(&"dora".to_string());
-    assert_eq!(walter.final_height(), 0, "the old device's report is gone");
+    assert_eq!(walter.final_height(), 3, "the new incarnation takes nothing back");
+    assert!(walter.final_wait().is_empty());
+    wire(&mut walter, "dora", 1, report(&b, 0));
+    assert_eq!(walter.final_height(), 3, "an open from the genesis takes nothing back");
+    b.commit_applied(4, &["petra", "walter"]);
+    wire(&mut walter, "petra", 6, WorkspaceEvent::Committed(b.blocks[4].clone()));
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, 4);
+    assert_eq!(walter.final_height(), 3, "the block above waits for the new device");
     assert_eq!(walter.final_wait(), vec!["dora"]);
-    wire(&mut walter, "dora", 1, report(&b, 3));
-    assert_eq!(walter.final_height(), 3, "the new device's first frame counts");
+    wire(&mut walter, "dora", 2, report(&b, 4));
+    assert_eq!(walter.final_height(), 4, "the new device's seq 2 counts below the old device's 5");
 }
 
-/// Reports live in memory only; a reopen starts F at the anchor.
+/// A foreign sample or a diverged seat refuses to advance F; neither
+/// takes back what F reached.
 #[test]
-fn a_reopen_starts_f_at_the_anchor() {
+fn another_branch_stops_f_but_does_not_lower_it() {
+    let (mut walter, mut b) = walter_at_three();
+    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    assert_eq!(walter.final_height(), 3);
+    wire(&mut walter, "dora", 2, request(&[(2, "cd".repeat(32))]));
+    assert!(walter.on_branch_height("dora").is_none(), "the report is capped");
+    assert_eq!(walter.final_height(), 3);
+    b.commit_applied(4, &["petra", "walter"]);
+    wire(&mut walter, "petra", 2, WorkspaceEvent::Committed(b.blocks[4].clone()));
+    assert_eq!(walter.final_height(), 3, "no advance past the seat on another branch");
+    assert_eq!(walter.final_wait(), vec!["dora"]);
+}
+
+/// The reached F is persisted: a reopen with every peer silent neither
+/// lowers it nor lists an effect below it again.
+#[test]
+fn a_reopen_keeps_the_reached_f() {
     let mut b = Builder::new(&SEATS, 2);
     for id in 1..=3 {
         b.commit_applied(id, &["petra", "walter"]);
     }
     let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &SEATS);
-    wire(&mut walter, "petra", 1, report(&b, 3));
+    wire(&mut walter, "petra", 1, report(&b, 2));
     wire(&mut walter, "dora", 1, report(&b, 3));
-    assert_eq!(walter.final_height(), 3);
+    assert_eq!(walter.final_height(), 2);
     let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
     assert_eq!(back.chain.head.as_ref().expect("head").height, 3);
-    assert_eq!(back.final_height(), 0);
-    assert_eq!(back.final_wait(), vec!["dora", "petra"]);
+    assert_eq!(back.final_height(), 2, "kept across the restart");
+    assert_eq!(back.final_wait(), vec!["dora", "petra"], "above it, both are owed again");
 }
 
 #[test]

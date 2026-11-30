@@ -436,10 +436,31 @@ An applied block's irreversible effects wait until the block is final on
 this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
 `docs_archive/chain/effect_gate_plan.md`). No wire or signed-layout change.
 
-- **The final height** `F = max(anchor, min(own head, the on-branch height
-  of every other roster seat))` (`final_height`). The anchor is the lowest
-  held block (the last cut, or 0). A block at height h is final iff
+- **The final height** `F = max(anchor, R, min(own head, the on-branch
+  height of every other roster seat))` (`final_height`). The anchor is the
+  lowest held block (the last cut, or 0). R is the highest `F` this seat
+  reached on this branch (below). A block at height h is final iff
   h <= F (`is_final`).
+- **What was final stays final (v0.1.6).** Once every seat showed h on
+  this branch, no honest seat seals a competitor at or below h, and the
+  effects h released have fired and cannot be taken back. A later lower
+  report therefore does not lower F: a restored seat's new incarnation
+  (its old report is cleared), its open request from the genesis, a
+  foreign sample, a diverged mark. Each of them still stops F from
+  advancing: they hold the seat's on-branch height, so a block above R
+  waits for that seat (a restored device's first report carries F past
+  R). R is `(height, block id)`, raised whenever F is computed, persisted
+  in `transport.state` (`final_reached`, `final_reached_id`, written by
+  the engine's own `SaveFinalReached`), so a restart keeps it, and it
+  counts only while that block is held. It falls only when this seat
+  itself displaces a block at or below it (`adopt_chain`, the tip swap):
+  to the held block just below the first changed height, as the reports
+  do, logged `final=displaced` at WARN; that is the gate's premise
+  broken (a residual of `effect_gate_plan.md` §2), and what fired stays
+  fired. Field run v0.1.6: without R, a restore by link dropped F from
+  14 to 0 on both survivors and listed a long-final retention again.
+- **The automatic cut** reads the reports alone (`shown_by_all_at`): R
+  does not stand in for a seat's signature.
 - **On-branch height** of a seat: the height and block id it last showed
   in a frame (`peer_on_branch`), counted only while this seat still holds
   that block and the seat is not marked diverged; otherwise the anchor.
@@ -451,8 +472,8 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
 - **Head report** = a `ChainRequest` of this seat: the open request, the
   beacon, any catch-up request, and the head statement (§7.2 for the
   forms and when each goes out). Reports are runtime-only: after a restart
-  F starts at the anchor and returns with the first reports; the open
-  request is answered at once or within 10 s by every level peer.
+  F starts at R and passes it with the first reports; the open request is
+  answered at once or within 10 s by every level peer.
 - **`final_wait`**: while F is below the head, the seats whose
   on-branch height is at or below F (sorted); empty when F reaches the
   head.
@@ -462,14 +483,15 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   chain is dropped. A fresh request with a sample above the anchor naming
   a block not held here caps that seat's report, if at or above it, at its
   highest held sample below, or drops it. A new incarnation of a seat
-  (`forget_peer_claim`) clears its report.
+  (`forget_peer_claim`) clears its report and its seq floor. None of
+  these lowers R.
 - **Status** (`status.chain_sync`): `final_height`; `final_wait`;
   `final_wait_diverged` (those of `final_wait` on another branch);
   `fork_open` (a buffered rival block, a heard seat on another branch, or
   a waited-for seat there). `status.effects_waiting`: this seat's gated
   effects whose block is above F, `{effect, id, height}`, lowest height
   first; `effect` is `vault_answer`, `purse`, `file_forget`,
-  `mirror_drop` or `retention`. Derived from the chain, never stored. The
+  `mirror_drop` or `retention`. Derived from the chain and R. The
   read-only MCP key never sees a `purse` row.
 - **The waiting line** (`read_session.effects_wait`, GUI Organization
   status): `3 effects wait for c`, `1 effect waits for b, c`; with waited

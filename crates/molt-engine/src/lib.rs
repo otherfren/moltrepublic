@@ -1819,6 +1819,9 @@ pub(crate) struct State {
     /// `(F, its waits)` while one effects pass runs: set and cleared by
     /// [`State::effects_pending`], so every part reads one `F`.
     pub(crate) finality_memo: std::cell::RefCell<Option<(u64, Vec<MemberId>)>>,
+    /// The highest `F` this seat reached on its branch and that block's
+    /// id: `F` never reads below it while the block is held (§7.5).
+    pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
     /// Per sender, how many of its chat messages compaction dropped — the
     /// carry-forward that keeps synthesized legacy ids stable across a prune
     /// ([`molt_core::EngineStateDump::chat_pruned_counts`]).
@@ -2202,6 +2205,7 @@ impl State {
             compacted_at: 0,
             effects_seen: (0, 0, false),
             finality_memo: std::cell::RefCell::new(None),
+            final_reached: std::cell::RefCell::new(None),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),
             seat_reports: net::SeatReports::default(),

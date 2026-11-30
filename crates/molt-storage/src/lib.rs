@@ -3671,6 +3671,8 @@ enum WriterMsg {
     SaveWalletAnnounced(String),
     /// N3: the device key latched final and the stop's hold height.
     SaveSeatStop(String, u64),
+    /// The reached final height and its block id (effect gate).
+    SaveFinalReached(u64, String),
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
@@ -4000,6 +4002,11 @@ impl StorageHandle {
     /// Persist the purse address `WalletCreated` went out for, touching nothing else.
     pub fn save_wallet_announced(&self, address: String) {
         let _ = self.try_queue(WriterMsg::SaveWalletAnnounced(address), "wallet announced save");
+    }
+
+    /// Persist the reached final height, touching nothing else.
+    pub fn save_final_reached(&self, height: u64, id: String) {
+        let _ = self.try_queue(WriterMsg::SaveFinalReached(height, id), "final reached save");
     }
 
     /// Persist N3's latched device key and hold height, touching nothing else.
@@ -4656,6 +4663,18 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.stop_held_at = held_at;
                             if let Err(e) = ws.write_transport_state(&ts) {
                                 fail(&failed_flag, "seat stop write", &e);
+                            }
+                        }
+                    }
+                    Ok(WriterMsg::SaveFinalReached(height, id)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge final reached save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            ts.final_reached = height;
+                            ts.final_reached_id = id;
+                            if let Err(e) = ws.write_transport_state(&ts) {
+                                fail(&failed_flag, "final reached write", &e);
                             }
                         }
                     }
@@ -7122,6 +7141,24 @@ mod tests {
         let ts = ws.read_transport_state();
         assert_eq!((ts.anchor_final, ts.stop_held_at), ("ab".repeat(32), 7));
         assert_eq!(ts.wallet_announced, "4abc");
+    }
+
+    #[test]
+    fn a_stale_transport_save_keeps_the_reached_final_height() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_final_reached(14, "cd".repeat(32));
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        let ts = ws.read_transport_state();
+        assert_eq!((ts.final_reached, ts.final_reached_id), (14, "cd".repeat(32)));
+        let back = serde_json::to_value(TransportState::default()).expect("encode");
+        assert!(back.get("final_reached").is_none() && back.get("final_reached_id").is_none(), "no key written");
     }
 
     #[test]

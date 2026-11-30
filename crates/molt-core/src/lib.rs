@@ -2509,6 +2509,13 @@ pub struct TransportState {
     /// lifts the stop only once this height is final. 0 = none.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub stop_held_at: u64,
+    /// The highest final height this seat reached and that block's id
+    /// (`persistent_chain.md` §7.5); engine-owned.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub final_reached: u64,
+    /// The block id at [`Self::final_reached`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub final_reached_id: String,
     /// Per peer: when its compaction hold last moved
     /// (`docs_archive/chain/log_compaction.md` F4b). Written only by the
     /// compaction round.
