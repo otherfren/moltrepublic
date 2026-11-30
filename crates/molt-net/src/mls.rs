@@ -357,12 +357,27 @@ pub const OWN_RESERVE_BLOCK: u32 = 256;
 /// Epochs whose mark is kept.
 const OWN_MARK_EPOCHS: usize = 4;
 
+/// The one-time skip for a blob an older build wrote (no counter, no mark):
+/// more than such a build sends between two ratchet persists.
+pub const OWN_LEGACY_SKIP: u32 = 4_096;
+
+/// The most one skip moves; far inside the receivers' forward limit.
+pub const OWN_SKIP_MAX: u32 = 8_192;
+
 /// Application messages this member sent in `epoch`: its own sender
 /// generation there. Trails the v5 snapshot (an older reader ignores it).
 #[derive(Serialize, Deserialize, Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct OwnSends {
     epoch: u64,
     sent: u32,
+}
+
+/// Keep the newest [`OWN_MARK_EPOCHS`] marks, never `epoch`'s own.
+fn prune_marks(marks: &mut OwnMarks, epoch: u64) {
+    while marks.len() > OWN_MARK_EPOCHS {
+        let Some(&oldest) = marks.keys().find(|e| **e != epoch) else { break };
+        marks.remove(&oldest);
+    }
 }
 
 /// The write-ahead of own generations; runtime-only.
@@ -431,7 +446,11 @@ pub struct MlsMember {
     moves: u64,
     /// Own sends in the current epoch; persisted behind the snapshot.
     own: OwnSends,
+    /// The counter came with the state (false: a blob of an older build).
+    own_known: bool,
     reserve: Option<Reservation>,
+    /// The last reservation was refused; runtime-only.
+    reserve_refused: bool,
 }
 
 /// Untaken contest reports kept; a mesh-only caller never takes them.
@@ -548,7 +567,9 @@ impl MlsMember {
             rewound: Vec::new(),
             moves: 0,
             own: OwnSends::default(),
+            own_known: true,
             reserve: None,
+            reserve_refused: false,
         })
     }
 
@@ -774,11 +795,22 @@ impl MlsMember {
         if self.own.epoch == self.epoch() { self.own.sent } else { 0 }
     }
 
-    /// The snapshot for a clean close and the marks lowered to the exact
-    /// position it holds; both belong in the same durable write.
+    /// Whether the last reservation was refused (the disk did not take it).
+    #[must_use]
+    pub fn reserve_refused(&self) -> bool {
+        self.reserve_refused
+    }
+
+    /// The snapshot for a clean close and its marks, for the same durable
+    /// write: lowered to the exact position only where this session moved
+    /// up to the mark; a mark an earlier session left above it stays.
     pub fn close_snapshot(&self) -> Result<(Vec<u8>, OwnMarks), MlsError> {
-        let mut marks = self.reserve.as_ref().map(|r| r.marks.clone()).unwrap_or_default();
-        marks.insert(self.epoch(), self.own_generation());
+        let epoch = self.epoch();
+        let own = self.own_generation();
+        let (mut marks, aligned) = self.reserve.as_ref().map(|r| (r.marks.clone(), r.aligned)).unwrap_or_default();
+        let mark = marks.entry(epoch).or_insert(0);
+        *mark = if aligned == Some(epoch) { own } else { (*mark).max(own) };
+        prune_marks(&mut marks, epoch);
         Ok((self.snapshot()?, marks))
     }
 
@@ -792,27 +824,40 @@ impl MlsMember {
         }
         let Some(res) = self.reserve.as_mut() else { return Ok(()) };
         if res.aligned != Some(epoch) {
-            let mark = res.marks.get(&epoch).copied().unwrap_or(0);
+            let legacy = if self.own_known { 0 } else { OWN_LEGACY_SKIP };
+            let mark = res.marks.get(&epoch).copied().unwrap_or(legacy);
+            let mut skip = mark.saturating_sub(self.own.sent);
+            if skip > OWN_SKIP_MAX {
+                tracing::warn!(epoch, mark, sent = self.own.sent, skip, cap = OWN_SKIP_MAX, "own_generation_skip_capped");
+                skip = OWN_SKIP_MAX;
+            }
             let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
-            while self.own.sent < mark {
+            for _ in 0..skip {
                 group
                     .create_message(&self.provider, &self.signer, b"")
                     .map_err(|e| MlsError::Mls(format!("skipping a reserved generation: {e:?}")))?;
                 self.own.sent += 1;
             }
             res.aligned = Some(epoch);
+            self.own_known = true;
         }
         if self.own.sent < res.marks.get(&epoch).copied().unwrap_or(0) {
             return Ok(());
         }
         let mut next = res.marks.clone();
         next.insert(epoch, (self.own.sent / OWN_RESERVE_BLOCK + 1).saturating_mul(OWN_RESERVE_BLOCK));
-        while next.len() > OWN_MARK_EPOCHS {
-            next.pop_first();
-        }
+        prune_marks(&mut next, epoch);
         if !(res.sink)(&next) {
+            if !self.reserve_refused {
+                tracing::warn!(epoch, mark = next.get(&epoch).copied().unwrap_or(0), "own_generation_unreserved");
+            }
+            self.reserve_refused = true;
             return Err(MlsError::Reserve);
         }
+        if self.reserve_refused {
+            tracing::info!(epoch, "own_generation_reserved");
+        }
+        self.reserve_refused = false;
         res.marks = next;
         Ok(())
     }
@@ -1169,6 +1214,10 @@ impl MlsMember {
         self.signer = other.signer;
         self.group = other.group;
         self.own = other.own;
+        // another branch of the epoch: move up to its mark again
+        if let Some(r) = self.reserve.as_mut() {
+            r.aligned = None;
+        }
     }
 
     /// Whether a merged re-key waits to be taken.
@@ -1325,6 +1374,7 @@ impl MlsMember {
     /// ACK/rewind layer until the ring re-fills, exactly as those builds ran.
     pub fn restore(blob: &[u8]) -> Result<MlsMember, MlsError> {
         let mut own = OwnSends::default();
+        let mut own_known = false;
         let snap: MlsSnapshot = match blob.first() {
             Some(&SNAPSHOT_VERSION) => {
                 let snap: MlsSnapshot = bincode::deserialize(blob)
@@ -1336,6 +1386,7 @@ impl MlsMember {
                 if let Some(tail) = blob.get(head..).filter(|t| !t.is_empty()) {
                     own = bincode::deserialize(tail)
                         .map_err(|e| MlsError::Snapshot(format!("decoding own sends: {e}")))?;
+                    own_known = true;
                 }
                 snap
             }
@@ -1438,7 +1489,9 @@ impl MlsMember {
             rewound: Vec::new(),
             moves: 0,
             own,
+            own_known,
             reserve: None,
+            reserve_refused: false,
         })
     }
 }
@@ -1681,6 +1734,141 @@ mod tests {
         let ct = reopened.encrypt(b"y").expect("encrypt");
         assert_app(bob.decrypt(&ct).expect("read"), "founder", b"y");
         assert_eq!(reopened.own_generation(), 4, "no generation burnt");
+    }
+
+    /// Re-review 1: a session that never sent closes without lowering the
+    /// mark below what an earlier, hard-killed session used.
+    #[test]
+    fn a_close_without_sends_keeps_the_mark_of_a_killed_session() {
+        let (mut founder, mut bob, disk) = armed_pair();
+        for _ in 0..10 {
+            let ct = founder.encrypt(b"x").expect("encrypt");
+            bob.decrypt(&ct).expect("read");
+        }
+        let persisted = founder.snapshot().expect("the last persist");
+        for _ in 0..90 {
+            let ct = founder.encrypt(b"y").expect("encrypt");
+            bob.decrypt(&ct).expect("read");
+        }
+        drop(founder);
+        let mut second = MlsMember::restore(&persisted).expect("restore");
+        arm(&mut second, &disk);
+        let (blob, marks) = second.close_snapshot().expect("a clean close, nothing sent");
+        *disk.lock().expect("disk") = marks;
+        let mut third = MlsMember::restore(&blob).expect("restore");
+        arm(&mut third, &disk);
+        let ct = third.encrypt(b"z").expect("encrypt");
+        assert_app(bob.decrypt(&ct).expect("never a spent generation"), "founder", b"z");
+    }
+
+    /// Re-review 2: a reopen on a losing branch aligns there; when the
+    /// winning commit arrives again and the contest rewinds onto it, the
+    /// epoch is aligned anew, so the sends made on the winner before the
+    /// crash are not reused.
+    #[test]
+    fn a_rewind_after_a_reopen_aligns_the_winning_branch_again() {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        founder.create_group().expect("create group");
+        let mut alice = MlsMember::new(&key(2), "alice").expect("alice");
+        let mut bob = MlsMember::new(&key(3), "bob").expect("bob");
+        let carol = MlsMember::new(&key(4), "carol").expect("carol");
+        let dave = MlsMember::new(&key(5), "dave").expect("dave");
+        let welcome = founder
+            .add_members(&[
+                alice.key_package().expect("kp"),
+                bob.key_package().expect("kp"),
+                carol.key_package().expect("kp"),
+                dave.key_package().expect("kp"),
+            ])
+            .expect("add")
+            .expect("welcome");
+        alice.join_from_welcome(&welcome).expect("alice joins");
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let carol_again = MlsMember::new(&key(4), "carol").expect("carol again");
+        let dave_again = MlsMember::new(&key(5), "dave").expect("dave again");
+        let disk = std::sync::Arc::new(std::sync::Mutex::new(OwnMarks::new()));
+        let (commit_a, _w) = alice.restore_member("carol", &carol_again.key_package().expect("kp")).expect("a");
+        let (commit_b, _w) = bob.restore_member("dave", &dave_again.key_package().expect("kp")).expect("b");
+        // the loser is the one whose commit has the higher digest
+        let a_loses = CommitKey::new(&commit_b) < CommitKey::new(&commit_a);
+        let (mut loser, winner_commit) = if a_loses { (alice, commit_b) } else { (bob, commit_a) };
+        arm(&mut loser, &disk);
+        let on_losing_branch = loser.snapshot().expect("persisted on the losing branch");
+        founder.decrypt(&winner_commit).expect("founder takes the winner");
+        assert!(matches!(loser.decrypt(&winner_commit).expect("contest"), MlsIncoming::CommitRewound { .. }));
+        for _ in 0..20 {
+            let ct = loser.encrypt(b"on the winner").expect("encrypt");
+            founder.decrypt(&ct).expect("founder reads");
+        }
+        drop(loser);
+        let mut reopened = MlsMember::restore(&on_losing_branch).expect("restore");
+        arm(&mut reopened, &disk);
+        reopened.encrypt(b"aligns on the losing branch").expect("encrypt");
+        assert!(matches!(reopened.decrypt(&winner_commit).expect("contest again"), MlsIncoming::CommitRewound { .. }));
+        let ct = reopened.encrypt(b"after the rewind").expect("encrypt");
+        match founder.decrypt(&ct).expect("never a spent generation") {
+            MlsIncoming::Application { plaintext, .. } => assert_eq!(plaintext, b"after the rewind"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// Re-review 4: the first open after an upgrade restores a blob with no
+    /// counter and finds no mark; generations the older build used after
+    /// its last persist are skipped once.
+    #[test]
+    fn a_legacy_blob_skips_once_past_what_the_older_build_may_have_used() {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        let bob = MlsMember::new(&key(2), "bob").expect("bob");
+        founder.create_group().expect("create group");
+        let welcome = founder.add_members(&[bob.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut bob = bob;
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let blob = founder.snapshot().expect("snapshot");
+        let snap: MlsSnapshot = bincode::deserialize(&blob).expect("head");
+        let head = usize::try_from(bincode::serialized_size(&snap).expect("size")).expect("fits");
+        let legacy = blob[..head].to_vec();
+        for _ in 0..300 {
+            let ct = founder.encrypt(b"older build").expect("encrypt");
+            bob.decrypt(&ct).expect("read");
+        }
+        drop(founder);
+        let mut upgraded = MlsMember::restore(&legacy).expect("a legacy blob restores");
+        let disk = std::sync::Arc::new(std::sync::Mutex::new(OwnMarks::new()));
+        arm(&mut upgraded, &disk);
+        let ct = upgraded.encrypt(b"first send of the new build").expect("encrypt");
+        assert_app(bob.decrypt(&ct).expect("never a spent generation"), "founder", b"first send of the new build");
+        assert!(upgraded.own_generation() > OWN_LEGACY_SKIP, "skipped once: {}", upgraded.own_generation());
+    }
+
+    /// Re-review 5: a skip is capped; the send goes on after the capped
+    /// skip instead of grinding toward the receivers' forward limit.
+    #[test]
+    fn a_skip_beyond_the_cap_is_capped_and_the_send_goes_on() {
+        let (founder, mut bob, disk) = armed_pair();
+        let epoch = founder.epoch();
+        *disk.lock().expect("disk") = OwnMarks::from([(epoch, 90_000)]);
+        let blob = founder.snapshot().expect("snapshot");
+        drop(founder);
+        let mut reopened = MlsMember::restore(&blob).expect("restore");
+        arm(&mut reopened, &disk);
+        let ct = reopened.encrypt(b"after the cap").expect("the send goes on");
+        assert_eq!(reopened.own_generation(), OWN_SKIP_MAX + 1);
+        assert_app(bob.decrypt(&ct).expect("inside the forward window"), "founder", b"after the cap");
+    }
+
+    /// Re-review 6: the close keeps only the newest epochs' marks.
+    #[test]
+    fn the_close_keeps_the_newest_marks_only() {
+        let (mut founder, _bob, disk) = armed_pair();
+        founder.encrypt(b"x").expect("encrypt");
+        let epoch = founder.epoch();
+        *disk.lock().expect("disk") = (1..=6).map(|e| (epoch + 100 + e, 9)).collect();
+        let blob = founder.snapshot().expect("snapshot");
+        let mut reopened = MlsMember::restore(&blob).expect("restore");
+        arm(&mut reopened, &disk);
+        let (_, marks) = reopened.close_snapshot().expect("close");
+        assert!(marks.len() <= 4, "{marks:?}");
+        assert!(marks.contains_key(&epoch), "the current epoch's mark stays: {marks:?}");
     }
 
     /// A refused reservation refuses the send: no unreserved generation.

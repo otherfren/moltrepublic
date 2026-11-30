@@ -4791,12 +4791,14 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             continue;
                         }
                         let mut ts = ws.read_transport_state();
-                        for (epoch, mark) in marks {
-                            let m = ts.own_marks.entry(epoch).or_insert(0);
-                            *m = (*m).max(mark);
+                        for (epoch, mark) in &marks {
+                            let m = ts.own_marks.entry(*epoch).or_insert(0);
+                            *m = (*m).max(*mark);
                         }
+                        // the sender's own marks stay; older ones go first
                         while ts.own_marks.len() > OWN_MARK_EPOCHS {
-                            ts.own_marks.pop_first();
+                            let Some(&oldest) = ts.own_marks.keys().find(|e| !marks.contains_key(e)) else { break };
+                            ts.own_marks.remove(&oldest);
                         }
                         let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
                             Ok(()) => true,
@@ -7267,7 +7269,7 @@ mod tests {
         drop(ws);
     }
 
-    /// The marks keep the newest epochs only.
+    /// The marks keep four epochs: the ones just sent, then the newest.
     #[test]
     fn own_generation_marks_keep_the_newest_epochs() {
         let tmp = tempfile::tempdir().expect("tmp");
@@ -7284,8 +7286,8 @@ mod tests {
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");
         assert_eq!(
             ws.read_transport_state().own_marks,
-            BTreeMap::from([(3, 512), (4, 256), (5, 9), (6, 9)]),
-            "risen, kept through a cursor save, the oldest dropped"
+            BTreeMap::from([(1, 9), (4, 256), (5, 9), (6, 9)]),
+            "risen, kept through a cursor save, the oldest not just sent dropped"
         );
     }
 

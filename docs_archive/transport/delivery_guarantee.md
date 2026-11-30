@@ -1441,7 +1441,9 @@ them. Measured before this section: a seat that read chat (one receipt
 per read) during a 2,000-chat burst had every ask dropped for more than
 4 min after the reopen.
 
-**Rule.** No own sender generation is used twice, whatever the stop.
+**Rule.** No own sender generation is used twice, whatever the stop,
+within two bounds stated below: a skip is capped at `OWN_SKIP_MAX`, and
+the first open after the upgrade from v0.1.5 skips a fixed span.
 
 - **Counter.** OpenMLS 0.8.1 does not expose the own generation
   (`RatchetSecret::generation` and `SecretTree::secret_for_encryption` are
@@ -1451,24 +1453,35 @@ per read) during a 2,000-chat burst had every ask dropped for more than
   The counter trails the v5 snapshot blob (bincode 1 reads ignore trailing
   bytes, so v0.1.3..v0.1.5 restore it unchanged); a blob without it reads
   as 0, which undercounts by a constant within the epoch - safe, see below.
-  A contest rewind swaps the counter with the prior-state snapshot.
-- **Reservation.** `TransportState.own_marks` holds, per epoch (the 4
-  newest), a mark no own generation at or above has been used.
+  A contest rewind swaps the counter with the prior-state snapshot and
+  makes the epoch align again: the winning branch may carry sends of an
+  earlier session under the same epoch number.
+- **Reservation.** `TransportState.own_marks` holds, per epoch (4 kept:
+  the sender's current one, then the newest), a mark no own generation at
+  or above has been used.
   Before the generation equal to the mark is used, the next block
   (`OWN_RESERVE_BLOCK` = 256) is written through the engine's own synced
   writer message (`ReserveOwn`, not the supervisor's allow-list) and the
   send waits for it; a refused write refuses the send (`MlsError::Reserve`;
   the outbox skips the frame loudly and its resend round re-offers it).
-  The clean close writes the exact position in the same step as the
-  snapshot (`persist_close_crypto_blocking`), so a clean reopen skips
-  nothing. The loopback test runtime's close keeps the marks, so its clean
-  reopen skips up to one block.
+  The clean close writes the marks in the same step as the snapshot
+  (`persist_close_crypto_blocking`): the exact position where this session
+  moved up to the epoch's mark, else the higher of the mark and the
+  position (a session that sent nothing after a hard kill must not lower
+  the killed session's mark). A clean reopen after a session that sent
+  skips nothing. The loopback test runtime's close keeps the marks, so its
+  clean reopen skips up to one block.
 - **Skip.** The first own send of a session in an epoch first moves the
   ratchet up to that epoch's mark by `create_message` with an empty payload
   whose ciphertext is dropped (no API advances it otherwise). It runs under
   the same lock as every encrypt, so no frame leaves below the mark. A
   restored snapshot an epoch behind skips when it merges back into the
-  epoch the mark names. Burnt generations do not raise the mark; only real
+  epoch the mark names. A blob of an older build (no counter) with no mark
+  for its epoch skips `OWN_LEGACY_SKIP` (4,096) once: more than v0.1.5 sends
+  between two ratchet persists. A skip above `OWN_SKIP_MAX` (8,192) is cut
+  to it with one `own_generation_skip_capped` warning and the send goes on:
+  a mark that far above the restored position is damage, and stalling the
+  seat would be worse than the reuse it may leave. Burnt generations do not raise the mark; only real
   sends do, so a crash loop without sends never walks the receivers'
   forward window. Like any send, the skip is refused while a proposal is
   pending (`create_message`, `application.rs:27`); this build stores none
@@ -1485,7 +1498,7 @@ per read) during a 2,000-chat burst had every ask dropped for more than
   handshake generation is never used twice.
 
 **Receivers.** A skip is at most the sends after the last persist plus
-one block. Every group since v0.1.3 is configured with an out-of-order
+one block, and never above 8,192. Every group since v0.1.3 is configured with an out-of-order
 tolerance of 5,000 and a forward distance of 100,000 (`ratchet_window`,
 `mls.rs:75` at v0.1.3..v0.1.5): a jump is decrypted at once; the
 receiver derives the skipped generations and keeps their key and nonce
@@ -1499,7 +1512,18 @@ signature and an AEAD seal), measured 2026-11-30 over 512 generations:
 build. A reservation is one synced `transport.state` write per 256 own
 sends.
 
+**Residuals.** A crash loop with one undelivered send per session raises
+the mark a block per restart: about 390 restarts in one epoch reach the
+receivers' 100,000 forward limit. `ReserveOwn` rewrites and fsyncs the
+whole `transport.state` once per 256 own sends while the MLS lock is
+held, so inbound decrypts wait for that write.
+
 Pins: `mls::tests::{a_hard_kill_never_reuses_an_own_generation,
+a_close_without_sends_keeps_the_mark_of_a_killed_session,
+a_rewind_after_a_reopen_aligns_the_winning_branch_again,
+a_legacy_blob_skips_once_past_what_the_older_build_may_have_used,
+a_skip_beyond_the_cap_is_capped_and_the_send_goes_on,
+the_close_keeps_the_newest_marks_only,
 a_clean_close_reopens_without_a_jump, a_refused_reservation_refuses_the_send,
 the_own_counter_trails_the_v5_snapshot}`,
 `tests::{own_generation_marks_rise_and_the_close_writes_them_exactly,

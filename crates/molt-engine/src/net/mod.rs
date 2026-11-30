@@ -1095,13 +1095,7 @@ impl State {
         if let Ok(mut m) = mls.lock() {
             m.reserve_own_sends(
                 self.delivery.own_marks.clone(),
-                Box::new(move |marks: &molt_net::OwnMarks| {
-                    let ok = handle.reserve_own_generations_blocking(marks.clone());
-                    if !ok {
-                        tracing::warn!(reserved = false, "own_generations");
-                    }
-                    ok
-                }),
+                Box::new(move |marks: &molt_net::OwnMarks| handle.reserve_own_generations_blocking(marks.clone())),
             );
         }
     }
