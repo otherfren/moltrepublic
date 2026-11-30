@@ -1044,3 +1044,22 @@ fn an_envelope_without_a_prev_never_lifts_the_frontier_over_a_hole() {
     land(&mut st, chat_env(3, 2, "late"));
     assert_eq!(&bodies(&st)[..3], ["base", "second", "late"], "the late copy was dropped");
 }
+
+/// Round 4, item 1: a window an older build stored after falling into the
+/// trap (`high` more than a window above its frontier) must not take the
+/// node down after the upgrade: an accept below that `high` is no new lift,
+/// warned once per sender.
+#[test]
+fn a_stored_window_already_over_the_cap_is_warned_not_fatal() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    let mut w = molt_core::AcceptedWindow { frontier: 1_000, ..Default::default() };
+    assert!(w.accept(3_000));
+    st.delivery.accepted.insert("bob".to_string(), w);
+    st.delivery.inbound.clear();
+    // 1_500 reads aged out (accepted), 2_000 lies inside the bits and the cap
+    land(&mut st, request_env(2_000, 1_500));
+    land(&mut st, request_env(2_010, 2_000));
+    assert!(accepted(&st, 2_000));
+    assert!(st.window_over_cap_warned("bob"));
+}

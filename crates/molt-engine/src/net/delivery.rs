@@ -175,6 +175,9 @@ pub(crate) struct SenderHold {
     /// Since when the frontier has had an owed seq above it, whichever
     /// gap that is now: a freshly named predecessor does not restart it.
     owed_since: Option<u64>,
+    /// The stored window stood more than a window above the frontier
+    /// (an older build's trap): warned once.
+    over_cap_warned: bool,
 }
 
 impl SenderHold {
@@ -880,7 +883,9 @@ impl State {
         // D-F3: an unowed frame shares its prev with the next owed envelope;
         // linking it would take that envelope's link and stall the frontier
         let unowed = molt_core::unowed_on_the_wire(&env.body);
+        let high_before = self.delivery.accepted.get(from).map_or(0, |w| w.high);
         let reply = self.deliver_gated(from.clone(), env);
+        let high = self.delivery.accepted.get(from).map_or(0, |w| w.high);
         let accepted = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(seq));
         let now = self.presence_now();
         let legacy = self.legacy_cap_on();
@@ -890,11 +895,16 @@ impl State {
             if !unowed {
                 hold.link(prev, seq);
             }
+            // this accept never lifts `high` over the cap; a window an older
+            // build stored over it already claims seqs it never held
             debug_assert!(
-                !self.delivery.accepted.get(from).is_some_and(|w| w.high > hold.cap()) || legacy,
+                high <= high_before || high <= hold.cap() || legacy,
                 "high above frontier + window: seq={seq} frontier={}",
                 hold.frontier
             );
+            if high > hold.cap() && !legacy && !std::mem::replace(&mut hold.over_cap_warned, true) {
+                tracing::warn!(member = %from, high, frontier = hold.frontier, remedy = "resync_seat", "window_high_over_cap");
+            }
             self.store_frontier(from);
         } else {
             hold.refused.insert(seq);
@@ -1460,6 +1470,11 @@ impl State {
         return self.delivery.legacy_cap;
         #[cfg(not(test))]
         false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window_over_cap_warned(&self, member: &str) -> bool {
+        self.delivery.inbound.get(member).is_some_and(|h| h.over_cap_warned)
     }
 
     #[cfg(test)]
