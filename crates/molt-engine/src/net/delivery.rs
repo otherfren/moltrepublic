@@ -175,9 +175,10 @@ pub(crate) struct SenderHold {
     /// The last listing was a full page: more is owed than listed so far.
     probe_more: bool,
     /// The sender's own published log end from its sheet (§15), since when
-    /// it stands above the frontier.
+    /// it stands above the frontier, and when it was claimed.
     end: u64,
     end_at: Option<u64>,
+    end_set: u64,
     /// Listing asks the end alone caused that no listing answered; parked
     /// after [`END_ASKS_PARK`] until the sender's next sheet.
     end_asks: u32,
@@ -1292,6 +1293,7 @@ impl State {
             return;
         }
         hold.end = end;
+        hold.end_set = now;
         hold.end_at.get_or_insert(now);
         tracing::debug!(member = %from, end, frontier = hold.frontier, "log_end");
     }
@@ -1364,11 +1366,12 @@ impl State {
         hold.probe_asks = 0;
         hold.end_asks = 0;
         hold.end_parked = false;
-        // a complete page short of a window: nothing above `through` is
-        // published, so a higher stated end is stale
+        // a complete page short of a window, asked after the claim: nothing
+        // above `through` is published, so a higher stated end is stale
         if hold.end > through
             && own.len() < molt_net::gap::GAP_LIST_MAX
             && through < after.saturating_add(molt_net::gap::GAP_RANGE_MAX)
+            && hold.listing_asked_at.is_some_and(|t| t > hold.end_set)
         {
             hold.end_dropped = hold.end_dropped.max(hold.end);
             hold.end = 0;
@@ -2031,6 +2034,29 @@ mod tests {
         st.cmd_net_log_end(&"bob".to_string(), u64::MAX / 2);
         assert_eq!(listing_asks(&mut st, GAP_ASK_AFTER_SECS, 1_000), 0);
         assert!(st.status().behind.is_empty());
+    }
+
+    /// Review F5: a listing asked before the claim arrived says nothing
+    /// about the claim; it stays and is asked for.
+    #[tokio::test]
+    async fn a_listing_asked_before_the_claim_keeps_it() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        land(&mut st, chat(4, 3, "four"));
+        at(&mut st, GAP_ASK_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "asked for the hole");
+        at(&mut st, GAP_ASK_AFTER_SECS + 1);
+        st.cmd_net_log_end(&"bob".to_string(), 500);
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 40, vec![3, 4]);
+        land(&mut st, chat(3, 2, "three"));
+        at(&mut st, 100);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(st.delivery.accepted["bob"].frontier, 40);
+        assert_eq!(asked_at(&st), Some(T + 100), "the newer claim is asked for");
     }
 
     /// A seq the order bound settled before any listing named it is still
