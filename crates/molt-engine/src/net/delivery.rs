@@ -2082,6 +2082,43 @@ mod tests {
         assert!(st.status().behind.contains(&"bob".to_string()));
     }
 
+    /// Review F7: a stale end from a restored seat's old incarnation, met
+    /// after the window reset, costs one listing ask and is dropped.
+    #[tokio::test]
+    async fn a_stale_end_after_a_restore_is_dropped_after_one_ask() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        st.reset_peer_accept_window(&"bob".to_string());
+        st.delivery.accepted.insert(
+            "bob".to_string(),
+            molt_core::AcceptedWindow { proof: molt_core::RestoreProof::Merge, ..Default::default() },
+        );
+        at(&mut st, 0);
+        st.cmd_net_log_end(&"bob".to_string(), 90_000);
+        assert_eq!(listing_asks(&mut st, 0, GAP_ASK_AFTER_SECS), 1, "the new incarnation is asked once");
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 0, 3, Vec::new());
+        st.cmd_net_log_end(&"bob".to_string(), 90_000);
+        assert_eq!(listing_asks(&mut st, GAP_ASK_AFTER_SECS, 1_000), 0, "dropped");
+    }
+
+    /// Review F7: an end over a tail the sender compacted away settles:
+    /// the listing names nothing, the frontier passes the end.
+    #[tokio::test]
+    async fn an_end_over_a_compacted_tail_settles() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        st.cmd_net_log_end(&"bob".to_string(), 50);
+        assert_eq!(listing_asks(&mut st, 0, GAP_ASK_AFTER_SECS), 1);
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 60, Vec::new());
+        assert_eq!(st.delivery.accepted["bob"].frontier, 60);
+        assert_eq!(listing_asks(&mut st, GAP_ASK_AFTER_SECS, 1_000), 0);
+        assert!(st.status().behind.is_empty());
+    }
+
     /// A seq the order bound settled before any listing named it is still
     /// owed when a page lists it: asked by name, never left behind the
     /// listing (the frontier would wait on it for good).
