@@ -1193,10 +1193,10 @@ async fn ack_loop<S: StateStore>(
         let Some(mut ack) = rx.borrow_and_update().clone() else {
             continue;
         };
-        // never an end the outbox has not offered (§15)
+        // never above the publish cursor a listing reads (§15)
         if ack.end > 0 {
             let cur = store.load().await.group.unwrap_or_default();
-            ack.end = ack.end.min(cur.offered.max(cur.log_seq));
+            ack.end = ack.end.min(cur.log_seq);
         }
         let Some(frame) = mls.group_control_frame(&ack.to_frame()) else {
             if mls.evicted() {
@@ -5879,7 +5879,7 @@ mod tests {
         walter.publish_ack(sheet(5));
         assert_eq!(wait(1).await, vec![("walter".to_string(), 5)]);
         walter.publish_ack(sheet(50));
-        assert_eq!(wait(2).await[1], ("walter".to_string(), 9), "clamped to the highest offered");
+        assert_eq!(wait(2).await[1], ("walter".to_string(), 7), "clamped to the publish cursor a listing reads, a rewind included");
         walter.shutdown().await;
         petra.shutdown().await;
     }
