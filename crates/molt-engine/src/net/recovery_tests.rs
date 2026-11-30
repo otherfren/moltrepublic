@@ -89,6 +89,7 @@ fn attempt(member: &str, touched: tokio::time::Instant) -> crate::chain::AnchorF
         touched,
         logged_at: None,
         counts: std::sync::Arc::default(),
+        relink: false,
     }
 }
 

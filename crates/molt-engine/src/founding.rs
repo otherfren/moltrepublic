@@ -832,6 +832,7 @@ fn spawn_founder_recv(
                 | invite::RitualMsg::EvidencePart { .. }
                 | invite::RitualMsg::EvidenceWant { .. }
                 | invite::RitualMsg::RecoverReady { .. }
+                | invite::RitualMsg::RecoverAlive { .. }
                 | invite::RitualMsg::Welcome { .. } => continue,
             };
             if !crate::nostr_ritual::send_cmd(&cmd_tx, cmd).await {
@@ -1364,6 +1365,41 @@ pub(crate) fn seat_proof_bytes(
         }
     }
     m
+}
+
+/// C.7's still-here: a run, alive after its block sealed, answering the
+/// coordinator's challenge. Length-prefixed fields under a version tag.
+pub(crate) fn recover_alive_bytes(republic_id: &str, member: &str, attempt: &str, challenge: &str) -> Vec<u8> {
+    let mut m = b"molt-recover-alive-v1\0".to_vec();
+    for field in [republic_id, member, attempt, challenge] {
+        let len = u32::try_from(field.len()).unwrap_or(u32::MAX);
+        m.extend_from_slice(&len.to_le_bytes());
+        m.extend_from_slice(field.as_bytes());
+    }
+    m
+}
+
+/// The rejoiner signs its still-here with the seat's identity key.
+pub fn make_recover_alive(
+    identity_sk: &molt_storage::SigningKey,
+    republic_id: &str,
+    member: &str,
+    attempt: &str,
+    challenge: &str,
+) -> String {
+    molt_storage::identity_sign(identity_sk, &recover_alive_bytes(republic_id, member, attempt, challenge))
+}
+
+/// The coordinator checks a still-here against the anchored identity.
+pub(crate) fn verify_recover_alive(
+    anchored_pk: &str,
+    republic_id: &str,
+    member: &str,
+    attempt: &str,
+    challenge: &str,
+    sig_hex: &str,
+) -> bool {
+    molt_storage::identity_verify(anchored_pk, &recover_alive_bytes(republic_id, member, attempt, challenge), sig_hex)
 }
 
 /// The **rejoiner** builds its seat proof: sign the canonical bytes with the

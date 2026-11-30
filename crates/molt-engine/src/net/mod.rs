@@ -47,6 +47,7 @@ mod presence;
 pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
 mod owed_welcome;
 pub(crate) mod recovery;
+mod sealed_restore;
 mod seat_report;
 mod seat_stop;
 pub(crate) use seat_report::SeatReports;

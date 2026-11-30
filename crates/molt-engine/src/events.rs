@@ -1175,6 +1175,14 @@ impl State {
         self.recovery.merge_steps.clear();
         self.recovery.interrupted.clear();
         self.recovery.swept.clear();
+        self.recovery.relinkable.clear();
+        self.recovery.held_rekeys.clear();
+        for (_, (_, _, task)) in self.recovery.sealed_reports.drain() {
+            if let Some(task) = task {
+                task.abort();
+            }
+        }
+        self.recovery.run_started.clear();
         self.recovery.withdrawn.clear();
         self.recovery.links.clear();
         self.recovery.attempts = crate::chain::AttemptBook::default();

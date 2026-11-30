@@ -1941,6 +1941,8 @@ struct ManualRejoiner {
     /// This run's id; frames naming another run are skipped.
     attempt: String,
     mls: molt_net::MlsMember,
+    sk: molt_storage::SigningKey,
+    republic_id: String,
 }
 
 /// How a [`ManualRejoiner`] run differs from the plain one.
@@ -1953,6 +1955,14 @@ struct RunShape {
     listen: Option<Vec<String>>,
     /// The run's start stamp.
     started: u64,
+    /// The request's capabilities (default: a v0.1.5 rejoiner's gate cap,
+    /// no still-here).
+    caps: Option<Vec<String>>,
+}
+
+/// A v0.1.6 rejoiner's capabilities: it answers a sealed report.
+fn alive_caps() -> Vec<String> {
+    vec![molt_core::chain::BLOCK_V2_CAP.to_string(), molt_net::invite::RECOVER_ALIVE_CAP.to_string()]
 }
 
 impl ManualRejoiner {
@@ -1998,10 +2008,55 @@ impl ManualRejoiner {
             anchor_first,
             version: if anchor_first { "0.0.21".to_string() } else { String::new() },
             started: shape.started,
-            caps: vec![molt_core::chain::BLOCK_V2_CAP.to_string()],
+            caps: shape.caps.unwrap_or_else(|| vec![molt_core::chain::BLOCK_V2_CAP.to_string()]),
         });
         net.send_ritual(&h.npub, &request).await.expect("the request publishes");
-        ManualRejoiner { net, inbox, coordinator: h.npub, ticket: h.ticket, request, attempt, mls }
+        ManualRejoiner { net, inbox, coordinator: h.npub, ticket: h.ticket, request, attempt, mls, sk, republic_id: h.republic_id }
+    }
+
+    /// Wait for this run's sealed report with a challenge (other frames
+    /// pass by) and return the challenge.
+    async fn challenge(&mut self) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!left.is_zero(), "no sealed report with a challenge");
+            if let Some(molt_net::ritual_net::RitualDelivery::Msg(
+                molt_net::invite::RitualMsg::RecoverProgress { sealed: true, attempt, challenge, .. },
+                _,
+            )) = self.inbox.recv(left).await
+            {
+                if attempt == self.attempt && !challenge.is_empty() {
+                    return challenge;
+                }
+            }
+        }
+    }
+
+    /// This run's signed still-here for `challenge`.
+    fn still_here(&self, challenge: &str) -> molt_net::invite::RitualMsg {
+        molt_net::invite::RitualMsg::RecoverAlive {
+            member: "petra".to_string(),
+            ticket: self.ticket.clone(),
+            attempt: self.attempt.clone(),
+            challenge: challenge.to_string(),
+            sig: molt_engine::make_recover_alive(&self.sk, &self.republic_id, "petra", &self.attempt, challenge),
+        }
+    }
+
+    /// This run's own Welcome, joined; an earlier run's is passed over.
+    async fn join_own_welcome(&mut self) {
+        loop {
+            match self.next("the Welcome").await {
+                molt_net::ritual_net::RitualDelivery::Welcome(w, _) => match self.mls.join_from_welcome(&w.welcome) {
+                    Ok(()) => return,
+                    Err(molt_net::MlsError::NotForUs) => {}
+                    Err(e) => panic!("the Welcome: {e}"),
+                },
+                molt_net::ritual_net::RitualDelivery::Msg(molt_net::invite::RitualMsg::RecoverAnchor { .. }, _) => {}
+                other => panic!("expected the Welcome: {other:?}"),
+            }
+        }
     }
 
     async fn repeat_request(&self) {
@@ -2065,6 +2120,8 @@ impl ManualRejoiner {
         let mut got = std::collections::BTreeMap::new();
         loop {
             match self.next("the anchor").await {
+                // an earlier run's on this link, replayed
+                molt_net::ritual_net::RitualDelivery::Welcome(..) => {}
                 molt_net::ritual_net::RitualDelivery::Msg(
                     molt_net::invite::RitualMsg::RecoverAnchor { index, total, event, .. },
                     _,
@@ -2621,12 +2678,12 @@ async fn without_a_settle_the_bystander_seals_before_the_cancel() {
     eventually("the restore sealed anyway", 60, 2, || chain_len(&v)).await;
 }
 
-/// **F2 (v0.1.1, acceptance E2):** the run is cancelled after its block
-/// sealed and the group re-keyed, before the rejoiner joined (every wrap
-/// to it after the anchor is refused). The coordinator reports it; the
-/// rejoiner does not claim a clean cancel; a new link restores the seat.
+/// **C.7 A:** the run is cancelled after its block sealed, before it saw
+/// the sealed report (every wrap to it after the anchor is refused). No
+/// still-here came, so nothing was re-keyed; the rejoiner does not claim a
+/// clean cancel; a new run on the same link restores the seat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cancel_after_the_rekey_is_reported_and_a_new_link_heals_it() {
+async fn a_cancel_after_the_seal_rekeys_nothing_and_the_same_link_heals_it() {
     use std::sync::atomic::Ordering::SeqCst;
     let gate = WrapGate::default();
     let (_relay, url) = gated_relay(&gate).await;
@@ -2641,24 +2698,46 @@ async fn a_cancel_after_the_rekey_is_reported_and_a_new_link_heals_it() {
 
     let c = engine(&tmp.path().join("rejoiner"));
     adopt_relay(&c, &url).await;
-    c.execute(Command::RecoverStart { link, phrase: petra_phrase.clone(), relays: Vec::new() })
+    c.execute(Command::RecoverStart { link: link.clone(), phrase: petra_phrase.clone(), relays: Vec::new() })
         .await
         .expect("recover start");
     eventually("the seal", 90, 2, || chain_len(&a)).await;
-    eventually("the re-key", 60, 1, || async {
-        usize::from(status_of(&a).await.mls_epoch > epoch)
-    })
-    .await;
     c.execute(Command::RecoverCancel).await.expect("cancel");
     assert_eq!(
         read_session(&c).await.notice,
         format!("recover-failed:{}", molt_engine::RECOVER_CANCELLED_MAYBE_READMITTED),
         "not a clean cancel"
     );
-    let s = wait_for_secs(&a, "the coordinator's report", 60, |s| s.notice == "restore-abandoned:petra").await;
-    assert_eq!(s.notice, "restore-abandoned:petra");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(status_of(&a).await.mls_epoch, epoch, "no re-key without a still-here");
 
     gate.refuse.store(0, SeqCst);
+    rejoin_on(tmp.path(), "rejoiner-2", &url, &link, &petra_phrase).await;
+    assert_eq!(chain_len(&a).await, 2, "the same block");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key");
+}
+
+/// **F2 (v0.1.1, acceptance E2), a v0.1.5 run:** cancelled after its block
+/// sealed and the group re-keyed, before it joined. The coordinator reports
+/// it; a new link restores the seat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_after_the_rekey_is_reported_and_a_new_link_heals_it() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    let link = mint_for_petra(&a).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let mut old = ManualRejoiner::start(&url, &link, &petra_phrase, true).await;
+    old.anchor().await;
+    old.send(old.ready()).await;
+    eventually("the re-key", 60, 1, || async { usize::from(status_of(&a).await.mls_epoch > epoch) }).await;
+    old.send(old.withdrawal()).await;
+    let s = wait_for_secs(&a, "the coordinator's report", 60, |s| s.notice == "restore-abandoned:petra").await;
+    assert_eq!(s.notice, "restore-abandoned:petra");
+    drop(old);
+
     let fresh = mint_for_petra(&a).await;
     let c2 = engine(&tmp.path().join("rejoiner-2"));
     adopt_relay(&c2, &url).await;
@@ -2777,27 +2856,57 @@ async fn a_restore_sealed_after_its_withdrawal_is_reported_and_a_new_link_heals_
     assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key, for the live run");
 }
 
-/// **Review R2:** once the re-admission sealed, a withdrawal changes
-/// nothing, and a new run on the spent link hears `link outdated` naming
-/// that run - not silence.
+/// A real rejoiner on `link`, run to its end; it must recover.
+async fn rejoin_on(root: &std::path::Path, dir: &str, url: &str, link: &str, phrase: &str) -> WalletHandle {
+    let c = engine(&root.join(dir));
+    adopt_relay(&c, url).await;
+    c.execute(Command::RecoverStart { link: link.to_string(), phrase: phrase.to_string(), relays: Vec::new() })
+        .await
+        .expect("recover start");
+    let s = wait_for_secs(&c, "the rejoin", 180, |s| {
+        s.notice.starts_with("recovered:") || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert!(!s.notice.starts_with("recover-failed:"), "rejoin: {:?}", s.notice);
+    c
+}
+
+/// **C.7, kill after the Welcome: unchanged.** The device joined and
+/// restarts level; once it was heard, its link is spent: a new run on it
+/// hears `link outdated` naming that run, and nothing re-keys.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_run_on_a_spent_link_hears_link_outdated() {
+async fn a_device_killed_after_its_welcome_restarts_level_and_its_link_is_spent() {
     let relay = MockRelay::run().await.expect("in-process relay");
     let url = relay.url().await.to_string();
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
     drop(b);
     let link = mint_for_petra(&a).await;
-    let mut first = ManualRejoiner::start(&url, &link, &petra_phrase, true).await;
-    first.anchor().await;
-    first.send(first.ready()).await;
-    eventually("the seal", 60, 2, || chain_len(&a)).await;
-    first.send(first.withdrawal()).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let c = rejoin_on(tmp.path(), "rejoiner", &url, &link, &petra_phrase).await;
+    let id = read_session(&c).await.workspaces[0].id.clone();
+    c.execute(Command::CloseWorkspace).await.expect("close");
+    c.execute(Command::OpenWorkspace { id }).await.expect("reopen");
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(chain_len(&a).await, 2, "a sealed re-admission stays");
-    drop(first);
+    c.execute(Command::Chat { body: "back".to_string(), quote: None, channel: molt_core::ChannelRef::Group })
+        .await
+        .expect("petra speaks");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !read_chat_bodies(&a).await.iter().any(|b| b == "back") {
+        assert!(tokio::time::Instant::now() < deadline, "the coordinator never heard the restarted device");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key");
+    assert_eq!(chain_len(&a).await, 2);
 
-    let mut second = ManualRejoiner::start(&url, &link, &petra_phrase, true).await;
+    let mut second = ManualRejoiner::start_as(
+        &url,
+        &link,
+        &petra_phrase,
+        true,
+        RunShape { started: unix_now() + 10, caps: Some(alive_caps()), ..RunShape::default() },
+    )
+    .await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2813,6 +2922,151 @@ async fn a_new_run_on_a_spent_link_hears_link_outdated() {
             break;
         }
     }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "nothing re-keyed for the late run");
+}
+
+/// **C.7, kill after the request:** a device that dies after its request
+/// (the anchor out, no Ready) leaves no card, no block, no re-key; the
+/// restarted device joins on the same link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_killed_after_its_request_leaves_nothing_and_rejoins_on_the_same_link() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    let link = mint_for_petra(&a).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let shape = RunShape { started: unix_now() - 100, caps: Some(alive_caps()), ..RunShape::default() };
+    let mut dead = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, shape).await;
+    dead.anchor().await;
+    drop(dead);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(chain_len(&a).await, 1, "no seal");
+    assert_eq!(open_proposals(&a).await, 0, "no card");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch, "no re-key");
+
+    rejoin_on(tmp.path(), "rejoiner", &url, &link, &petra_phrase).await;
+    assert_eq!(chain_len(&a).await, 2, "one Restored block");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key");
+}
+
+/// **C.7 A + C, kill after Ready:** the block seals, but the coordinator
+/// re-keys only on the run's still-here, which a dead device never sends.
+/// The restarted device on the same link takes the sealed restore over:
+/// one block, one re-key, and the coordinator names the replaced run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_killed_after_ready_is_never_rekeyed_and_rejoins_on_the_same_link() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    let link = mint_for_petra(&a).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let shape = RunShape { started: unix_now() - 100, caps: Some(alive_caps()), ..RunShape::default() };
+    let mut dead = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, shape).await;
+    dead.anchor().await;
+    dead.send(dead.ready()).await;
+    dead.challenge().await;
+    drop(dead);
+    assert_eq!(chain_len(&a).await, 2, "sealed");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(status_of(&a).await.mls_epoch, epoch, "no re-key to the dead device");
+
+    rejoin_on(tmp.path(), "rejoiner", &url, &link, &petra_phrase).await;
+    assert_eq!(chain_len(&a).await, 2, "the same block");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key, for the live device");
+}
+
+/// **C.7 A:** a still-here for another challenge re-keys nothing; the
+/// run's answer to its own does, and the Welcome is for that run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_runs_answer_to_its_challenge_rekeys() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    let link = mint_for_petra(&a).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let shape = RunShape { caps: Some(alive_caps()), ..RunShape::default() };
+    let mut r = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, shape).await;
+    r.anchor().await;
+    r.send(r.ready()).await;
+    let challenge = r.challenge().await;
+    r.send(r.still_here("not-the-challenge")).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(status_of(&a).await.mls_epoch, epoch, "a wrong answer re-keys nothing");
+    r.send(r.still_here(&challenge)).await;
+    r.join_welcome().await.expect("the run's own Welcome");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1);
+}
+
+/// **C.7, mixed versions:** a v0.1.5 rejoiner declares no still-here, so
+/// it is re-keyed at the seal as before - and when it dies there, a new
+/// run on the same link (also v0.1.5) supersedes it: re-keyed again, its
+/// own Welcome, no new block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_v015_device_rekeyed_and_dead_is_superseded_on_the_same_link() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    let link = mint_for_petra(&a).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let shape = RunShape { started: unix_now() - 100, ..RunShape::default() };
+    let mut dead = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, shape).await;
+    dead.anchor().await;
+    dead.send(dead.ready()).await;
+    eventually("the re-key at the seal", 60, 1, || async { usize::from(status_of(&a).await.mls_epoch == epoch + 1) }).await;
+    drop(dead);
+
+    let mut again = ManualRejoiner::start_as(&url, &link, &petra_phrase, true, RunShape { started: unix_now(), ..RunShape::default() }).await;
+    again.anchor().await;
+    again.send(again.ready()).await;
+    again.join_own_welcome().await;
+    assert_eq!(chain_len(&a).await, 2, "no new block");
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 2, "re-keyed again, for the new run");
+    assert_eq!(read_session(&a).await.notice, "restore-superseded:petra");
+}
+
+/// **C.2:** the restore seals while the coordinator cannot reach the group
+/// (its clearnet consent withdrawn): the request and KeyPackage are kept,
+/// and the re-key runs by itself once the consent is back. The device joins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_sealed_while_the_group_is_unreachable_rekeys_once_it_is_back() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, petra_phrase, _) = found_republic(tmp.path(), &url, 2).await;
+    drop(b);
+    a.__restore_settle_secs(Some(600));
+    let link = mint_for_petra(&a).await;
+    let epoch = status_of(&a).await.mls_epoch;
+    let c = engine(&tmp.path().join("rejoiner"));
+    adopt_relay(&c, &url).await;
+    c.execute(Command::RecoverStart { link, phrase: petra_phrase, relays: Vec::new() }).await.expect("recover start");
+    eventually("the card on the coordinator", 60, 1, || open_proposals(&a)).await;
+    a.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
+    a.__restore_settle_secs(Some(0));
+    eventually("the seal", 60, 2, || chain_len(&a)).await;
+    let s = wait_for_secs(&a, "the held re-key", 30, |s| s.notice == "recover-interrupted:petra").await;
+    assert_eq!(s.notice, "recover-interrupted:petra");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // the group runtime is down while unreachable: its epoch reads 0
+    assert!(status_of(&a).await.mls_epoch <= epoch, "nothing re-keyed while unreachable");
+
+    a.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
+    let s = wait_for_secs(&c, "the rejoin", 180, |s| {
+        s.notice.starts_with("recovered:") || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert!(!s.notice.starts_with("recover-failed:"), "rejoin: {:?}", s.notice);
+    assert_eq!(status_of(&a).await.mls_epoch, epoch + 1, "one re-key");
+    assert_eq!(chain_len(&a).await, 2, "the same block");
 }
 
 /// Delivery hardening (b): the relays replay a finished run's request and
