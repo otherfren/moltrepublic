@@ -212,3 +212,32 @@ Fix direction: take `close_snapshot` there as well.
 hold therefore reaches the peers with the next `MirrorStatus` beat: up
 to 30 s, or up to about 90 s when an empty status went out just before
 (`STATUS_MIN_SECS`). Fix direction: call it on success as well.
+
+## One member's height claim can freeze every seat's votes (2026-11-30)
+
+Found in the lane H review (v0.1.6). A roster member that claims a
+height nobody holds keeps every other seat "behind" for good:
+
+- `receive_block_at` (`chain/sync.rs`) notes `PeerClaim::Holds` for the
+  sender before any check, and a `Holds` claim only rises; one
+  `Committed` frame with height 10^12 sets it.
+- A `ChainRequest` sample above the receiver's head is noted as the
+  sender's head (`net/ingest.rs`, the `ChainRequest` arm) with a hash
+  nobody can check.
+- `peers_ahead` (`chain_lag`) then stays > 0: `refuse_a_lagging_vote`
+  refuses every approve and decline (since v0.1.5), the open catch-up
+  never retires (`catchup_nobody_holds`: `claimed`), and since lane H
+  `try_commit` holds every seal (`chain_behind`).
+
+A `Head` claim from the same member replaces the height, so honest
+software heals it with its next beacon; a hostile member simply sends
+none. Not fixed in lane H: the fix touches the honest "you are behind"
+signal on every path above and needs its own tests (about 150 lines).
+Fix direction: note `Holds` from a `Committed` only once the block's
+signatures verify; a claim above head+1 for which N catch-up rounds
+(a constant) delivered no verifiable block counts as unheld for
+`peers_ahead` and `chain_behind`, and is restored the moment a verified
+block above the head arrives from anyone. A seat really behind must
+still be told so and still refuse to vote until it caught up. Tests: a
+junk claim of 10^12 freezes nothing after the rounds; an honest peer
+ahead still holds votes until this seat is level.

@@ -1656,19 +1656,13 @@ impl State {
     /// catch-up above its head is open and its answers (with the peers'
     /// heads) may still be on the way. Every level peer answers within
     /// [`super::sync::HEAD_ANSWER_SECS`]: the ask holds this seat until
-    /// every other seat showed a head at or below its own since, at most
+    /// every heard seat showed a head at or below its own since, at most
     /// twice that.
     pub(crate) fn chain_behind(&self) -> bool {
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        let since = self.chain.catchup_since;
-        let me = self.member();
-        let level = self.roster().iter().filter(|m| **m != me).all(|m| {
-            self.chain.peer_head_at.get(m).is_some_and(|t| *t >= since)
-                && self.chain.peer_heights.get(m).is_some_and(|h| *h <= head)
-        });
         let asking = self.chain.catchup_from.is_some_and(|f| f > head)
-            && !level
-            && self.presence_now().saturating_sub(since) < 2 * super::sync::HEAD_ANSWER_SECS;
+            && self.presence_now().saturating_sub(self.chain.catchup_since) < 2 * super::sync::HEAD_ANSWER_SECS
+            && !self.heard_below_since_ask(head + 1);
         asking || self.chain_lag().peers_ahead > 0
     }
 

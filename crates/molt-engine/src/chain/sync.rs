@@ -319,15 +319,22 @@ impl State {
     /// only evidence the asker gets.
     fn catchup_nobody_holds(&self, head: u64) -> Option<u64> {
         let f = self.chain.catchup_from.filter(|f| *f > head && !self.chain.pending_blocks.contains_key(f))?;
+        let claimed = self.furthest_peer_ahead().is_some_and(|(_, h)| h >= f);
+        (!claimed && self.heard_below_since_ask(f)).then_some(f)
+    }
+
+    /// Every seat heard (the silent left out, at least one) reported a head
+    /// below `bound` since the open catch-up was asked. The one rule the
+    /// ask's retirement and [`Self::chain_behind`] share.
+    pub(crate) fn heard_below_since_ask(&self, bound: u64) -> bool {
         let me = self.member();
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
         let heard: Vec<String> = self.roster().into_iter().filter(|m| *m != me && !silent.contains(m)).collect();
         let below = |m: &String| {
             self.chain.peer_head_at.get(m).is_some_and(|t| *t > self.chain.catchup_since)
-                && self.chain.peer_heights.get(m).is_some_and(|h| *h < f)
+                && self.chain.peer_heights.get(m).is_some_and(|h| *h < bound)
         };
-        let claimed = self.furthest_peer_ahead().is_some_and(|(_, h)| h >= f);
-        (!claimed && !heard.is_empty() && heard.iter().all(below)).then_some(f)
+        !heard.is_empty() && heard.iter().all(below)
     }
 
     /// Our `(height, hash)` samples, head first, going back geometrically

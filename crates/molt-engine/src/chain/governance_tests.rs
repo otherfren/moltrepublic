@@ -3325,6 +3325,46 @@ fn a_seat_behind_says_no_sealing_and_hands_its_signature_on_once() {
     assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(0), "behind: no seal");
 }
 
+/// Review lane H round 3 #3: the open ask's bound. `walter` at head 1
+/// asked from 2 at t = 1 000; dora is silent (never heard).
+fn asking_walter() -> (crate::State, Builder) {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "walter"]);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.catchup_since = 1_000;
+    walter.chain.catchup_from = Some(2);
+    (walter, b)
+}
+
+#[test]
+fn an_unanswered_ask_holds_for_twenty_seconds_only() {
+    let (mut walter, _) = asking_walter();
+    assert!(walter.chain_behind());
+    walter.presence.clock_override = Some(1_019);
+    assert!(walter.chain_behind(), "within the bound");
+    walter.presence.clock_override = Some(1_020);
+    assert!(!walter.chain_behind(), "released after 20 s");
+}
+
+#[test]
+fn an_ask_releases_once_every_heard_seat_showed_a_head_at_or_below_mine() {
+    let (mut walter, b) = asking_walter();
+    hear(&mut walter, 1_000, &["walter", "petra"]);
+    let top = molt_core::HeightHash { height: 1, hash: block_hash(&b.republic_id, &b.blocks[1]) };
+    walter.presence.clock_override = Some(1_002);
+    wire(&mut walter, "petra", 5, WorkspaceEvent::ChainRequest { from_height: 1, known: vec![top] });
+    assert!(!walter.chain_behind(), "petra is level, dora silent: released early");
+}
+
+#[test]
+fn a_peer_with_a_higher_head_holds_past_the_bound() {
+    let (mut walter, _) = asking_walter();
+    walter.chain.peer_heights.insert("petra".to_string(), 5);
+    walter.presence.clock_override = Some(5_000);
+    assert!(walter.chain_behind(), "a peer ahead holds");
+}
+
 fn a_seat_behind_never_seals_body() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     b.commit_applied(1, &["petra", "dora"]);

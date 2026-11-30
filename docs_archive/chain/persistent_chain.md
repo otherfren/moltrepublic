@@ -510,8 +510,9 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     safety statement stays true for firing.
 - **A seat behind never seals** (`try_commit`, `chain_behind`): while a
   peer showed a higher head, or a catch-up above its head is open and
-  not every other seat has shown a head at or below its own since the
-  ask (at most 2 x the 10 s answer window), a seal with m signatures is
+  not every heard seat (the silent left out, the rule that retires the
+  ask: `heard_below_since_ask`) has shown a head at or below its own in
+  a second after the ask (at most 2 x the 10 s answer window), a seal with m signatures is
   held (`seal=held reason=behind`, debug) and retried on the 1 s tick.
   Once level, a set for a height the others passed lies below the new
   target and is dropped by `rebase_pending_approvals`, so nothing stale
