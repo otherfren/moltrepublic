@@ -48,16 +48,21 @@ wait). A keystone; fix what it finds. 6 h.
 
 ## Reopen and catch-up
 
-**C.5 residuals (gap 10).** The sheet's log end is built
-(`docs_archive/transport/delivery_guarantee.md` §15). Open:
+**C.5 residuals (gap 10).** Built: own generations reserved before use
+and the released listed seqs (`docs_archive/transport/delivery_guarantee.md`
+§15, §16); the log end on the sheet was built, measured unnecessary and
+removed. Open:
 
-- The end is rarely the path that exposes a tail end to end (§15, "What
-  the end adds in practice"); its field effect is unmeasured.
-- A tail from a v0.1.1..v0.1.5 sender (no end on its sheet) still waits
-  for its rounds or the next own envelope (the chain beacon, 300 s).
+- A crash loop with one undelivered send per session raises the own
+  generation mark a block per restart; about 390 restarts in one epoch
+  reach the receivers' forward limit.
+- `ReserveOwn` rewrites and fsyncs `transport.state` under the MLS lock
+  once per 256 own sends; inbound decrypts wait for it.
+- A tail whose report was suppressed or lost waits for the sender's
+  beacon (300 s) or resend round.
 - Held frames are memory-only and fetched twice after a restart.
-- The open probe stays off (§15 has the verdict): its order-bound
-  exemption and the reachable `LISTED_TRIES` give-up are unbuilt fixes.
+- The open probe stays off (§15): its order-bound exemption and the
+  reachable `LISTED_TRIES` give-up are unbuilt fixes.
 
 **Gap 11: legacy `resync_seat` re-acts old catch-up requests** (one per 5
 min of history, served at most once per 30 s); `served_at` kept and

@@ -1318,81 +1318,41 @@ under a worst-case echo,
 `a_keepalive_never_recurses_into_another`, and an older receiver's cap
 emulated by the `legacy_cap` seam).
 
-## 15. The sender's log end on its sheet (v0.1.6, gap 10)
+## 15. The reopen tail (v0.1.6, gap 10)
 
 A seat hard-killed in a burst can come back short a TAIL: frames its
-persisted ratchet already consumed but its engine never accepted (in the
-runtime-to-engine queue at the kill, or accepted after the last window
-save). Nothing above them arrives, so nothing shows a gap; the sender's
-floor for that seat stays below, and only the sender's resend round
-(10..600 s ladder, hourly budget) brings them, or `resync_seat`.
+persisted ratchet already consumed but its engine never accepted. Nothing
+above them arrives, so nothing shows a gap. What exposes it: the reopen
+records its own catch-up request, and a live sender answers it with a
+report, an own envelope chained on its last one (`prev_seq`); the missing
+predecessor is then asked for by name (measured: a pure tail of one frame
+in 3.6 s). A reopen mid-burst also has open gaps whose listings name the
+tail. Otherwise the sender's beacon (300 s) or its resend round brings it.
 
-**The field.** `GroupAck.end` (`#[serde(default)]`, skipped at 0): the
-sender's highest own ackable seq (`last_own_ackable`), clamped by the
-runtime at publish time to its publish cursor (`log_seq`), the same bound
-a listing reads, so it never names an envelope still in the outbox, also
-while a resend round has lowered the cursor. A sheet whose claims and end
-are unchanged is still not republished. A reopened seat needs no traffic
-of its own: the open's catch-up request is acked with a sheet.
+A log end on the claim sheet (`GroupAck.end`, a receiver below it asking
+for the listing) was built for v0.1.6, measured unnecessary end to end -
+every tail here arrived with it switched off - and removed before
+release; the sheet's bytes are those of v0.1.5.
 
-**The receiver.** The sheet's `end` reaches the engine (`NetLogEnd`,
-INTERNAL) after the credential check. With history from that sender
-(`high > 0`, or a restore-reset window) and `end` above the frontier, the
-hold records it; the end itself may already be accepted (an order-free
-frame, a keepalive) while chat below it is owed, so the frontier, not the
-window, decides. After `GAP_ASK_AFTER_SECS` (2 s; a frame in flight lands
-first) the stated end counts as something known above the frontier: the
-existing listing ask (`range (frontier, cap]`) goes out, listed seqs not
-here are named, and the frontier walks up page by page. No new ask kind,
-no new budget: the sender's per-asker bounds (§10) apply. The stream
-shows `behind` once the end has stood for `BEHIND_AFTER_SECS`.
+**A long tail.** A listed seq the 60 s order bound releases holds nothing
+behind it but stays owed and named (`released`); a seq the bound settled
+before a page listed it is owed again the same way. The frontier waits
+for both; it never passes a seq as lost while its sender still holds it.
+A released seq is named on a growing interval (10 s doubling to 600 s,
+so an offline sender draws a handful of asks, not one per seat every
+10 s) and is exempt from the `LISTED_TRIES` give-up: resends that a slow
+relay delivers late do not make it lost. Only the sender's `gone`, or the
+resend-round rule for a sender that answers nothing (§10(c)), passes it.
+Measured 2026-11-30 on a local relay, two seats sharing one
+sender's budget, every frame only by ask: 500 frames each in 131 s; 1,000
+each (2,000 frames) in 309 s, no resend round. The rate is the sender's
+budget: 64 frames per asker per 10 s, 384 per minute in all.
 
-- **An unanswered claim** (the sender went offline after its sheet) is
-  asked on a growing interval (10 s doubling to 600 s) and parked after 5
-  unanswered asks: no ask, not `behind`. The sender's next sheet buys one
-  more ask; any listing answer resets the count.
-- **A stale or false claim** is dropped by a complete page short of a
-  window (fewer than 256 seqs, `through` below `after + 1024`) asked after
-  the claim arrived: nothing above `through` is published. That value is
-  not asked for again; only a higher end re-arms it. So a stale claim
-  costs one listing.
-- **A long tail.** A listed seq the 60 s order bound releases holds
-  nothing behind it but stays owed and named (`released`), and a seq the
-  bound settled before a page listed it is owed again when listed; the
-  frontier waits for both. The order bound keeps its purpose (no chat
-  waits behind it longer than 60 s); the frontier never passes an owed seq.
-  Measured 2026-11-30 on a local relay, two seats sharing one sender's
-  budget, every frame only by ask: 500 frames each in 131 s; 1,000 each
-  (2,000 frames) in 309 s, no resend round. The rate is the sender's budget: 64
-  frames per asker per 10 s, 384 per minute in all.
-
-**What the end adds in practice.** Measured 2026-11-30: with the end
-switched off (`ack.end = 0`), every end-to-end scenario here still
-fetched its tail. A live sender answers the reopen's own catch-up request
-with a report, an own envelope chained on its last one, which exposes a
-pure tail at once (3.6 s); a reopen after a hard kill mid-burst also has
-open gaps whose listings name the tail. The end is the path when neither
-holds: the report was suppressed or lost, the sender says nothing own
-after the reopen, or the gap above was settled; the engine pins cover
-those. The reopen keystone therefore pins §16 and the whole tail, not
-the end alone.
-
-**Mixed versions.** The sheet's parser is unchanged from v0.1.3 to v0.1.5
-(`group_ack.rs`: no `deny_unknown_fields`, fields `v`, `by`, `claims`,
-`at`); serde drops `end`, and `apply_group_ack` reads only
-`window_for(me)` and `at`. An older receiver therefore treats the sheet
-exactly as one without the field: no serve, no rewind, no log position. A
-sheet with `end` 0 is byte-identical to theirs. An older sender sends no
-end, and its tails close as before (its rounds, or the probe below). The
-loopback mesh ack (`MESH_ACK_TAG`, a bare `AcceptedWindow`) is unchanged:
-it has no gap protocol to ask with.
-
-**The open probe stays off.** With the end on the sheet the probe is
-redundant for v0.1.6 senders: a reopened seat records its catch-up
-request, every live sender acks it with a sheet, and the sheet names the
-end; a sender that cannot send a sheet cannot answer a listing either.
-What only the probe adds is a tail from a v0.1.1..v0.1.5 sender, which its
-own rounds bring anyway. Against that it keeps two of §13's three defects:
+**The open probe stays off.** A reopened seat records its catch-up
+request and every live sender answers it with a report chained on its
+last own envelope, which exposes a tail the probe would find; what only
+the probe adds is a sender that answers nothing, whose own rounds bring
+it anyway. Against that it keeps two of §13's three defects:
 listed seqs are exempt from the 60 s order bound (a sender that answered
 and went offline holds its stream as long as it is gone), and the exemption
 makes `LISTED_TRIES` reachable (a seq resent three times without landing is
@@ -1402,33 +1362,18 @@ with the switch on (2026-11-30): 2,066 passed, 5 failed, every failure a
 pin of the switch-off behaviour (`the_switch_off_keeps_v0_1_2_gap_timing...`,
 `a_hole_settled_before_its_page_is_owed_again_when_listed`,
 `a_full_page_before_the_probe_armed_stays_behind_once_delivered`,
-`nostr_settled_gap.rs`, and the end-drop pin above, where the probe keeps
-asking by design); none reaches the two defects, which no test covers.
+`nostr_settled_gap.rs`); none reaches the two defects, which no test covers.
 
-Pins: `group_ack::tests::the_log_end_keeps_the_legacy_bytes_and_an_older_reader_ignores_it`,
-`group_runtime::tests::a_sheets_log_end_reaches_the_peer_and_never_passes_the_published`,
-`net::delivery::tests::{a_log_end_above_the_frontier_asks_for_the_tail,
-an_end_with_nothing_owed_asks_nothing,
-a_listing_ending_below_the_end_drops_the_claim,
-an_accepted_end_above_the_frontier_still_asks,
-a_listed_seq_released_by_the_order_bound_is_still_asked,
+Pins: `net::delivery::tests::{a_listed_seq_released_by_the_order_bound_is_still_asked,
 a_seq_settled_before_its_page_is_asked_when_listed,
-an_unanswered_end_backs_off_and_parks_until_the_next_sheet,
-a_dropped_end_claimed_again_asks_nothing,
-a_listing_asked_before_the_claim_keeps_it,
-a_held_then_shed_end_stays_owed,
-a_stale_end_after_a_restore_is_dropped_after_one_ask,
-an_end_over_a_compacted_tail_settles,
-a_reopens_catch_up_request_is_answered_with_the_end}`,
+a_released_seq_of_an_offline_sender_is_asked_less_often_and_kept,
+a_released_seq_resent_into_a_slow_relay_is_never_given_up}`,
 `nostr_inbound_gap.rs::two_seats_fetch_a_tail_only_the_ask_brings_with_the_probe_off`
 (red without `released`: 115 chats never arrived), and the keystone
 `crates/molt-engine/tests/nostr_reopen_tail.rs` (a seat hard-killed in a
 2,000-chat burst while reading chat, its last frame spent and never
 accepted, holds all of them once; the sender's beacon held, its round
 pinned at 600 s and never run; red without §16).
-
-**The reopened seat's own sends** are §16's: the keystone's seat reads
-chat (and so sends receipts) through the burst.
 
 ## 16. Own sender generations are reserved before use (v0.1.6)
 

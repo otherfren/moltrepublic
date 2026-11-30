@@ -197,6 +197,14 @@ affected; a test that hard-kills a loopback node can see a proof without
 its ratchet. Fix direction: call `ratchet_queued()` after a successful
 merge on both paths.
 
+## The loopback close keeps the own generation marks (2026-11-30)
+
+The Nostr close writes the exact own generation position with its
+snapshot (`persist_close_crypto_blocking`); the loopback `NetRuntime`
+close (`crypto_for_close`, `net/mod.rs`) does not, so a clean loopback
+reopen skips up to one block of 256 generations. Test transport only.
+Fix direction: take `close_snapshot` there as well.
+
 ## A fresh share's hold waits for the next status beat (2026-11-29)
 
 `cmd_net_file_shared` (`crates/molt-engine/src/chat.rs`) does not call
