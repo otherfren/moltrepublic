@@ -204,6 +204,7 @@ impl State {
             silent: self.silent_peers(),
             locked_out: self.cannot_reach_group(),
             muted,
+            fresh_safe: self.fresh_safe_seats(),
         };
         g.handle.set_reach(reach);
         g.trickle.set_paused(muted);

@@ -175,6 +175,9 @@ pub(crate) struct SenderHold {
     /// Since when the frontier has had an owed seq above it, whichever
     /// gap that is now: a freshly named predecessor does not restart it.
     owed_since: Option<u64>,
+    /// The stored window stood more than a window above the frontier
+    /// (an older build's trap): warned once.
+    over_cap_warned: bool,
 }
 
 impl SenderHold {
@@ -290,6 +293,9 @@ impl SenderHold {
 
     /// Chain `seq` (accepted, predecessor `prev`) onto the frontier.
     fn link(&mut self, prev: u64, seq: u64) {
+        // no prev (a sender's first envelope after its reopen) proves
+        // nothing below it: it joins once the frontier reaches it
+        let prev = if prev == 0 && self.frontier > 0 { seq - 1 } else { prev };
         if prev == 0 || prev <= self.frontier {
             self.raise(seq);
         } else {
@@ -527,7 +533,23 @@ impl State {
     /// `member` delivered after this is the new device's and none before it
     /// was. The `Restored` block resets nothing.
     pub(crate) fn reset_after_rekey(&mut self, member: &str) {
+        self.apply_old_incarnation_hold(member);
         self.forget_incarnation(member, molt_core::RestoreProof::Merge);
+    }
+
+    /// The end of `member`'s old incarnation: what it left held behind a
+    /// hole that will never fill is authenticated and owed nothing more,
+    /// so it is applied in seq order before the window goes.
+    pub(crate) fn apply_old_incarnation_hold(&mut self, member: &str) {
+        let held = self.delivery.inbound.get_mut(member).map(|h| std::mem::take(&mut h.held)).unwrap_or_default();
+        if held.is_empty() {
+            return;
+        }
+        let count = held.len();
+        for (_, (env, _)) in held {
+            let _ = self.deliver_gated(member.to_string(), env);
+        }
+        tracing::info!(%member, count, "inbound_hold_flushed");
     }
 
     /// The highest seq accepted or held from `from` in its current
@@ -821,12 +843,19 @@ impl State {
         // otherwise deadlocked the receiver behind the cap, its ack sheet
         // frozen, the sender's tail re-offered forever).
         // `prev_seq == 0`: a pre-G7 sender or a chain start, unordered as
-        // ever - and never proof.
+        // ever - and never proof. The prev must also lie at or below the
+        // frontier, and the frame must move the frontier (an unowed one does
+        // not): a prev accepted above a hole proves nothing about the hole,
+        // and `high` a window above it would read the hole as accepted.
         #[cfg(test)]
         let legacy = self.delivery.legacy_cap;
         #[cfg(not(test))]
         let legacy = false;
-        let linked = envelope.prev_seq != 0 && !prev_missing && !legacy;
+        let linked = envelope.prev_seq != 0
+            && !prev_missing
+            && envelope.prev_seq <= hold.frontier
+            && !molt_core::unowed_on_the_wire(&envelope.body)
+            && !legacy;
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
         if wait {
@@ -870,14 +899,27 @@ impl State {
         // D-F3: an unowed frame shares its prev with the next owed envelope;
         // linking it would take that envelope's link and stall the frontier
         let unowed = molt_core::unowed_on_the_wire(&env.body);
+        let high_before = self.delivery.accepted.get(from).map_or(0, |w| w.high);
         let reply = self.deliver_gated(from.clone(), env);
+        let high = self.delivery.accepted.get(from).map_or(0, |w| w.high);
         let accepted = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(seq));
         let now = self.presence_now();
+        let legacy = self.legacy_cap_on();
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return reply };
         if accepted {
             hold.refused.remove(&seq);
             if !unowed {
                 hold.link(prev, seq);
+            }
+            // this accept never lifts `high` over the cap; a window an older
+            // build stored over it already claims seqs it never held
+            debug_assert!(
+                high <= high_before || high <= hold.cap() || legacy,
+                "high above frontier + window: seq={seq} frontier={}",
+                hold.frontier
+            );
+            if high > hold.cap() && !legacy && !std::mem::replace(&mut hold.over_cap_warned, true) {
+                tracing::warn!(member = %from, high, frontier = hold.frontier, remedy = "resync_seat", "window_high_over_cap");
             }
             self.store_frontier(from);
         } else {
@@ -1437,6 +1479,23 @@ impl State {
     #[cfg(test)]
     pub(crate) fn inbound_held_has(&self, member: &str, seq: u64) -> bool {
         self.delivery.inbound.get(member).is_some_and(|h| h.held.contains_key(&seq))
+    }
+
+    fn legacy_cap_on(&self) -> bool {
+        #[cfg(test)]
+        return self.delivery.legacy_cap;
+        #[cfg(not(test))]
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window_over_cap_warned(&self, member: &str) -> bool {
+        self.delivery.inbound.get(member).is_some_and(|h| h.over_cap_warned)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inbound_held_bytes(&self, member: &str) -> usize {
+        self.delivery.inbound.get(member).map_or(0, |h| h.bytes)
     }
 
     /// Whether `member`'s inbound stream is held behind a gap here.

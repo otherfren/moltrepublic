@@ -303,6 +303,9 @@ pub struct OutboxReach {
     /// The chain anchors this seat on another device: nothing goes out,
     /// not even a first offer, an ack, a control frame or a gap answer.
     pub muted: bool,
+    /// Peers on a build whose window never reads a hole as accepted
+    /// (v0.1.6 and later): their floors do not bound fresh frames.
+    pub fresh_safe: std::collections::BTreeSet<MemberId>,
 }
 
 /// Resend rounds allowed per hour.
@@ -825,8 +828,8 @@ where
 
 /// Answer gap wants, one asker per turn: a range want gets the listing of
 /// this node's own seqs in the span (nothing re-published); named seqs are
-/// re-published as fresh frames and answered `resent`/`gone`. Seqs past the
-/// publish cursor are the outbox's and left out. Bounded per asker (frames
+/// re-published as fresh frames and answered `resent`/`gone`. Seqs never
+/// offered are the outbox's and left out. Bounded per asker (frames
 /// per window, per-seq refusal, listings) and in all (frames per minute).
 async fn gap_loop<L: OutboxLog, S: StateStore>(
     channel: GroupChannel,
@@ -866,7 +869,9 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
         last = Some(to.clone());
         let now = Instant::now();
         refused.retain(|_, t| now.duration_since(*t) < GAP_RESEND_REFUSE);
-        let cursor = store.load().await.group.unwrap_or_default().log_seq;
+        // what was ever offered, not the rewound cursor: a round below it
+        // re-offers in log order, and the asker must not wait for it
+        let cursor = store.load().await.group.map_or(0, |g| g.log_seq.max(g.offered));
         if let Some((after, upto)) = ask.range.take() {
             if listed.get(&to).map_or(true, |t| now.duration_since(*t) >= GAP_LIST_EVERY) {
                 listed.insert(to.clone(), now);
@@ -1516,8 +1521,13 @@ struct StallClock {
     quiet: Option<Quiet>,
     /// The owed seats last reported with a spent budget.
     spent_told: Vec<MemberId>,
+    /// A spent budget holds the tail (logged on its edges only).
+    holding: bool,
     /// The seats the loud warning currently names.
     blamed: Vec<MemberId>,
+    /// Where the last granted round's walk ends, and when it was granted.
+    round_end: Option<u64>,
+    round_at: Option<tokio::time::Instant>,
     /// Per heard owed seat: its floor at the last round and how many
     /// rounds in a row it stood there.
     stood: std::collections::BTreeMap<MemberId, (u64, u32)>,
@@ -1557,7 +1567,10 @@ impl StallClock {
             granted: 0,
             quiet: None,
             spent_told: Vec::new(),
+            holding: false,
             blamed: Vec::new(),
+            round_end: None,
+            round_at: None,
             stood: std::collections::BTreeMap::new(),
         }
     }
@@ -1566,16 +1579,35 @@ impl StallClock {
     /// Options, which is what is wanted: the first real floor de-escalates
     /// from "nothing proven", and a floor that REGRESSES (a peer whose
     /// window persistence lost a beat) does not — the guarantee only ever
-    /// counts forward progress as progress. Returns `true` when a reported
-    /// stall must now be cleared on the surface.
-    fn observe_floor(&mut self, floor: Option<u64>) -> bool {
+    /// counts forward progress as progress. A floor short of the last
+    /// round's end is that round still being acknowledged: the ladder
+    /// keeps its step and restarts its wait from `now`; only a floor past
+    /// the end resets it. Returns `true` when a reported stall must now be
+    /// cleared on the surface.
+    fn observe_floor(&mut self, floor: Option<u64>, now: tokio::time::Instant) -> bool {
         if floor <= self.last_floor {
             return false;
         }
         self.last_floor = floor;
-        self.backoff.reset();
+        if self.round_end.is_some_and(|end| floor < Some(end)) {
+            // at most one extra step per round, and never past the ceiling
+            if let (Some(_), Some(round_at)) = (self.since, self.round_at) {
+                let step = self.backoff.delay();
+                let extra = step.min(self.backoff.cap.saturating_sub(step));
+                self.since = Some(now.min(round_at + extra));
+            }
+        } else {
+            self.round_end = None;
+            self.backoff.reset();
+        }
         self.rounds_without_progress = 0;
         std::mem::take(&mut self.reported)
+    }
+
+    /// A granted round re-offers up to `end`.
+    fn walked_to(&mut self, end: u64, now: tokio::time::Instant) {
+        self.round_end = Some(end);
+        self.round_at = Some(now);
     }
 
     fn disarm(&mut self) {
@@ -1684,10 +1716,16 @@ enum PassOutcome {
     Held,
     /// The runtime was told to stop; what went out before is persisted.
     Stopped,
+    /// The log read came back short of the walk's end: retried on the
+    /// held-frame timer, no round spent.
+    ReadFailed,
 }
 
 /// One publish pass: read the log from the broadcast cursor, MLS-frame and
-/// publish every own envelope in order, persist the cursor.
+/// publish every own envelope, persist the cursor. A rewound cursor walks
+/// the re-offers in log order, and before each one up to
+/// [`FRESH_RUN_MAX`] never-offered envelopes go out (delivery guarantee
+/// §18).
 ///
 /// NO rewind here. It sat at the loop top through N5.2, where it was inert
 /// because nothing ever acked — N5.3's acks made it live, and a rewind on
@@ -1705,6 +1743,9 @@ async fn publish_pass<L, S, K>(
     sink: &K,
     held: &mut HeldFrame,
     busy: &watch::Sender<bool>,
+    wakeup: &mut watch::Receiver<u64>,
+    round_from: &mut Option<u64>,
+    reach: &watch::Receiver<OutboxReach>,
     stop: &mut watch::Receiver<bool>,
 ) -> PassOutcome
 where
@@ -1717,20 +1758,270 @@ where
     let start = cur.log_seq;
     let offered = cur.offered.max(start);
     let batch = log.read_from(start + 1).await;
-    let mut published_through = start;
-    // the flag the file trickle yields to: a round with own envelopes never
-    // offered before - a resend round is background (F2) - lowered at
+    // the flag the file trickle yields to: own envelopes never offered
+    // before are going out - a re-offer is background (F2) - lowered at
     // every exit
-    let _ = busy.send_replace(batch.iter().any(|e| e.by == cfg.member && e.seq > offered));
-    let outcome =
-        publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, batch, &mut published_through).await;
+    let first_offers = |batch: &[EventEnvelope], above: u64| batch.iter().any(|e| e.by == cfg.member && e.seq > above);
+    let outcome = if start == offered {
+        let _ = busy.send_replace(first_offers(&batch, offered));
+        let mut through = start;
+        let done = publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, u64::MAX, batch, &mut through, None::<&mut Fresh<'_, L>>).await;
+        if matches!(done, PassOutcome::Done) {
+            *round_from = None;
+        }
+        done
+    } else if batch.is_empty() {
+        // a failed read, not an empty tail: nothing walked, nothing moves
+        tracing::warn!(me = %cfg.member, from = start + 1, offered, "outbox=read_empty");
+        PassOutcome::ReadFailed
+    } else {
+        // what this round already offered first is not re-offered in it
+        let since = *round_from.get_or_insert(offered);
+        let (tail, above): (Vec<_>, Vec<_>) = batch.into_iter().partition(|e| e.seq <= offered);
+        let reached = !above.is_empty() || tail.last().is_some_and(|e| e.seq >= offered);
+        let _ = busy.send_replace(false);
+        let mut fresh = Fresh {
+            log,
+            wakeup,
+            busy,
+            queue: above.into(),
+            through: offered,
+            blocked: false,
+            woken: false,
+            ahead: 0,
+            reach: reach.clone(),
+        };
+        let mut through = start;
+        match publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, since, tail, &mut through, Some(&mut fresh))
+            .await
+        {
+            // a short read: the tail was not walked to its end
+            PassOutcome::Done if !reached => PassOutcome::ReadFailed,
+            PassOutcome::Done => {
+                // the tail is through: everything up to the fresh mark was
+                // offered, and what is left goes in log order
+                let from = fresh.through;
+                persist_cursor(store, start, from).await;
+                let rest = log.read_from(from + 1).await;
+                let _ = busy.send_replace(first_offers(&rest, from));
+                let mut through = from;
+                let done = publish_batch(channel, mls, cfg, store, sink, held, stop, from, from, u64::MAX, rest, &mut through, None::<&mut Fresh<'_, L>>).await;
+                if matches!(done, PassOutcome::Done) {
+                    *round_from = None;
+                }
+                done
+            }
+            // what the run queued off a wakeup is still owed a pass
+            other => {
+                if fresh.woken {
+                    fresh.wakeup.mark_changed();
+                }
+                other
+            }
+        }
+    };
     let _ = busy.send_replace(false);
     outcome
 }
 
-/// The body of [`publish_pass`]: every own envelope of `batch` in order.
+/// A rewound pass publishes at most this many never-offered envelopes
+/// before each re-offer: a fresh frame waits for at most one re-offer, and
+/// any stream of fresh frames leaves the tail one re-offer per run.
+const FRESH_RUN_MAX: usize = 32;
+
+/// A fresh envelope goes ahead of the walk only this far above the lowest
+/// floor of a peer on an older build: such a receiver's frontier is at
+/// least its floor, so it never accepts a seq a window above a hole it
+/// still misses (its window reads everything below
+/// `high - ACCEPT_WINDOW_BITS` as accepted, and its ack sheet says so).
+pub const FRESH_AHEAD_MAX: u64 = molt_core::ACCEPT_WINDOW_BITS * 5 / 8;
+
+/// Test seam: `true` = no bound at all (every receiver treated as safe).
+static FRESH_AHEAD_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test seam: switch the fresh-frame bound off for every runtime.
+#[doc(hidden)]
+pub fn __set_fresh_ahead_off(off: bool) {
+    FRESH_AHEAD_OFF.store(off, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The highest fresh seq that may go ahead of the walk: the lowest floor
+/// among the peers not known safe, plus [`FRESH_AHEAD_MAX`]. A peer that
+/// never acked counts at 0.
+fn fresh_bound(state: &TransportState, cfg: &GroupNetConfig, safe: &std::collections::BTreeSet<MemberId>) -> u64 {
+    if FRESH_AHEAD_OFF.load(std::sync::atomic::Ordering::SeqCst) {
+        return u64::MAX;
+    }
+    cfg.members
+        .iter()
+        .filter(|m| !safe.contains(*m))
+        .map(|m| state.outbound.get(m).filter(|c| c.ack_seen).map_or(0, |c| c.acked_floor))
+        .min()
+        .map_or(u64::MAX, |f| f.saturating_add(FRESH_AHEAD_MAX))
+}
+
+/// Test seam for [`FRESH_RUN_MAX`] (`usize::MAX` = production; `0` = the
+/// tail-first order before §18).
+static FRESH_RUN_SEAM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// Test seam: how many fresh envelopes a rewound pass puts before each re-offer.
+#[doc(hidden)]
+pub fn __set_fresh_run_max(n: Option<usize>) {
+    FRESH_RUN_SEAM.store(n.unwrap_or(usize::MAX), std::sync::atomic::Ordering::SeqCst);
+}
+
+fn fresh_run_max() -> usize {
+    match FRESH_RUN_SEAM.load(std::sync::atomic::Ordering::SeqCst) {
+        usize::MAX => FRESH_RUN_MAX,
+        n => n,
+    }
+}
+
+/// The never-offered envelopes of a rewound pass, published ahead of the
+/// re-offers.
+struct Fresh<'a, L> {
+    log: &'a L,
+    wakeup: &'a mut watch::Receiver<u64>,
+    busy: &'a watch::Sender<bool>,
+    queue: std::collections::VecDeque<EventEnvelope>,
+    /// Every envelope at or below it was offered at least once.
+    through: u64,
+    /// A first offer failed: the rest of them follow the tail in log order.
+    blocked: bool,
+    /// A wakeup was consumed here.
+    woken: bool,
+    /// Fresh seqs up to here may go ahead (from the floor last read).
+    ahead: u64,
+    /// Which peers do not bound fresh frames.
+    reach: watch::Receiver<OutboxReach>,
+}
+
+impl<L: OutboxLog> Fresh<'_, L> {
+    /// Publish up to [`FRESH_RUN_MAX`] of them, after reading what was
+    /// recorded since; `Err` ends the pass. A failed publish is not reported
+    /// here: the same envelope is published again after the tail, and that
+    /// attempt reports.
+    #[allow(clippy::too_many_arguments)]
+    async fn run<S: StateStore, K: EngineSink>(
+        &mut self,
+        channel: &GroupChannel,
+        mls: &MlsChannel,
+        cfg: &GroupNetConfig,
+        store: &S,
+        sink: &K,
+        held: &mut HeldFrame,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(), PassOutcome> {
+        if self.blocked {
+            return Ok(());
+        }
+        if self.wakeup.has_changed().unwrap_or(false) {
+            self.wakeup.borrow_and_update();
+            self.woken = true;
+            let from = self.queue.back().map_or(self.through, |e| e.seq) + 1;
+            self.queue.extend(self.log.read_from(from).await);
+        }
+        let (mut sent, mut saved) = (0usize, self.through);
+        let max = fresh_run_max();
+        let learned = self.reach.has_changed().unwrap_or(false);
+        if learned || self.queue.front().is_some_and(|e| e.seq > self.ahead) {
+            let safe = self.reach.borrow_and_update().fresh_safe.clone();
+            self.ahead = fresh_bound(&store.load().await, cfg, &safe);
+        }
+        while sent < max {
+            if !self.queue.front().is_some_and(|e| e.seq <= self.ahead) {
+                break;
+            }
+            let Some(env) = self.queue.pop_front() else { break };
+            if env.by != cfg.member {
+                self.through = env.seq;
+                continue;
+            }
+            if *stop.borrow() {
+                self.queue.push_front(env);
+                persist_offered(store, self.through).await;
+                return Err(PassOutcome::Stopped);
+            }
+            let _ = self.busy.send_replace(true);
+            match publish_one(channel, mls, cfg, sink, held, stop, &env).await {
+                Ok(published) => {
+                    sent += usize::from(published);
+                    self.through = env.seq;
+                    if self.through - saved >= CURSOR_SAVE_EVERY {
+                        persist_offered(store, self.through).await;
+                        saved = self.through;
+                    }
+                }
+                Err(OneFail::Evicted | OneFail::Stopped) => {
+                    persist_offered(store, self.through).await;
+                    return Err(PassOutcome::Stopped);
+                }
+                Err(OneFail::Reserve | OneFail::Stall(_)) => {
+                    self.queue.push_front(env);
+                    self.blocked = true;
+                    break;
+                }
+            }
+        }
+        if self.through > saved {
+            persist_offered(store, self.through).await;
+        }
+        let _ = self.busy.send_replace(false);
+        Ok(())
+    }
+}
+
+/// Why one envelope did not go out.
+enum OneFail {
+    Evicted,
+    /// The disk refused the generation's reservation.
+    Reserve,
+    Stopped,
+    Stall(PublishStall),
+}
+
+/// Frame and publish one own envelope. `Ok(false)` = a local framing error,
+/// skipped (it is not resendable).
+async fn publish_one<K: EngineSink>(
+    channel: &GroupChannel,
+    mls: &MlsChannel,
+    cfg: &GroupNetConfig,
+    sink: &K,
+    held: &mut HeldFrame,
+    stop: &mut watch::Receiver<bool>,
+    env: &EventEnvelope,
+) -> Result<bool, OneFail> {
+    let Some(frame) = mls.group_frame(env) else {
+        // evicted: nothing this node frames can be read; hold the cursor
+        if mls.evicted() {
+            return Err(OneFail::Evicted);
+        }
+        if mls.reserve_refused() {
+            return Err(OneFail::Reserve);
+        }
+        tracing::error!(seq = env.seq, "MLS-framing a group frame failed — skipped");
+        return Ok(false);
+    };
+    outbox_seam_delay(&cfg.member).await;
+    match publish_with_backoff(channel, &frame, cfg, stop).await {
+        Ok(()) => {
+            tracing::debug!(me = %cfg.member, seq = env.seq, "group frame published");
+            count_published(&cfg.member);
+            if held.published() {
+                // the backoff exit — the channel publishes again
+                tell(stop, sink.send_ok(&cfg.member)).await;
+            }
+            Ok(true)
+        }
+        Err(PublishStall::Stopped) => Err(OneFail::Stopped),
+        Err(stall) => Err(OneFail::Stall(stall)),
+    }
+}
+
+/// The body of [`publish_pass`]: every own envelope of `batch` in order,
+/// each re-offer after a run of `fresh` ones.
 #[allow(clippy::too_many_arguments)]
-async fn publish_batch<S, K>(
+async fn publish_batch<L, S, K>(
     channel: &GroupChannel,
     mls: &MlsChannel,
     cfg: &GroupNetConfig,
@@ -1740,10 +2031,13 @@ async fn publish_batch<S, K>(
     stop: &mut watch::Receiver<bool>,
     start: u64,
     offered: u64,
+    reoffer_through: u64,
     batch: Vec<EventEnvelope>,
     published_through: &mut u64,
+    mut fresh: Option<&mut Fresh<'_, L>>,
 ) -> PassOutcome
 where
+    L: OutboxLog,
     S: StateStore,
     K: EngineSink,
 {
@@ -1761,59 +2055,43 @@ where
         // self-authored on every node, so seq 1 must ride the wire or the
         // receiver never accepts it and every later own event parks on
         // `prev_seq = 1` until the give-up timer.
-        if env.by != cfg.member || resend_skips(&env, offered) {
+        if env.by != cfg.member || resend_skips(&env, offered) || env.seq > reoffer_through {
             *published_through = env.seq;
             continue;
         }
-        let Some(frame) = mls.group_frame(&env) else {
-            // evicted: nothing this node frames can be read; hold the cursor
-            if mls.evicted() {
+        if let Some(f) = fresh.as_deref_mut() {
+            if let Err(out) = f.run(channel, mls, cfg, store, sink, held, stop).await {
                 persist_cursor(store, start, *published_through).await;
-                return PassOutcome::Stopped;
+                return out;
             }
-            // the disk refused the generation's reservation: hold, retry
-            if mls.reserve_refused() {
-                held.failed(false);
-                persist_cursor(store, start, *published_through).await;
-                return PassOutcome::Held;
-            }
-            // a LOCAL framing error is not resendable — skipping it is the
-            // only way forward, and it is loud
-            tracing::error!(seq = env.seq, "MLS-framing a group frame failed — skipped");
-            *published_through = env.seq;
-            continue;
-        };
-        outbox_seam_delay(&cfg.member).await;
-        match publish_with_backoff(channel, &frame, cfg, stop).await {
-            Ok(()) => {
-                tracing::debug!(me = %cfg.member, seq = env.seq, "group frame published");
-                count_published(&cfg.member);
-                if held.published() {
-                    // the backoff exit — the channel publishes again
-                    tell(stop, sink.send_ok(&cfg.member)).await;
-                }
+        }
+        match publish_one(channel, mls, cfg, sink, held, stop, &env).await {
+            Ok(published) => {
                 *published_through = env.seq;
-                since_save += 1;
+                since_save += u64::from(published);
                 if since_save >= CURSOR_SAVE_EVERY {
                     persist_cursor(store, saved, *published_through).await;
                     saved = *published_through;
                     since_save = 0;
                 }
             }
+            Err(OneFail::Evicted | OneFail::Stopped) => {
+                // drain, don't discard: the frames that went out before the
+                // stop stay published (review M9)
+                persist_cursor(store, start, *published_through).await;
+                return PassOutcome::Stopped;
+            }
+            // the disk refused the generation's reservation: hold, retry
+            Err(OneFail::Reserve) => {
+                held.failed(false);
+                persist_cursor(store, start, *published_through).await;
+                return PassOutcome::Held;
+            }
             // hold the cursor exactly here in EVERY failure case: nothing
             // recovers a skipped envelope, so advancing past an
             // unpublished one would lose it permanently. What differs is
             // only what the operator is told.
-            Err(stall) => {
-                // a stop is a shutdown, not an outage — crying send_failed
-                // here painted a red pill onto every clean close that
-                // happened to catch a publish mid-backoff
-                if matches!(stall, PublishStall::Stopped) {
-                    // drain, don't discard: the frames that went out
-                    // before the stop stay published (review M9)
-                    persist_cursor(store, start, *published_through).await;
-                    return PassOutcome::Stopped;
-                }
+            Err(OneFail::Stall(stall)) => {
                 let permanent = matches!(stall, PublishStall::Permanent(_));
                 let reason = match stall {
                     // a wedge, not an outage: the node writes nothing more
@@ -1894,6 +2172,7 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
     let mut contiguous = true;
     let (mut sent, mut left) = (0u64, 0u64);
     let mut held = None;
+    let mut unreserved = false;
     for env in log.read_from(start + 1).await {
         if env.by != cfg.member {
             if contiguous {
@@ -1901,7 +2180,7 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
             }
             continue;
         }
-        if env.seq <= offered || sent >= CLOSE_FIRST_OFFERS_MAX || held.is_some() {
+        if env.seq <= offered || sent >= CLOSE_FIRST_OFFERS_MAX || held.is_some() || unreserved {
             contiguous = false;
             left += 1;
             continue;
@@ -1910,9 +2189,11 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
             if mls.evicted() {
                 break;
             }
-            // unreserved: owed from the cursor at the next start
+            // unreserved: owed from the cursor at the next start, and no
+            // later first offer may raise `offered` over it
             if mls.reserve_refused() {
                 contiguous = false;
+                unreserved = true;
                 left += 1;
                 continue;
             }
@@ -1994,6 +2275,8 @@ where
     let mut stall = StallClock::with(Backoff::with(cfg.resend_after, cfg.resend_cap));
     let mut held = HeldFrame::new();
     let mut told_floors: Option<AckFloors> = None;
+    // the offered mark the running round began at
+    let mut round_from: Option<u64> = None;
     loop {
         // an evicted seat publishes nothing: no pass, no re-offer
         if mls.evicted() {
@@ -2015,16 +2298,24 @@ where
             }
             continue;
         }
-        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut stop).await {
+        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut wakeup, &mut round_from, &reach, &mut stop).await {
             PassOutcome::Stopped => return !mls.evicted(),
             PassOutcome::Held => stall.disarm(),
             PassOutcome::Done => {}
+            PassOutcome::ReadFailed => {
+                tokio::select! {
+                    () = tokio::time::sleep(held.retry_in(cfg.retry_cap)) => {}
+                    _ = stop.changed() => return true,
+                }
+                held.backoff.escalate();
+                continue;
+            }
         }
         // --- the stall clock -------------------------------------------------
         let state = store.load().await;
         let floor = group_floor(&state, cfg);
         let cursor = state.group.unwrap_or_default().log_seq;
-        if stall.observe_floor(floor) {
+        if stall.observe_floor(floor, tokio::time::Instant::now()) {
             // the republic confirmed progress — clear the report on the
             // members it was raised against (naming this node would have
             // the surface blame the operator's own seat for a peer that
@@ -2074,6 +2365,9 @@ where
                 "outbox idle — no own-ackable tail; sleeping on wakeup"
             );
             stall.disarm();
+            if !tail {
+                end_hold(&mut stall, cfg, sink, &stop, "acked").await;
+            }
             // a HELD frame (the publish chain ran dry) below any proven floor
             // has no stall clock to bring it back: without its own timer it
             // waited for the next own append — on a quiet seat, never. The
@@ -2152,18 +2446,18 @@ where
         let mut round = StallRound::NoFloor;
         let mut owed = Vec::new();
         let now_wall = wall_secs();
+        let mut walk_end = 0;
         store
             .update(|state| {
                 owed = owed_now(state, cfg, &envs);
+                walk_end = state.group.map_or(0, |g| g.log_seq.max(g.offered));
                 round = plan_round(state, cfg, &envs, &reach_now, open, now_wall);
                 matches!(round, StallRound::Granted { .. })
             })
             .await;
         let f = match round {
             StallRound::NoFloor => {
-                if !std::mem::take(&mut stall.spent_told).is_empty() {
-                    tell(&stop, sink.resend_held(&[])).await;
-                }
+                end_hold(&mut stall, cfg, sink, &stop, "acked").await;
                 stall.stood.clear();
                 stall.disarm();
                 continue;
@@ -2184,10 +2478,11 @@ where
                 continue;
             }
             StallRound::Spent(f, owed) => {
-                tracing::warn!(
-                    floor = f,
-                    "the resend budget for this hour is spent — holding the tail"
-                );
+                note_hold(&cfg.member, |h| h.spent += 1);
+                if !std::mem::replace(&mut stall.holding, true) {
+                    note_hold(&cfg.member, |h| h.began += 1);
+                    tracing::warn!(me = %cfg.member, floor = f, owed = ?owed, "outbox=resend_held");
+                }
                 if stall.spent_told != owed {
                     tell(&stop, sink.resend_held(&owed)).await;
                     stall.spent_told = owed;
@@ -2196,13 +2491,13 @@ where
                 continue;
             }
             StallRound::Granted { floor, heal } => {
-                if !std::mem::take(&mut stall.spent_told).is_empty() {
-                    tell(&stop, sink.resend_held(&[])).await;
-                }
+                end_hold(&mut stall, cfg, sink, &stop, if heal { "heal_round" } else { "round" }).await;
                 if let Some(q) = stall.quiet.take() {
                     tracing::info!(me = %cfg.member, was = q.reason(), floor, "outbox=resumed");
                 }
                 stall.granted = stall.granted.saturating_add(1);
+                stall.walked_to(walk_end, tokio::time::Instant::now());
+                round_from = None;
                 if heal {
                     tracing::info!(
                         floor,
@@ -2231,6 +2526,45 @@ where
             );
         }
         stall.escalate(tokio::time::Instant::now());
+    }
+}
+
+/// Per member: the spent holds begun and ended, and the stall ticks that
+/// found the budget spent.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoldSeam {
+    /// Holds begun.
+    pub began: u64,
+    /// Holds ended.
+    pub ended: u64,
+    /// Stall ticks that found the budget spent.
+    pub spent: u64,
+}
+
+static HOLD_SEAM: std::sync::Mutex<std::collections::BTreeMap<String, HoldSeam>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Test seam: `member`'s spent holds so far in this process.
+#[doc(hidden)]
+pub fn __resend_hold(member: &str) -> HoldSeam {
+    HOLD_SEAM.lock().map_or(HoldSeam::default(), |m| m.get(member).copied().unwrap_or_default())
+}
+
+fn note_hold(member: &str, f: impl FnOnce(&mut HoldSeam)) {
+    if let Ok(mut m) = HOLD_SEAM.lock() {
+        f(m.entry(member.to_string()).or_default());
+    }
+}
+
+/// A spent hold is over: one line, and the held note cleared.
+async fn end_hold<K: EngineSink>(stall: &mut StallClock, cfg: &GroupNetConfig, sink: &K, stop: &watch::Receiver<bool>, via: &str) {
+    if std::mem::take(&mut stall.holding) {
+        note_hold(&cfg.member, |h| h.ended += 1);
+        tracing::info!(me = %cfg.member, via, "outbox=resend_held_cleared");
+    }
+    if !std::mem::take(&mut stall.spent_told).is_empty() {
+        tell(stop, sink.resend_held(&[])).await;
     }
 }
 
@@ -4195,9 +4529,10 @@ mod tests {
         let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
         let (busy, _busy_rx) = watch::channel(false);
         let (_stop_tx, mut stop) = watch::channel(false);
+        let (_wake_tx, mut wake) = watch::channel(0u64);
         let mut held = HeldFrame::new();
         let outcome =
-            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut stop).await;
+            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
         assert_eq!(cursor(&store).await, 10);
         // what reached the relay, read back as petra
@@ -4994,6 +5329,123 @@ mod tests {
         assert!(matches!(&planned, StallRound::Spent(4, owed) if owed == &vec!["petra".to_string()]), "{planned:?}");
     }
 
+    /// A spent hold is one edge in and one out, however often the stall
+    /// clock fires and the floor moves meanwhile; a tail acked while held
+    /// clears the held note.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spent_hold_logs_its_edges_only_and_clears_when_the_tail_is_acked() {
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+
+        #[derive(Clone, Default)]
+        struct Held(std::sync::Arc<std::sync::Mutex<Vec<Vec<MemberId>>>>);
+        impl EngineSink for Held {
+            async fn deliver(&self, _f: &MemberId, _e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+                Ok(())
+            }
+            async fn peer_seen(&self, _m: &MemberId) {}
+            async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+            async fn resend_held(&self, owed: &[MemberId]) {
+                self.0.lock().expect("held").push(owed.to_vec());
+            }
+        }
+
+        async fn until(what: &str, patience: Duration, done: impl Fn() -> bool) {
+            let deadline = tokio::time::Instant::now() + patience;
+            while !done() {
+                assert!(tokio::time::Instant::now() < deadline, "{what}: {:?}", __resend_hold(WHO));
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        const WHO: &str = "holger";
+        let (first, cap) = (Duration::from_millis(50), Duration::from_millis(100));
+        // generous against scheduling: a hundred ladder steps at the cap
+        let patience = cap * 100;
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut sender = MlsMember::new(&key(1), WHO).expect("sender");
+        let petra = MlsMember::new(&key(2), "petra").expect("petra");
+        sender.create_group().expect("group");
+        let welcome = sender.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut petra = petra;
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        let petra = MlsChannel::new(petra);
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+
+        let log = crate::MemLog::default();
+        for seq in 1..=3u64 {
+            log.push(molt_core::EventEnvelope { by: WHO.into(), ..walter_event(seq) });
+        }
+        let store = crate::MemStateStore::default();
+        store
+            .update(|st| {
+                let mut cur = molt_core::GroupCursor { log_seq: 3, offered: 3, ..Default::default() };
+                while consume_resend_round(&mut cur, wall_secs()) {}
+                cur.heal_rounds = 1;
+                st.group = Some(cur);
+                st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                true
+            })
+            .await;
+        let held = Held::default();
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health, _h) = watch::channel(GroupHealth::default());
+        let handle = spawn_group(
+            chan(),
+            MlsChannel::new(sender),
+            GroupNetConfig::fast(WHO.into(), vec!["petra".into()]).with_resend(first, cap),
+            log,
+            store.clone(),
+            held.clone(),
+            wake_rx,
+            health,
+        );
+        let sheet = |through: u64| {
+            let mut w = molt_core::AcceptedWindow::default();
+            for seq in 1..=through {
+                assert!(w.accept(seq));
+            }
+            let mut ack =
+                crate::group_ack::GroupAck::new("petra".into(), std::collections::BTreeMap::from([(WHO.to_string(), w)]));
+            ack.at = 1_000 + through;
+            let frame = petra.group_control_frame(&ack.to_frame()).expect("sheet");
+            async move {
+                chan().publish_frame(&frame.exporter, &frame.ciphertext).await.expect("publish the sheet");
+            }
+        };
+        let floor_is = |want: u64| {
+            let store = store.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + patience;
+                while petra_cursor(&store).await.acked_floor != want {
+                    assert!(tokio::time::Instant::now() < deadline, "the floor never reached {want}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        until("the spent budget never held the tail", patience, || __resend_hold(WHO).spent >= 1).await;
+        // the floor moves while the budget stays spent: the clock fires again
+        for through in 1..=2 {
+            sheet(through).await;
+            floor_is(through).await;
+            let ticks = __resend_hold(WHO).spent;
+            until("the clock stopped firing", patience, || __resend_hold(WHO).spent >= ticks + 2).await;
+        }
+        let edges = __resend_hold(WHO);
+        assert_eq!((edges.began, edges.ended), (1, 0), "{edges:?}");
+        assert_eq!(held.0.lock().expect("held").clone(), vec![vec!["petra".to_string()]]);
+
+        sheet(3).await;
+        floor_is(3).await;
+        until("the paid-off tail never ended the hold", patience, || __resend_hold(WHO).ended >= 1).await;
+        let edges = __resend_hold(WHO);
+        assert_eq!((edges.began, edges.ended), (1, 1), "{edges:?}");
+        assert_eq!(held.0.lock().expect("held").clone(), vec![vec!["petra".to_string()], Vec::new()]);
+        handle.shutdown().await;
+    }
+
     /// **Evidence of a lagging listener grants ONE heal round past a spent
     /// budget** (live incident 2026-08-09 §2, the budget audit).
     ///
@@ -5168,11 +5620,11 @@ mod tests {
     #[test]
     fn the_stall_clock_counts_forward_progress_only_and_reports_once() {
         let mut clock = StallClock::new();
-        clock.observe_floor(None);
+        clock.observe_floor(None, tokio::time::Instant::now());
         assert_eq!(clock.last_floor, None, "nothing proven yet");
-        clock.observe_floor(Some(3));
+        clock.observe_floor(Some(3), tokio::time::Instant::now());
         assert_eq!(clock.last_floor, Some(3), "the first real floor is progress");
-        clock.observe_floor(Some(2));
+        clock.observe_floor(Some(2), tokio::time::Instant::now());
         assert_eq!(clock.last_floor, Some(3), "a regressing floor is not");
 
         let mut reported = 0;
@@ -5186,10 +5638,10 @@ mod tests {
         assert!(clock.armed());
         assert_eq!(clock.backoff.secs(), RESEND_MAX_BACKOFF_SECS);
 
-        assert!(clock.observe_floor(Some(4)), "progress clears the report…");
+        assert!(clock.observe_floor(Some(4), tokio::time::Instant::now()), "progress clears the report…");
         assert_eq!(clock.rounds_without_progress, 0);
         assert_eq!(clock.backoff.secs(), RESEND_AFTER_SECS, "…and de-escalates entirely");
-        assert!(!clock.observe_floor(Some(5)), "…and there is nothing left to clear");
+        assert!(!clock.observe_floor(Some(5), tokio::time::Instant::now()), "…and there is nothing left to clear");
         clock.disarm();
         assert!(!clock.armed());
     }
@@ -6612,5 +7064,631 @@ mod tests {
         assert!(sink.failed().is_empty());
         assert!(sink.floors().is_none_or(|f| f.floors.is_empty() && f.pinning.is_empty()));
         walter.shutdown().await;
+    }
+
+    /// What petra received from the sender, in arrival order, and the gap
+    /// answers addressed to her.
+    #[derive(Clone, Default)]
+    struct Arrivals(std::sync::Arc<std::sync::Mutex<(Vec<u64>, Vec<crate::gap::GapAnswer>)>>);
+    impl EngineSink for Arrivals {
+        async fn deliver(&self, _f: &MemberId, env: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+            self.0.lock().expect("arrivals").0.push(env.seq);
+            Ok(())
+        }
+        async fn peer_seen(&self, _m: &MemberId) {}
+        async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+        async fn gap_frame(&self, _m: &MemberId, frame: &crate::gap::GapFrame) {
+            if let crate::gap::GapFrame::Answer(a) = frame {
+                self.0.lock().expect("arrivals").1.push(a.clone());
+            }
+        }
+    }
+
+    impl Arrivals {
+        fn seqs(&self) -> Vec<u64> {
+            self.0.lock().expect("arrivals").0.clone()
+        }
+        fn answers(&self) -> Vec<crate::gap::GapAnswer> {
+            self.0.lock().expect("arrivals").1.clone()
+        }
+        async fn until(&self, what: &str, secs: u64, done: impl Fn(&[u64]) -> bool) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+            while !done(&self.seqs()) {
+                assert!(tokio::time::Instant::now() < deadline, "{what}: {} arrived", self.seqs().len());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    /// `who` with `n` own envelopes and the cursor `(log_seq, offered)`
+    /// (nothing at the relay yet), owed to petra at floor 0: its first stall
+    /// round re-offers the whole tail. Petra listens and never acks.
+    struct TailPair {
+        who: String,
+        sender: GroupHandle,
+        petra: GroupHandle,
+        arrivals: Arrivals,
+        log: crate::MemLog,
+        next: std::sync::atomic::AtomicU64,
+        wake: watch::Sender<u64>,
+        _relay: nostr_relay_builder::LocalRelay,
+    }
+
+    impl TailPair {
+        async fn new(who: &str, n: u64, cursor: (u64, u64)) -> TailPair {
+            use crate::mls::MlsMember;
+            use ed25519_dalek::SigningKey;
+            let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+            let mut sender = MlsMember::new(&key(1), who).expect("sender");
+            let petra = MlsMember::new(&key(2), "petra").expect("petra");
+            sender.create_group().expect("group");
+            let welcome = sender.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+            let mut petra = petra;
+            petra.join_from_welcome(&welcome).expect("petra joins");
+            let (relay, url) = roomy_relay().await;
+            let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+            let log = crate::MemLog::default();
+            for seq in 1..=n {
+                log.push(molt_core::EventEnvelope { by: who.to_string(), ..walter_event(seq) });
+            }
+            let store = crate::MemStateStore::default();
+            store
+                .update(|st| {
+                    st.group = Some(molt_core::GroupCursor { log_seq: cursor.0, offered: cursor.1, ..Default::default() });
+                    st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                    true
+                })
+                .await;
+            let arrivals = Arrivals::default();
+            let (_wp, wake_p) = watch::channel(0u64);
+            let (hp, _hp) = watch::channel(GroupHealth::default());
+            let petra = spawn_group(
+                chan(),
+                MlsChannel::new(petra),
+                GroupNetConfig::fast("petra".into(), vec![who.into()]),
+                crate::MemLog::default(),
+                crate::MemStateStore::default(),
+                arrivals.clone(),
+                wake_p,
+                hp,
+            );
+            // petra subscribes before anything goes out
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let (wake, wake_rx) = watch::channel(0u64);
+            let (hw, _hw) = watch::channel(GroupHealth::default());
+            let sender = spawn_group(
+                chan(),
+                MlsChannel::new(sender),
+                GroupNetConfig::fast(who.into(), vec!["petra".into()])
+                    .with_resend(Duration::from_millis(50), Duration::from_secs(600)),
+                log.clone(),
+                store,
+                NullSink,
+                wake_rx,
+                hw,
+            );
+            TailPair {
+                who: who.to_string(),
+                sender,
+                petra,
+                arrivals,
+                log,
+                next: std::sync::atomic::AtomicU64::new(n + 1),
+                wake,
+                _relay: relay,
+            }
+        }
+
+        /// Record one more own envelope and wake the outbox.
+        fn record(&self) -> u64 {
+            let seq = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.log.push(molt_core::EventEnvelope { by: self.who.clone(), ..walter_event(seq) });
+            self.wake.send_modify(|w| *w += 1);
+            seq
+        }
+
+        async fn shutdown(self) {
+            self.sender.shutdown().await;
+            self.petra.shutdown().await;
+        }
+    }
+
+    /// (d) **A fresh frame does not wait for a re-offered tail.** A round
+    /// re-offers a 200-envelope tail; an envelope recorded mid-round goes
+    /// out before the rest of the tail - within one re-offer - and the tail
+    /// still completes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fresh_frame_goes_out_before_a_long_owed_tail() {
+        const N: u64 = 200;
+        __set_outbox_delay("frida", 20);
+        let pair = TailPair::new("frida", N, (N, N)).await;
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 30).await;
+        let before = pair.arrivals.seqs().len();
+        let fresh = pair.record();
+        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("frida", 0);
+        pair.arrivals.until("the tail never completed", 60, |s| (1..=N).all(|q| s.contains(&q))).await;
+        eprintln!("fresh_after_reoffers={} tail={N}", at - before);
+        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        pair.shutdown().await;
+    }
+
+    /// (d) **The tail still moves under a steady stream of fresh frames**
+    /// recorded faster than the outbox publishes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_tail_moves_under_a_steady_stream_of_fresh_frames() {
+        const N: u64 = 20;
+        __set_outbox_delay("stella", 2);
+        let pair = std::sync::Arc::new(TailPair::new("stella", N, (N, N)).await);
+        let stream = {
+            let pair = pair.clone();
+            tokio::spawn(async move {
+                loop {
+                    pair.record();
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+        };
+        pair.arrivals.until("the tail starved", 120, |s| (1..=N).all(|q| s.contains(&q))).await;
+        stream.abort();
+        let _ = stream.await;
+        assert!(pair.arrivals.seqs().iter().any(|s| *s > N), "no fresh frame went out beside the tail");
+        __set_outbox_delay("stella", 0);
+        let pair = std::sync::Arc::into_inner(pair).expect("the stream is gone");
+        pair.shutdown().await;
+    }
+
+    /// (d) **A gap want is bounded by what was offered, not by the rewound
+    /// cursor**: a seq above the cursor but offered before is resent; one
+    /// never offered stays the outbox's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_gap_want_above_the_rewound_cursor_is_served() {
+        __hold_outbox("gustav", true);
+        let pair = TailPair::new("gustav", 60, (10, 50)).await;
+        assert!(pair.sender.answer_gap("petra".into(), vec![30, 55], None));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while pair.arrivals.answers().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "no gap answer: {:?}", pair.arrivals.seqs());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let answer = pair.arrivals.answers().remove(0);
+        assert_eq!((answer.resent, answer.gone), (vec![30], Vec::<u64>::new()));
+        assert_eq!(pair.arrivals.seqs(), vec![30]);
+        __hold_outbox("gustav", false);
+        pair.shutdown().await;
+    }
+
+    /// (d) A first offer that can never go out does not keep a rewound
+    /// pass from re-offering the tail; the pass then holds at it, reported.
+    #[tokio::test]
+    async fn a_fresh_frame_refused_for_good_leaves_the_tail_walk_and_holds_after_it() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let mut walter = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "walter").expect("mls");
+        walter.create_group().expect("group");
+        let log = crate::MemLog::default();
+        for seq in 1..=3u64 {
+            log.push(walter_event(seq));
+        }
+        let mut big = walter_event(4);
+        big.body = molt_core::WorkspaceEvent::Chat(molt_core::ChatMessage::text(
+            molt_core::MessageId([4; 16]),
+            "walter",
+            "x".repeat(256 * 1024),
+            1_751_000_000,
+        ));
+        log.push(big);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.group = Some(molt_core::GroupCursor { log_seq: 0, offered: 3, ..Default::default() });
+                true
+            })
+            .await;
+        let channel =
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![relay.url().await.to_string()], [7u8; 32]);
+        let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
+        let (busy, _busy_rx) = watch::channel(false);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let (_wake_tx, mut wake) = watch::channel(0u64);
+        let mut held = HeldFrame::new();
+        let sink = SignalSink::default();
+        let outcome = publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &sink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
+        assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
+        assert!(held.permanent, "the refusal is reported as permanent");
+        let cur = store.load().await.group.unwrap_or_default();
+        assert_eq!((cur.log_seq, cur.offered), (3, 3), "the tail went out, the refused first offer did not");
+        assert_eq!(sink.0.lock().expect("sink").iter().filter(|(_, r)| r.is_some()).count(), 1, "reported once");
+    }
+
+    /// (d) A pass that queued fresh envelopes on a wakeup and then held at a
+    /// re-offer leaves the wakeup marked: the queued ones are not left to
+    /// the stall clock.
+    #[tokio::test]
+    async fn a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let mut walter = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "walter").expect("mls");
+        walter.create_group().expect("group");
+        let log = crate::MemLog::default();
+        log.push(walter_event(1));
+        let mut big = walter_event(2);
+        big.body = molt_core::WorkspaceEvent::Chat(molt_core::ChatMessage::text(
+            molt_core::MessageId([2; 16]),
+            "walter",
+            "x".repeat(256 * 1024),
+            1_751_000_000,
+        ));
+        log.push(big);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.group = Some(molt_core::GroupCursor { log_seq: 0, offered: 2, ..Default::default() });
+                true
+            })
+            .await;
+        let channel =
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![relay.url().await.to_string()], [7u8; 32]);
+        let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
+        let (busy, _busy_rx) = watch::channel(false);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let (wake_tx, mut wake) = watch::channel(0u64);
+        let mls = MlsChannel::new(walter);
+        let mut held = HeldFrame::new();
+        let last = 2 + 2 * u64::try_from(FRESH_RUN_MAX).expect("small") + 4;
+        for seq in 3..=last {
+            log.push(walter_event(seq));
+        }
+        wake_tx.send_modify(|w| *w += 1);
+        let outcome = publish_pass(&channel, &mls, &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
+        assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
+        let cur = store.load().await.group.unwrap_or_default();
+        assert_eq!(cur.log_seq, 1, "the tail holds at the refused re-offer");
+        assert!(cur.offered < last, "some fresh ones are still queued: {cur:?}");
+        assert!(wake.has_changed().expect("open"), "the queued fresh envelopes lost their wakeup");
+    }
+
+    /// A log that answers one read with nothing, as a storage read error
+    /// does (`read_log_range`), then reads normally.
+    #[derive(Clone, Default)]
+    struct FlakyLog {
+        log: crate::MemLog,
+        fail_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl OutboxLog for FlakyLog {
+        async fn read_from(&self, from_seq: u64) -> Vec<molt_core::EventEnvelope> {
+            if self.fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Vec::new();
+            }
+            self.log.read_from(from_seq).await
+        }
+    }
+
+    /// One pass of `who` over `log` from the cursor `(log_seq, offered)`,
+    /// with `round_from` as the round's first-offer mark; the cursor after.
+    async fn one_pass(
+        who: &str,
+        log: &impl OutboxLog,
+        cursor: (u64, u64),
+        round_from: &mut Option<u64>,
+    ) -> (PassOutcome, molt_core::GroupCursor) {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let mut m = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), who).expect("mls");
+        m.create_group().expect("group");
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.group = Some(molt_core::GroupCursor { log_seq: cursor.0, offered: cursor.1, ..Default::default() });
+                true
+            })
+            .await;
+        let channel =
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![relay.url().await.to_string()], [7u8; 32]);
+        let cfg = GroupNetConfig::fast(who.into(), vec!["petra".into()]);
+        let (busy, _busy_rx) = watch::channel(false);
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let (_wake_tx, mut wake) = watch::channel(0u64);
+        let mut held = HeldFrame::new();
+        let outcome = publish_pass(
+            &channel,
+            &MlsChannel::new(m),
+            &cfg,
+            log,
+            &store,
+            &NullSink,
+            &mut held,
+            &busy,
+            &mut wake,
+            round_from,
+            &watch::channel(OutboxReach::default()).1,
+            &mut stop,
+        )
+        .await;
+        (outcome, store.load().await.group.unwrap_or_default())
+    }
+
+    fn own_log(who: &str, n: u64) -> crate::MemLog {
+        let log = crate::MemLog::default();
+        for seq in 1..=n {
+            log.push(molt_core::EventEnvelope { by: who.into(), ..walter_event(seq) });
+        }
+        log
+    }
+
+    /// (d) A rewound pass whose log read fails walks nothing and moves no
+    /// cursor: the round is not counted as walked.
+    #[tokio::test]
+    async fn a_failed_log_read_does_not_count_a_rewound_round_as_walked() {
+        let log = FlakyLog { log: own_log("rolf", 5), ..Default::default() };
+        log.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (outcome, cur) = one_pass("rolf", &log, (0, 5), &mut None).await;
+        assert!(matches!(outcome, PassOutcome::ReadFailed), "{outcome:?}");
+        assert_eq!((cur.log_seq, cur.offered), (0, 5), "the cursor jumped over an unwalked tail");
+        assert_eq!(__outbox_published("rolf"), 0);
+        // the next read works: the whole tail is re-offered
+        let (_, cur) = one_pass("rolf", &log, (0, 5), &mut None).await;
+        assert_eq!((cur.log_seq, __outbox_published("rolf")), (5, 5));
+    }
+
+    /// (d) What a round first offered is not re-offered in the same round:
+    /// a pass after a held one walks only what the round began owing.
+    #[tokio::test]
+    async fn a_round_does_not_re_offer_what_it_first_offered() {
+        let log = own_log("rita", 5);
+        let mut round_from = Some(2);
+        let (outcome, cur) = one_pass("rita", &log, (0, 5), &mut round_from).await;
+        assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
+        assert_eq!(cur.log_seq, 5);
+        assert_eq!(__outbox_published("rita"), 2, "3..=5 went out in this round already");
+        assert_eq!(round_from, None, "a walked round ends its mark");
+        // a rewound pass opens the mark at the offered it starts from
+        let mut round_from = None;
+        let _ = one_pass("rita", &FlakyLog { log: own_log("rita", 5), ..Default::default() }, (3, 5), &mut round_from).await;
+        assert_eq!(__outbox_published("rita"), 4);
+    }
+
+    /// (d) A fresh frame never goes out more than [`FRESH_AHEAD_MAX`]
+    /// above the lowest acked floor: petra acks nothing (floor 0), so one
+    /// recorded at 1,001 waits for the walk, however far the walk is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fresh_frame_never_goes_ahead_a_window_above_the_lowest_floor() {
+        const N: u64 = 1_000;
+        __set_outbox_delay("fenja", 2);
+        let pair = TailPair::new("fenja", N, (N, N)).await;
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
+        let fresh = pair.record();
+        assert!(fresh > FRESH_AHEAD_MAX);
+        pair.arrivals.until("the fresh frame never arrived", 120, |s| s.contains(&fresh)).await;
+        let seqs = pair.arrivals.seqs();
+        let at = seqs.iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("fenja", 0);
+        assert!((1..=N).all(|q| seqs[..at].contains(&q)), "{fresh} went out ahead of the walk");
+        pair.shutdown().await;
+    }
+
+    /// (h) One owed peer and its stall clock over an hour of virtual
+    /// seconds at the production ladder and budget: `acks(round, at, first,
+    /// from)` answers the floor the peer has acked `at` seconds after the
+    /// start of round `round` (1-based) and `first` seconds after the first
+    /// round, given the floor `from` at that round. Returns
+    /// the second of each granted round, the spent ticks, and the second
+    /// the tail was paid off.
+    fn ladder_run(tail: u64, acks: impl Fn(u32, u64, u64, u64) -> u64) -> (Vec<u64>, u32, Option<u64>) {
+        let base = tokio::time::Instant::now();
+        let at = |t: u64| base + Duration::from_secs(t);
+        let wall0 = 1_700_000_000;
+        let mut clock = StallClock::with(Backoff::new());
+        let mut cur = molt_core::GroupCursor::default();
+        let (mut rounds, mut spent): (Vec<u64>, u32) = (Vec::new(), 0);
+        let mut floor = 0u64;
+        let mut round_floor = 0u64;
+        clock.observe_floor(Some(0), at(0));
+        for t in 0..3_600u64 {
+            if let Some(&start) = rounds.last() {
+                let acked = acks(u32::try_from(rounds.len()).expect("few"), t - start, t - rounds[0], round_floor).min(tail);
+                if acked > floor {
+                    floor = acked;
+                    clock.observe_floor(Some(floor), at(t));
+                }
+            }
+            if floor >= tail {
+                return (rounds, spent, Some(t));
+            }
+            if at(t) >= clock.deadline(at(t)) {
+                if consume_resend_round(&mut cur, wall0 + t) {
+                    rounds.push(t);
+                    round_floor = floor;
+                    clock.walked_to(tail, at(t));
+                    let _ = clock.round_granted();
+                } else {
+                    spent += 1;
+                }
+                clock.escalate(at(t));
+            }
+        }
+        (rounds, spent, None)
+    }
+
+    /// (h) A peer that acks a quarter of what each round brings, 5 s after
+    /// it: the floor moves short of the round's end every round. Before,
+    /// every move reset the ladder to its first step: a round every
+    /// `RESEND_AFTER_SECS`, the hourly budget gone in about two minutes.
+    #[test]
+    fn a_peer_acking_a_quarter_of_each_round_does_not_spend_the_hour_in_minutes() {
+        const TAIL: u64 = 110;
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _, from| {
+            if since >= 5 { from + (TAIL - from).div_ceil(4) } else { from }
+        });
+        eprintln!("quarter rounds={} at={rounds:?} spent_ticks={spent} paid={paid:?}", rounds.len());
+        assert_eq!(spent, 0, "the budget was spent: rounds at {rounds:?}");
+        assert!(rounds.len() < usize::try_from(RESEND_ROUNDS_PER_HOUR).expect("small"));
+        // each round still comes, one ladder step after the last move
+        assert!(rounds.windows(2).all(|w| w[1] - w[0] <= RESEND_MAX_BACKOFF_SECS + 5), "{rounds:?}");
+    }
+
+    /// (h) A peer that acks steadily but slowly (a rate-limited relay): a
+    /// quarter of the tail every 15 s, 60 s in all. The deferral is bounded
+    /// to one extra step per round, so the walk costs two rounds, not one
+    /// per partial ack.
+    #[test]
+    fn a_slow_steady_acker_costs_one_round_per_walk() {
+        const TAIL: u64 = 110;
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, _, first, _| (first / 15) * TAIL.div_ceil(4));
+        eprintln!("steady rounds={} at={rounds:?} paid={paid:?}", rounds.len());
+        assert_eq!((rounds.len(), spent), (2, 0), "{rounds:?}");
+        assert!(paid.is_some());
+    }
+
+    /// (h) A peer that acks part of a round and then nothing: the next
+    /// round comes within one ladder step of the last move, never later.
+    #[test]
+    fn a_peer_that_acks_part_and_stops_still_gets_the_next_round() {
+        const TAIL: u64 = 110;
+        let (rounds, _, _) = ladder_run(TAIL, |round, since, _, from| if round == 1 && since >= 5 { from + 30 } else { from });
+        eprintln!("stopped rounds at={rounds:?}");
+        let [first, second, ..] = rounds[..] else { panic!("no second round: {rounds:?}") };
+        // the move came 5 s into round 1; the ladder stood at its second step
+        assert!(second <= first + 5 + 2 * RESEND_AFTER_SECS, "{rounds:?}");
+    }
+
+    /// (h) A healthy peer acks the whole round at once: the tail is paid
+    /// with one round and the ladder starts over at its first step.
+    #[test]
+    fn a_healthy_peer_pays_the_tail_with_one_round_and_resets_the_ladder() {
+        const TAIL: u64 = 110;
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _, _| if since >= 2 { TAIL } else { 0 });
+        assert_eq!((rounds.len(), spent), (1, 0));
+        assert_eq!(paid, Some(rounds[0] + 2));
+        let mut clock = StallClock::with(Backoff::new());
+        let now = tokio::time::Instant::now();
+        clock.observe_floor(Some(0), now);
+        let _ = clock.deadline(now);
+        clock.walked_to(TAIL, now);
+        clock.escalate(now);
+        clock.observe_floor(Some(TAIL), now);
+        assert_eq!(clock.backoff.secs(), RESEND_AFTER_SECS, "a paid round resets the ladder");
+    }
+
+    fn safe(names: &[&str]) -> OutboxReach {
+        OutboxReach { fresh_safe: names.iter().map(|n| (*n).to_string()).collect(), ..OutboxReach::default() }
+    }
+
+    /// (d) A seat whose build keeps a hole from reading as accepted
+    /// (v0.1.6) does not bound fresh frames, however far behind it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_far_behind_seat_on_a_safe_build_does_not_hold_fresh_frames_back() {
+        const N: u64 = 1_000;
+        __set_outbox_delay("sina", 5);
+        let pair = TailPair::new("sina", N, (N, N)).await;
+        assert!(pair.sender.set_reach(safe(&["petra"])));
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
+        let before = pair.arrivals.seqs().len();
+        let fresh = pair.record();
+        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("sina", 0);
+        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        pair.shutdown().await;
+    }
+
+    /// (d) A build learned mid-walk updates the bound at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_build_learned_mid_walk_lets_fresh_frames_go_first() {
+        const N: u64 = 1_000;
+        __set_outbox_delay("lea", 5);
+        let pair = TailPair::new("lea", N, (N, N)).await;
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
+        let fresh = pair.record();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!pair.arrivals.seqs().contains(&fresh), "an unknown build bounds fresh frames");
+        let before = pair.arrivals.seqs().len();
+        assert!(pair.sender.set_reach(safe(&["petra"])));
+        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("lea", 0);
+        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        pair.shutdown().await;
+    }
+
+    /// (h) The lowest seat creeps up one frame per 9 s, below every step,
+    /// while another seat stands still: rounds keep coming at most one
+    /// extra step apart, and the standing seat is marked after
+    /// [`PIN_MARK_ROUNDS`] rounds.
+    #[test]
+    fn a_creeping_floor_never_holds_off_the_rounds_for_a_standing_seat() {
+        const END: u64 = 10_000;
+        let base = tokio::time::Instant::now();
+        let at = |t: u64| base + Duration::from_secs(t);
+        let mut clock = StallClock::with(Backoff::new());
+        let (mut creeper, stander) = (0u64, 5_000u64);
+        let mut rounds: Vec<u64> = Vec::new();
+        let mut steps: Vec<u64> = Vec::new();
+        clock.observe_floor(Some(0), at(0));
+        for t in 0..3_600u64 {
+            if !rounds.is_empty() && t % 9 == 0 {
+                creeper += 1;
+                clock.observe_floor(Some(creeper), at(t));
+            }
+            if at(t) >= clock.deadline(at(t)) {
+                rounds.push(t);
+                clock.walked_to(END, at(t));
+                clock.escalate(at(t));
+                steps.push(clock.backoff.secs());
+                clock.observe_stand(
+                    vec![("cora".to_string(), creeper), ("stan".to_string(), stander)],
+                    &OutboxReach::default(),
+                );
+            }
+        }
+        eprintln!("creeping rounds={} at={rounds:?}", rounds.len());
+        assert!(rounds.len() >= 6, "the creeping floor held the rounds off: {rounds:?}");
+        for (i, w) in rounds.windows(2).enumerate() {
+            let step = steps[i];
+            let bound = (2 * step).min(RESEND_MAX_BACKOFF_SECS).max(step);
+            assert!(w[1] - w[0] <= bound, "round {} came {} s after the last, bound {bound}", i + 1, w[1] - w[0]);
+        }
+        assert!(clock.stood.get("stan").is_some_and(|(_, n)| *n >= PIN_MARK_ROUNDS), "{:?}", clock.stood);
+    }
+
+    /// Item 4: a rewound walk whose log read failed is retried on the
+    /// held-frame timer, not at the next stall round, and spends no round.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_read_is_retried_without_a_round() {
+        let (_relay, url) = roomy_relay().await;
+        let mut m = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "rabea").expect("mls");
+        m.create_group().expect("group");
+        let log = FlakyLog { log: own_log("rabea", 5), ..Default::default() };
+        log.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|st| {
+                st.group = Some(molt_core::GroupCursor { log_seq: 0, offered: 5, ..Default::default() });
+                st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                true
+            })
+            .await;
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health, _h) = watch::channel(GroupHealth::default());
+        let cfg = GroupNetConfig::fast("rabea".into(), vec!["petra".into()])
+            .with_resend(Duration::from_secs(RESEND_MAX_BACKOFF_SECS), Duration::from_secs(RESEND_MAX_BACKOFF_SECS));
+        let retry = cfg.retry_cap;
+        let handle = spawn_group(
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]),
+            MlsChannel::new(m),
+            cfg,
+            log,
+            store.clone(),
+            NullSink,
+            wake_rx,
+            health,
+        );
+        let deadline = tokio::time::Instant::now() + retry * 50;
+        while __outbox_published("rabea") < 5 {
+            assert!(tokio::time::Instant::now() < deadline, "the walk waited for a stall round");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cur = store.load().await.group.unwrap_or_default();
+        assert_eq!((cur.log_seq, cur.resend_rounds), (5, 0));
+        handle.shutdown().await;
     }
 }

@@ -855,6 +855,7 @@ impl State {
         if !self.recovery.unfinished.contains(from) && self.caps_fresh(from, at) {
             self.remember_caps(from, caps);
             self.note_seat_build(from, build);
+            self.push_outbox_reach();
         }
         Ok(Reply::Ack)
     }

@@ -1704,6 +1704,7 @@ impl State {
         // read as already-accepted (set bit or aged) and be silently
         // swallowed AND falsely acked. This authenticated, one-shot recovery
         // announce IS the incarnation boundary: forget the old window.
+        self.apply_old_incarnation_hold(&announcer);
         self.reset_peer_accept_window(&announcer);
         // relay VERBATIM: each survivor decrypts (and thereby authenticates)
         // the announcer itself, exactly like the founding star relay. A

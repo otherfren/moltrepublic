@@ -3990,6 +3990,10 @@ pub struct EngineStateDump {
     /// epoch (a newer run on the link takes it over). One per seat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sealed_runs: Vec<DumpedSealedRun>,
+    /// The seq of this seat's last own envelope a peer acks: the next own
+    /// envelope's `prev_seq`. Absent (an older dump) = 0, as before.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub last_own_ackable: u64,
 }
 
 /// One sealed restore a coordinator still finishes

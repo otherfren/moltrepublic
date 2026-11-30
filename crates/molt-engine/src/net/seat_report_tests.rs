@@ -159,3 +159,24 @@ fn send_ok_lifts_the_pin_send_failed_set() {
     assert!(!walter.delivery.unreachable.contains("petra"));
     assert!(!walter.delivery.send_stuck.contains_key("petra"));
 }
+
+/// (d) Only a seat that declared v0.1.6 or later is known to keep a hole
+/// from reading as accepted; an older or unknown build bounds fresh frames.
+#[test]
+fn only_a_seat_declared_on_a_safe_build_frees_fresh_frames() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer_3("walter", &b);
+    declare(&mut walter, "petra", 100, "0.1.6");
+    let safe = walter.fresh_safe_seats();
+    assert!(safe.contains("petra"));
+    assert!(!safe.contains("dora"), "unknown");
+    declare(&mut walter, "dora", 100, "0.1.5");
+    assert!(!walter.fresh_safe_seats().contains("dora"), "older");
+    declare(&mut walter, "dora", 101, "0.1.7");
+    assert!(walter.fresh_safe_seats().contains("dora"), "learned mid-session");
+    for (build, ok) in [("0.1.6", true), ("0.1.10", true), ("1.0.0", true), ("0.1.5", false), ("0.0.9", false), ("", false), ("x", false)] {
+        assert_eq!(crate::net::seat_report::keeps_holes(build), ok, "{build}");
+    }
+}

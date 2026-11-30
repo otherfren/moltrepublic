@@ -1162,9 +1162,15 @@ visibility and the two fixes below.
   10 s (a declined, parked seq is not owed). A sender whose spent budget
   holds a tail reports it in its own field: `status.resend_held` (the owed
   seats) and `resend_held_since`, and in `net_health` as `resend budget
-  spent, owed: <seats>`; a granted round, a settled floor or a runtime
-  rebuild clears it. It is not a send failure and never counts toward the
-  locked-out verdict.
+  spent, owed: <seats>`; a granted round, a settled floor, a tail acked
+  while held (v0.1.6: before, this one left the note standing) or a
+  runtime rebuild clears it. It is not a send failure and never counts
+  toward the locked-out verdict. The log has one line per edge:
+  `outbox=resend_held floor= owed=` (WARN) when the hold begins,
+  `outbox=resend_held_cleared via=round|heal_round|acked` when it ends;
+  before v0.1.6 it warned on every stall tick, every 10 s while the floor
+  moved (each move resets the ladder). Pin:
+  `group_runtime::tests::a_spent_hold_logs_its_edges_only_and_clears_when_the_tail_is_acked`.
 - **A `gone` only for what was read** (H1, in v0.1.2 too: a silent
   permanent loss). A sender answering a named ask reads one window below
   the highest seq named; it answered `gone` for every named seq under that
@@ -1498,3 +1504,295 @@ relay's learned cap, the partial frames, and a warning on a proposal
 larger than a known cap (`relay_pool.md` §5.3). Nothing re-offers such a
 frame on another path; a pool that holds only small-cap relays for some
 seat stays the operator's call.
+
+## 18. Fresh frames first (v0.1.6)
+
+Field 2026-11-29 (counts only): a seat's acked floor stood ~18 h while its
+cursor grew ~2,400 positions, 80 re-offer rounds. Each round rewound the
+cursor to the floor and walked the whole tail in log order; a frame
+recorded meanwhile went out after it - a whole walk late, and with the
+stall clock's deadline already due, the `select!` could start the next
+round first (measured: 370 re-offers before one fresh frame).
+
+**Rule.** The cursor pair already holds two cursors: `offered`, which a
+rewind never lowers, is the fresh cursor, and `log_seq` is the re-offer
+cursor. A pass whose `log_seq` equals `offered` is unchanged (log order).
+A rewound pass (`publish_pass`, `group_runtime.rs:1707`) walks the
+re-offers `(log_seq, offered]` in log order, and before each own re-offer
+publishes up to `FRESH_RUN_MAX` (32) own envelopes above `offered`
+(`Fresh::run`), reading what the log gained whenever the wakeup moved;
+each raises `offered` (saved every 32 and at the end of a run). A fresh
+frame waits for at most the one re-offer in flight, and any stream of
+fresh frames leaves the tail at least one re-offer per 33 publishes.
+
+**The bound, for older receivers only.** A fresh envelope goes ahead
+only while its seq is at most `FRESH_AHEAD_MAX` (640, 5/8 of the window)
+above the lowest acked floor among the peers NOT known to run v0.1.6 or
+later (`fresh_bound`; a peer that never acked counts at 0, so fresh-first
+stays off while one with an unknown build has never acked - the choice
+that cannot hurt it). Further up it goes after the tail in the same pass
+(before: after the walk, and often after the next round too). The engine
+hands the runtime the seats whose declared build is v0.1.6 or later
+(`OutboxReach.fresh_safe`, from `status.seats[].build`, updated as each
+declaration arrives; builds are runtime-only, so a seat not heard since
+the open counts as unknown). With every seat on v0.1.6 or later,
+fresh-first is unconditional.
+
+**Why the distance bound.** Without it a seat missing a long tail lost
+chats for good (measured: 15 of a 1,500-chat tail in 3 of 3 runs, 0 in 3
+tail-first runs). Its window accepted the order-free `ChainRequest` the
+reopen records, once that request lay within `frontier + 1024`; the
+fresh chats chained on it then passed the cap, and once the 60 s order
+bound released them `high` stood more than 1024 above the hole. The
+window reads every seq below `high - 1024` as accepted, so the hole was
+dropped as a duplicate when the walk brought it, and the claim sheet
+acked it (`window_high` 1520 at an acked floor of 497). A bound on the
+walk's position (384 above the next re-offer) cured it only while the
+receiver kept pace: under a full test suite's load the same run lost
+chats again. The trap is the receiver's and older than this rule: v0.1.6
+receivers close it (§20); v0.1.4 and v0.1.5 receivers keep it, and only
+the sender can keep them out of it. Such a receiver's frontier is at
+least its acked floor as the sender last read it, so a fresh frame at
+most 640 above that floor stays below its cap. The slack is honest only
+while the stored floor is not ahead of the real frontier: after a hard
+kill the receiver's window is restored from its last save (every 5 s,
+`ACCEPT_SAVE_SECS`), and the sender keeps the floor it read before. The
+384 positions between 640 and the cap absorb a regression of up to 384
+log positions; a sender that recorded more than that in the receiver's
+last 5 s before the kill can still lift its `high` past a hole until its
+first sheet after the reopen lowers the floor (`rewind_regressed`).
+When the tail is through, `log_seq` jumps to the fresh mark and the rest
+goes in log order. A fresh publish that fails is not reported in the run:
+the run stops for this pass, the tail is still walked, and the envelope is
+published again after it, where the hold and its report happen as before
+(a frame refused for good does not keep the tail from going out). No wire
+change, no new field; the trickle's busy flag is up only while fresh
+frames go out. A pass that consumed a wakeup and then holds marks it
+again, so what it queued is not left to the stall clock. The close (§12)
+stops first offers at a refused reservation as it does at a held frame:
+a later first offer must not raise `offered` over it, now that `offered`
+bounds the gap answers. The jump needs the tail read to its end: a read
+that comes back empty (a storage read error reads as an empty list) or
+stops below `offered` moves nothing (`outbox=read_empty`) and is retried
+on the held-frame timer without a round. A round does
+not re-offer what it first offered itself: the outbox keeps the `offered`
+mark the round began at (in memory, reset by a granted round and by a
+walked pass), and a pass after a held one skips the tail above it. A
+spent hold is not ended by a quiet round or a shutdown: with the owed
+peers unreachable the tail is still held, and the engine keeps showing it.
+
+**Gap answers are bounded by `offered`** (`gap_loop`, `:871`, was
+`log_seq`): a named seq above the rewound cursor but offered before was
+neither served nor answered (`servable = s <= cursor`, `:910`) until the
+walk reached it, and a listing stopped at the cursor (`:875`). A seq above
+`offered` stays the outbox's.
+
+**Design answers.**
+
+1. *Receivers.* A fresh frame above a hole is what a lagging receiver
+   already sees between rounds (every frame recorded after the tail was
+   missed): order-free kinds apply at once, chat and stances wait for the
+   hole (`delivery.rs:811`) and the re-offers behind it fill it in the
+   same pass, buffered frames apply bottom-up as the frontier rises. If
+   the rest of the walk takes longer than the 60 s order bound
+   (`GAP_FALLBACK_SECS`), such a chat is released before older ones - the
+   same as between rounds today, so not new. A receiver that has the tail
+   applies the fresh frame at once (its `prev_seq` is accepted). Gap asks
+   the hole may draw are answered from the walk's range now (3.); counts
+   under **Measured**. v0.1.3..v0.1.5 (`git show <tag>:crates/molt-engine/src/net/delivery.rs`)
+   all buffer frames above a hole or above `frontier + 1024`
+   (`HOLD_BYTES_MAX`, 64 MiB) and apply them as the frontier rises; the
+   pre-v0.1.4 cap holds a fresh frame far above the frontier until the
+   walk moves it, which happens in the same pass. Their round detection
+   (§10 (c): a second arrival above the frontier, then the lowest
+   re-offered seq) sees fresh frames as first arrivals and the re-offers
+   still ascending from the floor. The keepalive's spacing is a property
+   of the log, not of the publish order. Not worse for any of them.
+2. *One pass, two existing cursors.* A second persisted cursor would
+   duplicate `offered`. `published_through` stays the re-offer walk's;
+   the held-frame retry, the per-relay breaker and the size refusal sit in
+   `publish_with_backoff`, shared by both through `publish_one`; the
+   reservation hold (§16) is the same `held.failed(false)`. The group
+   runtime has no `resend_epoch`: every publish is a fresh encryption.
+   MLS generations follow publish order, not seq order; a re-offer has
+   always taken a generation far above that of later seqs, and the
+   receivers' tolerance (5,000 back, 100,000 forward) is per generation.
+   Nothing reads generation order as seq order.
+3. *Gap bound:* `log_seq.max(offered)` for the named seqs and the listing.
+4. *Fairness:* fresh first, at most 32 per re-offer and at most 640
+   positions above the lowest acked floor; the tail is never
+   starved and a fresh frame waits for at most one re-offer.
+
+**Measured** (local relay, 50 ms per publish; the 1,500-chat rows with
+both v0.1.6 seats counted as unknown builds, so the bound applies, and
+with §20 on the receiver):
+
+| walk | measure | tail first | fresh first |
+|---|---|---|---|
+| 120 chats, ~6 s, one chat mid-walk | that chat at the healthy third seat | 2.7-6.5 s (59-131 publishes) | 0.11-0.17 s (12-13 publishes) |
+| same | the lagging seat's gap asks | 0..4 | 0..4 |
+| 1,500 chats, ~75 s, a chat every 2 s (38) | sender's gap re-publishes | 192 | 192 |
+| same | lagging seat's named asks | 14 | 14 |
+| same | releases at the order bound (`via=fallback`) | 0 | 0 |
+| same | chats applied out of order | 0 | 0 |
+| same | lagging seat complete after | 90 s | 76 s |
+| same, the bound switched off (receiver rule §20 alone) | lagging seat complete after | - | 76 s, nothing lost (15 lost before §20) |
+
+Answering gap wants inside `(log_seq, offered]` while the walk runs costs
+nothing measurable here, so it stays.
+
+*Stances.* An older decline released after a newer approval cannot flip
+the outcome: each member's stance on a card carries a `(stamp, wire seq)`
+mark, and an older one is dropped (`newer_stance`, `proposals.rs:1569`,
+called by the approval arm `net/ingest.rs:519` and `register_decline`
+`proposals.rs:1594`); arrival order does not decide.
+
+**Residuals.** The re-offer still walks the whole tail (item (e) of
+`docs/03_delivery_hardening.md`); a seat on v0.1.5 or older, or one not
+heard since the open, whose floor stands more than 640 positions below
+the log end (the 18 h field seat) holds fresh frames behind the walk for
+everyone, as before this rule, minus the extra round.
+
+Pins: `group_runtime::tests::{a_fresh_frame_goes_out_before_a_long_owed_tail,
+the_tail_moves_under_a_steady_stream_of_fresh_frames,
+a_gap_want_above_the_rewound_cursor_is_served,
+a_fresh_frame_refused_for_good_leaves_the_tail_walk_and_holds_after_it,
+a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued,
+a_fresh_frame_never_goes_ahead_a_window_above_the_lowest_floor,
+a_far_behind_seat_on_a_safe_build_does_not_hold_fresh_frames_back,
+a_build_learned_mid_walk_lets_fresh_frames_go_first,
+a_failed_read_is_retried_without_a_round,
+a_failed_log_read_does_not_count_a_rewound_round_as_walked,
+a_round_does_not_re_offer_what_it_first_offered}`, the keystones
+`crates/molt-engine/tests/nostr_fresh_first.rs` and
+`nostr_fresh_first_long_walk.rs` (both orders, and fresh-first with the
+bound off: red before §20); `net::seat_report_tests::only_a_seat_declared_on_a_safe_build_frees_fresh_frames`.
+
+## 19. A round still being acknowledged is no stall (v0.1.6)
+
+Field 2026-11-30 (counts only): after one restart with ~110 owed frames a
+peer's hourly budget (`RESEND_ROUNDS_PER_HOUR`, 12, shared with the file
+series, plus one heal round) was spent about two minutes in, and the
+spent-budget warning repeated every 10 s with a rising floor.
+`observe_floor` returned the ladder to its first step (10 s) on every
+floor move, so a seat that acked part of each round drew the next round
+10 s later, each re-offering the whole remaining tail.
+
+**Rule.** A granted round re-offers up to its end: the cursor (the
+`offered` mark) before it rewound (`StallClock::walked_to`). A floor that
+moves but stays below that end is the round still being acknowledged:
+progress, not a stall, and no reason for a new round. It keeps the
+ladder's step and restarts the wait from the move, but never later than
+one extra step after the round began (and never past the ladder's
+ceiling): the next round comes at most `min(2 x step, 600 s)` after the
+round it follows (`step` = the delay the ladder stands at, at least the
+step itself). Only a floor at or past the end (or with no round out)
+returns the ladder to its first step, as before.
+
+- *Liveness.* With no move the clock runs as before: a truly stalled
+  peer waits exactly today's ladder (10 s doubling to 600 s). With moves,
+  rounds still come at most one extra step apart, so a seat creeping up
+  one frame at a time (hostile, or catching up through gap answers)
+  cannot hold off the rounds another seat with a hole above it needs.
+- *Fruitless rounds and blame.* A move of the group floor resets the
+  fruitless count (only the log level of the round line); the loud
+  `send_failed` (8) and the pinning mark (3) count each seat's own floor
+  per round, and since rounds keep coming, a seat whose own floor stands
+  while it is heard reaches both.
+- *Keepalive, fresh-first, heal round.* The end is a log position: a
+  keepalive or a fresh frame below it is part of the walk, one above it
+  is acked past the end and resets the ladder as any paid tail does. A
+  heal round is a granted round and sets its end the same way.
+
+**Measured** (pure ladder over an hour of virtual seconds, production
+ladder and budget, a 110-frame tail):
+
+| peer | before | after |
+|---|---|---|
+| acks a quarter of each round's remainder 5 s after it | 12 rounds in 120 s, budget spent, 10 spent ticks | 10 rounds in the hour, budget not spent |
+| acks a quarter of the tail every 15 s from round 1 (60 s) | 4 rounds, paid at 70 s | 2 rounds, paid at 70 s |
+| acks 30 frames 5 s into round 1, then nothing | next round 10 s after round 1 | 25 s after (step 20 s from the move) |
+| acks the round at once | 1 round | 1 round |
+| lowest seat creeps one frame per 9 s, another stands | a round every 10 s, the budget spent in 2 min | rounds at 10, 50, 130, 290, 610, 1210 s ...; the standing seat marked after 3 |
+
+The quarter-per-round peer needs 14 rounds in either rule; the ladder,
+not the budget, now paces them. Re-offering only what is missing is item
+(e) of `docs/03_delivery_hardening.md`.
+
+Pins: `group_runtime::tests::{a_peer_acking_a_quarter_of_each_round_does_not_spend_the_hour_in_minutes,
+a_slow_steady_acker_costs_one_round_per_walk,
+a_peer_that_acks_part_and_stops_still_gets_the_next_round,
+a_healthy_peer_pays_the_tail_with_one_round_and_resets_the_ladder,
+a_creeping_floor_never_holds_off_the_rounds_for_a_standing_seat,
+the_stall_clock_counts_forward_progress_only_and_reports_once}`.
+
+## 20. A hole never reads as accepted (v0.1.6)
+
+The window reads every seq below `high - ACCEPT_WINDOW_BITS` as accepted
+(§4.2), and the frontier's cap (§10) was meant to keep `high` within a
+window of the first hole. The chain link broke that: an envelope above
+the cap passed whenever its `prev_seq` was accepted, even when that prev
+itself lay above a hole. An order-free envelope inside the cap above a
+hole is accepted; one chained on it beyond the cap passed; order-free
+ones chained further passed too, and order-sensitive ones followed once
+the 60 s bound settled the hole. `high` then stood more than a window
+above the hole: the hole read as accepted, the claim sheet claimed it,
+the sender's floor passed it, and its late copy was dropped as a
+duplicate. Silent loss, reachable without fresh-first wherever a hole
+stays open while its sender records more than a window.
+
+**Rule.** A chain link passes the cap only when its `prev_seq` lies at
+or below the frontier and the envelope moves the frontier (an unowed one
+does not, D-F3): the frontier then rises to it, so `high <= frontier +
+ACCEPT_WINDOW_BITS` holds at every accept (a debug assertion in
+`deliver_tracked`). An envelope without a `prev_seq` (measured: a reopened sender's first
+own envelope, its catch-up request; see *Why prev 0* below) proves nothing about what lies below
+it: once the frontier is tracked it joins the frontier only when the
+frontier reaches the seq right below it, or a listing passes it; before,
+it lifted the frontier straight over a hole, which was then never asked
+again (14 chats lost in the long-walk keystone). Anything else above the cap waits in the hold
+(bounded by `HOLD_BYTES_MAX`; what it sheds stays owed and is asked
+again) and is applied as the frontier rises. The 2026-11-27 flood case
+(the prev accepted at the frontier, a span of foreign positions) still
+passes. Every other path that accepts goes through the same check or
+below the cap: held envelopes apply only up to the cap (`apply_ready`,
+the order-bound release included), a gap answer is an ordinary arrival,
+a reset or restored window starts from its persisted frontier. Receiver
+only: no wire or sheet change. A v0.1.4 or v0.1.5 receiver keeps the
+trap; §18's bound keeps fresh frames from walking it into it.
+
+- *A window already trapped.* One an older build stored over the cap
+  (`high` more than a window above its frontier) already claims seqs it
+  never held. The check is on each accept (it must not lift `high` over
+  the cap), not on the stored window, so such a window is warned once per
+  sender (`window_high_over_cap member= high= frontier= remedy=resync_seat`)
+  and the stream goes on; `resync_seat` for that sender re-fetches what
+  it lost.
+- *Why prev 0.* The state dump did not carry the own chain
+  (`last_own_ackable` is derived only by `apply`), so a seat reopened
+  from a snapshot sent its first own envelope with `prev_seq` 0. The
+  dump now carries it (`EngineStateDump.last_own_ackable`, additive; an
+  older dump falls back to 0). The receiver keeps its prev-0 rule for
+  older senders.
+- *A gone sender.* A restore's re-key ends the old incarnation's stream:
+  what it left held behind a hole that will never fill is applied in seq
+  order before the window is reset (`inbound_hold_flushed member=
+  count=`), at the merge and at the mesh recovery announce; before, it
+  was dropped with the hold. Stances keep their newest-wins marks; no
+  window of that incarnation survives, so nothing is lifted.
+- *Latency, accepted.* Own frames above the cap that move no frontier
+  (`Lock*`, `BranchChoice*`, `CheckpointServedPart`, unowed on the wire)
+  wait behind a hole until the frontier is within a window of them: Strict
+  Order Mode runs slower while such a hole is open.
+
+Pins: `net::delivery_tests::{an_order_free_chain_never_lifts_the_window_over_a_hole,
+the_window_never_rises_a_window_above_the_frontier_in_any_arrival_order,
+a_chain_waiting_behind_a_hole_stays_inside_the_hold_bound,
+an_envelope_without_a_prev_never_lifts_the_frontier_over_a_hole,
+a_stored_window_already_over_the_cap_is_warned_not_fatal,
+a_restore_applies_what_the_old_incarnation_left_held,
+an_envelope_chained_to_an_accepted_prev_passes_the_cap,
+a_far_envelope_without_an_accepted_prev_stays_held}`, the keystone
+`delivery_guarantee.rs::an_envelope_chained_to_an_accepted_prev_crosses_a_log_flood_without_a_re_offer`,
+`nostr_fresh_first_long_walk.rs` with the sender's bound off, and
+`events::tests::a_restored_dump_keeps_the_own_chain_for_the_next_envelope`.
