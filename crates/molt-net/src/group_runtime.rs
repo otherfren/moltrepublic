@@ -1516,6 +1516,8 @@ struct StallClock {
     quiet: Option<Quiet>,
     /// The owed seats last reported with a spent budget.
     spent_told: Vec<MemberId>,
+    /// A spent budget holds the tail (logged on its edges only).
+    holding: bool,
     /// The seats the loud warning currently names.
     blamed: Vec<MemberId>,
     /// Per heard owed seat: its floor at the last round and how many
@@ -1557,6 +1559,7 @@ impl StallClock {
             granted: 0,
             quiet: None,
             spent_told: Vec::new(),
+            holding: false,
             blamed: Vec::new(),
             stood: std::collections::BTreeMap::new(),
         }
@@ -2074,6 +2077,7 @@ where
                 "outbox idle — no own-ackable tail; sleeping on wakeup"
             );
             stall.disarm();
+            end_hold(&mut stall, cfg, sink, &stop, "acked").await;
             // a HELD frame (the publish chain ran dry) below any proven floor
             // has no stall clock to bring it back: without its own timer it
             // waited for the next own append — on a quiet seat, never. The
@@ -2161,9 +2165,7 @@ where
             .await;
         let f = match round {
             StallRound::NoFloor => {
-                if !std::mem::take(&mut stall.spent_told).is_empty() {
-                    tell(&stop, sink.resend_held(&[])).await;
-                }
+                end_hold(&mut stall, cfg, sink, &stop, "acked").await;
                 stall.stood.clear();
                 stall.disarm();
                 continue;
@@ -2184,10 +2186,9 @@ where
                 continue;
             }
             StallRound::Spent(f, owed) => {
-                tracing::warn!(
-                    floor = f,
-                    "the resend budget for this hour is spent — holding the tail"
-                );
+                if !std::mem::replace(&mut stall.holding, true) {
+                    tracing::warn!(me = %cfg.member, floor = f, owed = ?owed, "outbox=resend_held");
+                }
                 if stall.spent_told != owed {
                     tell(&stop, sink.resend_held(&owed)).await;
                     stall.spent_told = owed;
@@ -2196,9 +2197,7 @@ where
                 continue;
             }
             StallRound::Granted { floor, heal } => {
-                if !std::mem::take(&mut stall.spent_told).is_empty() {
-                    tell(&stop, sink.resend_held(&[])).await;
-                }
+                end_hold(&mut stall, cfg, sink, &stop, if heal { "heal_round" } else { "round" }).await;
                 if let Some(q) = stall.quiet.take() {
                     tracing::info!(me = %cfg.member, was = q.reason(), floor, "outbox=resumed");
                 }
@@ -2231,6 +2230,16 @@ where
             );
         }
         stall.escalate(tokio::time::Instant::now());
+    }
+}
+
+/// A spent hold is over: one line, and the held note cleared.
+async fn end_hold<K: EngineSink>(stall: &mut StallClock, cfg: &GroupNetConfig, sink: &K, stop: &watch::Receiver<bool>, via: &str) {
+    if std::mem::take(&mut stall.holding) {
+        tracing::info!(me = %cfg.member, via, "outbox=resend_held_cleared");
+    }
+    if !std::mem::take(&mut stall.spent_told).is_empty() {
+        tell(stop, sink.resend_held(&[])).await;
     }
 }
 
@@ -4992,6 +5001,114 @@ mod tests {
         st.outbound.insert("vera".into(), molt_core::OutboundCursor { acked_floor: 10, ack_seen: true, ..Default::default() });
         let planned = plan_round(&mut st, &cfg, &envs, &OutboxReach::default(), true, t0 + 60);
         assert!(matches!(&planned, StallRound::Spent(4, owed) if owed == &vec!["petra".to_string()]), "{planned:?}");
+    }
+
+    /// A spent hold logs once when it begins and once when it ends, however
+    /// often the stall clock fires and the floor moves meanwhile; a tail
+    /// acked while held clears the held note.
+    #[tokio::test]
+    async fn a_spent_hold_logs_its_edges_only_and_clears_when_the_tail_is_acked() {
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+
+        #[derive(Clone, Default)]
+        struct Held(std::sync::Arc<std::sync::Mutex<Vec<Vec<MemberId>>>>);
+        impl EngineSink for Held {
+            async fn deliver(&self, _f: &MemberId, _e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+                Ok(())
+            }
+            async fn peer_seen(&self, _m: &MemberId) {}
+            async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+            async fn resend_held(&self, owed: &[MemberId]) {
+                self.0.lock().expect("held").push(owed.to_vec());
+            }
+        }
+
+        let buf = LogBuf::default();
+        let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut walter = MlsMember::new(&key(1), "walter").expect("walter");
+        let petra = MlsMember::new(&key(2), "petra").expect("petra");
+        walter.create_group().expect("group");
+        let welcome = walter.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut petra = petra;
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        let petra = MlsChannel::new(petra);
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+
+        let log = crate::MemLog::default();
+        for seq in 1..=3u64 {
+            log.push(walter_event(seq));
+        }
+        let store = crate::MemStateStore::default();
+        store
+            .update(|st| {
+                let mut cur = molt_core::GroupCursor { log_seq: 3, offered: 3, ..Default::default() };
+                while consume_resend_round(&mut cur, wall_secs()) {}
+                cur.heal_rounds = 1;
+                st.group = Some(cur);
+                st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                true
+            })
+            .await;
+        let held = Held::default();
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health, _h) = watch::channel(GroupHealth::default());
+        let handle = spawn_group(
+            chan(),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()])
+                .with_resend(Duration::from_millis(50), Duration::from_millis(100)),
+            log,
+            store.clone(),
+            held.clone(),
+            wake_rx,
+            health,
+        );
+        let sheet = |through: u64| {
+            let frame = petra.group_control_frame(&sheet_at(1_000 + through, 1..=through).to_frame()).expect("sheet");
+            async move {
+                chan().publish_frame(&frame.exporter, &frame.ciphertext).await.expect("publish the sheet");
+            }
+        };
+        let floor_is = |want: u64| {
+            let store = store.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                while petra_cursor(&store).await.acked_floor != want {
+                    assert!(tokio::time::Instant::now() < deadline, "the floor never reached {want}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        // the floor moves while the budget stays spent: the clock fires again
+        sheet(1).await;
+        floor_is(1).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        sheet(2).await;
+        floor_is(2).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let logged = String::from_utf8_lossy(&buf.0.lock().expect("log buffer")).to_string();
+        assert_eq!(logged.matches("outbox=resend_held ").count(), 1, "one line per hold: {logged}");
+        assert!(!logged.contains("budget for this hour is spent"), "{logged}");
+        assert_eq!(held.0.lock().expect("held").clone(), vec![vec!["petra".to_string()]]);
+
+        sheet(3).await;
+        floor_is(3).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while held.0.lock().expect("held").last().is_some_and(|o| !o.is_empty()) {
+            assert!(tokio::time::Instant::now() < deadline, "the paid-off tail never cleared the held note");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let logged = String::from_utf8_lossy(&buf.0.lock().expect("log buffer")).to_string();
+        assert_eq!(logged.matches("outbox=resend_held_cleared").count(), 1, "{logged}");
+        assert_eq!(logged.matches("outbox=resend_held ").count(), 1, "{logged}");
+        handle.shutdown().await;
     }
 
     /// **Evidence of a lagging listener grants ONE heal round past a spent

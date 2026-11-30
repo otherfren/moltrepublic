@@ -1162,9 +1162,15 @@ visibility and the two fixes below.
   10 s (a declined, parked seq is not owed). A sender whose spent budget
   holds a tail reports it in its own field: `status.resend_held` (the owed
   seats) and `resend_held_since`, and in `net_health` as `resend budget
-  spent, owed: <seats>`; a granted round, a settled floor or a runtime
-  rebuild clears it. It is not a send failure and never counts toward the
-  locked-out verdict.
+  spent, owed: <seats>`; a granted round, a settled floor, a tail acked
+  while held (v0.1.6: before, this one left the note standing) or a
+  runtime rebuild clears it. It is not a send failure and never counts
+  toward the locked-out verdict. The log has one line per edge:
+  `outbox=resend_held floor= owed=` (WARN) when the hold begins,
+  `outbox=resend_held_cleared via=round|heal_round|acked` when it ends;
+  before v0.1.6 it warned on every stall tick, every 10 s while the floor
+  moved (each move resets the ladder). Pin:
+  `group_runtime::tests::a_spent_hold_logs_its_edges_only_and_clears_when_the_tail_is_acked`.
 - **A `gone` only for what was read** (H1, in v0.1.2 too: a silent
   permanent loss). A sender answering a named ask reads one window below
   the highest seq named; it answered `gone` for every named seq under that
