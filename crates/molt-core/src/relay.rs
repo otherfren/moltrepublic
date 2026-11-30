@@ -138,6 +138,11 @@ impl core::fmt::Display for RelayUrlError {
 /// than this is a relay URL.
 pub const MAX_URL_LEN: usize = 512;
 
+/// The node's publish budget in bytes of the whole `["EVENT",...]` message:
+/// `molt_net::relay_runtime::DEFAULT_SIZE_BUDGET`, here so a frontend can
+/// tell a relay cap that refuses nothing this node sends.
+pub const SIZE_BUDGET: u64 = 128 * 1024;
+
 /// Validate and NORMALIZE a relay URL: lowercase, no trailing slash, no
 /// redundant default port, canonical path — so two spellings of one relay
 /// cannot enter the pool as two entries.

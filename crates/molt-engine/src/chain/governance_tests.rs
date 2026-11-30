@@ -2756,6 +2756,232 @@ fn a_turn_holder_without_a_sealable_proposal_does_not_stall_the_height() {
     assert_eq!(applied_at(&petra, 1), Some(5), "the fallback seals");
 }
 
+fn restored(b: &mut Builder, member: &str, signers: &[&str]) {
+    let change = ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: member.to_string(),
+        identity_pk: b.pk(member),
+        nostr_pk: None,
+        relays: Vec::new(),
+        consent: None,
+    };
+    b.commit(change, signers);
+}
+
+/// [`seat3`] for any genesis roster of `b`.
+fn seat_of(member: &str, b: &Builder) -> crate::State {
+    let mut st = genesis_seat(member, b, b.blocks.clone());
+    st.identity_sk = Some(b.key(member).clone());
+    st.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![7u8; 32]),
+        relays: vec!["ws://relay.example".to_string()],
+        rotation_seed: [0u8; 32],
+    });
+    let roster = st.roster();
+    let all: Vec<&str> = roster.iter().map(String::as_str).collect();
+    hear(&mut st, T, &all);
+    st.chain.head_moved_at = T - 100;
+    st
+}
+
+/// Gap 17: the head restored dora; her fresh device holds none of the
+/// open cards, so the next seat in line seals at once instead of waiting
+/// out her grace.
+#[test]
+fn the_seat_the_head_restored_leaves_the_next_sealing_line() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    let mut petra = seat3("petra", &b);
+    assert_eq!(petra.turn_holder(2).as_deref(), Some("petra"));
+    note(&mut petra, "walter", 1, 5, "five");
+    sign_as(&mut petra, &b, "petra", 0, 5, 2);
+    sign_as(&mut petra, &b, "walter", 2, 5, 2);
+    assert_eq!(applied_at(&petra, 2), Some(5), "sealed without dora's grace");
+}
+
+/// Gap 17: a card opened before dora's restore and sealing one block later
+/// - dora's device still holds none of it.
+#[test]
+fn a_restored_seat_stays_out_of_the_line_until_it_signs_a_block() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    b.commit_applied(4, &["petra", "walter"]);
+    let mut petra = seat3("petra", &b);
+    assert_eq!(petra.sealing_line(3), vec!["petra", "walter", "dora"]);
+    note(&mut petra, "walter", 1, 5, "five");
+    sign_as(&mut petra, &b, "petra", 0, 5, 3);
+    sign_as(&mut petra, &b, "walter", 2, 5, 3);
+    assert_eq!(applied_at(&petra, 3), Some(5), "sealed without dora's grace");
+}
+
+/// Its signature on a block above its restore is shared evidence the
+/// device is in: back in the line.
+#[test]
+fn a_restored_seat_that_signed_a_block_is_back_in_the_line() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    b.commit_applied(4, &["dora", "petra"]);
+    let petra = seat3("petra", &b);
+    assert_eq!(petra.sealing_line(3), vec!["dora", "petra", "walter"]);
+}
+
+/// Gap 17, three restores at once: dora at 1, erin at 2; at 3 neither
+/// heads the line for a card both missed.
+#[test]
+fn two_fresh_restores_both_stay_out_of_the_line() {
+    let seats = ["dora", "erin", "petra", "walter", "zoe"];
+    let mut b = Builder::new(&seats, 3);
+    restored(&mut b, "dora", &["petra", "walter", "zoe"]);
+    restored(&mut b, "erin", &["petra", "walter", "zoe"]);
+    let mut petra = seat_of("petra", &b);
+    assert_eq!(petra.sealing_line(3), vec!["petra", "walter", "zoe", "dora", "erin"]);
+    note(&mut petra, "walter", 1, 5, "five");
+    sign_as(&mut petra, &b, "petra", 0, 5, 3);
+    sign_as(&mut petra, &b, "walter", 2, 5, 3);
+    sign_as(&mut petra, &b, "zoe", 3, 5, 3);
+    assert_eq!(applied_at(&petra, 3), Some(5), "sealed without a fallback grace");
+}
+
+/// Every reader of the line agrees, the fresh device's own included: it
+/// serves and re-pushes nothing as first in line, and leads no ballot.
+#[test]
+fn every_reader_of_the_line_leaves_the_fresh_restore_out() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    let petra = seat3("petra", &b);
+    let dora = seat3("dora", &b);
+    for st in [&petra, &dora] {
+        assert_eq!(st.turn_holder(2).as_deref(), Some("petra"));
+        assert_eq!(st.lock_line(2), vec!["petra", "walter", "dora"]);
+    }
+    assert!(petra.first_in_line());
+    assert!(!dora.first_in_line());
+}
+
+/// The fresh device alone: its line is never empty, so it holds the duties
+/// of the first seat.
+#[test]
+fn a_fresh_restore_heard_alone_still_heads_its_line() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    let mut dora = seat3("dora", &b);
+    hear(&mut dora, T + 1000, &[]);
+    assert_eq!(dora.sealing_line(2), vec!["dora"]);
+    assert_eq!(dora.turn_holder(2).as_deref(), Some("dora"));
+    assert!(dora.first_in_line());
+}
+
+/// 5e's cut tick ranks by the line: a fresh restore ranks last, so it is
+/// no second rank-0 proposer.
+#[test]
+fn a_fresh_restore_ranks_last_for_the_cut_tick() {
+    use super::checkpoint::AUTO_CHECKPOINT_MIN_LEN;
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    for id in 0..AUTO_CHECKPOINT_MIN_LEN {
+        b.commit_applied(u64::try_from(id + 100).expect("small id"), &["petra", "walter"]);
+    }
+    let cut = |member: &str| {
+        let mut st = seat_of(member, &b);
+        let now = T + 10;
+        hear(&mut st, now, &ALL3);
+        st.chain.head_moved_at = now - SEAL_PACE_SECS - 1;
+        let head = st.chain.blocks.last().expect("head").clone();
+        let id = st.block_id_of(&head);
+        for seat in ALL3.iter().filter(|m| **m != member) {
+            st.chain.peer_on_branch.insert((*seat).to_string(), (0, head.height, id.clone(), 0));
+        }
+        st.auto_checkpoint_tick();
+        st.chain.proposal_changes.values().any(|c| matches!(c, ChainChange::Checkpoint { .. }))
+    };
+    assert!(cut("petra"), "rank 0 proposes");
+    assert!(!cut("dora"), "the fresh restore waits its rank");
+}
+
+/// Since block-v2 a block's identity leaves out its signers, so two seats
+/// can hold one block with different signer lists and readmit a restored
+/// seat at different times. A cut carries every signature on every copy.
+#[test]
+fn copies_of_one_block_may_readmit_apart_and_a_cut_readmits_alike() {
+    use molt_core::chain::BLOCK_V2_FEATURE;
+    let mut b = Builder::new_with_features(&ALL3, 2, &[BLOCK_V2_FEATURE], false);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    let (mut one, mut two) = (b.clone(), b.clone());
+    one.commit_applied(4, &["petra", "walter"]);
+    two.commit_applied(4, &["dora", "petra"]);
+    let (petra, walter) = (seat_of("petra", &one), seat_of("walter", &two));
+    let (a, c) = (one.blocks.last().expect("a"), two.blocks.last().expect("c"));
+    assert_eq!(petra.block_id_of(a), walter.block_id_of(c), "one block");
+    assert_eq!(petra.sealing_line(3), vec!["petra", "walter", "dora"]);
+    assert_eq!(walter.sealing_line(3), vec!["dora", "petra", "walter"]);
+
+    for copy in [&mut one, &mut two] {
+        let hash = checkpoint_state_hash(&checkpoint_state(&copy.blocks, 2).expect("state"));
+        copy.commit(ChainChange::Checkpoint { upto: 2, state_hash: hash }, &ALL3);
+    }
+    let (petra, walter) = (seat_of("petra", &one), seat_of("walter", &two));
+    assert_eq!(petra.sealing_line(4), vec!["dora", "petra", "walter"], "a full holder");
+    assert_eq!(walter.sealing_line(4), petra.sealing_line(4));
+}
+
+/// The memo of the fresh seats follows the head at one asked height.
+#[test]
+fn the_fresh_memo_follows_a_new_head() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    let mut petra = seat3("petra", &b);
+    assert_eq!(petra.sealing_line(3), vec!["petra", "walter", "dora"]);
+    let next = b.commit(applied(4, json!({ "op": "add_note", "id": 4 })), &["dora", "walter"]);
+    petra.receive_block_from("walter", next);
+    assert_eq!(petra.chain.blocks.len(), 3);
+    assert_eq!(petra.sealing_line(3), vec!["dora", "petra", "walter"]);
+}
+
+/// The same readmission on a seat whose chain starts at the cut's base.
+#[test]
+fn a_cut_readmits_on_a_seat_that_starts_from_its_base() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    // no transport: the cut seals on its signatures alone
+    let mut walter = genesis_seat("walter", &b, b.blocks.clone());
+    walter.identity_sk = Some(b.key("walter").clone());
+    hear(&mut walter, T, &ALL3);
+    assert_eq!(walter.sealing_line(2), vec!["petra", "walter", "dora"]);
+    let hash = checkpoint_state_hash(&checkpoint_state(&b.blocks, 1).expect("state"));
+    walter.receive_checkpoint_proposal(40, 1, &hash, false);
+    let change = ChainChange::Checkpoint { upto: 1, state_hash: hash };
+    for seat in ["petra", "dora"] {
+        let sig = identity_sign(b.key(seat), &approval_bytes(&b.republic_id, 2, &change));
+        walter.receive_approval(40, seat, 2, &sig);
+    }
+    assert_eq!(walter.chain.blocks.len(), 1, "only the cut's base is held");
+    assert_eq!(walter.sealing_line(3), vec!["dora", "petra", "walter"]);
+}
+
+/// The corner: only the fresh device holds the signatures. It is last in
+/// its own line, so it asks after its turn and the fallback seals.
+#[test]
+fn a_fresh_restore_holding_the_only_signatures_still_seals_by_fallback() {
+    let mut b = Builder::new(&ALL3, 2);
+    restored(&mut b, "dora", &["petra", "walter"]);
+    let mut dora = seat3("dora", &b);
+    note(&mut dora, "walter", 1, 5, "five");
+    sign_as(&mut dora, &b, "dora", 0, 5, 2);
+    sign_as(&mut dora, &b, "walter", 2, 5, 2);
+    assert_eq!(dora.chain.blocks.len(), 2, "petra and walter first");
+    let turn = 2 * SEALER_GRACE_SECS;
+    let at = |st: &mut crate::State, secs: u64| {
+        hear(st, T + secs, &ALL3);
+        st.drain_held_seals();
+    };
+    at(&mut dora, turn - 1);
+    assert_eq!(dora.chain.blocks.len(), 2, "inside the others' graces");
+    at(&mut dora, turn);
+    assert_eq!(dora.chain.fallback_asked, Some(2), "dora asks for a missed block");
+    at(&mut dora, turn + FALLBACK_ASK_SECS);
+    assert_eq!(applied_at(&dora, 2), Some(5), "the fallback seals");
+}
+
 /// B5 (N6): a relay change is not signed while the chain is forked - not
 /// even the proposer's own co-signature. The decision is held and signed
 /// once the fork is decided, and the change seals on the one chain.

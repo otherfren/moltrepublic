@@ -1525,6 +1525,7 @@ impl State {
         self.retry_settled_restore_approvals();
         // A2.2: held seals land once their round has passed
         self.drain_held_seals();
+        self.auto_checkpoint_tick();
         self.lock_tick();
         if self.drop_seam.beacon_now.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.chain.beacon_at = 1;

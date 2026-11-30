@@ -100,6 +100,8 @@ use std::path::PathBuf;
 pub use configstore::ConfigStoreHandle;
 #[doc(hidden)]
 pub use chain::{block_identities, verify_chain, ChainHead};
+#[doc(hidden)]
+pub use chain::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS, SILENT_AFTER_SECS};
 /// The public wiki-export verifier — the reference implementation an external
 /// reviewer runs (`cargo run -p molt-engine --example verify_wiki_export`).
 pub use chain::{verify_wiki_export, WikiExportReport};
@@ -1242,6 +1244,9 @@ pub(crate) struct ChainProjection {
     /// governance record (`docs_archive/chain/persistent_chain.md`). Block 0 is the
     /// founding; empty when no chain-aware workspace is open.
     pub(crate) blocks: Vec<molt_core::ChainBlock>,
+    /// Gap 17: the freshly restored seats per [`chain::FreshKey`]; cleared
+    /// wherever `blocks` is replaced whole.
+    pub(crate) fresh_memo: std::cell::RefCell<Option<(chain::FreshKey, std::collections::BTreeSet<String>)>>,
     /// A reopen replays the log tail BEFORE the chain is adopted: until
     /// then the folded tree is the legacy log's, not the republic's, and
     /// the supersede walk must not judge a card against it.
@@ -1457,6 +1462,12 @@ pub(crate) struct ChainProjection {
     pub(crate) cut_refusals: BTreeMap<(u64, String), String>,
     /// The `(cut id, reason)` this seat already told its proposer.
     pub(crate) cut_refused_sent: std::collections::BTreeSet<(u64, String)>,
+    /// 5e: the head this seat last auto-proposed a cut at.
+    pub(crate) cut_tried_at: Option<u64>,
+    /// 5e: `(cut height, proposer)` whose lower cut id this seat moved to.
+    pub(crate) cut_switched: std::collections::BTreeSet<(u64, String)>,
+    /// 5c: `(cut height, proposer)` told this seat's state differs.
+    pub(crate) cut_differs_sent: std::collections::BTreeSet<(u64, String)>,
     /// The restore cards a sealed `Restored` block closed by its own
     /// change, newest last: a displaced block reopens exactly these, and
     /// one listed re-keyed already (C.10). Persisted, pruned at a cut;
@@ -1913,6 +1924,8 @@ pub(crate) struct State {
     /// wakeup its outbox reads. `None` on a legacy/queue workspace, and on a
     /// Nostr one whose MLS group or relay set did not come up.
     pub(crate) group_net: Option<GroupNet>,
+    /// Open proposals' wire sizes for `status.oversize_proposals`.
+    pub(crate) wire_sizes: proposals::WireSizes,
     /// The live ratchet of a runtime stopped because no relay is dialable
     /// any more; the runtime resumes on it, never on a stale disk copy.
     pub(crate) group_mls_parked: Option<std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>>,
@@ -2254,6 +2267,7 @@ impl State {
             lock_seams: std::sync::Arc::default(),
             vault_grants: vault::grant::GrantRuntime::default(),
             group_net: None,
+            wire_sizes: proposals::WireSizes::default(),
             group_mls_parked: None,
             delivery: DeliveryState::default(),
             recovery: RecoveryState {

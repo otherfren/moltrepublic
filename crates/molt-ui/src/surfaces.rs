@@ -278,6 +278,8 @@ pub(crate) struct OrgStats {
     pub(crate) branch_rows: Vec<crate::branches::BranchRowData>,
     /// Group relays that refused events (engine `StatusView.relay_refusals`).
     pub(crate) relay_refusals: Vec<molt_core::RelayRefusals>,
+    /// Group relays with a learned size cap (engine `StatusView.relay_caps`).
+    pub(crate) relay_caps: Vec<molt_core::RelayCap>,
     /// Effects waiting for final (engine `StatusView.effects_waiting`), the
     /// seats `F` waits for, whether a release fires any, and the line.
     pub(crate) effects: usize,
@@ -329,6 +331,7 @@ pub(crate) fn cut_line(lang: i32, me: &str, wait: &[molt_core::CutWait]) -> Stri
             let why = match w.reason.as_str() {
                 "base loading" => l.os_cut_base_loading,
                 "offline" => l.os_cut_offline,
+                "state differs" => l.os_cut_state_differs,
                 _ => return None,
             };
             let seat = if w.seat == me { l.os_cut_this_seat } else { w.seat.as_str() };
@@ -1315,6 +1318,7 @@ pub(crate) async fn gather_surfaces(
                 fork_lines: Vec::new(),
                 branch_rows: Vec::new(),
                 relay_refusals: s.relay_refusals,
+                relay_caps: s.relay_size.relay_caps,
                 effects: s.effects_waiting.len(),
                 effects_wait: s.chain_sync.final_wait.clone(),
                 effects_other_branch: s.chain_sync.final_wait_diverged.clone(),

@@ -61,6 +61,7 @@ impl State {
             Ok(walk) => {
                 let old_ids = self.branch_ids();
                 self.chain.blocks = chain;
+                self.chain.fresh_memo.take();
                 self.chain.head = Some(walk.head.clone());
                 self.chain.head_moved_at = self.presence_now();
                 self.chain.walk = Some(walk);
@@ -73,6 +74,7 @@ impl State {
             Err(e) => {
                 tracing::warn!(error = %e, "rejecting an unverifiable chain");
                 self.chain.blocks.clear();
+                self.chain.fresh_memo.take();
                 self.chain.head = None;
                 self.chain.walk = None;
                 self.set_checkpoint_blob(None);

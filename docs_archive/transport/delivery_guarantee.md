@@ -1478,3 +1478,14 @@ the_own_counter_trails_the_v5_snapshot}`,
 `tests::{own_generation_marks_rise_and_the_close_writes_them_exactly,
 own_generation_marks_keep_the_newest_epochs}` (molt-storage), and the
 keystone `nostr_reopen_tail.rs` with receipts on.
+
+## 17. A frame part of the pool refused for its size (v0.1.6)
+
+The guarantee's "published" stays one accepting relay: a frame a relay
+refused for its size while another took it is delivered to every peer
+that reads the taker, and the ack floor proves the rest. What a seat that
+reads only the refusing relay misses is now visible on the sender: each
+relay's learned cap, the partial frames, and a warning on a proposal
+larger than a known cap (`relay_pool.md` §5.3). Nothing re-offers such a
+frame on another path; a pool that holds only small-cap relays for some
+seat stays the operator's call.

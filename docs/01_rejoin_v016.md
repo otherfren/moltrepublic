@@ -42,9 +42,50 @@ by itself, with a notice. Tests: consent off at the seal, then on: the
 device joins; the request expires only on withdraw or a superseding link.
 10 h.
 
-**Gap 17: two seats restoring at once.** No design, no test (field: level
-in 34 s with one coordinator, 102 s with two, a 60 s fallback-sealer
-wait). A keystone; fix what it finds. 6 h.
+**Gap 17: two seats restoring at once.** Keystone
+`crates/molt-engine/tests/two_restores.rs` (3-of-5, two seats lost): one
+and two coordinators, the rank rule, the lost seats in the middle and
+first in the sealing line, and one restore displaced by the other at one
+height. The 60 s wait was the sealing line: the seat restored first
+headed it for the other restore, but its fresh device held neither that
+card nor its signatures, so the coordinator waited out a grace (red at
+105 s). Fixed: a restored seat moves to the tail of the sealing line
+until its signature is on a block above its restore in a seat's copy of
+the chain; copies of one block may differ in signers, so seats can
+readmit it apart (liveness only), and a cut readmits it alike (rule and
+limits: `docs_archive/ritual/recovery_ritual.md`, "Restores at once").
+
+**Not built, decided 2026-11-30: lifting the hold on a returned card.**
+C.10 lifts `seat still active` only where the displaced block applied
+and its anchor is proven, so at 3-of-5 the other survivors hold the
+card while the restored device is heard (212 s here, only because the
+device then fell silent for 120 s; a device in use stays held). A
+verified losing block proves m seats once consented, not which device
+is alive now; with two re-keys at one epoch the only heard leaf can be
+the OLD device, and signing the re-seal would evict a live device. The
+sound condition (a re-key for exactly the card's anchor merged here) is
+not available on a survivor that merged the re-key ahead of the block
+(gap 23's token proves no anchor) without the KeyPackage binding. The
+operator's override (gap 6) stays the answer. The ignored
+`a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_flag`
+pins it with the first residual.
+
+Residuals, on the displaced shape (case 4):
+
+- **Stale `restore_unfinished`.** After the re-seal, a survivor that
+  merged the re-key ahead of the block (a token, which proves no anchor
+  by gap 23's design) and the other seat's new device (joined after that
+  re-key) keep the seat flagged. Options: (a) a consumed token keyed by
+  exactly the block's anchor proves it; (b) a device does not flag a
+  restore sealed above its own whose seat it hears at its own epoch;
+  (c) wait for the KeyPackage binding (a layout bump).
+- **Two re-keys at one epoch.** Seen once: both coordinators re-keyed
+  inside one relay round; the digest rewound one, whose device had its
+  Welcome already (`own_commit_lost`) and stayed on the dead epoch (the
+  C.1 residual "a lost restore re-key is never re-issued"). The keystone
+  orders the re-keys to stay deterministic. Expected to heal once C.7
+  lands: a new run on the same link re-keys the device; to be pinned
+  after that merge.
 
 ## Reopen and catch-up
 
@@ -88,17 +129,21 @@ for one proposal). Merges only on the owner's word.
 
 ## Cuts
 
-**5e: cuts stall behind the lowest seat.** `maybe_auto_checkpoint` fires
-only on the alphabetically lowest seat, after its own seal, never while
-any card is Proposed. Design: staggered by rank among heard seats (rank r
-may propose once the chain is 32 + 8·r blocks past the last cut); a cut
-may proceed while cards are open if this seat has no signatures pending
-for head+1. Test: the lowest seat is silent, another proposes. 6 h.
+**5e residuals** (built: `persistent_chain.md` §7.6). Without
+`height-rank` an open card still holds every cut back (by design: a cut
+losing a same-height tie has dropped the history the heal needs);
+enabling the rank lifts it. Several cuts at one head converge on the
+lowest id on v0.1.6 seats; a v0.1.5 seat keeps its first, and the head
+stalls until the next block. Under Strict Order Mode the acceptor
+withholds a ballot whose cut id is not the one registered here (as
+before for a duplicate). A republic whose head moves more often than
+every pacing round + r·60 s never gives rank r its turn. The tick waits
+for every seat's head report (F = head); a seat whose reports never
+arrive keeps it from proposing. The quiet-head wait reads the wall
+clock (`head_moved_at`), not the lock's monotonic one.
 
-**5c residual: a stuck cut with every seat online shows no line.** A seat
-whose state differs only logs a warning; `note_cut_refusal` folds other
-reasons into `unknown`. The engine needs the open cut's age or a `state
-differs` reason.
+**5c residual**: a cut stuck for a reason no seat reports (a lost
+signature frame) still shows no line; `state differs` is built.
 
 **5d residuals.** A scaled field run (hundreds of pages, Tor): a base of a
 few MB arrives within one catch-up. `holders_heard` needs a seat id in the

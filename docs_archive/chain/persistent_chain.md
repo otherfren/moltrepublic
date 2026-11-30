@@ -495,6 +495,71 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   (`docs_archive/chain/log_compaction.md` A.2), the purse address
   (`docs_archive/chain/wallet_treasury_design.md` §3.5).
 
+### 7.6 Who proposes a cut (v0.1.6)
+
+A cut (`Checkpoint`, `CheckpointFolded`, `CheckpointVault`) seals n-of-n
+(`try_commit`). Its automatic proposer (`chain/checkpoint.rs`; rejoin plan
+gap 5e) has two triggers. No wire or signed-layout change.
+
+- **On its own seal** (`maybe_auto_checkpoint`, unchanged): the lowest
+  roster seat, once the local chain (anchor included) holds 32 blocks.
+- **On the 1 s delivery tick** (`auto_checkpoint_tick`): the seat at rank
+  r of the sealing line (`sealing_line`: the seats heard within 120 s,
+  this seat always, by name) once the chain holds 32 + 8·r blocks AND the
+  head stood still for the pacing round + r·60 s (`seal_pace_secs`: 5 s
+  over Nostr, none on loopback; `SEALER_GRACE_SECS`).
+  Only once every other seat showed this head (F = head, §7.5): a seat
+  offline or catching up could not sign, and a cut it missed is not
+  offered again at that head. Not while a peer reports a higher head,
+  and once per head.
+- **Both, before proposing**: no cut registered, no adjacent buffered
+  block, no catch-up, no base loading, the chain settled, and no card that
+  may take head+1. Without the rank (§7.4) that is today's rule: any open
+  card or any held signature holds the cut back. With the rank active at
+  head+1 only a signature held for head+1 does.
+- **Two cuts at one head.** Their ids differ (seat-strided mint), their
+  change is the same (`Checkpoint` carries no id). A v0.1.6 seat moves to
+  any lower id it sees, at most once per (head, proposer): it drops the
+  higher registration, carries the others' verified signatures over (the
+  signed bytes carry no id) and signs the lower. Honest proposers send one
+  id per head, so every v0.1.6 seat ends on the lowest one. A proposer
+  sending several descending ids moves each seat once; it can split the
+  seats, which it could as well by not signing. `propose_checkpoint`
+  beside an open identical cut answers its id instead of minting one. A
+  v0.1.5 seat keeps the first id it saw: in a mixed republic a split
+  stalls that head until the next block sweeps both (`CheckpointStale`).
+  Never a fork of state: both ids carry one change, and the sealing line
+  seals one per height. Under Strict Order Mode the leader's ballot
+  registers its cut through the same path (`lock_register`); the lock's
+  value is the change digest, so a move does not change what the lock
+  chooses, but the acceptor resolves the ballot's id through the registry
+  and withholds an id that is not (or no longer) registered here, as it
+  did before for a duplicate.
+- **Seats disagree on who is heard.** Rank is local. A seat that hears
+  fewer seats below it acts earlier, one that hears more acts later; at
+  worst two seats propose at one head (above). Never a wrong cut: each
+  signer recomputes the state at its own head (verify-before-sign), and a
+  cut at a stale head misses the signatures of the seats above it.
+- **Cut against card.** A cut does nothing to an open card: it stays
+  Proposed; when the cut seals, the card's signatures at the old head+1
+  are dropped and the stances re-sign at the new one
+  (`rebase_pending_approvals`). A card sealing first stales the cut. Only
+  a change holding signatures at head+1 can seal there next; a card
+  without them needs m fresh approvals inside the cut's round. Without the
+  rank the tick path keeps today's exposure per proposal (and it fires
+  only after a quiet round, when re-signs after a head move have
+  arrived). With the rank a cut outranks the card at that height, and the
+  card re-seals above.
+- **Mixed versions.** A v0.1.5 signer co-signs a cut from any proposer
+  and with cards open (its receive path checks only the head, the
+  recomputed hash, the id and the base). A v0.1.5 lowest seat proposes
+  right after its seal; a v0.1.6 seat of rank r waits at least 5 s +
+  r·60 s of quiet head, so the old seat's cut arrives first. No gate.
+- **Why a seat does not sign** (`status.chain_sync.cut_wait`): `base
+  loading`, `offline`, `state differs` (the seat recomputed another hash
+  and said so, once per proposer and head), `unknown`.
+  An older proposer reads `state differs` as `unknown`.
+
 ## 8. Threshold and recovery fall out of the chain
 
 - **Real threshold, no FROST.** A gated change is authorized iff its block

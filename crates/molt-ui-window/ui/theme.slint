@@ -106,6 +106,8 @@ export struct RelayItem {
     first: bool, // at the top — the "higher priority" control is dead
     last: bool, // at the bottom — the "lower priority" control is dead
     busy: int, // transient refusals in the last hour (StatusView.relay_refusals)
+    cap: int, // learned event-size cap in KiB below the node's budget, 0 = none (StatusView.relay_caps)
+    missed: int, // large frames it refused for size while another relay took them
 }
 
 // One row of a fork's detail table (branch diagnostics).
@@ -1555,6 +1557,7 @@ export global Strings {
     in property <string> os-cut-waits-for;
     in property <string> os-cut-base-loading;
     in property <string> os-cut-offline;
+    in property <string> os-cut-state-differs;
     in property <string> os-cut-this-seat;
     in property <string> os-release-title;
     in property <string> os-release-body;
@@ -1962,6 +1965,8 @@ export global Strings {
     in property <string> rp-st-locked;
     in property <string> rp-st-busy;
     in property <string> rp-st-busy-hour;
+    in property <string> rp-st-missed;
+    in property <string> rp-st-cap;
     in property <string> rp-st-active;
     in property <string> rp-confirm;
     in property <string> rp-revoke;

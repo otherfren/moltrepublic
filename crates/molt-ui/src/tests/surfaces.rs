@@ -38,7 +38,7 @@ fn the_cut_line_names_each_seat_and_why() {
             .collect::<Vec<_>>()
     };
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (&[], "", ""),
         (&[("b", "unknown"), ("a", "unknown")], "", ""),
         (
@@ -50,6 +50,11 @@ fn the_cut_line_names_each_seat_and_why() {
             &[("a", "base loading")],
             "Checkpoint waits for this seat (base loading)",
             "Checkpoint wartet auf diesen Sitz (Basis lädt)",
+        ),
+        (
+            &[("b", "state differs"), ("c", "unknown")],
+            "Checkpoint waits for b (state differs)",
+            "Checkpoint wartet auf b (Zustand weicht ab)",
         ),
     ];
     for (w, en, de) in cases {

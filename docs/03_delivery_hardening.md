@@ -1,6 +1,6 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; open: (d)-(g). Item (f) needs an owner decision.**
+**Status: PLAN, not built; open: (d), (e), (g) and the residuals of (f).**
 Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -34,12 +34,11 @@ Small.
 **(e) Re-offer only what is missing.** Re-offer what the lagging peer's
 last ack sheet lacks instead of the whole tail. 10 h.
 
-**(f) The size cliff.** The node's own gate is 128 KiB
-(`DEFAULT_SIZE_BUDGET`, `molt-net/src/relay_runtime.rs`); a relay that caps
-at 64 KiB refuses such an event (plaintext roughly 48 to 97 KB). The
-admission probe refuses a relay only when its NIP-11 document advertises a
-cap below 128 KiB, and that read is best effort. One accepting relay counts
-as delivered. Plan: probe each relay's real cap node-locally, flag a large
-frame that landed on only part of the pool, and show it in status. Owner
-decision needed before building: it touches a shared verdict (one
-accepting relay = delivered). 8-16 h.
+**(f) The size cliff - residuals.** Built in v0.1.6 (`relay_pool.md`
+§5.3: learned caps, partial frames, the `relay_cap` proposal warning; one
+accepting relay stays delivered). Open: the learned caps live in the
+process and are relearned after a restart (persist them engine-owned in
+`TransportState` if a field run shows the gap); the window shows a relay's
+cap and missed frames, not which proposal missed it (the GUI's propose
+paths do not show reply warnings; `status.oversize_proposals` has it).
+Small.
