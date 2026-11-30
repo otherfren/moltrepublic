@@ -1525,8 +1525,9 @@ struct StallClock {
     holding: bool,
     /// The seats the loud warning currently names.
     blamed: Vec<MemberId>,
-    /// Where the last granted round's walk ends.
+    /// Where the last granted round's walk ends, and when it was granted.
     round_end: Option<u64>,
+    round_at: Option<tokio::time::Instant>,
     /// Per heard owed seat: its floor at the last round and how many
     /// rounds in a row it stood there.
     stood: std::collections::BTreeMap<MemberId, (u64, u32)>,
@@ -1569,6 +1570,7 @@ impl StallClock {
             holding: false,
             blamed: Vec::new(),
             round_end: None,
+            round_at: None,
             stood: std::collections::BTreeMap::new(),
         }
     }
@@ -1588,8 +1590,11 @@ impl StallClock {
         }
         self.last_floor = floor;
         if self.round_end.is_some_and(|end| floor < Some(end)) {
-            if self.since.is_some() {
-                self.since = Some(now);
+            // at most one extra step per round, and never past the ceiling
+            if let (Some(_), Some(round_at)) = (self.since, self.round_at) {
+                let step = self.backoff.delay();
+                let extra = step.min(self.backoff.cap.saturating_sub(step));
+                self.since = Some(now.min(round_at + extra));
             }
         } else {
             self.round_end = None;
@@ -1600,8 +1605,9 @@ impl StallClock {
     }
 
     /// A granted round re-offers up to `end`.
-    fn walked_to(&mut self, end: u64) {
+    fn walked_to(&mut self, end: u64, now: tokio::time::Instant) {
         self.round_end = Some(end);
+        self.round_at = Some(now);
     }
 
     fn disarm(&mut self) {
@@ -1710,6 +1716,9 @@ enum PassOutcome {
     Held,
     /// The runtime was told to stop; what went out before is persisted.
     Stopped,
+    /// The log read came back short of the walk's end: retried on the
+    /// held-frame timer, no round spent.
+    ReadFailed,
 }
 
 /// One publish pass: read the log from the broadcast cursor, MLS-frame and
@@ -1764,7 +1773,7 @@ where
     } else if batch.is_empty() {
         // a failed read, not an empty tail: nothing walked, nothing moves
         tracing::warn!(me = %cfg.member, from = start + 1, offered, "outbox=read_empty");
-        PassOutcome::Done
+        PassOutcome::ReadFailed
     } else {
         // what this round already offered first is not re-offered in it
         let since = *round_from.get_or_insert(offered);
@@ -1787,7 +1796,7 @@ where
             .await
         {
             // a short read: the tail was not walked to its end
-            PassOutcome::Done if !reached => PassOutcome::Done,
+            PassOutcome::Done if !reached => PassOutcome::ReadFailed,
             PassOutcome::Done => {
                 // the tail is through: everything up to the fresh mark was
                 // offered, and what is left goes in log order
@@ -2293,6 +2302,14 @@ where
             PassOutcome::Stopped => return !mls.evicted(),
             PassOutcome::Held => stall.disarm(),
             PassOutcome::Done => {}
+            PassOutcome::ReadFailed => {
+                tokio::select! {
+                    () = tokio::time::sleep(held.retry_in(cfg.retry_cap)) => {}
+                    _ = stop.changed() => return true,
+                }
+                held.backoff.escalate();
+                continue;
+            }
         }
         // --- the stall clock -------------------------------------------------
         let state = store.load().await;
@@ -2479,7 +2496,7 @@ where
                     tracing::info!(me = %cfg.member, was = q.reason(), floor, "outbox=resumed");
                 }
                 stall.granted = stall.granted.saturating_add(1);
-                stall.walked_to(walk_end);
+                stall.walked_to(walk_end, tokio::time::Instant::now());
                 round_from = None;
                 if heal {
                     tracing::info!(
@@ -7405,7 +7422,7 @@ mod tests {
         let log = FlakyLog { log: own_log("rolf", 5), ..Default::default() };
         log.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
         let (outcome, cur) = one_pass("rolf", &log, (0, 5), &mut None).await;
-        assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
+        assert!(matches!(outcome, PassOutcome::ReadFailed), "{outcome:?}");
         assert_eq!((cur.log_seq, cur.offered), (0, 5), "the cursor jumped over an unwalked tail");
         assert_eq!(__outbox_published("rolf"), 0);
         // the next read works: the whole tail is re-offered
@@ -7450,12 +7467,13 @@ mod tests {
     }
 
     /// (h) One owed peer and its stall clock over an hour of virtual
-    /// seconds at the production ladder and budget: `acks(round, at)`
-    /// answers the floor the peer has acked `at` seconds after the start
-    /// of round `round` (1-based), given the floor at that round. Returns
+    /// seconds at the production ladder and budget: `acks(round, at, first,
+    /// from)` answers the floor the peer has acked `at` seconds after the
+    /// start of round `round` (1-based) and `first` seconds after the first
+    /// round, given the floor `from` at that round. Returns
     /// the second of each granted round, the spent ticks, and the second
     /// the tail was paid off.
-    fn ladder_run(tail: u64, acks: impl Fn(u32, u64, u64) -> u64) -> (Vec<u64>, u32, Option<u64>) {
+    fn ladder_run(tail: u64, acks: impl Fn(u32, u64, u64, u64) -> u64) -> (Vec<u64>, u32, Option<u64>) {
         let base = tokio::time::Instant::now();
         let at = |t: u64| base + Duration::from_secs(t);
         let wall0 = 1_700_000_000;
@@ -7467,7 +7485,7 @@ mod tests {
         clock.observe_floor(Some(0), at(0));
         for t in 0..3_600u64 {
             if let Some(&start) = rounds.last() {
-                let acked = acks(u32::try_from(rounds.len()).expect("few"), t - start, round_floor).min(tail);
+                let acked = acks(u32::try_from(rounds.len()).expect("few"), t - start, t - rounds[0], round_floor).min(tail);
                 if acked > floor {
                     floor = acked;
                     clock.observe_floor(Some(floor), at(t));
@@ -7480,7 +7498,7 @@ mod tests {
                 if consume_resend_round(&mut cur, wall0 + t) {
                     rounds.push(t);
                     round_floor = floor;
-                    clock.walked_to(tail);
+                    clock.walked_to(tail, at(t));
                     let _ = clock.round_granted();
                 } else {
                     spent += 1;
@@ -7498,7 +7516,7 @@ mod tests {
     #[test]
     fn a_peer_acking_a_quarter_of_each_round_does_not_spend_the_hour_in_minutes() {
         const TAIL: u64 = 110;
-        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, from| {
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _, from| {
             if since >= 5 { from + (TAIL - from).div_ceil(4) } else { from }
         });
         eprintln!("quarter rounds={} at={rounds:?} spent_ticks={spent} paid={paid:?}", rounds.len());
@@ -7509,13 +7527,15 @@ mod tests {
     }
 
     /// (h) A peer that acks steadily but slowly (a rate-limited relay): a
-    /// quarter of the round every 15 s. One round for the walk.
+    /// quarter of the tail every 15 s, 60 s in all. The deferral is bounded
+    /// to one extra step per round, so the walk costs two rounds, not one
+    /// per partial ack.
     #[test]
     fn a_slow_steady_acker_costs_one_round_per_walk() {
         const TAIL: u64 = 110;
-        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _| (since / 15) * TAIL.div_ceil(4));
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, _, first, _| (first / 15) * TAIL.div_ceil(4));
         eprintln!("steady rounds={} at={rounds:?} paid={paid:?}", rounds.len());
-        assert_eq!((rounds.len(), spent), (1, 0), "{rounds:?}");
+        assert_eq!((rounds.len(), spent), (2, 0), "{rounds:?}");
         assert!(paid.is_some());
     }
 
@@ -7524,7 +7544,7 @@ mod tests {
     #[test]
     fn a_peer_that_acks_part_and_stops_still_gets_the_next_round() {
         const TAIL: u64 = 110;
-        let (rounds, _, _) = ladder_run(TAIL, |round, since, from| if round == 1 && since >= 5 { from + 30 } else { from });
+        let (rounds, _, _) = ladder_run(TAIL, |round, since, _, from| if round == 1 && since >= 5 { from + 30 } else { from });
         eprintln!("stopped rounds at={rounds:?}");
         let [first, second, ..] = rounds[..] else { panic!("no second round: {rounds:?}") };
         // the move came 5 s into round 1; the ladder stood at its second step
@@ -7536,14 +7556,14 @@ mod tests {
     #[test]
     fn a_healthy_peer_pays_the_tail_with_one_round_and_resets_the_ladder() {
         const TAIL: u64 = 110;
-        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _| if since >= 2 { TAIL } else { 0 });
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _, _| if since >= 2 { TAIL } else { 0 });
         assert_eq!((rounds.len(), spent), (1, 0));
         assert_eq!(paid, Some(rounds[0] + 2));
         let mut clock = StallClock::with(Backoff::new());
         let now = tokio::time::Instant::now();
         clock.observe_floor(Some(0), now);
         let _ = clock.deadline(now);
-        clock.walked_to(TAIL);
+        clock.walked_to(TAIL, now);
         clock.escalate(now);
         clock.observe_floor(Some(TAIL), now);
         assert_eq!(clock.backoff.secs(), RESEND_AFTER_SECS, "a paid round resets the ladder");
@@ -7588,5 +7608,87 @@ mod tests {
         __set_outbox_delay("lea", 0);
         assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
         pair.shutdown().await;
+    }
+
+    /// (h) The lowest seat creeps up one frame per 9 s, below every step,
+    /// while another seat stands still: rounds keep coming at most one
+    /// extra step apart, and the standing seat is marked after
+    /// [`PIN_MARK_ROUNDS`] rounds.
+    #[test]
+    fn a_creeping_floor_never_holds_off_the_rounds_for_a_standing_seat() {
+        const END: u64 = 10_000;
+        let base = tokio::time::Instant::now();
+        let at = |t: u64| base + Duration::from_secs(t);
+        let mut clock = StallClock::with(Backoff::new());
+        let (mut creeper, stander) = (0u64, 5_000u64);
+        let mut rounds: Vec<u64> = Vec::new();
+        let mut steps: Vec<u64> = Vec::new();
+        clock.observe_floor(Some(0), at(0));
+        for t in 0..3_600u64 {
+            if !rounds.is_empty() && t % 9 == 0 {
+                creeper += 1;
+                clock.observe_floor(Some(creeper), at(t));
+            }
+            if at(t) >= clock.deadline(at(t)) {
+                rounds.push(t);
+                clock.walked_to(END, at(t));
+                clock.escalate(at(t));
+                steps.push(clock.backoff.secs());
+                clock.observe_stand(
+                    vec![("cora".to_string(), creeper), ("stan".to_string(), stander)],
+                    &OutboxReach::default(),
+                );
+            }
+        }
+        eprintln!("creeping rounds={} at={rounds:?}", rounds.len());
+        assert!(rounds.len() >= 6, "the creeping floor held the rounds off: {rounds:?}");
+        for (i, w) in rounds.windows(2).enumerate() {
+            let step = steps[i];
+            let bound = (2 * step).min(RESEND_MAX_BACKOFF_SECS).max(step);
+            assert!(w[1] - w[0] <= bound, "round {} came {} s after the last, bound {bound}", i + 1, w[1] - w[0]);
+        }
+        assert!(clock.stood.get("stan").is_some_and(|(_, n)| *n >= PIN_MARK_ROUNDS), "{:?}", clock.stood);
+    }
+
+    /// Item 4: a rewound walk whose log read failed is retried on the
+    /// held-frame timer, not at the next stall round, and spends no round.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_read_is_retried_without_a_round() {
+        let (_relay, url) = roomy_relay().await;
+        let mut m = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "rabea").expect("mls");
+        m.create_group().expect("group");
+        let log = FlakyLog { log: own_log("rabea", 5), ..Default::default() };
+        log.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|st| {
+                st.group = Some(molt_core::GroupCursor { log_seq: 0, offered: 5, ..Default::default() });
+                st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                true
+            })
+            .await;
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health, _h) = watch::channel(GroupHealth::default());
+        let cfg = GroupNetConfig::fast("rabea".into(), vec!["petra".into()])
+            .with_resend(Duration::from_secs(RESEND_MAX_BACKOFF_SECS), Duration::from_secs(RESEND_MAX_BACKOFF_SECS));
+        let retry = cfg.retry_cap;
+        let handle = spawn_group(
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]),
+            MlsChannel::new(m),
+            cfg,
+            log,
+            store.clone(),
+            NullSink,
+            wake_rx,
+            health,
+        );
+        let deadline = tokio::time::Instant::now() + retry * 50;
+        while __outbox_published("rabea") < 5 {
+            assert!(tokio::time::Instant::now() < deadline, "the walk waited for a stall round");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cur = store.load().await.group.unwrap_or_default();
+        assert_eq!((cur.log_seq, cur.resend_rounds), (5, 0));
+        handle.shutdown().await;
     }
 }
