@@ -475,7 +475,10 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   - **Status and listing** (`final_height`): `F = max(S, R)`, R the
     highest F this seat reached on this branch. It keeps `status.chain_sync.final_height`
     from falling back and an effect that already took effect from being
-    listed or widened again (the chat retention lists and folds at R).
+    listed again (a chat retention lists against the window folded at
+    R). The physical cut is a recurring effect: it folds the window at
+    the firing F (`retention_at_fire`), so while firing is frozen the cut
+    uses the longer window and only keeps chat longer.
     Every other row of `effects_waiting` is an effect not fired yet,
     listed above the firing F; one that fired carries its own mark (the
     answered set, the forgotten path, the dropped job, the announced
