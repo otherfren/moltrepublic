@@ -1317,3 +1317,14 @@ under a worst-case echo,
 `a_keepalive_is_accepted_and_inert_at_a_peer_ahead_and_a_level_one`,
 `a_keepalive_never_recurses_into_another`, and an older receiver's cap
 emulated by the `legacy_cap` seam).
+
+## 15. A frame part of the pool refused for its size (v0.1.6)
+
+The guarantee's "published" stays one accepting relay: a frame a relay
+refused for its size while another took it is delivered to every peer
+that reads the taker, and the ack floor proves the rest. What a seat that
+reads only the refusing relay misses is now visible on the sender: each
+relay's learned cap, the partial frames, and a warning on a proposal
+larger than a known cap (`relay_pool.md` §5.3). Nothing re-offers such a
+frame on another path; a pool that holds only small-cap relays for some
+seat stays the operator's call.

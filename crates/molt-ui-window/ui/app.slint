@@ -398,12 +398,14 @@ component RelayRow inherits Rectangle {
     callback copied(string); // put the address on the clipboard
     property <string> status: root.r.blocked == 1 ? Strings.rp-st-unconfirmed
         : (root.r.blocked == 2 ? Strings.rp-st-locked
+        : (root.r.missed > 0 ? "\{root.r.missed} \{Strings.rp-st-missed}"
         : (root.r.busy > 0 ? "\{Strings.rp-st-busy} \{root.r.busy}x \{Strings.rp-st-busy-hour}"
-        : (root.r.kind == 0 ? Strings.rp-st-auto : Strings.rp-st-active)));
+        : (root.r.cap > 0 ? "\{Strings.rp-st-cap} \{root.r.cap} KiB"
+        : (root.r.kind == 0 ? Strings.rp-st-auto : Strings.rp-st-active)))));
     // in use = green, waiting for a decision of the user = amber, simply
     // not in use = faint (an unconfirmed relay is not a problem)
     property <color> tone: root.r.blocked == 1 ? Theme.faint
-        : (root.r.blocked == 2 || root.r.busy > 0 ? Theme.warn : Theme.good);
+        : (root.r.blocked == 2 || root.r.busy > 0 || root.r.missed > 0 || root.r.cap > 0 ? Theme.warn : Theme.good);
     height: 56px * Theme.ui-scale;
     background: Theme.panel;
     border-radius: Theme.win95 ? 0px : 6px;

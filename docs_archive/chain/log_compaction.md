@@ -547,7 +547,9 @@ Keystone: `a_compaction_keeps_the_working_anchor_of_a_recovered_seat`.
     roster member** triggers (one proposer — proposal ids are node-local;
     two simultaneous auto-proposers would collide). If it is
     offline, nothing happens — as with an absent manual
-    proposer; the MCP verb remains the way out.
+    proposer; the MCP verb remains the way out. **Extended in v0.1.6**:
+    a staggered tick trigger lets the other seats propose by rank
+    (`persistent_chain.md` §7.6).
   - Only when this node **itself sealed at the live head**
     (`adopt_committed_block`, after the re-base): all co-signers are then
     at the same head — exactly what `receive_checkpoint_proposal` needs

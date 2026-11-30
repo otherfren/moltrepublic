@@ -161,6 +161,30 @@ fn a_busy_relay_says_so_in_the_pool() {
     assert!(shown_text(&ui, "busy 3x in the last hour").is_none(), "a quiet hour clears it");
 }
 
+/// A relay with a learned size cap names it; one that refused large frames
+/// another relay took counts them; a cap at the node's budget says nothing.
+#[test]
+fn a_size_capped_relay_says_so_in_the_pool() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    ui.window().set_size(slint::PhysicalSize::new(1200, 900));
+    ui.set_screen(AppScreen::Settings);
+    ui.set_set_tab(5);
+    apply_strings(&ui, 0);
+    let relay = |url: &str| RelayItem { url: url.into(), kind: 0, confirmed: true, pos: 1, ..RelayItem::default() };
+    ui.set_relay_rows(ModelRc::new(VecModel::from(vec![relay("wss://a.onion"), relay("wss://b.onion"), relay("wss://c.onion")])));
+    let _shown = show_headless(&ui);
+    let cap = |url: &str, cap: u64, missed: u64| molt_core::RelayCap { url: url.into(), cap, source: "refused".into(), missed };
+    apply_relay_caps(&ui, &[cap("wss://a.onion", 65_535, 0), cap("wss://b.onion", 65_535, 2), cap("wss://c.onion", 128 * 1024, 0)]);
+    assert!(shown_text(&ui, "takes up to 63 KiB").is_some());
+    assert!(shown_text(&ui, "2 large frames refused").is_some());
+    assert_eq!(
+        ui.get_relay_rows().row_data(2).map(|r| r.cap),
+        Some(0),
+        "a cap the node's budget never exceeds is not shown"
+    );
+}
+
 const RESYNC: &str = "Fetch history again";
 
 fn visible(ui: &AppWindow, label: &str) -> Vec<Rect> {

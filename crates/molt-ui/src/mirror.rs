@@ -1041,8 +1041,28 @@ pub(crate) fn relay_rows(relays: &[RelayStatus]) -> Vec<RelayItem> {
             first: i == 0,
             last: i == last,
             busy: 0,
+            cap: 0,
+            missed: 0,
         })
         .collect()
+}
+
+/// Patch each pool row's learned size cap in place. A cap at or above the
+/// node's own budget refuses nothing this node sends, so it is not shown.
+pub(crate) fn apply_relay_caps(ui: &AppWindow, caps: &[molt_core::RelayCap]) {
+    let budget = molt_core::relay::SIZE_BUDGET;
+    let rows = ui.get_relay_rows();
+    for i in 0..rows.row_count() {
+        let Some(mut r) = rows.row_data(i) else { continue };
+        let c = caps.iter().find(|c| c.url == r.url.as_str());
+        let cap = c.filter(|c| c.cap < budget).map_or(0, |c| i32::try_from(c.cap / 1024).unwrap_or(i32::MAX));
+        let missed = c.map_or(0, |c| i32::try_from(c.missed).unwrap_or(i32::MAX));
+        if r.cap != cap || r.missed != missed {
+            r.cap = cap;
+            r.missed = missed;
+            rows.set_row_data(i, r);
+        }
+    }
 }
 
 /// Patch each pool row's busy count in place from the group's refusals.
@@ -1070,7 +1090,9 @@ fn apply_relays(ui: &AppWindow, sv: &SessionView) {
     let current = ui.get_relay_rows();
     let mut rows = relay_rows(&sv.relays);
     for r in &mut rows {
-        r.busy = current.iter().find(|c| c.url == r.url).map_or(0, |c| c.busy);
+        if let Some(c) = current.iter().find(|c| c.url == r.url) {
+            (r.busy, r.cap, r.missed) = (c.busy, c.cap, c.missed);
+        }
     }
     sync_rows(&current, rows, |m| {
         ui.set_relay_rows(m);
@@ -1817,6 +1839,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
         .collect();
     crate::models::sync_rows(&ui.get_org_branch_rows(), branch_rows, |m| ui.set_org_branch_rows(m));
     apply_relay_busy(ui, &b.org_stats.relay_refusals);
+    apply_relay_caps(ui, &b.org_stats.relay_caps);
     // the R6 pencil's draft prefill: the same pool, space-joined
     ui.set_org_relays_joined(b.org_stats.relays.join(" ").into());
     // mirroring §3.6: the switch, the quota in GB, the usage line, the folder
