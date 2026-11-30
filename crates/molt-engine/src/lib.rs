@@ -862,9 +862,11 @@ fn spawn_actor(
             // A handler that answers OFF the actor TAKES the slot and
             // sends itself; the loop then has nothing left to send.
             state.deferred_reply = Some(env.reply);
+            let operator = answers_an_operator(&env.cmd);
+            state.vote_unsynced = false;
             let res = state.handle(env.cmd);
-            let res = state.sync_votes(res);
-            if let Some(reply) = state.deferred_reply.take() {
+            let res = if operator { state.sync_votes(res) } else { Some(res) };
+            if let (Some(res), Some(reply)) = (res, state.deferred_reply.take()) {
                 // The operator may have gone away before the reply; fine.
                 let _ = reply.send(res);
             }
@@ -885,6 +887,14 @@ fn spawn_actor(
         lock_seams,
         farewells,
     }
+}
+
+/// A command a human or an agent issued: its own vote is synced before it
+/// answers. The transport, ritual and tick channels re-sign standing votes
+/// without one, and the group commit covers them.
+fn answers_an_operator(cmd: &Command) -> bool {
+    let name: &'static str = cmd.into();
+    !name.starts_with("net_") && !matches!(name, "backup_tick" | "ui_publish")
 }
 
 // The one shared clock (event timestamps must not drift from the storage
@@ -1840,12 +1850,14 @@ pub(crate) struct State {
     pub(crate) effects_seen: (u64, usize, bool),
     /// `(F, its waits)` while one effects pass runs: set and cleared by
     /// [`State::effects_pending`], so every part reads one `F`.
-    pub(crate) finality_memo: std::cell::RefCell<Option<(u64, Vec<MemberId>)>>,
+    pub(crate) finality_memo: std::cell::RefCell<Option<chain::finality::Finality>>,
     /// An own vote this command recorded is not yet synced to disk.
     pub(crate) vote_unsynced: bool,
     /// The highest `F` this seat reached on its branch and that block's
     /// id: `F` never reads below it while the block is held (§7.5).
     pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
+    /// Whether the stored reached `F` is loaded: no write before.
+    pub(crate) final_loaded: std::cell::Cell<bool>,
     /// Per sender, how many of its chat messages compaction dropped — the
     /// carry-forward that keeps synthesized legacy ids stable across a prune
     /// ([`molt_core::EngineStateDump::chat_pruned_counts`]).
@@ -2231,6 +2243,7 @@ impl State {
             finality_memo: std::cell::RefCell::new(None),
             vote_unsynced: false,
             final_reached: std::cell::RefCell::new(None),
+            final_loaded: std::cell::Cell::new(false),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),
             seat_reports: net::SeatReports::default(),

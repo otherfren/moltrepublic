@@ -4895,7 +4895,7 @@ pub struct LogEntry {
 /// The one command set. This is the single source of truth for "what the
 /// software can do"; the MCP tools and the GUI buttons are both thin shells
 /// that construct these.
-#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
+#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames, strum::IntoStaticStr)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Command {

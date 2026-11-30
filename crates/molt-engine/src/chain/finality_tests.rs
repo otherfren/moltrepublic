@@ -317,7 +317,7 @@ fn a_seat_ahead_on_my_branch_keeps_its_report() {
 }
 
 #[test]
-fn a_seat_on_another_branch_holds_f_at_the_anchor() {
+fn a_seat_on_another_branch_stops_f_and_freezes_firing() {
     let (mut walter, b) = walter_at_three();
     wire(&mut walter, "petra", 1, report(&b, 3));
     wire(&mut walter, "dora", 1, request(&[(3, "ab".repeat(32))]));
@@ -333,6 +333,7 @@ fn a_seat_on_another_branch_holds_f_at_the_anchor() {
     wire(&mut walter, "dora", 2, WorkspaceEvent::Committed(other));
     assert!(walter.chain.diverged.contains_key("dora"));
     assert_eq!(walter.final_height(), 3, "a diverged seat takes back nothing reached");
+    assert_eq!(walter.fire_height(), 0, "but nothing new fires while it is diverged");
     let mut b = b;
     b.commit_applied(4, &["petra", "walter"]);
     wire(&mut walter, "petra", 2, WorkspaceEvent::Committed(b.blocks[4].clone()));
@@ -352,6 +353,7 @@ fn a_new_incarnation_keeps_f_and_holds_only_what_lies_above() {
     walter.reset_peer_accept_window(&"dora".to_string());
     assert_eq!(walter.final_height(), 3, "the new incarnation takes nothing back");
     assert!(walter.final_wait().is_empty());
+    assert_eq!(walter.fire_height(), 0, "firing waits for the new device's report");
     wire(&mut walter, "dora", 1, report(&b, 0));
     assert_eq!(walter.final_height(), 3, "an open from the genesis takes nothing back");
     b.commit_applied(4, &["petra", "walter"]);
@@ -419,6 +421,31 @@ fn an_applied_decision_is_found_across_a_cut() {
     assert_eq!(walter.applied_at(1), AppliedAt::BelowAnchor);
     assert_eq!(walter.applied_at(41), AppliedAt::Held(3));
     assert_eq!(walter.applied_at(999), AppliedAt::Absent);
+}
+
+/// The reached F on disk after a reopen: read before the stored one was
+/// loaded, F must not write over it.
+#[test]
+fn a_reopen_leaves_the_stored_reached_f_on_disk() {
+    let mut b = Builder::new(&SEATS, 2);
+    for id in 1..=3 {
+        b.commit_applied(id, &["petra", "walter"]);
+    }
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &SEATS);
+    wire(&mut walter, "petra", 1, report(&b, 2));
+    wire(&mut walter, "dora", 1, report(&b, 3));
+    assert_eq!(walter.final_height(), 2);
+    let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
+    assert_eq!(back.final_height(), 2);
+    back.final_loaded.set(false);
+    back.final_reached.borrow_mut().take();
+    assert_eq!(back.final_height(), 0, "an early reader sees no reports");
+    if let Some(active) = &back.active {
+        active.handle.clone().close(None);
+    }
+    drop(back);
+    let (opened, _) = molt_storage::open_workspace(&dir).expect("reopen");
+    assert_eq!(opened.read_transport_state().final_reached, 2, "the stored F stays on disk");
 }
 
 /// The head reports this seat recorded for the wire, by top sample.

@@ -16,20 +16,23 @@ impl crate::State {
         self.effects_pending().1
     }
 
-    /// `(F, the seats it waits for)` and [`Self::effects_waiting`], with `F`
-    /// computed once: every row needs a block above `F`.
+    /// `(F for firing, the seats it waits for)` and
+    /// [`Self::effects_waiting`], both readings computed once. A row is an
+    /// effect not fired yet above the firing `F`; a retention lists above
+    /// the reached `F` only (one that took effect is never listed again).
     pub(crate) fn effects_pending(&self) -> ((u64, Vec<MemberId>), Vec<EffectWaiting>) {
-        let fin = self.finality();
-        if fin.0 >= self.chain.head.as_ref().map_or(0, |h| h.height) {
+        let all = self.finality_all();
+        let fin = (all.fire, all.fire_wait.clone());
+        if all.fire >= self.chain.head.as_ref().map_or(0, |h| h.height) {
             return (fin, Vec::new());
         }
-        struct Memo<'a>(&'a std::cell::RefCell<Option<(u64, Vec<MemberId>)>>);
+        struct Memo<'a>(&'a std::cell::RefCell<Option<crate::chain::finality::Finality>>);
         impl Drop for Memo<'_> {
             fn drop(&mut self) {
                 self.0.borrow_mut().take();
             }
         }
-        *self.finality_memo.borrow_mut() = Some(fin.clone());
+        *self.finality_memo.borrow_mut() = Some(all);
         let _memo = Memo(&self.finality_memo);
         (fin, self.effects_rows())
     }
@@ -90,7 +93,7 @@ impl crate::State {
         if self.branch_abandoned() {
             return Err(MoltError::Branch(crate::chain::branch::ABANDONED.to_string()));
         }
-        if self.effects_fork_open(&self.final_wait()) {
+        if self.effects_fork_open(&self.fire_wait()) {
             return Err(MoltError::Branch(FORK_OPEN.to_string()));
         }
         let (forgot, dropped) = self.files_release();

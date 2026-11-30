@@ -430,6 +430,7 @@ pub(crate) fn stored_chain_signer(
         prefs: molt_core::WorkspacePrefs::default(),
         handle: molt_storage::start_writer(ws),
     });
+    st.load_final_reached(&molt_core::TransportState::default());
     st.apply(&genesis);
     st.next_seq = 2;
     st.adopt_chain(b.blocks.clone());
@@ -453,9 +454,16 @@ pub(crate) fn reopen_chain_signer(
     }
     drop(st);
     let (opened, loaded) = molt_storage::open_workspace(dir).expect("reopen");
+    let ts = opened.read_transport_state();
     let mut back = plain_state();
-    back.load_final_reached(&opened.read_transport_state());
     back.replay_loaded(loaded.snapshot, &loaded.tail, &b.blocks);
+    back.active = Some(crate::ActiveStorage {
+        id: "w-store".to_string(),
+        dir: dir.to_path_buf(),
+        prefs: opened.prefs.clone(),
+        handle: molt_storage::start_writer(opened),
+    });
+    back.load_final_reached(&ts);
     back.adopt_chain(b.blocks.clone());
     back.reverify_all_pending();
     back.identity_sk = Some(b.key(member).clone());

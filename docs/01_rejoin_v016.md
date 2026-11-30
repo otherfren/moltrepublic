@@ -268,8 +268,15 @@ From `docs_archive/chain/effect_gate_plan.md`:
   purse address pending until it rejoins or releases (E-W2); vault answer
   ops are queued, not synced, so a crash or a full writer queue can re-send
   one share once (G2); the reached final height R (`persistent_chain.md`
-  §7.5) is queued the same way, so a crash right after it rose restarts
-  at the previous R until the first reports (nothing fires twice).
+  §7.5) is queued the same way (`try_queue`): a crash or a full writer
+  queue can lose a rise, and status F restarts at the previous R until
+  the first reports (R fires nothing, so nothing fires twice).
+- A vote's reply waits for the whole writer queue (up to 1024 messages,
+  snapshots included) and an fsync, off the actor; on a failing disk the
+  operator's command hangs until the writer gives up (lane H).
+- A seat that asked above its head (an open, a re-base) seals only once
+  that ask retires on its peers' reports, up to one beacon round; the
+  sealing line's fallback covers the republic meanwhile (lane H).
 - Closed in v0.1.6 (lane H): F fell back after a restore by link and a
   final retention was listed again (R, §7.5); the G1 test gap (a kept
   `peer_on_branch_floor`) is pinned by

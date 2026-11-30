@@ -844,6 +844,12 @@ impl State {
         if self.restore_seal_held(id, &change, true) {
             return;
         }
+        // a seat behind may hold valid signatures of a race lost at a height
+        // the others already passed: it seals only once level
+        if self.chain_behind() {
+            self.chain.seal_held.insert(id);
+            return;
+        }
         // S5/B6: one sealer per height; the others wait their turn
         if !self.sealer_turn(id, target, &change) {
             self.chain.seal_held.insert(id);
@@ -1104,6 +1110,10 @@ impl State {
     /// no longer open (a peer sealed it, or it was withdrawn).
     pub(crate) fn drain_held_seals(&mut self) {
         self.resign_lifted_restores();
+        // a seat that turned level without a head move counts what it held
+        if !self.chain.future_approvals.is_empty() {
+            self.judge_parked_approvals();
+        }
         if let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) {
             self.prune_ready_at(target);
         }
@@ -1630,22 +1640,35 @@ impl State {
         true
     }
 
-    /// A6/D4: this seat is the one behind - catching up, or a peer ahead.
+    /// This seat is the one behind: a catch-up above its head is open, or
+    /// a peer showed a higher head.
     pub(crate) fn chain_behind(&self) -> bool {
-        self.chain.catchup_from.is_some() || self.chain_lag().peers_ahead > 0
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        self.chain.catchup_from.is_some_and(|f| f > head) || self.chain_lag().peers_ahead > 0
     }
 
     /// Keep an approval beyond head+2 met while behind, one per (proposal,
-    /// signer), the higher height (the newer stance) winning; `false` when
-    /// it cannot be kept (not a seat, the sender's share or the buffer full).
+    /// signer): the signer's own frame over a relayed copy, then the higher
+    /// height (the newer stance). Never beyond the highest head a peer
+    /// showed + 1. `false` when it cannot be kept.
     fn hold_future_approval(&mut self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
         if !self.chain.head.as_ref().is_some_and(|h| h.identities.iter().any(|i| i.member == by)) {
             return false;
         }
+        let known = self.chain.peer_heights.values().copied().max().unwrap_or(0);
+        if height > known.saturating_add(1) {
+            return false;
+        }
         let key = (id, by.to_string());
+        let direct = via == by;
         let held = &mut self.chain.future_approvals;
         match held.get(&key) {
-            Some(p) if p.height > height || (p.height == height && p.via == by) => return true,
+            Some(p) if (p.via == by) != direct => {
+                if !direct {
+                    return true;
+                }
+            }
+            Some(p) if p.height >= height => return true,
             Some(_) => {}
             None => {
                 if held.len() >= PARKED_APPROVALS_MAX || held.values().filter(|p| p.via == via).count() >= PARKED_PER_SENDER_MAX {
@@ -1670,12 +1693,16 @@ impl State {
         let mut due = Vec::new();
         let behind = self.chain_behind();
         for ((id, by), p) in std::mem::take(&mut self.chain.future_approvals) {
-            if p.height == target {
+            if behind {
+                // counted only once level: behind, its height may be a race
+                // the others already passed
+                if p.height >= target {
+                    self.chain.future_approvals.insert((id, by), p);
+                }
+            } else if p.height == target {
                 due.push((id, by, p.height, p.sig));
             } else if p.height == target + 1 {
                 self.park_approval(&p.via, id, &by, p.height, &p.sig);
-            } else if p.height > target + 1 && behind {
-                self.chain.future_approvals.insert((id, by), p);
             }
         }
         let parked = std::mem::take(&mut self.chain.parked_approvals);
@@ -2058,7 +2085,7 @@ impl State {
             return;
         }
         // D4: catching up, this seat is the one behind - not the voter
-        if self.chain_behind() {
+        if self.chain.catchup_from.is_some() || self.chain_lag().peers_ahead > 0 {
             return;
         }
         let now = self.presence_now();

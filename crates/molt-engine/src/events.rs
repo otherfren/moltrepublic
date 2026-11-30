@@ -192,22 +192,32 @@ impl State {
         durable
     }
 
-    /// An own vote recorded by the command just handled reaches the disk
-    /// before its reply: a hard kill must not lose a vote the operator was
-    /// told was cast (`persistent_chain.md` §7.1).
-    pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Result<Reply, MoltError> {
+    /// An own vote recorded by the operator command just handled reaches
+    /// the disk before its reply: a hard kill must not lose a vote the
+    /// operator was told was cast (`persistent_chain.md` §7.1). The wait
+    /// runs off the actor, which takes the reply slot and moves on; `None`
+    /// then. A failed flush cannot tell an unwritten frame from a failed
+    /// sync, so its error claims neither.
+    pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Option<Result<Reply, MoltError>> {
         if !std::mem::take(&mut self.vote_unsynced) {
-            return res;
+            return Some(res);
         }
-        let Some(active) = &self.active else {
-            return res;
+        let Some(handle) = self.active.as_ref().map(|a| a.handle.clone()) else {
+            return Some(res);
         };
-        if active.handle.flush_blocking() {
-            return res;
-        }
-        tracing::error!("votes=unsynced");
-        self.session.notice = "storage-failed".to_string();
-        res.and(Err(MoltError::Storage("vote not on disk".to_string())))
+        let reply = self.deferred_reply.take();
+        tokio::task::spawn_blocking(move || {
+            let res = if handle.flush_blocking() {
+                res
+            } else {
+                tracing::error!("votes=unsynced");
+                res.and(Err(MoltError::Storage("vote not confirmed on disk".to_string())))
+            };
+            if let Some(reply) = reply {
+                let _ = reply.send(res);
+            }
+        });
+        None
     }
 
     /// Write a snapshot now: for state the log cannot rebuild.
@@ -1028,6 +1038,7 @@ impl State {
         self.delivery.stop_held_at = 0;
         self.delivery.locked_out_noted = false;
         self.final_reached.borrow_mut().take();
+        self.final_loaded.set(false);
         self.recovery.held_approvals.clear();
         self.recovery.held_seals.clear();
         self.recovery.overrides.clear();

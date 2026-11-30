@@ -1684,6 +1684,8 @@ impl State {
             handle: molt_storage::start_writer(opened),
         });
         self.note_writer_seam();
+        // before anything reads F: a read before would write over it
+        self.load_final_reached(&transport_state);
         // adopt + verify the persistent chain (re-projects the gated surfaces
         // from it) and restore the runtime identity signing key so this node
         // can keep signing governance approvals after a reopen. This runs
@@ -1751,7 +1753,6 @@ impl State {
         );
         self.delivery.anchor_final.clone_from(&transport_state.anchor_final);
         self.delivery.stop_held_at = transport_state.stop_held_at;
-        self.load_final_reached(&transport_state);
         // a crash may have separated an Approved frame from its Applied frame;
         // re-decide thresholds that were already met (legacy path only)
         self.recover_pending_applies();

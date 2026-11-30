@@ -4247,6 +4247,12 @@ fn survivor_rebased(rekeyed: bool) -> (Builder, crate::State, u64) {
     wire(&mut walter, "dora", 50, WorkspaceEvent::Committed(lower_card_unranked(&b, &restored, &["petra", "dora"])));
     assert_eq!(walter.chain.head.as_ref().expect("head").height, 1, "re-based onto the other branch");
     assert_eq!(walter.proposals[&id].state, ProposalState::Proposed, "back to the vote");
+    // petra re-based too and says so: its claim at 2 named the old branch
+    let top = walter.chain.head.as_ref().map(|h| molt_core::HeightHash { height: h.height, hash: h.hash.clone() }).expect("head");
+    wire(&mut walter, "petra", 41, WorkspaceEvent::ChainRequest { from_height: 2, known: vec![top] });
+    // the re-base asked above the head: behind until that ask retires
+    assert_eq!(walter.chain.catchup_from, Some(2));
+    walter.chain.catchup_from = None;
     let change = walter.proposal_change(id).expect("change");
     let sig = molt_storage::identity_sign(b.key("petra"), &walter.signing_bytes_at(2, &change));
     walter.receive_approval(id, "petra", 2, &sig);

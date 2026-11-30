@@ -21,20 +21,46 @@ pub(crate) enum AppliedAt {
     Absent,
 }
 
+/// The two readings of finality (`persistent_chain.md` §7.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Finality {
+    /// `F` for status and listing: never below the reached `F`.
+    pub(crate) f: u64,
+    /// The seats holding `f` below the head, sorted.
+    pub(crate) wait: Vec<MemberId>,
+    /// Where an effect not fired yet may fire: the reports alone, the
+    /// anchor while a fork is open.
+    pub(crate) fire: u64,
+    /// The seats holding `fire` below the head, sorted.
+    pub(crate) fire_wait: Vec<MemberId>,
+}
+
 impl State {
-    /// `F`: no honest seat can displace a block at or below it here.
+    /// `F` for status and listing: what was once final here stays final.
     pub(crate) fn final_height(&self) -> u64 {
         self.finality().0
     }
 
     /// The seats whose report holds [`Self::final_height`] back, sorted.
+    #[cfg(test)]
     pub(crate) fn final_wait(&self) -> Vec<MemberId> {
         self.finality().1
     }
 
-    /// Whether the block at `height` is final.
+    /// Where an effect not fired yet may fire: final by the reports, no
+    /// fork open.
+    pub(crate) fn fire_height(&self) -> u64 {
+        self.finality_all().fire
+    }
+
+    /// The seats [`Self::fire_height`] waits for, sorted.
+    pub(crate) fn fire_wait(&self) -> Vec<MemberId> {
+        self.finality_all().fire_wait
+    }
+
+    /// Whether an effect of the block at `height` may fire.
     pub(crate) fn is_final(&self, height: u64) -> bool {
-        height <= self.final_height()
+        height <= self.fire_height()
     }
 
     /// Where proposal `proposal_id`'s decision stands.
@@ -51,23 +77,34 @@ impl State {
         AppliedAt::Absent
     }
 
-    /// `(F, the seats holding it back)`: the reports' `F`, never below
-    /// the `F` this seat reached on this branch (§7.5).
+    /// `(F, the seats holding it back)` for status and listing.
     pub(crate) fn finality(&self) -> (u64, Vec<MemberId>) {
+        let all = self.finality_all();
+        (all.f, all.wait)
+    }
+
+    /// Both readings, computed once per effects pass (the memo).
+    pub(crate) fn finality_all(&self) -> Finality {
         if let Some(memo) = self.finality_memo.borrow().as_ref() {
             return memo.clone();
         }
         #[cfg(test)]
         crate::effects::test_hooks::FINALITY_RUNS.with(|c| c.set(c.get() + 1));
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
         let (shown, seats) = self.shown_by_all();
         let f = shown.max(self.ratchet_final(shown));
-        if f >= head {
-            return (f, Vec::new());
-        }
-        let mut wait: Vec<MemberId> = seats.into_iter().filter(|(_, h)| *h <= f).map(|(s, _)| s).collect();
-        wait.sort();
-        (f, wait)
+        let below = |at: u64| -> Vec<MemberId> {
+            if at >= head {
+                return Vec::new();
+            }
+            let mut w: Vec<MemberId> = seats.iter().filter(|(_, h)| *h <= at).map(|(s, _)| s.clone()).collect();
+            w.sort();
+            w
+        };
+        let fire_wait = below(shown);
+        let fire = if self.effects_fork_open(&fire_wait) { anchor } else { shown };
+        Finality { f, wait: below(f), fire, fire_wait }
     }
 
     /// The height every seat showed on this branch now (the reports alone)
@@ -114,18 +151,20 @@ impl State {
         if *self.final_reached.borrow() == reached {
             return;
         }
-        if let Some(active) = self.active.as_ref() {
+        // before the stored one is loaded, a write would overwrite it
+        if let Some(active) = self.active.as_ref().filter(|_| self.final_loaded.get()) {
             let (h, id) = reached.clone().unwrap_or_default();
             active.handle.save_final_reached(h, id);
         }
         *self.final_reached.borrow_mut() = reached;
     }
 
-    /// The reached `F` a reopen keeps.
+    /// The reached `F` a reopen keeps; a new workspace loads the default.
     pub(crate) fn load_final_reached(&self, ts: &molt_core::TransportState) {
         let reached = (ts.final_reached > 0 && !ts.final_reached_id.is_empty())
             .then(|| (ts.final_reached, ts.final_reached_id.clone()));
         *self.final_reached.borrow_mut() = reached;
+        self.final_loaded.set(true);
     }
 
     /// The height `seat` last showed on this branch: nothing when diverged

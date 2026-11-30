@@ -168,6 +168,8 @@ async fn cast_then_hard_kill(cast: Cast) -> (bool, bool) {
     });
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let early = task.is_finished();
+    let other = tokio::time::timeout(std::time::Duration::from_secs(5), a.execute(Command::Status)).await;
+    assert!(other.is_ok(), "the actor answers others while the vote waits for the disk");
     // a reply that waits for the disk comes once the disk is back
     a.__storage_stall(false);
     let reply = task.await.expect("join");
