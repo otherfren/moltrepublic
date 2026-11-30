@@ -125,6 +125,9 @@ pub(crate) struct SenderHold {
     /// Accepted envelopes above the frontier, `prev_seq -> seq`.
     ahead: std::collections::BTreeMap<u64, u64>,
     missing: std::collections::BTreeMap<u64, Gap>,
+    /// Listed seqs the order bound released: they hold nothing behind them
+    /// but are still owed and asked by name.
+    released: std::collections::BTreeMap<u64, Gap>,
     held: std::collections::BTreeMap<u64, (EventEnvelope, usize)>,
     bytes: usize,
     settled: std::collections::BTreeSet<u64>,
@@ -238,14 +241,15 @@ impl SenderHold {
         let listed = probe_on
             && (self.probe_more || self.listing.as_ref().is_some_and(|l| l.own.iter().any(|s| !window.is_accepted(*s))));
         let held = !self.held.is_empty() && self.since.is_some_and(old);
-        let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since));
-        let short = self.end_owed(window) && self.end_at.is_some_and(old);
+        let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since)) || !self.released.is_empty();
+        let short = self.end_owed() && self.end_at.is_some_and(old);
         listed || held || owed || short
     }
 
-    /// The sender's stated end is neither here nor held.
-    fn end_owed(&self, window: &molt_core::AcceptedWindow) -> bool {
-        self.end > self.frontier && !window.is_accepted(self.end) && !self.held.contains_key(&self.end)
+    /// The sender's stated end lies above the frontier: something below it
+    /// may be owed, even when the end itself was accepted (order-free).
+    fn end_owed(&self) -> bool {
+        self.end > self.frontier
     }
 
     /// Whether a missing seq is asked for now. Only inside `(frontier,
@@ -295,6 +299,7 @@ impl SenderHold {
         }
         let f = self.frontier;
         self.missing.retain(|s, _| *s > f);
+        self.released.retain(|s, _| *s > f);
         self.session.retain(|s| *s > f);
         self.refused.retain(|s| *s > f);
         if self.listing.as_ref().is_some_and(|l| l.through <= f) {
@@ -1071,10 +1076,23 @@ impl State {
                     }
                 }
             }
+            if let Some(l) = hold.listing.as_mut() {
+                for (&seq, gap) in hold.released.iter_mut() {
+                    if gap.settle_at.is_some_and(|t| now >= t) && !window.is_accepted(seq) {
+                        gap.settle_at = None;
+                        let tries = l.tries.entry(seq).or_insert(0);
+                        *tries += 1;
+                        if *tries >= LISTED_TRIES {
+                            given_up.push(seq);
+                        }
+                    }
+                }
+            }
             let filled: Vec<u64> = hold.missing.keys().copied().filter(|s| window.is_accepted(*s)).collect();
             for s in filled {
                 hold.missing.remove(&s);
             }
+            hold.released.retain(|s, _| !window.is_accepted(*s));
             let mut settle: Vec<(u64, &str)> = Vec::new();
             let mut ask: Vec<u64> = Vec::new();
             for (&seq, gap) in &hold.missing {
@@ -1087,6 +1105,23 @@ impl State {
                 } else if !refused && hold.askable(seq, gap, now) {
                     ask.push(seq);
                 }
+            }
+            for (&seq, gap) in &hold.released {
+                if hold.askable(seq, gap, now) {
+                    ask.push(seq);
+                }
+            }
+            ask.sort_unstable();
+            // a listed seq the bound releases stays owed and asked
+            let released: Vec<u64> = settle
+                .iter()
+                .filter(|(s, via)| {
+                    *via == "fallback" && !hold.refused.contains(s) && hold.listing.as_ref().is_some_and(|l| l.own.contains(s))
+                })
+                .map(|(s, _)| *s)
+                .collect();
+            for s in released {
+                hold.released.insert(s, Gap { since: now, asked_at: None, settle_at: None });
             }
             if !hold.held.is_empty() {
                 if let Some(since) = hold.since {
@@ -1105,7 +1140,7 @@ impl State {
                     }
                 }
             }
-            if !hold.end_owed(&window) {
+            if !hold.end_owed() {
                 hold.end_at = None;
             }
             let short = hold.end_at.is_some_and(|t| now.saturating_sub(t) >= GAP_ASK_AFTER_SECS);
@@ -1144,7 +1179,7 @@ impl State {
                     if group.handle.publish_control(want.to_frame()) {
                         tracing::debug!(member = %m, seqs = ?ask, "gap_want");
                         for s in &ask {
-                            if let Some(g) = hold.missing.get_mut(s) {
+                            if let Some(g) = hold.missing.get_mut(s).or(hold.released.get_mut(s)) {
                                 g.asked_at = Some(now);
                             }
                         }
@@ -1168,6 +1203,7 @@ impl State {
                         l.own.remove(&seq);
                     }
                     hold.missing.remove(&seq);
+                    hold.released.remove(&seq);
                     hold.lost = hold.lost.saturating_add(1);
                 }
                 tracing::warn!(member = %m, count = 1, first = seq, via = "resent_absent", "inbound_gap_lost");
@@ -1182,6 +1218,7 @@ impl State {
         }
         let behind = self.behind_peers();
         if behind != self.delivery.behind {
+            tracing::debug!(behind = ?behind, "behind_changed");
             self.delivery.behind = behind;
             self.recompute_net_health();
         }
@@ -1212,7 +1249,7 @@ impl State {
         }
         let Some(w) = self.delivery.accepted.get(from) else { return };
         let from_start = w.high == 0 && w.proof.is_reset();
-        if (w.high == 0 && !from_start) || w.is_accepted(end) {
+        if w.high == 0 && !from_start {
             return;
         }
         let (start, links) = (if w.frontier > 0 { w.frontier } else { w.high }, w.links.clone());
@@ -1227,6 +1264,7 @@ impl State {
         }
         hold.end = end;
         hold.end_at.get_or_insert(now);
+        tracing::debug!(member = %from, end, frontier = hold.frontier, "log_end");
     }
 
     /// Only a roster member's want, and only for this node's own stream.
@@ -1247,7 +1285,7 @@ impl State {
         hold.answered_at = Some(now);
         hold.passed_at = None;
         for s in &resent {
-            if let Some(g) = hold.missing.get_mut(s) {
+            if let Some(g) = hold.missing.get_mut(s).or(hold.released.get_mut(s)) {
                 g.settle_at.get_or_insert(now + GAP_PASS_GRACE_SECS);
             }
         }
@@ -1259,8 +1297,11 @@ impl State {
             tracing::debug!(%from, count = stray.len(), first = stray[0], "gap_gone_ignored");
         }
         for s in valid {
-            if let Some(l) = self.delivery.inbound.get_mut(&from).and_then(|h| h.listing.as_mut()) {
-                l.own.remove(&s);
+            if let Some(h) = self.delivery.inbound.get_mut(&from) {
+                h.released.remove(&s);
+                if let Some(l) = h.listing.as_mut() {
+                    l.own.remove(&s);
+                }
             }
             self.settle_gap(&from, s, "gone");
         }
@@ -1309,6 +1350,9 @@ impl State {
                 // would ask for it again, and the probe would stay behind
                 if probe_on {
                     hold.settled.remove(s);
+                } else if hold.settled.contains(s) {
+                    hold.released.entry(*s).or_insert(Gap { since: now, asked_at: None, settle_at: None });
+                    continue;
                 }
                 hold.note_missing(*s, now);
             }
@@ -1902,6 +1946,76 @@ mod tests {
         at(&mut st, 200);
         st.cmd_net_delivery_tick().expect("tick");
         assert_eq!(asked_at(&st), before, "level: no more asks");
+    }
+
+    /// A seq the order bound settled before any listing named it is still
+    /// owed when a page lists it: asked by name, never left behind the
+    /// listing (the frontier would wait on it for good).
+    #[tokio::test]
+    async fn a_seq_settled_before_its_page_is_asked_when_listed() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        land(&mut st, chat(4, 3, "four"));
+        at(&mut st, GAP_FALLBACK_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert!(st.delivery.inbound.get("bob").is_some_and(|h| h.settled.contains(&3)), "settled at the bound");
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 10, vec![3, 4]);
+        at(&mut st, GAP_FALLBACK_SECS + GAP_ASK_EVERY_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert!(
+            st.delivery.inbound.get("bob").is_some_and(|h| h.released.get(&3).is_some_and(|g| g.asked_at.is_some())),
+            "listed, so owed and asked"
+        );
+        land(&mut st, chat(3, 2, "three"));
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(st.delivery.accepted["bob"].frontier, 10, "the listing walks the frontier up");
+    }
+
+    /// The sender's end may itself be accepted (an order-free frame, a
+    /// keepalive) while owed chat below it is not: the frontier, not the
+    /// window, says what is owed.
+    #[tokio::test]
+    async fn an_accepted_end_above_the_frontier_still_asks() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        assert!(st.delivery.accepted.get_mut("bob").expect("window").accept(9));
+        at(&mut st, 0);
+        st.cmd_net_log_end(&"bob".to_string(), 9);
+        at(&mut st, GAP_ASK_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "owed below an accepted end");
+    }
+
+    /// Review F1: a listed seq the order bound releases is still owed and
+    /// still asked by name; the frontier walks up once it lands.
+    #[tokio::test]
+    async fn a_listed_seq_released_by_the_order_bound_is_still_asked() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 300, (3..=300).collect());
+        at(&mut st, GAP_FALLBACK_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        at(&mut st, GAP_FALLBACK_SECS + GAP_ASK_EVERY_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        let hold = st.delivery.inbound.get("bob").expect("hold");
+        assert!(
+            hold.released.get(&3).is_some_and(|g| g.asked_at == Some(T + GAP_FALLBACK_SECS + GAP_ASK_EVERY_SECS)),
+            "released by the order bound, still asked"
+        );
+        assert!(st.status().behind.contains(&"bob".to_string()), "still owed");
+        for s in 3..=300u64 {
+            land(&mut st, chat(s, s - 1, "t"));
+        }
+        assert_eq!(st.delivery.accepted["bob"].frontier, 300);
+        assert!(st.delivery.inbound.get("bob").is_some_and(|h| h.released.is_empty()));
     }
 
     /// An end already here, from outside the roster, about this seat, or

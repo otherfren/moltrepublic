@@ -9,7 +9,10 @@
 
 mod common;
 
-use common::{fetches_the_tail_and_says_so, found_pair, hold_tail_and_reopen, read_chat, read_session, wait_for};
+use common::{
+    fetches_the_tail_and_says_so, found_pair, hold_tail_and_reopen, hold_tail_and_reopen_probing, read_chat, read_session,
+    wait_for,
+};
 use std::time::{Duration, Instant};
 
 use molt_core::Command;
@@ -293,3 +296,47 @@ async fn two_seats_probing_one_sender_both_get_the_tail() {
         w.execute(Command::CloseWorkspace).await.expect("close");
     }
 }
+
+/// Review F1 and F3 (§15): two seats lose a tail only the ask can bring
+/// (the relay copies they read no longer open), with the probe off. The
+/// sender's sheet, sent for their reopen's own catch-up request, names its
+/// end; both fetch every frame by name inside the sender's budgets,
+/// without a resend round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_seats_fetch_a_tail_only_the_ask_brings_with_the_probe_off() {
+    backed_off_senders();
+    let (_relay, url) = store_relay().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b, v) = found_trio(tmp.path(), &url).await;
+    say(&a, "warm").await;
+    for w in [&b, &v] {
+        assert!(shows_all(w, &["warm".to_string()], Duration::from_secs(60)).await.is_some());
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let reopened = hold_tail_and_reopen_probing(&a, &[&b, &v], TAIL, false, false).await;
+    // both askers share the sender's per-minute budget, and each listing
+    // page may wait out the order bound once; all well inside the round
+    let frames = u64::try_from(2 * TAIL).expect("small");
+    let per_min = u64::try_from(molt_net::group_runtime::GAP_FRAMES_PER_MIN).expect("small");
+    let pages = u64::try_from(TAIL.div_ceil(molt_net::gap::GAP_LIST_MAX)).expect("small");
+    let within = Duration::from_secs(60 * frames.div_ceil(per_min) + 60 * pages);
+    assert!(within < Duration::from_secs(600), "inside the pinned round");
+    let (tb, tv) = tokio::join!(
+        fetches_the_tail_and_says_so(&b, "petra", TAIL, reopened, Duration::from_secs(30), within),
+        fetches_the_tail_and_says_so(&v, "petra", TAIL, reopened, Duration::from_secs(30), within),
+    );
+    eprintln!("walter_after={tb:?} vera_after={tv:?}");
+    let ws = read_session(&a).await.active_workspace.clone();
+    let dir = molt_storage::find_workspace_dir(&tmp.path().join("founder"), &ws).expect("dir");
+    let rounds = molt_storage::peek_transport_state(&dir).unwrap_or_default().group.map_or(0, |g| g.resend_rounds);
+    assert_eq!(rounds, 0, "no resend round brought it");
+    assert!(molt_net::group_runtime::__gap_republished() >= u64::try_from(TAIL).expect("small"), "the ask brought it");
+
+    for w in [&a, &b, &v] {
+        w.execute(Command::CloseWorkspace).await.expect("close");
+    }
+}
+
+/// The tail of the ask-only test.
+const TAIL: usize = 500;

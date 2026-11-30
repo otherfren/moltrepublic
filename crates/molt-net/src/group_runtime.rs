@@ -76,7 +76,7 @@ const GAP_LIST_EVERY: Duration = Duration::from_secs(5);
 const GAP_TURN_FRAMES: usize = 16;
 
 /// Re-published gap frames per minute, all askers together.
-const GAP_FRAMES_PER_MIN: usize = 384;
+pub const GAP_FRAMES_PER_MIN: usize = 384;
 
 /// Test seam: envelopes re-published by gap answers in this process.
 static GAP_REPUBLISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
