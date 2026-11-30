@@ -128,10 +128,8 @@ pub(crate) fn parse_retention_days(value: &str) -> Option<u64> {
 ///
 /// `DEFAULT_SIZE_BUDGET` rather than a probed pool value on purpose: every
 /// member must reach the SAME verdict on the same proposal, and a per-node
-/// probe would make one node's proposal another node's silent refusal. When
-/// pool probing lands (`with_size_budget` has no production caller yet), a
-/// SMALLER probed budget belongs here as a second, node-local refusal — not
-/// as a replacement for this shared one.
+/// probe would make one node's proposal another node's silent refusal. A
+/// smaller LEARNED relay cap only warns (`relay_cap`, `relay_pool.md` §5.3).
 pub(crate) fn transport_plaintext_ceiling() -> usize {
     molt_net::envelope::max_plaintext_for(molt_net::relay_runtime::DEFAULT_SIZE_BUDGET)
 }
@@ -212,6 +210,16 @@ pub(crate) fn lock_frame_plaintext_len(surface: Surface, payload: &Value, roster
         }),
     });
     accept.max(promise)
+}
+
+/// The largest message `payload` rides in on the wire, framing included:
+/// the bytes a relay's cap is compared with.
+pub(crate) fn proposal_wire_bytes(surface: Surface, payload: &Value, roster: &[molt_core::MemberId], lock: bool) -> u64 {
+    let mut plain = applied_block_plaintext_len(surface, payload, roster);
+    if lock {
+        plain = plain.max(lock_frame_plaintext_len(surface, payload, roster));
+    }
+    u64::try_from(molt_net::envelope::frame_cost(plain)).unwrap_or(u64::MAX)
 }
 
 /// [`payload_fits`], and under Strict Order Mode (`lock`, chain state, so
@@ -883,6 +891,7 @@ impl State {
         validate_payload_fits(surface, &payload, &self.roster(), self.lock_enabled())?;
         let mut warnings = self.wiki_patch_check(surface, &payload)?;
         warnings.extend(kanban_warnings);
+        warnings.extend(self.relay_cap_warning(surface, &payload));
         // R6: a pool edit that would strand a DECLARED member — sharing no
         // relay with what that seat is on record as reaching (R3b) — is the
         // R4 split as a proposal. Refuse it naming the member and its relay.
@@ -3306,7 +3315,9 @@ impl State {
         // the propose path recomputes the header half only; the sources
         // this call alone knows ride the reply from here
         match self.cmd_propose(Surface::Memory, payload)? {
-            Reply::Proposed { id, channel, .. } => {
+            Reply::Proposed { id, channel, warnings: sent, .. } => {
+                let mut warnings = warnings;
+                warnings.extend(sent.into_iter().filter(|w| w.starts_with(WARN_RELAY_CAP)));
                 Ok(Reply::Proposed { id, warnings, channel, repaired, minted: Vec::new() })
             }
             other => Ok(other),
@@ -4856,6 +4867,65 @@ impl State {
         rows
     }
 
+    /// The group relays' learned event-size caps, in pool order
+    /// (`relay_pool.md` §5.3).
+    fn relay_caps(&self, misses: &molt_net::relay_size::SizeMissView) -> Vec<molt_core::RelayCap> {
+        let caps = molt_net::relay_size::caps();
+        self.dialable_group_relays()
+            .into_iter()
+            .filter_map(|url| {
+                let c = caps.get(&url)?;
+                Some(molt_core::RelayCap {
+                    cap: c.bytes,
+                    source: c.source.as_str().to_string(),
+                    missed: misses.per_relay.get(&url).copied().unwrap_or(0),
+                    url,
+                })
+            })
+            .collect()
+    }
+
+    /// The group relay with the smallest known cap below `bytes`.
+    fn relay_below(&self, bytes: u64) -> Option<(String, u64)> {
+        let caps = molt_net::relay_size::caps();
+        self.dialable_group_relays()
+            .into_iter()
+            .filter_map(|url| caps.get(&url).map(|c| (url, c.bytes)))
+            .filter(|(_, cap)| *cap < bytes)
+            .min_by_key(|(_, cap)| *cap)
+    }
+
+    /// The pre-send warning: a proposal larger than a group relay takes
+    /// still goes, but its proposer hears which relay will miss it.
+    fn relay_cap_warning(&self, surface: Surface, payload: &Value) -> Option<String> {
+        if molt_net::relay_size::caps().is_empty() {
+            return None;
+        }
+        let bytes = proposal_wire_bytes(surface, payload, &self.roster(), self.lock_enabled());
+        let (url, cap) = self.relay_below(bytes)?;
+        Some(format!("{WARN_RELAY_CAP}: {} KiB, {url} takes {} KiB", bytes.div_ceil(1024), cap / 1024))
+    }
+
+    /// This seat's open proposals larger than a group relay's known cap.
+    fn oversize_proposals(&self) -> Vec<molt_core::OversizeProposal> {
+        if molt_net::relay_size::caps().is_empty() {
+            return Vec::new();
+        }
+        let (me, roster, lock) = (self.member(), self.roster(), self.lock_enabled());
+        let mut out: Vec<molt_core::OversizeProposal> = self
+            .proposals
+            .iter()
+            .filter(|(_, p)| p.state == ProposalState::Proposed && p.by == me)
+            .filter_map(|(id, p)| {
+                let bytes = proposal_wire_bytes(p.surface, &p.payload, &roster, lock);
+                let (relay, cap) = self.relay_below(bytes)?;
+                Some(molt_core::OversizeProposal { id: *id, bytes, relay, cap })
+            })
+            .collect();
+        out.sort_by_key(|o| o.id);
+        out
+    }
+
     /// The group relays' refusal tallies, in pool order, keyed as the
     /// publish path dials them.
     fn relay_refusals(&self) -> Vec<molt_core::RelayRefusals> {
@@ -4924,6 +4994,7 @@ impl State {
             .map(|(id, _)| id)
             .collect();
         let (open_proposals, open_proposals_max) = self.own_open_cards();
+        let size_misses = self.group_net.as_ref().map(|g| g.handle.size_misses()).unwrap_or_default();
         StatusView {
             member: self.member(),
             members: roster,
@@ -4948,6 +5019,23 @@ impl State {
                 .unwrap_or_default(),
             missing_relays: self.missing_group_relays(),
             relay_refusals: self.relay_refusals(),
+            relay_size: Box::new(molt_core::RelaySizeStatus {
+            relay_caps: self.relay_caps(&size_misses),
+            partial_frames: molt_core::PartialFrames {
+                total: size_misses.total,
+                recent: size_misses
+                    .recent
+                    .iter()
+                    .map(|f| molt_core::PartialFrame {
+                        bytes: f.bytes,
+                        at: f.at,
+                        landed: u32::try_from(f.landed.len()).unwrap_or(u32::MAX),
+                        missed: f.missed.clone(),
+                    })
+                    .collect(),
+            },
+            oversize_proposals: self.oversize_proposals(),
+            }),
             // recovery exists exactly here — the frontends key the per-member
             // "recovery link" action on this (never on the member's presence:
             // a recovery link is FOR an unreachable member)
@@ -5002,6 +5090,9 @@ impl State {
 /// (E1). One per FAMILY: acknowledging a stale name collision must not
 /// also wave through a foreign rewrite.
 pub(crate) const WARN_HEADER: &str = "header";
+/// A proposal larger than a group relay takes: a warning, never a refusal
+/// (`relay_pool.md` §5.3).
+pub(crate) const WARN_RELAY_CAP: &str = "relay_cap";
 /// A touched path an open proposal already touches.
 pub(crate) const WARN_OPEN_PATH: &str = "open_path";
 /// A rename's incoming links - rewritten, kept, or left in an open card.

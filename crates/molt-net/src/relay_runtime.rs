@@ -65,7 +65,7 @@ const CURSOR_OVERLAP: u64 = 172_800;
 /// transient relay failure loses nothing — and a permanent one then never
 /// clears). The honest place to refuse it is where the user can still act,
 /// which is the propose path in molt-engine, and that needs this number.
-pub const DEFAULT_SIZE_BUDGET: u64 = 128 * 1024;
+pub const DEFAULT_SIZE_BUDGET: u64 = molt_core::relay::SIZE_BUDGET;
 
 /// Ceiling a relay-advertised frame cap may raise the budget to: this
 /// client's own hard WebSocket read limit — a budget above it would let
@@ -1540,9 +1540,17 @@ async fn nip11_max_message(dialer: &Dialer, ws_url: &str) -> Result<Option<u64>,
     }
     let doc: serde_json::Value = serde_json::from_slice(&raw[body_start..])
         .map_err(|e| NetError::Framing(format!("nip11 {ws_url}: bad json: {e}")))?;
-    Ok(doc
-        .pointer("/limitation/max_message_length")
-        .and_then(serde_json::Value::as_u64))
+    // only `limitation` through nostr's type: a stray field elsewhere in a
+    // relay's document must not cost the cap
+    let limitation = match doc.get("limitation") {
+        Some(l) => serde_json::from_value::<nostr::nips::nip11::Limitation>(l.clone())
+            .map_err(|e| NetError::Framing(format!("nip11 {ws_url}: bad limitation: {e}")))?,
+        None => nostr::nips::nip11::Limitation::default(),
+    };
+    let positive = |v: Option<i32>| v.and_then(|n| u64::try_from(n).ok());
+    let max_message = positive(limitation.max_message_length);
+    crate::relay_size::record_nip11(ws_url, max_message, positive(limitation.max_content_length));
+    Ok(max_message)
 }
 
 /// A PERSISTENT, UNAUTHENTICATED publish channel (live incident
@@ -1570,6 +1578,7 @@ pub struct PublishPool {
     timeouts: RelayTimeouts,
     /// Latched by [`Self::close`]; a publish task outlives its caller.
     closed: Arc<std::sync::atomic::AtomicBool>,
+    misses: Arc<crate::relay_size::SizeMisses>,
 }
 
 /// One relay's kept connection plus its BREAKER: a relay that timed out is
@@ -1677,7 +1686,13 @@ impl PublishPool {
             size_budget: None,
             timeouts: RelayTimeouts::configured(),
             closed: Arc::default(),
+            misses: Arc::default(),
         }
+    }
+
+    /// The large frames only part of this pool took (`relay_size`).
+    pub fn size_misses(&self) -> crate::relay_size::SizeMissView {
+        self.misses.view()
     }
 
     /// Override the connect and publish deadlines (tests use milliseconds).
@@ -1701,7 +1716,7 @@ impl PublishPool {
     /// connections — the same ≥1-OK semantics, grace and size gate as
     /// [`RelayRuntime::publish`].
     pub async fn publish(&self, event: &Event) -> Result<PublishReport, NetError> {
-        publish_gate(self.conns.is_empty(), self.size_budget, event)?;
+        let wire = publish_gate(self.conns.is_empty(), self.size_budget, event)?;
         if self.is_closed() {
             return Err(NetError::Unreachable("publish channel closed".into()));
         }
@@ -1712,9 +1727,15 @@ impl PublishPool {
                 let dialer = self.dialer.clone();
                 let event = event.clone();
                 let closed = self.closed.clone();
+                let misses = self.misses.clone();
                 let task = tokio::spawn(async move {
                     let (url, slot) = &conns[i];
-                    Self::publish_pooled(&dialer, url, slot, &event, timeouts, &closed).await
+                    if wire >= crate::relay_size::LARGE_FRAME && crate::relay_size::claim_nip11(url) {
+                        tokio::spawn(learn_nip11(dialer.clone(), url.clone()));
+                    }
+                    let verdict = Self::publish_pooled(&dialer, url, slot, &event, wire, timeouts, &closed).await;
+                    learn_size(&misses, url, &event, wire, &verdict);
+                    verdict
                 });
                 (self.conns[i].0.clone(), task)
             })
@@ -1732,6 +1753,7 @@ impl PublishPool {
         url: &str,
         slot: &Arc<tokio::sync::Mutex<PoolSlot>>,
         event: &Event,
+        wire: u64,
         timeouts: RelayTimeouts,
         closed: &std::sync::atomic::AtomicBool,
     ) -> Result<(), NetError> {
@@ -1745,7 +1767,7 @@ impl PublishPool {
                 }
                 tokio::time::sleep_until(until).await;
             }
-            let verdict = Self::publish_once(dialer, url, slot, event, timeouts, closed).await;
+            let verdict = Self::publish_once(dialer, url, slot, event, wire, timeouts, closed).await;
             let delay = {
                 let mut guard = slot.lock().await;
                 match &verdict {
@@ -1779,6 +1801,7 @@ impl PublishPool {
         url: &str,
         slot: &Arc<tokio::sync::Mutex<PoolSlot>>,
         event: &Event,
+        wire: u64,
         timeouts: RelayTimeouts,
         closed: &std::sync::atomic::AtomicBool,
     ) -> Result<(), NetError> {
@@ -1822,16 +1845,20 @@ impl PublishPool {
             if shut() {
                 return Err(NetError::Unreachable("publish channel closed".into()));
             }
-            let verdict = send_and_await_ok(&mut ws, event, timeouts.publish)
-                .await
-                .map_err(RecvFail::into_error)?;
-            Ok::<(RelayWs, Result<(), NetError>), NetError>((ws, verdict))
+            match send_and_await_ok(&mut ws, event, timeouts.publish).await {
+                Ok(verdict) => Ok((Some(ws), verdict)),
+                Err(RecvFail::Dead(e)) if closed_on_size(url, wire) => Ok((None, Err(closed_too_large(&e)))),
+                Err(e) => Err(e.into_error()),
+            }
         }
         .await;
         match outcome {
             Ok((ws, verdict)) => {
                 // keep the live socket — a refusal verdict still proves it works
-                PoolSlot::keep(slot, &mut guard, ws, dialer.gate.clone(), url);
+                match ws {
+                    Some(ws) => PoolSlot::keep(slot, &mut guard, ws, dialer.gate.clone(), url),
+                    None => guard.ws = None,
+                }
                 resumed(url, guard.healthy());
                 verdict
             }
@@ -1846,6 +1873,48 @@ impl PublishPool {
                 Err(e)
             }
         }
+    }
+}
+
+/// A freshly dialed socket died on a large frame while this relay takes
+/// smaller ones: khatru and strfry's frame limit close instead of answering.
+fn closed_on_size(url: &str, wire: u64) -> bool {
+    let landed = crate::relay_size::largest_landed(url);
+    wire >= crate::relay_size::LARGE_FRAME && landed > 0 && wire > landed
+}
+
+fn closed_too_large(e: &NetError) -> NetError {
+    NetError::Refused {
+        reason: format!("too large: closed ({e})"),
+        shape: crate::relay_refusal::TOO_LARGE,
+        transient: false,
+    }
+}
+
+/// Record what one relay's verdict on a frame of `wire` bytes teaches.
+fn learn_size(misses: &crate::relay_size::SizeMisses, url: &str, event: &Event, wire: u64, verdict: &Result<(), NetError>) {
+    use crate::relay_size::{record_landed, record_too_large, Outcome};
+    let outcome = match verdict {
+        Ok(()) => {
+            record_landed(url, wire);
+            Outcome::Landed
+        }
+        Err(NetError::Refused { shape, .. }) if *shape == crate::relay_refusal::TOO_LARGE => {
+            record_too_large(url, wire);
+            tracing::info!(relay = %url, bytes = wire, cap = crate::relay_size::cap(url).map_or(0, |c| c.bytes), "relay_size_refused");
+            Outcome::TooLarge
+        }
+        Err(_) => Outcome::Other,
+    };
+    misses.note(event.id.to_bytes(), wire, url, outcome);
+}
+
+/// Ask a relay's NIP-11 document in the background; it records itself.
+async fn learn_nip11(dialer: Dialer, url: String) {
+    match tokio::time::timeout(PROBE_NIP11_TIMEOUT, probe_nip11_max_message(&dialer, &url)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::debug!(relay = %url, error = %e, "nip11 not read"),
+        Err(_) => tracing::debug!(relay = %url, "nip11 timed out"),
     }
 }
 
@@ -1869,6 +1938,15 @@ async fn send_and_await_ok(
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match ws.recv(left).await? {
+            // nostr-rs-relay answers an oversize event with a NOTICE and no
+            // OK; the slot lock makes it this event's
+            RelayMessage::Notice(message) if crate::relay_size::is_size_reason(&message) => {
+                return Ok(Err(NetError::Refused {
+                    reason: relay_reason(&message),
+                    shape: crate::relay_refusal::TOO_LARGE,
+                    transient: false,
+                }));
+            }
             RelayMessage::Ok { event_id, status, message } if event_id == event.id => {
                 return Ok(if counts_as_published(status, &message) {
                     Ok(())
@@ -2027,7 +2105,7 @@ fn warn_unless_refused(url: &str, e: &NetError) {
 }
 
 /// The gate both publish paths apply BEFORE any relay sees the event.
-fn publish_gate(no_relays: bool, size_budget: Option<u64>, event: &Event) -> Result<(), NetError> {
+fn publish_gate(no_relays: bool, size_budget: Option<u64>, event: &Event) -> Result<u64, NetError> {
     if no_relays {
         return Err(NetError::Unreachable(
             "no dialable relay - the pool is empty or gated".into(),
@@ -2048,7 +2126,7 @@ fn publish_gate(no_relays: bool, size_budget: Option<u64>, event: &Event) -> Res
             "event of {size} bytes exceeds the smallest relay cap ({budget} bytes)"
         )));
     }
-    Ok(())
+    Ok(size)
 }
 
 /// The shared ≥1-OK reduction: log per-relay failures, fail typed when
@@ -2155,7 +2233,7 @@ mod tests {
             .expect("sign");
         let slot = &pool.conns[0].1;
         let closed = std::sync::atomic::AtomicBool::new(false);
-        let once = || super::PublishPool::publish_once(&pool.dialer, &url, slot, &event, timeouts, &closed);
+        let once = || super::PublishPool::publish_once(&pool.dialer, &url, slot, &event, 0, timeouts, &closed);
         assert!(once().await.is_err(), "the dropped dial fails");
         tokio::time::pause();
         for _ in 0..2 {

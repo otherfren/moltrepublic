@@ -344,6 +344,67 @@ first refusal of a shape per relay per hour is logged at WARN
 behind it: one relay answered `error: database is locked` to a few publishes
 a day, and each read as `unreachable` in the log.
 
+### 5.3 Relay size caps (v0.1.6)
+
+The node's own gate stays `DEFAULT_SIZE_BUDGET` (128 KiB of the whole
+`["EVENT",...]` message) and the verdict stays: **one accepting relay =
+delivered** (owner decision 2026-11-30). What is added is node-local
+knowledge and a warning; nothing travels to other seats, no wire change.
+
+**How relays say "too large"** (sources read 2026-11-30; no common prefix
+exists, NIP-01 `bec0fc89` names none for size):
+
+| relay | limit (default) | on an oversize event | NIP-11 |
+|---|---|---|---|
+| strfry `4cd3cf64` | `events.maxEventSize` 65536 (`golpe.yaml` L132) | `OK false "invalid: event too large: N"` (`src/events.cpp` L115) | advertises `maxWebsocketPayloadSize` 131072 (`RelayWebsocket.cpp` L98), NOT the event limit |
+| strfry | `relay.maxWebsocketPayloadSize` 131072 | uWS terminates the socket, no OK (`WebSocketProtocol.h` L123) | as above |
+| nostr-rs-relay `dbf922f5` | `max_event_bytes` 256 KiB (`config.rs` L328) | `NOTICE "event exceeded max size"`, no OK (`server.rs` L1033) | `max_ws_message_bytes` (`info.rs` L119) |
+| khatru `9f99b982` | `MaxMessageSize` 512000 (`relay.go` L45) | close 1009, no OK (gorilla read limit) | none by default |
+
+NIP-11 (`11.md` L117): `max_message_length` bounds the whole message in
+bytes; `max_content_length` (L137) the content in characters, inside it.
+So the field case - a relay refusing at 64 KiB without advertising it -
+is strfry's default.
+
+**Learned** (`molt_net::relay_size`, process-wide per relay URL, like the
+refusal tally): an advertised cap (nostr's own `nip11::Limitation` type
+reads `max_message_length` and `max_content_length` + the event framing;
+the admission probe and, once per relay per process, the first publish of
+a frame of at least 16 KiB ask the document in the background), and an
+observed one, the smallest message refused for its size. A size refusal
+is any `OK false` or NOTICE whose text names the size (`too large`,
+`exceeded max size`, ...; shape `too_large`, permanent, never retried
+there), or a freshly dialed socket that dies on a frame larger than
+anything the relay took before (khatru, strfry's frame limit). A NOTICE
+on the publish socket is this event's: the slot lock serializes one
+EVENT -> OK round-trip per relay, and without it nostr-rs-relay cost a
+full publish deadline plus the breaker. A landing of a frame at least as
+large drops a bound (NIP-11 or refused) it disproves; claims below 4 KiB
+are not credible and ignored. Lost at restart; a residual.
+
+**Flagged.** Each publish pool keeps the large frames (16 KiB and up, the
+last 64) whose relays split: some took it, some refused it for size -
+however late the refusal came. `status.partial_frames` (`total`, the last
+16 with bytes, at, landed count, missed relays), `status.relay_caps` (per
+group relay: `cap`, `source` nip11|refused, `missed`), and the log line
+`relay_size_refused relay= bytes= cap=`. Settings › Nostr relays shows it
+on the relay's row: `3 large frames refused`, else `takes up to 63 KiB`
+(a cap at or above the node's budget is not shown).
+
+**Warned before sending.** A proposal whose largest frame (the block with
+every seat's signature, the lock frame under Strict Order Mode) is larger
+than a group relay's known cap still goes; its reply carries
+`relay_cap: <KiB>, <relay> takes <KiB>` in `warnings` (never a refusal,
+not even on `wiki_edit`, where other warnings refuse), and
+`status.oversize_proposals` lists the seat's open ones. Not a refusal
+because the verdict is node-local: another seat may know different caps,
+and the shared size verdict stays `DEFAULT_SIZE_BUDGET`.
+
+Pins: `crates/molt-net/tests/relay_size.rs` (the three refusal ways, a
+disproving landing, NIP-11), `relay_size::tests`,
+`molt-engine/tests/org_effective.rs::a_size_refused_proposal_is_flagged_and_the_next_one_warns`,
+`molt-ui` `a_size_capped_relay_says_so_in_the_pool`.
+
 ## 6. What the user sees
 
 - Settings → Nostr relays is a dedicated tab with the relay-pool editor: add, remove, reorder (the
@@ -392,3 +453,5 @@ a day, and each read as `unreachable` in the log.
 - priority order survives the config round-trip
 - a busy `error:` refusal is asked again and lands, `invalid:` is not, a dead
   connection still reads unreachable (`crates/molt-net/tests/relay_refusal.rs`)
+- a size refusal (OK, NOTICE or a close) teaches the cap and flags the frame
+  only part of the pool took, which still counts as delivered (§5.3)

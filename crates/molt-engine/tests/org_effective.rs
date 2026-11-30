@@ -412,3 +412,103 @@ async fn a_relay_refusal_reaches_the_status() {
     assert_eq!((r.url.as_str(), r.busy, r.last_refusal.as_str()), (listed.as_str(), 1, "busy"));
     assert!(r.last_refusal_at > 0);
 }
+
+/// A relay that refuses every event whose JSON is over its cap, the way
+/// strfry's `events.maxEventSize` does (its NIP-11 claims more).
+#[derive(Debug, Clone)]
+struct SizeCap(usize);
+
+impl nostr_relay_builder::builder::WritePolicy for SizeCap {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a nostr_relay_builder::prelude::Event,
+        _addr: &'a std::net::SocketAddr,
+    ) -> nostr_relay_builder::prelude::BoxedFuture<'a, nostr_relay_builder::builder::PolicyResult> {
+        use nostr_relay_builder::prelude::JsonUtil;
+        Box::pin(async move {
+            if event.as_json().len() > self.0 {
+                nostr_relay_builder::builder::PolicyResult::Reject("event too large".into())
+            } else {
+                nostr_relay_builder::builder::PolicyResult::Accept
+            }
+        })
+    }
+}
+
+async fn capped_relay(cap: usize) -> (nostr_relay_builder::LocalRelay, String) {
+    use nostr_relay_builder::prelude::{MemoryDatabase, MemoryDatabaseOptions};
+    let db = std::sync::Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
+    let relay = nostr_relay_builder::LocalRelay::new(
+        nostr_relay_builder::builder::RelayBuilder::default().database(db).write_policy(SizeCap(cap)),
+    );
+    relay.run().await.expect("relay runs");
+    let url = relay.url().await.to_string();
+    (relay, url)
+}
+
+async fn status_of(w: &WalletHandle) -> molt_core::StatusView {
+    match w.execute(Command::Status).await.expect("status") {
+        Reply::Status(st) => st,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+async fn propose_agenda(w: &WalletHandle, value: String) -> Reply {
+    w.execute(Command::Propose {
+        surface: Surface::Organization,
+        payload: serde_json::json!({ "op": "set_agenda", "value": value }),
+    })
+    .await
+    .expect("a size warning never refuses")
+}
+
+/// A proposal one relay refuses for its size still reaches the peer over
+/// the other; the proposer's status names the relay, its learned cap and
+/// the partial frame, and the next large proposal warns before it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_size_refused_proposal_is_flagged_and_the_next_one_warns() {
+    let open = MockRelay::run().await.expect("relay");
+    let open_url = open.url().await.to_string();
+    let (_capped, capped_url) = capped_relay(24 * 1024).await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b) = found_pair(&tmp.path().join("workspaces"), &[&open_url, &capped_url], "Size Gilde").await;
+    let capped_listed = status_of(&a)
+        .await
+        .relays
+        .into_iter()
+        .find(|u| u.trim_end_matches('/') == capped_url.trim_end_matches('/'))
+        .expect("the capped relay is a group relay");
+
+    propose_agenda(&a, "a".repeat(40_000)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let st = loop {
+        let st = status_of(&a).await;
+        if st.relay_size.partial_frames.total > 0 {
+            break st;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no partial frame flagged");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let frame = st.relay_size.partial_frames.recent.first().expect("listed");
+    assert_eq!(frame.missed, vec![capped_listed.clone()]);
+    assert!(frame.landed >= 1 && frame.bytes > 24 * 1024, "{frame:?}");
+    let cap = st.relay_size.relay_caps.iter().find(|c| c.url == capped_listed).expect("cap learned");
+    assert_eq!(cap.source, "refused");
+    assert!(cap.cap < frame.bytes && cap.missed >= 1, "{cap:?}");
+    // one accepting relay delivers
+    wait_for_card(&b, "set_agenda", molt_core::ProposalState::Proposed).await;
+
+    match propose_agenda(&a, "b".repeat(40_000)).await {
+        Reply::Proposed { id, warnings, .. } => {
+            assert!(warnings.iter().any(|w| w.starts_with("relay_cap:") && w.contains(&capped_listed)), "{warnings:?}");
+            let st = status_of(&a).await;
+            let over = st.relay_size.oversize_proposals.iter().find(|o| o.id == id.0).expect("listed");
+            assert_eq!(over.relay, capped_listed);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    match propose_agenda(&a, "short".into()).await {
+        Reply::Proposed { warnings, .. } => assert!(warnings.is_empty(), "{warnings:?}"),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
