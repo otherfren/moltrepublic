@@ -6450,6 +6450,25 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
+    /// C.7: the rejoiner answered its sealed report's challenge
+    /// (engine-internal): the coordinator re-keys now.
+    NetRecoverAlive {
+        /// The returning seat.
+        member: MemberId,
+        /// The link's ticket.
+        ticket: String,
+        /// The run.
+        attempt: String,
+        /// The challenge answered.
+        challenge: String,
+        /// The seat's identity signature, hex.
+        sig: String,
+        /// The gift wrap's proven author, hex.
+        sender: String,
+        /// Workspace net scope.
+        #[serde(default)]
+        generation: Option<u64>,
+    },
     /// The anchor-first rejoiner misses anchor pieces (engine-internal).
     NetRecoverWant {
         /// The returning seat.

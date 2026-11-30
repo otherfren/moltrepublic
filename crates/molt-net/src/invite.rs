@@ -486,6 +486,10 @@ pub struct RecoverRequest {
     pub caps: Vec<String>,
 }
 
+/// A rejoiner that answers a sealed report's challenge (C.7): its
+/// coordinator re-keys only after the answer.
+pub const RECOVER_ALIVE_CAP: &str = "molt-recover-alive-v1";
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -631,6 +635,10 @@ pub enum RitualMsg {
         /// The report of the sealed block: nothing can be withdrawn now.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sealed: bool,
+        /// C.7: on a sealed report, the nonce the run answers with a
+        /// `RecoverAlive` before the re-key; "" = none asked.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        challenge: String,
     },
     /// coordinator → returning member: the recovery request was REFUSED
     /// (`recovery_auto_approval.md` WP6) — sent only to a sender that passed
@@ -692,6 +700,22 @@ pub enum RitualMsg {
         /// build.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         attempt: String,
+    },
+    /// returning member -> coordinator (C.7): this run is still here,
+    /// after its block sealed. The coordinator re-keys only on it, for a
+    /// run that declared [`RECOVER_ALIVE_CAP`]. An older coordinator drops
+    /// the unknown variant.
+    RecoverAlive {
+        /// The returning seat.
+        member: String,
+        /// The link's ticket.
+        ticket: String,
+        /// The run (`recover_attempt_id`).
+        attempt: String,
+        /// The sealed report's challenge.
+        challenge: String,
+        /// The seat's identity signature over the still-here bytes, hex.
+        sig: String,
     },
     /// returning member -> coordinator: the rejoin failed or was
     /// cancelled. With an `attempt` it withdraws that run (its open
@@ -864,6 +888,7 @@ mod tests {
             version: "0.0.21".into(),
             attempt: "a1".into(),
             sealed: true,
+            challenge: String::new(),
         };
         assert!(
             serde_json::to_string(&progress).expect("json").ends_with(r#""version":"0.0.21","attempt":"a1","sealed":true}"#)
@@ -876,6 +901,38 @@ mod tests {
         assert_eq!(recover_attempt_id("bb"), recover_attempt_id("bb"));
         assert_ne!(recover_attempt_id("bb"), recover_attempt_id("bc"));
         assert_eq!(recover_attempt_id("bb").len(), 32);
+    }
+
+    /// C.7 byte pins: the sealed report's challenge and the still-here
+    /// answer; a report without a challenge keeps its old bytes.
+    #[test]
+    fn the_still_here_frames_have_a_pinned_shape() {
+        let progress = RitualMsg::RecoverProgress {
+            member: "petra".into(),
+            need: 2,
+            roster: vec!["petra".into()],
+            approved: Vec::new(),
+            version: "0.1.6".into(),
+            attempt: "a1".into(),
+            sealed: true,
+            challenge: "c0".into(),
+        };
+        assert!(serde_json::to_string(&progress).expect("json").ends_with(r#""sealed":true,"challenge":"c0"}"#));
+        let old = r#"{"kind":"recover_progress","member":"petra","need":2,"roster":[],"approved":[],"sealed":true}"#;
+        let msg: RitualMsg = serde_json::from_str(old).expect("old frame");
+        assert!(matches!(msg, RitualMsg::RecoverProgress { challenge, .. } if challenge.is_empty()));
+        let alive = RitualMsg::RecoverAlive {
+            member: "petra".into(),
+            ticket: "ab".into(),
+            attempt: "a1".into(),
+            challenge: "c0".into(),
+            sig: "5f".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&alive).expect("json"),
+            r#"{"kind":"recover_alive","member":"petra","ticket":"ab","attempt":"a1","challenge":"c0","sig":"5f"}"#
+        );
+        assert_eq!(RECOVER_ALIVE_CAP, "molt-recover-alive-v1");
     }
 
     /// An older build reads the attempt-bound refusal, failure and request
