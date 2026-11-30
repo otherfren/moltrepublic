@@ -83,7 +83,8 @@ impl State {
             return;
         }
         let me = self.member();
-        let rank = self.sealing_line(height + 1).iter().position(|m| *m == me).unwrap_or(0);
+        let line = self.sealing_line(height + 1);
+        let rank = line.iter().position(|m| *m == me).unwrap_or(line.len());
         let turn = self
             .seal_pace_secs()
             .saturating_add(u64::try_from(rank).unwrap_or(u64::MAX).saturating_mul(self.lock_grace()));
@@ -544,6 +545,7 @@ impl State {
                 let new_height = head.height;
                 self.set_checkpoint_blob(Some(blob));
                 self.chain.blocks = candidate.clone();
+                self.chain.fresh_memo.take();
                 self.chain.head = Some(head);
                 self.chain.pending_served_blob = None;
                 self.chain.pending_blocks.retain(|h, _| *h > new_height);
