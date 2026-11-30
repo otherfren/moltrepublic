@@ -533,7 +533,23 @@ impl State {
     /// `member` delivered after this is the new device's and none before it
     /// was. The `Restored` block resets nothing.
     pub(crate) fn reset_after_rekey(&mut self, member: &str) {
+        self.apply_old_incarnation_hold(member);
         self.forget_incarnation(member, molt_core::RestoreProof::Merge);
+    }
+
+    /// The end of `member`'s old incarnation: what it left held behind a
+    /// hole that will never fill is authenticated and owed nothing more,
+    /// so it is applied in seq order before the window goes.
+    pub(crate) fn apply_old_incarnation_hold(&mut self, member: &str) {
+        let held = self.delivery.inbound.get_mut(member).map(|h| std::mem::take(&mut h.held)).unwrap_or_default();
+        if held.is_empty() {
+            return;
+        }
+        let count = held.len();
+        for (_, (env, _)) in held {
+            let _ = self.deliver_gated(member.to_string(), env);
+        }
+        tracing::info!(%member, count, "inbound_hold_flushed");
     }
 
     /// The highest seq accepted or held from `from` in its current

@@ -1063,3 +1063,23 @@ fn a_stored_window_already_over_the_cap_is_warned_not_fatal() {
     assert!(accepted(&st, 2_000));
     assert!(st.window_over_cap_warned("bob"));
 }
+
+/// Round 4, item 3: a restore's re-key ends the old incarnation's stream.
+/// What it left held behind a hole that will never fill is authenticated
+/// and owed nothing more: it is applied in seq order before the window is
+/// reset, not thrown away.
+#[test]
+fn a_restore_applies_what_the_old_incarnation_left_held() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(2, 1, "second"));
+    // 3 never comes: the old device is gone
+    land(&mut st, chat_env(4, 3, "held one"));
+    land(&mut st, chat_env(5, 4, "held two"));
+    land(&mut st, request_env(2_000, 1_999));
+    assert!(st.inbound_held_has("bob", 4) && st.inbound_held_has("bob", 2_000));
+    st.reset_after_rekey("bob");
+    assert_eq!(bodies(&st), ["base", "second", "held one", "held two"]);
+    assert!(st.inbound_held_view().iter().all(|h| h.held == 0), "{:?}", st.inbound_held_view());
+    assert_eq!(st.delivery.accepted["bob"].high, 0, "the new incarnation starts empty");
+}

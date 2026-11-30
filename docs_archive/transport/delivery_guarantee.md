@@ -1746,7 +1746,7 @@ or below the frontier and the envelope moves the frontier (an unowed one
 does not, D-F3): the frontier then rises to it, so `high <= frontier +
 ACCEPT_WINDOW_BITS` holds at every accept (a debug assertion in
 `deliver_tracked`). An envelope without a `prev_seq` (measured: a reopened sender's first
-own envelope, its catch-up request) proves nothing about what lies below
+own envelope, its catch-up request; see *Why prev 0* below) proves nothing about what lies below
 it: once the frontier is tracked it joins the frontier only when the
 frontier reaches the seq right below it, or a listing passes it; before,
 it lifted the frontier straight over a hole, which was then never asked
@@ -1761,11 +1761,38 @@ a reset or restored window starts from its persisted frontier. Receiver
 only: no wire or sheet change. A v0.1.4 or v0.1.5 receiver keeps the
 trap; §18's bound keeps fresh frames from walking it into it.
 
+- *A window already trapped.* One an older build stored over the cap
+  (`high` more than a window above its frontier) already claims seqs it
+  never held. The check is on each accept (it must not lift `high` over
+  the cap), not on the stored window, so such a window is warned once per
+  sender (`window_high_over_cap member= high= frontier= remedy=resync_seat`)
+  and the stream goes on; `resync_seat` for that sender re-fetches what
+  it lost.
+- *Why prev 0.* The state dump did not carry the own chain
+  (`last_own_ackable` is derived only by `apply`), so a seat reopened
+  from a snapshot sent its first own envelope with `prev_seq` 0. The
+  dump now carries it (`EngineStateDump.last_own_ackable`, additive; an
+  older dump falls back to 0). The receiver keeps its prev-0 rule for
+  older senders.
+- *A gone sender.* A restore's re-key ends the old incarnation's stream:
+  what it left held behind a hole that will never fill is applied in seq
+  order before the window is reset (`inbound_hold_flushed member=
+  count=`), at the merge and at the mesh recovery announce; before, it
+  was dropped with the hold. Stances keep their newest-wins marks; no
+  window of that incarnation survives, so nothing is lifted.
+- *Latency, accepted.* Own frames above the cap that move no frontier
+  (`Lock*`, `BranchChoice*`, `CheckpointServedPart`, unowed on the wire)
+  wait behind a hole until the frontier is within a window of them: Strict
+  Order Mode runs slower while such a hole is open.
+
 Pins: `net::delivery_tests::{an_order_free_chain_never_lifts_the_window_over_a_hole,
 the_window_never_rises_a_window_above_the_frontier_in_any_arrival_order,
 a_chain_waiting_behind_a_hole_stays_inside_the_hold_bound,
 an_envelope_without_a_prev_never_lifts_the_frontier_over_a_hole,
+a_stored_window_already_over_the_cap_is_warned_not_fatal,
+a_restore_applies_what_the_old_incarnation_left_held,
 an_envelope_chained_to_an_accepted_prev_passes_the_cap,
 a_far_envelope_without_an_accepted_prev_stays_held}`, the keystone
 `delivery_guarantee.rs::an_envelope_chained_to_an_accepted_prev_crosses_a_log_flood_without_a_re_offer`,
-and `nostr_fresh_first_long_walk.rs` with the sender's bound off.
+`nostr_fresh_first_long_walk.rs` with the sender's bound off, and
+`events::tests::a_restored_dump_keeps_the_own_chain_for_the_next_envelope`.
