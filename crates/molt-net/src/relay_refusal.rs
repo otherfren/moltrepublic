@@ -30,10 +30,14 @@ pub struct Refusal {
     /// Retry, give up, or count as landed.
     pub class: RefusalClass,
     /// `busy`, `rate_limited`, `error`, `invalid`, `blocked`, `pow`,
-    /// `restricted`, `unsupported`, `auth_required`, `duplicate` or
-    /// `unprefixed`.
+    /// `restricted`, `unsupported`, `auth_required`, `duplicate`,
+    /// `too_large` or `unprefixed`.
     pub shape: &'static str,
 }
+
+/// The shape of a refusal for the event's size, whatever its prefix
+/// (`relay_size::is_size_reason`).
+pub const TOO_LARGE: &str = "too_large";
 
 /// `error:` texts that name a storage or load hiccup. Every other `error:`
 /// is transient too; these only get the `busy` shape.
@@ -56,6 +60,9 @@ const BUSY_SHAPES: &[&str] = &[
 pub fn classify(message: &str) -> Refusal {
     let t = |shape| Refusal { class: RefusalClass::Transient, shape };
     let p = |shape| Refusal { class: RefusalClass::Permanent, shape };
+    if crate::relay_size::is_size_reason(message) {
+        return p(TOO_LARGE);
+    }
     match MachineReadablePrefix::parse(message) {
         Some(MachineReadablePrefix::Duplicate) => Refusal { class: RefusalClass::Accepted, shape: "duplicate" },
         Some(MachineReadablePrefix::RateLimited) => t("rate_limited"),
@@ -187,6 +194,9 @@ mod tests {
         }
         // the prefix decides, not a busy word further on
         assert_eq!(c("invalid: database is locked").class, RefusalClass::Permanent);
+        // a size refusal is permanent on that relay, whatever its prefix
+        assert_eq!(c("invalid: event too large: 70000"), Refusal { class: RefusalClass::Permanent, shape: TOO_LARGE });
+        assert_eq!(c("error: message too large").shape, TOO_LARGE);
     }
 
     #[test]

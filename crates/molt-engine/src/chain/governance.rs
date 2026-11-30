@@ -1062,7 +1062,7 @@ impl State {
 
     /// The pacing round: [`SEAL_PACE_SECS`] over a Nostr transport, none
     /// without one (the loopback twin delivers inside the same call).
-    fn seal_pace_secs(&self) -> u64 {
+    pub(super) fn seal_pace_secs(&self) -> u64 {
         if self.nostr.is_some() {
             SEAL_PACE_SECS
         } else {

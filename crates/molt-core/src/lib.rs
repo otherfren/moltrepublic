@@ -9239,6 +9239,10 @@ pub struct StatusView {
     /// unreachable on its account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_refusals: Vec<RelayRefusals>,
+    /// What this node learned about relay size caps (`relay_pool.md`
+    /// §5.3), its keys inline in the status.
+    #[serde(flatten)]
+    pub relay_size: Box<RelaySizeStatus>,
     /// Whether the open workspace is a chain-governed republic. Recovery
     /// (link mint + rejoin) exists only here — a frontend offers the
     /// per-member "recovery link" action exactly when this is true (demo
@@ -9352,6 +9356,90 @@ pub struct RelayRefusals {
     /// When it came (unix seconds).
     #[serde(default)]
     pub last_refusal_at: u64,
+}
+
+/// Relay size caps as this node learned them ([`StatusView::relay_size`]).
+/// Node-local knowledge; delivery still needs one relay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelaySizeStatus {
+    /// Group relays whose event-size cap this node learned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_caps: Vec<RelayCap>,
+    /// Large frames of this node that part of the pool refused for size
+    /// while another relay took them.
+    #[serde(default, skip_serializing_if = "PartialFrames::is_empty")]
+    pub partial_frames: PartialFrames,
+    /// This seat's open proposals larger than a group relay's known cap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oversize_proposals: Vec<OversizeProposal>,
+}
+
+/// One relay's learned event-size cap ([`RelaySizeStatus::relay_caps`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayCap {
+    /// The relay URL (normalized).
+    pub url: String,
+    /// The largest `["EVENT",...]` message it takes, in bytes.
+    #[serde(default)]
+    pub cap: u64,
+    /// `nip11` (advertised), `refused` (it refused a larger one) or
+    /// `closed` (it closed twice on a larger one).
+    #[serde(default)]
+    pub source: String,
+    /// Large frames it refused for size while another relay took them.
+    #[serde(default)]
+    pub missed: u64,
+}
+
+/// Large frames that landed on part of the pool ([`RelaySizeStatus::partial_frames`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartialFrames {
+    /// Since the transport started.
+    #[serde(default)]
+    pub total: u64,
+    /// The latest, newest last.
+    #[serde(default)]
+    pub recent: Vec<PartialFrame>,
+}
+
+impl PartialFrames {
+    /// Nothing landed partially.
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+}
+
+/// One large frame some relays refused for size ([`PartialFrames`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartialFrame {
+    /// Message bytes.
+    #[serde(default)]
+    pub bytes: u64,
+    /// First published (unix seconds).
+    #[serde(default)]
+    pub at: u64,
+    /// How many relays took it.
+    #[serde(default)]
+    pub landed: u32,
+    /// The relays that refused it for size.
+    #[serde(default)]
+    pub missed: Vec<String>,
+}
+
+/// An open proposal larger than a relay takes ([`RelaySizeStatus::oversize_proposals`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OversizeProposal {
+    /// The proposal.
+    pub id: u64,
+    /// Its largest frame, in bytes.
+    #[serde(default)]
+    pub bytes: u64,
+    /// The relay with the smallest cap below it.
+    #[serde(default)]
+    pub relay: String,
+    /// That relay's cap.
+    #[serde(default)]
+    pub cap: u64,
 }
 
 /// One seat's standing as this node sees it (the Organization overview).
@@ -9584,7 +9672,7 @@ pub struct ChainSync {
 pub struct CutWait {
     /// The seat.
     pub seat: MemberId,
-    /// `base loading`, `offline` or `unknown`.
+    /// `base loading`, `offline`, `state differs` or `unknown`.
     pub reason: String,
 }
 
@@ -11814,5 +11902,37 @@ mod tests {
         let life = thread_lives([&old, &close, &within], WEEK).remove("a").expect("t");
         assert_eq!(life.closed_by.as_deref(), Some("anna"));
         assert_eq!(life.since, 100);
+    }
+}
+
+#[cfg(test)]
+mod relay_size_status_tests {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Host {
+        #[serde(flatten)]
+        relay_size: Box<RelaySizeStatus>,
+    }
+
+    /// The keys sit inline in the status, absent while nothing is known,
+    /// and an older status without them reads as empty.
+    #[test]
+    fn relay_size_keys_are_inline_and_absent_when_empty() {
+        let empty = serde_json::to_value(Host { relay_size: Box::default() }).expect("json");
+        assert_eq!(empty, serde_json::json!({}));
+        let full = RelaySizeStatus {
+            relay_caps: vec![RelayCap { url: "wss://a.onion".into(), cap: 65_535, source: "refused".into(), missed: 1 }],
+            partial_frames: PartialFrames { total: 1, recent: vec![PartialFrame { bytes: 70_000, at: 5, landed: 1, missed: vec!["wss://a.onion".into()] }] },
+            oversize_proposals: vec![OversizeProposal { id: 3, bytes: 70_000, relay: "wss://a.onion".into(), cap: 65_535 }],
+        };
+        let v = serde_json::to_value(Host { relay_size: Box::new(full.clone()) }).expect("json");
+        assert_eq!(v["relay_caps"][0]["cap"], 65_535);
+        assert_eq!(v["partial_frames"]["total"], 1);
+        assert_eq!(v["oversize_proposals"][0]["id"], 3);
+        let back: Host = serde_json::from_value(v).expect("reads back");
+        assert_eq!(*back.relay_size, full);
+        let old: Host = serde_json::from_value(serde_json::json!({})).expect("older status");
+        assert_eq!(*old.relay_size, RelaySizeStatus::default());
     }
 }

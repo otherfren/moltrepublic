@@ -1162,6 +1162,7 @@ lexicon! {
     os_cut_waits_for: "Checkpoint waits for {c}", "Checkpoint wartet auf {c}";
     os_cut_base_loading: "base loading", "Basis lädt";
     os_cut_offline: "offline", "offline";
+    os_cut_state_differs: "state differs", "Zustand weicht ab";
     os_cut_this_seat: "this seat", "diesen Sitz";
     os_release_title: "Release waiting effects?", "Wartende Aktionen freigeben?";
     os_release_body: "They run now, at this seat's risk - a fork cannot undo them.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung macht sie nicht rückgängig.";
@@ -1580,6 +1581,8 @@ lexicon! {
     rp_st_active: "in use", "in Benutzung";
     rp_st_busy: "busy", "ausgelastet";
     rp_st_busy_hour: "in the last hour", "in der letzten Stunde";
+    rp_st_missed: "large frames refused", "große Frames abgelehnt";
+    rp_st_cap: "takes up to", "nimmt bis";
     rp_confirm: "Confirm", "Bestätigen";
     rp_revoke: "Withdraw", "Zurückziehen";
     rp_revoke_tip: "Withdraw the confirmation - the relay stays in the list but is no longer used", "Bestätigung zurückziehen - das Relay bleibt in der Liste, wird aber nicht mehr benutzt";

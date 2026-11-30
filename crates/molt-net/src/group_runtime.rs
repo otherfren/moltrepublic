@@ -450,6 +450,11 @@ pub struct GroupHandle {
 }
 
 impl GroupHandle {
+    /// The large frames only part of the pool took (`relay_size`).
+    pub fn size_misses(&self) -> crate::relay_size::SizeMissView {
+        self.channel.size_misses()
+    }
+
     /// Signal both tasks, then AWAIT the outbox so an in-flight publish
     /// finishes. Drain-don't-abort applies to the outbox only; the inbox is
     /// pure inbound and is aborted.
