@@ -1749,7 +1749,7 @@ where
         let (tail, above): (Vec<_>, Vec<_>) = batch.into_iter().partition(|e| e.seq <= offered);
         let reached = !above.is_empty() || tail.last().is_some_and(|e| e.seq >= offered);
         let _ = busy.send_replace(false);
-        let mut fresh = Fresh { log, wakeup, busy, queue: above.into(), through: offered, blocked: false, woken: false };
+        let mut fresh = Fresh { log, wakeup, busy, queue: above.into(), through: offered, blocked: false, woken: false, ahead: 0 };
         let mut through = start;
         match publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, since, tail, &mut through, Some(&mut fresh))
             .await
@@ -1788,12 +1788,12 @@ where
 /// any stream of fresh frames leaves the tail one re-offer per run.
 const FRESH_RUN_MAX: usize = 32;
 
-/// A fresh envelope goes ahead of the walk only this far above the next
-/// re-offer: a receiver that keeps pace never accepts a seq a window
-/// above a hole it still misses (the window reads everything below
-/// `high - ACCEPT_WINDOW_BITS` as accepted, and the ack sheet tells the
-/// sender so).
-pub const FRESH_AHEAD_MAX: u64 = molt_core::ACCEPT_WINDOW_BITS * 3 / 8;
+/// A fresh envelope goes ahead of the walk only this far above the lowest
+/// acked floor: a receiver's frontier is at least its floor, so it never
+/// accepts a seq a window above a hole it still misses (the window reads
+/// everything below `high - ACCEPT_WINDOW_BITS` as accepted, and the ack
+/// sheet tells the sender so), however far it lags the walk.
+pub const FRESH_AHEAD_MAX: u64 = molt_core::ACCEPT_WINDOW_BITS * 5 / 8;
 
 /// Test seam for [`FRESH_RUN_MAX`] (`usize::MAX` = production; `0` = the
 /// tail-first order before §18).
@@ -1825,6 +1825,8 @@ struct Fresh<'a, L> {
     blocked: bool,
     /// A wakeup was consumed here.
     woken: bool,
+    /// Fresh seqs up to here may go ahead (from the floor last read).
+    ahead: u64,
 }
 
 impl<L: OutboxLog> Fresh<'_, L> {
@@ -1842,7 +1844,6 @@ impl<L: OutboxLog> Fresh<'_, L> {
         sink: &K,
         held: &mut HeldFrame,
         stop: &mut watch::Receiver<bool>,
-        next_reoffer: u64,
     ) -> Result<(), PassOutcome> {
         if self.blocked {
             return Ok(());
@@ -1855,9 +1856,12 @@ impl<L: OutboxLog> Fresh<'_, L> {
         }
         let (mut sent, mut saved) = (0usize, self.through);
         let max = fresh_run_max();
-        let ahead = next_reoffer.saturating_add(FRESH_AHEAD_MAX);
+        if self.queue.front().is_some_and(|e| e.seq > self.ahead) {
+            // nobody ever acked: no receiver is known to lag
+            self.ahead = group_floor(&store.load().await, cfg).map_or(u64::MAX, |f| f.saturating_add(FRESH_AHEAD_MAX));
+        }
         while sent < max {
-            if !self.queue.front().is_some_and(|e| e.seq <= ahead) {
+            if !self.queue.front().is_some_and(|e| e.seq <= self.ahead) {
                 break;
             }
             let Some(env) = self.queue.pop_front() else { break };
@@ -1988,7 +1992,7 @@ where
             continue;
         }
         if let Some(f) = fresh.as_deref_mut() {
-            if let Err(out) = f.run(channel, mls, cfg, store, sink, held, stop, env.seq).await {
+            if let Err(out) = f.run(channel, mls, cfg, store, sink, held, stop).await {
                 persist_cursor(store, start, *published_through).await;
                 return out;
             }
@@ -7364,23 +7368,21 @@ mod tests {
     }
 
     /// (d) A fresh frame never goes out more than [`FRESH_AHEAD_MAX`]
-    /// positions above the next re-offer: a receiver keeping pace with the
-    /// walk then never accepts a seq more than its window above a hole
-    /// (whatever lies below `high - 1024` reads as accepted).
+    /// above the lowest acked floor: petra acks nothing (floor 0), so one
+    /// recorded at 1,001 waits for the walk, however far the walk is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_fresh_frame_waits_until_the_walk_is_within_the_bound() {
-        const N: u64 = 600;
-        __set_outbox_delay("fenja", 5);
+    async fn a_fresh_frame_never_goes_ahead_a_window_above_the_lowest_floor() {
+        const N: u64 = 1_000;
+        __set_outbox_delay("fenja", 2);
         let pair = TailPair::new("fenja", N, (N, N)).await;
         pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
         let fresh = pair.record();
-        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        assert!(fresh > FRESH_AHEAD_MAX);
+        pair.arrivals.until("the fresh frame never arrived", 120, |s| s.contains(&fresh)).await;
         let seqs = pair.arrivals.seqs();
         let at = seqs.iter().position(|s| *s == fresh).expect("arrived");
-        let walked = seqs[..at].iter().copied().filter(|s| *s <= N).max().unwrap_or(0);
         __set_outbox_delay("fenja", 0);
-        assert!(fresh <= walked + 1 + FRESH_AHEAD_MAX, "{fresh} went out with the walk at {walked}");
-        assert!(walked < N, "the fresh frame waited for the whole tail");
+        assert!((1..=N).all(|q| seqs[..at].contains(&q)), "{fresh} went out ahead of the walk");
         pair.shutdown().await;
     }
 }

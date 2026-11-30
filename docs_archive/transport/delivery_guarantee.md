@@ -1513,13 +1513,14 @@ re-offers `(log_seq, offered]` in log order, and before each own re-offer
 publishes up to `FRESH_RUN_MAX` (32) own envelopes above `offered`
 (`Fresh::run`), reading what the log gained whenever the wakeup moved;
 each raises `offered` (saved every 32 and at the end of a run). A fresh
-envelope goes ahead only while its seq is at most `FRESH_AHEAD_MAX` (384,
-3/8 of the window) above the next re-offer; further up it waits until
-the walk is that close. So on a walk shorter than that a fresh frame waits
-for at most the one re-offer in flight, on a longer one for the walk minus
-384 positions (before: the whole walk, and often the next round too), and
-any stream of fresh frames leaves the tail at least one re-offer per 33
-publishes.
+envelope goes ahead only while its seq is at most `FRESH_AHEAD_MAX` (640,
+5/8 of the window) above the lowest acked floor (`group_floor`, re-read
+when the next fresh seq passes the bound; nobody acked = no bound).
+Further up it goes after the tail in the same pass (before: after the
+walk, and often after the next round too). So while every lagging seat
+is within 640 positions of the log end a fresh frame waits for at most
+the one re-offer in flight, and any stream of fresh frames leaves the
+tail at least one re-offer per 33 publishes.
 
 **Why the distance bound.** Without it a seat missing a long tail lost
 chats for good (measured: 15 of a 1,500-chat tail in 3 of 3 runs, 0 in 3
@@ -1529,9 +1530,12 @@ fresh chats chained on it then passed the cap, and once the 60 s order
 bound released them `high` stood more than 1024 above the hole. The
 window reads every seq below `high - 1024` as accepted, so the hole was
 dropped as a duplicate when the walk brought it, and the claim sheet
-acked it (`window_high` 1520 at an acked floor of 497). With fresh frames
-at most 384 above the walk, a receiver keeping pace never accepts a seq a
-window above a hole. The trap itself is the receiver's and older than
+acked it (`window_high` 1520 at an acked floor of 497). A bound on the
+walk's position (384 above the next re-offer) cured it only while the
+receiver kept pace: under a full test suite's load the same run lost
+chats again. A receiver's frontier is at least its acked floor, so a
+fresh frame at most 640 above the lowest floor stays below every
+receiver's cap and never lifts `high` a window above a hole. The trap itself is the receiver's and older than
 this rule (item (i) of `docs/03_delivery_hardening.md`); every build since
 v0.1.4 has the chain link, so only the sender can keep old receivers out
 of it.
@@ -1592,8 +1596,8 @@ walk reached it, and a listing stopped at the cursor (`:875`). A seq above
    receivers' tolerance (5,000 back, 100,000 forward) is per generation.
    Nothing reads generation order as seq order.
 3. *Gap bound:* `log_seq.max(offered)` for the named seqs and the listing.
-4. *Fairness:* fresh first, at most 32 per re-offer and at most 384
-   positions ahead of the walk; the tail is never
+4. *Fairness:* fresh first, at most 32 per re-offer and at most 640
+   positions above the lowest acked floor; the tail is never
    starved and a fresh frame waits for at most one re-offer.
 
 **Measured** (local relay, 50 ms per publish):
@@ -1618,15 +1622,16 @@ called by the approval arm `net/ingest.rs:519` and `register_decline`
 `proposals.rs:1594`); arrival order does not decide.
 
 **Residuals.** The re-offer still walks the whole tail (item (e) of
-`docs/03_delivery_hardening.md`); a walk longer than 384 positions holds
-fresh frames back until it is that close.
+`docs/03_delivery_hardening.md`); a seat whose floor stands more than
+640 positions below the log end (the 18 h field seat) holds fresh frames
+behind the walk for everyone, as before this rule, minus the extra round.
 
 Pins: `group_runtime::tests::{a_fresh_frame_goes_out_before_a_long_owed_tail,
 the_tail_moves_under_a_steady_stream_of_fresh_frames,
 a_gap_want_above_the_rewound_cursor_is_served,
 a_fresh_frame_refused_for_good_leaves_the_tail_walk_and_holds_after_it,
 a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued,
-a_fresh_frame_waits_until_the_walk_is_within_the_bound,
+a_fresh_frame_never_goes_ahead_a_window_above_the_lowest_floor,
 a_failed_log_read_does_not_count_a_rewound_round_as_walked,
 a_round_does_not_re_offer_what_it_first_offered}`, the keystones
 `crates/molt-engine/tests/nostr_fresh_first.rs` and

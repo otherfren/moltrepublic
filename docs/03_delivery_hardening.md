@@ -41,7 +41,7 @@ more than 1024 above a seq still missing; the window then reads that seq
 as accepted, drops it when it comes, and the claim sheet acks it to the
 sender (`AcceptedWindow`'s aging, §4.2/§10). Silent loss. Measured with
 fresh frames far ahead of a re-offer (`delivery_guarantee.md` §18, now
-bounded on the sender); otherwise reachable when a hole stays open while
+bounded on the sender by the lowest acked floor); otherwise reachable when a hole stays open while
 its sender records more than a window. Fix in the receiver: a seq above
 the frontier never reads as accepted by aging, and the sheet never claims
 it. Medium.

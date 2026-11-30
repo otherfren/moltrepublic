@@ -125,4 +125,9 @@ async fn a_long_walk_draws_no_more_from_a_lagging_seat_than_the_tail_first_order
     assert!(after.republished <= before.republished + 64, "{after:?} vs {before:?}");
     assert!(after.named_asks <= before.named_asks + 8, "{after:?} vs {before:?}");
     assert!(after.out_of_order <= before.out_of_order, "{after:?} vs {before:?}");
+    assert!(after.fallbacks <= before.fallbacks, "{after:?} vs {before:?}");
+    assert!(after.secs <= before.secs + 30, "{after:?} vs {before:?}");
+    // a chat every 2 s over the walk
+    let walk_secs = PUBLISH_MS * u64::try_from(TAIL).expect("small") / 1_000;
+    assert!(before.fresh.min(after.fresh) >= usize::try_from(walk_secs / 2).expect("small") - 1, "{after:?} vs {before:?}");
 }
