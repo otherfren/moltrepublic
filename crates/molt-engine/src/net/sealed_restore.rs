@@ -224,6 +224,14 @@ impl State {
         self.snapshot_to_disk();
     }
 
+    /// Ends a `restore-rekey-lost` notice naming `member`.
+    pub(crate) fn clear_rekey_lost(&mut self, member: &str) {
+        if self.session.notice.strip_prefix(RESTORE_REKEY_LOST) == Some(member) {
+            self.session.notice.clear();
+            self.emit_session(SessionScope::Full);
+        }
+    }
+
     /// This node's re-key of a take-over marker lost a contest: its device,
     /// if it joined, sits on a dead epoch. The Welcome is never owed again;
     /// the marker stays, so the same link takes the restore over.
@@ -240,6 +248,8 @@ impl State {
         for (m, r) in &mut self.recovery.relinkable {
             if lost_by(r) {
                 r.welcome = None;
+                // the seat's old leaf is a member again: no frame may spend it
+                r.epoch = None;
                 stranded.push(m.clone());
             }
         }

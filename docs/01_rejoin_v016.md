@@ -99,19 +99,33 @@ Residuals, on the displaced shape (case 4):
   the take-over marker, or reopens it when it heard the device at the
   losing epoch (both sides share one epoch number, so that spent the link
   before; the last spent marker per seat is kept in memory), drops the
-  dead Welcome for good (it was owed again before) and says
-  `restore-rekey-lost:<seat>` (log `rekey=lost`). The operator
-  restarts the restore on the device with the same link: take-over
-  (`restore-superseded:<seat>`), no new block, the seat levels and
-  governs. Meanwhile the survivors show the seat `restore_unfinished`
-  (its old leaf is still in the group). Open:
+  dead Welcome for good (it was owed again before), clears the marker's
+  epoch (the seat's old leaf is a member again, so none of its frames
+  may spend the link) and says `restore-rekey-lost:<seat>` (log
+  `rekey=lost`; GUI: "start the same link again on the device"). The
+  notice ends with the take-over or a new link's restore of the seat;
+  it is one notice per node, so with two lost seats the newest is
+  shown. The operator restarts the restore on the device with the same
+  link: take-over (`restore-superseded:<seat>`), no new block, the seat
+  levels and governs. Meanwhile the survivors show the seat
+  `restore_unfinished`. Open:
+  - **SECURITY residual.** After a lost restore re-key the seat's old
+    device (possibly a stolen one, which N3 does not stop if its build
+    is modified) is a full group member again until an operator runs the
+    same link once more. The coordinator shows `restore-rekey-lost`, the
+    survivors `restore_unfinished`, the stranded device nothing.
+    Candidate fixes, both open: (a) a device-side rule: since the join
+    no group frame opened while live ones keep arriving, for one resend
+    round (it also gives the device its R3 line); (b) an eviction commit
+    justified by the chain's anchor (the C.3 draft,
+    `docs/02_c3_unanchored_device.md`).
   - The device says nothing (R3): `recovered:`, health ok, `mls_behind`
     false, its head one block short; it reads nothing and nothing reads
-    it. Options: (a) a device-side rule: since the join no group frame
-    opened while live ones arrive, for one resend round; (b) the
-    coordinator tells the run over its gift-wrap channel (a field in
-    `RecoverProgress`: a wire change).
-  - GUI copy for `restore-rekey-lost:` (molt-ui); MCP shows the notice.
+    it. Besides (a): the coordinator tells the run over its gift-wrap
+    channel (a field in `RecoverProgress`: a wire change).
+  - After a coordinator restart a spent marker cannot reopen (the spent
+    marker is memory only): the link answers `link outdated` and that
+    node shows no notice (the safe direction; a new link heals it).
   - Peers count the dead-epoch frames as unreadable (`new messages
     unreadable` stays until a restart).
   - The healed device keeps the other restored seat `restore_unfinished`

@@ -301,9 +301,20 @@ reachable: the old leaf leaves within seconds of the seal.
   take-over marker and drops the re-key's Welcome, so it is never owed
   again (a restart included). A device heard at the losing epoch spent
   the link (both sides share one epoch number); the last spent marker of
-  each seat stays in memory and the loss reopens it. The same link heals
-  it as above. Not re-issued by itself: a joined device used its
-  KeyPackage.
+  each seat stays in memory and the loss reopens it (not after a restart
+  of that node: then the link answers `link outdated`, the safe
+  direction). The loss clears the marker's epoch: the seat's old leaf is
+  a member again and its frames must not spend the link. The notice ends
+  with the take-over or a new link's restore of the seat (one notice per
+  node: the newest lost seat is named). The same link heals it as above.
+  Not re-issued by itself: a joined device used its KeyPackage.
+  **Security residual:** until that second run the seat's old device
+  (possibly a stolen one, which N3 does not stop if its build is
+  modified) is a full group member again; the coordinator shows
+  `restore-rekey-lost`, the survivors `restore_unfinished`, the stranded
+  device nothing. Open candidates: a device-side rule (no group frame
+  opened since the join while live ones keep arriving) and an eviction
+  commit justified by the chain's anchor (`docs/02_c3_unanchored_device.md`).
 - *Never a silent wait.* A repeated request or Ready of the run a
   sealed restore holds or re-keyed for is answered with the sealed
   report, and a re-keyed run whose Welcome a relay took but lost gets it

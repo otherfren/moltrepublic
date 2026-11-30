@@ -911,6 +911,8 @@ pub(crate) fn apply_session(
             ui.invoke_show_toast(crate::labels::recover_resumed_copy(lang, seat).into());
         } else if let Some(seat) = sv.notice.strip_prefix("restore-superseded:") {
             ui.invoke_show_toast(crate::labels::restore_superseded_copy(lang, seat).into());
+        } else if let Some(seat) = sv.notice.strip_prefix("restore-rekey-lost:") {
+            ui.invoke_show_toast_error(crate::labels::restore_rekey_lost_copy(lang, seat).into());
         } else if let Some((text, error)) = crate::branches::notice_toast(lang, &sv.notice) {
             if error {
                 ui.invoke_show_toast_error(text.into());
