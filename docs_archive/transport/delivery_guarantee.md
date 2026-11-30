@@ -1348,6 +1348,15 @@ sender's budget, every frame only by ask: 500 frames each in 131 s; 1,000
 each (2,000 frames) in 309 s, no resend round. The rate is the sender's
 budget: 64 frames per asker per 10 s, 384 per minute in all.
 
+`behind` stays shown for the whole owed episode, not per gap: from the
+first seq above the frontier that is not here (missing, released, held,
+or the unaccepted prev of an accepted envelope) until the frontier is
+level, once it is 10 s old. Between two pages no listed seq is missing
+and the top of the tail, arriving by name, names a fresh predecessor;
+gap ages alone cleared `behind` there for 10 s with the tail still owed
+(2026-11-30, 2 of 3 runs of the ask-only test). Pin:
+`net::delivery::tests::behind_holds_between_pages_while_the_tail_is_owed`.
+
 **The open probe stays off.** A reopened seat records its catch-up
 request and every live sender answers it with a report chained on its
 last own envelope, which exposes a tail the probe would find; what only

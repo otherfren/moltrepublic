@@ -172,6 +172,9 @@ pub(crate) struct SenderHold {
     probe_asks: u32,
     /// The last listing was a full page: more is owed than listed so far.
     probe_more: bool,
+    /// Since when the frontier has had an owed seq above it, whichever
+    /// gap that is now: a freshly named predecessor does not restart it.
+    owed_since: Option<u64>,
 }
 
 impl SenderHold {
@@ -239,8 +242,25 @@ impl SenderHold {
         let listed = probe_on
             && (self.probe_more || self.listing.as_ref().is_some_and(|l| l.own.iter().any(|s| !window.is_accepted(*s))));
         let held = !self.held.is_empty() && self.since.is_some_and(old);
-        let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since)) || !self.released.is_empty();
+        let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since))
+            || !self.released.is_empty()
+            || self.owed_since.is_some_and(old);
         listed || held || owed
+    }
+
+    /// Start or end the owed episode: a seq above the frontier not here -
+    /// missing, released, held, or the unaccepted prev of an accepted one.
+    fn note_owed(&mut self, window: &molt_core::AcceptedWindow, now: u64) {
+        let open = |s: &u64| !self.refused.contains(s);
+        let owed = self.missing.keys().any(open)
+            || !self.released.is_empty()
+            || !self.held.is_empty()
+            || self.ahead.keys().any(|p| open(p) && !window.is_accepted(*p));
+        if owed {
+            self.owed_since.get_or_insert(now);
+        } else {
+            self.owed_since = None;
+        }
     }
 
     /// Whether a missing seq is asked for now. Only inside `(frontier,
@@ -1197,6 +1217,10 @@ impl State {
             }
             self.apply_ready(&m, "filled");
         }
+        let empty = molt_core::AcceptedWindow::default();
+        for (m, h) in self.delivery.inbound.iter_mut() {
+            h.note_owed(self.delivery.accepted.get(m).unwrap_or(&empty), now);
+        }
         let behind = self.behind_peers();
         if behind != self.delivery.behind {
             self.delivery.behind = behind;
@@ -1967,4 +1991,48 @@ mod tests {
         assert!(st.delivery.inbound.get("bob").is_some_and(|h| h.released.is_empty()));
     }
 
+    /// A page lands and the top of the tail arrives by name, naming a fresh
+    /// predecessor: the next page is not listed yet, so no known gap is
+    /// old. Still owed: `behind` must not clear until the frontier is level.
+    #[tokio::test]
+    async fn behind_holds_between_pages_while_the_tail_is_owed() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        land(
+            &mut st,
+            EventEnvelope {
+                seq: 10,
+                ts: T,
+                by: "bob".to_string(),
+                body: WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() },
+                prev_seq: 9,
+            },
+        );
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 5, vec![3, 4, 5]);
+        let bob = vec!["bob".to_string()];
+        for t in 1..=20 {
+            at(&mut st, t);
+            st.cmd_net_delivery_tick().expect("tick");
+        }
+        assert_eq!(st.status().behind, bob, "the page is owed");
+        for s in 3..=5u64 {
+            land(&mut st, chat(s, s - 1, "t"));
+        }
+        land(&mut st, chat(9, 8, "top"));
+        for t in 21..=40 {
+            at(&mut st, t);
+            st.cmd_net_delivery_tick().expect("tick");
+            assert_eq!(st.status().behind, bob, "6..=9 still owed at {t}");
+        }
+        for s in 6..=8u64 {
+            land(&mut st, chat(s, s - 1, "t"));
+        }
+        at(&mut st, 41);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(st.delivery.accepted["bob"].frontier, 10, "level");
+        assert!(st.status().behind.is_empty(), "level, not behind");
+    }
 }
