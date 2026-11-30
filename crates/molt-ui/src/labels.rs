@@ -514,6 +514,16 @@ pub(crate) fn restore_superseded_copy(lang: i32, seat: &str) -> String {
     }
 }
 
+/// `restore-rekey-lost:<seat>`: the restore's re-key lost a contest; the
+/// same link heals it.
+pub(crate) fn restore_rekey_lost_copy(lang: i32, seat: &str) -> String {
+    if lang == 1 {
+        format!("Wiederherstellung von {seat} hängt: denselben Link auf dem Gerät erneut starten")
+    } else {
+        format!("Restore of {seat} stuck: start the same link again on the device")
+    }
+}
+
 /// N3: the chain anchors this seat on another device.
 pub(crate) fn seat_restored_elsewhere(lang: i32) -> &'static str {
     if lang == 1 {

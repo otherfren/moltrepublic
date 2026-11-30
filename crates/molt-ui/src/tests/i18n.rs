@@ -458,6 +458,11 @@ fn an_interrupted_restore_is_told_in_both_languages() {
     assert_eq!(crate::labels::recover_resumed_copy(1, "bo"), "Wiederherstellung von bo fortgesetzt");
     assert_eq!(crate::labels::restore_superseded_copy(0, "bo"), "Restore of bo restarted on a new device");
     assert_eq!(crate::labels::restore_superseded_copy(1, "bo"), "Wiederherstellung von bo auf neuem Gerät neu gestartet");
+    assert_eq!(crate::labels::restore_rekey_lost_copy(0, "bo"), "Restore of bo stuck: start the same link again on the device");
+    assert_eq!(
+        crate::labels::restore_rekey_lost_copy(1, "bo"),
+        "Wiederherstellung von bo hängt: denselben Link auf dem Gerät erneut starten"
+    );
 }
 
 /// The branch reasons and notices the dark build can produce, and the

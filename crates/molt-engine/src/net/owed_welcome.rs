@@ -224,6 +224,7 @@ impl State {
         if lost.is_empty() {
             return;
         }
+        self.note_lost_rekeys(lost);
         self.drop_owed_welcomes(|w| lost.contains(&molt_net::commit_digest(&w.commit)), "own_commit_lost");
     }
 
