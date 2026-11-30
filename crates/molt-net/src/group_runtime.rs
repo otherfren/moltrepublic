@@ -303,6 +303,9 @@ pub struct OutboxReach {
     /// The chain anchors this seat on another device: nothing goes out,
     /// not even a first offer, an ack, a control frame or a gap answer.
     pub muted: bool,
+    /// Peers on a build whose window never reads a hole as accepted
+    /// (v0.1.6 and later): their floors do not bound fresh frames.
+    pub fresh_safe: std::collections::BTreeSet<MemberId>,
 }
 
 /// Resend rounds allowed per hour.
@@ -1733,6 +1736,7 @@ async fn publish_pass<L, S, K>(
     busy: &watch::Sender<bool>,
     wakeup: &mut watch::Receiver<u64>,
     round_from: &mut Option<u64>,
+    reach: &watch::Receiver<OutboxReach>,
     stop: &mut watch::Receiver<bool>,
 ) -> PassOutcome
 where
@@ -1767,7 +1771,17 @@ where
         let (tail, above): (Vec<_>, Vec<_>) = batch.into_iter().partition(|e| e.seq <= offered);
         let reached = !above.is_empty() || tail.last().is_some_and(|e| e.seq >= offered);
         let _ = busy.send_replace(false);
-        let mut fresh = Fresh { log, wakeup, busy, queue: above.into(), through: offered, blocked: false, woken: false, ahead: 0 };
+        let mut fresh = Fresh {
+            log,
+            wakeup,
+            busy,
+            queue: above.into(),
+            through: offered,
+            blocked: false,
+            woken: false,
+            ahead: 0,
+            reach: reach.clone(),
+        };
         let mut through = start;
         match publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, since, tail, &mut through, Some(&mut fresh))
             .await
@@ -1807,11 +1821,35 @@ where
 const FRESH_RUN_MAX: usize = 32;
 
 /// A fresh envelope goes ahead of the walk only this far above the lowest
-/// acked floor: a receiver's frontier is at least its floor, so it never
-/// accepts a seq a window above a hole it still misses (the window reads
-/// everything below `high - ACCEPT_WINDOW_BITS` as accepted, and the ack
-/// sheet tells the sender so), however far it lags the walk.
+/// floor of a peer on an older build: such a receiver's frontier is at
+/// least its floor, so it never accepts a seq a window above a hole it
+/// still misses (its window reads everything below
+/// `high - ACCEPT_WINDOW_BITS` as accepted, and its ack sheet says so).
 pub const FRESH_AHEAD_MAX: u64 = molt_core::ACCEPT_WINDOW_BITS * 5 / 8;
+
+/// Test seam: `true` = no bound at all (every receiver treated as safe).
+static FRESH_AHEAD_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test seam: switch the fresh-frame bound off for every runtime.
+#[doc(hidden)]
+pub fn __set_fresh_ahead_off(off: bool) {
+    FRESH_AHEAD_OFF.store(off, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The highest fresh seq that may go ahead of the walk: the lowest floor
+/// among the peers not known safe, plus [`FRESH_AHEAD_MAX`]. A peer that
+/// never acked counts at 0.
+fn fresh_bound(state: &TransportState, cfg: &GroupNetConfig, safe: &std::collections::BTreeSet<MemberId>) -> u64 {
+    if FRESH_AHEAD_OFF.load(std::sync::atomic::Ordering::SeqCst) {
+        return u64::MAX;
+    }
+    cfg.members
+        .iter()
+        .filter(|m| !safe.contains(*m))
+        .map(|m| state.outbound.get(m).filter(|c| c.ack_seen).map_or(0, |c| c.acked_floor))
+        .min()
+        .map_or(u64::MAX, |f| f.saturating_add(FRESH_AHEAD_MAX))
+}
 
 /// Test seam for [`FRESH_RUN_MAX`] (`usize::MAX` = production; `0` = the
 /// tail-first order before §18).
@@ -1845,6 +1883,8 @@ struct Fresh<'a, L> {
     woken: bool,
     /// Fresh seqs up to here may go ahead (from the floor last read).
     ahead: u64,
+    /// Which peers do not bound fresh frames.
+    reach: watch::Receiver<OutboxReach>,
 }
 
 impl<L: OutboxLog> Fresh<'_, L> {
@@ -1874,9 +1914,10 @@ impl<L: OutboxLog> Fresh<'_, L> {
         }
         let (mut sent, mut saved) = (0usize, self.through);
         let max = fresh_run_max();
-        if self.queue.front().is_some_and(|e| e.seq > self.ahead) {
-            // nobody ever acked: no receiver is known to lag
-            self.ahead = group_floor(&store.load().await, cfg).map_or(u64::MAX, |f| f.saturating_add(FRESH_AHEAD_MAX));
+        let learned = self.reach.has_changed().unwrap_or(false);
+        if learned || self.queue.front().is_some_and(|e| e.seq > self.ahead) {
+            let safe = self.reach.borrow_and_update().fresh_safe.clone();
+            self.ahead = fresh_bound(&store.load().await, cfg, &safe);
         }
         while sent < max {
             if !self.queue.front().is_some_and(|e| e.seq <= self.ahead) {
@@ -2248,7 +2289,7 @@ where
             }
             continue;
         }
-        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut wakeup, &mut round_from, &mut stop).await {
+        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut wakeup, &mut round_from, &reach, &mut stop).await {
             PassOutcome::Stopped => return !mls.evicted(),
             PassOutcome::Held => stall.disarm(),
             PassOutcome::Done => {}
@@ -4474,7 +4515,7 @@ mod tests {
         let (_wake_tx, mut wake) = watch::channel(0u64);
         let mut held = HeldFrame::new();
         let outcome =
-            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &mut stop).await;
+            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
         assert_eq!(cursor(&store).await, 10);
         // what reached the relay, read back as petra
@@ -7235,7 +7276,7 @@ mod tests {
         let (_wake_tx, mut wake) = watch::channel(0u64);
         let mut held = HeldFrame::new();
         let sink = SignalSink::default();
-        let outcome = publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &sink, &mut held, &busy, &mut wake, &mut None, &mut stop).await;
+        let outcome = publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &sink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
         assert!(held.permanent, "the refusal is reported as permanent");
         let cur = store.load().await.group.unwrap_or_default();
@@ -7281,7 +7322,7 @@ mod tests {
             log.push(walter_event(seq));
         }
         wake_tx.send_modify(|w| *w += 1);
-        let outcome = publish_pass(&channel, &mls, &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &mut stop).await;
+        let outcome = publish_pass(&channel, &mls, &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
         let cur = store.load().await.group.unwrap_or_default();
         assert_eq!(cur.log_seq, 1, "the tail holds at the refused re-offer");
@@ -7342,6 +7383,7 @@ mod tests {
             &busy,
             &mut wake,
             round_from,
+            &watch::channel(OutboxReach::default()).1,
             &mut stop,
         )
         .await;
@@ -7505,5 +7547,46 @@ mod tests {
         clock.escalate(now);
         clock.observe_floor(Some(TAIL), now);
         assert_eq!(clock.backoff.secs(), RESEND_AFTER_SECS, "a paid round resets the ladder");
+    }
+
+    fn safe(names: &[&str]) -> OutboxReach {
+        OutboxReach { fresh_safe: names.iter().map(|n| (*n).to_string()).collect(), ..OutboxReach::default() }
+    }
+
+    /// (d) A seat whose build keeps a hole from reading as accepted
+    /// (v0.1.6) does not bound fresh frames, however far behind it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_far_behind_seat_on_a_safe_build_does_not_hold_fresh_frames_back() {
+        const N: u64 = 1_000;
+        __set_outbox_delay("sina", 5);
+        let pair = TailPair::new("sina", N, (N, N)).await;
+        assert!(pair.sender.set_reach(safe(&["petra"])));
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
+        let before = pair.arrivals.seqs().len();
+        let fresh = pair.record();
+        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("sina", 0);
+        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        pair.shutdown().await;
+    }
+
+    /// (d) A build learned mid-walk updates the bound at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_build_learned_mid_walk_lets_fresh_frames_go_first() {
+        const N: u64 = 1_000;
+        __set_outbox_delay("lea", 5);
+        let pair = TailPair::new("lea", N, (N, N)).await;
+        pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
+        let fresh = pair.record();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!pair.arrivals.seqs().contains(&fresh), "an unknown build bounds fresh frames");
+        let before = pair.arrivals.seqs().len();
+        assert!(pair.sender.set_reach(safe(&["petra"])));
+        pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
+        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
+        __set_outbox_delay("lea", 0);
+        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        pair.shutdown().await;
     }
 }

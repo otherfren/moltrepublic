@@ -20,6 +20,19 @@ const HEAD_HASH_HEX: usize = 12;
 /// Longest build string a peer's declaration may name.
 const BUILD_MAX: usize = 32;
 
+/// The first build whose window never reads a hole as accepted
+/// (`delivery_guarantee.md` §20).
+const KEEPS_HOLES_SINCE: (u64, u64, u64) = (0, 1, 6);
+
+/// Whether a declared build keeps a hole from reading as accepted.
+pub(crate) fn keeps_holes(build: &str) -> bool {
+    let mut parts = build.split(['.', '-', '+']).map(|p| p.parse::<u64>().ok());
+    match (parts.next().flatten(), parts.next().flatten(), parts.next().flatten()) {
+        (Some(a), Some(b), Some(c)) => (a, b, c) >= KEEPS_HOLES_SINCE,
+        _ => false,
+    }
+}
+
 /// The seats' own reports, as last heard.
 #[derive(Debug, Default)]
 pub(crate) struct SeatReports {
@@ -51,6 +64,12 @@ impl State {
             && build.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'));
         let build = if safe { build.to_string() } else { String::new() };
         self.seat_reports.builds.insert(from.clone(), build);
+    }
+
+    /// The seats on a build that keeps a hole from reading as accepted:
+    /// their floors do not bound fresh frames (§18).
+    pub(crate) fn fresh_safe_seats(&self) -> std::collections::BTreeSet<MemberId> {
+        self.seat_reports.builds.iter().filter(|(_, b)| keeps_holes(b)).map(|(m, _)| m.clone()).collect()
     }
 
     /// The head a peer's own catch-up request names; only the newest
