@@ -1480,6 +1480,12 @@ pub(crate) struct ChainProjection {
     pub(crate) blob_parts: chain::blob_parts::BlobAssembly,
     /// When the open catch-up request was last sent (presence clock).
     pub(crate) catchup_since: u64,
+    /// Head reports counted so far, per seat the count at its newest, and
+    /// the count when the open catch-up was asked: "since the ask" in
+    /// arrival order, which a seconds clock cannot tell within a second.
+    pub(crate) head_reports: u64,
+    pub(crate) peer_head_n: BTreeMap<MemberId, u64>,
+    pub(crate) catchup_mark: u64,
     /// Gap 28: a catch-up height retired because every heard peer reported
     /// its head below it (0 = none).
     pub(crate) catchup_unheld: u64,

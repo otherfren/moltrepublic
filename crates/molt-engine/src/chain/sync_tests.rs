@@ -2069,8 +2069,8 @@ fn a_heal_retry_clears_the_unheld_mark() {
     assert_eq!(walter.chain.catchup_unheld, 0, "the old mark is gone");
 }
 
-/// Review 2 L4 of gap 28: a report in the same second as the ask may
-/// predate it and does not count.
+/// Review 2 L4 of gap 28: a report that predates the ask does not count,
+/// though it came in the same second; arrival order tells, not the clock.
 #[test]
 fn a_same_second_head_report_does_not_retire_the_catch_up() {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -2083,10 +2083,14 @@ fn a_same_second_head_report_does_not_retire_the_catch_up() {
     for p in ["petra", "dora"] {
         walter.cmd_net_peer_seen(p.to_string(), None).expect("heard");
     }
-    walter.request_catchup(head + 1);
     let level = chain_peer_3("dora", &b).known_heads();
     wire(&mut walter, "petra", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
-    wire(&mut walter, "dora", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    wire(&mut walter, "dora", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
+    walter.request_catchup(head + 1);
     walter.chain_heal_tick();
-    assert_eq!(walter.chain.catchup_from, Some(head + 1), "same-second reports may predate the ask");
+    assert_eq!(walter.chain.catchup_from, Some(head + 1), "reports before the ask do not count");
+    wire(&mut walter, "petra", 21, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
+    wire(&mut walter, "dora", 21, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    walter.chain_heal_tick();
+    assert_eq!(walter.chain.catchup_from, None, "reports after it do, in the same second");
 }

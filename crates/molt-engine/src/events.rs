@@ -1180,6 +1180,9 @@ impl State {
         self.chain.heal_since = 0;
         self.chain.peer_heights.clear();
         self.chain.peer_head_at.clear();
+        self.chain.peer_head_n.clear();
+        self.chain.head_reports = 0;
+        self.chain.catchup_mark = 0;
         self.chain.peer_claim_seq.clear();
         self.chain.applied_at.clear();
         self.chain.feedback_emitted_at = 0;

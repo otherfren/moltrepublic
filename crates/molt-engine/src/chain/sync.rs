@@ -310,6 +310,7 @@ impl State {
     fn open_catchup(&mut self, from: u64, now: u64) {
         self.chain.catchup_from = Some(from);
         self.chain.catchup_since = now;
+        self.chain.catchup_mark = self.chain.head_reports;
         self.chain.catchup_unheld = 0;
     }
 
@@ -331,7 +332,7 @@ impl State {
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
         let heard: Vec<String> = self.roster().into_iter().filter(|m| *m != me && !silent.contains(m)).collect();
         let below = |m: &String| {
-            self.chain.peer_head_at.get(m).is_some_and(|t| *t > self.chain.catchup_since)
+            self.chain.peer_head_n.get(m).is_some_and(|n| *n > self.chain.catchup_mark)
                 && self.chain.peer_heights.get(m).is_some_and(|h| *h < bound)
         };
         !heard.is_empty() && heard.iter().all(below)
@@ -1437,6 +1438,8 @@ impl State {
         if seq.is_some_and(|s| self.newest_seen(from, s)) && matches!(claim, PeerClaim::Head) {
             let now = self.presence_now();
             self.chain.peer_head_at.insert(from.to_string(), now);
+            self.chain.head_reports += 1;
+            self.chain.peer_head_n.insert(from.to_string(), self.chain.head_reports);
         }
         let e = self.chain.peer_heights.entry(from.to_string()).or_insert(0);
         *e = match claim {
@@ -1449,6 +1452,7 @@ impl State {
     pub(crate) fn forget_peer_claim(&mut self, member: &str) {
         self.chain.peer_heights.remove(member);
         self.chain.peer_head_at.remove(member);
+        self.chain.peer_head_n.remove(member);
         self.chain.peer_claim_seq.remove(member);
         self.chain.peer_on_branch.remove(member);
         self.chain.peer_on_branch_floor.remove(member);
