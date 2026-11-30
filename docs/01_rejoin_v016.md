@@ -84,12 +84,15 @@ for one proposal). Merges only on the owner's word.
 **5e residuals** (built: `persistent_chain.md` §7.6). Without
 `height-rank` an open card still holds every cut back (by design: a cut
 losing a same-height tie has dropped the history the heal needs);
-enabling the rank lifts it. Two cuts at one head (seats that disagree on
-who is heard) converge on the lower id, except on a v0.1.5 seat: there
-the head stalls until the next block. A republic whose head moves more
-often than every 5 s + r·60 s never gives rank r its turn. The tick
-waits for every seat's head report (F = head); a seat whose reports
-never arrive keeps it from proposing.
+enabling the rank lifts it. Several cuts at one head converge on the
+lowest id on v0.1.6 seats; a v0.1.5 seat keeps its first, and the head
+stalls until the next block. Under Strict Order Mode the acceptor
+withholds a ballot whose cut id is not the one registered here (as
+before for a duplicate). A republic whose head moves more often than
+every pacing round + r·60 s never gives rank r its turn. The tick waits
+for every seat's head report (F = head); a seat whose reports never
+arrive keeps it from proposing. The quiet-head wait reads the wall
+clock (`head_moved_at`), not the lock's monotonic one.
 
 **5c residual**: a cut stuck for a reason no seat reports (a lost
 signature frame) still shows no line; `state differs` is built.

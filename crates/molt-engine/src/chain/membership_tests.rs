@@ -3697,16 +3697,18 @@ fn an_owed_welcome_ends_when_its_own_commit_loses() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let _guard = rt.enter();
     let b = Builder::new(&["petra", "walter", "dora"], 2);
-    let (mut coord, walter, mls, _tmp, dir) = rekeying_coordinator(&b);
-    let at = walter.snapshot().expect("walter at the epoch");
-    coord.coordinator_rekey("dora", 1);
-    let own = owed_on_disk(&dir).first().expect("owed").commit.clone();
-    let lower = (0..64)
+    // a fresh setup per try: one candidate is lower with 1/2, so 64 tries
+    // fail with 2^-64 (a single own digest could be the lowest of any draw)
+    let (mut coord, mls, _tmp, dir, lower) = (0..64)
         .find_map(|_| {
+            let (mut coord, walter, mls, tmp, dir) = rekeying_coordinator(&b);
+            let at = walter.snapshot().expect("walter at the epoch");
+            coord.coordinator_rekey("dora", 1);
+            let own = owed_on_disk(&dir).first().expect("owed").commit.clone();
             let mut w = molt_net::MlsMember::restore(&at).expect("restore");
             let kp = molt_net::MlsMember::new(b.key("dora"), "dora").expect("d").key_package().expect("kp");
             let (k, _) = w.restore_member("dora", &kp).expect("walter re-keys dora");
-            (molt_net::commit_digest(&k) < molt_net::commit_digest(&own)).then_some(k)
+            (molt_net::commit_digest(&k) < molt_net::commit_digest(&own)).then_some((coord, mls, tmp, dir, k))
         })
         .expect("a lower digest within 64 tries");
     let outcome = mls.lock().expect("mls").decrypt(&lower).expect("the contest");

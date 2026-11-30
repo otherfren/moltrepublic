@@ -506,7 +506,8 @@ gap 5e) has two triggers. No wire or signed-layout change.
 - **On the 1 s delivery tick** (`auto_checkpoint_tick`): the seat at rank
   r of the sealing line (`sealing_line`: the seats heard within 120 s,
   this seat always, by name) once the chain holds 32 + 8·r blocks AND the
-  head stood still for 5 s + r·60 s (`SEAL_PACE_SECS`, `SEALER_GRACE_SECS`).
+  head stood still for the pacing round + r·60 s (`seal_pace_secs`: 5 s
+  over Nostr, none on loopback; `SEALER_GRACE_SECS`).
   Only once every other seat showed this head (F = head, §7.5): a seat
   offline or catching up could not sign, and a cut it missed is not
   offered again at that head. Not while a peer reports a higher head,
@@ -518,13 +519,22 @@ gap 5e) has two triggers. No wire or signed-layout change.
   head+1 only a signature held for head+1 does.
 - **Two cuts at one head.** Their ids differ (seat-strided mint), their
   change is the same (`Checkpoint` carries no id). A v0.1.6 seat moves to
-  the lower id once per head (drops the higher registration, signs the
-  lower; one extra `Approved` at most), so the n signatures meet there.
-  `propose_checkpoint` beside an open identical cut answers its id instead
-  of minting one. A v0.1.5 seat keeps the first id it saw: in a mixed
-  republic a split stalls that head until the next block sweeps both
-  (`CheckpointStale`). Never a fork of state: both ids carry one change,
-  and the sealing line seals one per height.
+  any lower id it sees, at most once per (head, proposer): it drops the
+  higher registration, carries the others' verified signatures over (the
+  signed bytes carry no id) and signs the lower. Honest proposers send one
+  id per head, so every v0.1.6 seat ends on the lowest one. A proposer
+  sending several descending ids moves each seat once; it can split the
+  seats, which it could as well by not signing. `propose_checkpoint`
+  beside an open identical cut answers its id instead of minting one. A
+  v0.1.5 seat keeps the first id it saw: in a mixed republic a split
+  stalls that head until the next block sweeps both (`CheckpointStale`).
+  Never a fork of state: both ids carry one change, and the sealing line
+  seals one per height. Under Strict Order Mode the leader's ballot
+  registers its cut through the same path (`lock_register`); the lock's
+  value is the change digest, so a move does not change what the lock
+  chooses, but the acceptor resolves the ballot's id through the registry
+  and withholds an id that is not (or no longer) registered here, as it
+  did before for a duplicate.
 - **Seats disagree on who is heard.** Rank is local. A seat that hears
   fewer seats below it acts earlier, one that hears more acts later; at
   worst two seats propose at one head (above). Never a wrong cut: each
@@ -547,7 +557,7 @@ gap 5e) has two triggers. No wire or signed-layout change.
   r·60 s of quiet head, so the old seat's cut arrives first. No gate.
 - **Why a seat does not sign** (`status.chain_sync.cut_wait`): `base
   loading`, `offline`, `state differs` (the seat recomputed another hash
-  and said so, once per cut id and at most n times per head), `unknown`.
+  and said so, once per proposer and head), `unknown`.
   An older proposer reads `state differs` as `unknown`.
 
 ## 8. Threshold and recovery fall out of the chain

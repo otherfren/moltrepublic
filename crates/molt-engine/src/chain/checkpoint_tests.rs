@@ -1621,25 +1621,125 @@ fn no_tick_cut_while_a_seat_is_not_at_this_head() {
     assert!(pending_cut(&petra).is_some(), "walter reported it");
 }
 
-/// 5e: two seats proposed the same cut at one head; every seat settles on
-/// the lower id, once per head.
+/// A 3-of-3 cut seat `me` at a short chain, and the honest cut hash.
+fn cut_seat(me: &str) -> (Builder, crate::State, u64, String) {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "walter"]);
+    let st = genesis_seat(me, &b, b.blocks.clone());
+    let head = st.chain.head.as_ref().expect("head").height;
+    let hash = checkpoint_state_hash(&st.own_checkpoint_state(head, false).expect("own projection"));
+    (b, st, head, hash)
+}
+
+/// The cut id `s` has registered, if any.
+fn cut_id(s: &crate::State) -> Option<u64> {
+    s.chain.proposal_changes.iter().find(|(_, c)| matches!(c, ChainChange::Checkpoint { .. })).map(|(id, _)| *id)
+}
+
+/// 5e: three proposers at one head; every arrival order ends on the
+/// lowest id, signed.
 #[test]
-fn two_cuts_at_one_head_settle_on_the_lower_id() {
+fn three_cuts_at_one_head_converge_on_the_lowest_id() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let _guard = rt.enter();
+    let orders: [[(&str, u64); 3]; 2] = [
+        [("dora", 60), ("walter", 41), ("petra", 30)],
+        [("petra", 30), ("dora", 60), ("walter", 41)],
+    ];
+    for order in orders {
+        let (_, mut walter, head, hash) = cut_seat("walter");
+        for (from, id) in order {
+            walter.receive_checkpoint_proposal_from(from, id, head, &hash, false);
+        }
+        assert_eq!(cut_id(&walter), Some(30), "{order:?}");
+        assert!(walter.own_signature_stands(30), "{order:?}");
+    }
+}
+
+/// 5e: the signatures collected for the higher id count for the lower one
+/// (the signed bytes carry no id).
+#[test]
+fn a_switch_keeps_the_collected_signatures() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (b, mut walter, head, hash) = cut_seat("walter");
+    let change = ChainChange::Checkpoint { upto: head, state_hash: hash.clone() };
+    let sign = |seat: &str, st: &crate::State| identity_sign(b.key(seat), &st.signing_bytes_at(head + 1, &change));
+    walter.receive_checkpoint_proposal_from("dora", 60, head, &hash, false);
+    let petra = sign("petra", &walter);
+    walter.receive_approval(60, "petra", head + 1, &petra);
+    walter.receive_checkpoint_proposal_from("petra", 41, head, &hash, false);
+    let moved = walter.chain.pending_sigs.get(&41).map(|p| p.verified.clone()).unwrap_or_default();
+    assert!(moved.contains("petra") && moved.contains("walter"), "{moved:?}");
+    let dora = sign("dora", &walter);
+    walter.receive_approval(41, "dora", head + 1, &dora);
+    assert_eq!(walter.chain.head.as_ref().expect("head").height, head + 1, "the cut sealed at n");
+}
+
+/// 5e: one proposer minting descending ids moves a seat once.
+#[test]
+fn one_proposer_moves_a_seat_once() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (_, mut walter, head, hash) = cut_seat("walter");
+    walter.receive_checkpoint_proposal_from("petra", 60, head, &hash, false);
+    let before = walter.next_seq;
+    for id in [50, 41, 30, 20] {
+        walter.receive_checkpoint_proposal_from("dora", id, head, &hash, false);
+    }
+    assert_eq!(cut_id(&walter), Some(50), "dora moved walter once");
+    assert_eq!(walter.next_seq, before + 1, "one extra signature");
+    walter.receive_checkpoint_proposal_from("petra", 70, head, &hash, false);
+    assert_eq!(cut_id(&walter), Some(50), "a higher id is ignored");
+}
+
+/// 5c: bogus cuts from one seat do not use up the refusal an honest
+/// proposer's mismatch gets.
+#[test]
+fn a_differing_state_is_told_once_per_proposer() {
     let b = grown_chain(3);
     let mut walter = chain_signer("walter", &b, b.blocks.clone());
     let head = walter.chain.head.as_ref().expect("head").height;
-    let hash = checkpoint_state_hash(&walter.own_checkpoint_state(head, false).expect("own projection"));
-    walter.receive_checkpoint_proposal(60, head, &hash, false);
-    assert!(walter.own_signature_stands(60));
-    walter.receive_checkpoint_proposal(41, head, &hash, false);
-    assert!(walter.own_signature_stands(41), "the lower id is signed");
-    assert!(!walter.chain.proposal_changes.contains_key(&60), "the higher one is dropped");
-    walter.receive_checkpoint_proposal(30, head, &hash, false);
-    assert!(!walter.chain.proposal_changes.contains_key(&30), "one switch per head");
-    walter.receive_checkpoint_proposal(70, head, &hash, false);
-    assert!(!walter.chain.proposal_changes.contains_key(&70), "a higher id is ignored");
+    let wrong = molt_storage::content_hash(b"another state");
+    let before = walter.next_seq;
+    for id in 41..46 {
+        walter.receive_checkpoint_proposal_from("petra", id, head, &wrong, false);
+    }
+    assert_eq!(walter.next_seq, before + 1, "one refusal for petra");
+    walter.receive_checkpoint_proposal_from("dora", 50, head, &wrong, false);
+    assert_eq!(walter.next_seq, before + 2, "dora is told too");
+}
+
+/// A seat ready to propose by tick: 32 blocks, quiet, every seat level.
+fn tick_ready() -> crate::State {
+    let b = grown_chain(AUTO_CHECKPOINT_MIN_LEN);
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    quiet_for(&mut petra, 1_800_000_000, 3600);
+    petra
+}
+
+/// 5e: the tick's gates, each against a seat that would propose.
+#[test]
+fn the_tick_holds_for_a_stopped_seat_a_peer_ahead_and_a_tried_head() {
+    let mut ready = tick_ready();
+    ready.auto_checkpoint_tick();
+    assert!(pending_cut(&ready).is_some(), "the control proposes");
+
+    let mut stopped = tick_ready();
+    stopped.delivery.evicted = true;
+    stopped.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&stopped), None, "an evicted seat");
+
+    let mut behind = tick_ready();
+    let head = behind.chain.head.as_ref().expect("head").height;
+    behind.chain.peer_heights.insert("walter".to_string(), head + 3);
+    behind.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&behind), None, "a peer reports a higher head");
+
+    let mut tried = tick_ready();
+    tried.chain.cut_tried_at = Some(head);
+    tried.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&tried), None, "this head was tried");
 }
 
 /// 5e: a manual cut beside an open identical one joins it.
@@ -1669,7 +1769,7 @@ fn the_lowest_seat_silent_another_proposes_the_cut() {
     let mut b = grown_chain(AUTO_CHECKPOINT_MIN_LEN + CUT_RANK_STEP - 1);
     let mut walter = chain_signer("walter", &b, b.blocks.clone());
     super::membership_tests::heard(&mut walter, "petra", now, now);
-    let turn = super::governance::SEAL_PACE_SECS + walter.lock_grace();
+    let turn = walter.seal_pace_secs() + walter.lock_grace();
     quiet_for(&mut walter, now, 10 * turn);
     walter.auto_checkpoint_tick();
     assert_eq!(pending_cut(&walter), None, "rank 1 waits one step longer than the lowest seat");

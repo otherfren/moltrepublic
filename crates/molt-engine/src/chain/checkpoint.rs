@@ -69,15 +69,13 @@ impl State {
     /// lower seat's cut arrives first. A cut is n-of-n: one at a stale head
     /// cannot seal, and two at one head carry the same change.
     pub(crate) fn auto_checkpoint_tick(&mut self) {
-        let Some(head) = self.chain.head.as_ref() else {
+        let Some(height) = self.chain.head.as_ref().map(|h| h.height) else {
             return;
         };
-        let height = head.height;
-        if !self.is_chain_governed()
-            || self.seat_stopped()
-            || self.chain.cut_tried_at == Some(height)
-            || self.furthest_peer_ahead().is_some()
-        {
+        if self.chain.blocks.len() < AUTO_CHECKPOINT_MIN_LEN || self.chain.cut_tried_at == Some(height) {
+            return;
+        }
+        if !self.is_chain_governed() || self.seat_stopped() || self.furthest_peer_ahead().is_some() {
             return;
         }
         // a seat not shown at this head could not sign it
@@ -86,7 +84,8 @@ impl State {
         }
         let me = self.member();
         let rank = self.sealing_line(height + 1).iter().position(|m| *m == me).unwrap_or(0);
-        let turn = super::governance::SEAL_PACE_SECS
+        let turn = self
+            .seal_pace_secs()
             .saturating_add(u64::try_from(rank).unwrap_or(u64::MAX).saturating_mul(self.lock_grace()));
         if self.presence_now().saturating_sub(self.chain.head_moved_at) < turn {
             return;
@@ -268,7 +267,7 @@ impl State {
         };
         if ours != state_hash {
             tracing::warn!(%id, "refusing to co-sign a checkpoint that does not match our own projection");
-            self.tell_the_proposer_it_differs(id, upto);
+            self.tell_the_proposer_it_differs(from, id, upto);
             return;
         }
         // NO id-collision signing (review finding): the peer chose the id,
@@ -286,19 +285,30 @@ impl State {
         // L3: ONE cut per head — the identical (upto, state_hash) under a
         // second id would mint one registry entry + one signed Approved
         // per frame (1:1 outbound amplification); the first id IS the cut
+        let mut moved = None;
         if let Some(other) = self.chain.proposal_changes.iter().find(|(o, c)| **o != id && **c == this).map(|(o, _)| *o) {
-            // 5e: two proposers at one head - every seat settles on the
-            // lower id, once per head (bounds the extra Approved)
-            if id > other || self.chain.cut_switched_at == Some(upto) {
+            // 5e: several proposers at one head - every seat settles on the
+            // lowest id, moved once per (head, proposer)
+            self.chain.cut_switched.retain(|(u, _)| *u == upto);
+            if id > other || !self.chain.cut_switched.insert((upto, from.to_string())) {
                 tracing::debug!(%id, upto, "ignoring a duplicate checkpoint cut under a fresh id");
                 return;
             }
-            self.chain.cut_switched_at = Some(upto);
             self.chain.proposal_changes.remove(&other);
-            self.chain.pending_sigs.remove(&other);
             self.chain.own_approvals.remove(&other);
+            moved = self.chain.pending_sigs.remove(&other);
         }
         self.chain.proposal_changes.insert(id, this);
+        // the signed bytes carry no id: the others' verified signatures hold
+        if let Some(p) = moved {
+            let me = self.member();
+            for a in p.sigs.iter().filter(|a| a.member != me && p.verified.contains(&a.member)) {
+                self.collect_sig(id, p.height, &a.member, &a.sig, true);
+                if let Some(q) = self.chain.pending_sigs.get_mut(&id) {
+                    q.verified.insert(a.member.clone());
+                }
+            }
+        }
         // replay guard: one signature per member per cut
         if self.own_signature_stands(id) {
             return;
@@ -336,12 +346,11 @@ impl State {
         self.send_cut_refusal(id, upto, reason);
     }
 
-    /// 5c: once per cut id at this head, and at most one per seat there,
-    /// so fresh ids cannot turn a mismatch into a frame stream.
-    fn tell_the_proposer_it_differs(&mut self, id: u64, upto: u64) {
+    /// 5c: once per proposer at this head, so fresh ids cannot turn a
+    /// mismatch into a frame stream.
+    fn tell_the_proposer_it_differs(&mut self, from: &str, id: u64, upto: u64) {
         self.chain.cut_differs_sent.retain(|(u, _)| *u == upto);
-        let full = self.chain.cut_differs_sent.len() >= self.roster().len();
-        if full || !self.chain.cut_differs_sent.insert((upto, id)) {
+        if !self.chain.cut_differs_sent.insert((upto, from.to_string())) {
             return;
         }
         self.send_cut_refusal(id, upto, CUT_STATE_DIFFERS);
