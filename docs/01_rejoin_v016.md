@@ -92,13 +92,28 @@ Residuals, on the displaced shape (case 4):
   exactly the block's anchor proves it; (b) a device does not flag a
   restore sealed above its own whose seat it hears at its own epoch;
   (c) wait for the KeyPackage binding (a layout bump).
-- **Two re-keys at one epoch.** Seen once: both coordinators re-keyed
-  inside one relay round; the digest rewound one, whose device had its
-  Welcome already (`own_commit_lost`) and stayed on the dead epoch (the
-  C.1 residual "a lost restore re-key is never re-issued"). The keystone
-  orders the re-keys to stay deterministic. Expected to heal once C.7
-  lands: a new run on the same link re-keys the device; to be pinned
-  after that merge.
+- **Two re-keys at one epoch** (case 5, both re-keys held to one epoch:
+  `a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link`).
+  The digest rewinds one re-key after its device joined; that device sits
+  on a dead epoch. Heals by the same link: the losing coordinator keeps
+  the take-over marker (the device never speaks past the re-key's
+  epoch), drops the dead Welcome for good (it was owed again before) and
+  says `restore-rekey-lost:<seat>` (log `rekey=lost`). The operator
+  restarts the restore on the device with the same link: take-over
+  (`restore-superseded:<seat>`), no new block, the seat levels and
+  governs. Meanwhile the survivors show the seat `restore_unfinished`
+  (its old leaf is still in the group). Open:
+  - The device says nothing (R3): `recovered:`, health ok, `mls_behind`
+    false, its head one block short; it reads nothing and nothing reads
+    it. Options: (a) a device-side rule: since the join no group frame
+    opened while live ones arrive, for one resend round; (b) the
+    coordinator tells the run over its gift-wrap channel (a field in
+    `RecoverProgress`: a wire change).
+  - GUI copy for `restore-rekey-lost:` (molt-ui); MCP shows the notice.
+  - Peers count the dead-epoch frames as unreadable (`new messages
+    unreadable` stays until a restart).
+  - The healed device keeps the other restored seat `restore_unfinished`
+    (the first residual: it joined after that re-key).
 
 ## Reopen and catch-up
 
@@ -183,8 +198,12 @@ binding) is dropped by owner decision; what stage 1 leaves open:
 - Two own re-keys before any relay OK, then a kill (R10); a coordinator
   behind its own commit with nothing of the epoch reachable (R11).
 - `mls_behind` misses a quiet seat.
-- A lost restore re-key is never re-issued (the supervisor log says
-  "re-issue at the new epoch"; nothing does).
+- A lost restore re-key is not re-issued by itself: the coordinator says
+  `restore-rekey-lost:<seat>` and the same link heals it (gap 17, case
+  5). A re-issue needs a fresh KeyPackage: a joined device used the first
+  (openmls deletes a non-last-resort KeyPackage at the join, and
+  `join_from_welcome` refuses a second group), and the coordinator cannot
+  tell a joined device from one the Welcome never reached.
 - The leaf HPKE key is not anchored by the `Restored` block.
 
 **KeyPackage binding (C.10 residual).** A later restore's re-key that

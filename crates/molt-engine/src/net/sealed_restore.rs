@@ -15,6 +15,8 @@ use crate::{SessionScope, State};
 pub(crate) const RECOVER_RESUMED: &str = "recover-resumed:";
 /// Notice prefix: a newer run on the same link replaced a dead one.
 pub(crate) const RESTORE_SUPERSEDED: &str = "restore-superseded:";
+/// Notice prefix: the seat's re-key lost a contest; its link heals it.
+pub(crate) const RESTORE_REKEY_LOST: &str = "restore-rekey-lost:";
 /// Least time between two sealed reports to one run.
 const REPORT_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -220,6 +222,27 @@ impl State {
             },
         );
         self.snapshot_to_disk();
+    }
+
+    /// This node's re-key of a take-over marker lost a contest: its device,
+    /// if it joined, sits on a dead epoch. The Welcome is never owed again;
+    /// the marker stays, so the same link takes the restore over.
+    pub(crate) fn note_lost_rekeys(&mut self, lost: &[[u8; 32]]) {
+        let mut stranded = Vec::new();
+        for (m, r) in &mut self.recovery.relinkable {
+            if r.welcome.as_ref().is_some_and(|w| lost.contains(&molt_net::commit_digest(&w.commit))) {
+                r.welcome = None;
+                stranded.push(m.clone());
+            }
+        }
+        for member in &stranded {
+            tracing::warn!(%member, "rekey=lost");
+            self.session.notice = format!("{RESTORE_REKEY_LOST}{member}");
+        }
+        if !stranded.is_empty() {
+            self.snapshot_to_disk();
+            self.emit_session(SessionScope::Full);
+        }
     }
 
     /// A frame of `member` opened here: past the re-key's epoch its device

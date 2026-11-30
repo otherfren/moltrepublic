@@ -294,6 +294,13 @@ reachable: the old leaf leaves within seconds of the seal.
   mints no re-key-ahead token, so the seat's next restore is still owed
   its own re-key. (A seat heard since keeps the old rule: its re-key may
   be a later restore's, arriving before its block.)
+- *A re-key that lost a contest (gap 17).* Two coordinators re-keying at
+  one epoch: the digest rule rolls one back, possibly after its device
+  joined, which then sits on a dead epoch. That coordinator logs
+  `rekey=lost member=`, raises `restore-rekey-lost:<seat>`, keeps the
+  take-over marker and drops the re-key's Welcome, so it is never owed
+  again (a restart included). The same link heals it as above. Not
+  re-issued by itself: a joined device used its KeyPackage.
 - *Never a silent wait.* A repeated request or Ready of the run a
   sealed restore holds or re-keyed for is answered with the sealed
   report, and a re-keyed run whose Welcome a relay took but lost gets it
