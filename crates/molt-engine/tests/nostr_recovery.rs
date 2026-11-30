@@ -3133,9 +3133,11 @@ async fn a_held_rekey_resumes_after_a_coordinator_restart() {
     wait_for_secs(&a, "the held re-key", 30, |s| s.notice == "recover-interrupted:petra").await;
 
     let id = read_session(&a).await.workspaces[0].id.clone();
+    // reopened with no dialable relay: the group starts once consent comes
     a.execute(Command::CloseWorkspace).await.expect("close");
-    a.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
     a.execute(Command::OpenWorkspace { id }).await.expect("reopen");
+    wait_for_secs(&a, "the held re-key shown after the reopen", 30, |s| s.notice == "recover-interrupted:petra").await;
+    a.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
     // the repeated Ready of the kept run is answered, never silent (the
     // reopened inbox reads only what arrives after it subscribed)
     let mut answered = false;

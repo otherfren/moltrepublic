@@ -1185,6 +1185,7 @@ impl State {
         self.recovery.held_rekeys.clear();
         self.recovery.sealed_reports.clear();
         self.recovery.printed.clear();
+        self.recovery.rekey_waits.clear();
         self.recovery.spoke_since_proof.clear();
         self.recovery.run_started.clear();
         self.recovery.withdrawn.clear();

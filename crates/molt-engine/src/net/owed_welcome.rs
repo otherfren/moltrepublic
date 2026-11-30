@@ -274,6 +274,7 @@ impl State {
     pub(crate) fn load_owed_welcomes(&mut self, owed: Vec<PendingRekeyWelcome>) {
         self.recovery.rekey_welcomes = owed;
         self.recovery.owed_wait_since = (!self.recovery.rekey_welcomes.is_empty()).then(|| self.presence_now());
+        self.settle_kept_by_owed();
     }
 
     /// On the beat: judge the records, then either release a reopen's or

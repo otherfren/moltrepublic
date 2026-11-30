@@ -273,8 +273,9 @@ reachable: the old leaf leaves within seconds of the seal.
   a re-admission in flight, so a new link is not refused.
 - *The same link heals a dead device (C.7 C).* Until the device speaks
   in the group at an epoch past the re-key's (a frame of the seat opened
-  there; epoch, not time, so a relay cannot stretch it), the link stays
-  valid. A newer run on it (same anchor, since the anchor derives from
+  there), the link stays valid. A relay cannot fake the end of that
+  window, but it can stretch it by withholding the device's frames from
+  the coordinator. A newer run on it (same anchor, since the anchor derives from
   phrase + ticket; a later `started`; a valid seat proof; a KeyPackage
   whose credential is the seat and whose key the chain anchors; the gate
   capabilities; no newer link's run in flight) gets the anchor and, at

@@ -135,16 +135,17 @@ impl State {
         }
         let held_since = p.held_since;
         if self.transport_kind == Some(molt_core::TransportKind::Nostr) && !self.group_reachable() {
-            tracing::debug!(%member, group = self.group_net.is_some(), relays = self.dialable_group_relays().len(), "rekey_wait");
+            self.note_rekey_wait(member, "group_unreachable");
             if let Some(p) = self.recovery.pending.remove(member) {
                 self.restore_interrupted(member, p, height);
             }
             return;
         }
         if held_since.is_some_and(|since| !self.level_with_peers_since(member, since)) {
-            tracing::debug!(%member, "for" = "level", "rekey_wait");
+            self.note_rekey_wait(member, "not_level");
             return;
         }
+        self.recovery.rekey_waits.remove(member);
         let held = self.recovery.held_rekeys.contains(member);
         self.coordinator_rekey(member, height);
         if !self.recovery.pending.contains_key(member) && self.recovery.held_rekeys.remove(member) && held {
@@ -153,6 +154,18 @@ impl State {
             self.session.notice = format!("{RECOVER_RESUMED}{member}");
             self.snapshot_to_disk();
             self.emit_session(SessionScope::Full);
+        }
+    }
+
+    /// A held re-key's wait, logged once per change of reason.
+    fn note_rekey_wait(&mut self, member: &str, why: &'static str) {
+        if self.recovery.rekey_waits.insert(member.to_string(), why) != Some(why) {
+            tracing::info!(%member, reason = why, "rekey_wait");
+            // a reopen's held re-key says so again (the open cleared the notice)
+            if self.recovery.held_rekeys.contains(member) {
+                self.session.notice = format!("{}{member}", super::recovery::RECOVER_INTERRUPTED);
+                self.emit_session(SessionScope::Full);
+            }
         }
     }
 
@@ -173,8 +186,8 @@ impl State {
             tracing::warn!(%member, height, reason = "group_unreachable", "rekey=held");
             self.session.notice = format!("{}{member}", super::recovery::RECOVER_INTERRUPTED);
             self.emit_session(SessionScope::Full);
+            self.snapshot_to_disk();
         }
-        self.snapshot_to_disk();
     }
 
     /// On every reachability change and beat: kept re-keys move on.
@@ -491,7 +504,51 @@ impl State {
                 );
                 self.recovery.held_rekeys.insert(d.member.clone());
                 self.recovery.printed.insert(d.member.clone());
+                self.session.notice = format!("{}{}", super::recovery::RECOVER_INTERRUPTED, d.member);
             }
+        }
+        self.settle_kept_by_owed();
+    }
+
+    /// A kill between the re-key's own write (its owed Welcome) and the
+    /// snapshot that drops the kept request: that re-key ran, so the kept
+    /// request becomes the take-over marker instead of re-keying again.
+    pub(crate) fn settle_kept_by_owed(&mut self) {
+        let ran: Vec<(String, molt_core::PendingRekeyWelcome)> = self
+            .recovery
+            .pending
+            .iter()
+            .filter_map(|(m, p)| {
+                let h = p.sealed?;
+                let w = self
+                    .recovery
+                    .rekey_welcomes
+                    .iter()
+                    .find(|w| w.member == *m && w.height == h && w.to == card_anchor(&p.card))?;
+                Some((m.clone(), w.clone()))
+            })
+            .collect();
+        for (member, w) in ran {
+            let ticket = self.recovery.pending.get(&member).map(|p| self.print_of(&member, &p.ticket));
+            let Some((ticket, p)) = ticket.zip(self.recovery.pending.remove(&member)) else {
+                continue;
+            };
+            self.recovery.held_rekeys.remove(&member);
+            self.recovery.printed.remove(&member);
+            self.recovery.interrupted.remove(&member);
+            tracing::info!(%member, "rekey=already_ran");
+            self.recovery.relinkable.insert(
+                member,
+                Relinkable {
+                    ticket,
+                    card: p.card,
+                    height: w.height,
+                    attempt: molt_net::invite::recover_attempt_id(&p.key_package),
+                    started: p.started,
+                    epoch: molt_net::mls::wire_epoch(&w.commit),
+                    welcome: Some(w),
+                },
+            );
         }
     }
 }

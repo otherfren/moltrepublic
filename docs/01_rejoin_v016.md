@@ -34,19 +34,26 @@ hardening. After: the owner's OD1-OD6.
   epoch. Until then a holder of the phrase and the link can take the
   seat over from a device that joined but has not spoken yet (it holds
   the phrase anyway).
-- A survivor that missed the first re-key of the seat (no proof for the
-  working anchor) still books a take-over re-key as ahead of a block.
-  The reverse: a later restore whose re-key beats its block at a
-  survivor that never saw its card, while the previous device never
-  spoke there (or before a restart: "heard since" is memory only),
-  leaves that survivor showing `restore_unfinished` until the seat's
-  next re-key.
+- A take-over re-key carries no mark a survivor can read (the commit
+  ships raw on 445, the event's other fields never leave the node), so
+  survivors tell it apart by a guess: no token when the seat's working
+  anchor is proven here and the seat was not heard since. Two cells
+  HIDE a strand: (i) the survivor merged the first re-key ahead of its
+  block (gap 23 path, no proof), or (ii) it heard the slow first device
+  while a relay withheld that device's frames from the coordinator, so
+  the coordinator allowed the take-over. In both a take-over mints a
+  `rekey_ahead` token; the seat's next restore block consumes it, sets no
+  `restore_unfinished`, and if that restore's re-key never merges, the
+  survivor shows nothing. The other way round: a later restore whose
+  re-key beats its block, at a survivor that never saw its card while
+  the previous device never spoke there (or before a restart: "heard
+  since" is memory only), shows `restore_unfinished` until the seat's
+  next re-key. Exact attribution needs the mark inside the commit (MLS
+  authenticated data) or a new frame: a wire decision.
+- A relay can stretch the take-over window by withholding the device's
+  frames from the coordinator; it cannot fake its end.
 - A v0.1.6 rejoiner against a v0.1.5 coordinator: unchanged (the same
   link refused after a dead run; its repeated request dropped there).
-- Seen while testing, not fixed: a workspace opened while none of its
-  relays is dialable starts no group runtime, and giving the consent
-  afterwards does not start it (`rebuild_group_net` finds no group to
-  rebuild); a held re-key there waits until the next open.
 
 **Gap 17: two seats restoring at once.** No design, no test (field: level
 in 34 s with one coordinator, 102 s with two, a 60 s fallback-sealer

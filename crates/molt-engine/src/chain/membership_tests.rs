@@ -3539,11 +3539,17 @@ fn a_kept_request_survives_a_restart_and_resumes_once_level() {
     assert!(!runs[0].key_package.is_empty());
     coord.recovery.pending.clear();
     coord.recovery.held_rekeys.clear();
+    coord.session.notice.clear();
     coord.load_sealed_runs(&runs, &coord.roster());
+    assert_eq!(coord.session.notice, "recover-interrupted:dora", "the reloaded wait shows");
     coord.clearnet_session = true;
+    // 2-of-3, the other survivor offline: it waits, visibly
     coord.chain.peer_on_branch.clear();
-    coord.resume_sealed_restores();
+    for _ in 0..3 {
+        coord.resume_sealed_restores();
+    }
     assert_eq!(mls.lock().expect("mls").epoch(), 1, "not before a peer reported since the reopen");
+    assert_eq!(coord.recovery.rekey_waits.get("dora"), Some(&"not_level"));
     walter_reports(&mut coord, 0);
     coord.resume_sealed_restores();
     assert_eq!(mls.lock().expect("mls").epoch(), 2, "resumed");
@@ -3551,6 +3557,37 @@ fn a_kept_request_survives_a_restart_and_resumes_once_level() {
     assert!(runs.len() == 1 && runs[0].key_package.is_empty() && runs[0].epoch == Some(1), "now open to a newer run: {runs:?}");
     // the same link's newer run still matches after the restart
     assert!(coord.relink_target("dora", &"11".repeat(16), &coord.working_nostr_pk("dora")).is_some());
+}
+
+/// **Review 2:** killed between the re-key's own write (the owed Welcome
+/// on disk) and the snapshot that drops the kept request: the reopen does
+/// not re-key the same KeyPackage again (that would remove the leaf its
+/// device joins with the re-sent Welcome); the kept request becomes the
+/// take-over marker.
+#[test]
+fn a_kept_request_whose_rekey_already_ran_is_not_rekeyed_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    let kept = coord.dump().sealed_runs;
+    coord.clearnet_session = true;
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 2, "re-keyed");
+    let owed = coord.recovery.rekey_welcomes.clone();
+    assert_eq!(owed.len(), 1);
+    // the two stores as the kill left them: the old snapshot, the new owed list
+    coord.recovery.pending.clear();
+    coord.recovery.relinkable.clear();
+    coord.recovery.rekey_welcomes.clear();
+    coord.load_sealed_runs(&kept, &coord.roster());
+    coord.load_owed_welcomes(owed);
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 2, "no second re-key");
+    assert!(!coord.recovery.pending.contains_key("dora"));
+    assert!(coord.recovery.relinkable.get("dora").is_some_and(|r| r.epoch == Some(1)), "the take-over marker");
 }
 
 /// **C.2:** the kept request ends only when its run withdraws (the
@@ -3611,17 +3648,27 @@ fn a_held_rekey_whose_seat_was_restored_again_meanwhile_is_dropped() {
     assert!(coord.recovery.rekeyed.is_empty(), "no re-keyed run recorded");
 }
 
-/// **Review 5:** the held block was displaced (a fork took its height and
-/// the seat is back on its earlier anchor): no leaf for an unanchored key,
-/// no Welcome to the reverted anchor.
+/// Resume a held re-key with everything else level; `true` = it was
+/// dropped without a re-key, a Welcome or a record.
+fn resumed_without_a_rekey(coord: &mut crate::State, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) -> bool {
+    coord.clearnet_session = true;
+    walter_reports(coord, 0);
+    coord.resume_sealed_restores();
+    mls.lock().expect("mls").epoch() == 1
+        && coord.recovery.rekey_welcomes.is_empty()
+        && !coord.recovery.pending.contains_key("dora")
+        && coord.recovery.rekeyed.is_empty()
+}
+
+/// **Review 5, guard 1:** the block at the held height no longer carries
+/// the card (a fork took the height): no re-key, even though the seat's
+/// working anchor still reads as the card's.
 #[test]
 fn a_held_rekey_whose_block_was_displaced_is_dropped() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let _guard = rt.enter();
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
-    // what a displacing reorg leaves: another block at 1, the earlier anchor
-    let earlier = coord.anchor_before("dora", 1);
     let other = b.seal(1, ChainChange::Membership {
         op: MembershipOp::Restored,
         member: "walter".to_string(),
@@ -3632,13 +3679,21 @@ fn a_held_rekey_whose_block_was_displaced_is_dropped() {
     }, &["petra", "walter"]);
     coord.chain.blocks.retain(|x| x.height != 1);
     coord.chain.blocks.push(other);
+    assert!(resumed_without_a_rekey(&mut coord, &mls));
+}
+
+/// **Review 5, guard 2:** the seat's working anchor is no longer the
+/// card's (back on its earlier one): no leaf for an unanchored key, no
+/// Welcome to the reverted anchor, even though the block still stands.
+#[test]
+fn a_held_rekey_whose_seat_anchor_moved_is_dropped() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    let earlier = coord.anchor_before("dora", 1);
     coord.chain.anchors.insert("dora".to_string(), earlier);
-    coord.clearnet_session = true;
-    walter_reports(&mut coord, 0);
-    coord.resume_sealed_restores();
-    assert_eq!(mls.lock().expect("mls").epoch(), 1, "no re-key");
-    assert!(coord.recovery.rekey_welcomes.is_empty(), "no Welcome");
-    assert!(!coord.recovery.pending.contains_key("dora"));
+    assert!(resumed_without_a_rekey(&mut coord, &mls));
 }
 
 /// **Review 4:** a take-over re-key carries no block; survivors must not

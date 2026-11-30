@@ -1618,6 +1618,8 @@ pub(crate) struct RecoveryState {
     /// Seats heard since their newest re-key proof here: a later blockless
     /// re-key of theirs is no take-over (memory only; unknown = not heard).
     pub(crate) spoke_since_proof: std::collections::BTreeSet<String>,
+    /// Why each held re-key last waited (logged once per change).
+    pub(crate) rekey_waits: HashMap<String, &'static str>,
     /// Seats whose kept request came from disk: its ticket is a fingerprint.
     pub(crate) printed: std::collections::BTreeSet<String>,
     /// When a sealed report last went to a seat's waiting run.
@@ -2302,6 +2304,7 @@ impl State {
                 held_rekeys: std::collections::BTreeSet::new(),
                 sealed_reports: HashMap::new(),
                 printed: std::collections::BTreeSet::new(),
+                rekey_waits: HashMap::new(),
                 spoke_since_proof: std::collections::BTreeSet::new(),
                 run_started: std::collections::VecDeque::new(),
                 links: std::collections::VecDeque::new(),
