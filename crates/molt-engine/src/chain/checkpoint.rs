@@ -12,6 +12,8 @@ use super::*;
 
 /// Why a seat cannot sign a cut yet.
 pub(crate) const CUT_BASE_LOADING: &str = "base loading";
+/// A seat computes another state at the cut (5c).
+pub(crate) const CUT_STATE_DIFFERS: &str = "state differs";
 
 /// WP4b automation: the chain length (blocks held locally, anchor
 /// included) at which the lowest-named member auto-proposes the next
@@ -20,6 +22,10 @@ pub(crate) const CUT_BASE_LOADING: &str = "base loading";
 /// chain shrinks back to the anchor + suffix. A constant, not a setting:
 /// compaction is hygiene, not policy (`docs_archive/chain/log_compaction.md`).
 pub(crate) const AUTO_CHECKPOINT_MIN_LEN: usize = 32;
+
+/// 5e: rank r in the sealing line proposes once the chain holds
+/// `AUTO_CHECKPOINT_MIN_LEN + r * CUT_RANK_STEP` blocks.
+pub(crate) const CUT_RANK_STEP: usize = 8;
 
 impl State {
     /// WP4b automation (product decision 2026-07-18): the compaction cut
@@ -42,50 +48,86 @@ impl State {
     ///   already clears `catchup_from`),
     /// - never while a vote is open (an interfering seal would stale
     ///   the cut; the commit resolving the last open vote re-fires
-    ///   this check),
+    ///   this check); under the rank only a card signed at head+1 counts,
     /// - a staled cut needs no timer or backoff: the very block that
     ///   staled it lands here again and re-proposes at the new head, so
     ///   there is at most one auto-propose per committed block.
+    ///
+    /// A seat that does not seal, or the lowest seat staying silent, is
+    /// covered by [`Self::auto_checkpoint_tick`] (5e).
     pub(super) fn maybe_auto_checkpoint(&mut self) {
-        if self.chain.blocks.len() < AUTO_CHECKPOINT_MIN_LEN {
+        let me = self.member();
+        let lowest = self.chain.head.as_ref().and_then(|h| h.identities.iter().map(|i| i.member.as_str()).min());
+        if lowest == Some(me.as_str()) {
+            self.auto_cut(AUTO_CHECKPOINT_MIN_LEN);
+        }
+    }
+
+    /// 5e, the delivery tick's half: rank r in the sealing line proposes
+    /// once the chain holds `MIN_LEN + r * CUT_RANK_STEP` blocks and the
+    /// head stood still for one pacing round plus r sealer graces, so a
+    /// lower seat's cut arrives first. A cut is n-of-n: one at a stale head
+    /// cannot seal, and two at one head carry the same change.
+    pub(crate) fn auto_checkpoint_tick(&mut self) {
+        let Some(head) = self.chain.head.as_ref() else {
+            return;
+        };
+        let height = head.height;
+        if !self.is_chain_governed()
+            || self.seat_stopped()
+            || self.chain.cut_tried_at == Some(height)
+            || self.furthest_peer_ahead().is_some()
+        {
+            return;
+        }
+        // a seat not shown at this head could not sign it
+        if self.final_height() < height {
+            return;
+        }
+        let me = self.member();
+        let rank = self.sealing_line(height + 1).iter().position(|m| *m == me).unwrap_or(0);
+        let turn = super::governance::SEAL_PACE_SECS
+            .saturating_add(u64::try_from(rank).unwrap_or(u64::MAX).saturating_mul(self.lock_grace()));
+        if self.presence_now().saturating_sub(self.chain.head_moved_at) < turn {
+            return;
+        }
+        self.auto_cut(AUTO_CHECKPOINT_MIN_LEN.saturating_add(rank.saturating_mul(CUT_RANK_STEP)));
+    }
+
+    fn auto_cut(&mut self, min_len: usize) {
+        if self.chain.blocks.len() < min_len {
             return;
         }
         let Some(head) = self.chain.head.as_ref() else {
             return;
         };
+        let height = head.height;
         // Only a buffered block ADJACENT to head pins the cut: it is about
         // to apply and would stale the checkpoint on arrival. A gap block
         // cannot apply next, and the buffer accepts claims up to head+4096
         // — gating on "any buffered block" let one plausible far-future
         // claim freeze compaction until a drain cleared it (known-debt
         // refinement, 2026-08-16 list).
-        if self.chain.catchup_from.is_some() || self.chain.pending_blocks.contains_key(&(head.height + 1)) {
+        if self.chain.catchup_from.is_some() || self.chain.pending_blocks.contains_key(&(height + 1)) {
             return;
         }
-        let me = self.member();
-        let lowest = head.identities.iter().map(|i| i.member.as_str()).min();
-        if lowest != Some(me.as_str()) {
-            return;
-        }
-        // "a vote is open": a surface proposal still Proposed, signatures
-        // still being collected, or a cut already in flight. Committed
-        // membership residue in `proposal_changes` (never swept on
-        // receivers) must NOT block the automation forever, so registered
-        // changes only count via their pending signatures — except a
-        // checkpoint entry, which means a cut is already pending.
-        let vote_open = self
-            .proposals
-            .values()
-            .any(|p| p.state == ProposalState::Proposed)
-            || !self.chain.pending_sigs.is_empty()
-            || self
-                .chain.proposal_changes
-                .values()
-                .any(|c| CutKind::of(c).is_some());
+        // a cut in flight, or a card that may take head+1 first. Under the
+        // rank a cut wins that height, so only signatures at head+1 hold it
+        // back; without the rank any open card does (a cut losing the tie
+        // has dropped the history the heal needs).
+        let ranked = self.rank_from().is_some_and(|h| height + 1 >= h);
+        let vote_open = self.chain.proposal_changes.values().any(|c| CutKind::of(c).is_some())
+            || if ranked {
+                self.chain.pending_sigs.values().any(|p| p.height == height + 1)
+            } else {
+                !self.chain.pending_sigs.is_empty()
+                    || self.proposals.values().any(|p| p.state == ProposalState::Proposed)
+            };
         // B6: a cut drops the history a fork heals with
         if vote_open || self.vault_base_pending() || self.wiki_base_pending() || self.chain_unsettled() {
             return;
         }
+        self.chain.cut_tried_at = Some(height);
         match self.cmd_propose_checkpoint() {
             Ok(_) => {
                 tracing::info!(len = self.chain.blocks.len(), "auto-proposed a compaction checkpoint");
@@ -129,6 +171,20 @@ impl State {
         let state_hash = self
             .own_cut_hash(upto, kind)
             .map_err(molt_core::MoltError::BadPayload)?;
+        // a second id for the same cut would split its n signatures
+        let open = kind.change(upto, state_hash.clone());
+        if let Some(id) = self.chain.proposal_changes.iter().find(|(_, c)| **c == open).map(|(id, _)| *id) {
+            if self.config.self_cosign && !self.own_signature_stands(id) {
+                self.chain_sign_and_gossip_approval(id);
+            }
+            return Ok(molt_core::Reply::Proposed {
+                id: ProposalId(id),
+                warnings: Vec::new(),
+                channel: molt_core::ChannelRef::Patch { id: ProposalId(id) },
+                repaired: Vec::new(),
+                minted: Vec::new(),
+            });
+        }
         let id = self.mint_proposal_id();
         self.chain.proposal_changes.insert(id, kind.change(upto, state_hash.clone()));
         let me = self.member();
@@ -212,6 +268,7 @@ impl State {
         };
         if ours != state_hash {
             tracing::warn!(%id, "refusing to co-sign a checkpoint that does not match our own projection");
+            self.tell_the_proposer_it_differs(id, upto);
             return;
         }
         // NO id-collision signing (review finding): the peer chose the id,
@@ -229,13 +286,17 @@ impl State {
         // L3: ONE cut per head — the identical (upto, state_hash) under a
         // second id would mint one registry entry + one signed Approved
         // per frame (1:1 outbound amplification); the first id IS the cut
-        if self
-            .chain.proposal_changes
-            .iter()
-            .any(|(other, c)| *other != id && *c == this)
-        {
-            tracing::debug!(%id, upto, "ignoring a duplicate checkpoint cut under a fresh id");
-            return;
+        if let Some(other) = self.chain.proposal_changes.iter().find(|(o, c)| **o != id && **c == this).map(|(o, _)| *o) {
+            // 5e: two proposers at one head - every seat settles on the
+            // lower id, once per head (bounds the extra Approved)
+            if id > other || self.chain.cut_switched_at == Some(upto) {
+                tracing::debug!(%id, upto, "ignoring a duplicate checkpoint cut under a fresh id");
+                return;
+            }
+            self.chain.cut_switched_at = Some(upto);
+            self.chain.proposal_changes.remove(&other);
+            self.chain.pending_sigs.remove(&other);
+            self.chain.own_approvals.remove(&other);
         }
         self.chain.proposal_changes.insert(id, this);
         // replay guard: one signature per member per cut
@@ -272,6 +333,21 @@ impl State {
             return;
         }
         tracing::info!(%id, upto, reason, "cut=waiting");
+        self.send_cut_refusal(id, upto, reason);
+    }
+
+    /// 5c: once per cut id at this head, and at most one per seat there,
+    /// so fresh ids cannot turn a mismatch into a frame stream.
+    fn tell_the_proposer_it_differs(&mut self, id: u64, upto: u64) {
+        self.chain.cut_differs_sent.retain(|(u, _)| *u == upto);
+        let full = self.chain.cut_differs_sent.len() >= self.roster().len();
+        if full || !self.chain.cut_differs_sent.insert((upto, id)) {
+            return;
+        }
+        self.send_cut_refusal(id, upto, CUT_STATE_DIFFERS);
+    }
+
+    fn send_cut_refusal(&mut self, id: u64, upto: u64, reason: &str) {
         let me = self.member();
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let env = self.make_env(
@@ -287,7 +363,7 @@ impl State {
         if !open {
             return;
         }
-        let reason = if reason == CUT_BASE_LOADING { CUT_BASE_LOADING } else { "unknown" };
+        let reason = [CUT_BASE_LOADING, CUT_STATE_DIFFERS].into_iter().find(|r| *r == reason).unwrap_or("unknown");
         self.chain.cut_refusals.retain(|(i, _), _| self.chain.proposal_changes.contains_key(i));
         self.chain.cut_refusals.insert((id, seat.to_string()), reason.to_string());
     }

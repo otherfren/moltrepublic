@@ -1162,6 +1162,7 @@ lexicon! {
     os_cut_waits_for: "Checkpoint waits for {c}", "Checkpoint wartet auf {c}";
     os_cut_base_loading: "base loading", "Basis lädt";
     os_cut_offline: "offline", "offline";
+    os_cut_state_differs: "state differs", "Zustand weicht ab";
     os_cut_this_seat: "this seat", "diesen Sitz";
     os_release_title: "Release waiting effects?", "Wartende Aktionen freigeben?";
     os_release_body: "They run now, at this seat's risk - a fork cannot undo them.", "Sie laufen jetzt, auf Risiko dieses Sitzes - eine Gabelung macht sie nicht rückgängig.";

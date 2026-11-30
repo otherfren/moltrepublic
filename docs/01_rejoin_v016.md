@@ -81,17 +81,18 @@ for one proposal). Merges only on the owner's word.
 
 ## Cuts
 
-**5e: cuts stall behind the lowest seat.** `maybe_auto_checkpoint` fires
-only on the alphabetically lowest seat, after its own seal, never while
-any card is Proposed. Design: staggered by rank among heard seats (rank r
-may propose once the chain is 32 + 8·r blocks past the last cut); a cut
-may proceed while cards are open if this seat has no signatures pending
-for head+1. Test: the lowest seat is silent, another proposes. 6 h.
+**5e residuals** (built: `persistent_chain.md` §7.6). Without
+`height-rank` an open card still holds every cut back (by design: a cut
+losing a same-height tie has dropped the history the heal needs);
+enabling the rank lifts it. Two cuts at one head (seats that disagree on
+who is heard) converge on the lower id, except on a v0.1.5 seat: there
+the head stalls until the next block. A republic whose head moves more
+often than every 5 s + r·60 s never gives rank r its turn. The tick
+waits for every seat's head report (F = head); a seat whose reports
+never arrive keeps it from proposing.
 
-**5c residual: a stuck cut with every seat online shows no line.** A seat
-whose state differs only logs a warning; `note_cut_refusal` folds other
-reasons into `unknown`. The engine needs the open cut's age or a `state
-differs` reason.
+**5c residual**: a cut stuck for a reason no seat reports (a lost
+signature frame) still shows no line; `state differs` is built.
 
 **5d residuals.** A scaled field run (hundreds of pages, Tor): a base of a
 few MB arrives within one catch-up. `holders_heard` needs a seat id in the

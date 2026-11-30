@@ -329,6 +329,7 @@ pub(crate) fn cut_line(lang: i32, me: &str, wait: &[molt_core::CutWait]) -> Stri
             let why = match w.reason.as_str() {
                 "base loading" => l.os_cut_base_loading,
                 "offline" => l.os_cut_offline,
+                "state differs" => l.os_cut_state_differs,
                 _ => return None,
             };
             let seat = if w.seat == me { l.os_cut_this_seat } else { w.seat.as_str() };

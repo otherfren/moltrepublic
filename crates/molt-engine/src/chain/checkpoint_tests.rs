@@ -1592,3 +1592,180 @@ fn an_open_cut_names_who_it_waits_for() {
     });
     assert!(petra.chain_sync().cut_wait.iter().any(|r| r.seat == "dora" && r.reason == "offline"));
 }
+
+/// `s` stands at its head for `quiet` seconds, at `now`, and every other
+/// seat reported that head.
+fn quiet_for(s: &mut crate::State, now: u64, quiet: u64) {
+    s.presence.clock_override = Some(now);
+    s.chain.head_moved_at = now - quiet;
+    let head = s.chain.blocks.last().expect("a head").clone();
+    let id = s.block_id_of(&head);
+    let me = s.member();
+    for seat in s.roster().into_iter().filter(|m| *m != me) {
+        s.chain.peer_on_branch.insert(seat, (0, head.height, id.clone(), 0));
+    }
+}
+
+/// 5e: a seat that has not reported this head could not sign the cut.
+#[test]
+fn no_tick_cut_while_a_seat_is_not_at_this_head() {
+    let now = 1_800_000_000;
+    let b = grown_chain(AUTO_CHECKPOINT_MIN_LEN);
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    quiet_for(&mut petra, now, 3600);
+    petra.chain.peer_on_branch.clear();
+    petra.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&petra), None, "walter's head is unknown here");
+    quiet_for(&mut petra, now, 3600);
+    petra.auto_checkpoint_tick();
+    assert!(pending_cut(&petra).is_some(), "walter reported it");
+}
+
+/// 5e: two seats proposed the same cut at one head; every seat settles on
+/// the lower id, once per head.
+#[test]
+fn two_cuts_at_one_head_settle_on_the_lower_id() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = grown_chain(3);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    let head = walter.chain.head.as_ref().expect("head").height;
+    let hash = checkpoint_state_hash(&walter.own_checkpoint_state(head, false).expect("own projection"));
+    walter.receive_checkpoint_proposal(60, head, &hash, false);
+    assert!(walter.own_signature_stands(60));
+    walter.receive_checkpoint_proposal(41, head, &hash, false);
+    assert!(walter.own_signature_stands(41), "the lower id is signed");
+    assert!(!walter.chain.proposal_changes.contains_key(&60), "the higher one is dropped");
+    walter.receive_checkpoint_proposal(30, head, &hash, false);
+    assert!(!walter.chain.proposal_changes.contains_key(&30), "one switch per head");
+    walter.receive_checkpoint_proposal(70, head, &hash, false);
+    assert!(!walter.chain.proposal_changes.contains_key(&70), "a higher id is ignored");
+}
+
+/// 5e: a manual cut beside an open identical one joins it.
+#[test]
+fn a_manual_cut_joins_the_open_one() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = grown_chain(3);
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    let head = petra.chain.head.as_ref().expect("head").height;
+    let hash = checkpoint_state_hash(&petra.own_checkpoint_state(head, false).expect("own projection"));
+    petra.receive_checkpoint_proposal(41, head, &hash, false);
+    let Ok(molt_core::Reply::Proposed { id, .. }) = petra.cmd_propose_checkpoint() else {
+        panic!("proposed");
+    };
+    assert_eq!(id.0, 41);
+    assert_eq!(petra.chain.proposal_changes.len(), 1);
+}
+
+/// 5e: the lowest seat is heard but never proposes; the next seat in line
+/// proposes once the chain is one step longer and the head stood still
+/// for its turn.
+#[test]
+fn the_lowest_seat_silent_another_proposes_the_cut() {
+    use super::checkpoint::CUT_RANK_STEP;
+    let now = 1_800_000_000;
+    let mut b = grown_chain(AUTO_CHECKPOINT_MIN_LEN + CUT_RANK_STEP - 1);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    super::membership_tests::heard(&mut walter, "petra", now, now);
+    let turn = super::governance::SEAL_PACE_SECS + walter.lock_grace();
+    quiet_for(&mut walter, now, 10 * turn);
+    walter.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&walter), None, "rank 1 waits one step longer than the lowest seat");
+
+    b.commit_applied(900, &["petra", "walter"]);
+    walter.receive_block(b.blocks.last().cloned().expect("block"));
+    assert_eq!(walter.chain.blocks.len(), AUTO_CHECKPOINT_MIN_LEN + CUT_RANK_STEP);
+    walter.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&walter), None, "not while the head just moved");
+    quiet_for(&mut walter, now, turn - 1);
+    walter.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&walter), None, "rank 1 gives the lowest seat its round");
+    quiet_for(&mut walter, now, turn);
+    walter.auto_checkpoint_tick();
+    let head = walter.chain.head.as_ref().expect("head").height;
+    assert_eq!(pending_cut(&walter), Some(head), "the next seat proposes");
+}
+
+/// 5e: an unheard lower seat does not count; the seat is rank 0 then.
+#[test]
+fn a_seat_with_no_heard_seat_below_proposes_at_the_base_length() {
+    let now = 1_800_000_000;
+    let b = grown_chain(AUTO_CHECKPOINT_MIN_LEN);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    super::membership_tests::heard(&mut walter, "petra", now - 3600, now);
+    quiet_for(&mut walter, now, super::governance::SEAL_PACE_SECS);
+    walter.auto_checkpoint_tick();
+    assert!(pending_cut(&walter).is_some(), "petra is unheard: walter is first in line");
+}
+
+/// 5e: with the rank a cut passes an open card nobody signs at head+1, and
+/// waits for one that collects signatures there; without it any open card
+/// holds the cut back, as before.
+#[test]
+fn under_the_rank_a_cut_passes_an_idle_card_only() {
+    use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
+    let now = 1_800_000_000;
+    let quiet = 10 * super::governance::SEAL_PACE_SECS;
+
+    let plain = grown_chain(AUTO_CHECKPOINT_MIN_LEN);
+    let mut petra = chain_signer("petra", &plain, plain.blocks.clone());
+    petra.receive_proposed(91, Surface::Memory, json!({"op": "add_note", "id": 91}), "peer");
+    quiet_for(&mut petra, now, quiet);
+    petra.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&petra), None, "no rank: an open card holds the cut");
+
+    let mut b = Builder::new_with_features(&["petra", "walter"], 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    for i in 1..u64::try_from(AUTO_CHECKPOINT_MIN_LEN).expect("small") {
+        b.commit_applied(i, &["petra", "walter"]);
+    }
+    let card = |s: &mut crate::State| {
+        s.receive_proposed(91, Surface::Memory, json!({"op": "add_note", "id": 91}), "peer");
+        quiet_for(s, now, quiet);
+    };
+    let mut idle = genesis_seat("petra", &b, b.blocks.clone());
+    card(&mut idle);
+    idle.auto_checkpoint_tick();
+    let head = idle.chain.head.as_ref().expect("head").height;
+    assert_eq!(pending_cut(&idle), Some(head), "nobody signs the card at head+1");
+
+    let mut busy = genesis_seat("petra", &b, b.blocks.clone());
+    card(&mut busy);
+    let change = ChainChange::Applied { proposal_id: 91, surface: Surface::Memory, payload: json!({"op": "add_note", "id": 91}) };
+    let sig = identity_sign(b.key("walter"), &busy.signing_bytes_at(head + 1, &change));
+    busy.receive_approval(91, "walter", head + 1, &sig);
+    assert!(busy.chain.pending_sigs.get(&91).is_some_and(|p| p.height == head + 1), "walter's signature is held");
+    busy.auto_checkpoint_tick();
+    assert_eq!(pending_cut(&busy), None, "a card collecting signatures at head+1 seals first");
+}
+
+/// 5c: a seat whose state differs tells the proposer once, and the
+/// proposer's open cut names it.
+#[test]
+fn a_cut_whose_state_differs_names_the_seat() {
+    let b = grown_chain(3);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    let head = walter.chain.head.as_ref().expect("head").height;
+    let before = walter.next_seq;
+    let wrong = molt_storage::content_hash(b"another state");
+    walter.receive_checkpoint_proposal_from("petra", 41, head, &wrong, false);
+    assert_eq!(walter.next_seq, before + 1, "one refusal");
+    walter.receive_checkpoint_proposal_from("petra", 41, head, &wrong, false);
+    assert_eq!(walter.next_seq, before + 1, "a re-serve sends nothing new");
+    assert!(!walter.own_signature_stands(41));
+
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    let Ok(molt_core::Reply::Proposed { id, .. }) = petra.cmd_propose_checkpoint() else {
+        panic!("proposed");
+    };
+    wire(&mut petra, "walter", 5, WorkspaceEvent::VoteRefused {
+        id,
+        voter: "walter".to_string(),
+        height: head + 1,
+        head,
+        reason: "state differs".to_string(),
+    });
+    let rows = petra.chain_sync().cut_wait;
+    assert!(rows.iter().any(|r| r.seat == "walter" && r.reason == "state differs"), "{rows:?}");
+}

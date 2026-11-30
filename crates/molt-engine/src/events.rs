@@ -1119,6 +1119,9 @@ impl State {
         self.chain.cut_waiting.clear();
         self.chain.cut_refusals.clear();
         self.chain.cut_refused_sent.clear();
+        self.chain.cut_differs_sent.clear();
+        self.chain.cut_tried_at = None;
+        self.chain.cut_switched_at = None;
         self.chain.sealed_restores.clear();
         self.files.base_fetch_logged = None;
         self.chain.pending_blocks.clear();
