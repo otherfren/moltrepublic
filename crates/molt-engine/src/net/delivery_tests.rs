@@ -1022,3 +1022,25 @@ fn a_chain_waiting_behind_a_hole_stays_inside_the_hold_bound() {
     assert!(chain.iter().all(|(s, _)| accepted(&st, *s)));
     assert_eq!(bodies(&st), ["base", "hole"]);
 }
+
+/// Item (i): an envelope with no `prev_seq` (a sender's first after its
+/// reopen) inside the cap above a hole proves nothing about the hole: the
+/// frontier must not jump to it, or the hole is never asked again and the
+/// chain on it lifts `high` a window above the hole (measured: a reopened
+/// sender's catch-up request, 14 chats lost).
+#[test]
+fn an_envelope_without_a_prev_never_lifts_the_frontier_over_a_hole() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(2, 1, "second"));
+    // 3 never arrives yet; the sender reopened and recorded 500 with no prev
+    land(&mut st, request_env(500, 0));
+    land(&mut st, request_env(1_600, 500));
+    land(&mut st, chat_env(1_601, 1_600, "after"));
+    let w = st.delivery.accepted["bob"].clone();
+    assert!(w.frontier < 3, "the frontier passed the hole: {}", w.frontier);
+    assert!(w.high <= w.frontier.max(2) + molt_core::ACCEPT_WINDOW_BITS, "high {}", w.high);
+    assert!(!w.for_sheet().is_accepted(3), "the sheet claims the hole");
+    land(&mut st, chat_env(3, 2, "late"));
+    assert_eq!(&bodies(&st)[..3], ["base", "second", "late"], "the late copy was dropped");
+}

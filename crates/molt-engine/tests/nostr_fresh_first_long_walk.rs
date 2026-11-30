@@ -40,8 +40,9 @@ struct Walk {
     secs: u64,
 }
 
-async fn walk(fresh_run: Option<usize>, log: &CapturedLog) -> Walk {
+async fn walk(fresh_run: Option<usize>, unbounded: bool, log: &CapturedLog) -> Walk {
     molt_net::group_runtime::__set_fresh_run_max(fresh_run);
+    molt_net::group_runtime::__set_fresh_ahead_off(unbounded);
     molt_net::group_runtime::__set_resend_backoff(Duration::from_secs(600), Duration::from_secs(600));
     molt_net::group_runtime::__set_outbox_delay("petra", 0);
     let (_relay, url) = relay().await;
@@ -107,7 +108,7 @@ async fn walk(fresh_run: Option<usize>, log: &CapturedLog) -> Walk {
         fresh,
         secs: started.elapsed().as_secs(),
     };
-    eprintln!("walk fresh_run={fresh_run:?} {result:?} status_b={:?}", common::status(&b).await.inbound_held);
+    eprintln!("walk fresh_run={fresh_run:?} unbounded={unbounded} {result:?} status_b={:?}", common::status(&b).await.inbound_held);
     molt_net::group_runtime::__set_outbox_delay("petra", 0);
     a.execute(Command::CloseWorkspace).await.expect("close a");
     b.execute(Command::CloseWorkspace).await.expect("close b");
@@ -117,8 +118,14 @@ async fn walk(fresh_run: Option<usize>, log: &CapturedLog) -> Walk {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_walk_draws_no_more_from_a_lagging_seat_than_the_tail_first_order() {
     let log = CapturedLog::install("info");
-    let before = walk(Some(0), &log).await;
-    let after = walk(None, &log).await;
+    let before = walk(Some(0), false, &log).await;
+    let after = walk(None, false, &log).await;
+    // the receiver alone (§20): fresh frames as far ahead as they come;
+    // before the receiver fix this seat lost 15 chats
+    let unbounded = walk(None, true, &log).await;
+    molt_net::group_runtime::__set_fresh_ahead_off(false);
+    eprintln!("unbounded={unbounded:?}");
+    assert!(unbounded.missing.is_empty(), "{unbounded:?}");
     eprintln!("tail_first={before:?}");
     eprintln!("fresh_first={after:?}");
     assert!(before.missing.is_empty() && after.missing.is_empty(), "{before:?} {after:?}");

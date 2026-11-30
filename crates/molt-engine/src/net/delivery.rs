@@ -290,6 +290,9 @@ impl SenderHold {
 
     /// Chain `seq` (accepted, predecessor `prev`) onto the frontier.
     fn link(&mut self, prev: u64, seq: u64) {
+        // no prev (a sender's first envelope after its reopen) proves
+        // nothing below it: it joins once the frontier reaches it
+        let prev = if prev == 0 && self.frontier > 0 { seq - 1 } else { prev };
         if prev == 0 || prev <= self.frontier {
             self.raise(seq);
         } else {

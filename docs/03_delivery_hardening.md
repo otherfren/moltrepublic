@@ -1,6 +1,6 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; open: (e), (g), (i) and the residuals of (f).**
+**Status: PLAN, not built; open: (e), (g), the residuals of (f) and (h), and (i) for older receivers.**
 Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -23,20 +23,15 @@ The large proposals point at the size cliff of (f) as a second cause.
 
 (d) fresh frames first is built (`delivery_guarantee.md` §18).
 
-(h) the stall ladder is built (`delivery_guarantee.md` §19).
+(h) the stall ladder is built (`delivery_guarantee.md` §19). Residual: a
+seat that acks steadily over more than one step still draws a round per
+extra step (60 s of acks: 2 rounds).
 
-**(i) A chain link lifts `high` over a hole.** A receiver accepts an
-envelope above `frontier + 1024` when its `prev_seq` is accepted
-(`net/delivery.rs`, the cap's chain link). An order-free envelope within
-the cap, then one chained on it beyond the cap, lifts the window's `high`
-more than 1024 above a seq still missing; the window then reads that seq
-as accepted, drops it when it comes, and the claim sheet acks it to the
-sender (`AcceptedWindow`'s aging, §4.2/§10). Silent loss. Measured with
-fresh frames far ahead of a re-offer (`delivery_guarantee.md` §18, now
-bounded on the sender by the lowest acked floor); otherwise reachable when a hole stays open while
-its sender records more than a window. Fix in the receiver: a seq above
-the frontier never reads as accepted by aging, and the sheet never claims
-it. Medium.
+**(i) v0.1.4/v0.1.5 receivers keep the chain-link trap** (fixed for
+v0.1.6 receivers, `delivery_guarantee.md` §20). Their window can still
+read a hole as accepted when an order-free envelope chained over it
+passes the cap; the sender's fresh-frame bound (§18) keeps its own walks
+from causing it, nothing else does. Closed by upgrading.
 
 **(g) A want that lands while a gap turn is out.** It joins the lowest
 seqs behind the turn's remainder, is not reserved, and can meet a spent
