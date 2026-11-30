@@ -1318,7 +1318,168 @@ under a worst-case echo,
 `a_keepalive_never_recurses_into_another`, and an older receiver's cap
 emulated by the `legacy_cap` seam).
 
-## 15. A frame part of the pool refused for its size (v0.1.6)
+## 15. The reopen tail (v0.1.6, gap 10)
+
+A seat hard-killed in a burst can come back short a TAIL: frames its
+persisted ratchet already consumed but its engine never accepted. Nothing
+above them arrives, so nothing shows a gap. What exposes it: the reopen
+records its own catch-up request, and a live sender answers it with a
+report, an own envelope chained on its last one (`prev_seq`); the missing
+predecessor is then asked for by name (measured: a pure tail of one frame
+in 3.6 s). A reopen mid-burst also has open gaps whose listings name the
+tail. Otherwise the sender's beacon (300 s) or its resend round brings it.
+
+A log end on the claim sheet (`GroupAck.end`, a receiver below it asking
+for the listing) was built for v0.1.6, measured unnecessary end to end -
+every tail here arrived with it switched off - and removed before
+release; the sheet's bytes are those of v0.1.5.
+
+**A long tail.** A listed seq the 60 s order bound releases holds nothing
+behind it but stays owed and named (`released`); a seq the bound settled
+before a page listed it is owed again the same way. The frontier waits
+for both; it never passes a seq as lost while its sender still holds it.
+A released seq is named on a growing interval (10 s doubling to 600 s,
+so an offline sender draws a handful of asks, not one per seat every
+10 s) and is exempt from the `LISTED_TRIES` give-up: resends that a slow
+relay delivers late do not make it lost. Only the sender's `gone`, or the
+resend-round rule for a sender that answers nothing (§10(c)), passes it.
+Measured 2026-11-30 on a local relay, two seats sharing one
+sender's budget, every frame only by ask: 500 frames each in 131 s; 1,000
+each (2,000 frames) in 309 s, no resend round. The rate is the sender's
+budget: 64 frames per asker per 10 s, 384 per minute in all.
+
+**The open probe stays off.** A reopened seat records its catch-up
+request and every live sender answers it with a report chained on its
+last own envelope, which exposes a tail the probe would find; what only
+the probe adds is a sender that answers nothing, whose own rounds bring
+it anyway. Against that it keeps two of §13's three defects:
+listed seqs are exempt from the 60 s order bound (a sender that answered
+and went offline holds its stream as long as it is gone), and the exemption
+makes `LISTED_TRIES` reachable (a seq resent three times without landing is
+given up and the frontier passes it). The v0.1.4 conditions (a bound tied
+to the sender being heard, a field run) are not built. The engine suite
+with the switch on (2026-11-30): 2,066 passed, 5 failed, every failure a
+pin of the switch-off behaviour (`the_switch_off_keeps_v0_1_2_gap_timing...`,
+`a_hole_settled_before_its_page_is_owed_again_when_listed`,
+`a_full_page_before_the_probe_armed_stays_behind_once_delivered`,
+`nostr_settled_gap.rs`); none reaches the two defects, which no test covers.
+
+Pins: `net::delivery::tests::{a_listed_seq_released_by_the_order_bound_is_still_asked,
+a_seq_settled_before_its_page_is_asked_when_listed,
+a_released_seq_of_an_offline_sender_is_asked_less_often_and_kept,
+a_released_seq_resent_into_a_slow_relay_is_never_given_up}`,
+`nostr_inbound_gap.rs::two_seats_fetch_a_tail_only_the_ask_brings_with_the_probe_off`
+(red without `released`: 115 chats never arrived), and the keystone
+`crates/molt-engine/tests/nostr_reopen_tail.rs` (a seat hard-killed in a
+2,000-chat burst while reading chat, its last frame spent and never
+accepted, holds all of them once; the sender's beacon held, its round
+pinned at 600 s and never run; red without §16).
+
+## 16. Own sender generations are reserved before use (v0.1.6)
+
+The live ratchet is persisted debounced (`MLS_PERSIST_SECS`, 10 s). A
+hard kill therefore restored a ratchet that had already used the
+generations sent after the last persist, and the reopened seat used them
+again: every peer dropped those frames as spent (`stale group frame
+reason="generation already spent"`) until the seat's generation passed
+them. Measured before this section: a seat that read chat (one receipt
+per read) during a 2,000-chat burst had every ask dropped for more than
+4 min after the reopen.
+
+**Rule.** No own sender generation is used twice, whatever the stop,
+within two bounds stated below: a skip is capped at `OWN_SKIP_MAX`, and
+the first open after the upgrade from v0.1.5 skips a fixed span.
+
+- **Counter.** OpenMLS 0.8.1 does not expose the own generation
+  (`RatchetSecret::generation` and `SecretTree::secret_for_encryption` are
+  `pub(crate)`, `tree/sender_ratchet.rs:113,119`, `tree/secret_tree.rs:354`),
+  and the ratchet secret is HKDF-chained, so stored state is never edited.
+  `MlsMember` counts its own successful encrypts per epoch (`OwnSends`).
+  The counter trails the v5 snapshot blob (bincode 1 reads ignore trailing
+  bytes, so v0.1.3..v0.1.5 restore it unchanged); a blob without it reads
+  as 0, which undercounts by a constant within the epoch - safe, see below.
+  A contest rewind swaps the counter with the prior-state snapshot and
+  makes the epoch align again: the winning branch may carry sends of an
+  earlier session under the same epoch number.
+- **Reservation.** `TransportState.own_marks` holds, per epoch (4 kept:
+  the sender's current one, then the newest), a mark no own generation at
+  or above has been used.
+  Before the generation equal to the mark is used, the next block
+  (`OWN_RESERVE_BLOCK` = 256) is written through the engine's own synced
+  writer message (`ReserveOwn`, not the supervisor's allow-list) and the
+  send waits for it; a refused write refuses the send (`MlsError::Reserve`,
+  one `own_generation_unreserved` warning per refusal episode). The outbox
+  then holds its cursor at that envelope and retries on the held-frame
+  timer, the close leaves it owed from the cursor; a claim sheet or control
+  frame is dropped silently (the next one supersedes it), and a gap answer
+  re-publishes nothing, so its asker asks again.
+  The clean close writes the marks in the same step as the snapshot
+  (`persist_close_crypto_blocking`): the exact position where this session
+  moved up to the epoch's mark, else the higher of the mark and the
+  position (a session that sent nothing after a hard kill must not lower
+  the killed session's mark). A clean reopen after a session that sent
+  skips nothing. The loopback test runtime's close keeps the marks, so its
+  clean reopen skips up to one block.
+- **Skip.** The first own send of a session in an epoch first moves the
+  ratchet up to that epoch's mark by `create_message` with an empty payload
+  whose ciphertext is dropped (no API advances it otherwise). It runs under
+  the same lock as every encrypt, so no frame leaves below the mark. A
+  restored snapshot an epoch behind skips when it merges back into the
+  epoch the mark names. A blob of an older build (no counter) with no mark
+  for its epoch skips `OWN_LEGACY_SKIP` (4,096) once: more than v0.1.5 sends
+  between two ratchet persists. A skip above `OWN_SKIP_MAX` (8,192) is cut
+  to it with one `own_generation_skip_capped` warning and the send goes on:
+  a mark that far above the restored position is damage, and stalling the
+  seat would be worse than the reuse it may leave. Burnt generations do not raise the mark; only real
+  sends do, so a crash loop without sends never walks the receivers'
+  forward window. Like any send, the skip is refused while a proposal is
+  pending (`create_message`, `application.rs:27`); this build stores none
+  between commits.
+- **Why an undercount is safe.** Within an epoch the counter and the real
+  generation move together, so they differ by a constant `d >= 0`. Every
+  generation used before the stop is below `mark + d`; after the skip the
+  real generation is `mark + d`.
+- **Handshake.** Commits go out as PrivateMessage under the handshake
+  ratchet (`PURE_CIPHERTEXT_WIRE_FORMAT_POLICY` is the default,
+  `group/mls_group/config.rs:421-424`), but an own commit is logged with the
+  ratchet that made it in one synced writer step (`append_with_mls_blocking`)
+  before the outbox can read it, and the epoch then moves on, so a
+  handshake generation is never used twice.
+
+**Receivers.** A skip is at most the sends after the last persist plus
+one block, and never above 8,192. Every group since v0.1.3 is configured with an out-of-order
+tolerance of 5,000 and a forward distance of 100,000 (`ratchet_window`,
+`mls.rs:75` at v0.1.3..v0.1.5): a jump is decrypted at once; the
+receiver derives the skipped generations and keeps their key and nonce
+(about 30 bytes each) until 5,000 are held (`DecryptionRatchet`,
+`tree/sender_ratchet.rs:233-254`). No older build sees anything but the
+jump.
+
+**Cost.** A skip is one `create_message` per generation (an Ed25519
+signature and an AEAD seal), measured 2026-11-30 over 512 generations:
+29 ms in a release build (about 15 ms per block), 287 ms in a debug
+build. A reservation is one synced `transport.state` write per 256 own
+sends.
+
+**Residuals.** A crash loop with one undelivered send per session raises
+the mark a block per restart: about 390 restarts in one epoch reach the
+receivers' 100,000 forward limit. `ReserveOwn` rewrites and fsyncs the
+whole `transport.state` once per 256 own sends while the MLS lock is
+held, so inbound decrypts wait for that write.
+
+Pins: `mls::tests::{a_hard_kill_never_reuses_an_own_generation,
+a_close_without_sends_keeps_the_mark_of_a_killed_session,
+a_rewind_after_a_reopen_aligns_the_winning_branch_again,
+a_legacy_blob_skips_once_past_what_the_older_build_may_have_used,
+a_skip_beyond_the_cap_is_capped_and_the_send_goes_on,
+the_close_keeps_the_newest_marks_only,
+a_clean_close_reopens_without_a_jump, a_refused_reservation_refuses_the_send,
+the_own_counter_trails_the_v5_snapshot}`,
+`tests::{own_generation_marks_rise_and_the_close_writes_them_exactly,
+own_generation_marks_keep_the_newest_epochs}` (molt-storage), and the
+keystone `nostr_reopen_tail.rs` with receipts on.
+
+## 17. A frame part of the pool refused for its size (v0.1.6)
 
 The guarantee's "published" stays one accepting relay: a frame a relay
 refused for its size while another took it is delivered to every peer

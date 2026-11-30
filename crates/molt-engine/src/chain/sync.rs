@@ -528,7 +528,7 @@ impl State {
             self.chain.heal_escalated = false;
         }
         if now >= self.chain.beacon_at {
-            if self.chain.beacon_at != 0 {
+            if self.chain.beacon_at != 0 && !self.drop_seam.hold_beacon.load(std::sync::atomic::Ordering::SeqCst) {
                 self.send_chain_request(head.saturating_add(1), false);
             }
             let offset = self.member().bytes().map(u64::from).sum::<u64>() % 60;

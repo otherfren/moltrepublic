@@ -2459,6 +2459,11 @@ pub struct TransportState {
     /// build drops the list on rewrite and only loses the re-send.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekey_welcomes: Vec<PendingRekeyWelcome>,
+    /// Own MLS sender generations reserved per epoch (delivery guarantee
+    /// §16): none at or above a mark was used. The engine's, written by its
+    /// own synced message; an older build drops it on rewrite.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own_marks: BTreeMap<u64, u32>,
     /// The file plane's resumable jobs (`docs_archive/files/mirroring.md` §3.2):
     /// the trickle sender's publish queue and the running piece fetches.
     /// Additive like `group`.
