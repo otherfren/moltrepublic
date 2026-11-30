@@ -908,3 +908,117 @@ fn a_runtime_rebuild_forgets_the_persist_mark() {
     let _ = st.build_real_net_shared(hub.transport(), &[], mls);
     assert_eq!(st.delivery.mls_persisted_moves, None);
 }
+
+/// Item (i): an order-free envelope inside the cap above a hole, and
+/// order-free envelopes chained on it beyond the cap, must not lift the
+/// window's `high` more than a window above the hole: the hole would then
+/// read as accepted, the sheet would claim it, and its late copy would be
+/// dropped as a duplicate.
+#[test]
+fn an_order_free_chain_never_lifts_the_window_over_a_hole() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(2, 1, "second"));
+    // 3 never arrives yet
+    land(&mut st, request_env(4, 3));
+    land(&mut st, request_env(1_004, 4));
+    land(&mut st, request_env(2_004, 1_004));
+    land(&mut st, request_env(3_004, 2_004));
+    let w = st.delivery.accepted["bob"].clone();
+    assert!(w.high <= w.frontier + molt_core::ACCEPT_WINDOW_BITS, "high {} frontier {}", w.high, w.frontier);
+    assert!(!w.for_sheet().is_accepted(3), "the sheet claims the hole");
+    land(&mut st, chat_env(3, 2, "late"));
+    assert_eq!(bodies(&st), ["base", "second", "late"], "the late copy was dropped");
+    assert!([4, 1_004, 2_004, 3_004].iter().all(|s| accepted(&st, *s)), "the chain lands once the hole closes");
+    assert!(st.inbound_held_view().is_empty());
+}
+
+/// Item (i): whatever the arrival order, duplicates and late holes
+/// included, `high` never stands more than a window above the frontier,
+/// and every chat lands exactly once in the end.
+#[test]
+fn the_window_never_rises_a_window_above_the_frontier_in_any_arrival_order() {
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    for run in 0..40 {
+        let mut st = presence_fixture();
+        land(&mut st, chat_env(1, 0, "base"));
+        // a sender stream: own seqs at random spacing, a third order-free
+        let mut own = vec![(1u64, 0u64)];
+        let mut seq = 1u64;
+        while own.len() < 60 {
+            seq += 1 + next() % 300;
+            own.push((seq, own.last().map_or(0, |o| o.0)));
+        }
+        let env = |&(s, p): &(u64, u64)| if s % 3 == 0 { request_env(s, p) } else { chat_env(s, p, &format!("c{s}")) };
+        // near the sender's order (a live stream), locally shuffled
+        let mut order: Vec<usize> = (1..own.len()).collect();
+        for i in 1..order.len() {
+            if next() % 3 == 0 {
+                order.swap(i - 1, i);
+            }
+        }
+        // a few arrive twice, a few only at the very end
+        let late: Vec<usize> = order.iter().copied().filter(|i| i % 7 == 3).collect();
+        for &i in order.iter().filter(|i| *i % 7 != 3) {
+            land(&mut st, env(&own[i]));
+            if next() % 5 == 0 {
+                land(&mut st, env(&own[i]));
+            }
+            let w = &st.delivery.accepted["bob"];
+            assert!(w.high <= w.frontier.max(1) + molt_core::ACCEPT_WINDOW_BITS, "run {run}: high {} frontier {}", w.high, w.frontier);
+            for &(s, _) in &own {
+                if late.iter().any(|l| own[*l].0 == s) {
+                    assert!(!w.for_sheet().is_accepted(s), "run {run}: the sheet claims {s}, never delivered");
+                }
+            }
+        }
+        for &i in &late {
+            land(&mut st, env(&own[i]));
+        }
+        let want: Vec<String> = std::iter::once("base".to_string())
+            .chain(own[1..].iter().filter(|(s, _)| s % 3 != 0).map(|(s, _)| format!("c{s}")))
+            .collect();
+        let mut have = bodies(&st);
+        have.sort();
+        let mut want_sorted = want;
+        want_sorted.sort();
+        assert_eq!(have, want_sorted, "run {run}");
+    }
+}
+
+/// Item (i): envelopes waiting behind a hole above the cap stay inside the
+/// hold's byte bound; what the bound sheds stays owed and lands when sent
+/// again.
+#[test]
+fn a_chain_waiting_behind_a_hole_stays_inside_the_hold_bound() {
+    let mut st = presence_fixture();
+    st.delivery.hold_bytes_cap = Some(20_000);
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, request_env(3, 2));
+    let mut prev = 3;
+    let mut chain = Vec::new();
+    for k in 1..=300u64 {
+        let s = 3 + k * 50;
+        land(&mut st, request_env(s, prev));
+        chain.push((s, prev));
+        prev = s;
+        let held = st.inbound_held_bytes("bob");
+        assert!(held <= 20_000, "the hold grew to {held}");
+    }
+    let w = st.delivery.accepted["bob"].clone();
+    assert!(w.high <= w.frontier + molt_core::ACCEPT_WINDOW_BITS);
+    land(&mut st, chat_env(2, 1, "hole"));
+    for &(s, p) in &chain {
+        if !accepted(&st, s) {
+            land(&mut st, request_env(s, p)); // the sender's resend
+        }
+    }
+    assert!(chain.iter().all(|(s, _)| accepted(&st, *s)));
+    assert_eq!(bodies(&st), ["base", "hole"]);
+}

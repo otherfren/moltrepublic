@@ -821,12 +821,19 @@ impl State {
         // otherwise deadlocked the receiver behind the cap, its ack sheet
         // frozen, the sender's tail re-offered forever).
         // `prev_seq == 0`: a pre-G7 sender or a chain start, unordered as
-        // ever - and never proof.
+        // ever - and never proof. The prev must also lie at or below the
+        // frontier, and the frame must move the frontier (an unowed one does
+        // not): a prev accepted above a hole proves nothing about the hole,
+        // and `high` a window above it would read the hole as accepted.
         #[cfg(test)]
         let legacy = self.delivery.legacy_cap;
         #[cfg(not(test))]
         let legacy = false;
-        let linked = envelope.prev_seq != 0 && !prev_missing && !legacy;
+        let linked = envelope.prev_seq != 0
+            && !prev_missing
+            && envelope.prev_seq <= hold.frontier
+            && !molt_core::unowed_on_the_wire(&envelope.body)
+            && !legacy;
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
         if wait {
@@ -873,12 +880,18 @@ impl State {
         let reply = self.deliver_gated(from.clone(), env);
         let accepted = self.delivery.accepted.get(from).is_some_and(|w| w.is_accepted(seq));
         let now = self.presence_now();
+        let legacy = self.legacy_cap_on();
         let Some(hold) = self.delivery.inbound.get_mut(from) else { return reply };
         if accepted {
             hold.refused.remove(&seq);
             if !unowed {
                 hold.link(prev, seq);
             }
+            debug_assert!(
+                !self.delivery.accepted.get(from).is_some_and(|w| w.high > hold.cap()) || legacy,
+                "high above frontier + window: seq={seq} frontier={}",
+                hold.frontier
+            );
             self.store_frontier(from);
         } else {
             hold.refused.insert(seq);
@@ -1437,6 +1450,18 @@ impl State {
     #[cfg(test)]
     pub(crate) fn inbound_held_has(&self, member: &str, seq: u64) -> bool {
         self.delivery.inbound.get(member).is_some_and(|h| h.held.contains_key(&seq))
+    }
+
+    fn legacy_cap_on(&self) -> bool {
+        #[cfg(test)]
+        return self.delivery.legacy_cap;
+        #[cfg(not(test))]
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inbound_held_bytes(&self, member: &str) -> usize {
+        self.delivery.inbound.get(member).map_or(0, |h| h.bytes)
     }
 
     /// Whether `member`'s inbound stream is held behind a gap here.
