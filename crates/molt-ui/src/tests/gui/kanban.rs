@@ -71,16 +71,30 @@ fn cards(m: &ModelRc<KbCard>) -> Vec<KbCard> {
     m.iter().collect()
 }
 
+fn head_hash(node: &Node, rt: &tokio::runtime::Runtime) -> String {
+    match rt.block_on(node.w.execute(Command::Status)) {
+        Ok(Reply::Status(s)) => s.chain_sync.head_hash,
+        other => panic!("status: {other:?}"),
+    }
+}
+
 /// What `propose` sends, run to completion.
 fn propose_basket(node: &Node, rt: &tokio::runtime::Runtime) {
     let k = node.ui.global::<Kanban>();
     let (payload, sent) = with(|st| st.begin_propose(String::new(), &k.get_basket_auto()))
         .expect("a basket to propose");
+    let before = head_hash(node, rt);
     let reply = rt
         .block_on(node.w.execute(Command::Propose { surface: Surface::Quests, payload }))
         .expect("the engine takes the changeset");
     assert!(matches!(reply, Reply::Proposed { .. }), "{reply:?}");
     with(|st| st.settle_propose(Some(&sent)));
+    // the first seal after an open waits for a head report, at most 20 s
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while head_hash(node, rt) == before {
+        assert!(std::time::Instant::now() < deadline, "the changeset never sealed");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     node.mirror(rt);
 }
 
