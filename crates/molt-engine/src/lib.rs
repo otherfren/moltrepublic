@@ -1447,6 +1447,12 @@ pub(crate) struct ChainProjection {
     pub(crate) cut_refusals: BTreeMap<(u64, String), String>,
     /// The `(cut id, reason)` this seat already told its proposer.
     pub(crate) cut_refused_sent: std::collections::BTreeSet<(u64, String)>,
+    /// 5e: the head this seat last auto-proposed a cut at.
+    pub(crate) cut_tried_at: Option<u64>,
+    /// 5e: `(cut height, proposer)` whose lower cut id this seat moved to.
+    pub(crate) cut_switched: std::collections::BTreeSet<(u64, String)>,
+    /// 5c: `(cut height, proposer)` told this seat's state differs.
+    pub(crate) cut_differs_sent: std::collections::BTreeSet<(u64, String)>,
     /// The restore cards a sealed `Restored` block closed by its own
     /// change, newest last: a displaced block reopens exactly these, and
     /// one listed re-keyed already (C.10). Persisted, pruned at a cut;

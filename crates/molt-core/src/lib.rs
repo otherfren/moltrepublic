@@ -9672,7 +9672,7 @@ pub struct ChainSync {
 pub struct CutWait {
     /// The seat.
     pub seat: MemberId,
-    /// `base loading`, `offline` or `unknown`.
+    /// `base loading`, `offline`, `state differs` or `unknown`.
     pub reason: String,
 }
 
