@@ -847,6 +847,14 @@ impl State {
         // a seat behind may hold valid signatures of a race lost at a height
         // the others already passed: it seals only once level
         if self.chain_behind() {
+            // a seat that can seal gets this seat's signatures, once
+            if self.seal_pace_secs() > 0 {
+                self.prune_ready_at(target);
+                if !self.chain.ready_at.contains_key(&id) {
+                    self.chain.ready_at.insert(id, (target, self.presence_now()));
+                    self.reserve_signatures(id);
+                }
+            }
             if self.chain.seal_held.insert(id) {
                 let lag = self.chain_lag();
                 tracing::debug!(id, catchup_from = ?self.chain.catchup_from, head = target - 1, peers_ahead = lag.peers_ahead, "seal=held reason=behind");
@@ -1101,7 +1109,8 @@ impl State {
     /// when nothing is held for it. The pacing round is measured from the
     /// last head move, so the wait shrinks with every read.
     pub(crate) fn seal_hold_secs(&self, id: u64) -> Option<u64> {
-        if !self.chain.seal_held.contains(&id) {
+        // behind, no sealing round runs here
+        if !self.chain.seal_held.contains(&id) || self.chain_behind() {
             return None;
         }
         let waited = self.presence_now().saturating_sub(self.chain.head_moved_at);

@@ -3289,6 +3289,43 @@ fn an_approval_ahead_of_a_catching_up_chain_waits_for_it() {
 /// stale set lies below its target and is dropped, so nothing stale seals.
 #[test]
 fn a_seat_behind_never_seals_and_seals_nothing_stale_once_level() {
+    a_seat_behind_never_seals_body();
+}
+
+/// Review lane H round 3 #2: behind, the reply claims no sealing round,
+/// and the own signature is handed once to the seats that can seal.
+#[test]
+fn a_seat_behind_says_no_sealing_and_hands_its_signature_on_once() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![7u8; 32]),
+        relays: vec!["ws://relay.example".to_string()],
+        rotation_seed: [0u8; 32],
+    });
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.head_moved_at = 900;
+    walter.chain.catchup_since = 1_000;
+    walter.chain.catchup_from = Some(1);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "behind" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    petra_signs(&mut walter, &b, 2, id, 1);
+    crate::chain::RECORDED_CHAIN.with(|r| r.borrow_mut().clear());
+    let reply = walter.cmd_approve(ProposalId(id), None).expect("approves");
+    let Reply::Vote { approvals, held_for_secs, state, .. } = reply else {
+        panic!("unexpected reply {reply:?}");
+    };
+    assert_eq!((approvals, state, held_for_secs), (2, ProposalState::Proposed, None), "no sealing round claimed");
+    assert!(!walter.view(id, &walter.proposals[&id]).sealing);
+    let sent = || crate::chain::RECORDED_CHAIN.with(|r| r.borrow().iter().filter(|e| e.0 == "approved").count());
+    assert_eq!(sent(), 2, "the vote and one hand-over");
+    walter.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(sent(), 2, "handed over once");
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(0), "behind: no seal");
+}
+
+fn a_seat_behind_never_seals_body() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     b.commit_applied(1, &["petra", "dora"]);
     let mut walter = chain_signer("walter", &b, b.blocks.clone());
