@@ -2299,6 +2299,34 @@ fn a_held_seal_shows_on_the_card_and_the_vote_reply() {
     assert_eq!(head, 1, "the head moved, which is where a voter sees it first");
 }
 
+/// Field run v0.1.6: the proposer's co-signature rides its own `Approved`
+/// frame after the card. A vote cast between the two counts what is held
+/// here - its own signature - and says `proposed`; once the frame lands
+/// the card reads 2 of 2 and sealing.
+#[test]
+fn a_vote_before_the_proposers_signature_counts_what_is_held() {
+    let b = Builder::new(&["petra", "walter"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![7u8; 32]),
+        relays: vec!["ws://relay.example".to_string()],
+        rotation_seed: [0u8; 32],
+    });
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.head_moved_at = 1_000;
+    let id = 4u64;
+    let payload = json!({ "op": "add_note", "title": "one" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    let reply = walter.cmd_approve(ProposalId(id), None).expect("approves");
+    let Reply::Vote { state, approvals, held_for_secs, .. } = reply else {
+        panic!("unexpected reply {reply:?}");
+    };
+    assert_eq!((approvals, state, held_for_secs), (1, ProposalState::Proposed, None), "the own signature counts");
+    petra_signs(&mut walter, &b, 2, id, 1);
+    let card = walter.view(id, &walter.proposals[&id]);
+    assert_eq!((card.approvals, card.sealing), (2, true));
+}
+
 /// A block a PEER sealed is never held - it extends the chain at once, and
 /// a seal this node was holding for the same proposal is simply done.
 #[test]
