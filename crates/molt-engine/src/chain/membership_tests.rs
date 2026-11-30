@@ -3520,6 +3520,24 @@ fn a_lost_rekey_is_reported_and_its_welcome_is_never_owed_again() {
     assert!(runs.len() == 1 && runs[0].welcome.is_none(), "nor after a restart: {runs:?}");
 }
 
+/// The same after its device spoke at the losing re-key's epoch, which
+/// spent the link: the loss reopens it.
+#[test]
+fn a_lost_rekey_reopens_a_link_its_device_spent() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    coord.note_relinkable_spoke("dora");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_none(), "spent");
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the same link takes over");
+    assert!(coord.recovery.rekey_welcomes.is_empty(), "the lost Welcome is not owed");
+}
+
 /// **C.2:** a restore sealed while the group is unreachable keeps its
 /// request and KeyPackage, re-keys nothing, and re-keys by itself once the
 /// group is reachable again, with a notice.

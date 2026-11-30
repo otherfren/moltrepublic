@@ -546,17 +546,27 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
     runs.sort_by_key(|run| std::cmp::Reverse(molt_net::commit_digest(&run.6)));
     let [lost, won]: [_; 2] = runs.try_into().unwrap_or_else(|_| panic!("two runs"));
     let (coord, m, phrase) = (lost.0, lost.1, if lost.1 == "hal" { r.phrases[0].clone() } else { r.phrases[1].clone() });
+    // the winner hears nothing (its contest would echo its commit)
+    let (loser, winner) = (lost.0, won.0);
+    winner.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
     WalletHandle::__hold_rekey_delivery(&lost.4, false);
     opened(&lost.5, "the losing re-key's device").await;
-    WalletHandle::__hold_rekey_delivery(&won.4, false);
-    opened(&won.5, "the winning re-key's device").await;
+    // its coordinator hears it at the new epoch, which spends the link
+    lost.5
+        .execute(Command::Chat { body: "here".to_string(), quote: None, channel: molt_core::ChannelRef::default() })
+        .await
+        .expect("chat");
+    common::eventually("the device heard", STEP_SECS, || async { chat_bodies(coord).await.iter().any(|b| b == "here") }).await;
     for name in [&lost.2, &won.2] {
         molt_net::group_runtime::__hold_outbox(name, false);
     }
+    WalletHandle::__hold_rekey_delivery(&won.4, false);
+    winner.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
+    opened(&won.5, "the winning re-key's device").await;
+    // the held outbox ends with its runtime; a new one reads the hold anew
+    loser.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
+    loser.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
     for w in [fay, gus] {
-        // the held outbox ends with its runtime; a new one reads the hold anew
-        w.execute(Command::RelayClearnetSession { unlock: false }).await.expect("consent off");
-        w.execute(Command::RelayClearnetSession { unlock: true }).await.expect("consent on");
         w.__hold_restore_seals(false);
     }
 

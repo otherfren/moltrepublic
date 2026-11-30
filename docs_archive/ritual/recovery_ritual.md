@@ -299,8 +299,11 @@ reachable: the old leaf leaves within seconds of the seal.
   joined, which then sits on a dead epoch. That coordinator logs
   `rekey=lost member=`, raises `restore-rekey-lost:<seat>`, keeps the
   take-over marker and drops the re-key's Welcome, so it is never owed
-  again (a restart included). The same link heals it as above. Not
-  re-issued by itself: a joined device used its KeyPackage.
+  again (a restart included). A device heard at the losing epoch spent
+  the link (both sides share one epoch number); the last spent marker of
+  each seat stays in memory and the loss reopens it. The same link heals
+  it as above. Not re-issued by itself: a joined device used its
+  KeyPackage.
 - *Never a silent wait.* A repeated request or Ready of the run a
   sealed restore holds or re-keyed for is answered with the sealed
   report, and a re-keyed run whose Welcome a relay took but lost gets it

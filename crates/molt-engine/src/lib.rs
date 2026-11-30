@@ -1616,6 +1616,8 @@ pub(crate) struct RecoveryState {
     /// C.7: restores this node sealed whose device has not been heard since:
     /// a new run on the same link takes them over. Memory only, like tickets.
     pub(crate) relinkable: HashMap<String, chain::Relinkable>,
+    /// The last spent marker per seat: its re-key may still lose a contest.
+    pub(crate) relink_spent: HashMap<String, chain::Relinkable>,
     /// C.2: seats whose sealed re-key waits for a reachable group.
     pub(crate) held_rekeys: std::collections::BTreeSet<String>,
     /// `(attempt, started)` of verified runs, newest last (bounded).
@@ -2306,6 +2308,7 @@ impl State {
                 withdrawn: std::collections::VecDeque::new(),
                 rekeyed: std::collections::VecDeque::new(),
                 relinkable: HashMap::new(),
+                relink_spent: HashMap::new(),
                 held_rekeys: std::collections::BTreeSet::new(),
                 sealed_reports: HashMap::new(),
                 printed: std::collections::BTreeSet::new(),

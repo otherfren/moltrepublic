@@ -228,9 +228,17 @@ impl State {
     /// if it joined, sits on a dead epoch. The Welcome is never owed again;
     /// the marker stays, so the same link takes the restore over.
     pub(crate) fn note_lost_rekeys(&mut self, lost: &[[u8; 32]]) {
+        let lost_by = |r: &crate::chain::Relinkable| r.welcome.as_ref().is_some_and(|w| lost.contains(&molt_net::commit_digest(&w.commit)));
+        let revived: Vec<String> =
+            self.recovery.relink_spent.iter().filter(|(_, r)| lost_by(r)).map(|(m, _)| m.clone()).collect();
+        for m in revived {
+            if let Some(r) = self.recovery.relink_spent.remove(&m) {
+                self.recovery.relinkable.entry(m).or_insert(r);
+            }
+        }
         let mut stranded = Vec::new();
         for (m, r) in &mut self.recovery.relinkable {
-            if r.welcome.as_ref().is_some_and(|w| lost.contains(&molt_net::commit_digest(&w.commit))) {
+            if lost_by(r) {
                 r.welcome = None;
                 stranded.push(m.clone());
             }
@@ -255,7 +263,10 @@ impl State {
         };
         let now = self.group_net.as_ref().and_then(|g| g.mls.lock().ok().map(|m| m.epoch()));
         if now.is_some_and(|now| now > e) {
-            self.recovery.relinkable.remove(member);
+            // one epoch number holds both sides of a contest: kept until it is decided
+            if let Some(r) = self.recovery.relinkable.remove(member) {
+                self.recovery.relink_spent.insert(member.to_string(), r);
+            }
             tracing::info!(%member, "relink=spent");
             self.snapshot_to_disk();
         }

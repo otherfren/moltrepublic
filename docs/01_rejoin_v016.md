@@ -96,9 +96,11 @@ Residuals, on the displaced shape (case 4):
   `a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link`).
   The digest rewinds one re-key after its device joined; that device sits
   on a dead epoch. Heals by the same link: the losing coordinator keeps
-  the take-over marker (the device never speaks past the re-key's
-  epoch), drops the dead Welcome for good (it was owed again before) and
-  says `restore-rekey-lost:<seat>` (log `rekey=lost`). The operator
+  the take-over marker, or reopens it when it heard the device at the
+  losing epoch (both sides share one epoch number, so that spent the link
+  before; the last spent marker per seat is kept in memory), drops the
+  dead Welcome for good (it was owed again before) and says
+  `restore-rekey-lost:<seat>` (log `rekey=lost`). The operator
   restarts the restore on the device with the same link: take-over
   (`restore-superseded:<seat>`), no new block, the seat levels and
   governs. Meanwhile the survivors show the seat `restore_unfinished`
