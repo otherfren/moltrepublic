@@ -369,24 +369,34 @@ is strfry's default.
 **Learned** (`molt_net::relay_size`, process-wide per relay URL, like the
 refusal tally): an advertised cap (nostr's own `nip11::Limitation` type
 reads `max_message_length` and `max_content_length` + the event framing;
-the admission probe and, once per relay per process, the first publish of
-a frame of at least 16 KiB ask the document in the background), and an
-observed one, the smallest message refused for its size. A size refusal
-is any `OK false` or NOTICE whose text names the size (`too large`,
-`exceeded max size`, ...; shape `too_large`, permanent, never retried
-there), or a freshly dialed socket that dies on a frame larger than
-anything the relay took before (khatru, strfry's frame limit). A NOTICE
-on the publish socket is this event's: the slot lock serializes one
-EVENT -> OK round-trip per relay, and without it nostr-rs-relay cost a
-full publish deadline plus the breaker. A landing of a frame at least as
-large drops a bound (NIP-11 or refused) it disproves; claims below 4 KiB
-are not credible and ignored. Lost at restart; a residual.
+when another `limitation` value is out of range for that type, the two
+fields are read on their own, so the admission probe's "below 128 KiB =
+unusable" check never silently lapses). The admission probe and the first
+publish of a frame of at least 16 KiB ask the document in the background;
+a failed read is asked again on a later large frame after 1 min, doubling
+to 1 h. An observed cap is the smallest message refused for its size. A
+size refusal is an `OK false` whose text names the event's or message's
+size (`event too large`, `message too large`, `exceeded max size`, ...;
+shape `too_large`, permanent, never retried there); any other text keeps
+its §5.2 class. A NOTICE naming the size ends the OK wait only for a large
+frame (16 KiB and up, larger than anything the relay took): the slot lock
+serializes one EVENT -> OK round-trip per relay, so it is this event's,
+and without it nostr-rs-relay cost a full publish deadline plus the
+breaker; for a small frame it is a leftover and the wait goes on. A
+freshly dialed socket dying on such a large frame (khatru, strfry's frame
+limit) is an accident the first time - a collapsed circuit, a restart -
+and trips the breaker as before; a second one within 10 min is the cap
+(source `closed`). A relay that drops an oversize frame without a word (no
+OK, no NOTICE, socket open) is indistinguishable from a mute relay: it
+trips the breaker as before and teaches nothing. A landing of a frame at
+least as large drops a bound it disproves; claims below 4 KiB are not
+credible and ignored. Lost at restart; a residual.
 
 **Flagged.** Each publish pool keeps the large frames (16 KiB and up, the
 last 64) whose relays split: some took it, some refused it for size -
 however late the refusal came. `status.partial_frames` (`total`, the last
 16 with bytes, at, landed count, missed relays), `status.relay_caps` (per
-group relay: `cap`, `source` nip11|refused, `missed`), and the log line
+group relay: `cap`, `source` nip11|refused|closed, `missed`), and the log line
 `relay_size_refused relay= bytes= cap=`. Settings › Nostr relays shows it
 on the relay's row: `3 large frames refused`, else `takes up to 63 KiB`
 (a cap at or above the node's budget is not shown).
@@ -396,7 +406,8 @@ every seat's signature, the lock frame under Strict Order Mode) is larger
 than a group relay's known cap still goes; its reply carries
 `relay_cap: <KiB>, <relay> takes <KiB>` in `warnings` (never a refusal,
 not even on `wiki_edit`, where other warnings refuse), and
-`status.oversize_proposals` lists the seat's open ones. Not a refusal
+`status.oversize_proposals` lists the seat's open ones (sizes measured once per
+proposal). A `wiki_edit` dry run carries the same warning. Not a refusal
 because the verdict is node-local: another seat may know different caps,
 and the shared size verdict stays `DEFAULT_SIZE_BUDGET`.
 

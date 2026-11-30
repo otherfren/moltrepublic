@@ -73,6 +73,7 @@ NO_BARE_SCAN_FILES = {
     "crates/molt-engine/tests/wiki_export.rs": "wiki export keystone fixtures",
     "crates/molt-engine/tests/wiki_query.rs": "the search/traversal keystones' fixtures are wiki paths",
     "crates/molt-engine/tests/wiki_edit.rs": "the write-path keystones' fixtures are wiki paths",
+    "crates/molt-engine/tests/org_effective.rs": "the size-warning keystone's wiki dry run fixture is a wiki path",
     "crates/molt-engine/tests/wiki_files.rs": "the file-reference keystones' fixtures are wiki paths",
     "crates/molt-engine/src/tests/proposal_store_tests.rs": "the proposal-store keystones' wiki patch fixtures",
     "crates/molt-engine/tests/checkpoint_under_load.rs": "the cut keystone's patch fixtures are wiki paths",

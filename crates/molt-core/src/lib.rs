@@ -9382,7 +9382,8 @@ pub struct RelayCap {
     /// The largest `["EVENT",...]` message it takes, in bytes.
     #[serde(default)]
     pub cap: u64,
-    /// `nip11` (advertised) or `refused` (it refused a larger one).
+    /// `nip11` (advertised), `refused` (it refused a larger one) or
+    /// `closed` (it closed twice on a larger one).
     #[serde(default)]
     pub source: String,
     /// Large frames it refused for size while another relay took them.

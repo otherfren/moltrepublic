@@ -222,6 +222,25 @@ pub(crate) fn proposal_wire_bytes(surface: Surface, payload: &Value, roster: &[m
     u64::try_from(molt_net::envelope::frame_cost(plain)).unwrap_or(u64::MAX)
 }
 
+/// Each open proposal's [`proposal_wire_bytes`], keyed by proposal id,
+/// roster size and Strict Order Mode: a status poll must not serialize
+/// every open payload again.
+#[derive(Default)]
+pub(crate) struct WireSizes(std::sync::Mutex<std::collections::HashMap<(u64, usize, bool), u64>>);
+
+impl WireSizes {
+    pub(crate) fn get(&self, key: (u64, usize, bool), measure: impl FnOnce() -> u64) -> u64 {
+        let Ok(mut m) = self.0.lock() else { return measure() };
+        *m.entry(key).or_insert_with(measure)
+    }
+
+    pub(crate) fn retain(&self, keep: impl Fn(u64) -> bool) {
+        if let Ok(mut m) = self.0.lock() {
+            m.retain(|(id, _, _), _| keep(*id));
+        }
+    }
+}
+
 /// [`payload_fits`], and under Strict Order Mode (`lock`, chain state, so
 /// every seat agrees) its lock frames fit too.
 pub(crate) fn payload_fits_mode(surface: Surface, payload: &Value, roster: &[molt_core::MemberId], lock: bool) -> bool {
@@ -3282,6 +3301,8 @@ impl State {
         found.extend(coded(WARN_FILE_REF, self.file_ref_warnings(&after)));
         let warnings: Vec<String> = found.iter().map(|(c, m)| format!("{c}: {m}")).collect();
         if dry_run {
+            let mut warnings = warnings;
+            warnings.extend(self.relay_cap_warning(Surface::Memory, &payload));
             return Ok(Reply::WikiPreview { patch, summary, warnings, repaired });
         }
         // B5: a warning is a refusal by default - it used to arrive once the
@@ -4912,14 +4933,21 @@ impl State {
             return Vec::new();
         }
         let (me, roster, lock) = (self.member(), self.roster(), self.lock_enabled());
-        let mut out: Vec<molt_core::OversizeProposal> = self
+        let open: Vec<(u64, &molt_core::ProposalRecord)> = self
             .proposals
             .iter()
             .filter(|(_, p)| p.state == ProposalState::Proposed && p.by == me)
+            .map(|(id, p)| (*id, p))
+            .collect();
+        self.wire_sizes.retain(|id| open.iter().any(|(o, _)| *o == id));
+        let mut out: Vec<molt_core::OversizeProposal> = open
+            .into_iter()
             .filter_map(|(id, p)| {
-                let bytes = proposal_wire_bytes(p.surface, &p.payload, &roster, lock);
+                let bytes = self
+                    .wire_sizes
+                    .get((id, roster.len(), lock), || proposal_wire_bytes(p.surface, &p.payload, &roster, lock));
                 let (relay, cap) = self.relay_below(bytes)?;
-                Some(molt_core::OversizeProposal { id: *id, bytes, relay, cap })
+                Some(molt_core::OversizeProposal { id, bytes, relay, cap })
             })
             .collect();
         out.sort_by_key(|o| o.id);
@@ -5294,6 +5322,31 @@ fn upload_ref_state_word(r: &crate::upload_refs::UploadResolution) -> &'static s
         "remote"
     } else {
         "local"
+    }
+}
+
+#[cfg(test)]
+mod wire_size_tests {
+    use super::WireSizes;
+
+    /// A status poll measures each open proposal once per roster size and
+    /// mode, and forgets proposals that left the vote.
+    #[test]
+    fn an_open_proposals_wire_size_is_measured_once() {
+        let sizes = WireSizes::default();
+        let calls = std::cell::Cell::new(0);
+        let measure = || {
+            calls.set(calls.get() + 1);
+            70_000
+        };
+        assert_eq!(sizes.get((1, 3, false), measure), 70_000);
+        assert_eq!(sizes.get((1, 3, false), measure), 70_000);
+        assert_eq!(calls.get(), 1);
+        sizes.get((1, 4, false), measure);
+        assert_eq!(calls.get(), 2, "another roster measures again");
+        sizes.retain(|id| id != 1);
+        sizes.get((1, 3, false), measure);
+        assert_eq!(calls.get(), 3, "a forgotten proposal measures again");
     }
 }
 

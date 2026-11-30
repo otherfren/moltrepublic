@@ -511,4 +511,21 @@ async fn a_size_refused_proposal_is_flagged_and_the_next_one_warns() {
         Reply::Proposed { warnings, .. } => assert!(warnings.is_empty(), "{warnings:?}"),
         other => panic!("unexpected: {other:?}"),
     }
+    // a wiki dry run hears the same warning
+    let preview = a
+        .execute(Command::WikiEdit {
+            edits: vec![molt_core::WikiEdit::Content { path: "a.md".into(), content: "c".repeat(40_000) }],
+            dry_run: true,
+            allow_warnings: molt_core::AllowWarnings::NONE,
+            repair_links: true,
+            supersedes: None,
+        })
+        .await
+        .expect("a dry run");
+    match preview {
+        Reply::WikiPreview { warnings, .. } => {
+            assert!(warnings.iter().any(|w| w.starts_with("relay_cap:")), "{warnings:?}");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
 }

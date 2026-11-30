@@ -1540,16 +1540,20 @@ async fn nip11_max_message(dialer: &Dialer, ws_url: &str) -> Result<Option<u64>,
     }
     let doc: serde_json::Value = serde_json::from_slice(&raw[body_start..])
         .map_err(|e| NetError::Framing(format!("nip11 {ws_url}: bad json: {e}")))?;
-    // only `limitation` through nostr's type: a stray field elsewhere in a
-    // relay's document must not cost the cap
-    let limitation = match doc.get("limitation") {
-        Some(l) => serde_json::from_value::<nostr::nips::nip11::Limitation>(l.clone())
-            .map_err(|e| NetError::Framing(format!("nip11 {ws_url}: bad limitation: {e}")))?,
-        None => nostr::nips::nip11::Limitation::default(),
-    };
+    // `limitation` through nostr's type; a value out of range for it
+    // anywhere in that object must not cost the two caps
     let positive = |v: Option<i32>| v.and_then(|n| u64::try_from(n).ok());
-    let max_message = positive(limitation.max_message_length);
-    crate::relay_size::record_nip11(ws_url, max_message, positive(limitation.max_content_length));
+    let (max_message, max_content) = match doc.get("limitation").map(|l| {
+        serde_json::from_value::<nostr::nips::nip11::Limitation>(l.clone())
+    }) {
+        Some(Ok(l)) => (positive(l.max_message_length), positive(l.max_content_length)),
+        None => (None, None),
+        Some(Err(_)) => (
+            doc.pointer("/limitation/max_message_length").and_then(serde_json::Value::as_u64),
+            doc.pointer("/limitation/max_content_length").and_then(serde_json::Value::as_u64),
+        ),
+    };
+    crate::relay_size::record_nip11(ws_url, max_message, max_content);
     Ok(max_message)
 }
 
@@ -1817,8 +1821,9 @@ impl PublishPool {
                 return Err(NetError::Unreachable(BACKING_OFF.into()));
             }
         }
+        let size_notice = large_for(url, wire);
         if let Some(ws) = guard.ws.as_mut() {
-            match send_and_await_ok(ws, event, timeouts.publish).await {
+            match send_and_await_ok(ws, event, timeouts.publish, size_notice).await {
                 Ok(verdict) => {
                     resumed(url, guard.healthy());
                     return verdict;
@@ -1845,9 +1850,17 @@ impl PublishPool {
             if shut() {
                 return Err(NetError::Unreachable("publish channel closed".into()));
             }
-            match send_and_await_ok(&mut ws, event, timeouts.publish).await {
+            match send_and_await_ok(&mut ws, event, timeouts.publish, size_notice).await {
                 Ok(verdict) => Ok((Some(ws), verdict)),
-                Err(RecvFail::Dead(e)) if closed_on_size(url, wire) => Ok((None, Err(closed_too_large(&e)))),
+                // one death may be a collapsed circuit or a restart: the
+                // breaker as before; the second is the relay's cap
+                Err(RecvFail::Dead(e)) if size_notice => {
+                    if crate::relay_size::record_closed(url, wire) {
+                        Ok((None, Err(closed_too_large(&e))))
+                    } else {
+                        Err(e)
+                    }
+                }
                 Err(e) => Err(e.into_error()),
             }
         }
@@ -1876,16 +1889,20 @@ impl PublishPool {
     }
 }
 
-/// A freshly dialed socket died on a large frame while this relay takes
-/// smaller ones: khatru and strfry's frame limit close instead of answering.
-fn closed_on_size(url: &str, wire: u64) -> bool {
-    let landed = crate::relay_size::largest_landed(url);
-    wire >= crate::relay_size::LARGE_FRAME && landed > 0 && wire > landed
+/// A frame large enough that this relay's size verdict may be about it:
+/// at least [`crate::relay_size::LARGE_FRAME`] and larger than anything it
+/// took. Only then does a size NOTICE or a socket death count; khatru and
+/// strfry's frame limit close instead of answering.
+fn large_for(url: &str, wire: u64) -> bool {
+    wire >= crate::relay_size::LARGE_FRAME && wire > crate::relay_size::largest_landed(url)
 }
+
+/// The reason of a size verdict read from a closed socket.
+const CLOSED_REASON: &str = "too large: closed";
 
 fn closed_too_large(e: &NetError) -> NetError {
     NetError::Refused {
-        reason: format!("too large: closed ({e})"),
+        reason: format!("{CLOSED_REASON} ({e})"),
         shape: crate::relay_refusal::TOO_LARGE,
         transient: false,
     }
@@ -1899,8 +1916,10 @@ fn learn_size(misses: &crate::relay_size::SizeMisses, url: &str, event: &Event, 
             record_landed(url, wire);
             Outcome::Landed
         }
-        Err(NetError::Refused { shape, .. }) if *shape == crate::relay_refusal::TOO_LARGE => {
-            record_too_large(url, wire);
+        Err(NetError::Refused { shape, reason, .. }) if *shape == crate::relay_refusal::TOO_LARGE => {
+            if !reason.starts_with(CLOSED_REASON) {
+                record_too_large(url, wire);
+            }
             tracing::info!(relay = %url, bytes = wire, cap = crate::relay_size::cap(url).map_or(0, |c| c.bytes), "relay_size_refused");
             Outcome::TooLarge
         }
@@ -1912,10 +1931,11 @@ fn learn_size(misses: &crate::relay_size::SizeMisses, url: &str, event: &Event, 
 /// Ask a relay's NIP-11 document in the background; it records itself.
 async fn learn_nip11(dialer: Dialer, url: String) {
     match tokio::time::timeout(PROBE_NIP11_TIMEOUT, probe_nip11_max_message(&dialer, &url)).await {
-        Ok(Ok(_)) => {}
+        Ok(Ok(_)) => return,
         Ok(Err(e)) => tracing::debug!(relay = %url, error = %e, "nip11 not read"),
         Err(_) => tracing::debug!(relay = %url, "nip11 timed out"),
     }
+    crate::relay_size::nip11_failed(&url);
 }
 
 /// Send EVENT and await the OK for THIS event id on an already-connected
@@ -1928,6 +1948,7 @@ async fn send_and_await_ok(
     ws: &mut RelayWs,
     event: &Event,
     timeout: Duration,
+    size_notice: bool,
 ) -> Result<Result<(), NetError>, RecvFail> {
     let deadline = tokio::time::Instant::now() + timeout;
     match tokio::time::timeout_at(deadline, ws.send(ClientMessage::event(event.clone()))).await {
@@ -1939,8 +1960,8 @@ async fn send_and_await_ok(
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match ws.recv(left).await? {
             // nostr-rs-relay answers an oversize event with a NOTICE and no
-            // OK; the slot lock makes it this event's
-            RelayMessage::Notice(message) if crate::relay_size::is_size_reason(&message) => {
+            // OK; the slot lock makes it this event's, if it is large
+            RelayMessage::Notice(message) if size_notice && crate::relay_size::is_size_reason(&message) => {
                 return Ok(Err(NetError::Refused {
                     reason: relay_reason(&message),
                     shape: crate::relay_refusal::TOO_LARGE,
@@ -2174,8 +2195,10 @@ async fn publish_one(
     let mut ws = connect_bounded(dialer, url, timeouts.connect).await?;
     let began = tokio::time::Instant::now();
     let mut retries: u32 = 0;
+    let wire = u64::try_from(ClientMessage::event(event.clone()).as_json().len()).unwrap_or(u64::MAX);
+    let size_notice = large_for(url, wire);
     let verdict = loop {
-        let verdict = send_and_await_ok(&mut ws, event, timeouts.publish)
+        let verdict = send_and_await_ok(&mut ws, event, timeouts.publish, size_notice)
             .await
             .map_err(RecvFail::into_error)?;
         let delay = breaker_delay(retries.saturating_add(1));
