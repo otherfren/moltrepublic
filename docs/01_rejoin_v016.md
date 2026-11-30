@@ -42,9 +42,43 @@ by itself, with a notice. Tests: consent off at the seal, then on: the
 device joins; the request expires only on withdraw or a superseding link.
 10 h.
 
-**Gap 17: two seats restoring at once.** No design, no test (field: level
-in 34 s with one coordinator, 102 s with two, a 60 s fallback-sealer
-wait). A keystone; fix what it finds. 6 h.
+**Gap 17: two seats restoring at once.** Keystone
+`crates/molt-engine/tests/two_restores.rs` (3-of-5, two seats lost): one
+and two coordinators, the rank rule, the lost seats in the middle and
+first in the sealing line, and one restore displaced by the other at one
+height. The 60 s wait was the sealing line: the seat restored first
+headed it for the other restore, but its fresh device held neither that
+card nor its signatures, so the coordinator waited out a grace (red at
+105 s). Fixed: the seat the head block restored leaves the line for the
+next height (B6 only; the lock's leader line and `first_in_line` keep
+it, untested). Open, all on the displaced shape (case 4); the ignored
+`a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_flag`
+pins the first two:
+
+- **Returned card held.** C.10 lifts `seat still active` only where the
+  displaced block applied and its anchor is proven. At 3-of-5 the
+  coordinator needs a second survivor, and the others hold the card
+  while the restored device is heard: level after 212 s here, only
+  because the device then fell silent for 120 s; a device in use stays
+  held. Options: (a) record a verified losing `Restored` block (it
+  carries m signatures) as sealed, so the re-key proof decides; (b) lift
+  the hold on a re-key merged for exactly the card's anchor; (c) the
+  operator's override (gap 6), as today.
+- **Stale `restore_unfinished`.** After the re-seal, a survivor that
+  merged the re-key ahead of the block (a token, which proves no anchor
+  by gap 23's design) and the other seat's new device (joined after that
+  re-key) keep the seat flagged. Options: (a) a consumed token keyed by
+  exactly the block's anchor proves it; (b) a device does not flag a
+  restore sealed above its own whose seat it hears at its own epoch;
+  (c) wait for the KeyPackage binding (a layout bump).
+- **Two re-keys at one epoch.** Seen once: both coordinators re-keyed
+  inside one relay round; the digest rewound one, whose device had its
+  Welcome already (`own_commit_lost`) and stayed on the dead epoch. This
+  is the C.1 residual "a lost restore re-key is never re-issued". The
+  keystone orders the re-keys to stay deterministic. Options: (a) the
+  loser re-issues to the same KeyPackage at the new epoch and the device
+  accepts a later Welcome; (b) the device detects the dead epoch and
+  asks again (with C.7's "still here").
 
 ## Reopen and catch-up
 

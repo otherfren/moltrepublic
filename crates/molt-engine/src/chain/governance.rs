@@ -915,6 +915,13 @@ impl State {
         if let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = change {
             line.retain(|m| m != member);
         }
+        // gap 17: the seat the head just restored is a fresh device that
+        // holds none of the cards opened before it joined
+        if let Some(ChainChange::Membership { op: MembershipOp::Restored, member, .. }) =
+            self.chain.blocks.last().filter(|b| b.height + 1 == target).map(|b| &b.change)
+        {
+            line.retain(|m| m != member);
+        }
         let rank = line
             .iter()
             .position(|m| *m == me)

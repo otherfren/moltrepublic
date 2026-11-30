@@ -2756,6 +2756,31 @@ fn a_turn_holder_without_a_sealable_proposal_does_not_stall_the_height() {
     assert_eq!(applied_at(&petra, 1), Some(5), "the fallback seals");
 }
 
+/// Gap 17: the head restored dora; her fresh device holds none of the
+/// open cards, so the next seat in line seals at once instead of waiting
+/// out her grace.
+#[test]
+fn the_seat_the_head_restored_leaves_the_next_sealing_line() {
+    let mut b = Builder::new(&ALL3, 2);
+    b.commit(
+        ChainChange::Membership {
+            op: molt_core::MembershipOp::Restored,
+            member: "dora".to_string(),
+            identity_pk: b.pk("dora"),
+            nostr_pk: None,
+            relays: Vec::new(),
+            consent: None,
+        },
+        &["petra", "walter"],
+    );
+    let mut petra = seat3("petra", &b);
+    assert_eq!(petra.turn_holder(2).as_deref(), Some("dora"), "heard, so in the line");
+    note(&mut petra, "walter", 1, 5, "five");
+    sign_as(&mut petra, &b, "petra", 0, 5, 2);
+    sign_as(&mut petra, &b, "walter", 2, 5, 2);
+    assert_eq!(applied_at(&petra, 2), Some(5), "sealed without dora's grace");
+}
+
 /// B5 (N6): a relay change is not signed while the chain is forked - not
 /// even the proposer's own co-signature. The decision is held and signed
 /// once the fork is decided, and the change seals on the one chain.

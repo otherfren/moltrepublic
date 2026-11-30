@@ -252,6 +252,12 @@ seals a `Restored` card only `RESTORE_SETTLE_SECS` (5 s) after it first
 judged it; held approvals retry on the 1 s delivery tick, held seals
 drain there as before. Every restore gets 5-6 s slower. The settle comes
 before the sealing line, so the line's grace periods start after it.
+
+**Two restores at once (gap 17, v0.1.6).** The seat being restored and
+the seat the head block just restored leave the sealing line: the
+latter's fresh device holds none of the cards opened before it joined,
+so heading the line it cost the other restore a 60 s grace. Keystone:
+`crates/molt-engine/tests/two_restores.rs`.
 Not chosen: dropping the unpublished card from the outbox. The engine
 cannot tell "not yet published" (the outbox reads a batch snapshot and
 persists its cursor at the end of a pass; stall rewinds re-read the
