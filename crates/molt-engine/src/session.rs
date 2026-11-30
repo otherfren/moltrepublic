@@ -1683,6 +1683,7 @@ impl State {
             prefs,
             handle: molt_storage::start_writer(opened),
         });
+        self.note_writer_seam();
         // adopt + verify the persistent chain (re-projects the gated surfaces
         // from it) and restore the runtime identity signing key so this node
         // can keep signing governance approvals after a reopen. This runs

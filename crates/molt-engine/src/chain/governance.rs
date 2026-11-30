@@ -477,6 +477,7 @@ impl State {
                 if let Some(active) = &self.active {
                     active.handle.snapshot(self.snapshot_now());
                 }
+                self.vote_unsynced = true;
             }
             // the re-base path re-signs a STANDING decision: never silent
             tracing::warn!(id, reason = %why, "approval not signed");

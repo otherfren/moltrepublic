@@ -505,6 +505,24 @@ impl WalletHandle {
         self.drop_seam.dropped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Test seam: the open workspace's storage writer waits before its
+    /// next message (`true`) or goes on (`false`).
+    #[doc(hidden)]
+    pub fn __storage_stall(&self, on: bool) {
+        if let Some(seam) = self.drop_seam.writer.lock().ok().and_then(|w| w.clone()) {
+            seam.stall.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Test seam: the open workspace's storage writer dies as in a SIGKILL;
+    /// whatever it still holds queued never reaches the disk.
+    #[doc(hidden)]
+    pub fn __storage_kill(&self) {
+        if let Some(seam) = self.drop_seam.writer.lock().ok().and_then(|w| w.clone()) {
+            seam.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Test seam: how many open-governance envelopes this node re-served
     /// (gap 26). A read only; no `Command` reaches it.
     #[doc(hidden)]
@@ -845,6 +863,7 @@ fn spawn_actor(
             // sends itself; the loop then has nothing left to send.
             state.deferred_reply = Some(env.reply);
             let res = state.handle(env.cmd);
+            let res = state.sync_votes(res);
             if let Some(reply) = state.deferred_reply.take() {
                 // The operator may have gone away before the reply; fine.
                 let _ = reply.send(res);
@@ -1822,6 +1841,8 @@ pub(crate) struct State {
     /// `(F, its waits)` while one effects pass runs: set and cleared by
     /// [`State::effects_pending`], so every part reads one `F`.
     pub(crate) finality_memo: std::cell::RefCell<Option<(u64, Vec<MemberId>)>>,
+    /// An own vote this command recorded is not yet synced to disk.
+    pub(crate) vote_unsynced: bool,
     /// The highest `F` this seat reached on its branch and that block's
     /// id: `F` never reads below it while the block is held (§7.5).
     pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
@@ -2208,6 +2229,7 @@ impl State {
             compacted_at: 0,
             effects_seen: (0, 0, false),
             finality_memo: std::cell::RefCell::new(None),
+            vote_unsynced: false,
             final_reached: std::cell::RefCell::new(None),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),

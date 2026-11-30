@@ -11,7 +11,7 @@
 //! live, which is what the keystone determinism test pins.
 
 use molt_core::{
-    EngineStateDump, EventEnvelope, MemberId, ProposalRecord, ProposalState, Surface,
+    EngineStateDump, EventEnvelope, MemberId, MoltError, ProposalRecord, ProposalState, Reply, Surface,
     WorkspaceEvent, WorkspaceSnapshot,
 };
 use sha2::{Digest, Sha256};
@@ -139,6 +139,9 @@ impl State {
             self.chain.lock.outbox.push(env.clone());
         }
         self.apply(&env);
+        if env.by == self.member() && is_vote(&env.body) {
+            self.vote_unsynced = true;
+        }
         // the demo mesh mirrors + wakes now; a real mesh's outbox is the storage
         // log, so it must be woken AFTER the append below (else its log read
         // could race ahead of the write and miss this event)
@@ -187,6 +190,24 @@ impl State {
             self.snapshot_to_disk();
         }
         durable
+    }
+
+    /// An own vote recorded by the command just handled reaches the disk
+    /// before its reply: a hard kill must not lose a vote the operator was
+    /// told was cast (`persistent_chain.md` §7.1).
+    pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Result<Reply, MoltError> {
+        if !std::mem::take(&mut self.vote_unsynced) {
+            return res;
+        }
+        let Some(active) = &self.active else {
+            return res;
+        };
+        if active.handle.flush_blocking() {
+            return res;
+        }
+        tracing::error!("votes=unsynced");
+        self.session.notice = "storage-failed".to_string();
+        res.and(Err(MoltError::Storage("vote not on disk".to_string())))
     }
 
     /// Write a snapshot now: for state the log cannot rebuild.
@@ -1225,6 +1246,20 @@ impl State {
         self.next_id = 1;
         self.next_seq = 1;
     }
+}
+
+/// A governance act of this seat: synced before the command answers.
+fn is_vote(body: &WorkspaceEvent) -> bool {
+    matches!(
+        body,
+        WorkspaceEvent::Proposed { .. }
+            | WorkspaceEvent::Approved { .. }
+            | WorkspaceEvent::Declined { .. }
+            | WorkspaceEvent::Withdrawn { .. }
+            | WorkspaceEvent::MembershipProposed { .. }
+            | WorkspaceEvent::BranchChoiceProposed { .. }
+            | WorkspaceEvent::BranchChoiceApproved { .. }
+    )
 }
 
 #[cfg(test)]

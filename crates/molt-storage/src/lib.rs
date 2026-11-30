@@ -3824,6 +3824,7 @@ enum WriterMsg {
 pub struct StorageHandle {
     tx: mpsc::SyncSender<WriterMsg>,
     failed: Arc<AtomicBool>,
+    seam: Arc<WriterSeam>,
     /// Serializes every read-modify-write of `transport.state` across the
     /// handle's clones (the group runtime's tasks each hold one): the state
     /// file is rewritten whole, so two interleaved updaters lost each
@@ -3831,7 +3832,34 @@ pub struct StorageHandle {
     transport_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// Test seam: hold the writer, then end it as a SIGKILL would - whatever
+/// is still queued never reaches the disk.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct WriterSeam {
+    /// The writer waits before its next message.
+    pub stall: AtomicBool,
+    /// The writer stops at once, dropping its queue.
+    pub killed: AtomicBool,
+}
+
+impl WriterSeam {
+    /// Whether the writer must stop now; waits while stalled.
+    fn stop(&self) -> bool {
+        while self.stall.load(Ordering::SeqCst) && !self.killed.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.killed.load(Ordering::SeqCst)
+    }
+}
+
 impl StorageHandle {
+    /// Test seam: this writer's stall and kill switches.
+    #[doc(hidden)]
+    pub fn __seam(&self) -> Arc<WriterSeam> {
+        self.seam.clone()
+    }
+
     /// The gate every `transport.state` updater takes (see the field).
     pub fn transport_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.transport_gate.clone()
@@ -4477,6 +4505,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
+    let seam = Arc::new(WriterSeam::default());
+    let seam_w = seam.clone();
     std::thread::Builder::new()
         .name("molt-storage-writer".to_string())
         .spawn(move || {
@@ -4502,6 +4532,9 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                 } else {
                     rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 };
+                if msg.is_ok() && seam_w.stop() {
+                    break;
+                }
                 match msg {
                     Ok(WriterMsg::AppendWithMls { env, mls, welcomes, ack }) => {
                         let ok = match ws.append(&env) {
@@ -5047,7 +5080,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
+    StorageHandle { tx, failed, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
 }
 
 // ---------------------------------------------------------------------------
@@ -6379,7 +6412,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), transport_gate: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), seam: Arc::default(), transport_gate: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 

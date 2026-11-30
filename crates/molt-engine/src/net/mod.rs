@@ -100,6 +100,18 @@ pub(crate) struct DropSeam {
     pub(crate) governance_served: std::sync::atomic::AtomicU64,
     /// Compaction runs this many seconds ahead of the clock.
     pub(crate) compaction_ahead: std::sync::atomic::AtomicU64,
+    /// The open workspace's writer switches (a hard kill).
+    pub(crate) writer: Mutex<Option<std::sync::Arc<molt_storage::WriterSeam>>>,
+}
+
+impl crate::State {
+    /// Hand the open workspace's writer switches to the test seam.
+    pub(crate) fn note_writer_seam(&self) {
+        let seam = self.active.as_ref().map(|a| a.handle.__seam());
+        if let Ok(mut w) = self.drop_seam.writer.lock() {
+            *w = seam;
+        }
+    }
 }
 
 impl DropSeam {

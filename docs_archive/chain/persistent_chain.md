@@ -283,6 +283,18 @@ state; a signature is only its expression at one head+1.
   per standing card per heal.
 - `approve` on a card this seat already approved re-sends its signature
   and answers the same vote; it never counts twice.
+- A stance is on disk before its reply (v0.1.6): a command that recorded
+  an own `Proposed`, `Approved`, `Declined`, `Withdrawn`, membership or
+  branch-choice frame, or held a decision in the snapshot, flushes and
+  fsyncs the log before it answers (`sync_votes`); a failed flush answers
+  `storage: vote not on disk`. A hard kill right after the reply loses no
+  vote. Chat is not synced per message (ephemeral; a kill can lose the
+  last 50 ms group commit and the writer queue).
+- `approvals` in the vote reply counts the verified signatures held here
+  at head+1, the own one included. The proposer's co-signature travels in
+  its own frame after the card, so a vote cast between the two reads one
+  short and `proposed`; with m held and the seal waiting its turn the
+  reply carries `held_for_secs` (MCP `state: "sealing"`).
 - An automatic re-sign passes every `sign_blocker` gate and the vault and
   wallet checks of the signing path; it skips `approve`'s operator gates.
   The lagging-vote refusal is feedback for a human (a re-sign at a stale
