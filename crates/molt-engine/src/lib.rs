@@ -113,7 +113,7 @@ pub use recovery::RECOVER_CANCELLED_MAYBE_READMITTED;
 pub use recovery::{run_rejoin, RejoinOutcome};
 #[doc(hidden)]
 pub use founding::{
-    make_recover_alive, make_restore_consent, make_seat_proof, member_identity, run_ritual_member, verify_seat_proof, FoundingInvite,
+    make_restore_consent, make_seat_proof, member_identity, run_ritual_member, verify_seat_proof, FoundingInvite,
     InviteMaterial, Ratifier,
 };
 pub use net::{CmdSink, FileStateStore, StorageLog};
@@ -1609,9 +1609,13 @@ pub(crate) struct RecoveryState {
     pub(crate) held_rekeys: std::collections::BTreeSet<String>,
     /// `(attempt, started)` of verified runs, newest last (bounded).
     pub(crate) run_started: std::collections::VecDeque<(String, u64)>,
-    /// The last sealed report to a seat's waiting run: when, its challenge,
-    /// and the task publishing it.
-    pub(crate) sealed_reports: HashMap<String, (tokio::time::Instant, String, Option<tokio::task::JoinHandle<()>>)>,
+    /// Seats heard since their newest re-key proof here: a later blockless
+    /// re-key of theirs is no take-over (memory only; unknown = not heard).
+    pub(crate) spoke_since_proof: std::collections::BTreeSet<String>,
+    /// Seats whose kept request came from disk: its ticket is a fingerprint.
+    pub(crate) printed: std::collections::BTreeSet<String>,
+    /// When a sealed report last went to a seat's waiting run.
+    pub(crate) sealed_reports: HashMap<String, tokio::time::Instant>,
     /// D2: `(ticket, link)` of the links minted this session, newest last
     /// (bounded), so a link live again shows again. Never logged.
     pub(crate) links: std::collections::VecDeque<(String, String)>,
@@ -2288,6 +2292,8 @@ impl State {
                 relinkable: HashMap::new(),
                 held_rekeys: std::collections::BTreeSet::new(),
                 sealed_reports: HashMap::new(),
+                printed: std::collections::BTreeSet::new(),
+                spoke_since_proof: std::collections::BTreeSet::new(),
                 run_started: std::collections::VecDeque::new(),
                 links: std::collections::VecDeque::new(),
                 attempts: chain::AttemptBook::default(),
@@ -3214,9 +3220,6 @@ impl State {
             ),
             Command::NetRecoverReady { member, ticket, attempt, sender, generation } => {
                 self.cmd_net_recover_ready(&member, &ticket, &attempt, &sender, generation)
-            }
-            Command::NetRecoverAlive { member, ticket, attempt, challenge, sig, sender, generation } => {
-                self.cmd_net_recover_alive(&member, &ticket, &attempt, &challenge, &sig, &sender, generation)
             }
             Command::NetRecoverWant { member, ticket, missing, attempt, sender, generation } => {
                 self.cmd_net_recover_want(&member, &ticket, &missing, &attempt, &sender, generation)

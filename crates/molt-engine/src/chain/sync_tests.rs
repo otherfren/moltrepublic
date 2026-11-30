@@ -1385,7 +1385,7 @@ fn a_superseded_restore_gets_no_re_push() {
             },
             ticket: String::new(),
             sealed: None,
-            alive: None,
+            held_since: None,
             started: 0,
         },
     );

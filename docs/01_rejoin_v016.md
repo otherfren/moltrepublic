@@ -25,21 +25,28 @@ hardening. After: the owner's OD1-OD6.
 **C.7 and C.2 residuals** (built in v0.1.6, spec
 `docs_archive/ritual/recovery_ritual.md` "Sealed, not yet re-keyed"):
 
-- A device that dies after its still-here and before it joins its
-  Welcome is re-keyed (the narrow window Q10 accepted); a newer run on
-  the link still heals it.
-- A's still-here gates the re-key, not the seal: any seat with m
-  signatures seals, so a dead device leaves a sealed block with no
-  re-key (survivors show `restore_unfinished` until a run on the link,
-  or a new link, finishes it).
-- The kept request, the challenge and the take-over all live in the
-  coordinator's memory, like the tickets: after its restart the device
-  hears `link outdated` and needs a new link.
-- A take-over re-key carries no block, so a survivor books it as a
-  re-key ahead of a block (`rekey_ahead`); the seat's NEXT restore then
-  counts its re-key as merged there (tainted, no C.10 proof).
-- A v0.1.6 rejoiner against a v0.1.5 coordinator: unchanged (no
-  challenge, re-key at the seal, the same link refused after a restart).
+- Q10's option A (re-key only after a fresh "still here") is not built:
+  it kept the old leaf in the group, unbounded. A device that dies after
+  its Ready is re-keyed at the seal; the same link heals it (C).
+- While a held re-key waits for a reachable group (C.2), the old leaf
+  stays in the group; every seat shows `restore_unfinished`.
+- The take-over ends on the device's first frame past the re-key's
+  epoch. Until then a holder of the phrase and the link can take the
+  seat over from a device that joined but has not spoken yet (it holds
+  the phrase anyway).
+- A survivor that missed the first re-key of the seat (no proof for the
+  working anchor) still books a take-over re-key as ahead of a block.
+  The reverse: a later restore whose re-key beats its block at a
+  survivor that never saw its card, while the previous device never
+  spoke there (or before a restart: "heard since" is memory only),
+  leaves that survivor showing `restore_unfinished` until the seat's
+  next re-key.
+- A v0.1.6 rejoiner against a v0.1.5 coordinator: unchanged (the same
+  link refused after a dead run; its repeated request dropped there).
+- Seen while testing, not fixed: a workspace opened while none of its
+  relays is dialable starts no group runtime, and giving the consent
+  afterwards does not start it (`rebuild_group_net` finds no group to
+  rebuild); a held re-key there waits until the next open.
 
 **Gap 17: two seats restoring at once.** No design, no test (field: level
 in 34 s with one coordinator, 102 s with two, a 60 s fallback-sealer

@@ -223,11 +223,7 @@ impl State {
         // item 7: what the device runs decides at the seal whether it is
         // welcomed (the mode may be enabled while the card is open)
         self.note_run_started(&attempt, started);
-        self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
-        self.recovery.rejoiner_caps.push_back((attempt.clone(), caps));
-        while self.recovery.rejoiner_caps.len() > REJOINER_CAPS_MAX {
-            self.recovery.rejoiner_caps.pop_front();
-        }
+        self.note_rejoiner_caps(&attempt, caps);
         // B4: the anchor first, the seal only on the rejoiner's Ready
         if anchor_first
             && self.transport_kind == Some(molt_core::TransportKind::Nostr)
@@ -318,6 +314,15 @@ impl State {
             &sender_npub,
         );
         Ok(Reply::Ack)
+    }
+
+    /// A verified run's gate capabilities, kept for its seal (bounded).
+    pub(crate) fn note_rejoiner_caps(&mut self, attempt: &str, caps: Vec<String>) {
+        self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
+        self.recovery.rejoiner_caps.push_back((attempt.to_string(), caps));
+        while self.recovery.rejoiner_caps.len() > REJOINER_CAPS_MAX {
+            self.recovery.rejoiner_caps.pop_front();
+        }
     }
 
     /// Review R10: a frame of `member` stamped `ts` arrived (the stamp is
@@ -1070,6 +1075,7 @@ impl State {
         if self.rekeyed_for(member, &anchor) {
             return;
         }
+        self.recovery.spoke_since_proof.remove(member);
         self.recovery.rekeyed_anchors.push_back((member.to_string(), anchor));
         while self.recovery.rekeyed_anchors.len() > REKEYED_ANCHORS_KEPT {
             self.recovery.rekeyed_anchors.pop_front();
@@ -1126,7 +1132,13 @@ impl State {
             // the own re-key of the block a hedged token matched
             step.provisional_cleared = true;
         } else if !cleared && open.is_empty() {
-            step.minted_ahead = self.recovery.rekey_ahead.insert(member.to_string());
+            // C.7: a take-over re-keys a restore proven here whose device
+            // never spoke since; it belongs to no later block
+            let takeover = self.rekeyed_for(member, &self.working_nostr_pk(member))
+                && !self.recovery.spoke_since_proof.contains(member);
+            if !takeover {
+                step.minted_ahead = self.recovery.rekey_ahead.insert(member.to_string());
+            }
         } else {
             for a in open {
                 if self.recovery.rekey_ahead_for.insert((member.to_string(), a.clone()), cleared).is_none() {
@@ -1232,7 +1244,6 @@ impl State {
             version: env!("CARGO_PKG_VERSION").to_string(),
             attempt: report.attempt,
             sealed: report.sealed,
-            challenge: report.challenge,
         };
         self.send_recover_frame(to, msg)
     }

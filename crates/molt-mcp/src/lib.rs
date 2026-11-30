@@ -3597,7 +3597,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 105] = [
+        const INTERNAL: [&str; 104] = [
             // not a door of its own: chat_send/approve/decline/withdraw
             // build it from their `operator`/`agent` arguments
             "as_operator",
@@ -3629,7 +3629,6 @@ pub(crate) mod tests {
             "net_recover_progress",
             "net_recover_peer_failed",
             "net_recover_ready",
-            "net_recover_alive",
             "net_recover_want",
             "net_restore_staged",
             "net_restore_failed",

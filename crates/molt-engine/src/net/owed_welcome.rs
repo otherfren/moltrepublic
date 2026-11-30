@@ -110,7 +110,7 @@ impl State {
     /// n-m peers other than `seat` reported their head on this branch since `since`, none
     /// is ahead and nothing is pending: a block or card this seat lacks
     /// would have reached it by now (a signer is among any n-m of them).
-    fn level_with_peers_since(&self, seat: &str, since: u64) -> bool {
+    pub(crate) fn level_with_peers_since(&self, seat: &str, since: u64) -> bool {
         let me = self.member();
         let roster = self.roster();
         let need = roster.len().saturating_sub(self.threshold());

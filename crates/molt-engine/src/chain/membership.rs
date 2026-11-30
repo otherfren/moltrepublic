@@ -32,8 +32,6 @@ pub(crate) struct RecoverProgressReport {
     pub attempt: String,
     /// The block sealed: nothing can be withdrawn now.
     pub sealed: bool,
-    /// C.7: what the run's still-here answers ("" = nothing asked).
-    pub challenge: String,
 }
 
 /// F1 (v0.1.1): a node signs or seals a `Restored` card only this long
@@ -63,24 +61,28 @@ pub(crate) struct PendingRecovery {
     pub ticket: String,
     /// C.2/C.7: the height its block sealed at while the re-key waits.
     pub sealed: Option<u64>,
-    /// C.7: the challenge the run's still-here must answer first.
-    pub alive: Option<String>,
+    /// C.2: deferred since (a hold or a restart): the re-key waits until
+    /// the chain is level with the peers heard since then.
+    pub held_since: Option<u64>,
     /// The run's own start stamp (0 = an older rejoiner).
     pub started: u64,
 }
 
-/// C.7: a restore this coordinator sealed whose device it has not heard:
-/// a newer run on the same link takes it over.
+/// C.7: a restore this coordinator sealed whose device has not spoken at
+/// the re-key's epoch: a newer run on the same link takes it over.
 #[derive(Debug, Clone)]
 pub(crate) struct Relinkable {
+    /// The link's ticket, or its fingerprint after a restart.
     pub ticket: String,
     pub card: ChainChange,
     pub height: u64,
     /// The run it was sealed or re-keyed for.
     pub attempt: String,
     pub started: u64,
-    /// When this node re-keyed for that run; `None` = never.
-    pub rekeyed_at: Option<u64>,
+    /// The epoch the re-key moved the group from; `None` = no re-key ran.
+    pub epoch: Option<u64>,
+    /// The re-key's Welcome, owed again when its run asks again.
+    pub welcome: Option<molt_core::PendingRekeyWelcome>,
 }
 
 /// B4: an anchor-first recovery between the served anchor and the
@@ -1144,12 +1146,13 @@ impl State {
                 card: change,
                 ticket: ticket.to_string(),
                 sealed: None,
-                alive: None,
+                held_since: None,
                 started: self.run_started(&molt_net::invite::recover_attempt_id(key_package_hex)),
             },
         );
         // a kept sealed request this one replaces holds nothing any more
         self.recovery.held_rekeys.remove(member);
+        self.recovery.printed.remove(member);
         // §7e: a v1 consent binds neither relays nor position - the human card
         let cosign = self.config.self_cosign && (v2 || consent.is_none());
         let overridden = self.ticket_overridden(ticket);
@@ -1424,7 +1427,6 @@ impl State {
             to: nostr_pk.clone(),
             attempt,
             sealed: false,
-            challenge: String::new(),
         })
     }
 
@@ -1432,14 +1434,17 @@ impl State {
     /// coordinates: the block's own signers ∪ the consenting seat — the
     /// proof the threshold passed, reported once at the seal (the live
     /// per-approval frames stop there; see `after_block_applied`). Sent
-    /// again while the re-key waits for the run's still-here (C.7).
-    pub(crate) fn recover_complete_report(&self, member: &str) -> Option<RecoverProgressReport> {
-        let pending = self.recovery.pending.get(member)?;
-        let height = pending.sealed?;
-        let ChainChange::Membership { nostr_pk, consent, .. } = &pending.card else {
+    /// again to the run's repeated Ready while its re-key waits (C.2).
+    pub(crate) fn recover_complete_report(
+        &self,
+        member: &str,
+        card: &ChainChange,
+        height: u64,
+        attempt: String,
+    ) -> Option<RecoverProgressReport> {
+        let ChainChange::Membership { nostr_pk, consent, .. } = card else {
             return None;
         };
-        let attempt = molt_net::invite::recover_attempt_id(&pending.key_package);
         let head = self.chain.head.as_ref()?;
         let roster: Vec<String> = head.identities.iter().map(|i| i.member.clone()).collect();
         // a pruned block's signers are gone: the consent alone is reported
@@ -1447,7 +1452,7 @@ impl State {
             .chain
             .blocks
             .iter()
-            .find(|b| b.height == height && b.change == pending.card)
+            .find(|b| b.height == height && b.change == *card)
             .map(|b| b.sigs.iter().map(|a| a.member.clone()).collect())
             .unwrap_or_default();
         if consent.is_some() {
@@ -1461,13 +1466,12 @@ impl State {
             to: nostr_pk.clone(),
             attempt,
             sealed: true,
-            challenge: pending.alive.clone().unwrap_or_default(),
         })
     }
 
     /// Whether `change` is a `Restored` whose block this chain already
     /// sealed: same seat, same new anchor (the anchor is unique per restore).
-    fn restore_sealed(&self, change: &ChainChange) -> bool {
+    pub(crate) fn restore_sealed(&self, change: &ChainChange) -> bool {
         let ChainChange::Membership {
             op: MembershipOp::Restored,
             member,

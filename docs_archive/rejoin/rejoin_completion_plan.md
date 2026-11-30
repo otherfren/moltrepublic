@@ -1,6 +1,6 @@
 # Finishing the rejoin
 
-**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below, C.2 and C.7 in v0.1.6; every open item, with its gap id, moved to `docs/01_rejoin_v016.md`. Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
+**Status (archived 2026-11-29): PARTLY EXECUTED. Built through v0.1.5 as recorded below, C.2 and C.7 (option C only) in v0.1.6; every open item, with its gap id, moved to `docs/01_rejoin_v016.md`. Kept as the reference for the gap table (§B), the designs (§C) and the decisions (§F).**
 
 **Status before archiving: PLAN, STARTED; release v0.1.4, BEFORE Robo-Scrum (user
 decision 2026-11-25); v0.1.4 RELEASED on 2026-11-28 (§D3), the chain route
@@ -340,14 +340,16 @@ Tests:
 - kill the rejoiner after its request: no seal, no re-key, and the restarted device joins on the same link;
 - kill after the Welcome: unchanged (level after restart).
 
-BUILT in v0.1.6 (spec: `docs_archive/ritual/recovery_ritual.md`, "Sealed,
-not yet re-keyed"). A gates the RE-KEY, not the seal (any seat with m
-signatures seals). C needs no C.3 eviction: the take-over re-key is
-`restore_member`, which removes whatever leaf the seat holds, found by
-credential (`crates/molt-net/src/mls.rs`, `restore_member`), pinned by
-`a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf`. Mixed
-versions: a v0.1.5 rejoiner declares no `molt-recover-alive-v1` and is
-re-keyed at the seal; C heals it on the same link. Residuals:
+C BUILT in v0.1.6 (spec: `docs_archive/ritual/recovery_ritual.md`,
+"Sealed, not yet re-keyed"); A NOT built (2026-11-30, coordinator, pending
+the owner's confirmation): gating the re-key on a "still here" keeps the
+old leaf in the group from the seal, unbounded when no answer comes,
+while C already heals a re-key to a dead device. C needs no C.3
+eviction: the take-over re-key is `restore_member`, which removes
+whatever leaf the seat holds, found by credential
+(`crates/molt-net/src/mls.rs`, `restore_member`), pinned by
+`a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf`. No wire
+change, so mixed versions behave alike. Residuals:
 `docs/01_rejoin_v016.md`.
 
 **C.10 A displaced restore is proposed again (Q11 and Q12, decided

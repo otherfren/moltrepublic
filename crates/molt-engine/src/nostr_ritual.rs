@@ -276,15 +276,6 @@ fn recover_inbox_command(delivery: RitualDelivery, generation: u64) -> Option<Co
         RitualMsg::RecoverReady { member, ticket, attempt } => {
             Command::NetRecoverReady { member, ticket, attempt, sender, generation: Some(generation) }
         }
-        RitualMsg::RecoverAlive { member, ticket, attempt, challenge, sig } => Command::NetRecoverAlive {
-            member,
-            ticket,
-            attempt,
-            challenge,
-            sig,
-            sender,
-            generation: Some(generation),
-        },
         // the evidence exchange (chain_rescue_plan.md §5a): the sender is
         // the proven sealing key, judged against the roster by the engine
         RitualMsg::EvidencePart { republic_id, offer, index, total, data } => {
@@ -1323,8 +1314,6 @@ pub(crate) struct Run<'a> {
     pub attempt: &'a str,
     pub readmitted: &'a std::sync::atomic::AtomicBool,
     pub asked: &'a std::sync::atomic::AtomicBool,
-    /// C.7: signs this run's still-here over a sealed report's challenge.
-    pub alive: Option<&'a (dyn Fn(&str) -> String + Send + Sync)>,
 }
 
 impl Run<'_> {
@@ -1376,8 +1365,9 @@ pub(crate) async fn await_admission(
     let (mut quiet, withdrawn) = (OncePerWithdrawal::default(), molt_net::NetError::Withdrawn.to_string());
     loop {
         let now = tokio::time::Instant::now();
-        // nothing heard yet: the count of pieces is unknown, so ask again
-        let silent = verified.is_none() && collect.total == 0 && version.is_none();
+        // nothing heard yet, or a seal-first coordinator whose Welcome may be
+        // lost: ask again, on a backoff (a re-keyed run's repeat gets it again)
+        let silent = verified.is_none() && collect.total == 0;
         if silent && now >= reask_at {
             match io.send(request).await {
                 Ok(()) => {
@@ -1475,33 +1465,13 @@ pub(crate) async fn await_admission(
                 }
             }
             RitualDelivery::Msg(
-                RitualMsg::RecoverProgress { member, need, roster, approved, version: v, attempt, sealed, challenge },
+                RitualMsg::RecoverProgress { member, need, roster, approved, version: v, attempt, sealed },
                 sender,
             ) if sender == h.npub && run.ours(&attempt) =>
             {
                 run.asked.store(true, SeqCst);
                 if sealed {
                     run.readmitted.store(true, SeqCst);
-                }
-                // C.7: the coordinator re-keys only on this run's still-here
-                if let (true, false, Some(sign)) = (sealed && attempt == run.attempt, challenge.is_empty(), run.alive) {
-                    let alive = RitualMsg::RecoverAlive {
-                        member: member.clone(),
-                        ticket: h.ticket.clone(),
-                        attempt: attempt.clone(),
-                        sig: sign(&challenge),
-                        challenge,
-                    };
-                    match io.send(&alive).await {
-                        Ok(()) => {
-                            let _ = note("sealed - told the coordinator this device is here".to_string()).await;
-                        }
-                        Err(e) => {
-                            if quiet.report(e == withdrawn) {
-                                tracing::warn!(error = %e, "recover_alive=unsent");
-                            }
-                        }
-                    }
                 }
                 if version.is_none() {
                     let line = if v.is_empty() {
@@ -1640,11 +1610,7 @@ async fn recovery_rejoin(
         anchor_first: true,
         version: env!("CARGO_PKG_VERSION").to_string(),
         started: asked_at,
-        caps: {
-            let mut caps = crate::net::mirror::own_caps(ctx.lock);
-            caps.push(invite::RECOVER_ALIVE_CAP.to_string());
-            caps
-        },
+        caps: crate::net::mirror::own_caps(ctx.lock),
     });
     if let Ok(mut w) = withdrawal.lock() {
         let msg = RitualMsg::RecoverFailed {
@@ -1664,8 +1630,7 @@ async fn recovery_rejoin(
     let _ = note("request sent - waiting for the coordinator".to_string()).await;
 
     let mut io = RelayIo { net, inbox, to: h.npub.clone() };
-    let sign = |challenge: &str| crate::founding::make_recover_alive(&sk, &h.republic_id, &ctx.member, &attempt, challenge);
-    let run = Run { attempt: &attempt, readmitted: &ctx.readmitted, asked: &ctx.asked, alive: Some(&sign) };
+    let run = Run { attempt: &attempt, readmitted: &ctx.readmitted, asked: &ctx.asked };
     let mut join = |w: &[u8]| join_from_coordinator_welcome(&mut mls, w);
     let admission = await_admission(&mut io, h, &ctx.member, &request, &run, tx, generation, &mut join).await?;
     let (payload, blob, blocks) = match admission {
@@ -2715,8 +2680,6 @@ mod admission_tests {
         answer_reask: bool,
         /// The run the pieces name.
         attempt: String,
-        /// Still-here answers sent: `(challenge, sig)`.
-        alives: Vec<(String, String)>,
     }
 
     impl Fake {
@@ -2733,7 +2696,6 @@ mod admission_tests {
                 reasks: 0,
                 answer_reask: false,
                 attempt: run_id(),
-                alives: Vec::new(),
             }
         }
 
@@ -2789,7 +2751,6 @@ mod admission_tests {
                         self.queue.push_back(RitualDelivery::Welcome(welcome(), COORDINATOR.into()));
                     }
                 }
-                RitualMsg::RecoverAlive { challenge, sig, .. } => self.alives.push((challenge.clone(), sig.clone())),
                 _ => {}
             }
             Ok(())
@@ -2824,11 +2785,11 @@ mod admission_tests {
         let attempt = run_id();
         let readmitted = std::sync::atomic::AtomicBool::new(false);
         let asked = std::sync::atomic::AtomicBool::new(false);
-        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked, alive: None };
+        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked };
         await_admission(io, &handover(rid), "petra", &request(), &run, weak, Some(1), &mut |_| Ok(true)).await
     }
 
-    fn progress(attempt: String, sealed: bool, challenge: &str) -> RitualDelivery {
+    fn progress(attempt: String, sealed: bool) -> RitualDelivery {
         RitualDelivery::Msg(
             RitualMsg::RecoverProgress {
                 member: "petra".into(),
@@ -2838,42 +2799,9 @@ mod admission_tests {
                 version: "0.1.6".into(),
                 attempt,
                 sealed,
-                challenge: challenge.into(),
             },
             COORDINATOR.into(),
         )
-    }
-
-    /// C.7 A: a sealed report with a challenge is answered with this run's
-    /// signed still-here; a report for another run or without a challenge
-    /// is not.
-    #[tokio::test(start_paused = true)]
-    async fn a_sealed_challenge_is_answered_with_a_signed_still_here() {
-        let (rid, _) = fat_anchor();
-        let (_tx, weak) = sink();
-        let mut io = Fake::new(Vec::new(), None, Duration::MAX);
-        io.queue.push_back(progress(invite::recover_attempt_id("another run"), true, "c1"));
-        io.queue.push_back(progress(run_id(), true, ""));
-        io.queue.push_back(progress(run_id(), false, "c2"));
-        io.queue.push_back(progress(run_id(), true, "c3"));
-        let attempt = run_id();
-        let readmitted = std::sync::atomic::AtomicBool::new(false);
-        let asked = std::sync::atomic::AtomicBool::new(false);
-        let sk = molt_storage::SigningKey::from_bytes(&[7; 32]);
-        let sign = |c: &str| crate::founding::make_recover_alive(&sk, &rid, "petra", &attempt, c);
-        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked, alive: Some(&sign) };
-        let waited = tokio::time::timeout(
-            Duration::from_secs(60),
-            await_admission(&mut io, &handover(&rid), "petra", &request(), &run, &weak, Some(1), &mut |_| Ok(true)),
-        )
-        .await;
-        assert!(waited.is_err(), "still waiting for the Welcome");
-        assert_eq!(io.alives.len(), 1, "{:?}", io.alives);
-        let (challenge, sig) = &io.alives[0];
-        assert_eq!(challenge, "c3");
-        let pk = hex::encode(sk.verifying_key().to_bytes());
-        assert!(crate::founding::verify_recover_alive(&pk, &rid, "petra", &attempt, "c3", sig));
-        assert!(!crate::founding::verify_recover_alive(&pk, &rid, "petra", &attempt, "c1", sig), "bound to its challenge");
     }
 
     /// C.7 C: a Welcome for an earlier run's KeyPackage is passed over;
@@ -2888,7 +2816,7 @@ mod admission_tests {
         let attempt = run_id();
         let readmitted = std::sync::atomic::AtomicBool::new(false);
         let asked = std::sync::atomic::AtomicBool::new(false);
-        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked, alive: None };
+        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked };
         let mut seen = 0;
         let mut join = |_: &[u8]| {
             seen += 1;
@@ -2957,10 +2885,11 @@ mod admission_tests {
         assert!(io.wants.is_empty());
     }
 
-    /// A seal-first coordinator that reports the vote heard the request:
-    /// no repeat.
+    /// A seal-first coordinator reported the vote, but its Welcome never
+    /// comes (a relay lost it): the request is repeated on a backoff, never
+    /// on a deadline, so a coordinator that re-keyed sends it again.
     #[tokio::test(start_paused = true)]
-    async fn a_coordinator_that_reports_progress_gets_no_repeat() {
+    async fn a_seal_first_wait_asks_again_on_a_backoff() {
         let (rid, _) = fat_anchor();
         let (_tx, weak) = sink();
         let mut io = Fake::new(Vec::new(), None, Duration::MAX);
@@ -2972,14 +2901,14 @@ mod admission_tests {
                 approved: vec!["petra".into()],
                 version: "0.0.20".into(),
                 attempt: String::new(),
-                sealed: false,
-                challenge: String::new(),
+                sealed: true,
             },
             COORDINATOR.into(),
         ));
         let waited = tokio::time::timeout(Duration::from_secs(3600), admit(&mut io, &rid, &weak)).await;
         assert!(waited.is_err(), "still waiting for the Welcome");
-        assert_eq!(io.reasks, 0);
+        // 30 s, doubling to the 600 s cap
+        assert_eq!(io.reasks, 9);
     }
 
     /// A Welcome with no anchor before it is the seal-first order (an
@@ -3047,18 +2976,18 @@ mod admission_tests {
         let (rid, _) = fat_anchor();
         let (_tx, weak) = sink();
         let mut io = Fake::new(Vec::new(), None, Duration::MAX);
-        io.queue.push_back(progress(run_id(), false, ""));
+        io.queue.push_back(progress(run_id(), false));
         let attempt = run_id();
         let readmitted = std::sync::atomic::AtomicBool::new(false);
         let asked = std::sync::atomic::AtomicBool::new(false);
-        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked, alive: None };
+        let run = Run { attempt: &attempt, readmitted: &readmitted, asked: &asked };
         let _ = tokio::time::timeout(
             Duration::from_secs(60),
             await_admission(&mut io, &handover(&rid), "petra", &request(), &run, &weak, Some(1), &mut |_| Ok(true)),
         )
         .await;
         assert!(!readmitted.load(std::sync::atomic::Ordering::SeqCst), "a live vote is not the seal");
-        io.queue.push_back(progress(run_id(), true, ""));
+        io.queue.push_back(progress(run_id(), true));
         let _ = tokio::time::timeout(
             Duration::from_secs(60),
             await_admission(&mut io, &handover(&rid), "petra", &request(), &run, &weak, Some(1), &mut |_| Ok(true)),

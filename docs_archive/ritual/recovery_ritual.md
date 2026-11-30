@@ -216,8 +216,9 @@ started earlier; it answers only a sender that proved the seat - a valid
 seat proof, or a Want/Ready for a ticket it minted (fingerprints of the
 last 64 ride the snapshot) - and keeps one answer per run and 30 min, at
 most 256. A new run on a link whose re-admission sealed and whose
-device was heard since hears `link outdated` naming it (before that, it
-takes the restore over: "Sealed, not yet re-keyed" below); the spending
+device spoke past the re-key's epoch hears `link outdated` naming it
+(before that, it takes the restore over: "Sealed, not yet re-keyed"
+below); the spending
 run's replay stays silent. Two rings
 of run ids ride the snapshot (v0.1.5, the last 64 each, only ids of the
 `recover_attempt_id` shape): runs that proposed stay silent after a
@@ -232,15 +233,15 @@ frame (every survivor stops signing it) and gives the ticket back; only
 the run's own key with its own attempt id withdraws. After the seal
 the block stands: `R` says `already re-admitted - a new link is needed`
 when it saw the sealed report (`RecoverProgress.sealed`); a withdrawal
-before the re-key ends only the run's request, and a retry on the link
-takes the restore over until the device is heard (v0.1.6, below). The live link shows on `S` again. A
+of a held re-key ends only the run's request, and a retry on the link
+takes the restore over until its device speaks (v0.1.6, below). A
+withdrawn unsealed card shows its live link on `S` again. A
 cancel after the run asked for its card (Ready sent, or a vote report
 seen) but before it saw the seal says `cancelled - the seat may already
 be re-admitted` (v0.1.1): `R` cannot tell a won withdrawal from a lost
 one.
 
-**Abandoned after the re-key (F2, v0.1.1; since v0.1.6 only a run that
-declared no still-here can get there).** A `RecoverFailed` naming the
+**Abandoned after the re-key (F2, v0.1.1).** A `RecoverFailed` naming the
 run `S` re-keyed for (seat, attempt and anchor match), before the seat
 was heard again, means the chain holds the restore and no device holds
 the leaf. `S` logs `restore_abandoned member= height=` and raises
@@ -248,57 +249,75 @@ the leaf. `S` logs `restore_abandoned member= height=` and raises
 mints at once and restores it. Memory only: after a restart of `S` the
 frame is logged as `recovery_failed`, as before.
 
-**Sealed, not yet re-keyed (C.7 and C.2, v0.1.6; gaps 2, 7, 21 of
-`docs_archive/rejoin/rejoin_completion_plan.md`).** The coordinator holds
-a sealed restore's request (its KeyPackage) until three things hold, all
-in memory, like the tickets:
+**Sealed, not yet re-keyed (C.2 and C.7, v0.1.6; gaps 2, 7, 21 of
+`docs_archive/rejoin/rejoin_completion_plan.md`).** The re-key runs at
+the seal for every rejoiner, as in v0.1.5, whenever the group is
+reachable: the old leaf leaves within seconds of the seal.
 
-- *Still here (C.7 A).* A run whose request declares the capability
-  `molt-recover-alive-v1` (`molt_net::invite::RECOVER_ALIVE_CAP`, inside
-  the gift wrap its own key seals, so a relay cannot strip it) is re-keyed
-  only after it answers the sealed report. The report
-  (`RecoverProgress.sealed`) carries a random `challenge`; the run answers
-  `RecoverAlive{attempt, challenge, sig}`, `sig` by the seat's identity
-  key over `molt-recover-alive-v1 ‖ republic_id ‖ member ‖ attempt ‖
-  challenge` (le32-length-prefixed). The report goes out again at most
-  every 10 s on the run's repeated Ready and whenever the group becomes
-  reachable. No deadline: a run that never answers is never re-keyed.
-  A device that dies after its Ready leaves a sealed block and no
-  re-key; the seal itself cannot be held back (any seat with m
-  signatures seals).
-- *A reachable group (C.2).* With no group runtime, no dialable relay or
-  no dial route (consent withdrawn, no relay) the request is KEPT, not
-  consumed: notice `recover-interrupted:<seat>` (the copy says it resumes
-  by itself), log `rekey=held`. When the dialable set moves the re-key
-  runs by itself (Q3): log `rekey=resumed`, notice `recover-resumed:<seat>`.
-  A kept request ends only when its run withdraws (`RecoverFailed` naming
-  it) or a restore of the seat from a new link replaces it (a new card's
-  request, or another `Restored` block of the seat); a kept request never
-  counts as a re-admission in flight, so a new link is not refused.
-  `interrupted` rides the snapshot: after a coordinator restart the
-  request is gone and the device hears `link outdated`, as before.
-- *The same link heals (C.7 C).* Until the device is heard after its
-  re-key (an MLS-authenticated frame of the seat stamped later), the
-  link stays valid. A newer run on it (same anchor, since the anchor
-  derives from phrase + ticket; a later `started`; a valid seat proof and
-  KeyPackage binding; the gate capabilities) gets the anchor and, at its
-  Ready, replaces the dead run: no new block, the sealed one already
-  anchors this device. If the dead run's re-key had run, the coordinator
-  re-keys again; `restore_member` removes whatever leaf the seat holds
-  (found by credential), so the dead leaf goes with no separate eviction.
-  The coordinator names the replaced run: log `recover_superseded
+- *Held when unreachable (C.2).* With no group runtime, no dialable
+  relay or no dial route (consent withdrawn, no relay) the request and
+  its KeyPackage are KEPT, not consumed: notice
+  `recover-interrupted:<seat>` (the copy says it resumes by itself), log
+  `rekey=held`. Until then the old leaf necessarily stays in the group,
+  and every seat keeps showing `restore_unfinished` for the seat. The
+  re-key runs by itself (Q3) once the group is reachable and the chain is
+  level with the peers heard since the hold (`level_with_peers_since`,
+  the owed-Welcome release rule); log `rekey=resumed`, notice
+  `recover-resumed:<seat>`. It re-checks its block first: the block at
+  its height must still carry the card and the seat's working anchor
+  must be the card's; otherwise the kept request is dropped (log
+  `rekey=dropped reason=block_moved`) and nothing is recorded. A kept
+  request ends only when its run withdraws (`RecoverFailed` naming it)
+  or a restore of the seat from a new link replaces it (a new card's
+  request, or another `Restored` block of the seat); it never counts as
+  a re-admission in flight, so a new link is not refused.
+- *The same link heals a dead device (C.7 C).* Until the device speaks
+  in the group at an epoch past the re-key's (a frame of the seat opened
+  there; epoch, not time, so a relay cannot stretch it), the link stays
+  valid. A newer run on it (same anchor, since the anchor derives from
+  phrase + ticket; a later `started`; a valid seat proof; a KeyPackage
+  whose credential is the seat and whose key the chain anchors; the gate
+  capabilities; no newer link's run in flight) gets the anchor and, at
+  its Ready, takes the restore over: no new block, the sealed one
+  already anchors this device. The coordinator re-checks the block as
+  above and re-keys again; `restore_member` removes whatever leaf the
+  seat holds (found by credential), so the dead leaf goes with no
+  separate eviction. It names the replaced run: log `recover_superseded
   member= superseded=<attempt> by=<attempt>`, notice
   `restore-superseded:<seat>`. Nothing is persisted on the device; its
-  rejoiner passes over a Welcome for another KeyPackage (an earlier run's,
-  replayed on the shared key) and keeps waiting for its own.
+  rejoiner passes over a Welcome for another KeyPackage (an earlier
+  run's, replayed on the shared key) and keeps waiting for its own. A
+  survivor books such a re-key, which follows no block, as nothing: a
+  re-key of a seat whose working anchor is already proven here and which
+  was not heard since that proof, with nothing owed and no card open,
+  mints no re-key-ahead token, so the seat's next restore is still owed
+  its own re-key. (A seat heard since keeps the old rule: its re-key may
+  be a later restore's, arriving before its block.)
+- *Never a silent wait.* A repeated request or Ready of the run a
+  sealed restore holds or re-keyed for is answered with the sealed
+  report, and a re-keyed run whose Welcome a relay took but lost gets it
+  owed again (the seal-first rejoiner repeats its request on a backoff,
+  30 s doubling to 600 s, for this). Any other run hears the take-over
+  or `link outdated`.
+- *Across a coordinator restart.* The kept request (seat, KeyPackage,
+  card, height, run) and the take-over marker (seat, card, height, run,
+  the re-key's epoch and Welcome) ride the engine snapshot, one per
+  roster seat, the ticket only as its fingerprint. A sealed entry
+  re-keys for a block that already sealed and is never proposed again,
+  so this does not reopen "the pending recovery is never persisted"
+  (§6): nothing in it can make a new decision. A reopened kept request
+  waits for a level chain before it re-keys.
 
-Mixed versions: a v0.1.5 rejoiner declares no capability and is re-keyed
-at the seal, as before; when it died there, a newer run on the same
-link (any version) still takes the restore over (C), so it is never
-stranded. A v0.1.6 rejoiner against a v0.1.5 coordinator sees no
-challenge and answers nothing; the Welcome comes as before, and a
-restarted run on that link hears `link outdated` there. Only a phrase
-holder could omit the capability, and it gains nothing by it.
+Not built: re-keying only after a fresh signed "still here" from the
+device (Q10's option A). It would keep the old leaf in the group from
+the seal until that answer, unbounded when it never comes; v0.1.5
+removed it within seconds, which is the re-key's point (§6), and C
+already heals a re-key to a dead device.
+
+Mixed versions: nothing new on the wire. A v0.1.5 rejoiner is taken
+over on its link like a new one. A v0.1.6 rejoiner against a v0.1.5
+coordinator: the same link is refused after a dead run, as before; its
+repeated request is dropped there as a replay.
 
 **The settle (F1, v0.1.1).** The withdrawal leaves right behind its card
 (the outbox publishes in order, often in one burst), so a seat that
@@ -424,13 +443,17 @@ The group gets the complementary guarantees:
   trace and re-uses nothing. A run withdrawn before its block sealed never
   used the ticket: it is live again for the same seat. A spent ticket
   still lets a newer run of the same seat finish ITS sealed restore until
-  the device is heard (C.7, §4); it never proposes a second block.
+  the device speaks (C.7, §4); it never proposes a second block.
 - **Deliberately never persisted (decided 2026-07-11: won't-do).** The
   spend-once ticket set and `pending_recovery` stay **in-memory on purpose**.
   This fails closed: after a coordinator crash or restart no old ticket
   verifies and nothing is replayable — the cost is availability, never
   security. A minted link dies with the coordinator's session; after a
-  restart, mint again.
+  restart, mint again. The one exception (v0.1.6, §4 "Sealed, not yet
+  re-keyed"): a restore whose block already SEALED keeps its request and
+  take-over marker on disk, the ticket as a fingerprint. It can only
+  re-key for that block, never propose, so nothing new becomes
+  replayable.
 - **No restore of a live seat, none by itself (B3, 2026-11-21,
   `docs_archive/chain/rejoin_divergence_build_plan.md`).** A coordinator refuses to
   mint, ingest, auto-approve or seal a `Restored` for a seat it heard
