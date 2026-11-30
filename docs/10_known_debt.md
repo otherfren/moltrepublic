@@ -197,16 +197,6 @@ affected; a test that hard-kills a loopback node can see a proof without
 its ratchet. Fix direction: call `ratchet_queued()` after a successful
 merge on both paths.
 
-## `MlsMember::encrypt` asks for a write-ahead the engine does not do (2026-11-29)
-
-The doc comment on `MlsMember::encrypt` (`crates/molt-net/src/mls.rs`)
-says the caller must persist the snapshot before the ciphertext leaves
-the node. The engine deliberately does not: it merges the live ratchet
-at most every 10 s of traffic (`persist_mls_if_due`) and lets the
-rewind-resend outrun the few replay rejects after a hard kill
-(`docs_archive/transport/delivery_guarantee.md`). Fix direction: correct
-the comment to the debounced contract.
-
 ## A fresh share's hold waits for the next status beat (2026-11-29)
 
 `cmd_net_file_shared` (`crates/molt-engine/src/chat.rs`) does not call

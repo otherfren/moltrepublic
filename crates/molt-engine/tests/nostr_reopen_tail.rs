@@ -9,10 +9,9 @@
 //! chain beacon is due 300 s after its open, so only the ask can bring the
 //! tail inside this test.
 //!
-//! The seat sends no read receipts: a chat read receipts what it returns,
-//! and a receipt flood before the kill regresses the seat's sender ratchet
-//! so far that its asks are dropped as spent generations for minutes after
-//! the reopen (a separate residual, `docs/01_rejoin_v016.md`).
+//! The seat reads chat through the burst, and every read sends receipts:
+//! its own sends race ahead of its last ratchet persist, so the reopen
+//! must not reuse their generations (§16) or every ask is dropped.
 
 mod common;
 
@@ -68,7 +67,6 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     let tmp = tempfile::tempdir().expect("tmp");
     let opened = Instant::now();
     let (a, b) = found_pair(tmp.path(), &[&url], "Tail").await;
-    b.execute(Command::SetReadReceipts { enabled: false }).await.expect("receipts off");
     say(&a, "warm").await;
     let deadline = Instant::now() + Duration::from_secs(30);
     while !bodies(&b).await.iter().any(|m| m == "warm") {
@@ -91,10 +89,11 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
             }
         })
     };
-    // killed once the seat acked a quarter of the burst (no chat read: it
-    // would receipt)
+    // killed once the seat acked a quarter of the burst, reading (and so
+    // receipting) all the while
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
+        let _ = bodies(&b).await;
         let f = floor();
         if f >= floor0 + QUARTER {
             break;
@@ -108,7 +107,6 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     burst.await.expect("the burst");
 
     let b = engine(&root_b);
-    b.execute(Command::SetReadReceipts { enabled: false }).await.expect("receipts off");
     adopt_relay(&b, &url).await;
     // the burst's last frame is spent on the ratchet and never accepted:
     // nothing above it shows a gap

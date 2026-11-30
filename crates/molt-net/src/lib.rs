@@ -85,7 +85,7 @@ pub use chunk::{msg_id, msg_id_epoch, MsgId, Reassembler, CHUNK_PAYLOAD_BUDGET};
 pub use invite::{
     join_mac, mint_ticket, verify_join_mac, JoinRequest, ReplyHandover, RitualMsg, SealSigned,
 };
-pub use mls::{commit_digest, MlsError, MlsIncoming, MlsMember};
+pub use mls::{commit_digest, MlsError, MlsIncoming, MlsMember, OwnMarks, ReserveSink, OWN_RESERVE_BLOCK};
 pub use self::nostr::{canonical_nostr_pk, nostr_identity, nostr_pk_for_sk};
 pub use supervisor::send_framed;
 pub use loopback::{ChaosPolicy, LoopbackHub, LoopbackTransport};

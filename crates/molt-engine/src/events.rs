@@ -979,6 +979,7 @@ impl State {
         self.delivery.mls_persisted_at = 0;
         self.delivery.ack_due.clear();
         self.delivery.last_own_ackable = 0;
+        self.delivery.own_marks.clear();
         self.delivery.inbound.clear();
         self.delivery.probed.clear();
         self.delivery.behind.clear();

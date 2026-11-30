@@ -106,6 +106,9 @@ pub enum MlsError {
     /// attempt's). Nothing was consumed.
     #[error("mls: welcome is for another key package")]
     NotForUs,
+    /// The next own generation could not be reserved on disk (§16).
+    #[error("mls: own generation not reserved")]
+    Reserve,
 }
 
 /// A `process_message` failure by class: the routine ones get their own
@@ -340,6 +343,36 @@ struct CommitKeyV4 {
     digest: [u8; 32],
 }
 
+/// Own sender generations reserved on disk, per epoch (delivery guarantee
+/// §16): none at or above the mark is used before the mark is durable.
+pub type OwnMarks = BTreeMap<u64, u32>;
+
+/// Makes the marks durable; `false` refuses the send.
+pub type ReserveSink = Box<dyn FnMut(&OwnMarks) -> bool + Send>;
+
+/// Generations reserved per durable write: the most a reopen skips, far
+/// inside every receiver's 5,000 / 100,000 window.
+pub const OWN_RESERVE_BLOCK: u32 = 256;
+
+/// Epochs whose mark is kept.
+const OWN_MARK_EPOCHS: usize = 4;
+
+/// Application messages this member sent in `epoch`: its own sender
+/// generation there. Trails the v5 snapshot (an older reader ignores it).
+#[derive(Serialize, Deserialize, Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct OwnSends {
+    epoch: u64,
+    sent: u32,
+}
+
+/// The write-ahead of own generations; runtime-only.
+struct Reservation {
+    marks: OwnMarks,
+    sink: ReserveSink,
+    /// The epoch already moved up to its mark in this session.
+    aligned: Option<u64>,
+}
+
 /// The prior-state slot: the epoch, the pre-merge snapshot, the merged
 /// commit's key, the leaves it removed, its committer (empty = unknown, a
 /// v4 slot).
@@ -396,6 +429,9 @@ pub struct MlsMember {
     rewound: Vec<String>,
     /// Calls that may have moved the group state; runtime-only.
     moves: u64,
+    /// Own sends in the current epoch; persisted behind the snapshot.
+    own: OwnSends,
+    reserve: Option<Reservation>,
 }
 
 /// Untaken contest reports kept; a mesh-only caller never takes them.
@@ -511,6 +547,8 @@ impl MlsMember {
             lost_own: Vec::new(),
             rewound: Vec::new(),
             moves: 0,
+            own: OwnSends::default(),
+            reserve: None,
         })
     }
 
@@ -705,16 +743,78 @@ impl MlsMember {
     }
 
     /// Encrypt one application payload into an MLS message (wire bytes). Mutates
-    /// the ratchet — the caller must persist [`snapshot`](MlsMember::snapshot)
-    /// before the ciphertext leaves the node (write-ahead, concept §6).
+    /// the ratchet; the snapshot is persisted debounced. A member armed with
+    /// [`MlsMember::reserve_own_sends`] never uses an own generation twice,
+    /// whatever the stop (§16).
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, MlsError> {
         self.moves = self.moves.wrapping_add(1);
+        self.reserve_next()?;
         let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
         let out = group
             .create_message(&self.provider, &self.signer, plaintext)
             .map_err(|e| MlsError::Mls(format!("encrypting: {e:?}")))?;
+        self.own.sent = self.own.sent.saturating_add(1);
         out.to_bytes()
             .map_err(|e| MlsError::Wire(format!("serializing message: {e}")))
+    }
+
+    /// Arm the write-ahead of own generations (§16) with the marks last
+    /// made durable. A live member keeps its marks and alignment; only the
+    /// sink is replaced.
+    pub fn reserve_own_sends(&mut self, marks: OwnMarks, sink: ReserveSink) {
+        match self.reserve.as_mut() {
+            Some(r) => r.sink = sink,
+            None => self.reserve = Some(Reservation { marks, sink, aligned: None }),
+        }
+    }
+
+    /// This member's own sender generation in the current epoch.
+    #[must_use]
+    pub fn own_generation(&self) -> u32 {
+        if self.own.epoch == self.epoch() { self.own.sent } else { 0 }
+    }
+
+    /// The snapshot for a clean close and the marks lowered to the exact
+    /// position it holds; both belong in the same durable write.
+    pub fn close_snapshot(&self) -> Result<(Vec<u8>, OwnMarks), MlsError> {
+        let mut marks = self.reserve.as_ref().map(|r| r.marks.clone()).unwrap_or_default();
+        marks.insert(self.epoch(), self.own_generation());
+        Ok((self.snapshot()?, marks))
+    }
+
+    /// Before the next own generation is used: move up to the epoch's mark
+    /// once per session (a restored ratchet may lie below what was used),
+    /// then make sure the generation is reserved on disk.
+    fn reserve_next(&mut self) -> Result<(), MlsError> {
+        let epoch = self.epoch();
+        if self.own.epoch != epoch {
+            self.own = OwnSends { epoch, sent: 0 };
+        }
+        let Some(res) = self.reserve.as_mut() else { return Ok(()) };
+        if res.aligned != Some(epoch) {
+            let mark = res.marks.get(&epoch).copied().unwrap_or(0);
+            let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
+            while self.own.sent < mark {
+                group
+                    .create_message(&self.provider, &self.signer, b"")
+                    .map_err(|e| MlsError::Mls(format!("skipping a reserved generation: {e:?}")))?;
+                self.own.sent += 1;
+            }
+            res.aligned = Some(epoch);
+        }
+        if self.own.sent < res.marks.get(&epoch).copied().unwrap_or(0) {
+            return Ok(());
+        }
+        let mut next = res.marks.clone();
+        next.insert(epoch, (self.own.sent / OWN_RESERVE_BLOCK + 1).saturating_mul(OWN_RESERVE_BLOCK));
+        while next.len() > OWN_MARK_EPOCHS {
+            next.pop_first();
+        }
+        if !(res.sink)(&next) {
+            return Err(MlsError::Reserve);
+        }
+        res.marks = next;
+        Ok(())
     }
 
     /// Decrypt one inbound MLS message. Application messages return the
@@ -1068,6 +1168,7 @@ impl MlsMember {
         self.provider = other.provider;
         self.signer = other.signer;
         self.group = other.group;
+        self.own = other.own;
     }
 
     /// Whether a merged re-key waits to be taken.
@@ -1210,7 +1311,10 @@ impl MlsMember {
             exporter_ring_epochs: self.exporter_ring_epochs.clone(),
             prior: self.prior.clone(),
         };
-        bincode::serialize(&snap).map_err(|e| MlsError::Snapshot(format!("encoding snapshot: {e}")))
+        let mut blob = bincode::serialize(&snap).map_err(|e| MlsError::Snapshot(format!("encoding snapshot: {e}")))?;
+        let own = bincode::serialize(&self.own).map_err(|e| MlsError::Snapshot(format!("encoding own sends: {e}")))?;
+        blob.extend_from_slice(&own);
+        Ok(blob)
     }
 
     /// Rehydrate a member from a [`snapshot`](MlsMember::snapshot) blob. Fully
@@ -1220,9 +1324,21 @@ impl MlsMember {
     /// restores with an empty ring — past-epoch catch-up falls back to the
     /// ACK/rewind layer until the ring re-fills, exactly as those builds ran.
     pub fn restore(blob: &[u8]) -> Result<MlsMember, MlsError> {
+        let mut own = OwnSends::default();
         let snap: MlsSnapshot = match blob.first() {
-            Some(&SNAPSHOT_VERSION) => bincode::deserialize(blob)
-                .map_err(|e| MlsError::Snapshot(format!("decoding snapshot: {e}")))?,
+            Some(&SNAPSHOT_VERSION) => {
+                let snap: MlsSnapshot = bincode::deserialize(blob)
+                    .map_err(|e| MlsError::Snapshot(format!("decoding snapshot: {e}")))?;
+                let head = bincode::serialized_size(&snap)
+                    .ok()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(blob.len());
+                if let Some(tail) = blob.get(head..).filter(|t| !t.is_empty()) {
+                    own = bincode::deserialize(tail)
+                        .map_err(|e| MlsError::Snapshot(format!("decoding own sends: {e}")))?;
+                }
+                snap
+            }
             Some(4) => {
                 let v4: MlsSnapshotV4 = bincode::deserialize(blob)
                     .map_err(|e| MlsError::Snapshot(format!("decoding v4 snapshot: {e}")))?;
@@ -1321,6 +1437,8 @@ impl MlsMember {
             lost_own: Vec::new(),
             rewound: Vec::new(),
             moves: 0,
+            own,
+            reserve: None,
         })
     }
 }
@@ -1500,6 +1618,93 @@ mod tests {
             "a legacy blob carries no ring — it re-fills as epochs advance"
         );
         assert_eq!(restored.name(), "founder");
+    }
+
+    /// A pair with `founder` armed against an in-memory "disk" of marks.
+    fn armed_pair() -> (MlsMember, MlsMember, std::sync::Arc<std::sync::Mutex<OwnMarks>>) {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        let bob = MlsMember::new(&key(2), "bob").expect("bob");
+        founder.create_group().expect("create group");
+        let welcome = founder.add_members(&[bob.key_package().expect("bob kp")]).expect("add").expect("welcome");
+        let mut bob = bob;
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let disk = std::sync::Arc::new(std::sync::Mutex::new(OwnMarks::new()));
+        arm(&mut founder, &disk);
+        (founder, bob, disk)
+    }
+
+    fn arm(m: &mut MlsMember, disk: &std::sync::Arc<std::sync::Mutex<OwnMarks>>) {
+        let marks = disk.lock().expect("disk").clone();
+        let disk = disk.clone();
+        m.reserve_own_sends(
+            marks,
+            Box::new(move |m: &OwnMarks| {
+                *disk.lock().expect("disk") = m.clone();
+                true
+            }),
+        );
+    }
+
+    /// Gap 10 (§16): a hard kill restores the ratchet from the last persist;
+    /// the next send must use a generation above every one used before, so
+    /// a receiver that read them all still opens it.
+    #[test]
+    fn a_hard_kill_never_reuses_an_own_generation() {
+        let (mut founder, mut bob, disk) = armed_pair();
+        let persisted = founder.snapshot().expect("snapshot");
+        for i in 0..(OWN_RESERVE_BLOCK + 44) {
+            let ct = founder.encrypt(format!("m{i}").as_bytes()).expect("encrypt");
+            bob.decrypt(&ct).expect("bob reads every one");
+        }
+        drop(founder);
+        let mut reopened = MlsMember::restore(&persisted).expect("restore the last persist");
+        arm(&mut reopened, &disk);
+        let started = std::time::Instant::now();
+        let ct = reopened.encrypt(b"after").expect("encrypt");
+        eprintln!("realign_took={:?}", started.elapsed());
+        assert_app(bob.decrypt(&ct).expect("a fresh generation, not a spent one"), "founder", b"after");
+    }
+
+    /// A clean close stores the exact position: the reopen spends nothing.
+    #[test]
+    fn a_clean_close_reopens_without_a_jump() {
+        let (mut founder, mut bob, disk) = armed_pair();
+        for _ in 0..3 {
+            let ct = founder.encrypt(b"x").expect("encrypt");
+            bob.decrypt(&ct).expect("read");
+        }
+        let (blob, exact) = founder.close_snapshot().expect("close snapshot");
+        assert_eq!(exact.get(&founder.epoch()), Some(&3), "the exact position");
+        *disk.lock().expect("disk") = exact;
+        let mut reopened = MlsMember::restore(&blob).expect("restore");
+        arm(&mut reopened, &disk);
+        let ct = reopened.encrypt(b"y").expect("encrypt");
+        assert_app(bob.decrypt(&ct).expect("read"), "founder", b"y");
+        assert_eq!(reopened.own_generation(), 4, "no generation burnt");
+    }
+
+    /// A refused reservation refuses the send: no unreserved generation.
+    #[test]
+    fn a_refused_reservation_refuses_the_send() {
+        let (mut founder, _bob, _disk) = armed_pair();
+        founder.reserve_own_sends(OwnMarks::new(), Box::new(|_: &OwnMarks| false));
+        assert!(founder.encrypt(b"x").is_err());
+    }
+
+    /// The snapshot keeps its v5 shape for an older reader: the own counter
+    /// rides behind it, and a blob without it restores.
+    #[test]
+    fn the_own_counter_trails_the_v5_snapshot() {
+        let (mut founder, _bob, _disk) = armed_pair();
+        founder.encrypt(b"x").expect("encrypt");
+        let blob = founder.snapshot().expect("snapshot");
+        let snap: MlsSnapshot = bincode::deserialize(&blob).expect("an older reader takes it");
+        assert_eq!(snap.version, 5);
+        let head = usize::try_from(bincode::serialized_size(&snap).expect("size")).expect("fits");
+        assert!(blob.len() > head, "the counter trails");
+        let restored = MlsMember::restore(&blob[..head]).expect("a blob without it restores");
+        assert_eq!(restored.own_generation(), 0);
+        assert_eq!(MlsMember::restore(&blob).expect("restore").own_generation(), 1);
     }
 
     /// Delivery guarantee §4.6 (V5): a receiver must survive a FORWARD jump
@@ -1853,7 +2058,10 @@ mod tests {
         let old: V012 = bincode::deserialize(&blob).expect("v0.1.2 decodes it");
         assert_eq!(old.version, 5, "v0.1.2 accepts version 5 only");
         assert!(old.prior.is_some());
-        assert_eq!(bincode::serialize(&old).expect("bytes"), blob, "no trailing field v0.1.2 would not read");
+        let head = bincode::serialize(&old).expect("bytes");
+        assert!(blob.starts_with(&head), "v0.1.2 reads every field it knows");
+        let own: OwnSends = bincode::deserialize(&blob[head.len()..]).expect("only the own counter trails (§16)");
+        assert_eq!(bincode::serialize(&own).expect("bytes").len(), blob.len() - head.len());
     }
 
     /// **The prior slot survives a snapshot round trip (M3).** A node that

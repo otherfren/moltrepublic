@@ -51,16 +51,6 @@ wait). A keystone; fix what it finds. 6 h.
 **C.5 residuals (gap 10).** The sheet's log end is built
 (`docs_archive/transport/delivery_guarantee.md` §15). Open:
 
-- **A reopened seat's own frames are dropped as spent generations.** The
-  live ratchet persists every 10 s; a seat that sent fast before a hard
-  kill (an agent polling chat sends a read receipt per poll) reuses those
-  generations after the reopen, and every peer drops its frames (`stale
-  group frame reason="generation already spent"`) until its sender
-  generation passes them. Measured: a seat polling during a 2,000-chat
-  burst had every ask dropped for more than 4 min; its own envelopes wait
-  for a resend round meanwhile. Needs an MLS decision (skip a reserved
-  span of own generations at an unclean open, or persist on generation
-  count), not built.
 - A tail from a v0.1.1..v0.1.5 sender (no end on its sheet) still waits
   for its rounds or the next own envelope (the chain beacon, 300 s).
 - Held frames are memory-only and fetched twice after a restart.

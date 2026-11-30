@@ -458,6 +458,23 @@ impl State {
         g.snapshot().ok()
     }
 
+    /// [`Self::ratchet_snapshot`] for a clean close, with the exact own
+    /// generation marks of that state (§16).
+    pub(crate) fn ratchet_close_snapshot(
+        &mut self,
+        mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
+    ) -> Option<(Vec<u8>, molt_net::OwnMarks)> {
+        self.drain_rekeys(mls);
+        if !self.ratchet_may_persist() {
+            return None;
+        }
+        let g = mls.lock().ok()?;
+        if g.rekeys_pending() {
+            return None;
+        }
+        g.close_snapshot().ok()
+    }
+
     /// Log a commit this seat made with the ratchet that merged it, in one
     /// writer step, through the gate of the debounced persist (re-keys
     /// drained, their resets queued first). No peer sends a seat its own

@@ -51,6 +51,7 @@ pub mod export;
 pub mod import;
 mod segkeys;
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -225,6 +226,8 @@ const CHAIN_LOCK_SEGMENT: u64 = u64::MAX - 13;
 /// The lowest reserved marker — a log file numbered at or above it is
 /// ignored (see [`list_sorted`]).
 const RESERVED_SEGMENT_FLOOR: u64 = branch::BRANCH_SEGMENT;
+/// Epochs whose own MLS generation mark is kept (delivery guarantee §16).
+const OWN_MARK_EPOCHS: usize = 4;
 /// B7: this seat's sealing-lock promises (`docs_archive/chain/chain_lock_design.md`
 /// §6) - local, sealed, never exported.
 pub const CHAIN_LOCK_FILE: &str = "chain_lock.state";
@@ -3634,6 +3637,8 @@ enum WriterMsg {
     },
     /// Replace the owed re-key Welcomes, synced.
     SetRekeyWelcomes { welcomes: Vec<molt_core::PendingRekeyWelcome>, ack: mpsc::SyncSender<bool> },
+    /// Raise the own MLS generation marks, synced; refused once sealed.
+    ReserveOwn { marks: BTreeMap<u64, u32>, ack: mpsc::SyncSender<bool> },
     Prefs(WorkspacePrefs),
     /// Rewrite the manifest's display name (an applied `set_name`): the
     /// plaintext identity card must agree with the replayed state so the
@@ -3696,6 +3701,9 @@ enum WriterMsg {
         /// `Some` replaces the persisted mesh links (dynamic mesh membership:
         /// a grown/re-keyed mesh must survive a reopen); `None` leaves them.
         mesh: Option<Vec<molt_core::MeshLink>>,
+        /// `Some` = the exact own generation marks of this `mls` (a clean
+        /// close), written in the same step.
+        own_marks: Option<BTreeMap<u64, u32>>,
         /// `true` = the CLEAN-CLOSE merge: later `SaveTransport` cursor saves
         /// from a supervisor winding down are ignored. `false` = a live
         /// mid-session merge (mesh extension) — the running supervisor keeps
@@ -4128,6 +4136,7 @@ impl StorageHandle {
             mls: Some(mls),
             smp_queues: None,
             mesh: None,
+            own_marks: None,
             seal: false,
             ack: ack_tx,
         };
@@ -4144,7 +4153,33 @@ impl StorageHandle {
         if mls.is_none() && smp_queues.is_none() && mesh.is_none() {
             return true; // nothing asked for, nothing owed
         }
-        self.send_acked(|ack| WriterMsg::MergeCrypto { mls, smp_queues, mesh, seal, ack })
+        self.send_acked(|ack| WriterMsg::MergeCrypto { mls, smp_queues, mesh, own_marks: None, seal, ack })
+    }
+
+    /// The clean close's merge of `mls` together with its exact own
+    /// generation marks (§16), sealed and synced.
+    #[must_use]
+    pub fn persist_close_crypto_blocking(
+        &self,
+        mls: Vec<u8>,
+        smp_queues: Option<Vec<u8>>,
+        own_marks: BTreeMap<u64, u32>,
+    ) -> bool {
+        self.send_acked(|ack| WriterMsg::MergeCrypto {
+            mls: Some(mls),
+            smp_queues,
+            mesh: None,
+            own_marks: Some(own_marks),
+            seal: true,
+            ack,
+        })
+    }
+
+    /// Raise the own MLS generation marks and BLOCK until durable: a
+    /// generation at or above the old mark is used only after `true`.
+    #[must_use]
+    pub fn reserve_own_generations_blocking(&self, marks: BTreeMap<u64, u32>) -> bool {
+        self.send_acked(|ack| WriterMsg::ReserveOwn { marks, ack })
     }
 
     /// Persist the whole persistent commit-block chain and BLOCK until it is
@@ -4718,10 +4753,13 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                         }
                     }
-                    Ok(WriterMsg::MergeCrypto { mls, smp_queues, mesh, seal, ack }) => {
+                    Ok(WriterMsg::MergeCrypto { mls, smp_queues, mesh, own_marks, seal, ack }) => {
                         let mut ts = ws.read_transport_state();
                         if mls.is_some() {
                             ts.mls = mls;
+                        }
+                        if let Some(marks) = own_marks {
+                            ts.own_marks = marks;
                         }
                         if smp_queues.is_some() {
                             ts.smp_queues = smp_queues;
@@ -4746,6 +4784,28 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     }
                     Ok(WriterMsg::LoadTransport(reply)) => {
                         let _ = reply.send(ws.read_transport_state());
+                    }
+                    Ok(WriterMsg::ReserveOwn { marks, ack }) => {
+                        if crypto_sealed {
+                            let _ = ack.send(false);
+                            continue;
+                        }
+                        let mut ts = ws.read_transport_state();
+                        for (epoch, mark) in marks {
+                            let m = ts.own_marks.entry(epoch).or_insert(0);
+                            *m = (*m).max(mark);
+                        }
+                        while ts.own_marks.len() > OWN_MARK_EPOCHS {
+                            ts.own_marks.pop_first();
+                        }
+                        let ok = match ws.write_transport_state(&ts).and_then(|()| ws.sync()) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                fail(&failed_flag, "own generation marks write", &e);
+                                false
+                            }
+                        };
+                        let _ = ack.send(ok);
                     }
                     Ok(WriterMsg::SetRekeyWelcomes { welcomes, ack }) => {
                         let mut ts = ws.read_transport_state();
@@ -7182,6 +7242,51 @@ mod tests {
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");
         assert_eq!(ws.read_transport_state().vault_displaced, vec![line]);
+    }
+
+    /// §16: own generation marks only rise and survive the supervisor's
+    /// saves; the clean close writes the exact position with its snapshot;
+    /// after it nothing more is reserved.
+    #[test]
+    fn own_generation_marks_rise_and_the_close_writes_them_exactly() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(3, 512)])));
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(3, 256), (4, 256)])));
+        handle.save_transport_state(TransportState::default());
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(1, 9), (2, 9), (5, 9)])));
+        assert!(handle.persist_close_crypto_blocking(b"mls".to_vec(), None, BTreeMap::from([(4, 7)])));
+        assert!(!handle.reserve_own_generations_blocking(BTreeMap::from([(4, 256)])), "sealed");
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_transport_state().own_marks, BTreeMap::from([(4, 7)]));
+        drop(ws);
+    }
+
+    /// The marks keep the newest epochs only.
+    #[test]
+    fn own_generation_marks_keep_the_newest_epochs() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(3, 512)])));
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(3, 256), (4, 256)])));
+        handle.save_transport_state(TransportState::default());
+        assert!(handle.reserve_own_generations_blocking(BTreeMap::from([(1, 9), (5, 9), (6, 9)])));
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(
+            ws.read_transport_state().own_marks,
+            BTreeMap::from([(3, 512), (4, 256), (5, 9), (6, 9)]),
+            "risen, kept through a cursor save, the oldest dropped"
+        );
     }
 
     /// The clean-close crypto merge (MLS snapshot + queue creds) must NOT clobber

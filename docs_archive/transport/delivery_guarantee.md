@@ -1386,10 +1386,81 @@ a_listing_ending_below_the_end_drops_the_claim}`, and the keystone
 them once before the sender's first beacon, the round pinned at 600 s and
 never run; red without the end: one chat short at the bound).
 
-**Not covered: the reopened seat's own sends.** The keystone's seat sends
-no read receipts. With them on, an agent polling chat during the burst
-receipts every poll; the hard kill then regresses its sender ratchet by
-up to `MLS_PERSIST_SECS` of sends, and every peer drops its frames as
-spent generations (`reason="generation already spent"`) until its sender
-generation passes them - measured above 4 min, the asks of this section
-included. Open in `docs/01_rejoin_v016.md`.
+**The reopened seat's own sends** are §16's: the keystone's seat reads
+chat (and so sends receipts) through the burst.
+
+## 16. Own sender generations are reserved before use (v0.1.6)
+
+The live ratchet is persisted debounced (`MLS_PERSIST_SECS`, 10 s). A
+hard kill therefore restored a ratchet that had already used the
+generations sent after the last persist, and the reopened seat used them
+again: every peer dropped those frames as spent (`stale group frame
+reason="generation already spent"`) until the seat's generation passed
+them. Measured before this section: a seat that read chat (one receipt
+per read) during a 2,000-chat burst had every ask dropped for more than
+4 min after the reopen.
+
+**Rule.** No own sender generation is used twice, whatever the stop.
+
+- **Counter.** OpenMLS 0.8.1 does not expose the own generation
+  (`RatchetSecret::generation` and `SecretTree::secret_for_encryption` are
+  `pub(crate)`, `tree/sender_ratchet.rs:113,119`, `tree/secret_tree.rs:354`),
+  and the ratchet secret is HKDF-chained, so stored state is never edited.
+  `MlsMember` counts its own successful encrypts per epoch (`OwnSends`).
+  The counter trails the v5 snapshot blob (bincode 1 reads ignore trailing
+  bytes, so v0.1.3..v0.1.5 restore it unchanged); a blob without it reads
+  as 0, which undercounts by a constant within the epoch - safe, see below.
+  A contest rewind swaps the counter with the prior-state snapshot.
+- **Reservation.** `TransportState.own_marks` holds, per epoch (the 4
+  newest), a mark no own generation at or above has been used.
+  Before the generation equal to the mark is used, the next block
+  (`OWN_RESERVE_BLOCK` = 256) is written through the engine's own synced
+  writer message (`ReserveOwn`, not the supervisor's allow-list) and the
+  send waits for it; a refused write refuses the send (`MlsError::Reserve`;
+  the outbox skips the frame loudly and its resend round re-offers it).
+  The clean close writes the exact position in the same step as the
+  snapshot (`persist_close_crypto_blocking`), so a clean reopen skips
+  nothing. The loopback test runtime's close keeps the marks, so its clean
+  reopen skips up to one block.
+- **Skip.** The first own send of a session in an epoch first moves the
+  ratchet up to that epoch's mark by `create_message` with an empty payload
+  whose ciphertext is dropped (no API advances it otherwise). It runs under
+  the same lock as every encrypt, so no frame leaves below the mark. A
+  restored snapshot an epoch behind skips when it merges back into the
+  epoch the mark names. Burnt generations do not raise the mark; only real
+  sends do, so a crash loop without sends never walks the receivers'
+  forward window. Like any send, the skip is refused while a proposal is
+  pending (`create_message`, `application.rs:27`); this build stores none
+  between commits.
+- **Why an undercount is safe.** Within an epoch the counter and the real
+  generation move together, so they differ by a constant `d >= 0`. Every
+  generation used before the stop is below `mark + d`; after the skip the
+  real generation is `mark + d`.
+- **Handshake.** Commits go out as PrivateMessage under the handshake
+  ratchet (`PURE_CIPHERTEXT_WIRE_FORMAT_POLICY` is the default,
+  `group/mls_group/config.rs:421-424`), but an own commit is logged with the
+  ratchet that made it in one synced writer step (`append_with_mls_blocking`)
+  before the outbox can read it, and the epoch then moves on, so a
+  handshake generation is never used twice.
+
+**Receivers.** A skip is at most the sends after the last persist plus
+one block. Every group since v0.1.3 is configured with an out-of-order
+tolerance of 5,000 and a forward distance of 100,000 (`ratchet_window`,
+`mls.rs:75` at v0.1.3..v0.1.5): a jump is decrypted at once; the
+receiver derives the skipped generations and keeps their key and nonce
+(about 30 bytes each) until 5,000 are held (`DecryptionRatchet`,
+`tree/sender_ratchet.rs:233-254`). No older build sees anything but the
+jump.
+
+**Cost.** A skip is one `create_message` per generation (an Ed25519
+signature and an AEAD seal), measured 2026-11-30 over 512 generations:
+29 ms in a release build (about 15 ms per block), 287 ms in a debug
+build. A reservation is one synced `transport.state` write per 256 own
+sends.
+
+Pins: `mls::tests::{a_hard_kill_never_reuses_an_own_generation,
+a_clean_close_reopens_without_a_jump, a_refused_reservation_refuses_the_send,
+the_own_counter_trails_the_v5_snapshot}`,
+`tests::{own_generation_marks_rise_and_the_close_writes_them_exactly,
+own_generation_marks_keep_the_newest_epochs}` (molt-storage), and the
+keystone `nostr_reopen_tail.rs` with receipts on.
