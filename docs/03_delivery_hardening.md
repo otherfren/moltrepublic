@@ -1,6 +1,6 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; open: (e), (g), (h) and the residuals of (f).**
+**Status: PLAN, not built; open: (e), (g), (h), (i) and the residuals of (f).**
 Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -32,6 +32,19 @@ tail. The budget bounds re-publish volume (tail x 13 per hour per relay);
 raising it would raise that bound. Reset the ladder only when the floor
 passes the round's end, or land (e) so a round re-offers only what is
 missing. Small.
+
+**(i) A chain link lifts `high` over a hole.** A receiver accepts an
+envelope above `frontier + 1024` when its `prev_seq` is accepted
+(`net/delivery.rs`, the cap's chain link). An order-free envelope within
+the cap, then one chained on it beyond the cap, lifts the window's `high`
+more than 1024 above a seq still missing; the window then reads that seq
+as accepted, drops it when it comes, and the claim sheet acks it to the
+sender (`AcceptedWindow`'s aging, §4.2/§10). Silent loss. Measured with
+fresh frames far ahead of a re-offer (`delivery_guarantee.md` §18, now
+bounded on the sender); otherwise reachable when a hole stays open while
+its sender records more than a window. Fix in the receiver: a seq above
+the frontier never reads as accepted by aging, and the sheet never claims
+it. Medium.
 
 **(g) A want that lands while a gap turn is out.** It joins the lowest
 seqs behind the turn's remainder, is not reserved, and can meet a spent

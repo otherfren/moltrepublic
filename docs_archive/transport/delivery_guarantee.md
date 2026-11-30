@@ -1510,11 +1510,31 @@ rewind never lowers, is the fresh cursor, and `log_seq` is the re-offer
 cursor. A pass whose `log_seq` equals `offered` is unchanged (log order).
 A rewound pass (`publish_pass`, `group_runtime.rs:1707`) walks the
 re-offers `(log_seq, offered]` in log order, and before each own re-offer
-publishes up to `FRESH_RUN_MAX` (32, `:1765`) own envelopes above
-`offered` (`Fresh::run`), reading what the log gained whenever the wakeup
-moved; each raises `offered` (saved every 32 and at the end of a run). So
-a fresh frame waits for at most the one re-offer in flight, and any stream
-of fresh frames leaves the tail at least one re-offer per 33 publishes.
+publishes up to `FRESH_RUN_MAX` (32) own envelopes above `offered`
+(`Fresh::run`), reading what the log gained whenever the wakeup moved;
+each raises `offered` (saved every 32 and at the end of a run). A fresh
+envelope goes ahead only while its seq is at most `FRESH_AHEAD_MAX` (384,
+3/8 of the window) above the next re-offer; further up it waits until
+the walk is that close. So on a walk shorter than that a fresh frame waits
+for at most the one re-offer in flight, on a longer one for the walk minus
+384 positions (before: the whole walk, and often the next round too), and
+any stream of fresh frames leaves the tail at least one re-offer per 33
+publishes.
+
+**Why the distance bound.** Without it a seat missing a long tail lost
+chats for good (measured: 15 of a 1,500-chat tail in 3 of 3 runs, 0 in 3
+tail-first runs). Its window accepted the order-free `ChainRequest` the
+reopen records, once that request lay within `frontier + 1024`; the
+fresh chats chained on it then passed the cap, and once the 60 s order
+bound released them `high` stood more than 1024 above the hole. The
+window reads every seq below `high - 1024` as accepted, so the hole was
+dropped as a duplicate when the walk brought it, and the claim sheet
+acked it (`window_high` 1520 at an acked floor of 497). With fresh frames
+at most 384 above the walk, a receiver keeping pace never accepts a seq a
+window above a hole. The trap itself is the receiver's and older than
+this rule (item (i) of `docs/03_delivery_hardening.md`); every build since
+v0.1.4 has the chain link, so only the sender can keep old receivers out
+of it.
 When the tail is through, `log_seq` jumps to the fresh mark and the rest
 goes in log order. A fresh publish that fails is not reported in the run:
 the run stops for this pass, the tail is still walked, and the envelope is
@@ -1525,7 +1545,14 @@ frames go out. A pass that consumed a wakeup and then holds marks it
 again, so what it queued is not left to the stall clock. The close (§12)
 stops first offers at a refused reservation as it does at a held frame:
 a later first offer must not raise `offered` over it, now that `offered`
-bounds the gap answers.
+bounds the gap answers. The jump needs the tail read to its end: a read
+that comes back empty (a storage read error reads as an empty list) or
+stops below `offered` moves nothing (`outbox=read_empty`). A round does
+not re-offer what it first offered itself: the outbox keeps the `offered`
+mark the round began at (in memory, reset by a granted round and by a
+walked pass), and a pass after a held one skips the tail above it. A
+spent hold is not ended by a quiet round or a shutdown: with the owed
+peers unreachable the tail is still held, and the engine keeps showing it.
 
 **Gap answers are bounded by `offered`** (`gap_loop`, `:871`, was
 `log_seq`): a named seq above the rewound cursor but offered before was
@@ -1544,8 +1571,8 @@ walk reached it, and a listing stopped at the cursor (`:875`). A seq above
    (`GAP_FALLBACK_SECS`), such a chat is released before older ones - the
    same as between rounds today, so not new. A receiver that has the tail
    applies the fresh frame at once (its `prev_seq` is accepted). Gap asks
-   the hole may draw are answered from the walk's range now (3.); the
-   keystone below counted 0..4 asks with and without this rule. v0.1.3..v0.1.5 (`git show <tag>:crates/molt-engine/src/net/delivery.rs`)
+   the hole may draw are answered from the walk's range now (3.); counts
+   under **Measured**. v0.1.3..v0.1.5 (`git show <tag>:crates/molt-engine/src/net/delivery.rs`)
    all buffer frames above a hole or above `frontier + 1024`
    (`HOLD_BYTES_MAX`, 64 MiB) and apply them as the frontier rises; the
    pre-v0.1.4 cap holds a fresh frame far above the frontier until the
@@ -1565,22 +1592,43 @@ walk reached it, and a listing stopped at the cursor (`:875`). A seq above
    receivers' tolerance (5,000 back, 100,000 forward) is per generation.
    Nothing reads generation order as seq order.
 3. *Gap bound:* `log_seq.max(offered)` for the named seqs and the listing.
-4. *Fairness:* fresh first, at most 32 per re-offer; the tail is never
+4. *Fairness:* fresh first, at most 32 per re-offer and at most 384
+   positions ahead of the walk; the tail is never
    starved and a fresh frame waits for at most one re-offer.
 
-**Measured** (local relay, 50 ms per publish, a 120-chat tail re-offered
-to a seat that missed it, a chat recorded mid-walk): it reached the
-healthy third seat after 2.7-6.5 s before this rule (59-131 publishes),
-0.11-0.17 s after (12-13 publishes, most of them in flight before it was
-recorded); the lagging seat ends complete, gap asks 0..4 both ways.
+**Measured** (local relay, 50 ms per publish):
+
+| walk | measure | tail first | fresh first |
+|---|---|---|---|
+| 120 chats, ~6 s, one chat mid-walk | that chat at the healthy third seat | 2.7-6.5 s (59-131 publishes) | 0.11-0.17 s (12-13 publishes) |
+| same | the lagging seat's gap asks | 0..4 | 0..4 |
+| 1,500 chats, ~75 s, a chat every 2 s (38) | sender's gap re-publishes | 128 | 128 |
+| same | lagging seat's named asks | 8 | 10 |
+| same | releases at the order bound (`via=fallback`) | 0 | 0 |
+| same | chats applied out of order | 1 | 1 |
+| same | lagging seat complete after | 91 s | 76 s |
+
+Answering gap wants inside `(log_seq, offered]` while the walk runs costs
+nothing measurable here, so it stays.
+
+*Stances.* An older decline released after a newer approval cannot flip
+the outcome: each member's stance on a card carries a `(stamp, wire seq)`
+mark, and an older one is dropped (`newer_stance`, `proposals.rs:1569`,
+called by the approval arm `net/ingest.rs:519` and `register_decline`
+`proposals.rs:1594`); arrival order does not decide.
 
 **Residuals.** The re-offer still walks the whole tail (item (e) of
-`docs/03_delivery_hardening.md`); a chat released at the order bound
-during a walk longer than 60 s applies out of order, as between rounds.
+`docs/03_delivery_hardening.md`); a walk longer than 384 positions holds
+fresh frames back until it is that close.
 
 Pins: `group_runtime::tests::{a_fresh_frame_goes_out_before_a_long_owed_tail,
 the_tail_moves_under_a_steady_stream_of_fresh_frames,
 a_gap_want_above_the_rewound_cursor_is_served,
 a_fresh_frame_refused_for_good_leaves_the_tail_walk_and_holds_after_it,
-a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued}`,
-the keystone `crates/molt-engine/tests/nostr_fresh_first.rs`.
+a_held_rewound_pass_keeps_the_wakeup_of_what_it_queued,
+a_fresh_frame_waits_until_the_walk_is_within_the_bound,
+a_failed_log_read_does_not_count_a_rewound_round_as_walked,
+a_round_does_not_re_offer_what_it_first_offered}`, the keystones
+`crates/molt-engine/tests/nostr_fresh_first.rs` and
+`nostr_fresh_first_long_walk.rs` (both orders; red without the distance
+bound).
