@@ -48,19 +48,29 @@ wait). A keystone; fix what it finds. 6 h.
 
 ## Reopen and catch-up
 
-**C.5 (gap 10): the reopen tail.** A reopen after a burst misses the tail
-beyond the window until `resync_seat`. Decided (Q5): the ack sheet carries
-the sender's own log end; a receiver below it asks the existing gap want.
-A v0.1.3 sender (no field) changes nothing. Separately, the open probe is
-built and off (`OPEN_PROBE = false`, `net/delivery.rs`); three probe
-defects were found and fixed on 2026-11-29, so it gets its own field run
-before it is switched on. Tests: a seat killed in a burst of 2,000 frames
-reopens and holds them all without `resync_seat`. 12 h.
+**C.5 residuals (gap 10).** The sheet's log end is built
+(`docs_archive/transport/delivery_guarantee.md` §15). Open:
+
+- **A reopened seat's own frames are dropped as spent generations.** The
+  live ratchet persists every 10 s; a seat that sent fast before a hard
+  kill (an agent polling chat sends a read receipt per poll) reuses those
+  generations after the reopen, and every peer drops its frames (`stale
+  group frame reason="generation already spent"`) until its sender
+  generation passes them. Measured: a seat polling during a 2,000-chat
+  burst had every ask dropped for more than 4 min; its own envelopes wait
+  for a resend round meanwhile. Needs an MLS decision (skip a reserved
+  span of own generations at an unclean open, or persist on generation
+  count), not built.
+- A tail from a v0.1.1..v0.1.5 sender (no end on its sheet) still waits
+  for its rounds or the next own envelope (the chain beacon, 300 s).
+- Held frames are memory-only and fetched twice after a restart.
+- The open probe stays off (§15 has the verdict): its order-bound
+  exemption and the reachable `LISTED_TRIES` give-up are unbuilt fixes.
 
 **Gap 11: legacy `resync_seat` re-acts old catch-up requests** (one per 5
 min of history, served at most once per 30 s); `served_at` kept and
 `clear_divergence` bound to `peer_on_branch` are not built
-(`docs_archive/transport/delivery_guarantee.md` §11). 4 h. After C.5.
+(`docs_archive/transport/delivery_guarantee.md` §11). 4 h.
 
 **Gap 16: catch-up from far below the head.** One `Committed` envelope per
 block, 30 s serve debounce; only figure: 367 blocks in about 1 s on a local

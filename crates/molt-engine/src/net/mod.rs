@@ -300,6 +300,12 @@ impl EngineSink for CmdSink {
         let _ = self.execute(cmd).await;
     }
 
+    async fn log_end(&self, member: &MemberId, end: u64) {
+        let _ = self
+            .execute(Command::NetLogEnd { from: member.clone(), end, generation: self.generation })
+            .await;
+    }
+
     async fn piece_wanted(&self, member: &MemberId, want: &molt_net::piece_want::PieceWanted) {
         let Ok(id) = want.id.parse::<molt_core::MessageId>() else {
             return;

@@ -57,6 +57,11 @@ pub struct GroupAck {
     /// sheets, so a late older one never rewinds a floor. 0 = an older build.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u64,
+    /// `by`'s last own ackable seq, never above what its outbox offered
+    /// (§15): a receiver below it asks for the tail. 0 = none or an older
+    /// build.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub end: u64,
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -99,6 +104,7 @@ impl GroupAck {
             by,
             claims,
             at,
+            end: 0,
         }
     }
 
@@ -201,6 +207,37 @@ mod tests {
         let json = serde_json::to_vec(&ack).expect("json");
         let read: OlderGroupAck = serde_json::from_slice(&json).expect("an older reader");
         assert_eq!((read.v, read.claims["walter"].high), (1, 3));
+    }
+
+    /// The log end is additive: a sheet without one keeps the v0.1.3..v0.1.5
+    /// bytes, and their reader (this struct, verbatim from those tags) takes
+    /// a sheet with one as the same sheet without it.
+    #[test]
+    fn the_log_end_keeps_the_legacy_bytes_and_an_older_reader_ignores_it() {
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        struct V015GroupAck {
+            v: u32,
+            by: MemberId,
+            claims: BTreeMap<MemberId, AcceptedWindow>,
+            #[serde(default, skip_serializing_if = "is_zero")]
+            at: u64,
+        }
+        let w = AcceptedWindow { high: 3, ..AcceptedWindow::default() };
+        let mut ack = GroupAck::new("petra".to_string(), BTreeMap::from([("walter".to_string(), w)]));
+        ack.at = 5;
+        let legacy = [GROUP_ACK_TAG, br#"{"v":1,"by":"petra","claims":{"walter":{"high":3}},"at":5}"#].concat();
+        assert_eq!(ack.to_frame(), legacy, "no end: the legacy bytes");
+
+        let mut with_end = ack.clone();
+        with_end.end = 9_000;
+        let frame = with_end.to_frame();
+        assert_eq!(GroupAck::from_frame(&frame).expect("this build").end, 9_000);
+        let body = frame.strip_prefix(GROUP_ACK_TAG).expect("tag");
+        let old: V015GroupAck = serde_json::from_slice(body).expect("an older reader");
+        let old_legacy: V015GroupAck =
+            serde_json::from_slice(legacy.strip_prefix(GROUP_ACK_TAG).expect("tag")).expect("legacy");
+        assert_eq!(old, old_legacy, "an older reader sees the sheet without the end");
+        assert_eq!(GroupAck::from_frame(&legacy).expect("an older sheet").end, 0);
     }
 
     /// A future version is refused, not read as v1.

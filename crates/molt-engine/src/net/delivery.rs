@@ -167,6 +167,10 @@ pub(crate) struct SenderHold {
     probe_asks: u32,
     /// The last listing was a full page: more is owed than listed so far.
     probe_more: bool,
+    /// The sender's own published log end from its sheet (§15), and since
+    /// when it stands above what is here.
+    end: u64,
+    end_at: Option<u64>,
 }
 
 impl SenderHold {
@@ -235,7 +239,13 @@ impl SenderHold {
             && (self.probe_more || self.listing.as_ref().is_some_and(|l| l.own.iter().any(|s| !window.is_accepted(*s))));
         let held = !self.held.is_empty() && self.since.is_some_and(old);
         let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since));
-        listed || held || owed
+        let short = self.end_owed(window) && self.end_at.is_some_and(old);
+        listed || held || owed || short
+    }
+
+    /// The sender's stated end is neither here nor held.
+    fn end_owed(&self, window: &molt_core::AcceptedWindow) -> bool {
+        self.end > self.frontier && !window.is_accepted(self.end) && !self.held.contains_key(&self.end)
     }
 
     /// Whether a missing seq is asked for now. Only inside `(frontier,
@@ -296,7 +306,7 @@ impl SenderHold {
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
 /// every sheet, and a duplicate burst must not republish an unchanged one.
 pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &molt_net::group_ack::GroupAck) -> bool {
-    last.is_some_and(|l| l.by == next.by && l.claims == next.claims)
+    last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.end == next.end)
 }
 
 /// Whether an envelope's effect depends on its sender's earlier envelopes:
@@ -1078,8 +1088,12 @@ impl State {
                     }
                 }
             }
+            if !hold.end_owed(&window) {
+                hold.end_at = None;
+            }
+            let short = hold.end_at.is_some_and(|t| now.saturating_sub(t) >= GAP_ASK_AFTER_SECS);
             // anything known above the frontier: ask for the listing of it
-            let above = !hold.ahead.is_empty() || !hold.held.is_empty() || !hold.missing.is_empty();
+            let above = !hold.ahead.is_empty() || !hold.held.is_empty() || !hold.missing.is_empty() || short;
             if !above && hold.listing.is_none() {
                 hold.unanswered = 0;
             }
@@ -1173,6 +1187,31 @@ impl State {
         }
     }
 
+    /// A sender's sheet named its own published log end (§15): above what
+    /// is here, the gap beat asks for the listing of the tail.
+    pub(crate) fn cmd_net_log_end(&mut self, from: &MemberId, end: u64) {
+        if *from == self.member() || !self.roster().contains(from) {
+            return;
+        }
+        let Some(w) = self.delivery.accepted.get(from) else { return };
+        let from_start = w.high == 0 && w.proof.is_reset();
+        if (w.high == 0 && !from_start) || w.is_accepted(end) {
+            return;
+        }
+        let (start, links) = (if w.frontier > 0 { w.frontier } else { w.high }, w.links.clone());
+        let now = self.presence_now();
+        let hold = self
+            .delivery
+            .inbound
+            .entry(from.clone())
+            .or_insert_with(|| SenderHold { from_start, ..SenderHold::new(start, links) });
+        if end <= hold.frontier || end <= hold.end {
+            return;
+        }
+        hold.end = end;
+        hold.end_at.get_or_insert(now);
+    }
+
     /// Only a roster member's want, and only for this node's own stream.
     pub(crate) fn gap_want_is_ours(&self, from: &MemberId, of: &MemberId) -> bool {
         *of == self.member() && *from != self.member() && self.roster().contains(from)
@@ -1236,6 +1275,12 @@ impl State {
             && (own.len() >= molt_net::gap::GAP_LIST_MAX || through >= after.saturating_add(molt_net::gap::GAP_RANGE_MAX));
         hold.probe_more = hold.probe;
         hold.probe_asks = 0;
+        // a complete page short of a window: nothing above `through` is
+        // published, so a higher stated end is stale
+        if hold.end > through && own.len() < molt_net::gap::GAP_LIST_MAX && through < after.saturating_add(molt_net::gap::GAP_RANGE_MAX) {
+            hold.end = 0;
+            hold.end_at = None;
+        }
         if after > hold.frontier || through <= hold.frontier {
             return;
         }
@@ -1428,7 +1473,8 @@ impl State {
         if claims.is_empty() {
             return;
         }
-        let ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
+        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
+        ack.end = self.delivery.last_own_ackable;
         if same_sheet(self.delivery.last_group_ack.as_ref(), &ack) {
             return; // nothing changed — say nothing
         }
@@ -1798,5 +1844,94 @@ mod tests {
 
     fn at(st: &mut State, secs: u64) {
         st.presence.clock_override = Some(T + secs);
+    }
+
+    fn asked_at(st: &State) -> Option<u64> {
+        st.delivery.inbound.get("bob").and_then(|h| h.listing_asked_at)
+    }
+
+    /// Gap 10 (§15): the sender's sheet names a log end above everything
+    /// here, with nothing above the frontier to show it. After the ask
+    /// delay the seat asks for the listing, asks the listed tail by name,
+    /// shows behind until it is here, and then asks nothing more.
+    #[tokio::test]
+    async fn a_log_end_above_the_frontier_asks_for_the_tail() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        st.cmd_net_log_end(&"bob".to_string(), 9);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), None, "not before the ask delay");
+        at(&mut st, GAP_ASK_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "the listing ask");
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 9, vec![5, 9]);
+        at(&mut st, 2 * GAP_ASK_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        let hold = st.delivery.inbound.get("bob").expect("hold");
+        assert!(hold.missing.get(&5).is_some_and(|g| g.asked_at.is_some()), "the tail asked by name");
+        at(&mut st, BEHIND_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(st.status().behind, vec!["bob".to_string()]);
+        land(&mut st, chat(5, 2, "five"));
+        land(&mut st, chat(9, 5, "nine"));
+        assert_eq!(st.delivery.accepted["bob"].frontier, 9);
+        at(&mut st, 100);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert!(st.status().behind.is_empty(), "level");
+        let before = asked_at(&st);
+        at(&mut st, 200);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), before, "level: no more asks");
+    }
+
+    /// An end already here, from outside the roster, about this seat, or
+    /// from a sender this seat holds no history with asks nothing.
+    #[tokio::test]
+    async fn an_end_with_nothing_owed_asks_nothing() {
+        let mut st = presence_fixture();
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        st.cmd_net_log_end(&"bob".to_string(), 9);
+        assert!(!st.delivery.inbound.contains_key("bob"), "no history with bob");
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        st.cmd_net_log_end(&"bob".to_string(), 2);
+        st.cmd_net_log_end(&"mallory".to_string(), 9);
+        st.cmd_net_log_end(&"ada".to_string(), 9);
+        at(&mut st, 100);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), None);
+        assert!(st.status().behind.is_empty());
+    }
+
+    /// A listing that ends below the claimed end says nothing above it is
+    /// published: the claim is dropped until a sheet names it again.
+    #[tokio::test]
+    async fn a_listing_ending_below_the_end_drops_the_claim() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        st.cmd_net_log_end(&"bob".to_string(), 5_000);
+        at(&mut st, GAP_ASK_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS));
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 40, Vec::new());
+        assert_eq!(st.delivery.accepted["bob"].frontier, 40);
+        at(&mut st, 100);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "no ask after the drop");
+        assert!(st.status().behind.is_empty());
+        // the empty "nothing above" listing drops it too
+        st.cmd_net_log_end(&"bob".to_string(), 5_000);
+        at(&mut st, 110);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + 110));
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 40, 40, Vec::new());
+        at(&mut st, 200);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(asked_at(&st), Some(T + 110), "no ask after the empty listing");
     }
 }

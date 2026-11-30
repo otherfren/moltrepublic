@@ -747,6 +747,7 @@ where
     let ack = tokio::spawn(ack_loop(
         channel.clone(),
         mls.clone(),
+        store.clone(),
         acks_rx,
         stop_rx.clone(),
     ));
@@ -1173,9 +1174,10 @@ async fn refuse_ack_ahead<L: OutboxLog, S: StateStore>(log: &L, store: &S, from:
 }
 
 /// Publish claim sheets as they are handed over.
-async fn ack_loop(
+async fn ack_loop<S: StateStore>(
     channel: GroupChannel,
     mls: MlsChannel,
+    store: S,
     mut rx: watch::Receiver<Option<crate::group_ack::GroupAck>>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -1188,9 +1190,14 @@ async fn ack_loop(
             }
             _ = stop.changed() => return,
         }
-        let Some(ack) = rx.borrow_and_update().clone() else {
+        let Some(mut ack) = rx.borrow_and_update().clone() else {
             continue;
         };
+        // never an end the outbox has not offered (§15)
+        if ack.end > 0 {
+            let cur = store.load().await.group.unwrap_or_default();
+            ack.end = ack.end.min(cur.offered.max(cur.log_seq));
+        }
         let Some(frame) = mls.group_control_frame(&ack.to_frame()) else {
             if mls.evicted() {
                 return;
@@ -2437,6 +2444,9 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
                 return Ingest::Nothing;
             }
             apply_group_ack(log, store, me, &from, &ack).await;
+            if ack.end > 0 {
+                sink.log_end(&from, ack.end).await;
+            }
             Ingest::Acked
         }
         MlsDecode::Poke(from, poke) => {
@@ -5780,6 +5790,98 @@ mod tests {
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
+    }
+
+    /// Gap 10 (§15): a sheet's log end reaches the peer's engine, never
+    /// above what the sender has published.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sheets_log_end_reaches_the_peer_and_never_passes_the_published() {
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+
+        #[derive(Clone, Default)]
+        struct Ends(std::sync::Arc<std::sync::Mutex<Vec<(MemberId, u64)>>>);
+        impl EngineSink for Ends {
+            async fn deliver(&self, _f: &MemberId, _e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+                Ok(())
+            }
+            async fn peer_seen(&self, _m: &MemberId) {}
+            async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+            async fn log_end(&self, m: &MemberId, end: u64) {
+                self.0.lock().expect("ends").push((m.clone(), end));
+            }
+        }
+
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut walter = MlsMember::new(&key(1), "walter").expect("walter");
+        let petra = MlsMember::new(&key(2), "petra").expect("petra");
+        walter.create_group().expect("group");
+        let welcome = walter.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut petra = petra;
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+
+        let ends = Ends::default();
+        let (_wp, wake_p) = watch::channel(0u64);
+        let (hp, _hp) = watch::channel(GroupHealth::default());
+        let petra = spawn_group(
+            chan(),
+            MlsChannel::new(petra),
+            GroupNetConfig::fast("petra".into(), vec!["walter".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            ends.clone(),
+            wake_p,
+            hp,
+        );
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.group = Some(molt_core::GroupCursor { log_seq: 7, offered: 9, ..Default::default() });
+                true
+            })
+            .await;
+        let (_ww, wake_w) = watch::channel(0u64);
+        let (hw, _hw) = watch::channel(GroupHealth::default());
+        let walter = spawn_group(
+            chan(),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()])
+                .with_resend(Duration::from_secs(600), Duration::from_secs(600)),
+            crate::MemLog::default(),
+            store,
+            NullSink,
+            wake_w,
+            hw,
+        );
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let sheet = |end: u64| {
+            let mut a = crate::group_ack::GroupAck::new("walter".into(), std::collections::BTreeMap::new());
+            a.end = end;
+            a
+        };
+        let wait = |n: usize| {
+            let ends = ends.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                loop {
+                    let got = ends.0.lock().expect("ends").clone();
+                    if got.len() >= n {
+                        return got;
+                    }
+                    assert!(tokio::time::Instant::now() < deadline, "got {got:?}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        walter.publish_ack(sheet(5));
+        assert_eq!(wait(1).await, vec![("walter".to_string(), 5)]);
+        walter.publish_ack(sheet(50));
+        assert_eq!(wait(2).await[1], ("walter".to_string(), 9), "clamped to the highest offered");
+        walter.shutdown().await;
+        petra.shutdown().await;
     }
 
     /// A gap want is answered with exactly the missing own frames, fresh,

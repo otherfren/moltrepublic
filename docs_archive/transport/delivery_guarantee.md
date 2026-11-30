@@ -1317,3 +1317,79 @@ under a worst-case echo,
 `a_keepalive_is_accepted_and_inert_at_a_peer_ahead_and_a_level_one`,
 `a_keepalive_never_recurses_into_another`, and an older receiver's cap
 emulated by the `legacy_cap` seam).
+
+## 15. The sender's log end on its sheet (v0.1.6, gap 10)
+
+A seat hard-killed in a burst can come back short a TAIL: frames its
+persisted ratchet already consumed but its engine never accepted (in the
+runtime-to-engine queue at the kill, or accepted after the last window
+save). Nothing above them arrives, so nothing shows a gap; the sender's
+floor for that seat stays below, and only the sender's resend round
+(10..600 s ladder, hourly budget) brings them, or `resync_seat`.
+
+**The field.** `GroupAck.end` (`#[serde(default)]`, skipped at 0): the
+sender's highest own ackable seq (`last_own_ackable`), clamped by the
+runtime at publish time to what the outbox has offered (`offered.max(
+log_seq)`), so it never names an envelope still in the outbox. A sheet
+whose claims and end are unchanged is still not republished.
+
+**The receiver.** The sheet's `end` reaches the engine (`NetLogEnd`,
+INTERNAL) after the credential check. With history from that sender
+(`high > 0`, or a restore-reset window) and `end` neither accepted, held
+nor at or below the frontier, the hold records it. After
+`GAP_ASK_AFTER_SECS` (2 s; a frame in flight lands first) the stated end
+counts as something known above the frontier: the existing listing ask
+(`range (frontier, cap]`) goes out, listed seqs not here are named, and the
+frontier walks up page by page. No new ask kind, no exemption from the
+order bound, no new budget: the sender's per-asker bounds (§10) apply. The
+stream shows `behind` once the end has stood for `BEHIND_AFTER_SECS`. A
+complete page short of a window (fewer than 256 seqs, `through` below
+`after + 1024`) proves nothing above `through` is published: a higher end
+is dropped until a later sheet names it again, so a stale claim costs one
+listing per sheet, never a loop.
+
+**Mixed versions.** The sheet's parser is unchanged from v0.1.3 to v0.1.5
+(`group_ack.rs`: no `deny_unknown_fields`, fields `v`, `by`, `claims`,
+`at`); serde drops `end`, and `apply_group_ack` reads only
+`window_for(me)` and `at`. An older receiver therefore treats the sheet
+exactly as one without the field: no serve, no rewind, no log position. A
+sheet with `end` 0 is byte-identical to theirs. An older sender sends no
+end, and its tails close as before (its rounds, or the probe below). The
+loopback mesh ack (`MESH_ACK_TAG`, a bare `AcceptedWindow`) is unchanged:
+it has no gap protocol to ask with.
+
+**The open probe stays off.** With the end on the sheet the probe is
+redundant for v0.1.6 senders: a reopened seat records its catch-up
+request, every live sender acks it with a sheet, and the sheet names the
+end; a sender that cannot send a sheet cannot answer a listing either.
+What only the probe adds is a tail from a v0.1.1..v0.1.5 sender, which its
+own rounds bring anyway. Against that it keeps two of §13's three defects:
+listed seqs are exempt from the 60 s order bound (a sender that answered
+and went offline holds its stream as long as it is gone), and the exemption
+makes `LISTED_TRIES` reachable (a seq resent three times without landing is
+given up and the frontier passes it). The v0.1.4 conditions (a bound tied
+to the sender being heard, a field run) are not built. The engine suite
+with the switch on (2026-11-30): 2,066 passed, 5 failed, every failure a
+pin of the switch-off behaviour (`the_switch_off_keeps_v0_1_2_gap_timing...`,
+`a_hole_settled_before_its_page_is_owed_again_when_listed`,
+`a_full_page_before_the_probe_armed_stays_behind_once_delivered`,
+`nostr_settled_gap.rs`, and the end-drop pin above, where the probe keeps
+asking by design); none reaches the two defects, which no test covers.
+
+Pins: `group_ack::tests::the_log_end_keeps_the_legacy_bytes_and_an_older_reader_ignores_it`,
+`group_runtime::tests::a_sheets_log_end_reaches_the_peer_and_never_passes_the_published`,
+`net::delivery::tests::{a_log_end_above_the_frontier_asks_for_the_tail,
+an_end_with_nothing_owed_asks_nothing,
+a_listing_ending_below_the_end_drops_the_claim}`, and the keystone
+`crates/molt-engine/tests/nostr_reopen_tail.rs` (a seat hard-killed in a
+2,000-chat burst, its last frame spent and never accepted, holds all of
+them once before the sender's first beacon, the round pinned at 600 s and
+never run; red without the end: one chat short at the bound).
+
+**Not covered: the reopened seat's own sends.** The keystone's seat sends
+no read receipts. With them on, an agent polling chat during the burst
+receipts every poll; the hard kill then regresses its sender ratchet by
+up to `MLS_PERSIST_SECS` of sends, and every peer drops its frames as
+spent generations (`reason="generation already spent"`) until its sender
+generation passes them - measured above 4 min, the asks of this section
+included. Open in `docs/01_rejoin_v016.md`.

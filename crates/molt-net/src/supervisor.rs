@@ -703,6 +703,12 @@ pub trait EngineSink: Send + Sync + Clone + 'static {
         let _ = (member, frame);
         async {}
     }
+    /// `member`'s claim sheet named its own published log end (delivery
+    /// guarantee §15). Default no-op (additive).
+    fn log_end(&self, member: &MemberId, end: u64) -> impl std::future::Future<Output = ()> + Send {
+        let _ = (member, end);
+        async {}
+    }
     /// The outbox's hourly resend budget is spent while `owed` are owed its
     /// tail; empty = a round went out again. Default no-op (additive).
     fn resend_held(&self, owed: &[MemberId]) -> impl std::future::Future<Output = ()> + Send {
