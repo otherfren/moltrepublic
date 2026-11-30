@@ -1234,6 +1234,9 @@ pub(crate) struct ChainProjection {
     /// governance record (`docs_archive/chain/persistent_chain.md`). Block 0 is the
     /// founding; empty when no chain-aware workspace is open.
     pub(crate) blocks: Vec<molt_core::ChainBlock>,
+    /// Gap 17: the freshly restored seats per [`chain::FreshKey`]; cleared
+    /// wherever `blocks` is replaced whole.
+    pub(crate) fresh_memo: std::cell::RefCell<Option<(chain::FreshKey, std::collections::BTreeSet<String>)>>,
     /// A reopen replays the log tail BEFORE the chain is adopted: until
     /// then the folded tree is the legacy log's, not the republic's, and
     /// the supersede walk must not judge a card against it.

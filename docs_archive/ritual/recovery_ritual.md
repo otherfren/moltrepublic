@@ -261,21 +261,34 @@ more than 5 s behind its card (a relay that drops or stalls it, a
 cancel seconds after the card left) - it ends in the report below.
 
 **Restores at once (gap 17, v0.1.6).** A device that joined after a card
-opened does not hold that card, so a restored seat leaves the sealing
-line (`sealing_line`, so the B6 turn, `first_in_line` and the lock's
-leader line agree) until its signature is on a block above its
-`Restored` block. Before, the seat restored first headed the line for
-the other restore and cost it a 60 s grace (105 s to level; 12 s after).
-Why this evidence: it is read from the chain alone, so every seat on
-one chain computes one line; a device signs at the head only after its
-catch-up, which re-serves the open cards. Limits: it is evidence of a
-caught-up device, not of every card (worst case: today's grace); a seat
-truncated out of every block's signers (the m lowest names seal) stays
-out until the next cut, which every seat signs - others lead, nothing
-stalls; a restored seat holding the only signatures is last in its own
-line and seals by the fallback (one grace per seat ahead, then the ask). Keystone:
-`crates/molt-engine/tests/two_restores.rs`; the displaced shape's open
-points: `docs/01_rejoin_v016.md`, gap 17.
+opened does not hold that card, so a restored seat moves to the tail of
+the sealing line (`sealing_line`, so the B6 turn, `first_in_line`, the
+lock's leader line and the cut tick's rank agree; the line is never
+empty) until its signature is on a block above its `Restored` block in
+this seat's copy of the chain. Before, the seat restored first headed
+the line for the other restore and cost it a 60 s grace (105 s to
+level; 12 s after). Why this evidence: a device signs at the head only
+after its catch-up, which re-serves the open cards. Limits:
+
+- It is read from a seat's copy of the chain, and copies of one block
+  may differ in signers (since block-v2 a block's identity leaves them
+  out and a tie-break keeps the first copy received), so two seats can
+  readmit a restored seat at different times. Cost: two first sealers
+  at one height - the same card gives the same block, different cards a
+  tie-break and a re-sign round; liveness only, like a difference in
+  presence. A cut (n-of-n, every copy carries all n signatures)
+  readmits it identically everywhere.
+- It shows a caught-up device, not every card (worst case: the grace
+  of before). A seat truncated out of every block's signers (the m
+  lowest names seal) stays at the tail until the next cut; others lead.
+- A restored seat holding the only signatures is last in its own line
+  and seals by the fallback (one grace per seat ahead, then the ask).
+- A v0.1.5 seat keeps the restored seat in its line; worst case one
+  tie-break plus one re-sign round when the restored seat is the lowest
+  name.
+
+Keystone: `crates/molt-engine/tests/two_restores.rs`; the displaced
+shape's open points: `docs/01_rejoin_v016.md`, gap 17.
 
 **A withdrawal is sticky (D1, 2026-11-22).** A seat that registered the
 proposer's `Withdrawn` drops the card's change and every held approval

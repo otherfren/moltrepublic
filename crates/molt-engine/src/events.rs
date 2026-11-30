@@ -1057,6 +1057,7 @@ impl State {
         }
         self.group_mls_parked = None;
         self.chain.blocks.clear();
+        self.chain.fresh_memo.take();
         self.chain.block_ts.clear();
         self.chain.head = None;
         self.chain.adoption_pending = false;

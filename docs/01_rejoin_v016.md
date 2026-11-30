@@ -49,9 +49,11 @@ first in the sealing line, and one restore displaced by the other at one
 height. The 60 s wait was the sealing line: the seat restored first
 headed it for the other restore, but its fresh device held neither that
 card nor its signatures, so the coordinator waited out a grace (red at
-105 s). Fixed: a restored seat leaves the sealing line until its
-signature is on a block above its restore (rule and limits:
-`docs_archive/ritual/recovery_ritual.md`, "Restores at once").
+105 s). Fixed: a restored seat moves to the tail of the sealing line
+until its signature is on a block above its restore in a seat's copy of
+the chain; copies of one block may differ in signers, so seats can
+readmit it apart (liveness only), and a cut readmits it alike (rule and
+limits: `docs_archive/ritual/recovery_ritual.md`, "Restores at once").
 
 **Not built, decided 2026-11-30: lifting the hold on a returned card.**
 C.10 lifts `seat still active` only where the displaced block applied

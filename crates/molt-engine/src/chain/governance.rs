@@ -875,8 +875,8 @@ impl State {
     /// ours and leaves the line (every seat learns that from the same
     /// block; its catch-up request after a re-base clears it). A seat
     /// merely behind stays: its height here is stale while it catches up.
-    /// A freshly restored seat leaves it too ([`Self::fresh_restores`]),
-    /// this seat included.
+    /// A freshly restored seat ([`Self::fresh_restores`]) moves to the
+    /// tail, this seat included, so the line is never empty.
     pub(crate) fn sealing_line(&self, height: u64) -> Vec<String> {
         let me = self.member();
         let unseen = self.unseen_seats();
@@ -884,18 +884,23 @@ impl State {
         let mut line: Vec<String> = self
             .roster()
             .into_iter()
-            .filter(|m| !fresh.contains(m))
             .filter(|m| *m == me || (!unseen.contains(m) && !self.chain.diverged.contains_key(m)))
             .collect();
-        line.sort();
+        line.sort_by(|a, b| (fresh.contains(a), a).cmp(&(fresh.contains(b), b)));
         line.dedup();
         line
     }
 
     /// Gap 17: seats restored below `height` whose signature is on no block
-    /// since. Their device may lack every card opened before it joined;
-    /// a signed block shows it caught up. Read from the chain alone.
+    /// of this seat's copy since. Their device may lack every card opened
+    /// before it joined; a signed block shows it caught up.
     fn fresh_restores(&self, height: u64) -> std::collections::BTreeSet<String> {
+        let key = self.fresh_key(height);
+        if let Some((k, fresh)) = self.chain.fresh_memo.borrow().as_ref() {
+            if *k == key {
+                return fresh.clone();
+            }
+        }
         let roster = self.roster().len();
         let mut signed = std::collections::BTreeSet::new();
         let mut fresh = std::collections::BTreeSet::new();
@@ -904,13 +909,25 @@ impl State {
                 break;
             }
             if let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = &b.change {
-                if !signed.contains(member) {
+                if !signed.contains(member.as_str()) {
                     fresh.insert(member.clone());
                 }
             }
-            signed.extend(b.sigs.iter().map(|a| a.member.clone()));
+            signed.extend(b.sigs.iter().map(|a| a.member.as_str()));
         }
+        *self.chain.fresh_memo.borrow_mut() = Some((key, fresh.clone()));
         fresh
+    }
+
+    /// What [`Self::fresh_restores`] reads. Blocks below the head change
+    /// only with the head (a re-base, a tip swap), the held range (a cut's
+    /// pruning) or a wholesale adoption, which clears the memo.
+    fn fresh_key(&self, height: u64) -> super::FreshKey {
+        let blocks = &self.chain.blocks;
+        let first = blocks.first().map_or(0, |b| b.height);
+        let head = self.chain.head.as_ref().map(|h| h.hash.clone()).unwrap_or_default();
+        let signers = blocks.last().map(|b| b.sigs.iter().map(|a| a.member.clone()).collect()).unwrap_or_default();
+        (height, first, blocks.len(), head, signers)
     }
 
     /// B6: who seals at `height` before any fallback. The hook a lock
