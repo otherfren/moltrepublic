@@ -100,6 +100,8 @@ pub(crate) struct Gap {
     asked_at: Option<u64>,
     /// Evidence it will not fill: settled at this instant.
     settle_at: Option<u64>,
+    /// Named asks for a released seq: its interval grows with them.
+    asks: u32,
 }
 
 /// The sender's complete list of its own seqs in `(frontier, through]`.
@@ -194,7 +196,7 @@ impl SenderHold {
         if seq <= self.frontier || self.held.contains_key(&seq) || self.settled.contains(&seq) {
             return;
         }
-        self.missing.entry(seq).or_insert(Gap { since: now, asked_at: None, settle_at: None });
+        self.missing.entry(seq).or_insert(Gap { since: now, asked_at: None, settle_at: None, asks: 0 });
         if self.missing.len() > SETTLED_MAX {
             if let Some((&lowest, _)) = self.missing.first_key_value() {
                 self.settle(lowest);
@@ -1064,18 +1066,6 @@ impl State {
                     }
                 }
             }
-            if let Some(l) = hold.listing.as_mut() {
-                for (&seq, gap) in hold.released.iter_mut() {
-                    if gap.settle_at.is_some_and(|t| now >= t) && !window.is_accepted(seq) {
-                        gap.settle_at = None;
-                        let tries = l.tries.entry(seq).or_insert(0);
-                        *tries += 1;
-                        if *tries >= LISTED_TRIES {
-                            given_up.push(seq);
-                        }
-                    }
-                }
-            }
             let filled: Vec<u64> = hold.missing.keys().copied().filter(|s| window.is_accepted(*s)).collect();
             for s in filled {
                 hold.missing.remove(&s);
@@ -1094,8 +1084,11 @@ impl State {
                     ask.push(seq);
                 }
             }
+            // owed while the sender holds it, never given up: asked less
+            // often, 10 s doubling to 600 s
             for (&seq, gap) in &hold.released {
-                if hold.askable(seq, gap, now) {
+                let every = GAP_ASK_EVERY_SECS.saturating_mul(1 << gap.asks.min(6)).min(PROBE_EVERY_MAX_SECS);
+                if seq <= hold.cap() && gap.asked_at.map_or(true, |t| now.saturating_sub(t) >= every) {
                     ask.push(seq);
                 }
             }
@@ -1109,7 +1102,7 @@ impl State {
                 .map(|(s, _)| *s)
                 .collect();
             for s in released {
-                hold.released.insert(s, Gap { since: now, asked_at: None, settle_at: None });
+                hold.released.insert(s, Gap { since: now, asked_at: None, settle_at: None, asks: 0 });
             }
             if !hold.held.is_empty() {
                 if let Some(since) = hold.since {
@@ -1163,8 +1156,11 @@ impl State {
                     if group.handle.publish_control(want.to_frame()) {
                         tracing::debug!(member = %m, seqs = ?ask, "gap_want");
                         for s in &ask {
-                            if let Some(g) = hold.missing.get_mut(s).or(hold.released.get_mut(s)) {
+                            if let Some(g) = hold.missing.get_mut(s) {
                                 g.asked_at = Some(now);
+                            } else if let Some(g) = hold.released.get_mut(s) {
+                                g.asked_at = Some(now);
+                                g.asks = g.asks.saturating_add(1);
                             }
                         }
                     }
@@ -1242,7 +1238,7 @@ impl State {
         hold.answered_at = Some(now);
         hold.passed_at = None;
         for s in &resent {
-            if let Some(g) = hold.missing.get_mut(s).or(hold.released.get_mut(s)) {
+            if let Some(g) = hold.missing.get_mut(s) {
                 g.settle_at.get_or_insert(now + GAP_PASS_GRACE_SECS);
             }
         }
@@ -1302,7 +1298,7 @@ impl State {
                 if probe_on {
                     hold.settled.remove(s);
                 } else if hold.settled.contains(s) {
-                    hold.released.entry(*s).or_insert(Gap { since: now, asked_at: None, settle_at: None });
+                    hold.released.entry(*s).or_insert(Gap { since: now, asked_at: None, settle_at: None, asks: 0 });
                     continue;
                 }
                 hold.note_missing(*s, now);
@@ -1855,6 +1851,65 @@ mod tests {
 
     fn at(st: &mut State, secs: u64) {
         st.presence.clock_override = Some(T + secs);
+    }
+
+    /// Seq 3..=300 listed, then released by the order bound at 60 s.
+    fn released_tail() -> State {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 300, (3..=300).collect());
+        at(&mut st, GAP_FALLBACK_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        assert!(st.delivery.inbound.get("bob").is_some_and(|h| h.released.contains_key(&3)), "released");
+        st
+    }
+
+    /// Ticks once a second through `(from, to]`; how often seq 3 was named.
+    fn named_asks(st: &mut State, from: u64, to: u64, answer: bool) -> usize {
+        let asked = |st: &State| st.delivery.inbound.get("bob").and_then(|h| h.released.get(&3)).and_then(|g| g.asked_at);
+        let mut asks = 0;
+        let mut last = asked(st);
+        for t in from + 1..=to {
+            at(st, t);
+            st.cmd_net_delivery_tick().expect("tick");
+            if asked(st) != last {
+                asks += 1;
+                last = asked(st);
+                if answer {
+                    st.cmd_net_gap_answered("bob".to_string(), "ada".to_string(), vec![3], Vec::new());
+                }
+            }
+        }
+        asks
+    }
+
+    /// Re-review 8: a released seq of a sender that answers nothing is
+    /// asked on a growing interval, never given up, never passed.
+    #[tokio::test]
+    async fn a_released_seq_of_an_offline_sender_is_asked_less_often_and_kept() {
+        let mut st = released_tail();
+        // ten every-10-s asks fit before the dead test relay mutes the seat
+        let asks = named_asks(&mut st, GAP_FALLBACK_SECS, GAP_FALLBACK_SECS + 105, false);
+        assert!(asks <= 5, "backed off: {asks} asks");
+        let hold = st.delivery.inbound.get("bob").expect("hold");
+        assert!(hold.released.contains_key(&3), "still owed");
+        assert!(st.delivery.accepted["bob"].frontier < 3, "never passed");
+    }
+
+    /// Re-review 8: a slow relay - the sender re-publishes, the frame does
+    /// not land within the grace - never gives a released seq up.
+    #[tokio::test]
+    async fn a_released_seq_resent_into_a_slow_relay_is_never_given_up() {
+        let mut st = released_tail();
+        let asks = named_asks(&mut st, GAP_FALLBACK_SECS, 1_800, true);
+        assert!(asks >= 3, "asked and answered: {asks}");
+        let hold = st.delivery.inbound.get("bob").expect("hold");
+        assert!(hold.released.contains_key(&3), "still owed");
+        assert_eq!(hold.lost, 0, "nothing given up");
+        assert!(st.delivery.accepted["bob"].frontier < 3, "never passed");
     }
 
     /// A seq the order bound settled before any listing named it is still
