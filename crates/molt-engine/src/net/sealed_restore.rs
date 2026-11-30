@@ -15,6 +15,8 @@ use crate::{SessionScope, State};
 pub(crate) const RECOVER_RESUMED: &str = "recover-resumed:";
 /// Notice prefix: a newer run on the same link replaced a dead one.
 pub(crate) const RESTORE_SUPERSEDED: &str = "restore-superseded:";
+/// Notice prefix: the seat's re-key lost a contest; its link heals it.
+pub(crate) const RESTORE_REKEY_LOST: &str = "restore-rekey-lost:";
 /// Least time between two sealed reports to one run.
 const REPORT_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -222,6 +224,45 @@ impl State {
         self.snapshot_to_disk();
     }
 
+    /// Ends a `restore-rekey-lost` notice naming `member`.
+    pub(crate) fn clear_rekey_lost(&mut self, member: &str) {
+        if self.session.notice.strip_prefix(RESTORE_REKEY_LOST) == Some(member) {
+            self.session.notice.clear();
+            self.emit_session(SessionScope::Full);
+        }
+    }
+
+    /// This node's re-key of a take-over marker lost a contest: its device,
+    /// if it joined, sits on a dead epoch. The Welcome is never owed again;
+    /// the marker stays, so the same link takes the restore over.
+    pub(crate) fn note_lost_rekeys(&mut self, lost: &[[u8; 32]]) {
+        let lost_by = |r: &crate::chain::Relinkable| r.welcome.as_ref().is_some_and(|w| lost.contains(&molt_net::commit_digest(&w.commit)));
+        let revived: Vec<String> =
+            self.recovery.relink_spent.iter().filter(|(_, r)| lost_by(r)).map(|(m, _)| m.clone()).collect();
+        for m in revived {
+            if let Some(r) = self.recovery.relink_spent.remove(&m) {
+                self.recovery.relinkable.entry(m).or_insert(r);
+            }
+        }
+        let mut stranded = Vec::new();
+        for (m, r) in &mut self.recovery.relinkable {
+            if lost_by(r) {
+                r.welcome = None;
+                // the seat's old leaf is a member again: no frame may spend it
+                r.epoch = None;
+                stranded.push(m.clone());
+            }
+        }
+        for member in &stranded {
+            tracing::warn!(%member, "rekey=lost");
+            self.session.notice = format!("{RESTORE_REKEY_LOST}{member}");
+        }
+        if !stranded.is_empty() {
+            self.snapshot_to_disk();
+            self.emit_session(SessionScope::Full);
+        }
+    }
+
     /// A frame of `member` opened here: past the re-key's epoch its device
     /// holds the leaf, and the link is spent.
     // trap: relies on `max_past_epochs = 0`, like `note_restored_seat_spoke`
@@ -232,7 +273,10 @@ impl State {
         };
         let now = self.group_net.as_ref().and_then(|g| g.mls.lock().ok().map(|m| m.epoch()));
         if now.is_some_and(|now| now > e) {
-            self.recovery.relinkable.remove(member);
+            // one epoch number holds both sides of a contest: kept until it is decided
+            if let Some(r) = self.recovery.relinkable.remove(member) {
+                self.recovery.relink_spent.insert(member.to_string(), r);
+            }
             tracing::info!(%member, "relink=spent");
             self.snapshot_to_disk();
         }

@@ -3497,6 +3497,111 @@ fn a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf() {
     }
 }
 
+/// **Gap 17, a lost re-key:** the re-key lost the digest race after its
+/// Welcome went out. The coordinator says so, never owes that Welcome
+/// again, and the same link still takes the restore over.
+#[test]
+fn a_lost_rekey_is_reported_and_its_welcome_is_never_owed_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    let attempt = coord.recovery.relinkable.get("dora").expect("the take-over marker").attempt.clone();
+    // delivered, then the commit lost
+    coord.recovery.rekey_welcomes.clear();
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
+    assert!(coord.answer_sealed_run("dora", &attempt, anchor), "the dead run is still answered");
+    assert!(coord.recovery.rekey_welcomes.is_empty(), "the lost Welcome is not owed again");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the same link takes over");
+    let runs = coord.dump().sealed_runs;
+    assert!(runs.len() == 1 && runs[0].welcome.is_none(), "nor after a restart: {runs:?}");
+}
+
+/// The same after its device spoke at the losing re-key's epoch, which
+/// spent the link: the loss reopens it.
+#[test]
+fn a_lost_rekey_reopens_a_link_its_device_spent() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    coord.note_relinkable_spoke("dora");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_none(), "spent");
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the same link takes over");
+    assert!(coord.recovery.rekey_welcomes.is_empty(), "the lost Welcome is not owed");
+}
+
+/// After the loss the seat's old leaf is a member again: its frames at
+/// the winner's epoch spend nothing, live or after a restart.
+#[test]
+fn a_lost_rekeys_marker_is_not_spent_by_the_old_leaf() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    coord.note_relinkable_spoke("dora");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the old leaf spent it");
+    let runs = coord.dump().sealed_runs;
+    assert!(runs.len() == 1 && runs[0].epoch.is_none(), "persisted without the lost epoch: {runs:?}");
+    coord.recovery.relinkable.clear();
+    coord.load_sealed_runs(&runs, &coord.roster());
+    coord.note_relinkable_spoke("dora");
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "spent after a restart");
+}
+
+/// A contest the re-key WON reopens nothing: the device spoke, the link
+/// stays spent and no notice is raised; a lost commit revives only the
+/// marker whose Welcome it carried.
+#[test]
+fn a_won_rekey_or_another_seats_loss_reopens_no_link() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    coord.note_relinkable_spoke("dora");
+    let notice = coord.session.notice.clone();
+    coord.drop_lost_welcomes(&[[7u8; 32]]);
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_none(), "the won re-key's link stays spent");
+    assert_eq!(coord.session.notice, notice, "no notice for a won re-key");
+    // another seat's spent marker, its re-key not the one that lost
+    let mut other = coord.recovery.relink_spent.get("dora").cloned().expect("spent");
+    if let Some(w) = other.welcome.as_mut() {
+        w.commit = b"another commit".to_vec();
+    }
+    coord.recovery.relink_spent.insert("walter".to_string(), other);
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    assert!(coord.relink_target("dora", &"11".repeat(16), anchor).is_some(), "the lost one reopens");
+    assert!(!coord.recovery.relinkable.contains_key("walter"), "an unrelated seat stays spent");
+}
+
+/// The notice ends with the seat's take-over or a new restore of it.
+#[test]
+fn a_lost_rekeys_notice_ends_with_a_new_restore_of_the_seat() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, _) = sealed_coordinator(&mut b, true);
+    let commit = coord.recovery.rekey_welcomes[0].commit.clone();
+    coord.drop_lost_welcomes(&[molt_net::commit_digest(&commit)]);
+    assert_eq!(coord.session.notice, "restore-rekey-lost:dora");
+    coord.note_restored_block("walter", Some("ee".repeat(32)));
+    assert_eq!(coord.session.notice, "restore-rekey-lost:dora", "another seat's restore keeps it");
+    coord.note_restored_block("dora", Some("ee".repeat(32)));
+    assert_eq!(coord.session.notice, "", "a new link's restore ends it");
+}
+
 /// **C.2:** a restore sealed while the group is unreachable keeps its
 /// request and KeyPackage, re-keys nothing, and re-keys by itself once the
 /// group is reachable again, with a notice.

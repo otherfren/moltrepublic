@@ -978,6 +978,8 @@ impl State {
             _ => true,
         }) {
             self.recovery.relinkable.remove(member);
+            self.recovery.relink_spent.remove(member);
+            self.clear_rekey_lost(member);
         }
         // C.10: a returned restore re-sealing; its re-key merged already,
         // and no stale token of the seat may pass to a later restore
