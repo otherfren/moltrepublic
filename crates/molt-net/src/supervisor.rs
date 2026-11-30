@@ -293,11 +293,11 @@ impl MlsChannel {
             // we rewound onto a concurrent commit: the epoch advanced, AND
             // whatever our own commit carried (a recovery re-key) is gone.
             // Loud, because the member it was for may hold a Welcome for a
-            // branch nobody is on — N4 re-issues it against the new epoch.
+            // branch nobody is on; its restore's link heals it (gap 17).
             Ok(MlsIncoming::CommitRewound { readmitted }) => {
                 tracing::warn!(
                     own_commit = "rolled back",
-                    rekey = "re-issue at the new epoch",
+                    rekey = "lost",
                     "a concurrent commit won the tiebreak"
                 );
                 self.epoch_bump.send_modify(|n| *n = n.wrapping_add(1));
