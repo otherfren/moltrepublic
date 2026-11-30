@@ -334,6 +334,69 @@ fn an_orphan_job_of_unknown_age_needs_f_at_the_head_and_no_open_card() {
     assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "orphaned for good: dropped");
 }
 
+/// `dora` delivers a block of another branch above walter's head.
+fn dora_diverges(walter: &mut crate::State, b: &Builder, seq: u64, height: u64) {
+    let other = b.seal_on(height, &"cd".repeat(32), files_of(MessageId([9u8; 16]), 90, "persist", "dora"), &["petra", "dora"]);
+    wire(walter, "dora", seq, WorkspaceEvent::Committed(other));
+    assert!(walter.chain.diverged.contains_key("dora"));
+}
+
+/// Review lane H #2: the reached F stands at the head, yet a seat on
+/// another branch freezes the orphan drop; it runs again once the fork
+/// closes.
+#[test]
+fn with_the_reached_f_at_the_head_a_diverged_seat_holds_the_orphan_drop() {
+    let (mut walter, b) = walter_at_two();
+    walter.presence.clock_override = Some(T);
+    walter.files.mirror.jobs.insert(S.to_string(), a_job());
+    report(&mut walter, &b, "petra", 10, 2);
+    report(&mut walter, &b, "dora", 10, 2);
+    assert_eq!(walter.final_height(), 2);
+    dora_diverges(&mut walter, &b, 11, 3);
+    assert_eq!(walter.final_height(), 2, "status keeps the reached F");
+    walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 48 * HOUR);
+    walter.settle_gone_shares();
+    assert!(walter.files.mirror.jobs.contains_key(&S.to_string()), "a fork is open: kept");
+
+    report(&mut walter, &b, "dora", 12, 2);
+    assert!(!walter.chain.diverged.contains_key("dora"), "back on the branch");
+    rival_expires(&mut walter, T + 49 * HOUR);
+    walter.settle_gone_shares();
+    walter.presence.clock_override = Some(T + 96 * HOUR);
+    walter.settle_gone_shares();
+    assert!(!walter.files.mirror.jobs.contains_key(&S.to_string()), "the fork closed: dropped");
+}
+
+/// Review lane H #2: a delete at or below the reached F that has not
+/// fired yet waits while a seat is on another branch.
+#[test]
+fn a_pending_forget_below_the_reached_f_waits_while_a_fork_is_open() {
+    let (mut walter, mut b) = walter_at_two();
+    walter.files.share_paths.insert(S, std::path::PathBuf::from("/nonexistent/a.bin"));
+    let delete = b.commit(files(30, "delete", "walter"), &["petra", "walter"]);
+    walter.receive_block_from("petra", delete);
+    report(&mut walter, &b, "petra", 10, 3);
+    report(&mut walter, &b, "dora", 10, 3);
+    assert_eq!(walter.final_height(), 3);
+    dora_diverges(&mut walter, &b, 11, 4);
+    walter.settle_gone_shares();
+    assert!(walter.files.share_paths.contains_key(&S), "a fork is open: the path stays");
+    report(&mut walter, &b, "dora", 12, 3);
+    rival_expires(&mut walter, T);
+    walter.settle_gone_shares();
+    assert!(!walter.files.share_paths.contains_key(&S), "the fork closed: forgotten");
+}
+
+/// The rival dora delivered is a branch nobody holds any more: it expires.
+fn rival_expires(walter: &mut crate::State, at: u64) {
+    walter.presence.clock_override = Some(at);
+    walter.chain_heal_tick();
+    walter.presence.clock_override = Some(at + HOUR);
+    walter.chain_heal_tick();
+    assert!(walter.chain.fork_candidates.is_empty(), "the fork closed");
+}
+
 /// A deleted share is not advertised as held.
 #[test]
 fn a_deleted_share_leaves_the_own_holds() {

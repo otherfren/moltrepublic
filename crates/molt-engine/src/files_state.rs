@@ -285,7 +285,7 @@ impl State {
     /// The fold over the decisions final here (`effect_gate_plan.md` E-F,
     /// E-M): a chain entry whose block sits above `F` is left out.
     pub(crate) fn files_state_final(&self) -> FilesState {
-        let f = self.final_height();
+        let f = self.fire_height();
         let above: HashSet<u64> = self
             .chain
             .blocks

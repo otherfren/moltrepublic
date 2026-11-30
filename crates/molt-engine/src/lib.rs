@@ -505,6 +505,24 @@ impl WalletHandle {
         self.drop_seam.dropped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Test seam: the open workspace's storage writer waits before its
+    /// next message (`true`) or goes on (`false`).
+    #[doc(hidden)]
+    pub fn __storage_stall(&self, on: bool) {
+        if let Some(seam) = self.drop_seam.writer.lock().ok().and_then(|w| w.clone()) {
+            seam.stall.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Test seam: the open workspace's storage writer dies as in a SIGKILL;
+    /// whatever it still holds queued never reaches the disk.
+    #[doc(hidden)]
+    pub fn __storage_kill(&self) {
+        if let Some(seam) = self.drop_seam.writer.lock().ok().and_then(|w| w.clone()) {
+            seam.killed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Test seam: how many open-governance envelopes this node re-served
     /// (gap 26). A read only; no `Command` reaches it.
     #[doc(hidden)]
@@ -844,8 +862,11 @@ fn spawn_actor(
             // A handler that answers OFF the actor TAKES the slot and
             // sends itself; the loop then has nothing left to send.
             state.deferred_reply = Some(env.reply);
+            let operator = answers_an_operator(&env.cmd);
+            state.vote_unsynced = false;
             let res = state.handle(env.cmd);
-            if let Some(reply) = state.deferred_reply.take() {
+            let res = if operator { state.sync_votes(res) } else { Some(res) };
+            if let (Some(res), Some(reply)) = (res, state.deferred_reply.take()) {
                 // The operator may have gone away before the reply; fine.
                 let _ = reply.send(res);
             }
@@ -866,6 +887,14 @@ fn spawn_actor(
         lock_seams,
         farewells,
     }
+}
+
+/// A command a human or an agent issued: its own vote is synced before it
+/// answers. The transport, ritual and tick channels re-sign standing votes
+/// without one, and the group commit covers them.
+fn answers_an_operator(cmd: &Command) -> bool {
+    let name: &'static str = cmd.into();
+    !name.starts_with("net_") && !matches!(name, "backup_tick" | "ui_publish")
 }
 
 // The one shared clock (event timestamps must not drift from the storage
@@ -1438,6 +1467,9 @@ pub(crate) struct ChainProjection {
     /// B6: approvals for head+2 by (proposal, signer), re-judged when the
     /// head moves.
     pub(crate) parked_approvals: BTreeMap<(u64, MemberId), chain::ParkedApproval>,
+    /// Approvals beyond head+2 met while catching up, by (proposal,
+    /// signer); counted once the head reaches them.
+    pub(crate) future_approvals: BTreeMap<(u64, MemberId), chain::ParkedApproval>,
     /// B6: a nested seal runs without the smallest-id pass.
     pub(crate) sealing_smaller: bool,
     /// Recovery feedback (R2/R3): when blocks were applied (last minute),
@@ -1448,6 +1480,12 @@ pub(crate) struct ChainProjection {
     pub(crate) blob_parts: chain::blob_parts::BlobAssembly,
     /// When the open catch-up request was last sent (presence clock).
     pub(crate) catchup_since: u64,
+    /// Head reports counted so far, per seat the count at its newest, and
+    /// the count when the open catch-up was asked: "since the ask" in
+    /// arrival order, which a seconds clock cannot tell within a second.
+    pub(crate) head_reports: u64,
+    pub(crate) peer_head_n: BTreeMap<MemberId, u64>,
+    pub(crate) catchup_mark: u64,
     /// Gap 28: a catch-up height retired because every heard peer reported
     /// its head below it (0 = none).
     pub(crate) catchup_unheld: u64,
@@ -1820,7 +1858,14 @@ pub(crate) struct State {
     pub(crate) effects_seen: (u64, usize, bool),
     /// `(F, its waits)` while one effects pass runs: set and cleared by
     /// [`State::effects_pending`], so every part reads one `F`.
-    pub(crate) finality_memo: std::cell::RefCell<Option<(u64, Vec<MemberId>)>>,
+    pub(crate) finality_memo: std::cell::RefCell<Option<chain::finality::Finality>>,
+    /// An own vote this command recorded is not yet synced to disk.
+    pub(crate) vote_unsynced: bool,
+    /// The highest `F` this seat reached on its branch and that block's
+    /// id: `F` never reads below it while the block is held (§7.5).
+    pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
+    /// Whether the stored reached `F` is loaded: no write before.
+    pub(crate) final_loaded: std::cell::Cell<bool>,
     /// Per sender, how many of its chat messages compaction dropped — the
     /// carry-forward that keeps synthesized legacy ids stable across a prune
     /// ([`molt_core::EngineStateDump::chat_pruned_counts`]).
@@ -2204,6 +2249,9 @@ impl State {
             compacted_at: 0,
             effects_seen: (0, 0, false),
             finality_memo: std::cell::RefCell::new(None),
+            vote_unsynced: false,
+            final_reached: std::cell::RefCell::new(None),
+            final_loaded: std::cell::Cell::new(false),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),
             seat_reports: net::SeatReports::default(),

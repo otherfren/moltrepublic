@@ -79,7 +79,7 @@ impl State {
             return;
         }
         // a seat not shown at this head could not sign it
-        if self.final_height() < height {
+        if !self.shown_by_all_at(height) {
             return;
         }
         let me = self.member();

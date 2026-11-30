@@ -271,7 +271,7 @@ impl crate::State {
         match self.answer_gate(&gid) {
             Gate::Due => {}
             Gate::Wait(height) => {
-                tracing::debug!(grant_id = %gid, height, final_height = self.final_height(), "vault_answer=waiting");
+                tracing::debug!(grant_id = %gid, height, final_height = self.fire_height(), "vault_answer=waiting");
                 return false;
             }
             Gate::Gone => return false,
@@ -799,7 +799,7 @@ pub(crate) fn fill(st: &crate::State, view: &mut VaultView) {
                 .map(|a| a.iter().filter(|(_, a)| matches!(a, Answer::Bad)).map(|(s, _)| s.clone()).collect())
                 .unwrap_or_default();
             if c.answers < c.need && matches!(st.grant_applied_at(&g.grant_id), AppliedAt::Held(h) if !st.is_final(h)) {
-                c.answers_wait = st.final_wait();
+                c.answers_wait = st.fire_wait();
             }
         }
         c

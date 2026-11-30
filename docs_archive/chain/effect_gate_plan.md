@@ -1,6 +1,6 @@
 # The effect gate: no irreversible effect before its block is final
 
-**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the G1 test gap, the declared residuals) are carried in `docs/01_rejoin_v016.md`.**
+**Status (archived 2026-11-29): EXECUTED (G1-G7 and the review fix round on master for v0.1.5; shipped behaviour in `docs_archive/chain/persistent_chain.md` §7.5). Leftovers (the field run, the declared residuals) are carried in `docs/01_rejoin_v016.md`.**
 
 **Status before archiving: G1-G7 BUILT on master (2026-11-29; target v0.1.5); the review
 fix round landed (`eaa3fe8b`); the shipped behaviour is specified in
@@ -86,7 +86,7 @@ Notes on the rule:
 - Foreign samples only above my head leave a stale report in place: it reads as a seat ahead on my branch. The sealer argument in (c) bounds it [INFERRED].
 - A seat in a lasting split (5f) never reports on this seat's branch, so (c) stalls rather than lies. (a) stays sound because a cut covers the shared prefix below its own height [INFERRED].
 - A removed report keeps its sender's highest counted seq as a floor, so a late, older frame does not re-create it [VERIFIED in code: `finality_tests.rs`].
-- A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame.
+- A restored seat's new incarnation clears its old reports (`sync.rs:1262`, called from `net/delivery.rs:335`) [VERIFIED in code]. F then waits for the new device's first frame. Since v0.1.6 F never falls below the height it reached on this branch; only blocks above it wait for the new device (`persistent_chain.md` §7.5).
 
 Liveness cost of `max(a, c)`:
 
@@ -169,7 +169,7 @@ pending until the seat rejoins and hears its peers, or the operator releases
 | not firing twice: E-V | today `answered` lives in memory only and every applied grant counts as answered at open (`grant.rs:26-33, 121-129`) [VERIFIED in code]. Under the gate a grant applied but not final at shutdown must stay pending, so the open rule becomes: answered = the persisted set below. New additive field `TransportState.vault_answered: Vec<String>` (grant ids), `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, beside `vault_displaced` (`molt-core/src/lib.rs:2463-2465`), pruned at a cut. A workspace without the field (older snapshot) keeps today's rule once: every applied grant counts as answered |
 | a pending effect whose block is displaced | no longer applied, so no longer pending: it never fires. If the decision re-seals later at another height, it is pending again under that height |
 | an effect fired, then its block displaced | possible only in (c)'s residual (§2) or after an operator release; the existing audit lines stay (`vault_displaced`, `grant.rs:455-476`) |
-| restart between F moving and the effect | F is recomputed from the anchor at open; every level peer answers the open's catch-up request (its own form, asking from the top sample) with its head report, at once or within 10 s, never dropped, so F is back within seconds (measured 0.2 s, `tests/finality_liveness.rs`) and every report it holds is stamped after the open; E-V's persisted set prevents a second answer |
+| restart between F moving and the effect | (v0.1.6: status F keeps the reached R, firing starts at the anchor, `persistent_chain.md` §7.5) F is recomputed from the anchor at open; every level peer answers the open's catch-up request (its own form, asking from the top sample) with its head report, at once or within 10 s, never dropped, so F is back within seconds (measured 0.2 s, `tests/finality_liveness.rs`) and every report it holds is stamped after the open; E-V's persisted set prevents a second answer |
 
 ## 6. Compatibility
 
@@ -221,7 +221,7 @@ G7 as built (`tests/effect_gate.rs`, real engines over one relay):
 | item | built |
 |---|---|
 | fork staging | one way: the seats sealing the gated block hear the others, never back (`__cut_off`). The rival at its height is a `set_name` card chosen among several by its predicted block-v2 identity, so it wins (displaces) or loses the tie-break by construction. A seat whose stance would re-seal the displaced decision at once is closed first where the test needs the decision to stay displaced |
-| G1 | anchor without reports + lowest report; another branch holds F; restored incarnation: a seat that does not hear the new device drops the old device's report at the re-key (F falls below its height and waits for the seat) and counts the new device's first report |
+| G1 | anchor without reports + lowest report; another branch holds F; restored incarnation: a seat that does not hear the new device drops the old device's report at the re-key and counts the new device's first report. Since v0.1.6 status F stays at the reached R and only firing falls back (`persistent_chain.md` §7.5) |
 | G2 | displaced grant (commit + ask, also after the re-seal one height up); pending at shutdown answered after the restart; answered not answered again (one beat) |
 | G3 | displaced delete keeps the path; displaced persist keeps the mirrored pieces; a final delete drops them in one beat |
 | G4 | a shorter retention not final: the daily beat and the close keep chat the short window drops, a release fires nothing; final: the next beat drops it (test seam `__compaction_clock_ahead`: compaction runs days ahead) |
@@ -234,7 +234,7 @@ G1's caps feed `seat_left_by_choice` (`branch_run.rs`): after a choice, a seat w
 
 Red tests, written first (one keystone per effect):
 
-- G1: F is the anchor when no seat has reported; F rises to the lowest reported on-branch height; a seat on another branch holds F at the anchor; a restored seat's new incarnation holds F until its first frame.
+- G1: F is the anchor when no seat has reported; F rises to the lowest reported on-branch height; a seat on another branch holds F at the anchor; a restored seat's new incarnation holds F until its first frame. (v0.1.6: this is the firing F; status F keeps R, `persistent_chain.md` §7.5.)
 - G2: **a vault grant whose block is displaced before F passes never sends a share** (commit path AND ask path); a grant answered before a restart is not answered again after it; a grant pending at shutdown is answered after the restart once F passes.
 - G3: **a files delete whose block is displaced never forgets the path**; **a persist block displaced by a fork never deletes a mirrored piece**; a delete that is final deletes the pieces within one planning beat.
 - G4: **a shorter retention whose block is displaced never drops chat older than the old window** (built: `compaction.rs` tests; end to end in `effect_gate.rs`).

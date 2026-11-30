@@ -264,11 +264,11 @@ async fn close(w: &WalletHandle) -> String {
 
 // ---- G1
 
-/// G1: a reopened seat that hears nobody holds F at the anchor; once
-/// heard, F rises - to the LOWEST report: a seat left behind holds it at
-/// its own height while the others move on.
+/// G1: a reopened seat that hears nobody keeps the F it reached (§7.5);
+/// F rises only to the LOWEST report: a seat left behind holds it at its
+/// own height while the others move on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn f_is_the_anchor_without_reports_and_the_lowest_report_with_them() {
+async fn a_reopen_keeps_f_and_f_rises_to_the_lowest_report() {
     let started = Instant::now();
     let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
@@ -279,23 +279,21 @@ async fn f_is_the_anchor_without_reports_and_the_lowest_report_with_them() {
     approve_card(&walter, Surface::Memory, id).await;
     let first = sealed_on(&[&petra, &walter, &dora], id.0).await.height;
 
-    dora.__cut_off(&["petra", "walter"]);
-    let ws = close(&dora).await;
-    reopen(&dora, &ws).await;
-    throughout("no report: F is the anchor, both peers hold it", 3, || async {
-        let s = status(&dora).await.chain_sync;
-        let mut wait = s.final_wait.clone();
-        wait.sort();
-        s.final_height == 0 && wait == ["petra", "walter"]
-    })
-    .await;
-    dora.__cut_off(&[]);
-    eventually("F back on dora", 30, || async {
+    eventually("F reached on dora", 30, || async {
         petra.__beacon_now();
         walter.__beacon_now();
         final_height(&dora).await >= first
     })
     .await;
+    dora.__cut_off(&["petra", "walter"]);
+    let ws = close(&dora).await;
+    reopen(&dora, &ws).await;
+    throughout("no report: the reopen keeps the reached F", 3, || async {
+        let s = status(&dora).await.chain_sync;
+        s.final_height == first && s.final_wait.is_empty()
+    })
+    .await;
+    dora.__cut_off(&[]);
 
     walter.__cut_off(&["petra", "dora"]);
     let id = proposed(petra.execute(Command::Propose { surface: Surface::Memory, payload: page("b") }).await.expect("propose"));
@@ -360,10 +358,10 @@ async fn announced(nodes: &[&WalletHandle]) {
 }
 
 /// G1 keystone: cai's seat is restored on a new device while ben does not
-/// hear it. The old device's report no longer counts on ben: F falls below
-/// the height it showed and waits for cai, also while the new device's
-/// report reaches ana; once ben hears the new device, its fresh report
-/// carries F past the restore.
+/// hear it. F on ben keeps the height the old device showed (field run
+/// v0.1.6: it fell to 0) and waits for cai above it, also while the new
+/// device's report reaches ana; once ben hears the new device, its fresh
+/// report carries F past the restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restored_seat_holds_f_until_its_new_device_reports() {
     let started = Instant::now();
@@ -410,9 +408,9 @@ async fn a_restored_seat_holds_f_until_its_new_device_reports() {
     eventually("the restore on ben", 90, || async { restore(&ben).await.is_some() }).await;
     let restored = restore(&ben).await.expect("the restore").height;
 
-    eventually("ben forgets the old device's report", 60, || async {
+    eventually("ben waits for the new device above what it reached", 60, || async {
         let s = status(&ben).await.chain_sync;
-        s.final_height < shown && s.final_wait.iter().any(|m| m == "cai")
+        s.final_height >= shown && s.final_height < restored && s.final_wait.iter().any(|m| m == "cai")
     })
     .await;
     eventually("ana, hearing the new device, passes the restore", 60, || async {
@@ -421,10 +419,10 @@ async fn a_restored_seat_holds_f_until_its_new_device_reports() {
     })
     .await;
     // the new device reports within seconds (as ana just showed), beaconing on every look
-    throughout("unheard, the restored seat holds F on ben", 6, || async {
+    throughout("unheard, the restored seat holds F on ben, never below the reached", 6, || async {
         fresh.__beacon_now();
         let s = status(&ben).await.chain_sync;
-        s.final_height < shown && s.final_wait.iter().any(|m| m == "cai")
+        s.final_height >= shown && s.final_height < restored && s.final_wait.iter().any(|m| m == "cai")
     })
     .await;
 

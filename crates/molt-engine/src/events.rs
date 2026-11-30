@@ -11,7 +11,7 @@
 //! live, which is what the keystone determinism test pins.
 
 use molt_core::{
-    EngineStateDump, EventEnvelope, MemberId, ProposalRecord, ProposalState, Surface,
+    EngineStateDump, EventEnvelope, MemberId, MoltError, ProposalRecord, ProposalState, Reply, Surface,
     WorkspaceEvent, WorkspaceSnapshot,
 };
 use sha2::{Digest, Sha256};
@@ -139,6 +139,9 @@ impl State {
             self.chain.lock.outbox.push(env.clone());
         }
         self.apply(&env);
+        if env.by == self.member() && is_vote(&env.body) {
+            self.vote_unsynced = true;
+        }
         // the demo mesh mirrors + wakes now; a real mesh's outbox is the storage
         // log, so it must be woken AFTER the append below (else its log read
         // could race ahead of the write and miss this event)
@@ -187,6 +190,34 @@ impl State {
             self.snapshot_to_disk();
         }
         durable
+    }
+
+    /// An own vote recorded by the operator command just handled reaches
+    /// the disk before its reply: a hard kill must not lose a vote the
+    /// operator was told was cast (`persistent_chain.md` §7.1). The wait
+    /// runs off the actor, which takes the reply slot and moves on; `None`
+    /// then. A failed flush cannot tell an unwritten frame from a failed
+    /// sync, so its error claims neither.
+    pub(crate) fn sync_votes(&mut self, res: Result<Reply, MoltError>) -> Option<Result<Reply, MoltError>> {
+        if !std::mem::take(&mut self.vote_unsynced) {
+            return Some(res);
+        }
+        let Some(handle) = self.active.as_ref().map(|a| a.handle.clone()) else {
+            return Some(res);
+        };
+        let reply = self.deferred_reply.take();
+        tokio::task::spawn_blocking(move || {
+            let res = if handle.flush_blocking() {
+                res
+            } else {
+                tracing::error!("votes=unsynced");
+                res.and(Err(MoltError::Storage("vote not confirmed on disk".to_string())))
+            };
+            if let Some(reply) = reply {
+                let _ = reply.send(res);
+            }
+        });
+        None
     }
 
     /// Write a snapshot now: for state the log cannot rebuild.
@@ -1006,6 +1037,8 @@ impl State {
         self.delivery.anchor_final.clear();
         self.delivery.stop_held_at = 0;
         self.delivery.locked_out_noted = false;
+        self.final_reached.borrow_mut().take();
+        self.final_loaded.set(false);
         self.recovery.held_approvals.clear();
         self.recovery.held_seals.clear();
         self.recovery.overrides.clear();
@@ -1147,6 +1180,9 @@ impl State {
         self.chain.heal_since = 0;
         self.chain.peer_heights.clear();
         self.chain.peer_head_at.clear();
+        self.chain.peer_head_n.clear();
+        self.chain.head_reports = 0;
+        self.chain.catchup_mark = 0;
         self.chain.peer_claim_seq.clear();
         self.chain.applied_at.clear();
         self.chain.feedback_emitted_at = 0;
@@ -1168,6 +1204,7 @@ impl State {
         self.chain.ready_at.clear();
         self.chain.fallback_asked = None;
         self.chain.parked_approvals.clear();
+        self.chain.future_approvals.clear();
         self.recovery.pending.clear();
         for (_, attempt) in self.recovery.anchor_first.drain() {
             attempt.abort();
@@ -1224,6 +1261,20 @@ impl State {
         self.next_id = 1;
         self.next_seq = 1;
     }
+}
+
+/// A governance act of this seat: synced before the command answers.
+fn is_vote(body: &WorkspaceEvent) -> bool {
+    matches!(
+        body,
+        WorkspaceEvent::Proposed { .. }
+            | WorkspaceEvent::Approved { .. }
+            | WorkspaceEvent::Declined { .. }
+            | WorkspaceEvent::Withdrawn { .. }
+            | WorkspaceEvent::MembershipProposed { .. }
+            | WorkspaceEvent::BranchChoiceProposed { .. }
+            | WorkspaceEvent::BranchChoiceApproved { .. }
+    )
 }
 
 #[cfg(test)]

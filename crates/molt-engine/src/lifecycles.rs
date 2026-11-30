@@ -271,6 +271,8 @@ impl State {
             prefs,
             handle: molt_storage::start_writer(opened),
         });
+        self.note_writer_seam();
+        self.load_final_reached(&molt_core::TransportState::default());
         if let (Some(_), Some(a)) = (joined_at, self.active.as_ref()) {
             a.handle.set_prefs(a.prefs.clone());
         }

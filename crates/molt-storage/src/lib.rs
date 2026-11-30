@@ -3671,6 +3671,8 @@ enum WriterMsg {
     SaveWalletAnnounced(String),
     /// N3: the device key latched final and the stop's hold height.
     SaveSeatStop(String, u64),
+    /// The reached final height and its block id (effect gate).
+    SaveFinalReached(u64, String),
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
@@ -3822,6 +3824,7 @@ enum WriterMsg {
 pub struct StorageHandle {
     tx: mpsc::SyncSender<WriterMsg>,
     failed: Arc<AtomicBool>,
+    seam: Arc<WriterSeam>,
     /// Serializes every read-modify-write of `transport.state` across the
     /// handle's clones (the group runtime's tasks each hold one): the state
     /// file is rewritten whole, so two interleaved updaters lost each
@@ -3829,7 +3832,34 @@ pub struct StorageHandle {
     transport_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// Test seam: hold the writer, then end it as a SIGKILL would - whatever
+/// is still queued never reaches the disk.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct WriterSeam {
+    /// The writer waits before its next message.
+    pub stall: AtomicBool,
+    /// The writer stops at once, dropping its queue.
+    pub killed: AtomicBool,
+}
+
+impl WriterSeam {
+    /// Whether the writer must stop now; waits while stalled.
+    fn stop(&self) -> bool {
+        while self.stall.load(Ordering::SeqCst) && !self.killed.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.killed.load(Ordering::SeqCst)
+    }
+}
+
 impl StorageHandle {
+    /// Test seam: this writer's stall and kill switches.
+    #[doc(hidden)]
+    pub fn __seam(&self) -> Arc<WriterSeam> {
+        self.seam.clone()
+    }
+
     /// The gate every `transport.state` updater takes (see the field).
     pub fn transport_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.transport_gate.clone()
@@ -4000,6 +4030,11 @@ impl StorageHandle {
     /// Persist the purse address `WalletCreated` went out for, touching nothing else.
     pub fn save_wallet_announced(&self, address: String) {
         let _ = self.try_queue(WriterMsg::SaveWalletAnnounced(address), "wallet announced save");
+    }
+
+    /// Persist the reached final height, touching nothing else.
+    pub fn save_final_reached(&self, height: u64, id: String) {
+        let _ = self.try_queue(WriterMsg::SaveFinalReached(height, id), "final reached save");
     }
 
     /// Persist N3's latched device key and hold height, touching nothing else.
@@ -4470,6 +4505,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
+    let seam = Arc::new(WriterSeam::default());
+    let seam_w = seam.clone();
     std::thread::Builder::new()
         .name("molt-storage-writer".to_string())
         .spawn(move || {
@@ -4495,6 +4532,9 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                 } else {
                     rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 };
+                if msg.is_ok() && seam_w.stop() {
+                    break;
+                }
                 match msg {
                     Ok(WriterMsg::AppendWithMls { env, mls, welcomes, ack }) => {
                         let ok = match ws.append(&env) {
@@ -4656,6 +4696,18 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.stop_held_at = held_at;
                             if let Err(e) = ws.write_transport_state(&ts) {
                                 fail(&failed_flag, "seat stop write", &e);
+                            }
+                        }
+                    }
+                    Ok(WriterMsg::SaveFinalReached(height, id)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge final reached save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            ts.final_reached = height;
+                            ts.final_reached_id = id;
+                            if let Err(e) = ws.write_transport_state(&ts) {
+                                fail(&failed_flag, "final reached write", &e);
                             }
                         }
                     }
@@ -5028,7 +5080,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
+    StorageHandle { tx, failed, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
 }
 
 // ---------------------------------------------------------------------------
@@ -6360,7 +6412,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), transport_gate: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), seam: Arc::default(), transport_gate: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 
@@ -7122,6 +7174,24 @@ mod tests {
         let ts = ws.read_transport_state();
         assert_eq!((ts.anchor_final, ts.stop_held_at), ("ab".repeat(32), 7));
         assert_eq!(ts.wallet_announced, "4abc");
+    }
+
+    #[test]
+    fn a_stale_transport_save_keeps_the_reached_final_height() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_final_reached(14, "cd".repeat(32));
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        let ts = ws.read_transport_state();
+        assert_eq!((ts.final_reached, ts.final_reached_id), (14, "cd".repeat(32)));
+        let back = serde_json::to_value(TransportState::default()).expect("encode");
+        assert!(back.get("final_reached").is_none() && back.get("final_reached_id").is_none(), "no key written");
     }
 
     #[test]

@@ -145,6 +145,16 @@ From the activation height H the two layouts change together:
 - An approval for head+2 is parked unverified (its predecessor is not
   held yet), so a junk copy under a seat's name is not displaced by rank
   before the head moves: it only delays that seat's voice by one height.
+- An approval further ahead is dropped with a WARN on a level seat. A seat
+  behind (an open catch-up above its head or a peer ahead, e.g. a
+  restored device right after its Welcome) keeps it instead
+  (`future_approvals`, the park's caps, one per card and signer: the
+  signer's own frame over a relayed copy, then the higher height; never
+  above the highest head a peer showed + 1, beyond that dropped at
+  debug) and counts it only once level, at its height; what the chain
+  never reached goes then. Before v0.1.6 it was dropped and lost on that
+  seat until the voter re-signed (field run: twice at WARN on a restored
+  device).
 - Which signers a block records is first arrival ("the first stays"):
   `applied_sigs`, `approved_by_me`, `last_signed`/`stale_signers` and the
   recover progress are per-seat display values, never consensus.
@@ -276,6 +286,21 @@ state; a signature is only its expression at one head+1.
   per standing card per heal.
 - `approve` on a card this seat already approved re-sends its signature
   and answers the same vote; it never counts twice.
+- A stance is on disk before its reply (v0.1.6): an operator command
+  (not a `net_*` channel or tick) that recorded an own `Proposed`,
+  `Approved`, `Declined`, `Withdrawn`, membership or branch-choice frame,
+  or held a decision in the snapshot, answers only once the log is
+  flushed and fsynced (`sync_votes`). The wait runs off the actor, which
+  moves on; a failed flush answers `storage: vote not confirmed on disk`
+  (the writer cannot tell an unwritten frame from a failed sync). A hard
+  kill right after the reply loses no vote. Re-signs on a head move ride
+  the 50 ms group commit. Chat is not synced per message (ephemeral; a
+  kill can lose the last group commit and the writer queue).
+- `approvals` in the vote reply counts the verified signatures held here
+  at head+1, the own one included. The proposer's co-signature travels in
+  its own frame after the card, so a vote cast between the two reads one
+  short and `proposed`; with m held and the seal waiting its turn the
+  reply carries `held_for_secs` (MCP `state: "sealing"`).
 - An automatic re-sign passes every `sign_blocker` gate and the vault and
   wallet checks of the signing path; it skips `approve`'s operator gates.
   The lagging-vote refusal is feedback for a human (a re-sign at a stale
@@ -436,10 +461,66 @@ An applied block's irreversible effects wait until the block is final on
 this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
 `docs_archive/chain/effect_gate_plan.md`). No wire or signed-layout change.
 
-- **The final height** `F = max(anchor, min(own head, the on-branch height
-  of every other roster seat))` (`final_height`). The anchor is the lowest
-  held block (the last cut, or 0). A block at height h is final iff
-  h <= F (`is_final`).
+- **Two readings of F (v0.1.6).** The reports' F is `S = max(anchor,
+  min(own head, the on-branch height of every other roster seat))`.
+  - **Firing** (`fire_height`, `is_final`): an effect not fired yet fires
+    only for a block at or below S, and only while no fork is open
+    (`effects_fork_open`: a buffered rival, a heard seat on another
+    branch, or a seat S waits for there); while one is, nothing new fires
+    (the firing F is the anchor). A foreign sample, a diverged mark or a
+    new incarnation below the head therefore freezes every effect not yet
+    fired, as before v0.1.6. Every firing site reads this: the vault
+    answer, the purse, the path forget and the mirror drop (`files_state_final`),
+    the 24 h mirror orphan, the N3 seat stop and latch.
+  - **Status and listing** (`final_height`): `F = max(S, R)`, R the
+    highest F this seat reached on this branch. It keeps `status.chain_sync.final_height`
+    from falling back and an effect that already took effect from being
+    listed again (a chat retention lists against the window folded at
+    R). The physical cut is a recurring effect: it folds the window at
+    the firing F (`retention_at_fire`), so while firing is frozen the cut
+    uses the longer window and only keeps chat longer.
+    Every other row of `effects_waiting` is an effect not fired yet,
+    listed above the firing F; one that fired carries its own mark (the
+    answered set, the forgotten path, the dropped job, the announced
+    address) and is never listed again.
+  - **What R does not claim.** "No honest seat seals at or below h once
+    every seat showed h" does not hold for a seat that is behind: a
+    restored device catching up stands at g-1 below R and may hold
+    signatures of a race lost at g (block-v2 binds them to prev(g-1),
+    valid on this branch). So R never fires anything, and a seat that is
+    behind never seals (below). The premise that remains: an honest seat
+    that is level seals only at its own head+1, which every other seat
+    has passed once it reported a higher head.
+  - R is `(height, block id)`, raised whenever F is computed, persisted
+    in `transport.state` (`final_reached`, `final_reached_id`) by the
+    engine's own `SaveFinalReached`, loaded at open before the chain is
+    adopted (no write before the load), and counts only while that block
+    is held. It falls only when this seat itself displaces a block at or
+    below it (`adopt_chain`, the tip swap): to the held block just below
+    the first changed height, logged `final=displaced` at WARN. Field run
+    v0.1.6: without R, a restore by link dropped status F from 14 to 0 on
+    both survivors and listed a long-final retention again.
+  - Keystones whose meaning changed with R: status F no longer falls on a
+    new incarnation, a reopen or a diverged seat (`effect_gate.rs`
+    `a_reopen_keeps_f_and_f_rises_to_the_lowest_report`,
+    `a_restored_seat_holds_f_until_its_new_device_reports`,
+    `finality_liveness.rs` `a_reopened_seat_is_final_again_within_seconds`,
+    `finality_tests.rs` `a_seat_on_another_branch_stops_f_and_freezes_firing`);
+    firing is held by the same contrary evidence as before, so G1's
+    safety statement stays true for firing.
+- **A seat behind never seals** (`try_commit`, `chain_behind`): while a
+  peer showed a higher head, or a catch-up above its head is open and
+  not every heard seat (the silent left out, the rule that retires the
+  ask: `heard_below_since_ask`) has shown a head at or below its own in
+  a report that arrived after the ask (arrival order, not the seconds
+  clock), at most 2 x the 10 s answer window, a seal with m signatures is
+  held (`seal=held reason=behind`, debug) and retried on the 1 s tick.
+  Once level, a set for a height the others passed lies below the new
+  target and is dropped by `rebase_pending_approvals`, so nothing stale
+  seals. Cost: after an open or a re-base this seat seals up to 20 s
+  later; the sealing line's fallback covers the republic meanwhile.
+- **The automatic cut** reads the reports alone (`shown_by_all_at`): R
+  does not stand in for a seat's signature.
 - **On-branch height** of a seat: the height and block id it last showed
   in a frame (`peer_on_branch`), counted only while this seat still holds
   that block and the seat is not marked diverged; otherwise the anchor.
@@ -451,8 +532,9 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
 - **Head report** = a `ChainRequest` of this seat: the open request, the
   beacon, any catch-up request, and the head statement (§7.2 for the
   forms and when each goes out). Reports are runtime-only: after a restart
-  F starts at the anchor and returns with the first reports; the open
-  request is answered at once or within 10 s by every level peer.
+  status F starts at R, firing at the anchor, and both pass with the
+  first reports; the open request is answered at once or within 10 s by
+  every level peer.
 - **`final_wait`**: while F is below the head, the seats whose
   on-branch height is at or below F (sorted); empty when F reaches the
   head.
@@ -462,14 +544,15 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   chain is dropped. A fresh request with a sample above the anchor naming
   a block not held here caps that seat's report, if at or above it, at its
   highest held sample below, or drops it. A new incarnation of a seat
-  (`forget_peer_claim`) clears its report.
+  (`forget_peer_claim`) clears its report and its seq floor. None of
+  these lowers R.
 - **Status** (`status.chain_sync`): `final_height`; `final_wait`;
   `final_wait_diverged` (those of `final_wait` on another branch);
   `fork_open` (a buffered rival block, a heard seat on another branch, or
   a waited-for seat there). `status.effects_waiting`: this seat's gated
   effects whose block is above F, `{effect, id, height}`, lowest height
   first; `effect` is `vault_answer`, `purse`, `file_forget`,
-  `mirror_drop` or `retention`. Derived from the chain, never stored. The
+  `mirror_drop` or `retention`. Derived from the chain and R. The
   read-only MCP key never sees a `purse` row.
 - **The waiting line** (`read_session.effects_wait`, GUI Organization
   status): `3 effects wait for c`, `1 effect waits for b, c`; with waited

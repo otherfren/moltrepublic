@@ -477,6 +477,7 @@ impl State {
                 if let Some(active) = &self.active {
                     active.handle.snapshot(self.snapshot_now());
                 }
+                self.vote_unsynced = true;
             }
             // the re-base path re-signs a STANDING decision: never silent
             tracing::warn!(id, reason = %why, "approval not signed");
@@ -843,6 +844,23 @@ impl State {
         if self.restore_seal_held(id, &change, true) {
             return;
         }
+        // a seat behind may hold valid signatures of a race lost at a height
+        // the others already passed: it seals only once level
+        if self.chain_behind() {
+            // a seat that can seal gets this seat's signatures, once
+            if self.seal_pace_secs() > 0 {
+                self.prune_ready_at(target);
+                if !self.chain.ready_at.contains_key(&id) {
+                    self.chain.ready_at.insert(id, (target, self.presence_now()));
+                    self.reserve_signatures(id);
+                }
+            }
+            if self.chain.seal_held.insert(id) {
+                let lag = self.chain_lag();
+                tracing::debug!(id, catchup_from = ?self.chain.catchup_from, head = target - 1, peers_ahead = lag.peers_ahead, "seal=held reason=behind");
+            }
+            return;
+        }
         // S5/B6: one sealer per height; the others wait their turn
         if !self.sealer_turn(id, target, &change) {
             self.chain.seal_held.insert(id);
@@ -1091,7 +1109,8 @@ impl State {
     /// when nothing is held for it. The pacing round is measured from the
     /// last head move, so the wait shrinks with every read.
     pub(crate) fn seal_hold_secs(&self, id: u64) -> Option<u64> {
-        if !self.chain.seal_held.contains(&id) {
+        // behind, no sealing round runs here
+        if !self.chain.seal_held.contains(&id) || self.chain_behind() {
             return None;
         }
         let waited = self.presence_now().saturating_sub(self.chain.head_moved_at);
@@ -1103,6 +1122,10 @@ impl State {
     /// no longer open (a peer sealed it, or it was withdrawn).
     pub(crate) fn drain_held_seals(&mut self) {
         self.resign_lifted_restores();
+        // a seat that turned level without a head move counts what it held
+        if !self.chain.future_approvals.is_empty() {
+            self.judge_parked_approvals();
+        }
         if let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) {
             self.prune_ready_at(target);
         }
@@ -1629,17 +1652,79 @@ impl State {
         true
     }
 
+    /// This seat is the one behind: a peer showed a higher head, or a
+    /// catch-up above its head is open and its answers (with the peers'
+    /// heads) may still be on the way. Every level peer answers within
+    /// [`super::sync::HEAD_ANSWER_SECS`]: the ask holds this seat until
+    /// every heard seat showed a head at or below its own since, at most
+    /// twice that.
+    pub(crate) fn chain_behind(&self) -> bool {
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let asking = self.chain.catchup_from.is_some_and(|f| f > head)
+            && self.presence_now().saturating_sub(self.chain.catchup_since) < 2 * super::sync::HEAD_ANSWER_SECS
+            && !self.heard_below_since_ask(head + 1);
+        asking || self.chain_lag().peers_ahead > 0
+    }
+
+    /// Keep an approval beyond head+2 met while behind, one per (proposal,
+    /// signer): the signer's own frame over a relayed copy, then the higher
+    /// height (the newer stance). Never beyond the highest head a peer
+    /// showed + 1. `false` when it cannot be kept.
+    fn hold_future_approval(&mut self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
+        if !self.chain.head.as_ref().is_some_and(|h| h.identities.iter().any(|i| i.member == by)) {
+            return false;
+        }
+        let known = self.chain.peer_heights.values().copied().max().unwrap_or(0);
+        if height > known.saturating_add(1) {
+            return false;
+        }
+        let key = (id, by.to_string());
+        let direct = via == by;
+        let held = &mut self.chain.future_approvals;
+        match held.get(&key) {
+            Some(p) if (p.via == by) != direct => {
+                if !direct {
+                    return true;
+                }
+            }
+            Some(p) if p.height >= height => return true,
+            Some(_) => {}
+            None => {
+                if held.len() >= PARKED_APPROVALS_MAX || held.values().filter(|p| p.via == via).count() >= PARKED_PER_SENDER_MAX {
+                    return false;
+                }
+            }
+        }
+        tracing::debug!(id, %by, %via, height, "approval=held_ahead");
+        held.insert(key, ParkedApproval { height, sig: sig.to_string(), via: via.to_string(), verified: false });
+        true
+    }
+
     /// B6 (D3): the head moved - parked approvals for the new target count
     /// now, those still one ahead stay, the rest are stale.
     pub(super) fn judge_parked_approvals(&mut self) {
-        if self.chain.parked_approvals.is_empty() {
+        if self.chain.parked_approvals.is_empty() && self.chain.future_approvals.is_empty() {
             return;
         }
         let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else {
             return;
         };
-        let parked = std::mem::take(&mut self.chain.parked_approvals);
         let mut due = Vec::new();
+        let behind = self.chain_behind();
+        for ((id, by), p) in std::mem::take(&mut self.chain.future_approvals) {
+            if behind {
+                // counted only once level: behind, its height may be a race
+                // the others already passed
+                if p.height >= target {
+                    self.chain.future_approvals.insert((id, by), p);
+                }
+            } else if p.height == target {
+                due.push((id, by, p.height, p.sig));
+            } else if p.height == target + 1 {
+                self.park_approval(&p.via, id, &by, p.height, &p.sig);
+            }
+        }
+        let parked = std::mem::take(&mut self.chain.parked_approvals);
         for ((id, by), p) in parked {
             if p.height == target {
                 due.push((id, by, p.height, p.sig));
@@ -1981,6 +2066,14 @@ impl State {
             // B6 (D3): one block ahead is the sender's own seal racing it
             if target.is_some_and(|t| height == t + 1) && self.park_approval(via, id, by, height, sig) {
                 return false;
+            }
+            // catching up, a valid vote merely looks like the future
+            if self.chain_behind() {
+                if self.hold_future_approval(via, id, by, height, sig) {
+                    return false;
+                }
+                tracing::debug!(%id, height, "dropping an approval for a future height while behind");
+                return true;
             }
             tracing::warn!(%id, height, "dropping an approval for an implausible future height");
             return true;

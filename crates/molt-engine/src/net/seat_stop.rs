@@ -73,7 +73,7 @@ impl State {
         if let Some(mine) = self.device_nostr_pk() {
             let me = self.member();
             // the latch only takes what no fork can displace
-            if self.delivery.anchor_final != mine && self.anchored_on_record(&me, &mine, self.final_height()) {
+            if self.delivery.anchor_final != mine && self.anchored_on_record(&me, &mine, self.fire_height()) {
                 self.delivery.anchor_final = mine;
             }
             if self.anchored_elsewhere() {
