@@ -584,8 +584,14 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
 
     // the operator restarts the restore on the device, same link
     let t0 = Instant::now();
+    lost.5.execute(Command::ClearNotice).await.expect("clear");
     lost.5.execute(Command::RecoverStart { link: lost.3.clone(), phrase, relays: Vec::new() }).await.expect("the same link again");
     wait_for_secs(coord, "the take-over", STEP_SECS, |s| s.notice == format!("restore-superseded:{m}")).await;
+    let s = wait_for_secs(&lost.5, "the device rejoined", STEP_SECS, |s| {
+        s.notice.starts_with("recovered:") || s.notice.starts_with("recover-failed:")
+    })
+    .await;
+    assert_eq!(s.notice, format!("recovered:{m}"));
     let back = if m == "hal" { [&lost.5, &won.5] } else { [&won.5, &lost.5] };
     assert_level("rekey-lost", t0, back, &r).await;
     assert_eq!(restored_at(ace, m).await, lost_at, "no new block");
