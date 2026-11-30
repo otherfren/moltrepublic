@@ -505,15 +505,15 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     `finality_tests.rs` `a_seat_on_another_branch_stops_f_and_freezes_firing`);
     firing is held by the same contrary evidence as before, so G1's
     safety statement stays true for firing.
-- **A seat behind never seals** (`try_commit`): while a catch-up above
-  its head is open or a peer showed a higher head (`chain_behind`), a
-  seal with m signatures is held and retried on the 1 s tick. Once level,
-  a set for a height the others passed lies below the new target and is
-  dropped by `rebase_pending_approvals`, so nothing stale seals. Cost: a
-  re-base or an open asks above the head, and this seat seals only once
-  that ask retires (`chain_catchup=retired reason=nobody_holds`) on its
-  peers' reports; the sealing line's fallback lets the next seat seal
-  meanwhile.
+- **A seat behind never seals** (`try_commit`, `chain_behind`): while a
+  peer showed a higher head, or a catch-up above its head is open and
+  not every other seat has shown a head at or below its own since the
+  ask (at most 2 x the 10 s answer window), a seal with m signatures is
+  held (`seal=held reason=behind`, debug) and retried on the 1 s tick.
+  Once level, a set for a height the others passed lies below the new
+  target and is dropped by `rebase_pending_approvals`, so nothing stale
+  seals. Cost: after an open or a re-base this seat seals up to 20 s
+  later; the sealing line's fallback covers the republic meanwhile.
 - **The automatic cut** reads the reports alone (`shown_by_all_at`): R
   does not stand in for a seat's signature.
 - **On-branch height** of a seat: the height and block id it last showed

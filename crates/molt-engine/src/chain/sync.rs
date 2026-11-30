@@ -66,7 +66,7 @@ const _: () = assert!(2 * KEEPALIVE_SPAN + 1 < molt_core::ACCEPT_WINDOW_BITS);
 const HEAD_REPORT_QUIET_SECS: u64 = 2;
 const HEAD_REPORT_MAX_SECS: u64 = 5;
 /// An open's request is answered at most this often; a later one waits.
-const HEAD_ANSWER_SECS: u64 = 10;
+pub(crate) const HEAD_ANSWER_SECS: u64 = 10;
 /// S4: a retry names this many recent heights one by one.
 const DENSE_KNOWN_HEADS: u64 = 64;
 /// S4a: a seal-first restore's anchor is re-pushed this often while the

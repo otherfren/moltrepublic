@@ -275,8 +275,9 @@ From `docs_archive/chain/effect_gate_plan.md`:
   snapshots included) and an fsync, off the actor; on a failing disk the
   operator's command hangs until the writer gives up (lane H).
 - A seat that asked above its head (an open, a re-base) seals only once
-  that ask retires on its peers' reports, up to one beacon round; the
-  sealing line's fallback covers the republic meanwhile (lane H).
+  every other seat showed a head at or below its own, at most 20 s after
+  the ask; a mark older than that no longer holds it, so a seat behind
+  that hears no peer for 20 s can seal a stale set again (lane H).
 - Closed in v0.1.6 (lane H): F fell back after a restore by link and a
   final retention was listed again (R, §7.5); the G1 test gap (a kept
   `peer_on_branch_floor`) is pinned by

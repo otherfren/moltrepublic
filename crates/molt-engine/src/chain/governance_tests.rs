@@ -3292,6 +3292,8 @@ fn a_seat_behind_never_seals_and_seals_nothing_stale_once_level() {
     let mut b = Builder::new(&["petra", "walter", "dora"], 2);
     b.commit_applied(1, &["petra", "dora"]);
     let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.catchup_since = 1_000;
     walter.chain.catchup_from = Some(2);
     let id = 9u64;
     let payload = json!({ "op": "add_note", "title": "lost" });
@@ -3320,6 +3322,8 @@ fn a_held_future_approval_counts_only_once_level() {
         b.commit_applied(id, &["petra", "dora"]);
     }
     let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.catchup_since = 1_000;
     walter.chain.catchup_from = Some(9);
     walter.chain.peer_heights.insert("petra".to_string(), 3);
     let id = 9u64;

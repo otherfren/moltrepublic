@@ -847,7 +847,10 @@ impl State {
         // a seat behind may hold valid signatures of a race lost at a height
         // the others already passed: it seals only once level
         if self.chain_behind() {
-            self.chain.seal_held.insert(id);
+            if self.chain.seal_held.insert(id) {
+                let lag = self.chain_lag();
+                tracing::debug!(id, catchup_from = ?self.chain.catchup_from, head = target - 1, peers_ahead = lag.peers_ahead, "seal=held reason=behind");
+            }
             return;
         }
         // S5/B6: one sealer per height; the others wait their turn
@@ -1640,11 +1643,24 @@ impl State {
         true
     }
 
-    /// This seat is the one behind: a catch-up above its head is open, or
-    /// a peer showed a higher head.
+    /// This seat is the one behind: a peer showed a higher head, or a
+    /// catch-up above its head is open and its answers (with the peers'
+    /// heads) may still be on the way. Every level peer answers within
+    /// [`super::sync::HEAD_ANSWER_SECS`]: the ask holds this seat until
+    /// every other seat showed a head at or below its own since, at most
+    /// twice that.
     pub(crate) fn chain_behind(&self) -> bool {
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        self.chain.catchup_from.is_some_and(|f| f > head) || self.chain_lag().peers_ahead > 0
+        let since = self.chain.catchup_since;
+        let me = self.member();
+        let level = self.roster().iter().filter(|m| **m != me).all(|m| {
+            self.chain.peer_head_at.get(m).is_some_and(|t| *t >= since)
+                && self.chain.peer_heights.get(m).is_some_and(|h| *h <= head)
+        });
+        let asking = self.chain.catchup_from.is_some_and(|f| f > head)
+            && !level
+            && self.presence_now().saturating_sub(since) < 2 * super::sync::HEAD_ANSWER_SECS;
+        asking || self.chain_lag().peers_ahead > 0
     }
 
     /// Keep an approval beyond head+2 met while behind, one per (proposal,
