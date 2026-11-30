@@ -4,10 +4,10 @@
 //! **The reopen tail** (gap 10, `delivery_guarantee.md` §15): a seat
 //! hard-killed in a burst reopens; the burst's last frame was spent on its
 //! ratchet but never accepted, so nothing above shows a gap. The sender's
-//! sheet carries its own log end and the seat asks for the tail. The
-//! sender's resend round is pinned at 600 s process-wide and its first
-//! chain beacon is due 300 s after its open, so only the ask can bring the
-//! tail inside this test.
+//! sheet carries its own log end, its report to the reopen's catch-up
+//! request is chained on it, and the open gaps of the burst are listed:
+//! each exposes the tail and the seat asks for it. The sender's resend
+//! round is pinned at 600 s process-wide and its beacon held.
 //!
 //! The seat reads chat through the burst, and every read sends receipts:
 //! its own sends race ahead of its last ratchet persist, so the reopen
@@ -28,10 +28,6 @@ const QUARTER: u64 = 500;
 
 /// The pinned first resend round; the tail must land well before it.
 const ROUND: Duration = Duration::from_secs(600);
-
-/// The sender's first chain beacon after its open (`CHAIN_BEACON_SECS`):
-/// an own envelope above the lost one would expose it without the end.
-const BEACON: Duration = Duration::from_secs(300);
 
 async fn store_relay() -> (LocalRelay, String) {
     let db = std::sync::Arc::new(MemoryDatabase::with_opts(MemoryDatabaseOptions { events: true, max_events: None }));
@@ -65,8 +61,9 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     molt_net::group_runtime::__set_resend_backoff(ROUND, ROUND);
     let (_relay, url) = store_relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
-    let opened = Instant::now();
     let (a, b) = found_pair(tmp.path(), &[&url], "Tail").await;
+    // its beacon, an own envelope above the lost one, would expose it
+    a.__hold_beacon(true);
     say(&a, "warm").await;
     let deadline = Instant::now() + Duration::from_secs(30);
     while !bodies(&b).await.iter().any(|m| m == "warm") {
@@ -114,9 +111,8 @@ async fn a_seat_killed_in_a_burst_reopens_and_holds_it_all_without_a_resync() {
     let reopened = Instant::now();
     b.execute(Command::OpenWorkspace { id: ws }).await.expect("reopen");
 
-    // before the sender's first beacon and its pinned round
-    let within = BEACON.saturating_sub(opened.elapsed()).min(ROUND);
-    assert!(within >= Duration::from_secs(120), "the setup ate the beacon margin: {within:?}");
+    // half the pinned round: no resend round can bring it
+    let within = ROUND / 2;
     loop {
         let have = bodies(&b).await;
         let missing: Vec<&String> = want.iter().filter(|m| !have.contains(m)).collect();

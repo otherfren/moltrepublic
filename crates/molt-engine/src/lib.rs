@@ -465,6 +465,13 @@ impl WalletHandle {
         crate::nostr_ritual::hold_rekey_delivery(to, hold);
     }
 
+    /// Test seam: the periodic head beacon is not sent while held. No
+    /// `Command` reaches it.
+    #[doc(hidden)]
+    pub fn __hold_beacon(&self, on: bool) {
+        self.drop_seam.hold_beacon.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Test seam: the head beacon (a `ChainRequest`) goes out on the next
     /// beat. No `Command` reaches it.
     #[doc(hidden)]

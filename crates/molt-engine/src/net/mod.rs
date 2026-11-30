@@ -78,6 +78,8 @@ pub(crate) struct DropSeam {
     pub(crate) refuse_saves: std::sync::atomic::AtomicBool,
     /// The head beacon goes out on the next beat.
     pub(crate) beacon_now: std::sync::atomic::AtomicBool,
+    /// Test seam: the periodic head beacon is not sent.
+    pub(crate) hold_beacon: std::sync::atomic::AtomicBool,
     /// The ratchet persist debounce in seconds plus one (0 = the constant).
     pub(crate) mls_debounce: std::sync::atomic::AtomicU64,
     /// A re-key stops the group runtime before its commit is logged and
