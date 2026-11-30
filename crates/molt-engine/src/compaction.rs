@@ -67,7 +67,7 @@ impl State {
     /// (`docs_archive/chain/effect_gate_plan.md` E-R).
     pub(crate) fn compaction_windows(&self) -> (u64, u64) {
         let head = self.org_effective();
-        let (chat, thread) = self.retention_at_final();
+        let (chat, thread) = self.retention_at_fire();
         (head.retention_days.max(chat), head.thread_retention_days.max(thread))
     }
 
@@ -836,6 +836,36 @@ mod tests {
         assert_eq!(st.compaction_cutoff(now), now - 2 * DAY);
         let (_, dropped) = st.compact_chat_at(st.compaction_cutoff(now), now).expect("dropped");
         assert_eq!(dropped, 1);
+    }
+
+    /// Field run v0.1.6: a retention that took effect is not widened again
+    /// nor listed when a seat's new incarnation has not reported yet.
+    #[test]
+    fn a_final_shorter_retention_stays_in_effect_across_a_new_incarnation() {
+        let (mut st, b, _) = walter("set_chat_retention", "365", "1");
+        report(&mut st, &b, "dora", 2, 2);
+        assert!(waiting(&st).is_empty());
+        st.reset_peer_accept_window(&"dora".to_string());
+        assert!(waiting(&st).is_empty(), "not listed again");
+        let now = 1_000 * DAY;
+        assert!(st.compaction_cutoff(now) < now - 2 * DAY, "the cut waits for the new device: wider");
+        report(&mut st, &b, "dora", 1, 2);
+        assert_eq!(st.compaction_cutoff(now), now - 2 * DAY, "its report: the short window again");
+    }
+
+    /// Review lane H round 3: with the reached F at the head, a fork open
+    /// keeps the physical cut at the longer window.
+    #[test]
+    fn a_fork_open_keeps_the_longer_window_although_r_is_at_the_head() {
+        let (mut st, b, _) = walter("set_chat_retention", "365", "1");
+        report(&mut st, &b, "dora", 2, 2);
+        let now = 1_000 * DAY;
+        assert_eq!(st.compaction_cutoff(now), now - 2 * DAY);
+        let other = b.seal_on(3, &"cd".repeat(32), org(9, "set_name", "other"), &["petra", "dora"]);
+        wire(&mut st, "dora", 3, molt_core::WorkspaceEvent::Committed(other));
+        assert!(st.chain.diverged.contains_key("dora"));
+        assert_eq!(st.final_height(), 2, "status keeps R");
+        assert!(st.compaction_cutoff(now) < now - 2 * DAY, "the cut uses a longer window");
     }
 
     #[test]

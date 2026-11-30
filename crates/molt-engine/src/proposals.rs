@@ -2119,7 +2119,7 @@ impl State {
             superseded_kind: p.superseded_kind,
             withdrawn: p.withdrawn,
             pending_completion: p.pending_completion,
-            sealing: self.chain.seal_held.contains(&id),
+            sealing: self.chain.seal_held.contains(&id) && !self.chain_behind(),
             void: (p.surface == Surface::Quests && p.state == ProposalState::Applied)
                 .then(|| self.kanban_void(id))
                 .flatten(),
@@ -2279,10 +2279,20 @@ impl State {
             .collect()
     }
 
-    /// `(chat days, thread days)` folded at the final height `F`: an entry
-    /// sealed above `F` is left out (`docs_archive/chain/effect_gate_plan.md` E-R).
+    /// `(chat days, thread days)` folded at the status `F` (R included):
+    /// what the listing compares against, so a window that took effect is
+    /// not listed again (`docs_archive/chain/effect_gate_plan.md` E-R).
     pub(crate) fn retention_at_final(&self) -> (u64, u64) {
-        let f = self.final_height();
+        self.retention_folded_at(self.final_height())
+    }
+
+    /// The same folded at the firing `F`: the physical cut, a recurring
+    /// irreversible effect, never reads R.
+    pub(crate) fn retention_at_fire(&self) -> (u64, u64) {
+        self.retention_folded_at(self.fire_height())
+    }
+
+    fn retention_folded_at(&self, f: u64) -> (u64, u64) {
         let open: std::collections::HashSet<u64> = self
             .chain
             .blocks

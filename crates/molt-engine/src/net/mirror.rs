@@ -352,7 +352,7 @@ impl State {
         }
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let hex = id.to_string();
-        self.final_height() == head
+        self.fire_height() == head
             && !self.proposals.values().any(|p| {
                 p.surface == Surface::Files
                     && p.state == ProposalState::Proposed
@@ -434,7 +434,7 @@ impl State {
 
     /// The newest held block above `F` applying a Files op on `id`.
     fn files_block_above_final(&self, id: &MessageId) -> Option<u64> {
-        let (f, hex) = (self.final_height(), id.to_string());
+        let (f, hex) = (self.fire_height(), id.to_string());
         self.chain.blocks.iter().rev().take_while(|b| b.height > f).find_map(|b| match &b.change {
             molt_core::ChainChange::Applied { surface: Surface::Files, payload, .. }
                 if payload.get("id").and_then(serde_json::Value::as_str) == Some(hex.as_str()) =>

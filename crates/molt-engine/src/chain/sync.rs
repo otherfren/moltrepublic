@@ -66,7 +66,7 @@ const _: () = assert!(2 * KEEPALIVE_SPAN + 1 < molt_core::ACCEPT_WINDOW_BITS);
 const HEAD_REPORT_QUIET_SECS: u64 = 2;
 const HEAD_REPORT_MAX_SECS: u64 = 5;
 /// An open's request is answered at most this often; a later one waits.
-const HEAD_ANSWER_SECS: u64 = 10;
+pub(crate) const HEAD_ANSWER_SECS: u64 = 10;
 /// S4: a retry names this many recent heights one by one.
 const DENSE_KNOWN_HEADS: u64 = 64;
 /// S4a: a seal-first restore's anchor is re-pushed this often while the
@@ -310,6 +310,7 @@ impl State {
     fn open_catchup(&mut self, from: u64, now: u64) {
         self.chain.catchup_from = Some(from);
         self.chain.catchup_since = now;
+        self.chain.catchup_mark = self.chain.head_reports;
         self.chain.catchup_unheld = 0;
     }
 
@@ -319,15 +320,22 @@ impl State {
     /// only evidence the asker gets.
     fn catchup_nobody_holds(&self, head: u64) -> Option<u64> {
         let f = self.chain.catchup_from.filter(|f| *f > head && !self.chain.pending_blocks.contains_key(f))?;
+        let claimed = self.furthest_peer_ahead().is_some_and(|(_, h)| h >= f);
+        (!claimed && self.heard_below_since_ask(f)).then_some(f)
+    }
+
+    /// Every seat heard (the silent left out, at least one) reported a head
+    /// below `bound` since the open catch-up was asked. The one rule the
+    /// ask's retirement and [`Self::chain_behind`] share.
+    pub(crate) fn heard_below_since_ask(&self, bound: u64) -> bool {
         let me = self.member();
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
         let heard: Vec<String> = self.roster().into_iter().filter(|m| *m != me && !silent.contains(m)).collect();
         let below = |m: &String| {
-            self.chain.peer_head_at.get(m).is_some_and(|t| *t > self.chain.catchup_since)
-                && self.chain.peer_heights.get(m).is_some_and(|h| *h < f)
+            self.chain.peer_head_n.get(m).is_some_and(|n| *n > self.chain.catchup_mark)
+                && self.chain.peer_heights.get(m).is_some_and(|h| *h < bound)
         };
-        let claimed = self.furthest_peer_ahead().is_some_and(|(_, h)| h >= f);
-        (!claimed && !heard.is_empty() && heard.iter().all(below)).then_some(f)
+        !heard.is_empty() && heard.iter().all(below)
     }
 
     /// Our `(height, hash)` samples, head first, going back geometrically
@@ -985,6 +993,7 @@ impl State {
         // of every open card onto the new head); the park is judged after
         // the clear below, or what it releases is cleared with the rest
         let parked = std::mem::take(&mut self.chain.parked_approvals);
+        let future = std::mem::take(&mut self.chain.future_approvals);
         // every signature collected on the old branch is position-bound to
         // heights that no longer exist here; this node's own decisions
         // re-sign at the new heights, on a healed chain (B5)
@@ -994,6 +1003,7 @@ impl State {
             }
             st.chain.pending_sigs.clear();
             st.chain.parked_approvals.extend(parked);
+            st.chain.future_approvals.extend(future);
             st.chain.fork_candidates.clear();
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
@@ -1428,6 +1438,8 @@ impl State {
         if seq.is_some_and(|s| self.newest_seen(from, s)) && matches!(claim, PeerClaim::Head) {
             let now = self.presence_now();
             self.chain.peer_head_at.insert(from.to_string(), now);
+            self.chain.head_reports += 1;
+            self.chain.peer_head_n.insert(from.to_string(), self.chain.head_reports);
         }
         let e = self.chain.peer_heights.entry(from.to_string()).or_insert(0);
         *e = match claim {
@@ -1440,6 +1452,7 @@ impl State {
     pub(crate) fn forget_peer_claim(&mut self, member: &str) {
         self.chain.peer_heights.remove(member);
         self.chain.peer_head_at.remove(member);
+        self.chain.peer_head_n.remove(member);
         self.chain.peer_claim_seq.remove(member);
         self.chain.peer_on_branch.remove(member);
         self.chain.peer_on_branch_floor.remove(member);

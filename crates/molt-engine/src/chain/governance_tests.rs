@@ -2299,6 +2299,34 @@ fn a_held_seal_shows_on_the_card_and_the_vote_reply() {
     assert_eq!(head, 1, "the head moved, which is where a voter sees it first");
 }
 
+/// Field run v0.1.6: the proposer's co-signature rides its own `Approved`
+/// frame after the card. A vote cast between the two counts what is held
+/// here - its own signature - and says `proposed`; once the frame lands
+/// the card reads 2 of 2 and sealing.
+#[test]
+fn a_vote_before_the_proposers_signature_counts_what_is_held() {
+    let b = Builder::new(&["petra", "walter"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![7u8; 32]),
+        relays: vec!["ws://relay.example".to_string()],
+        rotation_seed: [0u8; 32],
+    });
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.head_moved_at = 1_000;
+    let id = 4u64;
+    let payload = json!({ "op": "add_note", "title": "one" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    let reply = walter.cmd_approve(ProposalId(id), None).expect("approves");
+    let Reply::Vote { state, approvals, held_for_secs, .. } = reply else {
+        panic!("unexpected reply {reply:?}");
+    };
+    assert_eq!((approvals, state, held_for_secs), (1, ProposalState::Proposed, None), "the own signature counts");
+    petra_signs(&mut walter, &b, 2, id, 1);
+    let card = walter.view(id, &walter.proposals[&id]);
+    assert_eq!((card.approvals, card.sealing), (2, true));
+}
+
 /// A block a PEER sealed is never held - it extends the chain at once, and
 /// a seal this node was holding for the same proposal is simply done.
 #[test]
@@ -3011,6 +3039,10 @@ fn a_relay_change_waits_for_a_healed_chain() {
     walter.cmd_net_delivery_tick().expect("tick");
     assert!(walter.own_signature_stands(id), "the held decision is signed now");
 
+    // the reorg asked above the head: behind until that ask retires
+    // (`chain_catchup=retired reason=nobody_holds`, pinned in sync_tests)
+    assert_eq!(walter.chain.catchup_from, Some(4));
+    walter.chain.catchup_from = None;
     petra_signs(&mut walter, &win, 1, id, 4);
     assert_eq!(walter.chain.blocks.len(), 5, "sealed on the one chain");
     assert!(matches!(&walter.chain.blocks[4].change, ChainChange::Applied { proposal_id, .. } if *proposal_id == id));
@@ -3220,6 +3252,232 @@ fn an_approve_of_a_relay_change_is_held_through_a_restart() {
     back.clear_divergence("dora");
     assert!(back.own_signature_stands(4), "signed on the heal");
     assert_eq!(back.chain.blocks.len(), 1, "no head move");
+}
+
+/// Field run v0.1.6: a seat still catching up meets a valid approval for
+/// a height its chain has not reached. It keeps it (no WARN) and counts it
+/// once the chain gets there; a level seat still drops and warns.
+#[test]
+fn an_approval_ahead_of_a_catching_up_chain_waits_for_it() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    for id in 1..=3 {
+        b.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.chain.catchup_from = Some(2);
+    walter.chain.peer_heights.insert("petra".to_string(), 3);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    let (_, logs) = debug_capture(|| petra_signs(&mut walter, &b, 2, id, 4));
+    assert!(!logs.contains("WARN"), "catching up, the approval is no fault: {logs}");
+    assert_eq!(walter.chain_approval_count(id), 0, "not counted yet");
+    for blk in [&b.blocks[2], &b.blocks[3]] {
+        walter.receive_block_from("dora", blk.clone());
+    }
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(3));
+    assert_eq!(walter.chain_approval_count(id), 1, "petra's vote counts at its height");
+
+    let mut level = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    wire(&mut level, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload: json!({ "op": "add_note", "title": "ahead" }) });
+    let (_, logs) = debug_capture(|| petra_signs(&mut level, &b, 2, id, 4));
+    assert!(logs.contains("WARN") && logs.contains("implausible future height"), "{logs}");
+}
+
+/// Review lane H #1a: a seat behind holds m signatures for its head+1 -
+/// stale ones of a race lost elsewhere. It does not seal; caught up, the
+/// stale set lies below its target and is dropped, so nothing stale seals.
+#[test]
+fn a_seat_behind_never_seals_and_seals_nothing_stale_once_level() {
+    a_seat_behind_never_seals_body();
+}
+
+/// Review lane H round 3 #2: behind, the reply claims no sealing round,
+/// and the own signature is handed once to the seats that can seal.
+#[test]
+fn a_seat_behind_says_no_sealing_and_hands_its_signature_on_once() {
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(vec![7u8; 32]),
+        relays: vec!["ws://relay.example".to_string()],
+        rotation_seed: [0u8; 32],
+    });
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.head_moved_at = 900;
+    walter.chain.catchup_since = 1_000;
+    walter.chain.catchup_from = Some(1);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "behind" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    petra_signs(&mut walter, &b, 2, id, 1);
+    crate::chain::RECORDED_CHAIN.with(|r| r.borrow_mut().clear());
+    let reply = walter.cmd_approve(ProposalId(id), None).expect("approves");
+    let Reply::Vote { approvals, held_for_secs, state, .. } = reply else {
+        panic!("unexpected reply {reply:?}");
+    };
+    assert_eq!((approvals, state, held_for_secs), (2, ProposalState::Proposed, None), "no sealing round claimed");
+    assert!(!walter.view(id, &walter.proposals[&id]).sealing);
+    let sent = || crate::chain::RECORDED_CHAIN.with(|r| r.borrow().iter().filter(|e| e.0 == "approved").count());
+    assert_eq!(sent(), 2, "the vote and one hand-over");
+    walter.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(sent(), 2, "handed over once");
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(0), "behind: no seal");
+}
+
+/// Review lane H round 3 #3: the open ask's bound. `walter` at head 1
+/// asked from 2 at t = 1 000; dora is silent (never heard).
+fn asking_walter() -> (crate::State, Builder) {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "walter"]);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.catchup_since = 1_000;
+    walter.chain.catchup_from = Some(2);
+    (walter, b)
+}
+
+#[test]
+fn an_unanswered_ask_holds_for_twenty_seconds_only() {
+    let (mut walter, _) = asking_walter();
+    assert!(walter.chain_behind());
+    walter.presence.clock_override = Some(1_019);
+    assert!(walter.chain_behind(), "within the bound");
+    walter.presence.clock_override = Some(1_020);
+    assert!(!walter.chain_behind(), "released after 20 s");
+}
+
+#[test]
+fn an_ask_releases_once_every_heard_seat_showed_a_head_at_or_below_mine() {
+    let (mut walter, b) = asking_walter();
+    hear(&mut walter, 1_000, &["walter", "petra"]);
+    let top = molt_core::HeightHash { height: 1, hash: block_hash(&b.republic_id, &b.blocks[1]) };
+    walter.presence.clock_override = Some(1_002);
+    wire(&mut walter, "petra", 5, WorkspaceEvent::ChainRequest { from_height: 1, known: vec![top] });
+    assert!(!walter.chain_behind(), "petra is level, dora silent: released early");
+}
+
+#[test]
+fn a_peer_with_a_higher_head_holds_past_the_bound() {
+    let (mut walter, _) = asking_walter();
+    walter.chain.peer_heights.insert("petra".to_string(), 5);
+    walter.presence.clock_override = Some(5_000);
+    assert!(walter.chain_behind(), "a peer ahead holds");
+}
+
+fn a_seat_behind_never_seals_body() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "dora"]);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.catchup_since = 1_000;
+    walter.chain.catchup_from = Some(2);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "lost" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    petra_signs(&mut walter, &b, 2, id, 2);
+    walter.cmd_approve(ProposalId(id), None).expect("approves");
+    assert_eq!(walter.chain_approval_count(id), 2, "m signatures held");
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(1), "behind: no seal");
+    walter.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(1), "nor on the tick");
+
+    b.commit_applied(2, &["petra", "dora"]);
+    walter.receive_block_from("dora", b.blocks[2].clone());
+    walter.chain.catchup_from = None;
+    walter.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(2), "only the block it caught up on");
+    assert_eq!(walter.chain_approval_count(id), 1, "petra's stale signature is gone, the own one re-signed");
+}
+
+/// Review lane H #1b: a held future approval counts only once the seat is
+/// level, not when its head reaches the height while still behind.
+#[test]
+fn a_held_future_approval_counts_only_once_level() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    for id in 1..=3 {
+        b.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.presence.clock_override = Some(1_000);
+    walter.chain.catchup_since = 1_000;
+    walter.chain.catchup_from = Some(9);
+    walter.chain.peer_heights.insert("petra".to_string(), 3);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    petra_signs(&mut walter, &b, 2, id, 4);
+    for blk in [&b.blocks[2], &b.blocks[3]] {
+        walter.receive_block_from("dora", blk.clone());
+    }
+    walter.chain.catchup_from = Some(9);
+    walter.judge_parked_approvals();
+    assert_eq!(walter.chain_approval_count(id), 0, "at its height but still behind: held");
+    walter.chain.catchup_from = None;
+    walter.chain.peer_heights.clear();
+    walter.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(walter.chain_approval_count(id), 1, "level: it counts");
+}
+
+/// Review lane H #3: a copy relayed under petra's name never displaces
+/// petra's own frame, and a height beyond every known head + 1 is dropped.
+#[test]
+fn a_relayed_future_approval_never_displaces_the_signers_own() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    for id in 1..=3 {
+        b.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.chain.peer_heights.insert("petra".to_string(), 3);
+    walter.chain.peer_heights.insert("dora".to_string(), 3);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    let relayed = |height: u64| WorkspaceEvent::Approved { id: ProposalId(id), by: "petra".to_string(), height, sig: "ab".repeat(64) };
+    wire(&mut walter, "dora", 1, relayed(1_000_000_000_000));
+    assert!(walter.chain.future_approvals.is_empty(), "beyond every known head + 1: dropped");
+
+    petra_signs(&mut walter, &b, 2, id, 4);
+    wire(&mut walter, "dora", 2, relayed(4));
+    let held = walter.chain.future_approvals.get(&(id, "petra".to_string())).expect("held");
+    assert_eq!(held.via, "petra", "the own frame stays");
+
+    let mut walter2 = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter2.chain.peer_heights.insert("petra".to_string(), 3);
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter2, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    wire(&mut walter2, "dora", 1, relayed(4));
+    petra_signs(&mut walter2, &b, 2, id, 4);
+    let held = walter2.chain.future_approvals.get(&(id, "petra".to_string())).expect("held");
+    assert_eq!(held.via, "petra", "the own frame displaces a relayed copy");
+    for blk in [&b.blocks[2], &b.blocks[3]] {
+        walter2.receive_block_from("dora", blk.clone());
+    }
+    walter2.chain.peer_heights.clear();
+    walter2.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(walter2.chain_approval_count(id), 1, "petra's real vote counts");
+}
+
+/// A held approval the chain never reaches goes once the seat is level.
+#[test]
+fn a_held_future_approval_goes_once_level() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    for id in 1..=2 {
+        b.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.chain.catchup_from = Some(2);
+    walter.chain.peer_heights.insert("petra".to_string(), 8);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    petra_signs(&mut walter, &b, 2, id, 9);
+    assert_eq!(walter.chain.future_approvals.len(), 1);
+    walter.receive_block_from("dora", b.blocks[2].clone());
+    walter.chain.catchup_from = None;
+    walter.chain.peer_heights.clear();
+    walter.judge_parked_approvals();
+    assert!(walter.chain.future_approvals.is_empty());
 }
 
 /// The log capture of [`crate::wake::tests::capture`], at DEBUG - for the

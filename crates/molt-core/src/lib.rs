@@ -2509,6 +2509,13 @@ pub struct TransportState {
     /// lifts the stop only once this height is final. 0 = none.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub stop_held_at: u64,
+    /// The highest final height this seat reached and that block's id
+    /// (`persistent_chain.md` §7.5); engine-owned.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub final_reached: u64,
+    /// The block id at [`Self::final_reached`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub final_reached_id: String,
     /// Per peer: when its compaction hold last moved
     /// (`docs_archive/chain/log_compaction.md` F4b). Written only by the
     /// compaction round.
@@ -4888,7 +4895,7 @@ pub struct LogEntry {
 /// The one command set. This is the single source of truth for "what the
 /// software can do"; the MCP tools and the GUI buttons are both thin shells
 /// that construct these.
-#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
+#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames, strum::IntoStaticStr)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Command {

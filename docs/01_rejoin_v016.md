@@ -299,12 +299,24 @@ From `docs_archive/chain/effect_gate_plan.md`:
 
 - The field run: a copy of a real republic on a local relay, one seat
   stopped, then started. 3 h.
-- G1 test gap: no mutant pins that a kept `peer_on_branch_floor` blocks the
-  new device's report.
 - Declared residuals: a file-restored seat (no `transport.state`) keeps its
   purse address pending until it rejoins or releases (E-W2); vault answer
   ops are queued, not synced, so a crash or a full writer queue can re-send
-  one share once (G2).
+  one share once (G2); the reached final height R (`persistent_chain.md`
+  §7.5) is queued the same way (`try_queue`): a crash or a full writer
+  queue can lose a rise, and status F restarts at the previous R until
+  the first reports (R fires nothing, so nothing fires twice).
+- A vote's reply waits for the whole writer queue (up to 1024 messages,
+  snapshots included) and an fsync, off the actor; on a failing disk the
+  operator's command hangs until the writer gives up (lane H).
+- A seat that asked above its head (an open, a re-base) seals only once
+  every other seat showed a head at or below its own, at most 20 s after
+  the ask; a mark older than that no longer holds it, so a seat behind
+  that hears no peer for 20 s can seal a stale set again (lane H).
+- Closed in v0.1.6 (lane H): F fell back after a restore by link and a
+  final retention was listed again (R, §7.5); the G1 test gap (a kept
+  `peer_on_branch_floor`) is pinned by
+  `a_new_incarnation_keeps_f_and_holds_only_what_lies_above`.
 
 ## Docs
 

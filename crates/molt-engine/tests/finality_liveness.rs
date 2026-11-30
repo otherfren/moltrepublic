@@ -75,8 +75,9 @@ async fn a_sealed_block_is_final_on_every_seat_within_seconds() {
     eprintln!("time_to_final_ms={}", took.as_millis());
 }
 
-/// A reopened seat's F restarts at the anchor; its level peers answer its
-/// catch-up request, so F is back within seconds while no head moves.
+/// A reopened seat keeps the F it reached (`persistent_chain.md` §7.5);
+/// its level peers answer its catch-up request, so their reports are back
+/// within seconds while no head moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reopened_seat_is_final_again_within_seconds() {
     let relay = MockRelay::run().await.expect("relay");
@@ -88,15 +89,24 @@ async fn a_reopened_seat_is_final_again_within_seconds() {
     let id = read_session(dora).await.active_workspace.clone();
     dora.execute(Command::CloseWorkspace).await.expect("close");
     dora.execute(Command::OpenWorkspace { id }).await.expect("reopen");
-    let took = final_everywhere(&[dora], height).await;
-    assert_eq!(head(&seats[0]).await, height, "no head moved");
+    assert!(final_height(dora).await >= height, "the reached F survives the reopen");
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(30);
     // the close cleared every report: each level peer's is from after the open
-    let Reply::Status(s) = dora.execute(Command::Status).await.expect("status") else {
-        panic!("status");
-    };
-    for peer in ["petra", "walter"] {
-        let seat = s.seats.iter().find(|x| x.member == peer).expect("a seat row");
-        assert_eq!(seat.head_height, Some(height), "{peer} reported after the open");
+    loop {
+        let Reply::Status(s) = dora.execute(Command::Status).await.expect("status") else {
+            panic!("status");
+        };
+        let back = ["petra", "walter"]
+            .iter()
+            .all(|peer| s.seats.iter().any(|x| x.member == *peer && x.head_height == Some(height)));
+        if back {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the peers report within seconds");
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    let took = started.elapsed();
+    assert_eq!(head(&seats[0]).await, height, "no head moved");
     eprintln!("time_to_final_after_reopen_ms={}", took.as_millis());
 }
