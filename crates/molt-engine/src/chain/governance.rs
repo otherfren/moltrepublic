@@ -41,7 +41,7 @@ pub(super) const SEAL_PACE_SECS: u64 = 5;
 /// S5: how long a sealer gets before the next seat in line takes over.
 /// A late takeover only delays, an early one forks; Tor alone costs a few
 /// seconds per hop.
-pub(super) const SEALER_GRACE_SECS: u64 = 60;
+pub const SEALER_GRACE_SECS: u64 = 60;
 
 /// B6: head+2 approvals parked at most, one per (proposal, signer): 64 open
 /// cards from each of four seats. Beyond it they are refused as before.
@@ -74,7 +74,7 @@ pub(super) enum SealerWait {
 
 /// S5: how long a fallback waits for answers after asking (one serve
 /// debounce, so its request is not swallowed by a recent one).
-pub(super) const FALLBACK_ASK_SECS: u64 = 30;
+pub const FALLBACK_ASK_SECS: u64 = 30;
 
 pub(super) fn sealer_wait(rank: u64, waited: u64, grace: u64) -> SealerWait {
     let turn = rank.saturating_mul(grace);
@@ -875,17 +875,42 @@ impl State {
     /// ours and leaves the line (every seat learns that from the same
     /// block; its catch-up request after a re-base clears it). A seat
     /// merely behind stays: its height here is stale while it catches up.
-    pub(crate) fn sealing_line(&self, _height: u64) -> Vec<String> {
+    /// A freshly restored seat leaves it too ([`Self::fresh_restores`]),
+    /// this seat included.
+    pub(crate) fn sealing_line(&self, height: u64) -> Vec<String> {
         let me = self.member();
         let unseen = self.unseen_seats();
+        let fresh = self.fresh_restores(height);
         let mut line: Vec<String> = self
             .roster()
             .into_iter()
+            .filter(|m| !fresh.contains(m))
             .filter(|m| *m == me || (!unseen.contains(m) && !self.chain.diverged.contains_key(m)))
             .collect();
         line.sort();
         line.dedup();
         line
+    }
+
+    /// Gap 17: seats restored below `height` whose signature is on no block
+    /// since. Their device may lack every card opened before it joined;
+    /// a signed block shows it caught up. Read from the chain alone.
+    fn fresh_restores(&self, height: u64) -> std::collections::BTreeSet<String> {
+        let roster = self.roster().len();
+        let mut signed = std::collections::BTreeSet::new();
+        let mut fresh = std::collections::BTreeSet::new();
+        for b in self.chain.blocks.iter().rev().filter(|b| b.height < height) {
+            if signed.len() >= roster {
+                break;
+            }
+            if let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = &b.change {
+                if !signed.contains(member) {
+                    fresh.insert(member.clone());
+                }
+            }
+            signed.extend(b.sigs.iter().map(|a| a.member.clone()));
+        }
+        fresh
     }
 
     /// B6: who seals at `height` before any fallback. The hook a lock
@@ -913,13 +938,6 @@ impl State {
         let mut line = self.sealing_line(target);
         // the seat being restored has no node in the group to seal with
         if let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = change {
-            line.retain(|m| m != member);
-        }
-        // gap 17: the seat the head just restored is a fresh device that
-        // holds none of the cards opened before it joined
-        if let Some(ChainChange::Membership { op: MembershipOp::Restored, member, .. }) =
-            self.chain.blocks.last().filter(|b| b.height + 1 == target).map(|b| &b.change)
-        {
             line.retain(|m| m != member);
         }
         let rank = line

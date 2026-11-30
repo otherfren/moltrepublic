@@ -252,12 +252,6 @@ seals a `Restored` card only `RESTORE_SETTLE_SECS` (5 s) after it first
 judged it; held approvals retry on the 1 s delivery tick, held seals
 drain there as before. Every restore gets 5-6 s slower. The settle comes
 before the sealing line, so the line's grace periods start after it.
-
-**Two restores at once (gap 17, v0.1.6).** The seat being restored and
-the seat the head block just restored leave the sealing line: the
-latter's fresh device holds none of the cards opened before it joined,
-so heading the line it cost the other restore a 60 s grace. Keystone:
-`crates/molt-engine/tests/two_restores.rs`.
 Not chosen: dropping the unpublished card from the outbox. The engine
 cannot tell "not yet published" (the outbox reads a batch snapshot and
 persists its cursor at the end of a pass; stall rewinds re-read the
@@ -265,6 +259,23 @@ log), and rewriting a recorded envelope would break the local log's
 replay and the per-sender seq order. What still races: a withdrawal
 more than 5 s behind its card (a relay that drops or stalls it, a
 cancel seconds after the card left) - it ends in the report below.
+
+**Restores at once (gap 17, v0.1.6).** A device that joined after a card
+opened does not hold that card, so a restored seat leaves the sealing
+line (`sealing_line`, so the B6 turn, `first_in_line` and the lock's
+leader line agree) until its signature is on a block above its
+`Restored` block. Before, the seat restored first headed the line for
+the other restore and cost it a 60 s grace (105 s to level; 12 s after).
+Why this evidence: it is read from the chain alone, so every seat on
+one chain computes one line; a device signs at the head only after its
+catch-up, which re-serves the open cards. Limits: it is evidence of a
+caught-up device, not of every card (worst case: today's grace); a seat
+truncated out of every block's signers (the m lowest names seal) stays
+out until the next cut, which every seat signs - others lead, nothing
+stalls; a restored seat holding the only signatures is last in its own
+line and seals by the fallback (one grace per seat ahead, then the ask). Keystone:
+`crates/molt-engine/tests/two_restores.rs`; the displaced shape's open
+points: `docs/01_rejoin_v016.md`, gap 17.
 
 **A withdrawal is sticky (D1, 2026-11-22).** A seat that registered the
 proposer's `Withdrawn` drops the card's change and every held approval

@@ -100,6 +100,8 @@ use std::path::PathBuf;
 pub use configstore::ConfigStoreHandle;
 #[doc(hidden)]
 pub use chain::{block_identities, verify_chain, ChainHead};
+#[doc(hidden)]
+pub use chain::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS, SILENT_AFTER_SECS};
 /// The public wiki-export verifier — the reference implementation an external
 /// reviewer runs (`cargo run -p molt-engine --example verify_wiki_export`).
 pub use chain::{verify_wiki_export, WikiExportReport};

@@ -49,21 +49,27 @@ first in the sealing line, and one restore displaced by the other at one
 height. The 60 s wait was the sealing line: the seat restored first
 headed it for the other restore, but its fresh device held neither that
 card nor its signatures, so the coordinator waited out a grace (red at
-105 s). Fixed: the seat the head block restored leaves the line for the
-next height (B6 only; the lock's leader line and `first_in_line` keep
-it, untested). Open, all on the displaced shape (case 4); the ignored
-`a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_flag`
-pins the first two:
+105 s). Fixed: a restored seat leaves the sealing line until its
+signature is on a block above its restore (rule and limits:
+`docs_archive/ritual/recovery_ritual.md`, "Restores at once").
 
-- **Returned card held.** C.10 lifts `seat still active` only where the
-  displaced block applied and its anchor is proven. At 3-of-5 the
-  coordinator needs a second survivor, and the others hold the card
-  while the restored device is heard: level after 212 s here, only
-  because the device then fell silent for 120 s; a device in use stays
-  held. Options: (a) record a verified losing `Restored` block (it
-  carries m signatures) as sealed, so the re-key proof decides; (b) lift
-  the hold on a re-key merged for exactly the card's anchor; (c) the
-  operator's override (gap 6), as today.
+**Not built, decided 2026-11-30: lifting the hold on a returned card.**
+C.10 lifts `seat still active` only where the displaced block applied
+and its anchor is proven, so at 3-of-5 the other survivors hold the
+card while the restored device is heard (212 s here, only because the
+device then fell silent for 120 s; a device in use stays held). A
+verified losing block proves m seats once consented, not which device
+is alive now; with two re-keys at one epoch the only heard leaf can be
+the OLD device, and signing the re-seal would evict a live device. The
+sound condition (a re-key for exactly the card's anchor merged here) is
+not available on a survivor that merged the re-key ahead of the block
+(gap 23's token proves no anchor) without the KeyPackage binding. The
+operator's override (gap 6) stays the answer. The ignored
+`a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_flag`
+pins it with the first residual.
+
+Residuals, on the displaced shape (case 4):
+
 - **Stale `restore_unfinished`.** After the re-seal, a survivor that
   merged the re-key ahead of the block (a token, which proves no anchor
   by gap 23's design) and the other seat's new device (joined after that
@@ -73,12 +79,11 @@ pins the first two:
   (c) wait for the KeyPackage binding (a layout bump).
 - **Two re-keys at one epoch.** Seen once: both coordinators re-keyed
   inside one relay round; the digest rewound one, whose device had its
-  Welcome already (`own_commit_lost`) and stayed on the dead epoch. This
-  is the C.1 residual "a lost restore re-key is never re-issued". The
-  keystone orders the re-keys to stay deterministic. Options: (a) the
-  loser re-issues to the same KeyPackage at the new epoch and the device
-  accepts a later Welcome; (b) the device detects the dead epoch and
-  asks again (with C.7's "still here").
+  Welcome already (`own_commit_lost`) and stayed on the dead epoch (the
+  C.1 residual "a lost restore re-key is never re-issued"). The keystone
+  orders the re-keys to stay deterministic. Expected to heal once C.7
+  lands: a new run on the same link re-keys the device; to be pinned
+  after that merge.
 
 ## Reopen and catch-up
 

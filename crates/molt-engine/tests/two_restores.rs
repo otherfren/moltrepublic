@@ -18,16 +18,10 @@ use std::time::{Duration, Instant};
 
 use common::{adopt_relay, relay, status, wait_for, wait_for_secs};
 use molt_core::{ChainBlockView, Command, Reply, Surface};
-use molt_engine::WalletHandle;
+// A level reached inside the first fallback sealer's grace waited on none;
+// the production restore gate waits out the silence window.
+use molt_engine::{WalletHandle, FALLBACK_ASK_SECS, SEALER_GRACE_SECS, SILENT_AFTER_SECS};
 
-/// `chain::governance::SEALER_GRACE_SECS`: the first fallback sealer's
-/// turn. A level reached inside it waited on no fallback.
-const SEALER_GRACE_SECS: u64 = 60;
-/// `chain::governance::FALLBACK_ASK_SECS`.
-const FALLBACK_ASK_SECS: u64 = 30;
-/// `chain::sync::SILENT_AFTER_SECS`: the production restore gate's window;
-/// a lost device leaves the sealing line after it.
-const SILENT_AFTER_SECS: u64 = 120;
 /// Outer bound of one step, so a stall fails naming its step.
 const STEP_SECS: u64 = SILENT_AFTER_SECS + 2 * SEALER_GRACE_SECS + FALLBACK_ASK_SECS;
 
@@ -474,10 +468,10 @@ async fn displaced(split: Split) {
     assert!(took < Duration::from_secs(SEALER_GRACE_SECS), "level after {took:?}: a fallback wait");
 }
 
-/// Case 4 behind the test gate, the stale flag aside: the displaced
-/// restore re-seals and both seats level and govern.
+/// Case 4 with the hold window at 0 and no `restore_unfinished` check: the
+/// displaced restore re-seals and both seats level and govern.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restore_displaced_by_the_other_at_one_height_reseals_and_levels() {
+async fn a_displaced_restore_reseals_and_levels_without_hold_window_or_flag_check() {
     displaced(Split { production: false, flags: false }).await;
 }
 
