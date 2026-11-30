@@ -2059,6 +2059,29 @@ mod tests {
         assert_eq!(asked_at(&st), Some(T + 100), "the newer claim is asked for");
     }
 
+    /// Review F6: an end whose frame is held, then shed, stays owed and
+    /// shown behind.
+    #[tokio::test]
+    async fn a_held_then_shed_end_stays_owed() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        at(&mut st, 0);
+        land(&mut st, chat(9, 8, "nine"));
+        assert!(st.inbound_held_has("bob", 9));
+        st.cmd_net_log_end(&"bob".to_string(), 9);
+        st.cmd_net_delivery_tick().expect("tick");
+        st.delivery.hold_bytes_cap = Some(1);
+        land(&mut st, chat(10, 9, "ten"));
+        assert!(!st.inbound_held_has("bob", 9), "shed");
+        at(&mut st, BEHIND_AFTER_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        let hold = st.delivery.inbound.get("bob").expect("hold");
+        assert!(hold.end_at.is_some(), "still owed");
+        assert!(st.status().behind.contains(&"bob".to_string()));
+    }
+
     /// A seq the order bound settled before any listing named it is still
     /// owed when a page lists it: asked by name, never left behind the
     /// listing (the frontier would wait on it for good).
