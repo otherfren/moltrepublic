@@ -978,6 +978,9 @@ async fn control_loop(
             if mls.evicted() {
                 return;
             }
+            if mls.reserve_refused() {
+                continue;
+            }
             tracing::error!("framing a control frame failed - skipped");
             continue;
         };
@@ -1201,6 +1204,9 @@ async fn ack_loop<S: StateStore>(
         let Some(frame) = mls.group_control_frame(&ack.to_frame()) else {
             if mls.evicted() {
                 return;
+            }
+            if mls.reserve_refused() {
+                continue;
             }
             tracing::error!("framing a group ack failed — skipped");
             continue;
@@ -1767,6 +1773,12 @@ where
                 persist_cursor(store, start, *published_through).await;
                 return PassOutcome::Stopped;
             }
+            // the disk refused the generation's reservation: hold, retry
+            if mls.reserve_refused() {
+                held.failed(false);
+                persist_cursor(store, start, *published_through).await;
+                return PassOutcome::Held;
+            }
             // a LOCAL framing error is not resendable — skipping it is the
             // only way forward, and it is loud
             tracing::error!(seq = env.seq, "MLS-framing a group frame failed — skipped");
@@ -1899,6 +1911,12 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
         let Some(frame) = mls.group_frame(&env) else {
             if mls.evicted() {
                 break;
+            }
+            // unreserved: owed from the cursor at the next start
+            if mls.reserve_refused() {
+                contiguous = false;
+                left += 1;
+                continue;
             }
             if contiguous {
                 through = env.seq;
@@ -5790,6 +5808,86 @@ mod tests {
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
+    }
+
+    /// Re-review 3: a refused reservation holds the outbox cursor; nothing
+    /// is skipped as a framing error, and the frames go out once the disk
+    /// takes the reservation again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_reservation_holds_the_outbox_cursor() {
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+
+        #[derive(Clone, Default)]
+        struct Seen(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
+        impl EngineSink for Seen {
+            async fn deliver(&self, _f: &MemberId, e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+                self.0.lock().expect("seen").push(e.seq);
+                Ok(())
+            }
+            async fn peer_seen(&self, _m: &MemberId) {}
+            async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+        }
+
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut walter = MlsMember::new(&key(1), "walter").expect("walter");
+        let petra = MlsMember::new(&key(2), "petra").expect("petra");
+        walter.create_group().expect("group");
+        let welcome = walter.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut petra = petra;
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        let disk_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ok = disk_ok.clone();
+        walter.reserve_own_sends(
+            crate::mls::OwnMarks::new(),
+            Box::new(move |_: &crate::mls::OwnMarks| ok.load(std::sync::atomic::Ordering::SeqCst)),
+        );
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+        let seen = Seen::default();
+        let (_wp, wake_p) = watch::channel(0u64);
+        let (hp, _hp) = watch::channel(GroupHealth::default());
+        let petra = spawn_group(
+            chan(),
+            MlsChannel::new(petra),
+            GroupNetConfig::fast("petra".into(), vec!["walter".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            seen.clone(),
+            wake_p,
+            hp,
+        );
+        let log = crate::MemLog::default();
+        for seq in 1..=5 {
+            log.push(walter_event(seq));
+        }
+        let store = crate::MemStateStore::default();
+        let (_ww, wake_w) = watch::channel(0u64);
+        let (hw, _hw) = watch::channel(GroupHealth::default());
+        let walter = spawn_group(
+            chan(),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()])
+                .with_resend(Duration::from_secs(600), Duration::from_secs(600)),
+            log,
+            store.clone(),
+            NullSink,
+            wake_w,
+            hw,
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(store.load().await.group.unwrap_or_default().log_seq, 0, "the cursor holds");
+        assert!(seen.0.lock().expect("seen").is_empty(), "nothing went out unreserved");
+        disk_ok.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while seen.0.lock().expect("seen").len() < 5 {
+            assert!(tokio::time::Instant::now() < deadline, "the held frames never went out");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(*seen.0.lock().expect("seen"), vec![1, 2, 3, 4, 5], "every envelope, none skipped");
+        walter.shutdown().await;
+        petra.shutdown().await;
     }
 
     /// Gap 10 (§15): a sheet's log end reaches the peer's engine, never

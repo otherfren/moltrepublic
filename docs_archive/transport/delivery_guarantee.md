@@ -1462,8 +1462,12 @@ the first open after the upgrade from v0.1.5 skips a fixed span.
   Before the generation equal to the mark is used, the next block
   (`OWN_RESERVE_BLOCK` = 256) is written through the engine's own synced
   writer message (`ReserveOwn`, not the supervisor's allow-list) and the
-  send waits for it; a refused write refuses the send (`MlsError::Reserve`;
-  the outbox skips the frame loudly and its resend round re-offers it).
+  send waits for it; a refused write refuses the send (`MlsError::Reserve`,
+  one `own_generation_unreserved` warning per refusal episode). The outbox
+  then holds its cursor at that envelope and retries on the held-frame
+  timer, the close leaves it owed from the cursor; a claim sheet or control
+  frame is dropped silently (the next one supersedes it), and a gap answer
+  re-publishes nothing, so its asker asks again.
   The clean close writes the marks in the same step as the snapshot
   (`persist_close_crypto_blocking`): the exact position where this session
   moved up to the epoch's mark, else the higher of the mark and the

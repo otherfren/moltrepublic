@@ -141,6 +141,11 @@ impl MlsChannel {
         self.member.lock().is_ok_and(|m| m.is_evicted())
     }
 
+    /// The last own generation could not be reserved on disk (§16).
+    pub(crate) fn reserve_refused(&self) -> bool {
+        self.member.lock().is_ok_and(|m| m.reserve_refused())
+    }
+
     /// Ciphertext + the exporter secret of the epoch it was made at, under ONE
     /// lock, for arbitrary CONTROL plaintext (a broadcast ack).
     ///
