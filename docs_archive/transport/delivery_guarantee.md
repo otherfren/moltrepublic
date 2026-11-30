@@ -1600,17 +1600,18 @@ walk reached it, and a listing stopped at the cursor (`:875`). A seq above
    positions above the lowest acked floor; the tail is never
    starved and a fresh frame waits for at most one re-offer.
 
-**Measured** (local relay, 50 ms per publish):
+**Measured** (local relay, 50 ms per publish; the 1,500-chat rows with the
+floor bound, alone and inside the full engine suite):
 
 | walk | measure | tail first | fresh first |
 |---|---|---|---|
 | 120 chats, ~6 s, one chat mid-walk | that chat at the healthy third seat | 2.7-6.5 s (59-131 publishes) | 0.11-0.17 s (12-13 publishes) |
 | same | the lagging seat's gap asks | 0..4 | 0..4 |
 | 1,500 chats, ~75 s, a chat every 2 s (38) | sender's gap re-publishes | 128 | 128 |
-| same | lagging seat's named asks | 8 | 10 |
+| same | lagging seat's named asks | 8-10 | 10 |
 | same | releases at the order bound (`via=fallback`) | 0 | 0 |
 | same | chats applied out of order | 1 | 1 |
-| same | lagging seat complete after | 91 s | 76 s |
+| same | lagging seat complete after | 89-91 s | 76 s |
 
 Answering gap wants inside `(log_seq, offered]` while the walk runs costs
 nothing measurable here, so it stays.
