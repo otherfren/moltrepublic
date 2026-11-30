@@ -2546,12 +2546,6 @@ impl State {
                 self.cmd_net_gap_answered(from, to, resent, gone);
                 Ok(Reply::Ack)
             }
-            Command::NetLogEnd { from, end, generation } => {
-                if self.net_generation_current(generation) {
-                    self.cmd_net_log_end(&from, end);
-                }
-                Ok(Reply::Ack)
-            }
             Command::NetPieceWanted { from, id, ranges, generation } => {
                 if !self.net_generation_current(generation) {
                     return Ok(Reply::Ack);

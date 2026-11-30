@@ -64,10 +64,6 @@ const ANSWER_AGES_AFTER_ASKS: u32 = 3;
 /// The open probe (§13): one switch, independent of the `behind` signal.
 pub(crate) const OPEN_PROBE: bool = false;
 
-/// Unanswered listing asks caused by a sender's end alone before the claim
-/// is parked until its next sheet.
-const END_ASKS_PARK: u32 = 5;
-
 /// The probe's re-ask interval grows from [`GAP_ASK_EVERY_SECS`] to this.
 const PROBE_EVERY_MAX_SECS: u64 = 600;
 
@@ -174,17 +170,6 @@ pub(crate) struct SenderHold {
     probe_asks: u32,
     /// The last listing was a full page: more is owed than listed so far.
     probe_more: bool,
-    /// The sender's own published log end from its sheet (§15), since when
-    /// it stands above the frontier, and when it was claimed.
-    end: u64,
-    end_at: Option<u64>,
-    end_set: u64,
-    /// Listing asks the end alone caused that no listing answered; parked
-    /// after [`END_ASKS_PARK`] until the sender's next sheet.
-    end_asks: u32,
-    end_parked: bool,
-    /// The last claim a listing proved unpublished: not asked for again.
-    end_dropped: u64,
 }
 
 impl SenderHold {
@@ -253,14 +238,7 @@ impl SenderHold {
             && (self.probe_more || self.listing.as_ref().is_some_and(|l| l.own.iter().any(|s| !window.is_accepted(*s))));
         let held = !self.held.is_empty() && self.since.is_some_and(old);
         let owed = self.missing.iter().any(|(s, g)| !self.refused.contains(s) && old(g.since)) || !self.released.is_empty();
-        let short = self.end_owed() && !self.end_parked && self.end_at.is_some_and(old);
-        listed || held || owed || short
-    }
-
-    /// The sender's stated end lies above the frontier: something below it
-    /// may be owed, even when the end itself was accepted (order-free).
-    fn end_owed(&self) -> bool {
-        self.end > self.frontier
+        listed || held || owed
     }
 
     /// Whether a missing seq is asked for now. Only inside `(frontier,
@@ -322,7 +300,7 @@ impl SenderHold {
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
 /// every sheet, and a duplicate burst must not republish an unchanged one.
 pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &molt_net::group_ack::GroupAck) -> bool {
-    last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.end == next.end)
+    last.is_some_and(|l| l.by == next.by && l.claims == next.claims)
 }
 
 /// Whether an envelope's effect depends on its sender's earlier envelopes:
@@ -341,7 +319,6 @@ pub(super) fn order_sensitive(body: &WorkspaceEvent) -> bool {
             | WorkspaceEvent::Declined { .. }
     )
 }
-
 
 impl State {
     /// An authenticated peer event arrived. Validation failures are
@@ -1151,19 +1128,8 @@ impl State {
                     }
                 }
             }
-            if !hold.end_owed() {
-                hold.end_at = None;
-            }
-            let known = !hold.ahead.is_empty() || !hold.held.is_empty() || !hold.missing.is_empty();
-            // the end alone: asked on a growing interval, parked when unanswered
-            let end_every = GAP_ASK_EVERY_SECS
-                .saturating_mul(1 << hold.end_asks.saturating_sub(1).min(6))
-                .min(PROBE_EVERY_MAX_SECS);
-            let short = !hold.end_parked
-                && hold.end_at.is_some_and(|t| now.saturating_sub(t) >= GAP_ASK_AFTER_SECS)
-                && (known || hold.listing_asked_at.map_or(true, |t| now.saturating_sub(t) >= end_every));
             // anything known above the frontier: ask for the listing of it
-            let above = known || short;
+            let above = !hold.ahead.is_empty() || !hold.held.is_empty() || !hold.missing.is_empty();
             if !above && hold.listing.is_none() {
                 hold.unanswered = 0;
             }
@@ -1187,13 +1153,6 @@ impl State {
                         tracing::debug!(member = %m, after = hold.frontier, probe = probing, "gap_list_ask");
                         hold.listing_asked_at = Some(now);
                         asked = true;
-                        if short && !known {
-                            hold.end_asks = hold.end_asks.saturating_add(1);
-                            if hold.end_asks >= END_ASKS_PARK {
-                                hold.end_parked = true;
-                                tracing::debug!(member = %m, end = hold.end, asks = hold.end_asks, "log_end_parked");
-                            }
-                        }
                         if probing {
                             hold.probe_asks = hold.probe_asks.saturating_add(1);
                         }
@@ -1243,7 +1202,6 @@ impl State {
         }
         let behind = self.behind_peers();
         if behind != self.delivery.behind {
-            tracing::debug!(behind = ?behind, "behind_changed");
             self.delivery.behind = behind;
             self.recompute_net_health();
         }
@@ -1264,38 +1222,6 @@ impl State {
         if let Some(group) = self.group_net.as_ref() {
             group.handle.answer_gap(from.clone(), seqs, range);
         }
-    }
-
-    /// A sender's sheet named its own published log end (§15): above what
-    /// is here, the gap beat asks for the listing of the tail.
-    pub(crate) fn cmd_net_log_end(&mut self, from: &MemberId, end: u64) {
-        if *from == self.member() || !self.roster().contains(from) {
-            return;
-        }
-        let Some(w) = self.delivery.accepted.get(from) else { return };
-        let from_start = w.high == 0 && w.proof.is_reset();
-        if w.high == 0 && !from_start {
-            return;
-        }
-        let (start, links) = (if w.frontier > 0 { w.frontier } else { w.high }, w.links.clone());
-        let now = self.presence_now();
-        let hold = self
-            .delivery
-            .inbound
-            .entry(from.clone())
-            .or_insert_with(|| SenderHold { from_start, ..SenderHold::new(start, links) });
-        // a new sheet: the sender is there; one more ask before parking again
-        if hold.end_parked {
-            hold.end_parked = false;
-            hold.end_asks = END_ASKS_PARK - 1;
-        }
-        if end <= hold.frontier || end <= hold.end || end <= hold.end_dropped {
-            return;
-        }
-        hold.end = end;
-        hold.end_set = now;
-        hold.end_at.get_or_insert(now);
-        tracing::debug!(member = %from, end, frontier = hold.frontier, "log_end");
     }
 
     /// Only a roster member's want, and only for this node's own stream.
@@ -1364,19 +1290,6 @@ impl State {
             && (own.len() >= molt_net::gap::GAP_LIST_MAX || through >= after.saturating_add(molt_net::gap::GAP_RANGE_MAX));
         hold.probe_more = hold.probe;
         hold.probe_asks = 0;
-        hold.end_asks = 0;
-        hold.end_parked = false;
-        // a complete page short of a window, asked after the claim: nothing
-        // above `through` is published, so a higher stated end is stale
-        if hold.end > through
-            && own.len() < molt_net::gap::GAP_LIST_MAX
-            && through < after.saturating_add(molt_net::gap::GAP_RANGE_MAX)
-            && hold.listing_asked_at.is_some_and(|t| t > hold.end_set)
-        {
-            hold.end_dropped = hold.end_dropped.max(hold.end);
-            hold.end = 0;
-            hold.end_at = None;
-        }
         if after > hold.frontier || through <= hold.frontier {
             return;
         }
@@ -1572,8 +1485,7 @@ impl State {
         if claims.is_empty() {
             return;
         }
-        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
-        ack.end = self.delivery.last_own_ackable;
+        let ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
         if same_sheet(self.delivery.last_group_ack.as_ref(), &ack) {
             return; // nothing changed — say nothing
         }
@@ -1945,207 +1857,6 @@ mod tests {
         st.presence.clock_override = Some(T + secs);
     }
 
-    fn asked_at(st: &State) -> Option<u64> {
-        st.delivery.inbound.get("bob").and_then(|h| h.listing_asked_at)
-    }
-
-    /// Gap 10 (§15): the sender's sheet names a log end above everything
-    /// here, with nothing above the frontier to show it. After the ask
-    /// delay the seat asks for the listing, asks the listed tail by name,
-    /// shows behind until it is here, and then asks nothing more.
-    #[tokio::test]
-    async fn a_log_end_above_the_frontier_asks_for_the_tail() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        at(&mut st, 0);
-        st.cmd_net_log_end(&"bob".to_string(), 9);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), None, "not before the ask delay");
-        at(&mut st, GAP_ASK_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "the listing ask");
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 9, vec![5, 9]);
-        at(&mut st, 2 * GAP_ASK_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        let hold = st.delivery.inbound.get("bob").expect("hold");
-        assert!(hold.missing.get(&5).is_some_and(|g| g.asked_at.is_some()), "the tail asked by name");
-        at(&mut st, BEHIND_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(st.status().behind, vec!["bob".to_string()]);
-        land(&mut st, chat(5, 2, "five"));
-        land(&mut st, chat(9, 5, "nine"));
-        assert_eq!(st.delivery.accepted["bob"].frontier, 9);
-        at(&mut st, 100);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert!(st.status().behind.is_empty(), "level");
-        let before = asked_at(&st);
-        at(&mut st, 200);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), before, "level: no more asks");
-    }
-
-    /// Ticks once a second through `(from, to]`; how many listing asks went out.
-    fn listing_asks(st: &mut State, from: u64, to: u64) -> usize {
-        let mut asks = 0;
-        let mut last = asked_at(st);
-        for t in from + 1..=to {
-            at(st, t);
-            st.cmd_net_delivery_tick().expect("tick");
-            if asked_at(st) != last {
-                asks += 1;
-                last = asked_at(st);
-            }
-        }
-        asks
-    }
-
-    /// Review F2: a claim nobody answers (the sender went offline after its
-    /// sheet) is asked on a growing interval, then parked and no longer
-    /// shown behind; the sender's next sheet buys one more ask.
-    #[tokio::test]
-    async fn an_unanswered_end_backs_off_and_parks_until_the_next_sheet() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        at(&mut st, 0);
-        st.cmd_net_log_end(&"bob".to_string(), 9);
-        let asks = listing_asks(&mut st, 0, 3_000);
-        assert!(asks <= 5, "backed off and parked: {asks} asks");
-        assert!(st.status().behind.is_empty(), "a parked claim is not shown behind");
-        st.cmd_net_log_end(&"bob".to_string(), 9);
-        assert_eq!(listing_asks(&mut st, 3_000, 6_000), 1, "one ask per new sheet");
-    }
-
-    /// Review F2: a hostile or stale huge end is answered by a complete
-    /// listing and dropped; the same claim again asks nothing.
-    #[tokio::test]
-    async fn a_dropped_end_claimed_again_asks_nothing() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        at(&mut st, 0);
-        st.cmd_net_log_end(&"bob".to_string(), u64::MAX / 2);
-        assert_eq!(listing_asks(&mut st, 0, GAP_ASK_AFTER_SECS), 1);
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 40, Vec::new());
-        st.cmd_net_log_end(&"bob".to_string(), u64::MAX / 2);
-        assert_eq!(listing_asks(&mut st, GAP_ASK_AFTER_SECS, 1_000), 0);
-        assert!(st.status().behind.is_empty());
-    }
-
-    /// Review F5: a listing asked before the claim arrived says nothing
-    /// about the claim; it stays and is asked for.
-    #[tokio::test]
-    async fn a_listing_asked_before_the_claim_keeps_it() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        at(&mut st, 0);
-        land(&mut st, chat(4, 3, "four"));
-        at(&mut st, GAP_ASK_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "asked for the hole");
-        at(&mut st, GAP_ASK_AFTER_SECS + 1);
-        st.cmd_net_log_end(&"bob".to_string(), 500);
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 40, vec![3, 4]);
-        land(&mut st, chat(3, 2, "three"));
-        at(&mut st, 100);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(st.delivery.accepted["bob"].frontier, 40);
-        assert_eq!(asked_at(&st), Some(T + 100), "the newer claim is asked for");
-    }
-
-    /// Review F6: an end whose frame is held, then shed, stays owed and
-    /// shown behind.
-    #[tokio::test]
-    async fn a_held_then_shed_end_stays_owed() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        at(&mut st, 0);
-        land(&mut st, chat(9, 8, "nine"));
-        assert!(st.inbound_held_has("bob", 9));
-        st.cmd_net_log_end(&"bob".to_string(), 9);
-        st.cmd_net_delivery_tick().expect("tick");
-        st.delivery.hold_bytes_cap = Some(1);
-        land(&mut st, chat(10, 9, "ten"));
-        assert!(!st.inbound_held_has("bob", 9), "shed");
-        at(&mut st, BEHIND_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        let hold = st.delivery.inbound.get("bob").expect("hold");
-        assert!(hold.end_at.is_some(), "still owed");
-        assert!(st.status().behind.contains(&"bob".to_string()));
-    }
-
-    /// Review F7: a stale end from a restored seat's old incarnation, met
-    /// after the window reset, costs one listing ask and is dropped.
-    #[tokio::test]
-    async fn a_stale_end_after_a_restore_is_dropped_after_one_ask() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        st.reset_peer_accept_window(&"bob".to_string());
-        st.delivery.accepted.insert(
-            "bob".to_string(),
-            molt_core::AcceptedWindow { proof: molt_core::RestoreProof::Merge, ..Default::default() },
-        );
-        at(&mut st, 0);
-        st.cmd_net_log_end(&"bob".to_string(), 90_000);
-        assert_eq!(listing_asks(&mut st, 0, GAP_ASK_AFTER_SECS), 1, "the new incarnation is asked once");
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 0, 3, Vec::new());
-        st.cmd_net_log_end(&"bob".to_string(), 90_000);
-        assert_eq!(listing_asks(&mut st, GAP_ASK_AFTER_SECS, 1_000), 0, "dropped");
-    }
-
-    /// Review F7: an end over a tail the sender compacted away settles:
-    /// the listing names nothing, the frontier passes the end.
-    #[tokio::test]
-    async fn an_end_over_a_compacted_tail_settles() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        at(&mut st, 0);
-        st.cmd_net_log_end(&"bob".to_string(), 50);
-        assert_eq!(listing_asks(&mut st, 0, GAP_ASK_AFTER_SECS), 1);
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 60, Vec::new());
-        assert_eq!(st.delivery.accepted["bob"].frontier, 60);
-        assert_eq!(listing_asks(&mut st, GAP_ASK_AFTER_SECS, 1_000), 0);
-        assert!(st.status().behind.is_empty());
-    }
-
-    /// Review F3: a reopened seat that sends nothing but its own open
-    /// catch-up request still gets the sender's end: the request is acked
-    /// with a sheet, and the sheet carries the end.
-    #[tokio::test]
-    async fn a_reopens_catch_up_request_is_answered_with_the_end() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        st.delivery.last_own_ackable = 7;
-        at(&mut st, 0);
-        land(
-            &mut st,
-            EventEnvelope {
-                seq: 2,
-                ts: T,
-                by: "bob".to_string(),
-                body: WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() },
-                prev_seq: 1,
-            },
-        );
-        at(&mut st, ACK_DEBOUNCE_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        let sheet = st.delivery.last_group_ack.clone().expect("a sheet went out");
-        assert_eq!(sheet.end, 7);
-        assert!(sheet.claims.get("bob").is_some_and(|w| w.is_accepted(2)));
-    }
-
     /// A seq the order bound settled before any listing named it is still
     /// owed when a page lists it: asked by name, never left behind the
     /// listing (the frontier would wait on it for good).
@@ -2170,23 +1881,6 @@ mod tests {
         land(&mut st, chat(3, 2, "three"));
         st.cmd_net_delivery_tick().expect("tick");
         assert_eq!(st.delivery.accepted["bob"].frontier, 10, "the listing walks the frontier up");
-    }
-
-    /// The sender's end may itself be accepted (an order-free frame, a
-    /// keepalive) while owed chat below it is not: the frontier, not the
-    /// window, says what is owed.
-    #[tokio::test]
-    async fn an_accepted_end_above_the_frontier_still_asks() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        assert!(st.delivery.accepted.get_mut("bob").expect("window").accept(9));
-        at(&mut st, 0);
-        st.cmd_net_log_end(&"bob".to_string(), 9);
-        at(&mut st, GAP_ASK_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "owed below an accepted end");
     }
 
     /// Review F1: a listed seq the order bound releases is still owed and
@@ -2216,51 +1910,4 @@ mod tests {
         assert!(st.delivery.inbound.get("bob").is_some_and(|h| h.released.is_empty()));
     }
 
-    /// An end already here, from outside the roster, about this seat, or
-    /// from a sender this seat holds no history with asks nothing.
-    #[tokio::test]
-    async fn an_end_with_nothing_owed_asks_nothing() {
-        let mut st = presence_fixture();
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        st.cmd_net_log_end(&"bob".to_string(), 9);
-        assert!(!st.delivery.inbound.contains_key("bob"), "no history with bob");
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        st.cmd_net_log_end(&"bob".to_string(), 2);
-        st.cmd_net_log_end(&"mallory".to_string(), 9);
-        st.cmd_net_log_end(&"ada".to_string(), 9);
-        at(&mut st, 100);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), None);
-        assert!(st.status().behind.is_empty());
-    }
-
-    /// A listing that ends below the claimed end says nothing above it is
-    /// published: the claim is dropped until a sheet names it again.
-    #[tokio::test]
-    async fn a_listing_ending_below_the_end_drops_the_claim() {
-        let mut st = presence_fixture();
-        land(&mut st, chat(1, 0, "base"));
-        land(&mut st, chat(2, 1, "second"));
-        crate::net::delivery_tests::attach_dead_group(&mut st, false);
-        st.cmd_net_log_end(&"bob".to_string(), 5_000);
-        at(&mut st, GAP_ASK_AFTER_SECS);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS));
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 40, Vec::new());
-        assert_eq!(st.delivery.accepted["bob"].frontier, 40);
-        at(&mut st, 100);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + GAP_ASK_AFTER_SECS), "no ask after the drop");
-        assert!(st.status().behind.is_empty());
-        // the empty "nothing above" listing drops a higher claim too
-        st.cmd_net_log_end(&"bob".to_string(), 6_000);
-        at(&mut st, 110);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + 110));
-        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 40, 40, Vec::new());
-        at(&mut st, 200);
-        st.cmd_net_delivery_tick().expect("tick");
-        assert_eq!(asked_at(&st), Some(T + 110), "no ask after the empty listing");
-    }
 }

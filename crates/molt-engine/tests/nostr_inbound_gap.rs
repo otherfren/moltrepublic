@@ -297,11 +297,10 @@ async fn two_seats_probing_one_sender_both_get_the_tail() {
     }
 }
 
-/// Review F1 and F3 (§15): two seats lose a tail only the ask can bring
-/// (the relay copies they read no longer open), with the probe off. The
-/// sender's sheet, sent for their reopen's own catch-up request, names its
-/// end; both fetch every frame by name inside the sender's budgets,
-/// without a resend round.
+/// §15: two seats lose a tail only the ask can bring (the relay copies
+/// they read no longer open), with the probe off. Both fetch every frame
+/// by name inside the sender's budgets, without a resend round; a listed
+/// seq the order bound released is still asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_seats_fetch_a_tail_only_the_ask_brings_with_the_probe_off() {
     backed_off_senders();

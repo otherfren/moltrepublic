@@ -7217,17 +7217,6 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
-    /// An authenticated claim sheet named its sender's own log end
-    /// (engine-internal, delivery guarantee §15). Never an MCP tool.
-    NetLogEnd {
-        /// The MLS-authenticated sender.
-        from: MemberId,
-        /// Its own published log end, in its seq space.
-        end: u64,
-        /// Transport incarnation (stale commands are dropped).
-        #[serde(default)]
-        generation: Option<u64>,
-    },
     /// The running piece fetch asks the actor to send a `PieceWanted` for
     /// the pieces still missing (engine-internal; the off-actor fetch job
     /// speaks to the actor, which holds the group runtime). Never an MCP

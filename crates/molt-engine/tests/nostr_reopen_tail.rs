@@ -4,10 +4,10 @@
 //! **The reopen tail** (gap 10, `delivery_guarantee.md` §15): a seat
 //! hard-killed in a burst reopens; the burst's last frame was spent on its
 //! ratchet but never accepted, so nothing above shows a gap. The sender's
-//! sheet carries its own log end, its report to the reopen's catch-up
-//! request is chained on it, and the open gaps of the burst are listed:
-//! each exposes the tail and the seat asks for it. The sender's resend
-//! round is pinned at 600 s process-wide and its beacon held.
+//! report to the reopen's catch-up request is chained on its last own
+//! envelope, and the open gaps of the burst are listed: each exposes the
+//! tail and the seat asks for it. The sender's resend round is pinned at
+//! 600 s process-wide and its beacon held.
 //!
 //! The seat reads chat through the burst, and every read sends receipts:
 //! its own sends race ahead of its last ratchet persist, so the reopen
