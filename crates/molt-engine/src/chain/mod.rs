@@ -91,6 +91,12 @@ mod verify_tests;
 mod vault_founding_tests;
 
 pub use verify::{block_identities, verify_chain, verify_wiki_export, ChainHead, WikiExportReport};
+pub use governance::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS};
+pub use sync::SILENT_AFTER_SECS;
+
+/// `(height, first held height, held blocks, head id, head signers)`: the
+/// key of [`crate::ChainProjection::fresh_memo`].
+pub(crate) type FreshKey = (u64, u64, usize, String, Vec<String>);
 pub(crate) use verify::{
     checkpoint_state, checkpoint_state_hash, effective_relays_of_served, verify_served,
     verify_suffix_chain, working_anchors, ChainWalk, ServedChainWire,

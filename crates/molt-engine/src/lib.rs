@@ -100,6 +100,8 @@ use std::path::PathBuf;
 pub use configstore::ConfigStoreHandle;
 #[doc(hidden)]
 pub use chain::{block_identities, verify_chain, ChainHead};
+#[doc(hidden)]
+pub use chain::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS, SILENT_AFTER_SECS};
 /// The public wiki-export verifier — the reference implementation an external
 /// reviewer runs (`cargo run -p molt-engine --example verify_wiki_export`).
 pub use chain::{verify_wiki_export, WikiExportReport};
@@ -1232,6 +1234,9 @@ pub(crate) struct ChainProjection {
     /// governance record (`docs_archive/chain/persistent_chain.md`). Block 0 is the
     /// founding; empty when no chain-aware workspace is open.
     pub(crate) blocks: Vec<molt_core::ChainBlock>,
+    /// Gap 17: the freshly restored seats per [`chain::FreshKey`]; cleared
+    /// wherever `blocks` is replaced whole.
+    pub(crate) fresh_memo: std::cell::RefCell<Option<(chain::FreshKey, std::collections::BTreeSet<String>)>>,
     /// A reopen replays the log tail BEFORE the chain is adopted: until
     /// then the folded tree is the legacy log's, not the republic's, and
     /// the supersede walk must not judge a card against it.

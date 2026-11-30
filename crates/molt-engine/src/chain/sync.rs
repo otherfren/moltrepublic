@@ -121,7 +121,7 @@ const KNOWN_HEADS_MAX: usize = 16;
 
 /// A5: a seat unheard-of for this long is reported silent. Two presence
 /// ticks (30 s each) plus slack - shorter and every ordinary gap rings.
-pub(super) const SILENT_AFTER_SECS: u64 = 120;
+pub const SILENT_AFTER_SECS: u64 = 120;
 /// A5: a seat is silent once its signature is in none of the last this
 /// many blocks. One missed block is a lost race, not silence.
 const STALE_AFTER_BLOCKS: u64 = 2;
@@ -451,7 +451,7 @@ impl State {
 
     /// Whether this seat is first in the sealing line (S5): the one that
     /// serves what every seat could serve.
-    fn first_in_line(&self) -> bool {
+    pub(crate) fn first_in_line(&self) -> bool {
         let next = self.chain.head.as_ref().map_or(0, |h| h.height + 1);
         self.turn_holder(next).is_some_and(|m| m == self.member())
     }

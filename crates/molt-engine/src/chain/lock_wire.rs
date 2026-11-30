@@ -2065,7 +2065,7 @@ impl State {
 
     /// B6's sealing line without a registered restore's subject (§5): its
     /// old device is gone and must not lead.
-    fn lock_line(&self, height: u64) -> Vec<String> {
+    pub(crate) fn lock_line(&self, height: u64) -> Vec<String> {
         let subjects = self.lock_restore_subjects();
         self.sealing_line(height).into_iter().filter(|m| !subjects.contains(m)).collect()
     }
