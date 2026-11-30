@@ -1400,6 +1400,7 @@ impl State {
         // this load survives). An old transport.state reads as empty — every
         // arriving envelope is fresh, exactly the pre-guarantee behavior.
         self.delivery.accepted = transport_state.accepted.clone();
+        self.delivery.own_marks = transport_state.own_marks.clone();
         self.delivery.accepted_dirty = false;
         self.delivery.accepted_saved_at = 0;
         // the transport context changes with the workspace: tear the old mesh

@@ -79,6 +79,8 @@ pub(crate) struct DropSeam {
     pub(crate) refuse_saves: std::sync::atomic::AtomicBool,
     /// The head beacon goes out on the next beat.
     pub(crate) beacon_now: std::sync::atomic::AtomicBool,
+    /// Test seam: the periodic head beacon is not sent.
+    pub(crate) hold_beacon: std::sync::atomic::AtomicBool,
     /// The ratchet persist debounce in seconds plus one (0 = the constant).
     pub(crate) mls_debounce: std::sync::atomic::AtomicU64,
     /// A re-key stops the group runtime before its commit is logged and
@@ -851,9 +853,9 @@ impl State {
             None => self.group_mls_parked.take(),
         };
         if let Some(mls) = mls.filter(|_| ratchet_ok) {
-            let snap = self.ratchet_snapshot(&mls);
-            if let (Some(active), Some(snap)) = (self.active.as_ref(), snap) {
-                if active.handle.persist_crypto_blocking(Some(snap), None) {
+            let snap = self.ratchet_close_snapshot(&mls);
+            if let (Some(active), Some((snap, marks))) = (self.active.as_ref(), snap) {
+                if active.handle.persist_close_crypto_blocking(snap, None, marks) {
                     self.ratchet_queued();
                 } else {
                     tracing::error!("the group ratchet did not reach the disk on close");
@@ -1084,6 +1086,20 @@ impl State {
         }
     }
 
+    /// Arm the write-ahead of this device's own sender generations (§16):
+    /// each new block is synced through the writer before it is used. A
+    /// live group keeps its marks; only the sink is renewed.
+    fn arm_own_reservation(&self, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) {
+        let Some(active) = self.active.as_ref() else { return };
+        let handle = active.handle.clone();
+        if let Ok(mut m) = mls.lock() {
+            m.reserve_own_sends(
+                self.delivery.own_marks.clone(),
+                Box::new(move |marks: &molt_net::OwnMarks| handle.reserve_own_generations_blocking(marks.clone())),
+            );
+        }
+    }
+
     pub(crate) fn build_group_net_shared(
         &mut self,
         mls_arc: std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>,
@@ -1096,6 +1112,7 @@ impl State {
         }
         let relays = self.dialable_group_relays();
         self.arm_mls_roster_authority(&mls_arc);
+        self.arm_own_reservation(&mls_arc);
         let active = self.active.as_ref()?;
         let nostr = self.nostr.as_ref()?;
         let dialer = self.dialer_for().ok()?;
@@ -1176,6 +1193,7 @@ impl State {
         // the group's move count is its own: a mark from another instance lies
         self.delivery.mls_persisted_moves = None;
         self.arm_mls_roster_authority(&mls_arc);
+        self.arm_own_reservation(&mls_arc);
         let active = self.active.as_ref()?;
         let links: Vec<PeerLink> = mesh.iter().filter_map(PeerLink::from_mesh).collect();
         if links.is_empty() {

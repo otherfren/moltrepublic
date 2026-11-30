@@ -467,6 +467,13 @@ impl WalletHandle {
         crate::nostr_ritual::hold_rekey_delivery(to, hold);
     }
 
+    /// Test seam: the periodic head beacon is not sent while held. No
+    /// `Command` reaches it.
+    #[doc(hidden)]
+    pub fn __hold_beacon(&self, on: bool) {
+        self.drop_seam.hold_beacon.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Test seam: the head beacon (a `ChainRequest`) goes out on the next
     /// beat. No `Command` reaches it.
     #[doc(hidden)]
@@ -1008,6 +1015,9 @@ pub(crate) struct DeliveryState {
     /// `prev_seq`. Derived in `apply` (live records and the open replay),
     /// runtime-only, workspace scope.
     pub(crate) last_own_ackable: u64,
+    /// Own MLS generation marks read at open (§16), handed to the group
+    /// that is armed first; workspace scope.
+    pub(crate) own_marks: std::collections::BTreeMap<u64, u32>,
     /// G7 in-order hold per SENDER: its missing seqs and the order-sensitive
     /// envelopes waiting behind them (`net/delivery.rs`). Runtime-only,
     /// workspace scope.

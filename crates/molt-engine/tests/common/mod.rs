@@ -810,9 +810,21 @@ pub async fn hold_tail_and_reopen(
     span: usize,
     propose: bool,
 ) -> std::time::Instant {
+    hold_tail_and_reopen_probing(sender, askers, span, propose, true).await
+}
+
+/// [`hold_tail_and_reopen`] with the open probe forced on or left off.
+#[allow(dead_code)]
+pub async fn hold_tail_and_reopen_probing(
+    sender: &WalletHandle,
+    askers: &[&WalletHandle],
+    span: usize,
+    propose: bool,
+    probe: bool,
+) -> std::time::Instant {
     for b in askers {
         // the probe is off in v0.1.3; its tests keep it running
-        b.__force_open_probe(true);
+        b.__force_open_probe(probe);
         b.__hold_gap_wants(true);
         b.__drop_inbound_chat("t0");
     }

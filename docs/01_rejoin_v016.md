@@ -133,19 +133,26 @@ Residuals, on the displaced shape (case 4):
 
 ## Reopen and catch-up
 
-**C.5 (gap 10): the reopen tail.** A reopen after a burst misses the tail
-beyond the window until `resync_seat`. Decided (Q5): the ack sheet carries
-the sender's own log end; a receiver below it asks the existing gap want.
-A v0.1.3 sender (no field) changes nothing. Separately, the open probe is
-built and off (`OPEN_PROBE = false`, `net/delivery.rs`); three probe
-defects were found and fixed on 2026-11-29, so it gets its own field run
-before it is switched on. Tests: a seat killed in a burst of 2,000 frames
-reopens and holds them all without `resync_seat`. 12 h.
+**C.5 residuals (gap 10).** Built: own generations reserved before use
+and the released listed seqs (`docs_archive/transport/delivery_guarantee.md`
+§15, §16); the log end on the sheet was built, measured unnecessary and
+removed. Open:
+
+- A crash loop with one undelivered send per session raises the own
+  generation mark a block per restart; about 390 restarts in one epoch
+  reach the receivers' forward limit.
+- `ReserveOwn` rewrites and fsyncs `transport.state` under the MLS lock
+  once per 256 own sends; inbound decrypts wait for it.
+- A tail whose report was suppressed or lost waits for the sender's
+  beacon (300 s) or resend round.
+- Held frames are memory-only and fetched twice after a restart.
+- The open probe stays off (§15): its order-bound exemption and the
+  reachable `LISTED_TRIES` give-up are unbuilt fixes.
 
 **Gap 11: legacy `resync_seat` re-acts old catch-up requests** (one per 5
 min of history, served at most once per 30 s); `served_at` kept and
 `clear_divergence` bound to `peer_on_branch` are not built
-(`docs_archive/transport/delivery_guarantee.md` §11). 4 h. After C.5.
+(`docs_archive/transport/delivery_guarantee.md` §11). 4 h.
 
 **Gap 16: catch-up from far below the head.** One `Committed` envelope per
 block, 30 s serve debounce; only figure: 367 blocks in about 1 s on a local
