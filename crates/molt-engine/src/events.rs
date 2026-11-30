@@ -788,6 +788,7 @@ impl State {
                 .collect(),
             merge_steps: self.recovery.merge_steps.values().flatten().filter(|(_, d)| *d).map(|(s, _)| s.clone()).collect(),
             sealed_runs: self.dump_sealed_runs(),
+            last_own_ackable: self.delivery.last_own_ackable,
         }
     }
 
@@ -947,6 +948,7 @@ impl State {
         self.recovery.interrupted.extend(dump.restore_interrupted.iter().cloned());
         let roster = self.roster();
         self.load_sealed_runs(&dump.sealed_runs, &roster);
+        self.delivery.last_own_ackable = self.delivery.last_own_ackable.max(dump.last_own_ackable);
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
         }
@@ -1522,6 +1524,32 @@ mod tests {
         assert_eq!(a.applied["memory"].len(), 1);
         assert_eq!(a.proposals[&1].approvals, 2);
         assert_eq!(a.next_proposal_id, 2);
+    }
+
+    /// A reopen from a dump keeps the own `prev_seq` chain: the next own
+    /// envelope names the last own ackable seq, not 0 (a v0.1.5 receiver
+    /// lifts its frontier over a hole on a 0). An older dump without the
+    /// field opens with today's fallback.
+    #[test]
+    fn a_restored_dump_keeps_the_own_chain_for_the_next_envelope() {
+        let mut st = plain_state();
+        for env in &envs() {
+            st.apply(env);
+        }
+        let last = st.delivery.last_own_ackable;
+        assert!(last > 0, "the fixture has own ackable envelopes");
+        let mut st2 = plain_state();
+        st2.restore_dump(st.dump());
+        assert_eq!(st2.delivery.last_own_ackable, last);
+        let next = st2.make_env("petra".to_string(), WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() });
+        assert_eq!(next.prev_seq, last);
+
+        let mut v = serde_json::to_value(st.dump()).expect("dump serializes");
+        v.as_object_mut().expect("a JSON object").remove("last_own_ackable");
+        let old: molt_core::EngineStateDump = serde_json::from_value(v).expect("an older dump deserializes");
+        let mut st3 = plain_state();
+        st3.restore_dump(old);
+        assert_eq!(st3.delivery.last_own_ackable, 0);
     }
 
     /// `replay(log) == replay(snapshot at k) + replay(tail)` for every k.
