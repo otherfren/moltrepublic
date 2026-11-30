@@ -110,7 +110,7 @@ impl State {
     /// n-m peers other than `seat` reported their head on this branch since `since`, none
     /// is ahead and nothing is pending: a block or card this seat lacks
     /// would have reached it by now (a signer is among any n-m of them).
-    fn level_with_peers_since(&self, seat: &str, since: u64) -> bool {
+    pub(crate) fn level_with_peers_since(&self, seat: &str, since: u64) -> bool {
         let me = self.member();
         let roster = self.roster();
         let need = roster.len().saturating_sub(self.threshold());
@@ -274,6 +274,7 @@ impl State {
     pub(crate) fn load_owed_welcomes(&mut self, owed: Vec<PendingRekeyWelcome>) {
         self.recovery.rekey_welcomes = owed;
         self.recovery.owed_wait_since = (!self.recovery.rekey_welcomes.is_empty()).then(|| self.presence_now());
+        self.settle_kept_by_owed();
     }
 
     /// On the beat: judge the records, then either release a reopen's or

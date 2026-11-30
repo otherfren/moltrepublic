@@ -59,6 +59,30 @@ pub(crate) struct PendingRecovery {
     pub card: ChainChange,
     /// The link's ticket: a withdrawn card gives it back.
     pub ticket: String,
+    /// C.2/C.7: the height its block sealed at while the re-key waits.
+    pub sealed: Option<u64>,
+    /// C.2: deferred since (a hold or a restart): the re-key waits until
+    /// the chain is level with the peers heard since then.
+    pub held_since: Option<u64>,
+    /// The run's own start stamp (0 = an older rejoiner).
+    pub started: u64,
+}
+
+/// C.7: a restore this coordinator sealed whose device has not spoken at
+/// the re-key's epoch: a newer run on the same link takes it over.
+#[derive(Debug, Clone)]
+pub(crate) struct Relinkable {
+    /// The link's ticket, or its fingerprint after a restart.
+    pub ticket: String,
+    pub card: ChainChange,
+    pub height: u64,
+    /// The run it was sealed or re-keyed for.
+    pub attempt: String,
+    pub started: u64,
+    /// The epoch the re-key moved the group from; `None` = no re-key ran.
+    pub epoch: Option<u64>,
+    /// The re-key's Welcome, owed again when its run asks again.
+    pub welcome: Option<molt_core::PendingRekeyWelcome>,
 }
 
 /// B4: an anchor-first recovery between the served anchor and the
@@ -90,6 +114,8 @@ pub(crate) struct AnchorFirst {
     pub touched: tokio::time::Instant,
     pub logged_at: Option<tokio::time::Instant>,
     pub counts: std::sync::Arc<RecoverSendCounts>,
+    /// C.7: a newer run on the link of a sealed restore.
+    pub relink: bool,
 }
 
 /// Runs remembered per ticket, spent runs and minted tickets: each a
@@ -503,7 +529,7 @@ impl State {
     }
 
     /// The seat's identity key as the chain head anchors it.
-    fn anchored_identity(&self, member: &str) -> Option<String> {
+    pub(crate) fn anchored_identity(&self, member: &str) -> Option<String> {
         self.chain
             .head
             .as_ref()?
@@ -591,6 +617,12 @@ impl State {
             return true;
         }
         self.restore_sealed_after_withdrawal(member, block);
+        // C.2: a held restore's request ends with a superseding restore
+        if self.recovery.pending.get(member).is_some_and(|p| p.sealed.is_some()) {
+            self.recovery.pending.remove(member);
+            self.recovery.held_rekeys.remove(member);
+            tracing::info!(%member, "recover_request=superseded_by_restore");
+        }
         if !self.recovery.swept.get(member).is_some_and(|p| p.card == *block) {
             if let Some(p) = self.recovery.pending.remove(member) {
                 tracing::info!(%member, "recovery set aside: another card sealed");
@@ -841,7 +873,8 @@ impl State {
     /// coordinates, or a pending consented restore that can still seal.
     /// A consent-less card does not count - any member could plant one.
     pub(crate) fn readmission_in_flight(&self, member: &str) -> bool {
-        if self.recovery.pending.contains_key(member) {
+        // a sealed restore waiting for its re-key yields to a new link
+        if self.recovery.pending.get(member).is_some_and(|p| p.sealed.is_none()) {
             return true;
         }
         self.chain.proposal_changes.iter().any(|(id, c)| {
@@ -1112,8 +1145,14 @@ impl State {
                 reply: reply.to_string(),
                 card: change,
                 ticket: ticket.to_string(),
+                sealed: None,
+                held_since: None,
+                started: self.run_started(&molt_net::invite::recover_attempt_id(key_package_hex)),
             },
         );
+        // a kept sealed request this one replaces holds nothing any more
+        self.recovery.held_rekeys.remove(member);
+        self.recovery.printed.remove(member);
         // §7e: a v1 consent binds neither relays nor position - the human card
         let cosign = self.config.self_cosign && (v2 || consent.is_none());
         let overridden = self.ticket_overridden(ticket);
@@ -1394,29 +1433,33 @@ impl State {
     /// The COMPLETED checklist for a sealed `Restored` block this node
     /// coordinates: the block's own signers ∪ the consenting seat — the
     /// proof the threshold passed, reported once at the seal (the live
-    /// per-approval frames stop there; see `after_block_applied`).
-    pub(crate) fn recover_complete_report(&self, block: &ChainBlock) -> Option<RecoverProgressReport> {
-        let ChainChange::Membership {
-            op: MembershipOp::Restored,
-            member,
-            nostr_pk,
-            consent,
-            ..
-        } = &block.change
-        else {
+    /// per-approval frames stop there; see `after_block_applied`). Sent
+    /// again to the run's repeated Ready while its re-key waits (C.2).
+    pub(crate) fn recover_complete_report(
+        &self,
+        member: &str,
+        card: &ChainChange,
+        height: u64,
+        attempt: String,
+    ) -> Option<RecoverProgressReport> {
+        let ChainChange::Membership { nostr_pk, consent, .. } = card else {
             return None;
         };
-        let pending = self.recovery.pending.get(member).filter(|p| p.card == block.change)?;
-        let attempt = molt_net::invite::recover_attempt_id(&pending.key_package);
         let head = self.chain.head.as_ref()?;
         let roster: Vec<String> = head.identities.iter().map(|i| i.member.clone()).collect();
-        let mut approved: BTreeSet<String> =
-            block.sigs.iter().map(|a| a.member.clone()).collect();
+        // a pruned block's signers are gone: the consent alone is reported
+        let mut approved: BTreeSet<String> = self
+            .chain
+            .blocks
+            .iter()
+            .find(|b| b.height == height && b.change == *card)
+            .map(|b| b.sigs.iter().map(|a| a.member.clone()).collect())
+            .unwrap_or_default();
         if consent.is_some() {
-            approved.insert(member.clone());
+            approved.insert(member.to_string());
         }
         Some(RecoverProgressReport {
-            member: member.clone(),
+            member: member.to_string(),
             need: u32::from(head.rule_m),
             roster,
             approved: approved.into_iter().collect(),
@@ -1428,7 +1471,7 @@ impl State {
 
     /// Whether `change` is a `Restored` whose block this chain already
     /// sealed: same seat, same new anchor (the anchor is unique per restore).
-    fn restore_sealed(&self, change: &ChainChange) -> bool {
+    pub(crate) fn restore_sealed(&self, change: &ChainChange) -> bool {
         let ChainChange::Membership {
             op: MembershipOp::Restored,
             member,
@@ -1495,7 +1538,7 @@ impl State {
     /// ([`State::coordinator_rekey_nostr`]): it has no `NetRuntime`, its group
     /// MLS lives on `GroupNet`, its commit rides a 445 at a pinned stamp and
     /// its Welcome is a gift wrap rather than a reply queue.
-    pub(super) fn coordinator_rekey(&mut self, member: &str, height: u64) {
+    pub(crate) fn coordinator_rekey(&mut self, member: &str, height: u64) {
         let Some(pending) = self.recovery.pending.remove(member) else {
             return;
         };
@@ -1511,15 +1554,15 @@ impl State {
             };
             if self.coordinator_rekey_nostr(member, &kp, &link_relays, height) {
                 self.note_rekeyed_run(member, &pending);
+                self.note_relinkable(member, &pending, height);
             } else {
-                self.restore_interrupted(member, &pending);
+                self.restore_interrupted(member, pending, height);
             }
             return;
         }
-        // no live group (consent withdrawn before the seal): the request's
-        // KeyPackage goes with this call, so the device can never finish
+        // C.2: no live group (consent withdrawn): kept, re-keyed once reachable
         if self.transport_kind == Some(molt_core::TransportKind::Nostr) {
-            self.restore_interrupted(member, &pending);
+            self.restore_interrupted(member, pending, height);
             return;
         }
         match self.net.as_ref().and_then(|n| n.restore_member_on_group(member, &kp)) {
@@ -1608,6 +1651,8 @@ impl State {
         self.recovery.rekey_deliveries = deliveries;
         // an owed Welcome the open could not send yet, or whose task ended undelivered
         self.respawn_owed_welcomes();
+        // C.2: a sealed restore held for an unreachable group
+        self.resume_sealed_restores();
     }
 
     /// **The Nostr coordinator's re-key** (N4b step 6c).

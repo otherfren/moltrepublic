@@ -1393,15 +1393,8 @@ impl State {
                 if unwelcomed {
                     self.recovery.pending.remove(member);
                 } else if self.coordinates_restore(member, &block.change) && !self.seat_stopped() {
-                    // the completed checklist, BEFORE the re-key consumes the
-                    // pending entry: the live per-approval frames stop at the
-                    // seal (`push_recover_progress` reports only while the
-                    // vote is open), so the block itself reports completion
-                    if let Some(report) = self.recover_complete_report(block) {
-                        self.send_recover_progress_frame(report);
-                    }
                     let member = member.clone();
-                    self.coordinator_rekey(&member, block.height);
+                    self.seal_pending_restore(&member, block.height);
                 }
             }
             ChainChange::Membership {

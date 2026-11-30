@@ -756,6 +756,7 @@ impl State {
                 .map(|(m, o)| (m.clone(), o.count, o.anchors.iter().cloned().collect(), o.tainted))
                 .collect(),
             merge_steps: self.recovery.merge_steps.values().flatten().filter(|(_, d)| *d).map(|(s, _)| s.clone()).collect(),
+            sealed_runs: self.dump_sealed_runs(),
         }
     }
 
@@ -913,6 +914,8 @@ impl State {
             self.taint_unowned_flag(&m);
         }
         self.recovery.interrupted.extend(dump.restore_interrupted.iter().cloned());
+        let roster = self.roster();
+        self.load_sealed_runs(&dump.sealed_runs, &roster);
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
         }
@@ -1179,6 +1182,13 @@ impl State {
         self.recovery.merge_steps.clear();
         self.recovery.interrupted.clear();
         self.recovery.swept.clear();
+        self.recovery.relinkable.clear();
+        self.recovery.held_rekeys.clear();
+        self.recovery.sealed_reports.clear();
+        self.recovery.printed.clear();
+        self.recovery.rekey_waits.clear();
+        self.recovery.spoke_since_proof.clear();
+        self.recovery.run_started.clear();
         self.recovery.withdrawn.clear();
         self.recovery.links.clear();
         self.recovery.attempts = crate::chain::AttemptBook::default();

@@ -3973,6 +3973,40 @@ pub struct EngineStateDump {
     /// (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merge_steps: Vec<DumpedMergeStep>,
+    /// C.2/C.7: restores this coordinator sealed whose re-key still waits
+    /// (a kept request) or whose device has not spoken at the re-key's
+    /// epoch (a newer run on the link takes it over). One per seat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed_runs: Vec<DumpedSealedRun>,
+}
+
+/// One sealed restore a coordinator still finishes
+/// ([`EngineStateDump::sealed_runs`]). A sealed entry is never proposed
+/// again: it only re-keys for the block that already sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DumpedSealedRun {
+    /// The restored seat.
+    pub member: MemberId,
+    /// The link ticket's fingerprint, never the ticket.
+    pub ticket_print: String,
+    /// The sealed block's change.
+    pub card: ChainChange,
+    /// The sealed block's height.
+    pub height: u64,
+    /// The kept request's KeyPackage (hex); empty once re-keyed or withdrawn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_package: String,
+    /// The run it was sealed or re-keyed for.
+    pub attempt: String,
+    /// That run's start stamp (0 = unknown).
+    #[serde(default)]
+    pub started: u64,
+    /// The epoch the re-key left; absent = no re-key ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+    /// The re-key's Welcome, owed again when its run asks again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub welcome: Option<PendingRekeyWelcome>,
 }
 
 /// What one merged re-key changed in a seat's recovery state

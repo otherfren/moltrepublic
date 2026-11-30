@@ -1613,6 +1613,22 @@ pub(crate) struct RecoveryState {
     /// F2: `(seat, attempt, anchor, re-keyed at)` of the runs this node
     /// re-keyed for, newest last (bounded); memory only.
     pub(crate) rekeyed: std::collections::VecDeque<(String, String, String, u64)>,
+    /// C.7: restores this node sealed whose device has not been heard since:
+    /// a new run on the same link takes them over. Memory only, like tickets.
+    pub(crate) relinkable: HashMap<String, chain::Relinkable>,
+    /// C.2: seats whose sealed re-key waits for a reachable group.
+    pub(crate) held_rekeys: std::collections::BTreeSet<String>,
+    /// `(attempt, started)` of verified runs, newest last (bounded).
+    pub(crate) run_started: std::collections::VecDeque<(String, u64)>,
+    /// Seats heard since their newest re-key proof here: a later blockless
+    /// re-key of theirs is no take-over (memory only; unknown = not heard).
+    pub(crate) spoke_since_proof: std::collections::BTreeSet<String>,
+    /// Why each held re-key last waited (logged once per change).
+    pub(crate) rekey_waits: HashMap<String, &'static str>,
+    /// Seats whose kept request came from disk: its ticket is a fingerprint.
+    pub(crate) printed: std::collections::BTreeSet<String>,
+    /// When a sealed report last went to a seat's waiting run.
+    pub(crate) sealed_reports: HashMap<String, tokio::time::Instant>,
     /// D2: `(ticket, link)` of the links minted this session, newest last
     /// (bounded), so a link live again shows again. Never logged.
     pub(crate) links: std::collections::VecDeque<(String, String)>,
@@ -2289,6 +2305,13 @@ impl State {
                 swept: HashMap::new(),
                 withdrawn: std::collections::VecDeque::new(),
                 rekeyed: std::collections::VecDeque::new(),
+                relinkable: HashMap::new(),
+                held_rekeys: std::collections::BTreeSet::new(),
+                sealed_reports: HashMap::new(),
+                printed: std::collections::BTreeSet::new(),
+                rekey_waits: HashMap::new(),
+                spoke_since_proof: std::collections::BTreeSet::new(),
+                run_started: std::collections::VecDeque::new(),
                 links: std::collections::VecDeque::new(),
                 attempts: chain::AttemptBook::default(),
                 quit: None,

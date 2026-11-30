@@ -51,7 +51,7 @@ Old device D (anchor A).
 | F-c | the card is withdrawn, declined, or comes back `card=unknown` | nothing to re-seal [VERIFIED sync.rs:1152-1155] | as F-a |
 | F-d | the returned card waits for approvers (merge design r1) | not a failure: it seals once m-1 approvers are online | not flagged (§2.2) |
 
-Not C.3: a dead first leaf of C.7 option C. The second restore's re-key removes whatever leaf the seat has (`restore_member` finds it by credential, mls.rs:618-624) [VERIFIED].
+Not C.3: a dead first leaf of C.7 option C. The second restore's re-key removes whatever leaf the seat has (`restore_member` finds it by credential, mls.rs:618-624) [VERIFIED; built in v0.1.6 and pinned by `a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf`].
 
 ## 2. Identification
 

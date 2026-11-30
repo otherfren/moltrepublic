@@ -543,6 +543,7 @@ impl State {
         self.evidence_tick(now);
         self.refresh_sync_feedback(now);
         self.release_owed_welcomes();
+        self.resume_sealed_restores();
     }
 
     /// The head moved since this seat last stated it: send the beacon's

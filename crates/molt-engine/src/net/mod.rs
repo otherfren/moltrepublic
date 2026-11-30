@@ -47,6 +47,7 @@ mod presence;
 pub(crate) use presence::{pill_state, LockOut, UnreadableEpisode};
 mod owed_welcome;
 pub(crate) mod recovery;
+mod sealed_restore;
 mod seat_report;
 mod seat_stop;
 pub(crate) use seat_report::SeatReports;
@@ -1048,8 +1049,13 @@ impl State {
     /// that cannot dial one of its own relays, or whose MLS group did not
     /// restore, must stay honestly silent rather than half-run.
     pub(crate) fn build_group_net(&mut self, mls_blob: &[u8]) -> Option<crate::GroupNet> {
-        let mls = molt_net::MlsMember::restore(mls_blob).ok()?;
-        self.build_group_net_shared(std::sync::Arc::new(std::sync::Mutex::new(mls)))
+        let mls = std::sync::Arc::new(std::sync::Mutex::new(molt_net::MlsMember::restore(mls_blob).ok()?));
+        let net = self.build_group_net_shared(mls.clone());
+        // no dialable relay yet: parked, so a later consent starts it
+        if net.is_none() && !self.delivery.evicted {
+            self.group_mls_parked = Some(mls);
+        }
+        net
     }
 
     /// [`Self::build_group_net`] over an **already-live** shared group — the

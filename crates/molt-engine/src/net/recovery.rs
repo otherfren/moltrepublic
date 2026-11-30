@@ -17,7 +17,7 @@ const MESH_EXTENSION_COOLDOWN_SECS: u64 = 60;
 const WANT_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// A repeated request re-sends the whole anchor at most this often: relays
 /// replay stored request wraps in bursts on every resubscribe.
-const REASK_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const REASK_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Open anchor-first attempts kept per workspace; the one whose rejoiner
 /// was heard least recently goes first. Each holds a copy of the anchor,
 /// and one per seat coming back at once is plenty.
@@ -122,6 +122,34 @@ impl State {
             );
             return Ok(Reply::Ack);
         }
+        // C.7: a newer run on the link of a sealed restore nobody joined
+        if anchor_first && self.transport_kind == Some(molt_core::TransportKind::Nostr) {
+            if let Some(replaced) = self.relink_target(&member, &ticket, &canonical) {
+                let now = tokio::time::Instant::now();
+                let run = crate::chain::AnchorFirst {
+                    member: member.to_string(),
+                    attempt,
+                    started,
+                    identity_pk,
+                    key_package,
+                    seat_proof,
+                    new_nostr_pk: canonical,
+                    relays,
+                    consent,
+                    reply,
+                    frames: Vec::new(),
+                    resent_at: Some(now),
+                    tasks: Vec::new(),
+                    opened: now,
+                    touched: now,
+                    logged_at: Some(now),
+                    counts: std::sync::Arc::default(),
+                    relink: true,
+                };
+                self.relink_request(&ticket, run, &sender_npub, replaced, caps);
+                return Ok(Reply::Ack);
+            }
+        }
         // the device an interrupted restore left waiting asks again
         if !canonical.is_empty()
             && self.anchor_seen_in_chain(&canonical)
@@ -194,11 +222,8 @@ impl State {
         }
         // item 7: what the device runs decides at the seal whether it is
         // welcomed (the mode may be enabled while the card is open)
-        self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
-        self.recovery.rejoiner_caps.push_back((attempt.clone(), caps));
-        while self.recovery.rejoiner_caps.len() > REJOINER_CAPS_MAX {
-            self.recovery.rejoiner_caps.pop_front();
-        }
+        self.note_run_started(&attempt, started);
+        self.note_rejoiner_caps(&attempt, caps);
         // B4: the anchor first, the seal only on the rejoiner's Ready
         if anchor_first
             && self.transport_kind == Some(molt_core::TransportKind::Nostr)
@@ -257,6 +282,7 @@ impl State {
                 touched: now,
                 logged_at: Some(now),
                 counts: std::sync::Arc::default(),
+                relink: false,
             };
             // the anchor cannot travel as gift wraps: seal-first
             if let Some(a) = self.start_anchor_first(&ticket, run) {
@@ -290,6 +316,15 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// A verified run's gate capabilities, kept for its seal (bounded).
+    pub(crate) fn note_rejoiner_caps(&mut self, attempt: &str, caps: Vec<String>) {
+        self.recovery.rejoiner_caps.retain(|(a, _)| *a != attempt);
+        self.recovery.rejoiner_caps.push_back((attempt.to_string(), caps));
+        while self.recovery.rejoiner_caps.len() > REJOINER_CAPS_MAX {
+            self.recovery.rejoiner_caps.pop_front();
+        }
+    }
+
     /// Review R10: a frame of `member` stamped `ts` arrived (the stamp is
     /// the sender's, bounded by now).
     pub(crate) fn note_frame_heard(&mut self, member: &str, ts: u64) {
@@ -318,7 +353,7 @@ impl State {
     /// Whether the request's seat proof verifies against the seat's
     /// anchored identity - for any ticket, minted here or not.
     #[allow(clippy::too_many_arguments)] // one request's fields, not a bag
-    fn seat_proof_holds(
+    pub(crate) fn seat_proof_holds(
         &self,
         member: &str,
         identity_pk: &str,
@@ -347,7 +382,7 @@ impl State {
         })
     }
 
-    fn note_attempt_seen(&mut self, ticket: &str, attempt: &str) {
+    pub(crate) fn note_attempt_seen(&mut self, ticket: &str, attempt: &str) {
         let live = self.recovery.tickets.clone();
         self.recovery.attempts.note_seen(ticket, attempt, &live);
     }
@@ -502,7 +537,7 @@ impl State {
     /// B4 step 2: send the anchor to the verified rejoiner's new key and
     /// hold the request until its Ready. Returns the attempt back when the
     /// anchor cannot travel as gift wraps (that request runs seal-first).
-    fn start_anchor_first(
+    pub(crate) fn start_anchor_first(
         &mut self,
         ticket: &str,
         mut attempt: crate::chain::AnchorFirst,
@@ -571,7 +606,7 @@ impl State {
     /// Re-send anchor pieces of an attempt (`None` = all of them), at most
     /// once per `debounce`. The rejoiner was heard: it moves to the back of
     /// the eviction order.
-    fn resend_anchor(&mut self, ticket: &str, wanted: Option<&[u32]>, debounce: std::time::Duration) {
+    pub(crate) fn resend_anchor(&mut self, ticket: &str, wanted: Option<&[u32]>, debounce: std::time::Duration) {
         if self.seat_restored_elsewhere() {
             return;
         }
@@ -653,7 +688,7 @@ impl State {
     /// for a ticket it minted and has not spent (review R4); anything else
     /// is a relay's replay or a prober, dropped.
     fn answer_unheld(&mut self, member: &str, ticket: &str, attempt: &str, sender: &str) {
-        if self.answer_interrupted(member, attempt, sender) {
+        if self.answer_sealed_run(member, attempt, sender) || self.answer_interrupted(member, attempt, sender) {
             return;
         }
         if self.recovery.attempts.minted(ticket) && !self.recovery.spent_tickets.contains(ticket) {
@@ -716,6 +751,10 @@ impl State {
         };
         let member = member.to_string();
         tracing::info!(%member, "recover_ready=received");
+        if a.relink {
+            self.relink_ready(ticket, a, &sender);
+            return Ok(Reply::Ack);
+        }
         if !self.recovery.tickets.get(ticket).is_some_and(|m| *m == member) {
             let run = a.attempt.clone();
             a.abort();
@@ -780,7 +819,7 @@ impl State {
     /// `link outdated` to one run: a coordinator that restarted lost its
     /// attempt, or the link's ticket is spent. Callers have authenticated
     /// the run (a seat proof, or a ticket this node minted).
-    fn answer_link_outdated(&mut self, member: &str, attempt: &str, sender: &str) {
+    pub(crate) fn answer_link_outdated(&mut self, member: &str, attempt: &str, sender: &str) {
         if self.recovery.attempts.is_spent(attempt) {
             tracing::debug!(%member, "recover_request=replayed");
             return;
@@ -887,6 +926,9 @@ impl State {
                 tracing::info!(%member, stage = "anchor", "recover_withdrawn");
                 return Ok(Reply::Ack);
             }
+            if self.withdraw_sealed_restore(member, attempt, &canonical) {
+                return Ok(Reply::Ack);
+            }
             if self.withdraw_restore(member, attempt, &canonical) {
                 tracing::info!(%member, stage = "card", "recover_withdrawn");
                 return Ok(Reply::Ack);
@@ -930,6 +972,13 @@ impl State {
         self.recovery.rekey_provisional.remove(member);
         self.taint_unowned_flag(member);
         let anchor = anchor.unwrap_or_default();
+        // C.7: another restore of the seat ends what a run could take over
+        if self.recovery.relinkable.get(member).is_some_and(|r| match &r.card {
+            molt_core::ChainChange::Membership { nostr_pk, .. } => nostr_pk.as_deref().unwrap_or_default() != anchor,
+            _ => true,
+        }) {
+            self.recovery.relinkable.remove(member);
+        }
         // C.10: a returned restore re-sealing; its re-key merged already,
         // and no stale token of the seat may pass to a later restore
         if self.rekeyed_for(member, &anchor) {
@@ -1026,6 +1075,7 @@ impl State {
         if self.rekeyed_for(member, &anchor) {
             return;
         }
+        self.recovery.spoke_since_proof.remove(member);
         self.recovery.rekeyed_anchors.push_back((member.to_string(), anchor));
         while self.recovery.rekeyed_anchors.len() > REKEYED_ANCHORS_KEPT {
             self.recovery.rekeyed_anchors.pop_front();
@@ -1082,7 +1132,13 @@ impl State {
             // the own re-key of the block a hedged token matched
             step.provisional_cleared = true;
         } else if !cleared && open.is_empty() {
-            step.minted_ahead = self.recovery.rekey_ahead.insert(member.to_string());
+            // C.7: a take-over re-keys a restore proven here whose device
+            // never spoke since; it belongs to no later block
+            let takeover = self.rekeyed_for(member, &self.working_nostr_pk(member))
+                && !self.recovery.spoke_since_proof.contains(member);
+            if !takeover {
+                step.minted_ahead = self.recovery.rekey_ahead.insert(member.to_string());
+            }
         } else {
             for a in open {
                 if self.recovery.rekey_ahead_for.insert((member.to_string(), a.clone()), cleared).is_none() {
@@ -1100,21 +1156,6 @@ impl State {
             self.session.notice = String::new();
             self.emit_session(SessionScope::Full);
         }
-    }
-
-    /// This coordinator's re-key for a sealed restore could not run: the
-    /// device waits for a Welcome that never comes. Told to the operator,
-    /// and the device is answered `link outdated` when it asks again.
-    pub(crate) fn restore_interrupted(&mut self, member: &str, p: &crate::chain::PendingRecovery) {
-        let anchor = match &p.card {
-            molt_core::ChainChange::Membership { nostr_pk: Some(a), .. } => a.clone(),
-            _ => String::new(),
-        };
-        tracing::warn!(%member, "recover_interrupted");
-        self.recovery.interrupted.insert(member.to_string(), anchor);
-        self.session.notice = format!("{RECOVER_INTERRUPTED}{member}");
-        self.snapshot_to_disk();
-        self.emit_session(SessionScope::Full);
     }
 
     /// A frame from the device an interrupted restore left waiting:
@@ -1191,9 +1232,9 @@ impl State {
     /// The send tail shared by [`Self::push_recover_progress`] (live vote
     /// updates) and the sealed block's completion report
     /// (`after_block_applied`).
-    pub(crate) fn send_recover_progress_frame(&mut self, report: crate::chain::RecoverProgressReport) {
+    pub(crate) fn send_recover_progress_frame(&mut self, report: crate::chain::RecoverProgressReport) -> bool {
         let Some(to) = report.to.clone().filter(|t| !t.is_empty()) else {
-            return;
+            return false;
         };
         let msg = molt_net::invite::RitualMsg::RecoverProgress {
             member: report.member,
@@ -1204,7 +1245,7 @@ impl State {
             attempt: report.attempt,
             sealed: report.sealed,
         };
-        self.send_recover_frame(to, msg);
+        self.send_recover_frame(to, msg)
     }
 
     /// Gift-wrap one recovery-side ritual frame to `to` over the group's

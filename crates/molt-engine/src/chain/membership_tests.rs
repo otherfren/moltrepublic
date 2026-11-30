@@ -1132,6 +1132,9 @@ fn a_restored_commit_triggers_the_coordinators_rekey() {
             reply: String::new(),
             card: change.clone(),
             ticket: String::new(),
+            sealed: None,
+            held_since: None,
+            started: 0,
         },
     );
     let block = b.seal(1, change, &["petra", "walter"]);
@@ -1287,6 +1290,9 @@ fn a_restored_commit_without_a_pending_recovery_is_inert() {
                 relays: Vec::new(),
                 consent: None,
             },
+            sealed: None,
+            held_since: None,
+            started: 0,
         },
     );
     let seq_before = node.next_seq;
@@ -2651,7 +2657,15 @@ fn a_restore_under_the_mode_does_not_welcome_a_device_without_it() {
         coord.lock_force(true);
         coord.recovery.pending.insert(
             "dora".to_string(),
-            PendingRecovery { key_package: "beef".to_string(), reply: String::new(), card: change.clone(), ticket: "t".to_string() },
+            PendingRecovery {
+                key_package: "beef".to_string(),
+                reply: String::new(),
+                card: change.clone(),
+                ticket: "t".to_string(),
+                sealed: None,
+                held_since: None,
+                started: 0,
+            },
         );
         let caps = if capable { vec![molt_core::chain::CHAIN_LOCK_CAP.to_string()] } else { Vec::new() };
         coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps));
@@ -2758,7 +2772,15 @@ fn a_restore_does_not_welcome_a_device_behind_the_chain() {
         coord.active.as_mut().expect("active").prefs.seat_caps.insert("dora".to_string(), before);
         coord.recovery.pending.insert(
             "dora".to_string(),
-            PendingRecovery { key_package: "beef".to_string(), reply: String::new(), card: change.clone(), ticket: "t".to_string() },
+            PendingRecovery {
+                key_package: "beef".to_string(),
+                reply: String::new(),
+                card: change.clone(),
+                ticket: "t".to_string(),
+                sealed: None,
+                held_since: None,
+                started: 0,
+            },
         );
         let caps: Vec<String> = caps.iter().map(|c| c.to_string()).collect();
         coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps.clone()));
@@ -2929,6 +2951,9 @@ fn nostr_coordinator_with_dora_pending(anchor: &str) -> (Builder, crate::State, 
             reply: String::new(),
             card: card.clone(),
             ticket: "t".to_string(),
+            sealed: None,
+            held_since: None,
+            started: 0,
         },
     );
     (b, coord, card)
@@ -2997,7 +3022,9 @@ fn a_bystander_flags_a_restore_until_its_rekey_merges() {
     walter.rekey_reset("dora");
     assert!(!unfinished(&walter, "dora"));
 
-    // the re-key merged before its block arrived
+    // the restored device spoke; a later re-key merged before its block
+    // arrived (one of a device that never spoke is a take-over, C.7)
+    walter.note_relinkable_spoke("dora");
     walter.rekey_reset("dora");
     let second = b.commit(card(&b, &"bb".repeat(32)), &["petra", "walter"]);
     assert!(walter.append_committed_block(second.clone()));
@@ -3384,6 +3411,316 @@ fn a_reopened_coordinator_resends_once_level() {
     assert_eq!(owed_on_disk(&dir), owed, "kept");
     let d = coord.recovery.rekey_deliveries.first().expect("re-sent once level");
     assert_eq!(d.link_relays, owed[0].link_relays, "with the card's relays");
+}
+
+fn tree_roster(b: &Builder) -> std::collections::BTreeMap<String, Vec<u8>> {
+    ["petra", "walter", "dora"].iter().map(|m| (m.to_string(), hex::decode(b.pk(m)).expect("pk"))).collect()
+}
+
+/// The re-keying coordinator with dora's card really sealed at height 1;
+/// `reachable` decides whether its group is reachable at the seal.
+fn sealed_coordinator(
+    b: &mut Builder,
+    reachable: bool,
+) -> (crate::State, molt_net::MlsMember, std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>, tempfile::TempDir, std::path::PathBuf, ChainChange) {
+    let (mut coord, walter, mls, tmp, dir) = rekeying_coordinator(b);
+    let card = coord.recovery.pending.get("dora").expect("the request").card.clone();
+    coord.clearnet_session = reachable;
+    let block = b.commit(card.clone(), &["petra", "walter"]);
+    coord.receive_block(block);
+    assert_eq!(coord.chain.head.as_ref().map(|h| h.height), Some(1), "the restore sealed");
+    (coord, walter, mls, tmp, dir, card)
+}
+
+/// A take-over run on dora's link with a fresh KeyPackage, as its Ready
+/// hands it to the coordinator.
+fn take_over_run(b: &Builder, card: &ChainChange, kp: &str) -> crate::chain::AnchorFirst {
+    let ChainChange::Membership { nostr_pk: Some(npk), .. } = card else { panic!("a card with an anchor") };
+    let now = tokio::time::Instant::now();
+    crate::chain::AnchorFirst {
+        member: "dora".to_string(),
+        attempt: molt_net::invite::recover_attempt_id(kp),
+        started: 0,
+        identity_pk: b.pk("dora"),
+        key_package: kp.to_string(),
+        seat_proof: String::new(),
+        new_nostr_pk: npk.clone(),
+        relays: Vec::new(),
+        consent: String::new(),
+        reply: String::new(),
+        frames: Vec::new(),
+        resent_at: None,
+        tasks: Vec::new(),
+        opened: now,
+        touched: now,
+        logged_at: None,
+        counts: std::sync::Arc::default(),
+        relink: true,
+    }
+}
+
+/// **C.7 C needs no C.3:** the restore re-keyed at the seal for a run that
+/// died; the same link's next run takes it over and the second re-key
+/// removes that dead leaf (`restore_member` finds the seat's leaf by
+/// credential). One leaf per seat, the survivor merges both and reads the
+/// new device; the take-over mints no re-key-ahead token.
+#[test]
+fn a_second_rekey_of_one_sealed_restore_replaces_the_dead_leaf() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, mut walter, mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let first = coord.recovery.rekey_welcomes[0].commit.clone();
+    let before = mls.lock().expect("mls").epoch();
+    assert!(matches!(walter.decrypt(&first), Ok(molt_net::mls::MlsIncoming::Commit { .. })));
+    assert!(coord.recovery.relinkable.contains_key("dora"), "open to a newer run");
+
+    let mut fresh = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora");
+    let kp = hex::encode(fresh.key_package().expect("kp"));
+    let ticket = "11".repeat(16);
+    coord.relink_ready(&ticket, take_over_run(&b, &card, &kp), "");
+    assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "re-keyed again");
+    assert_eq!(coord.recovery.rekey_welcomes.len(), 1, "the dead run's owed Welcome is replaced");
+    assert!(!coord.recovery.rekey_ahead.contains("dora"), "a take-over mints no token");
+    let second = coord.recovery.rekey_welcomes[0].clone();
+    assert!(matches!(walter.decrypt(&second.commit), Ok(molt_net::mls::MlsIncoming::Commit { .. })));
+    fresh.join_from_welcome(&second.welcome).expect("the new device joins");
+    let roster = tree_roster(&b);
+    mls.lock().expect("mls").check_tree(&roster).expect("one leaf per seat at the coordinator");
+    walter.check_tree(&roster).expect("one leaf per seat at the survivor");
+    let wire = fresh.encrypt(b"back").expect("encrypt");
+    match walter.decrypt(&wire).expect("the survivor reads the new device") {
+        molt_net::mls::MlsIncoming::Application { from, plaintext } => {
+            assert_eq!((from.as_str(), plaintext.as_slice()), ("dora", b"back".as_slice()));
+        }
+        other => panic!("expected the message: {other:?}"),
+    }
+}
+
+/// **C.2:** a restore sealed while the group is unreachable keeps its
+/// request and KeyPackage, re-keys nothing, and re-keys by itself once the
+/// group is reachable again, with a notice.
+#[test]
+fn a_restore_sealed_while_unreachable_rekeys_once_reachable() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let before = 1;
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    assert_eq!(mls.lock().expect("mls").epoch(), before, "nothing re-keyed");
+    let p = coord.recovery.pending.get("dora").expect("the request is kept");
+    assert_eq!(p.sealed, Some(1));
+    assert_eq!(coord.session.notice, "recover-interrupted:dora");
+    coord.resume_sealed_restores();
+    coord.chain_heal_tick();
+    assert!(coord.recovery.pending.contains_key("dora"), "still kept");
+    coord.clearnet_session = true;
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), before + 1, "re-keyed by itself");
+    assert!(!coord.recovery.pending.contains_key("dora"));
+    assert_eq!(coord.session.notice, "recover-resumed:dora");
+    assert!(coord.recovery.interrupted.is_empty());
+}
+
+/// **C.2 across a restart:** the kept request rides the engine snapshot
+/// (the ticket as its fingerprint only) and, reopened, re-keys once the
+/// chain is level with a peer heard since the reopen.
+#[test]
+fn a_kept_request_survives_a_restart_and_resumes_once_level() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, card) = sealed_coordinator(&mut b, false);
+    let runs = coord.dump().sealed_runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].card, card);
+    assert_ne!(runs[0].ticket_print, "11".repeat(16), "never the ticket");
+    assert!(!runs[0].key_package.is_empty());
+    coord.recovery.pending.clear();
+    coord.recovery.held_rekeys.clear();
+    coord.session.notice.clear();
+    coord.load_sealed_runs(&runs, &coord.roster());
+    assert_eq!(coord.session.notice, "recover-interrupted:dora", "the reloaded wait shows");
+    coord.clearnet_session = true;
+    // 2-of-3, the other survivor offline: it waits, visibly
+    coord.chain.peer_on_branch.clear();
+    for _ in 0..3 {
+        coord.resume_sealed_restores();
+    }
+    assert_eq!(mls.lock().expect("mls").epoch(), 1, "not before a peer reported since the reopen");
+    assert_eq!(coord.recovery.rekey_waits.get("dora"), Some(&"not_level"));
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 2, "resumed");
+    let runs = coord.dump().sealed_runs;
+    assert!(runs.len() == 1 && runs[0].key_package.is_empty() && runs[0].epoch == Some(1), "now open to a newer run: {runs:?}");
+    // the same link's newer run still matches after the restart
+    assert!(coord.relink_target("dora", &"11".repeat(16), &coord.working_nostr_pk("dora")).is_some());
+}
+
+/// **Review 2:** killed between the re-key's own write (the owed Welcome
+/// on disk) and the snapshot that drops the kept request: the reopen does
+/// not re-key the same KeyPackage again (that would remove the leaf its
+/// device joins with the re-sent Welcome); the kept request becomes the
+/// take-over marker.
+#[test]
+fn a_kept_request_whose_rekey_already_ran_is_not_rekeyed_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    let kept = coord.dump().sealed_runs;
+    coord.clearnet_session = true;
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 2, "re-keyed");
+    let owed = coord.recovery.rekey_welcomes.clone();
+    assert_eq!(owed.len(), 1);
+    // the two stores as the kill left them: the old snapshot, the new owed list
+    coord.recovery.pending.clear();
+    coord.recovery.relinkable.clear();
+    coord.recovery.rekey_welcomes.clear();
+    coord.load_sealed_runs(&kept, &coord.roster());
+    coord.load_owed_welcomes(owed);
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 2, "no second re-key");
+    assert!(!coord.recovery.pending.contains_key("dora"));
+    assert!(coord.recovery.relinkable.get("dora").is_some_and(|r| r.epoch == Some(1)), "the take-over marker");
+}
+
+/// **C.2:** the kept request ends only when its run withdraws (the
+/// restore stays open to a newer run on the link) or a new link's restore
+/// of the seat replaces it.
+#[test]
+fn a_kept_request_ends_only_on_withdraw_or_a_superseding_link() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, card) = sealed_coordinator(&mut b, false);
+    let ChainChange::Membership { nostr_pk: Some(anchor), .. } = &card else { panic!("a card with an anchor") };
+    let attempt = molt_net::invite::recover_attempt_id(&coord.recovery.pending.get("dora").expect("kept").key_package);
+    coord.cmd_net_recover_peer_failed("dora", "cancelled", "0.1.6", "other-run", anchor).expect("ack");
+    assert!(coord.recovery.pending.contains_key("dora"), "another run's withdrawal ends nothing");
+    coord.cmd_net_recover_peer_failed("dora", "cancelled", "0.1.6", &attempt, anchor).expect("ack");
+    assert!(!coord.recovery.pending.contains_key("dora"), "withdrawn");
+    assert!(coord.recovery.relinkable.get("dora").is_some_and(|r| r.epoch.is_none()), "open to a newer run");
+    coord.clearnet_session = true;
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 1, "no re-key for a withdrawn run");
+
+    // a superseding link: a new run's card for the seat on another anchor
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    assert!(!coord.readmission_in_flight("dora"), "a kept request yields to a new link");
+    let ticket = "22".repeat(16);
+    mint_link_for_dora(&mut coord, &b, &ticket);
+    let npk = "de".repeat(32);
+    let kp_hex = kp_hex_for(&b, "dora");
+    let proof = crate::make_seat_proof(b.key("dora"), &ticket, &kp_hex, &b.republic_id, &npk, &[]);
+    let consent = consent_v2_for(&b, "dora", &npk, &[], 1, &coord.working_nostr_pk("dora"));
+    coord
+        .verify_and_propose_restore("dora", &b.pk("dora"), &kp_hex, &ticket, &proof, &npk, &[], &consent, "")
+        .expect("the new link's run is proposed");
+    let p = coord.recovery.pending.get("dora").expect("the new request");
+    assert_eq!(p.sealed, None, "the kept request was replaced");
+    assert_eq!(p.key_package, kp_hex);
+}
+
+/// **Review 5:** a kept re-key re-checks its block. A newer restore of the
+/// seat sealed elsewhere during the hold: no stale commit, nothing booked.
+#[test]
+fn a_held_rekey_whose_seat_was_restored_again_meanwhile_is_dropped() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    b.commit_restored("dora", &"ee".repeat(32), &["petra", "walter"]);
+    let later = b.blocks.last().cloned().expect("the newer restore");
+    coord.receive_block_from("walter", later);
+    coord.clearnet_session = true;
+    walter_reports(&mut coord, 0);
+    coord.resume_sealed_restores();
+    assert_eq!(mls.lock().expect("mls").epoch(), 1, "no stale commit");
+    assert!(!coord.recovery.pending.contains_key("dora") && !coord.recovery.relinkable.contains_key("dora"));
+    assert!(coord.recovery.rekeyed.is_empty(), "no re-keyed run recorded");
+}
+
+/// Resume a held re-key with everything else level; `true` = it was
+/// dropped without a re-key, a Welcome or a record.
+fn resumed_without_a_rekey(coord: &mut crate::State, mls: &std::sync::Arc<std::sync::Mutex<molt_net::MlsMember>>) -> bool {
+    coord.clearnet_session = true;
+    walter_reports(coord, 0);
+    coord.resume_sealed_restores();
+    mls.lock().expect("mls").epoch() == 1
+        && coord.recovery.rekey_welcomes.is_empty()
+        && !coord.recovery.pending.contains_key("dora")
+        && coord.recovery.rekeyed.is_empty()
+}
+
+/// **Review 5, guard 1:** the block at the held height no longer carries
+/// the card (a fork took the height): no re-key, even though the seat's
+/// working anchor still reads as the card's.
+#[test]
+fn a_held_rekey_whose_block_was_displaced_is_dropped() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    let other = b.seal(1, ChainChange::Membership {
+        op: MembershipOp::Restored,
+        member: "walter".to_string(),
+        identity_pk: b.pk("walter"),
+        nostr_pk: Some("ab".repeat(32)),
+        relays: Vec::new(),
+        consent: None,
+    }, &["petra", "walter"]);
+    coord.chain.blocks.retain(|x| x.height != 1);
+    coord.chain.blocks.push(other);
+    assert!(resumed_without_a_rekey(&mut coord, &mls));
+}
+
+/// **Review 5, guard 2:** the seat's working anchor is no longer the
+/// card's (back on its earlier one): no leaf for an unanchored key, no
+/// Welcome to the reverted anchor, even though the block still stands.
+#[test]
+fn a_held_rekey_whose_seat_anchor_moved_is_dropped() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, mls, _tmp, _dir, _) = sealed_coordinator(&mut b, false);
+    let earlier = coord.anchor_before("dora", 1);
+    coord.chain.anchors.insert("dora".to_string(), earlier);
+    assert!(resumed_without_a_rekey(&mut coord, &mls));
+}
+
+/// **Review 4:** a take-over re-key carries no block; survivors must not
+/// count it toward the seat's next restore. Survivor view: restore A1,
+/// its re-key, a take-over re-key, then a restore to A2 whose coordinator
+/// never re-keys: the seat shows `restore_unfinished`; its re-key then
+/// proves A2 (C.10).
+#[test]
+fn a_take_over_rekey_does_not_shift_the_seats_next_restore() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    let (a1, a2) = ("a1".repeat(32), "a2".repeat(32));
+    walter.chain.anchors.insert("dora".to_string(), a1.clone());
+    walter.note_restored_block("dora", Some(a1.clone()));
+    walter.note_rekey_merged("dora");
+    assert!(walter.rekeyed_for("dora", &a1));
+    // the take-over's re-key: nothing owed, no card open
+    walter.note_rekey_merged("dora");
+    assert!(!walter.recovery.rekey_ahead.contains("dora"), "no token");
+    walter.chain.anchors.insert("dora".to_string(), a2.clone());
+    walter.note_restored_block("dora", Some(a2.clone()));
+    assert!(walter.recovery.unfinished.contains("dora"), "the new restore shows unfinished");
+    walter.note_rekey_merged("dora");
+    assert!(!walter.recovery.unfinished.contains("dora"));
+    assert!(walter.rekeyed_for("dora", &a2), "C.10's proof for the new anchor");
 }
 
 /// **Review 1:** a later restore of the seat folded into a checkpoint is

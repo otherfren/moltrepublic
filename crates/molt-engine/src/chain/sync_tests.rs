@@ -1384,6 +1384,9 @@ fn a_superseded_restore_gets_no_re_push() {
                 consent: None,
             },
             ticket: String::new(),
+            sealed: None,
+            held_since: None,
+            started: 0,
         },
     );
     walter.presence.clock_override = Some(1_000);

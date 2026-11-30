@@ -22,25 +22,38 @@ Also open there: C.10's status flag for a returned restore card that then
 fails. About 35 h core, +10 for "keep this device", +4 for the one-leaf
 hardening. After: the owner's OD1-OD6.
 
-**C.7 (gaps 7, 21): a restore nobody can use.** The rejoiner dies after its
-request or after the anchor; the restore still seals and the group is
-re-keyed to the dead device; the same link is refused. Decided (Q10): A +
-C. A: seal and re-key only after the rejoiner's fresh signed "still here"
-over the attempt, after the anchor. C: the link stays valid until the
-device acknowledges its Welcome; a new run on the same link supersedes the
-dead attempt and re-keys again; the coordinator names the superseded
-attempt (gap 7 folds in; nothing persisted on the device). Tests: kill
-after the request: no seal, no re-key, the restarted device joins on the
-same link; kill after the Welcome: unchanged. 10 h. Depends on C.3's
-eviction for C's dead leaf.
+**C.7 and C.2 residuals** (built in v0.1.6, spec
+`docs_archive/ritual/recovery_ritual.md` "Sealed, not yet re-keyed"):
 
-**C.2 (gap 2): re-key when the group is reachable again.** A restore sealed
-while the coordinator cannot reach the group (consent off, no relay)
-consumes the request and KeyPackage. Keep `pending` with its KeyPackage,
-sealed; run `coordinator_rekey` once the group is reachable. Decided (Q3):
-by itself, with a notice. Tests: consent off at the seal, then on: the
-device joins; the request expires only on withdraw or a superseding link.
-10 h.
+- Q10's option A (re-key only after a fresh "still here") is not built:
+  it kept the old leaf in the group, unbounded. A device that dies after
+  its Ready is re-keyed at the seal; the same link heals it (C).
+- While a held re-key waits for a reachable group (C.2), the old leaf
+  stays in the group; every seat shows `restore_unfinished`.
+- The take-over ends on the device's first frame past the re-key's
+  epoch. Until then a holder of the phrase and the link can take the
+  seat over from a device that joined but has not spoken yet (it holds
+  the phrase anyway).
+- A take-over re-key carries no mark a survivor can read (the commit
+  ships raw on 445, the event's other fields never leave the node), so
+  survivors tell it apart by a guess: no token when the seat's working
+  anchor is proven here and the seat was not heard since. Two cells
+  HIDE a strand: (i) the survivor merged the first re-key ahead of its
+  block (gap 23 path, no proof), or (ii) it heard the slow first device
+  while a relay withheld that device's frames from the coordinator, so
+  the coordinator allowed the take-over. In both a take-over mints a
+  `rekey_ahead` token; the seat's next restore block consumes it, sets no
+  `restore_unfinished`, and if that restore's re-key never merges, the
+  survivor shows nothing. The other way round: a later restore whose
+  re-key beats its block, at a survivor that never saw its card while
+  the previous device never spoke there (or before a restart: "heard
+  since" is memory only), shows `restore_unfinished` until the seat's
+  next re-key. Exact attribution needs the mark inside the commit (MLS
+  authenticated data) or a new frame: a wire decision.
+- A relay can stretch the take-over window by withholding the device's
+  frames from the coordinator; it cannot fake its end.
+- A v0.1.6 rejoiner against a v0.1.5 coordinator: unchanged (the same
+  link refused after a dead run; its repeated request dropped there).
 
 **Gap 17: two seats restoring at once.** Keystone
 `crates/molt-engine/tests/two_restores.rs` (3-of-5, two seats lost): one
