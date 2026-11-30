@@ -1,6 +1,6 @@
 # Delivery hardening after the 2026-11-29 field analysis
 
-**Status: PLAN, not built; open: (e), (g), (h), (i) and the residuals of (f).**
+**Status: PLAN, not built; open: (e), (g), (i) and the residuals of (f).**
 Spec of the shipped behaviour: `docs_archive/transport/delivery_guarantee.md`.
 
 ## Observation (counts and shapes only)
@@ -23,15 +23,7 @@ The large proposals point at the size cliff of (f) as a second cause.
 
 (d) fresh frames first is built (`delivery_guarantee.md` §18).
 
-**(h) The stall ladder resets on every floor move.** `observe_floor`
-returns the ladder to its first step (10 s) whenever the floor rises, so a
-returning seat that acks part of each round draws a round every ~10 s and
-spends the 12 rounds of the hour (`RESEND_ROUNDS_PER_HOUR`, shared with the
-file series) in about two minutes, each re-offering the whole remaining
-tail. The budget bounds re-publish volume (tail x 13 per hour per relay);
-raising it would raise that bound. Reset the ladder only when the floor
-passes the round's end, or land (e) so a round re-offers only what is
-missing. Small.
+(h) the stall ladder is built (`delivery_guarantee.md` §19).
 
 **(i) A chain link lifts `high` over a hole.** A receiver accepts an
 envelope above `frontier + 1024` when its `prev_seq` is accepted

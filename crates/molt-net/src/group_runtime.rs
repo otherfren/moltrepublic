@@ -1522,6 +1522,8 @@ struct StallClock {
     holding: bool,
     /// The seats the loud warning currently names.
     blamed: Vec<MemberId>,
+    /// Where the last granted round's walk ends.
+    round_end: Option<u64>,
     /// Per heard owed seat: its floor at the last round and how many
     /// rounds in a row it stood there.
     stood: std::collections::BTreeMap<MemberId, (u64, u32)>,
@@ -1563,6 +1565,7 @@ impl StallClock {
             spent_told: Vec::new(),
             holding: false,
             blamed: Vec::new(),
+            round_end: None,
             stood: std::collections::BTreeMap::new(),
         }
     }
@@ -1571,16 +1574,31 @@ impl StallClock {
     /// Options, which is what is wanted: the first real floor de-escalates
     /// from "nothing proven", and a floor that REGRESSES (a peer whose
     /// window persistence lost a beat) does not — the guarantee only ever
-    /// counts forward progress as progress. Returns `true` when a reported
-    /// stall must now be cleared on the surface.
-    fn observe_floor(&mut self, floor: Option<u64>) -> bool {
+    /// counts forward progress as progress. A floor short of the last
+    /// round's end is that round still being acknowledged: the ladder
+    /// keeps its step and restarts its wait from `now`; only a floor past
+    /// the end resets it. Returns `true` when a reported stall must now be
+    /// cleared on the surface.
+    fn observe_floor(&mut self, floor: Option<u64>, now: tokio::time::Instant) -> bool {
         if floor <= self.last_floor {
             return false;
         }
         self.last_floor = floor;
-        self.backoff.reset();
+        if self.round_end.is_some_and(|end| floor < Some(end)) {
+            if self.since.is_some() {
+                self.since = Some(now);
+            }
+        } else {
+            self.round_end = None;
+            self.backoff.reset();
+        }
         self.rounds_without_progress = 0;
         std::mem::take(&mut self.reported)
+    }
+
+    /// A granted round re-offers up to `end`.
+    fn walked_to(&mut self, end: u64) {
+        self.round_end = Some(end);
     }
 
     fn disarm(&mut self) {
@@ -2239,7 +2257,7 @@ where
         let state = store.load().await;
         let floor = group_floor(&state, cfg);
         let cursor = state.group.unwrap_or_default().log_seq;
-        if stall.observe_floor(floor) {
+        if stall.observe_floor(floor, tokio::time::Instant::now()) {
             // the republic confirmed progress — clear the report on the
             // members it was raised against (naming this node would have
             // the surface blame the operator's own seat for a peer that
@@ -2370,9 +2388,11 @@ where
         let mut round = StallRound::NoFloor;
         let mut owed = Vec::new();
         let now_wall = wall_secs();
+        let mut walk_end = 0;
         store
             .update(|state| {
                 owed = owed_now(state, cfg, &envs);
+                walk_end = state.group.map_or(0, |g| g.log_seq.max(g.offered));
                 round = plan_round(state, cfg, &envs, &reach_now, open, now_wall);
                 matches!(round, StallRound::Granted { .. })
             })
@@ -2418,6 +2438,7 @@ where
                     tracing::info!(me = %cfg.member, was = q.reason(), floor, "outbox=resumed");
                 }
                 stall.granted = stall.granted.saturating_add(1);
+                stall.walked_to(walk_end);
                 round_from = None;
                 if heal {
                     tracing::info!(
@@ -5541,11 +5562,11 @@ mod tests {
     #[test]
     fn the_stall_clock_counts_forward_progress_only_and_reports_once() {
         let mut clock = StallClock::new();
-        clock.observe_floor(None);
+        clock.observe_floor(None, tokio::time::Instant::now());
         assert_eq!(clock.last_floor, None, "nothing proven yet");
-        clock.observe_floor(Some(3));
+        clock.observe_floor(Some(3), tokio::time::Instant::now());
         assert_eq!(clock.last_floor, Some(3), "the first real floor is progress");
-        clock.observe_floor(Some(2));
+        clock.observe_floor(Some(2), tokio::time::Instant::now());
         assert_eq!(clock.last_floor, Some(3), "a regressing floor is not");
 
         let mut reported = 0;
@@ -5559,10 +5580,10 @@ mod tests {
         assert!(clock.armed());
         assert_eq!(clock.backoff.secs(), RESEND_MAX_BACKOFF_SECS);
 
-        assert!(clock.observe_floor(Some(4)), "progress clears the report…");
+        assert!(clock.observe_floor(Some(4), tokio::time::Instant::now()), "progress clears the report…");
         assert_eq!(clock.rounds_without_progress, 0);
         assert_eq!(clock.backoff.secs(), RESEND_AFTER_SECS, "…and de-escalates entirely");
-        assert!(!clock.observe_floor(Some(5)), "…and there is nothing left to clear");
+        assert!(!clock.observe_floor(Some(5), tokio::time::Instant::now()), "…and there is nothing left to clear");
         clock.disarm();
         assert!(!clock.armed());
     }
@@ -7384,5 +7405,105 @@ mod tests {
         __set_outbox_delay("fenja", 0);
         assert!((1..=N).all(|q| seqs[..at].contains(&q)), "{fresh} went out ahead of the walk");
         pair.shutdown().await;
+    }
+
+    /// (h) One owed peer and its stall clock over an hour of virtual
+    /// seconds at the production ladder and budget: `acks(round, at)`
+    /// answers the floor the peer has acked `at` seconds after the start
+    /// of round `round` (1-based), given the floor at that round. Returns
+    /// the second of each granted round, the spent ticks, and the second
+    /// the tail was paid off.
+    fn ladder_run(tail: u64, acks: impl Fn(u32, u64, u64) -> u64) -> (Vec<u64>, u32, Option<u64>) {
+        let base = tokio::time::Instant::now();
+        let at = |t: u64| base + Duration::from_secs(t);
+        let wall0 = 1_700_000_000;
+        let mut clock = StallClock::with(Backoff::new());
+        let mut cur = molt_core::GroupCursor::default();
+        let (mut rounds, mut spent): (Vec<u64>, u32) = (Vec::new(), 0);
+        let mut floor = 0u64;
+        let mut round_floor = 0u64;
+        clock.observe_floor(Some(0), at(0));
+        for t in 0..3_600u64 {
+            if let Some(&start) = rounds.last() {
+                let acked = acks(u32::try_from(rounds.len()).expect("few"), t - start, round_floor).min(tail);
+                if acked > floor {
+                    floor = acked;
+                    clock.observe_floor(Some(floor), at(t));
+                }
+            }
+            if floor >= tail {
+                return (rounds, spent, Some(t));
+            }
+            if at(t) >= clock.deadline(at(t)) {
+                if consume_resend_round(&mut cur, wall0 + t) {
+                    rounds.push(t);
+                    round_floor = floor;
+                    clock.walked_to(tail);
+                    let _ = clock.round_granted();
+                } else {
+                    spent += 1;
+                }
+                clock.escalate(at(t));
+            }
+        }
+        (rounds, spent, None)
+    }
+
+    /// (h) A peer that acks a quarter of what each round brings, 5 s after
+    /// it: the floor moves short of the round's end every round. Before,
+    /// every move reset the ladder to its first step: a round every
+    /// `RESEND_AFTER_SECS`, the hourly budget gone in about two minutes.
+    #[test]
+    fn a_peer_acking_a_quarter_of_each_round_does_not_spend_the_hour_in_minutes() {
+        const TAIL: u64 = 110;
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, from| {
+            if since >= 5 { from + (TAIL - from).div_ceil(4) } else { from }
+        });
+        eprintln!("quarter rounds={} at={rounds:?} spent_ticks={spent} paid={paid:?}", rounds.len());
+        assert_eq!(spent, 0, "the budget was spent: rounds at {rounds:?}");
+        assert!(rounds.len() < usize::try_from(RESEND_ROUNDS_PER_HOUR).expect("small"));
+        // each round still comes, one ladder step after the last move
+        assert!(rounds.windows(2).all(|w| w[1] - w[0] <= RESEND_MAX_BACKOFF_SECS + 5), "{rounds:?}");
+    }
+
+    /// (h) A peer that acks steadily but slowly (a rate-limited relay): a
+    /// quarter of the round every 15 s. One round for the walk.
+    #[test]
+    fn a_slow_steady_acker_costs_one_round_per_walk() {
+        const TAIL: u64 = 110;
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _| (since / 15) * TAIL.div_ceil(4));
+        eprintln!("steady rounds={} at={rounds:?} paid={paid:?}", rounds.len());
+        assert_eq!((rounds.len(), spent), (1, 0), "{rounds:?}");
+        assert!(paid.is_some());
+    }
+
+    /// (h) A peer that acks part of a round and then nothing: the next
+    /// round comes within one ladder step of the last move, never later.
+    #[test]
+    fn a_peer_that_acks_part_and_stops_still_gets_the_next_round() {
+        const TAIL: u64 = 110;
+        let (rounds, _, _) = ladder_run(TAIL, |round, since, from| if round == 1 && since >= 5 { from + 30 } else { from });
+        eprintln!("stopped rounds at={rounds:?}");
+        let [first, second, ..] = rounds[..] else { panic!("no second round: {rounds:?}") };
+        // the move came 5 s into round 1; the ladder stood at its second step
+        assert!(second <= first + 5 + 2 * RESEND_AFTER_SECS, "{rounds:?}");
+    }
+
+    /// (h) A healthy peer acks the whole round at once: the tail is paid
+    /// with one round and the ladder starts over at its first step.
+    #[test]
+    fn a_healthy_peer_pays_the_tail_with_one_round_and_resets_the_ladder() {
+        const TAIL: u64 = 110;
+        let (rounds, spent, paid) = ladder_run(TAIL, |_, since, _| if since >= 2 { TAIL } else { 0 });
+        assert_eq!((rounds.len(), spent), (1, 0));
+        assert_eq!(paid, Some(rounds[0] + 2));
+        let mut clock = StallClock::with(Backoff::new());
+        let now = tokio::time::Instant::now();
+        clock.observe_floor(Some(0), now);
+        let _ = clock.deadline(now);
+        clock.walked_to(TAIL);
+        clock.escalate(now);
+        clock.observe_floor(Some(TAIL), now);
+        assert_eq!(clock.backoff.secs(), RESEND_AFTER_SECS, "a paid round resets the ladder");
     }
 }

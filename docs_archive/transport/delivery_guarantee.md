@@ -1647,3 +1647,55 @@ a_round_does_not_re_offer_what_it_first_offered}`, the keystones
 `crates/molt-engine/tests/nostr_fresh_first.rs` and
 `nostr_fresh_first_long_walk.rs` (both orders; red without the distance
 bound).
+
+## 19. A round still being acknowledged is no stall (v0.1.6)
+
+Field 2026-11-30 (counts only): after one restart with ~110 owed frames a
+peer's hourly budget (`RESEND_ROUNDS_PER_HOUR`, 12, shared with the file
+series, plus one heal round) was spent about two minutes in, and the
+spent-budget warning repeated every 10 s with a rising floor.
+`observe_floor` returned the ladder to its first step (10 s) on every
+floor move, so a seat that acked part of each round drew the next round
+10 s later, each re-offering the whole remaining tail.
+
+**Rule.** A granted round re-offers up to its end: the cursor (the
+`offered` mark) before it rewound (`StallClock::walked_to`). A floor that
+moves but stays below that end is the round still being acknowledged:
+progress, not a stall, and no reason for a new round. It keeps the
+ladder's step, restarts the wait from the move, and resets the fruitless
+count. Only a floor at or past the end (or with no round out) returns the
+ladder to its first step, as before.
+
+- *Liveness.* With no move the clock runs as before: a truly stalled
+  peer waits exactly today's ladder (10 s doubling to 600 s). After a
+  move short of the end, the next round comes at most one step (the one
+  the ladder stands at, at most `RESEND_MAX_BACKOFF_SECS`) after the last
+  move; before, 10 s after the move.
+- *Fruitless rounds and blame.* A move resets the fruitless count as
+  before, so late acks never count toward the loud `send_failed` (8);
+  the pinning mark (3) follows each seat's own floor per round,
+  unchanged.
+- *Keepalive, fresh-first, heal round.* The end is a log position: a
+  keepalive or a fresh frame below it is part of the walk, one above it
+  is acked past the end and resets the ladder as any paid tail does. A
+  heal round is a granted round and sets its end the same way.
+
+**Measured** (pure ladder over an hour of virtual seconds, production
+ladder and budget, a 110-frame tail):
+
+| peer | before | after |
+|---|---|---|
+| acks a quarter of each round's remainder 5 s after it | 12 rounds in 120 s, budget spent, 10 spent ticks | 10 rounds in the hour, budget not spent |
+| acks a quarter of the tail every 15 s | 9 rounds, paid at 300 s | 1 round, paid at 70 s |
+| acks 30 frames 5 s into round 1, then nothing | next round 10 s after round 1 | 25 s after (step 20 s from the move) |
+| acks the round at once | 1 round | 1 round |
+
+The quarter-per-round peer needs 14 rounds in either rule; the ladder,
+not the budget, now paces them. Re-offering only what is missing is item
+(e) of `docs/03_delivery_hardening.md`.
+
+Pins: `group_runtime::tests::{a_peer_acking_a_quarter_of_each_round_does_not_spend_the_hour_in_minutes,
+a_slow_steady_acker_costs_one_round_per_walk,
+a_peer_that_acks_part_and_stops_still_gets_the_next_round,
+a_healthy_peer_pays_the_tail_with_one_round_and_resets_the_ladder,
+the_stall_clock_counts_forward_progress_only_and_reports_once}`.
