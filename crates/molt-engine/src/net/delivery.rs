@@ -2119,6 +2119,33 @@ mod tests {
         assert!(st.status().behind.is_empty());
     }
 
+    /// Review F3: a reopened seat that sends nothing but its own open
+    /// catch-up request still gets the sender's end: the request is acked
+    /// with a sheet, and the sheet carries the end.
+    #[tokio::test]
+    async fn a_reopens_catch_up_request_is_answered_with_the_end() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        st.delivery.last_own_ackable = 7;
+        at(&mut st, 0);
+        land(
+            &mut st,
+            EventEnvelope {
+                seq: 2,
+                ts: T,
+                by: "bob".to_string(),
+                body: WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() },
+                prev_seq: 1,
+            },
+        );
+        at(&mut st, ACK_DEBOUNCE_SECS);
+        st.cmd_net_delivery_tick().expect("tick");
+        let sheet = st.delivery.last_group_ack.clone().expect("a sheet went out");
+        assert_eq!(sheet.end, 7);
+        assert!(sheet.claims.get("bob").is_some_and(|w| w.is_accepted(2)));
+    }
+
     /// A seq the order bound settled before any listing named it is still
     /// owed when a page lists it: asked by name, never left behind the
     /// listing (the frontier would wait on it for good).
