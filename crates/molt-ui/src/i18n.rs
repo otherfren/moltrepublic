@@ -1580,6 +1580,8 @@ lexicon! {
     rp_st_active: "in use", "in Benutzung";
     rp_st_busy: "busy", "ausgelastet";
     rp_st_busy_hour: "in the last hour", "in der letzten Stunde";
+    rp_st_missed: "large frames refused", "große Frames abgelehnt";
+    rp_st_cap: "takes up to", "nimmt bis";
     rp_confirm: "Confirm", "Bestätigen";
     rp_revoke: "Withdraw", "Zurückziehen";
     rp_revoke_tip: "Withdraw the confirmation - the relay stays in the list but is no longer used", "Bestätigung zurückziehen - das Relay bleibt in der Liste, wird aber nicht mehr benutzt";

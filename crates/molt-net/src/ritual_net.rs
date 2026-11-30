@@ -502,6 +502,11 @@ impl GroupChannel {
         self.pool.close();
     }
 
+    /// The large frames only part of the pool took (`relay_size`).
+    pub fn size_misses(&self) -> crate::relay_size::SizeMissView {
+        self.pool.size_misses()
+    }
+
     /// The channel of the RUNNING group: every 445 frame asks the relays to
     /// drop it [`GROUP_EVENT_EXPIRY_SECS`] after its stamp. Uniform across
     /// all frames, so the tag tells a relay nothing about any one of them.

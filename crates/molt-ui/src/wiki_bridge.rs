@@ -2061,7 +2061,8 @@ pub(crate) fn wire_wiki_vote(
                         // a header - but a voter should see it before signing
                         let bad_header = matches!(
                             &reply,
-                            molt_core::Reply::Proposed { warnings, .. } if !warnings.is_empty()
+                            molt_core::Reply::Proposed { warnings, .. }
+                                if warnings.iter().any(|w| !w.starts_with("relay_cap:"))
                         );
                         let s = ui.global::<Strings>();
                         if bad_header {

@@ -106,6 +106,10 @@ const MLS_FRAME_OVERHEAD: usize = 384;
 /// counts. Same measurement, same guard.
 const EVENT_FRAME_OVERHEAD: usize = 512;
 
+/// [`EVENT_FRAME_OVERHEAD`] in bytes.
+#[allow(clippy::as_conversions)] // usize → u64 is lossless
+pub const EVENT_FRAME_OVERHEAD_BYTES: u64 = EVENT_FRAME_OVERHEAD as u64;
+
 /// **The wire cost of a kind-445 frame carrying `plaintext_len` bytes** — an
 /// upper bound, never an estimate that could come in under.
 ///
