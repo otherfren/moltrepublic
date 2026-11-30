@@ -51,6 +51,8 @@ wait). A keystone; fix what it finds. 6 h.
 **C.5 residuals (gap 10).** The sheet's log end is built
 (`docs_archive/transport/delivery_guarantee.md` §15). Open:
 
+- The end is rarely the path that exposes a tail end to end (§15, "What
+  the end adds in practice"); its field effect is unmeasured.
 - A tail from a v0.1.1..v0.1.5 sender (no end on its sheet) still waits
   for its rounds or the next own envelope (the chain beacon, 300 s).
 - Held frames are memory-only and fetched twice after a restart.
