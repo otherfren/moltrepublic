@@ -1941,6 +1941,8 @@ struct ManualRejoiner {
     /// This run's id; frames naming another run are skipped.
     attempt: String,
     mls: molt_net::MlsMember,
+    /// Welcomes [`Self::answer`] read past, for the next reads.
+    early: std::collections::VecDeque<molt_net::ritual_net::RitualDelivery>,
 }
 
 /// How a [`ManualRejoiner`] run differs from the plain one.
@@ -2010,7 +2012,7 @@ impl ManualRejoiner {
             caps: vec![molt_core::chain::BLOCK_V2_CAP.to_string()],
         });
         net.send_ritual(&h.npub, &request).await.expect("the request publishes");
-        ManualRejoiner { net, inbox, coordinator: h.npub, ticket: h.ticket, request, attempt, mls }
+        ManualRejoiner { net, inbox, coordinator: h.npub, ticket: h.ticket, request, attempt, mls, early: Default::default() }
     }
 
     /// The next answer naming this run, within `secs`: the sealed report,
@@ -2022,7 +2024,14 @@ impl ManualRejoiner {
             if left.is_zero() {
                 return None;
             }
-            if let Some(molt_net::ritual_net::RitualDelivery::Msg(msg, _)) = self.inbox.recv(left).await {
+            let got = self.inbox.recv(left).await;
+            if let Some(d @ molt_net::ritual_net::RitualDelivery::Welcome(..)) = got {
+                // the re-key's Welcome may overtake the report it races
+                tracing::info!("welcome_before_answer=kept");
+                self.early.push_back(d);
+                continue;
+            }
+            if let Some(molt_net::ritual_net::RitualDelivery::Msg(msg, _)) = got {
                 match &msg {
                     molt_net::invite::RitualMsg::RecoverProgress { sealed: true, attempt, .. }
                     | molt_net::invite::RitualMsg::RecoverRefused { attempt, .. }
@@ -2086,6 +2095,9 @@ impl ManualRejoiner {
 
     async fn next_within(&mut self, what: &str, within: Duration) -> Option<molt_net::ritual_net::RitualDelivery> {
         use molt_net::invite::RitualMsg as M;
+        if let Some(d) = self.early.pop_front() {
+            return Some(d);
+        }
         let deadline = tokio::time::Instant::now() + within;
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
