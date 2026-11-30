@@ -956,10 +956,12 @@ impl State {
             .iter()
             .any(|b| matches!(&b.change, ChainChange::Membership { op: MembershipOp::Restored, member, .. } if *member == me));
         let parked = std::mem::take(&mut self.chain.parked_approvals);
+        let future = std::mem::take(&mut self.chain.future_approvals);
         self.in_block_batch(|st| {
             st.after_block_applied(&block);
             st.chain.pending_sigs.clear();
             st.chain.parked_approvals.extend(parked);
+            st.chain.future_approvals.extend(future);
             st.chain.fork_candidates.clear();
             st.chain.diverged.clear();
             st.chain.resent_at.clear();

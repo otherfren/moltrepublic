@@ -1169,6 +1169,7 @@ impl State {
         self.chain.ready_at.clear();
         self.chain.fallback_asked = None;
         self.chain.parked_approvals.clear();
+        self.chain.future_approvals.clear();
         self.recovery.pending.clear();
         for (_, attempt) in self.recovery.anchor_first.drain() {
             attempt.abort();

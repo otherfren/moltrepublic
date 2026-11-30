@@ -145,6 +145,13 @@ From the activation height H the two layouts change together:
 - An approval for head+2 is parked unverified (its predecessor is not
   held yet), so a junk copy under a seat's name is not displaced by rank
   before the head moves: it only delays that seat's voice by one height.
+- An approval further ahead is dropped with a WARN on a level seat. A seat
+  behind (an open catch-up or a peer ahead, e.g. a restored device right
+  after its Welcome) keeps it instead (`future_approvals`, one per card
+  and signer, the higher height winning, the park's caps) and counts it
+  when its head reaches that height; once level, what was never reached
+  goes. Before v0.1.6 it was dropped and lost on that seat until the
+  voter re-signed (field run: twice at WARN on a restored device).
 - Which signers a block records is first arrival ("the first stays"):
   `applied_sigs`, `approved_by_me`, `last_signed`/`stale_signers` and the
   recover progress are per-seat display values, never consensus.

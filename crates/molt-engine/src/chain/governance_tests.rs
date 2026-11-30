@@ -3250,6 +3250,55 @@ fn an_approve_of_a_relay_change_is_held_through_a_restart() {
     assert_eq!(back.chain.blocks.len(), 1, "no head move");
 }
 
+/// Field run v0.1.6: a seat still catching up meets a valid approval for
+/// a height its chain has not reached. It keeps it (no WARN) and counts it
+/// once the chain gets there; a level seat still drops and warns.
+#[test]
+fn an_approval_ahead_of_a_catching_up_chain_waits_for_it() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    for id in 1..=3 {
+        b.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.chain.catchup_from = Some(2);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    let (_, logs) = debug_capture(|| petra_signs(&mut walter, &b, 2, id, 4));
+    assert!(!logs.contains("WARN"), "catching up, the approval is no fault: {logs}");
+    assert_eq!(walter.chain_approval_count(id), 0, "not counted yet");
+    for blk in [&b.blocks[2], &b.blocks[3]] {
+        walter.receive_block_from("dora", blk.clone());
+    }
+    assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(3));
+    assert_eq!(walter.chain_approval_count(id), 1, "petra's vote counts at its height");
+
+    let mut level = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    wire(&mut level, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload: json!({ "op": "add_note", "title": "ahead" }) });
+    let (_, logs) = debug_capture(|| petra_signs(&mut level, &b, 2, id, 4));
+    assert!(logs.contains("WARN") && logs.contains("implausible future height"), "{logs}");
+}
+
+/// A held approval the chain never reaches goes once the seat is level.
+#[test]
+fn a_held_future_approval_goes_once_level() {
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    for id in 1..=2 {
+        b.commit_applied(id, &["petra", "dora"]);
+    }
+    let mut walter = chain_signer("walter", &b, b.blocks[..2].to_vec());
+    walter.chain.catchup_from = Some(2);
+    let id = 9u64;
+    let payload = json!({ "op": "add_note", "title": "ahead" });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Memory, payload });
+    petra_signs(&mut walter, &b, 2, id, 9);
+    assert_eq!(walter.chain.future_approvals.len(), 1);
+    walter.receive_block_from("dora", b.blocks[2].clone());
+    walter.chain.catchup_from = None;
+    walter.judge_parked_approvals();
+    assert!(walter.chain.future_approvals.is_empty());
+}
+
 /// The log capture of [`crate::wake::tests::capture`], at DEBUG - for the
 /// lines the default (INFO) level must keep out.
 fn debug_capture<T>(run: impl FnOnce() -> T) -> (T, String) {

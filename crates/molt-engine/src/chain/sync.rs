@@ -985,6 +985,7 @@ impl State {
         // of every open card onto the new head); the park is judged after
         // the clear below, or what it releases is cleared with the rest
         let parked = std::mem::take(&mut self.chain.parked_approvals);
+        let future = std::mem::take(&mut self.chain.future_approvals);
         // every signature collected on the old branch is position-bound to
         // heights that no longer exist here; this node's own decisions
         // re-sign at the new heights, on a healed chain (B5)
@@ -994,6 +995,7 @@ impl State {
             }
             st.chain.pending_sigs.clear();
             st.chain.parked_approvals.extend(parked);
+            st.chain.future_approvals.extend(future);
             st.chain.fork_candidates.clear();
             st.chain.diverged.clear();
             st.chain.resent_at.clear();

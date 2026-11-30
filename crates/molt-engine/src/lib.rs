@@ -1438,6 +1438,9 @@ pub(crate) struct ChainProjection {
     /// B6: approvals for head+2 by (proposal, signer), re-judged when the
     /// head moves.
     pub(crate) parked_approvals: BTreeMap<(u64, MemberId), chain::ParkedApproval>,
+    /// Approvals beyond head+2 met while catching up, by (proposal,
+    /// signer); counted once the head reaches them.
+    pub(crate) future_approvals: BTreeMap<(u64, MemberId), chain::ParkedApproval>,
     /// B6: a nested seal runs without the smallest-id pass.
     pub(crate) sealing_smaller: bool,
     /// Recovery feedback (R2/R3): when blocks were applied (last minute),

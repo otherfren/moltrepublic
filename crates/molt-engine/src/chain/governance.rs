@@ -1629,17 +1629,55 @@ impl State {
         true
     }
 
+    /// A6/D4: this seat is the one behind - catching up, or a peer ahead.
+    pub(crate) fn chain_behind(&self) -> bool {
+        self.chain.catchup_from.is_some() || self.chain_lag().peers_ahead > 0
+    }
+
+    /// Keep an approval beyond head+2 met while behind, one per (proposal,
+    /// signer), the higher height (the newer stance) winning; `false` when
+    /// it cannot be kept (not a seat, the sender's share or the buffer full).
+    fn hold_future_approval(&mut self, via: &str, id: u64, by: &str, height: u64, sig: &str) -> bool {
+        if !self.chain.head.as_ref().is_some_and(|h| h.identities.iter().any(|i| i.member == by)) {
+            return false;
+        }
+        let key = (id, by.to_string());
+        let held = &mut self.chain.future_approvals;
+        match held.get(&key) {
+            Some(p) if p.height > height || (p.height == height && p.via == by) => return true,
+            Some(_) => {}
+            None => {
+                if held.len() >= PARKED_APPROVALS_MAX || held.values().filter(|p| p.via == via).count() >= PARKED_PER_SENDER_MAX {
+                    return false;
+                }
+            }
+        }
+        tracing::debug!(id, %by, %via, height, "approval=held_ahead");
+        held.insert(key, ParkedApproval { height, sig: sig.to_string(), via: via.to_string(), verified: false });
+        true
+    }
+
     /// B6 (D3): the head moved - parked approvals for the new target count
     /// now, those still one ahead stay, the rest are stale.
     pub(super) fn judge_parked_approvals(&mut self) {
-        if self.chain.parked_approvals.is_empty() {
+        if self.chain.parked_approvals.is_empty() && self.chain.future_approvals.is_empty() {
             return;
         }
         let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else {
             return;
         };
-        let parked = std::mem::take(&mut self.chain.parked_approvals);
         let mut due = Vec::new();
+        let behind = self.chain_behind();
+        for ((id, by), p) in std::mem::take(&mut self.chain.future_approvals) {
+            if p.height == target {
+                due.push((id, by, p.height, p.sig));
+            } else if p.height == target + 1 {
+                self.park_approval(&p.via, id, &by, p.height, &p.sig);
+            } else if p.height > target + 1 && behind {
+                self.chain.future_approvals.insert((id, by), p);
+            }
+        }
+        let parked = std::mem::take(&mut self.chain.parked_approvals);
         for ((id, by), p) in parked {
             if p.height == target {
                 due.push((id, by, p.height, p.sig));
@@ -1982,6 +2020,14 @@ impl State {
             if target.is_some_and(|t| height == t + 1) && self.park_approval(via, id, by, height, sig) {
                 return false;
             }
+            // catching up, a valid vote merely looks like the future
+            if self.chain_behind() {
+                if self.hold_future_approval(via, id, by, height, sig) {
+                    return false;
+                }
+                tracing::debug!(%id, height, "dropping an approval for a future height while behind");
+                return true;
+            }
             tracing::warn!(%id, height, "dropping an approval for an implausible future height");
             return true;
         }
@@ -2011,7 +2057,7 @@ impl State {
             return;
         }
         // D4: catching up, this seat is the one behind - not the voter
-        if self.chain.catchup_from.is_some() || self.chain_lag().peers_ahead > 0 {
+        if self.chain_behind() {
             return;
         }
         let now = self.presence_now();
