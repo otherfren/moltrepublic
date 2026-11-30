@@ -485,12 +485,32 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
     }
 }
 
-/// `recover-interrupted:<seat>`: the sealed restore's re-key never merged.
+/// `recover-interrupted:<seat>`: the sealed restore's re-key waits for a
+/// reachable group and then runs by itself (C.2).
 pub(crate) fn recover_interrupted_copy(lang: i32, seat: &str) -> String {
     if lang == 1 {
-        format!("Wiederherstellung von {seat} unterbrochen - neuen Link erstellen")
+        format!("Wiederherstellung von {seat} wartet auf ein erreichbares Relay")
     } else {
-        format!("Restore of {seat} interrupted - create a new link")
+        format!("Restore of {seat} waits for a reachable relay")
+    }
+}
+
+/// `recover-resumed:<seat>`: the held re-key ran.
+pub(crate) fn recover_resumed_copy(lang: i32, seat: &str) -> String {
+    if lang == 1 {
+        format!("Wiederherstellung von {seat} fortgesetzt")
+    } else {
+        format!("Restore of {seat} resumed")
+    }
+}
+
+/// `restore-superseded:<seat>`: a newer run on the same link replaced a
+/// dead one (C.7).
+pub(crate) fn restore_superseded_copy(lang: i32, seat: &str) -> String {
+    if lang == 1 {
+        format!("Wiederherstellung von {seat} auf neuem Gerät neu gestartet")
+    } else {
+        format!("Restore of {seat} restarted on a new device")
     }
 }
 

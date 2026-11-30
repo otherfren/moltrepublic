@@ -452,8 +452,12 @@ fn the_behind_and_resend_health_parts_read_german() {
 
 #[test]
 fn an_interrupted_restore_is_told_in_both_languages() {
-    assert_eq!(crate::labels::recover_interrupted_copy(0, "bo"), "Restore of bo interrupted - create a new link");
-    assert_eq!(crate::labels::recover_interrupted_copy(1, "bo"), "Wiederherstellung von bo unterbrochen - neuen Link erstellen");
+    assert_eq!(crate::labels::recover_interrupted_copy(0, "bo"), "Restore of bo waits for a reachable relay");
+    assert_eq!(crate::labels::recover_interrupted_copy(1, "bo"), "Wiederherstellung von bo wartet auf ein erreichbares Relay");
+    assert_eq!(crate::labels::recover_resumed_copy(0, "bo"), "Restore of bo resumed");
+    assert_eq!(crate::labels::recover_resumed_copy(1, "bo"), "Wiederherstellung von bo fortgesetzt");
+    assert_eq!(crate::labels::restore_superseded_copy(0, "bo"), "Restore of bo restarted on a new device");
+    assert_eq!(crate::labels::restore_superseded_copy(1, "bo"), "Wiederherstellung von bo auf neuem Gerät neu gestartet");
 }
 
 /// The branch reasons and notices the dark build can produce, and the

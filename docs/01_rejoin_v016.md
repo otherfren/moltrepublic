@@ -22,25 +22,24 @@ Also open there: C.10's status flag for a returned restore card that then
 fails. About 35 h core, +10 for "keep this device", +4 for the one-leaf
 hardening. After: the owner's OD1-OD6.
 
-**C.7 (gaps 7, 21): a restore nobody can use.** The rejoiner dies after its
-request or after the anchor; the restore still seals and the group is
-re-keyed to the dead device; the same link is refused. Decided (Q10): A +
-C. A: seal and re-key only after the rejoiner's fresh signed "still here"
-over the attempt, after the anchor. C: the link stays valid until the
-device acknowledges its Welcome; a new run on the same link supersedes the
-dead attempt and re-keys again; the coordinator names the superseded
-attempt (gap 7 folds in; nothing persisted on the device). Tests: kill
-after the request: no seal, no re-key, the restarted device joins on the
-same link; kill after the Welcome: unchanged. 10 h. Depends on C.3's
-eviction for C's dead leaf.
+**C.7 and C.2 residuals** (built in v0.1.6, spec
+`docs_archive/ritual/recovery_ritual.md` "Sealed, not yet re-keyed"):
 
-**C.2 (gap 2): re-key when the group is reachable again.** A restore sealed
-while the coordinator cannot reach the group (consent off, no relay)
-consumes the request and KeyPackage. Keep `pending` with its KeyPackage,
-sealed; run `coordinator_rekey` once the group is reachable. Decided (Q3):
-by itself, with a notice. Tests: consent off at the seal, then on: the
-device joins; the request expires only on withdraw or a superseding link.
-10 h.
+- A device that dies after its still-here and before it joins its
+  Welcome is re-keyed (the narrow window Q10 accepted); a newer run on
+  the link still heals it.
+- A's still-here gates the re-key, not the seal: any seat with m
+  signatures seals, so a dead device leaves a sealed block with no
+  re-key (survivors show `restore_unfinished` until a run on the link,
+  or a new link, finishes it).
+- The kept request, the challenge and the take-over all live in the
+  coordinator's memory, like the tickets: after its restart the device
+  hears `link outdated` and needs a new link.
+- A take-over re-key carries no block, so a survivor books it as a
+  re-key ahead of a block (`rekey_ahead`); the seat's NEXT restore then
+  counts its re-key as merged there (tainted, no C.10 proof).
+- A v0.1.6 rejoiner against a v0.1.5 coordinator: unchanged (no
+  challenge, re-key at the seal, the same link refused after a restart).
 
 **Gap 17: two seats restoring at once.** No design, no test (field: level
 in 34 s with one coordinator, 102 s with two, a 60 s fallback-sealer
