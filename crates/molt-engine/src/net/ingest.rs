@@ -722,8 +722,10 @@ impl State {
                     return Ok(Reply::Ack);
                 }
                 tracing::debug!(%from, from_height, known = known.len(), "chain_catchup=received");
+                // D2: served either way; only a current frame states a position
+                let speaks = self.current_chain_frame(&from, envelope.seq);
                 // A5: the requester's own samples say where it stands
-                if let Some(top) = known.iter().max_by_key(|h| h.height) {
+                if let Some(top) = known.iter().max_by_key(|h| h.height).filter(|_| speaks) {
                     self.note_peer_claim(&from, top.height, Some(envelope.seq), crate::chain::PeerClaim::Head);
                     self.note_seat_head(&from, top, envelope.ts);
                     // its head is a block we hold: the requester is on our branch
@@ -747,7 +749,9 @@ impl State {
                     .chain.head
                     .as_ref()
                     .is_some_and(|h| from_height > h.height);
-                self.note_request_round(&from, envelope.seq, &known, from_height, beyond_head);
+                if speaks {
+                    self.note_request_round(&from, envelope.seq, &known, from_height, beyond_head);
+                }
                 let recently = self
                     .chain.served_at
                     .get(&from)
@@ -770,6 +774,7 @@ impl State {
                     && self.chain.pending_blocks.is_empty()
                     && self.chain.catchup_from.map_or(true, |f| f > head_h);
                 let due = current
+                    && speaks
                     && !recently
                     && match self.chain.governance_claim.get(&from) {
                         None => claim.as_ref().map_or(true, |c| c.height <= head_h),

@@ -1819,13 +1819,18 @@ backlog would read as current. The claim sheet travels on its own task
   sends one even when no ack is due.
 - The runtime hands a non-zero value to the engine over the INTERNAL
   `net_peer_chain_seq` before the sheet's claims are applied (a sheet
-  silent about this seat still counts); the engine raises `chain_high`
-  for a roster seat, never lowers it. A re-key reset drops it with the
-  window. No clock is read anywhere.
+  silent about this seat still counts); the engine keeps it per roster
+  seat (`chain_advertised`), never lowers it. A re-key reset drops it
+  with the window. No clock is read anywhere.
+- The advertised seq decides what a frame STATES (head claim, seat head,
+  divergence clear, heal round), not whether a request is SERVED: the
+  sheet outruns every frame, so on a healthy link a request is often
+  below it on arrival, and dropping it would cost the asker a retry
+  round. Serving is judged on the frames held or applied here.
 
 | sender | receiver | effect |
 |---|---|---|
-| v0.1.7 | v0.1.7 | a backlog below the advertised seq is history; the advertised frame acts on arrival |
+| v0.1.7 | v0.1.7 | a backlog below the advertised seq states nothing (its requests are still served); the advertised frame states the position on arrival |
 | v0.1.6 or older | v0.1.7 | no field: 0 = unknown, the receiver-local rule only (an in-order backlog with nothing newer known still counts) |
 | v0.1.7 | v0.1.6 or older | the field is ignored (no `deny_unknown_fields`) |
 
@@ -1836,6 +1841,6 @@ next chain frame (a beacon at the latest). Pins:
 `group_ack::tests::{a_sheet_carries_the_chain_seq,
 an_older_sheet_reads_chain_seq_zero}`,
 `group_runtime::tests::a_sheets_chain_seq_reaches_the_engine`,
-`net::resync_field_tests::{a_backlog_below_the_advertised_chain_seq_takes_no_live_effects,
+`net::resync_field_tests::{a_backlog_below_the_advertised_chain_seq_is_served_but_states_no_head,
 an_in_order_backlog_with_nothing_newer_still_counts}`,
 `net::restore_reset_tests::a_moved_chain_seq_sends_a_sheet`.

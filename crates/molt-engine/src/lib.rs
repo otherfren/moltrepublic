@@ -1077,6 +1077,8 @@ pub(crate) struct DeliveryState {
     /// Per sender: the highest seq of a chain frame known to exist in its
     /// current incarnation (D2). Runtime-only.
     pub(crate) chain_high: std::collections::HashMap<MemberId, u64>,
+    /// Per sender: the newest own chain frame its sheet named. Runtime-only.
+    pub(crate) chain_advertised: std::collections::HashMap<MemberId, u64>,
     /// The seq of this seat's newest own chain frame, the sheet's
     /// `chain_seq` (D2 Q1-B; 0 = none since open). Derived by `apply`.
     pub(crate) own_chain_seq: u64,

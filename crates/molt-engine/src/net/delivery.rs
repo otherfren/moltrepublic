@@ -376,6 +376,7 @@ impl State {
         self.forget_peer_claim(member);
         self.delivery.seen_high.remove(member);
         self.delivery.chain_high.remove(member);
+        self.delivery.chain_advertised.remove(member);
         self.forget_inbound(member);
     }
 
@@ -470,6 +471,7 @@ impl State {
             self.delivery.dups.remove(member);
             self.delivery.seen_high.remove(member);
             self.delivery.chain_high.remove(member);
+            self.delivery.chain_advertised.remove(member);
         } else {
             self.reset_after_rekey(member);
         }
@@ -581,8 +583,8 @@ impl State {
         self.delivery.seen_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
     }
 
-    /// D2: the highest seq of a chain frame of `from` known to exist in its
-    /// current incarnation (held, applied, or advertised by its sheet).
+    /// D2: the highest seq of a chain frame of `from` held or applied here
+    /// in its current incarnation.
     pub(crate) fn chain_high(&self, from: &str) -> u64 {
         self.delivery.chain_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
     }
@@ -590,7 +592,8 @@ impl State {
     /// D2: whether chain frame `seq` of `from` may take live effects - no
     /// chain frame of `from` with a higher seq is known to exist.
     pub(crate) fn current_chain_frame(&self, from: &str, seq: u64) -> bool {
-        seq >= self.chain_high(from)
+        let advertised = self.delivery.chain_advertised.get(from).copied().unwrap_or(0);
+        seq >= self.chain_high(from).max(advertised)
     }
 
     /// The baseline before this session's first frame of `from` moves its
@@ -1638,7 +1641,8 @@ impl State {
         if seq == 0 || from == self.member() || !self.roster().contains(&from) {
             return Ok(Reply::Ack);
         }
-        self.raise_chain_high(&from, seq);
+        let e = self.delivery.chain_advertised.entry(from).or_insert(0);
+        *e = (*e).max(seq);
         Ok(Reply::Ack)
     }
 

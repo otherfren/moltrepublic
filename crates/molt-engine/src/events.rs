@@ -1029,6 +1029,7 @@ impl State {
         self.delivery.dups.clear();
         self.delivery.seen_high.clear();
         self.delivery.chain_high.clear();
+        self.delivery.chain_advertised.clear();
         // send-failure presence pins belong to the OLD workspace's mesh —
         // dropping them stops a same-named member showing offline in the next
         self.delivery.unreachable.clear();

@@ -349,11 +349,12 @@ state; a signature is only its expression at one head+1.
   One is current when no chain frame of the same sender with a higher seq
   is known to exist (`chain_high`, per incarnation: raised when one is
   held or accepted, and by the sender's advertised `chain_seq`,
-  `delivery_guarantee.md` §21; reset with the accept window; after a
+  `delivery_guarantee.md` §21 - a request is served unless a newer chain
+  frame is held or applied here, whatever the sheet advertised; reset with the accept window; after a
   restart it starts at the stored window high). A non-current one does not
   clear a divergence, count as a head
   claim or fresh report (`peer_heights`, `peer_head_at`, `peer_head_n`,
-  the seat's reported head), get served or answered, count a heal round,
+  the seat's reported head), count a heal round,
   move `peer_on_branch` or cap a report, or raise the `vote-refused`
   notice. It keeps the accept, dedup and ack, the block ingest itself
   (verify, extend, buffer, tie-break, stash, re-base), a block's

@@ -457,6 +457,12 @@ D2. Task 2's test is therefore
 the owner: should a block superseded only by a not-yet-applied frame
 (held or advertised) skip the mark?
 
+Second point, from the review: the advertised seq gates what a frame
+states, not whether a request is served (`fresh_chain_request` reads the
+held and applied frames only). The sheet outruns every frame, so a
+request on a healthy link is often below it on arrival; the test is
+`a_backlog_below_the_advertised_chain_seq_is_served_but_states_no_head`.
+
 ## D3 - `evidence_adopt` hands another branch to the normal tie-break
 
 Decided 2026-12-02: adopting evidence of another branch feeds its blocks

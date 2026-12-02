@@ -1794,10 +1794,11 @@ impl State {
     }
 
     /// H1: whether frame `seq` is the newest `ChainRequest` of `from` in
-    /// its current incarnation and a current chain frame (D2); an older
-    /// one is history.
+    /// its current incarnation, with no newer chain frame of it held or
+    /// applied here. A sheet's advertised seq does not decide: it outruns
+    /// every frame, and a request dropped for it costs a retry round.
     pub(crate) fn fresh_chain_request(&mut self, from: &str, seq: u64) -> bool {
-        if self.chain.request_seq.get(from).is_some_and(|last| seq <= *last) || !self.current_chain_frame(from, seq) {
+        if self.chain.request_seq.get(from).is_some_and(|last| seq <= *last) || seq < self.chain_high(from) {
             return false;
         }
         self.chain.request_seq.insert(from.to_string(), seq);
