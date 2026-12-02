@@ -533,7 +533,8 @@ async fn a_vote_enables_the_lock_in_an_older_republic() {
     }
     let ws = read_session(&dora).await.active_workspace.clone();
     let _dir = hard_kill(dora, &tmp.path().join("dora"), &ws).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    // the fallback waits until dora reads as silent
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(molt_engine::SILENT_AFTER_SECS + 120);
     while !status(&mara).await.chain_sync.lock_active {
         approve_open(&walter).await;
         assert!(tokio::time::Instant::now() < deadline, "the enabling vote never sealed");
