@@ -9567,6 +9567,10 @@ pub struct SeatSync {
     /// The height of that reported head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_height: Option<u64>,
+    /// The seat's own stamp (unix seconds) of the frame that reported that
+    /// head: an age to read, nothing waits on it. Absent for the own seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_ts: Option<u64>,
     /// This node and the seat refuse each other's blocks
     /// ([`StatusView::chain_diverged`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

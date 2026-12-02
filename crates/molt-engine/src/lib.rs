@@ -1074,9 +1074,9 @@ pub(crate) struct DeliveryState {
     /// Per sender: the highest seq seen in its current incarnation, held
     /// and dropped frames included. Runtime-only.
     pub(crate) seen_high: std::collections::HashMap<MemberId, u64>,
-    /// Per sender: the highest seq applied in its current incarnation.
-    /// Runtime-only.
-    pub(crate) applied_high: std::collections::HashMap<MemberId, u64>,
+    /// Per sender: the highest seq of a chain frame known to exist in its
+    /// current incarnation (D2). Runtime-only.
+    pub(crate) chain_high: std::collections::HashMap<MemberId, u64>,
     /// A window reset not yet queued to the writer: no ratchet persist
     /// until it is.
     pub(crate) reset_unsaved: bool,

@@ -1309,7 +1309,9 @@ sender and session: keepalives do not cascade, and a seat that is behind
 on v0.1.2-v0.1.4 each keepalive drops that seat's heal loop for the
 sender, so it never raises "heal stuck" about a v0.1.5 seat; on v0.1.2+
 a real request with a lower seq arriving after a keepalive is dropped as
-stale (the next retry gets through). A quiet log sends none, a stopped or
+stale (the next retry gets through). From v0.1.7 the keepalive is no
+chain frame (`persistent_chain.md` §7.2): it never makes a real request
+stale. A quiet log sends none, a stopped or
 locked-out seat none, and the keepalive never sends another from inside
 its own record (a guard, not only the raised `last_own_ackable`). The
 open records its own catch-up request (`request_catchup_on_open`), so

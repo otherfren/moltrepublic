@@ -348,6 +348,16 @@ pub(super) fn order_sensitive(body: &WorkspaceEvent) -> bool {
     )
 }
 
+/// D2: whether `body` states its sender's chain position, so a newer one
+/// supersedes it. The keepalive states nothing.
+pub(crate) fn is_chain_frame(body: &WorkspaceEvent) -> bool {
+    match body {
+        WorkspaceEvent::ChainRequest { from_height, known, .. } => *from_height != u64::MAX || !known.is_empty(),
+        WorkspaceEvent::Committed(_) | WorkspaceEvent::VoteRefused { .. } | WorkspaceEvent::CheckpointProposed { .. } => true,
+        _ => false,
+    }
+}
+
 impl State {
     /// An authenticated peer event arrived. Validation failures are
     /// ack-and-skip (returning an error would wedge the supervisor on a
@@ -365,7 +375,7 @@ impl State {
         self.chain.served_at.remove(member);
         self.forget_peer_claim(member);
         self.delivery.seen_high.remove(member);
-        self.delivery.applied_high.remove(member);
+        self.delivery.chain_high.remove(member);
         self.forget_inbound(member);
     }
 
@@ -459,7 +469,7 @@ impl State {
             }
             self.delivery.dups.remove(member);
             self.delivery.seen_high.remove(member);
-            self.delivery.applied_high.remove(member);
+            self.delivery.chain_high.remove(member);
         } else {
             self.reset_after_rekey(member);
         }
@@ -554,45 +564,55 @@ impl State {
         tracing::info!(%member, count, "inbound_hold_flushed");
     }
 
+    /// After a restart: the stored high of a window that is this device's
+    /// (one of an unknown proof may describe another device).
+    fn stored_high(&self, from: &str) -> u64 {
+        self.delivery
+            .accepted
+            .get(from)
+            .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
+            .map_or(0, |w| w.high)
+    }
+
     /// The highest seq accepted or held from `from` in its current
     /// incarnation this session - never a dropped duplicate, never a stored
     /// window's high (it may describe another device).
     pub(crate) fn seen_high(&self, from: &str) -> u64 {
-        // after a restart: the stored high of a window that is this device's
-        let stored = || {
-            self.delivery
-                .accepted
-                .get(from)
-                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
-                .map_or(0, |w| w.high)
-        };
-        self.delivery.seen_high.get(from).copied().unwrap_or_else(stored)
+        self.delivery.seen_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
     }
 
-    /// The highest seq applied from `from`; a held frame does not count,
-    /// or its release would find every frame held with it already passed.
-    fn applied_high(&self, from: &str) -> u64 {
-        let stored = || {
-            self.delivery
-                .accepted
-                .get(from)
-                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
-                .map_or(0, |w| w.high)
-        };
-        self.delivery.applied_high.get(from).copied().unwrap_or_else(stored)
+    /// D2: the highest seq of a chain frame of `from` known to exist in its
+    /// current incarnation (held, applied, or advertised by its sheet).
+    pub(crate) fn chain_high(&self, from: &str) -> u64 {
+        self.delivery.chain_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
     }
 
-    /// Whether frame `seq` of `from` is the newest seen from it: only such
-    /// a frame takes live effects (serve, divergence, notices); an older one
-    /// re-delivered after a reset or a rewind is history.
-    pub(crate) fn newest_seen(&self, from: &str, seq: u64) -> bool {
-        seq >= self.applied_high(from)
+    /// D2: whether chain frame `seq` of `from` may take live effects - no
+    /// chain frame of `from` with a higher seq is known to exist.
+    pub(crate) fn current_chain_frame(&self, from: &str, seq: u64) -> bool {
+        seq >= self.chain_high(from)
     }
 
-    pub(super) fn note_applied(&mut self, from: &MemberId, seq: u64) {
-        self.note_seen(from, seq);
-        let high = self.applied_high(from).max(seq);
-        self.delivery.applied_high.insert(from.clone(), high);
+    /// The baseline before this session's first frame of `from` moves its
+    /// window: a frame of any kind must not raise `chain_high`.
+    pub(super) fn seed_chain_high(&mut self, from: &MemberId) {
+        if !self.delivery.chain_high.contains_key(from) {
+            let stored = self.stored_high(from);
+            self.delivery.chain_high.insert(from.clone(), stored);
+        }
+    }
+
+    pub(crate) fn raise_chain_high(&mut self, from: &MemberId, seq: u64) {
+        let high = self.chain_high(from).max(seq);
+        self.delivery.chain_high.insert(from.clone(), high);
+    }
+
+    /// A chain frame of `from` at `seq` arrived (held or accepted).
+    pub(super) fn note_chain_frame(&mut self, from: &MemberId, seq: u64, body: &WorkspaceEvent) {
+        if !is_chain_frame(body) {
+            return;
+        }
+        self.raise_chain_high(from, seq);
     }
 
     pub(super) fn note_seen(&mut self, from: &MemberId, seq: u64) {
@@ -892,6 +912,8 @@ impl State {
     /// [`HOLD_BYTES_MAX`] shed the highest seq of the largest buffer.
     fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
         self.note_seen(from, env.seq);
+        self.seed_chain_high(from);
+        self.note_chain_frame(from, env.seq, &env.body);
         let size = serde_json::to_vec(&env).map_or(1024, |b| b.len());
         if let Some(hold) = self.delivery.inbound.get_mut(from) {
             hold.since.get_or_insert(now);

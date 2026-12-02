@@ -322,7 +322,7 @@ fn after_a_resync_of_a_legacy_window_the_seats_requests_act() {
     walter.delivery.inbound.clear();
     walter.delivery.dups.clear();
     walter.delivery.seen_high.clear();
-    walter.delivery.applied_high.clear();
+    walter.delivery.chain_high.clear();
     walter.chain.request_seq.insert("dora".to_string(), 5_000);
     walter.chain.peer_claim_seq.insert("dora".to_string(), 5_000);
     // the new device holds the genesis and asks for what follows
@@ -503,7 +503,7 @@ fn after_a_restart_a_gap_filler_below_the_high_is_history() {
     }
     // the restart: everything runtime-only is gone
     walter.delivery.seen_high.clear();
-    walter.delivery.applied_high.clear();
+    walter.delivery.chain_high.clear();
     walter.chain.request_seq.clear();
     walter.chain.peer_claim_seq.clear();
     walter.chain.served_at.clear();
@@ -533,7 +533,7 @@ fn a_dropped_duplicate_never_counts_as_seen() {
     walter.delivery.accepted.insert("dora".to_string(), stale);
     walter.delivery.inbound.clear();
     walter.delivery.seen_high.clear();
-    walter.delivery.applied_high.clear();
+    walter.delivery.chain_high.clear();
     walter.chain.request_seq.clear();
     dora_at(&mut walter, 5_000, T + 300, chat(1, "dup"));
     assert_eq!(bodies(&walter, "dup"), 0, "dropped");

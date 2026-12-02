@@ -149,6 +149,9 @@ impl State {
     /// delayed old block cannot outrank a newer head report.
     pub(crate) fn receive_block_at(&mut self, from: &str, seq: Option<u64>, block: ChainBlock) {
         self.note_peer_claim(from, block.height, seq, PeerClaim::Holds);
+        // D2: a superseded frame's block is still a block, and still marks
+        // (F1 decides that); it only no longer clears its sender
+        let current = seq.map_or(true, |s| self.current_chain_frame(from, s));
         if self.branch_intercepts(from, &block) {
             return;
         }
@@ -207,12 +210,14 @@ impl State {
                 ok
             });
             if applied {
-                self.note_on_branch(from, seq, height, hash);
-                self.clear_divergence(from);
+                if current {
+                    self.note_on_branch(from, seq, height, hash);
+                    self.clear_divergence(from);
+                }
                 self.persist_chain_now();
             }
         } else if block.height <= head.height {
-            self.tie_break(from, seq, block);
+            self.tie_break(from, seq, block, current);
         } else {
             // a gap: we are behind. Buffer this block and ask the mesh for the
             // blocks we are missing (any survivor re-serves them). L3: only
@@ -1298,7 +1303,9 @@ impl State {
     /// a duplicate broadcast, ignore; a different block at the tip with a
     /// smaller hash wins the single branch, so adopt it and re-base the
     /// displaced proposal. A deeper conflict is logged (deep reorg is Phase 3).
-    fn tie_break(&mut self, from: &str, seq: Option<u64>, block: ChainBlock) {
+    /// `speaks`: the frame is current (D2) and may clear its sender; a mark
+    /// stays with the F1 rule (`left_that_branch`).
+    fn tie_break(&mut self, from: &str, seq: Option<u64>, block: ChainBlock, speaks: bool) {
         let Some(existing) = self.chain.blocks.iter().find(|b| b.height == block.height) else {
             return;
         };
@@ -1307,6 +1314,9 @@ impl State {
             // the block we hold, or another attestation of it (v2): the
             // sender holds our history at this height; the first one stays
             let hash = incoming;
+            if !speaks {
+                return;
+            }
             self.note_on_branch(from, seq, block.height, hash);
             // a shared block below the fork height proves nothing (review R4)
             if self.chain.diverged.get(from).map_or(true, |d| block.height >= d.since_height) {
@@ -1529,10 +1539,13 @@ impl State {
             if self.chain.peer_claim_seq.get(from).is_some_and(|last| seq <= *last) {
                 return;
             }
+            // D2: a superseded frame is no head claim; a block it carried was held
+            if matches!(claim, PeerClaim::Head) && !self.current_chain_frame(from, seq) {
+                return;
+            }
             self.chain.peer_claim_seq.insert(from.to_string(), seq);
         }
-        // a replayed old frame is no fresh report
-        if seq.is_some_and(|s| self.newest_seen(from, s)) && matches!(claim, PeerClaim::Head) {
+        if seq.is_some() && matches!(claim, PeerClaim::Head) {
             let now = self.presence_now();
             self.chain.peer_head_at.insert(from.to_string(), now);
             self.chain.head_reports += 1;
@@ -1781,9 +1794,10 @@ impl State {
     }
 
     /// H1: whether frame `seq` is the newest `ChainRequest` of `from` in
-    /// its current incarnation; a re-delivered older one is history.
+    /// its current incarnation and a current chain frame (D2); an older
+    /// one is history.
     pub(crate) fn fresh_chain_request(&mut self, from: &str, seq: u64) -> bool {
-        if self.chain.request_seq.get(from).is_some_and(|last| seq <= *last) || !self.newest_seen(from, seq) {
+        if self.chain.request_seq.get(from).is_some_and(|last| seq <= *last) || !self.current_chain_frame(from, seq) {
             return false;
         }
         self.chain.request_seq.insert(from.to_string(), seq);
