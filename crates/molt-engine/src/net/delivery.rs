@@ -2087,7 +2087,7 @@ mod tests {
                 seq: 10,
                 ts: T,
                 by: "bob".to_string(),
-                body: WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() },
+                body: WorkspaceEvent::chain_request(1, Vec::new()),
                 prev_seq: 9,
             },
         );

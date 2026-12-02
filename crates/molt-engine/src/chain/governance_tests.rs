@@ -2585,7 +2585,7 @@ fn a_vote_without_a_signing_key_is_refused_not_swallowed() {
 }
 
 /// S5/B6: the sealing line is the roster by name without silent seats;
-/// the first seals at once, the k-th after k grace periods, asking first.
+/// the first seals at once, the k-th asks after k grace periods.
 #[test]
 fn one_sealer_at_a_time() {
     use super::governance::{sealer_wait, SealerWait, FALLBACK_ASK_SECS, SEALER_GRACE_SECS};
@@ -2601,7 +2601,8 @@ fn one_sealer_at_a_time() {
     assert_eq!(sealer_wait(0, 0, SEALER_GRACE_SECS), SealerWait::Seal);
     assert_eq!(sealer_wait(1, SEALER_GRACE_SECS - 1, SEALER_GRACE_SECS), SealerWait::Wait);
     assert_eq!(sealer_wait(1, SEALER_GRACE_SECS, SEALER_GRACE_SECS), SealerWait::Ask);
-    assert_eq!(sealer_wait(1, SEALER_GRACE_SECS + FALLBACK_ASK_SECS, SEALER_GRACE_SECS), SealerWait::Seal);
+    // D1: a fallback never seals on the clock
+    assert_eq!(sealer_wait(1, SEALER_GRACE_SECS + FALLBACK_ASK_SECS, SEALER_GRACE_SECS), SealerWait::Ask);
     assert_eq!(sealer_wait(2, SEALER_GRACE_SECS + FALLBACK_ASK_SECS, SEALER_GRACE_SECS), SealerWait::Wait);
 }
 
@@ -2760,28 +2761,360 @@ fn an_approval_one_block_ahead_is_parked_until_the_head_moves() {
 }
 
 /// B6: the turn-holder holds nothing sealable while the next seat does -
-/// the height does not stall: rank 1 asks after one grace and seals after
-/// the ask round.
+/// the height does not stall: rank 1 asks after one grace and seals once
+/// dora answers that she holds nothing (D1).
 #[test]
 fn a_turn_holder_without_a_sealable_proposal_does_not_stall_the_height() {
-    use super::governance::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS};
+    use super::governance::SEALER_GRACE_SECS;
     let b = Builder::new(&ALL3, 2);
     let mut petra = seat3("petra", &b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
     note(&mut petra, "walter", 1, 5, "five");
     sign_as(&mut petra, &b, "petra", 0, 5, 1);
     sign_as(&mut petra, &b, "walter", 2, 5, 1);
     assert_eq!(petra.chain.blocks.len(), 1, "dora's turn first");
-    let at = |st: &mut crate::State, secs: u64| {
-        hear(st, T + secs, &ALL3);
-        st.drain_held_seals();
-    };
-    at(&mut petra, SEALER_GRACE_SECS - 1);
+    let mut dora = seat3("dora", &b);
+    note(&mut dora, "walter", 1, 5, "five");
+    at3(&mut petra, SEALER_GRACE_SECS - 1);
     assert_eq!(petra.chain.blocks.len(), 1, "inside dora's grace");
-    at(&mut petra, SEALER_GRACE_SECS);
-    assert_eq!(petra.chain.fallback_asked, Some(1), "petra asks for a missed block");
+    at3(&mut petra, SEALER_GRACE_SECS);
+    let ask = petra.chain.lock.outbox.iter().rev().find(|e| !turn_asks_in(e).is_empty()).cloned().expect("petra asks");
     assert_eq!(petra.chain.blocks.len(), 1);
-    at(&mut petra, SEALER_GRACE_SECS + FALLBACK_ASK_SECS);
+    dora.cmd_net_delivered("petra".to_string(), ask, None).expect("delivered");
+    assert_eq!(turn_answers(&dora).len(), 1, "one turn answer");
+    assert!(!turn_answers(&dora)[0].3, "dora holds nothing sealable");
+    // her frames in order: the answer rides behind the cards she re-served
+    for env in std::mem::take(&mut dora.chain.lock.outbox) {
+        petra.cmd_net_delivered("dora".to_string(), env, None).expect("delivered");
+    }
+    at3(&mut petra, SEALER_GRACE_SECS + 1);
     assert_eq!(applied_at(&petra, 1), Some(5), "the fallback seals");
+}
+
+/// D1: the turn asks one frame carries.
+fn turn_asks_in(e: &molt_core::EventEnvelope) -> Vec<u64> {
+    match e.body {
+        WorkspaceEvent::ChainRequest { turn: Some(molt_core::TurnFrame::Ask { .. }), .. } => vec![e.seq],
+        _ => Vec::new(),
+    }
+}
+
+/// D1: petra's own frames carrying a turn ask, by seq.
+fn turn_asks(st: &crate::State) -> Vec<u64> {
+    st.chain
+        .lock
+        .outbox
+        .iter()
+        .filter(|e| matches!(e.body, WorkspaceEvent::ChainRequest { turn: Some(molt_core::TurnFrame::Ask { .. }), .. }))
+        .map(|e| e.seq)
+        .collect()
+}
+
+/// D1: petra (rank 1) holds proposal 5, sealable at 1, signed by her and
+/// walter; dora is first in line.
+fn petra_holds_a_sealable_card(b: &Builder) -> crate::State {
+    let mut petra = seat3("petra", b);
+    note(&mut petra, "walter", 1, 5, "five");
+    sign_as(&mut petra, b, "petra", 0, 5, 1);
+    sign_as(&mut petra, b, "walter", 2, 5, 1);
+    assert_eq!(petra.chain.blocks.len(), 1, "dora's turn first");
+    petra
+}
+
+/// `st` at `T + secs`, every seat heard, its held seals re-judged.
+fn at3(st: &mut crate::State, secs: u64) {
+    hear(st, T + secs, &ALL3);
+    st.drain_held_seals();
+}
+
+/// D1: no answer from the seat ahead, no seal - however long the wait.
+#[test]
+fn a_fallback_never_seals_on_the_clock_alone() {
+    use super::governance::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS};
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    at3(&mut petra, SEALER_GRACE_SECS);
+    assert_eq!(turn_asks(&petra).len(), 1, "petra asked");
+    for round in 1..=10 {
+        at3(&mut petra, SEALER_GRACE_SECS + round * FALLBACK_ASK_SECS);
+    }
+    assert_eq!(petra.chain.blocks.len(), 1, "still the genesis: nobody answered");
+}
+
+/// D1: `from`'s head statement at its `wire_seq`, samples `known`, as the
+/// answer to `asker`'s ask `ask` at `height`.
+fn turn_answer(known: Vec<molt_core::HeightHash>, asker: &str, ask: u64, height: u64, sealing: bool) -> WorkspaceEvent {
+    let top = known.first().map_or(0, |k| k.height);
+    WorkspaceEvent::ChainRequest {
+        from_height: top + 2,
+        known,
+        turn: Some(molt_core::TurnFrame::Answer { asker: asker.to_string(), seq: ask, height, sealing }),
+    }
+}
+
+/// D1: petra asked at her turn; the seq of that ask.
+fn petra_asked(petra: &mut crate::State) -> u64 {
+    at3(petra, super::governance::SEALER_GRACE_SECS);
+    let asks = turn_asks(petra);
+    assert_eq!(asks.len(), 1, "one turn ask");
+    asks[0]
+}
+
+#[test]
+fn a_fallback_seals_once_the_seat_ahead_answers_it_holds_nothing() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let ask = petra_asked(&mut petra);
+    assert_eq!(petra.chain_sync().seal_waits_on, vec!["dora".to_string()]);
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, turn_answer(known, "petra", ask, 1, false));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(applied_at(&petra, 1), Some(5), "the fallback seals");
+}
+
+#[test]
+fn an_answer_to_another_ask_does_not_count() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    // an older build's report alone would clear it
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let ask = petra_asked(&mut petra);
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, turn_answer(known.clone(), "walter", ask, 1, false));
+    wire(&mut petra, "dora", 4, turn_answer(known.clone(), "petra", ask + 1, 1, false));
+    wire(&mut petra, "dora", 5, turn_answer(known, "petra", ask, 2, false));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(petra.chain.blocks.len(), 1, "no answer to petra's ask");
+    assert_eq!(petra.chain_sync().seal_waits_on, vec!["dora".to_string()]);
+}
+
+/// D1: dora holds a sealable card herself; petra waits for her block,
+/// then holds it - no second block at 1.
+#[test]
+fn a_seat_ahead_that_is_sealing_holds_the_fallback() {
+    let mut b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    let ask = petra_asked(&mut petra);
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, turn_answer(known, "petra", ask, 1, true));
+    for round in 1..=10 {
+        at3(&mut petra, super::governance::SEALER_GRACE_SECS + round * 30);
+    }
+    assert_eq!(petra.chain.blocks.len(), 1, "dora is about to seal");
+    assert_eq!(petra.chain_sync().seal_waits_on, vec!["dora".to_string()]);
+    let x = b.commit(applied(9, json!({ "op": "add_note", "title": "nine" })), &["dora", "walter"]);
+    wire(&mut petra, "dora", 4, WorkspaceEvent::Committed(x.clone()));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 400);
+    assert_eq!(petra.chain.blocks.len(), 2);
+    assert_eq!(petra.chain.blocks[1], x, "petra holds dora's block");
+    assert_eq!(petra.chain.fork_decisions, 0);
+}
+
+/// D1: walter (rank 2) waits while petra (rank 1) answers that she is
+/// sealing, though dora answered clear.
+#[test]
+fn rank_two_waits_for_a_sealing_rank_one() {
+    use super::governance::SEALER_GRACE_SECS;
+    let b = Builder::new(&ALL3, 2);
+    let mut walter = seat3("walter", &b);
+    for seat in ["dora", "petra"] {
+        walter.note_seat_build(&seat.to_string(), "0.1.7");
+    }
+    note(&mut walter, "petra", 1, 5, "five");
+    sign_as(&mut walter, &b, "walter", 0, 5, 1);
+    sign_as(&mut walter, &b, "petra", 2, 5, 1);
+    at3(&mut walter, 2 * SEALER_GRACE_SECS);
+    let asks = turn_asks(&walter);
+    assert_eq!(asks.len(), 1, "walter asked at his turn");
+    let known = walter.known_heads();
+    wire(&mut walter, "dora", 3, turn_answer(known.clone(), "walter", asks[0], 1, false));
+    wire(&mut walter, "petra", 4, turn_answer(known.clone(), "walter", asks[0], 1, true));
+    at3(&mut walter, 2 * SEALER_GRACE_SECS + 30);
+    assert_eq!(walter.chain.blocks.len(), 1, "petra seals first");
+    assert_eq!(walter.chain_sync().seal_waits_on, vec!["petra".to_string()]);
+    // her newer answer: she no longer holds it sealable
+    wire(&mut walter, "petra", 5, turn_answer(known, "walter", asks[0], 1, false));
+    at3(&mut walter, 2 * SEALER_GRACE_SECS + 60);
+    assert_eq!(applied_at(&walter, 1), Some(5), "the line ahead is clear");
+}
+
+/// D1: dora answers with her block at 1 in her samples: petra seals
+/// nothing, asks for that block and holds it once it arrives.
+#[test]
+fn an_answer_naming_a_block_at_the_target_holds_and_fetches_it() {
+    let mut b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let ask = petra_asked(&mut petra);
+    let x = b.commit(applied(9, json!({ "op": "add_note", "title": "nine" })), &["dora", "walter"]);
+    let mut known = petra.known_heads();
+    known.insert(0, molt_core::HeightHash { height: 1, hash: super::block_hash(&b.republic_id, &x) });
+    petra.chain.lock.outbox.clear();
+    wire(&mut petra, "dora", 3, turn_answer(known, "petra", ask, 1, false));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(petra.chain.blocks.len(), 1, "no own block at 1");
+    assert!(petra.chain_behind(), "dora's answer shows her ahead");
+    assert!(
+        petra.chain.lock.outbox.iter().any(|e| matches!(e.body, WorkspaceEvent::ChainRequest { from_height: 1, turn: None, .. })),
+        "petra asks for the block: {:?}",
+        petra.chain.lock.outbox.iter().map(|e| &e.body).collect::<Vec<_>>()
+    );
+    wire(&mut petra, "dora", 4, WorkspaceEvent::Committed(x.clone()));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 400);
+    assert_eq!(petra.chain.blocks.len(), 2);
+    assert_eq!(petra.chain.blocks[1], x, "petra holds dora's block");
+}
+
+/// D1: an older seat ahead answers the open form with a plain report; one
+/// counted before the ask does not clear it, one after does.
+#[test]
+fn an_older_seat_ahead_is_cleared_by_a_report_after_the_ask() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.6");
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, WorkspaceEvent::chain_request(2, known.clone()));
+    let _ = petra_asked(&mut petra);
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(petra.chain.blocks.len(), 1, "a report before the ask does not clear");
+    wire(&mut petra, "dora", 4, WorkspaceEvent::chain_request(2, known));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 2);
+    assert_eq!(applied_at(&petra, 1), Some(5), "a report after the ask clears");
+}
+
+#[test]
+fn an_unknown_build_counts_as_older() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    let _ = petra_asked(&mut petra);
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, WorkspaceEvent::chain_request(2, known));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(applied_at(&petra, 1), Some(5));
+}
+
+/// D1: the presence door - a seat ahead gone silent left the line.
+#[test]
+fn a_silent_seat_ahead_leaves_the_wait() {
+    use super::sync::SILENT_AFTER_SECS;
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let _ = petra_asked(&mut petra);
+    let later = super::governance::SEALER_GRACE_SECS + SILENT_AFTER_SECS;
+    hear(&mut petra, T + later, &["petra", "walter"]);
+    last_heard(&mut petra, "dora", T + super::governance::SEALER_GRACE_SECS);
+    petra.drain_held_seals();
+    assert_eq!(applied_at(&petra, 1), Some(5), "first in line now");
+}
+
+#[test]
+fn a_diverged_seat_ahead_leaves_the_wait() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let _ = petra_asked(&mut petra);
+    diverge(&mut petra, "dora");
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(applied_at(&petra, 1), Some(5), "a seat on another branch cannot seal on ours");
+}
+
+/// D1: a new device of dora loses her answer and gets one new ask; its
+/// answer clears the wait.
+#[test]
+fn a_new_incarnation_ahead_gets_a_new_ask() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let ask = petra_asked(&mut petra);
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, turn_answer(known.clone(), "petra", ask, 1, true));
+    petra.reset_peer_accept_window(&"dora".to_string());
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 2);
+    let asks = turn_asks(&petra);
+    assert_eq!(asks.len(), 2, "one new ask");
+    assert_eq!(petra.chain.blocks.len(), 1);
+    wire(&mut petra, "dora", 1, turn_answer(known, "petra", asks[1], 1, false));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 3);
+    assert_eq!(applied_at(&petra, 1), Some(5));
+}
+
+/// D1: the turn answers `st` recorded, as (asker, ask seq, height, sealing).
+fn turn_answers(st: &crate::State) -> Vec<(String, u64, u64, bool)> {
+    st.chain
+        .lock
+        .outbox
+        .iter()
+        .filter_map(|e| match &e.body {
+            WorkspaceEvent::ChainRequest { turn: Some(molt_core::TurnFrame::Answer { asker, seq, height, sealing }), .. } => {
+                Some((asker.clone(), *seq, *height, *sealing))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_ask(known: Vec<molt_core::HeightHash>, height: u64) -> WorkspaceEvent {
+    let top = known.first().map_or(0, |k| k.height);
+    WorkspaceEvent::ChainRequest { from_height: top, known, turn: Some(molt_core::TurnFrame::Ask { height }) }
+}
+
+/// D1: a newer beacon of petra arrived first; her ask is still answered,
+/// once, naming her frame.
+#[test]
+fn a_turn_ask_is_answered_once_even_when_stale() {
+    let b = Builder::new(&ALL3, 2);
+    let mut dora = seat3("dora", &b);
+    let known = dora.known_heads();
+    wire(&mut dora, "petra", 10, WorkspaceEvent::chain_request(1, known.clone()));
+    dora.chain.lock.outbox.clear();
+    wire(&mut dora, "petra", 5, turn_ask(known.clone(), 1));
+    wire(&mut dora, "petra", 5, turn_ask(known, 1));
+    assert_eq!(turn_answers(&dora), vec![("petra".to_string(), 5, 1, false)]);
+    let answer = dora.chain.lock.outbox.iter().find(|e| matches!(e.body, WorkspaceEvent::ChainRequest { turn: Some(_), .. }));
+    assert!(
+        answer.is_some_and(|e| matches!(&e.body, WorkspaceEvent::ChainRequest { from_height: 2, known, .. } if known.first().is_some_and(|k| k.height == 0))),
+        "a head statement: {answer:?}"
+    );
+    assert_eq!(
+        dora.chain.lock.outbox.iter().filter(|e| matches!(e.body, WorkspaceEvent::ChainRequest { .. })).count(),
+        1,
+        "the answer is the only head report"
+    );
+}
+
+/// D1: dora holds proposal 5 sealable at 1 inside her pacing round.
+#[test]
+fn the_answer_says_sealing_when_a_card_is_sealable_at_the_height() {
+    let b = Builder::new(&ALL3, 2);
+    let mut dora = seat3("dora", &b);
+    dora.chain.head_moved_at = T;
+    note(&mut dora, "walter", 1, 5, "five");
+    sign_as(&mut dora, &b, "dora", 0, 5, 1);
+    sign_as(&mut dora, &b, "walter", 2, 5, 1);
+    assert_eq!(dora.chain.blocks.len(), 1, "held inside the pacing round");
+    let known = dora.known_heads();
+    wire(&mut dora, "petra", 3, turn_ask(known.clone(), 1));
+    wire(&mut dora, "petra", 4, turn_ask(known, 2));
+    assert_eq!(
+        turn_answers(&dora),
+        vec![("petra".to_string(), 3, 1, true), ("petra".to_string(), 4, 2, false)],
+        "sealing only at the height its card is sealable at"
+    );
+}
+
+#[test]
+fn a_plain_head_report_from_a_new_build_does_not_count() {
+    let b = Builder::new(&ALL3, 2);
+    let mut petra = petra_holds_a_sealable_card(&b);
+    petra.note_seat_build(&"dora".to_string(), "0.1.7");
+    let _ = petra_asked(&mut petra);
+    let known = petra.known_heads();
+    wire(&mut petra, "dora", 3, WorkspaceEvent::chain_request(2, known));
+    at3(&mut petra, super::governance::SEALER_GRACE_SECS + 1);
+    assert_eq!(petra.chain.blocks.len(), 1, "a new build answers the ask itself");
 }
 
 fn restored(b: &mut Builder, member: &str, signers: &[&str]) {
@@ -3005,8 +3338,17 @@ fn a_fresh_restore_holding_the_only_signatures_still_seals_by_fallback() {
     at(&mut dora, turn - 1);
     assert_eq!(dora.chain.blocks.len(), 2, "inside the others' graces");
     at(&mut dora, turn);
-    assert_eq!(dora.chain.fallback_asked, Some(2), "dora asks for a missed block");
-    at(&mut dora, turn + FALLBACK_ASK_SECS);
+    let asks = turn_asks(&dora);
+    assert_eq!(asks.len(), 1, "dora asks the seats ahead");
+    // D1: both seats ahead answer that they hold nothing sealable at 2
+    let known = dora.known_heads();
+    for (seq, seat) in [(3, "petra"), (4, "walter")] {
+        dora.note_seat_build(&seat.to_string(), "0.1.7");
+        at(&mut dora, turn + seq);
+        assert_eq!(dora.chain.blocks.len(), 2, "{seat} not answered yet");
+        wire(&mut dora, seat, seq, turn_answer(known.clone(), "dora", asks[0], 2, false));
+    }
+    at(&mut dora, turn + 5);
     assert_eq!(applied_at(&dora, 2), Some(5), "the fallback seals");
 }
 
@@ -3353,7 +3695,7 @@ fn an_ask_releases_once_every_heard_seat_showed_a_head_at_or_below_mine() {
     hear(&mut walter, 1_000, &["walter", "petra"]);
     let top = molt_core::HeightHash { height: 1, hash: block_hash(&b.republic_id, &b.blocks[1]) };
     walter.presence.clock_override = Some(1_002);
-    wire(&mut walter, "petra", 5, WorkspaceEvent::ChainRequest { from_height: 1, known: vec![top] });
+    wire(&mut walter, "petra", 5, WorkspaceEvent::chain_request(1, vec![top]));
     assert!(!walter.chain_behind(), "petra is level, dora silent: released early");
 }
 

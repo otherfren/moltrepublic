@@ -219,7 +219,7 @@ fn a_report_on_the_dropped_tail_leaves_its_seat_by_choice() {
     let mut a = genesis_seat("a", &x, x.blocks.clone());
     let mut b = genesis_seat("b", &x, x.blocks.clone());
     let top = molt_core::HeightHash { height: 4, hash: hash(&x, 4) };
-    super::test_support::wire(&mut a, "b", 1, WorkspaceEvent::ChainRequest { from_height: 5, known: vec![top] });
+    super::test_support::wire(&mut a, "b", 1, WorkspaceEvent::chain_request(5, vec![top]));
     assert_eq!(a.chain.peer_on_branch.get("b").map(|r| r.1), Some(4), "b reported x's head");
     a.import_bundle(&bundle_of(&c)).expect("a holds y");
     let (id, digest) = chosen(&mut a, 1, &hash(&x, 2));

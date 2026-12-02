@@ -152,7 +152,7 @@ fn request(seq: u64, prev: u64, known: &[HeightHash]) -> EventEnvelope {
         seq,
         ts: T + 600,
         by: "dora".to_string(),
-        body: WorkspaceEvent::ChainRequest { from_height: 1, known: known.to_vec() },
+        body: WorkspaceEvent::chain_request(1, known.to_vec()),
     }
 }
 

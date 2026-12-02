@@ -88,7 +88,7 @@ fn lower_contender(base: &Builder, height: u64, than: &ChainBlock) -> ChainBlock
 fn report_head(st: &mut crate::State, from: &str, seq: u64) {
     let head = st.chain.head.clone().expect("head");
     let known = vec![HeightHash { height: head.height, hash: head.hash.clone() }];
-    wire(st, from, seq, WorkspaceEvent::ChainRequest { from_height: head.height + 1, known });
+    wire(st, from, seq, WorkspaceEvent::chain_request(head.height + 1, known));
 }
 
 fn finalize_head(st: &mut crate::State, seq: u64) {

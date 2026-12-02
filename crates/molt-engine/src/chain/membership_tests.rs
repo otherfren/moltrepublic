@@ -1986,12 +1986,12 @@ fn a_restore_held_on_a_claim_the_peer_since_lowered_is_signed() {
     let b = Builder::new(&["petra", "walter", "dora"], 3);
     let mut walter = chain_signer("walter", &b, b.blocks.clone());
     let far = vec![molt_core::HeightHash { height: 40, hash: "ee".repeat(32) }];
-    wire(&mut walter, "petra", 10, WorkspaceEvent::ChainRequest { from_height: 41, known: far });
+    wire(&mut walter, "petra", 10, WorkspaceEvent::chain_request(41, far));
     register_v2(&mut walter, &b, 7, &"dd".repeat(32), 0);
     let signed = |w: &crate::State| w.chain.pending_sigs.get(&7).is_some_and(|p| p.sigs.iter().any(|a| a.member == "walter"));
     assert!(!signed(&walter), "behind: held");
     let level = walter.known_heads();
-    wire(&mut walter, "petra", 11, WorkspaceEvent::ChainRequest { from_height: 1, known: level });
+    wire(&mut walter, "petra", 11, WorkspaceEvent::chain_request(1, level));
     walter.retry_held_restore_approvals();
     assert!(signed(&walter), "the peer's newer head is level: signed");
 }
@@ -2283,7 +2283,7 @@ fn a_restore_keeps_settling_while_the_coordinators_stream_has_a_gap() {
     deliver(&mut walter, env(1, 0, frame));
     deliver(&mut walter, env(2, 1, approval));
     // seq 3 (the withdrawal) is in flight; seq 4 already here
-    deliver(&mut walter, env(4, 3, WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() }));
+    deliver(&mut walter, env(4, 3, WorkspaceEvent::chain_request(1, Vec::new())));
     walter.presence.clock_override = Some(10_000 + settle + 1);
     walter.cmd_net_delivery_tick().expect("tick");
     assert!(!own_sig(&walter), "no signature while the coordinator's stream has a gap");
@@ -4019,10 +4019,7 @@ fn a_diverged_peers_report_does_not_release_a_reopen() {
     reopen(&mut coord, &dir);
     let head = coord.chain.head.as_ref().map_or(0, |h| h.height);
     let held = coord.chain.blocks.iter().find(|x| x.height == head).map(|x| coord.block_id_of(x)).expect("the head");
-    let at = |hash: String| WorkspaceEvent::ChainRequest {
-        from_height: head + 2,
-        known: vec![molt_core::HeightHash { height: head, hash }],
-    };
+    let at = |hash: String| WorkspaceEvent::chain_request(head + 2, vec![molt_core::HeightHash { height: head, hash }]);
     let seq = coord.chain.peer_claim_seq.get("walter").map_or(1, |s| s + 1);
     wire(&mut coord, "walter", seq, at("ab".repeat(32)));
     coord.chain_heal_tick();
@@ -4354,7 +4351,7 @@ fn survivor_rebased(rekeyed: bool) -> (Builder, crate::State, u64) {
     assert_eq!(walter.proposals[&id].state, ProposalState::Proposed, "back to the vote");
     // petra re-based too and says so: its claim at 2 named the old branch
     let top = walter.chain.head.as_ref().map(|h| molt_core::HeightHash { height: h.height, hash: h.hash.clone() }).expect("head");
-    wire(&mut walter, "petra", 41, WorkspaceEvent::ChainRequest { from_height: 2, known: vec![top] });
+    wire(&mut walter, "petra", 41, WorkspaceEvent::chain_request(2, vec![top]));
     // the re-base asked above the head: behind until that ask retires
     assert_eq!(walter.chain.catchup_from, Some(2));
     walter.chain.catchup_from = None;

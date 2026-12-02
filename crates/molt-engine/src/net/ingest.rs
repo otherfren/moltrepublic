@@ -696,8 +696,19 @@ impl State {
                 }
             }
             // the sender keepalive (delivery guarantee §14): accepted, nothing more
-            WorkspaceEvent::ChainRequest { from_height: u64::MAX, ref known } if known.is_empty() => {}
-            WorkspaceEvent::ChainRequest { from_height, known } if self.is_chain_governed() => {
+            WorkspaceEvent::ChainRequest { from_height: u64::MAX, ref known, .. } if known.is_empty() => {}
+            WorkspaceEvent::ChainRequest { from_height, known, turn } if self.is_chain_governed() => {
+                // D1: before the fresh gate - an answer carries the current state
+                let turn_asked = match turn {
+                    Some(molt_core::TurnFrame::Ask { height }) => self.answer_turn_ask(&from, envelope.seq, height),
+                    Some(molt_core::TurnFrame::Answer { asker, seq, height, sealing }) => {
+                        if asker == self.member() {
+                            self.note_turn_answer(&from, envelope.seq, seq, height, sealing, &known);
+                        }
+                        false
+                    }
+                    None => false,
+                };
                 // a re-delivered old request is history: no round, no serve,
                 // no clear, no seat head (review H1)
                 if !self.fresh_chain_request(&from, envelope.seq) {
@@ -738,7 +749,7 @@ impl State {
                 if beyond_head || recently {
                     let reason = if beyond_head { "beyond_head" } else { "recently" };
                     tracing::debug!(%from, from_height, reason, "chain_catchup=not_served");
-                    if beyond_head {
+                    if beyond_head && !turn_asked {
                         self.answer_open_request(&from, raw_from, &known);
                     }
                 } else {

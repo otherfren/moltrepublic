@@ -82,7 +82,7 @@ fn a_reported_head_and_divergence_reach_the_seat_row() {
     b.commit_applied(1, &["petra", "dora"]);
     let mut walter = chain_peer_3("walter", &b);
     let head = HeightHash { height: 1, hash: b.head_hash.clone() };
-    wire(&mut walter, "petra", 1, WorkspaceEvent::ChainRequest { from_height: 2, known: vec![head] });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::chain_request(2, vec![head]));
     walter.chain.diverged.insert(
         "dora".to_string(),
         molt_core::ChainDivergence { peer: "dora".to_string(), since_height: 1, seen_ts: 1 },
@@ -115,7 +115,7 @@ fn a_malformed_build_or_head_hash_reads_unknown() {
     declare(&mut walter, "dora", 200, &"9".repeat(33));
     assert_eq!(seat(&walter.status().seats, "dora").build, None, "too long");
     let bad = HeightHash { height: 3, hash: "zz<script>".into() };
-    wire(&mut walter, "petra", 1, WorkspaceEvent::ChainRequest { from_height: 4, known: vec![bad] });
+    wire(&mut walter, "petra", 1, WorkspaceEvent::chain_request(4, vec![bad]));
     let petra = walter.status().seats.into_iter().find(|s| s.member == "petra").expect("petra");
     assert_eq!((petra.head_hash, petra.head_height), (None, None), "not hex");
 }

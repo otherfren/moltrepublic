@@ -669,7 +669,7 @@ mod tests {
         let block = st.chain.blocks.iter().find(|x| x.height == height).expect("held").clone();
         let hash = crate::chain::block_hash(&b.republic_id, &block);
         let known = vec![molt_core::HeightHash { height, hash }];
-        wire(st, from, seq, molt_core::WorkspaceEvent::ChainRequest { from_height: height + 1, known });
+        wire(st, from, seq, molt_core::WorkspaceEvent::chain_request(height + 1, known));
     }
 
     fn chat_at(st: &mut crate::State, ts: u64) {

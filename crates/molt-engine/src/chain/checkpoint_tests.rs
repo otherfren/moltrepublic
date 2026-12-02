@@ -601,7 +601,7 @@ fn a_re_anchor_applies_a_delete_block_to_the_sharers_share_path() {
     assert!(lag.share_expired(&id), "the deleted share is not served any more");
     assert!(lag.files.share_paths.contains_key(&id), "effect gate E-F: forgotten once final");
     let known = vec![molt_core::HeightHash { height: 3, hash: block_hash(&b.republic_id, &delete) }];
-    wire(&mut lag, "petra", 1, molt_core::WorkspaceEvent::ChainRequest { from_height: 4, known });
+    wire(&mut lag, "petra", 1, molt_core::WorkspaceEvent::chain_request(4, known));
     lag.settle_gone_shares();
     assert!(!lag.files.share_paths.contains_key(&id), "final: the path is forgotten");
 }

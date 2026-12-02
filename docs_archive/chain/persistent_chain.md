@@ -347,8 +347,8 @@ state; a signature is only its expression at one head+1.
   `chain_catchup=requested` / `served` lines carry the first and last hash
   of their range. An identical line goes out once per key per minute, the
   next one carries `repeated=<n>`.
-- One frame, `ChainRequest`, in three forms told apart by `from_height` against the top sample t: the OPEN request (an open or a rejoin, also with a catch-up mark standing) asks from t; the beacon (every 300-360 s) from t+1; any other catch-up request from what it needs, but never from t (a heal retry or reorg ask that would asks from t-1); a head STATEMENT from t+2. A server holding a sample serves all three alike (from the highest held sample + 1); one holding none serves from `from_height`, which a new build reads as t+1 for the open and the statement (so an open at the anchor - 1 gets the suffix, not the blob) - an older build serves a statement from t+2, so that gap waits up to one beacon round, and an open request from t, which is a competitor at a held height (fork path) or a duplicate (dropped quietly).
-- Only the OPEN request is answered with a report, and only by a fresh, level server (requester's top at or below its head, nothing to serve): one statement at once, or when the 10 s answer window ends - never dropped, one answer covering every request owed; only a head report of this seat (a request or a statement) settles an owed answer, its own seal does not. Statements: a head moved by anything but this seat's own seal, once it stood still 2 s or at most 5 s after the move; and the answers. Neither on a locked-out seat. So F follows a block in seconds and a reopened seat regains it from its open (`docs_archive/chain/effect_gate_plan.md` §2). An early statement never goes out while the chain is unsettled - a diverged live peer, a block buffered in `pending_blocks` (a dead branch's included), an open `catchup_from` (a tip swap during the open's catch-up); those fall back to the beacon.
+- One frame, `ChainRequest`, in three forms told apart by `from_height` against the top sample t: the OPEN request (an open or a rejoin, also with a catch-up mark standing, or a fallback's turn ask marked `turn`, §7.7) asks from t; the beacon (every 300-360 s) from t+1; any other catch-up request from what it needs, but never from t (a heal retry or reorg ask that would asks from t-1); a head STATEMENT from t+2. A server holding a sample serves all three alike (from the highest held sample + 1); one holding none serves from `from_height`, which a new build reads as t+1 for the open and the statement (so an open at the anchor - 1 gets the suffix, not the blob) - an older build serves a statement from t+2, so that gap waits up to one beacon round, and an open request from t, which is a competitor at a held height (fork path) or a duplicate (dropped quietly).
+- A turn ask (§7.7) is answered by a v0.1.7 seat at once, before the freshness gate below, with one statement carrying `turn: answer`; that statement stands in for the open's answer. Only the OPEN request is answered with a report, and only by a fresh, level server (requester's top at or below its head, nothing to serve): one statement at once, or when the 10 s answer window ends - never dropped, one answer covering every request owed; only a head report of this seat (a request or a statement) settles an owed answer, its own seal does not. Statements: a head moved by anything but this seat's own seal, once it stood still 2 s or at most 5 s after the move; and the answers. Neither on a locked-out seat. So F follows a block in seconds and a reopened seat regains it from its open (`docs_archive/chain/effect_gate_plan.md` §2). An early statement never goes out while the chain is unsettled - a diverged live peer, a block buffered in `pending_blocks` (a dead branch's included), an open `catchup_from` (a tip swap during the open's catch-up); those fall back to the beacon.
 - A request at or beyond the server's head gets no answer on the wire
   (`chain_catchup=not_served`, debug). The asker retires an open catch-up
   above its head once every heard peer has reported its own head below
@@ -643,6 +643,62 @@ gap 5e) has two triggers. No wire or signed-layout change.
   and said so, once per proposer and head), `unknown`.
   An older proposer reads `state differs` as `unknown`.
 
+### 7.7 The fallback waits for answers (v0.1.7)
+
+Free signing (Strict Order Mode off). Rank 0 of the sealing line (§7.6:
+the seats heard within 120 s and not diverged, by name) seals at once.
+Rank k waits k grace periods (`SEALER_GRACE_SECS`, 60 s) since a card
+first became sealable at the height, then asks, then seals only once
+every seat ahead of it is clear. No clock seals it (owner decision
+2026-12-02; before v0.1.7 it sealed 30 s after asking, answered or not).
+
+- **The ask.** One `ChainRequest` in the OPEN form (from its top sample t,
+  `known` = its samples) with `turn: {kind: ask, height: t + 1}`. The
+  frame is owed: the delivery guarantee resends it, no re-ask timer. A
+  v0.1.5/v0.1.6 seat answers the open form with a plain statement; a seat
+  holding the block serves it as before.
+- **The answer.** A v0.1.7 seat answers a turn ask of a roster seat at
+  once, before the freshness gate (a stale ask still gets one: the answer
+  carries the answerer's current state), with one head statement carrying
+  `turn: {kind: answer, asker, seq, height, sealing}`: `seq` is the ask's
+  envelope seq, `sealing` = it holds an open card sealable at `height`
+  itself. Recorded on an unreachable seat too (it goes when it can); not
+  on a seat restored elsewhere. One answer per ask frame (the accept
+  window).
+- **Clear.** For every seat s ahead (the line recomputed at every check):
+  s's newest answer (by its seq) to one of this seat's asks for the
+  target has a top sample below the target and `sealing: false`. Without
+  an answer, a seat on a declared build below 0.1.7 or on no declared
+  build is cleared by a head report counted after the first ask
+  (`peer_head_n` above the mark) below the target - weaker (an old report
+  in flight counts), but no clock. A seat on 0.1.7 or later is cleared
+  only by its answer.
+- **Holds.** An answer whose top reaches the target: no seal; this seat
+  is behind and asks for the block (a tie-break if it is another one). An
+  answer with `sealing: true`: wait for that seat's block or for it to
+  leave the line. Rank 2 behind a waiting rank 1 waits on rank 1's flag.
+- **Re-ask.** A new target is a new wait. A seat ahead whose incarnation
+  changes loses its answer, and one new ask goes out.
+- **The presence door.** A seat ahead that reads as silent (no decrypted
+  frame for 120 s) or diverged has left the line; a seat that becomes
+  first that way seals at once. Waiting on silent seats would stall a
+  2-of-3 whenever one seat is offline. Cost: a seat ahead that just went
+  offline holds the height until it reads as silent (120 s), not k grace
+  periods + 30 s as before.
+- **Residual race.** A seat ahead can answer "nothing sealable" and a
+  moment later receive the signature it lacked and seal beside this one.
+  The window shrinks from "a clock ran out" to "a seat ahead changed its
+  mind after answering", plus the presence door. Closing it needs a
+  promise to yield the height: Strict Order Mode. A pre-v0.1.7 seat keeps
+  sealing on the clock.
+- **Stall.** A seat ahead that is heard but never answers holds the
+  height; `status.chain_sync.seal_waits_on` names the seats ahead not yet
+  clear. The dark lock's takeover keeps its own ask round
+  (`FALLBACK_ASK_SECS`).
+- Logs: `sealer=fallback target= rank= ahead=`, `sealer=answer from=
+  target= top= sealing=` (debug), `sealer=answered from= ask= target=
+  sealing=` (debug), `sealer=clear target= rank=`.
+
 ## 8. Threshold and recovery fall out of the chain
 
 - **Real threshold, no FROST.** A gated change is authorized iff its block
@@ -781,6 +837,14 @@ Having verified a chain, a member knows — not trusts — that:
   `founding.rs::verify_sealed_roster`).
 - **Finality and the effect gate** (§7.5) —
   `crates/molt-engine/src/chain/finality.rs`, `crates/molt-engine/src/effects.rs`.
+- **The fallback's turn ask** (§7.7) — `crates/molt-core/src/lib.rs`
+  (`TurnFrame`, `ChainSync::seal_waits_on`),
+  `crates/molt-engine/src/chain/governance.rs` (`sealer_wait`,
+  `sealer_turn`, `line_ahead_clear`, `note_turn_answer`),
+  `crates/molt-engine/src/chain/sync.rs` (`ask_turn`, `answer_turn_ask`),
+  `crates/molt-engine/src/net/ingest.rs` (the `ChainRequest` arm),
+  `crates/molt-engine/src/net/seat_report.rs` (`answers_turn`); keystone
+  `crates/molt-engine/tests/fallback_wait.rs`.
 
 The founding that produces block 0 is `founding_ritual.md`; the transport that
 will carry blocks and gossip is `concept-transport-simplex-tor.md`.

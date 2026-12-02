@@ -3389,6 +3389,10 @@ pub enum WorkspaceEvent {
         /// older server ignores it.
         #[serde(default)]
         known: Vec<HeightHash>,
+        /// D1: a fallback's turn ask, or the answer to one. Absent on every
+        /// other request; an older reader ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnFrame>,
     },
     /// A branch choice was put forward (`docs_archive/chain/chain_rescue_plan.md`
     /// §8). Transport-only; unowed on the wire.
@@ -8838,6 +8842,38 @@ pub struct ChainBlockView {
     pub prev: String,
 }
 
+/// D1 (`docs_archive/chain/persistent_chain.md` §7.7): the fallback
+/// sealer's question to the seats ahead of it, and their answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TurnFrame {
+    /// "My turn at `height` has come: does anyone ahead hold it?"
+    Ask {
+        /// The height the asker would seal.
+        height: u64,
+    },
+    /// The answer to `asker`'s ask in its frame `seq`. The frame's own
+    /// `known` samples say where the answerer stands.
+    Answer {
+        /// The seat that asked.
+        asker: MemberId,
+        /// The asker's envelope seq of the ask.
+        seq: u64,
+        /// The height asked about.
+        height: u64,
+        /// The answerer holds a proposal sealable at `height` itself.
+        sealing: bool,
+    },
+}
+
+impl WorkspaceEvent {
+    /// A `ChainRequest` without a turn frame (the pre-D1 shape).
+    #[must_use]
+    pub fn chain_request(from_height: u64, known: Vec<HeightHash>) -> Self {
+        Self::ChainRequest { from_height, known, turn: None }
+    }
+}
+
 /// One `(height, hash)` sample of a chain - what a fork-aware catch-up
 /// request carries (`WorkspaceEvent::ChainRequest::known`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -9715,6 +9751,10 @@ pub struct ChainSync {
     /// link (`chain_rescue_plan.md` §6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abandoned: Option<branch::BranchAbandoned>,
+    /// D1: the seats ahead in the sealing line this node's fallback seal
+    /// still waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seal_waits_on: Vec<MemberId>,
 }
 
 /// One seat an open cut waits for ([`ChainSync::cut_wait`]).
@@ -11359,6 +11399,34 @@ mod tests {
             r#"{"type":"approved","id":3,"by":"dora","height":6,"sig":""}"#
         );
         assert!(!unowed_on_the_wire(&intent), "an intent is owed like any vote");
+    }
+
+    /// D1: a request without a turn frame is the pre-D1 wire shape.
+    #[test]
+    fn a_chain_request_without_a_turn_keeps_its_legacy_bytes() {
+        let sample = HeightHash { height: 3, hash: "ab".into() };
+        let ev = WorkspaceEvent::chain_request(3, vec![sample]);
+        let want = r#"{"type":"chain_request","from_height":3,"known":[{"height":3,"hash":"ab"}]}"#;
+        assert_eq!(serde_json::to_string(&ev).expect("json"), want);
+        assert_eq!(serde_json::from_str::<WorkspaceEvent>(want).expect("decodes"), ev);
+        let keepalive = WorkspaceEvent::chain_request(u64::MAX, Vec::new());
+        assert_eq!(
+            serde_json::to_string(&keepalive).expect("json"),
+            r#"{"type":"chain_request","from_height":18446744073709551615,"known":[]}"#
+        );
+        let ask = WorkspaceEvent::ChainRequest { from_height: 3, known: Vec::new(), turn: Some(TurnFrame::Ask { height: 4 }) };
+        let back: WorkspaceEvent = serde_json::from_str(&serde_json::to_string(&ask).expect("json")).expect("decodes");
+        assert_eq!(back, ask);
+        assert!(!unowed_on_the_wire(&ask), "a turn frame rides the delivery guarantee");
+    }
+
+    /// D1: a reader ignores a request field it does not know (an older
+    /// build meeting `turn`).
+    #[test]
+    fn a_chain_request_with_an_unknown_field_parses() {
+        let wire = r#"{"type":"chain_request","from_height":3,"known":[],"later":{"kind":"x","height":4}}"#;
+        let ev: WorkspaceEvent = serde_json::from_str(wire).expect("an unknown field is ignored");
+        assert_eq!(ev, WorkspaceEvent::chain_request(3, Vec::new()));
     }
 
     /// The `type` tags of `WorkspaceEvent` before B7 (origin/master,

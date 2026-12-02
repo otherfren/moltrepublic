@@ -26,11 +26,24 @@ const KEEPS_HOLES_SINCE: (u64, u64, u64) = (0, 1, 6);
 
 /// Whether a declared build keeps a hole from reading as accepted.
 pub(crate) fn keeps_holes(build: &str) -> bool {
+    build_at_least(build, KEEPS_HOLES_SINCE)
+}
+
+/// The first build that answers a fallback's turn ask (D1).
+const ANSWERS_TURN_SINCE: (u64, u64, u64) = (0, 1, 7);
+
+/// Whether a declared build is at least `since`.
+fn build_at_least(build: &str, since: (u64, u64, u64)) -> bool {
     let mut parts = build.split(['.', '-', '+']).map(|p| p.parse::<u64>().ok());
     match (parts.next().flatten(), parts.next().flatten(), parts.next().flatten()) {
-        (Some(a), Some(b), Some(c)) => (a, b, c) >= KEEPS_HOLES_SINCE,
+        (Some(a), Some(b), Some(c)) => (a, b, c) >= since,
         _ => false,
     }
+}
+
+/// Whether a declared build answers a turn ask itself.
+pub(crate) fn answers_turn(build: &str) -> bool {
+    build_at_least(build, ANSWERS_TURN_SINCE)
 }
 
 /// The seats' own reports, as last heard.
@@ -64,6 +77,11 @@ impl State {
             && build.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'));
         let build = if safe { build.to_string() } else { String::new() };
         self.seat_reports.builds.insert(from.clone(), build);
+    }
+
+    /// Whether `member` declared a build that answers a turn ask (D1).
+    pub(crate) fn seat_answers_turn(&self, member: &str) -> bool {
+        self.seat_reports.builds.get(member).is_some_and(|b| answers_turn(b))
     }
 
     /// The seats on a build that keeps a hole from reading as accepted:

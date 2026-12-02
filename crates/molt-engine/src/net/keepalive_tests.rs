@@ -8,7 +8,7 @@ use crate::chain::KEEPALIVE_SPAN;
 use molt_core::{ChatMessage, EventEnvelope, MessageId, WorkspaceEvent};
 
 fn keepalive_body() -> WorkspaceEvent {
-    WorkspaceEvent::ChainRequest { from_height: u64::MAX, known: Vec::new() }
+    WorkspaceEvent::chain_request(u64::MAX, Vec::new())
 }
 
 
@@ -25,7 +25,7 @@ fn chat(st: &mut crate::State, by: &str, n: u64) -> EventEnvelope {
 
 /// One foreign log position (a peer's frame this node keeps in its log).
 fn foreign(st: &mut crate::State, by: &str) {
-    let env = st.make_env(by.to_string(), WorkspaceEvent::ChainRequest { from_height: 0, known: Vec::new() });
+    let env = st.make_env(by.to_string(), WorkspaceEvent::chain_request(0, Vec::new()));
     st.record(env);
 }
 

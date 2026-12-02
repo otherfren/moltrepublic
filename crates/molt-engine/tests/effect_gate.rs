@@ -199,15 +199,19 @@ async fn four(root: &Path, url: &str, features: &[&str]) -> ([WalletHandle; 4], 
     (four, rid)
 }
 
-/// c and d stop hearing a and b; a and b still hear them.
+/// c and d stop hearing a and b; a and b still hear them. c and d seal
+/// on the pre-D1 clock, or no rival would ever seal.
 fn one_way(c: &WalletHandle, d: &WalletHandle) {
     c.__cut_off(&["a", "b"]);
     d.__cut_off(&["a", "b"]);
+    c.__clock_fallback(true);
+    d.__clock_fallback(true);
 }
 
 fn heal(all: &[&WalletHandle]) {
     for w in all {
         w.__cut_off(&[]);
+        w.__clock_fallback(false);
     }
 }
 
@@ -760,7 +764,7 @@ async fn a_shorter_retention_drops_chat_only_once_final() {
     let tmp = tempfile::tempdir().expect("tmp");
     let (seats, _) = common::found_seats(tmp.path(), &url, &["petra", "walter", "dora"], 2).await;
     let [petra, walter, dora]: [WalletHandle; 3] = seats.try_into().unwrap_or_else(|_| panic!("three seats"));
-    // dora's sealing turn passes on after 2 s
+    // dora's sealing turn passes on once she reads as silent (D1)
     for w in [&petra, &walter] {
         w.__lock_timing(2, 1);
     }
@@ -771,6 +775,10 @@ async fn a_shorter_retention_drops_chat_only_once_final() {
     let payload = serde_json::json!({ "op": "set_chat_retention", "value": "1" });
     let pid = proposed(petra.execute(Command::Propose { surface: Surface::Organization, payload }).await.expect("propose"));
     common::approve_op(&walter, "set_chat_retention").await;
+    eventually("dora's turn passes", molt_engine::SILENT_AFTER_SECS + 60, || async {
+        block_of(&petra, pid.0).await.is_some()
+    })
+    .await;
     let height = sealed_on(&[&petra, &walter], pid.0).await.height;
     let want = molt_core::EffectWaiting { effect: molt_core::GatedEffect::Retention, id: pid.0.to_string(), height };
     eventually("petra waits for dora with the retention", 30, || async {

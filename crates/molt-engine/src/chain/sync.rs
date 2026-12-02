@@ -310,7 +310,7 @@ impl State {
             self.open_catchup(head.saturating_add(1), self.presence_now());
         }
         let known = self.known_heads();
-        self.record_chain_request(head, known, false);
+        self.record_chain_request(head, known, false, None);
     }
 
     fn open_catchup(&mut self, from: u64, now: u64) {
@@ -400,10 +400,21 @@ impl State {
         self.chain.blocks.iter().any(|b| b.height == height && self.block_id_of(b) == hash)
     }
 
-    /// S5: a fallback sealer asks its peers for a block at `height` it may
-    /// have missed, outside the catch-up dedup.
+    /// S5: the lock's takeover asks its peers for a block at `height` it
+    /// may have missed, outside the catch-up dedup.
     pub(crate) fn ask_for_height(&mut self, height: u64) {
         self.send_chain_request(height, false);
+    }
+
+    /// D1: the fallback's turn ask in the open form, so a level peer of
+    /// any build answers it; the seq of the recorded frame.
+    pub(crate) fn ask_turn(&mut self, target: u64) -> Option<u64> {
+        if self.seat_restored_elsewhere() {
+            return None;
+        }
+        let known = self.known_heads();
+        let top = known.first().map(|k| k.height)?;
+        Some(self.record_chain_request(top, known, false, Some(molt_core::TurnFrame::Ask { height: target })))
     }
 
     /// Send a catch-up request outside the dedup of [`Self::request_catchup`]
@@ -417,11 +428,17 @@ impl State {
         // only the open asks from its top sample; one lower still covers it
         let top = known.first().map(|k| k.height);
         let from = if top == Some(from) { from.saturating_sub(1) } else { from };
-        self.record_chain_request(from, known, dense);
+        self.record_chain_request(from, known, dense, None);
     }
 
-    /// Record a `ChainRequest`: a head report every peer stamps.
-    fn record_chain_request(&mut self, from: u64, known: Vec<molt_core::HeightHash>, dense: bool) {
+    /// Record a `ChainRequest`: a head report every peer stamps. Its seq.
+    fn record_chain_request(
+        &mut self,
+        from: u64,
+        known: Vec<molt_core::HeightHash>,
+        dense: bool,
+        turn: Option<molt_core::TurnFrame>,
+    ) -> u64 {
         let me = self.member();
         self.chain.requests_sent = self.chain.requests_sent.wrapping_add(1);
         let first = known.first().map(|k| short_hash(&k.hash).to_string()).unwrap_or_default();
@@ -430,11 +447,13 @@ impl State {
         if let Some(repeated) = self.log_gate("requested", &line) {
             tracing::info!(from, dense, known = known.len(), first = %first, last = %last, repeated, "chain_catchup=requested");
         }
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known });
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known, turn });
+        let seq = env.seq;
         self.record(env);
         self.note_head_stated();
         // a head report answers an owed request too; a seal does not
         self.chain.answer_due = 0;
+        seq
     }
 
     /// A frame of this seat just showed its head (a request or its own seal).
@@ -592,16 +611,23 @@ impl State {
     /// A head report asking from two past its top sample: no peer answers
     /// it with a report; a peer ahead still serves what it lacks.
     fn send_head_statement(&mut self) {
+        self.record_head_statement(None);
+    }
+
+    /// [`Self::send_head_statement`] carrying `turn`; `false` when nothing
+    /// was recorded.
+    fn record_head_statement(&mut self, turn: Option<molt_core::TurnFrame>) -> bool {
         if self.seat_restored_elsewhere() {
-            return;
+            return false;
         }
         let known = self.known_heads();
-        let Some(top) = known.first().map(|k| k.height) else { return };
+        let Some(top) = known.first().map(|k| k.height) else { return false };
         let me = self.member();
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: top.saturating_add(2), known });
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: top.saturating_add(2), known, turn });
         self.record(env);
         self.note_head_stated();
         self.chain.answer_due = 0;
+        true
     }
 
     /// Delivery guarantee §14: an own ackable envelope before
@@ -623,7 +649,7 @@ impl State {
         }
         tracing::debug!(last_own = last, next = self.next_seq, "keepalive=sent");
         let me = self.member();
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: u64::MAX, known: Vec::new() });
+        let env = self.make_env(me, WorkspaceEvent::chain_request(u64::MAX, Vec::new()));
         self.delivery.keepalive_busy = true;
         self.record(env);
         self.delivery.keepalive_busy = false;
@@ -645,6 +671,22 @@ impl State {
         } else if self.chain.answer_due == 0 {
             self.chain.answer_due = open_at;
         }
+    }
+
+    /// D1: answer `from`'s turn ask (its frame `seq`) at `height` with one
+    /// head statement, stale or not; `true` when answered.
+    pub(crate) fn answer_turn_ask(&mut self, from: &str, seq: u64, height: u64) -> bool {
+        if from.is_empty() || from == self.member() || !self.roster().iter().any(|m| m == from) {
+            return false;
+        }
+        let ids: Vec<u64> = self.chain.pending_sigs.keys().copied().collect();
+        let sealing = ids.into_iter().any(|id| self.still_sealable(id, height));
+        let answer = molt_core::TurnFrame::Answer { asker: from.to_string(), seq, height, sealing };
+        let answered = self.record_head_statement(Some(answer));
+        if answered {
+            tracing::debug!(%from, ask = seq, target = height, sealing, "sealer=answered");
+        }
+        answered
     }
 
     /// The owed answer once its window ended (delivery tick).
@@ -1469,6 +1511,11 @@ impl State {
         self.chain.heal_loops.retain(|l| l.peer != member);
         // D3: a new device's declarations carry its own clock
         self.files.caps_at.remove(member);
+        // D1: the new device never saw the ask
+        if let Some(w) = self.chain.turn_wait.as_mut() {
+            w.answers.remove(member);
+            w.reask = true;
+        }
     }
 
     /// The claims that count: roster seats on this node's branch - a peer
@@ -1531,6 +1578,7 @@ impl State {
             refused: self.chain.refusals.iter().cloned().collect(),
             heal_stuck: self.heal_stuck(),
             abandoned: self.chain.branch.file.abandoned.clone(),
+            seal_waits_on: self.seal_waits_on(),
         }
     }
 

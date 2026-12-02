@@ -84,6 +84,8 @@ pub(crate) struct LockSeams {
     pub(crate) ignore_open_restore: AtomicBool,
     /// Free-mode restore seals wait (a slow sealer, staged).
     pub(crate) hold_restore_seals: AtomicBool,
+    /// The free fallback seals on the pre-D1 clock (an older build).
+    pub(crate) clock_fallback: AtomicBool,
 }
 
 /// What a seat initiates at a height (§8).

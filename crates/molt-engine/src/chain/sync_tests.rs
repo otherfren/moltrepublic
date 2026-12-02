@@ -50,7 +50,7 @@ fn open_governance_serves_a_first_request_then_only_a_peer_behind() {
     // also carries the open governance, its repeats do not
     let forked = chain_peer("petra", &lose, lose.blocks.clone());
     let retry = |st: &mut crate::State, seq: u64| {
-        wire(st, "petra", seq, WorkspaceEvent::ChainRequest { from_height: 1, known: forked.dense_known_heads() });
+        wire(st, "petra", seq, WorkspaceEvent::chain_request(1, forked.dense_known_heads()));
     };
     retry(&mut walter, 1);
     assert!(walter.next_seq > 2, "the chain suffix went out");
@@ -69,20 +69,20 @@ fn open_governance_serves_a_first_request_then_only_a_peer_behind() {
         &mut walter,
         "petra",
         3,
-        WorkspaceEvent::ChainRequest { from_height: 1, known: behind.known_heads() },
+        WorkspaceEvent::chain_request(1, behind.known_heads()),
     );
     assert!(governance_serves(&walter) > g1, "a peer behind gets every open card");
 
     // nothing above the head is served at all
     let g2 = governance_serves(&walter);
-    wire(&mut walter, "petra", 4, WorkspaceEvent::ChainRequest { from_height: 99, known: vec![] });
+    wire(&mut walter, "petra", 4, WorkspaceEvent::chain_request(99, vec![]));
     assert_eq!(governance_serves(&walter), g2, "nothing above the head is served");
     // and the debounce still bounds a repeat
     wire(
         &mut walter,
         "petra",
         5,
-        WorkspaceEvent::ChainRequest { from_height: 1, known: behind.known_heads() },
+        WorkspaceEvent::chain_request(1, behind.known_heads()),
     );
     assert_eq!(governance_serves(&walter), g2, "a repeat inside the debounce serves nothing");
 }
@@ -1440,7 +1440,7 @@ fn the_winner_drops_the_divergence_once_the_loser_asks_from_its_head() {
     }
     assert!(winner.chain.diverged.contains_key("walter"));
     let known = winner.known_heads();
-    wire(&mut winner, "walter", 1, WorkspaceEvent::ChainRequest { from_height: 4, known });
+    wire(&mut winner, "walter", 1, WorkspaceEvent::chain_request(4, known));
     assert!(winner.chain.diverged.is_empty(), "the loser stands on our head");
 }
 
@@ -1480,7 +1480,7 @@ fn a6_vote(walter: &mut crate::State, id: u64) -> Result<molt_core::Reply, molt_
 /// A catch-up request (or beacon) naming `height` as the sender's head.
 fn head_report(height: u64) -> WorkspaceEvent {
     let known = vec![molt_core::HeightHash { height, hash: "ee".repeat(32) }];
-    WorkspaceEvent::ChainRequest { from_height: height + 1, known }
+    WorkspaceEvent::chain_request(height + 1, known)
 }
 
 /// A6 + F-H3: a peer on another branch claims heights this node will never
@@ -1514,7 +1514,7 @@ fn a_peer_that_reports_a_lower_head_no_longer_refuses_a_vote() {
     wire(&mut walter, "petra", 10, head_report(3));
     assert!(a6_vote(&mut walter, 7).is_err(), "two blocks behind: refused");
     let level = walter.known_heads();
-    wire(&mut walter, "petra", 11, WorkspaceEvent::ChainRequest { from_height: 2, known: level });
+    wire(&mut walter, "petra", 11, WorkspaceEvent::chain_request(2, level));
     assert_eq!(walter.chain_lag().peers_ahead, 0, "{:?}", walter.chain.peer_heights);
     assert!(a6_vote(&mut walter, 8).is_ok(), "level again: the vote counts");
 }
@@ -1529,7 +1529,7 @@ fn a_delayed_old_frame_does_not_re_pin_a_lowered_claim() {
     b.commit_applied(1, &["petra", "dora"]);
     let mut walter = a6_seat(&b);
     let level = walter.known_heads();
-    wire(&mut walter, "petra", 20, WorkspaceEvent::ChainRequest { from_height: 2, known: level });
+    wire(&mut walter, "petra", 20, WorkspaceEvent::chain_request(2, level));
     b.commit_applied(2, &["petra", "dora"]);
     b.commit_applied(3, &["petra", "dora"]);
     let old = b.blocks.last().expect("a block").clone();
@@ -1553,7 +1553,7 @@ fn a_seat_really_behind_is_refused_until_it_caught_up() {
     b.commit_applied(2, &["petra", "dora"]);
     b.commit_applied(3, &["petra", "dora"]);
     let petra = chain_peer("petra", &b, b.blocks.clone());
-    wire(&mut walter, "petra", 10, WorkspaceEvent::ChainRequest { from_height: 4, known: petra.known_heads() });
+    wire(&mut walter, "petra", 10, WorkspaceEvent::chain_request(4, petra.known_heads()));
     let err = a6_vote(&mut walter, 7).expect_err("behind: refused");
     assert_eq!(err.to_string(), "behind petra by 2 block(s) - this vote would not count");
     let sync = walter.chain_sync();
@@ -1578,7 +1578,7 @@ fn a_new_incarnation_starts_with_no_claim() {
     wire(&mut walter, "dora", 500, head_report(6));
     walter.reset_peer_accept_window(&"dora".to_string());
     let level = walter.known_heads();
-    wire(&mut walter, "dora", 1, WorkspaceEvent::ChainRequest { from_height: 2, known: level });
+    wire(&mut walter, "dora", 1, WorkspaceEvent::chain_request(2, level));
     assert!(a6_vote(&mut walter, 7).is_ok(), "the new incarnation is level");
 }
 
@@ -1636,10 +1636,7 @@ fn a_tombstone_is_served_to_one_peer_once_per_incarnation() {
 
     let behind = peer3("dora", &b, b.blocks[..1].to_vec());
     let dora_known = behind.known_heads();
-    let request = |known: Vec<molt_core::HeightHash>| WorkspaceEvent::ChainRequest {
-        from_height: 1,
-        known,
-    };
+    let request = |known: Vec<molt_core::HeightHash>| WorkspaceEvent::chain_request(1, known);
     wire(&mut walter, "dora", 10, request(dora_known.clone()));
     assert_eq!(tombstones_served(&walter), 1, "the first serve carries the tombstone");
     walter.chain.lock.outbox.clear();
@@ -1723,7 +1720,7 @@ fn an_hour_between_level_heads_records_no_governance_serve() {
             &mut walter,
             "petra",
             u64::try_from(100 + minute).expect("small"),
-            WorkspaceEvent::ChainRequest { from_height: 1, known: forked_known.clone() },
+            WorkspaceEvent::chain_request(1, forked_known.clone()),
         );
         // the level seats' beacons, one every five minutes
         if minute % 5 == 0 {
@@ -1731,7 +1728,7 @@ fn an_hour_between_level_heads_records_no_governance_serve() {
                 &mut walter,
                 "dora",
                 u64::try_from(500 + minute).expect("small"),
-                WorkspaceEvent::ChainRequest { from_height: 4, known: dora_known.clone() },
+                WorkspaceEvent::chain_request(4, dora_known.clone()),
             );
         }
     }
@@ -1823,13 +1820,13 @@ fn a_peer_that_stays_behind_is_served_governance_once_per_claim() {
             &mut walter,
             "dora",
             10 + minute,
-            WorkspaceEvent::ChainRequest { from_height: 1, known: stuck.clone() },
+            WorkspaceEvent::chain_request(1, stuck.clone()),
         );
     }
     assert_eq!(governance_serves(&walter), 1, "an hour of one claim: one governance serve");
     let moved = peer3("dora", &b, b.blocks[..2].to_vec()).known_heads();
     walter.presence.clock_override = Some(1_000 + 3_700);
-    wire(&mut walter, "dora", 100, WorkspaceEvent::ChainRequest { from_height: 2, known: moved });
+    wire(&mut walter, "dora", 100, WorkspaceEvent::chain_request(2, moved));
     assert_eq!(governance_serves(&walter), 2, "a moved claim is served again");
 }
 
@@ -1848,7 +1845,7 @@ fn a_level_returner_gets_its_open_cards_from_its_first_request() {
     // dora was served once while behind: a serve record stands for it
     let behind = peer3("dora", &b, b.blocks[..1].to_vec()).known_heads();
     walter.cmd_net_peer_seen("dora".to_string(), None).expect("heard");
-    wire(&mut walter, "dora", 10, WorkspaceEvent::ChainRequest { from_height: 1, known: behind });
+    wire(&mut walter, "dora", 10, WorkspaceEvent::chain_request(1, behind));
     assert_eq!(governance_serves(&walter), 1, "the behind request was served");
     walter.chain.lock.outbox.clear();
 
@@ -1857,7 +1854,7 @@ fn a_level_returner_gets_its_open_cards_from_its_first_request() {
     walter.presence.clock_override = Some(back);
     walter.cmd_net_peer_seen("dora".to_string(), None).expect("heard again");
     let level = chain_peer_3("dora", &b).known_heads();
-    wire(&mut walter, "dora", 11, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    wire(&mut walter, "dora", 11, WorkspaceEvent::chain_request(head + 1, level));
     assert_eq!(governance_serves(&walter), 1, "the returner's first request carries the open card");
 }
 
@@ -1880,7 +1877,7 @@ fn a_level_peer_that_stays_heard_is_served_at_most_once() {
             &mut walter,
             "dora",
             10 + k,
-            WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() },
+            WorkspaceEvent::chain_request(head + 1, level.clone()),
         );
     }
     assert_eq!(governance_serves(&walter), 1, "the first sighting is served once, the later beacons not");
@@ -1906,13 +1903,13 @@ fn a_catch_up_nobody_holds_is_retired_by_the_peers_head_reports() {
     let level = chain_peer_3("dora", &b).known_heads();
     walter.presence.clock_override = Some(1_100);
     walter.cmd_net_peer_seen("petra".to_string(), None).expect("heard");
-    wire(&mut walter, "petra", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
+    wire(&mut walter, "petra", 20, WorkspaceEvent::chain_request(head + 1, level.clone()));
     walter.chain_heal_tick();
     assert_eq!(walter.chain.catchup_from, Some(head + 1), "dora has not reported since the ask");
 
     walter.presence.clock_override = Some(1_200);
     walter.cmd_net_peer_seen("dora".to_string(), None).expect("heard");
-    wire(&mut walter, "dora", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    wire(&mut walter, "dora", 20, WorkspaceEvent::chain_request(head + 1, level));
     walter.chain_heal_tick();
     assert_eq!(walter.chain.catchup_from, None, "every heard peer reported a head below the ask");
     assert_eq!(walter.chain_sync().catchup_unheld, head + 1, "the status says nobody holds it");
@@ -1937,9 +1934,9 @@ fn a_catch_up_a_peer_holds_stays_open() {
     walter.request_catchup(head + 1);
     walter.presence.clock_override = Some(1_100);
     let level = chain_peer_3("dora", &b).known_heads();
-    wire(&mut walter, "dora", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    wire(&mut walter, "dora", 20, WorkspaceEvent::chain_request(head + 1, level));
     let holds = chain_peer_3("petra", &ahead).known_heads();
-    wire(&mut walter, "petra", 20, WorkspaceEvent::ChainRequest { from_height: head + 2, known: holds });
+    wire(&mut walter, "petra", 20, WorkspaceEvent::chain_request(head + 2, holds));
     walter.chain_heal_tick();
     assert_eq!(walter.chain.catchup_from, Some(head + 1), "petra holds it");
     assert_eq!(walter.chain_sync().catchup_unheld, 0);
@@ -1961,7 +1958,7 @@ fn a_first_request_from_a_peer_ahead_records_no_governance_serve() {
     ahead.commit_applied(3, &["petra", "dora"]);
     walter.cmd_net_peer_seen("petra".to_string(), None).expect("heard");
     let known = chain_peer_3("petra", &ahead).known_heads();
-    wire(&mut walter, "petra", 20, WorkspaceEvent::ChainRequest { from_height: head + 2, known });
+    wire(&mut walter, "petra", 20, WorkspaceEvent::chain_request(head + 2, known));
     assert_eq!(governance_serves(&walter), 0, "a peer ahead is not served stale governance");
 }
 
@@ -1978,7 +1975,7 @@ fn peers_returning_within_the_debounce_cause_one_broadcast() {
     let (b, mut walter) = serving_walter();
     let head = b.blocks.last().expect("head").height;
     let level = chain_peer_3("dora", &b).known_heads();
-    let beacon = |known: Vec<molt_core::HeightHash>| WorkspaceEvent::ChainRequest { from_height: head + 1, known };
+    let beacon = |known: Vec<molt_core::HeightHash>| WorkspaceEvent::chain_request(head + 1, known);
     for p in ["petra", "dora"] {
         walter.cmd_net_peer_seen(p.to_string(), None).expect("heard");
     }
@@ -2016,7 +2013,7 @@ fn a_catch_up_stays_open_while_a_quiet_peer_claims_the_height() {
     walter.presence.clock_override = Some(1_100);
     walter.cmd_net_peer_seen("dora".to_string(), None).expect("heard");
     let level = chain_peer_3("dora", &b).known_heads();
-    wire(&mut walter, "dora", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    wire(&mut walter, "dora", 20, WorkspaceEvent::chain_request(head + 1, level));
     walter.chain_heal_tick();
     assert_eq!(walter.chain.catchup_from, Some(head + 1), "petra still claims it");
 }
@@ -2084,13 +2081,13 @@ fn a_same_second_head_report_does_not_retire_the_catch_up() {
         walter.cmd_net_peer_seen(p.to_string(), None).expect("heard");
     }
     let level = chain_peer_3("dora", &b).known_heads();
-    wire(&mut walter, "petra", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
-    wire(&mut walter, "dora", 20, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
+    wire(&mut walter, "petra", 20, WorkspaceEvent::chain_request(head + 1, level.clone()));
+    wire(&mut walter, "dora", 20, WorkspaceEvent::chain_request(head + 1, level.clone()));
     walter.request_catchup(head + 1);
     walter.chain_heal_tick();
     assert_eq!(walter.chain.catchup_from, Some(head + 1), "reports before the ask do not count");
-    wire(&mut walter, "petra", 21, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level.clone() });
-    wire(&mut walter, "dora", 21, WorkspaceEvent::ChainRequest { from_height: head + 1, known: level });
+    wire(&mut walter, "petra", 21, WorkspaceEvent::chain_request(head + 1, level.clone()));
+    wire(&mut walter, "dora", 21, WorkspaceEvent::chain_request(head + 1, level));
     walter.chain_heal_tick();
     assert_eq!(walter.chain.catchup_from, None, "reports after it do, in the same second");
 }

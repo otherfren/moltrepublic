@@ -270,7 +270,7 @@ fn an_operator_resync_keeps_the_incarnation_gates() {
 }
 
 fn request(height: u64) -> WorkspaceEvent {
-    WorkspaceEvent::ChainRequest { from_height: height, known: Vec::new() }
+    WorkspaceEvent::chain_request(height, Vec::new())
 }
 
 fn refusal(height: u64) -> WorkspaceEvent {
@@ -327,7 +327,7 @@ fn after_a_resync_of_a_legacy_window_the_seats_requests_act() {
     walter.chain.peer_claim_seq.insert("dora".to_string(), 5_000);
     // the new device holds the genesis and asks for what follows
     let known = vec![molt_core::HeightHash { height: genesis.height, hash: genesis.hash.clone() }];
-    let req = |known: Vec<molt_core::HeightHash>| WorkspaceEvent::ChainRequest { from_height: genesis.height + 1, known };
+    let req = |known: Vec<molt_core::HeightHash>| WorkspaceEvent::chain_request(genesis.height + 1, known);
     for seq in 1..=10u64 {
         dora_at(&mut walter, seq, T + seq, chat(small(seq), "lost"));
     }
@@ -512,7 +512,7 @@ fn after_a_restart_a_gap_filler_below_the_high_is_history() {
         molt_core::ChainDivergence { peer: "dora".to_string(), since_height: 0, seen_ts: T },
     );
     let known = vec![molt_core::HeightHash { height: genesis.height, hash: genesis.hash.clone() }];
-    dora_at(&mut walter, 25, T + 25, WorkspaceEvent::ChainRequest { from_height: genesis.height + 1, known });
+    dora_at(&mut walter, 25, T + 25, WorkspaceEvent::chain_request(genesis.height + 1, known));
     assert!(window(&walter).is_accepted(25), "the gap filled");
     assert!(!walter.chain.served_at.contains_key("dora"), "an old request served");
     assert!(walter.chain.diverged.contains_key("dora"), "an old request cleared the mark");
@@ -538,7 +538,7 @@ fn a_dropped_duplicate_never_counts_as_seen() {
     dora_at(&mut walter, 5_000, T + 300, chat(1, "dup"));
     assert_eq!(bodies(&walter, "dup"), 0, "dropped");
     let known = vec![molt_core::HeightHash { height: genesis.height, hash: genesis.hash.clone() }];
-    dora_at(&mut walter, 4_500, T + 301, WorkspaceEvent::ChainRequest { from_height: genesis.height + 1, known });
+    dora_at(&mut walter, 4_500, T + 301, WorkspaceEvent::chain_request(genesis.height + 1, known));
     assert!(walter.chain.served_at.contains_key("dora"), "the fresh request was taken for history");
 }
 

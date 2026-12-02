@@ -238,11 +238,14 @@ async fn displaced_restore(shape: Shape, secs: u64) -> Option<bool> {
     // ben seals the card whose identity at h is lower than the restore's
     let (card, payload) = cards.iter().find(|(id, p)| card_identity(&rid, h, &prev, *id, p) < restored.hash).cloned()?;
     let want = card_identity(&rid, h, &prev, card, &payload);
-    // ana still holds ben's sealing line until silent: shorten the fallback
+    // ana still holds ben's sealing line until silent: shorten the fallback,
+    // on the pre-D1 clock (ana's answer never reaches him)
     b.__lock_timing(1, 0);
+    b.__clock_fallback(true);
     b.execute(Command::Approve { proposal: molt_core::ProposalId(card), note: None }).await.expect("approve");
     within("ben sealed the card at h", 60, || async { at(&b, h).await.is_some_and(|v| v.proposal_id == card) }).await;
     b.__lock_timing(0, 0);
+    b.__clock_fallback(false);
     assert_eq!(at(&b, h).await.expect("card").hash, want, "the computed identity is the sealed one");
 
     if shape.restart_coordinator {

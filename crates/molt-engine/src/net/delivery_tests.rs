@@ -108,7 +108,7 @@ fn request_env(seq: u64, prev: u64) -> molt_core::EventEnvelope {
         seq,
         ts: T,
         by: "bob".to_string(),
-        body: molt_core::WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() },
+        body: molt_core::WorkspaceEvent::chain_request(1, Vec::new()),
         prev_seq: prev,
     }
 }

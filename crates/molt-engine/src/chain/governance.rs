@@ -72,19 +72,49 @@ pub(super) enum SealerWait {
     Ask,
 }
 
-/// S5: how long a fallback waits for answers after asking (one serve
-/// debounce, so its request is not swallowed by a recent one).
+/// How long the lock's takeover waits for answers after asking (one serve
+/// debounce, so its request is not swallowed by a recent one). The free
+/// fallback seals on answers, never on this clock (D1).
 pub const FALLBACK_ASK_SECS: u64 = 30;
 
+/// Rank 0 seals; a fallback asks once its turn came, then waits for the
+/// seats ahead ([`State::line_ahead_clear`]).
 pub(super) fn sealer_wait(rank: u64, waited: u64, grace: u64) -> SealerWait {
-    let turn = rank.saturating_mul(grace);
-    if rank == 0 || waited >= turn.saturating_add(FALLBACK_ASK_SECS.min(grace)) {
+    if rank == 0 {
         SealerWait::Seal
-    } else if waited >= turn {
+    } else if waited >= rank.saturating_mul(grace) {
         SealerWait::Ask
     } else {
         SealerWait::Wait
     }
+}
+
+/// D1: one seat's newest answer to this node's turn ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TurnAnswer {
+    /// The answerer's envelope seq.
+    pub(crate) seq: u64,
+    /// Its top sample's height.
+    pub(crate) top: u64,
+    pub(crate) sealing: bool,
+}
+
+/// D1: a fallback's wait at one target height.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TurnWait {
+    pub(crate) target: u64,
+    /// The head it builds on: a re-base at the same height is a new wait.
+    pub(crate) prev: String,
+    /// This node's own ask seqs for `target`.
+    pub(crate) asks: std::collections::BTreeSet<u64>,
+    /// `head_reports` at the first ask: an older build's report counts above it.
+    pub(crate) mark: u64,
+    pub(crate) answers: std::collections::BTreeMap<molt_core::MemberId, TurnAnswer>,
+    /// A seat's incarnation changed: ask once more.
+    pub(crate) reask: bool,
+    /// The seats ahead not yet clear, as last judged.
+    pub(crate) waits_on: Vec<molt_core::MemberId>,
+    pub(crate) cleared: bool,
 }
 
 /// B6 (D3): an approval for head+2, held until the head moves.
@@ -955,10 +985,10 @@ impl State {
     }
 
     /// S5/B6: whether this node may seal at `target` now. The first seat of
-    /// the line seals at once; the k-th only once `k` grace periods passed
+    /// the line seals at once; the k-th asks once `k` grace periods passed
     /// since a proposal first became sealable here at this height, and
-    /// after asking its peers for a block it may have missed. Off without
-    /// a real transport.
+    /// seals once the seats ahead answered (D1). Off without a real
+    /// transport.
     fn sealer_turn(&mut self, id: u64, target: u64, change: &ChainChange) -> bool {
         if self.seal_pace_secs() == 0 {
             return true;
@@ -990,15 +1020,111 @@ impl State {
         match turn {
             SealerWait::Seal => true,
             SealerWait::Wait => false,
+            SealerWait::Ask if self.lock_seam(&self.lock_seams.clock_fallback) => {
+                self.clock_fallback_turn(target, rank, waited)
+            }
             SealerWait::Ask => {
-                if self.chain.fallback_asked != Some(target) {
-                    self.chain.fallback_asked = Some(target);
-                    tracing::info!(target, rank, waited, "sealer=fallback");
-                    self.ask_for_height(target);
+                let ahead = &line[..usize::try_from(rank).unwrap_or(usize::MAX).min(line.len())];
+                let prev = self.chain.head.as_ref().map(|h| h.hash.clone()).unwrap_or_default();
+                if self.chain.turn_wait.as_ref().map(|w| (w.target, &w.prev)) != Some((target, &prev)) {
+                    tracing::info!(target, rank, ahead = %ahead.join(","), "sealer=fallback");
+                    let mark = self.chain.head_reports;
+                    self.chain.turn_wait = Some(TurnWait { target, prev, mark, ..TurnWait::default() });
+                    self.send_turn_ask(target);
+                } else if self.chain.turn_wait.as_ref().is_some_and(|w| w.reask) {
+                    self.send_turn_ask(target);
                 }
-                false
+                self.line_ahead_clear(target, rank, ahead)
             }
         }
+    }
+
+    /// D1: record a turn ask for `target` and remember its seq.
+    fn send_turn_ask(&mut self, target: u64) {
+        let seq = self.ask_turn(target);
+        if let Some(w) = self.chain.turn_wait.as_mut() {
+            w.reask = false;
+            w.asks.extend(seq);
+        }
+    }
+
+    /// D1: every seat ahead answered that it holds no block at `target` and
+    /// is not about to seal, or (an older build) reported below it since
+    /// the ask. A seat that left the line is no longer in `ahead`.
+    fn line_ahead_clear(&mut self, target: u64, rank: u64, ahead: &[String]) -> bool {
+        let waits_on: Vec<String> = ahead.iter().filter(|s| !self.clear_of(s, target)).cloned().collect();
+        let clear = waits_on.is_empty();
+        if let Some(w) = self.chain.turn_wait.as_mut() {
+            if clear && !w.cleared {
+                tracing::info!(target, rank, "sealer=clear");
+            }
+            w.cleared = clear;
+            w.waits_on = waits_on;
+        }
+        clear
+    }
+
+    /// D1: whether seat `s` ahead lets this node seal at `target`. Its
+    /// answer decides whatever its build; without one only an older or
+    /// unknown build is cleared, by a report below `target` since the ask.
+    fn clear_of(&self, s: &str, target: u64) -> bool {
+        let Some(w) = self.chain.turn_wait.as_ref().filter(|w| w.target == target) else {
+            return false;
+        };
+        if let Some(a) = w.answers.get(s) {
+            return a.top < target && !a.sealing;
+        }
+        if self.seat_answers_turn(s) {
+            return false;
+        }
+        self.chain.peer_head_n.get(s).is_some_and(|n| *n > w.mark)
+            && self.chain.peer_heights.get(s).is_some_and(|h| *h < target)
+    }
+
+    /// D1: `from`'s answer (its frame `seq`) to this node's ask `ask`.
+    /// Only an answer to an own ask for the current target counts, the
+    /// newest per seat.
+    pub(crate) fn note_turn_answer(
+        &mut self,
+        from: &str,
+        seq: u64,
+        ask: u64,
+        height: u64,
+        sealing: bool,
+        known: &[molt_core::HeightHash],
+    ) {
+        let Some(top) = known.iter().map(|k| k.height).max() else { return };
+        let Some(w) = self.chain.turn_wait.as_mut().filter(|w| w.target == height && w.asks.contains(&ask)) else {
+            return;
+        };
+        if w.answers.get(from).is_some_and(|a| a.seq >= seq) {
+            return;
+        }
+        w.answers.insert(from.to_string(), TurnAnswer { seq, top, sealing });
+        tracing::debug!(%from, target = height, top, sealing, "sealer=answer");
+        // a claim alone fetches nothing: its serve may have been debounced
+        let head = self.chain.head.as_ref().map_or(u64::MAX, |h| h.height);
+        if top >= height && head < height {
+            self.request_catchup(head + 1);
+        }
+    }
+
+    /// D1: the seats ahead this node's fallback seal at `head + 1` waits for.
+    pub(crate) fn seal_waits_on(&self) -> Vec<String> {
+        let next = self.chain.head.as_ref().map_or(0, |h| h.height + 1);
+        self.chain.turn_wait.as_ref().filter(|w| w.target == next).map(|w| w.waits_on.clone()).unwrap_or_default()
+    }
+
+    /// Test seam: the pre-D1 fallback - a catch-up ask, then a seal once
+    /// the ask round ran out, answered or not.
+    fn clock_fallback_turn(&mut self, target: u64, rank: u64, waited: u64) -> bool {
+        let grace = self.lock_grace();
+        if self.chain.turn_wait.as_ref().map(|w| w.target) != Some(target) {
+            self.chain.turn_wait = Some(TurnWait { target, ..TurnWait::default() });
+            tracing::info!(target, rank, waited, "sealer=fallback clock=on");
+            self.ask_for_height(target);
+        }
+        waited >= rank.saturating_mul(grace).saturating_add(FALLBACK_ASK_SECS.min(grace))
     }
 
     /// C2: keep a "sealable since" only while its proposal is still
@@ -1018,7 +1144,7 @@ impl State {
 
     /// Open, its change registered, and holding the needed verified
     /// signatures at `target` (the counting rule of [`Self::try_commit`]).
-    fn still_sealable(&self, id: u64, target: u64) -> bool {
+    pub(super) fn still_sealable(&self, id: u64, target: u64) -> bool {
         let Some(head) = self.chain.head.as_ref() else {
             return false;
         };

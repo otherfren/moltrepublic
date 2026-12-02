@@ -1205,7 +1205,7 @@ impl State {
         self.recovery.frame_heard.clear();
         self.chain.repush_check_at = 0;
         self.chain.ready_at.clear();
-        self.chain.fallback_asked = None;
+        self.chain.turn_wait = None;
         self.chain.parked_approvals.clear();
         self.chain.future_approvals.clear();
         self.recovery.pending.clear();
@@ -1542,7 +1542,7 @@ mod tests {
         let mut st2 = plain_state();
         st2.restore_dump(st.dump());
         assert_eq!(st2.delivery.last_own_ackable, last);
-        let next = st2.make_env("petra".to_string(), WorkspaceEvent::ChainRequest { from_height: 1, known: Vec::new() });
+        let next = st2.make_env("petra".to_string(), WorkspaceEvent::chain_request(1, Vec::new()));
         assert_eq!(next.prev_seq, last);
 
         let mut v = serde_json::to_value(st.dump()).expect("dump serializes");

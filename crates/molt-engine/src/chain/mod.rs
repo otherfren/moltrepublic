@@ -183,7 +183,7 @@ pub(crate) fn is_base_entry_op(payload: &serde_json::Value) -> bool {
         Some(wiki_base::WIKI_BASE_OP | vault_base::VAULT_BASE_OP)
     )
 }
-pub(crate) use governance::{ParkedApproval, PendingApproval, RELAYS_WAIT};
+pub(crate) use governance::{ParkedApproval, PendingApproval, TurnWait, RELAYS_WAIT};
 pub(crate) use membership::{ticket_print, AnchorFirst, AttemptBook, NostrRekey, MINTED_TICKETS, SPENT_ATTEMPTS, RecoverSendCounts, PendingRecovery, RecoverProgressReport, Relinkable, REJOIN_NEEDS_A_LINK, OWN_SEAT, SEAT_STILL_ACTIVE};
 #[cfg(test)]
 pub(crate) use membership::RECOVER_PART_MAX;

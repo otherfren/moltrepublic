@@ -52,10 +52,7 @@ fn report(b: &Builder, height: u64) -> WorkspaceEvent {
 /// A catch-up request carrying exactly these samples.
 fn request(samples: &[(u64, String)]) -> WorkspaceEvent {
     let top = samples.iter().map(|(h, _)| *h).max().unwrap_or(0);
-    WorkspaceEvent::ChainRequest {
-        from_height: top + 1,
-        known: samples.iter().map(|(height, hash)| HeightHash { height: *height, hash: hash.clone() }).collect(),
-    }
+    WorkspaceEvent::chain_request(top + 1, samples.iter().map(|(height, hash)| HeightHash { height: *height, hash: hash.clone() }).collect())
 }
 
 fn note(id: u64, title: &str) -> ChainChange {
@@ -514,10 +511,7 @@ fn a_burst_of_blocks_is_reported_once() {
 /// A head report as a seat states it: its samples, asking from top+2.
 fn statement(b: &Builder, height: u64) -> WorkspaceEvent {
     let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
-    WorkspaceEvent::ChainRequest {
-        from_height: height + 2,
-        known: vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }],
-    }
+    WorkspaceEvent::chain_request(height + 2, vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }])
 }
 
 /// A report received moves no head and is answered by none.
@@ -586,10 +580,7 @@ fn committed_sent(st: &crate::State) -> usize {
 /// An open's catch-up request: its samples, asking from its top.
 fn open_request(b: &Builder, height: u64) -> WorkspaceEvent {
     let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
-    WorkspaceEvent::ChainRequest {
-        from_height: height,
-        known: vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }],
-    }
+    WorkspaceEvent::chain_request(height, vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }])
 }
 
 /// A level peer answers an open's request at once, a second one when the
@@ -674,10 +665,7 @@ fn an_evicted_seat_does_not_answer() {
 #[test]
 fn a_statement_with_no_held_sample_is_served_from_the_next_height() {
     let (mut walter, _) = walter_ticking(1_000);
-    let foreign = WorkspaceEvent::ChainRequest {
-        from_height: 4,
-        known: vec![HeightHash { height: 2, hash: "ab".repeat(32) }],
-    };
+    let foreign = WorkspaceEvent::chain_request(4, vec![HeightHash { height: 2, hash: "ab".repeat(32) }]);
     wire(&mut walter, "petra", 1, foreign);
     assert_eq!(committed_sent(&walter), 1, "block 3 served");
 }
@@ -770,7 +758,7 @@ fn an_own_seal_does_not_cancel_an_owed_answer() {
     walter.presence.clock_override = Some(5_000);
     walter.chain_heal_tick();
     walter.chain.lock.outbox.clear();
-    let ask = WorkspaceEvent::ChainRequest { from_height: 3, known: vec![held_sample(&walter, 3)] };
+    let ask = WorkspaceEvent::chain_request(3, vec![held_sample(&walter, 3)]);
     wire(&mut walter, "petra", 1, ask.clone());
     assert_eq!(report_froms(&walter), vec![5], "answered at once");
     walter.presence.clock_override = Some(5_004);
@@ -804,7 +792,7 @@ fn a_heal_retry_is_never_in_the_open_form() {
         .outbox
         .iter()
         .filter_map(|e| match &e.body {
-            WorkspaceEvent::ChainRequest { from_height, known } => known.iter().map(|k| k.height).max().map(|t| (*from_height, t)),
+            WorkspaceEvent::ChainRequest { from_height, known, .. } => known.iter().map(|k| k.height).max().map(|t| (*from_height, t)),
             _ => None,
         })
         .collect();
@@ -818,7 +806,7 @@ fn an_open_request_below_the_anchor_gets_no_blob() {
     let (mut walter, _) = walter_after_a_cut();
     walter.presence.clock_override = Some(5_000);
     walter.chain.lock.outbox.clear();
-    let ask = WorkspaceEvent::ChainRequest { from_height: 1, known: vec![HeightHash { height: 1, hash: "ab".repeat(32) }] };
+    let ask = WorkspaceEvent::chain_request(1, vec![HeightHash { height: 1, hash: "ab".repeat(32) }]);
     wire(&mut walter, "petra", 1, ask);
     let blob = walter
         .chain

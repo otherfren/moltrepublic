@@ -436,8 +436,10 @@ async fn displaced(split: Split) {
     })
     .await;
     eve.__cut_off(&["ana", "ben", "cai", "dov"]);
-    // ben is second in its line behind ana, whom it cannot hear
+    // ben is second in its line behind ana, whom it cannot hear: a pre-D1
+    // clock, or ana's missing answer holds him
     ben.__lock_timing(1, 0);
+    ben.__clock_fallback(true);
     ana.__hold_restore_seals(false);
     // the group key is not cut off: ben re-keys after merging ana's re-key
     // (two re-keys at one epoch: docs/02_rejoin_v017.md, gap 17)
@@ -451,6 +453,7 @@ async fn displaced(split: Split) {
     })
     .await;
     ben.__lock_timing(0, 0);
+    ben.__clock_fallback(false);
     if split.production {
         for w in [ana, ben, eve] {
             w.__seat_active_secs(u64::MAX);

@@ -63,10 +63,7 @@ fn walter_and_an_old_block() -> (crate::State, Builder, ChainBlock) {
 
 fn head_report(b: &Builder, height: u64) -> WorkspaceEvent {
     let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
-    WorkspaceEvent::ChainRequest {
-        from_height: height + 1,
-        known: vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }],
-    }
+    WorkspaceEvent::chain_request(height + 1, vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }])
 }
 
 fn alarmed_after_a_quiet_hour(st: &mut crate::State) -> bool {
@@ -100,10 +97,7 @@ fn a_peer_really_on_another_branch_is_still_marked() {
     assert!(walter.chain.diverged.contains_key("petra"), "the block is newer than the report");
 
     let (mut walter, _, y1) = walter_and_an_old_block();
-    let foreign = WorkspaceEvent::ChainRequest {
-        from_height: 2,
-        known: vec![HeightHash { height: 1, hash: block_hash(&b.republic_id, &y1) }],
-    };
+    let foreign = WorkspaceEvent::chain_request(2, vec![HeightHash { height: 1, hash: block_hash(&b.republic_id, &y1) }]);
     wire(&mut walter, "petra", 20, foreign);
     wire(&mut walter, "petra", 10, WorkspaceEvent::Committed(y1));
     assert!(walter.chain.diverged.contains_key("petra"), "its report names a foreign block");

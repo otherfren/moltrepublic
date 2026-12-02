@@ -568,6 +568,13 @@ impl WalletHandle {
         self.lock_seams.hold_restore_seals.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test seam (D1): `true` = this seat's free fallback seals on the
+    /// pre-v0.1.7 clock, answered or not (an older build).
+    #[doc(hidden)]
+    pub fn __clock_fallback(&self, on: bool) {
+        self.lock_seams.clock_fallback.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Test seam (item 7): the enabling vote ignores an open restore card -
     /// the race where it sealed before the card appeared, in one step.
     #[doc(hidden)]
@@ -1463,10 +1470,10 @@ pub(crate) struct ChainProjection {
     pub(crate) answer_due: u64,
     /// S4a: the next anchor re-push check.
     pub(crate) repush_check_at: u64,
-    /// S5: per proposal, the height it became sealable at here and when;
-    /// and the height a fallback sealer already asked its peers about.
+    /// S5: per proposal, the height it became sealable at here and when.
     pub(crate) ready_at: BTreeMap<u64, (u64, u64)>,
-    pub(crate) fallback_asked: Option<u64>,
+    /// D1: the fallback's wait for the seats ahead, once it asked.
+    pub(crate) turn_wait: Option<chain::TurnWait>,
     /// B6: approvals for head+2 by (proposal, signer), re-judged when the
     /// head moves.
     pub(crate) parked_approvals: BTreeMap<(u64, MemberId), chain::ParkedApproval>,

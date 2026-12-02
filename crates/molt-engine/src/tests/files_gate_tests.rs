@@ -42,7 +42,7 @@ fn walter_at_two() -> (crate::State, Builder) {
 fn report(walter: &mut crate::State, b: &Builder, seat: &str, seq: u64, height: u64) {
     let block = b.blocks.iter().find(|x| x.height == height).expect("a block");
     let known = vec![HeightHash { height, hash: block_hash(&b.republic_id, block) }];
-    wire(walter, seat, seq, WorkspaceEvent::ChainRequest { from_height: height + 1, known });
+    wire(walter, seat, seq, WorkspaceEvent::chain_request(height + 1, known));
 }
 
 /// A note at `height` that wins the tie-break over `lose`.
@@ -206,7 +206,7 @@ fn persist_payload() -> serde_json::Value {
 /// `seat` shows `block` on walter's branch.
 fn report_block(walter: &mut crate::State, b: &Builder, seat: &str, seq: u64, block: &ChainBlock) {
     let known = vec![HeightHash { height: block.height, hash: block_hash(&b.republic_id, block) }];
-    wire(walter, seat, seq, WorkspaceEvent::ChainRequest { from_height: block.height + 1, known });
+    wire(walter, seat, seq, WorkspaceEvent::chain_request(block.height + 1, known));
 }
 
 /// Walter's mirror folder for `S` under a stored workspace, one piece in it.

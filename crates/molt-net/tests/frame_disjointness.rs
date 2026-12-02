@@ -44,7 +44,7 @@ fn envelope() -> EventEnvelope {
         seq: 7,
         ts: 1_700_000_000,
         by: "walter".to_string(),
-        body: WorkspaceEvent::ChainRequest { from_height: 3, known: vec![] },
+        body: WorkspaceEvent::chain_request(3, vec![]),
         prev_seq: 6,
     }
 }

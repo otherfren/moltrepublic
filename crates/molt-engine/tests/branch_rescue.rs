@@ -107,6 +107,10 @@ async fn import(w: &WalletHandle, path: &str) {
 /// propose, the shared seats see both cards, then hear nobody while they
 /// sign both; each side seals its own block. Returns the two card ids.
 async fn split(left: &[&WalletHandle], right: &[&WalletHandle], shared: &[&WalletHandle], names: (&[&str], &[&str], &[&str]), tag: &str) -> (u64, u64) {
+    // a v0.1.7 fallback waits for the seat ahead: only pre-D1 seats split
+    for w in left.iter().chain(right).chain(shared) {
+        w.__clock_fallback(true);
+    }
     for w in left {
         w.__cut_off(names.1);
     }
@@ -144,6 +148,9 @@ async fn split(left: &[&WalletHandle], right: &[&WalletHandle], shared: &[&Walle
     };
     eventually("the left seals", 240, || applied(left[0], p1)).await;
     eventually("the right seals", 240, || applied(right[0], p2)).await;
+    for w in left.iter().chain(right).chain(shared) {
+        w.__clock_fallback(false);
+    }
     (p1, p2)
 }
 

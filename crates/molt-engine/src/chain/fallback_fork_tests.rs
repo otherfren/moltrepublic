@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A lagging fallback sealer seals a second block at a height the first in
-//! line already sealed: do three seats converge once the frames arrive, in
-//! every arrival order?
+//! A lagging fallback sealer: since D1 it waits for the turn-holder; a
+//! pre-D1 seat (the `clock_fallback` seam) still seals a second block at a
+//! height the first in line already sealed - do three seats converge once
+//! the frames arrive, in every arrival order?
 
 use super::governance::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS};
 use crate::chain::test_support::*;
@@ -243,12 +244,14 @@ struct Fork {
     y: String,
 }
 
-/// dora seals X at 1 (signed by dora + walter), dora and walter build
-/// `above` more blocks, and petra - whose inbound lags - seals Y at 1 as the
-/// fallback with walter's position-bound approval of her own proposal.
-fn fork(k: u32, lag: Lag, above: u64) -> Fork {
+/// dora seals X at 1 (signed by dora + walter) while petra's inbound lags,
+/// and dora and walter build `above` more blocks. petra holds her own
+/// proposal sealable at 1 with walter's position-bound approval. `clock`:
+/// petra is a pre-D1 build that seals its fallback on the clock.
+fn lagging(k: u32, lag: Lag, above: u64, clock: bool) -> (Net, String) {
     let b = Builder::new_with_features(&SEATS, 2, &["memory", molt_core::chain::BLOCK_V2_FEATURE], false);
     let mut net = Net::new(&b);
+    net.seats[B].lock_seams.clock_fallback.store(clock, std::sync::atomic::Ordering::SeqCst);
     net.hold(&[(A, B)]);
     let p2 = note(&mut net.seats[B], &format!("petra {k}"));
     net.pump();
@@ -273,6 +276,13 @@ fn fork(k: u32, lag: Lag, above: u64) -> Fork {
         net.pump();
         assert_eq!(net.seats[A].chain.head.as_ref().map(|h| h.height), Some(2 + i), "dora sealed:\n{}", net.picture());
     }
+    (net, x)
+}
+
+/// [`lagging`] with petra on the pre-D1 clock: she seals Y at 1 as the
+/// fallback - the mixed-fleet fork.
+fn fork(k: u32, lag: Lag, above: u64) -> Fork {
+    let (mut net, x) = lagging(k, lag, above, true);
     while net.seats[B].chain.blocks.len() == 1 {
         assert!(net.now < T + 300, "petra never sealed:\n{}", net.picture());
         net.advance(10);
@@ -320,10 +330,26 @@ fn a_reorg_leaves_no_stale_catchup_buffer() {
     }
 }
 
-/// Characterization of today's behaviour: dora's block never reaches petra
-/// within grace + ask round, so the fallback seals a second block at 1.
+/// D1: dora's answer never reaches petra while her inbound lags, so the
+/// fallback never seals; once the frames flow she holds dora's block.
 #[test]
-fn a_lagging_fallback_seals_a_second_block_at_the_height() {
+fn a_lagging_fallback_waits_for_the_turn_holder() {
+    let (mut net, x) = lagging(0, Lag::Both, 0, false);
+    while net.now < T + 20 * SEALER_GRACE_SECS {
+        net.advance(10);
+        assert_eq!(net.seats[B].chain.blocks.len(), 1, "petra sealed at 1:\n{}", net.picture());
+    }
+    assert_eq!(net.seats[B].chain_sync().seal_waits_on, vec!["dora".to_string()]);
+    net.release_all();
+    net.settle();
+    assert_eq!(block_at(&net.seats[B], 1), Some(x), "petra holds dora's block:\n{}", net.picture());
+    assert!(net.seats.iter().all(|s| s.chain.fork_decisions == 0), "no fork was decided:\n{}", net.picture());
+    assert_converged(&net, "waited");
+}
+
+/// The mixed-fleet guard: a pre-D1 fallback still seals a second block at 1.
+#[test]
+fn a_clock_fallback_seals_a_second_block_at_the_height() {
     let f = fork(0, Lag::Both, 0);
     assert_ne!(f.x, f.y, "two blocks at one height");
     assert_eq!(block_at(&f.net.seats[A], 1), Some(f.x.clone()));
@@ -459,7 +485,7 @@ fn the_fallback_ask_is_answered() {
     net.hold(&[(C, B)]);
     net.pump();
     let x = block_at(&net.seats[A], 1).expect("dora sealed");
-    while net.seats[B].chain.fallback_asked != Some(1) {
+    while net.seats[B].chain.turn_wait.as_ref().map(|w| w.target) != Some(1) {
         assert!(net.now < T + SEALER_GRACE_SECS, "petra never asked:\n{}", net.picture());
         net.collect();
         net.queues.remove(&(A, B));
@@ -471,6 +497,8 @@ fn the_fallback_ask_is_answered() {
     net.held.remove(&(A, B));
     net.pump();
     assert_eq!(block_at(&net.seats[B], 1), Some(x.clone()), "the answer arrived inside the ask round:\n{}", net.picture());
+    let answer = net.seats[B].chain.turn_wait.as_ref().and_then(|w| w.answers.get("dora").cloned());
+    assert!(answer.is_some_and(|a| a.top == 1 && !a.sealing), "dora's turn answer names her block:\n{}", net.picture());
     for _ in 0..(FALLBACK_ASK_SECS / 10 + 6) {
         net.advance(10);
     }
