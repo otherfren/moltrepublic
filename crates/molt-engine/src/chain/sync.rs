@@ -1425,11 +1425,8 @@ impl State {
         }
     }
 
-    /// D3: a linked run of `member`'s (evidence, `chain_rescue_plan.md` §5a)
-    /// through the wire's fork rule in one call: the tail is stashed first,
-    /// so a deep fork is judged on the whole run rather than block by
-    /// block. `(outcome, first height)`; the outcome is the rule's
-    /// recorded decision, `extended`, or `kept` where the rule records none.
+    /// D3: `member`'s evidence run through the wire's fork rule. The tail is
+    /// stashed first, so a deep fork is judged on the whole run.
     pub(crate) fn adopt_branch(&mut self, member: &str, run: Vec<ChainBlock>) -> (String, u64) {
         let Some(first) = run.first().map(|b| b.height) else {
             return ("kept".to_string(), 0);
