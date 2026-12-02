@@ -859,6 +859,12 @@ impl State {
     fn stash_fork_candidate(&mut self, block: ChainBlock) {
         self.chain.fork_candidates.insert(block.height, block);
         shed_highest(&mut self.chain.fork_candidates);
+        #[cfg(test)]
+        if let Some(cap) = self.chain.candidate_cap {
+            while self.chain.fork_candidates.len() > cap {
+                self.chain.fork_candidates.pop_last();
+            }
+        }
     }
 
     /// The deep tie-break (`docs_archive/chain/chain_reorg.md`): once the fork
@@ -1375,6 +1381,52 @@ impl State {
                 }
             }
         }
+    }
+
+    /// D3: a linked run of `member`'s (evidence, `chain_rescue_plan.md` §5a)
+    /// through the wire's fork rule in one call: the tail is stashed first,
+    /// so a deep fork is judged on the whole run rather than block by
+    /// block. `(outcome, first height)`; the outcome is the rule's
+    /// recorded decision, `extended`, or `kept` where the rule records none.
+    pub(crate) fn adopt_branch(&mut self, member: &str, run: Vec<ChainBlock>) -> (String, u64) {
+        let Some(first) = run.first().map(|b| b.height) else {
+            return ("kept".to_string(), 0);
+        };
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let decisions = self.chain.fork_decisions;
+        let last_refusal = self.chain.refusals.back().cloned();
+        if first <= head {
+            if first < head {
+                for b in &run[1..] {
+                    self.stash_fork_candidate(b.clone());
+                }
+            }
+            self.receive_block_at(member, None, run[0].clone());
+        }
+        let decided = (self.chain.fork_decisions != decisions)
+            .then(|| self.chain.last_fork.as_ref().map(|f| f.outcome.clone()))
+            .flatten();
+        // what the run holds above the head it now links to
+        for b in run {
+            let Some(top) = self.chain.head.clone() else { break };
+            if b.height <= top.height {
+                continue;
+            }
+            if b.height != top.height + 1 || b.prev != top.hash {
+                break;
+            }
+            self.receive_block_at(member, None, b);
+        }
+        let rule = |st: &Self| st.chain.refusals.back().map(|r| format!("dropped:{}", r.rule));
+        let outcome = match decided.as_deref() {
+            // the rule notes the refusal right before the decision
+            Some("dropped") => rule(self).unwrap_or_else(|| "dropped:".to_string()),
+            Some(o) => o.to_string(),
+            None if first > head && self.chain.head.as_ref().is_some_and(|h| h.height >= first) => "extended".to_string(),
+            None if self.chain.refusals.back() != last_refusal.as_ref() => rule(self).unwrap_or_default(),
+            None => "kept".to_string(),
+        };
+        (outcome, first)
     }
 
     /// Record one fork decision: one log line, the status row, the counter.

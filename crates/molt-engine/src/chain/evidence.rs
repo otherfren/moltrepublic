@@ -4,8 +4,9 @@
 //! §5a): a seat sends the blocks a peer lacks over the seats' own wrapped
 //! channel (the ritual gift wrap to the peer's working anchor, outside the
 //! group), the peer verifies them like a file import and holds them; one
-//! confirmation adopts what extends its chain. Another branch is only
-//! shown - the choice that could adopt it is dark.
+//! confirmation hands them to the fork rule a delivery gets (D3): what
+//! extends the chain or wins the fork is taken in, a losing branch is
+//! kept as evidence and changes nothing.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -37,7 +38,6 @@ const AUTO_RETRY_SECS: u64 = 30;
 /// Refusals a human reads.
 pub(crate) const TOO_LARGE: &str = "too large: use the file";
 pub(crate) const NOTHING_TO_ADOPT: &str = "nothing to adopt";
-pub(crate) const OTHER_BRANCH: &str = "another branch: the branch choice decides";
 pub(crate) const STALE: &str = "stale: the chain moved";
 const NO_LINK: &str = "does not link to this chain";
 const ONE_PER_HEAD: &str = "one bundle per head";
@@ -71,7 +71,7 @@ pub(crate) struct Incoming {
     pub(crate) state: &'static str,
     /// The complete payload, kept to judge it again.
     pub(crate) payload: String,
-    /// The blocks to adopt (another branch: shown only).
+    /// The blocks to hand to the fork rule.
     pub(crate) blocks: Vec<ChainBlock>,
     pub(crate) from_height: u64,
     pub(crate) kind: &'static str,
@@ -570,8 +570,9 @@ impl State {
         Ok(Some(("other-branch", rest, from, u32::try_from(drops).unwrap_or(u32::MAX))))
     }
 
-    /// `evidence_adopt`: what extends this chain takes the catch-up path,
-    /// re-checked against the head NOW; the ingest gates hold here too.
+    /// `evidence_adopt`: the run goes to the fork rule a delivery gets
+    /// (D3), re-checked against the head NOW; the ingest gates hold here
+    /// too. A run whose kind changed since it was judged is judged again.
     pub(crate) fn cmd_evidence_adopt(&mut self, member: &str) -> Result<Reply, MoltError> {
         if self.delivery.evicted {
             return Err(MoltError::SeatEvicted);
@@ -588,13 +589,11 @@ impl State {
         if entry.state != "ready" {
             return Err(err(NOTHING_TO_ADOPT));
         }
-        if entry.kind != "extends" {
-            return Err(err(OTHER_BRANCH));
-        }
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let extends = entry.kind == "extends";
         let fresh = self.new_part(&entry.blocks);
         let blocks = match fresh {
-            Ok(Some(rest)) if rest[0].height == head + 1 => rest,
+            Ok(Some(rest)) if (rest[0].height == head + 1) == extends => rest,
             Ok(None) => {
                 self.chain.evidence.inbound.remove(member);
                 self.chain.evidence.finish(&entry.offer);
@@ -608,19 +607,18 @@ impl State {
                 return Err(err(STALE));
             }
         };
-        for b in blocks {
-            self.receive_block_at(member, None, b);
-        }
+        let (outcome, fork) = self.adopt_branch(member, blocks);
         let after = self.chain.head.as_ref().map_or(0, |h| h.height);
-        tracing::info!(peer = %member, from = head, to = after, "evidence=adopted");
+        tracing::info!(peer = %member, fork, %outcome, from = head, to = after, "evidence=adopted");
         self.chain.evidence.finish(&entry.offer);
+        let took = matches!(outcome.as_str(), "extended" | "rebased" | "tip_swapped" | "relinked");
         if let Some(e) = self.chain.evidence.inbound.get_mut(member) {
-            e.state = "adopted";
+            e.state = if took { "adopted" } else { "kept" };
             e.blocks.clear();
             e.payload.clear();
         }
         self.emit_session(crate::SessionScope::Full);
-        Ok(Reply::Ack)
+        Ok(Reply::EvidenceAdopted { outcome, fork })
     }
 
     /// `evidence_dismiss`.

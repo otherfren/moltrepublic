@@ -13,6 +13,9 @@ Q7 (2026-11-27) said live after C.6's keystones and a field run, with the
 pause rule. Route 3 (v0.1.5) shipped it dark again. The choice: keep it a
 diagnostic (status, export, import, the evidence exchange) and return
 abandoned seats by link only, or finish the items below and switch it on.
+Evidence of another branch no longer waits for the choice: since v0.1.7
+`evidence_adopt` hands it to the fork rule
+(`docs_archive/chain/persistent_chain.md` §7.3).
 
 ## Built on a side branch, not merged
 

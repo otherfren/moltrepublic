@@ -7,7 +7,7 @@
 use super::branch_tests::fork;
 use super::test_support::genesis_seat;
 use super::*;
-use molt_core::{HealLoop, MoltError};
+use molt_core::{HealLoop, MoltError, Reply};
 
 const PK: [(&str, &str); 3] = [("a", "a1"), ("b", "b2"), ("c", "c3")];
 
@@ -38,6 +38,51 @@ fn head(st: &State) -> u64 {
     st.chain.head.as_ref().map_or(0, |h| h.height)
 }
 
+/// What `evidence_adopt` answered.
+fn adopted(reply: Reply) -> (String, u64) {
+    match reply {
+        Reply::EvidenceAdopted { outcome, fork } => (outcome, fork),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn mark_diverged(st: &mut State, peer: &str) {
+    st.chain.diverged.insert(peer.to_string(), molt_core::ChainDivergence { peer: peer.to_string(), since_height: 1, seen_ts: 0 });
+}
+
+/// The block at `h` of `b`'s chain.
+fn id_at(b: &super::test_support::Builder, h: usize) -> String {
+    block_id(&b.republic_id, &b.blocks[h], b.v2_from)
+}
+
+fn card_at(b: &super::test_support::Builder, h: usize) -> u64 {
+    match &b.blocks[h].change {
+        ChainChange::Applied { proposal_id, .. } => *proposal_id,
+        other => panic!("not a card: {other:?}"),
+    }
+}
+
+/// [`fork`] with both branches two blocks above the fork at 1, ranked by
+/// the fork rule: `(winner, loser, winner's seat, loser's seat)`.
+fn ranked_split() -> (super::test_support::Builder, super::test_support::Builder, &'static str, &'static str) {
+    let (x, mut y) = fork();
+    y.commit_applied(301, &["b", "c"]);
+    if id_at(&x, 2) < id_at(&y, 2) {
+        (x, y, "a", "c")
+    } else {
+        (y, x, "c", "a")
+    }
+}
+
+/// `holder` (on `own`) takes `sender`'s branch as evidence.
+fn evidence_of_branch(sender: &mut State, holder: &mut State) {
+    mark_diverged(sender, &holder.member());
+    keyed(sender);
+    let to = holder.member();
+    deliver(sender, holder, &to);
+    assert_eq!(holder.seat_evidence(&sender.member()).kind, "other-branch");
+}
+
 /// A seat that is merely behind on the same branch: the evidence extends
 /// its chain, one confirmation catches it up, nothing drops.
 #[test]
@@ -52,32 +97,142 @@ fn a_stuck_seat_adopts_what_extends_its_chain() {
     let seen = b.seat_evidence("a");
     assert_eq!((seen.inbound.as_str(), seen.kind.as_str(), seen.blocks, seen.from_height), ("ready", "extends", 2, 2));
     assert_eq!(head(&b), 1, "held, not adopted");
-    b.cmd_evidence_adopt("a").expect("adopt");
+    assert_eq!(adopted(b.cmd_evidence_adopt("a").expect("adopt")), ("extended".to_string(), 2));
     assert_eq!(head(&b), head(&a));
     assert_eq!(b.seat_evidence("a").inbound, "adopted");
 }
 
-/// Another branch is kept and shown; nothing is adopted while the choice
-/// is dark.
+/// D3: another branch goes to the fork rule like delivered blocks; when
+/// it wins, this seat re-bases at once and the displaced card is a vote
+/// again.
 #[test]
-fn another_branch_is_shown_never_adopted() {
+fn adopting_a_winning_branch_rebases() {
+    let (win, lose, w, l) = ranked_split();
+    let mut sender = genesis_seat(w, &win, win.blocks.clone());
+    let mut holder = genesis_seat(l, &lose, lose.blocks.clone());
+    let displaced = card_at(&lose, 2);
+    holder.proposals.get_mut(&displaced).expect("card").by = l.to_string();
+    evidence_of_branch(&mut sender, &mut holder);
+    assert_eq!(adopted(holder.cmd_evidence_adopt(w).expect("adopt")), ("rebased".to_string(), 2));
+    assert_eq!(holder.chain.blocks, win.blocks, "theirs");
+    assert_eq!(holder.proposals[&displaced].state, ProposalState::Proposed, "the displaced card is open again");
+    assert_eq!(holder.seat_evidence(w).inbound, "adopted");
+    assert!(holder.chain.fork_candidates.is_empty());
+}
+
+/// D3: when this chain wins, nothing changes; the offer is finished and
+/// the sender is marked as on another branch, as a delivery would.
+#[test]
+fn adopting_a_losing_branch_changes_nothing() {
+    let (win, lose, w, l) = ranked_split();
+    let mut sender = genesis_seat(l, &lose, lose.blocks.clone());
+    let mut holder = genesis_seat(w, &win, win.blocks.clone());
+    evidence_of_branch(&mut sender, &mut holder);
+    let offer = holder.chain.evidence.inbound[l].offer.clone();
+    assert_eq!(adopted(holder.cmd_evidence_adopt(l).expect("adopt")), ("kept".to_string(), 2));
+    assert_eq!(holder.chain.blocks, win.blocks, "unchanged");
+    assert!(holder.chain.evidence.finished.contains(&offer), "the offer is finished");
+    assert_eq!(holder.seat_evidence(l).inbound, "kept");
+    assert!(holder.chain.diverged.contains_key(l), "the sender is on another branch");
+    assert_eq!(holder.branch_status_view().forks.len(), 1, "the kept evidence still shows");
+    assert!(holder.chain.fork_candidates.is_empty());
+    assert!(holder.chain.heal_loops.is_empty(), "no heal round: the run links");
+    deliver(&sender, &mut holder, w);
+    assert_eq!(holder.seat_evidence(l).inbound, "kept", "a replay stays finished");
+}
+
+/// D3, the "same rule" pin: one fork, both directions, the run delivered
+/// block by block in both orders or adopted at once - same head, same
+/// fork decision.
+#[test]
+fn adopt_and_wire_delivery_reach_the_same_head() {
+    let (win, lose, w, l) = ranked_split();
+    for (own, theirs, me, peer) in [(&lose, &win, l, w), (&win, &lose, w, l)] {
+        let run = theirs.blocks[2..].to_vec();
+        let mut by_adopt = genesis_seat(me, own, own.blocks.clone());
+        let (outcome, _) = by_adopt.adopt_branch(peer, run.clone());
+        for order in [run.clone(), run.iter().rev().cloned().collect()] {
+            let mut by_wire = genesis_seat(me, own, own.blocks.clone());
+            for (seq, b) in order.into_iter().enumerate() {
+                by_wire.receive_block_at(peer, Some(10 + u64::try_from(seq).expect("few")), b);
+            }
+            assert_eq!(by_wire.chain.blocks, by_adopt.chain.blocks, "{me}: same chain");
+            assert_eq!(by_wire.chain.fork_decisions, by_adopt.chain.fork_decisions, "{me}: as many decisions");
+            let decided = |st: &State| st.chain.last_fork.as_ref().map(|f| (f.height, f.outcome.clone()));
+            assert_eq!(decided(&by_wire), decided(&by_adopt), "{me}: the same decision");
+            assert_eq!(decided(&by_adopt), Some((2, outcome.clone())), "{me}: the reply names it");
+        }
+    }
+}
+
+/// D3: a contender at the head runs the tip rule: theirs swaps in and the
+/// rest of the run extends; ours stays and nothing is recorded.
+#[test]
+fn adopting_a_tip_contender_runs_the_tip_rule() {
+    let (win, lose, w, l) = ranked_split();
+    let mut holder = genesis_seat(l, &lose, lose.blocks[..3].to_vec());
+    let displaced = card_at(&lose, 2);
+    holder.proposals.get_mut(&displaced).expect("card").by = l.to_string();
+    assert_eq!(holder.adopt_branch(w, win.blocks[2..].to_vec()), ("tip_swapped".to_string(), 2));
+    assert_eq!(holder.chain.blocks, win.blocks, "swapped, then extended");
+    assert_eq!(holder.proposals[&displaced].state, ProposalState::Proposed, "the displaced card is open again");
+    let mut holder = genesis_seat(w, &win, win.blocks[..3].to_vec());
+    assert_eq!(holder.adopt_branch(l, lose.blocks[2..].to_vec()), ("kept".to_string(), 2));
+    assert_eq!(holder.chain.blocks, win.blocks[..3].to_vec(), "the tip stands");
+    assert_eq!(holder.chain.fork_decisions, 0, "the tip rule records nothing when ours stays");
+    assert!(holder.chain.fork_candidates.is_empty() && holder.chain.heal_loops.is_empty(), "no heal noise");
+}
+
+/// D3: a branch choice keeps its branch against adopted evidence, as it
+/// does against delivered blocks.
+#[test]
+fn a_branch_choice_keeps_its_branch_against_adopted_evidence() {
+    use super::branch_run_tests::{bundle_of, chosen, head_hash};
+    super::branch::ARMED_HERE.with(|a| a.set(true));
     let (x, y) = fork();
-    let mut a = genesis_seat("a", &x, x.blocks.clone());
-    let mut c = genesis_seat("c", &y, y.blocks.clone());
-    a.chain.diverged.insert(
-        "c".to_string(),
-        molt_core::ChainDivergence { peer: "c".to_string(), since_height: 1, seen_ts: 0 },
-    );
-    keyed(&mut a);
-    let held = c.chain.head.clone();
-    deliver(&a, &mut c, "c");
-    let seen = c.seat_evidence("a");
-    assert_eq!((seen.inbound.as_str(), seen.kind.as_str(), seen.blocks, seen.drops), ("ready", "other-branch", 2, 1));
-    let e = c.cmd_evidence_adopt("a").expect_err("dark");
-    assert_eq!(e.to_string(), "branch: another branch: the branch choice decides");
-    assert_eq!(c.chain.head, held, "nothing adopted");
-    assert_eq!(c.branch_status_view().forks.len(), 1, "both branches shown");
-    assert!(c.chain.branch.file.provenance.values().any(|how| how == "seat:a"), "where it came from");
+    // keep the branch whose block at the fork has the HIGHER identity
+    let ((keep, owner), (lose, loser)) = if id_at(&y, 2) < id_at(&x, 2) { ((x, "a"), (y, "c")) } else { ((y, "c"), (x, "a")) };
+    let mut own = genesis_seat(owner, &keep, keep.blocks.clone());
+    let mut b = genesis_seat("b", &keep, keep.blocks.clone());
+    let mut other = genesis_seat(loser, &lose, lose.blocks.clone());
+    own.import_bundle(&bundle_of(&other)).expect("the other branch");
+    let tip = keep.blocks.len() - 1;
+    let (id, digest) = chosen(&mut own, 1, &id_at(&keep, tip));
+    b.import_bundle(&bundle_of(&own)).expect("b: the card");
+    own.cmd_approve_branch(id, &digest, false).expect("owner");
+    b.cmd_approve_branch(id, &digest, false).expect("b");
+    let sig = b.chain.branch.file.cards[&id].sigs["b"].clone();
+    own.receive_branch_sig(id, "b", &sig);
+    let head = head_hash(&own);
+    evidence_of_branch(&mut other, &mut own);
+    assert_eq!(adopted(own.cmd_evidence_adopt(loser).expect("adopt")), ("chosen".to_string(), 2));
+    assert_eq!(head_hash(&own), head, "the lower identity never displaces the choice");
+}
+
+/// D3: a run longer than the candidate buffer re-bases on its first part
+/// and the rest extends from the run, not from the group.
+#[test]
+fn a_long_winning_run_extends_past_the_candidate_cap() {
+    const CAP: usize = 4;
+    let (mut x, mut y) = fork();
+    y.commit_applied(301, &["b", "c"]);
+    let (win, lose, w, l) = if id_at(&x, 2) < id_at(&y, 2) {
+        for i in 0..8 {
+            x.commit_applied(1_000 + i, &["a", "b"]);
+        }
+        (x, y, "a", "c")
+    } else {
+        for i in 0..8 {
+            y.commit_applied(1_000 + i, &["b", "c"]);
+        }
+        (y, x, "c", "a")
+    };
+    let mut holder = genesis_seat(l, &lose, lose.blocks.clone());
+    holder.chain.candidate_cap = Some(CAP);
+    let run = win.blocks[2..].to_vec();
+    assert!(run.len() > 2 * CAP, "well past the bound");
+    assert_eq!(holder.adopt_branch(w, run), ("rebased".to_string(), 2));
+    assert_eq!(holder.chain.blocks, win.blocks, "the whole run");
 }
 
 /// A forged block refuses the whole bundle; a damaged payload too.
