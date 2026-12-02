@@ -348,7 +348,8 @@ state; a signature is only its expression at one head+1.
   `ChainRequest` except the keepalive, `VoteRefused`, `CheckpointProposed`.
   One is current when no chain frame of the same sender with a higher seq
   is known to exist (`chain_high`, per incarnation: raised when one is
-  held or accepted; reset with the accept window; after a
+  held or accepted, and by the sender's advertised `chain_seq`,
+  `delivery_guarantee.md` §21; reset with the accept window; after a
   restart it starts at the stored window high). A non-current one does not
   clear a divergence, count as a head
   claim or fresh report (`peer_heights`, `peer_head_at`, `peer_head_n`,
@@ -361,7 +362,8 @@ state; a signature is only its expression at one head+1.
   this branch), the `Holds` raise
   of `peer_heights`, presence and the sealing line, and the D1 turn answer
   (handled before this gate). No clock decides it: an in-order backlog
-  with nothing newer known still counts, and
+  with nothing newer known (an older sender, or one whose sheets lag
+  too) still counts, and
   `status.seats[].head_ts`, the sender's stamp of the reporting frame,
   shows its age. Log: `chain_frame=superseded from= seq= chain_high=`
   (debug).

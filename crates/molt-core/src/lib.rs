@@ -7470,6 +7470,18 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
+    /// An authenticated claim sheet of `from` names `seq` as its newest
+    /// own chain frame (D2 Q1-B; engine-internal - an MCP agent must not
+    /// silence another seat's chain frames with it).
+    NetPeerChainSeq {
+        /// The authenticated sheet writer.
+        from: MemberId,
+        /// Its newest own chain frame's seq (never 0).
+        seq: u64,
+        /// Transport incarnation (stale commands are dropped).
+        #[serde(default)]
+        generation: Option<u64>,
+    },
     /// What this seat can act on now (`kanban_workflows.md` §6.1
     /// `read_actions`): derived on demand, never stored.
     ReadActions,

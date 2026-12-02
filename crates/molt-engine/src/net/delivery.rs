@@ -328,7 +328,7 @@ impl SenderHold {
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
 /// every sheet, and a duplicate burst must not republish an unchanged one.
 pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &molt_net::group_ack::GroupAck) -> bool {
-    last.is_some_and(|l| l.by == next.by && l.claims == next.claims)
+    last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.chain_seq == next.chain_seq)
 }
 
 /// Whether an envelope's effect depends on its sender's earlier envelopes:
@@ -1585,9 +1585,18 @@ impl State {
         for m in due {
             self.delivery.ack_due.remove(m);
         }
-        // every subject we owe, plus everyone the last sheet already spoke
-        // about — dropping a subject from the sheet would read as "no longer
-        // accepting", and the receiver would keep resending what we hold
+        let Some(ack) = self.next_group_ack(due) else { return };
+        if let Some(group) = self.group_net.as_ref() {
+            group.handle.publish_ack(ack.clone());
+            self.delivery.last_group_ack = Some(ack);
+        }
+    }
+
+    /// The sheet to publish now, `None` = say nothing. Every subject we
+    /// owe, plus everyone the last sheet already spoke about - dropping a
+    /// subject would read as "no longer accepting", and the receiver would
+    /// keep resending what we hold.
+    pub(crate) fn next_group_ack(&self, due: &[MemberId]) -> Option<molt_net::group_ack::GroupAck> {
         let mut claims: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow> =
             std::collections::BTreeMap::new();
         let subjects: Vec<MemberId> = due
@@ -1605,17 +1614,32 @@ impl State {
                 claims.insert(m, win.for_sheet());
             }
         }
-        if claims.is_empty() {
-            return;
+        let chain_seq = self.delivery.own_chain_seq;
+        if claims.is_empty() && chain_seq == 0 {
+            return None;
         }
-        let ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
-        if same_sheet(self.delivery.last_group_ack.as_ref(), &ack) {
-            return; // nothing changed — say nothing
+        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
+        ack.chain_seq = chain_seq;
+        // nothing changed - say nothing
+        (!same_sheet(self.delivery.last_group_ack.as_ref(), &ack)).then_some(ack)
+    }
+
+    /// D2 Q1-B: an own chain frame recorded since the last sheet.
+    fn chain_seq_moved(&self) -> bool {
+        self.delivery.own_chain_seq != self.delivery.last_group_ack.as_ref().map_or(0, |a| a.chain_seq)
+    }
+
+    /// D2 Q1-B: `from`'s sheet names its newest own chain frame; every
+    /// frame of it below that seq is superseded.
+    pub(crate) fn cmd_net_peer_chain_seq(&mut self, from: MemberId, seq: u64, generation: Option<u64>) -> Result<Reply, MoltError> {
+        if !self.net_generation_current(generation) || self.drop_seam.cuts(&from) {
+            return Ok(Reply::Ack);
         }
-        if let Some(group) = self.group_net.as_ref() {
-            group.handle.publish_ack(ack.clone());
-            self.delivery.last_group_ack = Some(ack);
+        if seq == 0 || from == self.member() || !self.roster().contains(&from) {
+            return Ok(Reply::Ack);
         }
+        self.raise_chain_high(&from, seq);
+        Ok(Reply::Ack)
     }
 
     /// The delivery-guarantee beat (1 s ticker, E7 review): flush the due
@@ -1687,6 +1711,9 @@ impl State {
     }
 
     pub(crate) fn flush_due_acks(&mut self, now: u64) {
+        if self.group_net.is_some() && self.chain_seq_moved() {
+            self.flush_group_ack(&[]);
+        }
         if self.delivery.ack_due.is_empty() {
             return;
         }

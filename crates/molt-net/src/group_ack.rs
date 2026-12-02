@@ -57,6 +57,11 @@ pub struct GroupAck {
     /// sheets, so a late older one never rewinds a floor. 0 = an older build.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u64,
+    /// The seq of `by`'s newest own chain frame (D2 Q1-B), so a receiver
+    /// knows a newer one exists while `by`'s backlog drains. 0 = unknown
+    /// (an older build, or none yet).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chain_seq: u64,
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -99,6 +104,7 @@ impl GroupAck {
             by,
             claims,
             at,
+            chain_seq: 0,
         }
     }
 
@@ -201,6 +207,43 @@ mod tests {
         let json = serde_json::to_vec(&ack).expect("json");
         let read: OlderGroupAck = serde_json::from_slice(&json).expect("an older reader");
         assert_eq!((read.v, read.claims["walter"].high), (1, 3));
+    }
+
+    /// D2 Q1-B: a sheet carries its writer's newest own chain frame seq; a
+    /// sheet without one keeps the legacy bytes exactly.
+    #[test]
+    fn a_sheet_carries_the_chain_seq() {
+        let mut ack = GroupAck::new("petra".to_string(), BTreeMap::from([("walter".to_string(), win(3))]));
+        ack.at = 1_000;
+        // the v0.1.6 shape, field for field
+        #[derive(Serialize)]
+        struct LegacyGroupAck {
+            v: u32,
+            by: MemberId,
+            claims: BTreeMap<MemberId, AcceptedWindow>,
+            at: u64,
+        }
+        let legacy = LegacyGroupAck { v: 1, by: "petra".to_string(), claims: ack.claims.clone(), at: 1_000 };
+        let json = serde_json::to_vec(&ack).expect("json");
+        assert_eq!(json, serde_json::to_vec(&legacy).expect("json"), "chain_seq 0 changed the bytes");
+        assert!(!String::from_utf8_lossy(&json).contains("chain_seq"));
+        ack.chain_seq = 41;
+        let read = GroupAck::from_frame(&ack.to_frame()).expect("round trip");
+        assert_eq!(read.chain_seq, 41);
+        #[derive(Deserialize)]
+        struct OlderGroupAck {
+            v: u32,
+            claims: BTreeMap<MemberId, AcceptedWindow>,
+        }
+        let older: OlderGroupAck = serde_json::from_slice(&serde_json::to_vec(&ack).expect("json")).expect("an older reader");
+        assert_eq!((older.v, older.claims["walter"].high), (1, 3));
+    }
+
+    /// An older writer's sheet reads chain_seq 0: unknown, never a claim.
+    #[test]
+    fn an_older_sheet_reads_chain_seq_zero() {
+        let old = [GROUP_ACK_TAG, br#"{"v":1,"by":"petra","claims":{"walter":{"high":3}},"at":5}"#].concat();
+        assert_eq!(GroupAck::from_frame(&old).expect("an older sheet").chain_seq, 0);
     }
 
     /// A future version is refused, not read as v1.

@@ -351,6 +351,9 @@ epoch discards are now healed by the resend, not by a key archive).
   residual risk (small: debounce seconds), documented here.
 - The SENDER's ACK state (`acked_floor`) on a lost persist only
   regresses downward → more resend, never loss.
+- Additive sheet fields under the same `v1` tag: `at` (v0.1.2) and
+  `chain_seq` (v0.1.7, §21); both absent when 0, so an older reader and
+  an older writer meet the bytes they know.
 
 ### 4.8 Compatibility old ↔ new
 
@@ -1796,3 +1799,43 @@ a_far_envelope_without_an_accepted_prev_stays_held}`, the keystone
 `delivery_guarantee.rs::an_envelope_chained_to_an_accepted_prev_crosses_a_log_flood_without_a_re_offer`,
 `nostr_fresh_first_long_walk.rs` with the sender's bound off, and
 `events::tests::a_restored_dump_keeps_the_own_chain_for_the_next_envelope`.
+
+## 21. The sheet names the sender's newest chain frame (v0.1.7)
+
+A receiver judges a seat's chain frames by the newest one it knows of
+(`persistent_chain.md` §7.2). When a seat's outbox walk lags hours behind
+and its backlog arrives in seq order, nothing newer is in sight and the
+backlog would read as current. The claim sheet travels on its own task
+(`ack_loop`), ahead of that walk, so it carries the position:
+
+- `GroupAck.chain_seq`: the seq of the writer's newest own chain frame
+  (`is_chain_frame`: `Committed`, `ChainRequest` but the keepalive,
+  `VoteRefused`, `CheckpointProposed`). Additive, `#[serde(default,
+  skip_serializing_if = "is_zero")]`, tag stays `v1` as `at` did; a sheet
+  without it keeps the legacy bytes exactly. Derived by `apply` for own
+  frames (live and replayed); not in the dump, so after a restart it is
+  exact from the first own chain frame of the replayed tail on, else 0.
+- A moved value is a new sheet (`same_sheet` compares it); the 1 s beat
+  sends one even when no ack is due.
+- The runtime hands a non-zero value to the engine over the INTERNAL
+  `net_peer_chain_seq` before the sheet's claims are applied (a sheet
+  silent about this seat still counts); the engine raises `chain_high`
+  for a roster seat, never lowers it. A re-key reset drops it with the
+  window. No clock is read anywhere.
+
+| sender | receiver | effect |
+|---|---|---|
+| v0.1.7 | v0.1.7 | a backlog below the advertised seq is history; the advertised frame acts on arrival |
+| v0.1.6 or older | v0.1.7 | no field: 0 = unknown, the receiver-local rule only (an in-order backlog with nothing newer known still counts) |
+| v0.1.7 | v0.1.6 or older | the field is ignored (no `deny_unknown_fields`) |
+
+Residual: when ALL of a seat's traffic lags, its sheets lag too and
+nothing clock-free helps; an advertised frame that never arrives (shed,
+compacted past the grace) leaves the seat's claims frozen until its
+next chain frame (a beacon at the latest). Pins:
+`group_ack::tests::{a_sheet_carries_the_chain_seq,
+an_older_sheet_reads_chain_seq_zero}`,
+`group_runtime::tests::a_sheets_chain_seq_reaches_the_engine`,
+`net::resync_field_tests::{a_backlog_below_the_advertised_chain_seq_takes_no_live_effects,
+an_in_order_backlog_with_nothing_newer_still_counts}`,
+`net::restore_reset_tests::a_moved_chain_seq_sends_a_sheet`.

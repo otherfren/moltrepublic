@@ -620,3 +620,28 @@ fn an_own_commit_without_its_ratchet_is_not_called_durable() {
     assert!(walter.active.as_ref().expect("stored").handle.flush_blocking(), "drained");
     assert!(molt_storage::peek_transport_state(&dir).unwrap_or_default().mls.is_none(), "nothing claimed");
 }
+
+/// D2 Q1-B: an own chain frame moves the sheet's `chain_seq`, and a moved
+/// value is a new sheet although no claim moved; a keepalive or a foreign
+/// frame in the own log does not move it.
+#[test]
+fn a_moved_chain_seq_sends_a_sheet() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (mut walter, _) = bystander();
+    let me = walter.member();
+    let first = walter.next_group_ack(&["dora".to_string()]).expect("a first sheet");
+    assert_eq!(first.chain_seq, 0);
+    walter.delivery.last_group_ack = Some(first.clone());
+    assert!(walter.next_group_ack(&[]).is_none(), "nothing moved");
+    let request = walter.make_env(me.clone(), WorkspaceEvent::chain_request(1, Vec::new()));
+    let seq = request.seq;
+    walter.record(request);
+    let keepalive = walter.make_env(me, WorkspaceEvent::chain_request(u64::MAX, Vec::new()));
+    walter.record(keepalive);
+    let foreign = walter.make_env("dora".to_string(), WorkspaceEvent::chain_request(1, Vec::new()));
+    walter.record(foreign);
+    let moved = walter.next_group_ack(&[]).expect("a moved chain seq is a new sheet");
+    assert_eq!(moved.chain_seq, seq);
+    assert_eq!(moved.claims, first.claims);
+}

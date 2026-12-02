@@ -3597,7 +3597,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 104] = [
+        const INTERNAL: [&str; 105] = [
             // not a door of its own: chat_send/approve/decline/withdraw
             // build it from their `operator`/`agent` arguments
             "as_operator",
@@ -3709,6 +3709,9 @@ pub(crate) mod tests {
             "net_wallet_view_answer",
             "net_delivered",
             "net_peer_seen",
+            // D2: a seat's sheet naming its newest chain frame - forged, it
+            // would silence that seat's chain frames here
+            "net_peer_chain_seq",
             "net_peer_rekeyed",
             // the transport reporting this seat's own eviction: a client
             // must not be able to silence a running node with it

@@ -347,3 +347,30 @@ fn a_restore_resets_the_chain_high() {
     assert_eq!(walter.chain.request_seq.get("dora"), Some(&5), "the new device's request taken as stale");
     assert!(walter.chain.served_at.contains_key("dora"), "not served");
 }
+
+/// D2 Q1-B: dora's sheet named a newer chain frame of hers (it travels
+/// ahead of her outbox walk). Her backlog, hours old and in seq order, is
+/// then history - not served, no head claim - and the advertised frame
+/// itself acts when it arrives. A sheet naming 0 (an older build) moves
+/// nothing; a non-seat's is not taken.
+#[test]
+fn a_backlog_below_the_advertised_chain_seq_takes_no_live_effects() {
+    let (mut walter, known) = walter_with_dora();
+    walter.presence.clock_override = Some(T + 3 * 3_600);
+    let before = walter.chain_high("dora");
+    walter.cmd_net_peer_chain_seq("dora".to_string(), 0, None).expect("ack");
+    assert_eq!(walter.chain_high("dora"), before, "a zero moved the chain high");
+    walter.cmd_net_peer_chain_seq("dora".to_string(), HIGH + 3, None).expect("ack");
+    for seq in HIGH + 1..=HIGH + 2 {
+        let mut old = request(seq, seq - 1, &known);
+        old.ts = T;
+        deliver(&mut walter, old);
+    }
+    assert!(!walter.chain.served_at.contains_key("dora"), "the backlog was served");
+    assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH - 50)), "the backlog claimed a head");
+    deliver(&mut walter, request(HIGH + 3, HIGH + 2, &known));
+    assert!(walter.chain.served_at.contains_key("dora"), "the advertised frame was not served");
+    assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH + 3)));
+    walter.cmd_net_peer_chain_seq("zed".to_string(), 9, None).expect("ack");
+    assert!(!walter.delivery.chain_high.contains_key("zed"), "a non-seat's sheet was taken");
+}

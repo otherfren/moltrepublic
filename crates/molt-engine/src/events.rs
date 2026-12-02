@@ -600,6 +600,10 @@ impl State {
         {
             self.delivery.last_own_ackable = env.seq;
         }
+        // not in the dump: a replayed tail yields the exact value or 0 (unknown)
+        if env.by == self.member() && crate::net::is_chain_frame(&env.body) {
+            self.delivery.own_chain_seq = self.delivery.own_chain_seq.max(env.seq);
+        }
     }
 
     #[cfg(test)]
@@ -1015,6 +1019,7 @@ impl State {
         self.delivery.mls_persisted_at = 0;
         self.delivery.ack_due.clear();
         self.delivery.last_own_ackable = 0;
+        self.delivery.own_chain_seq = 0;
         self.delivery.own_marks.clear();
         self.delivery.inbound.clear();
         self.delivery.probed.clear();

@@ -1,9 +1,8 @@
 # A lagging fallback sealer forks a height
 
-**Status: OPEN WORK, plan of 2026-12-02 for v0.1.7. D1 and D3 are BUILT
-(2026-12-02, with `fallback_fork_tests.rs`, `resync_field_tests.rs` and
-`tests/fallback_wait.rs`); their sections stay as the record. OPEN: D2
-with Q1 option B (decided 2026-12-02), and W1.**
+**Status: OPEN WORK, plan of 2026-12-02 for v0.1.7. D1, D2 with Q1
+option B, and D3 are BUILT (2026-12-02); their sections stay as the
+record (D2's deviation: see "Built" under D2). OPEN: W1 only.**
 
 Paths without a crate are under `crates/molt-engine/src/`. Seats are A,
 B, C; line numbers are master `757a0743` plus the working tree above.
@@ -442,6 +441,21 @@ with the per-build table; `delivery_guarantee.md` §4.7 additivity list.
 - A newer chain frame that never arrives (shed from the hold) leaves S's
   claims frozen: honest ("unknown"), visible through `head_ts`, healed by
   the resend.
+
+### Built (2026-12-02)
+
+As planned, with Q1-B (`delivery_guarantee.md` §21,
+`persistent_chain.md` §7.2), except one point: a superseded block still
+MARKS a divergence. `heal_diag_tests::{a_peer_really_on_another_branch_is_still_marked,
+a_shared_prefix_duplicate_does_not_excuse_a_later_fork_block}` pin that
+an older block of another branch marks its sender when the newer frames
+already applied do not show it on this branch (the F1 rule,
+`left_that_branch`); the plan's "must not mark" contradicts them. The
+mark stays with F1; clearing, head claims, serving and the rest follow
+D2. Task 2's test is therefore
+`a_superseded_block_clears_no_divergence_but_competes`. Open question for
+the owner: should a block superseded only by a not-yet-applied frame
+(held or advertised) skip the mark?
 
 ## D3 - `evidence_adopt` hands another branch to the normal tie-break
 
