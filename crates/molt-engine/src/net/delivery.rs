@@ -365,6 +365,7 @@ impl State {
         self.chain.served_at.remove(member);
         self.forget_peer_claim(member);
         self.delivery.seen_high.remove(member);
+        self.delivery.applied_high.remove(member);
         self.forget_inbound(member);
     }
 
@@ -458,6 +459,7 @@ impl State {
             }
             self.delivery.dups.remove(member);
             self.delivery.seen_high.remove(member);
+            self.delivery.applied_high.remove(member);
         } else {
             self.reset_after_rekey(member);
         }
@@ -567,11 +569,30 @@ impl State {
         self.delivery.seen_high.get(from).copied().unwrap_or_else(stored)
     }
 
+    /// The highest seq applied from `from`; a held frame does not count,
+    /// or its release would find every frame held with it already passed.
+    fn applied_high(&self, from: &str) -> u64 {
+        let stored = || {
+            self.delivery
+                .accepted
+                .get(from)
+                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
+                .map_or(0, |w| w.high)
+        };
+        self.delivery.applied_high.get(from).copied().unwrap_or_else(stored)
+    }
+
     /// Whether frame `seq` of `from` is the newest seen from it: only such
     /// a frame takes live effects (serve, divergence, notices); an older one
     /// re-delivered after a reset or a rewind is history.
     pub(crate) fn newest_seen(&self, from: &str, seq: u64) -> bool {
-        seq >= self.seen_high(from)
+        seq >= self.applied_high(from)
+    }
+
+    pub(super) fn note_applied(&mut self, from: &MemberId, seq: u64) {
+        self.note_seen(from, seq);
+        let high = self.applied_high(from).max(seq);
+        self.delivery.applied_high.insert(from.clone(), high);
     }
 
     pub(super) fn note_seen(&mut self, from: &MemberId, seq: u64) {

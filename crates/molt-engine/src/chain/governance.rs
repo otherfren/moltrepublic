@@ -1167,6 +1167,7 @@ impl State {
         if !self.append_committed_block(block.clone()) {
             return;
         }
+        self.drop_passed_pending();
         // the ONE write of this seal — behind the bookkeeping, because a
         // Checkpoint block's cut (blob set, history below it dropped) is
         // part of what must reach the disk before the block is announced.

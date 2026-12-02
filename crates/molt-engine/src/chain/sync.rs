@@ -277,6 +277,12 @@ impl State {
                 break;
             }
         }
+        self.drop_passed_pending();
+    }
+
+    /// Drop buffered blocks at or below the head: every "catching up" gate
+    /// reads the buffer, and an own seal passes a height without a drain.
+    pub(crate) fn drop_passed_pending(&mut self) {
         let head_h = self.chain.head.as_ref().map_or(0, |h| h.height);
         self.chain.pending_blocks.retain(|h, _| *h > head_h);
         let buffered: BTreeSet<u64> = self.chain.pending_blocks.keys().copied().collect();

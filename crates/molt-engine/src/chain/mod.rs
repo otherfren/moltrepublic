@@ -64,6 +64,8 @@ mod evidence_tests;
 #[cfg(test)]
 mod finality_tests;
 #[cfg(test)]
+mod fallback_fork_tests;
+#[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
 mod governance_tests;

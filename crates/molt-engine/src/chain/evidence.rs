@@ -378,7 +378,7 @@ impl State {
             return Ok(Reply::Ack);
         }
         let Some(member) = self.seat_of_anchor(sender) else {
-            tracing::warn!(reason = "not_a_seat", "evidence=refused");
+            tracing::warn!(reason = "not_a_seat", sender = sender.get(..12).unwrap_or(sender), "evidence=refused");
             return Ok(Reply::Ack);
         };
         if self.chain.evidence.is_finished(offer) {
