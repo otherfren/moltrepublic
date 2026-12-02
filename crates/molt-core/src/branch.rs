@@ -127,7 +127,8 @@ pub struct SeatEvidence {
     /// Parts in the offer.
     #[serde(default)]
     pub out_total: u32,
-    /// What arrived: "" | `receiving` | `ready` | `adopted` | `refused`.
+    /// What arrived: "" | `receiving` | `ready` | `adopted` | `kept` |
+    /// `refused`.
     #[serde(default, rename = "in")]
     pub inbound: String,
     /// Parts received.

@@ -8084,6 +8084,14 @@ pub enum Reply {
         /// Their digest.
         digest: String,
     },
+    /// `evidence_adopt`: what the fork rule decided for the offered run.
+    EvidenceAdopted {
+        /// `extended`, `rebased`, `tip_swapped`, `relinked`, `kept`,
+        /// `chosen` or `dropped:<rule>`.
+        outcome: String,
+        /// The run's first new height.
+        fork: u64,
+    },
 }
 
 /// Lifecycle state of a proposal (a deliberately collapsed subset of the full

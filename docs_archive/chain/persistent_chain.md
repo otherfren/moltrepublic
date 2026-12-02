@@ -375,6 +375,16 @@ state; a signature is only its expression at one head+1.
   another branch stops (`status.chain_sync.abandoned`) and rejoins by link.
 - On a seat holding a choice, a block of another branch at or below it
   never wins the tie-break (`fork_decision outcome=chosen`).
+- The rule's second transport (v0.1.7): evidence of another branch a
+  seat offers over the wrapped channel (`chain_rescue_plan.md` §5a) goes
+  through the same rule on `evidence_adopt` (`adopt_branch`,
+  `chain/sync.rs`). The run's tail is stashed as fork candidates, its
+  first block enters `receive_block_at` from the offering seat with no
+  log seq, and what the run holds above the resulting head extends.
+  Theirs wins: the seat re-bases or swaps its tip at once. Ours wins:
+  nothing changes (`kept`) and the sender is marked diverged, as a
+  delivery would. Every check and bookkeeping step of the rule runs
+  unchanged; the branch choice stays the only override.
 
 ### 7.3 A displaced restore (v0.1.3)
 

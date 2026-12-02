@@ -276,6 +276,23 @@ fn a_seat_on_its_anchor_cut_keeps_it_and_serves_the_card_seat() {
     assert!(a.next_seq > sent, "our branch is served");
 }
 
+/// D3: adopted evidence never moves the anchor (R2). A run at the anchor
+/// cut cannot link as evidence (the height below is pruned); handed to the
+/// rule directly it is kept, the sender marked, the anchor unmoved.
+#[test]
+fn adopted_evidence_never_moves_the_anchor() {
+    let b = ranked();
+    let cut = next_cut(&b);
+    let card = card_beside(&b, &cut, true, &["b", "c"]);
+    let (mut a, on_cut) = pruned_and_extended("a", &b, &cut);
+    let held = tip(&a);
+    assert_eq!(a.new_part(std::slice::from_ref(&card)), Err("does not link to this chain".to_string()));
+    assert_eq!(a.adopt_branch("c", vec![card]), ("kept".to_string(), cut.height));
+    assert_eq!(tip(&a), held, "the anchor holds");
+    assert_eq!(a.chain.blocks.first().map(|x| id_of(&on_cut, x)), Some(id_of(&on_cut, &cut)), "anchored on the cut");
+    assert!(a.chain.diverged.contains_key("c"), "marked until it re-bases");
+}
+
 /// A mixed group: while one seat has not announced the capability the
 /// enabling card is neither put up nor signed.
 #[test]

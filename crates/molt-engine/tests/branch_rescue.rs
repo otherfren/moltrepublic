@@ -382,10 +382,11 @@ async fn a_stuck_seat_catches_up_from_offered_evidence() {
     eventually("mara saw it sent", 60, || async { evidence_from(&mara, "walter").await.out == "sent" }).await;
 }
 
-/// A real split: the evidence crosses both ways and shows the other
-/// branch on each side; nothing is adopted while the choice is dark.
+/// A real split: the evidence crosses both ways and each side adopts the
+/// other's (D3): the fork rule takes the winner in at the losing seat and
+/// keeps it at the winning one - one head, no vote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_split_shows_both_branches_and_adopts_nothing() {
+async fn a_split_converges_by_adopting_evidence() {
     trace();
     let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
@@ -396,18 +397,26 @@ async fn a_split_shows_both_branches_and_adopts_nothing() {
     assert_ne!(mara_head, dora_head);
     mara.execute(Command::EvidenceOffer { member: "dora".to_string() }).await.expect("offer");
     dora.execute(Command::EvidenceOffer { member: "mara".to_string() }).await.expect("offer");
+    let mut outcomes = Vec::new();
     for (w, from) in [(&dora, "mara"), (&mara, "dora")] {
         eventually("the other branch arrives", 180, || async {
             let e = evidence_from(w, from).await;
             e.inbound == "ready" && e.kind == "other-branch"
         })
         .await;
-        let refused = w.execute(Command::EvidenceAdopt { member: from.to_string() }).await;
-        assert!(refused.is_err(), "another branch is never adopted here");
-        assert_eq!(branches(w).await.forks.len(), 1, "both branches shown");
     }
-    assert_eq!(head(&mara).await, mara_head);
-    assert_eq!(head(&dora).await, dora_head);
+    for (w, from) in [(&dora, "mara"), (&mara, "dora")] {
+        match w.execute(Command::EvidenceAdopt { member: from.to_string() }).await.expect("adopt") {
+            Reply::EvidenceAdopted { outcome, .. } => outcomes.push(outcome),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+    outcomes.sort();
+    // the split sealed one height on each side: a tip contest
+    assert_eq!(outcomes, ["kept", "tip_swapped"], "one side takes the other in, one keeps");
+    let h = head(&mara).await;
+    assert_eq!(head(&dora).await, h, "one head");
+    assert!(h == mara_head || h == dora_head, "one of the two branches");
 }
 
 /// The automatic offer end to end: walter's catch-up requests reach mara,

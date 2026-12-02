@@ -2034,7 +2034,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "evidence_adopt",
             command: "evidence_adopt",
             scope: Scope::Seat,
-            description: "Take in the evidence `member` sent (status.seats[].evidence.in = ready): blocks that EXTEND this chain are applied like a catch-up, nothing is dropped. Evidence of ANOTHER branch is refused (`another branch: the branch choice decides`) - it only shows in branch_status. Every block was verified on arrival against the roster.",
+            description: "Take in the evidence `member` sent (status.seats[].evidence.in = ready), verified on arrival against the roster. It goes to the fork rule delivered blocks get: another branch is adopted if it wins, nothing changes if this chain wins (`kept`). Reply: `outcome` (extended, rebased, tip_swapped, relinked, kept, chosen, dropped:<rule>) and `fork`, the first new height.",
             schema: || json!({ "type": "object", "properties": { "member": { "type": "string" } }, "required": ["member"] }),
             build: |args| Ok(Command::EvidenceAdopt { member: str_arg(args, "member")? }),
         },
