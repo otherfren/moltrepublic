@@ -231,11 +231,11 @@ fn a_held_chain_request_released_alone_is_served() {
     assert!(walter.chain.served_at.contains_key("dora"));
 }
 
-/// Field (2): no gate reads a frame's stamp. A backlog hours old, arriving
-/// in seq order, is the newest seen at each step and takes live effects -
-/// served, counted as the seat's head claim.
+/// D2 residual (Q1): no gate reads a frame's stamp, so a backlog hours
+/// old arriving in seq order with nothing newer of the sender known still
+/// takes live effects - served, counted as the seat's head claim.
 #[test]
-fn an_hours_old_backlog_in_order_takes_live_effects() {
+fn an_in_order_backlog_with_nothing_newer_still_counts() {
     let (mut walter, known) = walter_with_dora();
     walter.presence.clock_override = Some(T + 3 * 3_600);
     let mut old = request(HIGH + 1, HIGH, &known);
@@ -243,4 +243,134 @@ fn an_hours_old_backlog_in_order_takes_live_effects() {
     deliver(&mut walter, old);
     assert!(walter.chain.served_at.contains_key("dora"), "a three-hour-old request was not served");
     assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH + 1)), "not counted as the head claim");
+}
+
+/// A seq of dora's held above the cap (its prev unaccepted): fresh-first
+/// put it ahead of her walk.
+const AHEAD: u64 = HIGH + molt_core::ACCEPT_WINDOW_BITS + 10;
+
+fn hold_ahead(walter: &mut crate::State, body: WorkspaceEvent) {
+    deliver(walter, EventEnvelope { prev_seq: AHEAD - 1, seq: AHEAD, ts: T + 600, by: "dora".to_string(), body });
+    assert!(walter.inbound_held_has("dora", AHEAD), "not held above the cap");
+}
+
+/// D2 task 1: a request of dora's older than a held chain frame of hers is
+/// history - not served, no head claim, no request round.
+#[test]
+fn a_request_older_than_a_held_chain_frame_takes_no_live_effects() {
+    let (mut walter, known) = walter_with_dora();
+    hold_ahead(&mut walter, WorkspaceEvent::chain_request(1, known.clone()));
+    deliver(&mut walter, request(HIGH + 1, HIGH, &known));
+    assert!(accepted(&walter, "dora", HIGH + 1), "the older request was not applied");
+    assert!(!walter.chain.served_at.contains_key("dora"), "served");
+    assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH - 50)), "counted as a head claim");
+    assert_eq!(walter.chain.request_seq.get("dora"), Some(&(HIGH - 50)), "taken as the newest request");
+}
+
+fn block_frame(block: &molt_core::ChainBlock) -> EventEnvelope {
+    EventEnvelope { prev_seq: HIGH, seq: HIGH + 1, ts: T + 600, by: "dora".to_string(), body: WorkspaceEvent::Committed(block.clone()) }
+}
+
+/// D2 task 2: a block in a frame older than a held chain frame of its
+/// sender is still ingested - one of another branch is stashed as a fork
+/// candidate, one extending this chain is applied - but it no longer
+/// clears its sender's divergence mark. The control: nothing newer known.
+/// (Its marking stays with the F1 rule, `heal_diag_tests` pins it.)
+#[test]
+fn a_superseded_block_clears_no_divergence_but_competes() {
+    let mut b = Builder::new(&SEATS, 2);
+    let note = crate::chain::test_support::applied(9, serde_json::json!({ "op": "add_note", "id": 9 }));
+    let foreign = b.seal_on(2, &"cd".repeat(32), note, &["petra", "dora"]);
+    b.commit_applied(1, &["petra", "walter"]);
+    b.commit_applied(2, &["petra", "dora"]);
+    let next = b.blocks.last().expect("block 2").clone();
+    let mut seen = Vec::new();
+    for superseded in [false, true] {
+        let seated = || {
+            let (mut walter, known) = walter_with_dora();
+            if superseded {
+                hold_ahead(&mut walter, WorkspaceEvent::chain_request(1, known));
+            }
+            walter
+        };
+        let mut other = seated();
+        deliver(&mut other, block_frame(&foreign));
+        assert!(other.chain.fork_candidates.contains_key(&2), "superseded={superseded}: not stashed");
+        let mut walter = seated();
+        walter.chain.diverged.insert(
+            "dora".to_string(),
+            molt_core::ChainDivergence { peer: "dora".to_string(), since_height: 0, seen_ts: T },
+        );
+        deliver(&mut walter, block_frame(&next));
+        assert_eq!(walter.chain.head.as_ref().map(|h| h.height), Some(2), "superseded={superseded}: not applied");
+        seen.push((superseded, walter.chain.diverged.contains_key("dora")));
+    }
+    assert_eq!(seen, vec![(false, false), (true, true)], "(superseded, still diverged)");
+}
+
+/// D2 task 3: a superseded request sets no seat head and counts no heal
+/// round.
+#[test]
+fn a_superseded_request_sets_no_seat_head_and_counts_no_heal_round() {
+    let (mut walter, known) = walter_with_dora();
+    hold_ahead(&mut walter, WorkspaceEvent::chain_request(1, known.clone()));
+    deliver(&mut walter, request(HIGH + 1, HIGH, &known));
+    let mut seats = walter.seat_syncs(&std::collections::HashSet::new());
+    walter.fill_seat_reports(&mut seats);
+    let dora = seats.iter().find(|s| s.member == "dora").expect("dora");
+    assert_eq!(dora.head_height, None, "a superseded head reached the seat row");
+    assert!(walter.chain.heal_loops.iter().all(|l| l.peer != "dora"), "a heal round counted");
+    assert!(!walter.chain.peer_head_at.contains_key("dora"), "a fresh report");
+}
+
+/// D2 task 4: the keepalive is no chain frame - one with a higher seq
+/// does not make a real request history.
+#[test]
+fn a_keepalive_is_no_chain_frame() {
+    let (mut walter, known) = walter_with_dora();
+    let keepalive = WorkspaceEvent::chain_request(u64::MAX, Vec::new());
+    deliver(&mut walter, EventEnvelope { prev_seq: 0, seq: HIGH + 2, ts: T + 600, by: "dora".to_string(), body: keepalive });
+    assert!(accepted(&walter, "dora", HIGH + 2), "the keepalive was not applied");
+    deliver(&mut walter, request(HIGH + 1, HIGH, &known));
+    assert_eq!(walter.chain.request_seq.get("dora"), Some(&(HIGH + 1)), "taken as stale");
+    assert!(walter.chain.served_at.contains_key("dora"), "not served");
+}
+
+/// D2 task 5: a new incarnation's frames are not judged by the old one's
+/// held chain frame.
+#[test]
+fn a_restore_resets_the_chain_high() {
+    let (mut walter, known) = walter_with_dora();
+    hold_ahead(&mut walter, WorkspaceEvent::chain_request(1, known.clone()));
+    walter.reset_after_rekey("dora");
+    deliver(&mut walter, request(5, 0, &known));
+    assert_eq!(walter.chain.request_seq.get("dora"), Some(&5), "the new device's request taken as stale");
+    assert!(walter.chain.served_at.contains_key("dora"), "not served");
+}
+
+/// D2 Q1-B: dora's sheet named a newer chain frame of hers (it travels
+/// ahead of her outbox walk). Her backlog, hours old and in seq order, is
+/// then history - not served, no head claim - and the advertised frame
+/// itself acts when it arrives. A sheet naming 0 (an older build) moves
+/// nothing; a non-seat's is not taken.
+#[test]
+fn a_backlog_below_the_advertised_chain_seq_takes_no_live_effects() {
+    let (mut walter, known) = walter_with_dora();
+    walter.presence.clock_override = Some(T + 3 * 3_600);
+    let before = walter.chain_high("dora");
+    walter.cmd_net_peer_chain_seq("dora".to_string(), 0, None).expect("ack");
+    assert_eq!(walter.chain_high("dora"), before, "a zero moved the chain high");
+    walter.cmd_net_peer_chain_seq("dora".to_string(), HIGH + 3, None).expect("ack");
+    for seq in HIGH + 1..=HIGH + 2 {
+        let mut old = request(seq, seq - 1, &known);
+        old.ts = T;
+        deliver(&mut walter, old);
+    }
+    assert!(!walter.chain.served_at.contains_key("dora"), "the backlog was served");
+    assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH - 50)), "the backlog claimed a head");
+    deliver(&mut walter, request(HIGH + 3, HIGH + 2, &known));
+    assert!(walter.chain.served_at.contains_key("dora"), "the advertised frame was not served");
+    assert_eq!(walter.chain.peer_claim_seq.get("dora"), Some(&(HIGH + 3)));
+    walter.cmd_net_peer_chain_seq("zed".to_string(), 9, None).expect("ack");
+    assert!(!walter.delivery.chain_high.contains_key("zed"), "a non-seat's sheet was taken");
 }

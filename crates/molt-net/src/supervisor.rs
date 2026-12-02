@@ -646,6 +646,12 @@ pub trait EngineSink: Send + Sync + Clone + 'static {
         let _ = (member, to);
         async {}
     }
+    /// An authenticated sheet of `member` names `seq` as its newest own
+    /// chain frame (D2 Q1-B; never 0). Default no-op (additive).
+    fn peer_chain_seq(&self, member: &MemberId, seq: u64) -> impl std::future::Future<Output = ()> + Send {
+        let _ = (member, seq);
+        async {}
+    }
     /// An authenticated piece want from `member` (mirroring §3.2). Default
     /// no-op (additive); the engine decides whether it holds the pieces.
     fn piece_wanted(

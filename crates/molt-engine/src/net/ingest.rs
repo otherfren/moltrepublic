@@ -121,6 +121,7 @@ impl State {
         // redelivery must never re-apply — the kind-level dedups below only
         // cover Chat and MeshAnnounced). Kind-level IGNORING further down is
         // semantics, not transport loss — it still counts as accepted.
+        self.seed_chain_high(&from);
         let fresh = self.accept_envelope(&from, envelope.seq);
         self.note_frame_heard(&from, envelope.ts);
         // fresh OR duplicate, the sender is owed a (debounced) ACK: a dup
@@ -135,7 +136,12 @@ impl State {
             return Ok(Reply::Ack);
         }
         self.note_fresh(&from);
-        self.note_applied(&from, envelope.seq);
+        self.note_seen(&from, envelope.seq);
+        self.note_chain_frame(&from, envelope.seq, &envelope.body);
+        if super::delivery::is_chain_frame(&envelope.body) && !self.current_chain_frame(&from, envelope.seq) {
+            let chain_high = self.chain_high(&from);
+            tracing::debug!(%from, seq = envelope.seq, chain_high, "chain_frame=superseded");
+        }
         match envelope.body {
             WorkspaceEvent::Chat(mut msg) => {
                 msg.from = from.clone(); // defense in depth: the link decides
@@ -689,7 +695,7 @@ impl State {
             {
                 // a replayed refusal must not raise a stale notice (L5)
                 let fresh = self.chain.peer_claim_seq.get(&from).map_or(true, |last| envelope.seq > *last)
-                    && self.newest_seen(&from, envelope.seq);
+                    && self.current_chain_frame(&from, envelope.seq);
                 self.note_peer_claim(&from, head, Some(envelope.seq), crate::chain::PeerClaim::Head);
                 if fresh {
                     let _ = self.cmd_net_vote_refused(id, &from, head);
@@ -719,7 +725,7 @@ impl State {
                 // A5: the requester's own samples say where it stands
                 if let Some(top) = known.iter().max_by_key(|h| h.height) {
                     self.note_peer_claim(&from, top.height, Some(envelope.seq), crate::chain::PeerClaim::Head);
-                    self.note_seat_head(&from, top);
+                    self.note_seat_head(&from, top, envelope.ts);
                     // its head is a block we hold: the requester is on our branch
                     if self.holds_block(top.height, &top.hash) {
                         self.clear_divergence(&from);

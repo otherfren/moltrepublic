@@ -180,3 +180,20 @@ fn only_a_seat_declared_on_a_safe_build_frees_fresh_frames() {
         assert_eq!(crate::net::seat_report::keeps_holes(build), ok, "{build}");
     }
 }
+
+/// D2: a seat's reported head carries the stamp of the frame that stated
+/// it, its own clock, for display; the own seat has none.
+#[test]
+fn status_shows_when_a_seat_stated_its_head() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    b.commit_applied(1, &["petra", "dora"]);
+    let mut walter = chain_peer_3("walter", &b);
+    let head = HeightHash { height: 1, hash: b.head_hash.clone() };
+    wire(&mut walter, "petra", 7, WorkspaceEvent::chain_request(2, vec![head]));
+    let seats = walter.status().seats;
+    assert_eq!(seat(&seats, "petra").head_ts, Some(1_751_000_007), "the request's stamp");
+    assert_eq!(seat(&seats, "walter").head_ts, None, "the own seat");
+    assert_eq!(seat(&seats, "dora").head_ts, None, "never reported");
+}

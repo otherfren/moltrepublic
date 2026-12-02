@@ -51,8 +51,9 @@ pub(crate) fn answers_turn(build: &str) -> bool {
 pub(crate) struct SeatReports {
     /// member -> its build ("" = it declared without one: an older build)
     builds: HashMap<MemberId, String>,
-    /// member -> (height, 12-hex hash prefix) of the head it last reported
-    heads: HashMap<MemberId, (u64, String)>,
+    /// member -> (height, 12-hex hash prefix, the frame's stamp) of the
+    /// head it last reported
+    heads: HashMap<MemberId, (u64, String, u64)>,
 }
 
 impl SeatReports {
@@ -90,17 +91,17 @@ impl State {
         self.seat_reports.builds.iter().filter(|(_, b)| keeps_holes(b)).map(|(m, _)| m.clone()).collect()
     }
 
-    /// The head a peer's own catch-up request names; only the newest
-    /// request reaches here (`fresh_chain_request`). Only a hex hash is
+    /// The head a peer's own catch-up request names, with the request's
+    /// stamp; only a current request reaches here (`fresh_chain_request`). Only a hex hash is
     /// taken, and only the prefix status shows.
-    pub(crate) fn note_seat_head(&mut self, from: &MemberId, top: &molt_core::HeightHash) {
+    pub(crate) fn note_seat_head(&mut self, from: &MemberId, top: &molt_core::HeightHash, ts: u64) {
         if *from == self.member() {
             return;
         }
         if top.hash.len() < HEAD_HASH_HEX || !top.hash.chars().all(|c| c.is_ascii_hexdigit()) {
             return;
         }
-        self.seat_reports.heads.insert(from.clone(), (top.height, top.hash[..HEAD_HASH_HEX].to_string()));
+        self.seat_reports.heads.insert(from.clone(), (top.height, top.hash[..HEAD_HASH_HEX].to_string(), ts));
     }
 
     /// Fill the reported fields of `status.seats[]`.
@@ -117,9 +118,10 @@ impl State {
                 continue;
             }
             seat.build = self.seat_reports.builds.get(&seat.member).filter(|b| !b.is_empty()).cloned();
-            if let Some((height, hash)) = self.seat_reports.heads.get(&seat.member) {
+            if let Some((height, hash, ts)) = self.seat_reports.heads.get(&seat.member) {
                 seat.head_hash = Some(short(hash));
                 seat.head_height = Some(*height);
+                seat.head_ts = Some(*ts);
             }
             seat.diverged = self.chain.diverged.contains_key(&seat.member);
         }

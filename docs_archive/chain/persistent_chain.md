@@ -343,6 +343,30 @@ state; a signature is only its expression at one head+1.
   incarnation) counts, serves, clears a divergence or sets the seat's
   reported head; a re-delivered older one is history. A divergence that went loud (`chain_heal_stuck` after 900 s)
   reads there too.
+- **A chain frame speaks for its sender only while it is current (v0.1.7,
+  D2 of `docs/00_fallback_fork.md`).** Chain frames: `Committed`,
+  `ChainRequest` except the keepalive, `VoteRefused`, `CheckpointProposed`.
+  One is current when no chain frame of the same sender with a higher seq
+  is known to exist (`chain_high`, per incarnation: raised when one is
+  held or accepted, and by the sender's advertised `chain_seq`,
+  `delivery_guarantee.md` §21; reset with the accept window; after a
+  restart it starts at the stored window high). A non-current one does not
+  clear a divergence, count as a head
+  claim or fresh report (`peer_heights`, `peer_head_at`, `peer_head_n`,
+  the seat's reported head), get served or answered, count a heal round,
+  move `peer_on_branch` or cap a report, or raise the `vote-refused`
+  notice. It keeps the accept, dedup and ack, the block ingest itself
+  (verify, extend, buffer, tie-break, stash, re-base), a block's
+  divergence mark (the F1 rule above decides it: an older block of
+  another branch still marks unless a newer frame showed the sender on
+  this branch), the `Holds` raise
+  of `peer_heights`, presence and the sealing line, and the D1 turn answer
+  (handled before this gate). No clock decides it: an in-order backlog
+  with nothing newer known (an older sender, or one whose sheets lag
+  too) still counts, and
+  `status.seats[].head_ts`, the sender's stamp of the reporting frame,
+  shows its age. Log: `chain_frame=superseded from= seq= chain_high=`
+  (debug).
 - `fork=unlinked` logs at info with both hashes and proposal ids; the
   `chain_catchup=requested` / `served` lines carry the first and last hash
   of their range. An identical line goes out once per key per minute, the

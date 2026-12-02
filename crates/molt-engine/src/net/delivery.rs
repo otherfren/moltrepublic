@@ -328,7 +328,7 @@ impl SenderHold {
 /// Whether `next` claims what `last` claimed: the stamp alone changes on
 /// every sheet, and a duplicate burst must not republish an unchanged one.
 pub(super) fn same_sheet(last: Option<&molt_net::group_ack::GroupAck>, next: &molt_net::group_ack::GroupAck) -> bool {
-    last.is_some_and(|l| l.by == next.by && l.claims == next.claims)
+    last.is_some_and(|l| l.by == next.by && l.claims == next.claims && l.chain_seq == next.chain_seq)
 }
 
 /// Whether an envelope's effect depends on its sender's earlier envelopes:
@@ -348,6 +348,16 @@ pub(super) fn order_sensitive(body: &WorkspaceEvent) -> bool {
     )
 }
 
+/// D2: whether `body` states its sender's chain position, so a newer one
+/// supersedes it. The keepalive states nothing.
+pub(crate) fn is_chain_frame(body: &WorkspaceEvent) -> bool {
+    match body {
+        WorkspaceEvent::ChainRequest { from_height, known, .. } => *from_height != u64::MAX || !known.is_empty(),
+        WorkspaceEvent::Committed(_) | WorkspaceEvent::VoteRefused { .. } | WorkspaceEvent::CheckpointProposed { .. } => true,
+        _ => false,
+    }
+}
+
 impl State {
     /// An authenticated peer event arrived. Validation failures are
     /// ack-and-skip (returning an error would wedge the supervisor on a
@@ -365,7 +375,7 @@ impl State {
         self.chain.served_at.remove(member);
         self.forget_peer_claim(member);
         self.delivery.seen_high.remove(member);
-        self.delivery.applied_high.remove(member);
+        self.delivery.chain_high.remove(member);
         self.forget_inbound(member);
     }
 
@@ -459,7 +469,7 @@ impl State {
             }
             self.delivery.dups.remove(member);
             self.delivery.seen_high.remove(member);
-            self.delivery.applied_high.remove(member);
+            self.delivery.chain_high.remove(member);
         } else {
             self.reset_after_rekey(member);
         }
@@ -554,45 +564,55 @@ impl State {
         tracing::info!(%member, count, "inbound_hold_flushed");
     }
 
+    /// After a restart: the stored high of a window that is this device's
+    /// (one of an unknown proof may describe another device).
+    fn stored_high(&self, from: &str) -> u64 {
+        self.delivery
+            .accepted
+            .get(from)
+            .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
+            .map_or(0, |w| w.high)
+    }
+
     /// The highest seq accepted or held from `from` in its current
     /// incarnation this session - never a dropped duplicate, never a stored
     /// window's high (it may describe another device).
     pub(crate) fn seen_high(&self, from: &str) -> u64 {
-        // after a restart: the stored high of a window that is this device's
-        let stored = || {
-            self.delivery
-                .accepted
-                .get(from)
-                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
-                .map_or(0, |w| w.high)
-        };
-        self.delivery.seen_high.get(from).copied().unwrap_or_else(stored)
+        self.delivery.seen_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
     }
 
-    /// The highest seq applied from `from`; a held frame does not count,
-    /// or its release would find every frame held with it already passed.
-    fn applied_high(&self, from: &str) -> u64 {
-        let stored = || {
-            self.delivery
-                .accepted
-                .get(from)
-                .filter(|w| w.proof != molt_core::RestoreProof::Unknown)
-                .map_or(0, |w| w.high)
-        };
-        self.delivery.applied_high.get(from).copied().unwrap_or_else(stored)
+    /// D2: the highest seq of a chain frame of `from` known to exist in its
+    /// current incarnation (held, applied, or advertised by its sheet).
+    pub(crate) fn chain_high(&self, from: &str) -> u64 {
+        self.delivery.chain_high.get(from).copied().unwrap_or_else(|| self.stored_high(from))
     }
 
-    /// Whether frame `seq` of `from` is the newest seen from it: only such
-    /// a frame takes live effects (serve, divergence, notices); an older one
-    /// re-delivered after a reset or a rewind is history.
-    pub(crate) fn newest_seen(&self, from: &str, seq: u64) -> bool {
-        seq >= self.applied_high(from)
+    /// D2: whether chain frame `seq` of `from` may take live effects - no
+    /// chain frame of `from` with a higher seq is known to exist.
+    pub(crate) fn current_chain_frame(&self, from: &str, seq: u64) -> bool {
+        seq >= self.chain_high(from)
     }
 
-    pub(super) fn note_applied(&mut self, from: &MemberId, seq: u64) {
-        self.note_seen(from, seq);
-        let high = self.applied_high(from).max(seq);
-        self.delivery.applied_high.insert(from.clone(), high);
+    /// The baseline before this session's first frame of `from` moves its
+    /// window: a frame of any kind must not raise `chain_high`.
+    pub(super) fn seed_chain_high(&mut self, from: &MemberId) {
+        if !self.delivery.chain_high.contains_key(from) {
+            let stored = self.stored_high(from);
+            self.delivery.chain_high.insert(from.clone(), stored);
+        }
+    }
+
+    pub(crate) fn raise_chain_high(&mut self, from: &MemberId, seq: u64) {
+        let high = self.chain_high(from).max(seq);
+        self.delivery.chain_high.insert(from.clone(), high);
+    }
+
+    /// A chain frame of `from` at `seq` arrived (held or accepted).
+    pub(super) fn note_chain_frame(&mut self, from: &MemberId, seq: u64, body: &WorkspaceEvent) {
+        if !is_chain_frame(body) {
+            return;
+        }
+        self.raise_chain_high(from, seq);
     }
 
     pub(super) fn note_seen(&mut self, from: &MemberId, seq: u64) {
@@ -892,6 +912,8 @@ impl State {
     /// [`HOLD_BYTES_MAX`] shed the highest seq of the largest buffer.
     fn hold_envelope(&mut self, from: &MemberId, env: EventEnvelope, now: u64) {
         self.note_seen(from, env.seq);
+        self.seed_chain_high(from);
+        self.note_chain_frame(from, env.seq, &env.body);
         let size = serde_json::to_vec(&env).map_or(1024, |b| b.len());
         if let Some(hold) = self.delivery.inbound.get_mut(from) {
             hold.since.get_or_insert(now);
@@ -1563,9 +1585,18 @@ impl State {
         for m in due {
             self.delivery.ack_due.remove(m);
         }
-        // every subject we owe, plus everyone the last sheet already spoke
-        // about — dropping a subject from the sheet would read as "no longer
-        // accepting", and the receiver would keep resending what we hold
+        let Some(ack) = self.next_group_ack(due) else { return };
+        if let Some(group) = self.group_net.as_ref() {
+            group.handle.publish_ack(ack.clone());
+            self.delivery.last_group_ack = Some(ack);
+        }
+    }
+
+    /// The sheet to publish now, `None` = say nothing. Every subject we
+    /// owe, plus everyone the last sheet already spoke about - dropping a
+    /// subject would read as "no longer accepting", and the receiver would
+    /// keep resending what we hold.
+    pub(crate) fn next_group_ack(&self, due: &[MemberId]) -> Option<molt_net::group_ack::GroupAck> {
         let mut claims: std::collections::BTreeMap<MemberId, molt_core::AcceptedWindow> =
             std::collections::BTreeMap::new();
         let subjects: Vec<MemberId> = due
@@ -1583,17 +1614,32 @@ impl State {
                 claims.insert(m, win.for_sheet());
             }
         }
-        if claims.is_empty() {
-            return;
+        let chain_seq = self.delivery.own_chain_seq;
+        if claims.is_empty() && chain_seq == 0 {
+            return None;
         }
-        let ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
-        if same_sheet(self.delivery.last_group_ack.as_ref(), &ack) {
-            return; // nothing changed — say nothing
+        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), claims);
+        ack.chain_seq = chain_seq;
+        // nothing changed - say nothing
+        (!same_sheet(self.delivery.last_group_ack.as_ref(), &ack)).then_some(ack)
+    }
+
+    /// D2 Q1-B: an own chain frame recorded since the last sheet.
+    fn chain_seq_moved(&self) -> bool {
+        self.delivery.own_chain_seq != self.delivery.last_group_ack.as_ref().map_or(0, |a| a.chain_seq)
+    }
+
+    /// D2 Q1-B: `from`'s sheet names its newest own chain frame; every
+    /// frame of it below that seq is superseded.
+    pub(crate) fn cmd_net_peer_chain_seq(&mut self, from: MemberId, seq: u64, generation: Option<u64>) -> Result<Reply, MoltError> {
+        if !self.net_generation_current(generation) || self.drop_seam.cuts(&from) {
+            return Ok(Reply::Ack);
         }
-        if let Some(group) = self.group_net.as_ref() {
-            group.handle.publish_ack(ack.clone());
-            self.delivery.last_group_ack = Some(ack);
+        if seq == 0 || from == self.member() || !self.roster().contains(&from) {
+            return Ok(Reply::Ack);
         }
+        self.raise_chain_high(&from, seq);
+        Ok(Reply::Ack)
     }
 
     /// The delivery-guarantee beat (1 s ticker, E7 review): flush the due
@@ -1665,6 +1711,9 @@ impl State {
     }
 
     pub(crate) fn flush_due_acks(&mut self, now: u64) {
+        if self.group_net.is_some() && self.chain_seq_moved() {
+            self.flush_group_ack(&[]);
+        }
         if self.delivery.ack_due.is_empty() {
             return;
         }

@@ -2793,6 +2793,10 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
                 tracing::warn!(%from, claimed = %ack.by, "a group ack disowns its sender — dropped");
                 return Ingest::Nothing;
             }
+            // before the claims: a sheet silent about this seat still tells it
+            if ack.chain_seq > 0 {
+                sink.peer_chain_seq(&from, ack.chain_seq).await;
+            }
             apply_group_ack(log, store, me, &from, &ack).await;
             Ingest::Acked
         }
@@ -6335,6 +6339,67 @@ mod tests {
         assert_eq!(*seen.0.lock().expect("seen"), vec![1, 2, 3, 4, 5], "every envelope, none skipped");
         walter.shutdown().await;
         petra.shutdown().await;
+    }
+
+    /// D2 Q1-B: a sheet's `chain_seq` reaches the engine as its sender's,
+    /// even when the sheet says nothing about this seat; a sheet without
+    /// one (an older writer) hands nothing over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sheets_chain_seq_reaches_the_engine() {
+        use crate::mls::MlsMember;
+        use ed25519_dalek::SigningKey;
+
+        #[derive(Clone, Default)]
+        struct Seqs(std::sync::Arc<std::sync::Mutex<Vec<(MemberId, u64)>>>);
+        impl EngineSink for Seqs {
+            async fn deliver(&self, _f: &MemberId, _e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+                Ok(())
+            }
+            async fn peer_seen(&self, _m: &MemberId) {}
+            async fn send_failed(&self, _m: &MemberId, _r: &str) {}
+            async fn peer_chain_seq(&self, m: &MemberId, seq: u64) {
+                self.0.lock().expect("seqs").push((m.clone(), seq));
+            }
+        }
+
+        let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+        let mut walter = MlsMember::new(&key(1), "walter").expect("walter");
+        let petra = MlsMember::new(&key(2), "petra").expect("petra");
+        walter.create_group().expect("group");
+        let welcome = walter.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
+        let mut petra = petra;
+        petra.join_from_welcome(&welcome).expect("petra joins");
+        let petra = MlsChannel::new(petra);
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+        let seqs = Seqs::default();
+        let (_ww, wake_w) = watch::channel(0u64);
+        let (hw, _hw) = watch::channel(GroupHealth::default());
+        let walter = spawn_group(
+            chan(),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            seqs.clone(),
+            wake_w,
+            hw,
+        );
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        for chain_seq in [0, 41] {
+            let mut ack = crate::group_ack::GroupAck::new("petra".into(), std::collections::BTreeMap::new());
+            ack.chain_seq = chain_seq;
+            let frame = petra.group_control_frame(&ack.to_frame()).expect("sheet");
+            chan().publish_frame(&frame.exporter, &frame.ciphertext).await.expect("publish the sheet");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while seqs.0.lock().expect("seqs").is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "the chain seq never reached the engine");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(*seqs.0.lock().expect("seqs"), vec![("petra".to_string(), 41)], "a zero was handed over");
+        walter.shutdown().await;
     }
 
     /// A gap want is answered with exactly the missing own frames, fresh,

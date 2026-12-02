@@ -1074,9 +1074,12 @@ pub(crate) struct DeliveryState {
     /// Per sender: the highest seq seen in its current incarnation, held
     /// and dropped frames included. Runtime-only.
     pub(crate) seen_high: std::collections::HashMap<MemberId, u64>,
-    /// Per sender: the highest seq applied in its current incarnation.
-    /// Runtime-only.
-    pub(crate) applied_high: std::collections::HashMap<MemberId, u64>,
+    /// Per sender: the highest seq of a chain frame known to exist in its
+    /// current incarnation (D2). Runtime-only.
+    pub(crate) chain_high: std::collections::HashMap<MemberId, u64>,
+    /// The seq of this seat's newest own chain frame, the sheet's
+    /// `chain_seq` (D2 Q1-B; 0 = none since open). Derived by `apply`.
+    pub(crate) own_chain_seq: u64,
     /// A window reset not yet queued to the writer: no ratchet persist
     /// until it is.
     pub(crate) reset_unsaved: bool,
@@ -2957,6 +2960,7 @@ impl State {
             Command::NetPeerSeen { member, generation } => {
                 self.cmd_net_peer_seen(member, generation)
             }
+            Command::NetPeerChainSeq { from, seq, generation } => self.cmd_net_peer_chain_seq(from, seq, generation),
             Command::NetPeerRekeyed { member, generation } => {
                 self.cmd_net_peer_rekeyed(member, generation)
             }

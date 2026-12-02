@@ -2029,7 +2029,7 @@ fn a_replayed_vote_refusal_is_no_fresh_head_report() {
     let _guard = rt.enter();
     let (b, mut walter) = serving_walter();
     let head = b.blocks.last().expect("head").height;
-    walter.delivery.applied_high.insert("petra".to_string(), 50);
+    walter.delivery.chain_high.insert("petra".to_string(), 50);
     wire(
         &mut walter,
         "petra",

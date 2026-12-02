@@ -36,7 +36,7 @@ pub(crate) use decision_line::DecisionLines;
 mod delivery;
 #[cfg(test)]
 pub(crate) use delivery::{GAP_FALLBACK_SECS, GAP_PASS_GRACE_SECS};
-pub(crate) use delivery::{DupEpisode, SenderHold};
+pub(crate) use delivery::{is_chain_frame, DupEpisode, SenderHold};
 use delivery::ACK_DEBOUNCE_SECS;
 mod demo_mesh;
 pub(crate) mod files;
@@ -281,6 +281,15 @@ impl EngineSink for CmdSink {
                 member: member.clone(),
                 generation: self.generation,
             })
+            .await;
+    }
+
+    async fn peer_chain_seq(&self, member: &MemberId, seq: u64) {
+        if self.cut(member) {
+            return;
+        }
+        let _ = self
+            .execute(Command::NetPeerChainSeq { from: member.clone(), seq, generation: self.generation })
             .await;
     }
 
@@ -1177,7 +1186,9 @@ impl State {
         // a (re)started seat speaks once: peers holding a tail for it
         // re-offer only to a seat they hear (delivery guarantee §4.4)
         let sheet = self.delivery.accepted.iter().map(|(m, w)| (m.clone(), w.for_sheet())).collect();
-        handle.publish_ack(molt_net::group_ack::GroupAck::new(self.member(), sheet));
+        let mut ack = molt_net::group_ack::GroupAck::new(self.member(), sheet);
+        ack.chain_seq = self.delivery.own_chain_seq;
+        handle.publish_ack(ack);
         Some(crate::GroupNet {
             handle,
             mls: mls_arc,
