@@ -505,3 +505,84 @@ fn the_fallback_ask_is_answered() {
     assert_eq!(block_at(&net.seats[B], 1), Some(x), "no second block at 1:\n{}", net.picture());
     assert!(net.seats.iter().all(|s| s.chain.fork_decisions == 0), "no fork was decided:\n{}", net.picture());
 }
+
+/// petra asks before dora seals, and dora's frames never reach her: walter's
+/// head report is all she hears, and it alone must fetch the block.
+#[test]
+fn a_seat_that_learns_it_is_behind_asks_without_waiting_for_its_beacon() {
+    let b = Builder::new_with_features(&SEATS, 2, &["memory", molt_core::chain::BLOCK_V2_FEATURE], false);
+    let mut net = Net::new(&b);
+    net.hold(&[(A, B), (C, A)]);
+    let p2 = note(&mut net.seats[B], "petra");
+    net.pump();
+    let p1 = note(&mut net.seats[A], "dora");
+    net.pump();
+    approve(&mut net.seats[C], p1);
+    approve(&mut net.seats[C], p2);
+    net.flush((C, B));
+    net.hold(&[(C, B)]);
+    net.pump();
+    while net.seats[B].chain.turn_wait.as_ref().map(|w| w.target) != Some(1) {
+        assert!(net.now < T + 2 * SEALER_GRACE_SECS, "petra never asked:\n{}", net.picture());
+        net.advance(10);
+    }
+    assert!(block_at(&net.seats[A], 1).is_none(), "dora sealed before the ask:\n{}", net.picture());
+    net.held.remove(&(C, A));
+    net.pump();
+    let x = block_at(&net.seats[A], 1).unwrap_or_else(|| panic!("dora sealed at 1:\n{}", net.picture()));
+    assert_eq!(block_at(&net.seats[C], 1).as_ref(), Some(&x), "walter holds dora's block");
+    net.held.remove(&(C, B));
+    let from = net.now;
+    while block_at(&net.seats[B], 1).is_none() {
+        assert!(net.now < from + 60, "petra waits for her beacon:\n{}", net.picture());
+        net.advance(10);
+    }
+    assert_eq!(block_at(&net.seats[B], 1), Some(x), "petra holds dora's block:\n{}", net.picture());
+    assert!(net.seats.iter().all(|s| s.chain.fork_decisions == 0), "no fork was decided:\n{}", net.picture());
+}
+
+/// A claim nobody serves costs one ask, not one per tick; a diverged
+/// seat's claim costs none.
+#[test]
+fn an_unserved_claim_costs_one_ask_and_a_diverged_one_none() {
+    let b = Builder::new_with_features(&SEATS, 2, &["memory", molt_core::chain::BLOCK_V2_FEATURE], false);
+    for diverged in [false, true] {
+        let mut net = Net::new(&b);
+        net.advance(1);
+        if diverged {
+            let d = molt_core::ChainDivergence { peer: "walter".to_string(), since_height: 1, seen_ts: T };
+            net.seats[B].chain.diverged.insert("walter".to_string(), d);
+        }
+        net.seats[B].note_peer_height("walter", 5);
+        let sent = net.seats[B].chain.requests_sent;
+        for _ in 0..50 {
+            net.advance(1);
+        }
+        let asks = net.seats[B].chain.requests_sent - sent;
+        assert_eq!(asks, u64::from(!diverged), "diverged={diverged}:\n{}", net.picture());
+    }
+}
+
+/// A block in flight while a peer already reports it costs one ask.
+#[test]
+fn a_block_in_flight_costs_one_ask() {
+    let b = Builder::new_with_features(&SEATS, 2, &["memory", molt_core::chain::BLOCK_V2_FEATURE], false);
+    let mut net = Net::new(&b);
+    net.advance(1);
+    net.hold(&[(A, B)]);
+    let p = note(&mut net.seats[A], "dora");
+    net.pump();
+    approve(&mut net.seats[C], p);
+    net.pump();
+    let x = block_at(&net.seats[A], 1).unwrap_or_else(|| panic!("dora sealed at 1:\n{}", net.picture()));
+    let sent = net.seats[B].chain.requests_sent;
+    for _ in 0..20 {
+        net.advance(1);
+    }
+    net.release_all();
+    for _ in 0..20 {
+        net.advance(1);
+    }
+    assert_eq!(block_at(&net.seats[B], 1), Some(x), "petra holds dora's block:\n{}", net.picture());
+    assert_eq!(net.seats[B].chain.requests_sent - sent, 1, "one ask:\n{}", net.picture());
+}

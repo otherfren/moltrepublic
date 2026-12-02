@@ -381,6 +381,16 @@ state; a signature is only its expression at one head+1.
   peer's recorded height reaches it (`chain_catchup=retired reason=nobody_holds`;
   `status.chain_sync.catchup_unheld` names the height until the head
   reaches it or a new ask goes out).
+- A seat asks on a gap (a block buffered above head+1), on a turn answer
+  whose top reaches the target (§7.7), on a fork's unlinked run, on the
+  heal retry and the beacon, and (v0.1.7) on any counted head claim above
+  its head while no catch-up is open and nothing is buffered: the next
+  delivery tick asks from head+1, never on a stopped seat or an abandoned
+  branch. A claim alone used to fetch nothing, so a seat whose turn-holder
+  never re-sent its block waited for its own beacon. One ask per gap:
+  `catchup_from` stands until the head passes it or it is retired, and a
+  claim at or above it keeps it standing, so a claim nobody serves costs
+  one ask, then the beacon. A diverged peer's claim is not counted.
 
 ### 7.3 A fork that does not heal: the branch choice (v0.1.3)
 
@@ -689,7 +699,9 @@ every seat ahead of it is clear. No clock seals it (owner decision
 
 - **The ask.** One `ChainRequest` in the OPEN form (from its top sample t,
   `known` = its samples) with `turn: {kind: ask, height: t + 1}`. The
-  frame is owed: the delivery guarantee resends it, no re-ask timer. A
+  frame is owed: the delivery guarantee resends it, no re-ask timer; the
+  block itself never hangs on a resend - any head claim above this seat
+  fetches it (§7.2). A
   v0.1.5/v0.1.6 seat answers the open form with a plain statement; a seat
   holding the block serves it as before.
 - **The answer.** A v0.1.7 seat answers a turn ask of a roster seat at

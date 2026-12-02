@@ -531,6 +531,15 @@ impl State {
             self.chain.catchup_from = None;
             self.chain.catchup_unheld = f;
         }
+        // a head claim alone fetches nothing; the block it names may never be re-sent here
+        if self.chain.catchup_from.is_none()
+            && self.chain.pending_blocks.is_empty()
+            && !self.seat_stopped()
+            && !self.branch_abandoned()
+            && self.furthest_peer_ahead().is_some()
+        {
+            self.request_catchup(head.saturating_add(1));
+        }
         // a peer gone silent cannot heal; it is not this node's trouble
         if self.chain_unsettled() {
             if self.chain.heal_since == 0 {
