@@ -379,6 +379,8 @@ pub(crate) struct SeatRowData {
     pub(crate) dropped: bool,
     /// A resync of it is under way: its history is owed from the start.
     pub(crate) fetching: bool,
+    /// Its frames are held here and the hold names a remedy.
+    pub(crate) held: bool,
 }
 
 /// Seats whose restore stayed unfinished for [`UNFINISHED_AFTER_SECS`]:
@@ -422,10 +424,17 @@ pub(crate) fn mark_behind(rows: &mut [SeatRowData], lang: i32, behind: &[String]
     }
 }
 
-/// Mark the seats whose history this node waits for from the start.
-pub(crate) fn mark_fetching(rows: &mut [SeatRowData], held: &[molt_core::InboundHeld]) {
+/// Mark the seats whose history this node waits for from the start, and
+/// those whose hold names a remedy.
+pub(crate) fn mark_held(rows: &mut [SeatRowData], lang: i32, held: &[molt_core::InboundHeld]) {
+    let hint = Lexicon::of(lang).os_held;
     for r in rows {
-        r.fetching = held.iter().any(|h| h.member == r.member && h.from_start);
+        let row = held.iter().find(|h| h.member == r.member);
+        r.fetching = row.is_some_and(|h| h.from_start);
+        r.held = row.is_some_and(|h| !h.from_start && !h.remedy.is_empty());
+        if r.held {
+            r.note = if r.note.is_empty() { hint.to_string() } else { format!("{}\n{hint}", r.note) };
+        }
     }
 }
 
@@ -482,6 +491,7 @@ pub(crate) fn seat_rows(
                 note_tip: if s.dup_streak > 0 { lex.os_dropped_tip.to_string() } else { String::new() },
                 dropped: s.dup_streak > 0,
                 fetching: false,
+                held: false,
             }
         })
         .collect()
@@ -1550,7 +1560,7 @@ pub(crate) async fn gather_surfaces(
     let local_heads: HashMap<u64, String> =
         chain_rows.iter().filter(|b| !b.hash.is_empty()).map(|b| (b.height, b.hash.clone())).collect();
     org_stats.seats = seat_rows(&seat_src.0, seat_src.1, &member, lang, unix_now(), &local_heads);
-    mark_fetching(&mut org_stats.seats, &seat_src.2);
+    mark_held(&mut org_stats.seats, lang, &seat_src.2);
     mark_behind(&mut org_stats.seats, lang, &seat_src.3);
     let flagged: Vec<String> = seat_src.0.iter().filter(|s| s.restore_unfinished).map(|s| s.member.clone()).collect();
     let shown = chat_ui
@@ -2289,6 +2299,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
             .iter()
             .map(|v| {
                 let stance = match v.vote {
+                    molt_core::VoteState::Open if v.held => 3,
                     molt_core::VoteState::Open => 0,
                     molt_core::VoteState::Approved => 1,
                     molt_core::VoteState::Declined => 2,

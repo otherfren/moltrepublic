@@ -293,6 +293,41 @@ fn unread_discussion_posts_show_on_the_chat_row_and_the_vote_card() {
     assert_eq!(rendered(&ui, "ProposalCard::pc-talk"), 0);
 }
 
+/// **An open vote held here says so in its pill**; a plain open one
+/// does not.
+#[cfg(feature = "live-preview")]
+#[test]
+fn an_open_vote_held_here_says_so_in_its_pill() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = votes_window(0, 0);
+    let votes = vec![
+        MemberVoteMark { member: "bo".into(), vote: 0 },
+        MemberVoteMark { member: "cy".into(), vote: 3 },
+    ];
+    let tabs = ui.get_surfaces();
+    let mut org = tabs.row_data(0).expect("organization");
+    let card = org.pending.row_data(0).expect("card");
+    org.pending = ModelRc::new(VecModel::from(vec![ProposalRow { votes: ModelRc::new(VecModel::from(votes)), ..card }]));
+    tabs.set_row_data(0, org);
+    let held: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "held here")
+        .filter(|e| e.size().width > 0.0)
+        .collect();
+    assert_eq!(held.len(), 1, "one pill, cy's");
+    let cy = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "cy")
+        .find(|e| e.size().width > 0.0)
+        .expect("cy's pill");
+    let (h, c) = (held[0].absolute_position(), cy.absolute_position());
+    assert!(h.x > c.x && (h.y - c.y).abs() < 20.0, "beside cy's name");
+
+    apply_strings(&ui, 1);
+    assert_eq!(
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "hier zurückgehalten")
+            .filter(|e| e.size().width > 0.0)
+            .count(),
+        1
+    );
+}
+
 /// **The compact card heading the open discussion repeats neither.**
 #[cfg(feature = "live-preview")]
 #[test]
