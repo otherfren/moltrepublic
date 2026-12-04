@@ -68,8 +68,45 @@ pub(crate) fn apply_log(ui: &AppWindow, view: &mut LogView, path: &str, entries:
     render_log(ui, view, true);
 }
 
+/// The Error log tab's dump button.
+pub(crate) fn dump_request() -> Command {
+    Command::SupportDump { days: 2 }
+}
+
+/// Name a written dump in the tab: path, size, and a missing log.
+pub(crate) fn apply_dump(ui: &AppWindow, path: &str, bytes: u64, no_log: bool) {
+    let size = crate::labels::size_label(u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX));
+    let mut note = format!("{path} ({size})");
+    if no_log {
+        note.push_str(" - ");
+        note.push_str(&Strings::get(ui).get_log_dump_no_log());
+    }
+    ui.set_log_dump_path(path.into());
+    ui.set_log_dump_note(note.into());
+}
+
 /// The Error log tab's callbacks over one shared view.
 fn wire_log(ui: &AppWindow, ctx: &Ctx) {
+    {
+        let cx = ctx.clone();
+        ui.on_log_dump(move || {
+            let w = cx.wallet.clone();
+            let weak = cx.weak.clone();
+            cx.rt.spawn(async move {
+                let outcome = w.execute(dump_request()).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    match outcome {
+                        Ok(Reply::SupportDump { path, bytes, logs }) => {
+                            apply_dump(&ui, &path, bytes, logs.is_empty());
+                        }
+                        Ok(_) => {}
+                        Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+                    }
+                });
+            });
+        });
+    }
     let view = Arc::new(Mutex::new(LogView::default()));
     {
         let cx = ctx.clone();

@@ -4880,6 +4880,13 @@ fn default_read_log_lines() -> usize {
     200
 }
 
+/// The most days one [`Command::SupportDump`] reaches back: what the node keeps.
+pub const SUPPORT_DUMP_MAX_DAYS: usize = 7;
+
+fn default_support_dump_days() -> usize {
+    2
+}
+
 /// Which entries a [`Command::ReadLog`] returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -6649,6 +6656,16 @@ pub enum Command {
         #[serde(default)]
         level: LogFilter,
     },
+    /// State and log in one local archive for a hand-over
+    /// ([`Reply::SupportDump`]): the state reads as JSON plus the raw daily
+    /// log files. No network, no redaction; a recovery phrase and the
+    /// write-only secrets stay out. SEAT scope.
+    SupportDump {
+        /// Days of log back from today (UTC), 1..=[`SUPPORT_DUMP_MAX_DAYS`];
+        /// the newest file rides along whatever its day.
+        #[serde(default = "default_support_dump_days")]
+        days: usize,
+    },
     /// List the configured S3 bucket's backup objects (the settings backup
     /// table's refresh): a SigV4-signed ListObjectsV2 under the `molt/`
     /// prefix over the configured dialer (Tor when enabled — fail-closed),
@@ -8059,6 +8076,15 @@ pub enum Reply {
         path: String,
         /// The entries.
         lines: Vec<LogEntry>,
+    },
+    /// The archive a [`Command::SupportDump`] wrote.
+    SupportDump {
+        /// The archive, absolute.
+        path: String,
+        /// Its size.
+        bytes: u64,
+        /// The log files in it; empty = it holds the state only.
+        logs: Vec<String>,
     },
     /// A stored workspace's recovery phrase ([`Command::RevealSeed`]).
     Seed {
