@@ -317,10 +317,12 @@ fn applied_log_lines_carry_their_patch_id() {
                 molt_core::MemberVote {
                     member: "petra".to_string(),
                     vote: molt_core::VoteState::Approved,
+                    held: false,
                 },
                 molt_core::MemberVote {
                     member: "walter".to_string(),
                     vote: molt_core::VoteState::Approved,
+                    held: false,
                 },
             ],
             applied_at: 0,

@@ -301,6 +301,9 @@ state; a signature is only its expression at one head+1.
   its own frame after the card, so a vote cast between the two reads one
   short and `proposed`; with m held and the seal waiting its turn the
   reply carries `held_for_secs` (MCP `state: "sealing"`).
+- A seat's `open` row on a still-proposed card carries `held` (v0.1.8)
+  while this node holds that seat's inbound frames (a `status.inbound_held`
+  row with `held > 0` or `from_start`): its signature may be among them.
 - An automatic re-sign passes every `sign_blocker` gate and the vault and
   wallet checks of the signing path; it skips `approve`'s operator gates.
   The lagging-vote refusal is feedback for a human (a re-sign at a stale

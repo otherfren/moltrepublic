@@ -699,7 +699,10 @@ unseen owed seq loses it silently.
   missing for 2 s, re-asked every 10 s), or `range (after, upto]` (≤ 1024)
   whenever something is known above C. No NAMED want goes out while a
   stored replay is coming in (`GroupHealth.replaying`) - the relay's
-  replay fills those itself; the LISTING ask does go out while a replay
+  replay fills those itself - for a seq missing less than the 60 s order
+  bound; one missing longer is asked during a replay too (v0.1.8: a replay
+  that never ended held a reset window at C = 0 for hours, its listed seqs
+  never asked; a seq the bound releases keeps its age). The LISTING ask does go out while a replay
   runs: it re-publishes nothing, and a flood between two owed envelopes
   needs it to move C (2026-11-27: the gated ask left a seat 4 hours
   behind a replay flag). A replay is open
@@ -721,12 +724,18 @@ unseen owed seq loses it silently.
 - **Visibility.** `inbound_held member= missing_seq= held= frontier=
   since_s=` once per episode (after 2 s); a hold stuck for minutes repeats
   `inbound_held_stuck member= held= frontier= since_s=` (WARN, first at
-  120 s, then at most once per 600 s) - one INFO line followed by silence
+  120 s, then at most once per 600 s; a `from_start` hold whose
+  frontier stood still for 600 s adds `remedy=resync_seat`) - one INFO line followed by silence
   hid the 2026-11-27 deadlock for four hours; `inbound_held_cleared member=
   since_s= via= unordered= shed= lost=`; `inbound_gap_skipped` per seq
   settled for order (WARN for the 60 s); `inbound_hold_shed` once per
   episode. `StatusView.inbound_held`: per sender `frontier`, `missing_seq`,
-  `missing`, `held`, `bytes`, `since`; a row appears too while accepted
+  `missing`, `held`, `bytes`, `since`, `remedy` (v0.1.8: `resync_seat`
+  on a `from_start` row whose frontier stood still for 600 s, whose
+  default call ends it; absent otherwise, so a re-fetch that walks is
+  not skipped),
+  and the vote rows of that seat read `held` beside `open`
+  (`persistent_chain.md` §7.1); a row appears too while accepted
   links hang above the frontier. During a long catch-up the frontier
   rises page by page and `held` drains; a frontier that stands still while
   `held` grows is stuck. The restore
@@ -762,7 +771,9 @@ link, its pins and the bounded hold warning),
 `a_refused_named_ask_does_not_age_the_flag`,
 `unanswered_asks_do_not_carry_into_the_next_episode`
 (2026-11-28: the answer flag ages out),
-`net::delivery::tests::a_listing_ask_also_runs_while_a_replay_is_coming_in`),
+`net::delivery::tests::a_listing_ask_also_runs_while_a_replay_is_coming_in`,
+`net::delivery::tests::a_resynced_window_walks_under_a_replay_that_never_ends`),
+`crates/molt-engine/tests/nostr_resync_endless_replay.rs`,
 and the loopback keystone `an_envelope_chained_to_an_accepted_prev_crosses_a_log_flood_without_a_re_offer` in
 `crates/molt-engine/tests/delivery_guarantee.rs`,
 `group_runtime::tests::a_gap_want_is_answered_with_exactly_the_missing_frames`,
@@ -937,14 +948,24 @@ the hint is off then and `resync_seat` stays available. Accepting frames
 does not promote the window: it stays `unknown`, and a resync of it
 forgets the request/claim gates too (3).
 
-**3. The operator resyncs.** `resync_seat { member }` (a seat tool) empties
-that seat's window (`proof` `operator`, `accept_window_reset
-via=operator`). A `current`/`merge` window is the same incarnation: its
-request/claim gates and its newest-seen seq stay. An `unknown` window may
-describe another incarnation: they go too. It is the heal for a legacy
-window that holds the old device, and the only one once the new device's
-seqs passed the old `high`. Refused for the own seat and a non-seat; while
-the history is owed a second call answers so.
+**3. The operator resyncs.** `resync_seat { member }` (a seat tool, on the
+wake skill's allowed side) skips by default (v0.1.8; `give_up` defaults
+to true): what this node holds of the seat applies, its window starts
+over (`accept_window_reset via=operator`) and the next frame is the
+baseline; nothing is held, what lies below is lost (`inbound_gap_lost
+via=operator`). While a re-fetch waits, the same call ends it (below).
+Field 2026-12-04: re-fetches of two healthy, busy seats held all their
+traffic, votes and blocks included, for hours and across a restart.
+
+`resync_seat { member, give_up: false }` re-fetches the history instead:
+it empties that seat's window (`proof` `operator`). A `current`/`merge`
+window is the same incarnation: its request/claim gates and its
+newest-seen seq stay. An `unknown` window may describe another
+incarnation: they go too. It is the heal for a legacy window that holds
+the old device (`dup_streak`, `window_high_over_cap`), and the only one
+that keeps the history once the new device's seqs passed the old `high`.
+Both forms are refused for the own seat and a non-seat; while the history
+is owed a second re-fetch answers so.
 
 **A reset window owes the stream from its start.** An empty reset window
 is history at seq 0: the frontier starts at 0, a later envelope waits
@@ -957,10 +978,11 @@ goes below the round's lowest seq: `inbound_gap_lost via=resend_passed`),
 and a listed seq re-published three times without landing, each try
 given 5 s (`via=resent_absent`). So a v0.1.0 sender ends the wait with
 its next resend round, losing what lies below it; one with no unacked
-tail never does. `resync_seat { member, give_up: true }` ends it in any
-state: below what is held, else at the highest seq accepted, else the next
-frame is the baseline (`inbound_gap_lost via=operator count=`; `count` in
-log positions).
+tail never does. `resync_seat { member }` ends it in any state: below
+what is held, else at the highest seq accepted, else the next frame is
+the baseline (`inbound_gap_lost via=operator count=`; `count` in log
+positions). Once its frontier stood still for 600 s the row carries
+`remedy: resync_seat`, and so does the stuck warning.
 
 **A re-delivered frame acts only if it is the newest known from that
 seat.** The highest seq accepted or held from a sender this session -
@@ -1039,9 +1061,9 @@ kept its old window:
 
 | restored seat \ old-window seat | v0.1.0 / v0.1.1 | v0.1.2 |
 |---|---|---|
-| v0.1.0 | nothing; frames above the old `high` pass | `resync_seat`; it answers no want: its next resend round, or `give_up`, ends the wait (what it does not re-offer stays lost) |
-| v0.1.1 | nothing; frames above the old `high` pass | `resync_seat`; the history comes by listings and named wants (about 6 frames/s) |
-| v0.1.2 | refuses the stale acks, re-offers 8 rounds, then waits; frames above the old `high` pass | `resync_seat`; gap asks plus the sender's rewind on the lower sheet |
+| v0.1.0 | nothing; frames above the old `high` pass | `resync_seat` (skip); the re-fetch (`give_up: false`) gets no answer: its next resend round, or a second call, ends the wait (what it does not re-offer stays lost) |
+| v0.1.1 | nothing; frames above the old `high` pass | `resync_seat` (skip), or the re-fetch: the history comes by listings and named wants (about 6 frames/s) |
+| v0.1.2 | refuses the stale acks, re-offers 8 rounds, then waits; frames above the old `high` pass | `resync_seat` (skip), or the re-fetch: gap asks plus the sender's rewind on the lower sheet |
 
 A window lost to a v0.1.2 merge cannot occur (1).
 

@@ -243,6 +243,26 @@ fn outbox_held(member: &str) -> bool {
     HOLD_OUTBOX.lock().is_ok_and(|h| h.contains(member))
 }
 
+/// Test seam: the members whose stored replay never ends.
+static ENDLESS_REPLAY: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Test seam: `member`'s health reads `replaying` for as long as this is set.
+#[doc(hidden)]
+pub fn __set_endless_replay(member: &str, on: bool) {
+    if let Ok(mut m) = ENDLESS_REPLAY.lock() {
+        if on {
+            m.insert(member.to_string());
+        } else {
+            m.remove(member);
+        }
+    }
+}
+
+fn endless_replay(member: &str) -> bool {
+    ENDLESS_REPLAY.lock().is_ok_and(|m| m.contains(member))
+}
+
 /// A round publishes at most this many envelopes between two cursor saves:
 /// a hard kill re-offers no more than these at the next start.
 pub const CURSOR_SAVE_EVERY: u64 = 32;
@@ -3053,7 +3073,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
             state.catching_up = false;
             let _ = health.send(state.clone());
         }
-        let replaying = sub.replaying();
+        let replaying = sub.replaying() || endless_replay(&me);
         if state.replaying != replaying {
             state.replaying = replaying;
             let _ = health.send(state.clone());

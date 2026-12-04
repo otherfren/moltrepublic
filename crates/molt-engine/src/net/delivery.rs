@@ -81,6 +81,10 @@ pub(crate) const HOLD_WARN_AFTER_SECS: u64 = 120;
 /// The floor of the gap between two hold warnings.
 pub(crate) const HOLD_WARN_EVERY_SECS: u64 = 600;
 
+/// A reset window whose frontier stood still this long names its remedy:
+/// a re-fetch that still walks must not be skipped.
+pub(crate) const REMEDY_AFTER_SECS: u64 = 600;
+
 /// One seat's run of frames a legacy window drops as already seen, while
 /// nothing of that seat was accepted this session.
 #[derive(Debug, Default)]
@@ -178,6 +182,9 @@ pub(crate) struct SenderHold {
     /// The stored window stood more than a window above the frontier
     /// (an older build's trap): warned once.
     over_cap_warned: bool,
+    /// The frontier as last seen by the gap beat, and since when it stands.
+    stalled_at: u64,
+    stalled_since: Option<u64>,
 }
 
 impl SenderHold {
@@ -186,6 +193,16 @@ impl SenderHold {
         hold.ahead = links.into_iter().filter(|(_, s)| *s > frontier).collect();
         hold.raise(frontier);
         hold
+    }
+
+    /// What ends this hold, once its re-fetch stopped moving.
+    fn remedy(&self, now: u64) -> &'static str {
+        let stalled = self.stalled_since.is_some_and(|t| now.saturating_sub(t) >= REMEDY_AFTER_SECS);
+        if self.from_start && stalled {
+            "resync_seat"
+        } else {
+            ""
+        }
     }
 
     fn cap(&self) -> u64 {
@@ -623,10 +640,11 @@ impl State {
         self.delivery.seen_high.insert(from.clone(), high);
     }
 
-    /// The operator resets `member`'s window, as a restore would; the gap
-    /// asks and the sender's rewind then re-deliver its retained history.
-    /// While that runs a second call changes nothing - unless `give_up`,
-    /// which takes what is held as the new start.
+    /// The operator resyncs `member`. `give_up` (the default): skip - what
+    /// is held applies, the window starts over and the next frame is the
+    /// baseline; while a re-fetch waits, it ends that wait. Otherwise the
+    /// window is reset as a restore would and the gap asks re-fetch the
+    /// retained history; a second re-fetch while one runs is refused.
     pub(crate) fn cmd_resync_seat(&mut self, member: MemberId, give_up: bool) -> Result<Reply, MoltError> {
         if self.active.is_none() && self.replica.is_none() {
             return Err(MoltError::Engine("no open republic".to_string()));
@@ -638,10 +656,27 @@ impl State {
             return Err(MoltError::Engine(format!("{member} is not a seat")));
         }
         let running = self.resync_running(&member);
-        if give_up {
-            if !running {
-                return Err(MoltError::Engine(format!("no resync of {member} waiting")));
+        if give_up && !running {
+            let to = self.delivery.inbound.get(&member).map(|h| {
+                let held = h.held.keys().next_back().copied().unwrap_or(0);
+                let listed = h.listing.as_ref().map_or(0, |l| l.through);
+                let missing = h.missing.keys().next_back().copied().unwrap_or(0);
+                self.seen_high(&member).max(held).max(listed).max(missing)
+            });
+            let frontier = self.delivery.inbound.get(&member).map_or(0, |h| h.frontier);
+            if let Some(to) = to {
+                self.give_up_through(&member, to, "operator");
             }
+            tracing::warn!(%member, count = to.unwrap_or(0).saturating_sub(frontier), first = frontier + 1, via = "operator", "inbound_gap_lost");
+            self.forget_incarnation(&member, molt_core::RestoreProof::Operator);
+            if let Some(w) = self.delivery.accepted.get_mut(&member) {
+                w.proof = molt_core::RestoreProof::Current;
+            }
+            self.save_accepted_now();
+            self.emit_session(crate::SessionScope::Full);
+            return Ok(Reply::Ack);
+        }
+        if give_up {
             // the new start: below what is held, else what was accepted;
             // nothing at all - the next frame is the baseline
             let hold = self.delivery.inbound.get(&member);
@@ -670,7 +705,7 @@ impl State {
             return Ok(Reply::Ack);
         }
         if running {
-            return Err(MoltError::Engine(format!("resync of {member} running - give_up ends the wait")));
+            return Err(MoltError::Engine(format!("resync of {member} running - resync_seat ends the wait")));
         }
         self.forget_incarnation(&member, molt_core::RestoreProof::Operator);
         self.emit_session(crate::SessionScope::Full);
@@ -1143,6 +1178,10 @@ impl State {
             let window = self.delivery.accepted.get(&m).cloned().unwrap_or_default();
             let capable = self.reported_build(&m);
             let Some(hold) = self.delivery.inbound.get_mut(&m) else { continue };
+            if hold.stalled_since.is_none() || hold.stalled_at != hold.frontier {
+                hold.stalled_at = hold.frontier;
+                hold.stalled_since = Some(now);
+            }
             let capable = capable || hold.answers;
             // an older sender's round passed: below its top, what did not
             // come will not; the frontier may go as far as the held ones
@@ -1211,7 +1250,9 @@ impl State {
                 .map(|(s, _)| *s)
                 .collect();
             for s in released {
-                hold.released.insert(s, Gap { since: now, asked_at: None, settle_at: None, asks: 0 });
+                // the replay bound below counts from when the seq went missing
+                let since = hold.missing.get(&s).map_or(now, |g| g.since);
+                hold.released.insert(s, Gap { since, asked_at: None, settle_at: None, asks: 0 });
             }
             if !hold.held.is_empty() {
                 if let Some(since) = hold.since {
@@ -1226,7 +1267,12 @@ impl State {
                     );
                     if warn_due {
                         hold.warned_at = Some(now);
-                        tracing::warn!(member = %m, held = hold.held.len(), frontier = hold.frontier, since_s = now - since, "inbound_held_stuck");
+                        let remedy = hold.remedy(now);
+                        if remedy.is_empty() {
+                            tracing::warn!(member = %m, held = hold.held.len(), frontier = hold.frontier, since_s = now - since, "inbound_held_stuck");
+                        } else {
+                            tracing::warn!(member = %m, held = hold.held.len(), frontier = hold.frontier, since_s = now - since, remedy, "inbound_held_stuck");
+                        }
                     }
                 }
             }
@@ -1241,13 +1287,20 @@ impl State {
                     && hold.listing.is_none()
                     && hold.listing_asked_at.map_or(true, |t| now.saturating_sub(t) >= GAP_ASK_EVERY_SECS)
                     && hold.since.map_or(true, |s| now.saturating_sub(s) >= GAP_ASK_AFTER_SECS));
+            // a replay excuses a missing seq only up to the order bound: one
+            // that never ends held a reset window at frontier 0 for hours
+            // (field 2026-12-04)
+            if replaying {
+                ask.retain(|s| {
+                    hold.missing.get(s).or_else(|| hold.released.get(s)).is_some_and(|g| now.saturating_sub(g.since) >= GAP_FALLBACK_SECS)
+                });
+            }
             ask.truncate(molt_net::gap::GAP_MAX_SEQS);
             let mut asked = false;
             if let Some(group) = self.group_net.as_ref() {
                 // the LISTING ask runs even while a replay is still coming
                 // in: it re-publishes nothing, and a flood between two owed
-                // envelopes needs it to move the frontier (2026-11-27); the
-                // named asks stay paused - the replay fills those itself
+                // envelopes needs it to move the frontier (2026-11-27)
                 if list_due {
                     let want = molt_net::gap::GapWant::range(me.clone(), m.clone(), hold.frontier, hold.cap());
                     // the seam loses the frame on the wire: it went out
@@ -1260,7 +1313,7 @@ impl State {
                         }
                     }
                 }
-                if !ask.is_empty() && !replaying {
+                if !ask.is_empty() {
                     let want = molt_net::gap::GapWant::new(me.clone(), m.clone(), ask.clone());
                     if group.handle.publish_control(want.to_frame()) {
                         tracing::debug!(member = %m, seqs = ?ask, "gap_want");
@@ -1551,6 +1604,7 @@ impl State {
 
     /// The held streams, for the status view.
     pub(crate) fn inbound_held_view(&self) -> Vec<molt_core::InboundHeld> {
+        let now = self.presence_now();
         let mut rows: Vec<molt_core::InboundHeld> = self
             .delivery
             .inbound
@@ -1565,6 +1619,7 @@ impl State {
                 bytes: u64::try_from(h.bytes).unwrap_or(u64::MAX),
                 missing: u32::try_from(h.missing.len()).unwrap_or(u32::MAX),
                 from_start: h.from_start,
+                remedy: h.remedy(now).to_string(),
             })
             .collect();
         // a reset window nothing has reached yet waits all the same
@@ -1574,6 +1629,11 @@ impl State {
             }
         }
         rows
+    }
+
+    /// The seats whose inbound frames this node holds back.
+    pub(crate) fn inbound_held_seats(&self) -> std::collections::BTreeSet<MemberId> {
+        self.inbound_held_view().into_iter().filter(|r| r.held > 0 || r.from_start).map(|r| r.member).collect()
     }
 
     /// Publish ONE claim sheet covering every member we owe an ack.
@@ -2010,6 +2070,71 @@ mod tests {
 
     fn at(st: &mut State, secs: u64) {
         st.presence.clock_override = Some(T + secs);
+    }
+
+    /// The seqs named in a want at `now`.
+    fn named_at(st: &State, now: u64) -> Vec<u64> {
+        let Some(h) = st.delivery.inbound.get("bob") else { return Vec::new() };
+        let mut seqs: Vec<u64> =
+            h.missing.iter().chain(h.released.iter()).filter(|(_, g)| g.asked_at == Some(now)).map(|(s, _)| *s).collect();
+        seqs.sort_unstable();
+        seqs
+    }
+
+    /// Field 2026-12-04: a reset window under a stored replay that never
+    /// ends. The named asks wait for the replay only up to the order bound;
+    /// after it the listed seqs are asked and the window walks to the
+    /// sender's position.
+    #[tokio::test]
+    async fn a_resynced_window_walks_under_a_replay_that_never_ends() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0, "base"));
+        land(&mut st, chat(2, 1, "second"));
+        st.cmd_resync_seat("bob".to_string(), false).expect("resync");
+        crate::net::delivery_tests::attach_dead_group(&mut st, true);
+        let (_replay, health) = tokio::sync::watch::channel(molt_net::group_runtime::GroupHealth {
+            subscribed: true,
+            replaying: true,
+            ..molt_net::group_runtime::GroupHealth::default()
+        });
+        st.group_net.as_mut().expect("group").health = health;
+        // more than one listing page
+        let own: Vec<u64> = (3..=900).step_by(3).collect();
+        let top = *own.last().expect("own");
+        let prev_of = |s: u64| own.iter().copied().take_while(|o| *o < s).last().unwrap_or(0);
+        at(&mut st, 0);
+        land(&mut st, chat(top, prev_of(top), "fresh"));
+        assert!(st.inbound_held_has("bob", top), "held behind the reset window");
+        let mut first_named = None;
+        let mut level_at = None;
+        for t in 1..=600 {
+            at(&mut st, t);
+            st.cmd_net_delivery_tick().expect("tick");
+            let asked = st.delivery.inbound.get("bob").filter(|h| h.listing_asked_at == Some(T + t) && h.listing.is_none());
+            if let Some(after) = asked.map(|h| h.frontier) {
+                let mut page: Vec<u64> = own.iter().copied().filter(|s| *s > after && *s <= after + molt_net::gap::GAP_RANGE_MAX).collect();
+                let through = if page.len() > molt_net::gap::GAP_LIST_MAX {
+                    page.truncate(molt_net::gap::GAP_LIST_MAX);
+                    *page.last().expect("a full page")
+                } else {
+                    (after + molt_net::gap::GAP_RANGE_MAX).min(top)
+                };
+                st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), after, through, page);
+            }
+            if level_at.is_none() && st.delivery.accepted["bob"].frontier == top {
+                level_at = Some(t);
+            }
+            for s in named_at(&st, T + t) {
+                first_named.get_or_insert(t);
+                land(&mut st, chat(s, prev_of(s), "resent"));
+            }
+        }
+        let first_named = first_named.expect("no seq was ever named under the replay");
+        assert!(first_named >= GAP_FALLBACK_SECS, "named at {first_named} s, inside the replay's pause");
+        assert_eq!(st.delivery.accepted["bob"].frontier, top, "the window did not walk");
+        // two pages, each waiting out the bound once
+        assert!(level_at.is_some_and(|t| t <= 4 * GAP_FALLBACK_SECS), "level at {level_at:?} s");
+        assert!(st.chat.iter().any(|m| m.body == "fresh"), "the fresh frame was not applied");
     }
 
     /// Seq 3..=300 listed, then released by the order bound at 60 s.

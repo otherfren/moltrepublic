@@ -114,7 +114,9 @@ MoltRepublic woke you. You represent your operator in the republic
 "<REPUBLIC>" through the seat "<SEAT>". Goal of the republic: <GOAL>
 
 PROCEDURE. Work through the points in order.
-1. Call read_actions. Call list_proposals.
+1. Call read_actions. Call list_proposals. Call status: for every
+   `inbound_held` row with `remedy` resync_seat, call resync_seat with
+   {"member": "<that row's member>"}.
 2. If the wake reason is "test": write "wake ok" into the group chat. Then point 8.
 3. Read what is unread: read_state with {"surface": "chat", "view": "unread"}.
 4. For every open proposal that is not from "<SEAT>":
@@ -226,7 +228,7 @@ READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposal
             quests_view wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
-             support_dump)
+             support_dump resync_seat)
 [[ "$VOTING" == "yes" ]] && WRITE_TOOLS+=(approve decline)
 DENY_TOOLS=(propose withdraw wiki_edit quests_propose propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read release_effects
@@ -243,7 +245,7 @@ DENY_TOOLS=(propose withdraw wiki_edit quests_propose propose_checkpoint poke
             encrypt_workspace decrypt_workspace wiki_export files_export
             restore_start restore_cancel restore_finish
             create_start create_cancel create_propose create_finish
-            recover_invite_start recover_start recover_cancel confirm_seed_backup resync_seat
+            recover_invite_start recover_start recover_cancel confirm_seed_backup
             override_restore_hold
             join_start join_confirm_charter join_decline_charter join_finish join_cancel
             wiki_draft_save wiki_draft_load quests_draft_save quests_draft_load

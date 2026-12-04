@@ -2,8 +2,8 @@
 
 **Status: OPEN WORK. (d), (f), (h), (i) are built in v0.1.6
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
-`docs_archive/transport/relay_pool.md` §5.3); open: (e), (g), (j), (k) and the
-residuals below.**
+`docs_archive/transport/relay_pool.md` §5.3), (j) in v0.1.8 (§10, §11);
+open: (e), (g), (k), (l) and the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -29,35 +29,33 @@ answer window; then the whole entry is dropped and the asker's 10 s
 re-ask brings it. Reserve it on requeue if that delay shows in the
 field. Small.
 
-**(j) `resync_seat` skips by default, and a stuck hold names its way
-out.** Field, 2026-12-04: two resyncs of healthy seats on one node of a
-2-of-3 republic held back ALL traffic of both (votes, blocks, catch-up
-answers) at `frontier=0` for hours and across a restart; the node read as
-"votes are not counted". `give_up` ended it, and nobody found it.
-- Default `give_up: true`: one call resets the window and takes the next
-  frame as the baseline. Nothing is held; what lies below is lost, loudly
-  (`inbound_gap_lost`). Today `give_up` without a running resync is an
-  error, so this is a new meaning of the first call, not a flipped flag.
-- The history re-fetch becomes the opt-in (`give_up: false`), for the
-  `dup_streak` / `window_high_over_cap` cases only.
-- A hold names the remedy where an agent looks: `status.inbound_held[]`
-  gains `remedy`, `inbound_held_stuck` logs `remedy=`, the vote reply and
-  `read_proposal` flag a seat whose frames are held instead of showing
-  `open`, and the tool description leads with the skip.
-- Open: `resync_seat` is on the wake skill's `DENY_TOOLS`
-  (`crates/molt-mcp/src/wake_skill.md`); keep it there or let a woken
-  agent skip.
-- Separate defect to pin first: the re-fetch made no progress at all
-  (frontier stayed 0; `net/resync_field_tests.rs` expects steps of 1024).
-  The sender's debug log: ONE listing ask per session, answered
-  (`gap_listed after=0 through=1024 own=78`), then no named want acted on
-  for 2 h 45 min, while the sender produced about one frame per second.
-  Suspects: the `!replaying` gate on named asks in `inbound_gap_tick`
-  never opening on a busy stream, or the sender's answer budget dropping
-  wants without a log line. Reproduce with a sender that keeps publishing.
-Small, plus the stall analysis.
+**(k) A stored replay that never reaches its final EOSE.** Field,
+2026-12-04: one node logged `relay replay paged reason="replay_bound"
+got=5001` with the same `until` four times in 11 hours on one relay; the
+named wants (then gated on `replaying`) never went out, and a re-fetch
+stood at `frontier=0`. v0.1.8 bounds that gate (§10 of
+`docs_archive/transport/delivery_guarantee.md`), so the walk no longer
+depends on the replay; the replay itself is not fixed. What the code
+shows (`relay_runtime.rs`):
+- The resume cursor moves only at a replay's final EOSE (C7). The page
+  walk (`Replay.until`) lives in the relay's supervisor: it survives a
+  session death and the page reconnects, but a new `Subscription` (a
+  runtime rebuild, the 445 resubscribe on a window roll, a restart) and
+  a stuck round start again at page 1 from the old cursor. A session that
+  dies mid-page re-reads that page from its top.
+- So a relay whose backlog since the cursor takes longer to walk than
+  the gap between two such restarts never finishes: each restart re-reads
+  a backlog that only grows, and `replaying` stays up the whole time. The
+  same `until` four times fits page 1 ending at an unchanged oldest event
+  under an unchanged cursor.
+- Not confirmed: the relay's page order and what ended each session (the
+  INFO log does not say). Needs a DEBUG log of such a relay.
+- Decision needed: persist the walk (`until`, `newest`) per relay beside
+  the cursor so a rebuild or restart resumes it (engine-owned or
+  supervisor-owned field, `TransportState` ownership rule), or move the
+  cursor per page where the relay pages oldest first. Medium.
 
-**(k) An unreadable own log reads as empty.** Field, 2026-12-03: a close
+**(l) An unreadable own log reads as empty.** Field, 2026-12-03: a close
 that ran the first segment-key migration (F6) was killed mid-rewrite; the
 next run appended under the new key into the not yet rewritten active
 segment, and the next compaction's migration dropped those frames
@@ -101,3 +99,6 @@ seq); none exists today. Small for (1), the repair to be decided.
   `resync_seat`. Own frames that move no frontier (`Lock*`,
   `BranchChoice*`, `CheckpointServedPart`) wait behind an open hole:
   Strict Order Mode runs slower meanwhile.
+- **(j) skip by default (§11).** The window is not on it yet: its seat
+  menu still offers only the re-fetch (`give_up: false`, then "Stop
+  waiting"), and its vote pills do not show `held`. A GUI pass.
