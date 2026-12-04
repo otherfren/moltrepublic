@@ -625,7 +625,7 @@ fn an_own_commit_is_logged_with_its_ratchet_in_one_write() {
     let seq = env.seq;
     assert!(walter.record_own_commit(env, &mls), "durable");
     let handle = walter.active.as_ref().expect("stored").handle.clone();
-    let read = rt.block_on(handle.read_log_from(seq));
+    let read = rt.block_on(handle.read_log_from(seq)).expect("read");
     assert!(read.iter().any(|e| matches!(e.body, WorkspaceEvent::MlsCommit { .. })), "the commit is logged");
     let ts = molt_storage::peek_transport_state(&dir).unwrap_or_default();
     let disk = molt_net::MlsMember::restore(&ts.mls.expect("the ratchet is on disk")).expect("restores");

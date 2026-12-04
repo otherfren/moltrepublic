@@ -3658,7 +3658,7 @@ enum WriterMsg {
     /// Outbox read: every envelope with `from <= seq <= to`. Served by the
     /// writer thread so reads are consistently ordered with queued appends
     /// (same channel, FIFO — a read enqueued after an append sees it).
-    ReadFrom(u64, u64, tokio::sync::oneshot::Sender<Vec<EventEnvelope>>),
+    ReadFrom(u64, u64, tokio::sync::oneshot::Sender<Result<Vec<EventEnvelope>, StorageError>>),
     /// Persist `transport.state` (atomic rewrite).
     SaveTransport(Box<TransportState>),
     /// Merge the engine's receive-side accept windows (delivery guarantee
@@ -3827,6 +3827,7 @@ enum WriterMsg {
 pub struct StorageHandle {
     tx: mpsc::SyncSender<WriterMsg>,
     failed: Arc<AtomicBool>,
+    log_unreadable: Arc<AtomicBool>,
     seam: Arc<WriterSeam>,
     /// Serializes every read-modify-write of `transport.state` across the
     /// handle's clones (the group runtime's tasks each hold one): the state
@@ -3993,18 +3994,30 @@ impl StorageHandle {
     }
 
     /// Read every envelope with `seq >= from_seq` — the log-backed outbox
-    /// source. Empty when the writer is gone.
-    pub async fn read_log_from(&self, from_seq: u64) -> Vec<EventEnvelope> {
+    /// source. `Err` when the log cannot be read or the writer is gone:
+    /// never an empty read.
+    pub async fn read_log_from(&self, from_seq: u64) -> Result<Vec<EventEnvelope>, StorageError> {
         self.read_log_range(from_seq, u64::MAX).await
     }
 
     /// [`Self::read_log_from`] up to `to_seq` inclusive.
-    pub async fn read_log_range(&self, from_seq: u64, to_seq: u64) -> Vec<EventEnvelope> {
+    pub async fn read_log_range(&self, from_seq: u64, to_seq: u64) -> Result<Vec<EventEnvelope>, StorageError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         if !self.send_from_async(WriterMsg::ReadFrom(from_seq, to_seq, tx)).await {
-            return Vec::new();
+            return Err(writer_gone());
         }
-        rx.await.unwrap_or_default()
+        rx.await.unwrap_or_else(|_| Err(writer_gone()))
+    }
+
+    /// A log read failed within the last read-failure episode.
+    pub fn log_unreadable(&self) -> bool {
+        self.log_unreadable.load(Ordering::Relaxed)
+    }
+
+    /// Test seam: raise or clear [`Self::log_unreadable`].
+    #[doc(hidden)]
+    pub fn __set_log_unreadable(&self, on: bool) {
+        self.log_unreadable.store(on, Ordering::Relaxed);
     }
 
     /// Queue a `transport.state` rewrite (fire-and-forget, like prefs).
@@ -4491,6 +4504,10 @@ enum ReadFailLine {
     Ended { repeated: u64, lasted_s: u64 },
 }
 
+fn writer_gone() -> StorageError {
+    StorageError::Io(std::io::Error::other("storage writer gone"))
+}
+
 /// One unreadable frame fails every outbox wakeup; this keeps it to one
 /// line per episode plus a periodic count.
 #[derive(Default)]
@@ -4569,6 +4586,8 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
     let (tx, rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE);
     let failed = Arc::new(AtomicBool::new(false));
     let failed_flag = failed.clone();
+    let log_unreadable = Arc::new(AtomicBool::new(false));
+    let unreadable_flag = log_unreadable.clone();
     let seam = Arc::new(WriterSeam::default());
     let seam_w = seam.clone();
     std::thread::Builder::new()
@@ -4661,31 +4680,27 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         }
                     }
                     Ok(WriterMsg::ReadFrom(from_seq, to_seq, reply)) => {
-                        match ws.read_log_range(from_seq, to_seq) {
-                            Ok(events) => {
+                        let read = ws.read_log_range(from_seq, to_seq);
+                        match &read {
+                            Ok(_) => {
                                 if let ReadFailLine::Ended { repeated, lasted_s } =
                                     read_failures.succeeded(Instant::now())
                                 {
                                     tracing::info!(repeated, lasted_s, "outbox log read recovered");
                                 }
-                                let _ = reply.send(events);
                             }
-                            Err(e) => {
-                                // the outbox treats an empty read as "nothing
-                                // pending"; a failing disk surfaces via the
-                                // writer's own failure flag on the next append
-                                match read_failures.failed(Instant::now()) {
-                                    ReadFailLine::First => {
-                                        tracing::warn!(error = %e, from_seq, "outbox log read failed");
-                                    }
-                                    ReadFailLine::Still { repeated, window_s } => {
-                                        tracing::warn!(error = %e, from_seq, repeated, window_s, "outbox log read failed");
-                                    }
-                                    ReadFailLine::Quiet | ReadFailLine::Ended { .. } => {}
+                            Err(e) => match read_failures.failed(Instant::now()) {
+                                ReadFailLine::First => {
+                                    tracing::warn!(error = %e, from_seq, "outbox log read failed");
                                 }
-                                let _ = reply.send(Vec::new());
-                            }
+                                ReadFailLine::Still { repeated, window_s } => {
+                                    tracing::warn!(error = %e, from_seq, repeated, window_s, "outbox log read failed");
+                                }
+                                ReadFailLine::Quiet | ReadFailLine::Ended { .. } => {}
+                            },
                         }
+                        unreadable_flag.store(read_failures.open.is_some(), Ordering::Relaxed);
+                        let _ = reply.send(read);
                     }
                     Ok(WriterMsg::SaveTransport(state)) => {
                         let state = *state;
@@ -5158,7 +5173,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             }
         })
         .expect("spawning the storage writer thread");
-    StorageHandle { tx, failed, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
+    StorageHandle { tx, failed, log_unreadable, seam, transport_gate: Arc::new(tokio::sync::Mutex::new(())) }
 }
 
 // ---------------------------------------------------------------------------
@@ -5682,6 +5697,7 @@ mod tests {
             assert_eq!(f.failed(t0 + Duration::from_millis(i)), ReadFailLine::Quiet);
         }
         assert_eq!(f.succeeded(t0 + s(1)), ReadFailLine::Quiet, "a read below the bad frame ends nothing");
+        assert!(f.open.is_some(), "the unreadable flag stays up");
         assert_eq!(
             f.failed(t0 + READ_FAIL_REPEAT),
             ReadFailLine::Still { repeated: 101, window_s: READ_FAIL_REPEAT.as_secs() }
@@ -5693,6 +5709,7 @@ mod tests {
             ReadFailLine::Ended { repeated: 1, lasted_s: READ_FAIL_REPEAT.as_secs() + 5 }
         );
         assert_eq!(f.succeeded(end + s(1)), ReadFailLine::Quiet);
+        assert!(f.open.is_none(), "the unreadable flag clears");
         assert_eq!(f.failed(end + s(2)), ReadFailLine::First, "a new episode speaks at once");
     }
 
@@ -6221,10 +6238,47 @@ mod tests {
         env.seq = 2;
         assert!(handle.append_with_mls_blocking(env, b"epoch-2".to_vec()), "durable");
         let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
-        let read = rt.block_on(handle.read_log_from(2));
+        let read = rt.block_on(handle.read_log_from(2)).expect("read");
         assert_eq!(read.len(), 1, "the commit is in the log");
         let ts = peek_transport_state(&dir).unwrap_or_default();
         assert_eq!(ts.mls.as_deref(), Some(&b"epoch-2"[..]), "with its ratchet");
+    }
+
+    /// A log read that fails is an error, never an empty read, and it
+    /// raises the unreadable flag; a read below the damage still works.
+    #[test]
+    fn a_failed_log_read_is_an_error_and_raises_the_flag() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(tmp.path(), &seed, &founded(7)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        for seq in 2..=3 {
+            let mut env = founded(9);
+            env.seq = seq;
+            assert!(handle.append(env));
+        }
+        assert!(handle.flush_blocking());
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
+        assert_eq!(rt.block_on(handle.read_log_range(1, u64::MAX)).expect("readable").len(), 3);
+        assert!(!handle.log_unreadable());
+        // the last frame's nonce: outside the CRC, so the frame stays whole
+        // and its authentication fails
+        let (_, path) = list_sorted(&dir.join("log"), ".mlog").pop().expect("segment");
+        let mut data = fs::read(&path).expect("segment bytes");
+        let at = {
+            let (frames, _) = split_frames(&data);
+            let last = frames.last().expect("a frame");
+            last.end - last.ciphertext.len() - NONCE_LEN
+        };
+        data[at] ^= 0xff;
+        fs::write(&path, data).expect("damage");
+        assert!(rt.block_on(handle.read_log_range(2, u64::MAX)).is_err(), "a failed read reads as empty");
+        assert!(handle.log_unreadable());
+        assert_eq!(rt.block_on(handle.read_log_range(1, 2)).expect("below the damage").len(), 2);
+        assert!(handle.log_unreadable(), "the episode outlasts one good read");
+        handle.clone().close(None);
+        assert!(rt.block_on(handle.read_log_range(1, 2)).is_err(), "a gone writer read nothing");
     }
 
     /// An own re-key's owed Welcome is written with the commit and its
@@ -6556,7 +6610,7 @@ mod tests {
     #[test]
     fn a_dropped_scan_save_is_reported() {
         let (tx, _rx) = mpsc::sync_channel::<WriterMsg>(0);
-        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), seam: Arc::default(), transport_gate: Arc::default() };
+        let handle = StorageHandle { tx, failed: Arc::new(AtomicBool::new(false)), log_unreadable: Arc::default(), seam: Arc::default(), transport_gate: Arc::default() };
         assert!(!handle.save_wallet_scan(Zeroizing::new(b"cursor".to_vec())));
     }
 

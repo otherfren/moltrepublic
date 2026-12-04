@@ -422,15 +422,17 @@ impl State {
         if matches!(self.session.net_health, molt_core::NetHealth::Down { .. }) {
             return;
         }
-        let health = if self.delivery.link_down.is_empty() && self.delivery.send_stuck.is_empty() {
+        let mut parts: Vec<String> = self
+            .delivery
+            .link_down
+            .iter()
+            .map(|(m, r)| format!("link to {m}: {r}"))
+            .chain(self.delivery.send_stuck.iter().map(|(m, r)| format!("sends to {m}: {r}")))
+            .collect();
+        self.push_own_log_part(&mut parts);
+        let health = if parts.is_empty() {
             molt_core::NetHealth::Ok
         } else {
-            let parts: Vec<String> = self
-                .delivery.link_down
-                .iter()
-                .map(|(m, r)| format!("link to {m}: {r}"))
-                .chain(self.delivery.send_stuck.iter().map(|(m, r)| format!("sends to {m}: {r}")))
-                .collect();
             molt_core::NetHealth::Degraded {
                 reason: parts.join("; "),
             }
@@ -482,11 +484,13 @@ impl State {
             // a stuck broadcast outbox names no peer — the channel is the
             // trouble, so its reason joins the channel verdict
             parts.extend(self.delivery.send_stuck.values().cloned());
+            self.push_own_log_part(&mut parts);
             // the deaf-node signature - the OWN outbox stalls (nobody acks)
             // while LIVE frames arrive that no held key opens. B3: reported,
             // never self-healed; the operator rejoins with a link.
             let mark = self.group_net.as_ref().map_or(0, |g| g.lockout.mark);
-            if !self.delivery.send_stuck.is_empty() && h.live_opaque > mark {
+            let stuck = self.delivery.send_stuck.values().any(|r| r != molt_net::group_runtime::OWN_LOG_UNREADABLE);
+            if stuck && h.live_opaque > mark {
                 self.note_locked_out("key_behind");
                 let raised = self.group_net.as_mut().is_some_and(|g| !std::mem::replace(&mut g.lockout.active, true));
                 if raised {
@@ -502,6 +506,19 @@ impl State {
         if self.session.net_health != health {
             self.session.net_health = health;
             self.emit_session(SessionScope::Full);
+        }
+    }
+
+    /// The storage writer cannot read the own log (its read-failure episode).
+    pub(crate) fn own_log_unreadable(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.handle.log_unreadable())
+    }
+
+    /// The writer's flag joins the verdict once, beside the outbox's report.
+    fn push_own_log_part(&self, parts: &mut Vec<String>) {
+        let reason = molt_net::group_runtime::OWN_LOG_UNREADABLE;
+        if self.own_log_unreadable() && !parts.iter().any(|p| p.ends_with(reason)) {
+            parts.push(reason.to_string());
         }
     }
 

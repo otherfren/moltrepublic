@@ -636,3 +636,34 @@ fn unreadable_bursts_with_gaps_are_one_episode() {
         vec![UnreadableNote::Started { count: 5 }, UnreadableNote::Ended { total: grown }]
     );
 }
+
+/// (l) An own log the writer cannot read is a status fact and degrades the
+/// verdict, never a lock-out; both clear with the episode.
+#[test]
+fn an_unreadable_own_log_is_a_status_fact_and_degrades_health() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = crate::chain::test_support::Builder::new(&["ada", "bob", "cy"], 2);
+    let (mut st, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "ada", &["ada", "bob", "cy"]);
+    let healthy = molt_net::group_runtime::GroupHealth { subscribed: true, live_opaque: 3, ..Default::default() };
+    let unreadable = |st: &crate::State| {
+        matches!(&st.session.net_health, molt_core::NetHealth::Degraded { reason } if reason.contains("own log unreadable"))
+    };
+    st.apply_group_health(healthy.clone());
+    assert!(!st.status().own_log_unreadable && !unreadable(&st));
+    st.active.as_ref().expect("stored").handle.__set_log_unreadable(true);
+    st.cmd_net_send_failed("ada".into(), molt_net::group_runtime::OWN_LOG_UNREADABLE.into(), None).expect("ack");
+    st.apply_group_health(healthy.clone());
+    assert!(st.status().own_log_unreadable, "status carries the fact");
+    match &st.session.net_health {
+        molt_core::NetHealth::Degraded { reason } => {
+            assert_eq!(reason.matches("own log unreadable").count(), 1, "{reason}");
+        }
+        other => panic!("an unreadable log must degrade, got {other:?}"),
+    }
+    assert!(!st.delivery.locked_out_noted, "an unreadable log is no lock-out");
+    st.active.as_ref().expect("stored").handle.__set_log_unreadable(false);
+    st.cmd_net_send_ok("ada".into(), None).expect("ack");
+    st.apply_group_health(healthy);
+    assert!(!st.status().own_log_unreadable && !unreadable(&st), "the fact clears");
+}
