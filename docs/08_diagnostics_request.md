@@ -65,10 +65,12 @@ This cannot be ENFORCED by the node.
 | C | GUI-only INTERNAL command (the `ui_publish` pattern) | headless seats can never release | co-equality: `co_equality_every_command_is_a_tool_or_documented_internal` (`crates/molt-mcp/src/lib.rs`) passes only with a new INTERNAL entry, against CLAUDE.md's rule that human decisions are tools on both surfaces |
 
 **Recommendation: A.**
-- `diag_respond` goes on `DENY_TOOLS`; `the_wake_skill_lists_partition_the_tool_catalogue` (`molt-mcp/src/lib.rs`) forces a place for it.
+- `diag_respond` goes on the wake skill's allowed side; `the_wake_skill_lists_partition_the_tool_catalogue` (`molt-mcp/src/lib.rs`) forces a place for it.
 - `diag_respond { id, release: true }` must carry the `digest` of the preview it releases. The engine refuses a release whose digest differs from the package it would send now, so nothing leaves that the caller has not fetched in full.
 
-The user decides between A, B and C (Q1).
+**Decided 2026-12-04: A, without the deny list.** Agents and humans are
+co-equal operators of a seat, and that is transparent to the other
+members; no release is reserved for a human. The preview digest stays.
 
 ## 5. Redaction by allow-list
 
@@ -145,7 +147,7 @@ one (Q5).
 | decline -> requester sees `declined`; no share is sent | flow | |
 | no answer -> `expired` (if Q5 keeps expiry) | flow | |
 | a release with a stale `digest` is refused | preview mandatory | same digest: released |
-| under option A: `diag_respond` is in `DENY_TOOLS`; under C: no tool exists and the co-equality test lists it INTERNAL | the chosen gate | |
+| `diag_respond` is a tool on both surfaces and on the wake skill's allowed side | co-equal release | |
 | an older build (event parser of v0.1.1) receives `DiagRequested`: it drops it, and the sender's outbox does not stall (`send_failed` stays unset) | unowed rule | remove it from `unowed_on_the_wire`: red |
 | a 4th request in a day from one seat is dropped | rate limit | |
 
@@ -164,7 +166,7 @@ specified in `docs_archive/security/mcp-security.md`, "The support dump".
 
 | # | question | recommendation |
 |---|---|---|
-| Q1 | enforcement: A, B or C (§4) | A + deny list + mandatory preview digest |
+| Q1 | enforcement: A, B or C (§4) | DECIDED: A, no deny list, mandatory preview digest |
 | Q2 | may a package name other seats (e.g. `from=B` in a refusal)? | yes, seat names only: they are the diagnosis, and members know them already |
 | Q3 | retention of a received package | the share's own temporary lifetime; no copy into the wiki |
 | Q4 | does `diag_query` (the operators' live ping, I1) belong here? | no: v0.1.2's `status.seats[]` covers build/head/diverged without a request. A live ping is a separate control frame, if still wanted |
