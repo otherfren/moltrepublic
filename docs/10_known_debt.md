@@ -241,3 +241,11 @@ block above the head arrives from anyone. A seat really behind must
 still be told so and still refuse to vote until it caught up. Tests: a
 junk claim of 10^12 freezes nothing after the rounds; an honest peer
 ahead still holds votes until this seat is level.
+
+**Tests leak their temp directories.** 2026-12-04: 11,005 `.tmpXXXX`
+directories (about 520 MB) stood in a 1 GiB tmpfs `/tmp` and an agent's
+build died on ENOSPC. Suspects: the hard-kill tests (a killed engine
+keeps handles until the process ends) and every test that panics before
+its `TempDir` drops. Find the leaking suites by counting `/tmp/.tmp*`
+before and after each test binary; until then run long suites with
+`TMPDIR` on a disk.
