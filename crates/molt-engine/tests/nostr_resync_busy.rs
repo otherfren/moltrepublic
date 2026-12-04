@@ -49,7 +49,7 @@ async fn resync_then_hear(reopen: bool) {
     }
     let last = format!("h{}", HISTORY - 1);
     let deadline = Instant::now() + Duration::from_secs(120);
-    while !bodies(&b).await.iter().any(|m| *m == last) {
+    while !bodies(&b).await.contains(&last) {
         assert!(Instant::now() < deadline, "the history never arrived");
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
