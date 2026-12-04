@@ -1153,6 +1153,91 @@ component BrainBlockView inherits HorizontalLayout {
     }
 }
 
+// One open document's tab: label and ×, right-click for the sweeps.
+component WikiTab inherits Rectangle {
+    in property <WikiTabRow> tab;
+    in property <color> ink: Theme.dim;
+    border-radius: Theme.win95 ? 0px : 5px;
+    background: root.tab.active ? Theme.panel : (tab-ta.has-hover ? Theme.raised : transparent);
+    border-width: root.tab.active ? Theme.border-w : 0px;
+    border-color: Theme.accent;
+    tmenu := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: Strings.mem-menu-close-all;
+                activated => {
+                    WikiState.tab-close-all();
+                }
+            }
+            MenuItem {
+                title: Strings.mem-menu-close-right;
+                activated => {
+                    WikiState.tab-close-right(root.tab.id);
+                }
+            }
+            MenuItem {
+                title: Strings.mem-menu-close-left;
+                activated => {
+                    WikiState.tab-close-left(root.tab.id);
+                }
+            }
+        }
+        tab-ta := TouchArea {
+            clicked => {
+                WikiState.tab-focus(root.tab.id);
+            }
+            pointer-event(ev) => {
+                // a TouchArea starves the menu area of the right click
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                    tmenu.show({ x: self.mouse-x, y: self.mouse-y });
+                }
+            }
+        }
+        // padding-based row (no x-anchored child): the layout's
+        // preferred width IS the tab width, so the × sits inside
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 3px;
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.tab.label;
+                color: root.ink;
+                font-size: Theme.fs-cap;
+                font-weight: root.tab.active ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+                width: 16px * Theme.ui-scale;
+                Text {
+                    text: "×";
+                    color: close-ta.has-hover ? Theme.bad : Theme.faint;
+                    font-size: Theme.fs-body;
+                    width: 100%;
+                    height: 100%;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                close-ta := TouchArea {
+                    clicked => {
+                        WikiState.tab-close(root.tab.id);
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                            tmenu.show({
+                                x: self.absolute-position.x - tmenu.absolute-position.x + self.mouse-x,
+                                y: self.absolute-position.y - tmenu.absolute-position.y + self.mouse-y,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component MemoryPane inherits VerticalLayout {
     in property <string> view;
     // the 📋 button's path travels up to the app root — the real clipboard
@@ -1979,101 +2064,55 @@ export component MemoryPane inherits VerticalLayout {
                 VerticalLayout {
                     // ---- the open documents as TABS, in OPEN order:
                     // clicking focuses, × closes, right-click offers the
-                    // close-all/right/left sweeps. ----
-                    Rectangle {
-                        height: 32px;
+                    // close-all/right/left sweeps. One row while they fit;
+                    // past that a grid of equal cells: a one-row strip's
+                    // width was the pane's minimum width, and many tabs
+                    // pushed the window past the screen. ----
+                    tab-strip := Rectangle {
+                        property <length> gap: 3px;
+                        property <length> pad: 5px;
+                        property <length> cell-h: 24px;
+                        property <length> inner: self.width - 2 * self.pad;
+                        property <bool> fits: WikiState.tabs.length * (self.natural-w + self.gap) - self.gap <= self.inner;
+                        // the widest tab; a row of that many such cells is what must fit
+                        property <length> natural-w: tab-col-measure.preferred-width;
+                        property <length> cell-w: min(self.natural-w, 200px * Theme.ui-scale, self.inner);
+                        property <int> cols: max(1, Math.floor((self.inner + self.gap) / (self.cell-w + self.gap)));
+                        property <int> rows: self.fits ? 1 : max(1, Math.ceil(WikiState.tabs.length / self.cols));
+                        height: 8px + self.rows * self.cell-h + (self.rows - 1) * self.gap;
                         background: Theme.panel-2;
                         clip: true;
-                        HorizontalLayout {
-                            padding-left: 5px;
-                            padding-right: 5px;
+                        tab-col-measure := VerticalLayout {
+                            visible: false;
+                            // fixed: a child layout's width would be the strip's minimum
+                            width: 0px;
+                            height: 0px;
+                            for t in WikiState.tabs: WikiTab {
+                                tab: t;
+                            }
+                        }
+                        if tab-strip.fits: HorizontalLayout {
+                            padding-left: tab-strip.pad;
+                            padding-right: tab-strip.pad;
                             padding-top: 4px;
                             padding-bottom: 4px;
-                            spacing: 3px;
+                            spacing: tab-strip.gap;
                             alignment: start;
-                            for t in WikiState.tabs: Rectangle {
-                                border-radius: Theme.win95 ? 0px : 5px;
-                                background: t.active ? Theme.panel
-                                    : (tab-ta.has-hover ? Theme.raised : transparent);
-                                border-width: t.active ? Theme.border-w : 0px;
-                                border-color: Theme.accent;
-                                tmenu := ContextMenuArea {
-                                    Menu {
-                                        MenuItem {
-                                            title: Strings.mem-menu-close-all;
-                                            activated => {
-                                                WikiState.tab-close-all();
-                                            }
-                                        }
-                                        MenuItem {
-                                            title: Strings.mem-menu-close-right;
-                                            activated => {
-                                                WikiState.tab-close-right(t.id);
-                                            }
-                                        }
-                                        MenuItem {
-                                            title: Strings.mem-menu-close-left;
-                                            activated => {
-                                                WikiState.tab-close-left(t.id);
-                                            }
-                                        }
-                                    }
-                                    tab-ta := TouchArea {
-                                        clicked => {
-                                            WikiState.tab-focus(t.id);
-                                        }
-                                        pointer-event(ev) => {
-                                            // same right-click starvation as the
-                                            // nav rows - open the menu explicitly
-                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
-                                                tmenu.show({ x: self.mouse-x, y: self.mouse-y });
-                                            }
-                                        }
-                                    }
-                                    // padding-based row (no x-anchored child):
-                                    // the layout's preferred width IS the tab
-                                    // width, so the × always sits inside
-                                    HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 3px;
-                                        spacing: 4px;
-                                        Text {
-                                            text: t.label;
-                                            color: root.tone(t.status, t.active ? Theme.text : Theme.dim);
-                                            font-size: Theme.fs-cap;
-                                            font-weight: t.active ? 600 : 400;
-                                            vertical-alignment: center;
-                                        }
-                                        Rectangle {
-                                            width: 16px * Theme.ui-scale;
-                                            Text {
-                                                text: "×";
-                                                color: close-ta.has-hover ? Theme.bad : Theme.faint;
-                                                font-size: Theme.fs-body;
-                                                width: 100%;
-                                                height: 100%;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                            close-ta := TouchArea {
-                                                clicked => {
-                                                    WikiState.tab-close(t.id);
-                                                }
-                                                pointer-event(ev) => {
-                                                    // the x is inside the menu
-                                                    // area too - map into its
-                                                    // coordinates via absolute
-                                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
-                                                        tmenu.show({
-                                                            x: self.absolute-position.x - tmenu.absolute-position.x + self.mouse-x,
-                                                            y: self.absolute-position.y - tmenu.absolute-position.y + self.mouse-y,
-                                                        });
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            for t in WikiState.tabs: wiki-tab := WikiTab {
+                                tab: t;
+                                ink: root.tone(t.status, t.active ? Theme.text : Theme.dim);
+                            }
+                        }
+                        if !tab-strip.fits: Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            for t[i] in WikiState.tabs: wiki-cell := WikiTab {
+                                x: tab-strip.pad + Math.mod(i, tab-strip.cols) * (tab-strip.cell-w + tab-strip.gap);
+                                y: 4px + Math.floor(i / tab-strip.cols) * (tab-strip.cell-h + tab-strip.gap);
+                                width: tab-strip.cell-w;
+                                height: tab-strip.cell-h;
+                                tab: t;
+                                ink: root.tone(t.status, t.active ? Theme.text : Theme.dim);
                             }
                         }
                         Rectangle {

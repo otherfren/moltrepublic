@@ -762,6 +762,63 @@ fn the_changeset_panel_stays_one_row_however_long_the_stack_gets() {
     }
 }
 
+/// **Many open tabs wrap instead of widening the pane.** A one-row strip's
+/// width was the content pane's minimum width: thirty tabs pushed the
+/// editor past the right edge of the screen.
+#[cfg(feature = "live-preview")]
+#[test]
+fn many_open_tabs_wrap_inside_the_window() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    ui.set_screen(AppScreen::Main);
+    ui.set_selected_surface("memory".into());
+    ui.set_selected_view("brain".into());
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab {
+        key: "memory".into(),
+        ..SurfaceTab::default()
+    }])));
+    let _wiki = wire_wiki(&ui);
+    let g = ui.global::<WikiState>();
+    g.set_base_docs(ModelRc::new(VecModel::from(vec![WikiBase {
+        path: "a.md".into(),
+        content: "# A".into(),
+        loaded: true,
+    }])));
+    g.set_base_rev(1);
+    g.invoke_base_arrived();
+    ui.window().set_size(slint::PhysicalSize::new(1400, 900));
+    let _shown = show_headless(&ui);
+    let boxes = |id: &str| -> Vec<(f32, f32, f32, f32)> {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, id)
+            .filter(|e| e.size().height > 0.0)
+            .map(|e| (e.absolute_position().x, e.absolute_position().y, e.size().width, e.size().height))
+            .collect()
+    };
+    // a few tabs keep their one row of natural widths
+    for _ in 0..3 {
+        g.invoke_new_file();
+    }
+    let few = boxes("MemoryPane::tab-strip");
+    assert!(few.first().is_some_and(|s| (s.3 - 32.0).abs() < 0.5), "three tabs: {few:?}");
+    assert_eq!(boxes("MemoryPane::wiki-tab").len(), 3, "three tabs in the row");
+    for _ in 0..27 {
+        g.invoke_new_file();
+    }
+    assert!(g.get_tabs().row_count() >= 30, "thirty tabs are open");
+    let strip = boxes("MemoryPane::tab-strip");
+    let (sx, _, sw, sh) = *strip.first().expect("the tab strip renders");
+    assert!(sx + sw <= 1400.5, "the strip ends at {}, past the window", sx + sw);
+    assert!(sh > 40.0, "the strip stayed one row: {sh} px");
+    let tabs = boxes("MemoryPane::wiki-cell");
+    assert!(tabs.len() >= 30, "every tab renders: {}", tabs.len());
+    for (x, _, w, _) in &tabs {
+        assert!(x + w <= sx + sw + 0.5, "a tab ends at {}, outside the strip", x + w);
+    }
+    let rows: std::collections::BTreeSet<i32> = tabs.iter().map(|t| t.1 as i32).collect();
+    assert!(rows.len() > 1, "the tabs sit in one row");
+}
+
 /// **What the panel no longer lists, the Changes modal shows — all of
 /// it, scrollable.** Losing the rows from the panel must not lose them
 /// from the app.
