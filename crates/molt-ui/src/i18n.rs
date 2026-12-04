@@ -1446,6 +1446,8 @@ lexicon! {
     log_copy: "Copy", "Kopieren";
     log_empty: "No entries", "Keine Einträge";
     log_off: "No log file", "Keine Logdatei";
+    log_dump: "Support dump", "Support-Dump";
+    log_dump_no_log: "no log", "ohne Log";
     chain_col_height: "Block", "Block";
     chain_col_what: "Change", "Änderung";
     chain_col_signers: "Signed by", "Signiert von";

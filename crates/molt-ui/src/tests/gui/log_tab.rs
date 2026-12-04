@@ -2,7 +2,7 @@
 //! Settings: the Error log tab.
 
 use super::*;
-use crate::actions::settings::{apply_log, log_request, wire_log_view};
+use crate::actions::settings::{apply_dump, apply_log, dump_request, log_request, wire_log_view};
 use crate::log_view::LogView;
 use molt_core::{LogEntry, LogFilter};
 use std::sync::{Arc, Mutex};
@@ -268,6 +268,44 @@ fn the_wheel_scrolls_the_log() {
     });
     frame();
     assert!(lines().absolute_position().y > before, "the wheel moved the rows");
+}
+
+/// **The dump button asks once and the tab names the file** - the size
+/// beside it, and the missing log when the archive holds none.
+#[test]
+fn the_dump_button_asks_and_the_tab_names_the_file() {
+    let (ui, _shown, _, _) = settings_window();
+    let asked = Rc::new(RefCell::new(0));
+    let seen = asked.clone();
+    ui.on_log_dump(move || *seen.borrow_mut() += 1);
+    ui.set_set_tab(10);
+    frame();
+    click(&ui, &button(&ui, "Support dump"));
+    assert_eq!(*asked.borrow(), 1);
+    assert!(matches!(dump_request(), Command::SupportDump { days: 2 }));
+
+    let path = "/n/logs/config/support-dump-20261112T100000Z.tar.gz";
+    apply_dump(&ui, path, 1536 * 1024, false);
+    frame();
+    let note = format!("{path} (1.5 MiB)");
+    assert_eq!(labelled(&ui, &note).len(), 1);
+
+    let copied = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = copied.clone();
+    ui.on_copy_text(move |t| seen.borrow_mut().push(t.to_string()));
+    click(&ui, &labelled(&ui, &note)[0]);
+    assert_eq!(*copied.borrow(), [path], "a click copies the path alone");
+
+    apply_dump(&ui, "/n/d.tar.gz", 2048, true);
+    frame();
+    assert_eq!(labelled(&ui, "/n/d.tar.gz (2 KiB) - no log").len(), 1);
+    assert!(labelled(&ui, &note).is_empty(), "one dump is named, the newest");
+
+    apply_strings(&ui, 1);
+    button(&ui, "Support-Dump");
+    apply_dump(&ui, "/n/d.tar.gz", 2048, true);
+    frame();
+    assert_eq!(labelled(&ui, "/n/d.tar.gz (2 KiB) - ohne Log").len(), 1);
 }
 
 /// **A drag selects log text and Ctrl+C copies it** - checked end to end
