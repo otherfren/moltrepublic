@@ -1479,14 +1479,17 @@ impl OpenedWorkspace {
             let mut migrated = false;
             for (i, frame) in frames.iter().enumerate() {
                 let seq = first_seq + u64::try_from(i).unwrap_or(0);
-                // already under the DEK? then this segment is done
-                if decrypt_frame(&dek, &self.id, *no, seq, frame.nonce, frame.ciphertext).is_ok() {
-                    continue;
-                }
-                let plaintext =
-                    decrypt_frame(&self.key, &self.id, *no, seq, frame.nonce, frame.ciphertext)?;
+                // a frame already under the DEK stays in the output: a run
+                // after a killed migration appends under the DEK into a
+                // segment whose older frames are not rewritten yet
+                let plaintext = match decrypt_frame(&dek, &self.id, *no, seq, frame.nonce, frame.ciphertext) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        migrated = true;
+                        decrypt_frame(&self.key, &self.id, *no, seq, frame.nonce, frame.ciphertext)?
+                    }
+                };
                 out.extend_from_slice(&encode_frame(&dek, &self.id, *no, seq, &plaintext)?);
-                migrated = true;
             }
             if !migrated {
                 continue; // this segment was already rewritten
@@ -4474,6 +4477,67 @@ fn compact_once(
     })
 }
 
+/// How often a lasting outbox read failure repeats its line.
+const READ_FAIL_REPEAT: Duration = Duration::from_secs(600);
+/// Failure-free time after which a success ends the episode.
+const READ_FAIL_QUIET: Duration = Duration::from_secs(60);
+
+/// What the writer logs for one outbox read outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFailLine {
+    Quiet,
+    First,
+    Still { repeated: u64, window_s: u64 },
+    Ended { repeated: u64, lasted_s: u64 },
+}
+
+/// One unreadable frame fails every outbox wakeup; this keeps it to one
+/// line per episode plus a periodic count.
+#[derive(Default)]
+struct ReadFailures {
+    open: Option<ReadFailEpisode>,
+}
+
+struct ReadFailEpisode {
+    since: Instant,
+    last_line: Instant,
+    last_fail: Instant,
+    pending: u64,
+}
+
+impl ReadFailures {
+    fn failed(&mut self, now: Instant) -> ReadFailLine {
+        let Some(ep) = self.open.as_mut() else {
+            self.open = Some(ReadFailEpisode { since: now, last_line: now, last_fail: now, pending: 0 });
+            return ReadFailLine::First;
+        };
+        ep.last_fail = now;
+        ep.pending = ep.pending.saturating_add(1);
+        let window = now.saturating_duration_since(ep.last_line);
+        if window < READ_FAIL_REPEAT {
+            return ReadFailLine::Quiet;
+        }
+        let line = ReadFailLine::Still { repeated: ep.pending, window_s: window.as_secs() };
+        ep.pending = 0;
+        ep.last_line = now;
+        line
+    }
+
+    fn succeeded(&mut self, now: Instant) -> ReadFailLine {
+        match &self.open {
+            Some(ep) if now.saturating_duration_since(ep.last_fail) >= READ_FAIL_QUIET => {
+                let line = ReadFailLine::Ended {
+                    repeated: ep.pending,
+                    lasted_s: ep.last_fail.saturating_duration_since(ep.since).as_secs(),
+                };
+                self.open = None;
+                line
+            }
+            _ => ReadFailLine::Quiet,
+        }
+    }
+}
+
 /// One peer's hold progress after this round (F4b). The clock restarts
 /// when the hold advanced or caught up with the snapshot; a gap between
 /// rounds longer than `absence_secs` shifts it forward by that gap.
@@ -4524,6 +4588,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
             // update from a supervisor task still winding down — it must not
             // clobber the merged MLS + queue creds (else reopen loses the mesh)
             let mut crypto_sealed = false;
+            let mut read_failures = ReadFailures::default();
             loop {
                 // idle and clean: sleep until work arrives (no 50 ms wakeups
                 // on an idle workspace); dirty: wake at the commit deadline
@@ -4598,13 +4663,26 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                     Ok(WriterMsg::ReadFrom(from_seq, to_seq, reply)) => {
                         match ws.read_log_range(from_seq, to_seq) {
                             Ok(events) => {
+                                if let ReadFailLine::Ended { repeated, lasted_s } =
+                                    read_failures.succeeded(Instant::now())
+                                {
+                                    tracing::info!(repeated, lasted_s, "outbox log read recovered");
+                                }
                                 let _ = reply.send(events);
                             }
                             Err(e) => {
                                 // the outbox treats an empty read as "nothing
                                 // pending"; a failing disk surfaces via the
                                 // writer's own failure flag on the next append
-                                tracing::warn!(error = %e, "outbox log read failed");
+                                match read_failures.failed(Instant::now()) {
+                                    ReadFailLine::First => {
+                                        tracing::warn!(error = %e, from_seq, "outbox log read failed");
+                                    }
+                                    ReadFailLine::Still { repeated, window_s } => {
+                                        tracing::warn!(error = %e, from_seq, repeated, window_s, "outbox log read failed");
+                                    }
+                                    ReadFailLine::Quiet | ReadFailLine::Ended { .. } => {}
+                                }
                                 let _ = reply.send(Vec::new());
                             }
                         }
@@ -5591,6 +5669,72 @@ mod tests {
             decrypt_frame(&ws.key, &ws.id, no, 1, frames[0].nonce, frames[0].ciphertext).is_err(),
             "a migrated segment is no longer readable with the workspace key"
         );
+    }
+
+    #[test]
+    fn a_lasting_read_failure_logs_once_then_a_periodic_count_then_its_end() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut f = ReadFailures::default();
+        assert_eq!(f.succeeded(t0), ReadFailLine::Quiet, "no episode, nothing to say");
+        assert_eq!(f.failed(t0), ReadFailLine::First);
+        for i in 1..=100 {
+            assert_eq!(f.failed(t0 + Duration::from_millis(i)), ReadFailLine::Quiet);
+        }
+        assert_eq!(f.succeeded(t0 + s(1)), ReadFailLine::Quiet, "a read below the bad frame ends nothing");
+        assert_eq!(
+            f.failed(t0 + READ_FAIL_REPEAT),
+            ReadFailLine::Still { repeated: 101, window_s: READ_FAIL_REPEAT.as_secs() }
+        );
+        assert_eq!(f.failed(t0 + READ_FAIL_REPEAT + s(5)), ReadFailLine::Quiet);
+        let end = t0 + READ_FAIL_REPEAT + s(5) + READ_FAIL_QUIET;
+        assert_eq!(
+            f.succeeded(end),
+            ReadFailLine::Ended { repeated: 1, lasted_s: READ_FAIL_REPEAT.as_secs() + 5 }
+        );
+        assert_eq!(f.succeeded(end + s(1)), ReadFailLine::Quiet);
+        assert_eq!(f.failed(end + s(2)), ReadFailLine::First, "a new episode speaks at once");
+    }
+
+    /// A migration killed after its key table landed but before the active
+    /// segment was rewritten leaves that segment MIXED once the next run
+    /// appends under the new DEK. Finishing the migration must keep those
+    /// frames, or every later frame reads at a shifted seq.
+    #[test]
+    fn finishing_a_killed_migration_keeps_the_frames_appended_under_the_new_key() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 1, 3);
+        let dir = ws.dir().to_path_buf();
+        // step 1 of the migration only: segment 1 holds seqs 1..=4, 2 starts at 5
+        let mut table = segkeys::SegmentKeyTable::new();
+        for (no, first_seq) in [(1, 1), (2, 5)] {
+            table.put(segkeys::SegmentKey {
+                no,
+                first_seq,
+                dek: segkeys::SegmentKeyTable::fresh_dek().expect("dek"),
+            });
+        }
+        segkeys::write_table(&dir, &ws.key, &ws.id, &table).expect("table");
+        drop(ws);
+
+        let (mut ws, _) = open_workspace(&dir).expect("a half-migrated log opens");
+        for _ in 0..3 {
+            let seq = ws.next_seq;
+            ws.append(&chat(seq, &format!("after the kill {seq}"))).expect("append");
+        }
+        let before = ws.read_log_from(1).expect("the mixed segment reads");
+        assert_eq!(before.len(), 10);
+
+        ws.migrate_to_segment_keys().expect("finish the migration");
+        assert_eq!(ws.read_log_from(1).expect("read after migrating"), before);
+        let seq = ws.next_seq;
+        ws.append(&chat(seq, "after the migration")).expect("append");
+        assert_eq!(ws.read_log_from(seq).expect("read the new tail").len(), 1);
+        drop(ws);
+        let (ws, _) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_log_from(1).expect("read").len(), 11);
     }
 
     /// **WP4a §A.4: dropping a segment erases its key first, then unlinks the
