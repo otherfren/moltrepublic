@@ -492,7 +492,8 @@ fn the_german_skill_carries_the_same_script() {
             .map(|key| {
                 let at = text.find(key).expect("in the script");
                 let rest = &text[at..];
-                let end = rest.find([')', '|', '#', '\n']).expect("ends");
+                // a list spans lines up to its `)`
+                let end = if key.ends_with('(') { rest.find(')') } else { rest.find(['|', '#', '\n']) }.expect("ends");
                 rest[..end].split_whitespace().collect::<Vec<_>>().join(" ")
             })
             .collect()

@@ -66,14 +66,65 @@ pub fn write(dump: &Dump) -> io::Result<Written> {
         .and_then(|file| pack(dump, file, &root, &now, &since.format("%Y-%m-%d").to_string()))
         .and_then(|logs| std::fs::rename(&part, &path).map(|()| logs));
     match packed {
-        Ok(logs) => Ok(Written {
-            bytes: std::fs::metadata(&path)?.len(),
-            path: path.display().to_string(),
-            logs,
-        }),
+        Ok(logs) => {
+            let bytes = std::fs::metadata(&path)?.len();
+            prune(&dump.dir, &format!("{root}.tar.gz"));
+            Ok(Written { bytes, path: path.display().to_string(), logs })
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&part);
             Err(e)
+        }
+    }
+}
+
+/// Share a written archive into the group chat through the actor's own
+/// `ShareFile`: the share's id, or why it did not start.
+pub(crate) async fn share(
+    tx: &tokio::sync::mpsc::Sender<crate::Envelope>,
+    path: &str,
+) -> (Option<molt_core::MessageId>, String) {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let cmd = molt_core::Command::ShareFile { path: path.to_string(), channel: molt_core::ChannelRef::Group };
+    if tx.send(crate::Envelope { cmd, reply }).await.is_err() {
+        return (None, "the engine is shutting down".to_string());
+    }
+    match answer.await {
+        Ok(Ok(molt_core::Reply::Sent { id })) => (Some(id), String::new()),
+        Ok(Ok(other)) => (None, format!("unexpected reply {other:?}")),
+        Ok(Err(e)) => (None, e.to_string()),
+        Err(_) => (None, "the engine is shutting down".to_string()),
+    }
+}
+
+/// Dumps kept in the directory, the new one included.
+pub const KEEP: usize = 5;
+
+/// Whether `name` is a dump this module wrote: `support-dump-<stamp>.tar.gz`.
+fn is_dump(name: &str) -> bool {
+    name.strip_prefix("support-dump-").and_then(|n| n.strip_suffix(".tar.gz")).is_some_and(|stamp| {
+        stamp.len() == 16
+            && stamp.char_indices().all(|(i, c)| match i {
+                8 => c == 'T',
+                15 => c == 'Z',
+                _ => c.is_ascii_digit(),
+            })
+    })
+}
+
+/// Remove all but the newest dumps; `written` stays whatever its stamp.
+fn prune(dir: &Path, written: &str) {
+    let mut older: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n != written && is_dump(n))
+        .collect();
+    older.sort_unstable();
+    let drop = older.len().saturating_sub(KEEP - 1);
+    for name in &older[..drop] {
+        if let Err(error) = std::fs::remove_file(dir.join(name)) {
+            tracing::warn!(file = %name, %error, "support_dump_prune_failed");
         }
     }
 }

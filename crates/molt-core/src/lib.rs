@@ -6666,6 +6666,10 @@ pub enum Command {
         /// the newest file rides along whatever its day.
         #[serde(default = "default_support_dump_days")]
         days: usize,
+        /// Also share the written archive into the group chat, as
+        /// [`Command::ShareFile`] would; the path is the engine's own.
+        #[serde(default)]
+        share: bool,
     },
     /// List the configured S3 bucket's backup objects (the settings backup
     /// table's refresh): a SigV4-signed ListObjectsV2 under the `molt/`
@@ -8086,6 +8090,12 @@ pub enum Reply {
         bytes: u64,
         /// The log files in it; empty = it holds the state only.
         logs: Vec<String>,
+        /// The share's message id, when `share` was asked and it started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<MessageId>,
+        /// Why an asked share did not start ("" = it did, or none asked).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        share_error: String,
     },
     /// A stored workspace's recovery phrase ([`Command::RevealSeed`]).
     Seed {

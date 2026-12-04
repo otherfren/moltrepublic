@@ -326,21 +326,35 @@ shutdown paths flush it; a hard kill or an abort can lose the last ones.
 
 ### The support dump
 
-`Command::SupportDump { days }` (`support_dump`, the button in Settings >
-Error log) writes ONE archive for handing to whoever diagnoses a fault:
-state and log together, local, unredacted.
+`Command::SupportDump { days, share }` (`support_dump`, the buttons
+"Support dump" and "Share dump" in Settings > Error log) writes ONE
+archive for handing to whoever diagnoses a fault: state and log together,
+local, unredacted.
 
 | | |
 |---|---|
 | file | `support-dump-<UTC stamp>.tar.gz` in the log directory, mode `0600`; written under a `.part` name and renamed, so the name never holds a torn file |
+| kept | the newest 5 by that exact name pattern; a new dump removes older ones and touches nothing else |
 | state | `status.json`, `read_chain.json`, `read_members.json`, `branch_status.json`, `list_proposals.json` (every page folded into one reply), `read_session.json`: each the read's own reply as JSON; a refused read files `{ "error": ... }` |
 | log | `log/moltd.<date>.log`, raw: the daily files of the last `days` days counted from today UTC (default 2, clamped to 1..=7), plus the newest file whatever its date |
 | `INFO.json` | `version`, `member`, `created` (UTC), `logs`, `files` |
-| reply | `path`, `bytes`, `logs`; empty `logs` = the archive holds the state only |
+| reply | `path`, `bytes`, `logs`; empty `logs` = the archive holds the state only; with `share`: `shared` (the share's message id) or `share_error` |
 
 - With `log_file` off the archive goes to the directory the log WOULD use
   (`molt_config::log_dir` of the config path, created `0700`) and holds no
-  log; a node with neither refuses.
+  log; a node with neither refuses (`support dump: no config file`).
+- `share: true` hands the written archive to the group chat: once the
+  archive is on disk, the off-actor task sends the actor an ordinary
+  `ShareFile { path: <that archive>, channel: Group }` and waits for its
+  answer, so every gate of a share applies (evicted seat, abandoned
+  branch, file cap). The path is the engine's own, never the caller's.
+  Without an open republic, or when the share is refused, the dump stays
+  and the reply carries `share_error`. A shared dump is pruned like any
+  other; once five newer dumps exist this node can no longer serve it.
+- Any operator may share a dump, a woken agent included: the wake skill's
+  procedure answers a member's request for this seat's log or dump with
+  `support_dump { share: true }`, while `share_file` (any path) stays on
+  its deny list.
 - Never in it: the four write-only secrets (they do not serialize) and a
   running ritual's recovery phrase (`create.seed` / `join.seed` are blanked
   in the session copy). Everything else a seat can read is: member names,

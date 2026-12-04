@@ -3358,7 +3358,7 @@ impl State {
             }
             Command::NetResetTor => self.cmd_net_reset_tor(),
             Command::ReadLog { lines, level } => self.cmd_read_log(lines, level),
-            Command::SupportDump { days } => self.cmd_support_dump(days),
+            Command::SupportDump { days, share } => self.cmd_support_dump(days, share),
             Command::NetListBackups => self.cmd_net_list_backups(),
             Command::NetListBackupsResult {
                 result,
