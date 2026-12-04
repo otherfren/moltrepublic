@@ -1479,14 +1479,17 @@ impl OpenedWorkspace {
             let mut migrated = false;
             for (i, frame) in frames.iter().enumerate() {
                 let seq = first_seq + u64::try_from(i).unwrap_or(0);
-                // already under the DEK? then this segment is done
-                if decrypt_frame(&dek, &self.id, *no, seq, frame.nonce, frame.ciphertext).is_ok() {
-                    continue;
-                }
-                let plaintext =
-                    decrypt_frame(&self.key, &self.id, *no, seq, frame.nonce, frame.ciphertext)?;
+                // a frame already under the DEK stays in the output: a run
+                // after a killed migration appends under the DEK into a
+                // segment whose older frames are not rewritten yet
+                let plaintext = match decrypt_frame(&dek, &self.id, *no, seq, frame.nonce, frame.ciphertext) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        migrated = true;
+                        decrypt_frame(&self.key, &self.id, *no, seq, frame.nonce, frame.ciphertext)?
+                    }
+                };
                 out.extend_from_slice(&encode_frame(&dek, &self.id, *no, seq, &plaintext)?);
-                migrated = true;
             }
             if !migrated {
                 continue; // this segment was already rewritten
@@ -5591,6 +5594,47 @@ mod tests {
             decrypt_frame(&ws.key, &ws.id, no, 1, frames[0].nonce, frames[0].ciphertext).is_err(),
             "a migrated segment is no longer readable with the workspace key"
         );
+    }
+
+    /// A migration killed after its key table landed but before the active
+    /// segment was rewritten leaves that segment MIXED once the next run
+    /// appends under the new DEK. Finishing the migration must keep those
+    /// frames, or every later frame reads at a shifted seq.
+    #[test]
+    fn finishing_a_killed_migration_keeps_the_frames_appended_under_the_new_key() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 1, 3);
+        let dir = ws.dir().to_path_buf();
+        // step 1 of the migration only: segment 1 holds seqs 1..=4, 2 starts at 5
+        let mut table = segkeys::SegmentKeyTable::new();
+        for (no, first_seq) in [(1, 1), (2, 5)] {
+            table.put(segkeys::SegmentKey {
+                no,
+                first_seq,
+                dek: segkeys::SegmentKeyTable::fresh_dek().expect("dek"),
+            });
+        }
+        segkeys::write_table(&dir, &ws.key, &ws.id, &table).expect("table");
+        drop(ws);
+
+        let (mut ws, _) = open_workspace(&dir).expect("a half-migrated log opens");
+        for _ in 0..3 {
+            let seq = ws.next_seq;
+            ws.append(&chat(seq, &format!("after the kill {seq}"))).expect("append");
+        }
+        let before = ws.read_log_from(1).expect("the mixed segment reads");
+        assert_eq!(before.len(), 10);
+
+        ws.migrate_to_segment_keys().expect("finish the migration");
+        assert_eq!(ws.read_log_from(1).expect("read after migrating"), before);
+        let seq = ws.next_seq;
+        ws.append(&chat(seq, "after the migration")).expect("append");
+        assert_eq!(ws.read_log_from(seq).expect("read the new tail").len(), 1);
+        drop(ws);
+        let (ws, _) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_log_from(1).expect("read").len(), 11);
     }
 
     /// **WP4a §A.4: dropping a segment erases its key first, then unlinks the
