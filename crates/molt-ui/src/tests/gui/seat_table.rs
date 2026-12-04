@@ -186,15 +186,17 @@ fn a_size_capped_relay_says_so_in_the_pool() {
 }
 
 const RESYNC: &str = "Fetch history again";
+const SKIP: &str = "Resume at next message";
 
 fn visible(ui: &AppWindow, label: &str) -> Vec<Rect> {
     Handle::find_by_accessible_label(ui, label).map(|e| rect(&e)).filter(|r| r.2 > 0.0).collect()
 }
 
-/// Every other seat offers the resync in its row's menu; the own seat
-/// does not; a seat dropped as already seen has it beside its fault line.
+/// Every other seat offers the skip and, second, the re-fetch in its
+/// row's menu; the own seat does not; a seat dropped as already seen has
+/// both beside its fault line, the skip first.
 #[test]
-fn every_other_seat_offers_to_fetch_its_history_again() {
+fn every_other_seat_offers_the_skip_and_the_refetch() {
     i_slint_backend_testing::init_no_event_loop();
     let (ui, _shown) = status_window();
     let dropped = SeatRow {
@@ -208,21 +210,84 @@ fn every_other_seat_offers_to_fetch_its_history_again() {
         dropped,
     ])));
     ui.set_org_seat_notes(true);
-    let inline = visible(&ui, RESYNC);
-    assert_eq!(inline.len(), 1, "one button, on the dropped seat's fault line");
+    let (skip, refetch) = (visible(&ui, SKIP), visible(&ui, RESYNC));
+    assert_eq!((skip.len(), refetch.len()), (1, 1), "one of each, on the dropped seat's fault line");
     let note = visible(&ui, "many repeats from this seat - fetch its history again if messages are missing")[0];
     // the button's label sits inside the button's own padding
     assert!(
-        inline[0].0 >= note.0 && inline[0].0 < note.0 + note.2 && inline[0].1 > note.1,
-        "in the hint's cell, under its text: {inline:?} {note:?}"
+        skip[0].0 >= note.0 && skip[0].0 < note.0 + note.2 && skip[0].1 > note.1,
+        "in the hint's cell, under its text: {skip:?} {note:?}"
     );
+    assert!((refetch[0].0 - skip[0].0).abs() < 1.0 && refetch[0].1 > skip[0].1, "the re-fetch under the skip");
+    for r in [skip[0], refetch[0], note] {
+        assert!(r.0 + r.2 <= 990.0, "inside the window: {r:?}");
+    }
 
     let menus: Vec<_> = Handle::find_by_element_id(&ui, "AppWindow::os-seat-menu").collect();
     assert_eq!(menus.len(), 3, "one menu area per row");
     right_click(&ui, &menus[0], 0.5);
-    assert_eq!(visible(&ui, RESYNC).len(), 1, "the own seat offers nothing");
+    assert_eq!(visible(&ui, SKIP).len(), 1, "the own seat offers nothing");
     right_click(&ui, &menus[1], 0.5);
-    assert!(Handle::find_by_accessible_label(&ui, RESYNC).count() > 1, "bo's menu offers it");
+    assert!(Handle::find_by_accessible_label(&ui, SKIP).count() > 1, "bo's menu skips");
+    assert!(Handle::find_by_accessible_label(&ui, RESYNC).count() > 1, "and re-fetches");
+}
+
+/// The skip's confirm says what happens in one line and hands
+/// `give_up: true` for that seat to the window's resync callback.
+#[test]
+fn a_confirmed_skip_gives_up_the_gap_of_that_seat() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    let dropped = SeatRow { dropped: true, note: "x".into(), ..seat("ed", "0.1.2") };
+    ui.set_org_seats(ModelRc::new(VecModel::from(vec![SeatRow { me: true, ..seat("ana", "0.1.2") }, dropped])));
+    ui.set_org_seat_notes(true);
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let rec = sent.clone();
+    ui.on_resync_seat(move |member, give_up| rec.borrow_mut().push((member.to_string(), give_up)));
+    let button = Handle::find_by_accessible_label(&ui, SKIP).find(|e| e.size().width > 0.0).expect("the button");
+    click(&ui, &button);
+    assert_eq!(
+        visible(&ui, "Resume ed at its next message? What this node lacks before it is lost.").len(),
+        1,
+        "the one-line confirm states the price"
+    );
+    let confirm = Handle::find_by_accessible_label(&ui, SKIP)
+        .filter(|e| e.size().width > 0.0)
+        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .expect("the confirm button");
+    click(&ui, &confirm);
+    assert_eq!(*sent.borrow(), [("ed".to_string(), true)]);
+    assert_eq!(ui.get_os_resync_member(), "", "the confirm closes");
+
+    // the re-fetch keeps its own warning and hands `give_up: false`
+    let button = Handle::find_by_accessible_label(&ui, RESYNC).find(|e| e.size().width > 0.0).expect("the button");
+    click(&ui, &button);
+    assert_eq!(visible(&ui, "Re-fetch ed's retained history? Their live messages wait until it is through.").len(), 1);
+    let confirm = Handle::find_by_accessible_label(&ui, RESYNC)
+        .filter(|e| e.size().width > 0.0)
+        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .expect("the confirm button");
+    click(&ui, &confirm);
+    assert_eq!(sent.borrow().last(), Some(&("ed".to_string(), false)));
+}
+
+/// A seat whose hold names its remedy says so on its row, with the skip
+/// one click away and no re-fetch beside it.
+#[test]
+fn a_held_seat_names_the_hold_and_offers_the_skip() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    let held = SeatRow { held: true, note: "messages held here".into(), ..seat("ed", "0.1.2") };
+    ui.set_org_seats(ModelRc::new(VecModel::from(vec![SeatRow { me: true, ..seat("ana", "0.1.2") }, held])));
+    ui.set_org_seat_notes(true);
+    let note = visible(&ui, "messages held here");
+    assert_eq!(note.len(), 1);
+    let skip = visible(&ui, SKIP);
+    assert_eq!(skip.len(), 1, "the skip, on the held row");
+    assert!(skip[0].1 > note[0].1, "under the hint");
+    assert!(visible(&ui, RESYNC).is_empty(), "the re-fetch stays in the menu");
+    let snap = crate::mirror::build_ui_snapshot(&ui);
+    assert_eq!(snap.seats[1], "ed build=0.1.2 chain=5 held note=messages held here");
 }
 
 /// Confirming sends `ResyncSeat` for that seat; the engine's "running"
@@ -242,6 +307,7 @@ fn a_confirmed_resync_reaches_the_engine_and_a_second_says_running() {
     };
     crate::actions::org::wire(&o.ui, &cx);
     let _shown = show_headless(&o.ui);
+    o.ui.set_os_resync_mode(1);
     o.ui.set_os_resync_member("mara".into());
     assert_eq!(
         visible(&o.ui, "Re-fetch mara's retained history? Their live messages wait until it is through.").len(),
@@ -282,7 +348,7 @@ fn a_seat_whose_history_is_fetched_says_so_instead_of_offering_it() {
     ui.set_org_seats(ModelRc::new(VecModel::from(vec![SeatRow { me: true, ..seat("ana", "0.1.2") }, fetching])));
     ui.set_org_seat_notes(true);
     assert_eq!(visible(&ui, "fetching history").len(), 1);
-    assert!(visible(&ui, RESYNC).is_empty(), "no second request while one runs");
+    assert!(visible(&ui, RESYNC).is_empty() && visible(&ui, SKIP).is_empty(), "no second request while one runs");
 }
 
 const GIVE_UP: &str = "Stop waiting";

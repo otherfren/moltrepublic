@@ -159,8 +159,10 @@ one (Q5).
 | S2 | `DiagRequested` / `DiagDeclined` over the group (unowed), rate and size limits, `diag_request` / `diag_preview` / `diag_respond` tools, release via the file-share path, `status.diag_requests[]`; tests 3-8 | yes, MCP only | 10-12 |
 | S3 | GUI card + preview modal, DE/EN strings | yes | 6-8, plus one full window build |
 
-S0 (`support_dump`: state and log in one local archive) is built and
-specified in `docs_archive/security/mcp-security.md`, "The support dump".
+S0 (`support_dump`: state and log in one local archive; `share: true`
+hands the unredacted archive to the group chat, any operator, a woken
+agent included) is built and specified in
+`docs_archive/security/mcp-security.md`, "The support dump".
 
 ## 11. Open questions (user)
 

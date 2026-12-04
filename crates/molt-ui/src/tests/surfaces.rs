@@ -1266,7 +1266,7 @@ fn the_seat_table_shows_build_head_and_faults() {
 /// A seat counts as fetching while this node holds its inbound stream.
 #[test]
 fn a_held_seat_reads_as_fetching_and_a_dropped_one_as_dropped() {
-    use crate::surfaces::{mark_fetching, seat_rows};
+    use crate::surfaces::{mark_held, seat_rows};
     use molt_core::{InboundHeld, SeatSync};
     let seats = vec![
         SeatSync { member: "ana".into(), ..SeatSync::default() },
@@ -1274,10 +1274,57 @@ fn a_held_seat_reads_as_fetching_and_a_dropped_one_as_dropped() {
     ];
     let mut rows = seat_rows(&seats, 0, "ana", 0, 0, &HashMap::new());
     assert_eq!((rows[0].dropped, rows[1].dropped), (false, true));
-    mark_fetching(&mut rows, &[InboundHeld { member: "bo".into(), from_start: true, ..InboundHeld::default() }]);
+    mark_held(&mut rows, 0, &[InboundHeld { member: "bo".into(), from_start: true, ..InboundHeld::default() }]);
     assert_eq!((rows[0].fetching, rows[1].fetching), (false, true));
-    mark_fetching(&mut rows, &[InboundHeld { member: "bo".into(), ..InboundHeld::default() }]);
+    mark_held(&mut rows, 0, &[InboundHeld { member: "bo".into(), ..InboundHeld::default() }]);
     assert!(!rows[1].fetching, "an ordinary gap is no resync");
+    assert!(!rows[1].held, "nor a hold that needs the operator");
+}
+
+/// A hold whose row names a remedy says so on the seat's row, once, in
+/// both languages; a re-fetch that stalls says fetching instead.
+#[test]
+fn a_hold_that_names_its_remedy_marks_the_row() {
+    use crate::surfaces::{mark_held, seat_rows};
+    use molt_core::{InboundHeld, SeatSync};
+    let seats: Vec<SeatSync> =
+        ["ana", "bo", "cy"].iter().map(|m| SeatSync { member: (*m).into(), ..SeatSync::default() }).collect();
+    let stalled = |m: &str, from_start| InboundHeld {
+        member: m.into(),
+        remedy: "resync_seat".into(),
+        from_start,
+        ..InboundHeld::default()
+    };
+    let held = [stalled("bo", false), stalled("cy", true)];
+    let mut rows = seat_rows(&seats, 0, "ana", 0, 0, &HashMap::new());
+    mark_held(&mut rows, 0, &held);
+    assert_eq!(
+        rows.iter().map(|r| (r.held, r.fetching, r.note.as_str())).collect::<Vec<_>>(),
+        [(false, false, ""), (true, false, "messages held here"), (false, true, "")]
+    );
+    let mut de = seat_rows(&seats, 0, "ana", 1, 0, &HashMap::new());
+    mark_held(&mut de, 1, &held);
+    assert_eq!(de[1].note, "Nachrichten hier zurückgehalten");
+}
+
+/// An open vote of a seat whose frames this node holds back reads as its
+/// own pill state.
+#[test]
+fn an_open_vote_held_here_is_its_own_state() {
+    use molt_core::{MemberVote, VoteState};
+    let vote = |member: &str, vote, held| MemberVote { member: member.into(), vote, held };
+    let view = molt_core::ProposalView {
+        votes: vec![
+            vote("a", VoteState::Approved, false),
+            vote("b", VoteState::Open, false),
+            vote("c", VoteState::Open, true),
+            vote("d", VoteState::Declined, false),
+        ],
+        ..super::channels::view_of(4, "a", ProposalState::Proposed)
+    };
+    let row = proposal_row(0, &view);
+    let stances: Vec<i32> = row.votes.iter().map(|(_, s)| *s).collect();
+    assert_eq!(stances, [1, 0, 3, 2]);
 }
 
 #[test]

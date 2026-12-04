@@ -1046,13 +1046,22 @@ impl State {
 
     /// [`molt_core::Command::SupportDump`]: the reads are taken here, the
     /// archive is written off the actor and answers through the deferred slot.
-    pub(crate) fn cmd_support_dump(&mut self, days: usize) -> Result<Reply, MoltError> {
+    /// A `share` goes back through the actor as an ordinary
+    /// [`molt_core::Command::ShareFile`] of that archive, so every gate of a
+    /// share applies.
+    pub(crate) fn cmd_support_dump(&mut self, days: usize, share: bool) -> Result<Reply, MoltError> {
         use molt_core::Command;
         let log_dir = Some(&self.session.log_dir).filter(|d| !d.is_empty()).map(PathBuf::from);
         let dir = match (&log_dir, self.session.config_path.as_str()) {
             (Some(dir), _) => dir.clone(),
-            (None, "") => return Err(MoltError::Engine("support dump: no log directory".to_string())),
+            (None, "") => return Err(MoltError::Engine("support dump: no config file".to_string())),
             (None, config) => molt_config::log_dir(std::path::Path::new(config)),
+        };
+        let share = match (share, self.cmd_tx.upgrade()) {
+            (false, _) => None,
+            (true, _) if self.session.active_workspace.is_empty() => Some(Err("no open republic".to_string())),
+            (true, None) => Some(Err("the engine is shutting down".to_string())),
+            (true, Some(tx)) => Some(Ok(tx)),
         };
         let mut state = Vec::new();
         for (stem, cmd) in [
@@ -1085,11 +1094,30 @@ impl State {
         let Some(reply) = self.deferred_reply.take() else {
             return Err(MoltError::Engine("support dump: no reply channel".to_string()));
         };
-        tokio::task::spawn_blocking(move || {
-            let out = crate::support_dump::write(&dump)
-                .map(|w| Reply::SupportDump { path: w.path, bytes: w.bytes, logs: w.logs })
-                .map_err(|e| MoltError::Engine(format!("support dump: {e}")));
-            let _ = reply.send(out);
+        tokio::spawn(async move {
+            let written = tokio::task::spawn_blocking(move || crate::support_dump::write(&dump))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|w| w);
+            let written = match written {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = reply.send(Err(MoltError::Engine(format!("support dump: {e}"))));
+                    return;
+                }
+            };
+            let (shared, share_error) = match share {
+                None => (None, String::new()),
+                Some(Err(why)) => (None, why),
+                Some(Ok(tx)) => crate::support_dump::share(&tx, &written.path).await,
+            };
+            let _ = reply.send(Ok(Reply::SupportDump {
+                path: written.path,
+                bytes: written.bytes,
+                logs: written.logs,
+                shared,
+                share_error,
+            }));
         });
         Ok(Reply::Ack)
     }

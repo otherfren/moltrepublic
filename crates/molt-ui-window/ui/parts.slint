@@ -1620,7 +1620,7 @@ export component DecisionTable inherits Rectangle {
                                         property <int> tip-gen;
                                         changed has-hover => {
                                             if (self.has-hover) {
-                                                self.tip-gen = HintTip.show(v.member,
+                                                self.tip-gen = HintTip.show(v.vote == 3 ? v.member + " - " + Strings.vote-held : v.member,
                                                     self.absolute-position.x,
                                                     self.absolute-position.y + self.height + 6px);
                                             } else {
@@ -2090,15 +2090,16 @@ export component ProposalCard inherits Rectangle {
                                     // thumbs render in the colorful Twemoji font
                                     // (a plain-text glyph falls back to a thin
                                     // monochrome outline); the open "?" is a
-                                    // deliberate TEXT glyph, bold and warn-tinted
-                                    if v.vote == 0: Text {
+                                    // deliberate TEXT glyph, bold and warn-tinted,
+                                    // faint while this node holds the seat's frames
+                                    if v.vote == 0 || v.vote == 3: Text {
                                         text: "?";
-                                        color: Theme.warn;
+                                        color: v.vote == 3 ? Theme.faint : Theme.warn;
                                         font-size: 26px;
                                         font-weight: 800;
                                         vertical-alignment: center;
                                     }
-                                    if v.vote != 0: Text {
+                                    if v.vote == 1 || v.vote == 2: Text {
                                         text: v.vote == 1 ? "👍" : "👎";
                                         font-family: "Twemoji Mozilla";
                                         font-size: 24px;
@@ -2109,6 +2110,12 @@ export component ProposalCard inherits Rectangle {
                                         color: Theme.dim;
                                         font-size: Theme.fs-cap;
                                         font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    if v.vote == 3: Text {
+                                        text: Strings.vote-held;
+                                        color: Theme.faint;
+                                        font-size: Theme.fs-cap;
                                         vertical-alignment: center;
                                     }
                                 }

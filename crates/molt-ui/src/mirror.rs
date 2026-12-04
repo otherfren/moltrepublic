@@ -418,6 +418,9 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
             if s.fetching {
                 line.push_str(" fetching");
             }
+            if s.held {
+                line.push_str(" held");
+            }
             if !s.note.is_empty() {
                 line.push_str(&format!(" note={}", s.note.replace('\n', " · ")));
             }
@@ -1817,6 +1820,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
             note_tip: s.note_tip.as_str().into(),
             dropped: s.dropped,
             fetching: s.fetching,
+            held: s.held,
         })
         .collect();
     crate::models::sync_rows(&ui.get_org_seats(), seats, |m| ui.set_org_seats(m));

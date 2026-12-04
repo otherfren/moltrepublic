@@ -135,7 +135,7 @@ export struct ChannelItem {
 // One member's stance on a pending proposal (the voting row's pills).
 export struct MemberVoteMark {
     member: string,
-    vote: int, // 0 = not voted yet, 1 = approved, 2 = declined
+    vote: int, // 0 = not voted yet, 1 = approved, 2 = declined, 3 = open and held here
 }
 
 // One row of a set_relays vote card's pool diff (the union of current and
@@ -422,6 +422,7 @@ export struct SeatRow {
     note-tip: string,
     dropped: bool, // a hint: many repeats from this seat (dup_streak)
     fetching: bool, // a resync of it is under way
+    held: bool, // its frames are held here and the hold names a remedy
 }
 
 // One surface, with live counts and its log + pending proposals.
@@ -1577,6 +1578,11 @@ export global Strings {
     in property <string> os-resync;
     in property <string> os-resync-ask-pre;
     in property <string> os-resync-ask-post;
+    in property <string> os-skip;
+    in property <string> os-skip-ask-pre;
+    in property <string> os-skip-ask-post;
+    in property <string> os-held;
+    in property <string> vote-held;
     in property <string> os-fetching;
     in property <string> os-give-up;
     in property <string> os-give-up-ask-pre;
@@ -1888,6 +1894,9 @@ export global Strings {
     in property <string> log-off;
     in property <string> log-dump;
     in property <string> log-dump-no-log;
+    in property <string> log-dump-share;
+    in property <string> log-dump-shared;
+    in property <string> log-dump-not-shared;
     in property <string> skill-title;
     in property <string> skill-line;
     in property <string> skill-save;

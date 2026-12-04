@@ -1727,9 +1727,9 @@ export component AppWindow inherits Window {
     in-out property <bool> closing;
     // the seat a resync waits to be confirmed for ("" = no dialog)
     in-out property <string> os-resync-member;
-    // the dialog gives up the wait instead of starting a fetch
-    in-out property <bool> os-resync-give-up;
-    callback resync-seat(string, bool); // seat, give up the wait
+    // 0 = skip to the next message, 1 = re-fetch the history, 2 = stop waiting
+    in-out property <int> os-resync-mode;
+    callback resync-seat(string, bool); // seat, give up (skip) instead of a re-fetch
     // whether the open workspace is a chain-governed republic — recovery
     // exists exactly there, so the Members table offers the per-member
     // "recovery link" action only then (never keyed on the member's
@@ -2861,7 +2861,7 @@ export component AppWindow inherits Window {
     // the newest support dump: its path, and the line shown for it
     in property <string> log-dump-path;
     in property <string> log-dump-note;
-    callback log-dump();
+    callback log-dump(bool); // share the archive into the group chat too
     // the backup tab's local↔bucket mapping table (mirrored, built in Rust)
     in property <[BackupRow]> bk-rows;
     // S7: the fetched-sealed outcome (workspace id / honest failure), from
@@ -7145,15 +7145,29 @@ export component AppWindow inherits Window {
                                         }
                                         for seat in root.org-seats: VerticalLayout {
                                             spacing: 2px;
-                                            // right-click: re-fetch this seat's history
-                                            // (never the own seat)
+                                            // right-click: skip to its next message or
+                                            // re-fetch its history (never the own seat)
                                             os-seat-menu := ContextMenuArea {
                                                 enabled: !seat.me;
                                                 Menu {
-                                                    MenuItem {
-                                                        title: seat.fetching ? Strings.os-give-up : Strings.os-resync;
+                                                    if seat.fetching: MenuItem {
+                                                        title: Strings.os-give-up;
                                                         activated => {
-                                                            root.os-resync-give-up = seat.fetching;
+                                                            root.os-resync-mode = 2;
+                                                            root.os-resync-member = seat.member;
+                                                        }
+                                                    }
+                                                    if !seat.fetching: MenuItem {
+                                                        title: Strings.os-skip;
+                                                        activated => {
+                                                            root.os-resync-mode = 0;
+                                                            root.os-resync-member = seat.member;
+                                                        }
+                                                    }
+                                                    if !seat.fetching: MenuItem {
+                                                        title: Strings.os-resync;
+                                                        activated => {
+                                                            root.os-resync-mode = 1;
                                                             root.os-resync-member = seat.member;
                                                         }
                                                     }
@@ -7278,7 +7292,22 @@ export component AppWindow inherits Window {
                                                             }
                                                         }
                                                     }
-                                                    // the remedy under the fault it is for
+                                                    // the remedy under the fault it is for; the
+                                                    // re-fetch heals a stale window (dropped) only
+                                                    if (seat.dropped || seat.held) && !seat.fetching && !seat.me: HorizontalLayout {
+                                                        alignment: start;
+                                                        AppButton {
+                                                            label: Strings.os-skip;
+                                                            primary: true;
+                                                            height: 22px * Theme.ui-scale;
+                                                            pad: 8px * Theme.ui-scale;
+                                                            clicked => {
+                                                                root.os-resync-mode = 0;
+                                                                root.os-resync-member = seat.member;
+                                                            }
+                                                        }
+                                                    }
+                                                    // stacked: two buttons overflow the column
                                                     if seat.dropped && !seat.fetching && !seat.me: HorizontalLayout {
                                                         alignment: start;
                                                         AppButton {
@@ -7286,7 +7315,7 @@ export component AppWindow inherits Window {
                                                             height: 22px * Theme.ui-scale;
                                                             pad: 8px * Theme.ui-scale;
                                                             clicked => {
-                                                                root.os-resync-give-up = false;
+                                                                root.os-resync-mode = 1;
                                                                 root.os-resync-member = seat.member;
                                                             }
                                                         }
@@ -7305,7 +7334,7 @@ export component AppWindow inherits Window {
                                                             height: 22px * Theme.ui-scale;
                                                             pad: 8px * Theme.ui-scale;
                                                             clicked => {
-                                                                root.os-resync-give-up = true;
+                                                                root.os-resync-mode = 2;
                                                                 root.os-resync-member = seat.member;
                                                             }
                                                         }
@@ -9971,7 +10000,13 @@ export component AppWindow inherits Window {
                                 AppButton {
                                     label: Strings.log-dump;
                                     clicked => {
-                                        root.log-dump();
+                                        root.log-dump(false);
+                                    }
+                                }
+                                AppButton {
+                                    label: Strings.log-dump-share;
+                                    clicked => {
+                                        root.log-dump(true);
                                     }
                                 }
                             }
@@ -12263,18 +12298,22 @@ export component AppWindow inherits Window {
         }
     }
 
-    // one line: a resync costs traffic and holds the seat's live messages
+    // one line each: what the skip loses, what a re-fetch holds back
     if root.os-resync-member != "": ConfirmModal {
-        title: root.os-resync-give-up ? Strings.os-give-up : Strings.os-resync;
-        body: root.os-resync-give-up
-            ? Strings.os-give-up-ask-pre + root.os-resync-member + Strings.os-give-up-ask-post
-            : Strings.os-resync-ask-pre + root.os-resync-member + Strings.os-resync-ask-post;
-        confirm-label: root.os-resync-give-up ? Strings.os-give-up : Strings.os-resync;
+        property <string> resync-label: root.os-resync-mode == 1 ? Strings.os-resync
+            : (root.os-resync-mode == 2 ? Strings.os-give-up : Strings.os-skip);
+        title: self.resync-label;
+        body: root.os-resync-mode == 1
+            ? Strings.os-resync-ask-pre + root.os-resync-member + Strings.os-resync-ask-post
+            : (root.os-resync-mode == 2
+                ? Strings.os-give-up-ask-pre + root.os-resync-member + Strings.os-give-up-ask-post
+                : Strings.os-skip-ask-pre + root.os-resync-member + Strings.os-skip-ask-post);
+        confirm-label: self.resync-label;
         dismissed => {
             root.os-resync-member = "";
         }
         confirmed => {
-            root.resync-seat(root.os-resync-member, root.os-resync-give-up);
+            root.resync-seat(root.os-resync-member, root.os-resync-mode != 1);
             root.os-resync-member = "";
         }
     }

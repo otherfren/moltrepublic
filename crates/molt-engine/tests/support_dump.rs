@@ -65,8 +65,8 @@ fn plan(dir: &Path, log_dir: Option<&Path>, days: usize) -> Dump {
 }
 
 async fn dump(w: &molt_engine::WalletHandle, days: usize) -> (String, u64, Vec<String>) {
-    match w.execute(Command::SupportDump { days }).await {
-        Ok(Reply::SupportDump { path, bytes, logs }) => (path, bytes, logs),
+    match w.execute(Command::SupportDump { days, share: false }).await {
+        Ok(Reply::SupportDump { path, bytes, logs, shared: None, .. }) => (path, bytes, logs),
         other => panic!("expected a dump, got {other:?}"),
     }
 }
@@ -171,9 +171,11 @@ async fn without_a_log_file_the_state_is_dumped_beside_the_config() {
     assert_eq!(files.len(), STATE.len() + 1);
     assert_eq!(json(&files, "INFO.json")["logs"], serde_json::json!([]));
 
-    // nowhere to write: an error, not a dump in some guessed place
+    // nowhere to write: an error naming the missing piece, not a dump in
+    // some guessed place
     let bare = molt_engine::spawn(GroupConfig::demo(), SessionView::default());
-    assert!(bare.execute(Command::SupportDump { days: 2 }).await.is_err());
+    let err = bare.execute(Command::SupportDump { days: 2, share: true }).await.expect_err("refused");
+    assert_eq!(err.to_string(), "engine: support dump: no config file");
 }
 
 /// The dump is handed to someone else: no stored secret and no recovery
@@ -205,4 +207,101 @@ async fn no_stored_secret_and_no_recovery_phrase_is_in_any_file() {
     // the seat itself still reads its ritual phrase
     let Ok(Reply::Session(sv)) = w.execute(Command::ReadSession).await else { panic!("read") };
     assert_eq!(sv.create.seed, phrases[0]);
+}
+
+/// Ask for a shared dump: the archive, the share's id and why it failed.
+async fn shared_dump(w: &molt_engine::WalletHandle) -> (String, Option<molt_core::MessageId>, String) {
+    match w.execute(Command::SupportDump { days: 2, share: true }).await {
+        Ok(Reply::SupportDump { path, shared, share_error, .. }) => (path, shared, share_error),
+        other => panic!("expected a dump, got {other:?}"),
+    }
+}
+
+fn open_session(dir: &Path) -> SessionView {
+    SessionView {
+        log_dir: dir.display().to_string(),
+        active_workspace: "w".to_string(),
+        ..SessionView::default()
+    }
+}
+
+/// **A shared dump posts THAT archive into the group chat**, under the id
+/// the reply names.
+#[tokio::test]
+async fn a_shared_dump_posts_the_archive_into_the_group_chat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let w = molt_engine::spawn(GroupConfig::demo(), open_session(dir.path()));
+    let mut events = w.subscribe();
+    let (path, shared, error) = shared_dump(&w).await;
+    assert_eq!(error, "");
+    let id = shared.expect("the share's id");
+    let name = Path::new(&path).file_name().expect("a name").to_string_lossy().into_owned();
+    let posted = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Ok(molt_core::Event::Chat { id: got, body, channel, .. }) = events.recv().await {
+                if got == id {
+                    return (body, channel);
+                }
+            }
+        }
+    })
+    .await
+    .expect("the share posts");
+    assert_eq!(posted, (format!("\u{1f4ce} {name}"), molt_core::ChannelRef::Group));
+}
+
+/// **A share that cannot start leaves the dump** and says why, compactly.
+#[tokio::test]
+async fn a_refused_share_keeps_the_dump_and_says_why() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut session = open_session(dir.path());
+    session.settings.file_cap_bytes = Some(0);
+    let w = molt_engine::spawn(GroupConfig::demo(), session);
+    let (path, shared, error) = shared_dump(&w).await;
+    assert!(Path::new(&path).is_file());
+    assert_eq!((shared, error.as_str()), (None, "bad payload: file sharing is off (file_cap_bytes = 0)"));
+
+    let closed = molt_engine::spawn(
+        GroupConfig::demo(),
+        SessionView { log_dir: dir.path().display().to_string(), ..SessionView::default() },
+    );
+    let (path, shared, error) = shared_dump(&closed).await;
+    assert!(Path::new(&path).is_file());
+    assert_eq!((shared, error.as_str()), (None, "no open republic"));
+}
+
+/// **The newest dumps are kept, older ones go** - and nothing that is not
+/// a dump by name.
+#[test]
+fn a_new_dump_keeps_the_newest_five_and_nothing_else_is_touched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let foreign = [
+        "support-dump-notes.tar.gz",
+        "support-dump-20200101T000000Z.tar.gz.bak",
+        "my-support-dump-20200101T000000Z.tar.gz",
+        "moltd.2020-01-01.log",
+    ];
+    for f in foreign {
+        std::fs::write(dir.path().join(f), "keep").expect("write");
+    }
+    let name = |out: molt_engine::support_dump::Written| Path::new(&out.path).file_name().expect("a name").to_owned();
+    let mut written = Vec::new();
+    for i in 0..7 {
+        let mut p = plan(dir.path(), None, 1);
+        p.now = NOW + i * 60;
+        written.push(name(write(&p).expect("written")));
+    }
+    // a clock set back: the new dump stays, the oldest of the rest goes
+    let mut back = plan(dir.path(), None, 1);
+    back.now = NOW - DAY;
+    let back = name(write(&back).expect("written"));
+
+    let mut left: Vec<_> =
+        std::fs::read_dir(dir.path()).expect("dir").map(|e| e.expect("entry").file_name()).collect();
+    left.sort();
+    let mut want: Vec<_> = written[3..].to_vec();
+    want.push(back);
+    want.extend(foreign.iter().map(std::ffi::OsString::from));
+    want.sort();
+    assert_eq!(left, want);
 }

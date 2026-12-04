@@ -955,7 +955,12 @@ over (`accept_window_reset via=operator`) and the next frame is the
 baseline; nothing is held, what lies below is lost (`inbound_gap_lost
 via=operator`). While a re-fetch waits, the same call ends it (below).
 Field 2026-12-04: re-fetches of two healthy, busy seats held all their
-traffic, votes and blocks included, for hours and across a restart.
+traffic, votes and blocks included, for hours and across a restart. The
+GUI's seat table (Organization > Status) follows: the skip is the row's
+first action, the re-fetch the second (inline only on a `dup_streak`
+row); a row whose `inbound_held` entry names a `remedy` reads `messages
+held here` with the skip beside it, and an `open` vote with `held` reads
+`held here` in its pill.
 
 `resync_seat { member, give_up: false }` re-fetches the history instead:
 it empties that seat's window (`proof` `operator`). A `current`/`merge`

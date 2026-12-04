@@ -68,18 +68,25 @@ pub(crate) fn apply_log(ui: &AppWindow, view: &mut LogView, path: &str, entries:
     render_log(ui, view, true);
 }
 
-/// The Error log tab's dump button.
-pub(crate) fn dump_request() -> Command {
-    Command::SupportDump { days: 2 }
+/// The Error log tab's dump buttons: keep it here, or share it too.
+pub(crate) fn dump_request(share: bool) -> Command {
+    Command::SupportDump { days: 2, share }
 }
 
-/// Name a written dump in the tab: path, size, and a missing log.
-pub(crate) fn apply_dump(ui: &AppWindow, path: &str, bytes: u64, no_log: bool) {
+/// Name a written dump in the tab: path, size, a missing log, and the
+/// share's outcome (`None` = none asked, `Some("")` = shared, else why not).
+pub(crate) fn apply_dump(ui: &AppWindow, path: &str, bytes: u64, no_log: bool, share: Option<&str>) {
+    let strings = Strings::get(ui);
     let size = crate::labels::size_label(u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX));
     let mut note = format!("{path} ({size})");
     if no_log {
         note.push_str(" - ");
-        note.push_str(&Strings::get(ui).get_log_dump_no_log());
+        note.push_str(&strings.get_log_dump_no_log());
+    }
+    match share {
+        None => {}
+        Some("") => note.push_str(&format!(" - {}", strings.get_log_dump_shared())),
+        Some(why) => note.push_str(&format!(" - {}: {why}", strings.get_log_dump_not_shared())),
     }
     ui.set_log_dump_path(path.into());
     ui.set_log_dump_note(note.into());
@@ -89,16 +96,16 @@ pub(crate) fn apply_dump(ui: &AppWindow, path: &str, bytes: u64, no_log: bool) {
 fn wire_log(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
-        ui.on_log_dump(move || {
+        ui.on_log_dump(move |share| {
             let w = cx.wallet.clone();
             let weak = cx.weak.clone();
             cx.rt.spawn(async move {
-                let outcome = w.execute(dump_request()).await;
+                let outcome = w.execute(dump_request(share)).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
                     match outcome {
-                        Ok(Reply::SupportDump { path, bytes, logs }) => {
-                            apply_dump(&ui, &path, bytes, logs.is_empty());
+                        Ok(Reply::SupportDump { path, bytes, logs, share_error, .. }) => {
+                            apply_dump(&ui, &path, bytes, logs.is_empty(), share.then_some(share_error.as_str()));
                         }
                         Ok(_) => {}
                         Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
