@@ -175,6 +175,10 @@ rfd         = { version = "0.15", default-features = false, features = ["xdg-por
 # load can never work). Exactly the raster formats the logo picker offers;
 # all pure-Rust decoders. Same crate+version Slint already compiles in.
 image       = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+# the support dump's archive (molt-engine): flate2 on miniz_oxide is in the
+# graph via image/png; tar without xattr adds filetime only. All pure Rust.
+tar         = { version = "0.4", default-features = false }
+flate2      = { version = "1", default-features = false, features = ["rust_backend"] }
 # the wiki pane's markdown pseudo-render (molt-ui): same crate+version the
 # Slint text stack already compiles in; parser only, no html feature
 pulldown-cmark = { version = "0.13", default-features = false }

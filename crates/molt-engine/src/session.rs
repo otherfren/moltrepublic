@@ -1044,6 +1044,76 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// [`molt_core::Command::SupportDump`]: the reads are taken here, the
+    /// archive is written off the actor and answers through the deferred slot.
+    pub(crate) fn cmd_support_dump(&mut self, days: usize) -> Result<Reply, MoltError> {
+        use molt_core::Command;
+        let log_dir = Some(&self.session.log_dir).filter(|d| !d.is_empty()).map(PathBuf::from);
+        let dir = match (&log_dir, self.session.config_path.as_str()) {
+            (Some(dir), _) => dir.clone(),
+            (None, "") => return Err(MoltError::Engine("support dump: no log directory".to_string())),
+            (None, config) => molt_config::log_dir(std::path::Path::new(config)),
+        };
+        let mut state = Vec::new();
+        for (stem, cmd) in [
+            ("status", Command::Status),
+            ("read_chain", Command::ReadChain),
+            ("read_members", Command::ReadMembers),
+            ("branch_status", Command::BranchStatus),
+        ] {
+            state.push((stem, reply_json(self.handle(cmd))));
+        }
+        state.push(("list_proposals", reply_json(self.every_proposal())));
+        let session = self.handle(Command::ReadSession).map(|reply| match reply {
+            // a running ritual's phrase is the seat's, never a hand-over's
+            Reply::Session(mut view) => {
+                view.create.seed.clear();
+                view.join.seed.clear();
+                Reply::Session(view)
+            }
+            other => other,
+        });
+        state.push(("read_session", reply_json(session)));
+        let dump = crate::support_dump::Dump {
+            dir,
+            log_dir,
+            days,
+            now: molt_storage::now_secs(),
+            member: self.member().to_string(),
+            state,
+        };
+        let Some(reply) = self.deferred_reply.take() else {
+            return Err(MoltError::Engine("support dump: no reply channel".to_string()));
+        };
+        tokio::task::spawn_blocking(move || {
+            let out = crate::support_dump::write(&dump)
+                .map(|w| Reply::SupportDump { path: w.path, bytes: w.bytes, logs: w.logs })
+                .map_err(|e| MoltError::Engine(format!("support dump: {e}")));
+            let _ = reply.send(out);
+        });
+        Ok(Reply::Ack)
+    }
+
+    /// The `list_proposals` read with every page folded into one.
+    fn every_proposal(&mut self) -> Result<Reply, MoltError> {
+        let (mut all, mut cursor) = (Vec::new(), None);
+        loop {
+            let page = self.handle(molt_core::Command::ListProposals {
+                filter: molt_core::ProposalFilter::All,
+                limit: 500,
+                cursor,
+                with_texts: false,
+                surface: None,
+            })?;
+            let Reply::Proposals { proposals, total, next_cursor } = page else { return Ok(page) };
+            all.extend(proposals);
+            if next_cursor.is_none() {
+                return Ok(Reply::Proposals { proposals: all, total, next_cursor });
+            }
+            cursor = next_cursor;
+        }
+    }
+
     /// A changed anonymity configuration (network / tor mode / SOCKS port)
     /// invalidates the Tor verdict: it described the OLD setting, and a
     /// "circuit" badge must never be read as a statement about a
@@ -2827,6 +2897,15 @@ fn keep_stored_secrets(target: &mut SessionSettings, stored: &SessionSettings) {
     target.mcp_read_token = stored.mcp_read_token.clone();
     target.s3_secret_key = stored.s3_secret_key.clone();
     target.wallet_daemon_login = stored.wallet_daemon_login.clone();
+}
+
+/// A read as the support dump files it; a refused read files its reason.
+fn reply_json(read: Result<Reply, MoltError>) -> Vec<u8> {
+    match read {
+        Ok(reply) => serde_json::to_vec_pretty(&reply),
+        Err(e) => serde_json::to_vec_pretty(&serde_json::json!({ "error": e.to_string() })),
+    }
+    .unwrap_or_else(|_| b"{}".to_vec())
 }
 
 /// See [`State::host_path`]. A RELATIVE path with separators is refused:

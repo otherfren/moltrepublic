@@ -2941,7 +2941,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_log",
             command: "read_log",
             scope: Scope::Seat,
-            description: "Read this node's log file: the newest entries, newest LAST, each with its `level` and the line as written (a multi-line message is one entry), plus the `path` of the newest daily file. `level` \"warn\" (default) returns WARN and ERROR only, \"all\" everything the node logged (INFO by default; RUST_LOG at start decides). Reads back across the daily files, 7 kept. An empty `path` = the node writes no log file (settings.log_file).",
+            description: "Read this node's log file: the newest entries, newest LAST, each with its `level` and the line as written (a multi-line message is one entry), plus the `path` of the newest daily file. `level` \"warn\" (default) returns WARN and ERROR only, \"all\" everything the node logged (INFO by default; RUST_LOG at start decides). Reads back across the daily files, 7 kept. An empty `path` = the node writes no log file (settings.log_file). For a hand-over use support_dump.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2953,6 +2953,24 @@ pub fn tools() -> Vec<ToolDef> {
                 let mut cmd = args.as_object().cloned().unwrap_or_default();
                 cmd.retain(|k, v| (k == "lines" || k == "level") && !v.is_null());
                 cmd.insert("cmd".to_string(), json!("read_log"));
+                serde_json::from_value(Value::Object(cmd)).map_err(|e| e.to_string())
+            },
+        },
+        ToolDef {
+            name: "support_dump",
+            command: "support_dump",
+            scope: Scope::Seat,
+            description: "State and log in one file, for handing to whoever diagnoses a fault - the tool for any request for diagnostics, logs or a dump. Writes ONE local archive, `support-dump-<UTC time>.tar.gz`, owner-only, beside the daily log files: the reads status, read_chain, read_members, branch_status, list_proposals (every page) and read_session as JSON, the raw daily log files of the last `days` days plus the newest one, and INFO.json (build, seat, time, file list). Returns its `path`, its size in `bytes` and the `logs` in it; empty `logs` = no log file was found (settings.log_file off: the archive lands in the same directory and holds the state only). Nothing is sent and nothing is redacted - it names members, relays and paths, so it goes only to whoever diagnoses. No recovery phrase and none of the four stored secrets is in it.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "days": { "type": "integer", "description": "days of log back from today, UTC (default 2, at most 7 - what the node keeps)" }
+                }
+            }),
+            build: |args| {
+                let mut cmd = args.as_object().cloned().unwrap_or_default();
+                cmd.retain(|k, v| k == "days" && !v.is_null());
+                cmd.insert("cmd".to_string(), json!("support_dump"));
                 serde_json::from_value(Value::Object(cmd)).map_err(|e| e.to_string())
             },
         },
@@ -4754,6 +4772,37 @@ pub(crate) mod tests {
         assert!(matches!(tool_named("read_log").scope, Scope::Seat), "a log names members and relays");
         let listed = |scope| tool_defs(scope).iter().any(|t| t["name"] == "read_log");
         assert!(listed(Scope::Seat) && !listed(Scope::Read));
+    }
+
+    #[test]
+    fn support_dump_is_a_seat_tool_defaulting_to_two_days() {
+        let days = |args: Value| match build("support_dump", &args) {
+            Ok(Command::SupportDump { days }) => Some(days),
+            _ => None,
+        };
+        assert_eq!(days(json!({})), Some(2));
+        assert_eq!(days(json!({ "days": 5, "path": "/elsewhere" })), Some(5));
+        assert_eq!(days(json!({ "days": null })), Some(2));
+        assert_eq!(days(json!({ "days": -1 })), None);
+        assert_eq!(days(json!({ "days": "2" })), None);
+        let tool = tool_named("support_dump");
+        assert!(matches!(tool.scope, Scope::Seat), "the dump carries the log");
+        assert!(tool.description.starts_with("State and log in one file, for handing to whoever diagnoses a fault"));
+        let listed = |scope| tool_defs(scope).iter().any(|t| t["name"] == "support_dump");
+        assert!(listed(Scope::Seat) && !listed(Scope::Read));
+        assert!(tool_named("read_log").description.contains("support_dump"));
+    }
+
+    #[tokio::test]
+    async fn support_dump_names_the_file_it_wrote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = SessionView { log_dir: dir.path().display().to_string(), ..SessionView::default() };
+        let h = molt_engine::spawn(GroupConfig::demo(), session);
+        let v = call(&h, "support_dump", json!({})).await.expect("a dump");
+        let path = v["path"].as_str().expect("a path");
+        assert!(path.ends_with(".tar.gz") && std::path::Path::new(path).starts_with(dir.path()), "{path}");
+        assert_eq!(v["bytes"].as_u64(), std::fs::metadata(path).ok().map(|m| m.len()));
+        assert_eq!(v["logs"], json!([]));
     }
 
     #[test]

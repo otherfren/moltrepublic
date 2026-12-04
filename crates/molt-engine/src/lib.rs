@@ -58,6 +58,8 @@ pub use founding::HANDLE_CHARSET_REFUSAL;
 pub use relay_msg::known_headlines;
 pub use relay_msg::{known_log_shapes, LogShape};
 mod session;
+#[doc(hidden)]
+pub mod support_dump;
 mod threads;
 mod transfer;
 mod upload_refs;
@@ -3356,6 +3358,7 @@ impl State {
             }
             Command::NetResetTor => self.cmd_net_reset_tor(),
             Command::ReadLog { lines, level } => self.cmd_read_log(lines, level),
+            Command::SupportDump { days } => self.cmd_support_dump(days),
             Command::NetListBackups => self.cmd_net_list_backups(),
             Command::NetListBackupsResult {
                 result,
