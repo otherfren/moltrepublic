@@ -545,13 +545,14 @@ impl StorageLog {
     }
 }
 
+// the writer logs the error itself, once per episode
 impl supervisor::OutboxLog for StorageLog {
-    async fn read_from(&self, from_seq: u64) -> Vec<EventEnvelope> {
-        self.handle.read_log_from(from_seq).await
+    async fn read_from(&self, from_seq: u64) -> molt_net::LogRead {
+        self.handle.read_log_from(from_seq).await.map_err(|_| molt_net::LogUnreadable)
     }
 
-    async fn read_range(&self, from_seq: u64, to_seq: u64) -> Vec<EventEnvelope> {
-        self.handle.read_log_range(from_seq, to_seq).await
+    async fn read_range(&self, from_seq: u64, to_seq: u64) -> molt_net::LogRead {
+        self.handle.read_log_range(from_seq, to_seq).await.map_err(|_| molt_net::LogUnreadable)
     }
 }
 

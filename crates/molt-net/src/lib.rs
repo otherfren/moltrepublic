@@ -91,7 +91,8 @@ pub use self::nostr::{canonical_nostr_pk, nostr_identity, nostr_pk_for_sk};
 pub use supervisor::send_framed;
 pub use loopback::{ChaosPolicy, LoopbackHub, LoopbackTransport};
 pub use supervisor::{
-    EngineSink, MemLog, MemStateStore, MlsChannel, NetConfig, OutboxLog, PeerLink, StateStore,
+    EngineSink, LogRead, LogUnreadable, MemLog, MemStateStore, MlsChannel, NetConfig, OutboxLog, PeerLink,
+    StateStore,
     SupervisorHandle,
 };
 pub use wrap::{WrapKey, CHUNK_PLAIN_LEN};

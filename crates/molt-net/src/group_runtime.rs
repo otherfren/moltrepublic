@@ -267,6 +267,9 @@ fn endless_replay(member: &str) -> bool {
 /// a hard kill re-offers no more than these at the next start.
 pub const CURSOR_SAVE_EVERY: u64 = 32;
 
+/// The `send_failed` reason while this node's own log cannot be read.
+pub const OWN_LOG_UNREADABLE: &str = "own log unreadable";
+
 /// The close publishes at most this many never-offered envelopes; the rest
 /// is owed from the saved cursor at the next start (§12).
 pub const CLOSE_FIRST_OFFERS_MAX: u64 = 64;
@@ -896,24 +899,8 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             if listed.get(&to).map_or(true, |t| now.duration_since(*t) >= GAP_LIST_EVERY) {
                 listed.insert(to.clone(), now);
                 let upto = upto.min(cursor).min(after.saturating_add(crate::gap::GAP_RANGE_MAX));
-                if upto > after {
-                    let envs = log.read_range(after + 1, upto).await;
-                    let mut own: Vec<u64> =
-                        envs.iter().filter(|e| crate::supervisor::own_ackable(&me, e)).map(|e| e.seq).collect();
-                    let through = if own.len() > crate::gap::GAP_LIST_MAX {
-                        own.truncate(crate::gap::GAP_LIST_MAX);
-                        own.last().copied().unwrap_or(upto)
-                    } else {
-                        upto
-                    };
-                    tracing::debug!(%to, after, through, own = own.len(), "gap_listed");
-                    let listing = crate::gap::GapListing { after, through, own };
-                    gap_delay(&GAP_LIST_DELAY_MS).await;
-                    publish_gap_answer(&channel, &mls, crate::gap::GapAnswer::listing(me.clone(), to.clone(), listing)).await;
-                } else {
-                    // nothing above the asker's frontier: say so, or its
-                    // open probe keeps asking
-                    let listing = crate::gap::GapListing { after, through: after, own: Vec::new() };
+                if let Some(listing) = gap_listing(&log, &me, after, upto).await {
+                    tracing::debug!(%to, after, through = listing.through, own = listing.own.len(), "gap_listed");
                     gap_delay(&GAP_LIST_DELAY_MS).await;
                     publish_gap_answer(&channel, &mls, crate::gap::GapAnswer::listing(me.clone(), to.clone(), listing)).await;
                 }
@@ -937,22 +924,10 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             asks.requeue(&to, later);
         }
         let (serve, reads) = turn_reads(reserved, &base);
-        let mut envs = Vec::new();
-        for (from, upto) in reads {
-            envs.extend(log.read_range(from, upto).await);
-        }
-        envs.sort_by_key(|e| e.seq);
-        let (mut resent, mut gone) = (Vec::new(), Vec::new());
-        for seq in serve {
-            let env = envs
-                .binary_search_by_key(&seq, |e| e.seq)
-                .ok()
-                .and_then(|i| envs.get(i))
-                .filter(|e| crate::supervisor::own_ackable(&me, e));
-            let Some(env) = env else {
-                gone.push(seq);
-                continue;
-            };
+        let (found, gone) = turn_lookup(&log, &me, &serve, reads).await;
+        let mut resent = Vec::new();
+        for env in &found {
+            let seq = env.seq;
             let Some(frame) = mls.group_frame(env) else {
                 if mls.evicted() {
                     return;
@@ -976,6 +951,61 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
         tracing::info!(%to, resent = resent.len(), gone = gone.len(), "gap_answered");
         publish_gap_answer(&channel, &mls, crate::gap::GapAnswer::new(me.clone(), to, resent, gone)).await;
     }
+}
+
+/// A range want's listing of this node's own seqs in `after..=upto`;
+/// `None` when the log read failed: the asker asks again.
+async fn gap_listing<L: OutboxLog>(log: &L, me: &MemberId, after: u64, upto: u64) -> Option<crate::gap::GapListing> {
+    if upto <= after {
+        // nothing above the asker's frontier: say so, or its open probe
+        // keeps asking
+        return Some(crate::gap::GapListing { after, through: after, own: Vec::new() });
+    }
+    let Ok(envs) = log.read_range(after + 1, upto).await else {
+        tracing::debug!(after, upto, "gap_list_unread");
+        return None;
+    };
+    let mut own: Vec<u64> = envs.iter().filter(|e| crate::supervisor::own_ackable(me, e)).map(|e| e.seq).collect();
+    let through = if own.len() > crate::gap::GAP_LIST_MAX {
+        own.truncate(crate::gap::GAP_LIST_MAX);
+        own.last().copied().unwrap_or(upto)
+    } else {
+        upto
+    };
+    Some(crate::gap::GapListing { after, through, own })
+}
+
+/// A turn's own envelopes, in seq order, and the seqs gone. A seq no
+/// successful read covered is neither: `gone` is final for the asker.
+async fn turn_lookup<L: OutboxLog>(
+    log: &L,
+    me: &MemberId,
+    serve: &[u64],
+    reads: Vec<(u64, u64)>,
+) -> (Vec<EventEnvelope>, Vec<u64>) {
+    let (mut envs, mut read, mut unread) = (Vec::new(), Vec::new(), Vec::new());
+    for (from, upto) in reads {
+        match log.read_range(from, upto).await {
+            Ok(got) => {
+                envs.extend(got);
+                read.push(from..=upto);
+            }
+            Err(_) => unread.push(from..=upto),
+        }
+    }
+    if !unread.is_empty() {
+        tracing::debug!(unread = ?unread, "gap_want_unread");
+    }
+    envs.sort_by_key(|e| e.seq);
+    let (mut found, mut gone) = (Vec::new(), Vec::new());
+    for &seq in serve {
+        match envs.binary_search_by_key(&seq, |e| e.seq).ok().and_then(|i| envs.get(i)) {
+            Some(e) if crate::supervisor::own_ackable(me, e) => found.push(e.clone()),
+            _ if read.iter().any(|r| r.contains(&seq)) && !unread.iter().any(|r| r.contains(&seq)) => gone.push(seq),
+            _ => {}
+        }
+    }
+    (found, gone)
 }
 
 async fn publish_gap_answer(channel: &GroupChannel, mls: &MlsChannel, ans: crate::gap::GapAnswer) {
@@ -1049,10 +1079,19 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
     let held = store.load().await.outbound.get(from).copied().unwrap_or_default();
     let old = held.acked_floor;
     // only the tail from the claimed high is read: nothing there means the
-    // claim is beyond our log
-    if window.high > old && log.read_from(window.high).await.is_empty() {
-        refuse_ack_ahead(log, store, from, window.high).await;
-        return;
+    // claim is beyond our log; an unread log decides nothing
+    if window.high > old {
+        match log.read_from(window.high).await {
+            Ok(tail) if tail.is_empty() => {
+                refuse_ack_ahead(log, store, from, window.high).await;
+                return;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                tracing::debug!(%from, window_high = window.high, "ack_unread");
+                return;
+            }
+        }
     }
     // an open episode ends only on a sheet below the stale high: one at or
     // above it may be that same stale window, now overtaken by this log
@@ -1060,11 +1099,14 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
         tracing::debug!(%from, window_high = window.high, ahead_high = held.ahead_high, "ack_ahead_held");
         return;
     }
-    let envs = log.read_from(old.saturating_add(1)).await;
+    let Ok(envs) = log.read_from(old.saturating_add(1)).await else {
+        tracing::debug!(%from, window_high = window.high, "ack_unread");
+        return;
+    };
     // only a sheet written after the one that set the floor can contradict it
     let regressing = ack.at > held.ack_at
         && (window.high < held.ack_high || (held.ack_high == 0 && window.high < old));
-    if regressing && rewind_regressed(log, store, me, from, ack.at, window, old).await {
+    if regressing && rewind_regressed(log, store, me, from, ack.at, window, old).await != Ok(false) {
         return;
     }
     let floor = crate::supervisor::advance_acked_floor(me, &envs, window, old);
@@ -1125,7 +1167,8 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
 /// A sheet written after the one that set the floor no longer holds what
 /// that one acked (the peer's window was reset, or regressed across a hard
 /// stop): the floor falls to what this sheet proves, never below the log,
-/// and the stall rounds re-offer the rest. `false` = no contradiction.
+/// and the stall rounds re-offer the rest. `false` = no contradiction; an
+/// unread log moves nothing.
 async fn rewind_regressed<L: OutboxLog, S: StateStore>(
     log: &L,
     store: &S,
@@ -1134,15 +1177,15 @@ async fn rewind_regressed<L: OutboxLog, S: StateStore>(
     at: u64,
     window: &molt_core::AcceptedWindow,
     old: u64,
-) -> bool {
+) -> Result<bool, crate::LogUnreadable> {
     // below the window the sheet reads every seq as accepted
     let base = window.high.saturating_sub(molt_core::ACCEPT_WINDOW_BITS + 1);
-    let envs = log.read_range(base.saturating_add(1), old).await;
-    let Some(first) = envs.first().map(|e| e.seq) else { return false };
+    let envs = log.read_range(base.saturating_add(1), old).await?;
+    let Some(first) = envs.first().map(|e| e.seq) else { return Ok(false) };
     let start = base.max(first.saturating_sub(1));
     let floor = crate::supervisor::advance_acked_floor(me, &envs, window, start);
     if floor >= old {
-        return false;
+        return Ok(false);
     }
     // positions the peer lacks that compaction already dropped: gone
     let within = (base + 1..first.min(window.high.saturating_add(1))).filter(|s| !window.is_accepted(*s)).count();
@@ -1172,7 +1215,7 @@ async fn rewind_regressed<L: OutboxLog, S: StateStore>(
     } else {
         tracing::debug!(%from, reported = window.high, floor = old, rewound = floor, "ack_regressed");
     }
-    true
+    Ok(true)
 }
 
 /// A sheet acking seqs above our own log: either the peer holds a previous
@@ -1180,14 +1223,19 @@ async fn rewind_regressed<L: OutboxLog, S: StateStore>(
 /// is behind what the peer really has (an older export imported). The
 /// floor falls to 0 once so the stall rounds re-offer everything; after
 /// [`RESEND_GIVEUP_ROUNDS`] such rounds the peer is no longer re-offered
-/// to (`reachable_floor`) until a plausible sheet ends the episode.
+/// to (`reachable_floor`) until a plausible sheet ends the episode. No
+/// verdict while the own high cannot be read.
 async fn refuse_ack_ahead<L: OutboxLog, S: StateStore>(log: &L, store: &S, from: &MemberId, window_high: u64) {
     let held = store.load().await.outbound.get(from).copied().unwrap_or_default();
     if held.ack_ahead {
         tracing::debug!(%from, window_high, "ack_ahead");
         return;
     }
-    let own_high = log.read_from(held.acked_floor.saturating_add(1)).await.last().map_or(held.acked_floor, |e| e.seq);
+    let Ok(tail) = log.read_from(held.acked_floor.saturating_add(1)).await else {
+        tracing::debug!(%from, window_high, "ack_unread");
+        return;
+    };
+    let own_high = tail.last().map_or(held.acked_floor, |e| e.seq);
     store
         .update(|state| {
             let cursor = state.outbound.entry(from.clone()).or_default();
@@ -1484,6 +1532,8 @@ struct HeldFrame {
     reported: bool,
     permanent: bool,
     backoff: Backoff,
+    /// The own log could not be read (and the surface was told).
+    unreadable: bool,
 }
 
 impl HeldFrame {
@@ -1492,6 +1542,7 @@ impl HeldFrame {
             reported: false,
             permanent: false,
             backoff: Backoff::new(),
+            unreadable: false,
         }
     }
 
@@ -1509,6 +1560,24 @@ impl HeldFrame {
     fn failed(&mut self, permanent: bool) {
         self.reported = true;
         self.permanent = permanent;
+    }
+
+    /// The own log read failed: the cursor stays, and the surface hears it
+    /// once per episode.
+    async fn log_unreadable<K: EngineSink>(&mut self, cfg: &GroupNetConfig, sink: &K, stop: &watch::Receiver<bool>) -> PassOutcome {
+        if !std::mem::replace(&mut self.unreadable, true) {
+            tracing::warn!(me = %cfg.member, "outbox=log_unreadable");
+            tell(stop, sink.send_failed(&cfg.member, OWN_LOG_UNREADABLE)).await;
+        }
+        PassOutcome::ReadFailed
+    }
+
+    /// The own log read again: the report is cleared.
+    async fn log_readable<K: EngineSink>(&mut self, cfg: &GroupNetConfig, sink: &K, stop: &watch::Receiver<bool>) {
+        if std::mem::take(&mut self.unreadable) {
+            tracing::info!(me = %cfg.member, "outbox=log_readable");
+            tell(stop, sink.send_ok(&cfg.member)).await;
+        }
     }
 
     /// Is the held-frame timer armed? Only for a reported TRANSIENT hold.
@@ -1736,8 +1805,8 @@ enum PassOutcome {
     Held,
     /// The runtime was told to stop; what went out before is persisted.
     Stopped,
-    /// The log read came back short of the walk's end: retried on the
-    /// held-frame timer, no round spent.
+    /// The log read failed or came back short of the walk's end: retried
+    /// on the held-frame timer, no round spent.
     ReadFailed,
 }
 
@@ -1777,7 +1846,11 @@ where
     let cur = state.group.unwrap_or_default();
     let start = cur.log_seq;
     let offered = cur.offered.max(start);
-    let batch = log.read_from(start + 1).await;
+    let batch = match log.read_from(start + 1).await {
+        Ok(batch) => batch,
+        Err(_) => return held.log_unreadable(cfg, sink, stop).await,
+    };
+    held.log_readable(cfg, sink, stop).await;
     // the flag the file trickle yields to: own envelopes never offered
     // before are going out - a re-offer is background (F2) - lowered at
     // every exit
@@ -1791,7 +1864,7 @@ where
         }
         done
     } else if batch.is_empty() {
-        // a failed read, not an empty tail: nothing walked, nothing moves
+        // the log ends below what was offered: nothing walked, nothing moves
         tracing::warn!(me = %cfg.member, from = start + 1, offered, "outbox=read_empty");
         PassOutcome::ReadFailed
     } else {
@@ -1822,7 +1895,9 @@ where
                 // offered, and what is left goes in log order
                 let from = fresh.through;
                 persist_cursor(store, start, from).await;
-                let rest = log.read_from(from + 1).await;
+                let Ok(rest) = log.read_from(from + 1).await else {
+                    return held.log_unreadable(cfg, sink, stop).await;
+                };
                 let _ = busy.send_replace(first_offers(&rest, from));
                 let mut through = from;
                 let done = publish_batch(channel, mls, cfg, store, sink, held, stop, from, from, u64::MAX, rest, &mut through, None::<&mut Fresh<'_, L>>).await;
@@ -1939,7 +2014,10 @@ impl<L: OutboxLog> Fresh<'_, L> {
             self.wakeup.borrow_and_update();
             self.woken = true;
             let from = self.queue.back().map_or(self.through, |e| e.seq) + 1;
-            self.queue.extend(self.log.read_from(from).await);
+            // unread: the walk's end reads it again
+            if let Ok(more) = self.log.read_from(from).await {
+                self.queue.extend(more);
+            }
         }
         let (mut sent, mut saved) = (0usize, self.through);
         let max = fresh_run_max();
@@ -2193,7 +2271,11 @@ async fn final_pass<L: OutboxLog, S: StateStore>(
     let (mut sent, mut left) = (0u64, 0u64);
     let mut held = None;
     let mut unreserved = false;
-    for env in log.read_from(start + 1).await {
+    let Ok(envs) = log.read_from(start + 1).await else {
+        tracing::warn!(me = %cfg.member, reason = OWN_LOG_UNREADABLE, "outbox=closed");
+        return;
+    };
+    for env in envs {
         if env.by != cfg.member {
             if contiguous {
                 through = env.seq;
@@ -2352,7 +2434,20 @@ where
         // this is the same rule.
         let envs = match floor {
             Some(f) if cursor > f => log.read_from(f + 1).await,
-            _ => Vec::new(),
+            _ => Ok(Vec::new()),
+        };
+        let envs = match envs {
+            Ok(envs) => envs,
+            // unknown, not idle: retried like a failed walk
+            Err(_) => {
+                held.log_unreadable(cfg, sink, &stop).await;
+                tokio::select! {
+                    () = tokio::time::sleep(held.retry_in(cfg.retry_cap)) => {}
+                    _ = stop.changed() => return true,
+                }
+                held.backoff.escalate();
+                continue;
+            }
         };
         let tail = envs.iter().any(|e| crate::supervisor::own_ackable(&cfg.member, e));
         // blame follows each seat's OWN floor: one that stood through the
@@ -5105,7 +5200,7 @@ mod tests {
     struct CountingLog(crate::MemLog, std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
 
     impl OutboxLog for CountingLog {
-        async fn read_from(&self, from_seq: u64) -> Vec<molt_core::EventEnvelope> {
+        async fn read_from(&self, from_seq: u64) -> crate::LogRead {
             self.1.lock().expect("reads").push(from_seq);
             self.0.read_from(from_seq).await
         }
@@ -5131,7 +5226,7 @@ mod tests {
         }
         let reads = log.1.lock().expect("reads").clone();
         assert!(reads.iter().all(|r| *r == 6_000), "a stale sheet read more than the tail: {reads:?}");
-        let envs = log.0.read_from(1).await;
+        let envs = log.0.read_from(1).await.expect("read");
         let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into()]);
         let reach = OutboxReach::default();
         let mut st = <crate::MemStateStore as StateStore>::load(&store).await;
@@ -5340,7 +5435,7 @@ mod tests {
         for seq in 1..=10u64 {
             log.push(walter_event(seq));
         }
-        let envs = log.read_from(1).await;
+        let envs = log.read_from(1).await.expect("read");
         let cfg = GroupNetConfig::fast("walter".into(), vec!["petra".into(), "vera".into()]);
         let mut st = TransportState::default();
         let t0 = 1_700_000_000;
@@ -7432,20 +7527,38 @@ mod tests {
         assert!(wake.has_changed().expect("open"), "the queued fresh envelopes lost their wakeup");
     }
 
-    /// A log that answers one read with nothing, as a storage read error
-    /// does (`read_log_range`), then reads normally.
+    /// A log whose reads fail: the next one only (`fail_next`), or every
+    /// read reaching a damaged tail from `bad` on (0 = none), as a frame
+    /// that no longer authenticates fails every read past it.
     #[derive(Clone, Default)]
     struct FlakyLog {
         log: crate::MemLog,
         fail_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        bad: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl FlakyLog {
+        fn damaged(log: crate::MemLog, bad: u64) -> FlakyLog {
+            FlakyLog { log, bad: std::sync::Arc::new(bad.into()), ..Default::default() }
+        }
     }
 
     impl OutboxLog for FlakyLog {
-        async fn read_from(&self, from_seq: u64) -> Vec<molt_core::EventEnvelope> {
+        async fn read_from(&self, from_seq: u64) -> crate::LogRead {
+            self.read_range(from_seq, u64::MAX).await
+        }
+
+        async fn read_range(&self, from_seq: u64, to_seq: u64) -> crate::LogRead {
             if self.fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                return Vec::new();
+                return Err(crate::LogUnreadable);
             }
-            self.log.read_from(from_seq).await
+            let all = self.log.read_from(0).await?;
+            let bad = self.bad.load(std::sync::atomic::Ordering::SeqCst);
+            let end = all.last().map_or(0, |e| e.seq);
+            if bad != 0 && to_seq >= bad && from_seq <= end {
+                return Err(crate::LogUnreadable);
+            }
+            Ok(all.into_iter().filter(|e| (from_seq..=to_seq).contains(&e.seq)).collect())
         }
     }
 
@@ -7775,5 +7888,133 @@ mod tests {
         let cur = store.load().await.group.unwrap_or_default();
         assert_eq!((cur.log_seq, cur.resend_rounds), (5, 0));
         handle.shutdown().await;
+    }
+
+    /// (l) A want whose read fails is unknown: neither resent nor `gone`,
+    /// also beside a read that worked. A seq that is not an own envelope
+    /// is still `gone`.
+    #[tokio::test]
+    async fn an_unreadable_want_is_never_answered_gone() {
+        let me = "walter".to_string();
+        let mem = own_log("walter", 6);
+        mem.push(molt_core::EventEnvelope { by: "zoe".into(), ..walter_event(7) });
+        let seqs = |found: Vec<molt_core::EventEnvelope>| found.iter().map(|e| e.seq).collect::<Vec<_>>();
+        let damaged = FlakyLog::damaged(mem.clone(), 4);
+        let (found, gone) = turn_lookup(&damaged, &me, &[2, 5], vec![(2, 5)]).await;
+        assert!(found.is_empty() && gone.is_empty(), "{:?} {gone:?}", seqs(found));
+        let (found, gone) = turn_lookup(&damaged, &me, &[2, 5], vec![(2, 2), (5, 5)]).await;
+        assert_eq!((seqs(found), gone), (vec![2], vec![]), "the unreadable read turned gone");
+        let readable = FlakyLog { log: mem, ..Default::default() };
+        let (found, gone) = turn_lookup(&readable, &me, &[3, 7, 9], vec![(3, 9)]).await;
+        assert_eq!((seqs(found), gone), (vec![3], vec![7, 9]));
+    }
+
+    /// (l) A range want over an unreadable span gets no listing: "no own
+    /// seqs" is final for the asker.
+    #[tokio::test]
+    async fn an_unreadable_range_is_not_listed() {
+        let me = "walter".to_string();
+        assert_eq!(gap_listing(&FlakyLog::damaged(own_log("walter", 6), 4), &me, 0, 6).await, None);
+        let listing = gap_listing(&FlakyLog { log: own_log("walter", 6), ..Default::default() }, &me, 0, 6).await;
+        assert_eq!(listing.map(|l| l.own), Some(vec![1, 2, 3, 4, 5, 6]));
+    }
+
+    /// (l) While the own log cannot be read a peer's sheet is not refused
+    /// as ahead and moves no floor; once readable, one really ahead is.
+    #[tokio::test]
+    async fn an_unreadable_log_refuses_no_sheet_as_ahead() {
+        let log = FlakyLog::damaged(own_log("walter", 10), 6);
+        let store = crate::MemStateStore::default();
+        store
+            .update(|s| {
+                s.outbound.insert(
+                    "petra".into(),
+                    OutboundCursor { acked_floor: 4, ack_seen: true, ack_high: 4, ack_at: 1, ..Default::default() },
+                );
+                true
+            })
+            .await;
+        let (me, from) = ("walter".to_string(), "petra".to_string());
+        apply_group_ack(&log, &store, &me, &from, &sheet_at(2, 1..=10)).await;
+        apply_group_ack(&log, &store, &me, &from, &sheet_at(3, 1..=12)).await;
+        apply_group_ack(&log, &store, &me, &from, &sheet_at(4, 1..=2)).await;
+        let cur = petra_cursor(&store).await;
+        assert_eq!((cur.ack_ahead, cur.acked_floor), (false, 4), "{cur:?}");
+        log.bad.store(0, std::sync::atomic::Ordering::SeqCst);
+        apply_group_ack(&log, &store, &me, &from, &sheet_at(5, 1..=12)).await;
+        let cur = petra_cursor(&store).await;
+        assert_eq!((cur.ack_ahead, cur.acked_floor), (true, 0), "{cur:?}");
+    }
+
+    /// What the outbox told the engine: `(member, reason)`, `ok` for a
+    /// `send_ok`.
+    #[derive(Clone, Default)]
+    struct Told(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+
+    impl EngineSink for Told {
+        async fn deliver(&self, _f: &MemberId, _e: molt_core::EventEnvelope) -> Result<(), crate::NetError> {
+            Ok(())
+        }
+        async fn peer_seen(&self, _m: &MemberId) {}
+        async fn send_failed(&self, m: &MemberId, r: &str) {
+            self.0.lock().expect("told").push((m.clone(), r.to_string()));
+        }
+        async fn send_ok(&self, m: &MemberId) {
+            self.0.lock().expect("told").push((m.clone(), "ok".to_string()));
+        }
+    }
+
+    /// (l) An unreadable own log is loud, not idle: the outbox names it,
+    /// keeps its cursor, retries on its own, and clears the report once
+    /// the log reads again - from a walked cursor and a rewound one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_own_log_is_loud_and_holds_the_cursor() {
+        let (_relay, url) = roomy_relay().await;
+        for (who, offered) in [("uwe", 0u64), ("ulla", 5)] {
+            let mut m = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), who).expect("mls");
+            m.create_group().expect("group");
+            let log = FlakyLog::damaged(own_log(who, 5), 1);
+            let store = crate::MemStateStore::default();
+            store
+                .update(|st| {
+                    st.group = Some(molt_core::GroupCursor { log_seq: 0, offered, ..Default::default() });
+                    st.outbound.insert("petra".into(), OutboundCursor { ack_seen: true, ..Default::default() });
+                    true
+                })
+                .await;
+            let (_wake, wake_rx) = watch::channel(0u64);
+            let (health, _h) = watch::channel(GroupHealth::default());
+            let cfg = GroupNetConfig::fast(who.into(), vec!["petra".into()]);
+            let retry = cfg.retry_cap;
+            let told = Told::default();
+            let handle = spawn_group(
+                crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]),
+                MlsChannel::new(m),
+                cfg,
+                log.clone(),
+                store.clone(),
+                told.clone(),
+                wake_rx,
+                health,
+            );
+            let unreadable = (who.to_string(), OWN_LOG_UNREADABLE.to_string());
+            let deadline = tokio::time::Instant::now() + retry * 50;
+            while !told.0.lock().expect("told").contains(&unreadable) {
+                assert!(tokio::time::Instant::now() < deadline, "{who}: silent on an unreadable log");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(__outbox_published(who), 0);
+            assert_eq!(store.load().await.group.unwrap_or_default().log_seq, 0, "{who}: the cursor moved");
+            log.bad.store(0, std::sync::atomic::Ordering::SeqCst);
+            let deadline = tokio::time::Instant::now() + retry * 50;
+            while __outbox_published(who) < 5 {
+                assert!(tokio::time::Instant::now() < deadline, "{who}: no retry once readable");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let told = told.0.lock().expect("told").clone();
+            let at = told.iter().position(|t| *t == unreadable).expect("told");
+            assert!(told[at..].contains(&(who.to_string(), "ok".to_string())), "{who}: never cleared: {told:?}");
+            handle.shutdown().await;
+        }
     }
 }

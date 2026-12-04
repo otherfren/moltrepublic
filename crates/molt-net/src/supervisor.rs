@@ -560,23 +560,23 @@ pub struct WireFrame {
 /// crash.
 pub trait OutboxLog: Send + Sync + Clone + 'static {
     /// Every envelope with `seq >= from_seq`, in seq order.
-    fn read_from(
-        &self,
-        from_seq: u64,
-    ) -> impl std::future::Future<Output = Vec<EventEnvelope>> + Send;
+    fn read_from(&self, from_seq: u64) -> impl std::future::Future<Output = LogRead> + Send;
     /// Every envelope with `from_seq <= seq <= to_seq`, in seq order.
-    fn read_range(
-        &self,
-        from_seq: u64,
-        to_seq: u64,
-    ) -> impl std::future::Future<Output = Vec<EventEnvelope>> + Send {
+    fn read_range(&self, from_seq: u64, to_seq: u64) -> impl std::future::Future<Output = LogRead> + Send {
         async move {
-            let mut envs = self.read_from(from_seq).await;
+            let mut envs = self.read_from(from_seq).await?;
             envs.retain(|e| e.seq <= to_seq);
-            envs
+            Ok(envs)
         }
     }
 }
+
+/// The own log could not be read: what it holds is unknown, not empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogUnreadable;
+
+/// An [`OutboxLog`] read.
+pub type LogRead = Result<Vec<EventEnvelope>, LogUnreadable>;
 
 /// Where delivery cursors persist (`transport.state`, or memory for the
 /// demo).
@@ -1164,7 +1164,10 @@ async fn outbox_task<T, L, S, K>(
                 .ok()
                 .and_then(|s| s.outbound.get(&peer.member).copied())
                 .unwrap_or_default();
-            let batch = log.read_from(cursor.log_seq + 1).await;
+            // unread: the cursor stays, the next wakeup reads again
+            let Ok(batch) = log.read_from(cursor.log_seq + 1).await else {
+                break;
+            };
             let Some(last_seq) = batch.last().map(|e| e.seq) else {
                 break;
             };
@@ -1214,11 +1217,11 @@ async fn outbox_task<T, L, S, K>(
         // acks, so neither the stall clock nor the compaction gate trips
         // (E7 findings 1+2). One log read per (floor, head) span, cached.
         if tail && own_span != Some((floor, head)) {
+            // unread counts as owed: no floor moves on a guess
             let has_own = log
                 .read_from(floor + 1)
                 .await
-                .iter()
-                .any(|e| e.seq <= head && own_ackable(&cfg.member, e));
+                .map_or(true, |envs| envs.iter().any(|e| e.seq <= head && own_ackable(&cfg.member, e)));
             if has_own {
                 own_span = Some((floor, head)); // genuine tail — remember it
             } else {
@@ -1970,7 +1973,10 @@ where
                     // diff the window against OUR OWN log above the floor —
                     // the tail is short in steady state (the floor tracks the
                     // head), and the first-ever ack's full read happens once
-                    let envs = log.read_from(old_floor + 1).await;
+                    let Ok(envs) = log.read_from(old_floor + 1).await else {
+                        ack_all(acks);
+                        continue;
+                    };
                     // an ack above our own log is a previous incarnation's
                     let own_high = envs.last().map_or(old_floor, |e| e.seq.max(old_floor));
                     let floor = if win.high > own_high {
@@ -2166,8 +2172,9 @@ impl MemLog {
 }
 
 impl OutboxLog for MemLog {
-    async fn read_from(&self, from_seq: u64) -> Vec<EventEnvelope> {
-        self.events
+    async fn read_from(&self, from_seq: u64) -> LogRead {
+        Ok(self
+            .events
             .lock()
             .map(|e| {
                 // seqs are appended in order: binary-search the start
@@ -2175,7 +2182,7 @@ impl OutboxLog for MemLog {
                 let start = e.partition_point(|x| x.seq < from_seq);
                 e[start..].to_vec()
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 }
 
