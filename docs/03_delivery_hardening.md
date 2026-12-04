@@ -49,6 +49,12 @@ answers) at `frontier=0` for hours and across a restart; the node read as
   agent skip.
 - Separate defect to pin first: the re-fetch made no progress at all
   (frontier stayed 0; `net/resync_field_tests.rs` expects steps of 1024).
+  The sender's debug log: ONE listing ask per session, answered
+  (`gap_listed after=0 through=1024 own=78`), then no named want acted on
+  for 2 h 45 min, while the sender produced about one frame per second.
+  Suspects: the `!replaying` gate on named asks in `inbound_gap_tick`
+  never opening on a busy stream, or the sender's answer budget dropping
+  wants without a log line. Reproduce with a sender that keeps publishing.
 Small, plus the stall analysis.
 
 ## Residuals of the built items
