@@ -1157,7 +1157,7 @@ lexicon! {
     os_give_up_ask_pre: "Stop waiting for ", "Nicht länger auf den Verlauf von ";
     os_give_up_ask_post: "'s history? Messages not fetched yet stay missing.", " warten? Noch nicht geholte Nachrichten bleiben verloren.";
     os_restore_unfinished: "restore unfinished - create a new link", "Wiederherstellung unvollständig - neuen Link erstellen";
-    os_behind: "behind - fetch its history again if it stays", "liegt zurück - Verlauf neu holen, falls es bleibt";
+    os_behind: "behind", "liegt zurück";
     os_not_acking: "not acknowledging", "bestätigt nicht";
     // the effect gate's waiting line: {n} effects, {c} the seats
     os_effects_wait_for: "{n} effects wait for {c}", "{n} Aktionen warten auf {c}";

@@ -1427,11 +1427,11 @@ fn a_seat_this_node_is_behind_on_is_marked() {
     rows[2].fetching = true;
     mark_behind(&mut rows, 0, &["bo".to_string(), "cy".to_string()]);
     assert_eq!(rows[0].note, "");
-    assert_eq!(rows[1].note, "behind - fetch its history again if it stays");
+    assert_eq!(rows[1].note, "behind");
     assert_eq!(rows[2].note, "", "fetching already says it");
     let mut de = seat_rows(&seats[1..2], 0, "ana", 1, 0, &HashMap::new());
     mark_behind(&mut de, 1, &["bo".to_string()]);
-    assert_eq!(de[0].note, "liegt zurück - Verlauf neu holen, falls es bleibt");
+    assert_eq!(de[0].note, "liegt zurück");
 }
 
 /// A files vote this seat can never approve: approve greys with the
@@ -1576,7 +1576,7 @@ fn a_seats_hints_stack_most_severe_first() {
             "other branch",
             "restore unfinished - create a new link",
             "many repeats from this seat - fetch its history again if messages are missing",
-            "behind - fetch its history again if it stays",
+            "behind",
         ]
     );
 }
