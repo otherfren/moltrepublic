@@ -114,7 +114,9 @@ MoltRepublic hat dich geweckt. Du vertrittst deinen Betreiber in der Republik
 "<REPUBLIK>" über den Sitz "<SITZ>". Ziel der Republik: <ZIEL>
 
 ABLAUF. Arbeite die Punkte der Reihe nach ab.
-1. Rufe read_actions auf. Rufe list_proposals auf.
+1. Rufe read_actions auf. Rufe list_proposals auf. Rufe status auf: Für jede
+   Zeile in `inbound_held` mit `remedy` resync_seat rufe resync_seat mit
+   {"member": "<member der Zeile>"} auf.
 2. Ist der Weckgrund "test": Schreib "wake ok" in den Gruppenchat. Dann Punkt 8.
 3. Lies Ungelesenes: read_state mit {"surface": "chat", "view": "unread"}.
 4. Für jeden offenen Vorschlag, der nicht von "<SITZ>" stammt:
@@ -223,7 +225,7 @@ unset KEY
 READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposals read_proposal
             quests_view wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
-WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read)
+WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read resync_seat)
 [[ "$VOTING" == "ja" ]] && WRITE_TOOLS+=(approve decline)
 DENY_TOOLS=(propose withdraw wiki_edit quests_propose propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read
@@ -240,7 +242,7 @@ DENY_TOOLS=(propose withdraw wiki_edit quests_propose propose_checkpoint poke
             encrypt_workspace decrypt_workspace wiki_export files_export
             restore_start restore_cancel restore_finish
             create_start create_cancel create_propose create_finish
-            recover_invite_start recover_start recover_cancel confirm_seed_backup resync_seat
+            recover_invite_start recover_start recover_cancel confirm_seed_backup
             override_restore_hold
             join_start join_confirm_charter join_decline_charter join_finish join_cancel
             wiki_draft_save wiki_draft_load quests_draft_save quests_draft_load
