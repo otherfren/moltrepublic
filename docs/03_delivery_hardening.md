@@ -2,7 +2,7 @@
 
 **Status: OPEN WORK. (d), (f), (h), (i) are built in v0.1.6
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
-`docs_archive/transport/relay_pool.md` §5.3); open: (e), (g) and the
+`docs_archive/transport/relay_pool.md` §5.3); open: (e), (g), (j) and the
 residuals below.**
 
 ## Observation (counts and shapes only)
@@ -28,6 +28,28 @@ seqs behind the turn's remainder, is not reserved, and can meet a spent
 answer window; then the whole entry is dropped and the asker's 10 s
 re-ask brings it. Reserve it on requeue if that delay shows in the
 field. Small.
+
+**(j) `resync_seat` skips by default, and a stuck hold names its way
+out.** Field, 2026-12-04: two resyncs of healthy seats on one node of a
+2-of-3 republic held back ALL traffic of both (votes, blocks, catch-up
+answers) at `frontier=0` for hours and across a restart; the node read as
+"votes are not counted". `give_up` ended it, and nobody found it.
+- Default `give_up: true`: one call resets the window and takes the next
+  frame as the baseline. Nothing is held; what lies below is lost, loudly
+  (`inbound_gap_lost`). Today `give_up` without a running resync is an
+  error, so this is a new meaning of the first call, not a flipped flag.
+- The history re-fetch becomes the opt-in (`give_up: false`), for the
+  `dup_streak` / `window_high_over_cap` cases only.
+- A hold names the remedy where an agent looks: `status.inbound_held[]`
+  gains `remedy`, `inbound_held_stuck` logs `remedy=`, the vote reply and
+  `read_proposal` flag a seat whose frames are held instead of showing
+  `open`, and the tool description leads with the skip.
+- Open: `resync_seat` is on the wake skill's `DENY_TOOLS`
+  (`crates/molt-mcp/src/wake_skill.md`); keep it there or let a woken
+  agent skip.
+- Separate defect to pin first: the re-fetch made no progress at all
+  (frontier stayed 0; `net/resync_field_tests.rs` expects steps of 1024).
+Small, plus the stall analysis.
 
 ## Residuals of the built items
 
