@@ -2,8 +2,9 @@
 
 **Status: PLAN, not started (user decision 2026-11-23: design first,
 later release).** Source: an operators' wish list from a live 2-of-3
-republic (item I2; seats A/B/C, anonymised). Nothing here is built.
-The open questions in §11 must be answered before S2.
+republic (item I2; seats A/B/C, anonymised). Nothing below is built;
+the local, unredacted `support_dump` (former step S0) is, and lives in
+the archive. The open questions in §11 must be answered before S2.
 
 ## 1. Purpose
 
@@ -152,15 +153,12 @@ one (Q5).
 
 | step | content | ships alone | effort (agent-h) |
 |---|---|---|---|
-| S0 | `support_dump { since }`: ONE local archive holding the state reads (`status`, `read_chain`, `read_members`, `branch_status`, the proposal list) AND the daily log files covering `since`..now, raw; written owner-only beside the log dir, the reply names its path. MCP tool + a button in Settings › Error log. No network, no redaction: the operator hands it over by hand, as today | yes: one ask yields state and log together | 3-4 |
 | S1 | structured log events: a shape registry for the six scopes, constant messages + `key=value`; `diag_package { scope, since, until }` builds a LOCAL redacted package + digest, no network; tests 1-2 | yes: an operator can hand-share a safe package | 12-16 |
 | S2 | `DiagRequested` / `DiagDeclined` over the group (unowed), rate and size limits, `diag_request` / `diag_preview` / `diag_respond` tools, release via the file-share path, `status.diag_requests[]`; tests 3-8 | yes, MCP only | 10-12 |
 | S3 | GUI card + preview modal, DE/EN strings | yes | 6-8, plus one full window build |
 
-S0 comes from the field (2026-12-04): hand-made dumps of one incident
-arrived as state files without the log of the incident's day, twice, and
-each cost a second ask. A dump without the log shows what is wrong, never
-why. S0 needs none of the answers in §11.
+S0 (`support_dump`: state and log in one local archive) is built and
+specified in `docs_archive/security/mcp-security.md`, "The support dump".
 
 ## 11. Open questions (user)
 

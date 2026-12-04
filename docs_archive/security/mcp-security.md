@@ -300,6 +300,10 @@ Consequences worth knowing before opening the port:
   relays and paths. It carries what stderr carries, nothing more; a secret
   that must not reach stderr must not be logged in the first place.
 
+* `support_dump` writes state and log into one local archive for a
+  hand-over ("The support dump" below). Seat scope only, for the log it
+  carries. It sends nothing; who gets the file is the operator's decision.
+
 Still open (product): a ritual in flight is abandoned as a side effect of
 `create_start` / `join_start` / `recover_start` / `open_workspace` from
 any surface — a griefing primitive against the human's own in-flight
@@ -319,6 +323,37 @@ ERROR only unless asked for everything; the read runs off the actor
 (`molt-engine/src/log_read.rs`, the parsing in `molt-core/src/log_tail.rs`).
 The writer is non-blocking: a line reaches the file within moments, and the
 shutdown paths flush it; a hard kill or an abort can lose the last ones.
+
+### The support dump
+
+`Command::SupportDump { days }` (`support_dump`, the button in Settings >
+Error log) writes ONE archive for handing to whoever diagnoses a fault:
+state and log together, local, unredacted.
+
+| | |
+|---|---|
+| file | `support-dump-<UTC stamp>.tar.gz` in the log directory, mode `0600`; written under a `.part` name and renamed, so the name never holds a torn file |
+| state | `status.json`, `read_chain.json`, `read_members.json`, `branch_status.json`, `list_proposals.json` (every page folded into one reply), `read_session.json`: each the read's own reply as JSON; a refused read files `{ "error": ... }` |
+| log | `log/moltd.<date>.log`, raw: the daily files of the last `days` days counted from today UTC (default 2, clamped to 1..=7), plus the newest file whatever its date |
+| `INFO.json` | `version`, `member`, `created` (UTC), `logs`, `files` |
+| reply | `path`, `bytes`, `logs`; empty `logs` = the archive holds the state only |
+
+- With `log_file` off the archive goes to the directory the log WOULD use
+  (`molt_config::log_dir` of the config path, created `0700`) and holds no
+  log; a node with neither refuses.
+- Never in it: the four write-only secrets (they do not serialize) and a
+  running ritual's recovery phrase (`create.seed` / `join.seed` are blanked
+  in the session copy). Everything else a seat can read is: member names,
+  relays, paths, proposal summaries.
+- The reads are taken on the actor through the ordinary dispatch; the
+  archive is written off it (`molt-engine/src/support_dump.rs`) and answers
+  through the deferred reply, like `read_log`. A log entry is cut at the
+  size its header names, because the live file grows under the read.
+- `tar` (no `xattr`) + `flate2` on `miniz_oxide`: pure Rust, `flate2`
+  already in the graph via `image`/`png`.
+
+The redacted, requested package is separate and still a plan
+(`docs/08_diagnostics_request.md`).
 
 ## Co-equality audit: what the GUI can do vs. what a bot can do
 
