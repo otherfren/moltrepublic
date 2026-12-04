@@ -2,7 +2,7 @@
 
 **Status: OPEN WORK. (d), (f), (h), (i) are built in v0.1.6
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
-`docs_archive/transport/relay_pool.md` §5.3); open: (e), (g), (j) and the
+`docs_archive/transport/relay_pool.md` §5.3); open: (e), (g), (j), (k) and the
 residuals below.**
 
 ## Observation (counts and shapes only)
@@ -56,6 +56,28 @@ answers) at `frontier=0` for hours and across a restart; the node read as
   never opening on a busy stream, or the sender's answer budget dropping
   wants without a log line. Reproduce with a sender that keeps publishing.
 Small, plus the stall analysis.
+
+**(k) An unreadable own log reads as empty.** Field, 2026-12-03: a close
+that ran the first segment-key migration (F6) was killed mid-rewrite; the
+next run appended under the new key into the not yet rewritten active
+segment, and the next compaction's migration dropped those frames
+(fixed: the rewrite keeps frames already under the key). Every later frame
+then sat one position off: about 6,600 read failures in 2 h 23 min, the
+next open refused the log. What the runtime did meanwhile, because
+`StorageHandle::read_log_range` answers an error with an empty read:
+- the outbox and the stall rounds saw nothing owed (`sent=0` at close,
+  no loud stall);
+- named gap wants were answered `gone` for frames that exist, and range
+  listings said "no own seqs" - both final for the asker;
+- every peer's ack sheet read as `ack_ahead`, zeroing its acked floor.
+Options: (1) the read reply carries the error, and each caller treats it
+as "unknown" (no `gone`, no `ack_ahead`, the cursor stays); (2) the
+storage writer raises its failure flag on a log read error, so the node
+goes loud and stops answering. Recommendation: (1), plus (2)'s flag for
+the status line. A log damaged by the pre-fix migration needs a repair
+decision of its own (truncate the active segment at the first frame that
+fails, losing what peers already hold, or re-align by the envelope's own
+seq); none exists today. Small for (1), the repair to be decided.
 
 ## Residuals of the built items
 
