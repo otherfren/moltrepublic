@@ -7771,6 +7771,15 @@ mod tests {
         OutboxReach { fresh_safe: names.iter().map(|n| (*n).to_string()).collect(), ..OutboxReach::default() }
     }
 
+    /// The tail frames that arrived before `fresh` and went out after the
+    /// sender had published `sent`: counted on the sender's side, so a
+    /// receiver lagging under load inflates nothing. One round walks the
+    /// tail in log order: its `k`-th publish is seq `k`.
+    fn reoffers_before(arrivals: &[u64], fresh: u64, sent: u64) -> usize {
+        let at = arrivals.iter().position(|s| *s == fresh).expect("arrived");
+        arrivals[..at].iter().filter(|s| **s > sent && **s < fresh).count()
+    }
+
     /// (d) A seat whose build keeps a hole from reading as accepted
     /// (v0.1.6) does not bound fresh frames, however far behind it is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -7780,12 +7789,12 @@ mod tests {
         let pair = TailPair::new("sina", N, (N, N)).await;
         assert!(pair.sender.set_reach(safe(&["petra"])));
         pair.arrivals.until("the round never started", 30, |s| s.len() >= 10).await;
-        let before = pair.arrivals.seqs().len();
+        let sent = __outbox_published("sina");
         let fresh = pair.record();
         pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
-        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
         __set_outbox_delay("sina", 0);
-        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        let waited = reoffers_before(&pair.arrivals.seqs(), fresh, sent);
+        assert!(waited <= 3, "the fresh frame waited for {waited} re-offers");
         pair.shutdown().await;
     }
 
@@ -7799,12 +7808,12 @@ mod tests {
         let fresh = pair.record();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!pair.arrivals.seqs().contains(&fresh), "an unknown build bounds fresh frames");
-        let before = pair.arrivals.seqs().len();
+        let sent = __outbox_published("lea");
         assert!(pair.sender.set_reach(safe(&["petra"])));
         pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
-        let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
         __set_outbox_delay("lea", 0);
-        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        let waited = reoffers_before(&pair.arrivals.seqs(), fresh, sent);
+        assert!(waited <= 3, "the fresh frame waited for {waited} re-offers");
         pair.shutdown().await;
     }
 
