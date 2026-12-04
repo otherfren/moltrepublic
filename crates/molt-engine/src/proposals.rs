@@ -2016,6 +2016,7 @@ impl State {
                         VoteState::Open
                     },
                     member,
+                    held: false,
                 }
             })
             .collect();
@@ -2094,6 +2095,13 @@ impl State {
                 if v.member == p.declined_by {
                     v.vote = VoteState::Declined;
                 }
+            }
+        }
+        // an open vote may sit in this node's inbound hold (field 2026-12-04)
+        if p.state == ProposalState::Proposed {
+            let held = self.inbound_held_seats();
+            for v in &mut votes {
+                v.held = v.vote == VoteState::Open && held.contains(&v.member);
             }
         }
         ProposalView {

@@ -3896,3 +3896,38 @@ fn duplicate_governance_frames_log_at_debug_only() {
     let (_, p2) = crate::wake::tests::capture(|| wire(&mut walter, "petra", 9, withdraw(11)));
     assert!(!p2.contains("withdraw_received"), "a repeated park goes quiet: {p2}");
 }
+
+/// Field 2026-12-04: an open vote of a seat whose frames this node holds
+/// says so - its co-signature may wait in the hold.
+#[test]
+fn an_open_vote_of_a_held_seat_says_held() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut walter = chain_peer_3("walter", &b);
+    wire(
+        &mut walter,
+        "petra",
+        1,
+        WorkspaceEvent::Proposed { id: ProposalId(1), surface: Surface::Memory, payload: json!({ "op": "add_note", "id": 1 }) },
+    );
+    let held = |w: &crate::State, m: &str| {
+        let p = w.proposals.get(&1).cloned().expect("card");
+        w.view(1, &p).votes.into_iter().find(|v| v.member == m).map(|v| (v.vote, v.held)).expect("row")
+    };
+    let open = molt_core::VoteState::Open;
+    assert_eq!(held(&walter, "petra"), (open, false));
+    let chat = |seq: u64, prev: u64| molt_core::EventEnvelope {
+        prev_seq: prev,
+        seq,
+        ts: 1_751_000_000 + seq,
+        by: "petra".to_string(),
+        body: WorkspaceEvent::Chat(molt_core::ChatMessage::text(molt_core::MessageId([u8::try_from(seq).expect("small"); 16]), "petra", "x", 1_751_000_000)),
+    };
+    walter.cmd_net_delivered("petra".to_string(), chat(3, 2), None).expect("held");
+    assert_eq!(held(&walter, "petra"), (open, true), "a frame of petra's waits");
+    walter.cmd_resync_seat("dora".to_string(), false).expect("re-fetch");
+    assert_eq!(held(&walter, "dora"), (open, true), "dora's history is owed");
+    walter.cmd_net_delivered("petra".to_string(), chat(2, 1), None).expect("fills");
+    assert_eq!(held(&walter, "petra"), (open, false), "nothing of petra's waits");
+}

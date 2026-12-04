@@ -6376,9 +6376,10 @@ pub enum Command {
     ResyncSeat {
         /// The seat whose inbound state is reset (a roster member, not self).
         member: MemberId,
-        /// While a resync of it waits for history the seat does not send:
-        /// stop waiting and take what is held as the new start, loudly.
-        #[serde(default)]
+        /// `true` (the default): skip - the next frame is the baseline, what
+        /// lies below is lost, loudly; a running re-fetch ends. `false`: the
+        /// history re-fetch.
+        #[serde(default = "default_true")]
         give_up: bool,
     },
     /// A surviving coordinator **mints a recovery link** for a member who lost
@@ -8138,6 +8139,10 @@ pub struct MemberVote {
     pub member: MemberId,
     /// The member's stance.
     pub vote: VoteState,
+    /// `open`, while this node holds that member's inbound frames: its
+    /// vote may be among them (`StatusView.inbound_held`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// A member's stance on a pending proposal.
@@ -9676,6 +9681,9 @@ pub struct InboundHeld {
     /// start, however long that takes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_start: bool,
+    /// The tool that ends the hold ("" = none needed).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remedy: String,
 }
 
 /// This node's chain sync state ([`StatusView::chain_sync`]).
@@ -10395,6 +10403,35 @@ mod tests {
         fresh.stances.insert("dora".to_string(), (5, 10));
         let back: ProposalRecord = serde_json::from_value(serde_json::to_value(&fresh).expect("json")).expect("round trip");
         assert_eq!(back.stances, fresh.stances);
+    }
+
+    /// `resync_seat` skips by default; the re-fetch is the explicit opt-in.
+    #[test]
+    fn a_resync_without_give_up_skips() {
+        let cmd: Command = serde_json::from_value(serde_json::json!({ "cmd": "resync_seat", "member": "bob" })).expect("decode");
+        assert!(matches!(cmd, Command::ResyncSeat { give_up: true, .. }), "{cmd:?}");
+        let cmd: Command =
+            serde_json::from_value(serde_json::json!({ "cmd": "resync_seat", "member": "bob", "give_up": false })).expect("decode");
+        assert!(matches!(cmd, Command::ResyncSeat { give_up: false, .. }), "{cmd:?}");
+    }
+
+    /// `remedy` and `held` are additive: absent while empty, and an older
+    /// reply without them decodes.
+    #[test]
+    fn a_held_rows_remedy_and_a_held_vote_are_additive() {
+        let row = InboundHeld { member: "bob".into(), remedy: "resync_seat".into(), ..Default::default() };
+        let v = serde_json::to_value(&row).expect("json");
+        assert_eq!(v["remedy"], "resync_seat");
+        let quiet = serde_json::to_value(InboundHeld::default()).expect("json");
+        assert!(quiet.get("remedy").is_none(), "absent while empty");
+        let old: InboundHeld = serde_json::from_value(serde_json::json!({ "member": "bob" })).expect("older row");
+        assert!(old.remedy.is_empty());
+        let vote = MemberVote { member: "bob".into(), vote: VoteState::Open, held: true };
+        assert_eq!(serde_json::to_value(&vote).expect("json")["held"], true);
+        let open = serde_json::to_value(MemberVote { held: false, ..vote }).expect("json");
+        assert!(open.get("held").is_none(), "absent while false");
+        let old: MemberVote = serde_json::from_value(serde_json::json!({ "member": "bob", "vote": "open" })).expect("older vote");
+        assert!(!old.held);
     }
 
     #[test]

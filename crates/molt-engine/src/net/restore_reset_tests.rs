@@ -235,15 +235,19 @@ fn a_reset_window_waits_for_history_until_the_operator_gives_up() {
     let far =
         molt_core::EventEnvelope { prev_seq: 2_990, seq: 3_000, ts: T, by: "dora".to_string(), body: chat(1, "far") };
     walter.cmd_net_delivered("dora".to_string(), far, None).expect("ack");
-    for day in 1..=3 {
+    for day in 1..=2 {
         walter.presence.clock_override = Some(T + day * DAY);
         walter.inbound_gap_tick(T + day * DAY);
     }
+    walter.presence.clock_override = Some(T + 3 * DAY);
+    let stuck = logged_during(|| walter.inbound_gap_tick(T + 3 * DAY));
+    assert!(stuck.contains("inbound_held_stuck") && stuck.contains("remedy=\"resync_seat\""), "{stuck}");
     assert_eq!(bodies(&walter, "far"), 0, "still waiting, nothing dropped");
     let row = walter.inbound_held_view().into_iter().find(|r| r.member == "dora").expect("a row");
     assert!(row.from_start, "the hold says it waits for the history");
+    assert_eq!(row.remedy, "resync_seat", "the row names its way out");
     let again = walter.cmd_resync_seat("dora".to_string(), false).expect_err("running");
-    assert!(again.to_string().contains("give_up"), "{again}");
+    assert!(again.to_string().contains("resync_seat ends the wait"), "{again}");
     let logs = logged_during(|| {
         walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
     });
@@ -261,7 +265,6 @@ fn an_operator_resync_keeps_the_incarnation_gates() {
     walter.chain.peer_claim_seq.insert("dora".to_string(), 30);
     assert!(walter.cmd_resync_seat("walter".to_string(), false).is_err(), "the own seat");
     assert!(walter.cmd_resync_seat("zoe".to_string(), false).is_err(), "a non-seat");
-    assert!(walter.cmd_resync_seat("dora".to_string(), true).is_err(), "nothing to give up");
     walter.cmd_resync_seat("dora".to_string(), false).expect("resync");
     assert_eq!((window(&walter).proof, window(&walter).high), (RestoreProof::Operator, 0));
     assert_eq!(walter.chain.request_seq.get("dora"), Some(&30), "the request gate survived");
@@ -364,7 +367,30 @@ fn give_up_with_nothing_held_ends_the_wait() {
         molt_core::EventEnvelope { prev_seq: 2_990, seq: 3_000, ts: T, by: "dora".to_string(), body: chat(1, "far") };
     walter.cmd_net_delivered("dora".to_string(), far, None).expect("ack");
     assert_eq!(bodies(&walter, "far"), 1, "the next frame is the baseline");
-    assert!(walter.cmd_resync_seat("dora".to_string(), true).is_err(), "nothing waits any more");
+}
+
+/// The default call on a seat with no re-fetch running skips: what is held
+/// applies, nothing stays held, the window starts over and the next frame
+/// is the baseline; the loss is logged.
+#[test]
+fn a_skip_applies_what_is_held_and_takes_the_next_frame_as_the_baseline() {
+    let (mut walter, _) = bystander();
+    walter.presence.clock_override = Some(T);
+    let held = molt_core::EventEnvelope { prev_seq: 44, seq: 45, ts: T, by: "dora".to_string(), body: chat(1, "held") };
+    walter.cmd_net_delivered("dora".to_string(), held, None).expect("ack");
+    assert_eq!(bodies(&walter, "held"), 0, "held behind 41..=44");
+    assert!(walter.inbound_held_view().iter().any(|r| r.member == "dora" && r.held == 1 && r.remedy.is_empty()));
+    let logs = logged_during(|| {
+        walter.cmd_resync_seat("dora".to_string(), true).expect("skip");
+    });
+    assert!(logs.contains("inbound_gap_lost") && logs.contains("via=\"operator\""), "{logs}");
+    assert_eq!(bodies(&walter, "held"), 1, "what was held applied");
+    assert!(walter.inbound_held_view().iter().all(|r| r.member != "dora"), "nothing held");
+    assert_eq!((window(&walter).proof, window(&walter).high), (RestoreProof::Current, 0));
+    let far = molt_core::EventEnvelope { prev_seq: 2_990, seq: 3_000, ts: T, by: "dora".to_string(), body: chat(2, "far") };
+    walter.cmd_net_delivered("dora".to_string(), far, None).expect("ack");
+    assert_eq!(bodies(&walter, "far"), 1, "the next frame is the baseline");
+    walter.cmd_resync_seat("dora".to_string(), true).expect("a second skip is no error");
 }
 
 fn mls_key(seed: u8) -> molt_storage::SigningKey {
@@ -551,7 +577,7 @@ fn give_up_ends_a_wait_held_only_by_a_missing_seq() {
     walter.note_missing_for_test("dora", 7);
     assert!(walter.cmd_resync_seat("dora".to_string(), false).is_err(), "running");
     walter.cmd_resync_seat("dora".to_string(), true).expect("give up");
-    assert!(walter.cmd_resync_seat("dora".to_string(), true).is_err(), "the wait ended");
+    assert!(walter.inbound_held_view().iter().all(|r| r.member != "dora"), "the wait ended");
     assert!(walter.inbound_held_view().iter().all(|r| r.member != "dora"));
 }
 
