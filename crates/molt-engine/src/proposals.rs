@@ -5121,6 +5121,7 @@ impl State {
             evicted: self.delivery.evicted,
             restored_elsewhere: self.seat_restored_elsewhere(),
             mls_behind: self.delivery.mls_behind,
+            own_log_unreadable: self.own_log_unreadable(),
             open_proposals,
             open_proposals_max,
             behind: self.delivery.behind.clone(),

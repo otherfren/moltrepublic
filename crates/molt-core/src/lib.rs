@@ -9460,6 +9460,10 @@ pub struct StatusView {
     /// live group frames stay unreadable past one resend round.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mls_behind: bool,
+    /// This node cannot read its own log: what it owes and holds is
+    /// unknown until reads succeed again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_log_unreadable: bool,
     /// The group's MLS epoch (0 = no group on this node).
     #[serde(default)]
     pub mls_epoch: u64,

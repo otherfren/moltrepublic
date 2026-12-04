@@ -1021,7 +1021,7 @@ card when it lands) - unchanged.
 **The sender side.**
 - **Ack-ahead guard** (`apply_group_ack`). A sheet whose `high` for us lies
   beyond our log (the tail read from that seq is empty - only the tail is
-  read) proves nothing: once per episode the peer's floor falls to 0 with
+  read; a failed read decides nothing, §22) proves nothing: once per episode the peer's floor falls to 0 with
   `ack_seen`, `ack_ahead from= window_high= own_high=` WARN, and the stall
   rounds re-offer the log. After 8 such rounds (`RESEND_GIVEUP_ROUNDS`,
   the `send_failed` count) the peer is no longer re-offered to; its tail
@@ -1597,9 +1597,9 @@ again, so what it queued is not left to the stall clock. The close (§12)
 stops first offers at a refused reservation as it does at a held frame:
 a later first offer must not raise `offered` over it, now that `offered`
 bounds the gap answers. The jump needs the tail read to its end: a read
-that comes back empty (a storage read error reads as an empty list) or
-stops below `offered` moves nothing (`outbox=read_empty`) and is retried
-on the held-frame timer without a round. A round does
+that fails (§22) or stops below `offered` moves nothing
+(`outbox=read_empty`) and is retried on the held-frame timer without a
+round. A round does
 not re-offer what it first offered itself: the outbox keeps the `offered`
 mark the round began at (in memory, reset by a granted round and by a
 walked pass), and a pass after a held one skips the tail above it. A
@@ -1866,3 +1866,33 @@ an_older_sheet_reads_chain_seq_zero}`,
 `net::resync_field_tests::{a_backlog_below_the_advertised_chain_seq_is_served_but_states_no_head,
 an_in_order_backlog_with_nothing_newer_still_counts}`,
 `net::restore_reset_tests::a_moved_chain_seq_sends_a_sheet`.
+
+## 22. An unreadable own log is unknown, not empty (v0.1.8)
+
+Field, 2026-12-03: a log whose tail no longer authenticated (a migration
+killed mid-rewrite, since fixed) answered every read with an empty list.
+The outbox saw nothing owed, named wants were answered `gone`, range
+wants listed no own seqs, and every valid sheet read as `ack_ahead`,
+zeroing its floor. Now `StorageHandle::read_log_range` returns
+`Err`, `OutboxLog` reads are `LogRead = Result<_, LogUnreadable>`, and
+every caller treats a failed read as unknown:
+
+| path | on a failed read |
+|---|---|
+| outbox pass, rest of a rewound walk, stall tail read | cursor stays, retried on the held-frame timer, no round; `send_failed(own, "own log unreadable")` once per episode (`outbox=log_unreadable`), `send_ok` on the next good read (`outbox=log_readable`) |
+| fresh run | nothing queued; the walk's end reads it again |
+| close (§12) | nothing published, `outbox=closed reason="own log unreadable"` |
+| named want | a seq no successful read covered is neither resent nor `gone` (the asker re-asks); a genuinely absent seq is still `gone` |
+| range want | no listing |
+| ack sheet | no `ack_ahead` verdict, no floor move or reset (`ack_unread`, DEBUG) |
+
+The storage writer raises `log_unreadable()` for its read-failure
+episode (first failure until 60 s without one). `StatusView.own_log_unreadable`
+mirrors it; the channel verdict degrades with `own log unreadable`, which
+never counts toward the locked-out verdict. Repairing a log already
+damaged is open (`docs/03_delivery_hardening.md` (l)). Pins:
+`molt-storage` `a_failed_log_read_is_an_error_and_raises_the_flag`,
+`group_runtime::tests::{an_unreadable_want_is_never_answered_gone,
+an_unreadable_range_is_not_listed, an_unreadable_log_refuses_no_sheet_as_ahead,
+an_unreadable_own_log_is_loud_and_holds_the_cursor}`,
+`net::presence_tests::an_unreadable_own_log_is_a_status_fact_and_degrades_health`.
