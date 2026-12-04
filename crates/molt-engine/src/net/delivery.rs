@@ -83,7 +83,7 @@ pub(crate) const HOLD_WARN_EVERY_SECS: u64 = 600;
 
 /// A reset window whose frontier stood still this long names its remedy:
 /// a re-fetch that still walks must not be skipped.
-pub(crate) const REMEDY_AFTER_SECS: u64 = 600;
+pub(crate) const REMEDY_AFTER_SECS: u64 = 1_800;
 
 /// One seat's run of frames a legacy window drops as already seen, while
 /// nothing of that seat was accepted this session.
@@ -195,10 +195,12 @@ impl SenderHold {
         hold
     }
 
-    /// What ends this hold, once its re-fetch stopped moving.
+    /// What ends this hold, once its re-fetch holds frames and stopped
+    /// moving.
     fn remedy(&self, now: u64) -> &'static str {
-        let stalled = self.stalled_since.is_some_and(|t| now.saturating_sub(t) >= REMEDY_AFTER_SECS);
-        if self.from_start && stalled {
+        let stalled = self.stalled_at == self.frontier
+            && self.stalled_since.is_some_and(|t| now.saturating_sub(t) >= REMEDY_AFTER_SECS);
+        if self.from_start && !self.held.is_empty() && stalled {
             "resync_seat"
         } else {
             ""
@@ -714,7 +716,7 @@ impl State {
 
     /// A reset window still filling: nothing accepted yet, or a gap still
     /// asked for.
-    fn resync_running(&self, member: &str) -> bool {
+    pub(crate) fn resync_running(&self, member: &str) -> bool {
         let Some(w) = self.delivery.accepted.get(member) else { return false };
         w.proof.is_reset()
             && (w.high == 0
@@ -1177,8 +1179,29 @@ impl State {
             }
             let window = self.delivery.accepted.get(&m).cloned().unwrap_or_default();
             let capable = self.reported_build(&m);
+            let seen = self.seen_high(&m);
             let Some(hold) = self.delivery.inbound.get_mut(&m) else { continue };
-            if hold.stalled_since.is_none() || hold.stalled_at != hold.frontier {
+            // a re-fetch that reached the sender's position is over: the
+            // window is an ordinary one again, and a later gap is no resync
+            let through = hold.from_start
+                && hold.frontier > 0
+                && hold.frontier >= seen
+                && hold.held.is_empty()
+                && hold.missing.is_empty()
+                && hold.released.is_empty()
+                && hold.ahead.is_empty()
+                && hold.listing.is_none();
+            if through {
+                hold.from_start = false;
+                if let Some(w) = self.delivery.accepted.get_mut(&m).filter(|w| w.proof.is_reset()) {
+                    w.proof = molt_core::RestoreProof::Current;
+                    self.delivery.accepted_dirty = true;
+                }
+            }
+            // the stall clock runs only while frames wait behind the frontier
+            if hold.held.is_empty() {
+                hold.stalled_since = None;
+            } else if hold.stalled_since.is_none() || hold.stalled_at != hold.frontier {
                 hold.stalled_at = hold.frontier;
                 hold.stalled_since = Some(now);
             }

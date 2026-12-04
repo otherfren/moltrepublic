@@ -356,8 +356,9 @@ local, unredacted.
   `support_dump { share: true }`, while `share_file` (any path) stays on
   its deny list.
 - Never in it: the four write-only secrets (they do not serialize) and a
-  running ritual's recovery phrase (`create.seed` / `join.seed` are blanked
-  in the session copy). Everything else a seat can read is: member names,
+  running ritual's recovery phrase and invite links (`create.seed`,
+  `join.seed`, `create.seats[].link`, `join.invite` are blanked in the
+  session copy). Everything else a seat can read is: member names,
   relays, paths, proposal summaries.
 - The reads are taken on the actor through the ordinary dispatch; the
   archive is written off it (`molt-engine/src/support_dump.rs`) and answers

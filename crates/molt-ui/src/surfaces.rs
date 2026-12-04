@@ -431,7 +431,7 @@ pub(crate) fn mark_held(rows: &mut [SeatRowData], lang: i32, held: &[molt_core::
     for r in rows {
         let row = held.iter().find(|h| h.member == r.member);
         r.fetching = row.is_some_and(|h| h.from_start);
-        r.held = row.is_some_and(|h| !h.from_start && !h.remedy.is_empty());
+        r.held = row.is_some_and(|h| !h.remedy.is_empty());
         if r.held {
             r.note = if r.note.is_empty() { hint.to_string() } else { format!("{}\n{hint}", r.note) };
         }

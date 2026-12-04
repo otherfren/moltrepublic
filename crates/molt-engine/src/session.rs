@@ -1078,6 +1078,11 @@ impl State {
             Reply::Session(mut view) => {
                 view.create.seed.clear();
                 view.join.seed.clear();
+                // an invite link admits its bearer to another republic
+                view.join.invite.clear();
+                for seat in &mut view.create.seats {
+                    seat.link.clear();
+                }
                 Reply::Session(view)
             }
             other => other,

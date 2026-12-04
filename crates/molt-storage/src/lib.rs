@@ -4516,6 +4516,8 @@ struct ReadFailures {
 }
 
 struct ReadFailEpisode {
+    /// The range the last failed read asked for.
+    range: (u64, u64),
     since: Instant,
     last_line: Instant,
     last_fail: Instant,
@@ -4523,11 +4525,12 @@ struct ReadFailEpisode {
 }
 
 impl ReadFailures {
-    fn failed(&mut self, now: Instant) -> ReadFailLine {
+    fn failed(&mut self, now: Instant, range: (u64, u64)) -> ReadFailLine {
         let Some(ep) = self.open.as_mut() else {
-            self.open = Some(ReadFailEpisode { since: now, last_line: now, last_fail: now, pending: 0 });
+            self.open = Some(ReadFailEpisode { range, since: now, last_line: now, last_fail: now, pending: 0 });
             return ReadFailLine::First;
         };
+        ep.range = range;
         ep.last_fail = now;
         ep.pending = ep.pending.saturating_add(1);
         let window = now.saturating_duration_since(ep.last_line);
@@ -4540,9 +4543,15 @@ impl ReadFailures {
         line
     }
 
-    fn succeeded(&mut self, now: Instant) -> ReadFailLine {
+    /// A read covering the range that last failed ends the episode at
+    /// once: a quiet node may read nothing for hours after its retry. Any
+    /// other success ends it after the quiet time.
+    fn succeeded(&mut self, now: Instant, range: (u64, u64)) -> ReadFailLine {
         match &self.open {
-            Some(ep) if now.saturating_duration_since(ep.last_fail) >= READ_FAIL_QUIET => {
+            Some(ep)
+                if (range.0 <= ep.range.0 && range.1 >= ep.range.1)
+                    || now.saturating_duration_since(ep.last_fail) >= READ_FAIL_QUIET =>
+            {
                 let line = ReadFailLine::Ended {
                     repeated: ep.pending,
                     lasted_s: ep.last_fail.saturating_duration_since(ep.since).as_secs(),
@@ -4684,12 +4693,12 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         match &read {
                             Ok(_) => {
                                 if let ReadFailLine::Ended { repeated, lasted_s } =
-                                    read_failures.succeeded(Instant::now())
+                                    read_failures.succeeded(Instant::now(), (from_seq, to_seq))
                                 {
                                     tracing::info!(repeated, lasted_s, "outbox log read recovered");
                                 }
                             }
-                            Err(e) => match read_failures.failed(Instant::now()) {
+                            Err(e) => match read_failures.failed(Instant::now(), (from_seq, to_seq)) {
                                 ReadFailLine::First => {
                                     tracing::warn!(error = %e, from_seq, "outbox log read failed");
                                 }
@@ -5691,26 +5700,31 @@ mod tests {
         let t0 = Instant::now();
         let s = Duration::from_secs;
         let mut f = ReadFailures::default();
-        assert_eq!(f.succeeded(t0), ReadFailLine::Quiet, "no episode, nothing to say");
-        assert_eq!(f.failed(t0), ReadFailLine::First);
+        let (bad, below) = ((40, 90), (1, 30));
+        assert_eq!(f.succeeded(t0, bad), ReadFailLine::Quiet, "no episode, nothing to say");
+        assert_eq!(f.failed(t0, bad), ReadFailLine::First);
         for i in 1..=100 {
-            assert_eq!(f.failed(t0 + Duration::from_millis(i)), ReadFailLine::Quiet);
+            assert_eq!(f.failed(t0 + Duration::from_millis(i), bad), ReadFailLine::Quiet);
         }
-        assert_eq!(f.succeeded(t0 + s(1)), ReadFailLine::Quiet, "a read below the bad frame ends nothing");
+        assert_eq!(f.succeeded(t0 + s(1), below), ReadFailLine::Quiet, "a read below the bad frame ends nothing");
         assert!(f.open.is_some(), "the unreadable flag stays up");
         assert_eq!(
-            f.failed(t0 + READ_FAIL_REPEAT),
+            f.failed(t0 + READ_FAIL_REPEAT, bad),
             ReadFailLine::Still { repeated: 101, window_s: READ_FAIL_REPEAT.as_secs() }
         );
-        assert_eq!(f.failed(t0 + READ_FAIL_REPEAT + s(5)), ReadFailLine::Quiet);
+        assert_eq!(f.failed(t0 + READ_FAIL_REPEAT + s(5), bad), ReadFailLine::Quiet);
         let end = t0 + READ_FAIL_REPEAT + s(5) + READ_FAIL_QUIET;
         assert_eq!(
-            f.succeeded(end),
+            f.succeeded(end, below),
             ReadFailLine::Ended { repeated: 1, lasted_s: READ_FAIL_REPEAT.as_secs() + 5 }
         );
-        assert_eq!(f.succeeded(end + s(1)), ReadFailLine::Quiet);
+        assert_eq!(f.succeeded(end + s(1), below), ReadFailLine::Quiet);
         assert!(f.open.is_none(), "the unreadable flag clears");
-        assert_eq!(f.failed(end + s(2)), ReadFailLine::First, "a new episode speaks at once");
+        // the retry of the failed range itself ends an episode at once
+        assert_eq!(f.failed(end + s(2), bad), ReadFailLine::First);
+        assert_eq!(f.succeeded(end + s(3), (40, 200)), ReadFailLine::Ended { repeated: 0, lasted_s: 0 });
+        assert!(f.open.is_none(), "a quiet node is not left flagged");
+        assert_eq!(f.failed(end + s(4), bad), ReadFailLine::First, "a new episode speaks at once");
     }
 
     /// A migration killed after its key table landed but before the active

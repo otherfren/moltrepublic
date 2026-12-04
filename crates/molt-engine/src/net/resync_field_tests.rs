@@ -125,6 +125,40 @@ fn a_resync_of_a_seat_with_a_compacted_history_ends_without_give_up() {
     let empty_rounds = (RETAINED_FROM - 1) / molt_core::ACCEPT_WINDOW_BITS;
     assert!(rounds > empty_rounds, "rounds={rounds} empty_rounds={empty_rounds}");
     eprintln!("listing rounds until the fresh frames applied: {rounds}");
+    // through: an ordinary window again. A gap a quarter of an hour later
+    // is no resync - it names no remedy and a default call finds none
+    // "running" (review 2026-12-04: the stale mark let a skip drop a seq
+    // that was seconds away).
+    st.presence.clock_override = Some(T + 700);
+    st.inbound_gap_tick(T + 700);
+    assert_eq!(st.delivery.accepted["bob"].proof, RestoreProof::Current);
+    let late = T + 700 + 2 * super::delivery::REMEDY_AFTER_SECS;
+    st.presence.clock_override = Some(late);
+    st.inbound_gap_tick(late);
+    deliver(&mut st, chat("bob", fresh_top + 2, fresh_top + 1, "overtook"));
+    st.inbound_gap_tick(late + 1);
+    let row = st.inbound_held_view().into_iter().find(|r| r.member == "bob").expect("the gap shows");
+    assert!(!row.from_start && row.remedy.is_empty(), "{row:?}");
+    assert!(!st.resync_running("bob"));
+}
+
+/// A reset window that holds nothing names no remedy however long its
+/// sender stays quiet; one that holds frames behind a frontier that stood
+/// still for [`super::delivery::REMEDY_AFTER_SECS`] does.
+#[test]
+fn only_a_stalled_hold_with_frames_names_the_remedy() {
+    let mut st = resynced_bob();
+    let wait = super::delivery::REMEDY_AFTER_SECS;
+    let remedy = |st: &crate::State| st.inbound_held_view().into_iter().find(|r| r.member == "bob").map(|r| r.remedy);
+    st.presence.clock_override = Some(T + 2 * wait);
+    st.inbound_gap_tick(T + 2 * wait);
+    assert_eq!(remedy(&st), Some(String::new()), "nothing held, nothing to end");
+    deliver(&mut st, chat("bob", HIGH + 1, HIGH, "fresh"));
+    st.inbound_gap_tick(T + 2 * wait + 1);
+    assert_eq!(remedy(&st), Some(String::new()), "the clock starts with the first held frame");
+    st.presence.clock_override = Some(T + 3 * wait + 1);
+    st.inbound_gap_tick(T + 3 * wait + 1);
+    assert_eq!(remedy(&st), Some("resync_seat".to_string()));
 }
 
 /// `give_up` with nothing held and nothing accepted (the field shape): the

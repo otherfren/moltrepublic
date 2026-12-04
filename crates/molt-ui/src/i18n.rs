@@ -1148,8 +1148,8 @@ lexicon! {
     os_resync_ask_pre: "Re-fetch ", "Den gespeicherten Verlauf von ";
     os_resync_ask_post: "'s retained history? Their live messages wait until it is through.", " neu holen? Seine Live-Nachrichten warten, bis er durch ist.";
     os_skip: "Resume at next message", "Bei nächster Nachricht weiter";
-    os_skip_ask_pre: "Resume ", "";
-    os_skip_ask_post: " at its next message? What this node lacks before it is lost.", " ab der nächsten Nachricht wieder hören? Was diesem Knoten davor fehlt, geht verloren.";
+    os_skip_ask_pre: "Resume ", "Soll dieser Knoten ";
+    os_skip_ask_post: " at its next message? What this node lacks before it is lost.", " ab der nächsten Nachricht wieder hören? Was ihm davor fehlt, geht verloren.";
     os_held: "messages held here", "Nachrichten hier zurückgehalten";
     vote_held: "held here", "hier zurückgehalten";
     os_fetching: "fetching history", "Verlauf wird geholt";

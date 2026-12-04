@@ -184,6 +184,8 @@ async fn without_a_log_file_the_state_is_dumped_beside_the_config() {
 async fn no_stored_secret_and_no_recovery_phrase_is_in_any_file() {
     let secrets = ["SEAT-TOKEN-SECRET", "READ-TOKEN-SECRET", "S3-KEY-SECRET", "daemon:LOGIN-SECRET"];
     let phrases = ["founder phrase abandon ability", "joiner phrase absent absorb"];
+    // an invite link admits its bearer to another republic
+    let links = ["molt://invite/SEAT-LINK-SECRET", "molt://invite/JOIN-LINK-SECRET"];
     let dir = tempfile::tempdir().expect("tempdir");
     log(dir.path(), &day(molt_storage::now_secs()), "a line\n");
     let mut session = SessionView { log_dir: dir.path().display().to_string(), ..SessionView::default() };
@@ -193,6 +195,8 @@ async fn no_stored_secret_and_no_recovery_phrase_is_in_any_file() {
     session.settings.wallet_daemon_login = secrets[3].to_string();
     session.create.seed = phrases[0].to_string();
     session.join.seed = phrases[1].to_string();
+    session.create.seats = vec![molt_core::RitualSeatView { link: links[0].to_string(), ..Default::default() }];
+    session.join.invite = links[1].to_string();
     let w = molt_engine::spawn(GroupConfig::demo(), session);
 
     let (path, _, _) = dump(&w, 2).await;
@@ -200,7 +204,7 @@ async fn no_stored_secret_and_no_recovery_phrase_is_in_any_file() {
     assert_eq!(files.len(), STATE.len() + 2);
     for (name, bytes) in &files {
         let text = String::from_utf8_lossy(bytes);
-        for s in secrets.iter().chain(&phrases) {
+        for s in secrets.iter().chain(&phrases).chain(&links) {
             assert!(!text.contains(s), "{s} is in {name}");
         }
     }

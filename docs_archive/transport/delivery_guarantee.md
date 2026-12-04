@@ -724,16 +724,19 @@ unseen owed seq loses it silently.
 - **Visibility.** `inbound_held member= missing_seq= held= frontier=
   since_s=` once per episode (after 2 s); a hold stuck for minutes repeats
   `inbound_held_stuck member= held= frontier= since_s=` (WARN, first at
-  120 s, then at most once per 600 s; a `from_start` hold whose
-  frontier stood still for 600 s adds `remedy=resync_seat`) - one INFO line followed by silence
+  120 s, then at most once per 600 s; a `from_start` hold that
+  holds frames behind a frontier that stood still for 1800 s adds
+  `remedy=resync_seat`) - one INFO line followed by silence
   hid the 2026-11-27 deadlock for four hours; `inbound_held_cleared member=
   since_s= via= unordered= shed= lost=`; `inbound_gap_skipped` per seq
   settled for order (WARN for the 60 s); `inbound_hold_shed` once per
   episode. `StatusView.inbound_held`: per sender `frontier`, `missing_seq`,
   `missing`, `held`, `bytes`, `since`, `remedy` (v0.1.8: `resync_seat`
-  on a `from_start` row whose frontier stood still for 600 s, whose
-  default call ends it; absent otherwise, so a re-fetch that walks is
-  not skipped),
+  on a `from_start` row that holds frames behind a frontier that stood
+  still for 1800 s, whose default call ends it; absent otherwise, so a
+  re-fetch that walks is not skipped; a re-fetch that reached the
+  sender's position turns the window into an ordinary one, `proof`
+  `current`),
   and the vote rows of that seat read `held` beside `open`
   (`persistent_chain.md` §7.1); a row appears too while accepted
   links hang above the frontier. During a long catch-up the frontier
@@ -986,8 +989,8 @@ its next resend round, losing what lies below it; one with no unacked
 tail never does. `resync_seat { member }` ends it in any state: below
 what is held, else at the highest seq accepted, else the next frame is
 the baseline (`inbound_gap_lost via=operator count=`; `count` in log
-positions). Once its frontier stood still for 600 s the row carries
-`remedy: resync_seat`, and so does the stuck warning.
+positions). Once it holds frames behind a frontier that stood still for 1800 s the
+row carries `remedy: resync_seat`, and so does the stuck warning.
 
 **A re-delivered frame acts only if it is the newest known from that
 seat.** The highest seq accepted or held from a sender this session -
@@ -1892,7 +1895,8 @@ every caller treats a failed read as unknown:
 | ack sheet | no `ack_ahead` verdict, no floor move or reset (`ack_unread`, DEBUG) |
 
 The storage writer raises `log_unreadable()` for its read-failure
-episode (first failure until 60 s without one). `StatusView.own_log_unreadable`
+episode (first failure until a read covering the failed range succeeds,
+or 60 s without a failure). `StatusView.own_log_unreadable`
 mirrors it; the channel verdict degrades with `own log unreadable`, which
 never counts toward the locked-out verdict. Repairing a log already
 damaged is open (`docs/03_delivery_hardening.md` (l)). Pins:

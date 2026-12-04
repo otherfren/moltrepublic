@@ -1300,7 +1300,7 @@ fn a_hold_that_names_its_remedy_marks_the_row() {
     mark_held(&mut rows, 0, &held);
     assert_eq!(
         rows.iter().map(|r| (r.held, r.fetching, r.note.as_str())).collect::<Vec<_>>(),
-        [(false, false, ""), (true, false, "messages held here"), (false, true, "")]
+        [(false, false, ""), (true, false, "messages held here"), (true, true, "messages held here")]
     );
     let mut de = seat_rows(&seats, 0, "ana", 1, 0, &HashMap::new());
     mark_held(&mut de, 1, &held);
