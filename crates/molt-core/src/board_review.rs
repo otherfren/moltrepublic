@@ -85,8 +85,8 @@ fn line(head: String, fields: &[String]) -> String {
 }
 
 /// One line per act of a `board_ops` package: the element by short id
-/// and title, and each field it sets with its value now. Empty for any
-/// other payload.
+/// and title, and each field it sets with its value now; first the
+/// proposal it replaces, if it names one. Empty for any other payload.
 #[must_use]
 pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
     if !is_board_ops(payload) {
@@ -94,7 +94,7 @@ pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
     }
     let mut titles = Titles::of(st);
     let acts = payload.get("acts").and_then(Value::as_array).into_iter().flatten();
-    let mut out = Vec::new();
+    let mut out: Vec<String> = replaces_line(payload).into_iter().collect();
     for a in acts {
         let id = a.get("id").and_then(Value::as_str).unwrap_or("");
         let field = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("");
@@ -139,6 +139,15 @@ pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
         out.push(text);
     }
     out
+}
+
+/// `replaces #<id>` of a `board_ops` package that names an earlier version.
+#[must_use]
+pub fn replaces_line(payload: &Value) -> Option<String> {
+    if !is_board_ops(payload) {
+        return None;
+    }
+    payload.get("replaces").and_then(Value::as_str).map(|r| format!("replaces #{r}"))
 }
 
 /// The advisory lines on a pending `board_ops` package against the

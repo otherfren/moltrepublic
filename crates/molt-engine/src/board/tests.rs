@@ -403,3 +403,18 @@ fn an_oversized_preview_is_refused_before_the_fold() {
     assert!(refusals[0].contains("over what this republic's relays carry"), "{refusals:?}");
     assert_eq!(view, read(&mut s), "the board as it stands");
 }
+
+/// S8: a decided version's card still names the version it replaced.
+#[test]
+fn an_applied_version_names_the_one_it_replaced() {
+    let mut b = republic();
+    let g = GENERAL_BOARD_ID;
+    let mut p = pkg(vec![story(1, g, "one")]);
+    p["replaces"] = json!("7");
+    commit(&mut b, 1, p);
+    let mut s = seat("b", &b);
+    s.refresh_board_cache();
+    let snap = s.snapshot(Surface::Quests, None, None);
+    let card = snap.accepted.iter().find(|v| v.id.0 == 1).expect("the applied card");
+    assert_eq!(card.rendered, ["replaces #7"]);
+}

@@ -2140,10 +2140,11 @@ impl State {
             } else {
                 Vec::new()
             },
-            rendered: if p.surface == Surface::Quests && p.state == ProposalState::Proposed {
-                self.board_rendered(&p.payload)
-            } else {
-                Vec::new()
+            rendered: match (p.surface, p.state) {
+                (Surface::Quests, ProposalState::Proposed) => self.board_rendered(&p.payload),
+                // a decided version keeps the line naming the one it replaced
+                (Surface::Quests, _) => molt_core::board_review::replaces_line(&p.payload).into_iter().collect(),
+                _ => Vec::new(),
             },
             moot: (p.state == ProposalState::Proposed)
                 .then(|| self.vote_moot(p.surface, &p.payload))

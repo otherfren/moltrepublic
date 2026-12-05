@@ -82,3 +82,14 @@ fn a_package_that_applies_has_no_advisory() {
     let p = pkg(vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})]);
     assert!(advisories(&state(), &p).is_empty());
 }
+
+/// S8: a version names the proposal it replaces, first, before its acts.
+#[test]
+fn a_version_names_the_proposal_it_replaces() {
+    let st = state();
+    let mut p = pkg(vec![json!({"act": "story_set", "id": id(1), "fields": {"title": "two"}})]);
+    p["replaces"] = json!("12");
+    let lines = render_acts(&st, &p);
+    assert_eq!(lines.first().map(String::as_str), Some("replaces #12"));
+    assert_eq!(lines.len(), 2);
+}

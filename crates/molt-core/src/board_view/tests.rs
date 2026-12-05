@@ -63,7 +63,7 @@ fn a_story_pins_the_json_shape_of_both_kinds() {
             "acceptance": "", "out_of_scope": "", "preconditions": "", "waits_for": [],
             "verdict": null, "status": "waiting",
             "waits": {"planning": true, "stories": [], "boards": []},
-            "tasks": [{"id": id(2), "title": "t", "details": "", "human": true}]
+            "tasks": [{"id": id(2), "title": "t", "details": "", "human": true, "markable": true}]
         })
     );
     let wait = stories.iter().find(|s| s["id"] == json!(id(3))).expect("wait story");
@@ -359,4 +359,19 @@ fn a_story_entry_without_a_chat_keeps_its_wire_shape() {
     v.stories[0].chat = Some(format!("topic:story:{}", id(1)));
     let back: BoardView = serde_json::from_value(serde_json::to_value(&v).expect("json")).expect("back");
     assert_eq!(back, v);
+}
+
+/// S9: a task takes a mark while its story is open - the same test the
+/// mark command runs.
+#[test]
+fn a_task_is_markable_while_its_story_is_open() {
+    let g = GENERAL_BOARD_ID;
+    let st = fold(vec![
+        vec![story(1, g, vec![task(2, false)]), story(3, g, vec![task(4, false)])],
+        vec![close(3, "done")],
+    ]);
+    let v = view(&st);
+    let markable = |t: &str| v.stories.iter().flat_map(|s| &s.tasks).find(|x| x.id == t).expect("task").markable;
+    assert!(markable(&id(2)));
+    assert!(!markable(&id(4)), "a done story's task takes no mark");
 }

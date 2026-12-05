@@ -160,6 +160,9 @@ pub struct TaskEntry {
     /// The reading seat marks it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mine: bool,
+    /// It takes a mark now (`board_marks::task_open`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markable: bool,
 }
 
 /// One seat's mark on a task.
@@ -316,6 +319,7 @@ fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story, marks: &Board
                 details: t.details.clone(),
                 human: t.human,
                 mine: marks.iter().any(|m| m.seat == me),
+                markable: task_open(st, tid) == Some(true),
                 marks,
             }
         })
