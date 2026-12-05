@@ -1,9 +1,11 @@
 # Robo-Scrum - implementation plan
 
-**Status: PLAN, open work, not built (2026-11-21).** Implements the
-concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). Nothing here is
-built. The decisions in §2 were settled with the user on 2026-11-21,
-D7 to D9 on 2026-12-05; the first step is S1.
+**Status: PLAN, PARTLY BUILT (2026-12-05).** Implements the
+concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to S6
+are on master (the fold, the wake names, the read and the read-only pane,
+the clock gate, the wakes, the marks, the story chat); S7 to S10 are
+open. The decisions in §2 were settled with the user on 2026-11-21,
+D7 to D9 on 2026-12-05; the next step is S7.
 
 ## 1. What exists (inventory 2026-11-21)
 
