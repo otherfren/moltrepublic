@@ -91,7 +91,7 @@ Findings that shape the plan (4 and 5 from the inventory of
 | D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
 | D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
 | D10 | Wiki links to stories? | No (2026-12-05). A story is short-lived; a link to it would go dead. |
-| D11 | May a woken agent propose a board package? | Yes (2026-12-05). A woken agent may what the seat may: the wake script's deny list is gone, its allow-list holds every tool. |
+| D11 | May a woken agent propose a board package? | Yes (2026-12-05). A woken agent may what the seat may: the wake script's deny list is gone, its allow-list holds every tool. A voting agent votes on every surface and on a branch choice; `VOTING` switches `approve`, `decline` and `approve_branch`. |
 | D6 | Wake settings | Two reasons replace `kanban` and `task_start`: `board` (the three voted events of C§8) and `wait_due`. The config reader maps the old names onto them. |
 
 ## 3. Library verdict
@@ -206,7 +206,8 @@ to help close a wait story early; the chain never checks.
   early close on the ordinary path. The forced-value path
   (`lock_forced_invalid`) consults no local check and so not this one:
   a value two seats vouch for is signed regardless of the local clock.
-  OPEN (2026-12-05): keep that exception or add the gate there.
+  Decided 2026-12-05: the exception stays; a gate there would let one
+  seat with a slow clock stall the chain.
 - **Verify:** unchanged. A block that closes a wait story early is
   valid if m seats signed it - the security of any vote.
 - Nothing proposes or signs by itself (C§1).

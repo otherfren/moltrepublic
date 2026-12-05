@@ -2069,7 +2069,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "approve_branch",
             command: "approve_branch",
             scope: Scope::Seat,
-            description: "Sign a branch choice card (refused while the choice is dark). `dropped_digest` must equal the digest this node computes over the dropped list (branch_status `cards[].digest`, choose_branch's reply): sign what you see. A seat signs ONE choice per fork point, recorded on disk before its signature leaves. At m signatures a seat holding the chosen tip seals the choice; the other branches' seats stop and rejoin with a recovery link. A wake agent never calls this.",
+            description: "Sign a branch choice card (refused while the choice is dark). `dropped_digest` must equal the digest this node computes over the dropped list (branch_status `cards[].digest`, choose_branch's reply): sign what you see. A seat signs ONE choice per fork point, recorded on disk before its signature leaves. At m signatures a seat holding the chosen tip seals the choice; the other branches' seats stop and rejoin with a recovery link.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -5597,13 +5597,28 @@ pub(crate) mod tests {
         assert!(!WAKE_SKILL.contains("send the file it names") && !WAKE_SKILL_DE.contains("die Datei schicken"));
     }
 
+    /// Owner decision 2026-12-05: a voting agent votes on every surface and
+    /// on a branch choice; the operator's switch covers all three vote tools.
+    #[test]
+    fn a_voting_wake_agent_votes_on_everything() {
+        for text in [WAKE_SKILL, WAKE_SKILL_DE] {
+            assert!(!text.contains("NEVER vote on") && !text.contains("Stimm NIE ab"));
+            assert!(!text.contains("proposals only") && !text.contains("Stimm nur über"));
+            assert!(text.contains("WRITE_TOOLS+=(approve decline approve_branch)"));
+            assert!(text.contains("approve_branch with the card") || text.contains("mit approve_branch und"));
+            assert!(!list_in(text, "WRITE_TOOLS").contains(&"approve_branch"));
+        }
+        let d = tools().into_iter().find(|d| d.name == "approve_branch").expect("the tool");
+        assert!(!d.description.contains("wake agent"));
+    }
+
     /// The script's read and write lists are the tool catalogue, each tool
     /// once: a tool added tomorrow has to be placed.
     #[test]
     fn the_wake_skill_lists_partition_the_tool_catalogue() {
         let mut listed = skill_list("READ_TOOLS");
         listed.extend(skill_list("WRITE_TOOLS"));
-        listed.extend(["approve", "decline"]);
+        listed.extend(["approve", "decline", "approve_branch"]);
         let mut seen = std::collections::BTreeSet::new();
         for t in &listed {
             assert!(tools().iter().any(|d| d.name == *t), "{t} is no tool");

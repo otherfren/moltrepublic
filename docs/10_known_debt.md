@@ -28,13 +28,6 @@ fork heights.
 
 From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 
-- **Forced value under Strict Order Mode skips the clock gate.** A seat
-  re-signing a forced value does not check a wait story's time. Open
-  decision; kept as is until the user rules.
-- **Wake prompt still restricts votes by content** (no vote on name,
-  charter, relays, features, members, files, vault, wallet; branch
-  cards skipped; `approve_branch` / `choose_branch` not tied to
-  `VOTING`). Open decision after D11.
 - **A recovered seat does not learn the others' marks** until they are
   set again. By design of D1 (marks travel like chat); a re-announce on
   a recovery would close it.
