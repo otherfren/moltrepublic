@@ -206,3 +206,105 @@ fn a_removed_board_takes_its_story_chats_along() {
     assert_eq!(channel(&s, &topic(1)).expect("listed").story, None);
     assert_eq!(fault(open(&mut s, 1)), "story chat unavailable");
 }
+
+fn forget(s: &mut crate::State, c: &ChannelRef) {
+    let ChannelRef::Topic { name } = c else { panic!("a topic") };
+    s.handle(Command::ThreadForget { name: name.clone() }).expect("forgotten");
+}
+
+/// A forgotten thread is still alive: a post brings it back, as on any topic.
+#[test]
+fn a_forgotten_live_thread_takes_a_post_like_any_topic() {
+    let mut b = republic();
+    let mut s = genesis_seat("b", &b, b.blocks.clone());
+    apply(&mut b, &mut s, 1, vec![story(1, "one")]);
+    say(&mut s, topic(1)).expect("speech");
+    apply(&mut b, &mut s, 2, vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})]);
+    forget(&mut s, &topic(1));
+    assert!(channel(&s, &topic(1)).is_none(), "forgotten here");
+    assert_eq!(open(&mut s, 1).expect("the live thread opens").channel, topic(1));
+    say(&mut s, topic(1)).expect("the closed story's live thread takes a post");
+    assert_eq!(channel(&s, &topic(1)).expect("back").count, 1, "only the newer message");
+
+    wire(&mut s, 1, named("story:plan"));
+    forget(&mut s, &named("story:plan"));
+    say(&mut s, named("story:plan")).expect("a forgotten wire topic comes back");
+}
+
+#[test]
+fn the_share_door_refuses_a_reserved_name_and_rechecks_at_the_post() {
+    let mut b = republic();
+    let mut s = genesis_seat("b", &b, b.blocks.clone());
+    apply(&mut b, &mut s, 1, vec![story(1, "one")]);
+    let share = |channel| Command::ShareFile { path: "/nonexistent/a.txt".into(), channel };
+    assert_eq!(fault(s.handle(share(named("Story: x")))), "reserved topic name");
+    assert_eq!(fault(s.handle(share(topic(2)))), "unknown story");
+
+    // closed while the hash ran: the post refuses instead of opening a thread
+    apply(&mut b, &mut s, 2, vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})]);
+    let posted = s.cmd_net_file_shared(
+        "a.txt".into(),
+        3,
+        "TXT".into(),
+        1,
+        "ab".repeat(32),
+        "/nonexistent/a.txt".into(),
+        topic(1),
+        MessageId([7; 16]),
+        (String::new(), 0, String::new()),
+    );
+    assert_eq!(fault(posted), "story closed");
+    assert!(channel(&s, &topic(1)).is_none(), "no thread opened");
+}
+
+#[test]
+fn an_uppercase_id_opens_and_a_cased_prefix_is_refused() {
+    let mut b = republic();
+    let mut s = genesis_seat("b", &b, b.blocks.clone());
+    let hex = "ab".repeat(16);
+    apply(&mut b, &mut s, 1, vec![json!({"act": "story_add", "id": hex, "board": GENERAL_BOARD_ID, "title": "x"})]);
+    let opened = s.handle(Command::BoardStoryChat { story: hex.to_uppercase() }).expect("opens");
+    assert!(matches!(opened, Reply::StoryChat { channel } if channel.channel == named(&format!("story:{hex}"))));
+    assert_eq!(fault(say(&mut s, named(&format!("Story:{hex}")))), "reserved topic name");
+}
+
+#[test]
+fn a_voided_removal_marks_nothing_gone() {
+    let mut b = republic();
+    let mut s = genesis_seat("b", &b, b.blocks.clone());
+    apply(
+        &mut b,
+        &mut s,
+        1,
+        vec![json!({"act": "board_add", "id": id(5), "title": "b", "state": "planning"}), story(1, "one"),
+            json!({"act": "story_add", "id": id(2), "board": id(5), "title": "two"})],
+    );
+    let unknown = json!({"act": "story_close", "id": id(99), "verdict": "done"});
+    apply(&mut b, &mut s, 2, vec![json!({"act": "story_remove", "id": id(1)}), unknown.clone()]);
+    apply(&mut b, &mut s, 3, vec![json!({"act": "board_remove", "id": id(5)}), unknown]);
+    s.refresh_board_cache();
+    assert!(s.board_void(2).is_some() && s.board_void(3).is_some(), "both void");
+    assert!(s.board_state().gone.is_empty());
+    open(&mut s, 1).expect("one keeps its chat");
+    open(&mut s, 2).expect("two keeps its chat");
+}
+
+/// The removal is remembered by a real refold after a reopen, from the
+/// log and from the snapshot alike.
+#[test]
+fn a_reused_id_stays_without_a_chat_across_a_reopen() {
+    let mut b = republic();
+    for (pid, acts) in [
+        (1, vec![story(1, "one")]),
+        (2, vec![json!({"act": "story_remove", "id": id(1)})]),
+        (3, vec![story(1, "reused")]),
+    ] {
+        b.commit(ChainChange::Applied { proposal_id: pid, surface: Surface::Quests, payload: pkg(acts) }, &["a", "b"]);
+    }
+    let (mut s, _tmp, dir) = crate::tests::stored_chain_signer(&b, "b", &["a", "b", "c"]);
+    for snapshot in [false, true] {
+        s = crate::tests::reopen_chain_signer(s, &dir, &b, "b", snapshot);
+        assert_eq!(board(&mut s).stories.len(), 1, "the reused story is on the board");
+        assert_eq!(fault(open(&mut s, 1)), "story chat unavailable", "snapshot {snapshot}");
+    }
+}

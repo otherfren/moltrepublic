@@ -414,6 +414,11 @@ impl State {
         promised: MessageId,
         (key_b64, pieces, root): (String, u32, String),
     ) -> Result<Reply, MoltError> {
+        // the story may have closed or left while the hash ran
+        if let Err(e) = self.refuse_reserved_topic(&channel) {
+            self.cmd_net_file_share_failed(name, e.to_string())?;
+            return Err(e);
+        }
         let from = self.member();
         let id = if promised.is_nil() { mint_message_id()? } else { promised };
         let mut msg = ChatMessage::text(id, from.clone(), String::new(), now_secs())

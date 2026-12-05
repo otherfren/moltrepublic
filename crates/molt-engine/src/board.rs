@@ -206,6 +206,12 @@ impl State {
         view
     }
 
+    /// [`Self::board_read`] without the chats.
+    fn board_read_plain(&self) -> BoardView {
+        let cache = self.board_state();
+        board_view(&cache.boards, &cache.derived())
+    }
+
     /// The read as the snapshot carries it.
     pub(crate) fn board_view_json(&self) -> Value {
         serde_json::to_value(self.board_read()).unwrap_or(Value::Null)
@@ -213,7 +219,7 @@ impl State {
 
     /// `read_actions`' board part: every story in progress, in view order.
     pub(crate) fn story_actions(&self) -> Vec<WakeAction> {
-        self.board_read()
+        self.board_read_plain()
             .stories
             .into_iter()
             .filter(|s| s.status == StoryStatus::InProgress)

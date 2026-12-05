@@ -213,21 +213,7 @@ async fn two_seats_share_the_board_and_its_voids_across_a_cut() {
     let before = x;
 
     // the cut drops the blocks, never the board
-    a.execute(Command::ProposeCheckpoint).await.expect("cut proposed");
-    for w in [&a, &b] {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let cut = match w.execute(Command::ReadChain).await.expect("read chain") {
-                Reply::Chain { blocks, .. } => blocks.iter().any(|v| v.kind == "checkpoint"),
-                other => panic!("unexpected: {other:?}"),
-            };
-            if cut {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "the cut never sealed");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
+    cut(&a, &b).await;
     let (x, y) = boards_at(&a, &b, 3).await;
     assert_eq!(x, before, "a's board moved at the cut");
     assert_eq!(y, before, "b's board moved at the cut");
@@ -303,4 +289,42 @@ async fn a_story_chat_reaches_the_other_seat_titled_by_its_board() {
     approve(&b, p2).await;
     story_channel_when(&b, &name, |c| c.title == "two").await;
     story_channel_when(&a, &name, |c| c.title == "two").await;
+
+    // removed, then a cut: the fold re-runs over the archive and still
+    // knows the id left, so a later story reusing it gets no chat
+    let (p3, _) = propose(&a, pkg("drop", 2, json!([{"act": "story_remove", "id": story}]))).await;
+    approve(&b, p3).await;
+    boards_at(&a, &b, 3).await;
+    cut(&a, &b).await;
+    let (p4, _) = propose(&a, pkg("again", 3, json!([{"act": "story_add", "id": story, "board": g, "title": "again"}]))).await;
+    approve(&b, p4).await;
+    let (x, y) = boards_at(&a, &b, 4).await;
+    for (w, v) in [(&a, x), (&b, y)] {
+        assert_eq!((v.stories.len(), v.stories[0].chat.clone()), (1, None), "the reused id has no chat");
+        let left = story_channel(w, &name).await.expect("the old thread stays a topic");
+        assert_eq!(left.story, None);
+        match w.execute(Command::BoardStoryChat { story: story.clone() }).await {
+            Err(molt_core::MoltError::BadPayload(m)) => assert_eq!(m, "story chat unavailable"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}
+
+/// Both seats hold a checkpoint block.
+async fn cut(a: &WalletHandle, b: &WalletHandle) {
+    a.execute(Command::ProposeCheckpoint).await.expect("cut proposed");
+    for w in [a, b] {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let cut = match w.execute(Command::ReadChain).await.expect("read chain") {
+                Reply::Chain { blocks, .. } => blocks.iter().any(|v| v.kind == "checkpoint"),
+                other => panic!("unexpected: {other:?}"),
+            };
+            if cut {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the cut never sealed");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
 }

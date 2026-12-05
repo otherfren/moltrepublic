@@ -19,10 +19,9 @@ const CLOSED: &str = "story closed";
 const REUSED: &str = "story chat unavailable";
 
 impl State {
-    /// Whether a visible thread of topic `name` exists here.
-    fn topic_visible(&self, name: &str) -> bool {
-        self.chat_visible()
-            .any(|m| matches!(&m.channel, ChannelRef::Topic { name: n } if n == name))
+    /// Whether thread `name` is alive: not ended, forgotten here or not.
+    fn topic_alive(&self, name: &str) -> bool {
+        self.thread_lives().get(name).is_some_and(|life| !life.expired(crate::now_secs()))
     }
 
     /// Fill `story` and `title` of every story-named topic in `infos`: the
@@ -48,6 +47,10 @@ impl State {
 
     /// Set each story's `chat` while a thread of it is visible.
     pub(crate) fn annotate_story_chats(&self, view: &mut BoardView, gone: &BTreeSet<Id>) {
+        let any = self.chat.iter().any(|m| matches!(&m.channel, ChannelRef::Topic { name } if story_of_topic(name).is_some()));
+        if !any {
+            return;
+        }
         let open: HashSet<&str> = self
             .chat_visible()
             .filter_map(|m| match &m.channel {
@@ -69,7 +72,7 @@ impl State {
         let ChannelRef::Topic { name } = channel else {
             return Ok(());
         };
-        if !is_reserved_topic(name) || self.topic_visible(name) {
+        if !is_reserved_topic(name) || self.topic_alive(name) {
             return Ok(());
         }
         self.refresh_board_fold();
@@ -90,18 +93,18 @@ impl State {
         Ok(())
     }
 
-    /// `BoardStoryChat`: the story's chat channel. A visible thread is
+    /// `BoardStoryChat`: the story's chat channel. A live thread is
     /// returned as it stands; otherwise the story must be open, and the
     /// first `Chat` to the channel creates the thread.
     pub(crate) fn cmd_board_story_chat(&mut self, story: String) -> Result<Reply, MoltError> {
-        let id = story.trim().to_string();
+        let id = story.trim().to_ascii_lowercase();
         let name = story_topic(&id);
         if story_of_topic(&name).is_none() {
             return Err(MoltError::BadPayload(UNKNOWN.into()));
         }
         self.refresh_board_fold();
-        let visible = self.topic_visible(&name);
-        self.story_fault(&id, !visible)?;
+        let alive = self.topic_alive(&name);
+        self.story_fault(&id, !alive)?;
         let channel = ChannelRef::Topic { name };
         let info = self.chat_channels().into_iter().find(|i| i.channel == channel);
         let info = info.unwrap_or_else(|| {
