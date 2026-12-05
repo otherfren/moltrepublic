@@ -323,6 +323,13 @@ round-trip over loopback (propose, approve, fold on both); the fold
 survives a checkpoint cut; a republic with applied `kanban_ops` blocks
 opens, verifies and shows an empty board; the co-equality test.
 
+S2 is built on the short-lived branch `robo-scrum-s2` in two halves,
+backend first (core read contract `board_view.rs`, storage, engine,
+MCP), then the GUI; master gets it as one green merge. Between S2 and
+S4 no board change wakes a seat. The `quest:` wiki link scheme and its
+backlinks go with the Kanban (not in the concept). `show` takes
+`everything | human` until S5 adds `mine` and `problem`.
+
 **S3 - Clock gate.** Tests first, with `clock_override`: propose
 refused before `at`, accepted at `at`; approve refused before, signed
 after; the proposer's co-signature and the rebase re-sign refuse
