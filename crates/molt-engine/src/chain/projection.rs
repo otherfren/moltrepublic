@@ -70,6 +70,9 @@ impl State {
                 }
                 self.bump_next_id_past_chain();
                 self.apply_chain_to_state();
+                // the whole board is known now: a replayed mark of a task
+                // removed before this point must not wait for a reused id
+                self.prune_marks(true);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "rejecting an unverifiable chain");

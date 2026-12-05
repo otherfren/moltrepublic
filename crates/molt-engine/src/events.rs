@@ -376,6 +376,12 @@ impl State {
                     msg.read_by.insert(by.clone());
                 }
             }
+            WorkspaceEvent::TaskMarked { task, mark, n } => {
+                molt_core::board_marks::set_mark(&mut self.board_marks, task, &env.by, *mark, *n);
+                if env.by == self.member() {
+                    self.own_mark_n = self.own_mark_n.max(*n);
+                }
+            }
             WorkspaceEvent::Proposed {
                 id,
                 surface,
@@ -793,6 +799,8 @@ impl State {
             merge_steps: self.recovery.merge_steps.values().flatten().filter(|(_, d)| *d).map(|(s, _)| s.clone()).collect(),
             sealed_runs: self.dump_sealed_runs(),
             last_own_ackable: self.delivery.last_own_ackable,
+            board_marks: self.board_marks.clone(),
+            own_mark_n: self.own_mark_n,
         }
     }
 
@@ -953,6 +961,8 @@ impl State {
         let roster = self.roster();
         self.load_sealed_runs(&dump.sealed_runs, &roster);
         self.delivery.last_own_ackable = self.delivery.last_own_ackable.max(dump.last_own_ackable);
+        self.board_marks = dump.board_marks;
+        self.own_mark_n = self.own_mark_n.max(dump.own_mark_n);
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
         }
@@ -1010,6 +1020,8 @@ impl State {
         self.presence.poke_at.clear();
         self.wake.reset_workspace();
         self.board_draft.clear();
+        self.board_marks.clear();
+        self.own_mark_n = 0;
         self.wiki_draft.clear();
         // the accept windows belong to the OLD workspace's senders — leaking
         // them would dedup-drop the NEXT workspace's fresh envelopes

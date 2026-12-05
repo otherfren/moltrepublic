@@ -12,8 +12,9 @@ use molt_core::board_fold::{
     board_canonicalize, board_fold_one, board_precheck, derive, validate_board_wire, BoardsState,
     Derived, FoldStep, StoryStatus,
 };
+use molt_core::board_marks::{dropped_by_step, prune};
 use molt_core::board_review::{advisories, render_acts};
-use molt_core::board_view::{board_view, BoardView};
+use molt_core::board_view::{board_view_marked, BoardView};
 use molt_core::wake::WakeAction;
 use molt_core::{MoltError, Surface};
 use serde_json::Value;
@@ -109,11 +110,14 @@ impl State {
     pub(crate) fn refresh_board_fold(&mut self) {
         let (legacy, chain) = self.board_lens();
         let epoch = self.applied_epoch;
-        let mut cache = self.board_cache.take().filter(|c| {
+        let prev = self.board_cache.take();
+        let extends = prev.as_ref().is_some_and(|c| {
             c.epoch == epoch
                 && ((c.chain == 0 && chain == 0 && c.legacy <= legacy)
                     || (c.legacy == legacy && c.chain <= chain))
         });
+        let (mut cache, stale) = if extends { (prev, None) } else { (None, prev) };
+        let mut dropped = Vec::new();
         if let Some(c) = cache.as_mut() {
             let tail = self
                 .applied
@@ -131,12 +135,31 @@ impl State {
                 )
                 .map(|(id, v)| (*id, v));
             for (id, payload) in tail {
+                // §6: a mark goes AT its removal, so a reused id starts clean
+                let before = (!self.board_marks.is_empty()).then(|| c.boards.clone());
                 c.step(id, payload);
+                if let Some(before) = before {
+                    dropped.extend(dropped_by_step(&self.board_marks, &before, &c.boards));
+                }
             }
             c.legacy = legacy;
             c.chain = chain;
         }
-        self.board_cache = Some(cache.unwrap_or_else(|| self.fold_boards()));
+        let cache = cache.unwrap_or_else(|| self.fold_boards());
+        if !extends {
+            match stale {
+                // a refold drops what the last fold held and this one lost
+                Some(old) => dropped = dropped_by_step(&self.board_marks, &old.boards, &cache.boards),
+                // no fold before: a removed task and one still on its way look alike
+                None => {
+                    prune(&mut self.board_marks, &cache.boards, false);
+                }
+            }
+        }
+        self.board_cache = Some(cache);
+        for task in dropped {
+            self.board_marks.remove(&task);
+        }
     }
 
     /// The cache while it describes the current logs, else a fresh fold.
@@ -188,7 +211,7 @@ impl State {
     /// The typed read.
     pub(crate) fn board_read(&self) -> BoardView {
         let cache = self.board_state();
-        board_view(&cache.boards, &cache.derived())
+        board_view_marked(&cache.boards, &cache.derived(), &self.board_marks, &self.member())
     }
 
     /// The read as the snapshot carries it.
@@ -206,6 +229,8 @@ impl State {
             .collect()
     }
 }
+
+mod marks;
 
 #[cfg(test)]
 mod tests;

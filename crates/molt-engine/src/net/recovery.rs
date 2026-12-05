@@ -1706,6 +1706,7 @@ impl State {
         // announce IS the incarnation boundary: forget the old window.
         self.apply_old_incarnation_hold(&announcer);
         self.reset_peer_accept_window(&announcer);
+        self.forget_seat_marks(&announcer);
         // relay VERBATIM: each survivor decrypts (and thereby authenticates)
         // the announcer itself, exactly like the founding star relay. A
         // recovery re-announce is single-hop over the live mesh (nonce-less —

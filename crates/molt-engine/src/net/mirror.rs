@@ -62,7 +62,13 @@ const MIRROR_FETCHES_AT_ONCE: usize = 1;
 
 /// A capability an enabling vote waits for and a restore request names.
 fn is_gate_cap(c: &str) -> bool {
-    [molt_core::chain::BLOCK_V2_CAP, molt_core::chain::RANK_CAP, molt_core::chain::CHAIN_LOCK_CAP].contains(&c)
+    [
+        molt_core::chain::BLOCK_V2_CAP,
+        molt_core::chain::RANK_CAP,
+        molt_core::chain::CHAIN_LOCK_CAP,
+        molt_core::board_marks::TASK_MARKS_CAP,
+    ]
+    .contains(&c)
 }
 
 /// What this build knows and, with `lock`, announces in its declaration
@@ -72,6 +78,7 @@ pub(crate) fn own_caps(lock: bool) -> Vec<String> {
         molt_core::chain::RESTORE_CONSENT_V2_CAP.to_string(),
         molt_core::chain::BLOCK_V2_CAP.to_string(),
         molt_core::chain::RANK_CAP.to_string(),
+        molt_core::board_marks::TASK_MARKS_CAP.to_string(),
     ];
     if lock {
         caps.push(molt_core::chain::CHAIN_LOCK_CAP.to_string());

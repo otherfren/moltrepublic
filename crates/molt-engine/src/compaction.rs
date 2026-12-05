@@ -265,11 +265,12 @@ impl State {
     pub(crate) fn compact_now(&mut self, now: u64, wait: bool) {
         let cutoff = self.compaction_cutoff(now);
         let cards = self.retire_decided_cards(cutoff, now);
+        let marks = self.prune_marks(true);
         let (dump, dropped) = match self.compact_chat_at(cutoff, now) {
             Some(trimmed) => trimmed,
             // F4b: once pruned, every beat runs the round, or a quiet
             // republic's ack clock would stop and a lurker pin the floor
-            None if self.chat_pruned || cards > 0 => (self.dump(), 0),
+            None if self.chat_pruned || cards > 0 || marks > 0 => (self.dump(), 0),
             None => return,
         };
         if cards > 0 {
