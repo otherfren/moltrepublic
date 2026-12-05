@@ -46,7 +46,8 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 - **`WakeAction::Story` has no row in the GUI's action list.**
 - **A workspace switch from MCP drops a queued GUI draft save** (warn
   logged).
-- **Under a filter, rows kept because the draft marks them sort last.**
+- **The draft flush on quit and the single render per mirror push have
+  no test of their own.**
 - **Vote load is unmeasured**: recurring work costs two votes a round.
 - **Window module not re-measured** after ~2,300 Slint lines left;
   re-date the figure in `CLAUDE.md` at the next release build.

@@ -1049,3 +1049,17 @@ fn the_filter_keeps_what_the_draft_marks() {
     assert_eq!(p.take_over(false), TakeOver::Done);
     assert_eq!(p.show, Show::Everything);
 }
+
+#[test]
+fn a_row_the_draft_keeps_under_a_filter_stays_in_place() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    let mut f = ui.form_edit(&id(2), &l).expect("t2 edits");
+    f.title = "t2x".into();
+    assert!(ui.stage_form(&f));
+    preview_of(&mut ui);
+    ui.show = Show::Human;
+    let labels = table_labels(&ui.rows(&l));
+    let at = |t: &str| labels.iter().position(|x| x == t).unwrap_or_else(|| panic!("no {t}: {labels:?}"));
+    assert!(at("t2x") < at("t3"), "{labels:?}");
+}

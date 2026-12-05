@@ -780,19 +780,24 @@ impl BoardUi {
     fn narrowed(&self, f: &Frame) -> BoardView {
         let mut v = f.shown.filtered(&BoardFilter { board: None, show: self.show });
         let marked = |id: &str| f.marks.contains_key(id);
-        for s in f.shown.stories.iter().filter(|s| marked(&s.id) || s.tasks.iter().any(|t| marked(&t.id))) {
-            let keep: Vec<TaskEntry> = s.tasks.iter().filter(|t| marked(&t.id)).cloned().collect();
-            match v.stories.iter_mut().find(|x| x.id == s.id) {
-                Some(x) => {
-                    for t in keep {
-                        if !x.tasks.iter().any(|y| y.id == t.id) {
-                            x.tasks.push(t);
-                        }
-                    }
-                }
-                None => v.stories.push(StoryEntry { tasks: keep, ..s.clone() }),
-            }
-        }
+        let kept: BTreeMap<String, BTreeSet<String>> =
+            v.stories.iter().map(|s| (s.id.clone(), s.tasks.iter().map(|t| t.id.clone()).collect())).collect();
+        // rebuilt in the board's own order, so a kept row stays in place
+        v.stories = f
+            .shown
+            .stories
+            .iter()
+            .filter_map(|s| {
+                let passed = kept.get(&s.id);
+                let tasks: Vec<TaskEntry> = s
+                    .tasks
+                    .iter()
+                    .filter(|t| marked(&t.id) || passed.is_some_and(|k| k.contains(&t.id)))
+                    .cloned()
+                    .collect();
+                (passed.is_some() || marked(&s.id) || !tasks.is_empty()).then(|| StoryEntry { tasks, ..s.clone() })
+            })
+            .collect();
         v
     }
 
