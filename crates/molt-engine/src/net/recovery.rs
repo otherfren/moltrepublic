@@ -214,7 +214,7 @@ impl State {
         // nor the rank: it would compare blocks by identity alone
         let older = (self.block_v2_from().is_some() && !caps.iter().any(|c| c == molt_core::chain::BLOCK_V2_CAP))
             || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP))
-            || (self.marks_live && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP));
+            || (self.restore_needs_marks(&member) && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP));
         if older {
             if !self.recovery.attempts.is_spent(&attempt) && proven() {
                 self.refuse_recover_request(&member, &sender_npub, crate::chain::older_device(&member), &attempt);
@@ -499,7 +499,7 @@ impl State {
             crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string()
         } else if (self.block_v2_from().is_some() && lacks(BLOCK_V2_CAP))
             || (self.rank_enabled() && lacks(RANK_CAP))
-            || (self.marks_live && lacks(molt_core::board_marks::TASK_MARKS_CAP))
+            || (self.restore_needs_marks(member) && lacks(molt_core::board_marks::TASK_MARKS_CAP))
         {
             crate::chain::older_device(member)
         } else {

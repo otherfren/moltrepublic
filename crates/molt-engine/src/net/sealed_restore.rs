@@ -402,7 +402,7 @@ impl State {
             Some(crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string())
         } else if (self.block_v2_from().is_some() && !has(molt_core::chain::BLOCK_V2_CAP))
             || (self.rank_enabled() && !has(molt_core::chain::RANK_CAP))
-            || (self.marks_live && !has(molt_core::board_marks::TASK_MARKS_CAP))
+            || (self.restore_needs_marks(&member) && !has(molt_core::board_marks::TASK_MARKS_CAP))
         {
             Some(crate::chain::older_device(&member))
         } else {

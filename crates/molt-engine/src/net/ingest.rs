@@ -300,8 +300,8 @@ impl State {
                 }
             }
             // §4.5: the mark is the sender's own; the body names no seat
-            WorkspaceEvent::TaskMarked { task, mark, n, rev, inc } => {
-                self.wire_task_marked(from, task, molt_core::board_marks::MarkEntry { mark, n, inc, rev });
+            WorkspaceEvent::TaskMarked { task, mark, n } => {
+                self.wire_task_marked(from, task, molt_core::board_marks::MarkEntry { mark, n });
             }
             // chain governance gossip + block broadcast — only a chain-governed
             // workspace acts on it (the transport carries it; the chain decides)

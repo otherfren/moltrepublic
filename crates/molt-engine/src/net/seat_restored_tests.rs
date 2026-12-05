@@ -350,3 +350,45 @@ fn a_cut_latches_the_restore_it_prunes() {
     assert_eq!(st.delivery.anchor_final, d1, "latched at the cut");
     assert!(st.seat_stopped());
 }
+
+/// Dora on a quests republic with one task; the builder with her restore
+/// sealed after it.
+fn dora_with_a_task(sk: zeroize::Zeroizing<Vec<u8>>) -> (Builder, Builder, crate::State) {
+    let mut base = Builder::new_with_features(&["petra", "walter", "dora"], 2, &["quests"], true);
+    let task = format!("{:032x}", 2);
+    let story = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": [
+        {"act": "story_add", "id": format!("{:032x}", 1), "board": molt_core::board_fold::GENERAL_BOARD_ID,
+         "title": "s", "tasks": [{"id": task, "title": "t"}]}]});
+    base.commit(ChainChange::Applied { proposal_id: 1, surface: Surface::Quests, payload: story }, &["petra", "walter"]);
+    let mut st = genesis_seat("dora", &base, base.blocks.clone());
+    on_device(&mut st, sk);
+    let mut restored = base.clone();
+    restored.commit(restore_of_dora(&base, &new_device().1), &["petra", "walter"]);
+    (base, restored, st)
+}
+
+fn mark_task(st: &mut crate::State) -> Result<molt_core::Reply, MoltError> {
+    st.handle(Command::MarkTask { task: format!("{:032x}", 2), mark: molt_core::board_marks::Mark::Done })
+}
+
+/// Robo-Scrum S5: the old device marks nothing once its seat lives on
+/// another device.
+#[test]
+fn an_old_device_marks_nothing_after_its_restore() {
+    let (_, restored, mut st) = dora_with_a_task(old_device());
+    assert!(!matches!(mark_task(&mut st), Err(MoltError::SeatRestoredElsewhere)));
+    wire(&mut st, "petra", 10, WorkspaceEvent::Committed(restored.blocks[2].clone()));
+    assert!(matches!(mark_task(&mut st), Err(MoltError::SeatRestoredElsewhere)));
+}
+
+/// ...and the new device marks nothing before its own restore is known:
+/// until then the seat's working key is another device's.
+#[test]
+fn a_new_device_marks_nothing_before_its_restore_is_known() {
+    let (_, restored, mut st) = dora_with_a_task(new_device().0);
+    let e = mark_task(&mut st).expect_err("not the seat's key yet");
+    assert!(e.to_string().contains(crate::board::NOT_THE_SEATS_DEVICE), "{e}");
+    wire(&mut st, "petra", 10, WorkspaceEvent::Committed(restored.blocks[2].clone()));
+    let e = mark_task(&mut st).expect_err("no seat announced the capability here");
+    assert!(!e.to_string().contains(crate::board::NOT_THE_SEATS_DEVICE), "the key check passed: {e}");
+}

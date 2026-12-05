@@ -376,15 +376,12 @@ impl State {
                     msg.read_by.insert(by.clone());
                 }
             }
-            WorkspaceEvent::TaskMarked { task, mark, n, rev, inc } => {
+            WorkspaceEvent::TaskMarked { task, mark, n } => {
                 self.marks_live = true;
-                // a mark from below the seat's restore is the old device's
-                if *inc >= self.mark_floors.get(&env.by).copied().unwrap_or(0) {
-                    let e = molt_core::board_marks::MarkEntry { mark: *mark, n: *n, inc: *inc, rev: *rev };
-                    molt_core::board_marks::set_mark(&mut self.board_marks, task, &env.by, e);
-                }
-                if env.by == self.member() && (*inc, *n) > (self.own_mark_inc, self.own_mark_n) {
-                    (self.own_mark_inc, self.own_mark_n) = (*inc, *n);
+                let e = molt_core::board_marks::MarkEntry { mark: *mark, n: *n };
+                molt_core::board_marks::set_mark(&mut self.board_marks, task, &env.by, e);
+                if env.by == self.member() {
+                    self.own_mark_n = self.own_mark_n.max(*n);
                 }
             }
             WorkspaceEvent::Proposed {
@@ -806,8 +803,6 @@ impl State {
             last_own_ackable: self.delivery.last_own_ackable,
             board_marks: self.board_marks.clone(),
             own_mark_n: self.own_mark_n,
-            own_mark_inc: self.own_mark_inc,
-            mark_floors: self.mark_floors.clone(),
             marks_live: self.marks_live,
         }
     }
@@ -970,13 +965,7 @@ impl State {
         self.load_sealed_runs(&dump.sealed_runs, &roster);
         self.delivery.last_own_ackable = self.delivery.last_own_ackable.max(dump.last_own_ackable);
         self.board_marks = dump.board_marks;
-        if (dump.own_mark_inc, dump.own_mark_n) > (self.own_mark_inc, self.own_mark_n) {
-            (self.own_mark_inc, self.own_mark_n) = (dump.own_mark_inc, dump.own_mark_n);
-        }
-        for (m, h) in dump.mark_floors {
-            let f = self.mark_floors.entry(m).or_insert(0);
-            *f = (*f).max(h);
-        }
+        self.own_mark_n = self.own_mark_n.max(dump.own_mark_n);
         self.marks_live |= dump.marks_live;
         for (m, a, n) in &dump.anchor_repushes {
             self.recovery.repushes.insert((m.clone(), a.clone()), (*n, 0));
@@ -1037,8 +1026,6 @@ impl State {
         self.board_draft.clear();
         self.board_marks.clear();
         self.own_mark_n = 0;
-        self.own_mark_inc = 0;
-        self.mark_floors.clear();
         self.marks_live = false;
         self.wiki_draft.clear();
         // the accept windows belong to the OLD workspace's senders — leaking

@@ -70,9 +70,8 @@ impl State {
                 }
                 self.bump_next_id_past_chain();
                 self.apply_chain_to_state();
-                // a replayed mark of a removed task or of an old device goes
-                self.marks_restored_on_chain();
-                self.prune_marks();
+                // the refold drops closed stories' marks (§4.5)
+                self.refresh_board_fold();
             }
             Err(e) => {
                 tracing::warn!(error = %e, "rejecting an unverifiable chain");

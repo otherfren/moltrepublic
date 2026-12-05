@@ -2,47 +2,59 @@
 
 //! Task marks in the engine (`docs/06_robo_scrum.md` §4.5, D1): the
 //! capability gate, the local command, the wire arm and the drop points.
+//! Marks are indicators stored like chat; nodes may briefly differ (C§2.2).
 
 use molt_core::board_marks::{
-    drop_below, is_newer, keeps, prune, task_open, valid_task_id, Mark, MarkEntry, TASK_MARKS_CAP,
+    cap_orphans, expire_orphans, is_newer, orphan_expired, prune_terminal, task_open, valid_task_id, Mark,
+    MarkEntry, MAX_AHEAD_MS, TASK_MARKS_CAP,
 };
-use molt_core::chain::MembershipOp;
-use molt_core::{ChainChange, Event, MemberId, MoltError, Reply, SessionScope, WorkspaceEvent};
+use molt_core::{Event, MemberId, MoltError, Reply, SessionScope, WorkspaceEvent};
 
 use crate::State;
 
 /// Why `MarkTask` emits nothing: a seat may not decode the event.
 pub(crate) const MARKS_NOT_EVERYWHERE: &str = "marks need every seat on this build";
 
+/// Why a new device marks nothing yet: its own restore is not known here.
+pub(crate) const NOT_THE_SEATS_DEVICE: &str = "this device is not the seat's yet";
+
 impl State {
+    /// Every roster seat but this one and `except` announced [`TASK_MARKS_CAP`].
+    fn every_seat_announced_marks(&self, except: &str) -> bool {
+        let me = self.member();
+        self.roster()
+            .into_iter()
+            .filter(|m| *m != me && m != except)
+            .all(|m| self.seat_announced(&m, TASK_MARKS_CAP) == Some(true))
+    }
+
     /// D1: every other roster seat announced [`TASK_MARKS_CAP`], and no
     /// restore may hand a seat to a device that has not declared yet: an
     /// open card, or a re-key merged before its block.
     pub(crate) fn marks_capable(&self) -> bool {
-        if self.restore_open() || !self.recovery.rekey_ahead.is_empty() || !self.recovery.rekey_ahead_for.is_empty() {
-            return false;
-        }
-        let me = self.member();
-        self.roster()
-            .into_iter()
-            .filter(|m| *m != me)
-            .all(|m| self.seat_announced(&m, TASK_MARKS_CAP) == Some(true))
+        !self.restore_open()
+            && self.recovery.rekey_ahead.is_empty()
+            && self.recovery.rekey_ahead_for.is_empty()
+            && self.every_seat_announced_marks("")
     }
 
-    /// This seat's incarnation: its latest `Restored` height, or the cut's
-    /// when a cut pruned that block.
-    fn own_incarnation(&self) -> u64 {
+    /// A restore of `member` must bring a device that reads marks: they are
+    /// live here, or every third seat could send one (with none, this
+    /// node's own flag already says it).
+    pub(crate) fn restore_needs_marks(&self, member: &str) -> bool {
         let me = self.member();
-        let floor = self.mark_floors.get(&me).copied().unwrap_or(0);
-        let founding = self
-            .replica
-            .as_ref()
-            .and_then(|r| r.identities.iter().find(|i| i.member == me))
-            .map(|i| i.nostr_pk.clone())
-            .unwrap_or_default();
-        let working = self.working_nostr_pk(&me);
-        let anchored = if !working.is_empty() && working != founding { self.anchoring_height(&me, &working) } else { 0 };
-        floor.max(anchored).max(self.own_mark_inc)
+        let third = self.roster().iter().any(|m| *m != me && m != member);
+        self.marks_live || (third && self.every_seat_announced_marks(member))
+    }
+
+    /// The marks clock: ms since the epoch, the presence clock's source.
+    pub(crate) fn marks_now_ms(&self) -> u64 {
+        match self.presence.clock_override {
+            Some(s) => s.saturating_mul(1000),
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        }
     }
 
     /// [`molt_core::Command::MarkTask`]. A repeat of the held mark is sent
@@ -51,8 +63,11 @@ impl State {
         if let Some(e) = self.seat_stop_error() {
             return Err(e);
         }
+        let me = self.member();
+        if self.device_nostr_pk().is_some_and(|d| d != self.working_nostr_pk(&me)) {
+            return Err(MoltError::Engine(NOT_THE_SEATS_DEVICE.to_string()));
+        }
         self.refresh_board_cache();
-        let rev = self.board_state().boards.rev;
         match task_open(&self.board_state().boards, &task) {
             None => return Err(MoltError::BadPayload(format!("unknown task {task}"))),
             Some(false) => return Err(MoltError::BadPayload(format!("story closed: task {task}"))),
@@ -61,10 +76,8 @@ impl State {
         if !self.marks_capable() {
             return Err(MoltError::Engine(MARKS_NOT_EVERYWHERE.to_string()));
         }
-        let inc = self.own_incarnation();
-        let n = if inc > self.own_mark_inc { 1 } else { self.own_mark_n.saturating_add(1) };
-        let me = self.member();
-        self.record_mark(me, task, MarkEntry { mark, n, inc, rev });
+        let n = self.marks_now_ms().max(self.own_mark_n.saturating_add(1));
+        self.record_mark(me, task, MarkEntry { mark, n });
         Ok(Reply::Ack)
     }
 
@@ -75,79 +88,53 @@ impl State {
             self.marks_live = true;
             self.snapshot_to_disk();
         }
-        if !valid_task_id(&task) || e.n == 0 || e.rev == 0 {
-            tracing::warn!(%from, "dropping a malformed task mark");
-            return;
-        }
-        if e.inc < self.mark_floors.get(&from).copied().unwrap_or(0) {
-            tracing::debug!(%from, %task, inc = e.inc, "dropping an old device's task mark");
+        let now = self.marks_now_ms();
+        if !valid_task_id(&task) || e.n == 0 || e.n > now.saturating_add(MAX_AHEAD_MS) {
+            tracing::debug!(%from, %task, n = e.n, now, "task_mark=refused");
             return;
         }
         self.refresh_board_fold();
-        let known = match self.board_cache.as_ref() {
-            Some(c) if !keeps(&c.boards, &task, e.rev) => {
-                tracing::debug!(%from, %task, rev = e.rev, "dropping a mark on a closed or removed task");
-                return;
-            }
-            Some(c) => c.boards.tasks.contains_key(&task),
-            None => false,
-        };
-        if !is_newer(&self.board_marks, &task, &from, e.inc, e.n) {
-            tracing::debug!(%from, %task, n = e.n, "dropping a stale task mark");
+        let open = self.board_cache.as_ref().and_then(|c| task_open(&c.boards, &task));
+        if open == Some(false) || (open.is_none() && orphan_expired(e.n, now)) {
+            tracing::debug!(%from, %task, n = e.n, "task_mark=dropped");
             return;
         }
-        self.record_mark(from, task, e);
-        // an orphan counts against the seat's cap
-        if !known {
-            self.prune_marks();
+        if !is_newer(&self.board_marks, &task, &from, e.n) {
+            tracing::debug!(%from, %task, n = e.n, "task_mark=stale");
+            return;
+        }
+        self.record_mark(from.clone(), task, e);
+        if open.is_none() {
+            let gone = match self.board_cache.as_ref() {
+                Some(c) => cap_orphans(&mut self.board_marks, &c.boards, &from),
+                None => 0,
+            };
+            if gone > 0 {
+                tracing::debug!(%from, gone, "task_mark=orphans_capped");
+                self.emit_session(SessionScope::Full);
+            }
         }
     }
 
     fn record_mark(&mut self, by: MemberId, task: String, e: MarkEntry) {
-        let body = WorkspaceEvent::TaskMarked { task: task.clone(), mark: e.mark, n: e.n, rev: e.rev, inc: e.inc };
-        let env = self.make_env(by.clone(), body);
+        let env = self.make_env(by.clone(), WorkspaceEvent::TaskMarked { task: task.clone(), mark: e.mark, n: e.n });
         self.record(env);
         self.emit(Event::TaskMarked { task, by, mark: e.mark });
     }
 
-    /// The one drop predicate over every mark; the readers hear of a drop.
-    pub(crate) fn prune_marks(&mut self) -> usize {
+    /// Compaction at `now` (seconds): closed stories' marks, and orphans
+    /// past the TTL.
+    pub(crate) fn compact_marks(&mut self, now: u64) -> usize {
         self.refresh_board_fold();
+        let now = now.saturating_mul(1000);
         let gone = match self.board_cache.as_ref() {
-            Some(cache) => prune(&mut self.board_marks, &cache.boards),
+            Some(c) => prune_terminal(&mut self.board_marks, &c.boards) + expire_orphans(&mut self.board_marks, &c.boards, now),
             None => 0,
         };
         if gone > 0 {
             self.emit_session(SessionScope::Full);
         }
         gone
-    }
-
-    /// A `Restored` block at `height` gave `member` a new device: marks
-    /// from below it are the old device's, here and on every later arrival.
-    pub(crate) fn marks_seat_restored(&mut self, member: &str, height: u64) {
-        let floor = self.mark_floors.entry(member.to_string()).or_insert(0);
-        *floor = (*floor).max(height);
-        if drop_below(&mut self.board_marks, member, height) > 0 {
-            self.emit_session(SessionScope::Full);
-        }
-    }
-
-    /// [`Self::marks_seat_restored`] for every `Restored` block held: an
-    /// adopted chain, or a restart that replayed the old device's marks.
-    pub(crate) fn marks_restored_on_chain(&mut self) {
-        let restored: Vec<(String, u64)> = self
-            .chain
-            .blocks
-            .iter()
-            .filter_map(|b| match &b.change {
-                ChainChange::Membership { op: MembershipOp::Restored, member, .. } => Some((member.clone(), b.height)),
-                _ => None,
-            })
-            .collect();
-        for (member, height) in restored {
-            self.marks_seat_restored(&member, height);
-        }
     }
 }
 

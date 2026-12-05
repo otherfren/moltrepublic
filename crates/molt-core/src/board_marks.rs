@@ -1,9 +1,9 @@
 //! Task marks (`docs/06_robo_scrum.md` §4.5, C§2.2): each seat holds at
 //! most one mark per task, set without a vote. Per `(task, seat)` the
-//! higher `(inc, n)` wins, so duplicated and reordered delivery and a
-//! seat's new device converge. Pure.
+//! higher `n` (a monotone wall-clock stamp in ms) wins; nodes may briefly
+//! differ (C§2.2). Pure.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +14,18 @@ use crate::board_fold::{BoardsState, Id};
 /// it cannot open a log holding a mark.
 pub const TASK_MARKS_CAP: &str = "molt-task-marks-v1";
 
-/// Marks a seat may keep on tasks this node does not know yet; beyond it
-/// the oldest go, so invented ids cannot grow the dump.
-pub const ORPHANS_PER_SEAT: usize = 64;
+/// One day in ms.
+pub const DAY_MS: u64 = 86_400_000;
+
+/// A mark on a task this node does not know goes after this long.
+pub const ORPHAN_TTL_MS: u64 = 14 * DAY_MS;
+
+/// How far ahead of this node's clock a stamp may be.
+pub const MAX_AHEAD_MS: u64 = DAY_MS;
+
+/// Orphans one seat may hold here; beyond it the oldest go, so invented
+/// ids cannot grow the dump.
+pub const ORPHANS_PER_SEAT: usize = 4096;
 
 /// One seat's mark on a task.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -63,39 +72,22 @@ impl Mark {
 pub struct MarkEntry {
     /// The mark (`none` = removed).
     pub mark: Mark,
-    /// The seat's counter within its incarnation.
+    /// The sender's stamp: ms since the epoch, monotone per device.
     pub n: u64,
-    /// The seat's incarnation: the height of its latest `Restored` block.
-    #[serde(default)]
-    pub inc: u64,
-    /// The sender's board revision when it marked: the task existed there.
-    #[serde(default)]
-    pub rev: u64,
-}
-
-impl MarkEntry {
-    /// What decides between two marks of one seat.
-    #[must_use]
-    pub fn order(&self) -> (u64, u64) {
-        (self.inc, self.n)
-    }
 }
 
 /// Every mark: task id, then seat.
 pub type BoardMarks = BTreeMap<Id, BTreeMap<String, MarkEntry>>;
 
-/// A seat's marks on unknown tasks, by `(inc, n)`.
-type Orphans = BTreeMap<String, Vec<((u64, u64), Id)>>;
-
-/// Whether a mark at `(inc, n)` would replace what `seat` holds on `task`.
+/// Whether a mark at `n` would replace what `seat` holds on `task`.
 #[must_use]
-pub fn is_newer(marks: &BoardMarks, task: &str, seat: &str, inc: u64, n: u64) -> bool {
-    n > 0 && marks.get(task).and_then(|m| m.get(seat)).map_or(true, |e| (inc, n) > e.order())
+pub fn is_newer(marks: &BoardMarks, task: &str, seat: &str, n: u64) -> bool {
+    n > 0 && marks.get(task).and_then(|m| m.get(seat)).map_or(true, |e| n > e.n)
 }
 
 /// Set `seat`'s mark on `task` if it is newer; returns whether it did.
 pub fn set_mark(marks: &mut BoardMarks, task: &str, seat: &str, e: MarkEntry) -> bool {
-    if !is_newer(marks, task, seat, e.inc, e.n) {
+    if !is_newer(marks, task, seat, e.n) {
         return false;
     }
     marks.entry(task.to_string()).or_default().insert(seat.to_string(), e);
@@ -110,62 +102,70 @@ pub fn task_open(st: &BoardsState, task: &str) -> Option<bool> {
     Some(st.stories.get(&t.story).is_some_and(|s| !s.is_terminal()))
 }
 
-/// THE drop predicate: a mark stays on an open story's task, and on an
-/// unknown task only while this board is behind the sender's (`rev`):
-/// once it is not, the task was removed.
+/// The marks a live fold step drops: a task `before` held that `after`
+/// lost, or one whose story `after` closed. An unknown task stays.
 #[must_use]
-pub fn keeps(st: &BoardsState, task: &str, rev: u64) -> bool {
-    match task_open(st, task) {
-        Some(open) => open,
-        None => st.rev < rev,
-    }
+pub fn dropped_by_step(marks: &BoardMarks, before: &BoardsState, after: &BoardsState) -> Vec<Id> {
+    marks
+        .keys()
+        .filter(|t| match task_open(after, t) {
+            Some(open) => !open,
+            None => before.tasks.contains_key(*t),
+        })
+        .cloned()
+        .collect()
 }
 
-/// Apply [`keeps`] to every mark, then keep at most [`ORPHANS_PER_SEAT`]
-/// marks per seat on unknown tasks (the highest `(inc, n)`). Returns how
-/// many marks went.
-pub fn prune(marks: &mut BoardMarks, st: &BoardsState) -> usize {
+/// After a refold: drop the marks of closed stories only. Returns how many
+/// tasks lost their marks.
+pub fn prune_terminal(marks: &mut BoardMarks, st: &BoardsState) -> usize {
+    let before = marks.len();
+    marks.retain(|task, _| task_open(st, task) != Some(false));
+    before - marks.len()
+}
+
+/// Whether an orphan stamped `n` is past [`ORPHAN_TTL_MS`] at `now_ms`.
+#[must_use]
+pub fn orphan_expired(n: u64, now_ms: u64) -> bool {
+    n.saturating_add(ORPHAN_TTL_MS) < now_ms
+}
+
+/// Drop the expired marks on tasks the board does not hold. Returns how many.
+pub fn expire_orphans(marks: &mut BoardMarks, st: &BoardsState, now_ms: u64) -> usize {
     let mut gone = 0;
-    let mut orphans = Orphans::new();
-    for (task, by) in marks.iter_mut() {
-        let before = by.len();
-        by.retain(|_, e| keeps(st, task, e.rev));
-        gone += before - by.len();
+    marks.retain(|task, by| {
         if !st.tasks.contains_key(task) {
-            for (seat, e) in by.iter() {
-                orphans.entry(seat.clone()).or_default().push((e.order(), task.clone()));
-            }
-        }
-    }
-    let mut excess: BTreeSet<(Id, String)> = BTreeSet::new();
-    for (seat, mut list) in orphans {
-        if list.len() > ORPHANS_PER_SEAT {
-            list.sort();
-            let cut = list.len() - ORPHANS_PER_SEAT;
-            excess.extend(list.into_iter().take(cut).map(|(_, t)| (t, seat.clone())));
-        }
-    }
-    for (task, seat) in &excess {
-        if let Some(by) = marks.get_mut(task) {
-            gone += usize::from(by.remove(seat).is_some());
-        }
-    }
-    marks.retain(|_, by| !by.is_empty());
-    gone
-}
-
-/// A `Restored` block at `height` gave `seat` a new device: its marks from
-/// before go. Returns how many.
-pub fn drop_below(marks: &mut BoardMarks, seat: &str, height: u64) -> usize {
-    let mut gone = 0;
-    marks.retain(|_, by| {
-        if by.get(seat).is_some_and(|e| e.inc < height) {
-            by.remove(seat);
-            gone += 1;
+            let before = by.len();
+            by.retain(|_, e| !orphan_expired(e.n, now_ms));
+            gone += before - by.len();
         }
         !by.is_empty()
     });
     gone
+}
+
+/// Keep at most [`ORPHANS_PER_SEAT`] of `seat`'s marks on unknown tasks,
+/// the highest `n`. Returns how many went.
+pub fn cap_orphans(marks: &mut BoardMarks, st: &BoardsState, seat: &str) -> usize {
+    let mut orphans: Vec<(u64, Id)> = marks
+        .iter()
+        .filter(|(t, _)| !st.tasks.contains_key(*t))
+        .filter_map(|(t, by)| by.get(seat).map(|e| (e.n, t.clone())))
+        .collect();
+    if orphans.len() <= ORPHANS_PER_SEAT {
+        return 0;
+    }
+    orphans.sort();
+    let cut = orphans.len() - ORPHANS_PER_SEAT;
+    for (_, t) in orphans.into_iter().take(cut) {
+        if let Some(by) = marks.get_mut(&t) {
+            by.remove(seat);
+            if by.is_empty() {
+                marks.remove(&t);
+            }
+        }
+    }
+    cut
 }
 
 /// The visible marks on `task`, by seat; `none` tombstones left out.

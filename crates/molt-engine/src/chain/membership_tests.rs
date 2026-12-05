@@ -2677,18 +2677,25 @@ fn a_restore_under_the_mode_does_not_welcome_a_device_without_it() {
     }
 }
 
-/// Item 7 for task marks (robo-scrum D1): once this node sent or received
-/// a mark, a device without the capability is not welcomed - it would
-/// never ack a mark owed to it. Before, the same device is.
+/// Item 7 for task marks (robo-scrum D1): once marks are live here, or
+/// every other seat runs a build with them, a device without the
+/// capability is not welcomed - it would never ack a mark owed to it.
 #[test]
 fn a_restore_once_marks_are_live_does_not_welcome_a_device_without_them() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let _guard = rt.enter();
-    for (live, capable, welcomed) in [(false, false, true), (true, false, false), (true, true, true)] {
+    let cap = molt_core::board_marks::TASK_MARKS_CAP;
+    let cases = [(false, false, false, true), (true, false, false, false), (false, true, false, false), (true, true, true, true)];
+    for (live, announced, capable, welcomed) in cases {
         let b = Builder::new(&["petra", "walter", "dora"], 2);
         let (_, change) = dora_card_frame(&b, 8);
         let mut coord = chain_signer("petra", &b, b.blocks.clone());
+        let (mut stored, _tmp, _dir) = crate::tests::support::stored_chain_signer(&b, "petra", &["petra", "walter", "dora"]);
+        coord.active = stored.active.take();
         coord.marks_live = live;
+        if announced {
+            coord.cmd_net_mirror_decl(&"walter".to_string(), true, 0, 1_700_000_000, vec![cap.to_string()], 0, "").expect("declared");
+        }
         coord.recovery.pending.insert(
             "dora".to_string(),
             PendingRecovery {
@@ -2701,14 +2708,41 @@ fn a_restore_once_marks_are_live_does_not_welcome_a_device_without_them() {
                 started: 0,
             },
         );
-        let caps = if capable { vec![molt_core::board_marks::TASK_MARKS_CAP.to_string()] } else { Vec::new() };
+        let caps = if capable { vec![cap.to_string()] } else { Vec::new() };
         coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps));
         coord.receive_block(b.seal(1, change, &["petra", "walter"]));
         assert_eq!(coord.chain.head.as_ref().map(|h| h.height), Some(1), "live={live}: the restore sealed");
         assert_eq!(
             coord.session.notice != "restore-unwelcomed:dora",
             welcomed,
-            "live={live} capable={capable}: {}",
+            "live={live} announced={announced} capable={capable}: {}",
+            coord.session.notice
+        );
+    }
+}
+
+/// The same rule where a newer run takes a sealed restore over (C.7).
+#[test]
+fn a_take_over_run_without_task_marks_is_refused_once_marks_are_live() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    for capable in [false, true] {
+        let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+        let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+        coord.marks_live = true;
+        coord.session.notice.clear();
+        let old = coord.recovery.relinkable.get("dora").expect("open to a newer run").attempt.clone();
+        let fresh = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora");
+        let kp = hex::encode(fresh.key_package().expect("kp"));
+        let ticket = "11".repeat(16);
+        let mut run = take_over_run(&b, &card, &kp);
+        run.seat_proof = crate::make_seat_proof(b.key("dora"), &ticket, &kp, &b.republic_id, &run.new_nostr_pk, &[]);
+        let caps = if capable { vec![molt_core::board_marks::TASK_MARKS_CAP.to_string()] } else { Vec::new() };
+        coord.relink_request(&ticket, run, "", (old, 0), caps);
+        assert_eq!(
+            coord.session.notice.starts_with("recover-refused:dora:"),
+            !capable,
+            "capable={capable}: {}",
             coord.session.notice
         );
     }
