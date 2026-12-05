@@ -188,8 +188,20 @@ to help close a wait story early; the chain never checks.
 - **Sign:** a Quests arm in `sign_blocker` refuses the same. This
   covers approve, the proposer's co-signature and the re-sign after a
   rebase.
+- **Which time:** the later of the `at` the package met and the `at`
+  its close meets. A package cannot pull `at` in and close in one
+  vote; a wait story the package itself creates is judged on its own
+  `at`.
 - **Ingest:** no check. A proposal from a seat with a faster clock stays
-  pending and is signed when this node's clock arrives.
+  pending; a member approves it once this node's clock has arrived.
+- **A standing approval** (given when it was due, then `at` moved
+  later by a vote) is re-signed without a new approve once the clock
+  arrives: the decision was given.
+- **Strict order mode:** an acceptor withholds and a leader skips an
+  early close on the ordinary path. The forced-value path
+  (`lock_forced_invalid`) consults no local check and so not this one:
+  a value two seats vouch for is signed regardless of the local clock.
+  OPEN (2026-12-05): keep that exception or add the gate there.
 - **Verify:** unchanged. A block that closes a wait story early is
   valid if m seats signed it - the security of any vote.
 - Nothing proposes or signs by itself (C§1).
@@ -209,16 +221,27 @@ to help close a wait story early; the chain never checks.
 
 - `Command::MarkTask { task, mark }`, mark `none | working | done |
   problem`; a tool on both surfaces (`board_mark`).
-- Event `TaskMarked { task, mark, n }`. `by` is the MLS-authenticated
-  sender, as for reactions. `n` is a per-seat counter carried in the
-  body; the higher `n` wins per `(task, seat)`. The envelope order is
-  not enough: the receiver re-records under its own seq, and in-order
-  delivery gives up after 900 s.
+- Event `TaskMarked { task, mark, n, rev, inc }`. `by` is the
+  MLS-authenticated sender, as for reactions. `inc` is the sender's
+  incarnation (the height of its seat's latest `Restored` block, 0
+  without one) and `n` a counter per incarnation; the higher
+  `(inc, n)` wins per `(task, seat)`. The envelope order is not
+  enough: the receiver re-records under its own seq, and in-order
+  delivery gives up after 900 s. `rev` is the sender's board revision
+  when it marked.
 - State: `board_marks` in `EngineStateDump`, `#[serde(default)]`.
-- A mark is dropped when its story becomes terminal, when its task,
-  story or board is removed, and at compaction when its task is
-  unknown. It is not in
-  the checkpoint and not in the recovery bootstrap.
+- A mark is dropped at the fold step that closes its story or removes
+  its task, story or board, and at the `Restored` block of its seat
+  when its `inc` is older. A mark whose task is unknown is dropped
+  only when this node's `rev` has reached the mark's `rev` (the task
+  was removed); before that it waits for its block. No drop happens
+  at a moment that differs per node. It is not in the checkpoint and
+  not in the recovery bootstrap: a recovered seat does not learn the
+  marks the others hold (C§2.2).
+- Once a node has sent or received a mark, it does not welcome a
+  restore onto a device without the capability, like the lock and
+  block-v2. A build below the capability cannot open a log that
+  holds a mark.
 - Emitted only when every roster seat announced the capability (D1);
   until then the command answers with one short fault.
 - Progress (C§7) is computed on read from the fold state and the marks.
@@ -406,6 +429,10 @@ and, for the marks, S5.
   ids; the engine mints random ones, so reuse takes a hand-built
   package and m signatures. S5 and S6 key marks and the story chat by
   id and must drop them at removal, not at a later lookup.
+- **Below block-v2 a signature can outlive a tip swap.** A seat that
+  signed a close at height h keeps that signature if the chain settles
+  on another tip at h-1 that moved `at` later; from block-v2 on the
+  re-sign is gated.
 - **Vote load is untested** (C, risks). Recurring work costs two votes
   per round. Nothing in this plan measures it; the first real republic
   will.
