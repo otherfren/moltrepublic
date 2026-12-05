@@ -3169,6 +3169,7 @@ impl State {
             Command::MarkTask { task, mark } => self.cmd_mark_task(task, mark),
             Command::BoardDraftLoad => self.cmd_board_draft_load(),
             Command::BoardStoryChat { story } => self.cmd_board_story_chat(story),
+            Command::BoardPreview { payload } => self.cmd_board_preview(payload),
             // vault/
             Command::VaultSeal { name, kind, text } => self.cmd_vault_seal(name, kind, text),
             Command::VaultReseal { secret_id } => self.cmd_vault_reseal(secret_id),

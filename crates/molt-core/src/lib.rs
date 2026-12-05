@@ -6117,6 +6117,13 @@ pub enum Command {
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
     BoardDraftLoad,
+    /// A `board_ops` package as a dry run (`docs/06_robo_scrum.md` §4.7):
+    /// the boards after it and its advisories, nothing proposed
+    /// (`Reply::BoardPreview`).
+    BoardPreview {
+        /// The package, as `Propose` on Quests takes it.
+        payload: serde_json::Value,
+    },
     /// Open a story's chat (`docs/06_robo_scrum.md` D2): its reserved
     /// topic channel (`Reply::StoryChat`). The first `Chat` to it creates it.
     BoardStoryChat {
@@ -7866,6 +7873,14 @@ pub enum Reply {
     BoardDraft {
         /// The serialized draft, exactly as saved.
         draft: String,
+    },
+    /// [`Command::BoardPreview`]: the boards after the longest prefix of
+    /// the package that applies now - all of it unless it would be void.
+    BoardPreview {
+        /// The boards after it.
+        view: board_view::BoardView,
+        /// `would be void: <reason>` while it would.
+        advisories: Vec<String>,
     },
     /// A story's chat channel ([`Command::BoardStoryChat`]); `count` 0
     /// while no thread of it is visible.

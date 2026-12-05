@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
-    board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
+    board_apply, board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
     wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
 };
 use molt_core::board_review::{advisories, render_acts};
@@ -231,6 +231,29 @@ impl State {
         }
         *payload = canon.payload;
         Ok(canon.minted)
+    }
+
+    /// [`molt_core::Command::BoardPreview`].
+    pub(crate) fn cmd_board_preview(&mut self, payload: Value) -> Result<molt_core::Reply, MoltError> {
+        let canon = board_canonicalize(&payload, &mut || {
+            crate::chat::mint_message_id()
+                .map(|m| hex::encode(m.0))
+                .map_err(|e| e.to_string())
+        })
+        .map_err(MoltError::BadPayload)?;
+        self.refresh_board_cache();
+        let advisories = self.board_advisories(&canon.payload);
+        let cache = self.board_state();
+        let acts = canon.payload["acts"].as_array().cloned().unwrap_or_default();
+        let after = (1..=acts.len()).rev().find_map(|k| {
+            let mut p = canon.payload.clone();
+            p["acts"] = Value::Array(acts[..k].to_vec());
+            board_apply(&cache.boards, &p, no_seats()).ok()
+        });
+        let after = after.unwrap_or_else(|| cache.boards.clone());
+        let mut view = board_view_marked(&after, &derive(&after), &self.board_marks, &self.member());
+        self.annotate_story_chats(&mut view, &cache.gone);
+        Ok(molt_core::Reply::BoardPreview { view, advisories })
     }
 
     /// The clock gate (C§2.4): a wait story this package closes before its

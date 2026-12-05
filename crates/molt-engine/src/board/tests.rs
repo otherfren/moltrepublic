@@ -169,6 +169,35 @@ fn a_pending_package_renders_its_acts_and_says_when_it_would_void() {
     );
 }
 
+/// S7: the draft's dry run - the board after the package, nothing
+/// proposed; a void one shows the prefix that applies and says why.
+#[test]
+fn a_preview_shows_the_board_after_the_package_and_why_it_would_void() {
+    let mut b = republic();
+    let g = GENERAL_BOARD_ID;
+    commit(&mut b, 1, pkg(vec![story(1, g, "one")]));
+    let mut s = seat("b", &b);
+    let preview = |s: &mut crate::State, acts: Vec<Value>| match s.handle(molt_core::Command::BoardPreview { payload: pkg(acts) }) {
+        Ok(Reply::BoardPreview { view, advisories }) => (view, advisories),
+        other => panic!("not a preview: {other:?}"),
+    };
+    let cards = s.proposals.len();
+    let task = json!({"act": "task_add", "id": id(2), "story": id(1), "title": "t"});
+    let (view, advisories) = preview(&mut s, vec![task, story(3, g, "two")]);
+    assert!(advisories.is_empty(), "{advisories:?}");
+    let titles: Vec<&str> = view.stories.iter().map(|x| x.title.as_str()).collect();
+    assert_eq!(titles, ["one", "two"]);
+    assert_eq!(view.stories[0].tasks.len(), 1, "the task on its story");
+    assert_eq!(s.proposals.len(), cards, "nothing proposed");
+
+    let (view, advisories) = preview(&mut s, vec![story(3, g, "two"), close(9, "done")]);
+    assert_eq!(advisories, [format!("{WOULD_VOID_PREFIX}{} unknown story", short_id(&id(9)))]);
+    assert_eq!(view.stories.len(), 2, "the prefix that applies");
+    let (view, _) = preview(&mut s, vec![close(9, "done")]);
+    assert_eq!(view, read(&mut s), "nothing applies: the board as it is");
+    assert!(s.handle(molt_core::Command::BoardPreview { payload: json!({"op": "x"}) }).is_err(), "a bad shape");
+}
+
 #[test]
 fn a_voided_package_leaves_the_board_unchanged_on_every_node_and_names_its_reason() {
     let g = GENERAL_BOARD_ID;

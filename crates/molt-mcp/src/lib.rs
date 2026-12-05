@@ -74,7 +74,7 @@ set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_
 picture; a picture is `path` on this node or inline base64, never share_file); memory add_note {title}; files persist {id} (the engine fills the \
 share's identity; a live share only), unpersist {id, at: unix now} (a \
 persistent share only), delete {id} (a temporary share - gone for good); \
-quests board_ops (typed: board_propose; read: board_view; task marks: board_mark); the vault has its own tools \
+quests board_ops (typed: board_propose, dry run board_preview; read: board_view; task marks: board_mark); the vault has its own tools \
 (vault_seal, vault_reseal, vault_grant, vault_read; release_effects fires what \
 waits for final), the purse too (wallet_init, \
 wallet_consent, wallet_retry, wallet_acknowledge_loss). Woken by the wake command \
@@ -5668,7 +5668,7 @@ pub(crate) mod tests {
     /// Every board tool needs the seat key, and the guide names them.
     #[test]
     fn the_board_tools_are_seat_scope_and_in_the_guide() {
-        for name in ["board_view", "board_propose", "board_story_chat", "board_mark", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
+        for name in ["board_view", "board_propose", "board_preview", "board_story_chat", "board_mark", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
             assert_eq!(tool_named(name).scope, Scope::Seat, "{name}");
         }
         for name in ["board_view", "board_propose", "board_mark", "read_actions", "wake_skill"] {
@@ -5696,6 +5696,17 @@ pub(crate) mod tests {
         assert!(build("board_propose", &json!({ "base_rev": 0, "acts": acts })).is_err());
         assert!(build("board_propose", &json!({ "summary": "s", "acts": acts })).is_err());
         assert!(build("board_propose", &json!({ "summary": "s", "base_rev": 0, "acts": {} })).is_err());
+    }
+
+    #[test]
+    fn board_preview_builds_the_same_package_as_a_dry_run() {
+        let acts = json!([{ "act": "story_add", "ref": "a", "board": "00000000000000000000000000000000", "title": "a" }]);
+        let cmd = build("board_preview", &json!({ "summary": "s", "base_rev": 3, "acts": acts })).expect("builds");
+        let Command::BoardPreview { payload } = cmd else {
+            panic!("not a preview: {cmd:?}");
+        };
+        assert_eq!(payload, json!({ "op": "board_ops", "summary": "s", "base_rev": 3, "acts": acts }));
+        assert!(build("board_preview", &json!({ "summary": "s", "acts": acts })).is_err());
     }
 
     /// The `wiki_edit` lesson: the vocabulary is discoverable from the tool.
