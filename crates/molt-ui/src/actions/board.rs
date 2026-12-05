@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The board pane's wiring (`docs/06_robo_scrum.md` §4.7): the UI-local
-//! state (selection, folds) lives here on the UI thread; every push and
-//! every click re-renders the `Board` global from it.
+//! state (selection, folds, the draft) lives here on the UI thread; every
+//! push and every click re-renders the `Board` global from it.
 
 use std::cell::RefCell;
 
@@ -9,16 +9,18 @@ use molt_core::board_review::WOULD_VOID_PREFIX;
 use molt_core::board_view::BoardView;
 use molt_core::{Command, MoltError, Reply, Surface};
 use serde_json::Value;
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::board::{parse_view, BoardUi};
+use crate::board::{parse_view, BoardUi, Form, Preview};
 use crate::i18n::Lexicon;
 use crate::models::sync_rows;
 use crate::surfaces::SurfacesBundle;
-use crate::{AppWindow, Board, Strings};
+use crate::{AppWindow, Board, BoardPick, Strings};
 
 thread_local! {
     static STATE: RefCell<BoardUi> = RefCell::new(BoardUi::default());
+    /// The dry run a render asked for: gen, rev, package.
+    static WANTED: RefCell<Option<(u64, u64, Value)>> = const { RefCell::new(None) };
 }
 
 /// Run `f` on the pane's state.
@@ -52,12 +54,13 @@ pub(crate) fn render(ui: &AppWindow) {
     let g = ui.global::<Board>();
     let due = with(|st| {
         let l = Lexicon::of(st.lang);
-        st.resolve();
-        let due = st.preview_due().is_some();
-        sync_rows(&g.get_nav(), st.nav(&l), |m| g.set_nav(m));
-        let h = st.head(&l);
+        let f = st.frame();
+        st.resolve(&f);
+        let due = st.preview_due();
+        sync_rows(&g.get_nav(), st.nav_in(&f, &l), |m| g.set_nav(m));
+        let h = st.head_in(&f, &l);
         g.set_present(h.is_some());
-        let (h, mark) = h.unwrap_or_default();
+        let h = h.unwrap_or_default();
         g.set_selected(st.selected.as_str().into());
         g.set_title(h.title.into());
         g.set_state(h.state);
@@ -66,19 +69,21 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_total(h.total);
         g.set_numbers(h.numbers.into());
         g.set_empty(h.empty);
-        g.set_mark(mark);
-        sync_rows(&g.get_rows(), st.rows(&l), |m| g.set_rows(m));
+        g.set_mark(h.mark);
+        sync_rows(&g.get_steps(), h.steps, |m| g.set_steps(m));
+        g.set_can_edit(h.can_edit);
+        g.set_can_remove(h.can_remove);
+        g.set_can_story(h.can_story);
+        sync_rows(&g.get_rows(), st.rows_in(&f, &l), |m| g.set_rows(m));
         g.set_editing(st.editing || !st.draft.is_empty());
         g.set_drafting(!st.draft.is_empty());
+        g.set_proposing(st.sending.is_some());
         g.set_counts(st.summary().into());
         g.set_void(st.void_line(&l).into());
-        let (ids, labels) = st.targets(&l);
-        let shared = |v: Vec<String>| v.into_iter().map(SharedString::from).collect::<Vec<_>>();
-        sync_rows(&g.get_target_ids(), shared(ids), |m| g.set_target_ids(m));
-        sync_rows(&g.get_target_labels(), shared(labels), |m| g.set_target_labels(m));
         due
     });
-    if due {
+    if let Some(want) = due {
+        WANTED.with_borrow_mut(|w| *w = Some(want));
         g.invoke_preview_wanted();
     }
 }
@@ -106,6 +111,36 @@ fn then_store(weak: &slint::Weak<AppWindow>, f: impl FnOnce(&mut BoardUi)) {
     }
 }
 
+/// Fill the editor from `f` and open it.
+fn open_form(ui: &AppWindow, f: Form, new: bool) {
+    let g = ui.global::<Board>();
+    g.set_ed_new(new);
+    g.set_ed_title(f.title.as_str().into());
+    g.set_ed_a(f.a.as_str().into());
+    g.set_ed_b(f.b.as_str().into());
+    g.set_ed_c(f.c.as_str().into());
+    let picks: Vec<BoardPick> =
+        f.waits.iter().map(|(id, label, on)| BoardPick { id: id.as_str().into(), label: label.as_str().into(), on: *on }).collect();
+    g.set_ed_waits(ModelRc::new(VecModel::from(picks)));
+    g.set_ed_ok(f.ok());
+    g.set_ed_kind(f.kind.as_str().into());
+    with(|st| st.form = Some(f));
+}
+
+/// The editor's fields over the form it was opened with.
+fn read_form(ui: &AppWindow) -> Option<Form> {
+    let g = ui.global::<Board>();
+    let base = with(|st| st.form.clone())?;
+    Some(Form {
+        title: g.get_ed_title().to_string(),
+        a: g.get_ed_a().to_string(),
+        b: g.get_ed_b().to_string(),
+        c: g.get_ed_c().to_string(),
+        waits: g.get_ed_waits().iter().map(|p| (p.id.to_string(), p.label.to_string(), p.on)).collect(),
+        ..base
+    })
+}
+
 /// Wire the `Board` global's UI-local callbacks.
 pub(crate) fn wire(ui: &AppWindow) {
     let g = ui.global::<Board>();
@@ -116,22 +151,45 @@ pub(crate) fn wire(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_edit(move || then_render(&weak, |st| st.editing = true));
     let weak = ui.as_weak();
-    g.on_stage_new(move |kind, target, title| {
-        let title = title.trim().to_string();
-        if title.is_empty() {
-            return;
+    g.on_open_new(move |kind, target| {
+        let Some(ui) = weak.upgrade() else { return };
+        let f = with(|st| st.form_new(&kind, &target, &Lexicon::of(st.lang)));
+        open_form(&ui, f, true);
+    });
+    let weak = ui.as_weak();
+    g.on_open_edit(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(f) = with(|st| st.form_edit(&id, &Lexicon::of(st.lang))) {
+            open_form(&ui, f, false);
         }
-        then_store(&weak, |st| match kind.as_str() {
-            "board" => {
-                st.stage_board(&title);
-            }
-            "story" => {
-                st.stage_story(&target, &title);
-            }
-            _ => {
-                st.stage_task(&target, &title);
-            }
+    });
+    let weak = ui.as_weak();
+    g.on_form_edited(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let ok = read_form(&ui).is_some_and(|f| f.ok());
+        ui.global::<Board>().set_ed_ok(ok);
+    });
+    let weak = ui.as_weak();
+    g.on_pick_wait(move |i, on| {
+        let Some(ui) = weak.upgrade() else { return };
+        let picks = ui.global::<Board>().get_ed_waits();
+        let Ok(i) = usize::try_from(i) else { return };
+        if let Some(mut p) = picks.row_data(i) {
+            p.on = on;
+            picks.set_row_data(i, p);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_save_edit(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(f) = read_form(&ui) else { return };
+        let staged = with(|st| {
+            st.form = None;
+            st.stage_form(&f)
         });
+        if staged {
+            changed(&ui);
+        }
     });
     let weak = ui.as_weak();
     g.on_stage_state(move |state| then_store(&weak, |st| {
@@ -141,6 +199,7 @@ pub(crate) fn wire(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_row_act(move |key, act| then_store(&weak, |st| match act.as_str() {
         "remove" => st.stage_remove(&key),
+        "human" => st.stage_human(&key),
         verdict => st.stage_close(&key, verdict),
     }));
     let weak = ui.as_weak();
@@ -153,31 +212,36 @@ pub(crate) fn wire(ui: &AppWindow) {
     g.on_discard(move || then_store(&weak, BoardUi::discard));
 }
 
-/// The engine's dry run of `payload`: the boards after it and its advisories.
-pub(crate) async fn preview(w: &molt_engine::WalletHandle, payload: Value) -> Result<(BoardView, Vec<String>), MoltError> {
+/// The engine's dry run of `payload`.
+pub(crate) async fn preview(w: &molt_engine::WalletHandle, payload: Value) -> Result<Preview, MoltError> {
     match w.execute(Command::BoardPreview { payload }).await? {
-        Reply::BoardPreview { view, advisories } => Ok((view, advisories)),
+        Reply::BoardPreview { view, advisories, refusals, offers } => Ok(Preview { view, advisories, refusals, offers }),
         other => Err(MoltError::BadPayload(format!("unexpected reply: {other:?}"))),
     }
 }
 
-/// Take the dry run of the draft at `gen`; a refused shape reads as void.
-pub(crate) fn land_preview(ui: &AppWindow, gen: u64, outcome: Result<(BoardView, Vec<String>), MoltError>) {
-    with(|st| match outcome {
-        Ok((view, advisories)) => st.adopt_preview(gen, view, advisories),
+/// Take the dry run of the draft at `gen` on board `rev`. A refused shape
+/// reads as void; any other fault is logged and changes nothing.
+pub(crate) fn land_preview(ui: &AppWindow, gen: u64, rev: u64, outcome: Result<Preview, MoltError>) {
+    match outcome {
+        Ok(p) => with(|st| st.adopt_preview(gen, rev, p)),
+        Err(MoltError::BadPayload(why)) => with(|st| {
+            let p = Preview { view: st.view.clone(), advisories: vec![format!("{WOULD_VOID_PREFIX}{why}")], ..Preview::default() };
+            st.adopt_preview(gen, rev, p);
+        }),
         Err(e) => {
-            let view = st.view.clone();
-            st.adopt_preview(gen, view, vec![format!("{WOULD_VOID_PREFIX}{e}")]);
+            tracing::warn!(board_preview = "failed", error = %e);
+            return;
         }
-    });
+    }
     render(ui);
 }
 
-/// The stored draft ("" = none).
-pub(crate) async fn load_draft(w: &molt_engine::WalletHandle) -> String {
+/// The stored draft and the workspace it belongs to.
+pub(crate) async fn load_draft(w: &molt_engine::WalletHandle) -> (String, String) {
     match w.execute(Command::BoardDraftLoad).await {
-        Ok(Reply::BoardDraft { draft }) => draft,
-        _ => String::new(),
+        Ok(Reply::BoardDraft { draft, workspace }) => (draft, workspace),
+        _ => (String::new(), String::new()),
     }
 }
 
@@ -188,23 +252,68 @@ pub(crate) fn land_draft(ui: &AppWindow, workspace: &str, stored: &str) {
     }
 }
 
-/// Propose the draft at `gen` as one package.
+/// Propose a package.
 pub(crate) async fn propose(w: &molt_engine::WalletHandle, payload: Value) -> Result<Reply, MoltError> {
     w.execute(Command::Propose { surface: Surface::Quests, payload }).await
 }
 
-/// A proposed draft leaves the view; a refusal is told and the draft stays.
-pub(crate) fn land_proposed(ui: &AppWindow, gen: u64, outcome: Result<Reply, MoltError>) {
+/// A propose came back: the acts it carried leave the draft, or the
+/// refusal is told and the draft stays.
+pub(crate) fn land_proposed(ui: &AppWindow, outcome: Result<Reply, MoltError>) {
+    with(|st| st.sent(outcome.is_ok()));
     match outcome {
         Ok(_) => {
-            if with(|st| st.gen == gen) {
-                with(BoardUi::discard);
-                changed(ui);
-            }
+            changed(ui);
             ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed());
         }
-        Err(e) => ui.invoke_show_toast_error(crate::i18n::error_toast(ui, &e)),
+        Err(e) => {
+            render(ui);
+            ui.invoke_show_toast_error(crate::i18n::error_toast(ui, &e));
+        }
     }
+}
+
+#[cfg(test)]
+type Landing = (std::thread::ThreadId, Box<dyn FnOnce() + Send>);
+
+#[cfg(test)]
+static LANDINGS: std::sync::Mutex<Vec<Landing>> = std::sync::Mutex::new(Vec::new());
+
+/// Hand `f` to the UI thread `ui` runs on. The headless test backend
+/// never drains Slint's queue, so tests hold it for [`pump`].
+fn post(ui: std::thread::ThreadId, f: impl FnOnce() + Send + 'static) {
+    #[cfg(test)]
+    {
+        LANDINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((ui, Box::new(f)));
+    }
+    #[cfg(not(test))]
+    {
+        let _ = ui;
+        let _ = slint::invoke_from_event_loop(f);
+    }
+}
+
+/// Take the dry run the latest render asked for.
+#[cfg(test)]
+pub(crate) fn wanted() -> Option<(u64, u64, Value)> {
+    WANTED.with_borrow_mut(Option::take)
+}
+
+/// Run the landings posted for this thread; how many ran.
+#[cfg(test)]
+pub(crate) fn pump() -> usize {
+    let me = std::thread::current().id();
+    let mine: Vec<Landing> = {
+        let mut all = LANDINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mine, rest) = std::mem::take(&mut *all).into_iter().partition(|(t, _)| *t == me);
+        *all = rest;
+        mine
+    };
+    let n = mine.len();
+    for (_, f) in mine {
+        f();
+    }
+    n
 }
 
 /// Wire the draft's engine half: dry run, store, restore, propose.
@@ -212,26 +321,28 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let g = ui.global::<Board>();
     let cx = ctx.clone();
     g.on_preview_wanted(move || {
-        let Some((gen, payload)) = with(|st| st.package().map(|p| (st.gen, p))) else { return };
-        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+        let Some((gen, rev, payload)) = WANTED.with_borrow_mut(Option::take) else { return };
+        let (w, weak, me) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id());
         cx.rt.spawn(async move {
             let outcome = preview(&w, payload).await;
-            let _ = slint::invoke_from_event_loop(move || {
+            post(me, move || {
                 if let Some(ui) = weak.upgrade() {
-                    land_preview(&ui, gen, outcome);
+                    land_preview(&ui, gen, rev, outcome);
                 }
             });
         });
     });
     let cx = ctx.clone();
-    g.on_draft_save(move |draft| cx.issue(Command::BoardDraftSave { draft: draft.to_string() }));
+    g.on_draft_save(move |draft| {
+        let workspace = with(|st| st.workspace.clone());
+        cx.issue(Command::BoardDraftSave { draft: draft.to_string(), workspace });
+    });
     let cx = ctx.clone();
     g.on_draft_load(move || {
-        let workspace = with(|st| st.workspace.clone());
-        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+        let (w, weak, me) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id());
         cx.rt.spawn(async move {
-            let stored = load_draft(&w).await;
-            let _ = slint::invoke_from_event_loop(move || {
+            let (stored, workspace) = load_draft(&w).await;
+            post(me, move || {
                 if let Some(ui) = weak.upgrade() {
                     land_draft(&ui, &workspace, &stored);
                 }
@@ -239,14 +350,18 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
         });
     });
     let cx = ctx.clone();
+    let weak = ui.as_weak();
     g.on_propose(move || {
-        let Some((gen, payload)) = with(|st| st.package().map(|p| (st.gen, p))) else { return };
-        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+        let Some(payload) = with(BoardUi::send) else { return };
+        if let Some(ui) = weak.upgrade() {
+            render(&ui);
+        }
+        let (w, weak, me) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id());
         cx.rt.spawn(async move {
             let outcome = propose(&w, payload).await;
-            let _ = slint::invoke_from_event_loop(move || {
+            post(me, move || {
                 if let Some(ui) = weak.upgrade() {
-                    land_proposed(&ui, gen, outcome);
+                    land_proposed(&ui, outcome);
                 }
             });
         });

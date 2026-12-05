@@ -2609,23 +2609,35 @@ component BoardLine inherits Rectangle {
             BoardMenuButton {
                 glyph: "→ ▾";
                 label: Strings.bd-move-to;
-                for t[i] in Board.target-labels: BoardMenuItem {
+                for t[i] in r.move-labels: BoardMenuItem {
                     label: t;
                     clicked => {
-                        Board.move-story(r.key, Board.target-ids[i]);
+                        Board.move-story(r.key, r.move-ids[i]);
                     }
                 }
             }
         }
-        if Board.editing && (r.can-task || r.can-done || r.can-discard || r.can-remove): VerticalLayout {
+        if Board.editing && (r.can-edit || r.can-task || r.can-done || r.can-discard || r.can-remove): VerticalLayout {
             alignment: center;
             BoardMenuButton {
                 glyph: "⋯";
                 label: Strings.bd-more;
+                if r.can-edit: BoardMenuItem {
+                    label: Strings.bd-act-edit;
+                    clicked => {
+                        Board.open-edit(r.key);
+                    }
+                }
+                if r.kind == 2 && r.can-edit: BoardMenuItem {
+                    label: r.human ? Strings.bd-act-not-human : Strings.bd-act-human;
+                    clicked => {
+                        Board.row-act(r.key, "human");
+                    }
+                }
                 if r.can-task: BoardMenuItem {
                     label: Strings.bd-new-task;
                     clicked => {
-                        Board.ask("task", r.key);
+                        Board.open-new("task", r.key);
                     }
                 }
                 if r.can-done: BoardMenuItem {
@@ -2720,7 +2732,7 @@ export component BoardPane inherits VerticalLayout {
                 label: Strings.bd-propose;
                 emoji: "🗳️";
                 primary: true;
-                enabled: Board.drafting && Board.void == "";
+                enabled: Board.drafting && Board.void == "" && !Board.proposing;
                 clicked => {
                     Board.propose();
                 }
@@ -2756,12 +2768,12 @@ export component BoardPane inherits VerticalLayout {
                     accessible-role: button;
                     accessible-label: Board.state-label(Board.state);
                     accessible-action-default => {
-                        if (Board.state != 2 && Board.mark != 3) {
+                        if (Board.editing && Board.steps.length > 0) {
                             badge-pop.show();
                         }
                     }
                     TouchArea {
-                        enabled: Board.state != 2 && Board.mark != 3;
+                        enabled: Board.editing && Board.steps.length > 0;
                         mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
                             badge-pop.show();
@@ -2778,7 +2790,7 @@ export component BoardPane inherits VerticalLayout {
                             VerticalLayout {
                                 padding: 4px;
                                 spacing: 1px;
-                                for st in Board.state == 0 ? [1] : [0, 2]: BoardMenuItem {
+                                for st in Board.steps: BoardMenuItem {
                                     label: Board.icon(st) + " " + Board.state-label(st);
                                     clicked => {
                                         Board.stage-state(st);
@@ -2801,13 +2813,41 @@ export component BoardPane inherits VerticalLayout {
                     Board.edit();
                 }
             }
-            if Board.editing && Board.state != 2 && Board.mark != 3: AppButton {
+            if Board.editing && Board.can-story: AppButton {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.bd-new-story;
                 emoji: "➕";
                 clicked => {
-                    Board.ask("story", Board.selected);
+                    Board.open-new("story", Board.selected);
+                }
+            }
+            if Board.editing && Board.can-story: AppButton {
+                height: 28px * Theme.ui-scale;
+                pad: 10px;
+                label: Strings.bd-new-wait;
+                emoji: "⏰";
+                clicked => {
+                    Board.open-new("wait", Board.selected);
+                }
+            }
+            if Board.editing && (Board.can-edit || Board.can-remove): VerticalLayout {
+                alignment: center;
+                BoardMenuButton {
+                    glyph: "⋯";
+                    label: Strings.bd-more;
+                    if Board.can-edit: BoardMenuItem {
+                        label: Strings.bd-edit-board;
+                        clicked => {
+                            Board.open-edit(Board.selected);
+                        }
+                    }
+                    if Board.can-remove: BoardMenuItem {
+                        label: Strings.bd-remove-board;
+                        clicked => {
+                            Board.row-act(Board.selected, "remove");
+                        }
+                    }
                 }
             }
         }

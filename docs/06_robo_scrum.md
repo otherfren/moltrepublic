@@ -265,9 +265,13 @@ to help close a wait story early; the chain never checks.
 - `ProposalView` keeps `rendered`, `advisories` and `void` for a
   `board_ops` proposal: the act lines, and "would be void: …" computed
   against the current board.
-- `board_preview` (S7) is the dry run the GUI draft reads: the boards
-  after the package (after the prefix that applies, while it would be
-  void) and its advisories. Nothing is proposed.
+- `board_preview` (S7) is the dry run the GUI draft reads, one pass of
+  the fold (`board_dry_run`): the boards after the package (after the
+  acts before the first fault, while it would be void), its advisories,
+  what propose would refuse though it applies (the clock gate, the size;
+  the same check as propose), and per element the acts its own rules
+  allow next (`offers`, from the fold's own per-act checks). The GUI
+  offers exactly these; nothing is proposed.
 - Co-equality: `MarkTask` is a tool; the draft commands are renamed
   `BoardDraftSave` / `BoardDraftLoad` and carry the new draft shape.
   The stored draft is `board_draft.json`; an old `kanban_draft.json`

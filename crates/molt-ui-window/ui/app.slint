@@ -1998,7 +1998,7 @@ export component AppWindow inherits Window {
         || root.charter-view-open
         || root.mem-cs-confirm-open
         || root.mem-cs-stack-open
-        || Board.ask-kind != ""
+        || Board.ed-kind != ""
         || Board.discard-open
         || WikiState.tag-modal-open
         || WikiState.link-modal-open
@@ -3105,8 +3105,8 @@ export component AppWindow inherits Window {
             root.charter-view-open = false;
         } else if (root.mem-cs-confirm-open) {
             root.mem-cs-confirm-open = false;
-        } else if (Board.ask-kind != "") {
-            Board.ask-kind = "";
+        } else if (Board.ed-kind != "") {
+            Board.ed-kind = "";
         } else if (Board.discard-open) {
             Board.discard-open = false;
         } else if (root.mem-cs-stack-open) {
@@ -3511,7 +3511,7 @@ export component AppWindow inherits Window {
                                                     label: Strings.bd-new-board;
                                                     clicked => {
                                                         root.select-view("quests", "board");
-                                                        Board.ask("board", "");
+                                                        Board.open-new("board", "");
                                                     }
                                                 }
                                             }
@@ -10507,29 +10507,77 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Modal: the title of a new board, story or task, into the draft.
-    if Board.ask-kind != "": bd-ask := ConfirmModal {
-        dialog-width: 420px;
+    // Modal: a board element's editor; what it holds goes into the draft.
+    if Board.ed-kind != "": bd-ed := ConfirmModal {
+        dialog-width: 480px;
         child-focus: true;
-        title: Board.ask-kind == "board" ? Strings.bd-new-board
-            : Board.ask-kind == "story" ? Strings.bd-new-story : Strings.bd-new-task;
-        confirm-label: Strings.bd-add;
-        confirm-enabled: Board.ask-text != "";
+        title: Board.ed-kind == "board" ? (Board.ed-new ? Strings.bd-new-board : Strings.bd-edit-board)
+            : Board.ed-kind == "story" ? (Board.ed-new ? Strings.bd-new-story : Strings.bd-edit-story)
+            : Board.ed-kind == "wait" ? (Board.ed-new ? Strings.bd-new-wait : Strings.bd-edit-wait)
+            : (Board.ed-new ? Strings.bd-new-task : Strings.bd-edit-task);
+        confirm-label: Board.ed-new ? Strings.bd-add : Strings.bd-save;
+        confirm-enabled: Board.ed-ok;
         dismissed => {
-            Board.ask-kind = "";
+            Board.ed-kind = "";
         }
         confirmed => {
-            Board.stage-new(Board.ask-kind, Board.ask-target, Board.ask-text);
-            Board.ask-kind = "";
+            Board.save-edit();
+            Board.ed-kind = "";
         }
         AppField {
-            text <=> Board.ask-text;
+            text <=> Board.ed-title;
             placeholder: Strings.bd-title-ph;
             init => {
                 self.focus-input();
             }
+            edited => {
+                Board.form-edited();
+            }
             accepted => {
-                bd-ask.confirm-from-field();
+                bd-ed.confirm-from-field();
+            }
+        }
+        if Board.ed-kind == "wait": Text {
+            text: Strings.bd-f-at;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+        }
+        if Board.ed-kind == "wait": AppField {
+            text <=> Board.ed-a;
+            placeholder: Strings.bd-at-ph;
+        }
+        if Board.ed-kind == "board" || Board.ed-kind == "task": AppArea {
+            height: 4 * 1.2 * Theme.fs-body + 16px;
+            text <=> Board.ed-a;
+            placeholder: Strings.bd-f-details;
+        }
+        if Board.ed-kind == "story": AppArea {
+            height: 3 * 1.2 * Theme.fs-body + 16px;
+            text <=> Board.ed-a;
+            placeholder: Strings.bd-f-acceptance;
+        }
+        if Board.ed-kind == "story": AppArea {
+            height: 2 * 1.2 * Theme.fs-body + 16px;
+            text <=> Board.ed-b;
+            placeholder: Strings.bd-f-out-of-scope;
+        }
+        if Board.ed-kind == "story": AppArea {
+            height: 2 * 1.2 * Theme.fs-body + 16px;
+            text <=> Board.ed-c;
+            placeholder: Strings.bd-f-preconditions;
+        }
+        if Board.ed-kind == "story" && Board.ed-waits.length > 0: Text {
+            text: Strings.bd-f-waits;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+        }
+        if Board.ed-kind == "story": VerticalLayout {
+            for w[i] in Board.ed-waits: AppCheck {
+                label: w.label;
+                checked: w.on;
+                toggled(on) => {
+                    Board.pick-wait(i, on);
+                }
             }
         }
     }

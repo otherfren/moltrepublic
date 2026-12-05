@@ -1132,6 +1132,17 @@ export struct BoardTableRow {
     can-discard: bool,
     can-remove: bool,
     can-move: bool,
+    can-edit: bool,
+    // the boards a move may go to, as the dry run offers them
+    move-ids: [string],
+    move-labels: [string],
+}
+
+// One story the editor's waits-for pick offers.
+export struct BoardPick {
+    id: string,
+    label: string,
+    on: bool,
 }
 
 
@@ -2038,6 +2049,24 @@ export global Strings {
     in property <string> bd-act-remove;
     in property <string> bd-move-to;
     in property <string> bd-more;
+    in property <string> bd-refused;
+    in property <string> bd-new-wait;
+    in property <string> bd-edit-board;
+    in property <string> bd-edit-story;
+    in property <string> bd-edit-wait;
+    in property <string> bd-edit-task;
+    in property <string> bd-f-details;
+    in property <string> bd-f-acceptance;
+    in property <string> bd-f-out-of-scope;
+    in property <string> bd-f-preconditions;
+    in property <string> bd-f-waits;
+    in property <string> bd-f-at;
+    in property <string> bd-at-ph;
+    in property <string> bd-save;
+    in property <string> bd-act-edit;
+    in property <string> bd-act-human;
+    in property <string> bd-act-not-human;
+    in property <string> bd-remove-board;
     in property <string> ch-topic-reserved;
     in property <string> nt-vote;
     in property <string> nt-board;
@@ -2187,24 +2216,38 @@ export global Board {
     in-out property <bool> editing;
     in-out property <bool> drafting;
     in-out property <string> counts;
+    // why the draft cannot be proposed: void or refused
     in-out property <string> void;
-    // where a waiting story of the selected board can move
-    in-out property <[string]> target-ids;
-    in-out property <[string]> target-labels;
-    // the title prompt: "" closed, else "board", "story" or "task"
-    in-out property <string> ask-kind;
-    in-out property <string> ask-target;
-    in-out property <string> ask-text;
+    // a propose is in flight
+    in-out property <bool> proposing;
+    // the head: the states the badge offers, and what the board takes
+    in-out property <[int]> steps;
+    in-out property <bool> can-edit;
+    in-out property <bool> can-remove;
+    in-out property <bool> can-story;
     in-out property <bool> discard-open;
+    // the element editor: "" closed, else "board", "story", "wait", "task"
+    in-out property <string> ed-kind;
+    in-out property <bool> ed-new;
+    in-out property <string> ed-title;
+    in-out property <string> ed-a;
+    in-out property <string> ed-b;
+    in-out property <string> ed-c;
+    in-out property <[BoardPick]> ed-waits;
+    in-out property <bool> ed-ok;
     callback select(string);
     callback toggle(string);
     // open a story's chat
     callback story-chat(string);
     callback edit();
-    // kind, target, title
-    callback stage-new(string, string, string);
+    // a new element: kind, then its board or story
+    callback open-new(string, string);
+    callback open-edit(string);
+    callback form-edited();
+    callback pick-wait(int, bool);
+    callback save-edit();
     callback stage-state(int);
-    // key, then "done", "discarded" or "remove"
+    // key, then "done", "discarded", "remove" or "human"
     callback row-act(string, string);
     // story, board
     callback move-story(string, string);
@@ -2217,11 +2260,6 @@ export global Board {
     callback draft-load();
     public pure function mark-glyph(m: int) -> string {
         return m == 1 ? "+" : m == 2 ? "~" : m == 3 ? "-" : m == 4 ? "→" : "";
-    }
-    public function ask(kind: string, target: string) {
-        self.ask-text = "";
-        self.ask-target = target;
-        self.ask-kind = kind;
     }
     public pure function icon(state: int) -> string {
         return state == 0 ? "✏️" : state == 1 ? "▶️" : "✅";

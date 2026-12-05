@@ -11,8 +11,8 @@ use crate::Board;
 
 /// Three boards: `run` (execution, story `s1` with two tasks), `next`
 /// (planning, waits for `run`) and `old` (finished).
-fn view() -> BoardView {
-    fold(vec![
+fn view_packages() -> Vec<Vec<serde_json::Value>> {
+    vec![
         vec![
             board(10, "run", "execution"),
             board(20, "old", "execution"),
@@ -22,7 +22,11 @@ fn view() -> BoardView {
         ],
         vec![json!({"act": "story_close", "id": id(4), "verdict": "done"})],
         vec![json!({"act": "board_set", "id": id(20), "fields": {"state": "finished"}})],
-    ])
+    ]
+}
+
+fn view() -> BoardView {
+    fold(view_packages())
 }
 
 /// The main screen on the Robo-Scrum surface, wired and fed `v` the way
@@ -272,8 +276,10 @@ impl Node {
         let ui = AppWindow::new().expect("headless window");
         apply_strings(&ui, 0);
         crate::actions::board::with(|st| *st = crate::board::BoardUi::default());
+        crate::actions::board::pump();
         crate::actions::board::wire(&ui);
         let node = Node { w, ui, last: Arc::new(Mutex::new(None)), chat_ui: Arc::new(Mutex::new(ChatUiState::default())) };
+        crate::actions::board::wire_draft(&node.ui, &node.ctx(rt));
         rt.block_on(async {
             let id = molt_storage::scan_workspaces(root).first().map(|e| e.info().id).expect("on disk");
             node.w.execute(Command::OpenWorkspace { id }).await.expect("opens");
@@ -305,11 +311,17 @@ impl Node {
         self.ui.global::<Board>().get_nav().iter().map(|r| r.label.to_string()).collect()
     }
 
-    /// The engine's dry run of the draft, landed as the window lands it.
-    fn dry_run(&self, rt: &tokio::runtime::Runtime) {
-        let (gen, payload) = crate::actions::board::with(|st| (st.gen, st.package().expect("a draft")));
-        let out = rt.block_on(crate::actions::board::preview(&self.w, payload));
-        crate::actions::board::land_preview(&self.ui, gen, out);
+    /// Run the landings the engine round trips post, until `done` holds.
+    fn until(&self, what: &str, done: impl Fn(&Node) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            crate::actions::board::pump();
+            if done(self) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Wait until the chain head moves past `before`, then mirror.
@@ -323,7 +335,23 @@ impl Node {
     }
 
     fn stored_draft(&self, rt: &tokio::runtime::Runtime) -> String {
-        rt.block_on(crate::actions::board::load_draft(&self.w))
+        rt.block_on(crate::actions::board::load_draft(&self.w)).0
+    }
+
+    /// The editor, opened as the window opens it, given a title, saved.
+    fn add(&self, kind: &str, target: &str, title: &str) {
+        let g = self.ui.global::<Board>();
+        g.invoke_open_new(kind.into(), target.into());
+        assert_eq!(g.get_ed_kind().as_str(), kind);
+        g.set_ed_title(title.into());
+        g.invoke_form_edited();
+        assert!(g.get_ed_ok());
+        g.invoke_save_edit();
+        g.set_ed_kind("".into());
+    }
+
+    fn marked(&self, title: &str) -> i32 {
+        self.ui.global::<Board>().get_rows().iter().find(|r| r.label == title).map_or(-1, |r| r.mark)
     }
 }
 
@@ -484,79 +512,67 @@ fn the_story_chat_button_asks_for_its_story() {
 
 
 /// S7: a story with two tasks goes through the draft - staged, marked in
-/// the table, dry-run by the engine - into ONE vote.
+/// the table, dry-run by the engine - into ONE vote. Driven through the
+/// window's callbacks and the wired engine half.
 #[test]
 fn a_story_with_two_tasks_goes_through_the_draft_into_one_vote() {
     let tmp = tempfile::tempdir().expect("tmp");
     let rt = rt();
     let _guard = rt.enter();
     let node = Node::open(tmp.path(), &rt, 2, &[], &[]);
-    crate::actions::board::wire_draft(&node.ui, &node.ctx(&rt));
     let g = node.ui.global::<Board>();
     let general = molt_core::board_fold::GENERAL_BOARD_ID;
     assert!(!g.get_editing());
     g.invoke_edit();
+    node.until("the empty draft's offers", |n| n.ui.global::<Board>().get_can_story());
     assert!(g.get_editing() && !g.get_drafting(), "the draft opens empty");
-    g.invoke_stage_new("story".into(), general.into(), "one".into());
+    node.add("story", general, "one");
     let story = first_staged();
-    g.invoke_stage_new("task".into(), story.as_str().into(), "a".into());
-    g.invoke_stage_new("task".into(), story.as_str().into(), "b".into());
+    node.add("task", &story, "a");
+    node.add("task", &story, "b");
     assert_eq!(g.get_counts().as_str(), "+3");
-    node.dry_run(&rt);
-    assert_eq!(node.story_row("one").mark, crate::board::MARK_ADDED, "the table shows the package, marked");
+    node.until("the story shows, marked", |n| n.marked("one") == crate::board::MARK_ADDED);
     g.invoke_toggle(story.as_str().into());
-    assert_eq!((node.story_row("a").mark, node.story_row("b").mark), (crate::board::MARK_ADDED, crate::board::MARK_ADDED));
+    assert_eq!((node.marked("a"), node.marked("b")), (crate::board::MARK_ADDED, crate::board::MARK_ADDED));
     assert_eq!(g.get_void().as_str(), "");
     let general_row = g.get_nav().iter().find(|r| r.label == "General").expect("general");
     assert_eq!(general_row.mark, crate::board::MARK_CHANGED, "the nav marks the board it touches");
 
-    let (gen, payload) = crate::actions::board::with(|st| (st.gen, st.package().expect("a draft")));
-    let out = rt.block_on(crate::actions::board::propose(&node.w, payload));
-    crate::actions::board::land_proposed(&node.ui, gen, out);
-    assert!(!g.get_drafting() && !g.get_editing(), "the proposal carries it now");
+    g.invoke_propose();
+    assert!(g.get_proposing(), "one propose at a time");
+    g.invoke_propose();
+    node.until("the proposal carries it", |n| !n.ui.global::<Board>().get_drafting());
+    assert!(!g.get_proposing() && !g.get_editing());
     node.mirror(&rt);
     let pending = surface_tab(&node.ui, "quests").expect("the surface").pending;
-    assert_eq!(pending.row_count(), 1, "one vote");
+    assert_eq!(pending.row_count(), 1, "one vote, the second click sent nothing");
     let card = pending.row_data(0).expect("the card");
     assert_eq!(card.notes.lines().count(), 3, "{}", card.notes);
     assert!(card.notes.lines().next().is_some_and(|l| l.contains("add story") && l.contains("one")), "{}", card.notes);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !node.stored_draft(&rt).is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the stored draft was never cleared");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    node.until("the stored draft is cleared", |n| n.stored_draft(&rt).is_empty());
 }
 
-/// S7: the draft is stored as it changes and comes back after a restart.
+/// S7: the draft is stored as it changes and comes back after a restart,
+/// asked for by the window itself when it enters the workspace.
 #[test]
 fn the_draft_survives_a_restart() {
     let tmp = tempfile::tempdir().expect("tmp");
     let rt = rt();
     let _guard = rt.enter();
     let node = Node::open(tmp.path(), &rt, 1, &[], &[]);
-    crate::actions::board::wire_draft(&node.ui, &node.ctx(&rt));
-    let g = node.ui.global::<Board>();
-    g.invoke_stage_new("story".into(), molt_core::board_fold::GENERAL_BOARD_ID.into(), "one".into());
+    node.add("story", molt_core::board_fold::GENERAL_BOARD_ID, "one");
     let story = first_staged();
-    g.invoke_stage_new("task".into(), story.as_str().into(), "a".into());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !node.stored_draft(&rt).contains("task_add") {
-        assert!(std::time::Instant::now() < deadline, "the draft was never stored");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    node.add("task", &story, "a");
+    node.until("the draft is stored", |n| n.stored_draft(&rt).contains("task_add"));
     rt.block_on(node.w.execute(Command::CloseWorkspace)).expect("closes");
     drop(node);
 
     let again = Node::start(tmp.path(), &rt);
     let g = again.ui.global::<Board>();
-    assert!(!g.get_drafting(), "a new window starts without a draft");
-    let workspace = crate::actions::board::with(|st| st.workspace.clone());
-    let stored = again.stored_draft(&rt);
-    crate::actions::board::land_draft(&again.ui, &workspace, &stored);
-    assert!(g.get_drafting() && g.get_editing());
+    again.until("the stored draft is back", |n| n.ui.global::<Board>().get_drafting());
+    assert!(g.get_editing());
     assert_eq!(g.get_counts().as_str(), "+2");
-    again.dry_run(&rt);
-    assert_eq!(again.story_row("one").mark, crate::board::MARK_ADDED);
+    again.until("its story shows, marked", |n| n.marked("one") == crate::board::MARK_ADDED);
     assert_eq!(crate::actions::board::with(|st| st.draft[0]["id"].clone()), serde_json::Value::from(story));
 }
 
@@ -573,8 +589,16 @@ fn a_draft_voided_by_another_package_says_so() {
     let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added)], &[]);
     let g = node.ui.global::<Board>();
     g.invoke_edit();
-    g.invoke_stage_new("task".into(), id(1).into(), "a".into());
-    node.dry_run(&rt);
+    node.add("task", &id(1), "a");
+    node.until("the task shows", |n| {
+        let g = n.ui.global::<Board>();
+        g.invoke_toggle(id(1).into());
+        let shown = n.marked("a") == crate::board::MARK_ADDED;
+        if !shown {
+            g.invoke_toggle(id(1).into());
+        }
+        shown
+    });
     assert_eq!(g.get_void().as_str(), "", "it applies");
 
     let before = node.head_hash(&rt);
@@ -582,11 +606,36 @@ fn a_draft_voided_by_another_package_says_so() {
         "acts": [{"act": "story_remove", "id": id(1)}]});
     rt.block_on(node.w.execute(Command::Propose { surface: Surface::Quests, payload: theirs })).expect("taken");
     node.await_head_past(&rt, &before);
-    node.dry_run(&rt);
-    let void = g.get_void().to_string();
-    assert!(void.starts_with("would be void: "), "{void}");
+    node.until("the draft says it would be void", |n| n.ui.global::<Board>().get_void().starts_with("would be void: "));
     assert!(g.get_drafting(), "the draft stays to be undone or discarded");
     assert!(!g.get_rows().iter().any(|r| r.label == "one"), "the board as it now stands");
+}
+
+/// Round 2: an existing story edited in the draft shows `~` and its new
+/// title; undo restores it.
+#[test]
+fn an_edited_story_is_marked_and_undo_restores_it() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let general = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": general, "title": "one"}]});
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added)], &[]);
+    let g = node.ui.global::<Board>();
+    g.invoke_edit();
+    node.until("the offers", |n| n.ui.global::<Board>().get_rows().iter().any(|r| r.label == "one" && r.can_edit));
+    g.invoke_open_edit(id(1).into());
+    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_title().as_str(), g.get_ed_new()), ("story", "one", false));
+    g.set_ed_title("two".into());
+    g.set_ed_a("it ships".into());
+    g.invoke_form_edited();
+    g.invoke_save_edit();
+    node.until("the new title, marked", |n| n.marked("two") == crate::board::MARK_CHANGED);
+    let staged = crate::actions::board::with(|st| st.draft.clone());
+    assert_eq!(staged, [json!({"act": "story_set", "id": id(1), "fields": {"title": "two", "acceptance": "it ships"}})]);
+    g.invoke_undo();
+    assert_eq!(node.marked("one"), 0, "undo restores");
 }
 
 /// The AppButtons labelled `label`.
@@ -608,10 +657,16 @@ fn the_draft_controls_show_only_in_the_draft() {
     assert!(buttons(&ui, "Propose").is_empty(), "no draft, no propose");
     assert!(of(&ui, "BoardMenuButton", "More").is_empty());
     click(&ui, &buttons(&ui, "Edit")[0]);
+    let (gen, rev, _) = crate::actions::board::wanted().expect("editing asks for the offers");
+    let st = crate::tests::board::state_of(&view_packages());
+    let d = molt_core::board_fold::board_dry_run(&st, None).expect("empty");
+    let p = crate::board::Preview { view: molt_core::board_view::board_view_of(&d.state), offers: d.offers, ..Default::default() };
+    crate::actions::board::land_preview(&ui, gen, rev, Ok(p));
     for b in ["Undo", "Discard", "Propose", "New story"] {
         assert_eq!(buttons(&ui, b).len(), 1, "{b}");
     }
-    assert_eq!(of(&ui, "BoardMenuButton", "More").len(), 1, "s1 offers its acts");
+    assert_eq!(of(&ui, "BoardMenuButton", "More").len(), 2, "the board and s1 offer their acts");
+    assert_eq!(buttons(&ui, "New wait story").len(), 1);
     assert_eq!(of(&ui, "BoardPlusRow", "New board").len(), 1);
     click(&ui, &buttons(&ui, "Discard")[0]);
     assert!(buttons(&ui, "Propose").is_empty(), "an empty draft just closes");
