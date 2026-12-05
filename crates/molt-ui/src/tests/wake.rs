@@ -10,13 +10,13 @@ fn notices_coalesce_and_follow_wake_on() {
     let l = Lexicon::en();
     let all: Vec<String> = molt_core::wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect();
     let mut n = Notices::default();
-    assert!(n.note("kanban", &all), "the first trigger arms");
+    assert!(n.note("board", &all), "the first trigger arms");
     assert!(!n.note("vote_pending", &all), "the rest ride along");
     assert!(!n.note_poke("walter", &all));
     assert_eq!(n.take(&l, "poked you").as_deref(), Some("walter poked you · Vote waiting · Board changed"));
     assert_eq!(n.take(&l, "x"), None);
     let only_votes = vec!["vote_pending".to_string()];
-    assert!(!n.note("kanban", &only_votes), "switched off");
+    assert!(!n.note("board", &only_votes), "switched off");
 }
 
 /// An engine event raises the notification its `wake_on` reason names.
@@ -27,7 +27,7 @@ fn engine_events_map_to_notice_reasons() {
     assert_eq!(notice_reason(&proposed("walter"), "mara"), Some(("vote_pending", String::new())));
     assert_eq!(notice_reason(&proposed("mara"), "mara"), None, "an own proposal");
     let applied = |surface| Event::Applied { id: ProposalId(1), surface };
-    assert_eq!(notice_reason(&applied(Surface::Quests), "mara"), Some(("kanban", String::new())));
+    assert_eq!(notice_reason(&applied(Surface::Quests), "mara"), Some(("board", String::new())));
     assert_eq!(notice_reason(&applied(Surface::Memory), "mara"), None);
     let poke = |by: &str, to: &str| Event::Poked { by: by.into(), to: to.into() };
     assert_eq!(notice_reason(&poke("walter", "mara"), "mara"), Some(("poked", "walter".to_string())));

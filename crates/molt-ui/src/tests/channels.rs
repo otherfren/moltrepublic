@@ -537,3 +537,32 @@ fn each_kind_with_four_gets_its_own_header() {
     assert_eq!(keys(&grouped), ["topic:plan", "group:memory", "group:organization"]);
     assert_eq!(grouped[2].label, "Organization (4)");
 }
+
+/// A story topic lists under its story's title, marked as a story chat;
+/// an ordinary topic keeps its name and tag.
+#[test]
+fn a_story_topic_lists_under_its_title_with_a_story_mark() {
+    let hex = "ab".repeat(16);
+    let story = ChannelInfo {
+        channel: ChannelRef::Topic { name: molt_core::board_view::story_topic(&hex) },
+        count: 1,
+        story: Some(hex.clone()),
+        title: "ship it".to_string(),
+        ..ChannelInfo::default()
+    };
+    let plain = ChannelInfo {
+        channel: ChannelRef::Topic { name: "plan".to_string() },
+        count: 1,
+        ..ChannelInfo::default()
+    };
+    let rows = derive_channels(0, &[story, plain], &HashMap::new(), &HashMap::new(), 0);
+    let got: Vec<(String, String, String)> =
+        rows.iter().map(|r| (r.key.clone(), r.label.clone(), r.icon.clone())).collect();
+    assert_eq!(
+        got,
+        [
+            ("topic:plan".to_string(), "plan".to_string(), "🏷️".to_string()),
+            (format!("topic:story:{hex}"), "ship it".to_string(), "📋".to_string()),
+        ]
+    );
+}

@@ -14,7 +14,8 @@ use crate::i18n::Lexicon;
 pub(crate) fn notice_reason(ev: &Event, me: &str) -> Option<(&'static str, String)> {
     match ev {
         Event::Proposed { by, .. } if by != me => Some(("vote_pending", String::new())),
-        Event::Applied { surface: Surface::Quests, .. } => Some(("kanban", String::new())),
+        // the engine's `board` wake (C§8) fires no event: any applied package stands in
+        Event::Applied { surface: Surface::Quests, .. } => Some(("board", String::new())),
         Event::Poked { by, to } if to == me => Some(("poked", by.clone())),
         _ => None,
     }
@@ -57,8 +58,7 @@ impl Notices {
         if reasons.contains("poked") && !pokers.is_empty() {
             parts.push(format!("{} {poked}", pokers.join(", ")));
         }
-        // `kanban` is the wake reason's frozen config name (S4 renames it)
-        for (r, text) in [("vote_pending", l.nt_vote), ("kanban", l.nt_board)] {
+        for (r, text) in [("vote_pending", l.nt_vote), ("board", l.nt_board)] {
             if reasons.contains(r) {
                 parts.push(text.to_string());
             }

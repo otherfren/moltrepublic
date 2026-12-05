@@ -267,6 +267,11 @@ pub(crate) fn table_rows(v: &BoardView, board: &str, open: &BTreeSet<String>, l:
                 foldable: !s.tasks.is_empty(),
                 wait: matches!(s.kind, StoryKindView::Wait { .. }),
                 human: false,
+                chat: if s.chat.is_some() {
+                    2
+                } else {
+                    i32::from(s.verdict.is_none())
+                },
             });
             if !story_open {
                 continue;

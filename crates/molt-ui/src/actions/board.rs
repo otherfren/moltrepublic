@@ -79,3 +79,39 @@ pub(crate) fn wire(ui: &AppWindow) {
         }
     });
 }
+
+/// Ask the engine for `story`'s chat channel: its select key and title.
+pub(crate) async fn story_chat(w: &molt_engine::WalletHandle, story: String) -> Result<(String, String), molt_core::MoltError> {
+    match w.execute(molt_core::Command::BoardStoryChat { story }).await? {
+        molt_core::Reply::StoryChat { channel } => Ok((crate::channels::channel_key(&channel.channel), channel.title)),
+        other => Err(molt_core::MoltError::BadPayload(format!("unexpected reply: {other:?}"))),
+    }
+}
+
+/// The chat surface on the story's channel, or the fault as a toast.
+pub(crate) fn land_story_chat(ui: &AppWindow, outcome: Result<(String, String), molt_core::MoltError>) {
+    match outcome {
+        Ok((key, title)) => {
+            ui.invoke_select_view("chat".into(), "today".into());
+            ui.invoke_select_channel(key.into());
+            ui.set_selected_channel_label(title.into());
+        }
+        Err(e) => ui.invoke_show_toast_error(crate::i18n::error_toast(ui, &e)),
+    }
+}
+
+/// Wire the story chat entry (the engine round trip needs the context).
+pub(crate) fn wire_story_chat(ui: &AppWindow, ctx: &crate::app::Ctx) {
+    let cx = ctx.clone();
+    ui.global::<Board>().on_story_chat(move |story| {
+        let (w, weak, story) = (cx.wallet.clone(), cx.weak.clone(), story.to_string());
+        cx.rt.spawn(async move {
+            let outcome = story_chat(&w, story).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    land_story_chat(&ui, outcome);
+                }
+            });
+        });
+    });
+}

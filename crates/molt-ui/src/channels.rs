@@ -78,11 +78,13 @@ pub(crate) fn derive_channels(
         .into_iter()
         .map(|(name, info)| {
             let key = format!("topic:{name}");
+            let story = info.story.is_some();
             ChannelRowData {
                 unread: unread_of(&key),
                 key,
-                label: name.to_string(),
-                icon: if info.closed { "🔒" } else { "🏷️" }.to_string(),
+                label: if story && !info.title.is_empty() { info.title.clone() } else { name.to_string() },
+                // a story chat keeps its mark when closed; the compose row says closed
+                icon: if story { "📋" } else if info.closed { "🔒" } else { "🏷️" }.to_string(),
                 note: thread_ends_label(lang, info.expires_at, now),
                 ..ChannelRowData::default()
             }

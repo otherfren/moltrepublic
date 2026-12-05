@@ -342,3 +342,21 @@ fn ui_strings_carry_no_em_dash() {
         assert!(!line.contains('\u{2014}') && !line.contains("&mdash;"), "{line}");
     }
 }
+
+/// The chat entry: on every open story, on a closed one only while its
+/// thread is alive; a live thread reads as such.
+#[test]
+fn a_story_offers_its_chat_while_open_or_alive() {
+    let l = Lexicon::en();
+    let mut open = BoardUi::default().open;
+    open.insert(format!("g:{}:2", id(10)));
+    let chat = |v: &BoardView, title: &str| {
+        table_rows(v, &id(10), &open, &l).into_iter().find(|r| r.label == title).expect(title).chat
+    };
+    let mut v = grouped();
+    assert_eq!((chat(&v, "alpha"), chat(&v, "done one"), chat(&v, "dropped")), (1, 0, 0));
+    for s in v.stories.iter_mut().filter(|s| s.title == "alpha" || s.title == "done one") {
+        s.chat = Some(format!("topic:story:{}", s.id));
+    }
+    assert_eq!((chat(&v, "alpha"), chat(&v, "done one")), (2, 2));
+}

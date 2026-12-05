@@ -2172,6 +2172,8 @@ export component AppWindow inherits Window {
     // would refuse a longer name on the first send, which is far too late to
     // tell the user about it
     property <int> nt-max: 64;
+    // a story chat's name (`story:`) is the engine's to give
+    pure callback topic-reserved(string) -> bool;
     property <string> mv-draft;
     // compose quote state: the id of the message the next send replies to
     // ("" = none); the scroll target stays a row index (chat-scroll-to).
@@ -2808,13 +2810,12 @@ export component AppWindow inherits Window {
     in-out property <int> cfg-sound-poke-index: 0;
     in-out property <bool> cfg-poke-enabled: false;
     in-out property <string> cfg-poke-wake;
-    // the Wake group (kanban_workflows.md §6.2)
+    // the Wake group (docs/06_robo_scrum.md §4.4)
     in-out property <bool> cfg-wake-on-poked: true;
     in-out property <bool> cfg-wake-on-vote: true;
-    in-out property <bool> cfg-wake-on-kanban: true;
-    in-out property <bool> cfg-wake-on-start: true;
+    in-out property <bool> cfg-wake-on-board: true;
+    in-out property <bool> cfg-wake-on-wait: true;
     in-out property <string> cfg-wake-rest: "300";
-    in-out property <string> cfg-wake-lead: "10";
     in-out property <string> cfg-wake-timeout: "600";
     in-out property <bool> cfg-wake-chat-lines: true;
     in property <string> wake-test-result;
@@ -9037,12 +9038,12 @@ export component AppWindow inherits Window {
                                         checked <=> root.cfg-wake-on-vote;
                                     }
                                     AppCheck {
-                                        label: Strings.wake-on-kanban;
-                                        checked <=> root.cfg-wake-on-kanban;
+                                        label: Strings.wake-on-board;
+                                        checked <=> root.cfg-wake-on-board;
                                     }
                                     AppCheck {
-                                        label: Strings.wake-on-start;
-                                        checked <=> root.cfg-wake-on-start;
+                                        label: Strings.wake-on-wait;
+                                        checked <=> root.cfg-wake-on-wait;
                                     }
                                 }
                                 HorizontalLayout {
@@ -9051,13 +9052,6 @@ export component AppWindow inherits Window {
                                         label: Strings.field-wake-rest;
                                         AppField {
                                             text <=> root.cfg-wake-rest;
-                                            numeric: true;
-                                        }
-                                    }
-                                    FieldLabel {
-                                        label: Strings.field-wake-lead;
-                                        AppField {
-                                            text <=> root.cfg-wake-lead;
                                             numeric: true;
                                         }
                                     }
@@ -10509,7 +10503,8 @@ export component AppWindow inherits Window {
         // the engine trims and caps the name (`ChannelRef::normalized`), so
         // the button is gated on the same rule rather than letting the send
         // fail later
-        confirm-enabled: root.nt-draft != "" && root.nt-draft.character-count <= root.nt-max;
+        confirm-enabled: root.nt-draft != "" && root.nt-draft.character-count <= root.nt-max
+            && !root.topic-reserved(root.nt-draft);
         dismissed => {
             root.nt-open = false;
             root.nt-draft = "";
@@ -10532,6 +10527,11 @@ export component AppWindow inherits Window {
         }
         if root.nt-draft.character-count > root.nt-max: Text {
             text: "\{root.nt-draft.character-count} / \{root.nt-max}";
+            color: Theme.bad;
+            font-size: Theme.fs-cap;
+        }
+        if root.topic-reserved(root.nt-draft): Text {
+            text: Strings.ch-topic-reserved;
             color: Theme.bad;
             font-size: Theme.fs-cap;
         }

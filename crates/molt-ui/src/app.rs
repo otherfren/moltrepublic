@@ -179,6 +179,7 @@ pub fn run_app(
     actions::vault::wire(&ui, &ctx);
     actions::wallet::wire(&ui, &ctx);
     actions::board::wire(&ui);
+    actions::board::wire_story_chat(&ui, &ctx);
     actions::wake::wire(&ui, &ctx);
     // Quit confirmed from the modal: end the Slint event loop so `ui.run()`
     // returns and the process shuts down.

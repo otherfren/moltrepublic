@@ -328,11 +328,6 @@ pub(crate) fn view_icon(key: &str) -> &'static str {
         "accepted" => "✅",
         "denied" => "❌",
         "board" => "📋",
-        // gone with the backend's Surface::views() (robo-scrum S2 merge)
-        "plan" => "🗓️",
-        "calendar" => "📅",
-        "dependencies" => "🔗",
-        "my-quests" => "🎯",
         "secrets" => "🔐",
         "requests" => "📤",
         "unsealed" => "🔓",

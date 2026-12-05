@@ -348,6 +348,20 @@ fn chain_workspace_with(
     features: &[&str],
     enabled: bool,
 ) -> (molt_storage::OpenedWorkspace, u64) {
+    let enable = [(Surface::Organization, serde_json::json!({ "op": "set_features", "value": "memory vault" }))];
+    chain_workspace_applied(root, rule_m, roster, keyed, features, if enabled { &enable } else { &[] })
+}
+
+/// [`chain_workspace_with`] whose chain carries `applied` as committed
+/// blocks 1.., each signed by the first `rule_m` seats.
+fn chain_workspace_applied(
+    root: &std::path::Path,
+    rule_m: u8,
+    roster: &[&str],
+    keyed: bool,
+    features: &[&str],
+    applied: &[(Surface, serde_json::Value)],
+) -> (molt_storage::OpenedWorkspace, u64) {
     let phrase = molt_storage::generate_seed_phrase().expect("phrase");
     let own = molt_storage::seed_entropy(&phrase).expect("entropy");
     let mut keys = Vec::new();
@@ -409,14 +423,10 @@ fn chain_workspace_with(
         sigs: attestations.clone(),
     };
     let mut chain = vec![block];
-    if enabled {
-        let change = molt_core::ChainChange::Applied {
-            proposal_id: 1,
-            surface: Surface::Organization,
-            payload: serde_json::json!({ "op": "set_features", "value": "memory vault" }),
-        };
-        let bytes = molt_core::approval_bytes(&republic_id, 1, &change);
-        let prev = molt_storage::content_hash(&molt_core::block_link_bytes(&republic_id, &chain[0]));
+    for ((surface, payload), height) in applied.iter().zip(1u64..) {
+        let change = molt_core::ChainChange::Applied { proposal_id: height, surface: *surface, payload: payload.clone() };
+        let bytes = molt_core::approval_bytes(&republic_id, height, &change);
+        let prev = molt_storage::content_hash(&molt_core::block_link_bytes(&republic_id, &chain[chain.len() - 1]));
         let sigs = roster
             .iter()
             .zip(&keys)
@@ -426,7 +436,7 @@ fn chain_workspace_with(
                 sig: molt_storage::identity_sign(sk, &bytes),
             })
             .collect();
-        chain.push(molt_core::ChainBlock { height: 1, prev, change, sigs });
+        chain.push(molt_core::ChainBlock { height, prev, change, sigs });
     }
     let sealed = molt_core::SealedRoster {
         name,
