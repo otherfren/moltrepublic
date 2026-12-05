@@ -215,9 +215,10 @@ fn wake_lead_or_default(v: u16) -> u16 {
     }
 }
 
-/// The known reasons of `wake_on`, deduplicated, in [`molt_core::wake::WAKE_REASONS`] order.
+/// The known reasons of `wake_on`, deduplicated, in [`molt_core::wake::WAKE_REASONS`] order;
+/// a Kanban-era name counts as its successor.
 fn known_wake_reasons<'a>(v: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let named: Vec<&str> = v.into_iter().collect();
+    let named: Vec<&str> = v.into_iter().map(molt_core::wake::wake_reason_name).collect();
     molt_core::wake::WAKE_REASONS
         .iter()
         .filter(|r| named.contains(r))
@@ -1024,7 +1025,7 @@ headless = {headless}
 poke_enabled = {poke_enabled}
 # Command run via `sh -c` when a wake trigger fires - wakes a sleeping agent
 # harness. "" = off. Context arrives as env vars: MOLT_WAKE_REASON (sorted,
-# comma-separated: poked, vote_pending, kanban, task_start, test),
+# comma-separated: poked, vote_pending, board, wait_due, test),
 # MOLT_WAKE_BY, MOLT_WAKE_WORKSPACE, MOLT_WAKE_PENDING (cards awaiting this
 # seat) and MOLT_WAKE_ACTIONS (length of the read_actions list); always QUOTE
 # them ("$MOLT_WAKE_BY"). One wake runs at a time; triggers meanwhile merge
@@ -1033,7 +1034,7 @@ poke_enabled = {poke_enabled}
 poke_wake_command = {poke_wake_command}
 # Minimum seconds between two wakes, 0..86400.
 {wake_interval_line}
-# Triggers that wake: "poked", "vote_pending", "kanban", "task_start".
+# Triggers that wake: "poked", "vote_pending", "board", "wait_due".
 {wake_on_line}
 # Minutes before a task's start (UTC) its task_start wake fires, 0..120.
 {wake_lead_line}
@@ -2191,7 +2192,7 @@ mod tests {
         let old = "[node]\npoke_wake_command = \"true\"\n";
         let s = Settings::from(&parse(old).expect("an old config parses"));
         assert_eq!(s.wake_min_interval_secs, 300);
-        assert_eq!(s.wake_on, ["poked", "vote_pending", "kanban", "task_start"]);
+        assert_eq!(s.wake_on, ["poked", "vote_pending", "board", "wait_due"]);
         assert_eq!(s.task_wake_lead_min, 10);
 
         let text = render(&Settings::default());
@@ -2207,7 +2208,7 @@ mod tests {
 
         let off = Settings {
             wake_min_interval_secs: 60,
-            wake_on: vec!["task_start".to_string()],
+            wake_on: vec!["wait_due".to_string()],
             task_wake_lead_min: 0,
             wake_timeout_secs: 30,
             wake_chat_lines: false,
@@ -2218,11 +2219,11 @@ mod tests {
         let back = Settings::from(&parse(&saved).expect("parses"));
         assert_eq!(
             (back.wake_min_interval_secs, back.wake_on.clone(), back.task_wake_lead_min),
-            (60, vec!["task_start".to_string()], 0)
+            (60, vec!["wait_due".to_string()], 0)
         );
         assert_eq!((back.wake_timeout_secs, back.wake_chat_lines), (30, false));
         let salvaged = salvage(&render(&off));
-        assert_eq!(salvaged.wake_on, ["task_start"]);
+        assert_eq!(salvaged.wake_on, ["wait_due"]);
         assert_eq!((salvaged.wake_timeout_secs, salvaged.wake_chat_lines), (30, false));
         let reset = update(&saved, &s).expect("update");
         assert_eq!(reset, base, "back at the defaults the keys leave the file");
@@ -2257,6 +2258,20 @@ mod tests {
         assert_eq!(dir("node.toml"), Path::new("logs/node"));
     }
 
+    /// D6: a config naming the Kanban reasons keeps working; a write
+    /// emits the new names.
+    #[test]
+    fn the_kanban_wake_names_read_as_board_and_wait_due() {
+        let old = "[node]\npoke_wake_command = \"true\"\nwake_on = [\"task_start\", \"kanban\", \"board\"]\n";
+        let s = Settings::from(&parse(old).expect("parses"));
+        assert_eq!(s.wake_on, ["board", "wait_due"]);
+        assert_eq!(salvage(old).wake_on, ["board", "wait_due"]);
+        let saved = update(old, &s).expect("update");
+        assert!(saved.contains("wake_on = [\"board\", \"wait_due\"]"), "{saved}");
+        assert!(!saved.contains("kanban") && !saved.contains("task_start"), "{saved}");
+        assert_eq!(Settings::from(&parse(&saved).expect("parses")).wake_on, ["board", "wait_due"]);
+    }
+
     /// An out-of-range value or an unknown reason never reaches the engine.
     #[test]
     fn bad_wake_values_fall_back() {
@@ -2266,7 +2281,7 @@ mod tests {
         assert_eq!(s.wake_min_interval_secs, 300);
         assert_eq!(s.task_wake_lead_min, 10);
         assert_eq!(s.wake_timeout_secs, 600);
-        assert_eq!(s.wake_on, ["kanban"]);
+        assert_eq!(s.wake_on, ["board"]);
         let strict = parse("[node]\nwake_min_interval_secs = 90000\nwake_on = [\"bogus\"]\n")
             .expect("parses");
         let s = Settings::from(&strict);
@@ -2400,7 +2415,7 @@ mod tests {
             poke_enabled: true,
             poke_wake_command: "claude -p 'check your seat'".to_string(),
             wake_min_interval_secs: 0,
-            wake_on: vec!["poked".to_string(), "kanban".to_string()],
+            wake_on: vec!["poked".to_string(), "board".to_string()],
             task_wake_lead_min: 120,
             wake_timeout_secs: 45,
             wake_chat_lines: false,

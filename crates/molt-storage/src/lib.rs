@@ -209,8 +209,8 @@ const VAULT_BASE_SEGMENT: u64 = u64::MAX - 5;
 /// AAD segment number that marks the `vault/<secret_id>.bin` frames (vault
 /// plan S3a: one deposit's payload ciphertext).
 const VAULT_PAYLOAD_SEGMENT: u64 = u64::MAX - 6;
-/// AAD segment marker for `kanban_wakes.json`.
-const KANBAN_WAKES_SEGMENT: u64 = u64::MAX - 7;
+/// AAD segment marker for `board_wakes.json`.
+const BOARD_WAKES_SEGMENT: u64 = u64::MAX - 7;
 /// AAD segment marker for `board_draft.json`.
 const BOARD_DRAFT_SEGMENT: u64 = u64::MAX - 8;
 /// AAD segment marker for `wallet_keys.state` (the purse's keys records).
@@ -1196,6 +1196,7 @@ fn remove_state_file(path: &Path, what: &str) -> Result<(), StorageError> {
     }
 }
 const BOARD_DRAFT_FILE: &str = "board_draft.json";
+const BOARD_WAKES_FILE: &str = "board_wakes.json";
 
 /// Reconcile the one `<prefix><ext>` image file in `dir` with `image`:
 /// write the wanted bytes (atomic, skipped when identical), remove every
@@ -1836,21 +1837,20 @@ impl OpenedWorkspace {
         write_atomic(&self.dir, "chain.state", &frame, true)
     }
 
-    /// The fired `task_start` keys (`docs_archive/kanban/kanban_workflows.md`
-    /// §6.1): local to this node, sealed, never exported. Absent = none.
+    /// The fired `wait_due` keys (`docs/06_robo_scrum.md` §4.4): local to
+    /// this node, sealed, never exported. Absent = none.
     ///
     /// # Errors
     /// Unreadable, over the cap, or a frame that does not authenticate.
-    pub fn read_kanban_wakes(&self) -> Result<Vec<String>, StorageError> {
-        let path = self.dir.join("kanban_wakes.json");
-        let data = match read_capped(&path, READ_CAP_STATE, "kanban_wakes.json") {
+    pub fn read_board_wakes(&self) -> Result<Vec<String>, StorageError> {
+        let data = match read_capped(&self.dir.join(BOARD_WAKES_FILE), READ_CAP_STATE, BOARD_WAKES_FILE) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(StorageError::Corrupt(format!("reading kanban_wakes.json: {e}"))),
+            Err(e) => return Err(StorageError::Corrupt(format!("reading {BOARD_WAKES_FILE}: {e}"))),
         };
-        let plain = decrypt_state_file(&kanban_wakes_key(&self.key, &self.id), &self.id, KANBAN_WAKES_SEGMENT, &data)?;
+        let plain = decrypt_state_file(&board_wakes_key(&self.key, &self.id), &self.id, BOARD_WAKES_SEGMENT, &data)?;
         serde_json::from_slice(&plain)
-            .map_err(|e| StorageError::Corrupt(format!("decoding kanban_wakes.json: {e}")))
+            .map_err(|e| StorageError::Corrupt(format!("decoding {BOARD_WAKES_FILE}: {e}")))
     }
 
     /// The local board draft (`docs/06_robo_scrum.md` §4.7):
@@ -1937,18 +1937,18 @@ impl OpenedWorkspace {
         write_atomic(&self.dir, CHAIN_LOCK_FILE, &frame, true)
     }
 
-    /// Rewrite `kanban_wakes.json` (atomic, sealed).
-    pub fn write_kanban_wakes(&self, keys: &[String]) -> Result<(), StorageError> {
+    /// Rewrite `board_wakes.json` (atomic, sealed).
+    pub fn write_board_wakes(&self, keys: &[String]) -> Result<(), StorageError> {
         let plain = serde_json::to_vec(keys)
-            .map_err(|e| StorageError::Corrupt(format!("encoding kanban_wakes.json: {e}")))?;
+            .map_err(|e| StorageError::Corrupt(format!("encoding {BOARD_WAKES_FILE}: {e}")))?;
         let frame = encode_frame(
-            &kanban_wakes_key(&self.key, &self.id),
+            &board_wakes_key(&self.key, &self.id),
             &self.id,
-            KANBAN_WAKES_SEGMENT,
+            BOARD_WAKES_SEGMENT,
             0,
             &plain,
         )?;
-        write_atomic(&self.dir, "kanban_wakes.json", &frame, true)
+        write_atomic(&self.dir, BOARD_WAKES_FILE, &frame, true)
     }
 
     /// The purse's keys records (wallet plan §9); absent = none.
@@ -2297,9 +2297,9 @@ fn wiki_base_key(ws_key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(hkdf32(ws_key, "molt-wiki-base", id))
 }
 
-/// The `kanban_wakes.json` sub-key.
-fn kanban_wakes_key(ws_key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(hkdf32(ws_key, "molt-kanban-wakes", id))
+/// The `board_wakes.json` sub-key.
+fn board_wakes_key(ws_key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(hkdf32(ws_key, "molt-board-wakes", id))
 }
 
 /// The `board_draft.json` sub-key.
@@ -3682,8 +3682,8 @@ enum WriterMsg {
     /// The engine's vault answer ops (effect gate E-V), applied to the
     /// file state in queue order.
     SaveVaultAnswers(Vec<molt_core::vault::VaultAnswerOp>),
-    /// Rewrite `kanban_wakes.json` with these fired keys.
-    SaveKanbanWakes(Vec<String>),
+    /// Rewrite `board_wakes.json` with these fired keys.
+    SaveBoardWakes(Vec<String>),
     /// Rewrite the sealed `board_draft.json` ("" removes it).
     SaveBoardDraft(String),
     /// Rewrite the sealed `wiki_draft.json` ("" removes it).
@@ -4071,8 +4071,8 @@ impl StorageHandle {
 
     /// Persist the fired `task_start` keys (fire-and-forget like prefs: a
     /// lost save can only refire a start once).
-    pub fn save_kanban_wakes(&self, keys: Vec<String>) {
-        let _ = self.try_queue(WriterMsg::SaveKanbanWakes(keys), "kanban wakes save");
+    pub fn save_board_wakes(&self, keys: Vec<String>) {
+        let _ = self.try_queue(WriterMsg::SaveBoardWakes(keys), "board wakes save");
     }
 
     /// Persist the board draft (fire-and-forget like the wakes).
@@ -4847,9 +4847,9 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             }
                         }
                     }
-                    Ok(WriterMsg::SaveKanbanWakes(keys)) => {
-                        if let Err(e) = ws.write_kanban_wakes(&keys) {
-                            fail(&failed_flag, "kanban_wakes.json write", &e);
+                    Ok(WriterMsg::SaveBoardWakes(keys)) => {
+                        if let Err(e) = ws.write_board_wakes(&keys) {
+                            fail(&failed_flag, "board_wakes.json write", &e);
                         }
                     }
                     Ok(WriterMsg::SaveBoardDraft(draft)) => {
@@ -6466,19 +6466,30 @@ mod tests {
     }
 
     #[test]
-    fn the_kanban_wakes_round_trip_sealed() {
+    fn the_board_wakes_round_trip_sealed() {
         let tmp = tempfile::tempdir().expect("tmp");
         let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
         let ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
-        assert!(ws.read_kanban_wakes().expect("read").is_empty());
-        let keys = vec!["a@2026-10-12T14:00".to_string(), "b@2026-10-13T00:00".to_string()];
-        ws.write_kanban_wakes(&keys).expect("write");
-        assert_eq!(ws.read_kanban_wakes().expect("read"), keys);
-        let raw = fs::read(ws.dir().join("kanban_wakes.json")).expect("raw");
+        assert!(ws.read_board_wakes().expect("read").is_empty());
+        let keys = vec!["wait:a@2026-10-12T14:00".to_string(), "wait:b@2026-10-13T00:00".to_string()];
+        ws.write_board_wakes(&keys).expect("write");
+        assert_eq!(ws.read_board_wakes().expect("read"), keys);
+        let raw = fs::read(ws.dir().join("board_wakes.json")).expect("raw");
         assert!(
             !raw.windows(b"2026-10-12".len()).any(|w| w == b"2026-10-12"),
             "sealed at rest"
         );
+    }
+
+    /// The Kanban's fired keys are never read: they can never match again.
+    #[test]
+    fn old_kanban_wakes_are_not_the_board_wakes() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        ws.write_board_wakes(&["x".to_string()]).expect("write");
+        fs::rename(ws.dir().join(BOARD_WAKES_FILE), ws.dir().join("kanban_wakes.json")).expect("move");
+        assert!(ws.read_board_wakes().expect("read").is_empty());
     }
 
     /// K6: the folded wiki base round-trips through its own sealed file,
@@ -6703,8 +6714,8 @@ mod tests {
                     && PREFS_SEALED_SEGMENT < WALLET_SCAN_SEGMENT
                     && WALLET_SCAN_SEGMENT < WALLET_KEYS_SEGMENT
                     && WALLET_KEYS_SEGMENT < BOARD_DRAFT_SEGMENT
-                    && BOARD_DRAFT_SEGMENT < KANBAN_WAKES_SEGMENT
-                    && KANBAN_WAKES_SEGMENT < VAULT_PAYLOAD_SEGMENT
+                    && BOARD_DRAFT_SEGMENT < BOARD_WAKES_SEGMENT
+                    && BOARD_WAKES_SEGMENT < VAULT_PAYLOAD_SEGMENT
                     && VAULT_PAYLOAD_SEGMENT < VAULT_BASE_SEGMENT
                     && VAULT_BASE_SEGMENT < WIKI_BASE_SEGMENT
             )
@@ -6719,7 +6730,7 @@ mod tests {
             WALLET_SCAN_SEGMENT,
             WALLET_KEYS_SEGMENT,
             BOARD_DRAFT_SEGMENT,
-            KANBAN_WAKES_SEGMENT,
+            BOARD_WAKES_SEGMENT,
             VAULT_PAYLOAD_SEGMENT,
             VAULT_BASE_SEGMENT,
         ] {

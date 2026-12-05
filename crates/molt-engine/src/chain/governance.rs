@@ -1485,6 +1485,7 @@ impl State {
                     self.supersede_stale_wiki(moved.as_ref());
                 }
                 if *surface == Surface::Quests {
+                    self.board_wake_of(*proposal_id);
                     self.refresh_board_fold();
                 }
                 self.stash_voted(*proposal_id);

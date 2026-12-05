@@ -13,8 +13,8 @@ use molt_core::board_fold::{
     Derived, FoldStep, StoryStatus,
 };
 use molt_core::board_review::{advisories, render_acts};
-use molt_core::board_view::{board_view, BoardView};
-use molt_core::wake::WakeAction;
+use molt_core::board_view::{board_view, BoardView, StoryKindView};
+use molt_core::wake::{board_wakes, waits_due, BoardWake, WaitDue, WakeAction};
 use molt_core::{MoltError, Surface};
 use serde_json::Value;
 
@@ -139,6 +139,44 @@ impl State {
         self.board_cache = Some(cache.unwrap_or_else(|| self.fold_boards()));
     }
 
+    /// The wake events of the applied Quests package `id` (C§8): the board
+    /// before it against the board after it. Leaves the fold at `id`; an
+    /// entry folded past already costs a refold up to it.
+    pub(crate) fn board_wakes_of(&mut self, id: u64) -> Vec<BoardWake> {
+        let (legacy, _) = self.board_lens();
+        let Some(at) = self
+            .chain
+            .applied
+            .get(&Surface::Quests)
+            .and_then(|v| v.iter().rposition(|(i, _)| *i == Some(id)))
+        else {
+            return Vec::new();
+        };
+        let epoch = self.applied_epoch;
+        let mut cache = self
+            .board_cache
+            .take()
+            .filter(|c| c.epoch == epoch && c.legacy == legacy && c.chain <= at)
+            .unwrap_or_else(|| {
+                let mut c = BoardCache::empty(legacy, 0, epoch);
+                for (pid, payload) in self.applied.get(&Surface::Quests).into_iter().flatten() {
+                    c.step(*pid, payload);
+                }
+                c
+            });
+        let entries = self.chain.applied.get(&Surface::Quests).map_or(&[][..], Vec::as_slice);
+        for (pid, payload) in &entries[cache.chain..at] {
+            cache.step(*pid, payload);
+        }
+        let before = cache.boards.clone();
+        let (pid, payload) = &entries[at];
+        cache.step(*pid, payload);
+        cache.chain = at + 1;
+        let wakes = board_wakes(&before, &cache.boards);
+        self.board_cache = Some(cache);
+        wakes
+    }
+
     /// The cache while it describes the current logs, else a fresh fold.
     pub(crate) fn board_state(&self) -> Cow<'_, BoardCache> {
         match self.board_cache.as_ref() {
@@ -196,14 +234,28 @@ impl State {
         serde_json::to_value(self.board_read()).unwrap_or(Value::Null)
     }
 
-    /// `read_actions`' board part: every story in progress, in view order.
-    pub(crate) fn story_actions(&self) -> Vec<WakeAction> {
-        self.board_read()
-            .stories
+    /// The wait stories in progress whose `at` is reached at `now`.
+    pub(crate) fn waits_due(&self, now: u64) -> Vec<WaitDue> {
+        let cache = self.board_state();
+        waits_due(&cache.boards, &cache.derived(), now)
+    }
+
+    /// `read_actions`' board part: the wait stories due, then every work
+    /// story in progress in view order; a wait story not yet due is no action.
+    pub(crate) fn story_actions(&self, now: u64) -> Vec<WakeAction> {
+        let mut out: Vec<WakeAction> = self
+            .waits_due(now)
             .into_iter()
-            .filter(|s| s.status == StoryStatus::InProgress)
-            .map(|s| WakeAction::Story { story: s.id, board: s.board, title: s.title })
-            .collect()
+            .map(|w| WakeAction::WaitDue { story: w.story, board: w.board, title: w.title, at: w.at })
+            .collect();
+        out.extend(
+            self.board_read()
+                .stories
+                .into_iter()
+                .filter(|s| s.status == StoryStatus::InProgress && matches!(s.kind, StoryKindView::Work { .. }))
+                .map(|s| WakeAction::Story { story: s.id, board: s.board, title: s.title }),
+        );
+        out
     }
 }
 

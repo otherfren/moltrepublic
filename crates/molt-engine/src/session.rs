@@ -518,6 +518,7 @@ impl State {
         if !names.contains("wallet_daemon_login") {
             merged.wallet_daemon_login = self.session.settings.wallet_daemon_login.clone();
         }
+        rename_wake_reasons(&mut merged);
         validate_settings(&merged)?;
         let daemon_moved = daemon_moved(&self.session.settings, &merged);
         // the wholesale save below keeps the STORED daemon: this is its door
@@ -571,6 +572,7 @@ impl State {
         if let Some(secret) = p.s3_secret_key {
             settings.s3_secret_key = secret;
         }
+        rename_wake_reasons(&mut settings);
         validate_settings(&settings)?;
         self.invalidate_backup_listing_on_target_change(&settings);
         self.invalidate_tor_test_on_anonymity_change(&settings);
@@ -603,6 +605,7 @@ impl State {
         // `PatchSettings` are their doors
         let mut settings = settings;
         keep_stored_secrets(&mut settings, &self.session.settings);
+        rename_wake_reasons(&mut settings);
         validate_settings(&settings)?;
         self.invalidate_backup_listing_on_target_change(&settings);
         self.invalidate_tor_test_on_anonymity_change(&settings);
@@ -663,6 +666,7 @@ impl State {
         language: String,
         theme: String,
     ) -> Result<Reply, MoltError> {
+        rename_wake_reasons(&mut settings);
         validate_settings(&settings)?;
         // not a config.toml key: the UI-state file is this node's alone
         settings.discussion_groups_open.clone_from(&self.session.settings.discussion_groups_open);
@@ -1741,8 +1745,8 @@ impl State {
             tracing::warn!(error = %e, "vault_base=unreadable action=refetch");
             None
         });
-        let fired_starts = opened.read_kanban_wakes().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "kanban_wakes=unreadable");
+        let fired_waits = opened.read_board_wakes().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "board_wakes=unreadable");
             Vec::new()
         });
         let board_draft = opened.read_board_draft().unwrap_or_else(|e| {
@@ -1812,8 +1816,8 @@ impl State {
         // it here: bytes that do not answer the commitment are deleted, and
         // the holder goes base-pending rather than reading a wrong wiki.
         self.adopt_wiki_base(stored_wiki_base);
-        // fired task starts survive a restart: a missed one fires once
-        self.wake.adopt_fired(fired_starts);
+        // fired wait stories survive a restart: each fires once
+        self.wake.adopt_fired(fired_waits);
         self.board_draft = board_draft;
         self.wiki_draft = wiki_draft;
         // re-verified under the chain's own vault context (plan 1.3.16)
@@ -2972,6 +2976,20 @@ fn is_bare_name(name: &str) -> bool {
         && name.len() <= 255
 }
 
+/// D6: a Kanban-era `wake_on` name takes its new name; one the mapping
+/// doubled is kept once, a name given twice stays twice (and is refused).
+fn rename_wake_reasons(s: &mut SessionSettings) {
+    let mut kept: Vec<(&str, &str)> = Vec::new();
+    for r in &s.wake_on {
+        let new = molt_core::wake::wake_reason_name(r);
+        if !kept.iter().any(|(o, n)| *n == new && o != r) {
+            kept.push((r, new));
+        }
+    }
+    let renamed = kept.into_iter().map(|(_, n)| n.to_string()).collect();
+    s.wake_on = renamed;
+}
+
 fn validate_settings(s: &SessionSettings) -> Result<(), MoltError> {
     // "nym" is gone from the vocabulary on purpose: the mixnet was never
     // implemented, the dialer refuses every connection under it, and the
@@ -3358,7 +3376,7 @@ two" }),
         w.execute(Command::PatchSettings {
             patch: serde_json::json!({
                 "wake_min_interval_secs": 0,
-                "wake_on": ["kanban", "task_start"],
+                "wake_on": ["board", "wait_due"],
                 "task_wake_lead_min": 120,
                 "wake_timeout_secs": 30,
                 "wake_chat_lines": false,
@@ -3368,7 +3386,7 @@ two" }),
         .expect("patch the wake keys");
         let s = settings(&w).await;
         assert_eq!(s.wake_min_interval_secs, 0);
-        assert_eq!(s.wake_on, ["kanban", "task_start"]);
+        assert_eq!(s.wake_on, ["board", "wait_due"]);
         assert_eq!(s.task_wake_lead_min, 120);
         assert_eq!((s.wake_timeout_secs, s.wake_chat_lines), (30, false));
         for key in ["wake_min_interval_secs", "wake_on", "task_wake_lead_min"] {
@@ -3381,12 +3399,26 @@ two" }),
             serde_json::json!({ "wake_timeout_secs": 86_401 }),
             serde_json::json!({ "wake_on": ["bogus"] }),
             serde_json::json!({ "wake_on": ["kanban", "kanban"] }),
+            serde_json::json!({ "wake_on": ["board", "board"] }),
         ] {
             assert!(
                 w.execute(Command::PatchSettings { patch: patch.clone() }).await.is_err(),
                 "{patch} was accepted"
             );
         }
+    }
+
+    /// D6: a client still naming the Kanban reasons is understood; the
+    /// stored list carries the new names.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_kanban_wake_names_patch_as_board_and_wait_due() {
+        let w = node();
+        w.execute(Command::PatchSettings {
+            patch: serde_json::json!({ "wake_on": ["poked", "kanban", "task_start", "board"] }),
+        })
+        .await
+        .expect("the old names patch");
+        assert_eq!(settings(&w).await.wake_on, ["poked", "board", "wait_due"]);
     }
 
     /// A destination is any ABSOLUTE path the node's user can reach; a

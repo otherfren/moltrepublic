@@ -2647,7 +2647,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
-                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "kanban", "task_start"] }, "description": "triggers that wake" },
+                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a story while running, wait_due = a wait story's time came" },
                     "task_wake_lead_min": { "type": "integer", "description": "minutes before a task start its wake fires, 0..120" },
                     "wake_timeout_secs": { "type": "integer", "description": "seconds a wake may run before its script is killed, 1..86400 (default 600)" },
                     "wake_chat_lines": { "type": "boolean", "description": "show the poke and test wake lines in the group chat (default true)" },
@@ -2726,7 +2726,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
-                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "kanban", "task_start"] }, "description": "triggers that wake" },
+                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a story while running, wait_due = a wait story's time came" },
                     "task_wake_lead_min": { "type": "integer", "description": "minutes before a task start its wake fires, 0..120" },
                     "mcp_token": { "type": "string", "description": "write-only: the seat key" },
                     "mcp_read_token": { "type": "string", "description": "write-only: the read-only key; \"\" switches it off" },
@@ -4469,6 +4469,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// Both settings tools offer exactly the reasons the engine knows.
+    #[test]
+    fn the_wake_on_enums_are_the_wake_reasons() {
+        for tool in ["save_settings", "patch_settings"] {
+            let schema = (tool_named(tool).schema)();
+            let got = &schema["properties"]["wake_on"]["items"]["enum"];
+            assert_eq!(got, &json!(molt_core::wake::WAKE_REASONS), "{tool}");
+        }
+    }
+
     #[test]
     fn save_settings_refuses_a_non_string_wake_reason() {
         let def = tool_named("save_settings");
@@ -4476,7 +4486,7 @@ pub(crate) mod tests {
         let props = schema["properties"].as_object().expect("properties");
         let required = schema["required"].as_array().expect("required");
         let mut args = required_args(props, required);
-        args.insert("wake_on".into(), json!([1, "kanban"]));
+        args.insert("wake_on".into(), json!([1, "board"]));
         assert!(build("save_settings", &Value::Object(args)).is_err());
     }
 

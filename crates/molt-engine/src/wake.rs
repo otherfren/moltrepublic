@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Waking this node's own seat (`docs/06_robo_scrum.md` §4.4):
-//! the triggers (`poked`, `vote_pending`, `kanban`, `task_start`, `test`)
+//! the triggers (`poked`, `vote_pending`, `board`, `wait_due`, `test`)
 //! mark a reason pending; ONE wake runs at a time and fires once the
 //! running one ended and `wake_min_interval_secs` passed, with every
 //! pending reason. No wake crosses the wire. The `read_actions` list says
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use molt_core::wake::{WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
+use molt_core::wake::{live_wait_keys, WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
 
 use crate::State;
@@ -43,7 +43,7 @@ impl WakeEnd {
     }
 }
 
-/// The wake bookkeeping. Runtime-only except `fired` (`kanban_wakes.json`).
+/// The wake bookkeeping. Runtime-only except `fired` (`board_wakes.json`).
 #[derive(Default)]
 pub(crate) struct WakeState {
     /// The wake command is running; cleared by its reaper thread.
@@ -69,8 +69,8 @@ pub(crate) struct WakeState {
     pub(crate) proposed_at: BTreeMap<u64, u64>,
     /// Pokes not yet answered by a chat read: poker → first arrival.
     pub(crate) pokes: BTreeMap<String, u64>,
-    /// Fired timed-wake keys (`kanban_wakes.json`); S4's `wait_due` fills it.
-    fired: BTreeSet<String>,
+    /// Fired `wait_due` keys (`board_wakes.json`, [`molt_core::wake::wait_key`]).
+    pub(crate) fired: BTreeSet<String>,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
     pub(crate) log: Vec<String>,
@@ -234,21 +234,56 @@ impl State {
         }
     }
 
-    /// The timed wakes on the 1 s beat; S4's `wait_due` scan runs here.
-    fn timed_wakes(&mut self) {}
+    /// The `wait_due` trigger on the 1 s beat: every wait story due fires
+    /// once per `at`; keys no open wait story holds are dropped.
+    fn timed_wakes(&mut self) {
+        if self.session.active_workspace.is_empty() {
+            return;
+        }
+        self.refresh_board_cache();
+        let now = self.presence_now();
+        let due = self.waits_due(now);
+        let live = live_wait_keys(&self.board_state().boards);
+        let before = self.wake.fired.len();
+        self.wake.fired.retain(|k| live.contains(k));
+        let mut changed = self.wake.fired.len() != before;
+        let mut fire = false;
+        for w in due {
+            if self.wake.fired.insert(w.key()) {
+                tracing::debug!(story = %w.story, at = %w.at, "wait_due=fired");
+                changed = true;
+                fire = true;
+            }
+        }
+        if changed {
+            self.save_fired();
+        }
+        if fire {
+            self.wake_trigger("wait_due", "");
+        }
+    }
 
-    /// Persist the fired keys; the `wait_due` scan of S4 calls it.
-    #[expect(dead_code, reason = "S4 wait_due scan calls it")]
     fn save_fired(&self) {
         if let Some(active) = self.active.as_ref() {
             active
                 .handle
-                .save_kanban_wakes(self.wake.fired.iter().cloned().collect());
+                .save_board_wakes(self.wake.fired.iter().cloned().collect());
+        }
+    }
+
+    /// `board` (C§8): the applied Quests package `id` started or stopped a
+    /// board or brought a story onto a running one. Only a block applied
+    /// here calls this; a refold never does.
+    pub(crate) fn board_wake_of(&mut self, id: u64) {
+        let wakes = self.board_wakes_of(id);
+        if !wakes.is_empty() {
+            tracing::debug!(id, events = wakes.len(), "board_wake");
+            self.wake_trigger("board", "");
         }
     }
 
     /// `read_actions`: what this seat can act on now, derived on demand -
-    /// votes, stories in progress, unread pokes.
+    /// votes, wait stories due, stories in progress, unread pokes.
     pub(crate) fn read_actions(&mut self) -> Vec<WakeAction> {
         let me = self.member();
         let mut out: Vec<WakeAction> = self
@@ -267,7 +302,7 @@ impl State {
             _ => (0, 0),
         });
         self.refresh_board_cache();
-        out.extend(self.story_actions());
+        out.extend(self.story_actions(self.presence_now()));
         out.extend(self.wake.pokes.iter().map(|(by, since)| WakeAction::Poke {
             by: by.clone(),
             since: *since,

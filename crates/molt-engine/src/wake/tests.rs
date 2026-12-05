@@ -74,18 +74,18 @@ fn a_trigger_during_a_running_wake_fires_once_after_it_with_both_reasons() {
     s.wake_trigger("vote_pending", "peer-1");
     assert_eq!(s.wake.log, ["vote_pending"]);
     s.wake_trigger("poked", "peer-1");
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     s.wake_trigger("poked", "peer-2");
     s.wake_tick();
     assert_eq!(s.wake.log.len(), 1, "nothing fires beside a running wake");
 
     std::fs::remove_file(&hold).expect("release");
     settle(&mut s);
-    assert_eq!(s.wake.log, ["vote_pending", "kanban,poked"], "one wake, sorted reasons");
+    assert_eq!(s.wake.log, ["vote_pending", "board,poked"], "one wake, sorted reasons");
     settle(&mut s);
     assert_eq!(s.wake.log.len(), 2, "and only one");
     let lines = std::fs::read_to_string(&marker).expect("marker");
-    assert_eq!(lines.lines().collect::<Vec<_>>(), ["vote_pending 0", "kanban,poked 0"]);
+    assert_eq!(lines.lines().collect::<Vec<_>>(), ["vote_pending 0", "board,poked 0"]);
 }
 
 #[test]
@@ -93,16 +93,16 @@ fn the_interval_is_honoured_for_every_reason() {
     let mut s = crate::tests::plain_state();
     s.session.settings.poke_wake_command = "true".to_string();
     s.presence.clock_override = Some(NOON);
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     settle(&mut s);
     s.presence.clock_override = Some(NOON + 100);
     s.wake_trigger("poked", "peer-1");
     s.presence.clock_override = Some(NOON + 299);
     s.wake_tick();
-    assert_eq!(s.wake.log, ["kanban"], "default rest: 300 s");
+    assert_eq!(s.wake.log, ["board"], "default rest: 300 s");
     s.presence.clock_override = Some(NOON + 300);
     s.wake_tick();
-    assert_eq!(s.wake.log, ["kanban", "poked"]);
+    assert_eq!(s.wake.log, ["board", "poked"]);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn wake_on_switches_a_reason_off() {
     let mut s = crate::tests::plain_state();
     s.session.settings.poke_wake_command = "true".to_string();
     s.session.settings.wake_on = vec!["poked".to_string()];
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     s.wake_tick();
     assert!(s.wake.log.is_empty());
     s.wake_trigger("poked", "peer-1");
@@ -163,7 +163,7 @@ fn test_wake_runs_the_command_past_wake_on_and_reports_its_exit() {
     assert!(matches!(s.cmd_test_wake(None), Err(MoltError::Settings(_))), "no command");
     s.session.settings.poke_wake_command = "exit 3".to_string();
     s.session.settings.wake_on = Vec::new();
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     s.cmd_test_wake(None).expect("test wake");
     assert_eq!(s.wake.log, ["test"]);
     assert_eq!(s.session.wake_test, "started");
@@ -192,15 +192,15 @@ fn coalescing_keeps_the_poker() {
         marker.display(),
         hold.display()
     );
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     s.wake_trigger("poked", "peer-1");
-    s.wake_trigger("kanban", "");
-    s.wake_trigger("task_start", "");
+    s.wake_trigger("board", "");
+    s.wake_trigger("wait_due", "");
     std::fs::remove_file(&hold).expect("release");
     settle(&mut s);
     settle(&mut s);
     let lines = std::fs::read_to_string(&marker).expect("marker");
-    assert_eq!(lines.lines().collect::<Vec<_>>(), ["kanban by=", "kanban,poked,task_start by=peer-1"]);
+    assert_eq!(lines.lines().collect::<Vec<_>>(), ["board by=", "board,poked,wait_due by=peer-1"]);
 }
 
 #[test]
@@ -213,18 +213,18 @@ fn the_rest_counts_from_the_end_of_the_last_wake() {
     s.session.settings.wake_min_interval_secs = 300;
     s.session.settings.poke_wake_command =
         format!("while [ -e '{}' ]; do sleep 0.02; done", hold.display());
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     s.presence.clock_override = Some(NOON + 400);
     s.wake_trigger("poked", "peer-1");
     std::fs::remove_file(&hold).expect("release");
     settle(&mut s);
-    assert_eq!(s.wake.log, ["kanban"], "a long run is no rest");
+    assert_eq!(s.wake.log, ["board"], "a long run is no rest");
     s.presence.clock_override = Some(NOON + 699);
     s.wake_tick();
-    assert_eq!(s.wake.log, ["kanban"]);
+    assert_eq!(s.wake.log, ["board"]);
     s.presence.clock_override = Some(NOON + 700);
     s.wake_tick();
-    assert_eq!(s.wake.log, ["kanban", "poked"]);
+    assert_eq!(s.wake.log, ["board", "poked"]);
 }
 
 #[test]
@@ -305,6 +305,186 @@ fn a_re_anchor_on_a_served_cut_refolds_the_board() {
     assert_eq!(stories, [tid(1), tid(2)]);
 }
 
+fn set_state(board: &str, state: &str) -> Value {
+    json!({"act": "board_set", "id": board, "fields": {"state": state}})
+}
+
+fn wait(n: u32, board: &str, at: &str) -> Value {
+    json!({"act": "wait_add", "id": tid(n), "board": board, "title": "w", "at": at})
+}
+
+/// 2026-10-12T14:00 UTC, two hours after NOON.
+const AT: &str = "2026-10-12T14:00";
+const AT_SECS: u64 = NOON + 7200;
+
+/// A seat that receives `block` live and settles its wake.
+fn woken_by(b: &Builder, block: &molt_core::ChainBlock) -> Vec<String> {
+    let mut s = seat("walter", b, NOON);
+    s.receive_block(block.clone());
+    settle(&mut s);
+    std::mem::take(&mut s.wake.log)
+}
+
+#[test]
+fn each_voted_board_event_wakes_board_once_and_nothing_else_does() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    let started = commit(&mut b, 1, pkg(vec![set_state(g, "execution")]));
+    assert_eq!(woken_by(&republic(), &started), ["board"], "a board enters execution");
+
+    let at_one = b.clone();
+    let arrived = commit(&mut b, 2, pkg(vec![story(1, g), story(2, g)]));
+    assert_eq!(woken_by(&at_one, &arrived), ["board"], "two stories arrive: one wake");
+
+    let add = json!({"act": "board_add", "id": tid(9), "title": "b", "state": "planning"});
+    let at_two = b.clone();
+    let quiet = commit(&mut b, 3, pkg(vec![add, story(3, &tid(9))]));
+    assert!(woken_by(&at_two, &quiet).is_empty(), "onto a planning board");
+
+    let at_three = b.clone();
+    let moved = commit(&mut b, 4, pkg(vec![json!({"act": "story_move", "id": tid(3), "board": g})]));
+    assert_eq!(woken_by(&at_three, &moved), ["board"], "a story moved onto a running board");
+
+    let at_four = b.clone();
+    let edit = json!({"act": "story_set", "id": tid(1), "fields": {"title": "b"}});
+    let close = json!({"act": "story_close", "id": tid(2), "verdict": "done"});
+    let edited = commit(&mut b, 5, pkg(vec![edit, close]));
+    assert!(woken_by(&at_four, &edited).is_empty(), "a changed or closed story");
+
+    let at_five = b.clone();
+    let stopped = commit(&mut b, 6, pkg(vec![set_state(g, "planning")]));
+    assert_eq!(woken_by(&at_five, &stopped), ["board"], "back to planning");
+}
+
+#[test]
+fn a_refold_fires_nothing() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![set_state(g, "execution"), story(1, g)]));
+    let mut s = seat("walter", &b, NOON);
+    s.wake_tick();
+    s.board_cache = None;
+    s.bump_applied_epoch();
+    s.refresh_board_cache();
+    s.wake_tick();
+    assert!(s.wake.log.is_empty(), "{:?}", s.wake.log);
+}
+
+#[test]
+fn a_re_anchor_on_a_served_cut_wakes_like_the_live_path() {
+    use crate::chain::{checkpoint_state, checkpoint_state_hash};
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g), story(1, g)]));
+    let blob = checkpoint_state(&b.blocks, 1).expect("state@1");
+    let anchor = b.seal(
+        2,
+        ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&blob) },
+        &["mara", "walter"],
+    );
+    b.push(anchor.clone());
+    let edit = commit(&mut b, 3, pkg(vec![json!({"act": "story_set", "id": tid(1), "fields": {"title": "b"}})]));
+    let arrive = commit(&mut b, 4, pkg(vec![story(2, g)]));
+    for (suffix, want) in [(vec![edit.clone()], &[][..]), (vec![edit, arrive], &["board"][..])] {
+        let mut bot = genesis_seat("bot", &b, b.blocks[..1].to_vec());
+        bot.session.active_workspace = "ws".to_string();
+        bot.presence.clock_override = Some(NOON);
+        bot.session.settings.poke_wake_command = "true".to_string();
+        bot.session.settings.wake_min_interval_secs = 0;
+        bot.receive_checkpoint_blob(blob.clone());
+        for block in suffix.iter().rev() {
+            bot.receive_block(block.clone());
+        }
+        bot.receive_block(anchor.clone());
+        let head = suffix.last().expect("suffix").height;
+        assert_eq!(bot.chain.head.as_ref().expect("head").height, head, "re-anchored");
+        settle(&mut bot);
+        assert_eq!(bot.wake.log, want, "{head}");
+    }
+}
+
+#[test]
+fn wait_due_fires_at_its_time_once_across_a_restart() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
+    let mut s = seat("walter", &b, AT_SECS - 1);
+    s.wake_tick();
+    assert!(s.wake.log.is_empty(), "not before");
+    s.presence.clock_override = Some(AT_SECS);
+    s.wake_tick();
+    assert_eq!(s.wake.log, ["wait_due"]);
+    s.presence.clock_override = Some(AT_SECS + 60);
+    settle(&mut s);
+    s.wake_tick();
+    assert_eq!(s.wake.log, ["wait_due"], "once");
+    let key = format!("wait:{}@{AT}", tid(1));
+    assert_eq!(s.wake.fired.iter().cloned().collect::<Vec<_>>(), [key]);
+
+    let mut again = seat("walter", &b, AT_SECS + 120);
+    again.wake.adopt_fired(s.wake.fired.iter().cloned().collect());
+    again.wake_tick();
+    assert!(again.wake.log.is_empty(), "a restart fires nothing twice");
+}
+
+#[test]
+fn a_wait_story_on_a_planning_board_fires_when_the_board_starts() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![wait(1, g, AT)]));
+    let mut s = seat("walter", &b, AT_SECS + 3600);
+    s.wake_tick();
+    assert!(s.wake.log.is_empty(), "planning");
+    let started = commit(&mut b, 2, pkg(vec![run(g)]));
+    s.receive_block(started);
+    settle(&mut s);
+    s.wake_tick();
+    settle(&mut s);
+    assert_eq!(s.wake.log, ["board", "wait_due"]);
+}
+
+#[test]
+fn a_moved_at_fires_anew_and_dead_keys_go() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT), wait(2, g, AT)]));
+    let mut s = seat("walter", &b, AT_SECS);
+    let legacy = format!("{}@{AT}", tid(7));
+    s.wake.adopt_fired(vec![legacy.clone()]);
+    s.wake_tick();
+    assert_eq!(s.wake.log, ["wait_due"]);
+    assert!(!s.wake.fired.contains(&legacy), "a Kanban-era key is pruned");
+    assert_eq!(s.wake.fired.len(), 2);
+
+    let later = "2026-10-12T15:00";
+    let moved = json!({"act": "story_set", "id": tid(1), "fields": {"at": later}});
+    let close = json!({"act": "story_close", "id": tid(2), "verdict": "done"});
+    s.receive_block(commit(&mut b, 2, pkg(vec![moved, close])));
+    settle(&mut s);
+    s.wake.log.clear();
+    s.wake_tick();
+    assert!(s.wake.fired.is_empty(), "the old at and the closed story are gone");
+    s.presence.clock_override = Some(AT_SECS + 3600);
+    s.wake_tick();
+    assert_eq!(s.wake.log, ["wait_due"], "the moved at fires anew");
+    assert_eq!(s.wake.fired.iter().cloned().collect::<Vec<_>>(), [format!("wait:{}@{later}", tid(1))]);
+}
+
+#[test]
+fn read_actions_lists_a_due_wait_story_and_no_early_one() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT), wait(2, g, "2026-10-13T09:00"), story(3, g)]));
+    let mut s = seat("walter", &b, AT_SECS);
+    assert_eq!(
+        s.read_actions(),
+        [
+            WakeAction::WaitDue { story: tid(1), board: g.to_string(), title: "w".into(), at: AT.into() },
+            WakeAction::Story { story: tid(3), board: g.to_string(), title: "a".into() },
+        ]
+    );
+}
+
 fn write_script(path: &std::path::Path, body: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::write(path, body).expect("script");
@@ -374,7 +554,7 @@ fn a_test_wake_leaves_the_other_reasons_to_the_stored_command() {
     s.session.settings.poke_wake_command =
         format!("echo \"stored $MOLT_WAKE_REASON\" >> '{}'", marker.display());
     s.wake.set_running(true);
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     s.cmd_test_wake(Some(format!("echo \"draft $MOLT_WAKE_REASON\" >> '{}'", marker.display())))
         .expect("draft");
     s.wake.set_running(false);
@@ -382,7 +562,7 @@ fn a_test_wake_leaves_the_other_reasons_to_the_stored_command() {
     settle(&mut s);
     settle(&mut s);
     let lines = std::fs::read_to_string(&marker).expect("marker");
-    assert_eq!(lines.lines().collect::<Vec<_>>(), ["draft test", "stored kanban"]);
+    assert_eq!(lines.lines().collect::<Vec<_>>(), ["draft test", "stored board"]);
 }
 
 #[test]
@@ -429,17 +609,17 @@ fn a_failed_real_wake_is_logged_and_noted() {
     s.session.settings.wake_min_interval_secs = 0;
     s.session.settings.poke_wake_command = "echo secret >&2; exit 7".to_string();
     let ((), logs) = capture(|| {
-        s.wake_trigger("kanban", "");
+        s.wake_trigger("board", "");
         settle(&mut s);
     });
     assert_eq!(s.session.wake_last, "exit 7");
     let line = logs.lines().find(|l| l.contains("wake=failed")).expect("logged");
-    assert!(line.contains("reason=kanban") && line.contains("exit=7"), "{line}");
+    assert!(line.contains("reason=board") && line.contains("exit=7"), "{line}");
     assert_eq!(s.session.wake_test, "", "no test ran");
 
     s.session.settings.poke_wake_command = "true".to_string();
     let ((), logs) = capture(|| {
-        s.wake_trigger("kanban", "");
+        s.wake_trigger("board", "");
         settle(&mut s);
     });
     assert_eq!(s.session.wake_last, "", "a good wake clears the note");
@@ -461,7 +641,7 @@ fn the_timeout_kills_the_script() {
     s.session.settings.poke_wake_command = script.display().to_string();
     let started = std::time::Instant::now();
     let ((), logs) = capture(|| {
-        s.wake_trigger("kanban", "");
+        s.wake_trigger("board", "");
         settle(&mut s);
     });
     assert!(started.elapsed() < std::time::Duration::from_secs(8), "the timeout ended it");
@@ -479,11 +659,11 @@ fn poke_and_test_wakes_leave_local_chat_lines_and_nothing_else_does() {
     let mut s = seat("walter", &b, NOON);
     s.session.settings.poke_enabled = true;
     let (seq, logged) = (s.next_seq, s.chat.len());
-    s.wake_trigger("kanban", "");
+    s.wake_trigger("board", "");
     settle(&mut s);
     s.wake_trigger("vote_pending", "mara");
     settle(&mut s);
-    assert!(chat_lines(&s, None).is_empty(), "kanban and votes write nothing");
+    assert!(chat_lines(&s, None).is_empty(), "board and votes write nothing");
 
     let me = s.member();
     s.receive_poke("mara", &me);
