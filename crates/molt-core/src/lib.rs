@@ -22,6 +22,7 @@ use serde_json::Value;
 /// The republic's persistent-change chain: a single-branch, threshold-signed
 /// sequence of commit blocks (the founding is block 0). See [`chain`].
 pub mod board_fold;
+pub mod board_marks;
 pub mod board_review;
 pub mod board_view;
 pub mod branch;
@@ -3656,6 +3657,24 @@ pub enum WorkspaceEvent {
         /// The highest round seen here from `to`.
         round: u64,
     },
+    /// A seat set its mark on a board task (`docs/06_robo_scrum.md` §4.5).
+    /// The seat is the envelope's authenticated author, never a body
+    /// field. Emitted only once every seat announced
+    /// [`board_marks::TASK_MARKS_CAP`]: an older build cannot decode it.
+    TaskMarked {
+        /// The task id.
+        task: String,
+        /// The mark; `none` removes it.
+        mark: board_marks::Mark,
+        /// The seat's counter within `inc`: per `(task, seat)` the higher
+        /// `(inc, n)` wins.
+        n: u64,
+        /// The sender's board revision when it marked.
+        rev: u64,
+        /// The sender's incarnation: the height of its seat's latest
+        /// `Restored` block, 0 for none.
+        inc: u64,
+    },
 }
 
 /// The lenient twin of [`EventEnvelope`]: serde fails the whole envelope on
@@ -3987,6 +4006,23 @@ pub struct EngineStateDump {
     /// envelope's `prev_seq`. Absent (an older dump) = 0, as before.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub last_own_ackable: u64,
+    /// The task marks (§4.5): local like chat, never in a checkpoint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_marks: board_marks::BoardMarks,
+    /// The highest `n` this seat marked with in [`Self::own_mark_inc`].
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub own_mark_n: u64,
+    /// The incarnation this seat last marked in.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub own_mark_inc: u64,
+    /// Per seat, its latest `Restored` height: a mark from below is an old
+    /// device's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mark_floors: BTreeMap<MemberId, u64>,
+    /// This node sent or received a mark once: a device without the
+    /// capability is no longer welcomed back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marks_live: bool,
 }
 
 /// One sealed restore a coordinator still finishes
@@ -6110,6 +6146,14 @@ pub enum Command {
     BoardStoryChat {
         /// The story's id.
         story: String,
+    },
+    /// Set this seat's mark on a board task, without a vote
+    /// (`docs/06_robo_scrum.md` §4.5); `none` removes it.
+    MarkTask {
+        /// The task id.
+        task: String,
+        /// `none | working | done | problem`.
+        mark: board_marks::Mark,
     },
 
     // --- the vault (docs_archive/vault/vault_threshold_disclosure.md) ---
@@ -10100,6 +10144,15 @@ pub enum Event {
         emoji: String,
         /// Who toggled it.
         by: MemberId,
+    },
+    /// A seat's mark on a board task changed.
+    TaskMarked {
+        /// The task id.
+        task: String,
+        /// Whose mark.
+        by: MemberId,
+        /// The new mark; `none` = removed.
+        mark: board_marks::Mark,
     },
     /// A member confirmed reading chat messages (read receipts) — the newly
     /// recorded ids only.

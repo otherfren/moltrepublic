@@ -299,6 +299,10 @@ impl State {
                     self.record_read(known, from);
                 }
             }
+            // §4.5: the mark is the sender's own; the body names no seat
+            WorkspaceEvent::TaskMarked { task, mark, n, rev, inc } => {
+                self.wire_task_marked(from, task, molt_core::board_marks::MarkEntry { mark, n, inc, rev });
+            }
             // chain governance gossip + block broadcast — only a chain-governed
             // workspace acts on it (the transport carries it; the chain decides)
             WorkspaceEvent::Proposed { id, surface, payload } if self.is_chain_governed() => {

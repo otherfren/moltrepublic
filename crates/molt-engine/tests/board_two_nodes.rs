@@ -13,6 +13,7 @@ use common::{adopt_relay, engine, read_session, wait_for};
 use std::time::Duration;
 
 use molt_core::board_fold::{StoryStatus, GENERAL_BOARD_ID};
+use molt_core::board_marks::Mark;
 use molt_core::board_view::BoardView;
 use molt_core::{Command, Reply, Surface};
 use molt_engine::WalletHandle;
@@ -327,4 +328,79 @@ async fn cut(a: &WalletHandle, b: &WalletHandle) {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+}
+
+/// `w` marks `task` once every seat announced the capability.
+async fn mark(w: &WalletHandle, task: &str, mark: Mark) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        match w.execute(Command::MarkTask { task: task.to_string(), mark }).await {
+            Ok(_) => return,
+            Err(e) => {
+                assert!(e.to_string().contains("marks need every seat"), "{e}");
+                assert!(tokio::time::Instant::now() < deadline, "the capability never arrived");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Wait until `w` shows exactly `want` on `task`.
+async fn marks_on(w: &WalletHandle, task: &str, want: &[(&str, Mark)]) -> BoardView {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let v = board(w).await;
+        let got: Vec<(String, Mark)> = v
+            .stories
+            .iter()
+            .flat_map(|s| &s.tasks)
+            .filter(|t| t.id == task)
+            .flat_map(|t| t.marks.iter().map(|m| (m.seat.clone(), m.mark)))
+            .collect();
+        if got.iter().map(|(s, m)| (s.as_str(), *m)).eq(want.iter().copied()) {
+            return v;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "marks on {task}: {got:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mark_crosses_to_the_other_seat_and_counts_on_both() {
+    let relay = MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
+    let g = GENERAL_BOARD_ID;
+    let (p1, minted) = propose(
+        &a,
+        pkg(
+            "plan",
+            0,
+            json!([
+                {"act": "board_set", "id": g, "fields": {"state": "execution"}},
+                {"act": "story_add", "board": g, "title": "one", "tasks": [{"title": "t"}]}
+            ]),
+        ),
+    )
+    .await;
+    let task = minted[1].clone();
+    approve(&b, p1).await;
+    boards_at(&a, &b, 1).await;
+
+    mark(&a, &task, Mark::Done).await;
+    for w in [&a, &b] {
+        let v = marks_on(w, &task, &[("a", Mark::Done)]).await;
+        let p = v.boards.iter().find(|x| x.id == g).expect("general board").progress;
+        assert_eq!((p.tasks_done, p.tasks), (1, 1));
+        assert!(v.stories[0].ready_to_close);
+    }
+    mark(&b, &task, Mark::Problem).await;
+    for w in [&a, &b] {
+        let v = marks_on(w, &task, &[("a", Mark::Done), ("b", Mark::Problem)]).await;
+        assert!(v.boards.iter().find(|x| x.id == g).expect("general board").problem, "the red dot");
+        assert_eq!(v.boards[0].progress.tasks_done, 0, "red beats green");
+    }
+    mark(&b, &task, Mark::None).await;
+    marks_on(&a, &task, &[("a", Mark::Done)]).await;
 }

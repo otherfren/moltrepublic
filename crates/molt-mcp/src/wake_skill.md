@@ -131,6 +131,8 @@ PROCEDURE. Work through the points in order.
    For every `wait_due` in read_actions (a wait story whose time came): find
    the proposal that closes it done (story_close) in list_proposals and vote
    on it (point 5); none: name the story under "Decisions for the operator".
+   Mark a task you take with board_mark "working", "done" when finished,
+   "problem" when stuck.
 4. For every open proposal that is not from "<SEAT>":
    a. Read it in full with read_proposal.
    b. Read the republic's rules in the wiki (wiki_get, for example "ontology.md").
@@ -247,7 +249,7 @@ READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposal
             board_view board_story_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
-             support_dump resync_seat)
+             support_dump resync_seat board_mark)
 [[ "$VOTING" == "yes" ]] && WRITE_TOOLS+=(approve decline)
 DENY_TOOLS=(propose withdraw wiki_edit board_propose propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read release_effects

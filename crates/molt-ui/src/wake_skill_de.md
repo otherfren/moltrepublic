@@ -131,6 +131,8 @@ ABLAUF. Arbeite die Punkte der Reihe nach ab.
    Für jedes `wait_due` in read_actions (eine Warte-Story, deren Zeit gekommen ist):
    Such in list_proposals den Vorschlag, der sie als erledigt schließt (story_close),
    und stimm darüber ab (Punkt 5); keiner: Nenne die Story unter "Entscheidungen für den Betreiber".
+   Markiere eine Aufgabe, die du übernimmst, mit board_mark "working", fertig
+   mit "done", festgefahren mit "problem".
 4. Für jeden offenen Vorschlag, der nicht von "<SITZ>" stammt:
    a. Lies ihn ganz mit read_proposal.
    b. Lies die Regeln der Republik im Wiki (wiki_get, zum Beispiel "ontology.md").
@@ -247,7 +249,7 @@ READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposal
             board_view board_story_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
-             support_dump resync_seat)
+             support_dump resync_seat board_mark)
 [[ "$VOTING" == "ja" ]] && WRITE_TOOLS+=(approve decline)
 DENY_TOOLS=(propose withdraw wiki_edit board_propose propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read release_effects

@@ -74,7 +74,7 @@ set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_
 picture; a picture is `path` on this node or inline base64, never share_file); memory add_note {title}; files persist {id} (the engine fills the \
 share's identity; a live share only), unpersist {id, at: unix now} (a \
 persistent share only), delete {id} (a temporary share - gone for good); \
-quests board_ops (typed: board_propose; read: board_view); the vault has its own tools \
+quests board_ops (typed: board_propose; read: board_view; task marks: board_mark); the vault has its own tools \
 (vault_seal, vault_reseal, vault_grant, vault_read; release_effects fires what \
 waits for final), the purse too (wallet_init, \
 wallet_consent, wallet_retry, wallet_acknowledge_loss). Woken by the wake command \
@@ -5623,6 +5623,9 @@ pub(crate) mod tests {
         // owner decision 2026-12-04: a woken agent may skip a held seat
         assert!(skill_list("WRITE_TOOLS").contains(&"resync_seat"));
         assert!(WAKE_SKILL.contains("`inbound_held` row with `remedy` resync_seat"));
+        // a woken agent marks its tasks, it never proposes a package
+        assert!(skill_list("WRITE_TOOLS").contains(&"board_mark") && skill_list("DENY_TOOLS").contains(&"board_propose"));
+        assert!(WAKE_SKILL.contains("board_mark \"working\"") && WAKE_SKILL_DE.contains("board_mark \"working\""));
     }
 
     #[test]
@@ -5668,10 +5671,10 @@ pub(crate) mod tests {
     /// Every board tool needs the seat key, and the guide names them.
     #[test]
     fn the_board_tools_are_seat_scope_and_in_the_guide() {
-        for name in ["board_view", "board_propose", "board_story_chat", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
+        for name in ["board_view", "board_propose", "board_story_chat", "board_mark", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
             assert_eq!(tool_named(name).scope, Scope::Seat, "{name}");
         }
-        for name in ["board_view", "board_propose", "read_actions", "wake_skill"] {
+        for name in ["board_view", "board_propose", "board_mark", "read_actions", "wake_skill"] {
             assert!(INSTRUCTIONS.contains(name), "the guide never names {name}");
         }
         assert!(tool_named("read_session").description.contains("wake_skill"));
@@ -5776,14 +5779,28 @@ pub(crate) mod tests {
             "{cmd:?}"
         );
         assert!(build("board_view", &json!({ "board": "00000000000000000000000000000000", "show": "human", "proposal": 4 })).is_ok());
+        for show in ["everything", "mine", "problem", "human"] {
+            assert!(build("board_view", &json!({ "show": show })).is_ok(), "{show}");
+        }
         for bad in [
-            json!({ "show": "mine" }),
-            json!({ "show": "problem" }),
+            json!({ "show": "red" }),
             json!({ "board": 7 }),
             json!({ "proposal": "x" }),
         ] {
             assert!(build("board_view", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn board_mark_builds_one_mark_and_refuses_an_unknown_one() {
+        let task = "0123456789abcdef0123456789abcdef";
+        let cmd = build("board_mark", &json!({ "task": task, "mark": "problem" })).expect("builds");
+        assert!(
+            matches!(&cmd, Command::MarkTask { task: t, mark: molt_core::board_marks::Mark::Problem } if t == task),
+            "{cmd:?}"
+        );
+        assert!(build("board_mark", &json!({ "task": task, "mark": "red" })).is_err());
+        assert!(build("board_mark", &json!({ "mark": "done" })).is_err());
     }
 
     #[test]
@@ -5872,6 +5889,14 @@ pub(crate) mod tests {
         assert_eq!(board["stories"][0]["id"], json!(story), "{board}");
         assert_eq!(board["stories"][0]["status"], json!("in_progress"));
         assert!(call(&h, "board_view", json!({ "board": "ffffffffffffffffffffffffffffffff" })).await.is_err());
+        let task = proposed["minted"][1].as_str().expect("the task id").to_string();
+        assert!(call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board")["stories"].as_array().expect("stories").is_empty());
+        call(&h, "board_mark", json!({ "task": task, "mark": "done" })).await.expect("marked");
+        let mine = call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board");
+        assert_eq!(mine["stories"][0]["tasks"][0]["marks"], json!([{ "seat": "me", "mark": "done" }]), "{mine}");
+        assert_eq!(mine["stories"][0]["ready_to_close"], json!(true));
+        assert_eq!(mine["boards"][0]["progress"]["tasks_done"], json!(1));
+        assert!(call(&h, "board_mark", json!({ "task": "ffffffffffffffffffffffffffffffff", "mark": "done" })).await.is_err());
         let actions = call(&h, "read_actions", json!({})).await.expect("the list");
         assert_eq!(actions["reply"], json!("actions"));
         assert!(

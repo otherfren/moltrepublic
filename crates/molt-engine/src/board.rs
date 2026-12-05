@@ -12,9 +12,10 @@ use molt_core::board_fold::{
     board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
     wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
 };
-use molt_core::datetime::fmt_datetime;
+use molt_core::board_marks::{prune, BoardMarks};
 use molt_core::board_review::{advisories, render_acts};
-use molt_core::board_view::{board_view, BoardView, StoryKindView};
+use molt_core::board_view::{board_view, board_view_marked, BoardView, StoryKindView};
+use molt_core::datetime::fmt_datetime;
 use molt_core::wake::{board_wakes, waits_due, BoardWake, WaitDue, WakeAction};
 use molt_core::{MoltError, Surface};
 use serde_json::Value;
@@ -67,8 +68,10 @@ impl BoardCache {
         }
     }
 
-    /// THE fold step, for the full fold and the extension alike.
-    fn step(&mut self, id: Option<u64>, payload: &Value) {
+    /// THE fold step, for the full fold and the extension alike. With
+    /// `marks` the step drops the marks it closes or removes (§6: at the
+    /// step, so a reused id starts clean); returns how many.
+    fn step(&mut self, id: Option<u64>, payload: &Value, marks: Option<&mut BoardMarks>) -> usize {
         #[cfg(test)]
         FOLD_STEPS.with(|c| c.set(c.get() + 1));
         let removes = payload["acts"]
@@ -82,6 +85,10 @@ impl BoardCache {
             if !self.boards.stories.contains_key(&story) {
                 self.gone.insert(story);
             }
+        }
+        match marks {
+            Some(m) if !m.is_empty() => prune(m, &self.boards),
+            _ => 0,
         }
     }
 
@@ -114,7 +121,7 @@ impl State {
         let (legacy, chain) = self.board_lens();
         let mut cache = BoardCache::empty(legacy, chain, self.applied_epoch);
         for (id, payload) in self.applied_entries(Surface::Quests) {
-            cache.step(id, payload);
+            cache.step(id, payload, None);
         }
         cache
     }
@@ -134,34 +141,40 @@ impl State {
     pub(crate) fn refresh_board_fold(&mut self) {
         let (legacy, chain) = self.board_lens();
         let epoch = self.applied_epoch;
-        let mut cache = self.board_cache.take().filter(|c| {
-            c.epoch == epoch
-                && ((c.chain == 0 && chain == 0 && c.legacy <= legacy)
-                    || (c.legacy == legacy && c.chain <= chain))
-        });
-        if let Some(c) = cache.as_mut() {
-            let tail = self
-                .applied
-                .get(&Surface::Quests)
-                .into_iter()
-                .flatten()
-                .skip(c.legacy)
-                .chain(
-                    self.chain
-                        .applied
-                        .get(&Surface::Quests)
-                        .into_iter()
-                        .flatten()
-                        .skip(c.chain),
-                )
-                .map(|(id, v)| (*id, v));
-            for (id, payload) in tail {
-                c.step(id, payload);
-            }
-            c.legacy = legacy;
-            c.chain = chain;
+        let mut cache = self
+            .board_cache
+            .take()
+            .filter(|c| {
+                c.epoch == epoch
+                    && ((c.chain == 0 && chain == 0 && c.legacy <= legacy)
+                        || (c.legacy == legacy && c.chain <= chain))
+            })
+            .unwrap_or_else(|| BoardCache::empty(0, 0, epoch));
+        let tail = self
+            .applied
+            .get(&Surface::Quests)
+            .into_iter()
+            .flatten()
+            .skip(cache.legacy)
+            .chain(
+                self.chain
+                    .applied
+                    .get(&Surface::Quests)
+                    .into_iter()
+                    .flatten()
+                    .skip(cache.chain),
+            )
+            .map(|(id, v)| (*id, v));
+        let mut dropped = 0;
+        for (id, payload) in tail {
+            dropped += cache.step(id, payload, Some(&mut self.board_marks));
         }
-        self.board_cache = Some(cache.unwrap_or_else(|| self.fold_boards()));
+        cache.legacy = legacy;
+        cache.chain = chain;
+        self.board_cache = Some(cache);
+        if dropped > 0 {
+            self.emit_session(molt_core::SessionScope::Full);
+        }
     }
 
     /// The wake events of the applied Quests package `id` (C§8): the board
@@ -178,27 +191,34 @@ impl State {
             return Vec::new();
         };
         let epoch = self.applied_epoch;
-        let mut cache = self
+        let mut dropped = 0;
+        let mut cache = match self
             .board_cache
             .take()
             .filter(|c| c.epoch == epoch && c.legacy == legacy && c.chain <= at)
-            .unwrap_or_else(|| {
+        {
+            Some(c) => c,
+            None => {
                 let mut c = BoardCache::empty(legacy, 0, epoch);
                 for (pid, payload) in self.applied.get(&Surface::Quests).into_iter().flatten() {
-                    c.step(*pid, payload);
+                    dropped += c.step(*pid, payload, Some(&mut self.board_marks));
                 }
                 c
-            });
+            }
+        };
         let entries = self.chain.applied.get(&Surface::Quests).map_or(&[][..], Vec::as_slice);
         for (pid, payload) in &entries[cache.chain..at] {
-            cache.step(*pid, payload);
+            dropped += cache.step(*pid, payload, Some(&mut self.board_marks));
         }
         let before = cache.boards.clone();
         let (pid, payload) = &entries[at];
-        cache.step(*pid, payload);
+        dropped += cache.step(*pid, payload, Some(&mut self.board_marks));
         cache.chain = at + 1;
         let wakes = board_wakes(&before, &cache.boards);
         self.board_cache = Some(cache);
+        if dropped > 0 {
+            self.emit_session(molt_core::SessionScope::Full);
+        }
         wakes
     }
 
@@ -264,12 +284,12 @@ impl State {
     /// The typed read, each story with its chat (D2).
     pub(crate) fn board_read(&self) -> BoardView {
         let cache = self.board_state();
-        let mut view = board_view(&cache.boards, &cache.derived());
+        let mut view = board_view_marked(&cache.boards, &cache.derived(), &self.board_marks, &self.member());
         self.annotate_story_chats(&mut view, &cache.gone);
         view
     }
 
-    /// [`Self::board_read`] without the chats.
+    /// The board alone: no chats, no marks.
     fn board_read_plain(&self) -> BoardView {
         let cache = self.board_state();
         board_view(&cache.boards, &cache.derived())
@@ -304,6 +324,8 @@ impl State {
         out
     }
 }
+
+mod marks;
 
 #[cfg(test)]
 mod tests;

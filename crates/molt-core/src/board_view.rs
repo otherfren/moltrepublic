@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::board_fold::{
     derive, is_hex32, BoardsState, Derived, Id, Phase, Story, StoryKind, StoryStatus, Verdict,
 };
+use crate::board_marks::{finished_by_marks, task_open, visible, BoardMarks, Mark};
 use crate::datetime::fmt_datetime;
 
 /// Everything on every board.
@@ -37,6 +38,9 @@ pub struct BoardEntry {
     pub waits_for_open: Vec<Id>,
     /// C§7.
     pub progress: Progress,
+    /// A task of an open story on it carries a problem mark (the red dot).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub problem: bool,
 }
 
 /// A board's progress (C§7): discarded stories and their tasks leave the totals.
@@ -46,7 +50,8 @@ pub struct Progress {
     pub stories_done: u32,
     /// Stories not discarded.
     pub stories: u32,
-    /// Finished tasks: those of a done story.
+    /// Finished tasks: those of a done story, and those of an open story
+    /// with a done mark and no problem mark.
     pub tasks_done: u32,
     /// Tasks of stories not discarded.
     pub tasks: u32,
@@ -75,6 +80,9 @@ pub struct StoryEntry {
     /// The channel key of its story chat while a thread of it is visible (D2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// In progress, and every task finished by marks: a hint, it decides nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ready_to_close: bool,
 }
 
 /// The reserved topic prefix of a story chat (`docs/06_robo_scrum.md` D2).
@@ -146,6 +154,21 @@ pub struct TaskEntry {
     pub details: String,
     /// Needs a person.
     pub human: bool,
+    /// The seats' marks, by seat; only while its story is open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<SeatMark>,
+    /// The reading seat marks it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mine: bool,
+}
+
+/// One seat's mark on a task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatMark {
+    /// The seat.
+    pub seat: String,
+    /// `working | done | problem`.
+    pub mark: Mark,
 }
 
 /// What `show` keeps.
@@ -156,10 +179,14 @@ pub enum Show {
     Everything,
     /// Tasks tagged human, and the stories holding one.
     Human,
+    /// Tasks the reading seat marked, and their stories.
+    Mine,
+    /// Tasks with a problem mark, and their stories.
+    Problem,
 }
 
 impl Show {
-    /// Parse the tool spelling; `mine` and `problem` need marks (S5).
+    /// Parse the tool spelling.
     ///
     /// # Errors
     /// The accepted values.
@@ -167,7 +194,18 @@ impl Show {
         match s {
             "everything" => Ok(Show::Everything),
             "human" => Ok(Show::Human),
-            _ => Err("show: everything or human".to_string()),
+            "mine" => Ok(Show::Mine),
+            "problem" => Ok(Show::Problem),
+            _ => Err("show: everything, mine, problem or human".to_string()),
+        }
+    }
+
+    fn keeps(self, t: &TaskEntry) -> bool {
+        match self {
+            Show::Everything => true,
+            Show::Human => t.human,
+            Show::Mine => t.mine,
+            Show::Problem => t.marks.iter().any(|m| m.mark == Mark::Problem),
         }
     }
 }
@@ -192,8 +230,8 @@ impl BoardView {
             .filter(|s| on(&s.board))
             .filter_map(|s| match f.show {
                 Show::Everything => Some(s.clone()),
-                Show::Human => {
-                    let tasks: Vec<TaskEntry> = s.tasks.iter().filter(|t| t.human).cloned().collect();
+                show => {
+                    let tasks: Vec<TaskEntry> = s.tasks.iter().filter(|t| show.keeps(t)).cloned().collect();
                     (!tasks.is_empty()).then(|| StoryEntry {
                         tasks,
                         ..s.clone()
@@ -235,7 +273,7 @@ fn progress(st: &BoardsState, board: &str, task_marked_done: &dyn Fn(&str) -> bo
     p
 }
 
-fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story) -> StoryEntry {
+fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story, marks: &BoardMarks, me: &str) -> StoryEntry {
     let kind = match &s.kind {
         StoryKind::Work {
             acceptance,
@@ -266,14 +304,25 @@ fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story) -> StoryEntry
         .tasks
         .iter()
         .filter(|(_, t)| t.story == id)
-        .map(|(tid, t)| TaskEntry {
-            id: tid.clone(),
-            title: t.title.clone(),
-            details: t.details.clone(),
-            human: t.human,
+        .map(|(tid, t)| {
+            let marks: Vec<SeatMark> = if s.is_terminal() {
+                Vec::new()
+            } else {
+                visible(marks, tid).into_iter().map(|(seat, mark)| SeatMark { seat, mark }).collect()
+            };
+            TaskEntry {
+                id: tid.clone(),
+                title: t.title.clone(),
+                details: t.details.clone(),
+                human: t.human,
+                mine: marks.iter().any(|m| m.seat == me),
+                marks,
+            }
         })
         .collect();
     tasks.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
+    let ready_to_close =
+        status == StoryStatus::InProgress && !tasks.is_empty() && tasks.iter().all(|t| finished_by_marks(marks, &t.id));
     StoryEntry {
         id: id.to_string(),
         board: s.board.clone(),
@@ -284,12 +333,21 @@ fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story) -> StoryEntry
         waits,
         tasks,
         chat: None,
+        ready_to_close,
     }
 }
 
-/// The view with a hook for the task marks of S5: `task_marked_done`
-/// says a task of an open story counts as finished.
-fn build(st: &BoardsState, d: &Derived, task_marked_done: &dyn Fn(&str) -> bool) -> BoardView {
+/// A task of an open story on `board` carries a problem mark.
+fn board_problem(st: &BoardsState, board: &str, marks: &BoardMarks) -> bool {
+    marks.iter().any(|(task, by)| {
+        task_open(st, task) == Some(true)
+            && st.tasks.get(task).and_then(|t| st.stories.get(&t.story)).is_some_and(|s| s.board == board)
+            && by.values().any(|e| e.mark == Mark::Problem)
+    })
+}
+
+fn build(st: &BoardsState, d: &Derived, marks: &BoardMarks, me: &str) -> BoardView {
+    let task_marked_done = |t: &str| finished_by_marks(marks, t);
     let mut boards: Vec<BoardEntry> = st
         .boards
         .iter()
@@ -300,7 +358,8 @@ fn build(st: &BoardsState, d: &Derived, task_marked_done: &dyn Fn(&str) -> bool)
             state: b.state,
             waits_for: b.waits_for.clone(),
             waits_for_open: d.boards.get(id).cloned().unwrap_or_default(),
-            progress: progress(st, id, task_marked_done),
+            progress: progress(st, id, &task_marked_done),
+            problem: board_problem(st, id, marks),
         })
         .collect();
     boards.sort_by(|a, b| (a.state, &a.title, &a.id).cmp(&(b.state, &b.title, &b.id)));
@@ -308,7 +367,7 @@ fn build(st: &BoardsState, d: &Derived, task_marked_done: &dyn Fn(&str) -> bool)
     let mut stories: Vec<StoryEntry> = st
         .stories
         .iter()
-        .map(|(id, s)| story_entry(st, d, id, s))
+        .map(|(id, s)| story_entry(st, d, id, s, marks, me))
         .collect();
     stories.sort_by(|a, b| {
         (board_rank(&a.board), status_rank(a.status), &a.title, &a.id)
@@ -324,7 +383,13 @@ fn build(st: &BoardsState, d: &Derived, task_marked_done: &dyn Fn(&str) -> bool)
 /// The boards as one read; `d` is `derive(st)`.
 #[must_use]
 pub fn board_view(st: &BoardsState, d: &Derived) -> BoardView {
-    build(st, d, &|_| false)
+    build(st, d, &BoardMarks::new(), "")
+}
+
+/// [`board_view`] with the task marks, read by seat `me`.
+#[must_use]
+pub fn board_view_marked(st: &BoardsState, d: &Derived, marks: &BoardMarks, me: &str) -> BoardView {
+    build(st, d, marks, me)
 }
 
 /// [`board_view`] deriving on the spot.

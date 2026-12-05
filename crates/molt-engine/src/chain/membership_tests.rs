@@ -2677,6 +2677,43 @@ fn a_restore_under_the_mode_does_not_welcome_a_device_without_it() {
     }
 }
 
+/// Item 7 for task marks (robo-scrum D1): once this node sent or received
+/// a mark, a device without the capability is not welcomed - it would
+/// never ack a mark owed to it. Before, the same device is.
+#[test]
+fn a_restore_once_marks_are_live_does_not_welcome_a_device_without_them() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    for (live, capable, welcomed) in [(false, false, true), (true, false, false), (true, true, true)] {
+        let b = Builder::new(&["petra", "walter", "dora"], 2);
+        let (_, change) = dora_card_frame(&b, 8);
+        let mut coord = chain_signer("petra", &b, b.blocks.clone());
+        coord.marks_live = live;
+        coord.recovery.pending.insert(
+            "dora".to_string(),
+            PendingRecovery {
+                key_package: "beef".to_string(),
+                reply: String::new(),
+                card: change.clone(),
+                ticket: "t".to_string(),
+                sealed: None,
+                held_since: None,
+                started: 0,
+            },
+        );
+        let caps = if capable { vec![molt_core::board_marks::TASK_MARKS_CAP.to_string()] } else { Vec::new() };
+        coord.recovery.rejoiner_caps.push_back((molt_net::invite::recover_attempt_id("beef"), caps));
+        coord.receive_block(b.seal(1, change, &["petra", "walter"]));
+        assert_eq!(coord.chain.head.as_ref().map(|h| h.height), Some(1), "live={live}: the restore sealed");
+        assert_eq!(
+            coord.session.notice != "restore-unwelcomed:dora",
+            welcomed,
+            "live={live} capable={capable}: {}",
+            coord.session.notice
+        );
+    }
+}
+
 /// Item 7: the enabling vote waits while a restore card is open - the
 /// card's device may run a build without the mode.
 #[test]

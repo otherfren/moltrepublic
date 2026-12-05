@@ -492,6 +492,20 @@ fn a_device_without_block_v2_is_refused_a_restore() {
     assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
 }
 
+/// Task marks (robo-scrum D1): once marks are live here, the request of a
+/// device without the capability is refused at the door; before, it is not.
+#[test]
+fn a_device_without_task_marks_is_refused_once_marks_are_live() {
+    let b = plain(3);
+    for live in [false, true] {
+        let mut coord = genesis_seat("petra", &b, b.blocks.clone());
+        coord.marks_live = live;
+        coord.recovery.tickets.insert("t".to_string(), "dora".to_string());
+        recover_request(&mut coord, &b, Vec::new());
+        assert_eq!(coord.session.notice == "recover-refused:dora:dora's device runs an older build", live, "{}", coord.session.notice);
+    }
+}
+
 /// Counter-test: before the activation the same device is not refused.
 #[test]
 fn before_the_activation_an_older_device_may_restore() {

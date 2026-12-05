@@ -1,4 +1,5 @@
 use super::*;
+use crate::board_marks::{set_mark, BoardMarks, Mark, MarkEntry};
 use crate::board_fold::tests::{id, pkg, seats};
 use crate::board_fold::{board_fold, GENERAL_BOARD_ID};
 use serde_json::{json, Value};
@@ -182,11 +183,148 @@ fn the_filter_keeps_one_board_and_human_tasks() {
 }
 
 #[test]
-fn show_takes_everything_and_human_only_for_now() {
+fn show_takes_the_four_values() {
     assert_eq!(Show::parse("everything"), Ok(Show::Everything));
     assert_eq!(Show::parse("human"), Ok(Show::Human));
-    assert!(Show::parse("mine").is_err());
-    assert!(Show::parse("problem").is_err());
+    assert_eq!(Show::parse("mine"), Ok(Show::Mine));
+    assert_eq!(Show::parse("problem"), Ok(Show::Problem));
+    assert!(Show::parse("red").is_err());
+}
+
+fn marks(set: &[(u32, &str, Mark)]) -> BoardMarks {
+    let mut m = BoardMarks::new();
+    for (t, seat, mark) in set {
+        set_mark(&mut m, &id(*t), seat, MarkEntry { mark: *mark, n: 1, inc: 0, rev: 1 });
+    }
+    m
+}
+
+fn marked(st: &BoardsState, m: &BoardMarks, me: &str) -> BoardView {
+    board_view_marked(st, &derive(st), m, me)
+}
+
+fn story_of(v: &BoardView, n: u32) -> &StoryEntry {
+    v.stories.iter().find(|s| s.id == id(n)).expect("story")
+}
+
+/// C§7 row by row, one story per row on one board.
+#[test]
+fn progress_follows_the_table_row_by_row() {
+    let b = id(10);
+    let st = fold(vec![
+        vec![
+            board_add(10, "execution"),
+            // done story: finished whatever the marks
+            story(1, &b, vec![task(11, false), task(12, false)]),
+            // open: a done mark and no problem mark
+            story(2, &b, vec![task(21, false)]),
+            // open: done and problem - red beats green
+            story(3, &b, vec![task(31, false)]),
+            // open: working only
+            story(4, &b, vec![task(41, false)]),
+            // open: no mark
+            story(5, &b, vec![task(51, false)]),
+            // discarded: leaves the total, its done mark too
+            story(6, &b, vec![task(61, false)]),
+        ],
+        vec![close(1, "done"), close(6, "discarded")],
+    ]);
+    let m = marks(&[
+        (11, "a", Mark::Problem),
+        (21, "a", Mark::Done),
+        (31, "a", Mark::Done),
+        (31, "b", Mark::Problem),
+        (41, "a", Mark::Working),
+        (61, "a", Mark::Done),
+    ]);
+    let v = marked(&st, &m, "a");
+    let p = v.boards.iter().find(|x| x.id == b).expect("board").progress;
+    assert_eq!(
+        p,
+        Progress { stories_done: 1, stories: 5, tasks_done: 3, tasks: 6 },
+        "11, 12 by the verdict, 21 by its mark"
+    );
+    assert_eq!(view(&st).boards.iter().find(|x| x.id == b).expect("board").progress.tasks_done, 2, "no marks: the verdict only");
+    assert!(story_of(&v, 2).ready_to_close, "every task finished by marks");
+    for n in [1, 3, 4, 5, 6] {
+        assert!(!story_of(&v, n).ready_to_close, "story {n}");
+    }
+    let task31 = &story_of(&v, 3).tasks[0];
+    assert_eq!(
+        task31.marks,
+        [SeatMark { seat: "a".to_string(), mark: Mark::Done }, SeatMark { seat: "b".to_string(), mark: Mark::Problem }]
+    );
+    assert!(task31.mine);
+    assert!(story_of(&v, 1).tasks.iter().all(|t| t.marks.is_empty()), "a closed story shows no marks");
+}
+
+#[test]
+fn only_a_story_in_progress_with_tasks_is_ready_to_close() {
+    let g = GENERAL_BOARD_ID;
+    let st = fold(vec![vec![story(1, g, vec![]), story(2, g, vec![task(21, false)])]]);
+    let m = marks(&[(21, "a", Mark::Done)]);
+    let v = marked(&st, &m, "a");
+    assert!(!story_of(&v, 1).ready_to_close, "no tasks");
+    assert_eq!(story_of(&v, 2).status, StoryStatus::Waiting, "the board is in planning");
+    assert!(!story_of(&v, 2).ready_to_close, "waiting");
+    let running = fold(vec![vec![
+        json!({"act": "board_set", "id": g, "fields": {"state": "execution"}}),
+        story(2, g, vec![task(21, false)]),
+    ]]);
+    assert!(story_of(&marked(&running, &m, "a"), 2).ready_to_close);
+}
+
+#[test]
+fn a_problem_mark_on_an_open_story_sets_the_boards_red_dot() {
+    let b = id(10);
+    let g = GENERAL_BOARD_ID;
+    let st = fold(vec![
+        vec![board_add(10, "execution"), story(1, &b, vec![task(11, false)]), story(2, g, vec![task(21, false)])],
+        vec![close(2, "done")],
+    ]);
+    let v = marked(&st, &marks(&[(11, "b", Mark::Problem), (21, "b", Mark::Problem)]), "a");
+    assert!(v.boards.iter().find(|x| x.id == b).expect("board").problem);
+    assert!(!v.boards.iter().find(|x| x.id == g).expect("general").problem, "the story is closed");
+    let none = marked(&st, &marks(&[(11, "b", Mark::Working)]), "a");
+    assert!(none.boards.iter().all(|x| !x.problem));
+}
+
+#[test]
+fn mine_and_problem_keep_their_tasks_and_stories() {
+    let g = GENERAL_BOARD_ID;
+    let st = fold(vec![vec![
+        story(1, g, vec![task(11, false), task(12, false)]),
+        story(2, g, vec![task(21, false)]),
+        story(3, g, vec![task(31, false)]),
+    ]]);
+    let m = {
+        let mut m = marks(&[(11, "a", Mark::Working), (21, "b", Mark::Problem), (31, "b", Mark::Done)]);
+        set_mark(&mut m, &id(12), "a", MarkEntry { mark: Mark::None, n: 2, inc: 0, rev: 1 });
+        m
+    };
+    let v = marked(&st, &m, "a");
+    let ids = |f: &BoardView| -> Vec<(String, Vec<String>)> {
+        f.stories.iter().map(|s| (s.id.clone(), s.tasks.iter().map(|t| t.id.clone()).collect())).collect()
+    };
+    let mine = v.filtered(&BoardFilter { board: None, show: Show::Mine });
+    assert_eq!(ids(&mine), [(id(1), vec![id(11)])], "a removed mark is not mine");
+    let red = v.filtered(&BoardFilter { board: None, show: Show::Problem });
+    assert_eq!(ids(&red), [(id(2), vec![id(21)])]);
+    let theirs = marked(&st, &m, "b").filtered(&BoardFilter { board: None, show: Show::Mine });
+    assert_eq!(ids(&theirs).len(), 2);
+}
+
+#[test]
+fn unmarked_fields_stay_off_the_wire() {
+    let g = GENERAL_BOARD_ID;
+    let st = fold(vec![vec![story(1, g, vec![task(11, false)])]]);
+    let v = serde_json::to_value(marked(&st, &marks(&[(11, "b", Mark::Problem)]), "a")).expect("ser");
+    assert_eq!(v["stories"][0]["tasks"][0]["marks"], json!([{"seat": "b", "mark": "problem"}]));
+    assert_eq!(v["boards"][0]["problem"], json!(true));
+    assert!(v["stories"][0]["tasks"][0].get("mine").is_none());
+    assert!(v["stories"][0].get("ready_to_close").is_none());
+    let back: BoardView = serde_json::from_value(v).expect("deserialize");
+    assert_eq!(back, marked(&st, &marks(&[(11, "b", Mark::Problem)]), "a"));
 }
 
 #[test]

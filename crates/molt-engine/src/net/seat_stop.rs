@@ -58,7 +58,7 @@ impl State {
 
     /// The height of the block that anchors `member` on `pk`; the chain's
     /// anchor height when a cut pruned it.
-    fn anchoring_height(&self, member: &str, pk: &str) -> u64 {
+    pub(crate) fn anchoring_height(&self, member: &str, pk: &str) -> u64 {
         self.anchors_on_record()
             .into_iter()
             .filter_map(|(m, a, at)| (m == member && a == pk).then_some(at).flatten())
