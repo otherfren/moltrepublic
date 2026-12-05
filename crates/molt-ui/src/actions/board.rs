@@ -11,7 +11,26 @@ use molt_core::{Command, MoltError, Reply, Surface};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::board::{parse_view, BoardUi, Form, Preview};
+use crate::board::{parse_view, BoardUi, Form, Preview, TakeOver};
+use molt_core::board_view::Show;
+
+fn show_index(s: Show) -> i32 {
+    match s {
+        Show::Everything => 0,
+        Show::Mine => 1,
+        Show::Problem => 2,
+        Show::Human => 3,
+    }
+}
+
+fn show_of(i: i32) -> Show {
+    match i {
+        1 => Show::Mine,
+        2 => Show::Problem,
+        3 => Show::Human,
+        _ => Show::Everything,
+    }
+}
 use crate::i18n::Lexicon;
 use crate::models::sync_rows;
 use crate::surfaces::SurfacesBundle;
@@ -31,6 +50,11 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut BoardUi) -> R) -> R {
 /// The mirror's entry.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     show(ui, &b.workspace, b.lang, b.board.clone());
+    with(|st| {
+        st.me.clone_from(&b.member);
+        st.adopt_pending(b.board_pending.clone());
+    });
+    render(ui);
 }
 
 /// Adopt `view` for `workspace` (`None`: no board surface) and render; a
@@ -74,8 +98,26 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_edit(h.can_edit);
         g.set_can_remove(h.can_remove);
         g.set_can_story(h.can_story);
-        sync_rows(&g.get_rows(), st.rows_in(&f, &l), |m| g.set_rows(m));
-        g.set_editing(st.editing || !st.draft.is_empty());
+        g.set_problem(h.problem);
+        let rows = st.rows_in(&f, &l);
+        let nothing = st.nothing_in(&f, &rows);
+        sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
+        g.set_nothing(nothing);
+        g.set_filter(show_index(st.show));
+        let manage = st.manage_rows(&l);
+        st.managing &= !manage.is_empty();
+        g.set_can_manage(!manage.is_empty());
+        g.set_managing(st.managing);
+        sync_rows(&g.get_manage_rows(), manage, |m| g.set_manage_rows(m));
+        let viewing = st.viewing.unwrap_or(0);
+        g.set_viewing(i32::try_from(viewing).unwrap_or(0));
+        g.set_view_title(l.bd_proposal.replace("{id}", &viewing.to_string()).into());
+        let replaces = match st.viewing {
+            Some(id) => st.pending.get(&id).and_then(|p| p.get("replaces")).and_then(Value::as_str).map(str::to_string),
+            None => st.replaces.map(|r| r.to_string()),
+        };
+        g.set_replaces(replaces.map(|r| l.bd_replaces.replace("{id}", &r)).unwrap_or_default().into());
+        g.set_editing(st.viewing.is_none() && (st.editing || !st.draft.is_empty()));
         g.set_drafting(!st.draft.is_empty());
         g.set_proposing(st.sending.is_some());
         g.set_counts(st.summary().into());
@@ -90,7 +132,10 @@ pub(crate) fn render(ui: &AppWindow) {
 
 /// A draft change: store it, then render.
 fn changed(ui: &AppWindow) {
-    let stored = with(|st| st.draft_json());
+    let stored = with(|st| {
+        st.draft_known = true;
+        st.draft_json()
+    });
     ui.global::<Board>().invoke_draft_save(stored.into());
     render(ui);
 }
@@ -210,6 +255,61 @@ pub(crate) fn wire(ui: &AppWindow) {
     }));
     let weak = ui.as_weak();
     g.on_discard(move || then_store(&weak, BoardUi::discard));
+    let weak = ui.as_weak();
+    g.on_show_proposal(move |id| then_render(&weak, |st| st.show_proposal(u64::try_from(id).unwrap_or(0))));
+    let weak = ui.as_weak();
+    g.on_close_proposal(move || then_render(&weak, BoardUi::close_proposal));
+    let weak = ui.as_weak();
+    g.on_take_over(move |replace| {
+        let Some(ui) = weak.upgrade() else { return };
+        match with(|st| st.take_over(replace)) {
+            TakeOver::Done => changed(&ui),
+            TakeOver::AskFirst => ui.global::<Board>().set_take_over_ask(true),
+            TakeOver::Gone => render(&ui),
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_set_filter(move |i| then_render(&weak, |st| st.show = show_of(i)));
+    let weak = ui.as_weak();
+    g.on_manage(move |on| then_render(&weak, |st| st.managing = on));
+    let weak = ui.as_weak();
+    g.on_approve_proposal(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_approve(id);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_decline_proposal(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_decline(id);
+        }
+    });
+}
+
+/// Set this seat's mark on a task.
+pub(crate) async fn mark_task(w: &molt_engine::WalletHandle, task: String, mark: &str) -> Result<Reply, MoltError> {
+    let mark = molt_core::board_marks::Mark::parse(mark).ok_or_else(|| MoltError::BadPayload(format!("mark {mark}")))?;
+    w.execute(Command::MarkTask { task, mark }).await
+}
+
+/// A mark set shows on the next read; a refusal is told as the engine says it.
+pub(crate) fn land_mark(ui: &AppWindow, outcome: Result<Reply, MoltError>) {
+    if let Err(e) = outcome {
+        let said = match e {
+            MoltError::Engine(m) | MoltError::BadPayload(m) => m,
+            other => other.to_string(),
+        };
+        ui.invoke_show_toast_error(said.into());
+    }
+}
+
+/// The save of the staged draft for the open workspace, for a workspace
+/// switch to send ahead of itself; `None` without a workspace.
+pub(crate) fn flush_command() -> Option<Command> {
+    with(|st| {
+        (!st.workspace.is_empty() && st.draft_known)
+            .then(|| Command::BoardDraftSave { draft: st.draft_json(), workspace: st.workspace.clone() })
+    })
 }
 
 /// The engine's dry run of `payload`.
@@ -247,7 +347,12 @@ pub(crate) async fn load_draft(w: &molt_engine::WalletHandle) -> (String, String
 
 /// Restore the stored draft of `workspace`.
 pub(crate) fn land_draft(ui: &AppWindow, workspace: &str, stored: &str) {
-    if with(|st| st.load_draft(workspace, stored)) {
+    if with(|st| {
+        if st.workspace == workspace {
+            st.draft_known = true;
+        }
+        st.load_draft(workspace, stored)
+    }) {
         render(ui);
     }
 }
@@ -333,9 +438,20 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
         });
     });
     let cx = ctx.clone();
+    // one saver, latest draft only: a slow save can never land after a newer one
+    let (tx, mut rx) = tokio::sync::watch::channel::<Option<(String, String)>>(None);
+    let w = cx.wallet.clone();
+    cx.rt.spawn(async move {
+        while rx.changed().await.is_ok() {
+            let Some((draft, workspace)) = rx.borrow_and_update().clone() else { continue };
+            if let Err(e) = w.execute(Command::BoardDraftSave { draft, workspace }).await {
+                tracing::warn!(board_draft = "unsaved", error = %e);
+            }
+        }
+    });
     g.on_draft_save(move |draft| {
         let workspace = with(|st| st.workspace.clone());
-        cx.issue(Command::BoardDraftSave { draft: draft.to_string(), workspace });
+        tx.send_replace(Some((draft.to_string(), workspace)));
     });
     let cx = ctx.clone();
     g.on_draft_load(move || {
@@ -347,6 +463,23 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
                     land_draft(&ui, &workspace, &stored);
                 }
             });
+        });
+    });
+    let cx = ctx.clone();
+    g.on_mark_task(move |task, mark| {
+        let (w, weak, me, cx2) = (cx.wallet.clone(), cx.weak.clone(), std::thread::current().id(), cx.clone());
+        let (task, mark) = (task.to_string(), mark.to_string());
+        cx.rt.spawn(async move {
+            let outcome = mark_task(&w, task, &mark).await;
+            let ok = outcome.is_ok();
+            post(me, move || {
+                if let Some(ui) = weak.upgrade() {
+                    land_mark(&ui, outcome);
+                }
+            });
+            if ok {
+                cx2.refresh_surfaces();
+            }
         });
     });
     let cx = ctx.clone();

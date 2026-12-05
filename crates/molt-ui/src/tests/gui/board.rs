@@ -672,3 +672,166 @@ fn the_draft_controls_show_only_in_the_draft() {
     click(&ui, &buttons(&ui, "Discard")[0]);
     assert!(buttons(&ui, "Propose").is_empty(), "an empty draft just closes");
 }
+
+/// A pending package of seat b's, canonical: story 70 with task 71 on the
+/// General board.
+fn theirs() -> serde_json::Value {
+    let g = molt_core::board_fold::GENERAL_BOARD_ID;
+    json!({"op": "board_ops", "summary": "theirs", "base_rev": 0, "acts": [
+        {"act": "story_add", "board": g, "id": id(70), "tasks": [{"id": id(71), "title": "tt"}], "title": "theirs"}
+    ]})
+}
+
+/// S8: two versions - b's on the table, this seat takes it over and
+/// proposes the next one, which names the first; one vote applies it.
+#[test]
+fn two_versions_the_second_names_the_first_and_one_vote_applies_it() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let first = molt_core::WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Quests, payload: theirs() };
+    let node = Node::open(tmp.path(), &rt, 1, &[], &[first]);
+    let tab = surface_tab(&node.ui, "quests").expect("the surface");
+    assert!(tab.pending.iter().any(|p| p.id == 7 && p.board_op), "the card opens on the board");
+    let g = node.ui.global::<Board>();
+    g.invoke_show_proposal(7);
+    assert_eq!(g.get_viewing(), 7);
+    assert!(!g.get_editing(), "a proposal is read, not edited");
+    node.until("the proposal shows, marked", |n| n.marked("theirs") == crate::board::MARK_ADDED);
+    g.invoke_take_over(false);
+    assert_eq!(g.get_viewing(), 0);
+    assert!(g.get_drafting());
+    assert_eq!(g.get_replaces().as_str(), "replaces #7");
+    let before = node.head_hash(&rt);
+    g.invoke_propose();
+    node.await_head_past(&rt, &before);
+    node.until("the second version is in", |n| !n.ui.global::<Board>().get_drafting());
+    node.mirror(&rt);
+    assert!(g.get_rows().iter().any(|r| r.label == "theirs"), "one vote applied the second");
+    let tab = surface_tab(&node.ui, "quests").expect("the surface");
+    let still = tab.pending.iter().find(|p| p.id == 7).expect("the first stays on the table");
+    assert!(still.notes.contains("would be void: "), "{}", still.notes);
+    let applied = tab.accepted.iter().find(|p| p.id != 7).expect("the second, applied");
+    assert!(applied.notes.lines().next().is_some_and(|l| l == "replaces #7"), "{}", applied.notes);
+}
+
+/// S9: a problem mark puts the red dot on the board's nav row and head.
+#[test]
+fn the_red_dot_appears_with_a_problem_mark() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let g0 = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": g0, "title": "one", "tasks": [{"id": id(2), "title": "t"}]}]});
+    let marked = molt_core::WorkspaceEvent::TaskMarked { task: id(2), mark: molt_core::board_marks::Mark::Problem, n: 1 };
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added)], &[marked]);
+    let g = node.ui.global::<Board>();
+    let general = g.get_nav().iter().find(|r| r.label == "General").expect("general");
+    assert!(general.problem, "the red dot on the nav row");
+    assert!(g.get_problem(), "and in the head");
+    g.invoke_toggle(id(1).into());
+    let t = g.get_rows().iter().find(|r| r.label == "t").expect("the task");
+    assert_eq!(t.marks.as_str(), "⚠️ b");
+}
+
+/// S9: a mark click reaches the engine; its refusal is told as it says it.
+#[test]
+fn a_mark_click_reaches_the_engine_and_its_refusal_is_told() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let g0 = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": g0, "title": "one", "tasks": [{"id": id(2), "title": "t"}]}]});
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added)], &[]);
+    let g = node.ui.global::<Board>();
+    g.invoke_toggle(id(1).into());
+    assert!(g.get_rows().iter().find(|r| r.label == "t").expect("the task").markable);
+    g.invoke_mark_task(id(2).into(), "working".into());
+    node.until("the refusal is told", |n| !n.ui.get_toast_text().is_empty());
+    assert_eq!(node.ui.get_toast_text().as_str(), "marks need every seat on this build");
+}
+
+/// Left over from S7: a workspace switch stores the draft before it goes,
+/// even when no per-change save has reached the engine yet.
+#[test]
+fn a_workspace_switch_stores_the_draft_first() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = Node::open(tmp.path(), &rt, 1, &[], &[]);
+    crate::actions::workspace::wire(&node.ui, &node.ctx(&rt));
+    // the per-change saves are held back: only the switch may store it
+    node.ui.global::<Board>().on_draft_save(|_| {});
+    node.add("story", molt_core::board_fold::GENERAL_BOARD_ID, "one");
+    let active = || match rt.block_on(node.w.execute(Command::ReadSession)) {
+        Ok(Reply::Session(s)) => s.active_workspace,
+        other => panic!("session: {other:?}"),
+    };
+    let id = active();
+    node.ui.invoke_close_workspace();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !active().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the workspace never closed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    rt.block_on(node.w.execute(Command::OpenWorkspace { id })).expect("reopens");
+    assert!(node.stored_draft(&rt).contains("story_add"), "the switch stored the draft first");
+}
+
+/// S9: a set filter that leaves nothing says so and offers to clear it.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_filter_shows_nothing_matches_with_the_clear_action() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let g = ui.global::<Board>();
+    assert!(!g.get_nothing() && buttons(&ui, "Clear filter").is_empty());
+    g.invoke_set_filter(2);
+    assert!(g.get_nothing(), "no task carries a problem mark");
+    assert_eq!(g.get_filter(), 2, "the set filter stays visible");
+    click(&ui, &buttons(&ui, "Clear filter")[0]);
+    assert_eq!(g.get_filter(), 0);
+    assert!(!g.get_nothing());
+    assert_eq!(of(&ui, "BoardLine", "s1").len(), 1);
+}
+
+/// S9: one board shows no management view; two do.
+#[cfg(feature = "live-preview")]
+#[test]
+fn one_board_shows_no_management_view() {
+    let (ui, _shown) = board_window(&fold(vec![]));
+    rail_settled();
+    assert!(!ui.global::<Board>().get_can_manage());
+    assert!(of(&ui, "BoardPlusRow", "Manage boards").is_empty());
+    let wire = serde_json::to_value(view()).expect("serialize");
+    crate::actions::board::show(&ui, "w", 0, Some(crate::board::parse_view(Some(&wire))));
+    assert_eq!(of(&ui, "BoardPlusRow", "Manage boards").len(), 1);
+    click(&ui, &of(&ui, "BoardPlusRow", "Manage boards")[0]);
+    assert!(ui.global::<Board>().get_managing());
+    assert!(of(&ui, "BoardManageLine", "next").len() == 1, "the boards, with what they wait for");
+}
+
+/// S9: with no board in planning the group shows the placeholder, and its
+/// click stages a `board_add`.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_planning_placeholder_stages_a_new_board() {
+    let g0 = molt_core::board_fold::GENERAL_BOARD_ID;
+    let v = fold(vec![vec![board(10, "run", "execution"), json!({"act": "board_set", "id": g0, "fields": {"state": "execution"}})]]);
+    let (ui, _shown) = board_window(&v);
+    rail_settled();
+    let placeholder = of(&ui, "BoardPlusRow", "Plan a new board");
+    assert_eq!(placeholder.len(), 1, "the planning group is never empty");
+    click(&ui, &placeholder[0]);
+    let g = ui.global::<Board>();
+    assert_eq!(g.get_ed_kind().as_str(), "board");
+    g.set_ed_title("next".into());
+    g.invoke_form_edited();
+    g.invoke_save_edit();
+    let act = crate::actions::board::with(|st| st.draft.first().cloned()).expect("staged");
+    assert_eq!(act["act"], json!("board_add"));
+    assert_eq!(act["title"], json!("next"));
+}

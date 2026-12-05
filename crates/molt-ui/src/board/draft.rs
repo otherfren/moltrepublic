@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{Offers, Phase};
 use molt_core::board_review::WOULD_VOID_PREFIX;
-use molt_core::board_view::{BoardView, StoryKindView};
+use molt_core::board_marks::Mark;
+use molt_core::board_view::{BoardFilter, BoardView, Show, StoryKindView, TaskEntry};
 use serde_json::{json, Map, Value};
 
 use super::{board_title, head, nav_rows, phase_index, resolve_selected, table_rows, BoardUi, Head, FINISHED_KEY};
@@ -21,6 +22,17 @@ pub(crate) const MARK_REMOVED: i32 = 3;
 pub(crate) const MARK_MOVED: i32 = 4;
 
 const DRAFT_VERSION: u64 = 1;
+
+/// What "take over and continue" did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakeOver {
+    /// The proposal's acts are the draft now.
+    Done,
+    /// A draft is staged: ask before it goes.
+    AskFirst,
+    /// No proposal is shown, or it was decided meanwhile.
+    Gone,
+}
 
 /// The engine's dry run of the draft.
 #[derive(Clone, Debug)]
@@ -93,6 +105,25 @@ fn mint() -> String {
         }
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn mark_glyph(m: Mark) -> &'static str {
+    match m {
+        Mark::Working => "▶️",
+        Mark::Done => "✅",
+        Mark::Problem => "⚠️",
+        Mark::None => "",
+    }
+}
+
+/// 0 none, 1 working, 2 done, 3 problem.
+fn mark_index(m: Mark) -> i32 {
+    match m {
+        Mark::None => 0,
+        Mark::Working => 1,
+        Mark::Done => 2,
+        Mark::Problem => 3,
+    }
 }
 
 fn state_name(state: i32) -> &'static str {
@@ -214,8 +245,12 @@ impl BoardUi {
     }
 
     /// An empty editor for a new `kind` (board, story, wait, task) on `target`.
-    pub(crate) fn form_new(&self, kind: &str, target: &str, _l: &Lexicon) -> Form {
-        let waits = if kind == "story" { self.picks(target, "", &[]) } else { Vec::new() };
+    pub(crate) fn form_new(&self, kind: &str, target: &str, l: &Lexicon) -> Form {
+        let waits = match kind {
+            "story" => self.picks(target, "", &[]),
+            "board" => self.board_picks("", &[], l),
+            _ => Vec::new(),
+        };
         Form { kind: kind.to_string(), target: target.to_string(), waits, ..Form::default() }
     }
 
@@ -230,13 +265,25 @@ impl BoardUi {
             .collect()
     }
 
+    /// The other boards, picked as in `on`.
+    fn board_picks(&self, me: &str, on: &[String], l: &Lexicon) -> Vec<(String, String, bool)> {
+        self.frame()
+            .shown
+            .boards
+            .iter()
+            .filter(|b| b.id != me)
+            .map(|b| (b.id.clone(), board_title(b, l), on.contains(&b.id)))
+            .collect()
+    }
+
     /// The editor filled from the board after the draft.
-    pub(crate) fn form_edit(&self, id: &str, _l: &Lexicon) -> Option<Form> {
+    pub(crate) fn form_edit(&self, id: &str, l: &Lexicon) -> Option<Form> {
         let f = self.frame();
         let v = &f.shown;
         let base = Form { id: id.to_string(), ..Form::default() };
         if let Some(b) = v.boards.iter().find(|b| b.id == id) {
-            return Some(Form { kind: "board".into(), title: b.title.clone(), a: b.details.clone(), ..base });
+            let waits = self.board_picks(id, &b.waits_for, l);
+            return Some(Form { kind: "board".into(), title: b.title.clone(), a: b.details.clone(), waits, ..base });
         }
         if let Some(s) = v.stories.iter().find(|s| s.id == id) {
             return Some(match &s.kind {
@@ -273,6 +320,9 @@ impl BoardUi {
                 "board" => {
                     act.insert("act".into(), "board_add".into());
                     act.insert("state".into(), "planning".into());
+                    if !picked.is_empty() {
+                        act.insert("waits_for".into(), Value::Array(picked));
+                    }
                     add(act, &[("details", &f.a)])
                 }
                 "story" => {
@@ -301,7 +351,7 @@ impl BoardUi {
             }
             return true;
         }
-        let Some(was) = self.form_edit(&f.id, &Lexicon::en()) else {
+        let Some(was) = self.form_edit(&f.id, &Lexicon::of(self.lang)) else {
             return false;
         };
         let mut fields = Map::new();
@@ -309,13 +359,16 @@ impl BoardUi {
         let name = match f.kind.as_str() {
             "board" => {
                 diff(&mut fields, "details", &was.a, &f.a);
+                if f.waits.iter().map(|w| (&w.0, w.2)).ne(was.waits.iter().map(|w| (&w.0, w.2))) {
+                    fields.insert("waits_for".into(), Value::Array(picked));
+                }
                 "board_set"
             }
             "story" => {
                 diff(&mut fields, "acceptance", &was.a, &f.a);
                 diff(&mut fields, "out_of_scope", &was.b, &f.b);
                 diff(&mut fields, "preconditions", &was.c, &f.c);
-                if f.waits != was.waits {
+                if f.waits.iter().map(|w| (&w.0, w.2)).ne(was.waits.iter().map(|w| (&w.0, w.2))) {
                     fields.insert("waits_for".into(), Value::Array(picked));
                 }
                 "story_set"
@@ -343,6 +396,7 @@ impl BoardUi {
         }
         if self.draft.is_empty() {
             self.base_rev = None;
+            self.replaces = None;
         }
         self.gen += 1;
         true
@@ -352,6 +406,7 @@ impl BoardUi {
     pub(crate) fn discard(&mut self) {
         self.draft.clear();
         self.base_rev = None;
+        self.replaces = None;
         self.gen += 1;
         self.editing = false;
         self.preview = None;
@@ -360,7 +415,7 @@ impl BoardUi {
     /// `+added ~changed -removed →moved`, the non-zero parts.
     pub(crate) fn summary(&self) -> String {
         let mut n = [0usize; 4];
-        for a in &self.draft {
+        for a in self.acts() {
             match act_name(a) {
                 "board_add" | "story_add" | "wait_add" | "task_add" => {
                     n[0] += 1 + a.get("tasks").and_then(Value::as_array).map_or(0, Vec::len);
@@ -380,7 +435,65 @@ impl BoardUi {
     }
 
     fn package_of(&self, acts: &[Value]) -> Value {
-        json!({"op": "board_ops", "summary": self.summary(), "base_rev": self.base_rev.unwrap_or(self.view.rev), "acts": acts})
+        let mut p = json!({"op": "board_ops", "summary": self.summary(), "base_rev": self.base_rev.unwrap_or(self.view.rev), "acts": acts});
+        if let Some(r) = self.replaces {
+            p["replaces"] = Value::from(r.to_string());
+        }
+        p
+    }
+
+    /// The acts on the board: the shown proposal's, else the draft's.
+    pub(crate) fn acts(&self) -> &[Value] {
+        match self.viewing.and_then(|id| self.pending.get(&id)) {
+            Some(p) => p.get("acts").and_then(Value::as_array).map_or(&[], Vec::as_slice),
+            None => &self.draft,
+        }
+    }
+
+    /// The pending `board_ops` packages; a shown one that was decided leaves.
+    pub(crate) fn adopt_pending(&mut self, pending: BTreeMap<u64, Value>) {
+        self.pending = pending;
+        if self.viewing.is_some_and(|id| !self.pending.contains_key(&id)) {
+            self.close_proposal();
+        }
+    }
+
+    /// Show pending package `id` on the board, marked like a draft.
+    pub(crate) fn show_proposal(&mut self, id: u64) {
+        if self.pending.contains_key(&id) {
+            self.viewing = Some(id);
+            self.managing = false;
+            self.gen += 1;
+            self.preview = None;
+        }
+    }
+
+    /// Back to the draft.
+    pub(crate) fn close_proposal(&mut self) {
+        if self.viewing.take().is_some() {
+            self.gen += 1;
+            self.preview = None;
+        }
+    }
+
+    /// "Take over and continue": the shown proposal's acts become the
+    /// draft, whose next version names it. A staged draft is replaced only
+    /// when `replace` says so.
+    pub(crate) fn take_over(&mut self, replace: bool) -> TakeOver {
+        let Some((id, p)) = self.viewing.and_then(|id| self.pending.get(&id).map(|p| (id, p.clone()))) else {
+            return TakeOver::Gone;
+        };
+        if !self.draft.is_empty() && !replace {
+            return TakeOver::AskFirst;
+        }
+        self.draft = p.get("acts").and_then(Value::as_array).cloned().unwrap_or_default();
+        self.base_rev = p.get("base_rev").and_then(Value::as_u64).or(Some(self.view.rev));
+        self.replaces = Some(id);
+        self.viewing = None;
+        self.editing = true;
+        self.gen += 1;
+        self.preview = None;
+        TakeOver::Done
     }
 
     /// The draft as one `board_ops` package.
@@ -407,6 +520,7 @@ impl BoardUi {
         }
         self.draft.drain(..acts.len());
         self.gen += 1;
+        self.replaces = None;
         if self.draft.is_empty() {
             self.discard();
         } else {
@@ -419,7 +533,7 @@ impl BoardUi {
         if self.draft.is_empty() {
             return String::new();
         }
-        json!({"v": DRAFT_VERSION, "base_rev": self.base_rev, "acts": self.draft}).to_string()
+        json!({"v": DRAFT_VERSION, "base_rev": self.base_rev, "replaces": self.replaces, "acts": self.draft}).to_string()
     }
 
     /// Restore a stored draft for `workspace` unless one is staged already.
@@ -445,6 +559,7 @@ impl BoardUi {
         }
         self.draft.clone_from(acts);
         self.base_rev = v.get("base_rev").and_then(Value::as_u64).or(Some(self.view.rev));
+        self.replaces = v.get("replaces").and_then(Value::as_u64);
         self.gen += 1;
         self.editing = true;
         true
@@ -453,7 +568,7 @@ impl BoardUi {
     /// The draft to dry-run - acts or none, while editing - once per draft
     /// and board: the draft's `gen`, the board's `rev`, the package.
     pub(crate) fn preview_due(&mut self) -> Option<(u64, u64, Value)> {
-        if self.draft.is_empty() && !self.editing {
+        if self.draft.is_empty() && !self.editing && self.viewing.is_none() {
             self.preview = None;
             self.asked = None;
             return None;
@@ -463,7 +578,11 @@ impl BoardUi {
             return None;
         }
         self.asked = Some(key);
-        Some((self.gen, self.view.rev, self.package_of(&self.draft)))
+        let payload = match self.viewing.and_then(|id| self.pending.get(&id)) {
+            Some(p) => p.clone(),
+            None => self.package_of(&self.draft),
+        };
+        Some((self.gen, self.view.rev, payload))
     }
 
     /// Take the engine's dry run of the draft at `gen` on board `rev`; an
@@ -478,8 +597,12 @@ impl BoardUi {
     pub(crate) fn frame(&self) -> Frame {
         #[cfg(test)]
         FRAMES.with(|c| c.set(c.get() + 1));
-        let offers = self.preview.as_ref().map(|p| p.offers.clone()).unwrap_or_default();
-        let Some(p) = self.preview.as_ref().filter(|_| !self.draft.is_empty()) else {
+        // a shown proposal is read, not edited: it offers nothing
+        let offers = match self.viewing {
+            Some(_) => Offers::default(),
+            None => self.preview.as_ref().map(|p| p.offers.clone()).unwrap_or_default(),
+        };
+        let Some(p) = self.preview.as_ref().filter(|_| !self.acts().is_empty()) else {
             return Frame { shown: self.view.clone(), marks: BTreeMap::new(), offers };
         };
         let mut shown = p.view.clone();
@@ -511,7 +634,7 @@ impl BoardUi {
         shown.boards.extend(ghost_boards);
         shown.stories.extend(ghost_stories);
         let mut marks = BTreeMap::new();
-        for a in &self.draft {
+        for a in self.acts() {
             let id = act_id(a).to_string();
             match act_name(a) {
                 "board_add" | "story_add" | "wait_add" | "task_add" => {
@@ -581,11 +704,25 @@ impl BoardUi {
     /// The selected board's table after the draft, marked, each row with
     /// the acts the dry run offers it.
     pub(crate) fn rows_in(&self, f: &Frame, l: &Lexicon) -> Vec<BoardTableRow> {
-        let mut rows = table_rows(&f.shown, &self.selected, &self.open, l);
+        // the filter is the core's own (`BoardView::filtered`), as board_view's
+        let narrowed;
+        let v = if self.show == Show::Everything {
+            &f.shown
+        } else {
+            narrowed = f.shown.filtered(&BoardFilter { board: None, show: self.show });
+            &narrowed
+        };
+        let mut rows = table_rows(v, &self.selected, &self.open, l);
         let titles: BTreeMap<&str, String> = f.shown.boards.iter().map(|b| (b.id.as_str(), board_title(b, l))).collect();
+        let tasks: BTreeMap<&str, &TaskEntry> = v.stories.iter().flat_map(|s| &s.tasks).map(|t| (t.id.as_str(), t)).collect();
         for r in rows.iter_mut().filter(|r| r.kind != 0) {
             let key = r.key.to_string();
             r.mark = f.marks.get(&key).copied().unwrap_or(0);
+            if let Some(t) = tasks.get(key.as_str()) {
+                r.marks = t.marks.iter().map(|m| format!("{} {}", mark_glyph(m.mark), m.seat)).collect::<Vec<_>>().join("  ").into();
+                r.my_mark = t.marks.iter().find(|m| m.seat == self.me).map_or(0, |m| mark_index(m.mark));
+                r.markable = t.markable && self.viewing.is_none() && r.mark != MARK_REMOVED;
+            }
             let has = |act: &str| Self::offered(f, &key, act);
             r.can_edit = has("set");
             r.can_remove = has("remove");
@@ -627,9 +764,41 @@ impl BoardUi {
         Some(h)
     }
 
+    /// A set filter that leaves nothing of a board with stories.
+    #[cfg(test)]
+    pub(crate) fn nothing_matches(&self, l: &Lexicon) -> bool {
+        let f = self.frame();
+        self.nothing_in(&f, &self.rows_in(&f, l))
+    }
+
+    /// [`Self::nothing_matches`] over rows already built for `f`.
+    pub(crate) fn nothing_in(&self, f: &Frame, rows: &[BoardTableRow]) -> bool {
+        self.show != Show::Everything && rows.is_empty() && f.shown.stories.iter().any(|s| s.board == self.selected)
+    }
+
+    /// The boards to manage, with their waits-for: from the second board on.
+    pub(crate) fn manage_rows(&self, l: &Lexicon) -> Vec<BoardNavRow> {
+        let f = self.frame();
+        if f.shown.boards.iter().filter(|b| f.marks.get(&b.id) != Some(&MARK_REMOVED)).count() < 2 {
+            return Vec::new();
+        }
+        let mut rows: Vec<BoardNavRow> =
+            self.nav_in(&f, l).into_iter().filter(|r| !r.header && !r.placeholder).collect();
+        let finished = nav_rows(&f.shown, l, true);
+        for r in finished.into_iter().filter(|r| !r.header && !r.placeholder && r.group == 2) {
+            if !rows.iter().any(|x| x.id == r.id) {
+                rows.push(r);
+            }
+        }
+        for r in &mut rows {
+            r.can_edit = Self::offered(&f, r.id.as_str(), "set");
+        }
+        rows
+    }
+
     /// The would-be-void line of the latest dry run, localized; "" while none.
     pub(crate) fn void_line(&self, l: &Lexicon) -> String {
-        let Some(p) = self.preview.as_ref().filter(|_| !self.draft.is_empty()) else {
+        let Some(p) = self.preview.as_ref().filter(|_| !self.acts().is_empty()) else {
             return String::new();
         };
         if let Some(reason) = p.advisories.iter().find_map(|a| a.strip_prefix(WOULD_VOID_PREFIX)) {

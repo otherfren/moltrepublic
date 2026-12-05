@@ -2000,6 +2000,7 @@ export component AppWindow inherits Window {
         || root.mem-cs-stack-open
         || Board.ed-kind != ""
         || Board.discard-open
+        || Board.take-over-ask
         || WikiState.tag-modal-open
         || WikiState.link-modal-open
         || WikiState.file-view-open
@@ -3109,6 +3110,8 @@ export component AppWindow inherits Window {
             Board.ed-kind = "";
         } else if (Board.discard-open) {
             Board.discard-open = false;
+        } else if (Board.take-over-ask) {
+            Board.take-over-ask = false;
         } else if (root.mem-cs-stack-open) {
             root.mem-cs-stack-open = false;
         } else if (WikiState.tag-modal-open) {
@@ -3489,7 +3492,15 @@ export component AppWindow inherits Window {
                                                             Board.toggle("nav:finished");
                                                         }
                                                     }
-                                                    if !b.header: BoardRow {
+                                                    if b.placeholder: BoardPlusRow {
+                                                        label: b.label;
+                                                        glyph: "✏️";
+                                                        clicked => {
+                                                            root.select-view("quests", "board");
+                                                            Board.open-new("board", "");
+                                                        }
+                                                    }
+                                                    if !b.header && !b.placeholder: BoardRow {
                                                         label: b.label;
                                                         state: b.group;
                                                         waits: b.waits;
@@ -3497,6 +3508,7 @@ export component AppWindow inherits Window {
                                                         total: b.total;
                                                         number: b.number;
                                                         mark: b.mark;
+                                                        problem: b.problem;
                                                         selected: b.id == Board.selected
                                                             && root.selected-surface == "quests"
                                                             && root.selected-view == "board";
@@ -3512,6 +3524,14 @@ export component AppWindow inherits Window {
                                                     clicked => {
                                                         root.select-view("quests", "board");
                                                         Board.open-new("board", "");
+                                                    }
+                                                }
+                                                if Board.can-manage: BoardPlusRow {
+                                                    label: Strings.bd-manage;
+                                                    glyph: "🔗";
+                                                    clicked => {
+                                                        root.select-view("quests", "board");
+                                                        Board.manage(true);
                                                     }
                                                 }
                                             }
@@ -6064,6 +6084,10 @@ export component AppWindow inherits Window {
                                 decline => {
                                     root.decline(root.selected-decision.id);
                                 }
+                                show-board => {
+                                    Board.show-proposal(root.selected-decision.id);
+                                    root.select-view("quests", "board");
+                                }
                                 withdraw => {
                                     root.withdraw(root.selected-decision.id);
                                 }
@@ -8154,6 +8178,10 @@ export component AppWindow inherits Window {
                                             approve => {
                                                 root.approve(p.id);
                                             }
+                                            show-board => {
+                                                Board.show-proposal(p.id);
+                                                root.select-view("quests", "board");
+                                            }
                                             withdraw => {
                                                 root.withdraw(p.id);
                                             }
@@ -8454,6 +8482,10 @@ export component AppWindow inherits Window {
                                             p: p;
                                             approve => {
                                                 root.approve(p.id);
+                                            }
+                                            show-board => {
+                                                Board.show-proposal(p.id);
+                                                root.select-view("quests", "board");
                                             }
                                             withdraw => {
                                                 root.withdraw(p.id);
@@ -10579,6 +10611,20 @@ export component AppWindow inherits Window {
                     Board.pick-wait(i, on);
                 }
             }
+        }
+    }
+
+    // Modal: taking a proposal over replaces the staged draft.
+    if Board.take-over-ask: ConfirmModal {
+        title: Strings.bd-take-over-title;
+        body: Strings.bd-take-over-body;
+        confirm-label: Strings.bd-take-over;
+        dismissed => {
+            Board.take-over-ask = false;
+        }
+        confirmed => {
+            Board.take-over-ask = false;
+            Board.take-over(true);
         }
     }
 

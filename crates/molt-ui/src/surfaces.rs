@@ -206,6 +206,8 @@ pub(crate) struct SurfacesBundle {
     pub(crate) workspace: String,
     /// The Robo-Scrum boards (`None` = no such surface in this charter).
     pub(crate) board: Option<molt_core::board_view::BoardView>,
+    /// The pending `board_ops` packages, by proposal.
+    pub(crate) board_pending: std::collections::BTreeMap<u64, serde_json::Value>,
 }
 
 /// The Organization → Status info strip, from the engine's Status reply.
@@ -1203,6 +1205,8 @@ pub(crate) struct ProposalRowData {
     /// wiki_patch: the proposed value IS a raw git patch — monospace,
     /// capped + scrollable.
     pub(crate) patch_op: bool,
+    /// A pending `board_ops` package: the card opens it on the board.
+    pub(crate) board_op: bool,
     /// set_relays: the vote card renders the pool DIFF instead of the
     /// generic Ist/Soll pair — one row per union member, marked
     /// kept/added/removed (`RELAY_ROW_*`). Empty = not a relay op.
@@ -1752,6 +1756,13 @@ pub(crate) async fn gather_surfaces(
         .iter()
         .find(|(sf, _)| *sf == Surface::Quests)
         .map(|(_, snap)| crate::board::parse_view(snap.board.as_ref()));
+    let board_pending = snaps
+        .iter()
+        .filter(|(sf, _)| *sf == Surface::Quests)
+        .flat_map(|(_, snap)| &snap.pending)
+        .filter(|p| p.payload.get("op").and_then(serde_json::Value::as_str) == Some("board_ops"))
+        .map(|p| (p.id.0, p.payload.clone()))
+        .collect();
     let surfaces: Vec<SurfaceData> = snaps
         .iter()
         .map(|(sf, snap)| {
@@ -1802,6 +1813,7 @@ pub(crate) async fn gather_surfaces(
         wallet: purse,
         workspace: active_ws.clone(),
         board,
+        board_pending,
     };
     tracing::debug!(
         ws = %active_ws,
@@ -2077,6 +2089,7 @@ pub(crate) fn to_proposal_row(p: &ProposalRowData) -> ProposalRow {
         img_b64: p.img_b64.as_str().into(),
         charter_op: p.charter_op,
         patch_op: p.patch_op,
+        board_op: p.board_op,
         relay_op: !p.relay_changes.is_empty(),
         relay_changes: ModelRc::new(VecModel::from(
             p.relay_changes
@@ -2266,6 +2279,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
             .to_string(),
         charter_op: op == "set_charter",
         patch_op: op == "wiki_patch",
+        board_op: op == "board_ops",
         relay_changes: match op {
             "set_relays" => relay_pool_diff(&p.current, &p.proposed),
             // the feature vote reuses the set-diff rows; keys render as

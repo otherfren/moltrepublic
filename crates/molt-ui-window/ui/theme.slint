@@ -164,6 +164,7 @@ export struct ProposalRow {
     img-b64: string, // a pending set_image's embedded bytes (base64; "" else)
     charter-op: bool, // set_charter → long text, capped + scrollable
     patch-op: bool, // wiki_patch → the raw git patch, monospace + scrollable
+    board-op: bool, // a pending board_ops package: opens on the board
     relay-op: bool, // set_relays → the card renders the pool diff rows
     relay-changes: [RelayChange], // union of current+proposed pool, marked
     votes: [MemberVoteMark], // per-member stance, roster order
@@ -1105,6 +1106,12 @@ export struct BoardNavRow {
     number: string,
     // the draft: 0 untouched, 1 added, 2 changed, 3 removed, 4 moved
     mark: int,
+    // a task on it carries a problem mark: the red dot
+    problem: bool,
+    // the planning group's stand-in when no board is in planning
+    placeholder: bool,
+    // the management view: the dry run offers its set
+    can-edit: bool,
 }
 
 // One row of the board table, all one height (the rows are windowed).
@@ -1136,6 +1143,11 @@ export struct BoardTableRow {
     // the boards a move may go to, as the dry run offers them
     move-ids: [string],
     move-labels: [string],
+    // a task: the seats' marks ("▶️ a  ✅ b"), this seat's (0 none,
+    // 1 working, 2 done, 3 problem), and whether it takes one now
+    marks: string,
+    my-mark: int,
+    markable: bool,
 }
 
 // One story the editor's waits-for pick offers.
@@ -2067,6 +2079,27 @@ export global Strings {
     in property <string> bd-act-human;
     in property <string> bd-act-not-human;
     in property <string> bd-remove-board;
+    in property <string> bd-plan-board;
+    in property <string> bd-plan-stories;
+    in property <string> bd-on-board;
+    in property <string> bd-proposal;
+    in property <string> bd-replaces;
+    in property <string> bd-take-over;
+    in property <string> bd-take-over-title;
+    in property <string> bd-take-over-body;
+    in property <string> bd-close;
+    in property <string> bd-show-everything;
+    in property <string> bd-show-mine;
+    in property <string> bd-show-problem;
+    in property <string> bd-show-human;
+    in property <string> bd-nothing;
+    in property <string> bd-clear-filter;
+    in property <string> bd-manage;
+    in property <string> bd-mark;
+    in property <string> bd-mark-working;
+    in property <string> bd-mark-done;
+    in property <string> bd-mark-problem;
+    in property <string> bd-mark-none;
     in property <string> ch-topic-reserved;
     in property <string> nt-vote;
     in property <string> nt-board;
@@ -2235,6 +2268,32 @@ export global Board {
     in-out property <string> ed-c;
     in-out property <[BoardPick]> ed-waits;
     in-out property <bool> ed-ok;
+    // a task on the selected board carries a problem mark
+    in-out property <bool> problem;
+    // the filter: 0 everything, 1 my marks, 2 problem, 3 needs a person
+    in-out property <int> filter;
+    // a set filter left nothing
+    in-out property <bool> nothing;
+    // from the second board on: the management view and its rows
+    in-out property <bool> can-manage;
+    in-out property <bool> managing;
+    in-out property <[BoardNavRow]> manage-rows;
+    // a pending package shown on the board (0 none), its title, and the
+    // version it replaces (also the draft's)
+    in-out property <int> viewing;
+    in-out property <string> view-title;
+    in-out property <string> replaces;
+    in-out property <bool> take-over-ask;
+    callback show-proposal(int);
+    callback close-proposal();
+    // true: replace a staged draft
+    callback take-over(bool);
+    callback approve-proposal(int);
+    callback decline-proposal(int);
+    callback set-filter(int);
+    callback manage(bool);
+    // task, then "working", "done", "problem" or "none"
+    callback mark-task(string, string);
     callback select(string);
     callback toggle(string);
     // open a story's chat

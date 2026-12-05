@@ -14,7 +14,7 @@ use crate::{BoardNavRow, BoardTableRow};
 
 mod draft;
 
-pub(crate) use draft::{Form, Preview};
+pub(crate) use draft::{Form, Preview, TakeOver};
 #[cfg(test)]
 pub(crate) use draft::{MARK_ADDED, MARK_CHANGED, MARK_MOVED, MARK_REMOVED};
 
@@ -48,6 +48,21 @@ pub(crate) struct BoardUi {
     pub(crate) sending: Option<Vec<Value>>,
     /// The element editor's form while it is open.
     pub(crate) form: Option<Form>,
+    /// The pending `board_ops` packages, by proposal.
+    pub(crate) pending: std::collections::BTreeMap<u64, Value>,
+    /// The pending package shown on the board instead of the draft.
+    pub(crate) viewing: Option<u64>,
+    /// The proposal the draft's next version replaces.
+    pub(crate) replaces: Option<u64>,
+    /// What the table shows.
+    pub(crate) show: molt_core::board_view::Show,
+    /// This seat.
+    pub(crate) me: String,
+    /// The board management view is up.
+    pub(crate) managing: bool,
+    /// The stored draft was read or the draft changed here: a switch may
+    /// store it (before that it would wipe a draft not loaded yet).
+    pub(crate) draft_known: bool,
 }
 
 impl Default for BoardUi {
@@ -66,6 +81,13 @@ impl Default for BoardUi {
             base_rev: None,
             sending: None,
             form: None,
+            pending: std::collections::BTreeMap::new(),
+            viewing: None,
+            replaces: None,
+            show: molt_core::board_view::Show::Everything,
+            me: String::new(),
+            managing: false,
+            draft_known: false,
         }
     }
 }
@@ -119,6 +141,8 @@ pub(crate) struct Head {
     pub(crate) can_story: bool,
     /// The draft mark.
     pub(crate) mark: i32,
+    /// A task on it carries a problem mark: the red dot.
+    pub(crate) problem: bool,
 }
 
 /// The snapshot's board: absent is the empty default, one that does not
@@ -188,6 +212,12 @@ pub(crate) fn nav_rows(v: &BoardView, l: &Lexicon, finished_open: bool) -> Vec<B
     let mut out = Vec::new();
     for (group, name) in [(0, l.bd_planning), (1, l.bd_execution), (2, l.bd_finished)] {
         let boards: Vec<&BoardEntry> = v.boards.iter().filter(|b| phase_index(b.state) == group).collect();
+        // the planning group is never empty: a row that drafts a new board (§4.7)
+        if boards.is_empty() && group == 0 && !v.boards.is_empty() {
+            out.push(BoardNavRow { header: true, group, label: name.into(), ..BoardNavRow::default() });
+            out.push(BoardNavRow { group, label: l.bd_plan_board.into(), placeholder: true, ..BoardNavRow::default() });
+            continue;
+        }
         if boards.is_empty() {
             continue;
         }
@@ -210,7 +240,8 @@ pub(crate) fn nav_rows(v: &BoardView, l: &Lexicon, finished_open: bool) -> Vec<B
                 done,
                 total,
                 number: format!("{done}/{total}").into(),
-                mark: 0,
+                problem: b.problem,
+                ..BoardNavRow::default()
             });
         }
     }
@@ -237,6 +268,7 @@ pub(crate) fn head(v: &BoardView, board: &str, l: &Lexicon) -> Option<Head> {
         total,
         numbers,
         empty: !v.stories.iter().any(|s| s.board == board),
+        problem: b.problem,
         ..Head::default()
     })
 }

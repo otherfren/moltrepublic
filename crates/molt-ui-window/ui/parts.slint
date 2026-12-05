@@ -592,6 +592,8 @@ export component BoardRow inherits Rectangle {
     in property <bool> selected;
     // the draft mark (Board.mark-glyph)
     in property <int> mark;
+    // a task on it carries a problem mark
+    in property <bool> problem;
     callback chosen();
     border-radius: Theme.win95 ? 0px : 6px;
     background: root.selected ? Theme.raised : (ta.has-hover ? Theme.panel-2 : transparent);
@@ -640,6 +642,15 @@ export component BoardRow inherits Rectangle {
                 horizontal-stretch: 1;
                 overflow: elide;
             }
+            if root.problem: Rectangle {
+                width: 8px;
+                height: 8px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: Theme.bad;
+                accessible-role: text;
+                accessible-label: Strings.bd-mark-problem;
+            }
             Text {
                 text: root.number;
                 color: Theme.faint;
@@ -677,6 +688,7 @@ export component BoardRow inherits Rectangle {
 // The small plus at the end of the board list: a new board, into the draft.
 export component BoardPlusRow inherits Rectangle {
     in property <string> label;
+    in property <string> glyph: "+";
     callback clicked();
     height: 24px * Theme.ui-scale;
     border-radius: Theme.win95 ? 0px : 6px;
@@ -692,7 +704,7 @@ export component BoardPlusRow inherits Rectangle {
         spacing: 8px;
         Text {
             width: 20px;
-            text: "+";
+            text: root.glyph;
             color: Theme.faint;
             font-size: 13px;
             font-weight: 700;
@@ -1901,6 +1913,8 @@ export component ProposalCard inherits Rectangle {
     // wiki_patch only, retired cards: pull the changeset back into the
     // local working set (rescue — shared_memory_real.md §4)
     callback rescue-patch();
+    // a pending board package: open it on the board
+    callback show-board();
     background: Theme.panel-2;
     border-radius: Theme.win95 ? 0px : 10px;
     border-width: Theme.border-w;
@@ -2401,6 +2415,13 @@ export component ProposalCard inherits Rectangle {
                 label: Strings.mem-rescue;
                 clicked => {
                     root.rescue-patch();
+                }
+            }
+            if !root.read-only && root.p.board-op: AppButton {
+                emoji: "📋";
+                label: Strings.bd-on-board;
+                clicked => {
+                    root.show-board();
                 }
             }
             // pull back — the proposer's first-class exit, own proposals

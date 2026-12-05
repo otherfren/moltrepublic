@@ -35,9 +35,21 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_open_workspace(move |id| {
-            cx.issue(
-                Command::OpenWorkspace { id: id.to_string() },
-            );
+            // the board draft is stored before the switch, in one task
+            let (flush, w, weak) = (crate::actions::board::flush_command(), cx.wallet.clone(), cx.weak.clone());
+            let id = id.to_string();
+            cx.rt.spawn(async move {
+                if let Some(save) = flush {
+                    let _ = w.execute(save).await;
+                }
+                if let Err(e) = w.execute(Command::OpenWorkspace { id }).await {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_show_toast_error(error_toast(&ui, &e));
+                        }
+                    });
+                }
+            });
         });
     }
 
@@ -74,8 +86,12 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             if let Some(ui) = cx.weak.upgrade() {
                 ui.set_closing(true);
             }
-            let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+            let (w, weak, flush) = (cx.wallet.clone(), cx.weak.clone(), crate::actions::board::flush_command());
             cx.rt.spawn(async move {
+                // the board draft is stored before the close, in one task
+                if let Some(save) = flush {
+                    let _ = w.execute(save).await;
+                }
                 let outcome = w.execute(Command::CloseWorkspace).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {

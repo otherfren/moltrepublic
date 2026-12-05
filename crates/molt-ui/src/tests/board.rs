@@ -819,3 +819,171 @@ fn a_closed_story_and_a_wait_story_offer_what_the_fold_takes() {
     let wait = row(&rows, "pause");
     assert!(wait.can_edit && wait.can_done && !wait.can_discard && !wait.can_task, "a wait story: done only, no tasks");
 }
+
+// ---- S8: the proposal view and versions ----
+
+use crate::board::TakeOver;
+use molt_core::board_view::Show;
+
+/// A pending package of seat b's: story 7 with a task on `run`.
+fn pending_pkg() -> Value {
+    json!({"op": "board_ops", "summary": "theirs", "base_rev": 1, "acts": [
+        {"act": "story_add", "id": id(70), "board": id(10), "title": "theirs", "tasks": [{"id": id(71), "title": "tt"}]},
+        {"act": "story_close", "id": id(1), "verdict": "done"}
+    ]})
+}
+
+fn with_pending() -> BoardUi {
+    let mut ui = drafting();
+    ui.adopt_pending([(7, pending_pkg())].into_iter().collect());
+    ui
+}
+
+#[test]
+fn a_pending_package_shows_as_the_board_with_its_acts_marked() {
+    let l = Lexicon::en();
+    let mut ui = with_pending();
+    let s = ui.stage_story(&id(10), "mine");
+    ui.show_proposal(7);
+    let (_, _, payload) = ui.preview_due().expect("the proposal is dry-run");
+    assert_eq!(payload["acts"], pending_pkg()["acts"], "its own acts, not the draft");
+    let (gen, rev) = (ui.gen, ui.view.rev);
+    let st = state_of(&[before_acts()]);
+    let d = board_dry_run(&st, Some(&pkg(pending_pkg()["acts"].as_array().cloned().unwrap_or_default()))).expect("canonical");
+    ui.adopt_preview(gen, rev, Preview { view: board_view_of(&d.state), offers: d.offers, ..Preview::default() });
+    let rows = ui.rows(&l);
+    assert_eq!(row(&rows, "theirs").mark, MARK_ADDED);
+    assert!(!rows.iter().any(|r| r.label == "mine"), "the draft stays out of it");
+    assert!(rows.iter().all(|r| !(r.can_edit || r.can_remove || r.can_move)), "a proposal is read, not edited");
+    assert_eq!(ui.draft.len(), 1, "the draft is kept");
+    ui.close_proposal();
+    assert!(ui.preview_due().is_some(), "back to the draft");
+    assert_eq!(ui.draft[0]["id"], json!(s));
+}
+
+#[test]
+fn taking_over_loads_the_acts_and_names_the_version_replaced() {
+    let mut ui = with_pending();
+    ui.show_proposal(7);
+    assert_eq!(ui.take_over(false), TakeOver::Done);
+    assert_eq!(ui.viewing, None);
+    assert_eq!(Value::from(ui.draft.clone()), pending_pkg()["acts"]);
+    let p = ui.package().expect("a package");
+    assert_eq!((p["replaces"].clone(), p["base_rev"].clone()), (json!("7"), json!(1)));
+    let stored = ui.draft_json();
+    let mut again = with_pending();
+    assert!(again.load_draft("w", &stored));
+    assert_eq!(again.package().expect("restored")["replaces"], json!("7"));
+    ui.discard();
+    ui.stage_story(&id(10), "fresh");
+    assert!(ui.package().expect("a package").get("replaces").is_none(), "a new draft replaces nothing");
+}
+
+#[test]
+fn taking_over_asks_before_it_replaces_a_draft() {
+    let mut ui = with_pending();
+    ui.stage_story(&id(10), "mine");
+    ui.show_proposal(7);
+    assert_eq!(ui.take_over(false), TakeOver::AskFirst);
+    assert_eq!(ui.draft.len(), 1, "nothing replaced yet");
+    assert_eq!(ui.take_over(true), TakeOver::Done);
+    assert_eq!(ui.draft.len(), 2);
+}
+
+#[test]
+fn a_decided_proposal_leaves_the_view() {
+    let mut ui = with_pending();
+    ui.show_proposal(7);
+    ui.adopt_pending(std::collections::BTreeMap::new());
+    assert_eq!(ui.viewing, None);
+    assert_eq!(ui.take_over(false), TakeOver::Gone);
+}
+
+// ---- S9: filter, placeholder, management, marks ----
+
+#[test]
+fn the_filter_narrows_the_table_and_says_when_nothing_matches() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    ui.show = Show::Human;
+    let rows = ui.rows(&l);
+    assert!(rows.iter().any(|r| r.label == "t3") && !rows.iter().any(|r| r.label == "t2"), "{:?}", table_labels(&rows));
+    assert!(!ui.nothing_matches(&l));
+    ui.show = Show::Problem;
+    assert!(ui.rows(&l).is_empty());
+    assert!(ui.nothing_matches(&l), "a set filter that leaves nothing says so");
+    ui.show = Show::Everything;
+    assert!(!ui.nothing_matches(&l));
+    ui.selected = molt_core::board_fold::GENERAL_BOARD_ID.to_string();
+    ui.show = Show::Problem;
+    assert!(!ui.nothing_matches(&l), "an empty board is no filter result");
+}
+
+#[test]
+fn with_no_board_in_planning_the_group_offers_a_placeholder() {
+    let l = Lexicon::en();
+    let mut ui = BoardUi::default();
+    ui.adopt("w", fold(vec![vec![
+        board(10, "run", "execution"),
+        json!({"act": "board_set", "id": molt_core::board_fold::GENERAL_BOARD_ID, "fields": {"state": "execution"}}),
+    ]]));
+    let nav = ui.nav(&l);
+    assert_eq!(nav[0].label, "Planning");
+    assert!(nav[1].placeholder, "{:?}", labels(&nav));
+    assert_eq!(nav[1].label, "Plan a new board");
+    let with = drafting().nav(&l);
+    assert!(!with.iter().any(|r| r.placeholder), "a board in planning: no placeholder");
+}
+
+#[test]
+fn several_boards_are_managed_with_their_waits_for() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    let rows = ui.manage_rows(&l);
+    assert_eq!(rows.iter().map(|r| r.label.to_string()).collect::<Vec<_>>(), ["General", "plan", "run"]);
+    assert!(rows.iter().all(|r| r.can_edit), "the dry run offers each its set");
+    let mut f = ui.form_edit(&id(20), &l).expect("plan edits");
+    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["General", "run"]);
+    f.waits[1].2 = true;
+    assert!(ui.stage_form(&f));
+    assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(20), "fields": {"waits_for": [id(10)]}}));
+    let mut one = BoardUi::default();
+    one.adopt("w", fold(vec![]));
+    assert!(one.manage_rows(&l).is_empty(), "one board shows no management");
+}
+
+#[test]
+fn a_task_row_shows_the_seats_marks_and_mine() {
+    let l = Lexicon::en();
+    let mut v = fold(vec![before_acts()]);
+    for s in &mut v.stories {
+        for t in &mut s.tasks {
+            t.markable = true;
+            if t.title == "t2" {
+                t.marks = vec![
+                    molt_core::board_view::SeatMark { seat: "a".into(), mark: molt_core::board_marks::Mark::Working },
+                    molt_core::board_view::SeatMark { seat: "b".into(), mark: molt_core::board_marks::Mark::Problem },
+                ];
+                t.mine = true;
+            }
+        }
+    }
+    for b in &mut v.boards {
+        b.problem = b.id == id(10);
+    }
+    let mut ui = BoardUi::default();
+    ui.adopt("w", v);
+    ui.me = "a".into();
+    ui.selected = id(10);
+    ui.toggle(&id(1));
+    let rows = ui.rows(&l);
+    let t2 = row(&rows, "t2");
+    assert_eq!(t2.marks.as_str(), "▶️ a  ⚠️ b");
+    assert_eq!(t2.my_mark, 1, "working");
+    assert!(t2.markable);
+    assert_eq!(row(&rows, "t3").my_mark, 0);
+    let nav = ui.nav(&l);
+    assert!(nav.iter().find(|r| r.label == "run").expect("run").problem, "the red dot");
+    assert!(!nav.iter().find(|r| r.label == "plan").expect("plan").problem);
+    assert!(ui.head(&l).expect("run").problem);
+}

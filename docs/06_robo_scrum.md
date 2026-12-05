@@ -1,11 +1,12 @@
 # Robo-Scrum - implementation plan
 
 **Status: PLAN, PARTLY BUILT (2026-12-05).** Implements the
-concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to S7
+concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to S9
 are built (the fold, the wake names, the read and the read-only pane,
-the clock gate, the wakes, the marks, the story chat, the draft); S8 to
-S10 are open. The decisions in §2 were settled with the user on 2026-11-21,
-D7 to D11 on 2026-12-05; the next step is S8.
+the clock gate, the wakes, the marks, the story chat, the draft, the
+proposal view and versions, board management, filter and mark clicks);
+S10 is open. The decisions in §2 were settled with the user on 2026-11-21,
+D7 to D11 on 2026-12-05; the next step is S10.
 
 ## 1. What exists (inventory 2026-11-21)
 

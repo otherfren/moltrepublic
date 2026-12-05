@@ -21,7 +21,7 @@
 // Each pane is one component taking only the selected sub-view key, so the
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
-import { Theme, Strings, HintTip, Board, BoardTableRow, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, Board, BoardTableRow, BoardNavRow, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar } from "components.slint";
 
 // ---------------------------------------------------------------------------
@@ -2518,6 +2518,59 @@ component BoardMenuButton inherits Rectangle {
     }
 }
 
+// One board in the management view: state, title, what it waits for.
+component BoardManageLine inherits Rectangle {
+    in property <BoardNavRow> m;
+    height: 32px * Theme.ui-scale;
+    accessible-role: list-item;
+    accessible-label: m.label;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            text: Board.icon(m.group);
+            font-family: "Twemoji Mozilla";
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if m.mark > 0: Text {
+            text: Board.mark-glyph(m.mark);
+            color: Theme.accent;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            text: m.label;
+            color: m.mark == 3 ? Theme.faint : Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: m.waits;
+            color: Theme.faint;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if Board.editing && m.can-edit: VerticalLayout {
+            alignment: center;
+            BoardMenuButton {
+                glyph: "⋯";
+                label: Strings.bd-more;
+                BoardMenuItem {
+                    label: Strings.bd-edit-board;
+                    clicked => {
+                        Board.open-edit(m.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 component BoardLine inherits Rectangle {
     in property <BoardTableRow> r;
     property <bool> clickable: r.kind == 0 || r.foldable;
@@ -2604,6 +2657,44 @@ component BoardLine inherits Rectangle {
                 }
             }
         }
+        if r.kind == 2 && r.marks != "": Text {
+            text: r.marks;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+        }
+        if r.kind == 2 && r.markable: VerticalLayout {
+            alignment: center;
+            BoardMenuButton {
+                glyph: r.my-mark == 1 ? "▶️" : r.my-mark == 2 ? "✅" : r.my-mark == 3 ? "⚠️" : "○";
+                label: Strings.bd-mark;
+                menu-width: 180px;
+                BoardMenuItem {
+                    label: "▶️ " + Strings.bd-mark-working;
+                    clicked => {
+                        Board.mark-task(r.key, "working");
+                    }
+                }
+                BoardMenuItem {
+                    label: "✅ " + Strings.bd-mark-done;
+                    clicked => {
+                        Board.mark-task(r.key, "done");
+                    }
+                }
+                BoardMenuItem {
+                    label: "⚠️ " + Strings.bd-mark-problem;
+                    clicked => {
+                        Board.mark-task(r.key, "problem");
+                    }
+                }
+                if r.my-mark > 0: BoardMenuItem {
+                    label: Strings.bd-mark-none;
+                    clicked => {
+                        Board.mark-task(r.key, "none");
+                    }
+                }
+            }
+        }
         if Board.editing && r.can-move: VerticalLayout {
             alignment: center;
             BoardMenuButton {
@@ -2670,6 +2761,83 @@ export component BoardPane inherits VerticalLayout {
     changed shown => {
         table.scroll-to-row = 0;
     }
+    // a pending package on the board: read, voted, or taken over
+    if Board.viewing > 0: Rectangle {
+        background: Theme.panel;
+        border-radius: Theme.win95 ? 0px : 8px;
+        border-width: Theme.border-w;
+        border-color: Theme.line;
+        height: view-row.preferred-height;
+        view-row := HorizontalLayout {
+            padding: 9px;
+            spacing: 10px;
+            height: 28px * Theme.ui-scale + 18px;
+            Text {
+                text: Board.view-title;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: Board.counts;
+                color: Theme.accent;
+                font-size: Theme.fs-cap;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if Board.replaces != "": Text {
+                text: Board.replaces;
+                color: Theme.dim;
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Board.void;
+                color: Theme.bad;
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            AppButton {
+                height: 28px * Theme.ui-scale;
+                pad: 10px;
+                label: Strings.mv-approve;
+                emoji: "👍";
+                clicked => {
+                    Board.approve-proposal(Board.viewing);
+                }
+            }
+            AppButton {
+                height: 28px * Theme.ui-scale;
+                pad: 10px;
+                label: Strings.mv-decline;
+                emoji: "👎";
+                clicked => {
+                    Board.decline-proposal(Board.viewing);
+                }
+            }
+            AppButton {
+                height: 28px * Theme.ui-scale;
+                pad: 10px;
+                label: Strings.bd-take-over;
+                emoji: "✏️";
+                primary: true;
+                clicked => {
+                    Board.take-over(false);
+                }
+            }
+            AppButton {
+                height: 28px * Theme.ui-scale;
+                pad: 10px;
+                label: Strings.bd-close;
+                clicked => {
+                    Board.close-proposal();
+                }
+            }
+        }
+    }
     // the draft: only while editing
     if Board.editing: Rectangle {
         background: Theme.panel;
@@ -2693,6 +2861,12 @@ export component BoardPane inherits VerticalLayout {
                 color: Theme.accent;
                 font-size: Theme.fs-cap;
                 font-weight: 600;
+                vertical-alignment: center;
+            }
+            if Board.replaces != "": Text {
+                text: Board.replaces;
+                color: Theme.dim;
+                font-size: Theme.fs-cap;
                 vertical-alignment: center;
             }
             Text {
@@ -2801,13 +2975,37 @@ export component BoardPane inherits VerticalLayout {
                     }
                 }
             }
+            if Board.problem: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: Theme.bad;
+                    accessible-role: text;
+                    accessible-label: Strings.bd-mark-problem;
+                }
+            }
             Rectangle {
                 horizontal-stretch: 1;
             }
-            if !Board.editing: AppButton {
+            // one filter, a select; a set one stays visible
+            VerticalLayout {
+                alignment: center;
+                AppDropdown {
+                    width: 190px;
+                    height: 28px * Theme.ui-scale;
+                    model: [Strings.bd-show-everything, Strings.bd-show-mine, Strings.bd-show-problem, Strings.bd-show-human];
+                    current-index: Board.filter;
+                    changed(i) => {
+                        Board.set-filter(i);
+                    }
+                }
+            }
+            if !Board.editing && Board.viewing == 0: AppButton {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
-                label: Strings.bd-edit;
+                label: Board.empty ? Strings.bd-plan-stories : Strings.bd-edit;
                 emoji: "✏️";
                 clicked => {
                     Board.edit();
@@ -2882,10 +3080,61 @@ export component BoardPane inherits VerticalLayout {
         color: Theme.faint;
         font-size: Theme.fs-body;
     }
+    if Board.nothing && !Board.managing: HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: Strings.bd-nothing;
+            color: Theme.faint;
+            font-size: Theme.fs-body;
+            vertical-alignment: center;
+        }
+        AppButton {
+            height: 28px * Theme.ui-scale;
+            pad: 10px;
+            label: Strings.bd-clear-filter;
+            clicked => {
+                Board.set-filter(0);
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+    // the boards and what each waits for: from the second board on
+    if Board.managing: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: Strings.bd-manage;
+                color: Theme.text;
+                font-size: Theme.fs-h2;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            AppButton {
+                height: 28px * Theme.ui-scale;
+                pad: 10px;
+                label: Strings.bd-close;
+                clicked => {
+                    Board.manage(false);
+                }
+            }
+        }
+        for m in Board.manage-rows: BoardManageLine {
+            m: m;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+    }
     // unconditional: the scroll reset above needs `table`
     Rectangle {
         vertical-stretch: 1;
-        visible: Board.rows.length > 0;
+        visible: Board.rows.length > 0 && !Board.managing;
         background: Theme.panel;
         border-radius: Theme.win95 ? 0px : 8px;
         border-width: Theme.border-w;
