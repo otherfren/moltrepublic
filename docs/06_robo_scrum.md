@@ -83,7 +83,7 @@ Findings that shape the plan (4 and 5 from the inventory of
 | D2 | What is the story chat on the wire? | A `Topic` channel with the reserved name `story:<id>`. No wire change; an old build shows an ordinary topic. A fourth `ChannelRef` variant would hit finding 1 and touch ~40 match sites. Cost: the topic thread rules (expiry, close line) apply to it. |
 | D3 | Is a package void when the board moved since it was drafted? | No. The Kanban voids on a stale `base_rev`; with versions handed on over days that would void almost every package. A package is void only if it no longer applies to the state it meets. `base_rev` stays as a display hint. |
 | D4 | What may a package remove? | A task of an open story, a story that is not done, and any board in any state with all its stories (C§2). A done story leaves only with its board. The blocker rule holds for what is still waited for. |
-| D5 | Tool names | `board_view`, `board_propose`, `board_mark`; `read_actions`, `wake_skill`, `test_wake` keep their names. The `quests_*` names go with the Kanban. |
+| D5 | Tool names | `board_view`, `board_propose`, `board_mark`; `board_draft_save`, `board_draft_load`; `read_actions`, `wake_skill`, `test_wake` keep their names. The `quests_*` names go with the Kanban. |
 | D7 | Is the general board special? | No. It is the first board and otherwise ordinary: it can be finished and removed. Instead, a package is void if no board is left in planning or execution after it. The chain does not require a board in planning: an empty planning group is a GUI matter (§4.7). |
 | D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
 | D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
@@ -234,8 +234,10 @@ to help close a wait story early; the chain never checks.
 - `ProposalView` keeps `rendered`, `advisories` and `void` for a
   `board_ops` proposal: the act lines, and "would be void: …" computed
   against the current board.
-- Co-equality: `MarkTask` is a tool; the draft commands keep their
-  variants and carry the new draft shape.
+- Co-equality: `MarkTask` is a tool; the draft commands are renamed
+  `BoardDraftSave` / `BoardDraftLoad` and carry the new draft shape.
+  The stored draft is `board_draft.json`; an old `kanban_draft.json`
+  is never read again.
 
 ### 4.7 GUI
 
@@ -337,7 +339,10 @@ alike; a pending early proposal is signed once the clock passes; a
 chain holding an early close verifies. This step gets its own review
 pass.
 
-**S4 - Wakes.** Tests: each of the three voted events fires `board`
+**S4 - Wakes.** Left by S2 for this step: `timed_wakes` is empty and
+`save_fired` unused; the fired set still holds old `task_start` keys
+and nothing prunes them; `task_wake_lead_min` is stored and read by
+nothing - it goes, with its settings field. Tests: each of the three voted events fires `board`
 once; a refold fires nothing; `wait_due` fires at `at` and once only
 across a restart; the old `wake_on` names still work.
 
