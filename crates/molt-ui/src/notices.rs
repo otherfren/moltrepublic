@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The coalesced desktop notifications (`docs_archive/kanban/kanban_workflows.md`
-//! §8): every trigger the wake knows, under the same `wake_on` switches.
+//! The coalesced desktop notifications (`docs/06_robo_scrum.md` §4.4):
+//! every trigger the wake knows, under the same `wake_on` switches.
 //! Pure; the window wiring is `actions/wake.rs`.
 
 use std::collections::BTreeSet;
 
-use molt_core::wake::WakeAction;
 use molt_core::{Event, Surface};
 
 use crate::i18n::Lexicon;
 
-/// The notification an engine event raises for seat `me` (§8): the
+/// The notification an engine event raises for seat `me`: the
 /// `wake_on` reason and, for a poke, who poked.
 pub(crate) fn notice_reason(ev: &Event, me: &str) -> Option<(&'static str, String)> {
     match ev {
@@ -21,13 +20,12 @@ pub(crate) fn notice_reason(ev: &Event, me: &str) -> Option<(&'static str, Strin
     }
 }
 
-/// The coalesced notifications (§8): every trigger the wake knows, under
+/// The coalesced notifications: every trigger the wake knows, under
 /// the same `wake_on` switches, one toast per burst.
 #[derive(Default)]
 pub(crate) struct Notices {
     reasons: BTreeSet<&'static str>,
     pokers: Vec<String>,
-    pub(crate) seen_starts: BTreeSet<String>,
 }
 
 impl Notices {
@@ -51,18 +49,6 @@ impl Notices {
         armed
     }
 
-    /// Appointment starts not toasted yet: one `task_start` trigger.
-    pub(crate) fn note_starts(&mut self, actions: &[WakeAction], wake_on: &[String]) -> bool {
-        let mut fresh = false;
-        for a in actions {
-            // the engine's fire key (`StartDue::key`): a moved start is new
-            if let WakeAction::TaskStart { task, begins, .. } = a {
-                fresh |= self.seen_starts.insert(format!("{task}@{begins}"));
-            }
-        }
-        fresh && self.note("task_start", wake_on)
-    }
-
     /// The batch as one toast, emptied.
     pub(crate) fn take(&mut self, l: &Lexicon, poked: &str) -> Option<String> {
         let reasons = std::mem::take(&mut self.reasons);
@@ -71,7 +57,8 @@ impl Notices {
         if reasons.contains("poked") && !pokers.is_empty() {
             parts.push(format!("{} {poked}", pokers.join(", ")));
         }
-        for (r, text) in [("vote_pending", l.kb_n_vote), ("kanban", l.kb_n_kanban), ("task_start", l.kb_n_start)] {
+        // `kanban` is the wake reason's frozen config name (S4 renames it)
+        for (r, text) in [("vote_pending", l.nt_vote), ("kanban", l.nt_board)] {
             if reasons.contains(r) {
                 parts.push(text.to_string());
             }

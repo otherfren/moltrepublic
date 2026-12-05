@@ -204,8 +204,8 @@ pub(crate) struct SurfacesBundle {
     pub(crate) wallet: Option<molt_core::wallet::WalletView>,
     /// The open workspace (a switch resets the board's local state).
     pub(crate) workspace: String,
-    /// The Kanban board (`None` = no quests surface in this charter).
-    pub(crate) kanban: Option<crate::kanban::KanbanFeed>,
+    /// The Robo-Scrum boards (`None` = no such surface in this charter).
+    pub(crate) board: Option<molt_core::board_view::BoardView>,
 }
 
 /// The Organization → Status info strip, from the engine's Status reply.
@@ -1251,7 +1251,7 @@ pub(crate) struct ProposalRowData {
     pub(crate) can_override: bool,
     /// The override's confirm line: the seat and its last sighting.
     pub(crate) hold_note: String,
-    /// Kanban: a pending card's acts and advisories, an applied void's reason.
+    /// A board package: a pending card's acts and advisories, an applied void's reason.
     pub(crate) notes: String,
     /// The notes say it would void, or did.
     pub(crate) notes_bad: bool,
@@ -1745,24 +1745,10 @@ pub(crate) async fn gather_surfaces(
             _ => None,
         },
     };
-    let quests = snaps.iter().find(|(sf, _)| *sf == Surface::Quests).map(|(_, snap)| snap.clone());
-    let kanban = match quests {
-        Some(snap) => {
-            let actions = match wallet.execute(Command::ReadActions).await {
-                Ok(Reply::Actions { actions }) => actions,
-                _ => Vec::new(),
-            };
-            let draft = match wallet.execute(Command::KanbanDraftLoad).await {
-                Ok(Reply::KanbanDraft { draft }) => Some(draft),
-                _ => None,
-            };
-            let seats = members.iter().map(|m| m.name.clone()).collect();
-            let mut feed = crate::kanban::KanbanFeed::new(snap, actions, seats, member.clone());
-            feed.draft = draft;
-            Some(feed)
-        }
-        None => None,
-    };
+    let board = snaps
+        .iter()
+        .find(|(sf, _)| *sf == Surface::Quests)
+        .map(|(_, snap)| crate::board::parse_view(snap.board.as_ref()));
     let surfaces: Vec<SurfaceData> = snaps
         .iter()
         .map(|(sf, snap)| {
@@ -1812,7 +1798,7 @@ pub(crate) async fn gather_surfaces(
         vault,
         wallet: purse,
         workspace: active_ws.clone(),
-        kanban,
+        board,
     };
     tracing::debug!(
         ws = %active_ws,
@@ -2241,7 +2227,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         let seat = p.payload.get("member").and_then(serde_json::Value::as_str).unwrap_or_default();
         (template.replace("{n}", &p.sole_files.to_string()).replace("{s}", seat), true)
     } else {
-        kanban_notes(lang, p)
+        board_notes(lang, p)
     };
     ProposalRowData {
         id: p.id.0 as i32,
@@ -2376,16 +2362,16 @@ fn hold_note(lang: i32, p: &molt_core::ProposalView) -> String {
     heard_note(lang, member, &ago)
 }
 
-/// A kanban card's lines (§8 `proposals`) and whether they warn of a void.
-fn kanban_notes(lang: i32, p: &molt_core::ProposalView) -> (String, bool) {
+/// A board package's lines (§4.6) and whether they warn of a void.
+fn board_notes(lang: i32, p: &molt_core::ProposalView) -> (String, bool) {
     if p.surface != Surface::Quests {
         return (String::new(), false);
     }
     if let Some(reason) = &p.void {
         let l = Lexicon::of(lang);
-        return (format!("{}: {reason}", l.kb_void), true);
+        return (format!("{}: {reason}", l.bd_void), true);
     }
-    let bad = p.advisories.iter().any(|a| a.starts_with(molt_core::kanban_review::WOULD_VOID_PREFIX));
+    let bad = p.advisories.iter().any(|a| a.starts_with(molt_core::board_review::WOULD_VOID_PREFIX));
     (p.rendered.iter().chain(&p.advisories).map(String::as_str).collect::<Vec<_>>().join("\n"), bad)
 }
 

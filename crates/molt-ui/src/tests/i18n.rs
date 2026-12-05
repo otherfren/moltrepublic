@@ -353,15 +353,10 @@ fn nav_labels_speak_german() {
     assert_eq!(surface_name(0, Surface::Organization), "Organization");
     assert_eq!(view_label(1, "members", "Members"), "Mitglieder");
     assert_eq!(view_label(1, "pending", "Pending"), "Ausstehend");
-    // the six Kanban views (kanban_workflows.md §8): "create" and
-    // "archive" left, "my-quests" keeps its wire key under "Mine"
-    let keys: Vec<&str> = Surface::Quests.views().iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["board", "plan", "calendar", "dependencies", "proposals", "my-quests"]);
-    assert_eq!(view_label(1, "calendar", "Calendar"), "Kalender");
-    assert_eq!(view_label(1, "dependencies", "Dependencies"), "Abhängigkeiten");
-    assert_eq!(view_label(1, "plan", "Planning"), "Planung");
-    assert_eq!(view_label(0, "plan", "Planning"), "Planning");
-    assert_eq!(view_label(1, "my-quests", "Mine"), "Meine");
+    assert_eq!(surface_name(0, Surface::Quests), "Robo-Scrum");
+    assert_eq!(surface_name(1, Surface::Quests), "Robo-Scrum");
+    assert_eq!(view_label(1, "board", "Board"), "Board");
+    assert_eq!(view_label(1, "proposals", "Proposals"), "Vorschläge");
     // unmapped keys fall back to the shared English vocabulary
     assert_eq!(view_label(1, "status", "Status"), "Status");
     assert_eq!(view_label(0, "members", "Members"), "Members");

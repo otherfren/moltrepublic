@@ -4,13 +4,12 @@
 //! this prelude re-exports the crate the way the tests saw it when they
 //! lived in lib.rs.
 
+mod board;
 mod channels;
 mod chat_log;
 mod gui;
 mod i18n;
 mod images;
-mod kanban;
-mod kanban_views;
 mod labels;
 mod mirror;
 mod net_tor;

@@ -790,10 +790,10 @@ impl Wiki {
             ("charter.md", "petra", "v12", "3 d",
              "# Charter\n\nWhat we agreed to at the founding - the purpose, the rule, and the habits that keep four people one republic.\n\n## Purpose\n\nPool funds, share knowledge and act as one signer where a single person would be a single point of failure.\n\n## Consensus\n\n- Every gated change needs 3 of 4 signatures - no exceptions, not even for the founder.\n- Proposals live in chat until sealed; only sealed changes are canon.\n\n## Habits\n\n- Quarterly recovery drill (see [runbooks](runbooks/node-recovery.md)).\n- Decisions get a dated file under decisions/ - if it is not written down, it was not decided.\n\nSee also [treasury](decisions/2026-07-02-treasury.md) and [glossary](glossary.md)."),
             ("decisions/2026-06-14-relay.md", "walter", "v4", "1 m",
-             "# Decision: paid SMP relay\n\nFree relays kept dropping our queues under load. We now rent a dedicated relay and pin its certificate.\n\n## Options weighed\n\n- Stay on public relays - free, but no uptime promise.\n- Self-host - full control, but one member becomes ops.\n- Rent + cert-pin - chosen: predictable, and no single admin.\n\n```\nrelay = \"smp://u2Fq…@relay.example:5223\"  # pinned, see vault\n```\n\nRevisit when the second-relay quest lands (see [recovery](runbooks/node-recovery.md))."),
+             "# Decision: paid SMP relay\n\nFree relays kept dropping our queues under load. We now rent a dedicated relay and pin its certificate.\n\n## Options weighed\n\n- Stay on public relays - free, but no uptime promise.\n- Self-host - full control, but one member becomes ops.\n- Rent + cert-pin - chosen: predictable, and no single admin.\n\n```\nrelay = \"smp://u2Fq…@relay.example:5223\"  # pinned, see vault\n```\n\nRevisit when the second-relay story lands (see [recovery](runbooks/node-recovery.md))."),
             ("decisions/2026-07-02-treasury.md", "mara", "v3", "2 w",
-             "# Decision: treasury policy\n\nRules for spending from the shared wallet, sealed 3-of-4 on 2026-07-02 (see [charter](charter.md)).\n\n- Transfers above 5 XMR need a written purpose in the proposal text.\n- Recurring costs (relay, domain) are pre-approved up to 3 XMR per quarter.\n- Quest rewards are paid out only after the claim is marked done."),
-            ("quests/onboarding-guide.md", "petra", "v9", "5 d",
+             "# Decision: treasury policy\n\nRules for spending from the shared wallet, sealed 3-of-4 on 2026-07-02 (see [charter](charter.md)).\n\n- Transfers above 5 XMR need a written purpose in the proposal text.\n- Recurring costs (relay, domain) are pre-approved up to 3 XMR per quarter.\n- Bounties are paid out only after the claim is marked done."),
+            ("guides/onboarding-guide.md", "petra", "v9", "5 d",
              "# Onboarding guide\n\nThe path from invite link to first signed proposal, for the next member.\n\n- Read [charter.md](charter.md) first - it is short on purpose.\n- Work through the MLS & SMP reading list, messaging layer first.\n- Run the recovery drill once with a buddy before you hold real shares (see [glossary](glossary.md), [recovery](runbooks/node-recovery.md))."),
             ("runbooks/node-recovery.md", "walter", "v6", "1 w",
              "# Node recovery\n\nTotal-loss restore, tested at every quarterly drill. Budget an hour.\n\n- Restore from your seed phrase - it derives every key you had.\n- Re-adopt the queue credentials from the last clean-close backup.\n- Verify the chain before your first send; a red check means stop (see [charter](charter.md)).\n\n```\ndrill log 2026-06: petra 41 min · jonas 58 min (stuck at re-adopt)\n```"),
@@ -3040,7 +3040,6 @@ pub fn parse_blocks(raw: &str) -> Vec<Block> {
                 let dest = dest_url.to_string();
                 if dest.ends_with(".md")
                     || molt_core::wiki_refs::checksum_of(&dest).is_some()
-                    || molt_core::wiki_refs::quest_id_of(&dest).is_some()
                 {
                     link = dest;
                 }
@@ -3708,7 +3707,7 @@ mod tests {
                 "decisions",
                 "2026-06-14-relay.md",
                 "2026-07-02-treasury.md",
-                "quests",
+                "guides",
                 "onboarding-guide.md",
                 "runbooks",
                 "node-recovery.md",
@@ -4093,18 +4092,6 @@ mod tests {
         assert_eq!(file.len(), 1);
         assert_eq!(file[0].text, "Bericht Q3");
         assert_eq!(file[0].link, "upload:3f9a2c1b7e04");
-    }
-
-    #[test]
-    fn a_quest_link_stays_a_span_with_its_destination() {
-        let blocks = parse_blocks("Do [the drill](quest:0b6d42f7) first.");
-        let quest: Vec<(&str, &str)> = blocks[0]
-            .spans
-            .iter()
-            .filter(|s| !s.link.is_empty())
-            .map(|s| (s.text.as_str(), s.link.as_str()))
-            .collect();
-        assert_eq!(quest, [("the drill", "quest:0b6d42f7")]);
     }
 
     #[test]
@@ -5517,14 +5504,14 @@ diff --git a/gone.md b/gone.md\n--- a/gone.md\n+++ b/gone.md\n@@ -1,1 +1,1 @@\n-
         // row 0 is the "decisions" folder → into it
         w.drop_on_row(glossary, 0).expect("drop on folder");
         assert_eq!(w.doc(glossary).expect("doc").path, "decisions/glossary.md");
-        // a file row in quests → next to that file
-        let quests_row = w
+        // a file row in guides → next to that file
+        let guides_row = w
             .nav_rows()
             .iter()
             .position(|r| r.label == "onboarding-guide.md")
             .expect("row");
-        w.drop_on_row(glossary, quests_row).expect("drop on file");
-        assert_eq!(w.doc(glossary).expect("doc").path, "quests/glossary.md");
+        w.drop_on_row(glossary, guides_row).expect("drop on file");
+        assert_eq!(w.doc(glossary).expect("doc").path, "guides/glossary.md");
         // past the list end → root
         w.drop_on_row(glossary, 999).expect("drop past end");
         assert_eq!(w.doc(glossary).expect("doc").path, "glossary.md");
@@ -5846,7 +5833,7 @@ diff --git a/gone.md b/gone.md\n--- a/gone.md\n+++ b/gone.md\n@@ -1,1 +1,1 @@\n-
         let at = w.reveal().expect("a row index");
         let rows = w.nav_rows();
         assert_eq!(rows[at].id, recovery, "the index names the marked row");
-        assert!(at > 0, "runbooks/ sorts after decisions/ and quests/");
+        assert!(at > 0, "runbooks/ sorts after decisions/ and guides/");
         // nothing active: nothing to reveal
         assert!(Wiki::empty().reveal().is_none());
     }

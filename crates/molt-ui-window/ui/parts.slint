@@ -4,8 +4,8 @@
 // Strings globals and its own properties — no AppWindow state. The window
 // (app.slint) composes these into the actual screens.
 
-import { Theme, Strings, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock } from "components.slint";
+import { Theme, Strings, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
+import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
 // title is split into its hotkey letter (rendered underlined; the window
@@ -532,6 +532,135 @@ export component GroupRow inherits Rectangle {
     gta := TouchArea {
         clicked => {
             root.toggled();
+        }
+    }
+}
+
+// A board group's heading in the nav; only the finished group folds.
+export component BoardGroupHead inherits Rectangle {
+    in property <string> label;
+    in property <bool> foldable;
+    in property <bool> open;
+    callback toggled();
+    height: 24px * Theme.ui-scale;
+    accessible-role: text;
+    accessible-label: root.label;
+    HorizontalLayout {
+        padding-left: 26px;
+        padding-right: 10px;
+        spacing: 4px;
+        if root.foldable: Text {
+            text: root.open ? "▾" : "▸";
+            color: Theme.faint;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: Theme.faint;
+            font-size: Theme.fs-cap;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+    // only a foldable heading is a button
+    if root.foldable: TouchArea {
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => {
+            root.toggled();
+        }
+        clicked => {
+            root.toggled();
+        }
+    }
+}
+
+// One board in the nav (a ViewRow fork): state icon, title, an optional
+// "waits for" line and a thin progress bar in the state's colour.
+export component BoardRow inherits Rectangle {
+    in property <string> label;
+    in property <int> state;
+    in property <string> waits;
+    in property <int> done;
+    in property <int> total;
+    in property <string> number;
+    in property <bool> selected;
+    callback chosen();
+    border-radius: Theme.win95 ? 0px : 6px;
+    background: root.selected ? Theme.raised : (ta.has-hover ? Theme.panel-2 : transparent);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.chosen();
+    }
+    VerticalLayout {
+        padding-left: 26px;
+        padding-right: 10px;
+        padding-top: 4px;
+        padding-bottom: 6px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 20px * Theme.ui-scale;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                clip: true;
+                y: (parent.height - self.height) / 2;
+                Text {
+                    text: Board.icon(root.state);
+                    font-family: "Twemoji Mozilla";
+                    font-size: 13px;
+                    width: 100%;
+                    height: 100%;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.label;
+                color: root.selected ? Theme.text : Theme.dim;
+                font-size: 13px;
+                font-weight: root.selected ? 600 : 400;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Text {
+                text: root.number;
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        if root.waits != "": HorizontalLayout {
+            padding-left: 28px;
+            Text {
+                text: root.waits;
+                color: Theme.faint;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 28px;
+            ProgressBar {
+                height: 3px;
+                done: root.done;
+                total: root.total;
+                tone: Board.tone(root.state);
+            }
+        }
+    }
+    ta := TouchArea {
+        clicked => {
+            root.chosen();
         }
     }
 }

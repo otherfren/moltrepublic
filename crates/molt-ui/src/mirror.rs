@@ -1548,7 +1548,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
                         .iter()
                         .map(|(key, label)| ViewItem {
                             key: (*key).into(),
-                            name: mine_count(view_label(b.lang, key, label), key, b).into(),
+                            name: view_label(b.lang, key, label).into(),
                             icon: view_icon(key).into(),
                         })
                         .collect()
@@ -1893,15 +1893,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::surfaces::apply_vault(ui, b);
     crate::wallet::apply_wallet(ui, b.lang, &b.workspace, b.wallet.as_ref());
     crate::actions::wake::adopt(&b.workspace, b.lang);
-    crate::actions::kanban::apply(ui, b);
-}
-
-/// "Mine" carries the count of `read_actions` (§8).
-fn mine_count(label: String, key: &str, b: &SurfacesBundle) -> String {
-    match b.kanban.as_ref().map(|k| k.actions.len()) {
-        Some(n) if key == "my-quests" && n > 0 => format!("{label} ({n})"),
-        _ => label,
-    }
+    crate::actions::board::apply(ui, b);
 }
 
 /// The live-mirror task: the first full session + surfaces push, then a

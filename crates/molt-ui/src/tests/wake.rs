@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The wake's UI pieces: the coalesced notifications and the skill file.
 
-use molt_core::wake::WakeAction;
-
 use crate::i18n::Lexicon;
 use crate::notices::*;
-
-fn id(n: u32) -> String {
-    format!("{n:032x}")
-}
 
 /// §8: notifications follow `wake_on` and a burst is one toast.
 #[test]
@@ -19,21 +13,10 @@ fn notices_coalesce_and_follow_wake_on() {
     assert!(n.note("kanban", &all), "the first trigger arms");
     assert!(!n.note("vote_pending", &all), "the rest ride along");
     assert!(!n.note_poke("walter", &all));
-    assert_eq!(n.take(&l, "poked you").as_deref(), Some("walter poked you · Vote waiting · Kanban changed"));
+    assert_eq!(n.take(&l, "poked you").as_deref(), Some("walter poked you · Vote waiting · Board changed"));
     assert_eq!(n.take(&l, "x"), None);
     let only_votes = vec!["vote_pending".to_string()];
     assert!(!n.note("kanban", &only_votes), "switched off");
-    let at = |begins: &str| WakeAction::TaskStart {
-        task: id(4),
-        occurrence: None,
-        begins: begins.to_string(),
-        late: false,
-    };
-    let starts = [at("2026-10-12T09:00")];
-    assert!(n.note_starts(&starts, &all));
-    n.take(&l, "x");
-    assert!(!n.note_starts(&starts, &all), "a start toasts once");
-    assert!(n.note_starts(&[at("2026-10-12T15:00")], &all), "a moved start is a new appointment");
 }
 
 /// An engine event raises the notification its `wake_on` reason names.
