@@ -1917,8 +1917,14 @@ pub(crate) struct State {
     pub(crate) board_cache: Option<board::BoardCache>,
     /// The task marks (§4.5); in the dump, never in a checkpoint.
     pub(crate) board_marks: molt_core::board_marks::BoardMarks,
-    /// The highest `n` this seat marked with.
+    /// The highest `n` this seat marked with in `own_mark_inc`.
     pub(crate) own_mark_n: u64,
+    /// The incarnation this seat last marked in.
+    pub(crate) own_mark_inc: u64,
+    /// Per seat, its latest `Restored` height.
+    pub(crate) mark_floors: std::collections::BTreeMap<MemberId, u64>,
+    /// This node sent or received a mark once (one-way).
+    pub(crate) marks_live: bool,
     /// Bumped whenever the Memory projection changes in a way an APPEND
     /// cannot describe: a wholesale rebuild, a blob swap, a restore, a
     /// close. The cache extends itself only while this stands still.
@@ -2330,6 +2336,9 @@ impl State {
             board_cache: None,
             board_marks: molt_core::board_marks::BoardMarks::new(),
             own_mark_n: 0,
+            own_mark_inc: 0,
+            mark_floors: std::collections::BTreeMap::new(),
+            marks_live: false,
             applied_epoch: 0,
             wiki_pending: HashMap::new(),
             wiki_graph: None,

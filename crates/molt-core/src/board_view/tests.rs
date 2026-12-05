@@ -1,5 +1,5 @@
 use super::*;
-use crate::board_marks::{set_mark, BoardMarks, Mark};
+use crate::board_marks::{set_mark, BoardMarks, Mark, MarkEntry};
 use crate::board_fold::tests::{id, pkg, seats};
 use crate::board_fold::{board_fold, GENERAL_BOARD_ID};
 use serde_json::{json, Value};
@@ -194,7 +194,7 @@ fn show_takes_the_four_values() {
 fn marks(set: &[(u32, &str, Mark)]) -> BoardMarks {
     let mut m = BoardMarks::new();
     for (t, seat, mark) in set {
-        set_mark(&mut m, &id(*t), seat, *mark, 1);
+        set_mark(&mut m, &id(*t), seat, MarkEntry { mark: *mark, n: 1, inc: 0, rev: 1 });
     }
     m
 }
@@ -259,10 +259,19 @@ fn progress_follows_the_table_row_by_row() {
 }
 
 #[test]
-fn a_story_without_tasks_is_never_ready_to_close() {
+fn only_a_story_in_progress_with_tasks_is_ready_to_close() {
     let g = GENERAL_BOARD_ID;
-    let st = fold(vec![vec![story(1, g, vec![])]]);
-    assert!(!story_of(&marked(&st, &BoardMarks::new(), "a"), 1).ready_to_close);
+    let st = fold(vec![vec![story(1, g, vec![]), story(2, g, vec![task(21, false)])]]);
+    let m = marks(&[(21, "a", Mark::Done)]);
+    let v = marked(&st, &m, "a");
+    assert!(!story_of(&v, 1).ready_to_close, "no tasks");
+    assert_eq!(story_of(&v, 2).status, StoryStatus::Waiting, "the board is in planning");
+    assert!(!story_of(&v, 2).ready_to_close, "waiting");
+    let running = fold(vec![vec![
+        json!({"act": "board_set", "id": g, "fields": {"state": "execution"}}),
+        story(2, g, vec![task(21, false)]),
+    ]]);
+    assert!(story_of(&marked(&running, &m, "a"), 2).ready_to_close);
 }
 
 #[test]
@@ -290,7 +299,7 @@ fn mine_and_problem_keep_their_tasks_and_stories() {
     ]]);
     let m = {
         let mut m = marks(&[(11, "a", Mark::Working), (21, "b", Mark::Problem), (31, "b", Mark::Done)]);
-        set_mark(&mut m, &id(12), "a", Mark::None, 2);
+        set_mark(&mut m, &id(12), "a", MarkEntry { mark: Mark::None, n: 2, inc: 0, rev: 1 });
         m
     };
     let v = marked(&st, &m, "a");

@@ -3666,8 +3666,14 @@ pub enum WorkspaceEvent {
         task: String,
         /// The mark; `none` removes it.
         mark: board_marks::Mark,
-        /// The seat's counter: per `(task, seat)` the higher one wins.
+        /// The seat's counter within `inc`: per `(task, seat)` the higher
+        /// `(inc, n)` wins.
         n: u64,
+        /// The sender's board revision when it marked.
+        rev: u64,
+        /// The sender's incarnation: the height of its seat's latest
+        /// `Restored` block, 0 for none.
+        inc: u64,
     },
 }
 
@@ -4003,9 +4009,20 @@ pub struct EngineStateDump {
     /// The task marks (§4.5): local like chat, never in a checkpoint.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub board_marks: board_marks::BoardMarks,
-    /// The highest `n` this seat marked with: the next mark takes one more.
+    /// The highest `n` this seat marked with in [`Self::own_mark_inc`].
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub own_mark_n: u64,
+    /// The incarnation this seat last marked in.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub own_mark_inc: u64,
+    /// Per seat, its latest `Restored` height: a mark from below is an old
+    /// device's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mark_floors: BTreeMap<MemberId, u64>,
+    /// This node sent or received a mark once: a device without the
+    /// capability is no longer welcomed back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marks_live: bool,
 }
 
 /// One sealed restore a coordinator still finishes

@@ -77,7 +77,7 @@ pub struct StoryEntry {
     pub waits: WaitsView,
     /// Its tasks, by title, then id; none on a wait story.
     pub tasks: Vec<TaskEntry>,
-    /// Open, and every task finished by marks: a hint, it decides nothing.
+    /// In progress, and every task finished by marks: a hint, it decides nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ready_to_close: bool,
 }
@@ -293,7 +293,8 @@ fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story, marks: &Board
         })
         .collect();
     tasks.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
-    let ready_to_close = !s.is_terminal() && !tasks.is_empty() && tasks.iter().all(|t| finished_by_marks(marks, &t.id));
+    let ready_to_close =
+        status == StoryStatus::InProgress && !tasks.is_empty() && tasks.iter().all(|t| finished_by_marks(marks, &t.id));
     StoryEntry {
         id: id.to_string(),
         board: s.board.clone(),

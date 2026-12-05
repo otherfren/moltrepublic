@@ -5613,6 +5613,9 @@ pub(crate) mod tests {
         // owner decision 2026-12-04: a woken agent may skip a held seat
         assert!(skill_list("WRITE_TOOLS").contains(&"resync_seat"));
         assert!(WAKE_SKILL.contains("`inbound_held` row with `remedy` resync_seat"));
+        // a woken agent marks its tasks, it never proposes a package
+        assert!(skill_list("WRITE_TOOLS").contains(&"board_mark") && skill_list("DENY_TOOLS").contains(&"board_propose"));
+        assert!(WAKE_SKILL.contains("board_mark \"working\"") && WAKE_SKILL_DE.contains("board_mark \"working\""));
     }
 
     #[test]

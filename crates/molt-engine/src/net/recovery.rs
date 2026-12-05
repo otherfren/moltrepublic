@@ -213,7 +213,8 @@ impl State {
         // group and never follow the chain
         // nor the rank: it would compare blocks by identity alone
         let older = (self.block_v2_from().is_some() && !caps.iter().any(|c| c == molt_core::chain::BLOCK_V2_CAP))
-            || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP));
+            || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP))
+            || (self.marks_live && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP));
         if older {
             if !self.recovery.attempts.is_spent(&attempt) && proven() {
                 self.refuse_recover_request(&member, &sender_npub, crate::chain::older_device(&member), &attempt);
@@ -485,7 +486,7 @@ impl State {
     /// an unknown ticket stays a silent drop; the ticket is NOT spent (the
     /// same link with the right phrase still works).
     /// Item 7: a restore sealed for a device without Strict Order Mode,
-    /// `block-v2` or the rank where the chain runs it is not welcomed. Both
+    /// `block-v2`, the rank or task marks where they run is not welcomed. Both
     /// sides are told; the seat needs a new link once the device runs a
     /// newer build. `true` = withheld; else the device's gate capabilities
     /// become the seat's.
@@ -496,7 +497,10 @@ impl State {
         let lacks = |cap: &str| !caps.as_ref().is_some_and(|c| c.iter().any(|c| c == cap));
         let why = if self.lock_enabled() && lacks(CHAIN_LOCK_CAP) {
             crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string()
-        } else if (self.block_v2_from().is_some() && lacks(BLOCK_V2_CAP)) || (self.rank_enabled() && lacks(RANK_CAP)) {
+        } else if (self.block_v2_from().is_some() && lacks(BLOCK_V2_CAP))
+            || (self.rank_enabled() && lacks(RANK_CAP))
+            || (self.marks_live && lacks(molt_core::board_marks::TASK_MARKS_CAP))
+        {
             crate::chain::older_device(member)
         } else {
             if let Some(caps) = caps {
@@ -1706,7 +1710,6 @@ impl State {
         // announce IS the incarnation boundary: forget the old window.
         self.apply_old_incarnation_hold(&announcer);
         self.reset_peer_accept_window(&announcer);
-        self.forget_seat_marks(&announcer);
         // relay VERBATIM: each survivor decrypts (and thereby authenticates)
         // the announcer itself, exactly like the founding star relay. A
         // recovery re-announce is single-hop over the live mesh (nonce-less —

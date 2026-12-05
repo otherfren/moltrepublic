@@ -121,6 +121,8 @@ ABLAUF. Arbeite die Punkte der Reihe nach ab.
 3. Lies Ungelesenes: read_state mit {"surface": "chat", "view": "unread"}.
    Für jede `story` in read_actions (eine Story in Arbeit): board_view mit
    {"board": "<ihr Board>"}.
+   Markiere eine Aufgabe, die du übernimmst, mit board_mark "working", fertig
+   mit "done", festgefahren mit "problem".
 4. Für jeden offenen Vorschlag, der nicht von "<SITZ>" stammt:
    a. Lies ihn ganz mit read_proposal.
    b. Lies die Regeln der Republik im Wiki (wiki_get, zum Beispiel "ontology.md").
@@ -234,9 +236,9 @@ READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposal
             board_view wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
-             support_dump resync_seat)
+             support_dump resync_seat board_mark)
 [[ "$VOTING" == "ja" ]] && WRITE_TOOLS+=(approve decline)
-DENY_TOOLS=(propose withdraw wiki_edit board_propose board_mark propose_checkpoint poke
+DENY_TOOLS=(propose withdraw wiki_edit board_propose propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read release_effects
             wallet_init wallet_consent wallet_retry wallet_acknowledge_loss
             patch_settings save_settings set_node_posture reveal_seed export_workspace

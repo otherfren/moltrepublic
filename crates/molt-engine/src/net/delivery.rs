@@ -568,7 +568,6 @@ impl State {
     pub(crate) fn reset_after_rekey(&mut self, member: &str) {
         self.apply_old_incarnation_hold(member);
         self.forget_incarnation(member, molt_core::RestoreProof::Merge);
-        self.forget_seat_marks(member);
     }
 
     /// The end of `member`'s old incarnation: what it left held behind a

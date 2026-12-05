@@ -1526,6 +1526,7 @@ impl State {
                 // proposal id, so match by content — the Checkpoint arm's
                 // pattern (the committer also cleans by id upstream).
                 self.settle_membership_records(&block.change);
+                self.marks_seat_restored(member, block.height);
                 self.recovery.mesh_extension_at.remove(member);
                 self.note_restored_block(member, nostr_pk.clone());
                 // guard (i): an owed Welcome for another device is moot now

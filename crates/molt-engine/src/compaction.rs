@@ -265,7 +265,7 @@ impl State {
     pub(crate) fn compact_now(&mut self, now: u64, wait: bool) {
         let cutoff = self.compaction_cutoff(now);
         let cards = self.retire_decided_cards(cutoff, now);
-        let marks = self.prune_marks(true);
+        let marks = self.prune_marks();
         let (dump, dropped) = match self.compact_chat_at(cutoff, now) {
             Some(trimmed) => trimmed,
             // F4b: once pruned, every beat runs the round, or a quiet
