@@ -221,27 +221,30 @@ to help close a wait story early; the chain never checks.
 
 - `Command::MarkTask { task, mark }`, mark `none | working | done |
   problem`; a tool on both surfaces (`board_mark`).
-- Event `TaskMarked { task, mark, n, rev, inc }`. `by` is the
-  MLS-authenticated sender, as for reactions. `inc` is the sender's
-  incarnation (the height of its seat's latest `Restored` block, 0
-  without one) and `n` a counter per incarnation; the higher
-  `(inc, n)` wins per `(task, seat)`. The envelope order is not
-  enough: the receiver re-records under its own seq, and in-order
-  delivery gives up after 900 s. `rev` is the sender's board revision
-  when it marked.
+- Event `TaskMarked { task, mark, n }`. `by` is the MLS-authenticated
+  sender, as for reactions. `n` is the sender's clock in milliseconds,
+  made monotone per device (`max(now, last + 1)`); the higher `n` wins
+  per `(task, seat)`. The envelope order is not enough: the receiver
+  re-records under its own seq, and in-order delivery gives up after
+  900 s. A stamp more than a day ahead of the receiver's clock is
+  refused.
 - State: `board_marks` in `EngineStateDump`, `#[serde(default)]`.
-- A mark is dropped at the fold step that closes its story or removes
-  its task, story or board, and at the `Restored` block of its seat
-  when its `inc` is older. A mark whose task is unknown is dropped
-  only when this node's `rev` has reached the mark's `rev` (the task
-  was removed); before that it waits for its block. No drop happens
-  at a moment that differs per node. It is not in the checkpoint and
-  not in the recovery bootstrap: a recovered seat does not learn the
-  marks the others hold (C§2.2).
-- Once a node has sent or received a mark, it does not welcome a
-  restore onto a device without the capability, like the lock and
-  block-v2. A build below the capability cannot open a log that
-  holds a mark.
+- Marks are indicators and may differ between nodes for a while
+  (C§2.2); a repeated mark is sent again, which repairs a node that
+  lost one. A design with incarnations, per-seat floors and a board
+  revision in the event was built and dropped on 2026-12-05: it
+  bought determinism nobody asked for and four ways to diverge for
+  good.
+- A mark is dropped at the live fold step that closes its story or
+  removes its task, story or board; a refold drops against its final
+  state only. A mark whose task is unknown waits for its block and
+  goes after 14 days. Marks are not in the checkpoint and not in the
+  recovery bootstrap: a recovered seat does not learn the marks the
+  others hold, and its old device's marks stay until it marks anew.
+- Once a node has sent or received a mark, or every seat has
+  announced the capability, it does not welcome a restore onto a
+  device without it, like the lock and block-v2. A build below the
+  capability cannot open a log that holds a mark.
 - Emitted only when every roster seat announced the capability (D1);
   until then the command answers with one short fault.
 - Progress (C§7) is computed on read from the fold state and the marks.
