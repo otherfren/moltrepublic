@@ -117,14 +117,14 @@ fn nav_progress_counts_tasks_or_the_stories_of_a_board_without_tasks() {
 fn the_head_carries_both_numbers_or_the_stories_only() {
     let l = Lexicon::en();
     let v = three_boards();
-    let h = head(&v, &id(10), &l);
+    let h = head(&v, &id(10), &l).expect("run");
     assert_eq!((h.title.as_str(), h.state, h.done, h.total), ("run", 1, 0, 2));
     assert_eq!(h.numbers, "tasks 0/2 · stories 0/1");
-    let h = head(&v, &id(20), &l);
+    let h = head(&v, &id(20), &l).expect("old");
     assert_eq!((h.state, h.done, h.total, h.numbers.as_str()), (2, 1, 1, "stories 1/1"));
-    let h = head(&v, &id(30), &l);
+    let h = head(&v, &id(30), &l).expect("next");
     assert_eq!(h.waits, "waits for: run");
-    let h = head(&v, GENERAL_BOARD_ID, &Lexicon::de());
+    let h = head(&v, GENERAL_BOARD_ID, &Lexicon::de()).expect("general");
     assert_eq!((h.title.as_str(), h.empty), ("Allgemein", true));
 }
 
@@ -165,7 +165,7 @@ fn the_table_groups_stories_by_status_and_folds_the_finished_group() {
     let kinds: Vec<i32> = rows.iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [0, 1, 1, 0, 1, 0]);
     let mut open = ui.open.clone();
-    open.insert("g:2".to_string());
+    open.insert(format!("g:{}:2", id(10)));
     let rows = table_rows(&grouped(), &id(10), &open, &l);
     let tail: Vec<(String, i32)> = rows[5..].iter().map(|r| (r.label.to_string(), r.status)).collect();
     assert_eq!(
@@ -200,7 +200,7 @@ fn a_story_unfolds_to_its_tasks_and_stays_open_across_a_refresh() {
     assert_eq!(table_labels(&rows), ["In progress (1)", "alpha", "t-a", "t-b", "t-c"]);
     ui.toggle(&id(1));
     assert_eq!(table_rows(&ui.view, &id(10), &ui.open, &l).len(), 2);
-    ui.toggle("g:0");
+    ui.toggle(&format!("g:{}:0", id(10)));
     assert_eq!(table_labels(&table_rows(&ui.view, &id(10), &ui.open, &l)), ["In progress (1)"]);
 }
 
@@ -215,6 +215,40 @@ fn a_workspace_switch_resets_the_folds_and_the_selection() {
     ui.adopt("w2", grouped());
     assert!(!ui.open.contains(&id(1)));
     assert_eq!(ui.selected, "");
+}
+
+/// The table groups fold per board.
+#[test]
+fn a_group_fold_belongs_to_its_board() {
+    let l = Lexicon::en();
+    let v = fold(vec![vec![
+        board(10, "a", "execution"),
+        board(20, "b", "execution"),
+        story(1, &id(10), "s-a", vec![]),
+        story(2, &id(20), "s-b", vec![]),
+    ]]);
+    let mut ui = BoardUi::default();
+    ui.adopt("w", v);
+    ui.toggle(&format!("g:{}:0", id(10)));
+    assert_eq!(table_labels(&table_rows(&ui.view, &id(10), &ui.open, &l)), ["In progress (1)"]);
+    assert_eq!(table_labels(&table_rows(&ui.view, &id(20), &ui.open, &l)), ["In progress (1)", "s-b"]);
+}
+
+/// Only what folds enters the fold set: a task or a task-less story
+/// never does.
+#[test]
+fn only_a_foldable_key_toggles() {
+    let mut ui = BoardUi::default();
+    ui.adopt("w", grouped());
+    let before = ui.open.clone();
+    for key in [id(2), id(7), "junk".to_string()] {
+        ui.toggle(&key);
+        assert_eq!(ui.open, before, "{key}");
+    }
+    for key in [id(1), format!("g:{}:1", id(10)), crate::board::FINISHED_KEY.to_string()] {
+        ui.toggle(&key);
+        assert!(ui.open.contains(&key), "{key}");
+    }
 }
 
 #[test]
@@ -251,7 +285,7 @@ fn a_wait_story_shows_its_time() {
     let rows = table_rows(&grouped(), &id(10), &BoardUi::default().open, &l);
     let pause = rows.iter().find(|r| r.label == "pause").expect("pause");
     assert!(pause.wait);
-    assert_eq!(pause.note, "not before 2026-12-01T09:30 UTC");
+    assert_eq!(pause.note, "not before 2026-12-01 09:30 UTC");
 }
 
 #[test]
@@ -263,21 +297,48 @@ fn the_rows_of_one_board_only() {
     assert!(table_rows(&v, GENERAL_BOARD_ID, &BoardUi::default().open, &l).is_empty());
 }
 
+/// An absent board is the empty default; one that does not deserialize
+/// shows no board at all rather than pass for a real empty one.
 #[test]
-fn a_board_that_does_not_deserialize_is_the_empty_default() {
-    let empty = board_view_of(&BoardsState::default());
-    assert_eq!(parse_view(None), empty);
-    assert_eq!(parse_view(Some(&json!({"columns": []}))), empty, "the old engine's board");
+fn a_board_that_does_not_deserialize_shows_no_board() {
+    let l = Lexicon::en();
+    assert_eq!(parse_view(None), board_view_of(&BoardsState::default()));
+    let bad = parse_view(Some(&json!({"columns": []})));
+    assert!(bad.boards.is_empty() && bad.stories.is_empty());
+    assert!(nav_rows(&bad, &l, true).is_empty());
+    assert_eq!(resolve_selected(&bad, ""), "");
+    assert!(head(&bad, "", &l).is_none());
     let v = three_boards();
     let wire = serde_json::to_value(&v).expect("serialize");
     assert_eq!(parse_view(Some(&wire)), v);
 }
 
+/// A waits reference outside the view falls back to the short id.
+#[test]
+fn a_missing_waits_reference_reads_as_its_short_id() {
+    let l = Lexicon::en();
+    let mut v = grouped();
+    let later = v.stories.iter_mut().find(|s| s.title == "later").expect("later");
+    later.waits.stories = vec![id(77)];
+    later.waits.boards = vec![id(88)];
+    let rows = table_rows(&v, &id(10), &BoardUi::default().open, &l);
+    let note = rows.iter().find(|r| r.label == "later").expect("later").note.to_string();
+    let short = molt_core::board_fold::short_id;
+    assert_eq!(note, format!("waits for: {}, {}", short(&id(77)), short(&id(88))));
+    let mut v = three_boards();
+    let next = v.boards.iter_mut().find(|b| b.title == "next").expect("next");
+    next.waits_for_open = vec![id(99)];
+    let row = nav_rows(&v, &l, false).into_iter().find(|r| r.label == "next").expect("next");
+    assert_eq!(row.waits.as_str(), format!("waits for: {}", short(&id(99))));
+}
+
+/// Every board and notice string, in both languages.
 #[test]
 fn ui_strings_carry_no_em_dash() {
-    for l in [Lexicon::en(), Lexicon::de()] {
-        for s in [l.bd_waits_for, l.bd_not_before, l.bd_empty, l.bd_general, l.bd_board_planning] {
-            assert!(!s.contains('\u{2014}'), "{s}");
-        }
+    let lex = include_str!("../i18n.rs");
+    let lines: Vec<&str> = lex.lines().filter(|l| l.starts_with("    bd_") || l.starts_with("    nt_")).collect();
+    assert!(lines.len() >= 16, "{} lines", lines.len());
+    for line in lines {
+        assert!(!line.contains('\u{2014}') && !line.contains("&mdash;"), "{line}");
     }
 }

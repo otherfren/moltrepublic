@@ -2140,6 +2140,8 @@ export global Strings {
 
 export global Board {
     in-out property <[BoardNavRow]> nav;
+    // a board is selected and exists (an unreadable snapshot shows none)
+    in-out property <bool> present;
     in-out property <string> selected;
     in-out property <string> title;
     in-out property <int> state;

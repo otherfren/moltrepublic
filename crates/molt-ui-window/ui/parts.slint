@@ -543,13 +543,8 @@ export component BoardGroupHead inherits Rectangle {
     in property <bool> open;
     callback toggled();
     height: 24px * Theme.ui-scale;
-    accessible-role: button;
+    accessible-role: text;
     accessible-label: root.label;
-    accessible-expandable: root.foldable;
-    accessible-expanded: root.open;
-    accessible-action-default => {
-        root.toggled();
-    }
     HorizontalLayout {
         padding-left: 26px;
         padding-right: 10px;
@@ -570,7 +565,15 @@ export component BoardGroupHead inherits Rectangle {
             overflow: elide;
         }
     }
+    // only a foldable heading is a button
     if root.foldable: TouchArea {
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => {
+            root.toggled();
+        }
         clicked => {
             root.toggled();
         }

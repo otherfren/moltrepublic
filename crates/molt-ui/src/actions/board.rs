@@ -46,6 +46,8 @@ pub(crate) fn render(ui: &AppWindow) {
         let nav = nav_rows(&st.view, &l, st.open.contains(FINISHED_KEY));
         sync_rows(&g.get_nav(), nav, |m| g.set_nav(m));
         let h = head(&st.view, &st.selected, &l);
+        g.set_present(h.is_some());
+        let h = h.unwrap_or_default();
         g.set_selected(st.selected.as_str().into());
         g.set_title(h.title.into());
         g.set_state(h.state);

@@ -134,3 +134,112 @@ fn the_table_windows_its_rows() {
     let live = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "BoardLine").count();
     assert!(live > 5 && live < 60, "{live} rows built");
 }
+
+/// The nav patches in place too.
+#[test]
+fn the_nav_patches_in_place() {
+    let (ui, _shown) = board_window(&view());
+    let g = ui.global::<Board>();
+    let before = g.get_nav();
+    g.invoke_toggle(crate::board::FINISHED_KEY.into());
+    let after = g.get_nav();
+    assert!(before == after, "the same model");
+    assert!(after.iter().any(|r| r.label == "old"), "unfolded");
+}
+
+/// A push without the selected board selects the first; a board that
+/// changes its state group stays selected.
+#[test]
+fn render_reselects_when_the_board_vanishes_and_keeps_it_across_groups() {
+    let (ui, _shown) = board_window(&view());
+    let g = ui.global::<Board>();
+    g.invoke_select(id(30).into());
+    let moved = fold(vec![
+        vec![
+            board(10, "run", "execution"),
+            json!({"act": "board_add", "id": id(30), "title": "next", "state": "planning"}),
+        ],
+        vec![json!({"act": "board_set", "id": id(30), "fields": {"state": "execution"}})],
+    ]);
+    crate::actions::board::show(&ui, "w", 0, Some(moved));
+    assert_eq!(g.get_selected().as_str(), id(30));
+    assert_eq!(g.get_state(), 1, "its new group");
+    let gone = fold(vec![vec![board(10, "run", "execution")]]);
+    crate::actions::board::show(&ui, "w", 0, Some(gone));
+    assert_eq!(g.get_selected().as_str(), molt_core::board_fold::GENERAL_BOARD_ID);
+    assert_eq!(g.get_title().as_str(), "General");
+}
+
+/// A snapshot board that does not deserialize shows no board at all.
+#[test]
+fn an_unreadable_board_shows_nothing() {
+    let (ui, _shown) = board_window(&view());
+    let bad = crate::board::parse_view(Some(&json!({"columns": []})));
+    crate::actions::board::show(&ui, "w", 0, Some(bad));
+    let g = ui.global::<Board>();
+    assert_eq!(g.get_nav().row_count(), 0);
+    assert!(!g.get_present());
+    assert_eq!(g.get_rows().row_count(), 0);
+}
+
+/// A non-foldable heading does nothing when activated.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_plain_group_heading_has_no_action() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    of(&ui, "BoardGroupHead", "Planning")[0].invoke_accessible_default_action();
+    assert!(of(&ui, "BoardRow", "old").is_empty(), "finished stays folded");
+    assert!(!ui.global::<Board>().get_nav().iter().any(|r| r.open));
+}
+
+/// Activating a task row folds nothing.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_task_row_has_no_action() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    click(&ui, &of(&ui, "BoardLine", "s1")[0]);
+    of(&ui, "BoardLine", "t2")[0].invoke_accessible_default_action();
+    assert_eq!(ui.global::<Board>().get_rows().row_count(), 4, "still unfolded, nothing else");
+    crate::actions::board::with(|st| assert!(!st.open.contains(&id(2))));
+}
+
+/// A wheel scroll of `dy` over `e`.
+#[cfg(feature = "live-preview")]
+fn wheel(ui: &AppWindow, e: &i_slint_backend_testing::ElementHandle, dy: f32) {
+    let p = e.absolute_position();
+    let at = slint::LogicalPosition::new(p.x + 20.0, p.y + 5.0);
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: dy });
+}
+
+/// Another board starts at the top; a shrunk table never leaves the
+/// band below its last row.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_scroll_resets_per_board_and_clamps_when_rows_shrink() {
+    let many = |b: u32, base: u32| (1..=80).map(move |n| story(base + n, &id(b), &format!("s{b}-{n:02}"), vec![]));
+    let v = fold(vec![
+        vec![board(10, "a", "execution"), board(20, "b", "execution")],
+        many(10, 100).chain(many(20, 300)).collect(),
+    ]);
+    let (ui, _shown) = board_window(&v);
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "a")[0]);
+    let first = of(&ui, "BoardLine", "s10-01");
+    assert_eq!(first.len(), 1, "at the top");
+    wheel(&ui, &first[0], -20000.0);
+    assert!(of(&ui, "BoardLine", "s10-01").is_empty(), "scrolled down");
+    click(&ui, &of(&ui, "BoardRow", "b")[0]);
+    assert_eq!(of(&ui, "BoardLine", "s20-01").len(), 1, "the other board starts at the top");
+    let live = of(&ui, "BoardLine", "s20-02");
+    wheel(&ui, &live[0], -20000.0);
+    assert!(of(&ui, "BoardLine", "s20-01").is_empty(), "scrolled down");
+    ui.global::<Board>().invoke_toggle(format!("g:{}:0", id(20)).into());
+    assert_eq!(ui.global::<Board>().get_rows().row_count(), 1);
+    // the Flickable clamps its viewport on the next frame
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16));
+    assert_eq!(of(&ui, "BoardLine", "In progress (80)").len(), 1, "the band clamps onto the rows left");
+}

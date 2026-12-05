@@ -2416,7 +2416,9 @@ component BoardLine inherits Rectangle {
     accessible-expandable: root.clickable;
     accessible-expanded: r.open;
     accessible-action-default => {
-        Board.toggle(r.key);
+        if (root.clickable) {
+            Board.toggle(r.key);
+        }
     }
     HorizontalLayout {
         padding-left: r.kind == 0 ? 4px : (r.kind == 1 ? 16px : 52px);
@@ -2477,7 +2479,12 @@ component BoardLine inherits Rectangle {
 
 export component BoardPane inherits VerticalLayout {
     spacing: Theme.pane-gap;
-    VerticalLayout {
+    // another board starts at the top
+    property <string> shown: Board.selected;
+    changed shown => {
+        table.scroll-to-row = 0;
+    }
+    if Board.present: VerticalLayout {
         spacing: 6px;
         HorizontalLayout {
             spacing: 10px;
@@ -2527,16 +2534,15 @@ export component BoardPane inherits VerticalLayout {
             }
         }
     }
-    if Board.empty: Text {
+    if Board.present && Board.empty: Text {
         text: Strings.bd-empty;
         color: Theme.faint;
         font-size: Theme.fs-body;
     }
-    if Board.empty: Rectangle {
+    // unconditional: the scroll reset above needs `table`
+    Rectangle {
         vertical-stretch: 1;
-    }
-    if !Board.empty: Rectangle {
-        vertical-stretch: 1;
+        visible: Board.rows.length > 0;
         background: Theme.panel;
         border-radius: Theme.win95 ? 0px : 8px;
         border-width: Theme.border-w;

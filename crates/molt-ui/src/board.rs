@@ -39,11 +39,25 @@ impl BoardUi {
         self.view = view;
     }
 
-    /// Fold or unfold `key` (a story id, a table group `g:N`, [`FINISHED_KEY`]).
+    /// Fold or unfold `key`: [`FINISHED_KEY`], a table group
+    /// `g:<board>:<n>`, or a story with tasks; any other key is ignored.
     pub(crate) fn toggle(&mut self, key: &str) {
+        if !self.foldable(key) {
+            return;
+        }
         if !self.open.remove(key) {
             self.open.insert(key.to_string());
         }
+    }
+
+    fn foldable(&self, key: &str) -> bool {
+        if key == FINISHED_KEY {
+            return true;
+        }
+        if let Some((board, n)) = key.strip_prefix("g:").and_then(|k| k.rsplit_once(':')) {
+            return matches!(n, "0" | "1" | "2") && self.view.boards.iter().any(|b| b.id == board);
+        }
+        self.view.stories.iter().any(|s| s.id == key && !s.tasks.is_empty())
     }
 }
 
@@ -59,11 +73,16 @@ pub(crate) struct Head {
     pub(crate) empty: bool,
 }
 
-/// The snapshot's board; anything that does not deserialize (no board,
-/// an older engine) is the empty default.
+/// The snapshot's board: absent is the empty default, one that does not
+/// deserialize is no board at all.
 pub(crate) fn parse_view(v: Option<&serde_json::Value>) -> BoardView {
-    v.and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_else(|| board_view_of(&BoardsState::default()))
+    let Some(v) = v else {
+        return board_view_of(&BoardsState::default());
+    };
+    serde_json::from_value(v.clone()).unwrap_or_else(|e| {
+        tracing::warn!(surface = "quests", error = %e, "board snapshot unreadable");
+        BoardView { rev: 0, boards: Vec::new(), stories: Vec::new() }
+    })
 }
 
 /// `current` while it still exists, else the first board.
@@ -149,11 +168,9 @@ pub(crate) fn nav_rows(v: &BoardView, l: &Lexicon, finished_open: bool) -> Vec<B
     out
 }
 
-/// The selected board's head.
-pub(crate) fn head(v: &BoardView, board: &str, l: &Lexicon) -> Head {
-    let Some(b) = v.boards.iter().find(|b| b.id == board) else {
-        return Head { empty: true, ..Head::default() };
-    };
+/// The selected board's head; `None` when there is no such board.
+pub(crate) fn head(v: &BoardView, board: &str, l: &Lexicon) -> Option<Head> {
+    let b = v.boards.iter().find(|b| b.id == board)?;
     let p = &b.progress;
     let (done, total) = bar(p);
     let stories = format!("{} {}/{}", l.bd_stories, p.stories_done, p.stories);
@@ -163,7 +180,7 @@ pub(crate) fn head(v: &BoardView, board: &str, l: &Lexicon) -> Head {
         stories
     };
     let waits: Vec<String> = b.waits_for_open.iter().map(|w| board_title_of(v, w, l)).collect();
-    Head {
+    Some(Head {
         title: board_title(b, l),
         state: phase_index(b.state),
         waits: waits_for(l, &waits),
@@ -171,7 +188,7 @@ pub(crate) fn head(v: &BoardView, board: &str, l: &Lexicon) -> Head {
         total,
         numbers,
         empty: !v.stories.iter().any(|s| s.board == board),
-    }
+    })
 }
 
 fn status_index(s: StoryStatus) -> i32 {
@@ -202,7 +219,7 @@ fn story_note(v: &BoardView, s: &StoryEntry, l: &Lexicon) -> String {
     let waits = waits_for(l, &parts);
     match &s.kind {
         StoryKindView::Wait { at } => {
-            let at = l.bd_not_before.replace("{at}", at);
+            let at = l.bd_not_before.replace("{at}", &at.replacen('T', " ", 1));
             if waits.is_empty() {
                 at
             } else {
@@ -214,8 +231,8 @@ fn story_note(v: &BoardView, s: &StoryEntry, l: &Lexicon) -> String {
 }
 
 /// The table of `board`: per group a heading, its stories, and the tasks
-/// of every story in `open`. The groups `g:0` and `g:1` start open (the
-/// key in `open` flips that), `g:2` starts folded.
+/// of every story in `open`. The groups `g:<board>:0` and `:1` start open
+/// (the key in `open` flips that), `:2` starts folded.
 pub(crate) fn table_rows(v: &BoardView, board: &str, open: &BTreeSet<String>, l: &Lexicon) -> Vec<BoardTableRow> {
     let mut out = Vec::new();
     for (group, name) in [(0, l.bd_in_progress), (1, l.bd_waiting), (2, l.bd_finished)] {
@@ -224,7 +241,7 @@ pub(crate) fn table_rows(v: &BoardView, board: &str, open: &BTreeSet<String>, l:
         if stories.is_empty() {
             continue;
         }
-        let key = format!("g:{group}");
+        let key = format!("g:{board}:{group}");
         let unfolded = open.contains(&key) == (group == 2);
         out.push(BoardTableRow {
             kind: 0,
