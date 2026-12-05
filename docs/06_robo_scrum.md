@@ -188,8 +188,20 @@ to help close a wait story early; the chain never checks.
 - **Sign:** a Quests arm in `sign_blocker` refuses the same. This
   covers approve, the proposer's co-signature and the re-sign after a
   rebase.
+- **Which time:** the later of the `at` the package met and the `at`
+  its close meets. A package cannot pull `at` in and close in one
+  vote; a wait story the package itself creates is judged on its own
+  `at`.
 - **Ingest:** no check. A proposal from a seat with a faster clock stays
-  pending and is signed when this node's clock arrives.
+  pending; a member approves it once this node's clock has arrived.
+- **A standing approval** (given when it was due, then `at` moved
+  later by a vote) is re-signed without a new approve once the clock
+  arrives: the decision was given.
+- **Strict order mode:** an acceptor withholds and a leader skips an
+  early close on the ordinary path. The forced-value path
+  (`lock_forced_invalid`) consults no local check and so not this one:
+  a value two seats vouch for is signed regardless of the local clock.
+  OPEN (2026-12-05): keep that exception or add the gate there.
 - **Verify:** unchanged. A block that closes a wait story early is
   valid if m seats signed it - the security of any vote.
 - Nothing proposes or signs by itself (C§1).
@@ -406,6 +418,10 @@ and, for the marks, S5.
   ids; the engine mints random ones, so reuse takes a hand-built
   package and m signatures. S5 and S6 key marks and the story chat by
   id and must drop them at removal, not at a later lookup.
+- **Below block-v2 a signature can outlive a tip swap.** A seat that
+  signed a close at height h keeps that signature if the chain settles
+  on another tip at h-1 that moved `at` later; from block-v2 on the
+  re-sign is gated.
 - **Vote load is untested** (C, risks). Recurring work costs two votes
   per round. Nothing in this plan measures it; the first real republic
   will.
