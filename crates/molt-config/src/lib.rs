@@ -153,9 +153,10 @@ pub struct NodeConfig {
     /// The triggers that wake; absent = every reason.
     #[serde(default = "molt_core::default_wake_on")]
     pub wake_on: Vec<String>,
-    /// Read by no wake since the Kanban went; kept until its removal (0..=120).
-    #[serde(default = "molt_core::default_task_wake_lead_min")]
-    pub task_wake_lead_min: u16,
+    /// Retired with the Kanban: an older file still carries it, so it is
+    /// accepted and ignored (and dropped on the next save).
+    #[serde(default, rename = "task_wake_lead_min")]
+    _task_wake_lead_min: Option<serde::de::IgnoredAny>,
     /// Seconds a wake may run before its script is killed (1..=86400).
     #[serde(default = "molt_core::default_wake_timeout_secs")]
     pub wake_timeout_secs: u64,
@@ -179,7 +180,7 @@ impl Default for NodeConfig {
             poke_wake_command: String::new(),
             wake_min_interval_secs: molt_core::default_wake_min_interval_secs(),
             wake_on: molt_core::default_wake_on(),
-            task_wake_lead_min: molt_core::default_task_wake_lead_min(),
+            _task_wake_lead_min: None,
             wake_timeout_secs: molt_core::default_wake_timeout_secs(),
             wake_chat_lines: true,
             log_file: true,
@@ -206,14 +207,6 @@ fn wake_timeout_or_default(v: u64) -> u64 {
     }
 }
 
-/// `task_wake_lead_min` in range, else the default.
-fn wake_lead_or_default(v: u16) -> u16 {
-    if v <= molt_core::TASK_WAKE_LEAD_MAX {
-        v
-    } else {
-        molt_core::default_task_wake_lead_min()
-    }
-}
 
 /// The known reasons of `wake_on`, deduplicated, in [`molt_core::wake::WAKE_REASONS`] order;
 /// a Kanban-era name counts as its successor.
@@ -795,8 +788,6 @@ pub struct Settings {
     pub wake_min_interval_secs: u64,
     /// The triggers that wake.
     pub wake_on: Vec<String>,
-    /// Read by no wake since the Kanban went; kept until its removal.
-    pub task_wake_lead_min: u16,
     /// Seconds a wake may run before its script is killed.
     pub wake_timeout_secs: u64,
     /// Show the poke and test wake lines in the group chat.
@@ -885,7 +876,6 @@ impl Default for Settings {
             poke_wake_command: String::new(),
             wake_min_interval_secs: molt_core::default_wake_min_interval_secs(),
             wake_on: molt_core::default_wake_on(),
-            task_wake_lead_min: molt_core::default_task_wake_lead_min(),
             wake_timeout_secs: molt_core::default_wake_timeout_secs(),
             wake_chat_lines: true,
             log_file: true,
@@ -962,7 +952,6 @@ impl From<&Config> for Settings {
             poke_wake_command: c.node.poke_wake_command.clone(),
             wake_min_interval_secs: wake_interval_or_default(c.node.wake_min_interval_secs),
             wake_on: known_wake_reasons(c.node.wake_on.iter().map(String::as_str)),
-            task_wake_lead_min: wake_lead_or_default(c.node.task_wake_lead_min),
             wake_timeout_secs: wake_timeout_or_default(c.node.wake_timeout_secs),
             wake_chat_lines: c.node.wake_chat_lines,
             log_file: c.node.log_file,
@@ -1036,8 +1025,6 @@ poke_wake_command = {poke_wake_command}
 {wake_interval_line}
 # Triggers that wake: "poked", "vote_pending", "board", "wait_due".
 {wake_on_line}
-# Unused since the Kanban went (no wake reads it), 0..120.
-{wake_lead_line}
 # Seconds a wake may run before its script is killed, 1..86400.
 {wake_timeout_line}
 # Show the poke and test wake lines in the group chat.
@@ -1165,11 +1152,6 @@ renderer = {renderer}
             &toml_str_array(&settings.wake_on),
             &toml_str_array(&molt_core::default_wake_on()),
         ),
-        wake_lead_line = off_default_line(
-            "task_wake_lead_min",
-            &settings.task_wake_lead_min.to_string(),
-            &molt_core::default_task_wake_lead_min().to_string(),
-        ),
         wake_timeout_line = off_default_line(
             "wake_timeout_secs",
             &settings.wake_timeout_secs.to_string(),
@@ -1293,9 +1275,6 @@ pub fn salvage(text: &str) -> Settings {
         }
         if let Some(v) = node.get("wake_on").and_then(toml::Value::as_array) {
             s.wake_on = known_wake_reasons(v.iter().filter_map(toml::Value::as_str));
-        }
-        if let Some(v) = int_at::<u16>(node, "task_wake_lead_min") {
-            s.task_wake_lead_min = wake_lead_or_default(v);
         }
         if let Some(v) = int_at::<u64>(node, "wake_timeout_secs") {
             s.wake_timeout_secs = wake_timeout_or_default(v);
@@ -1622,7 +1601,7 @@ pub fn apply(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
             set_item(node, "wake_on", toml_edit::value(arr));
         }
     }
-    set_u64_off_default(node, "task_wake_lead_min", u64::from(settings.task_wake_lead_min), u64::from(molt_core::default_task_wake_lead_min()));
+    node.remove("task_wake_lead_min");
     set_u64_off_default(node, "wake_timeout_secs", settings.wake_timeout_secs, molt_core::default_wake_timeout_secs());
     if settings.wake_chat_lines {
         node.remove("wake_chat_lines");
@@ -2177,10 +2156,9 @@ mod tests {
         assert_eq!(bare.transport.nostr.publish_timeout_secs, 30);
     }
 
-    const WAKE_KEYS: [&str; 5] = [
+    const WAKE_KEYS: [&str; 4] = [
         "wake_min_interval_secs",
         "wake_on",
-        "task_wake_lead_min",
         "wake_timeout_secs",
         "wake_chat_lines",
     ];
@@ -2193,7 +2171,6 @@ mod tests {
         let s = Settings::from(&parse(old).expect("an old config parses"));
         assert_eq!(s.wake_min_interval_secs, 300);
         assert_eq!(s.wake_on, ["poked", "vote_pending", "board", "wait_due"]);
-        assert_eq!(s.task_wake_lead_min, 10);
 
         let text = render(&Settings::default());
         assert_eq!((s.wake_timeout_secs, s.wake_chat_lines), (600, true));
@@ -2209,7 +2186,6 @@ mod tests {
         let off = Settings {
             wake_min_interval_secs: 60,
             wake_on: vec!["wait_due".to_string()],
-            task_wake_lead_min: 0,
             wake_timeout_secs: 30,
             wake_chat_lines: false,
             ..Settings::default()
@@ -2218,8 +2194,8 @@ mod tests {
         let saved = update(&base, &off).expect("update");
         let back = Settings::from(&parse(&saved).expect("parses"));
         assert_eq!(
-            (back.wake_min_interval_secs, back.wake_on.clone(), back.task_wake_lead_min),
-            (60, vec!["wait_due".to_string()], 0)
+            (back.wake_min_interval_secs, back.wake_on.clone()),
+            (60, vec!["wait_due".to_string()])
         );
         assert_eq!((back.wake_timeout_secs, back.wake_chat_lines), (30, false));
         let salvaged = salvage(&render(&off));
@@ -2272,14 +2248,26 @@ mod tests {
         assert_eq!(Settings::from(&parse(&saved).expect("parses")).wake_on, ["board", "wait_due"]);
     }
 
+    /// The retired `task_wake_lead_min` of an older file loads, strict and
+    /// salvaged, and a save drops it.
+    #[test]
+    fn a_retired_wake_lead_key_loads_and_leaves_on_save() {
+        let old = "[node]\ntask_wake_lead_min = 30\nwake_timeout_secs = 45\n";
+        let s = Settings::from(&parse(old).expect("an old config parses"));
+        assert_eq!(s.wake_timeout_secs, 45);
+        assert_eq!(salvage(old).wake_timeout_secs, 45);
+        let saved = update(old, &s).expect("update");
+        assert!(!saved.contains("task_wake_lead_min"), "{saved}");
+        assert!(saved.contains("wake_timeout_secs = 45"), "{saved}");
+    }
+
     /// An out-of-range value or an unknown reason never reaches the engine.
     #[test]
     fn bad_wake_values_fall_back() {
         let s = salvage(
-            "[node]\nwake_min_interval_secs = 90000\ntask_wake_lead_min = 500\nwake_timeout_secs = 0\nwake_on = [\"kanban\", \"bogus\"]\n",
+            "[node]\nwake_min_interval_secs = 90000\nwake_timeout_secs = 0\nwake_on = [\"kanban\", \"bogus\"]\n",
         );
         assert_eq!(s.wake_min_interval_secs, 300);
-        assert_eq!(s.task_wake_lead_min, 10);
         assert_eq!(s.wake_timeout_secs, 600);
         assert_eq!(s.wake_on, ["board"]);
         let strict = parse("[node]\nwake_min_interval_secs = 90000\nwake_on = [\"bogus\"]\n")
@@ -2416,7 +2404,6 @@ mod tests {
             poke_wake_command: "claude -p 'check your seat'".to_string(),
             wake_min_interval_secs: 0,
             wake_on: vec!["poked".to_string(), "board".to_string()],
-            task_wake_lead_min: 120,
             wake_timeout_secs: 45,
             wake_chat_lines: false,
             log_file: false,

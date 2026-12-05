@@ -1527,10 +1527,9 @@ lexicon! {
     field_wake_on: "Wake on", "Wecken bei";
     wake_on_poked: "Poke", "Anstupsen";
     wake_on_vote: "Pending vote", "Offene Abstimmung";
-    wake_on_kanban: "Board change", "Board-Änderung";
-    wake_on_start: "Task start", "Aufgabenstart";
+    wake_on_board: "Board change", "Board-Änderung";
+    wake_on_wait: "Wait story due", "Warte-Story fällig";
     field_wake_rest: "Minimum rest between wakes, seconds", "Mindestpause zwischen Weckrufen, Sekunden";
-    field_wake_lead: "Task start lead time, minutes", "Vorlauf vor Aufgabenstart, Minuten";
     wake_skill_btn: "Show agent skill...", "Agent-Skill zeigen...";
     wake_test_btn: "Test wake", "Weckruf testen";
     wake_test_last: "Last test", "Letzter Test";

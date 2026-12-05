@@ -117,8 +117,8 @@ fn wake_on_draft(ui: &AppWindow) -> Vec<String> {
     let on = [
         ui.get_cfg_wake_on_poked(),
         ui.get_cfg_wake_on_vote(),
-        ui.get_cfg_wake_on_kanban(),
-        ui.get_cfg_wake_on_start(),
+        ui.get_cfg_wake_on_board(),
+        ui.get_cfg_wake_on_wait(),
     ];
     molt_core::wake::WAKE_REASONS
         .iter()
@@ -160,11 +160,6 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         wake_min_interval_secs: number_field(&ui.get_cfg_wake_rest(), stored.wake_min_interval_secs)
             .min(molt_core::WAKE_MIN_INTERVAL_MAX),
         wake_on: wake_on_draft(ui),
-        task_wake_lead_min: u16::try_from(
-            number_field(&ui.get_cfg_wake_lead(), u64::from(stored.task_wake_lead_min))
-                .min(u64::from(molt_core::TASK_WAKE_LEAD_MAX)),
-        )
-        .unwrap_or(stored.task_wake_lead_min),
         wake_timeout_secs: number_field(&ui.get_cfg_wake_timeout(), stored.wake_timeout_secs)
             .clamp(1, molt_core::WAKE_TIMEOUT_MAX),
         wake_chat_lines: ui.get_cfg_wake_chat_lines(),
@@ -266,10 +261,9 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     let on = |r: &str| s.wake_on.iter().any(|w| w == r);
     ui.set_cfg_wake_on_poked(on("poked"));
     ui.set_cfg_wake_on_vote(on("vote_pending"));
-    ui.set_cfg_wake_on_kanban(on("kanban"));
-    ui.set_cfg_wake_on_start(on("task_start"));
+    ui.set_cfg_wake_on_board(on("board"));
+    ui.set_cfg_wake_on_wait(on("wait_due"));
     ui.set_cfg_wake_rest(s.wake_min_interval_secs.to_string().into());
-    ui.set_cfg_wake_lead(s.task_wake_lead_min.to_string().into());
     ui.set_cfg_wake_timeout(s.wake_timeout_secs.to_string().into());
     ui.set_cfg_wake_chat_lines(s.wake_chat_lines);
     ui.set_cfg_read_receipts(s.read_receipts);

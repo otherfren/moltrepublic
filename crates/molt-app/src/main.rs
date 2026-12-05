@@ -302,7 +302,6 @@ fn main() -> anyhow::Result<()> {
             // range-checked and filtered by the flat view
             wake_min_interval_secs: flat.wake_min_interval_secs,
             wake_on: flat.wake_on.clone(),
-            task_wake_lead_min: flat.task_wake_lead_min,
             wake_timeout_secs: flat.wake_timeout_secs,
             wake_chat_lines: flat.wake_chat_lines,
             log_file: flat.log_file,

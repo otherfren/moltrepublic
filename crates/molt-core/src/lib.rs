@@ -475,9 +475,6 @@ pub struct SessionSettings {
     /// The triggers that wake ([`wake::WAKE_REASONS`]); absent = all.
     #[serde(default = "default_wake_on")]
     pub wake_on: Vec<String>,
-    /// Read by no wake since the Kanban went; kept until its removal (0..=120).
-    #[serde(default = "default_task_wake_lead_min")]
-    pub task_wake_lead_min: u16,
     /// Seconds a wake may run before its script is killed (1..=86400).
     #[serde(default = "default_wake_timeout_secs")]
     pub wake_timeout_secs: u64,
@@ -569,11 +566,6 @@ pub fn default_wake_on() -> Vec<String> {
     wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect()
 }
 
-/// Default of the unused `task_wake_lead_min`, in minutes.
-pub fn default_task_wake_lead_min() -> u16 {
-    10
-}
-
 /// Default wake timeout: ten minutes.
 pub fn default_wake_timeout_secs() -> u64 {
     600
@@ -584,9 +576,6 @@ pub const WAKE_TIMEOUT_MAX: u64 = 86_400;
 
 /// Upper bound of `wake_min_interval_secs`.
 pub const WAKE_MIN_INTERVAL_MAX: u64 = 86_400;
-
-/// Upper bound of `task_wake_lead_min`.
-pub const TASK_WAKE_LEAD_MAX: u16 = 120;
 
 /// Default for an opt-out boolean preference (on unless the operator
 /// disables it, and present-by-absence in an older `config.toml`).
@@ -665,7 +654,6 @@ impl Default for SessionSettings {
             poke_wake_command: String::new(),
             wake_min_interval_secs: default_wake_min_interval_secs(),
             wake_on: default_wake_on(),
-            task_wake_lead_min: default_task_wake_lead_min(),
             wake_timeout_secs: default_wake_timeout_secs(),
             wake_chat_lines: true,
             log_file: true,
@@ -7600,7 +7588,7 @@ pub const UI_ACTION_VERBS: [&str; 5] = [
 /// The HOST-POSTURE settings keys: [`Command::SetNodePosture`] sets them
 /// in one call, `PatchSettings` and `SaveSettings` reach them like any
 /// other key (ADR-0007). The three secrets among them are write-only.
-pub const NODE_POSTURE_KEYS: [&str; 14] = [
+pub const NODE_POSTURE_KEYS: [&str; 13] = [
     "headless",
     "workspace_dir",
     "download_dir",
@@ -7614,7 +7602,6 @@ pub const NODE_POSTURE_KEYS: [&str; 14] = [
     "poke_wake_command",
     "wake_min_interval_secs",
     "wake_on",
-    "task_wake_lead_min",
 ];
 
 impl Command {

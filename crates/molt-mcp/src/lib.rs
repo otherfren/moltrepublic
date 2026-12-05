@@ -1368,7 +1368,6 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
             .iter()
             .map(|r| r.as_str().map(str::to_string).ok_or_else(|| "wake_on: strings only".to_string()))
             .collect::<Result<_, _>>()?,
-        task_wake_lead_min: port("task_wake_lead_min")?,
         // added later: optional, absent = the defaults
         wake_timeout_secs: args
             .get("wake_timeout_secs")
@@ -2648,7 +2647,6 @@ pub fn tools() -> Vec<ToolDef> {
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
                     "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a story while running, wait_due = a wait story's time came" },
-                    "task_wake_lead_min": { "type": "integer", "description": "minutes before a task start its wake fires, 0..120" },
                     "wake_timeout_secs": { "type": "integer", "description": "seconds a wake may run before its script is killed, 1..86400 (default 600)" },
                     "wake_chat_lines": { "type": "boolean", "description": "show the poke and test wake lines in the group chat (default true)" },
                     "log_file": { "type": "boolean", "description": "also write the log to a daily file, readable with read_log (default true; applies at the next start)" },
@@ -2671,7 +2669,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "required": [
                     "headless", "workspace_dir", "download_dir", "mcp_port", "mcp_allow",
                     "anonymity", "tor_mode", "tor_port", "poke_wake_command",
-                    "wake_min_interval_secs", "wake_on", "task_wake_lead_min",
+                    "wake_min_interval_secs", "wake_on",
                     "s3_backup", "s3_endpoint", "s3_access_key", "s3_bucket",
                     "s3_interval_min", "s3_keep_copies", "s3_max_bytes",
                     "sound_message",
@@ -2727,7 +2725,6 @@ pub fn tools() -> Vec<ToolDef> {
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
                     "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a story while running, wait_due = a wait story's time came" },
-                    "task_wake_lead_min": { "type": "integer", "description": "minutes before a task start its wake fires, 0..120" },
                     "mcp_token": { "type": "string", "description": "write-only: the seat key" },
                     "mcp_read_token": { "type": "string", "description": "write-only: the read-only key; \"\" switches it off" },
                     "s3_secret_key": { "type": "string", "description": "write-only: the S3 secret" },
