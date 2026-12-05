@@ -22,6 +22,7 @@ use serde_json::Value;
 /// The republic's persistent-change chain: a single-branch, threshold-signed
 /// sequence of commit blocks (the founding is block 0). See [`chain`].
 pub mod board_fold;
+pub mod board_marks;
 pub mod board_review;
 pub mod board_view;
 pub mod branch;
@@ -3656,6 +3657,18 @@ pub enum WorkspaceEvent {
         /// The highest round seen here from `to`.
         round: u64,
     },
+    /// A seat set its mark on a board task (`docs/06_robo_scrum.md` §4.5).
+    /// The seat is the envelope's authenticated author, never a body
+    /// field. Emitted only once every seat announced
+    /// [`board_marks::TASK_MARKS_CAP`]: an older build cannot decode it.
+    TaskMarked {
+        /// The task id.
+        task: String,
+        /// The mark; `none` removes it.
+        mark: board_marks::Mark,
+        /// The seat's counter: per `(task, seat)` the higher one wins.
+        n: u64,
+    },
 }
 
 /// The lenient twin of [`EventEnvelope`]: serde fails the whole envelope on
@@ -3987,6 +4000,12 @@ pub struct EngineStateDump {
     /// envelope's `prev_seq`. Absent (an older dump) = 0, as before.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub last_own_ackable: u64,
+    /// The task marks (§4.5): local like chat, never in a checkpoint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub board_marks: board_marks::BoardMarks,
+    /// The highest `n` this seat marked with: the next mark takes one more.
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub own_mark_n: u64,
 }
 
 /// One sealed restore a coordinator still finishes
@@ -6105,6 +6124,14 @@ pub enum Command {
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
     BoardDraftLoad,
+    /// Set this seat's mark on a board task, without a vote
+    /// (`docs/06_robo_scrum.md` §4.5); `none` removes it.
+    MarkTask {
+        /// The task id.
+        task: String,
+        /// `none | working | done | problem`.
+        mark: board_marks::Mark,
+    },
 
     // --- the vault (docs_archive/vault/vault_threshold_disclosure.md) ---
     /// Deposit a text under `name`; an existing own name is replaced. A
@@ -10082,6 +10109,15 @@ pub enum Event {
         emoji: String,
         /// Who toggled it.
         by: MemberId,
+    },
+    /// A seat's mark on a board task changed.
+    TaskMarked {
+        /// The task id.
+        task: String,
+        /// Whose mark.
+        by: MemberId,
+        /// The new mark; `none` = removed.
+        mark: board_marks::Mark,
     },
     /// A member confirmed reading chat messages (read receipts) — the newly
     /// recorded ids only.
