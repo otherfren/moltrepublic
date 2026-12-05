@@ -32,7 +32,7 @@ use tokio::net::TcpListener;
 
 mod http;
 mod log_throttle;
-mod quests;
+mod board;
 mod wake;
 
 /// The protocol versions this server serves in SHAPE, both transports.
@@ -74,8 +74,7 @@ set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_
 picture; a picture is `path` on this node or inline base64, never share_file); memory add_note {title}; files persist {id} (the engine fills the \
 share's identity; a live share only), unpersist {id, at: unix now} (a \
 persistent share only), delete {id} (a temporary share - gone for good); \
-quests kanban_ops {summary, base_rev, ops} (typed: quests_propose; read: \
-quests_view); the vault has its own tools \
+quests board_ops (typed: board_propose; read: board_view); the vault has its own tools \
 (vault_seal, vault_reseal, vault_grant, vault_read; release_effects fires what \
 waits for final), the purse too (wallet_init, \
 wallet_consent, wallet_retry, wallet_acknowledge_loss). Woken by the wake command \
@@ -88,7 +87,7 @@ written with wiki_edit - structured edits, refused at the call with a reason; \
 propose op wiki_patch is the raw form for a caller that already holds a patch, \
 and both become the same changeset vote.";
 
-/// The agent skill (`kanban_workflows.md` §6.2): the step-by-step guide to
+/// The agent skill: the step-by-step guide to
 /// a safe wake script. The `wake_skill` read serves it, the GUI shows it;
 /// both fill the node's port and config path in ([`fill_wake_skill`]).
 pub const WAKE_SKILL: &str = include_str!("wake_skill.md");
@@ -775,8 +774,8 @@ fn strip_seat_secrets(v: &mut Value) {
 /// as a state of its own, `list_proposals` answers headers unless asked
 /// for the patch, and `read_proposal` is that list narrowed to one id.
 fn present(name: &str, args: &Value, mut value: Value) -> Result<Value, String> {
-    if name == "quests_view" {
-        return quests::present_view(args, value);
+    if name == "board_view" {
+        return board::present_view(args, value);
     }
     withdrawn_is_a_state(&mut value);
     match name {
@@ -1766,7 +1765,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "surface": { "type": "string", "enum": gated_enum() },
-                    "payload": { "type": "object", "description": "surface-specific transition {\"op\": ...}: organization set_name/set_charter/set_chat_retention/set_thread_retention {value}, set_image {path | bytes_b64, value?}, remove_image, set_relays {value: \"wss://a wss://b\"}, set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_b64, value?}/remove_member_image/set_member_desc {member, value} (own seat only, square picture); memory add_note {title}, wiki_patch {value: git-format patch, summary} (raw - wiki_edit is the structured way); quests kanban_ops {summary, base_rev, ops: acts add/set/state} (an add without id gets a minted one, listed in the reply's `minted`; `@ref` cites an add's `ref` in the same changeset; creator is the proposing seat); wallet: use wallet_init; vault: use vault_seal / vault_grant; files persist {id} / unpersist {id, at} / delete {id} (id = the SHARE's chat message id from read_uploads, `at` = a unix stamp within an hour of this clock and not before the share; delete removes a temporary share for good)" }
+                    "payload": { "type": "object", "description": "surface-specific transition {\"op\": ...}: organization set_name/set_charter/set_chat_retention/set_thread_retention {value}, set_image {path | bytes_b64, value?}, remove_image, set_relays {value: \"wss://a wss://b\"}, set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_b64, value?}/remove_member_image/set_member_desc {member, value} (own seat only, square picture); memory add_note {title}, wiki_patch {value: git-format patch, summary} (raw - wiki_edit is the structured way); quests board_ops {summary, base_rev, replaces?, acts} (typed: board_propose); wallet: use wallet_init; vault: use vault_seal / vault_grant; files persist {id} / unpersist {id, at} / delete {id} (id = the SHARE's chat message id from read_uploads, `at` = a unix stamp within an hour of this clock and not before the share; delete removes a temporary share for good)" }
                 },
                 "required": ["surface", "payload"]
             }),
@@ -1953,7 +1952,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_state",
             command: "read_state",
             scope: Scope::Seat,
-            description: "Read the projected state of one surface. The entries come back under `applied` on EVERY surface, chat included - a chat message is one entry there, there is no `messages` key. A CHAT read sends read receipts for the messages it returns (retrieval is the agent's way of seeing them - agents and humans light the same dots; silent while this node's receipts are off), so there is no need to call mark_read after reading. Chat messages each carry their stable 32-char hex `id` - the handle for react_chat, delete_chat, download_file, remove_file and chat_send's `quote` - their `kind` (\"user\" = member speech, \"system\" = an engine notice, \"wake\" = this node's own poke/test wake notice, never sent to peers and hidden while wake_chat_lines is false), plus the channel they file under, and the snapshot enumerates every channel seen in the log (`channels`). Each enumerated topic carries `closed`, `closed_by` and `expires_at` (unix seconds the topic ends as a whole; 0 = never); an ended or forgotten topic is not listed. Each enumerated patch channel carries the vote's lifecycle in `state` (\"proposed\"/\"applied\"/\"rejected\"; absent for group/topic channels and unknown referents); a decided vote's discussion stays writable - the review of an applied change and the post-mortem of a rejected one belong there. Pass `channel` to get only the messages of that view; channels are tags on the one shared stream, not boundaries, and the enumeration still lists all of them. Pass `view` (chat only) to narrow the read: \"unread\" keeps only the messages after this seat's read cursor; \"today\" and omitting it both give the whole retention window. The filters compose. On gated surfaces, `applied_ids` runs positionally parallel to `applied` and names the proposal each applied entry came from (null = origin unknown: legacy data) - the back-link from an accepted change to its `{\"kind\":\"patch\",\"id\":N}` discussion channel; it is absent on chat (messages have no proposal origin) and whenever `applied` is empty. On `files` the applied entries are the persist/unpersist votes; the tables themselves are read_uploads. On `memory` only the page count `wiki_docs` and `wiki_rev` ride along - pages are wiki_list + wiki_get. On `quests` the `board` rides along (every task with its derived status, `priority`, `next`); quests_view is the narrowed read. On `vault` the `vault` object lists deposits and grants, never a text.",
+            description: "Read the projected state of one surface. The entries come back under `applied` on EVERY surface, chat included - a chat message is one entry there, there is no `messages` key. A CHAT read sends read receipts for the messages it returns (retrieval is the agent's way of seeing them - agents and humans light the same dots; silent while this node's receipts are off), so there is no need to call mark_read after reading. Chat messages each carry their stable 32-char hex `id` - the handle for react_chat, delete_chat, download_file, remove_file and chat_send's `quote` - their `kind` (\"user\" = member speech, \"system\" = an engine notice, \"wake\" = this node's own poke/test wake notice, never sent to peers and hidden while wake_chat_lines is false), plus the channel they file under, and the snapshot enumerates every channel seen in the log (`channels`). Each enumerated topic carries `closed`, `closed_by` and `expires_at` (unix seconds the topic ends as a whole; 0 = never); an ended or forgotten topic is not listed. Each enumerated patch channel carries the vote's lifecycle in `state` (\"proposed\"/\"applied\"/\"rejected\"; absent for group/topic channels and unknown referents); a decided vote's discussion stays writable - the review of an applied change and the post-mortem of a rejected one belong there. Pass `channel` to get only the messages of that view; channels are tags on the one shared stream, not boundaries, and the enumeration still lists all of them. Pass `view` (chat only) to narrow the read: \"unread\" keeps only the messages after this seat's read cursor; \"today\" and omitting it both give the whole retention window. The filters compose. On gated surfaces, `applied_ids` runs positionally parallel to `applied` and names the proposal each applied entry came from (null = origin unknown: legacy data) - the back-link from an accepted change to its `{\"kind\":\"patch\",\"id\":N}` discussion channel; it is absent on chat (messages have no proposal origin) and whenever `applied` is empty. On `files` the applied entries are the persist/unpersist votes; the tables themselves are read_uploads. On `memory` only the page count `wiki_docs` and `wiki_rev` ride along - pages are wiki_list + wiki_get. On `quests` the `board` rides along (boards, stories, tasks, derived status, progress); board_view is the narrowed read. On `vault` the `vault` object lists deposits and grants, never a text.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2536,7 +2535,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "select_view",
             command: "select_view",
             scope: Scope::Seat,
-            description: "Select a surface and one of its sub-views (organization: status/members/pending/accepted/declined · chat: today · memory: brain/proposals/accepted/denied · quests: board/plan/calendar/dependencies/proposals/my-quests · vault: secrets/requests/proposals/unsealed · wallet: balance/history/send/receive/status/settings · files: uploads/persistent/pending/accepted/declined).",
+            description: "Select a surface and one of its sub-views (organization: status/members/pending/accepted/declined · chat: today · memory: brain/proposals/accepted/denied · quests: board/proposals · vault: secrets/requests/proposals/unsealed · wallet: balance/history/send/receive/status/settings · files: uploads/persistent/pending/accepted/declined).",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -3354,7 +3353,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "name": { "type": "string", "description": "the final republic name to ratify" },
                     "agenda": { "type": "string", "description": "the free-text charter/agenda to ratify" },
-                    "features": { "type": "array", "items": { "type": "string", "enum": feature_enum() }, "description": "the optional surfaces to activate (chat is always on); omitted = none. memory (the shared wiki) is real; vault is real, needs 2 <= m <= n-2 (with the majority rule: 5 or more members), and can also be enabled later by a set_features vote; quests (the kanban) is real; wallet alone creates no purse: that takes 2 <= m <= n-1 and the wallet_init vote" }
+                    "features": { "type": "array", "items": { "type": "string", "enum": feature_enum() }, "description": "the optional surfaces to activate (chat is always on); omitted = none. memory (the shared wiki) is real; vault is real, needs 2 <= m <= n-2 (with the majority rule: 5 or more members), and can also be enabled later by a set_features vote; quests (the Robo-Scrum boards) is real; wallet alone creates no purse: that takes 2 <= m <= n-1 and the wallet_init vote" }
                 },
                 "required": ["name"]
             }),
@@ -3404,30 +3403,6 @@ pub fn tools() -> Vec<ToolDef> {
             build: |args| Ok(Command::WikiDraftSave {
                 draft: str_arg(args, "draft")?,
             }),
-        },
-        ToolDef {
-            name: "quests_draft_save",
-            command: "kanban_draft_save",
-            scope: Scope::Seat,
-            description: "Persist the LOCAL kanban basket (acts staged, not yet proposed) for the open workspace: an opaque blob that survives restarts, never in backup exports. Empty removes it. Nothing reaches the board until quests_propose.",
-            schema: || json!({
-                "type": "object",
-                "properties": {
-                    "draft": { "type": "string", "description": "the serialized basket (opaque; \"\" removes it)" }
-                },
-                "required": ["draft"]
-            }),
-            build: |args| Ok(Command::KanbanDraftSave {
-                draft: str_arg(args, "draft")?,
-            }),
-        },
-        ToolDef {
-            name: "quests_draft_load",
-            command: "kanban_draft_load",
-            scope: Scope::Seat,
-            description: "Read the open workspace's stored local kanban basket (\"\" = none).",
-            schema: || json!({ "type": "object", "properties": {} }),
-            build: |_| Ok(Command::KanbanDraftLoad),
         },
         ToolDef {
             name: "wiki_draft_load",
@@ -3506,7 +3481,7 @@ pub fn tools() -> Vec<ToolDef> {
             build: |_| Ok(Command::JoinCancel),
         },
     ];
-    all.extend(quests::tools());
+    all.extend(board::tools());
     all.extend(wake::tools());
     all
 }
@@ -5632,7 +5607,7 @@ pub(crate) mod tests {
             assert!(seen.contains(d.name), "the skill's script places `{}` nowhere", d.name);
         }
         for t in skill_list("READ_TOOLS") {
-            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "quests_view"].contains(&t), "{t} reads");
+            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view"].contains(&t), "{t} reads");
         }
         assert!(skill_list("DENY_TOOLS").contains(&"poke"));
         // owner decision 2026-12-04: a woken agent may skip a held seat
@@ -5680,78 +5655,54 @@ pub(crate) mod tests {
         assert!(matches!(cmd, Command::TestWake { command: None }));
     }
 
-    /// §6 / Q3: every kanban tool needs the seat key, and the guide names them.
+    /// Every board tool needs the seat key, and the guide names them.
     #[test]
-    fn the_kanban_tools_are_seat_scope_and_in_the_guide() {
-        for name in ["quests_view", "quests_propose", "read_actions", "test_wake", "wake_skill"] {
+    fn the_board_tools_are_seat_scope_and_in_the_guide() {
+        for name in ["board_view", "board_propose", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
             assert_eq!(tool_named(name).scope, Scope::Seat, "{name}");
         }
-        for name in ["quests_view", "quests_propose", "read_actions", "wake_skill"] {
+        for name in ["board_view", "board_propose", "read_actions", "wake_skill"] {
             assert!(INSTRUCTIONS.contains(name), "the guide never names {name}");
         }
         assert!(tool_named("read_session").description.contains("wake_skill"));
     }
 
     #[test]
-    fn quests_propose_builds_one_kanban_changeset() {
-        let acts = json!([
-            { "act": "add", "ref": "api", "title": "API", "assignees": ["me"] },
-            { "act": "state", "id": "@api", "to": "wip" }
-        ]);
-        let cmd = build("quests_propose", &json!({ "summary": "s", "base_rev": 3, "acts": acts }))
+    fn board_propose_builds_one_package() {
+        let acts = json!([{ "act": "story_add", "ref": "a", "board": "00000000000000000000000000000000", "title": "a" }]);
+        let cmd = build("board_propose", &json!({ "summary": "s", "base_rev": 3, "acts": acts }))
             .expect("builds");
         let Command::Propose { surface, payload } = cmd else {
             panic!("not a propose: {cmd:?}");
         };
         assert_eq!(surface, Surface::Quests);
-        assert_eq!(payload, json!({ "op": "kanban_ops", "summary": "s", "base_rev": 3, "ops": acts }));
-        assert!(build("quests_propose", &json!({ "base_rev": 0, "acts": acts })).is_err());
-        assert!(build("quests_propose", &json!({ "summary": "s", "acts": acts })).is_err());
-        assert!(build("quests_propose", &json!({ "summary": "s", "base_rev": 0, "acts": {} })).is_err());
+        assert_eq!(payload, json!({ "op": "board_ops", "summary": "s", "base_rev": 3, "acts": acts }));
+        let Command::Propose { payload, .. } =
+            build("board_propose", &json!({ "summary": "s", "base_rev": 3, "acts": acts, "replaces": 12 })).expect("builds")
+        else {
+            panic!("not a propose");
+        };
+        assert_eq!(payload["replaces"], json!("12"));
+        assert!(build("board_propose", &json!({ "base_rev": 0, "acts": acts })).is_err());
+        assert!(build("board_propose", &json!({ "summary": "s", "acts": acts })).is_err());
+        assert!(build("board_propose", &json!({ "summary": "s", "base_rev": 0, "acts": {} })).is_err());
     }
 
     /// The `wiki_edit` lesson: the vocabulary is discoverable from the tool.
     #[test]
-    fn quests_propose_carries_the_act_schemas_and_the_transition_table() {
-        let def = tool_named("quests_propose");
-        let schema = (def.schema)();
+    fn board_propose_carries_one_schema_per_act() {
+        let schema = (tool_named("board_propose").schema)();
         let acts = schema["properties"]["acts"]["items"]["oneOf"].as_array().expect("one schema per act");
         let kinds: Vec<&str> = acts
             .iter()
             .map(|a| a["properties"]["act"]["const"].as_str().expect("act const"))
             .collect();
-        assert_eq!(kinds, ["add", "set", "state"]);
-        let to = &acts[2]["properties"]["to"];
-        assert_eq!(to["enum"], json!(["todo", "wip", "success", "fail", "cancelled"]));
-        let table = to["description"].as_str().expect("the table");
-        for row in ["todo → wip", "wip → todo", "wip → success", "wip → fail", "fail → wip", "→ cancelled", "→ todo"] {
-            assert!(table.contains(row), "the table misses {row}");
-        }
-        let fields = acts[1]["properties"]["fields"]["properties"].as_object().expect("set fields");
-        for k in ["state", "note", "evidence", "creator"] {
-            assert!(!fields.contains_key(k), "set names {k}");
-        }
-        for k in ["title", "assignees", "blocked_by", "when", "repeat", "acceptance"] {
-            assert!(fields.contains_key(k), "set misses {k}");
-        }
-        assert!(def.description.contains("One changeset per wake"));
-    }
-
-    /// The add schema advertises only what the shape check accepts: an add
-    /// refuses every null, a set clears with one.
-    #[test]
-    fn the_add_act_schema_has_no_null_but_set_fields_do() {
-        let schema = (tool_named("quests_propose").schema)();
-        let acts = &schema["properties"]["acts"]["items"]["oneOf"];
-        let add = acts[0]["properties"].as_object().expect("add fields");
-        for (k, f) in add {
-            let text = f.to_string();
-            assert!(!text.contains("\"null\"") && !text.contains("null]"), "add {k} admits null: {text}");
-        }
-        let set = &acts[1]["properties"]["fields"]["properties"];
-        assert_eq!(set["size"]["type"], json!(["string", "null"]));
-        assert!(set["size"]["enum"].as_array().expect("enum").contains(&Value::Null));
-        assert_eq!(add["size"]["type"], json!("string"));
+        assert_eq!(
+            kinds,
+            ["board_add", "board_set", "story_add", "wait_add", "story_set", "story_move", "story_close",
+             "task_add", "task_set", "task_remove", "story_remove", "board_remove"]
+        );
+        assert!(schema["properties"].get("replaces").is_some());
     }
 
     /// One state mapping for every read: the review read says what
@@ -5760,7 +5711,7 @@ pub(crate) mod tests {
     fn the_review_read_maps_the_lifecycle_like_read_proposal() {
         let card = |id: u64, state: &str, extra: Value| {
             let mut c = json!({ "id": id, "surface": "quests", "approvals": 1, "threshold": 2,
-                "state": state, "payload": { "op": "kanban_ops", "summary": "s", "base_rev": 0, "ops": [] } });
+                "state": state, "payload": { "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [] } });
             if let (Some(c), Some(e)) = (c.as_object_mut(), extra.as_object()) {
                 c.extend(e.clone());
             }
@@ -5773,13 +5724,14 @@ pub(crate) mod tests {
             ],
             "declined": [card(3, "rejected", json!({ "superseded": true, "superseded_kind": "conflict" }))] });
         let read = |id: u64| {
-            quests::present_view(&json!({ "proposal": id }), snap.clone()).expect("the review read")["proposal"].clone()
+            board::present_view(&json!({ "proposal": id }), snap.clone()).expect("the review read")["proposal"].clone()
         };
         let rebase = read(1);
         assert_eq!((&rebase["state"], &rebase["superseded"]), (&json!("proposed"), &json!("rebase")));
         assert_eq!(read(2)["state"], json!("sealing"));
         let dead = read(3);
         assert_eq!((&dead["state"], &dead["superseded"]), (&json!("superseded"), &json!("conflict")));
+        assert!(board::present_view(&json!({ "proposal": 9 }), snap).is_err());
     }
 
     /// §9 S3: the skill is the constant itself; the engine is never asked.
@@ -5807,30 +5759,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn quests_view_reads_the_quests_surface_and_refuses_a_bad_query() {
-        let cmd = build("quests_view", &json!({})).expect("builds");
+    fn board_view_reads_the_board_and_refuses_a_bad_query() {
+        let cmd = build("board_view", &json!({})).expect("builds");
         assert!(
             matches!(cmd, Command::ReadState { surface: Surface::Quests, channel: None, view: None }),
             "{cmd:?}"
         );
-        let ok = json!({ "seat": "me", "task": "#ab", "proposal": 4, "from": "2026-10-01",
-            "to": "2026-10-31", "filter": ["to_act_on", "size:M", "type:bug"] });
-        assert!(build("quests_view", &ok).is_ok());
+        assert!(build("board_view", &json!({ "board": "00000000000000000000000000000000", "show": "human", "proposal": 4 })).is_ok());
         for bad in [
-            json!({ "filter": ["urgent"] }),
-            json!({ "from": "2026-10-01" }),
-            json!({ "from": "2026-10-1", "to": "2026-10-02" }),
-            json!({ "filter": "mine" }),
+            json!({ "show": "mine" }),
+            json!({ "show": "problem" }),
+            json!({ "board": 7 }),
+            json!({ "proposal": "x" }),
         ] {
-            assert!(build("quests_view", &bad).is_err(), "{bad}");
-        }
-        let d = tool_named("quests_view").description;
-        let schema = (tool_named("quests_view").schema)().to_string();
-        assert!(!schema.contains("366"), "no cap on the window (Q16)");
-        let long = json!({ "from": "2026-01-01", "to": "2036-01-01" });
-        assert!(build("quests_view", &long).is_ok());
-        for word in ["evidence", "out_of_scope", "would void", "impact", "warnings"] {
-            assert!(d.contains(word), "the review checklist misses {word}");
+            assert!(build("board_view", &bad).is_err(), "{bad}");
         }
     }
 
@@ -5838,11 +5780,11 @@ pub(crate) mod tests {
     fn read_state_describes_the_reads_it_carries_now() {
         let d = tool_named("read_state").description;
         assert!(!d.contains("whole folded wiki rides along"), "the tree left the read on 2026-09-05");
-        assert!(d.contains("wiki_docs") && d.contains("`board`") && d.contains("quests_view"));
+        assert!(d.contains("wiki_docs") && d.contains("`board`") && d.contains("board_view"));
     }
 
     #[tokio::test]
-    async fn a_kanban_round_trip_over_the_tools() {
+    async fn a_board_round_trip_over_the_tools() {
         let h = molt_engine::spawn(
             GroupConfig {
                 member: "me".to_string(),
@@ -5858,32 +5800,39 @@ pub(crate) mod tests {
         .expect("proposed");
         let voted = call(&h, "approve", json!({ "proposal_id": on["id"] })).await.expect("approved");
         assert_eq!(voted["state"], json!("applied"), "{voted}");
-        let proposed = call(&h, "quests_propose", json!({
-            "summary": "api",
+        let g = molt_core::board_fold::GENERAL_BOARD_ID;
+        let proposed = call(&h, "board_propose", json!({
+            "summary": "a",
             "base_rev": 0,
-            "acts": [{ "act": "add", "title": "API", "assignees": ["me"],
-                "description": "why", "acceptance": ["works"] }]
+            "acts": [
+                { "act": "board_set", "id": g, "fields": { "state": "execution" } },
+                { "act": "story_add", "board": g, "title": "one", "tasks": [{ "title": "t", "human": true }] }
+            ]
         }))
         .await
         .expect("proposed");
-        let minted = proposed["minted"][0].as_str().expect("a minted id").to_string();
+        let story = proposed["minted"][0].as_str().expect("a minted id").to_string();
         let id = proposed["id"].as_u64().expect("a proposal id");
-        let review = call(&h, "quests_view", json!({ "proposal": id })).await.expect("the review read");
-        let acts = review["proposal"]["acts"].as_array().expect("acts");
-        assert!(acts.iter().any(|a| a.as_str().is_some_and(|l| l.ends_with("add: API"))), "{acts:?}");
-        assert!(review.get("tasks").is_none());
+        let review = call(&h, "board_view", json!({ "proposal": id })).await.expect("the review read");
+        let lines = review["proposal"]["rendered"].as_array().expect("rendered");
+        assert!(lines.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("add story") && l.contains(" one on "))), "{lines:?}");
+        assert!(review.get("stories").is_none());
         call(&h, "approve", json!({ "proposal_id": id })).await.expect("approved");
-        let board = call(&h, "quests_view", json!({ "filter": ["to_act_on"] })).await.expect("the board");
-        assert_eq!(board["seat"], json!("me"));
-        assert_eq!(board["tasks"][0]["id"], json!(minted), "{board}");
-        let task = call(&h, "quests_view", json!({ "task": minted })).await.expect("one task");
-        assert_eq!(task["task"]["acceptance"], json!(["works"]));
+        let board = call(&h, "board_view", json!({ "board": g, "show": "human" })).await.expect("the board");
+        assert_eq!(board["reply"], json!("board_view"));
+        assert_eq!(board["stories"][0]["id"], json!(story), "{board}");
+        assert_eq!(board["stories"][0]["status"], json!("in_progress"));
+        assert!(call(&h, "board_view", json!({ "board": "ffffffffffffffffffffffffffffffff" })).await.is_err());
         let actions = call(&h, "read_actions", json!({})).await.expect("the list");
         assert_eq!(actions["reply"], json!("actions"));
         assert!(
-            actions["actions"].as_array().expect("actions").contains(&json!({ "kind": "task_startable", "task": minted })),
+            actions["actions"].as_array().expect("actions").contains(&json!({ "kind": "story", "story": story, "board": g, "title": "one" })),
             "{actions}"
         );
+        // no open workspace: the draft is not kept (tests/board_draft.rs keeps one)
+        call(&h, "board_draft_save", json!({ "draft": "x" })).await.expect("saved");
+        let draft = call(&h, "board_draft_load", json!({})).await.expect("loaded");
+        assert_eq!(draft["reply"], json!("board_draft"), "{draft}");
         let session = call(&h, "read_session", json!({})).await.expect("the session");
         assert_eq!(session["wake_skill"], json!("moltrepublic-wake-script"));
         let port = u16::try_from(session["settings"]["mcp_port"].as_u64().expect("a port")).expect("u16");

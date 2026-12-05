@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The wake tools (`docs_archive/kanban/kanban_workflows.md` §6): the
+//! The wake tools (`docs/06_robo_scrum.md` §4.6): the
 //! `read_actions` list and the wake skill.
 
 use molt_core::Command;
@@ -27,7 +27,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "read_actions",
             command: "read_actions",
             scope: Scope::Seat,
-            description: "What your seat can act on now - the entry point on every wake. `actions`: vote {proposal, surface, since}, task_start {task, occurrence?, begins, late}, task_wip {task}, task_startable {task}, poke {by, since}. Blocked or stuck work never appears. Ids only: read the text with quests_view. Empty = nothing to do.",
+            description: "What your seat can act on now - the entry point on every wake. `actions`: vote {proposal, surface, since}, story {story, board, title} (in progress), poke {by, since}. Read a story with board_view. Empty = nothing to do.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadActions),
         },
