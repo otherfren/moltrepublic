@@ -990,10 +990,10 @@ mod tests {
         assert_eq!(candidates[0].1, "title");
     }
 
-    /// A link with a scheme and no `.md` (an old task link) is no page edge.
+    /// A Kanban-era `quest:` link in a live page is no page edge and no error.
     #[test]
-    fn a_scheme_link_is_no_page_edge() {
-        let g = WikiGraph::build(&tree(&[("n.md", "do [it](task:0b6d42f7) next\n")]));
+    fn an_old_task_link_is_no_page_edge() {
+        let g = WikiGraph::build(&tree(&[("n.md", "do [it](quest:0b6d42f7) next\n")]));
         assert!(g.out.get("n.md").is_none_or(Vec::is_empty));
         assert!(g.dangling.is_empty(), "{:?}", g.dangling);
     }

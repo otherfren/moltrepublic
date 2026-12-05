@@ -149,11 +149,8 @@ impl State {
 
     /// The propose door for a `board_ops` package: canonicalize, then
     /// refuse what would void now with the first reason. Returns the minted
-    /// ids and the card's advisory lines.
-    pub(crate) fn prepare_board_proposal(
-        &mut self,
-        payload: &mut Value,
-    ) -> Result<(Vec<String>, Vec<String>), MoltError> {
+    /// ids.
+    pub(crate) fn prepare_board_proposal(&mut self, payload: &mut Value) -> Result<Vec<String>, MoltError> {
         let canon = board_canonicalize(payload, &mut || {
             crate::chat::mint_message_id()
                 .map(|m| hex::encode(m.0))
@@ -161,13 +158,10 @@ impl State {
         })
         .map_err(MoltError::BadPayload)?;
         self.refresh_board_cache();
-        let cache = self.board_state();
-        board_precheck(&cache.boards, &canon.payload, no_seats())
+        board_precheck(&self.board_state().boards, &canon.payload, no_seats())
             .map_err(|f| MoltError::BadPayload(f.reason.0))?;
-        let warnings = advisories(&cache.boards, &canon.payload);
-        drop(cache);
         *payload = canon.payload;
-        Ok((canon.minted, warnings))
+        Ok(canon.minted)
     }
 
     /// The wire door: the canonical shape only; anything else on Quests,

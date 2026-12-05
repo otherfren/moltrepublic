@@ -165,8 +165,8 @@ pub(crate) fn present_view(args: &Value, snapshot: Value) -> Result<Value, Strin
         out.insert("proposal".into(), c);
         return Ok(Value::Object(out));
     }
-    let board = snapshot.get("board").cloned().ok_or("no board: quests not enabled")?;
-    let view: BoardView = serde_json::from_value(board).map_err(|e| e.to_string())?;
+    let view: BoardView = serde_json::from_value(snapshot.get("board").cloned().unwrap_or(Value::Null))
+        .map_err(|e| format!("board read: {e}"))?;
     if let Some(b) = filter.board.as_deref() {
         if !view.boards.iter().any(|x| x.id == b) {
             return Err(format!("unknown board {b}"));

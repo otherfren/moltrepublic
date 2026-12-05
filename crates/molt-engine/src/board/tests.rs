@@ -284,3 +284,38 @@ fn read_actions_lists_votes_stories_in_progress_and_pokes() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_workspace_with_kanban_cards_and_blocks_survives_a_reopen() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    let kanban = |n: u32| {
+        json!({"op": "kanban_ops", "summary": "s", "base_rev": 0,
+            "ops": [{"act": "add", "id": id(n), "creator": "a", "title": "t", "assignees": ["a"]}]})
+    };
+    commit(&mut b, 1, kanban(1));
+    let (mut s, _tmp, dir) = crate::tests::stored_chain_signer(&b, "b", &["a", "b", "c"]);
+    let seq = s.next_seq;
+    s.record(EventEnvelope {
+        prev_seq: 0,
+        seq,
+        ts: 1,
+        by: "a".to_string(),
+        body: WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Quests, payload: kanban(2) },
+    });
+    for snapshot in [false, true] {
+        s = crate::tests::reopen_chain_signer(s, &dir, &b, "b", snapshot);
+        let card = s.proposals.get(&7).cloned().expect("the old card is back");
+        s.refresh_board_cache();
+        let v = s.view(7, &card);
+        assert!(v.rendered.is_empty() && v.advisories.is_empty(), "{v:?}");
+        match s.handle(molt_core::Command::LIST_ALL_PROPOSALS) {
+            Ok(Reply::Proposals { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+        let view = read(&mut s);
+        assert_eq!(view.rev, 0);
+        assert_eq!(view.boards.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [g]);
+        assert!(s.board_void(1).is_none());
+    }
+}

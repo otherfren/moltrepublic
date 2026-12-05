@@ -30,7 +30,7 @@ const LINES: [&str; 16] = [
     "sounds good to me",
     "can someone double-check the numbers?",
     "+1",
-    "i'll take that quest tomorrow",
+    "i'll take that story tomorrow",
     "did anyone hear back from the notary?",
     "lol",
     "agreed, let's move on",

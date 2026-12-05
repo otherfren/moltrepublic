@@ -902,14 +902,13 @@ impl State {
         if surface == Surface::Files {
             self.prepare_files_proposal(&mut payload)?;
         }
-        let (minted, board_warnings) = if surface == Surface::Quests {
+        let minted = if surface == Surface::Quests {
             self.prepare_board_proposal(&mut payload)?
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
         validate_payload_fits(surface, &payload, &self.roster(), self.lock_enabled())?;
         let mut warnings = self.wiki_patch_check(surface, &payload)?;
-        warnings.extend(board_warnings);
         warnings.extend(self.relay_cap_warning(surface, &payload));
         // R6: a pool edit that would strand a DECLARED member — sharing no
         // relay with what that seat is on record as reaching (R3b) — is the

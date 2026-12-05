@@ -105,7 +105,7 @@ async fn approve(b: &WalletHandle, id: u64) {
     }
 }
 
-async fn quests(w: &WalletHandle) -> molt_core::SurfaceSnapshot {
+async fn snapshot(w: &WalletHandle) -> molt_core::SurfaceSnapshot {
     match w
         .execute(Command::ReadState {
             surface: Surface::Quests,
@@ -121,7 +121,7 @@ async fn quests(w: &WalletHandle) -> molt_core::SurfaceSnapshot {
 }
 
 async fn board(w: &WalletHandle) -> BoardView {
-    let v = quests(w).await.board.expect("the quests read carries the board");
+    let v = snapshot(w).await.board.expect("the quests read carries the board");
     serde_json::from_value(v).expect("a BoardView")
 }
 
@@ -148,7 +148,7 @@ fn pkg(summary: &str, base_rev: u64, acts: Value) -> Value {
 }
 
 async fn void_of(w: &WalletHandle, id: u64) -> Option<String> {
-    quests(w)
+    snapshot(w)
         .await
         .accepted
         .iter()
