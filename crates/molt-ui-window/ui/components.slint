@@ -281,6 +281,15 @@ export component AppDropdown inherits Rectangle {
                 spacing: 1px;
                 for opt[i] in root.model: Rectangle {
                     height: 30px * Theme.ui-scale;
+                    accessible-role: list-item;
+                    accessible-label: opt;
+                    accessible-action-default => {
+                        if (root.row-enabled(i)) {
+                            root.current-index = i;
+                            root.changed(i);
+                            pop.close();
+                        }
+                    }
                     border-radius: Theme.win95 ? 0px : 4px;
                     background: !root.row-enabled(i) ? transparent : (i == root.current-index ? Theme.accent-soft : (row-ta.has-hover ? Theme.raised : transparent));
                     HorizontalLayout {

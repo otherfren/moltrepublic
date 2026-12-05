@@ -2284,6 +2284,10 @@ export global Board {
     in-out property <string> view-title;
     in-out property <string> replaces;
     in-out property <bool> take-over-ask;
+    // the shown package's card: this seat's vote (0 open, 1 approved,
+    // 2 declined) and why it may not vote ("" = it may)
+    in-out property <int> view-my-vote;
+    in-out property <string> view-blocked;
     callback show-proposal(int);
     callback close-proposal();
     // true: replace a staged draft

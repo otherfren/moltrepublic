@@ -6,13 +6,16 @@
 use std::cell::RefCell;
 
 use molt_core::board_review::WOULD_VOID_PREFIX;
-use molt_core::board_view::BoardView;
+use molt_core::board_view::{BoardView, Show};
 use molt_core::{Command, MoltError, Reply, Surface};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::board::{parse_view, BoardUi, Form, Preview, TakeOver};
-use molt_core::board_view::Show;
+use crate::i18n::Lexicon;
+use crate::models::sync_rows;
+use crate::surfaces::SurfacesBundle;
+use crate::{AppWindow, Board, BoardPick, Strings};
 
 fn show_index(s: Show) -> i32 {
     match s {
@@ -31,15 +34,20 @@ fn show_of(i: i32) -> Show {
         _ => Show::Everything,
     }
 }
-use crate::i18n::Lexicon;
-use crate::models::sync_rows;
-use crate::surfaces::SurfacesBundle;
-use crate::{AppWindow, Board, BoardPick, Strings};
 
 thread_local! {
     static STATE: RefCell<BoardUi> = RefCell::new(BoardUi::default());
     /// The dry run a render asked for: gen, rev, package.
     static WANTED: RefCell<Option<(u64, u64, Value)>> = const { RefCell::new(None) };
+    /// The draft saver's queue: saves and drain markers, in order.
+    static SAVER: RefCell<Option<tokio::sync::mpsc::UnboundedSender<Saver>>> = const { RefCell::new(None) };
+}
+
+/// One entry of the saver's queue.
+enum Saver {
+    Save { draft: String, workspace: String },
+    /// Answered once every save before it is stored.
+    Drain(tokio::sync::oneshot::Sender<()>),
 }
 
 /// Run `f` on the pane's state.
@@ -49,21 +57,28 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut BoardUi) -> R) -> R {
 
 /// The mirror's entry.
 pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
-    show(ui, &b.workspace, b.lang, b.board.clone());
-    with(|st| {
+    let votes = crate::surfaces::board_votes(b);
+    adopt_and_render(ui, &b.workspace, b.lang, b.board.clone(), |st| {
         st.me.clone_from(&b.member);
         st.adopt_pending(b.board_pending.clone());
+        st.votes = votes;
     });
-    render(ui);
 }
 
 /// Adopt `view` for `workspace` (`None`: no board surface) and render; a
 /// workspace entered asks for its stored draft.
+#[cfg(test)]
 pub(crate) fn show(ui: &AppWindow, workspace: &str, lang: i32, view: Option<BoardView>) {
+    adopt_and_render(ui, workspace, lang, view, |_| {});
+}
+
+/// One push: adopt, then `more`, then ONE render.
+fn adopt_and_render(ui: &AppWindow, workspace: &str, lang: i32, view: Option<BoardView>, more: impl FnOnce(&mut BoardUi)) {
     let entered = with(|st| {
         let entered = st.workspace != workspace && !workspace.is_empty();
         st.adopt(workspace, view.unwrap_or_else(|| parse_view(None)));
         st.lang = lang;
+        more(st);
         entered
     });
     render(ui);
@@ -104,7 +119,7 @@ pub(crate) fn render(ui: &AppWindow) {
         sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
         g.set_nothing(nothing);
         g.set_filter(show_index(st.show));
-        let manage = st.manage_rows(&l);
+        let manage = st.manage_rows(&f, &l);
         st.managing &= !manage.is_empty();
         g.set_can_manage(!manage.is_empty());
         g.set_managing(st.managing);
@@ -112,11 +127,20 @@ pub(crate) fn render(ui: &AppWindow) {
         let viewing = st.viewing.unwrap_or(0);
         g.set_viewing(i32::try_from(viewing).unwrap_or(0));
         g.set_view_title(l.bd_proposal.replace("{id}", &viewing.to_string()).into());
+        // the wire takes any one line: only a proposal number is shown
         let replaces = match st.viewing {
-            Some(id) => st.pending.get(&id).and_then(|p| p.get("replaces")).and_then(Value::as_str).map(str::to_string),
-            None => st.replaces.map(|r| r.to_string()),
+            Some(id) => st
+                .pending
+                .get(&id)
+                .and_then(|p| p.get("replaces"))
+                .and_then(Value::as_str)
+                .and_then(|r| r.parse::<u64>().ok()),
+            None => st.replaces,
         };
-        g.set_replaces(replaces.map(|r| l.bd_replaces.replace("{id}", &r)).unwrap_or_default().into());
+        let (my_vote, blocked) = st.viewing.and_then(|id| st.votes.get(&id).cloned()).unwrap_or_default();
+        g.set_view_my_vote(my_vote);
+        g.set_view_blocked(blocked.into());
+        g.set_replaces(replaces.map(|r| l.bd_replaces.replace("{id}", &r.to_string())).unwrap_or_default().into());
         g.set_editing(st.viewing.is_none() && (st.editing || !st.draft.is_empty()));
         g.set_drafting(!st.draft.is_empty());
         g.set_proposing(st.sending.is_some());
@@ -303,13 +327,26 @@ pub(crate) fn land_mark(ui: &AppWindow, outcome: Result<Reply, MoltError>) {
     }
 }
 
-/// The save of the staged draft for the open workspace, for a workspace
-/// switch to send ahead of itself; `None` without a workspace.
-pub(crate) fn flush_command() -> Option<Command> {
-    with(|st| {
-        (!st.workspace.is_empty() && st.draft_known)
-            .then(|| Command::BoardDraftSave { draft: st.draft_json(), workspace: st.workspace.clone() })
-    })
+/// Whether a switch would store the draft now.
+pub(crate) fn flush_due() -> bool {
+    with(|st| !st.workspace.is_empty() && st.draft_known)
+}
+
+/// Queue the staged draft's save behind every earlier one; the receiver
+/// answers once it is stored. A workspace switch or a quit awaits it.
+/// `None`: nothing to store, or no saver wired.
+pub(crate) fn flush() -> Option<tokio::sync::oneshot::Receiver<()>> {
+    if !flush_due() {
+        return None;
+    }
+    let save = with(|st| Saver::Save { draft: st.draft_json(), workspace: st.workspace.clone() });
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    SAVER.with_borrow(|s| {
+        let s = s.as_ref()?;
+        s.send(save).ok()?;
+        s.send(Saver::Drain(tx)).ok()
+    })?;
+    Some(rx)
 }
 
 /// The engine's dry run of `payload`.
@@ -347,12 +384,15 @@ pub(crate) async fn load_draft(w: &molt_engine::WalletHandle) -> (String, String
 
 /// Restore the stored draft of `workspace`.
 pub(crate) fn land_draft(ui: &AppWindow, workspace: &str, stored: &str) {
-    if with(|st| {
-        if st.workspace == workspace {
+    let loaded = with(|st| {
+        let loaded = st.load_draft(workspace, stored);
+        // a stored draft this build cannot read is never overwritten
+        if st.workspace == workspace && (loaded || stored.is_empty()) {
             st.draft_known = true;
         }
-        st.load_draft(workspace, stored)
-    }) {
+        loaded
+    });
+    if loaded {
         render(ui);
     }
 }
@@ -438,20 +478,28 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
         });
     });
     let cx = ctx.clone();
-    // one saver, latest draft only: a slow save can never land after a newer one
-    let (tx, mut rx) = tokio::sync::watch::channel::<Option<(String, String)>>(None);
+    // ONE ordered path for every draft save, a switch's flush included:
+    // a save can never land after a newer one
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Saver>();
     let w = cx.wallet.clone();
     cx.rt.spawn(async move {
-        while rx.changed().await.is_ok() {
-            let Some((draft, workspace)) = rx.borrow_and_update().clone() else { continue };
-            if let Err(e) = w.execute(Command::BoardDraftSave { draft, workspace }).await {
-                tracing::warn!(board_draft = "unsaved", error = %e);
+        while let Some(job) = rx.recv().await {
+            match job {
+                Saver::Save { draft, workspace } => {
+                    if let Err(e) = w.execute(Command::BoardDraftSave { draft, workspace }).await {
+                        tracing::warn!(board_draft = "unsaved", error = %e);
+                    }
+                }
+                Saver::Drain(done) => {
+                    let _ = done.send(());
+                }
             }
         }
     });
+    SAVER.with_borrow_mut(|s| *s = Some(tx.clone()));
     g.on_draft_save(move |draft| {
         let workspace = with(|st| st.workspace.clone());
-        tx.send_replace(Some((draft.to_string(), workspace)));
+        let _ = tx.send(Saver::Save { draft: draft.to_string(), workspace });
     });
     let cx = ctx.clone();
     g.on_draft_load(move || {

@@ -259,8 +259,13 @@ struct Node {
 
 impl Node {
     fn open(root: &std::path::Path, rt: &tokio::runtime::Runtime, rule_m: u8, applied: &[(Surface, serde_json::Value)], log: &[molt_core::WorkspaceEvent]) -> Node {
+        Node::open_seats(root, rt, &["a", "b"], rule_m, applied, log)
+    }
+
+    /// [`Node::open`] for another roster.
+    fn open_seats(root: &std::path::Path, rt: &tokio::runtime::Runtime, seats: &[&str], rule_m: u8, applied: &[(Surface, serde_json::Value)], log: &[molt_core::WorkspaceEvent]) -> Node {
         i_slint_backend_testing::init_no_event_loop();
-        let (mut ws, now) = chain_workspace_applied(root, rule_m, &["a", "b"], false, &["quests"], applied);
+        let (mut ws, now) = chain_workspace_applied(root, rule_m, seats, false, &["quests"], applied);
         for (seq, body) in (2u64..).zip(log.iter().cloned()) {
             ws.append(&molt_core::EventEnvelope { prev_seq: seq - 1, seq, ts: now, by: "b".to_string(), body })
                 .expect("append");
@@ -834,4 +839,160 @@ fn the_planning_placeholder_stages_a_new_board() {
     let act = crate::actions::board::with(|st| st.draft.first().cloned()).expect("staged");
     assert_eq!(act["act"], json!("board_add"));
     assert_eq!(act["title"], json!("next"));
+}
+
+/// Review 5: a stored draft this build cannot read is never overwritten by
+/// a switch; an empty or loaded one is the draft a switch may store.
+#[test]
+fn an_unreadable_stored_draft_is_never_overwritten_by_a_switch() {
+    let (ui, _shown) = board_window(&view());
+    assert!(!crate::actions::board::flush_due(), "nothing read yet");
+    crate::actions::board::land_draft(&ui, "w", r#"{"v":2,"acts":[{"act":"x"}]}"#);
+    assert!(!crate::actions::board::flush_due(), "a newer build's draft stays");
+    crate::actions::board::land_draft(&ui, "w", "{not json");
+    assert!(!crate::actions::board::flush_due());
+    crate::actions::board::land_draft(&ui, "w", "");
+    assert!(crate::actions::board::flush_due(), "no stored draft: the switch may store");
+}
+
+/// Review 1: the filter select follows the state both ways: cleared by the
+/// button, it reads "Everything" again.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_filter_select_reads_everything_after_a_clear() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let shown = |label: &str| {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .filter(|e| e.size().width > 0.0)
+            .count()
+    };
+    let select = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppDropdown").next().expect("the select");
+    click(&ui, &select);
+    // the testing backend draws popups in one corner: the option is chosen
+    // through its accessible action, which runs the click's own code
+    let pick = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Problem")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::ListItem))
+        .expect("the option");
+    pick.invoke_accessible_default_action();
+    assert_eq!(ui.global::<Board>().get_filter(), 2);
+    click(&ui, &buttons(&ui, "Clear filter")[0]);
+    assert_eq!(ui.global::<Board>().get_filter(), 0);
+    assert_eq!(shown("Problem"), 0, "the select no longer reads Problem");
+    assert!(shown("Everything") >= 1);
+}
+
+/// Review 4: the proposal bar greys Approve and Decline where the card does.
+#[test]
+fn the_proposal_bar_greys_a_vote_already_cast() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let first = molt_core::WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Quests, payload: theirs() };
+    let node = Node::open(tmp.path(), &rt, 2, &[], &[first]);
+    let g = node.ui.global::<Board>();
+    g.invoke_show_proposal(7);
+    assert_eq!(g.get_view_my_vote(), 0);
+    rt.block_on(node.w.execute(Command::Approve { proposal: ProposalId(7), note: None })).expect("approved");
+    node.mirror(&rt);
+    assert_eq!(g.get_viewing(), 7, "still pending at 2 of 2");
+    assert_eq!(g.get_view_my_vote(), 1, "Approve greys like the card's");
+}
+
+/// Review 10: the card's "On the board" opens the package on the board.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_cards_button_opens_the_package_on_the_board() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let first = molt_core::WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Quests, payload: theirs() };
+    let node = Node::open(tmp.path(), &rt, 2, &[], &[first]);
+    let ui = &node.ui;
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    ui.set_screen(AppScreen::Main);
+    ui.set_selected_surface("quests".into());
+    ui.set_selected_view("proposals".into());
+    let _shown = show_headless(ui);
+    rail_settled();
+    let went = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let w = went.clone();
+    ui.on_select_view(move |s, v| w.borrow_mut().push(format!("{s}/{v}")));
+    let on = buttons(ui, "On the board");
+    assert_eq!(on.len(), 1, "the pending board card offers it");
+    click(ui, &on[0]);
+    assert_eq!(ui.global::<Board>().get_viewing(), 7);
+    assert_eq!(*went.borrow(), ["quests/board"]);
+}
+
+/// Review 10: taking over asks before a staged draft goes; cancel keeps it,
+/// confirm replaces it.
+#[cfg(feature = "live-preview")]
+#[test]
+fn taking_over_a_staged_draft_asks_first() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let first = molt_core::WorkspaceEvent::Proposed { id: ProposalId(7), surface: Surface::Quests, payload: theirs() };
+    let node = Node::open(tmp.path(), &rt, 2, &[], &[first]);
+    let ui = &node.ui;
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    ui.set_screen(AppScreen::Main);
+    ui.set_selected_surface("quests".into());
+    ui.set_selected_view("board".into());
+    let _shown = show_headless(ui);
+    rail_settled();
+    node.add("story", molt_core::board_fold::GENERAL_BOARD_ID, "mine");
+    let g = ui.global::<Board>();
+    g.invoke_show_proposal(7);
+    let modal = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "ConfirmModal").count();
+    click(ui, &buttons(ui, "Take over and continue")[0]);
+    assert_eq!(modal(), 1, "a staged draft: it asks");
+    click(ui, &buttons(ui, "Cancel")[0]);
+    assert_eq!(modal(), 0);
+    assert_eq!(crate::actions::board::with(|st| st.draft.len()), 1, "cancel keeps the draft");
+    assert_eq!(g.get_viewing(), 7);
+    click(ui, &buttons(ui, "Take over and continue")[0]);
+    let confirm = buttons(ui, "Take over and continue");
+    assert_eq!(confirm.len(), 2, "the bar's and the modal's");
+    let in_modal = confirm.into_iter().max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y)).expect("the modal's");
+    click(ui, &in_modal);
+    assert_eq!(modal(), 0);
+    assert_eq!(g.get_viewing(), 0);
+    assert_eq!(crate::actions::board::with(|st| (st.draft.len(), st.replaces)), (1, Some(7)), "the proposal's act, naming it");
+    assert_eq!(crate::actions::board::with(|st| st.draft[0]["id"].clone()), json!(id(70)));
+}
+
+/// Review 10: a mark set from the menu reaches the engine and shows on the row.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_mark_from_the_menu_shows_on_the_row() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let g0 = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": g0, "title": "one", "tasks": [{"id": id(2), "title": "t"}]}]});
+    // one seat: every other seat announced marks, so the engine takes one
+    let node = Node::open_seats(tmp.path(), &rt, &["a"], 1, &[(Surface::Quests, added)], &[]);
+    let ui = &node.ui;
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    ui.set_screen(AppScreen::Main);
+    ui.set_selected_surface("quests".into());
+    ui.set_selected_view("board".into());
+    let _shown = show_headless(ui);
+    rail_settled();
+    ui.global::<Board>().invoke_toggle(id(1).into());
+    let mark = of(ui, "BoardMenuButton", "Mark");
+    assert_eq!(mark.len(), 1, "the task offers a mark");
+    mark[0].invoke_accessible_default_action();
+    let working = of(ui, "BoardMenuItem", "▶️ I am on it");
+    assert_eq!(working.len(), 1, "the menu is open");
+    working[0].invoke_accessible_default_action();
+    node.until("the mark shows on the row", |n| {
+        n.mirror(&rt);
+        assert_eq!(n.ui.get_toast_text().as_str(), "", "no refusal");
+        n.ui.global::<Board>().get_rows().iter().any(|r| r.label == "t" && r.my_mark == 1 && r.marks == "▶️ a")
+    });
 }

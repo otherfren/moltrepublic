@@ -456,6 +456,9 @@ and, for the marks, S5.
   the restored device then holds each owed mark for up to 900 s and
   never acks it. Counting an unheard seat as marking was tried and
   refused every restore before the capability is in use.
+- **A workspace switch from MCP does not wait for the GUI's draft save.**
+  The GUI stores its draft before its own switch and quit; a save still
+  queued when an agent switches is dropped with a warn.
 - **Vote load is untested** (C, risks). Recurring work costs two votes
   per round. Nothing in this plan measures it; the first real republic
   will.

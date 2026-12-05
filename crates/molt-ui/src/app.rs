@@ -184,8 +184,22 @@ pub fn run_app(
     actions::wake::wire(&ui, &ctx);
     // Quit confirmed from the modal: end the Slint event loop so `ui.run()`
     // returns and the process shuts down.
-    ui.on_quit(|| {
-        let _ = slint::quit_event_loop();
+    let rt = ctx.rt.clone();
+    ui.on_quit(move || {
+        // the board draft is stored before the process goes
+        match actions::board::flush() {
+            Some(stored) => {
+                rt.spawn(async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), stored).await;
+                    let _ = slint::invoke_from_event_loop(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                });
+            }
+            None => {
+                let _ = slint::quit_event_loop();
+            }
+        }
     });
 
     // --- live-mirror: re-read and re-render on every engine change ---

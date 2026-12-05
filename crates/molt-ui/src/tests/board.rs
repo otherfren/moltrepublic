@@ -672,7 +672,8 @@ fn a_render_builds_one_frame() {
     let before = crate::board::draft_frames();
     let f = ui.frame();
     ui.resolve(&f);
-    let _ = (ui.nav_in(&f, &l), ui.head_in(&f, &l), ui.rows_in(&f, &l), ui.void_line(&l));
+    let rows = ui.rows_in(&f, &l);
+    let _ = (ui.nav_in(&f, &l), ui.head_in(&f, &l), ui.manage_rows(&f, &l), ui.nothing_in(&f, &rows), ui.void_line(&l));
     assert_eq!(crate::board::draft_frames() - before, 1);
 }
 
@@ -939,7 +940,7 @@ fn with_no_board_in_planning_the_group_offers_a_placeholder() {
 fn several_boards_are_managed_with_their_waits_for() {
     let l = Lexicon::en();
     let mut ui = drafting();
-    let rows = ui.manage_rows(&l);
+    let rows = ui.manage_rows(&ui.frame(), &l);
     assert_eq!(rows.iter().map(|r| r.label.to_string()).collect::<Vec<_>>(), ["General", "plan", "run"]);
     assert!(rows.iter().all(|r| r.can_edit), "the dry run offers each its set");
     let mut f = ui.form_edit(&id(20), &l).expect("plan edits");
@@ -949,7 +950,7 @@ fn several_boards_are_managed_with_their_waits_for() {
     assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(20), "fields": {"waits_for": [id(10)]}}));
     let mut one = BoardUi::default();
     one.adopt("w", fold(vec![]));
-    assert!(one.manage_rows(&l).is_empty(), "one board shows no management");
+    assert!(one.manage_rows(&one.frame(), &l).is_empty(), "one board shows no management");
 }
 
 #[test]
@@ -986,4 +987,65 @@ fn a_task_row_shows_the_seats_marks_and_mine() {
     assert!(nav.iter().find(|r| r.label == "run").expect("run").problem, "the red dot");
     assert!(!nav.iter().find(|r| r.label == "plan").expect("plan").problem);
     assert!(ui.head(&l).expect("run").problem);
+}
+
+// ---- S8/S9 review ----
+
+/// Review 2: a task takes a mark by the committed board: none for one the
+/// draft only adds, still for one whose story the draft closes.
+#[test]
+fn markable_follows_the_committed_board() {
+    let l = Lexicon::en();
+    let mut v = fold(vec![before_acts()]);
+    for t in v.stories.iter_mut().flat_map(|s| &mut s.tasks) {
+        t.markable = true;
+    }
+    let mut ui = BoardUi::default();
+    ui.adopt("w", v);
+    ui.selected = id(10);
+    ui.editing = true;
+    ui.toggle(&id(1));
+    ui.stage_task(&id(1), "fresh");
+    ui.stage_close(&id(1), "done");
+    preview_of(&mut ui);
+    ui.open.insert(format!("g:{}:2", id(10)));
+    let rows = ui.rows(&l);
+    assert!(!row(&rows, "fresh").markable, "a task only the draft adds takes no mark");
+    assert!(row(&rows, "t2").markable, "the engine still takes a mark on the committed task");
+}
+
+/// Review 3: nothing is staged while a proposal is shown.
+#[test]
+fn nothing_stages_while_a_proposal_is_shown() {
+    let l = Lexicon::en();
+    let mut ui = with_pending();
+    ui.show_proposal(7);
+    let gen = ui.gen;
+    let mut f = ui.form_new("board", "", &l);
+    f.title = "next".into();
+    assert!(!ui.stage_form(&f));
+    ui.stage_story(&id(10), "x");
+    ui.stage_remove(&id(1));
+    assert!(ui.draft.is_empty() && ui.gen == gen, "the hidden draft takes nothing");
+}
+
+/// Review 8: rows the draft marks stay under any filter; showing or
+/// taking over a proposal clears the filter.
+#[test]
+fn the_filter_keeps_what_the_draft_marks() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    ui.stage_task(&id(1), "fresh");
+    preview_of(&mut ui);
+    ui.show = Show::Problem;
+    let rows = ui.rows(&l);
+    assert!(rows.iter().any(|r| r.label == "fresh"), "{:?}", table_labels(&rows));
+    assert!(!rows.iter().any(|r| r.label == "t2"), "unmarked rows still filtered");
+    let mut p = with_pending();
+    p.show = Show::Mine;
+    p.show_proposal(7);
+    assert_eq!(p.show, Show::Everything);
+    p.show = Show::Mine;
+    assert_eq!(p.take_over(false), TakeOver::Done);
+    assert_eq!(p.show, Show::Everything);
 }

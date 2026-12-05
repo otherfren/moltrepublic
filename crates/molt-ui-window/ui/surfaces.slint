@@ -2791,6 +2791,7 @@ export component BoardPane inherits VerticalLayout {
                 color: Theme.dim;
                 font-size: Theme.fs-cap;
                 vertical-alignment: center;
+                overflow: elide;
             }
             Text {
                 horizontal-stretch: 1;
@@ -2805,6 +2806,7 @@ export component BoardPane inherits VerticalLayout {
                 pad: 10px;
                 label: Strings.mv-approve;
                 emoji: "👍";
+                enabled: Board.view-my-vote == 0 && Board.view-blocked == "";
                 clicked => {
                     Board.approve-proposal(Board.viewing);
                 }
@@ -2814,6 +2816,7 @@ export component BoardPane inherits VerticalLayout {
                 pad: 10px;
                 label: Strings.mv-decline;
                 emoji: "👎";
+                enabled: Board.view-my-vote != 2;
                 clicked => {
                     Board.decline-proposal(Board.viewing);
                 }
@@ -2868,6 +2871,7 @@ export component BoardPane inherits VerticalLayout {
                 color: Theme.dim;
                 font-size: Theme.fs-cap;
                 vertical-alignment: center;
+                overflow: elide;
             }
             Text {
                 horizontal-stretch: 1;
@@ -2996,7 +3000,7 @@ export component BoardPane inherits VerticalLayout {
                     width: 190px;
                     height: 28px * Theme.ui-scale;
                     model: [Strings.bd-show-everything, Strings.bd-show-mine, Strings.bd-show-problem, Strings.bd-show-human];
-                    current-index: Board.filter;
+                    current-index <=> Board.filter;
                     changed(i) => {
                         Board.set-filter(i);
                     }

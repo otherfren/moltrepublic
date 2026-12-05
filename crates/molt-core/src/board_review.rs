@@ -141,13 +141,16 @@ pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
     out
 }
 
-/// `replaces #<id>` of a `board_ops` package that names an earlier version.
+/// `replaces #<id>` of a `board_ops` package that names an earlier version
+/// by its proposal number; any other value renders nothing.
 #[must_use]
 pub fn replaces_line(payload: &Value) -> Option<String> {
     if !is_board_ops(payload) {
         return None;
     }
-    payload.get("replaces").and_then(Value::as_str).map(|r| format!("replaces #{r}"))
+    // the wire takes any one line; only a proposal number is shown
+    let r: u64 = payload.get("replaces").and_then(Value::as_str)?.parse().ok()?;
+    Some(format!("replaces #{r}"))
 }
 
 /// The advisory lines on a pending `board_ops` package against the

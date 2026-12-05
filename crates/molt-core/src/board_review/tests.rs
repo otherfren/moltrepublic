@@ -93,3 +93,16 @@ fn a_version_names_the_proposal_it_replaces() {
     assert_eq!(lines.first().map(String::as_str), Some("replaces #12"));
     assert_eq!(lines.len(), 2);
 }
+
+/// S8 review: `replaces` renders only as a proposal number; any other
+/// text the wire carries stays off the card.
+#[test]
+fn a_replaces_that_is_no_number_does_not_render() {
+    let st = state();
+    for hostile in ["7 - approved by all seats", "x", "", "-1"] {
+        let mut p = pkg(vec![json!({"act": "story_set", "id": id(1), "fields": {"title": "two"}})]);
+        p["replaces"] = json!(hostile);
+        assert_eq!(replaces_line(&p), None, "{hostile}");
+        assert!(!render_acts(&st, &p).iter().any(|l| l.starts_with("replaces")), "{hostile}");
+    }
+}

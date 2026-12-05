@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::board_fold::{Offers, Phase};
 use molt_core::board_review::WOULD_VOID_PREFIX;
 use molt_core::board_marks::Mark;
-use molt_core::board_view::{BoardFilter, BoardView, Show, StoryKindView, TaskEntry};
+use molt_core::board_view::{BoardFilter, BoardView, Show, StoryEntry, StoryKindView, TaskEntry};
 use serde_json::{json, Map, Value};
 
 use super::{board_title, head, nav_rows, phase_index, resolve_selected, table_rows, BoardUi, Head, FINISHED_KEY};
@@ -170,6 +170,10 @@ fn add(mut act: Map<String, Value>, texts: &[(&str, &str)]) -> Value {
 
 impl BoardUi {
     fn stage(&mut self, act: Value) {
+        // a shown proposal hides the draft: nothing lands in it unseen
+        if self.viewing.is_some() {
+            return;
+        }
         if self.draft.is_empty() {
             self.base_rev = Some(self.view.rev);
         }
@@ -306,7 +310,7 @@ impl BoardUi {
     /// Stage what the editor holds: an add, or a set of the fields it
     /// changed. Nothing without a title or without a change.
     pub(crate) fn stage_form(&mut self, f: &Form) -> bool {
-        if !f.ok() {
+        if !f.ok() || self.viewing.is_some() {
             return false;
         }
         let title = f.title.trim();
@@ -463,6 +467,7 @@ impl BoardUi {
         if self.pending.contains_key(&id) {
             self.viewing = Some(id);
             self.managing = false;
+            self.show = Show::Everything;
             self.gen += 1;
             self.preview = None;
         }
@@ -490,6 +495,7 @@ impl BoardUi {
         self.base_rev = p.get("base_rev").and_then(Value::as_u64).or(Some(self.view.rev));
         self.replaces = Some(id);
         self.viewing = None;
+        self.show = Show::Everything;
         self.editing = true;
         self.gen += 1;
         self.preview = None;
@@ -709,19 +715,24 @@ impl BoardUi {
         let v = if self.show == Show::Everything {
             &f.shown
         } else {
-            narrowed = f.shown.filtered(&BoardFilter { board: None, show: self.show });
+            narrowed = self.narrowed(f);
             &narrowed
         };
         let mut rows = table_rows(v, &self.selected, &self.open, l);
         let titles: BTreeMap<&str, String> = f.shown.boards.iter().map(|b| (b.id.as_str(), board_title(b, l))).collect();
         let tasks: BTreeMap<&str, &TaskEntry> = v.stories.iter().flat_map(|s| &s.tasks).map(|t| (t.id.as_str(), t)).collect();
+        // a mark goes to the committed task: the engine judges that one
+        let committed: BTreeMap<&str, bool> =
+            self.view.stories.iter().flat_map(|s| &s.tasks).map(|t| (t.id.as_str(), t.markable)).collect();
         for r in rows.iter_mut().filter(|r| r.kind != 0) {
             let key = r.key.to_string();
             r.mark = f.marks.get(&key).copied().unwrap_or(0);
             if let Some(t) = tasks.get(key.as_str()) {
                 r.marks = t.marks.iter().map(|m| format!("{} {}", mark_glyph(m.mark), m.seat)).collect::<Vec<_>>().join("  ").into();
                 r.my_mark = t.marks.iter().find(|m| m.seat == self.me).map_or(0, |m| mark_index(m.mark));
-                r.markable = t.markable && self.viewing.is_none() && r.mark != MARK_REMOVED;
+                r.markable = committed.get(key.as_str()).copied().unwrap_or(false)
+                    && self.viewing.is_none()
+                    && !matches!(r.mark, MARK_ADDED | MARK_REMOVED);
             }
             let has = |act: &str| Self::offered(f, &key, act);
             r.can_edit = has("set");
@@ -764,6 +775,27 @@ impl BoardUi {
         Some(h)
     }
 
+    /// The table under the filter (the core's `BoardView::filtered`, as
+    /// board_view's); what the draft marks always stays.
+    fn narrowed(&self, f: &Frame) -> BoardView {
+        let mut v = f.shown.filtered(&BoardFilter { board: None, show: self.show });
+        let marked = |id: &str| f.marks.contains_key(id);
+        for s in f.shown.stories.iter().filter(|s| marked(&s.id) || s.tasks.iter().any(|t| marked(&t.id))) {
+            let keep: Vec<TaskEntry> = s.tasks.iter().filter(|t| marked(&t.id)).cloned().collect();
+            match v.stories.iter_mut().find(|x| x.id == s.id) {
+                Some(x) => {
+                    for t in keep {
+                        if !x.tasks.iter().any(|y| y.id == t.id) {
+                            x.tasks.push(t);
+                        }
+                    }
+                }
+                None => v.stories.push(StoryEntry { tasks: keep, ..s.clone() }),
+            }
+        }
+        v
+    }
+
     /// A set filter that leaves nothing of a board with stories.
     #[cfg(test)]
     pub(crate) fn nothing_matches(&self, l: &Lexicon) -> bool {
@@ -777,13 +809,12 @@ impl BoardUi {
     }
 
     /// The boards to manage, with their waits-for: from the second board on.
-    pub(crate) fn manage_rows(&self, l: &Lexicon) -> Vec<BoardNavRow> {
-        let f = self.frame();
+    pub(crate) fn manage_rows(&self, f: &Frame, l: &Lexicon) -> Vec<BoardNavRow> {
         if f.shown.boards.iter().filter(|b| f.marks.get(&b.id) != Some(&MARK_REMOVED)).count() < 2 {
             return Vec::new();
         }
         let mut rows: Vec<BoardNavRow> =
-            self.nav_in(&f, l).into_iter().filter(|r| !r.header && !r.placeholder).collect();
+            self.nav_in(f, l).into_iter().filter(|r| !r.header && !r.placeholder).collect();
         let finished = nav_rows(&f.shown, l, true);
         for r in finished.into_iter().filter(|r| !r.header && !r.placeholder && r.group == 2) {
             if !rows.iter().any(|x| x.id == r.id) {
@@ -791,7 +822,7 @@ impl BoardUi {
             }
         }
         for r in &mut rows {
-            r.can_edit = Self::offered(&f, r.id.as_str(), "set");
+            r.can_edit = Self::offered(f, r.id.as_str(), "set");
         }
         rows
     }

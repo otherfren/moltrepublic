@@ -210,6 +210,17 @@ pub(crate) struct SurfacesBundle {
     pub(crate) board_pending: std::collections::BTreeMap<u64, serde_json::Value>,
 }
 
+/// Per pending Quests card: this seat's vote and why it may not vote -
+/// what the card greys its buttons on.
+pub(crate) fn board_votes(b: &SurfacesBundle) -> std::collections::BTreeMap<u64, (i32, String)> {
+    b.surfaces
+        .iter()
+        .filter(|s| s.key == "quests")
+        .flat_map(|s| &s.pending)
+        .filter_map(|p| Some((u64::try_from(p.id).ok()?, (p.my_vote, p.blocked.clone()))))
+        .collect()
+}
+
 /// The Organization → Status info strip, from the engine's Status reply.
 #[derive(Default)]
 pub(crate) struct OrgStats {

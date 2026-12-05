@@ -60,6 +60,8 @@ pub(crate) struct BoardUi {
     pub(crate) me: String,
     /// The board management view is up.
     pub(crate) managing: bool,
+    /// Per pending package: this seat's vote and why it may not vote.
+    pub(crate) votes: std::collections::BTreeMap<u64, (i32, String)>,
     /// The stored draft was read or the draft changed here: a switch may
     /// store it (before that it would wipe a draft not loaded yet).
     pub(crate) draft_known: bool,
@@ -88,6 +90,7 @@ impl Default for BoardUi {
             me: String::new(),
             managing: false,
             draft_known: false,
+            votes: std::collections::BTreeMap::new(),
         }
     }
 }
