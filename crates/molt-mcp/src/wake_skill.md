@@ -130,7 +130,8 @@ PROCEDURE. Work through the points in order.
    board_view with {"board": "<its board>"}.
    For every `wait_due` in read_actions (a wait story whose time came): find
    the proposal that closes it done (story_close) in list_proposals and vote
-   on it (point 5); none: name the story under "Decisions for the operator".
+   on it (point 5); none: propose it with board_propose (`base_rev` is
+   board_view's `rev`, one act {"act": "story_close", "id": "<story>", "verdict": "done"}).
    Mark a task you take with board_mark "working", "done" when finished,
    "problem" when stuck.
 4. For every open proposal that is not from "<SEAT>":
@@ -249,9 +250,9 @@ READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposal
             board_view board_story_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
-             support_dump resync_seat board_mark)
+             support_dump resync_seat board_mark board_propose)
 [[ "$VOTING" == "yes" ]] && WRITE_TOOLS+=(approve decline)
-DENY_TOOLS=(propose withdraw wiki_edit board_propose propose_checkpoint poke
+DENY_TOOLS=(propose withdraw wiki_edit propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read release_effects
             wallet_init wallet_consent wallet_retry wallet_acknowledge_loss
             patch_settings save_settings set_node_posture reveal_seed export_workspace

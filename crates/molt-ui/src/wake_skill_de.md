@@ -130,7 +130,8 @@ ABLAUF. Arbeite die Punkte der Reihe nach ab.
    Rufe board_view mit {"board": "<ihr Board>"} auf.
    Für jedes `wait_due` in read_actions (eine Warte-Story, deren Zeit gekommen ist):
    Such in list_proposals den Vorschlag, der sie als erledigt schließt (story_close),
-   und stimm darüber ab (Punkt 5); gibt es keinen, nenne die Story unter "Entscheidungen für den Betreiber".
+   und stimm darüber ab (Punkt 5); gibt es keinen, schlag ihn mit board_propose vor (`base_rev` ist
+   `rev` aus board_view, ein Akt {"act": "story_close", "id": "<Story>", "verdict": "done"}).
    Markiere eine Aufgabe, die du übernimmst, mit board_mark "working", fertig
    mit "done", festgefahren mit "problem".
 4. Für jeden offenen Vorschlag, der nicht von "<SITZ>" stammt:
@@ -249,9 +250,9 @@ READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposal
             board_view board_story_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget
-             support_dump resync_seat board_mark)
+             support_dump resync_seat board_mark board_propose)
 [[ "$VOTING" == "ja" ]] && WRITE_TOOLS+=(approve decline)
-DENY_TOOLS=(propose withdraw wiki_edit board_propose propose_checkpoint poke
+DENY_TOOLS=(propose withdraw wiki_edit propose_checkpoint poke
             vault_seal vault_reseal vault_grant vault_read release_effects
             wallet_init wallet_consent wallet_retry wallet_acknowledge_loss
             patch_settings save_settings set_node_posture reveal_seed export_workspace
