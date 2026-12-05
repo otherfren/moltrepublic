@@ -1096,6 +1096,15 @@ fn wait_closes_names_each_closed_wait_story_with_the_at_its_close_meets() {
     // a set after the close does not move the at it met
     let later = pkg(vec![close(21, "done"), story_set(21, json!({"at": "2027-01-01T00:00"}))]);
     assert_eq!(wait_closes(&s, &later), vec![(id(21), at("2026-12-02T09:00"))]);
+    // pulled in: an existing wait story keeps its ratified at
+    let pulled = pkg(vec![story_set(21, json!({"at": "2026-12-01T00:00"})), close(21, "done")]);
+    assert_eq!(wait_closes(&s, &pulled), vec![(id(21), at("2026-12-02T09:00"))]);
+    let fresh = pkg(vec![
+        wait_add(23, &g(), "2026-12-09T00:00"),
+        story_set(23, json!({"at": "2026-12-01T00:00"})),
+        close(23, "done"),
+    ]);
+    assert_eq!(wait_closes(&s, &fresh), vec![(id(23), at("2026-12-01T00:00"))], "a new one: the at its close meets");
     assert!(wait_closes(&s, &json!({"op": "add_note"})).is_empty());
     assert!(wait_closes(&s, &pkg(vec![close(10, "done")])).is_empty());
 }

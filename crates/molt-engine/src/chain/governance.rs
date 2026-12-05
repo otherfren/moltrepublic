@@ -515,7 +515,11 @@ impl State {
                 self.vote_unsynced = true;
             }
             // the re-base path re-signs a STANDING decision: never silent
-            tracing::warn!(id, reason = %why, "approval not signed");
+            if why.starts_with(crate::board::WAIT_NOT_DUE) {
+                tracing::debug!(id, reason = %why, "approval not signed");
+            } else {
+                tracing::warn!(id, reason = %why, "approval not signed");
+            }
             return;
         }
         let (Some(_), Some(head)) = (self.identity_sk.as_ref(), self.chain.head.as_ref()) else {

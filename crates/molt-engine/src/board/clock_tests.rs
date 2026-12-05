@@ -139,7 +139,7 @@ fn a_pending_early_close_is_signed_only_by_a_later_approve() {
 }
 
 #[test]
-fn the_proposers_co_signature_goes_through_the_gate() {
+fn the_co_signature_call_refuses_an_early_close_on_its_own() {
     let b = with_waits();
     let mut s = seat_at("b", &b, "2026-12-05T11:00");
     // the card as `propose_payload` records it, then its co-signature call
@@ -175,14 +175,17 @@ fn a_package_closing_a_due_and_an_early_wait_story_is_refused() {
 }
 
 #[test]
-fn set_at_and_close_in_one_package_is_judged_on_the_at_the_close_meets() {
+fn set_at_and_close_in_one_package_is_judged_on_the_later_at() {
     let b = with_waits();
     let mut s = seat_at("c", &b, AT);
     let pushed = pkg(vec![set_at(20, LATER), close(20)]);
     assert_eq!(refused(s.cmd_propose(Surface::Quests, pushed)), not_due(20, LATER));
-    s.cmd_propose(Surface::Quests, pkg(vec![set_at(21, AT), close(21)])).expect("pulled to now");
+    let pulled = pkg(vec![set_at(21, AT), close(21)]);
+    assert_eq!(refused(s.cmd_propose(Surface::Quests, pulled.clone())), not_due(21, LATER), "the ratified at holds");
     let fresh = pkg(vec![wait(30, LATER), close(30)]);
     assert_eq!(refused(s.cmd_propose(Surface::Quests, fresh)), not_due(30, LATER));
+    s.presence.clock_override = Some(secs(LATER));
+    s.cmd_propose(Surface::Quests, pulled).expect("past the ratified at");
 }
 
 /// The rule is honest-node only (§6): m signatures close a wait story
@@ -201,4 +204,32 @@ fn a_chain_holding_an_early_close_verifies_and_applies() {
         assert_eq!(st.board_state().boards.stories[&id(21)].verdict, Some(Verdict::Done));
         assert!(st.board_void(2).is_none());
     }
+}
+
+/// Without a chain the approve applies at once, so it runs the gate itself.
+#[test]
+fn a_non_chain_approve_is_refused_before_at() {
+    let mut s = crate::tests::plain_state();
+    s.config.threshold = 1;
+    s.config.self_cosign = false;
+    s.presence.clock_override = Some(secs(AT));
+    let decide = |s: &mut crate::State, surface: Surface, payload: Value| -> u64 {
+        let Reply::Proposed { id, .. } = s.cmd_propose(surface, payload).expect("propose") else {
+            panic!("not a Proposed reply");
+        };
+        id.0
+    };
+    let on = decide(&mut s, Surface::Organization, json!({"op": "set_features", "value": "memory quests"}));
+    s.cmd_approve(ProposalId(on), None).expect("quests on");
+    assert!(!s.is_chain_governed());
+    let add = decide(&mut s, Surface::Quests, pkg(vec![wait(20, AT)]));
+    s.cmd_approve(ProposalId(add), None).expect("wait story");
+    let close_card = decide(&mut s, Surface::Quests, pkg(vec![close(20)]));
+    let later = decide(&mut s, Surface::Quests, pkg(vec![set_at(20, LATER)]));
+    s.cmd_approve(ProposalId(later), None).expect("at moved");
+    assert_eq!(refused(s.cmd_approve(ProposalId(close_card), None)), not_due(20, LATER));
+    assert_eq!(s.proposals.get(&close_card).expect("card").state, ProposalState::Proposed);
+    s.presence.clock_override = Some(secs(LATER));
+    s.cmd_approve(ProposalId(close_card), None).expect("due");
+    assert_eq!(s.board_state().boards.stories[&id(20)].verdict, Some(Verdict::Done));
 }

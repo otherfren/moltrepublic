@@ -1834,11 +1834,17 @@ pub fn board_apply(
     })
 }
 
-/// The wait stories a canonical package closes, each with the `at` its
-/// close meets after the package's earlier acts (C§2.4 clock gate). Acts
-/// after a fault are not read; a payload that does not parse closes none.
+/// The wait stories a canonical package closes, each with the `at` it is
+/// judged on (C§2.4 clock gate): the `at` its close meets after the
+/// package's earlier acts, for a story that existed before the package no
+/// earlier than its ratified `at` - a package cannot pull `at` in and close.
+/// Acts after a fault are not read; a payload that does not parse closes none.
 #[must_use]
 pub fn wait_closes(st: &BoardsState, payload: &Value) -> Vec<(Id, NaiveDateTime)> {
+    let wait_at = |s: &BoardsState, id: &str| match s.stories.get(id).map(|s| &s.kind) {
+        Some(StoryKind::Wait { at }) => Some(*at),
+        _ => None,
+    };
     let Ok(p) = parse_package(payload, Door::Canonical) else {
         return Vec::new();
     };
@@ -1846,8 +1852,9 @@ pub fn wait_closes(st: &BoardsState, payload: &Value) -> Vec<(Id, NaiveDateTime)
     let mut out = Vec::new();
     for act in p.acts {
         if let Act::StoryClose { id, .. } = &act {
-            if let Some(StoryKind::Wait { at }) = w.st.stories.get(id).map(|s| &s.kind) {
-                out.push((id.clone(), *at));
+            if let Some(met) = wait_at(&w.st, id) {
+                let ratified = wait_at(st, id).unwrap_or(met);
+                out.push((id.clone(), met.max(ratified)));
             }
         }
         if w.apply(act).is_err() {

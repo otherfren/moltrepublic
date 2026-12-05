@@ -21,6 +21,9 @@ use serde_json::Value;
 
 use crate::State;
 
+/// The clock gate's refusal; a standing approval meets it on every head move.
+pub(crate) const WAIT_NOT_DUE: &str = "wait story not due";
+
 /// The fold reads no seat; its `seats` argument stays for the API's sake.
 fn no_seats() -> &'static BTreeSet<String> {
     static NONE: BTreeSet<String> = BTreeSet::new();
@@ -175,7 +178,7 @@ impl State {
         wait_closes(&self.board_state().boards, payload)
             .into_iter()
             .find(|(_, at)| at.and_utc().timestamp() > now)
-            .map(|(id, at)| format!("wait story not due: {} {}", short_id(&id), fmt_datetime(at)))
+            .map(|(id, at)| format!("{WAIT_NOT_DUE}: {} {}", short_id(&id), fmt_datetime(at)))
     }
 
     /// The wire door: the canonical shape only; anything else on Quests,
