@@ -1207,6 +1207,11 @@ impl State {
             if let Some(why) = self.sign_blocker(proposal.0).filter(|w| w != crate::chain::RELAYS_WAIT) {
                 return Err(MoltError::CannotSign(why));
             }
+        } else if !late {
+            let card = self.proposals.get(&proposal.0).filter(|p| p.surface == Surface::Quests);
+            if let Some(why) = card.and_then(|p| self.wait_not_due(&p.payload)) {
+                return Err(MoltError::CannotSign(why));
+            }
         }
         // A2: the reason goes in FIRST — a tipping signature must never
         // leave its reasoning behind the decision

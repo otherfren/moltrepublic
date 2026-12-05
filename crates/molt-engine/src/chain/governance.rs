@@ -330,6 +330,11 @@ impl State {
         if let Some(why) = self.rank_enable_blocker(&change) {
             return Some(why);
         }
+        if let ChainChange::Applied { surface: Surface::Quests, payload, .. } = &change {
+            if let Some(why) = self.wait_not_due(payload) {
+                return Some(why);
+            }
+        }
         // item 3: a card registered before the mode turned on may be too
         // large for its lock frames - it stays open and withdrawable
         if let ChainChange::Applied { surface, payload, .. } = &change {
@@ -510,7 +515,11 @@ impl State {
                 self.vote_unsynced = true;
             }
             // the re-base path re-signs a STANDING decision: never silent
-            tracing::warn!(id, reason = %why, "approval not signed");
+            if why.starts_with(crate::board::WAIT_NOT_DUE) {
+                tracing::debug!(id, reason = %why, "approval not signed");
+            } else {
+                tracing::warn!(id, reason = %why, "approval not signed");
+            }
             return;
         }
         let (Some(_), Some(head)) = (self.identity_sk.as_ref(), self.chain.head.as_ref()) else {
