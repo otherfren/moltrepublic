@@ -36,6 +36,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         });
     }
 
+    ui.on_topic_reserved(|name| molt_core::board_view::is_reserved_topic(&name));
+
     {
         // flips what is SHOWN: a group expanded only for its selected
         // member stores "collapsed", which shows once the selection moves

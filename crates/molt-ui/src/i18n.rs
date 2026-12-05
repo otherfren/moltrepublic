@@ -1837,6 +1837,8 @@ lexicon! {
     bd_human: "human", "Mensch";
     bd_empty: "No stories yet.", "Noch keine Storys.";
     bd_void: "void", "nichtig";
+    bd_story_chat: "Story chat", "Story-Chat";
+    ch_topic_reserved: "Reserved for story chats", "Für Story-Chats reserviert";
     nt_vote: "Vote waiting", "Abstimmung wartet";
     nt_board: "Board changed", "Board geändert";
     vt_title_secrets: "Sealed secrets", "Versiegelte Geheimnisse";

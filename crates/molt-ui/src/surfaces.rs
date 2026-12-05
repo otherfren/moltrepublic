@@ -1690,7 +1690,10 @@ pub(crate) async fn gather_surfaces(
     // badges the Gruppe nav row instead
     let group_unread =
         i32::try_from(unread.get("group").copied().unwrap_or(0)).unwrap_or(i32::MAX);
-    let selected_label = channel_display_label(&selected, &titles);
+    let selected_label = infos
+        .iter()
+        .find(|i| i.channel == selected && i.story.is_some() && !i.title.is_empty())
+        .map_or_else(|| channel_display_label(&selected, &titles), |i| i.title.clone());
     let selected_closed = selected_channel_closed(&selected, &infos, &known);
     let selected_org = selected_channel_org(&selected, &known);
     // the panel renders from the SAME projection the Organization pane uses,

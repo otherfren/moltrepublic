@@ -1120,6 +1120,8 @@ export struct BoardTableRow {
     foldable: bool,
     wait: bool,
     human: bool,
+    // a story's chat: 0 none, 1 can open, 2 a thread is alive
+    chat: int,
 }
 
 
@@ -2007,6 +2009,8 @@ export global Strings {
     in property <string> bd-human;
     in property <string> bd-empty;
     in property <string> bd-void;
+    in property <string> bd-story-chat;
+    in property <string> ch-topic-reserved;
     in property <string> nt-vote;
     in property <string> nt-board;
     // Vault (vault_threshold_disclosure.md)
@@ -2152,6 +2156,8 @@ export global Board {
     in-out property <[BoardTableRow]> rows;
     callback select(string);
     callback toggle(string);
+    // open a story's chat
+    callback story-chat(string);
     public pure function icon(state: int) -> string {
         return state == 0 ? "✏️" : state == 1 ? "▶️" : "✅";
     }

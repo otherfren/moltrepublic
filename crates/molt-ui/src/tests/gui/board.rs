@@ -288,6 +288,14 @@ impl Node {
         }
     }
 
+    fn ctx(&self, rt: &tokio::runtime::Runtime) -> Ctx {
+        Ctx { rt: rt.handle().clone(), wallet: self.w.clone(), weak: self.ui.as_weak(), last_settings: self.last.clone(), chat_ui: self.chat_ui.clone() }
+    }
+
+    fn story_row(&self, title: &str) -> crate::BoardTableRow {
+        self.ui.global::<Board>().get_rows().iter().find(|r| r.label == title).expect(title)
+    }
+
     fn nav(&self) -> Vec<String> {
         self.ui.global::<Board>().get_nav().iter().map(|r| r.label.to_string()).collect()
     }
@@ -365,3 +373,81 @@ fn a_pending_package_card_carries_its_lines_and_the_void_note() {
     assert!(card.notes.starts_with(&format!("close story {short}: done\nwould be void: ")), "{}", card.notes);
     assert!(card.notes_bad);
 }
+
+/// S6: the chat opens from a story - the engine names the channel, the
+/// chat surface shows it titled by the story, a post lands in it, and the
+/// story row then shows a live thread.
+#[test]
+fn the_chat_opens_from_a_story() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let g = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": g, "title": "ship it"}]});
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added)], &[]);
+    let ctx = node.ctx(&rt);
+    crate::actions::chat::wire(&node.ui, &ctx);
+    crate::actions::workspace::wire(&node.ui, &ctx);
+    assert_eq!(node.story_row("ship it").chat, 1, "an open story offers its chat");
+
+    let opened = rt.block_on(crate::actions::board::story_chat(&node.w, id(1)));
+    crate::actions::board::land_story_chat(&node.ui, opened);
+    let key = format!("topic:{}", molt_core::board_view::story_topic(&id(1)));
+    assert_eq!(node.ui.get_selected_channel().as_str(), key);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while node.ui.get_selected_surface().as_str() != "chat" {
+        assert!(std::time::Instant::now() < deadline, "the chat surface never came up");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        node.mirror(&rt);
+    }
+    assert_eq!(node.ui.get_selected_channel_label().as_str(), "ship it");
+
+    let channel = ChannelRef::Topic { name: molt_core::board_view::story_topic(&id(1)) };
+    rt.block_on(node.w.execute(Command::Chat { body: "on it".to_string(), quote: None, channel }))
+        .expect("posted");
+    node.mirror(&rt);
+    let log = surface_tab(&node.ui, "chat").expect("chat").log;
+    assert!(log.iter().any(|l| l.text.as_str().contains("on it")), "the post shows in the story channel");
+    let row = node.ui.get_chat_channels().iter().find(|c| c.key.as_str() == key).expect("listed");
+    assert_eq!((row.label.as_str(), row.icon.as_str()), ("ship it", "📋"));
+    assert_eq!(node.ui.get_selected_channel_label().as_str(), "ship it");
+    assert_eq!(node.story_row("ship it").chat, 2, "the row shows the live thread");
+}
+
+/// A closed story's chat is refused by the engine and surfaces as a toast.
+#[test]
+fn a_closed_storys_chat_fault_is_told() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let g = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": g, "title": "gone"}]});
+    let closed = json!({"op": "board_ops", "summary": "s", "base_rev": 1,
+        "acts": [{"act": "story_close", "id": id(1), "verdict": "discarded"}]});
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added), (Surface::Quests, closed)], &[]);
+    let out = rt.block_on(crate::actions::board::story_chat(&node.w, id(1)));
+    assert!(out.is_err(), "{out:?}");
+    crate::actions::board::land_story_chat(&node.ui, out);
+    assert!(!node.ui.get_toast_text().is_empty(), "the fault is told");
+    assert!(!node.ui.get_selected_channel().as_str().contains("story:"), "no channel switch");
+}
+
+/// The row's chat button reaches the story-chat callback with its story.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_story_chat_button_asks_for_its_story() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let a = asked.clone();
+    ui.global::<Board>().on_story_chat(move |s| a.borrow_mut().push(s.to_string()));
+    let button = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "StoryChatButton")
+        .next()
+        .expect("the story's chat entry");
+    click(&ui, &button);
+    assert_eq!(*asked.borrow(), [id(1)]);
+}
+

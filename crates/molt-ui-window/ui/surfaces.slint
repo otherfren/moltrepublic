@@ -2406,6 +2406,45 @@ export component MemoryPane inherits VerticalLayout {
 // Read-only: the rows arrive pre-rendered through the `Board` global
 // (molt-ui board.rs), one height each so the table can window them.
 
+// A story's chat entry: dimmed until a thread is alive.
+component StoryChatButton inherits Rectangle {
+    in property <bool> live;
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: Theme.win95 ? 0px : 4px;
+    background: cta.has-hover ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: Strings.bd-story-chat;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Text {
+        text: "💬";
+        font-family: "Twemoji Mozilla";
+        font-size: 12px;
+        opacity: root.live ? 1.0 : 0.5;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    cta := TouchArea {
+        property <int> tip-gen;
+        changed has-hover => {
+            if (self.has-hover) {
+                self.tip-gen = HintTip.show(Strings.bd-story-chat,
+                    root.absolute-position.x + root.width + 6px, root.absolute-position.y);
+            } else {
+                HintTip.hide(self.tip-gen);
+            }
+        }
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 component BoardLine inherits Rectangle {
     in property <BoardTableRow> r;
     property <bool> clickable: r.kind == 0 || r.foldable;
@@ -2417,6 +2456,13 @@ component BoardLine inherits Rectangle {
     accessible-expanded: r.open;
     accessible-action-default => {
         if (root.clickable) {
+            Board.toggle(r.key);
+        }
+    }
+    // under the row's content, so the chat button takes its own clicks
+    lta := TouchArea {
+        enabled: root.clickable;
+        clicked => {
             Board.toggle(r.key);
         }
     }
@@ -2468,11 +2514,14 @@ component BoardLine inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-    }
-    lta := TouchArea {
-        enabled: root.clickable;
-        clicked => {
-            Board.toggle(r.key);
+        if r.kind == 1 && r.chat > 0: VerticalLayout {
+            alignment: center;
+            StoryChatButton {
+                live: r.chat == 2;
+                clicked => {
+                    Board.story-chat(r.key);
+                }
+            }
         }
     }
 }

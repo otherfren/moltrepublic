@@ -2172,6 +2172,8 @@ export component AppWindow inherits Window {
     // would refuse a longer name on the first send, which is far too late to
     // tell the user about it
     property <int> nt-max: 64;
+    // a story chat's name (`story:`) is the engine's to give
+    pure callback topic-reserved(string) -> bool;
     property <string> mv-draft;
     // compose quote state: the id of the message the next send replies to
     // ("" = none); the scroll target stays a row index (chat-scroll-to).
@@ -10501,7 +10503,8 @@ export component AppWindow inherits Window {
         // the engine trims and caps the name (`ChannelRef::normalized`), so
         // the button is gated on the same rule rather than letting the send
         // fail later
-        confirm-enabled: root.nt-draft != "" && root.nt-draft.character-count <= root.nt-max;
+        confirm-enabled: root.nt-draft != "" && root.nt-draft.character-count <= root.nt-max
+            && !root.topic-reserved(root.nt-draft);
         dismissed => {
             root.nt-open = false;
             root.nt-draft = "";
@@ -10524,6 +10527,11 @@ export component AppWindow inherits Window {
         }
         if root.nt-draft.character-count > root.nt-max: Text {
             text: "\{root.nt-draft.character-count} / \{root.nt-max}";
+            color: Theme.bad;
+            font-size: Theme.fs-cap;
+        }
+        if root.topic-reserved(root.nt-draft): Text {
+            text: Strings.ch-topic-reserved;
             color: Theme.bad;
             font-size: Theme.fs-cap;
         }
