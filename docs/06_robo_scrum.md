@@ -226,23 +226,24 @@ to help close a wait story early; the chain never checks.
   made monotone per device (`max(now, last + 1)`); the higher `n` wins
   per `(task, seat)`. The envelope order is not enough: the receiver
   re-records under its own seq, and in-order delivery gives up after
-  900 s. A stamp more than a day ahead of the receiver's clock is
-  refused.
+  900 s. A receiver stores a stamp at most 10 minutes ahead of its own
+  clock, so a wrong clock costs minutes, never a seat's marks.
 - State: `board_marks` in `EngineStateDump`, `#[serde(default)]`.
 - Marks are indicators and may differ between nodes for a while
   (C§2.2); a repeated mark is sent again, which repairs a node that
-  lost one. A design with incarnations, per-seat floors and a board
-  revision in the event was built and dropped on 2026-12-05: it
-  bought determinism nobody asked for and four ways to diverge for
-  good.
-- A mark is dropped at the live fold step that closes its story or
-  removes its task, story or board; a refold drops against its final
-  state only. A mark whose task is unknown waits for its block and
-  goes after 14 days. Marks are not in the checkpoint and not in the
-  recovery bootstrap: a recovered seat does not learn the marks the
-  others hold, and its old device's marks stay until it marks anew.
-- Once a node has sent or received a mark, or every seat has
-  announced the capability, it does not welcome a restore onto a
+  lost one. Two stricter designs were built and dropped on
+  2026-12-05: incarnations with per-seat floors and a board revision
+  in the event, then drops at the fold step. Both bought determinism
+  nobody asked for and ways to diverge for good.
+- The fold never drops a mark; the view hides the marks of a closed
+  story and of an unknown task. Compaction drops them: a closed
+  story's once its block is final, an unknown task's 14 days after
+  the mark arrived. A seat holds at most 4096 marks. Marks are not in
+  the checkpoint and not in the recovery bootstrap: a recovered seat
+  does not learn the marks the others hold, and its old device's
+  marks stay until it marks anew.
+- Once a node has sent or received a mark, or knows of no third seat
+  without the capability, it does not welcome a restore onto a
   device without it, like the lock and block-v2. A build below the
   capability cannot open a log that holds a mark.
 - Emitted only when every roster seat announced the capability (D1);
@@ -431,7 +432,9 @@ and, for the marks, S5.
 - **An id can be reused by a later package.** Nothing remembers removed
   ids; the engine mints random ones, so reuse takes a hand-built
   package and m signatures. S5 and S6 key marks and the story chat by
-  id and must drop them at removal, not at a later lookup.
+  id. The story chat never serves a removed id again (S6); a mark on a
+  removed task lingers unseen until compaction, so a reused id can
+  inherit it for up to 14 days.
 - **Below block-v2 a signature can outlive a tip swap.** A seat that
   signed a close at height h keeps that signature if the chain settles
   on another tip at h-1 that moved `at` later; from block-v2 on the
