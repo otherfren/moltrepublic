@@ -285,6 +285,8 @@ Kept, each with a one-line comment at its site saying why:
   `Surface::ALL` and the frozen checkpoint set: renaming it changes
   signed bytes and strands every live republic;
 - the op name `kanban_ops`, where the fold recognises and skips it;
+- identifiers that name the feature key itself (`feat_quests`,
+  `feat-quests` and the like): the key is `quests` on the wire;
 - executed and superseded documents in the archive, which keep their
   text and get the new path only.
 
