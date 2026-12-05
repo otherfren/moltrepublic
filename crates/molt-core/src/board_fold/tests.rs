@@ -1068,3 +1068,34 @@ fn a_terminal_story_drops_its_cross_board_link_an_open_one_voids() {
     let r = void(&mut s, vec![mv(13, &id(1))]);
     assert!(r.contains("another board"), "{r}");
 }
+
+#[test]
+fn wait_closes_names_each_closed_wait_story_with_the_at_its_close_meets() {
+    let mut s = two_boards();
+    applied(
+        &mut s,
+        vec![wait_add(20, &g(), "2026-12-01T09:00"), wait_add(21, &g(), "2026-12-02T09:00")],
+    );
+    let at = |t: &str| parse_datetime(t).expect("at");
+    let p = pkg(vec![
+        close(10, "done"),
+        story_set(20, json!({"at": "2026-12-05T10:00"})),
+        close(20, "done"),
+        close(21, "done"),
+        wait_add(22, &g(), "2026-12-07T08:00"),
+        close(22, "done"),
+    ]);
+    assert_eq!(
+        wait_closes(&s, &p),
+        vec![
+            (id(20), at("2026-12-05T10:00")),
+            (id(21), at("2026-12-02T09:00")),
+            (id(22), at("2026-12-07T08:00")),
+        ]
+    );
+    // a set after the close does not move the at it met
+    let later = pkg(vec![close(21, "done"), story_set(21, json!({"at": "2027-01-01T00:00"}))]);
+    assert_eq!(wait_closes(&s, &later), vec![(id(21), at("2026-12-02T09:00"))]);
+    assert!(wait_closes(&s, &json!({"op": "add_note"})).is_empty());
+    assert!(wait_closes(&s, &pkg(vec![close(10, "done")])).is_empty());
+}

@@ -330,6 +330,11 @@ impl State {
         if let Some(why) = self.rank_enable_blocker(&change) {
             return Some(why);
         }
+        if let ChainChange::Applied { surface: Surface::Quests, payload, .. } = &change {
+            if let Some(why) = self.wait_not_due(payload) {
+                return Some(why);
+            }
+        }
         // item 3: a card registered before the mode turned on may be too
         // large for its lock frames - it stays open and withdrawable
         if let ChainChange::Applied { surface, payload, .. } = &change {

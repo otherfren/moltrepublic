@@ -9,9 +9,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
-    board_canonicalize, board_fold_one, board_precheck, derive, validate_board_wire, BoardsState,
-    Derived, FoldStep, StoryStatus,
+    board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
+    wait_closes, BoardsState, Derived, FoldStep, StoryStatus,
 };
+use molt_core::datetime::fmt_datetime;
 use molt_core::board_review::{advisories, render_acts};
 use molt_core::board_view::{board_view, BoardView};
 use molt_core::wake::WakeAction;
@@ -160,8 +161,21 @@ impl State {
         self.refresh_board_cache();
         board_precheck(&self.board_state().boards, &canon.payload, no_seats())
             .map_err(|f| MoltError::BadPayload(f.reason.0))?;
+        if let Some(why) = self.wait_not_due(&canon.payload) {
+            return Err(MoltError::BadPayload(why));
+        }
         *payload = canon.payload;
         Ok(canon.minted)
+    }
+
+    /// The clock gate (C§2.4): a wait story this package closes before its
+    /// `at` by THIS seat's clock. Propose and sign only; the chain never checks.
+    pub(crate) fn wait_not_due(&self, payload: &Value) -> Option<String> {
+        let now = i64::try_from(self.presence_now()).unwrap_or(i64::MAX);
+        wait_closes(&self.board_state().boards, payload)
+            .into_iter()
+            .find(|(_, at)| at.and_utc().timestamp() > now)
+            .map(|(id, at)| format!("wait story not due: {} {}", short_id(&id), fmt_datetime(at)))
     }
 
     /// The wire door: the canonical shape only; anything else on Quests,
@@ -209,3 +223,6 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod clock_tests;
