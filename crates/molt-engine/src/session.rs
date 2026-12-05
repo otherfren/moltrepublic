@@ -1697,7 +1697,7 @@ impl State {
         }
     }
 
-    fn open_stored_workspace(&mut self, id: &str) -> Result<molt_core::TransportState, MoltError> {
+    pub(crate) fn open_stored_workspace(&mut self, id: &str) -> Result<molt_core::TransportState, MoltError> {
         let (_, dir) = self.require_workspace_dir(id)?;
         let (mut opened, loaded) =
             molt_storage::open_workspace(&dir).map_err(molt_storage::StorageError::into_molt)?;

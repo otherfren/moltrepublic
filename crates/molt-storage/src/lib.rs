@@ -4069,8 +4069,8 @@ impl StorageHandle {
         let _ = self.try_queue(WriterMsg::SaveVaultAnswers(ops), "vault answers save");
     }
 
-    /// Persist the fired `task_start` keys (fire-and-forget like prefs: a
-    /// lost save can only refire a start once).
+    /// Persist the fired `wait_due` keys (fire-and-forget like prefs: a
+    /// lost save can only refire a due wait story once).
     pub fn save_board_wakes(&self, keys: Vec<String>) {
         let _ = self.try_queue(WriterMsg::SaveBoardWakes(keys), "board wakes save");
     }
@@ -6429,8 +6429,6 @@ mod tests {
         assert!(ws.read_wiki_draft().is_err(), "a frame that does not open is not silently empty");
     }
 
-    /// §6.1: the fired `task_start` keys live sealed beside the state,
-    /// local to this node; absent reads as none fired.
     #[test]
     fn the_chain_lock_round_trips_sealed_and_durably() {
         let tmp = tempfile::tempdir().expect("tmp");
@@ -6465,6 +6463,8 @@ mod tests {
         panic!("the writer never released the workspace");
     }
 
+    /// The fired `wait_due` keys live sealed beside the state, local to
+    /// this node; absent reads as none fired.
     #[test]
     fn the_board_wakes_round_trip_sealed() {
         let tmp = tempfile::tempdir().expect("tmp");

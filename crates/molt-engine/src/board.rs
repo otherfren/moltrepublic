@@ -26,6 +26,12 @@ fn no_seats() -> &'static BTreeSet<String> {
     &NONE
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Fold steps taken on this thread (cost tests).
+    pub(crate) static FOLD_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The folded boards, kept across reads. A pure derivation of the applied
 /// Quests logs: dropping it costs a refold, never a different board.
 #[derive(Clone)]
@@ -55,6 +61,8 @@ impl BoardCache {
 
     /// THE fold step, for the full fold and the extension alike.
     fn step(&mut self, id: Option<u64>, payload: &Value) {
+        #[cfg(test)]
+        FOLD_STEPS.with(|c| c.set(c.get() + 1));
         if let (FoldStep::Void(reason), Some(id)) = (board_fold_one(&mut self.boards, payload, no_seats()), id) {
             self.void.insert(id, reason.0);
         }

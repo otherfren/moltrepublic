@@ -356,18 +356,179 @@ fn each_voted_board_event_wakes_board_once_and_nothing_else_does() {
     assert_eq!(woken_by(&at_five, &stopped), ["board"], "back to planning");
 }
 
+/// A stored seat holding `b`'s chain on disk, its wake armed.
+fn stored(b: &Builder) -> (crate::State, tempfile::TempDir, std::path::PathBuf) {
+    let (mut s, tmp, dir) = crate::tests::stored_chain_signer(b, "walter", &["mara", "walter", "bot"]);
+    assert!(s.persist_chain_now(), "the chain on disk");
+    arm(&mut s);
+    (s, tmp, dir)
+}
+
+fn arm(s: &mut crate::State) {
+    s.session.active_workspace = "ws".to_string();
+    s.session.settings.poke_wake_command = "true".to_string();
+    s.session.settings.wake_min_interval_secs = 0;
+}
+
+/// Close `s`, then the real open of its workspace on a fresh node whose
+/// wake was armed before the open.
+fn reopened(s: crate::State, tmp: &tempfile::TempDir, dir: &std::path::Path, at: u64) -> crate::State {
+    if let Some(active) = s.active.as_ref() {
+        active.handle.clone().close(None);
+    }
+    drop(s);
+    let id = molt_storage::read_manifest(dir).expect("manifest").workspace.id;
+    let mut back = crate::tests::plain_state();
+    back.session.settings.workspace_dir = tmp.path().display().to_string();
+    back.presence.clock_override = Some(at);
+    arm(&mut back);
+    back.open_stored_workspace(&id).expect("reopen");
+    back
+}
+
 #[test]
-fn a_refold_fires_nothing() {
+fn a_reopen_fires_no_board_wake() {
     let g = GENERAL_BOARD_ID;
     let mut b = republic();
     commit(&mut b, 1, pkg(vec![set_state(g, "execution"), story(1, g)]));
-    let mut s = seat("walter", &b, NOON);
-    s.wake_tick();
-    s.board_cache = None;
-    s.bump_applied_epoch();
-    s.refresh_board_cache();
-    s.wake_tick();
+    commit(&mut b, 2, pkg(vec![story(2, g)]));
+    let (s, tmp, dir) = stored(&b);
+    let mut back = reopened(s, &tmp, &dir, NOON);
+    assert_eq!(back.board_read().stories.len(), 2, "the board is back");
+    back.wake_tick();
+    settle(&mut back);
+    assert!(!back.wake.log.iter().any(|r| r.contains("board")), "{:?}", back.wake.log);
+}
+
+#[test]
+fn a_void_board_package_fires_nothing() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g)]));
+    let at_one = b.clone();
+    // a story onto an unknown board voids the whole package, start included
+    let void = commit(&mut b, 2, pkg(vec![story(1, g), story(2, &tid(99))]));
+    let mut s = seat("walter", &at_one, NOON);
+    s.receive_block(void);
+    settle(&mut s);
+    assert!(s.board_void(2).is_some(), "the package is void");
     assert!(s.wake.log.is_empty(), "{:?}", s.wake.log);
+}
+
+/// Two branches of `(proposal, package)` from the same genesis; the second
+/// is rebuilt with other filler until it wins the fork (R1), so the loser
+/// holds the first.
+fn losing_first(first: &[(u64, Value)], second: impl Fn(u32) -> Vec<(u64, Value)>) -> (Builder, Builder) {
+    let base = republic();
+    let mut a = base.clone();
+    for (id, p) in first {
+        commit(&mut a, *id, p.clone());
+    }
+    for n in 0..200u32 {
+        let mut c = base.clone();
+        for (id, p) in second(n) {
+            commit(&mut c, id, p);
+        }
+        let rid = &base.republic_id;
+        if crate::chain::block_hash(rid, &c.blocks[1]) < crate::chain::block_hash(rid, &a.blocks[1]) {
+            return (c, a);
+        }
+    }
+    panic!("no winning variant");
+}
+
+/// The loser switches onto `win`, its blocks newest first; its wake log.
+fn switch(win: &Builder, lose: &Builder) -> (Vec<String>, usize) {
+    let mut s = seat("walter", lose, NOON);
+    s.refresh_board_cache();
+    crate::board::FOLD_STEPS.with(|c| c.set(0));
+    for blk in win.blocks[1..].iter().rev() {
+        s.receive_block_from("mara", blk.clone());
+    }
+    assert_eq!(s.chain.blocks, win.blocks, "switched");
+    let steps = crate::board::FOLD_STEPS.with(std::cell::Cell::get);
+    settle(&mut s);
+    (std::mem::take(&mut s.wake.log), steps)
+}
+
+fn planning_board(n: u32) -> Value {
+    pkg(vec![json!({"act": "board_add", "id": tid(n), "title": "b", "state": "planning"})])
+}
+
+#[test]
+fn a_branch_switch_wakes_once_on_the_net_board_change() {
+    let g = GENERAL_BOARD_ID;
+    let start = pkg(vec![run(g)]);
+    // both branches hold the same start package: no net change, no wake
+    let (win, lose) = losing_first(&[(1, start.clone()), (2, planning_board(8))], |n| {
+        vec![(3, planning_board(1000 + n)), (1, start.clone())]
+    });
+    assert!(woken(&switch(&win, &lose).0).is_empty(), "a shared start");
+    // the winner drops the start: the switch reads as a stop
+    let (win, lose) = losing_first(&[(1, start.clone())], |n| vec![(3, planning_board(1000 + n))]);
+    assert_eq!(woken(&switch(&win, &lose).0), ["board"], "a dropped start");
+}
+
+/// The board reasons in a wake log.
+fn woken(log: &[String]) -> Vec<String> {
+    log.iter().filter(|r| r.contains("board")).cloned().collect()
+}
+
+#[test]
+fn a_branch_switch_folds_the_board_once_not_per_block() {
+    let g = GENERAL_BOARD_ID;
+    let k = 8u32;
+    let mine: Vec<(u64, Value)> = (0..k).map(|i| (u64::from(i) + 1, pkg(vec![story(i, g)]))).collect();
+    let (win, lose) = losing_first(&mine, |n| {
+        (0..k).map(|i| (u64::from(i) + 100, pkg(vec![story(1000 + n * 100 + i, g)]))).collect()
+    });
+    let (_, steps) = switch(&win, &lose);
+    let k = usize::try_from(k).expect("small");
+    assert!(steps <= 2 * k, "{steps} fold steps for a switch of {k} packages");
+}
+
+#[test]
+fn an_unadopted_chain_prunes_no_fired_key() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
+    let key = format!("wait:{}@{AT}", tid(1));
+    let mut bad = b.blocks.clone();
+    bad[1].sigs.clear();
+    // an open whose stored chain does not verify: nothing projected
+    let mut s = genesis_seat("walter", &b, bad);
+    arm(&mut s);
+    s.presence.clock_override = Some(AT_SECS + 60);
+    assert!(s.chain.head.is_none(), "the chain is refused");
+    s.wake.adopt_fired(vec![key.clone()]);
+    s.wake_tick();
+    assert_eq!(s.wake.fired.iter().cloned().collect::<Vec<_>>(), std::slice::from_ref(&key), "kept");
+    for blk in &b.blocks {
+        s.receive_block(blk.clone());
+    }
+    assert_eq!(s.chain.blocks, b.blocks, "caught up");
+    settle(&mut s);
+    s.wake_tick();
+    settle(&mut s);
+    assert!(!s.wake.log.iter().any(|r| r.contains("wait_due")), "{:?}", s.wake.log);
+}
+
+#[test]
+fn a_due_story_waits_for_an_armed_wake() {
+    let g = GENERAL_BOARD_ID;
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
+    let mut s = seat("walter", &b, AT_SECS);
+    s.session.settings.wake_on = vec!["poked".to_string()];
+    s.wake_tick();
+    assert!(s.wake.fired.is_empty(), "wait_due off: nothing consumed");
+    s.session.settings.wake_on = vec!["wait_due".to_string()];
+    s.session.settings.poke_wake_command = String::new();
+    s.wake_tick();
+    assert!(s.wake.fired.is_empty(), "no command: nothing consumed");
+    s.session.settings.poke_wake_command = "true".to_string();
+    s.wake_tick();
+    assert_eq!(s.wake.log, ["wait_due"]);
 }
 
 #[test]
@@ -408,7 +569,8 @@ fn wait_due_fires_at_its_time_once_across_a_restart() {
     let g = GENERAL_BOARD_ID;
     let mut b = republic();
     commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
-    let mut s = seat("walter", &b, AT_SECS - 1);
+    let (mut s, tmp, dir) = stored(&b);
+    s.presence.clock_override = Some(AT_SECS - 1);
     s.wake_tick();
     assert!(s.wake.log.is_empty(), "not before");
     s.presence.clock_override = Some(AT_SECS);
@@ -418,13 +580,13 @@ fn wait_due_fires_at_its_time_once_across_a_restart() {
     settle(&mut s);
     s.wake_tick();
     assert_eq!(s.wake.log, ["wait_due"], "once");
-    let key = format!("wait:{}@{AT}", tid(1));
-    assert_eq!(s.wake.fired.iter().cloned().collect::<Vec<_>>(), [key]);
 
-    let mut again = seat("walter", &b, AT_SECS + 120);
-    again.wake.adopt_fired(s.wake.fired.iter().cloned().collect());
-    again.wake_tick();
-    assert!(again.wake.log.is_empty(), "a restart fires nothing twice");
+    let mut back = reopened(s, &tmp, &dir, AT_SECS + 120);
+    let key = format!("wait:{}@{AT}", tid(1));
+    assert_eq!(back.wake.fired.iter().cloned().collect::<Vec<_>>(), [key], "read from board_wakes.json");
+    back.wake_tick();
+    settle(&mut back);
+    assert!(!back.wake.log.iter().any(|r| r.contains("wait_due")), "{:?}", back.wake.log);
 }
 
 #[test]

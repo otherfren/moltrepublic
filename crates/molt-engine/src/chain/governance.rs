@@ -1363,7 +1363,7 @@ impl State {
     /// batch to a crash costs a re-fetch: any survivor re-serves the blocks
     /// on the next catch-up - and, under the lock, the slots above the
     /// chain on disk stay in the lock file (`durable_head`, B-F1).
-    pub(super) fn persist_chain_now(&mut self) -> bool {
+    pub(crate) fn persist_chain_now(&mut self) -> bool {
         if let Some(base) = self.chain.pool_adopt_base.take() {
             self.adopt_ratified_relays(&base);
         }

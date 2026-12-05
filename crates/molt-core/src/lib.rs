@@ -475,7 +475,7 @@ pub struct SessionSettings {
     /// The triggers that wake ([`wake::WAKE_REASONS`]); absent = all.
     #[serde(default = "default_wake_on")]
     pub wake_on: Vec<String>,
-    /// Minutes before a task's start its `task_start` wake fires (0..=120).
+    /// Read by no wake since the Kanban went; kept until its removal (0..=120).
     #[serde(default = "default_task_wake_lead_min")]
     pub task_wake_lead_min: u16,
     /// Seconds a wake may run before its script is killed (1..=86400).
@@ -569,7 +569,7 @@ pub fn default_wake_on() -> Vec<String> {
     wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect()
 }
 
-/// Default `task_start` lead time in minutes (§11 Q12).
+/// Default of the unused `task_wake_lead_min`, in minutes.
 pub fn default_task_wake_lead_min() -> u16 {
     10
 }

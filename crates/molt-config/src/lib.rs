@@ -153,7 +153,7 @@ pub struct NodeConfig {
     /// The triggers that wake; absent = every reason.
     #[serde(default = "molt_core::default_wake_on")]
     pub wake_on: Vec<String>,
-    /// Minutes a `task_start` wake fires before the start (0..=120).
+    /// Read by no wake since the Kanban went; kept until its removal (0..=120).
     #[serde(default = "molt_core::default_task_wake_lead_min")]
     pub task_wake_lead_min: u16,
     /// Seconds a wake may run before its script is killed (1..=86400).
@@ -795,7 +795,7 @@ pub struct Settings {
     pub wake_min_interval_secs: u64,
     /// The triggers that wake.
     pub wake_on: Vec<String>,
-    /// Minutes a `task_start` wake fires before the start.
+    /// Read by no wake since the Kanban went; kept until its removal.
     pub task_wake_lead_min: u16,
     /// Seconds a wake may run before its script is killed.
     pub wake_timeout_secs: u64,
@@ -1036,7 +1036,7 @@ poke_wake_command = {poke_wake_command}
 {wake_interval_line}
 # Triggers that wake: "poked", "vote_pending", "board", "wait_due".
 {wake_on_line}
-# Minutes before a task's start (UTC) its task_start wake fires, 0..120.
+# Unused since the Kanban went (no wake reads it), 0..120.
 {wake_lead_line}
 # Seconds a wake may run before its script is killed, 1..86400.
 {wake_timeout_line}
