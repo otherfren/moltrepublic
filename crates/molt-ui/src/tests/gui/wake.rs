@@ -197,7 +197,7 @@ fn a_test_wake_shows_in_the_chat_until_it_is_switched_off() {
 #[test]
 fn the_german_skill_carries_the_same_script() {
     let lists = |text: &str| -> Vec<String> {
-        ["READ_TOOLS=(", "WRITE_TOOLS=(", "DENY_TOOLS=(", "TIMEOUT=\"", "flock -w "]
+        ["READ_TOOLS=(", "WRITE_TOOLS=(", "TIMEOUT=\"", "flock -w "]
             .iter()
             .map(|key| {
                 let at = text.find(key).expect("in the script");
@@ -211,5 +211,5 @@ fn the_german_skill_carries_the_same_script() {
     let (en, de) = (crate::i18n::wake_skill(0), crate::i18n::wake_skill(1));
     let (en, de) = (lists(en), lists(de));
     assert_eq!(en, de, "the tool lists, the timeout, the lock wait");
-    assert_eq!((en[3].as_str(), en[4].as_str()), ("TIMEOUT=\"8m\"", "flock -w 60 9"));
+    assert_eq!((en[2].as_str(), en[3].as_str()), ("TIMEOUT=\"8m\"", "flock -w 60 9"));
 }

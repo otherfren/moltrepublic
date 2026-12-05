@@ -353,8 +353,9 @@ local, unredacted.
   other; once five newer dumps exist this node can no longer serve it.
 - Any operator may share a dump, a woken agent included: the wake skill's
   procedure answers a member's request for this seat's log or dump with
-  `support_dump { share: true }`, while `share_file` (any path) stays on
-  its deny list.
+  `support_dump { share: true }`. Since 2026-12-05 a woken agent may every
+  tool the seat may; the wake script's allow-list keeps out only the
+  agent CLI's own tools (shell, files).
 - Never in it: the four write-only secrets (they do not serialize) and a
   running ritual's recovery phrase and invite links (`create.seed`,
   `join.seed`, `create.seats[].link`, `join.invite` are blanked in the

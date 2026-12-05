@@ -90,7 +90,7 @@ Findings that shape the plan (4 and 5 from the inventory of
 | D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
 | D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
 | D10 | Wiki links to stories? | No (2026-12-05). A story is short-lived; a link to it would go dead. |
-| D11 | May a woken agent propose a board package? | Yes (2026-12-05). A woken agent may what the seat may; the wake script allows `board_propose`. |
+| D11 | May a woken agent propose a board package? | Yes (2026-12-05). A woken agent may what the seat may: the wake script's deny list is gone, its allow-list holds every tool. |
 | D6 | Wake settings | Two reasons replace `kanban` and `task_start`: `board` (the three voted events of C§8) and `wait_due`. The config reader maps the old names onto them. |
 
 ## 3. Library verdict

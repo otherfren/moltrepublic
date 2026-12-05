@@ -37,7 +37,7 @@ signatures cover the change every signer shares); a relay keystone at
 3-of-5 and with forks at two heights.
 Built as decided (Q1-Q4): no reset without a second branch; the bundle
 file is the channel; dropped wiki/quests cards return as open proposals
-with stances cleared; the wake skill denies every branch tool and approval
+with stances cleared; the wake skill denied every branch tool (until 2026-12-05) and approval
 names the dropped-list digest. The signatures travel as their own
 `BranchChoiceApproved` frame, not `Approved`, so the head+1 machinery
 never sees them.
@@ -253,7 +253,7 @@ needs one confirmation. The branch choice itself stays dark.
 | `approve { id, dropped_digest }`, `decline` | the card | `dropped_digest` must match the node's own computation: sign what you see |
 | result | the card turns applied; status shows the new head | |
 
-- Authorization: seat scope. Agents are seats (`docs_archive/kanban/kanban_workflows.md`), so the rule is POLICY: `choose_branch`, `branch_export` and `branch_import` go on the wake skill's `DENY_TOOLS` (`crates/molt-mcp/src/wake_skill.md` and the DE copy). The wake prompt's voting step skips branch cards (Q4).
+- Authorization: seat scope. Agents are seats (`docs_archive/kanban/kanban_workflows.md`), so the rule is POLICY: `choose_branch`, `branch_export` and `branch_import` went on the wake skill's `DENY_TOOLS` (`crates/molt-mcp/src/wake_skill.md` and the DE copy). The wake prompt's voting step skips branch cards (Q4). Superseded 2026-12-05: the wake skill has no deny list, a woken agent may what the seat may.
 - Co-equality: every `Command` above is a tool (`co_equality_every_command_is_a_tool_or_documented_internal`).
 - Texts: one fact each, no em dash.
 - The card's internal path: a new additive `WorkspaceEvent::BranchChoiceProposed { id, change }`, put on `unowed_on_the_wire` (older builds drop unknown variants with a WARN and never ack) and re-served like open cards.
@@ -317,7 +317,7 @@ fork count after block identity v2 is known.
 | Q1 | reset to an earlier height without a second branch? | no: a decision is undone by a new decision |
 | Q2 | the channel | (b) bundle file first (S1); (a) gift-wrap only if asked |
 | Q3 | dropped wiki/quests cards: back as proposals? | yes, as open cards with stances cleared: each seat decides again |
-| Q4 | may a wake agent vote on a branch choice? | no: `choose_branch` on the deny list, branch cards skipped by the wake prompt; approve needs the dropped-list digest, which also covers the irreversible rows (§4) |
+| Q4 | may a wake agent vote on a branch choice? | no: `choose_branch` on the deny list (dropped 2026-12-05), branch cards skipped by the wake prompt; approve needs the dropped-list digest, which also covers the irreversible rows (§4) |
 | Q5 | a founding with 2m ≤ n: refuse or warn? | refuse: a warning leaves a republic whose split no vote can repair; note that it also ends the vault for n ≤ 4 |
 | Q6 | retire Strict Order Mode formally? | not yet: keep it dark until this ships and the field shows whether forks still need prevention |
 | Q7 | no finality (issue #12): a late block with a lower hash displaces applied decisions down to the last cut. Delay irreversible effects until k blocks sit on top, until the next cut, or not at all? See §11a | decide after `block_identity_plan.md` ships and the fork counter shows how many real forks remain; if any: delay the vault answer by depth, k a charter value, default 1; the wallet keeps "final = below a cut"; never a clock |
