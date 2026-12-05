@@ -242,8 +242,8 @@ to help close a wait story early; the chain never checks.
   the checkpoint and not in the recovery bootstrap: a recovered seat
   does not learn the marks the others hold, and its old device's
   marks stay until it marks anew.
-- Once a node has sent or received a mark, or knows of no third seat
-  without the capability, it does not welcome a restore onto a
+- Once a node has sent or received a mark, or every third seat has
+  announced the capability, it does not welcome a restore onto a
   device without it, like the lock and block-v2. A build below the
   capability cannot open a log that holds a mark.
 - Emitted only when every roster seat announced the capability (D1);
@@ -439,6 +439,11 @@ and, for the marks, S5.
   signed a close at height h keeps that signature if the chain settles
   on another tip at h-1 that moved `at` later; from block-v2 on the
   re-sign is gated.
+- **A coordinator that has seen no mark and heard no seat welcomes an
+  older device.** Freshly recovered, it cannot know marks are in use;
+  the restored device then holds each owed mark for up to 900 s and
+  never acks it. Counting an unheard seat as marking was tried and
+  refused every restore before the capability is in use.
 - **Vote load is untested** (C, risks). Recurring work costs two votes
   per round. Nothing in this plan measures it; the first real republic
   will.
