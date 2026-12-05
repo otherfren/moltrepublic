@@ -18,7 +18,9 @@ The Kanban is built end to end and goes; sizes are `wc -l`.
 | engine | `wake.rs` (+tests) | 560 + 748 | kept; reasons and the timer scan change |
 | mcp | `molt-mcp/src/quests.rs`, `wake_skill.md` | 278 + 397 | rewritten |
 | ui (Rust) | `kanban.rs`, `kanban_views.rs`, `actions/kanban.rs` | 1052 + 754 + 1047 | replaced |
-| ui (Slint) | `surfaces.slint` 2392-4271, `theme.slint` 1052-1339 + 2125-2244 | ~2290 | replaced |
+| ui (Slint) | `surfaces.slint` 2431-4310, `theme.slint` 1084-1371 + 2243-2363 (ranges of 2026-12-05) | ~2290 | replaced |
+| storage | `molt-storage` `kanban_draft.json`, `kanban_wakes.json` (AAD segment, key derivation, export exclusion) | | file names kept or migrated in S2b |
+| config | `molt-config` `known_wake_reasons` | | the D6 mapping point |
 | tests | core ~81, engine ~40, mcp ~14, ui 71 | | rewritten per step |
 
 Hooks the new code keeps using, verified in the code:
@@ -52,7 +54,8 @@ Hooks the new code keeps using, verified in the code:
 - **Navigation.** The chat-channel block in `app.slint` (a heading
   `Text` plus `for c in model: ViewRow`) is the only dynamic nav list.
 
-Three findings that shape the plan:
+Findings that shape the plan (4 and 5 from the inventory of
+2026-12-05):
 
 1. **A new wire event kind is not free.** An older build cannot decode
    an unknown `WorkspaceEvent` or `ChannelRef` variant: it discards the
@@ -63,6 +66,14 @@ Three findings that shape the plan:
    do not age; only rejected ones do.
 3. **The GUI has no tree table, no progress bar, no blue token and no
    nav row with a second line.** Each is new, small work.
+
+4. **`kanban_wake` is shared infrastructure.** `WAKE_REASONS`,
+   `CHAIN_STUCK_REASON`, `TEST_REASON`, `WAKE_ENV` and `WakeAction`
+   are used by config, the engine's wake and chain-sync code, MCP and
+   the settings pane.
+5. **`molt-ui/src/actions/kanban.rs` carries work that is not Kanban:**
+   the wake skill (render, save), the applied `wake_on` list, the poke
+   notices and the Organization pane's UTC clock.
 
 ## 2. Decisions (settled 2026-11-21)
 
@@ -132,7 +143,10 @@ C§10).
 - `board_add` names `planning` or `execution`. A wait story has no
   `waits_for`.
 - Acts apply in order: an act sees the state the earlier acts of its
-  package left. The rules marked "after the package" in §4.2 are
+  package left. Two exceptions, both so that act order cannot be used
+  to get around a rule: `story_move` judges "waiting" on the state the
+  package met (a story the package created counts as waiting), and an
+  id removed in a package is not free again within it. The rules marked "after the package" in §4.2 are
   checked once, on the state after the last act.
 
 ### 4.2 Fold
@@ -150,14 +164,14 @@ C§10).
 | unknown id, duplicate id | every referenced element exists, every new id is free |
 | closed target | no act but a removal touches a finished board, a done or discarded story, or their tasks |
 | remove | a done story is never removed by itself, nor a task of a terminal story; a removed story takes its tasks, a removed board its stories, done ones included; links to a removed finished board go with it |
-| move | only a waiting story moves (C§2); its `waits_for` must lie inside the target board after the package |
+| move | only a story waiting when the package arrived moves (C§2); its `waits_for` must lie inside the target board after the package |
 | finish | a board is finished only when every story on it is terminal (C§3) |
 | open board | a board in planning or execution exists after the package (D7) |
 | blocker | a discarded or removed story, and a removed board that is not finished, has no open dependent after the package (C§5) |
-| cross-board link | `waits_for` of a story names stories of its own board only |
+| cross-board link | `waits_for` of an open story names stories of its own board only; a terminal story's link across boards is dropped (nothing still waits) |
 | cycle | none among the stories of a board, none among the boards |
 | wait story | no tasks, no criteria; `story_close` of a wait story is `done` only |
-| state step | planning <-> execution, execution -> finished; nothing leaves finished |
+| state step | planning <-> execution, execution -> finished; nothing leaves finished; setting an open board to the state it has applies as a no-op (D3) |
 
 - `derive(state) -> Derived`: per story `waiting | in_progress | done |
   discarded` by C§4, and what each waiting story and board waits for.
@@ -289,6 +303,13 @@ not at all; the general board exists in the empty state and can be
 finished or removed once a second open board exists; canonical
 bytes of a package are pinned.
 
+**S2a - Move the shared parts out.** No behaviour change. The wake
+constants and `WakeAction` leave `kanban_wake` for a `wake` module in
+core; `parse_datetime` / `fmt_datetime` get their own module; the wake
+skill, `wake_on`, poke notices and the UTC clock leave
+`actions/kanban.rs`. Every existing test stays green unchanged apart
+from import paths.
+
 **S2 - Engine, tools, and the Kanban goes.** `board.rs` replaces
 `kanban.rs`: cache, both doors, reads, advisories. MCP tools per D5.
 The Kanban's core, engine, MCP and GUI code is deleted in this step;
@@ -356,6 +377,16 @@ and, for the marks, S5.
   ingest, skipped in the fold). It does not survive a `TaskMarked`
   event, hence D1. S5 must prove the capability gate with a seat that
   never announced.
+- **Extending `board_ops` is a fold-rule change.** An unknown act or
+  field is void at fold, so a build that adds one applies a package an
+  older build voids, and the two boards differ from there on. The same
+  class as C§10 ("its board just stays old"), but silent. A later act
+  or field therefore waits for the capability of every seat, like D1,
+  or rides a new op name.
+- **An id can be reused by a later package.** Nothing remembers removed
+  ids; the engine mints random ones, so reuse takes a hand-built
+  package and m signatures. S5 and S6 key marks and the story chat by
+  id and must drop them at removal, not at a later lookup.
 - **Vote load is untested** (C, risks). Recurring work costs two votes
   per round. Nothing in this plan measures it; the first real republic
   will.
