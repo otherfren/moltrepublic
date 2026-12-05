@@ -86,8 +86,7 @@ user could mistake for real.
   (`NN_name.md`), the number being the PRIORITY (since 2026-11-29); the
   folder listing is the index, no README. A partly built plan goes to the
   archive (status PARTLY EXECUTED) and leaves a REMAINDER file here holding
-  only its open items. Exception: non-plan companion material keeps its own
-  unnumbered folder (`docs/robo_scrum/`). A doc leaves for the archive in
+  only its open items. A doc leaves for the archive in
   the same change that finishes its last open item.
 - **`docs_archive/`** — everything else: the current specifications of
   shipping behaviour (the "read first" authorities CLAUDE.md points at),
@@ -109,8 +108,8 @@ and the user-owned relay pool), `transport/delivery_guarantee.md`,
 `security/mcp-security.md` (the MCP endpoint and the agent's host boundary),
 `ui/gui_over_mcp.md` (driving and reading the GUI headless),
 `vault/vault_threshold_disclosure.md` (the vault: threshold escrow with an
-elected reader), `kanban/kanban_workflows.md` (the gated board: tasks,
-calendar, derived deadlines, agent wakes),
+elected reader), `robo_scrum/robo_scrum_concept.md` (the gated board: boards,
+stories, tasks, marks, wait stories, agent wakes),
 `chain/wallet_treasury_design.md` (the treasury: Stage 1 Monero purse,
 founded by an m-of-n DKG, receive and watch only), `build/reproducible-builds.md`,
 and the ADRs under `adr/`.

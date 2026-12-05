@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The read-only board (`docs/06_robo_scrum.md` §4.7, C§7): the nav rows
+//! The read-only board (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7, C§7): the nav rows
 //! and the table rows built from a `BoardView`.
 
 use std::collections::BTreeSet;

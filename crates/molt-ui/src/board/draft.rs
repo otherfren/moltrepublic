@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board draft (`docs/06_robo_scrum.md` §4.7, C§7): staged acts, the
+//! The board draft (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7, C§7): staged acts, the
 //! engine's dry run of them, and the table and nav they mark. What a row
 //! offers is the dry run's `offers` - the fold's own checks; nothing here
 //! judges an act.

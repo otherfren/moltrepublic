@@ -1837,7 +1837,7 @@ impl OpenedWorkspace {
         write_atomic(&self.dir, "chain.state", &frame, true)
     }
 
-    /// The fired `wait_due` keys (`docs/06_robo_scrum.md` §4.4): local to
+    /// The fired `wait_due` keys (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4): local to
     /// this node, sealed, never exported. Absent = none.
     ///
     /// # Errors
@@ -1853,7 +1853,7 @@ impl OpenedWorkspace {
             .map_err(|e| StorageError::Corrupt(format!("decoding {BOARD_WAKES_FILE}: {e}")))
     }
 
-    /// The local board draft (`docs/06_robo_scrum.md` §4.7):
+    /// The local board draft (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7):
     /// staged acts not yet proposed, sealed, never exported. Absent = "".
     ///
     /// # Errors

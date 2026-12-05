@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Task marks in the engine (`docs/06_robo_scrum.md` §4.5, D1): the
+//! Task marks in the engine (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, D1): the
 //! capability gate, the local command, the wire arm and the drop points.
 //! Marks are indicators stored like chat; nodes may briefly differ (C§2.2).
 

@@ -1,4 +1,4 @@
-//! Task marks (`docs/06_robo_scrum.md` §4.5, C§2.2): each seat holds at
+//! Task marks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, C§2.2): each seat holds at
 //! most one mark per task, set without a vote. Per `(task, seat)` the
 //! higher `n` (a monotone wall-clock stamp in ms) wins; nodes may briefly
 //! differ (C§2.2). Pure.

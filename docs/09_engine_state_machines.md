@@ -363,7 +363,7 @@ Dropped: `chain/projection.rs` (a fold, not a decision under faults;
 | lock wiring, v0.1.1 (`docs_archive/chain/chain_lock_wiring_plan.md`, branch `wip/chain-lock-wiring`) | nothing here starts before it is merged and released; S2-S4 touch the same code |
 | delivery rework (other branch) | S0's `Timing` seam must not touch `net/delivery.rs` until it is merged; S7 starts after |
 | rescue (`docs_archive/chain/chain_rescue_plan.md`) | its design can start any time; its build must not run beside S5 or S6 (same files). Recommended: S0-S3, then the rescue built and tested in Sim-A, then S4-S8 |
-| Robo-Scrum (`docs/06_robo_scrum.md`) | touches `proposals.rs` and `lib.rs`; may run beside S0-S3, never beside S1's seams in `lib.rs` in the same week |
+| Robo-Scrum (`docs_archive/robo_scrum/robo_scrum_plan.md`) | touches `proposals.rs` and `lib.rs`; may run beside S0-S3, never beside S1's seams in `lib.rs` in the same week |
 
 ## 8. Risks
 

@@ -253,7 +253,7 @@ needs one confirmation. The branch choice itself stays dark.
 | `approve { id, dropped_digest }`, `decline` | the card | `dropped_digest` must match the node's own computation: sign what you see |
 | result | the card turns applied; status shows the new head | |
 
-- Authorization: seat scope. Agents are seats (`docs_archive/kanban/kanban_workflows.md`), so the rule is POLICY: `choose_branch`, `branch_export` and `branch_import` went on the wake skill's `DENY_TOOLS` (`crates/molt-mcp/src/wake_skill.md` and the DE copy). The wake prompt's voting step skips branch cards (Q4). Superseded 2026-12-05: the wake skill has no deny list, a woken agent may what the seat may.
+- Authorization: seat scope. Agents are seats (`docs_archive/robo_scrum/kanban_workflows.md`), so the rule is POLICY: `choose_branch`, `branch_export` and `branch_import` went on the wake skill's `DENY_TOOLS` (`crates/molt-mcp/src/wake_skill.md` and the DE copy). The wake prompt's voting step skips branch cards (Q4). Superseded 2026-12-05: the wake skill has no deny list, a woken agent may what the seat may.
 - Co-equality: every `Command` above is a tool (`co_equality_every_command_is_a_tool_or_documented_internal`).
 - Texts: one fact each, no em dash.
 - The card's internal path: a new additive `WorkspaceEvent::BranchChoiceProposed { id, change }`, put on `unowed_on_the_wire` (older builds drop unknown variants with a WARN and never ack) and re-served like open cards.

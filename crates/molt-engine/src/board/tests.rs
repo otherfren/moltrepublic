@@ -1,4 +1,4 @@
-//! Robo-Scrum S2 keystones (`docs/06_robo_scrum.md` §5): both doors, the
+//! Robo-Scrum S2 keystones (`docs_archive/robo_scrum/robo_scrum_plan.md` §5): both doors, the
 //! precheck, the fold cache, the void marker and the card's lines.
 
 use molt_core::board_fold::{short_id, GENERAL_BOARD_ID};

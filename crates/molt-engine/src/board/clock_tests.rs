@@ -1,4 +1,4 @@
-//! Robo-Scrum S3, the clock gate (`docs/06_robo_scrum.md` §4.3): a seat
+//! Robo-Scrum S3, the clock gate (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.3): a seat
 //! refuses by its own clock to help close a wait story early; the chain
 //! never checks.
 

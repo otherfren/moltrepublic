@@ -1,4 +1,4 @@
-//! Robo-Scrum S5 (`docs/06_robo_scrum.md` §4.5, D1): the capability
+//! Robo-Scrum S5 (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, D1): the capability
 //! gate, the higher `n` per `(task, seat)`, the sender's own seat, the
 //! drop points, restart and compaction.
 

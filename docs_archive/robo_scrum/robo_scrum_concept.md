@@ -1,14 +1,13 @@
 # Robo-Scrum - planning on the gated board
 
-**Status: CONCEPT, open work, not built (2026-11-17).** Decisions from a
-concept session with the user. It replaces the model of the current
-Kanban (`docs_archive/kanban/kanban_workflows.md`, labelled "Work in
-Progress" in the GUI); nothing here is designed against that code. The
-model was reworked on 2026-11-21 (tasks, boards instead of epics and
-sprints, no assignee, wait stories) and is decided; the
-implementation plan is `docs/06_robo_scrum.md`. Changed 2026-12-05: the
-`repeat` field is gone (§2.5), and the general board is an ordinary
-board under the rule that one open board always exists (§2, §3).
+**Status: SPEC of shipping behaviour (built 2026-12-05).** The model of
+the gated board: boards, stories, tasks, marks, wait stories, packages,
+the view and the wakes. Decided with the user 2026-11-17 to 2026-12-05.
+The wire format, the fold's fault table, the clock gate and the tool
+names are in the executed plan,
+`docs_archive/robo_scrum/robo_scrum_plan.md` (§2 decisions, §4 design).
+It replaced the Kanban (`docs_archive/robo_scrum/kanban_workflows.md`,
+superseded).
 
 ## 1. Idea
 
@@ -313,7 +312,7 @@ can close it.
 
 Nothing else on a board wakes anybody: not a changed story or task, not
 a closed story, not a mark. Members wake each other for votes with the
-existing poke. The current Kanban's `wake_trigger("kanban", ...)` goes.
+existing poke.
 
 ## 9. Not in the concept
 
@@ -344,10 +343,11 @@ so its data may be lost - the chain may not:
   is `Skipped`), so its chain stays valid and its board just stays old.
   The new op name must therefore differ from `kanban_ops`.
 
-## 11. Open before an implementation plan
+## 11. Open
 
-- None left in the model or the view. §12 lists what the payload design
-  takes from reference models; the implementation plan starts there.
+- Nothing in the model or the view. Not in the model by decision: a
+  wiki link to a story (stories are short-lived, the link would go
+  dead).
 
 ## 12. Reference models (researched 2026-11-17)
 
@@ -363,8 +363,7 @@ relays), and here the chain is the store. Only model ideas carry over.
 | Taskwarrior | `depends` with derived `+BLOCKED` / `+BLOCKING` | blocked as a derived view, not a state (our waiting) | urgency score, dates |
 | Jira | epic -> story -> subtask, configurable workflows | story -> subtask | epics, moving, per-team workflows |
 
-Taken from the current Kanban code (`molt-core/src/kanban_fold.rs`),
-under a new op name:
+Taken from the Kanban's fold, under a new op name:
 
 - a package is one changeset that applies whole or is void at fold - a
   competing package accepted first can invalidate it after its vote;

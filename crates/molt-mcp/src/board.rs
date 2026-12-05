@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Robo-Scrum tools (`docs/06_robo_scrum.md` §4.6, D5): typed wrappers
+//! The Robo-Scrum tools (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.6, D5): typed wrappers
 //! over `ReadState` and `Propose` on Quests, and the draft commands.
 
 use molt_core::board_marks::Mark;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The wake on the UI thread (`docs/06_robo_scrum.md` §4.4):
+//! The wake on the UI thread (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4):
 //! the Agent tab (skill, wake test, wake lines), the applied `wake_on` and
 //! the coalesced notifications it switches.
 

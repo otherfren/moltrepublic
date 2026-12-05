@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The read-only board in the window (`docs/06_robo_scrum.md` §4.7): fed
+//! The read-only board in the window (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7): fed
 //! a serialized `BoardView` at the pane's own seam, no engine.
 
 use molt_core::board_view::BoardView;

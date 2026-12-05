@@ -22,8 +22,34 @@ Wallet's Stage 1 (`docs_archive/chain/wallet_treasury_design.md`, built
 2026-10-10) are REAL. Spending (Stage 2, design §8) is unplanned and waits
 for all three: `SalLegacyAlgorithm` over `ThresholdKeys<Ed25519>` in a
 released monero-wallet, a proof or audit of threshold SA+L, fixed FCMP++
-fork heights. Kanban's vote load is still to be measured on a real
-republic (`kanban_workflows.md` §11 Q1).
+fork heights.
+
+## Robo-Scrum remainder (2026-12-05)
+
+From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
+
+- **Forced value under Strict Order Mode skips the clock gate.** A seat
+  re-signing a forced value does not check a wait story's time. Open
+  decision; kept as is until the user rules.
+- **Wake prompt still restricts votes by content** (no vote on name,
+  charter, relays, features, members, files, vault, wallet; branch
+  cards skipped; `approve_branch` / `choose_branch` not tied to
+  `VOTING`). Open decision after D11.
+- **A recovered seat does not learn the others' marks** until they are
+  set again. By design of D1 (marks travel like chat); a re-announce on
+  a recovery would close it.
+- **A coordinator refuses to restore a device without the marks
+  capability** once marks are in use. By design; belongs in the release
+  notes.
+- **The desktop notice "Board changed" fires on every board package.**
+  Coalesce or narrow to the three voted events.
+- **`WakeAction::Story` has no row in the GUI's action list.**
+- **A workspace switch from MCP drops a queued GUI draft save** (warn
+  logged).
+- **Under a filter, rows kept because the draft marks them sort last.**
+- **Vote load is unmeasured**: recurring work costs two votes a round.
+- **Window module not re-measured** after ~2,300 Slint lines left;
+  re-date the figure in `CLAUDE.md` at the next release build.
 
 ## Wallet Stage 1 - open items (2026-10-10)
 

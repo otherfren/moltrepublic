@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board pane's wiring (`docs/06_robo_scrum.md` §4.7): the UI-local
+//! The board pane's wiring (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7): the UI-local
 //! state (selection, folds, the draft) lives here on the UI thread; every
 //! push and every click re-renders the `Board` global from it.
 

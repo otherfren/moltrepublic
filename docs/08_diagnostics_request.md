@@ -56,7 +56,7 @@ This cannot be ENFORCED by the node.
 - A headless seat (`node.headless = true`, the service mode) has no
   window, so under a GUI-only rule it could never release.
 - The project has no agent concept: "Agents are seats; the threshold is
-  the only authority" (`docs_archive/kanban/kanban_workflows.md`).
+  the only authority" (`docs_archive/robo_scrum/kanban_workflows.md`).
 
 | option | how | cost | what breaks |
 |---|---|---|---|

@@ -1,12 +1,12 @@
 # Robo-Scrum - implementation plan
 
-**Status: PLAN, PARTLY BUILT (2026-12-05).** Implements the
-concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to S9
-are built (the fold, the wake names, the read and the read-only pane,
-the clock gate, the wakes, the marks, the story chat, the draft, the
-proposal view and versions, board management, filter and mark clicks);
-S10 is open. The decisions in §2 were settled with the user on 2026-11-21,
-D7 to D11 on 2026-12-05; the next step is S10.
+**Status: EXECUTED (2026-12-05).** S1 to S10 are built and on master.
+Implemented the concept, now the spec,
+`docs_archive/robo_scrum/robo_scrum_concept.md` (cited below as C§n). The
+decisions in §2 were settled with the user on 2026-11-21, D7 to D11 on
+2026-12-05. What stayed open is in `docs/10_known_debt.md` ("Robo-Scrum
+remainder"). Not done from S10: the window module was not re-measured;
+that waits for the next release build.
 
 ## 1. What exists (inventory 2026-11-21)
 
@@ -414,7 +414,7 @@ select shows "nothing matches" with the clear action; one board shows
 no management view; with no board in planning the group shows the
 placeholder, and its click stages a `board_add`.
 
-**S10 - Documents.** `docs/robo_scrum/robo_scrum_concept.md` moves to
+**S10 - Documents.** `docs_archive/robo_scrum/robo_scrum_concept.md` moves to
 `docs_archive/robo_scrum/` as the spec and replaces
 `kanban_workflows.md` in the read-first list of `CLAUDE.md`; the old
 `docs_archive/kanban/` documents move there marked superseded; the

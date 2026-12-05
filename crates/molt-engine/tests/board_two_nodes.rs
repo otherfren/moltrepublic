@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! **Robo-Scrum S2 keystone** (`docs/06_robo_scrum.md` §5): two real
+//! **Robo-Scrum S2 keystone** (`docs_archive/robo_scrum/robo_scrum_plan.md` §5): two real
 //! engines of a 2-of-2 republic run board packages through the real
 //! governance path. Both serve the same board, a package the fold voids is
 //! void on both, and after a checkpoint cut the fold re-runs over the

@@ -74,7 +74,7 @@ pub enum Surface {
     Chat,
     /// The shared brain: versioned, cross-linked notes. Gated.
     Memory,
-    /// The Robo-Scrum boards (`docs/06_robo_scrum.md`). Gated.
+    /// The Robo-Scrum boards (`docs_archive/robo_scrum/robo_scrum_plan.md`). Gated.
     Quests,
     /// Sealed secrets, disclosed by threshold vote to one elected reader.
     /// Gated.
@@ -464,7 +464,7 @@ pub struct SessionSettings {
     #[serde(default)]
     pub poke_enabled: bool,
     /// Command this node runs (via `sh -c`) when a wake trigger fires
-    /// (`docs/06_robo_scrum.md` §4.4) — the hook for a sleeping
+    /// (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4) — the hook for a sleeping
     /// agent harness. Empty = off, one wake runs at a time. Wire content
     /// never reaches the command line; context arrives as `MOLT_WAKE_*` env
     /// vars only. Local node posture (ADR-0007): never set by another seat.
@@ -3645,7 +3645,7 @@ pub enum WorkspaceEvent {
         /// The highest round seen here from `to`.
         round: u64,
     },
-    /// A seat set its mark on a board task (`docs/06_robo_scrum.md` §4.5).
+    /// A seat set its mark on a board task (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5).
     /// The seat is the envelope's authenticated author, never a body
     /// field. Emitted only once every seat announced
     /// [`board_marks::TASK_MARKS_CAP`]: an older build cannot decode it.
@@ -6108,7 +6108,7 @@ pub enum Command {
     /// (`Reply::WikiDraft`; "" = none).
     WikiDraftLoad,
     /// Persist the operator's LOCAL board draft (staged acts not yet
-    /// proposed, `docs/06_robo_scrum.md` §4.7) beside the wiki draft: an
+    /// proposed, `docs_archive/robo_scrum/robo_scrum_plan.md` §4.7) beside the wiki draft: an
     /// opaque frontend blob, never part of the backup export.
     BoardDraftSave {
         /// The serialized draft ("" removes it).
@@ -6121,21 +6121,21 @@ pub enum Command {
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
     BoardDraftLoad,
-    /// A `board_ops` package as a dry run (`docs/06_robo_scrum.md` §4.7):
+    /// A `board_ops` package as a dry run (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7):
     /// the boards after it and its advisories, nothing proposed
     /// (`Reply::BoardPreview`).
     BoardPreview {
         /// The package, as `Propose` on Quests takes it.
         payload: serde_json::Value,
     },
-    /// Open a story's chat (`docs/06_robo_scrum.md` D2): its reserved
+    /// Open a story's chat (`docs_archive/robo_scrum/robo_scrum_plan.md` D2): its reserved
     /// topic channel (`Reply::StoryChat`). The first `Chat` to it creates it.
     BoardStoryChat {
         /// The story's id.
         story: String,
     },
     /// Set this seat's mark on a board task, without a vote
-    /// (`docs/06_robo_scrum.md` §4.5); `none` removes it.
+    /// (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5); `none` removes it.
     MarkTask {
         /// The task id.
         task: String,
@@ -7530,7 +7530,7 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
-    /// What this seat can act on now (`docs/06_robo_scrum.md` §4.6
+    /// What this seat can act on now (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.6
     /// `read_actions`): derived on demand, never stored.
     ReadActions,
     /// Run the wake command once with `MOLT_WAKE_REASON=test` (§6.2), past
@@ -7806,7 +7806,7 @@ pub enum Reply {
         #[serde(default)]
         repaired: Vec<WikiRepairedLinks>,
         /// The ids the engine minted for a `board_ops` package's adds, in
-        /// act order, a story before its tasks (`docs/06_robo_scrum.md` §4.1).
+        /// act order, a story before its tasks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         minted: Vec<String>,
     },
@@ -8406,7 +8406,7 @@ pub struct ChannelInfo {
     /// patch, or no known stamp).
     #[serde(default)]
     pub expires_at: u64,
-    /// The story whose chat this topic is (`docs/06_robo_scrum.md` D2).
+    /// The story whose chat this topic is (`docs_archive/robo_scrum/robo_scrum_plan.md` D2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub story: Option<String>,
     /// A story topic's display title: the story's, else its short id.

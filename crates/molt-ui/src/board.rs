@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Robo-Scrum board (`docs/06_robo_scrum.md` §4.7, C§7): the nav and
+//! The Robo-Scrum board (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7, C§7): the nav and
 //! table rows from a `BoardView`, and the draft (`draft.rs`). Pure; the
 //! window wiring is `actions/board.rs`.
 

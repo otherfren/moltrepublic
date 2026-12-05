@@ -460,7 +460,7 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Organization => "Organisation",
             Surface::Chat => "Chat",
             Surface::Memory => "Shared Memory",
-            // docs/06_robo_scrum.md §4.8
+            // docs_archive/robo_scrum/robo_scrum_plan.md §4.8
             Surface::Quests => "Robo-Scrum",
             // user-decided 2026-08-19: the surface is named "Vault" in
             // both languages - it is the product's word for it

@@ -1,4 +1,4 @@
-//! The boards as one read (`docs/06_robo_scrum.md` §4.6, C§7): the typed
+//! The boards as one read (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.6, C§7): the typed
 //! contract the GUI and the `board_view` tool read. Built from the fold
 //! state and its derivation only; field names are wire names.
 
@@ -85,7 +85,7 @@ pub struct StoryEntry {
     pub ready_to_close: bool,
 }
 
-/// The reserved topic prefix of a story chat (`docs/06_robo_scrum.md` D2).
+/// The reserved topic prefix of a story chat (`docs_archive/robo_scrum/robo_scrum_plan.md` D2).
 pub const STORY_TOPIC_PREFIX: &str = "story:";
 
 /// The topic name of story `id`'s chat.

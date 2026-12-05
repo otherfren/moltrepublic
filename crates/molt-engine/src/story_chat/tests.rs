@@ -1,4 +1,4 @@
-//! Robo-Scrum S6 (`docs/06_robo_scrum.md` D2, §6): the story chat is the
+//! Robo-Scrum S6 (`docs_archive/robo_scrum/robo_scrum_plan.md` D2, §6): the story chat is the
 //! reserved topic `story:<id>`, opened from the story, titled by the board.
 
 use molt_core::board_fold::{short_id, GENERAL_BOARD_ID};

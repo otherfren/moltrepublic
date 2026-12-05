@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Waking this node's own seat (`docs/06_robo_scrum.md` §4.4):
+//! Waking this node's own seat (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4):
 //! the triggers (`poked`, `vote_pending`, `board`, `wait_due`, `test`)
 //! mark a reason pending; ONE wake runs at a time and fires once the
 //! running one ended and `wake_min_interval_secs` passed, with every

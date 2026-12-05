@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The coalesced desktop notifications (`docs/06_robo_scrum.md` §4.4):
+//! The coalesced desktop notifications (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4):
 //! every trigger the wake knows, under the same `wake_on` switches.
 //! Pure; the window wiring is `actions/wake.rs`.
 

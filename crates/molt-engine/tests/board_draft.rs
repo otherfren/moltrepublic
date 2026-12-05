@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! The board draft (`docs/06_robo_scrum.md` §4.7) survives a close and
+//! The board draft (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7) survives a close and
 //! reopen, and is sealed at rest like the other state files.
 
 mod common;

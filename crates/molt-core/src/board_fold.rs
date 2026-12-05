@@ -1,4 +1,4 @@
-//! The Robo-Scrum boards as a deterministic FOLD (`docs/06_robo_scrum.md`
+//! The Robo-Scrum boards as a deterministic FOLD (`docs_archive/robo_scrum/robo_scrum_plan.md`
 //! §4.1, §4.2): applied `board_ops` packages in chain order over the state
 //! that holds only the general board. A package applies all-or-nothing;
 //! one that breaks a rule is VOID - it still counts in `rev`, it changes

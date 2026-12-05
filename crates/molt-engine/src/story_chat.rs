@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The story chat (`docs/06_robo_scrum.md` D2): a topic thread under the
+//! The story chat (`docs_archive/robo_scrum/robo_scrum_plan.md` D2): a topic thread under the
 //! reserved name `story:<id>`, opened from the story, titled by the board.
 //! No wire change: an older build shows an ordinary topic.
 

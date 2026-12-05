@@ -1,4 +1,4 @@
-//! The wake contract (`docs/06_robo_scrum.md` §4.4, §4.6): the
+//! The wake contract (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4, §4.6): the
 //! reasons a trigger may wake a seat, the environment its command runs
 //! with, and the `read_actions` entries it finds.
 

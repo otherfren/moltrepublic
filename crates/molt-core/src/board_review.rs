@@ -1,4 +1,4 @@
-//! What a voter sees of a pending `board_ops` package (`docs/06_robo_scrum.md`
+//! What a voter sees of a pending `board_ops` package (`docs_archive/robo_scrum/robo_scrum_plan.md`
 //! §4.6): one line per act and the advisory lines against the current
 //! board. Display only, never consensus input.
 

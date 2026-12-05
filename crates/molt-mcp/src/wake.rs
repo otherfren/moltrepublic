@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The wake tools (`docs/06_robo_scrum.md` §4.6): the
+//! The wake tools (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.6): the
 //! `read_actions` list and the wake skill.
 
 use molt_core::Command;

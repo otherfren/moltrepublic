@@ -1,4 +1,4 @@
-//! Wake keystones (`docs/06_robo_scrum.md` §4.4).
+//! Wake keystones (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4).
 
 use molt_core::board_fold::GENERAL_BOARD_ID;
 use molt_core::wake::WakeAction;
