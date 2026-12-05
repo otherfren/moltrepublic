@@ -27,12 +27,6 @@ pub mod board_view;
 pub mod branch;
 pub mod chain;
 pub mod datetime;
-pub mod kanban_calendar;
-pub mod kanban_dates;
-pub mod kanban_fold;
-pub mod kanban_review;
-pub mod kanban_view;
-pub mod kanban_wake;
 pub mod log_tail;
 pub mod majority;
 pub mod operator;
@@ -79,7 +73,7 @@ pub enum Surface {
     Chat,
     /// The shared brain: versioned, cross-linked notes. Gated.
     Memory,
-    /// The quest board: tasks put forward, taken and completed. Gated.
+    /// The Robo-Scrum boards (`docs/06_robo_scrum.md`). Gated.
     Quests,
     /// Sealed secrets, disclosed by threshold vote to one elected reader.
     /// Gated.
@@ -126,6 +120,7 @@ impl Surface {
             Surface::Organization => "organization",
             Surface::Chat => "chat",
             Surface::Memory => "memory",
+            // signed bytes of every live chain: the name outlived the Kanban
             Surface::Quests => "quests",
             Surface::Vault => "vault",
             Surface::Wallet => "wallet",
@@ -227,18 +222,7 @@ impl Surface {
                 // per-doc history design exists (shared_memory_real.md
                 // WP-E) — the Accepted table is the decision history
             ],
-            // kanban_workflows.md §8: "create" is a button, "archive" the
-            // board's closed filter
-            Surface::Quests => &[
-                ("board", "Board"),
-                ("plan", "Planning"),
-                ("calendar", "Calendar"),
-                ("dependencies", "Dependencies"),
-                ("proposals", "Proposals"),
-                // the wire key predates the Kanban rework and stays — it is
-                // select_view's vocabulary; only the label moved to "Mine"
-                ("my-quests", "Mine"),
-            ],
+            Surface::Quests => &[("board", "Board"), ("proposals", "Proposals")],
             Surface::Vault => &[
                 ("secrets", "Secrets"),
                 // access requests: a threshold vote elects ONE reader; the
@@ -479,7 +463,7 @@ pub struct SessionSettings {
     #[serde(default)]
     pub poke_enabled: bool,
     /// Command this node runs (via `sh -c`) when a wake trigger fires
-    /// (`docs_archive/kanban/kanban_workflows.md` §6.1) — the hook for a sleeping
+    /// (`docs/06_robo_scrum.md` §4.4) — the hook for a sleeping
     /// agent harness. Empty = off, one wake runs at a time. Wire content
     /// never reaches the command line; context arrives as `MOLT_WAKE_*` env
     /// vars only. Local node posture (ADR-0007): never set by another seat.
@@ -6111,16 +6095,16 @@ pub enum Command {
     /// Read the open workspace's stored wiki draft
     /// (`Reply::WikiDraft`; "" = none).
     WikiDraftLoad,
-    /// Persist the operator's LOCAL kanban basket (staged acts not yet
-    /// proposed, `kanban_workflows.md` §8) beside the wiki draft: an
+    /// Persist the operator's LOCAL board draft (staged acts not yet
+    /// proposed, `docs/06_robo_scrum.md` §4.7) beside the wiki draft: an
     /// opaque frontend blob, never part of the backup export.
-    KanbanDraftSave {
-        /// The serialized basket ("" removes it).
+    BoardDraftSave {
+        /// The serialized draft ("" removes it).
         draft: String,
     },
-    /// Read the open workspace's stored kanban basket
-    /// (`Reply::KanbanDraft`; "" = none).
-    KanbanDraftLoad,
+    /// Read the open workspace's stored board draft
+    /// (`Reply::BoardDraft`; "" = none).
+    BoardDraftLoad,
 
     // --- the vault (docs_archive/vault/vault_threshold_disclosure.md) ---
     /// Deposit a text under `name`; an existing own name is replaced. A
@@ -7509,7 +7493,7 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
-    /// What this seat can act on now (`kanban_workflows.md` §6.1
+    /// What this seat can act on now (`docs/06_robo_scrum.md` §4.6
     /// `read_actions`): derived on demand, never stored.
     ReadActions,
     /// Run the wake command once with `MOLT_WAKE_REASON=test` (§6.2), past
@@ -7785,8 +7769,8 @@ pub enum Reply {
         /// reply says which.
         #[serde(default)]
         repaired: Vec<WikiRepairedLinks>,
-        /// The task ids the engine minted for a kanban changeset's `add`
-        /// acts, in act order (`kanban_workflows.md` §4.2).
+        /// The ids the engine minted for a `board_ops` package's adds, in
+        /// act order, a story before its tasks (`docs/06_robo_scrum.md` §4.1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         minted: Vec<String>,
     },
@@ -7853,9 +7837,9 @@ pub enum Reply {
         /// The serialized draft blob, exactly as saved.
         draft: String,
     },
-    /// The open workspace's stored kanban basket ("" = none).
-    KanbanDraft {
-        /// The serialized basket, exactly as saved.
+    /// The open workspace's stored board draft ("" = none).
+    BoardDraft {
+        /// The serialized draft, exactly as saved.
         draft: String,
     },
     /// One page of the wiki's document list ([`Command::WikiList`]).
@@ -8286,16 +8270,16 @@ pub struct ProposalView {
     /// holds no such seal. Additive with a default.
     #[serde(default)]
     pub sealing: bool,
-    /// An applied kanban changeset the fold voided: the reason. The block
+    /// An applied `board_ops` package the fold voided: the reason. The block
     /// stays applied; this is the Accepted row's marker. Display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub void: Option<String>,
-    /// Advisory lines on a pending kanban changeset (`kanban_workflows.md`
-    /// §4.5), computed on this reader's board and UTC date.
+    /// Advisory lines on a pending `board_ops` package against this
+    /// reader's board (`board_review::advisories`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<String>,
-    /// A pending kanban changeset's acts, one named field per line with
-    /// its value now (`kanban_review::render_acts`). Display only.
+    /// A pending `board_ops` package's acts, one line each with the values
+    /// it sets (`board_review::render_acts`). Display only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rendered: Vec<String>,
     /// An open card THIS seat can never approve, and why: a files vote's
@@ -8520,8 +8504,7 @@ pub struct SurfaceSnapshot {
     /// Wallet only: the purse's read model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet: Option<Box<wallet::WalletView>>,
-    /// Quests only: the folded board with its derived status
-    /// (`kanban_review::board_view`).
+    /// Quests only: the serialized [`board_view::BoardView`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<Value>,
 }

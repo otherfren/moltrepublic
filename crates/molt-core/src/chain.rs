@@ -1842,7 +1842,7 @@ mod tests {
             change: ChainChange::Applied {
                 proposal_id: 1,
                 surface: Surface::Quests,
-                payload: json!({"op": "add_quest"}),
+                payload: json!({"op": "board_ops"}),
             },
             sigs: vec![RosterAttestation {
                 member: "petra".to_string(),

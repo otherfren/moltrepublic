@@ -211,8 +211,8 @@ const VAULT_BASE_SEGMENT: u64 = u64::MAX - 5;
 const VAULT_PAYLOAD_SEGMENT: u64 = u64::MAX - 6;
 /// AAD segment marker for `kanban_wakes.json`.
 const KANBAN_WAKES_SEGMENT: u64 = u64::MAX - 7;
-/// AAD segment marker for `kanban_draft.json` (the basket).
-const KANBAN_DRAFT_SEGMENT: u64 = u64::MAX - 8;
+/// AAD segment marker for `board_draft.json`.
+const BOARD_DRAFT_SEGMENT: u64 = u64::MAX - 8;
 /// AAD segment marker for `wallet_keys.state` (the purse's keys records).
 const WALLET_KEYS_SEGMENT: u64 = u64::MAX - 9;
 /// AAD segment marker for `wallet_scan.state` (the scanner's progress).
@@ -1195,7 +1195,7 @@ fn remove_state_file(path: &Path, what: &str) -> Result<(), StorageError> {
         Err(e) => Err(StorageError::Corrupt(format!("removing {what}: {e}"))),
     }
 }
-const KANBAN_DRAFT_FILE: &str = "kanban_draft.json";
+const BOARD_DRAFT_FILE: &str = "board_draft.json";
 
 /// Reconcile the one `<prefix><ext>` image file in `dir` with `image`:
 /// write the wanted bytes (atomic, skipped when identical), remove every
@@ -1853,20 +1853,20 @@ impl OpenedWorkspace {
             .map_err(|e| StorageError::Corrupt(format!("decoding kanban_wakes.json: {e}")))
     }
 
-    /// The local kanban basket (`docs_archive/kanban/kanban_workflows.md` §8):
+    /// The local board draft (`docs/06_robo_scrum.md` §4.7):
     /// staged acts not yet proposed, sealed, never exported. Absent = "".
     ///
     /// # Errors
     /// Unreadable, over the cap, or a frame that does not authenticate.
-    pub fn read_kanban_draft(&self) -> Result<String, StorageError> {
-        let data = match read_capped(&self.dir.join(KANBAN_DRAFT_FILE), READ_CAP_CONTENT, KANBAN_DRAFT_FILE) {
+    pub fn read_board_draft(&self) -> Result<String, StorageError> {
+        let data = match read_capped(&self.dir.join(BOARD_DRAFT_FILE), READ_CAP_CONTENT, BOARD_DRAFT_FILE) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-            Err(e) => return Err(StorageError::Corrupt(format!("reading {KANBAN_DRAFT_FILE}: {e}"))),
+            Err(e) => return Err(StorageError::Corrupt(format!("reading {BOARD_DRAFT_FILE}: {e}"))),
         };
-        let plain = decrypt_state_file(&kanban_draft_key(&self.key, &self.id), &self.id, KANBAN_DRAFT_SEGMENT, &data)?;
+        let plain = decrypt_state_file(&board_draft_key(&self.key, &self.id), &self.id, BOARD_DRAFT_SEGMENT, &data)?;
         String::from_utf8(plain)
-            .map_err(|e| StorageError::Corrupt(format!("decoding {KANBAN_DRAFT_FILE}: {e}")))
+            .map_err(|e| StorageError::Corrupt(format!("decoding {BOARD_DRAFT_FILE}: {e}")))
     }
 
     /// The local wiki draft (`shared_memory_real.md` §9.2): the member's
@@ -1912,10 +1912,10 @@ impl OpenedWorkspace {
         write_atomic(&self.dir, file, &frame, true)
     }
 
-    /// Rewrite the basket (atomic, sealed); empty removes the file.
-    pub fn write_kanban_draft(&self, draft: &str) -> Result<(), StorageError> {
-        let key = kanban_draft_key(&self.key, &self.id);
-        self.write_sealed_draft(KANBAN_DRAFT_FILE, &key, KANBAN_DRAFT_SEGMENT, draft)
+    /// Rewrite the board draft (atomic, sealed); empty removes the file.
+    pub fn write_board_draft(&self, draft: &str) -> Result<(), StorageError> {
+        let key = board_draft_key(&self.key, &self.id);
+        self.write_sealed_draft(BOARD_DRAFT_FILE, &key, BOARD_DRAFT_SEGMENT, draft)
     }
 
     /// The sealing lock's state ([`CHAIN_LOCK_FILE`]); `None` = no file.
@@ -2302,9 +2302,9 @@ fn kanban_wakes_key(ws_key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(hkdf32(ws_key, "molt-kanban-wakes", id))
 }
 
-/// The `kanban_draft.json` sub-key.
-fn kanban_draft_key(ws_key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(hkdf32(ws_key, "molt-kanban-draft", id))
+/// The `board_draft.json` sub-key.
+fn board_draft_key(ws_key: &[u8; 32], id: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(hkdf32(ws_key, "molt-board-draft", id))
 }
 
 /// The `wiki_draft.json` sub-key.
@@ -3684,8 +3684,8 @@ enum WriterMsg {
     SaveVaultAnswers(Vec<molt_core::vault::VaultAnswerOp>),
     /// Rewrite `kanban_wakes.json` with these fired keys.
     SaveKanbanWakes(Vec<String>),
-    /// Rewrite the sealed `kanban_draft.json` ("" removes it).
-    SaveKanbanDraft(String),
+    /// Rewrite the sealed `board_draft.json` ("" removes it).
+    SaveBoardDraft(String),
     /// Rewrite the sealed `wiki_draft.json` ("" removes it).
     SaveWikiDraft(String),
     /// A piece fetch's bookkeeping (mirroring §3.2): upsert by series.
@@ -4075,12 +4075,12 @@ impl StorageHandle {
         let _ = self.try_queue(WriterMsg::SaveKanbanWakes(keys), "kanban wakes save");
     }
 
-    /// Persist the kanban basket (fire-and-forget like the wakes).
-    pub fn save_kanban_draft(&self, draft: String) {
-        let _ = self.try_queue(WriterMsg::SaveKanbanDraft(draft), "kanban draft save");
+    /// Persist the board draft (fire-and-forget like the wakes).
+    pub fn save_board_draft(&self, draft: String) {
+        let _ = self.try_queue(WriterMsg::SaveBoardDraft(draft), "board draft save");
     }
 
-    /// Persist the wiki draft (fire-and-forget like the basket).
+    /// Persist the wiki draft (fire-and-forget like the board draft).
     pub fn save_wiki_draft(&self, draft: String) {
         let _ = self.try_queue(WriterMsg::SaveWikiDraft(draft), "wiki draft save");
     }
@@ -4852,9 +4852,9 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             fail(&failed_flag, "kanban_wakes.json write", &e);
                         }
                     }
-                    Ok(WriterMsg::SaveKanbanDraft(draft)) => {
-                        if let Err(e) = ws.write_kanban_draft(&draft) {
-                            tracing::warn!(error = %e, "kanban_draft=unwritten");
+                    Ok(WriterMsg::SaveBoardDraft(draft)) => {
+                        if let Err(e) = ws.write_board_draft(&draft) {
+                            tracing::warn!(error = %e, "board_draft=unwritten");
                         }
                     }
                     Ok(WriterMsg::SaveWikiDraft(draft)) => {
@@ -6365,21 +6365,32 @@ mod tests {
         assert_eq!(after, frame, "the refusal must not have rewritten it");
     }
 
-    /// §8: the basket round-trips sealed at rest; empty removes it.
+    /// The board draft round-trips sealed at rest; empty removes it.
     #[test]
-    fn the_kanban_draft_round_trips_sealed_and_clears() {
+    fn the_board_draft_round_trips_sealed_and_clears() {
         let tmp = tempfile::tempdir().expect("tmp");
         let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
         let ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
-        assert_eq!(ws.read_kanban_draft().expect("read"), "");
+        assert_eq!(ws.read_board_draft().expect("read"), "");
         let draft = "{\"acts\":[{\"title\":\"marker-title\"}]}";
-        ws.write_kanban_draft(draft).expect("write");
-        assert_eq!(ws.read_kanban_draft().expect("read"), draft);
-        let raw = fs::read(ws.dir().join("kanban_draft.json")).expect("raw");
+        ws.write_board_draft(draft).expect("write");
+        assert_eq!(ws.read_board_draft().expect("read"), draft);
+        let raw = fs::read(ws.dir().join("board_draft.json")).expect("raw");
         assert!(!raw.windows(12).any(|w| w == b"marker-title"), "sealed at rest");
-        ws.write_kanban_draft("").expect("clear");
-        assert!(!ws.dir().join("kanban_draft.json").exists());
-        ws.write_kanban_draft("").expect("clearing nothing is fine");
+        ws.write_board_draft("").expect("clear");
+        assert!(!ws.dir().join("board_draft.json").exists());
+        ws.write_board_draft("").expect("clearing nothing is fine");
+    }
+
+    /// A Kanban draft left on disk is never read as the board draft.
+    #[test]
+    fn an_old_kanban_draft_is_not_the_board_draft() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        ws.write_board_draft("x").expect("write");
+        fs::rename(ws.dir().join(BOARD_DRAFT_FILE), ws.dir().join("kanban_draft.json")).expect("move");
+        assert_eq!(ws.read_board_draft().expect("read"), "");
     }
 
     /// `shared_memory_real.md` §9.2: the wiki draft round-trips sealed at
@@ -6395,8 +6406,8 @@ mod tests {
         assert_eq!(ws.read_wiki_draft().expect("read"), draft);
         let raw = fs::read(ws.dir().join("wiki_draft.json")).expect("raw");
         assert!(!raw.windows(12).any(|w| w == b"marker-title"), "sealed at rest");
-        // its own sub-key: the basket's key does not open it
-        assert!(decrypt_state_file(&kanban_draft_key(&ws.key, &ws.id), &ws.id, WIKI_DRAFT_SEGMENT, &raw).is_err());
+        // its own sub-key: the board draft's key does not open it
+        assert!(decrypt_state_file(&board_draft_key(&ws.key, &ws.id), &ws.id, WIKI_DRAFT_SEGMENT, &raw).is_err());
         ws.write_wiki_draft("").expect("clear");
         assert!(!ws.dir().join("wiki_draft.json").exists());
         ws.write_wiki_draft("").expect("clearing nothing is fine");
@@ -6413,7 +6424,7 @@ mod tests {
         fs::write(&path, b"{\"stack\":[\"legacy\"]}").expect("plant");
         assert_eq!(ws.read_wiki_draft().expect("legacy"), "");
         assert!(!path.exists(), "the plaintext is dropped");
-        let foreign = encode_frame(&kanban_draft_key(&ws.key, &ws.id), &ws.id, WIKI_DRAFT_SEGMENT, 0, b"x").expect("frame");
+        let foreign = encode_frame(&board_draft_key(&ws.key, &ws.id), &ws.id, WIKI_DRAFT_SEGMENT, 0, b"x").expect("frame");
         fs::write(&path, &foreign).expect("plant");
         assert!(ws.read_wiki_draft().is_err(), "a frame that does not open is not silently empty");
     }
@@ -6691,8 +6702,8 @@ mod tests {
                     && WIKI_DRAFT_SEGMENT < PREFS_SEALED_SEGMENT
                     && PREFS_SEALED_SEGMENT < WALLET_SCAN_SEGMENT
                     && WALLET_SCAN_SEGMENT < WALLET_KEYS_SEGMENT
-                    && WALLET_KEYS_SEGMENT < KANBAN_DRAFT_SEGMENT
-                    && KANBAN_DRAFT_SEGMENT < KANBAN_WAKES_SEGMENT
+                    && WALLET_KEYS_SEGMENT < BOARD_DRAFT_SEGMENT
+                    && BOARD_DRAFT_SEGMENT < KANBAN_WAKES_SEGMENT
                     && KANBAN_WAKES_SEGMENT < VAULT_PAYLOAD_SEGMENT
                     && VAULT_PAYLOAD_SEGMENT < VAULT_BASE_SEGMENT
                     && VAULT_BASE_SEGMENT < WIKI_BASE_SEGMENT
@@ -6707,7 +6718,7 @@ mod tests {
             PREFS_SEALED_SEGMENT,
             WALLET_SCAN_SEGMENT,
             WALLET_KEYS_SEGMENT,
-            KANBAN_DRAFT_SEGMENT,
+            BOARD_DRAFT_SEGMENT,
             KANBAN_WAKES_SEGMENT,
             VAULT_PAYLOAD_SEGMENT,
             VAULT_BASE_SEGMENT,

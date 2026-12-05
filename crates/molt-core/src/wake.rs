@@ -1,4 +1,4 @@
-//! The wake contract (`docs_archive/kanban/kanban_workflows.md` §6.1): the
+//! The wake contract (`docs/06_robo_scrum.md` §4.4, §4.6): the
 //! reasons a trigger may wake a seat, the environment its command runs
 //! with, and the `read_actions` entries it finds.
 
@@ -39,29 +39,14 @@ pub enum WakeAction {
         /// When it was proposed (unix seconds; 0 = unknown).
         since: u64,
     },
-    /// A timed task of this seat reached its start (minus the lead).
-    TaskStart {
-        /// The task.
-        task: String,
-        /// The occurrence's original date, for a series.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        occurrence: Option<String>,
-        /// When it begins (`YYYY-MM-DDTHH:MM` UTC); with `task` the key a
-        /// moved start fires anew under.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        begins: String,
-        /// The start has passed.
-        late: bool,
-    },
-    /// This seat's task in progress.
-    TaskWip {
-        /// The task.
-        task: String,
-    },
-    /// This seat's `todo` task that is not blocked.
-    TaskStartable {
-        /// The task.
-        task: String,
+    /// A story in progress on a board in execution.
+    Story {
+        /// The story.
+        story: String,
+        /// Its board.
+        board: String,
+        /// Its title.
+        title: String,
     },
     /// A member poked this seat and the chat was not read since.
     Poke {
@@ -84,29 +69,17 @@ mod tests {
     #[test]
     fn the_list_entries_serialize_by_kind() {
         let v = serde_json::to_value(vec![
-            WakeAction::TaskStart {
-                task: id(7),
-                occurrence: None,
-                begins: "2026-10-12T14:00".into(),
-                late: false,
-            },
-            WakeAction::TaskStart {
-                task: id(9),
-                occurrence: Some("2026-10-26".into()),
-                begins: "2026-10-26T09:00".into(),
-                late: true,
-            },
+            WakeAction::Story { story: id(7), board: id(1), title: "a".into() },
             WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5 },
-            WakeAction::Poke { by: "walter".into(), since: 6 },
+            WakeAction::Poke { by: "b".into(), since: 6 },
         ])
         .expect("json");
         assert_eq!(
             v,
             json!([
-                {"kind": "task_start", "task": id(7), "begins": "2026-10-12T14:00", "late": false},
-                {"kind": "task_start", "task": id(9), "occurrence": "2026-10-26", "begins": "2026-10-26T09:00", "late": true},
+                {"kind": "story", "story": id(7), "board": id(1), "title": "a"},
                 {"kind": "vote", "proposal": 3, "surface": "quests", "since": 5},
-                {"kind": "poke", "by": "walter", "since": 6}
+                {"kind": "poke", "by": "b", "since": 6}
             ])
         );
     }
