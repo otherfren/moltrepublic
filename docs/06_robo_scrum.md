@@ -5,7 +5,7 @@ concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to 
 are built (the fold, the wake names, the read and the read-only pane,
 the clock gate, the wakes, the marks, the story chat, the draft); S8 to
 S10 are open. The decisions in §2 were settled with the user on 2026-11-21,
-D7 to D9 on 2026-12-05; the next step is S8.
+D7 to D11 on 2026-12-05; the next step is S8.
 
 ## 1. What exists (inventory 2026-11-21)
 
@@ -89,6 +89,8 @@ Findings that shape the plan (4 and 5 from the inventory of
 | D7 | Is the general board special? | No. It is the first board and otherwise ordinary: it can be finished and removed. Instead, a package is void if no board is left in planning or execution after it. The chain does not require a board in planning: an empty planning group is a GUI matter (§4.7). |
 | D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
 | D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
+| D10 | Wiki links to stories? | No (2026-12-05). A story is short-lived; a link to it would go dead. |
+| D11 | May a woken agent propose a board package? | Yes (2026-12-05). A woken agent may what the seat may: the wake script's deny list is gone, its allow-list holds every tool. |
 | D6 | Wake settings | Two reasons replace `kanban` and `task_start`: `board` (the three voted events of C§8) and `wait_due`. The config reader maps the old names onto them. |
 
 ## 3. Library verdict

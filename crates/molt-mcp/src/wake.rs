@@ -35,7 +35,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "wake_skill",
             command: "read_session",
             scope: Scope::Seat,
-            description: "The agent skill for this node's wake command: a step-by-step guide to build and check a safe wake script (prompt, script, tool allow and deny lists), with this node's MCP port filled in. The same text the GUI's Show agent skill shows; save it as SKILL.md for a harness that loads skills from disk.",
+            description: "The agent skill for this node's wake command: a step-by-step guide to build and check a safe wake script (prompt, script, tool allow-list), with this node's MCP port filled in. The same text the GUI's Show agent skill shows; save it as SKILL.md for a harness that loads skills from disk.",
             schema: || json!({ "type": "object", "properties": {} }),
             // never executed: `call_tool` answers first
             build: |_| Ok(Command::ReadSession),
