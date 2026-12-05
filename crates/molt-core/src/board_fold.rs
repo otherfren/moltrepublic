@@ -288,7 +288,7 @@ pub fn short_id(id: &str) -> String {
     format!("#{}", id.get(..8).unwrap_or(id))
 }
 
-fn is_hex32(s: &str) -> bool {
+pub(crate) fn is_hex32(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -1731,18 +1731,24 @@ fn find_cycle(links: &BTreeMap<&str, &[Id]>) -> Option<Id> {
     None
 }
 
+impl Work {
+    fn new(st: &BoardsState) -> Self {
+        Work {
+            st: st.clone(),
+            removed: BTreeSet::new(),
+            removed_finished: BTreeSet::new(),
+            not_waiting: derive(st)
+                .stories
+                .into_iter()
+                .filter(|(_, d)| d.status != StoryStatus::Waiting)
+                .map(|(id, _)| id)
+                .collect(),
+        }
+    }
+}
+
 fn apply_package(st: &BoardsState, p: Package) -> Result<BoardsState, Fault> {
-    let mut w = Work {
-        st: st.clone(),
-        removed: BTreeSet::new(),
-        removed_finished: BTreeSet::new(),
-        not_waiting: derive(st)
-            .stories
-            .into_iter()
-            .filter(|(_, d)| d.status != StoryStatus::Waiting)
-            .map(|(id, _)| id)
-            .collect(),
-    };
+    let mut w = Work::new(st);
     for act in p.acts {
         w.apply(act)?;
     }
@@ -1826,6 +1832,36 @@ pub fn board_apply(
         reason: VoidReason(f.reason),
         element: f.element,
     })
+}
+
+/// The wait stories a canonical package closes, each with the `at` it is
+/// judged on (C§2.4 clock gate): the `at` its close meets after the
+/// package's earlier acts, for a story that existed before the package no
+/// earlier than its ratified `at` - a package cannot pull `at` in and close.
+/// Acts after a fault are not read; a payload that does not parse closes none.
+#[must_use]
+pub fn wait_closes(st: &BoardsState, payload: &Value) -> Vec<(Id, NaiveDateTime)> {
+    let wait_at = |s: &BoardsState, id: &str| match s.stories.get(id).map(|s| &s.kind) {
+        Some(StoryKind::Wait { at }) => Some(*at),
+        _ => None,
+    };
+    let Ok(p) = parse_package(payload, Door::Canonical) else {
+        return Vec::new();
+    };
+    let mut w = Work::new(st);
+    let mut out = Vec::new();
+    for act in p.acts {
+        if let Act::StoryClose { id, .. } = &act {
+            if let Some(met) = wait_at(&w.st, id) {
+                let ratified = wait_at(st, id).unwrap_or(met);
+                out.push((id.clone(), met.max(ratified)));
+            }
+        }
+        if w.apply(act).is_err() {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]

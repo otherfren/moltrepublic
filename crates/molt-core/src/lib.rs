@@ -475,7 +475,7 @@ pub struct SessionSettings {
     /// The triggers that wake ([`wake::WAKE_REASONS`]); absent = all.
     #[serde(default = "default_wake_on")]
     pub wake_on: Vec<String>,
-    /// Minutes before a task's start its `task_start` wake fires (0..=120).
+    /// Read by no wake since the Kanban went; kept until its removal (0..=120).
     #[serde(default = "default_task_wake_lead_min")]
     pub task_wake_lead_min: u16,
     /// Seconds a wake may run before its script is killed (1..=86400).
@@ -569,7 +569,7 @@ pub fn default_wake_on() -> Vec<String> {
     wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect()
 }
 
-/// Default `task_start` lead time in minutes (§11 Q12).
+/// Default of the unused `task_wake_lead_min`, in minutes.
 pub fn default_task_wake_lead_min() -> u16 {
     10
 }
@@ -6105,6 +6105,12 @@ pub enum Command {
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
     BoardDraftLoad,
+    /// Open a story's chat (`docs/06_robo_scrum.md` D2): its reserved
+    /// topic channel (`Reply::StoryChat`). The first `Chat` to it creates it.
+    BoardStoryChat {
+        /// The story's id.
+        story: String,
+    },
 
     // --- the vault (docs_archive/vault/vault_threshold_disclosure.md) ---
     /// Deposit a text under `name`; an existing own name is replaced. A
@@ -7842,6 +7848,12 @@ pub enum Reply {
         /// The serialized draft, exactly as saved.
         draft: String,
     },
+    /// A story's chat channel ([`Command::BoardStoryChat`]); `count` 0
+    /// while no thread of it is visible.
+    StoryChat {
+        /// The channel, as the chat read enumerates it.
+        channel: ChannelInfo,
+    },
     /// One page of the wiki's document list ([`Command::WikiList`]).
     WikiList {
         /// The page, path-sorted.
@@ -8346,6 +8358,12 @@ pub struct ChannelInfo {
     /// patch, or no known stamp).
     #[serde(default)]
     pub expires_at: u64,
+    /// The story whose chat this topic is (`docs/06_robo_scrum.md` D2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<String>,
+    /// A story topic's display title: the story's, else its short id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 /// **What the GUI window is showing right now** (`docs_archive/ui/gui_over_mcp.md`).

@@ -9,21 +9,31 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
-    board_canonicalize, board_fold_one, board_precheck, derive, validate_board_wire, BoardsState,
-    Derived, FoldStep, StoryStatus,
+    board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
+    wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
 };
+use molt_core::datetime::fmt_datetime;
 use molt_core::board_review::{advisories, render_acts};
-use molt_core::board_view::{board_view, BoardView};
-use molt_core::wake::WakeAction;
+use molt_core::board_view::{board_view, BoardView, StoryKindView};
+use molt_core::wake::{board_wakes, waits_due, BoardWake, WaitDue, WakeAction};
 use molt_core::{MoltError, Surface};
 use serde_json::Value;
 
 use crate::State;
 
+/// The clock gate's refusal; a standing approval meets it on every head move.
+pub(crate) const WAIT_NOT_DUE: &str = "wait story not due";
+
 /// The fold reads no seat; its `seats` argument stays for the API's sake.
 fn no_seats() -> &'static BTreeSet<String> {
     static NONE: BTreeSet<String> = BTreeSet::new();
     &NONE
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fold steps taken on this thread (cost tests).
+    pub(crate) static FOLD_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The folded boards, kept across reads. A pure derivation of the applied
@@ -39,6 +49,9 @@ pub(crate) struct BoardCache {
     void: BTreeMap<u64, String>,
     /// `derive(boards)` for the revision it was taken at.
     derived: Option<(u64, Derived)>,
+    /// Stories a package removed: their id never names a story chat again
+    /// (`docs/06_robo_scrum.md` §6).
+    pub(crate) gone: BTreeSet<Id>,
 }
 
 impl BoardCache {
@@ -50,13 +63,25 @@ impl BoardCache {
             epoch,
             void: BTreeMap::new(),
             derived: None,
+            gone: BTreeSet::new(),
         }
     }
 
     /// THE fold step, for the full fold and the extension alike.
     fn step(&mut self, id: Option<u64>, payload: &Value) {
+        #[cfg(test)]
+        FOLD_STEPS.with(|c| c.set(c.get() + 1));
+        let removes = payload["acts"]
+            .as_array()
+            .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("story_remove" | "board_remove"))));
+        let before: Vec<Id> = if removes { self.boards.stories.keys().cloned().collect() } else { Vec::new() };
         if let (FoldStep::Void(reason), Some(id)) = (board_fold_one(&mut self.boards, payload, no_seats()), id) {
             self.void.insert(id, reason.0);
+        }
+        for story in before {
+            if !self.boards.stories.contains_key(&story) {
+                self.gone.insert(story);
+            }
         }
     }
 
@@ -139,6 +164,44 @@ impl State {
         self.board_cache = Some(cache.unwrap_or_else(|| self.fold_boards()));
     }
 
+    /// The wake events of the applied Quests package `id` (C§8): the board
+    /// before it against the board after it. Leaves the fold at `id`; an
+    /// entry folded past already costs a refold up to it.
+    pub(crate) fn board_wakes_of(&mut self, id: u64) -> Vec<BoardWake> {
+        let (legacy, _) = self.board_lens();
+        let Some(at) = self
+            .chain
+            .applied
+            .get(&Surface::Quests)
+            .and_then(|v| v.iter().rposition(|(i, _)| *i == Some(id)))
+        else {
+            return Vec::new();
+        };
+        let epoch = self.applied_epoch;
+        let mut cache = self
+            .board_cache
+            .take()
+            .filter(|c| c.epoch == epoch && c.legacy == legacy && c.chain <= at)
+            .unwrap_or_else(|| {
+                let mut c = BoardCache::empty(legacy, 0, epoch);
+                for (pid, payload) in self.applied.get(&Surface::Quests).into_iter().flatten() {
+                    c.step(*pid, payload);
+                }
+                c
+            });
+        let entries = self.chain.applied.get(&Surface::Quests).map_or(&[][..], Vec::as_slice);
+        for (pid, payload) in &entries[cache.chain..at] {
+            cache.step(*pid, payload);
+        }
+        let before = cache.boards.clone();
+        let (pid, payload) = &entries[at];
+        cache.step(*pid, payload);
+        cache.chain = at + 1;
+        let wakes = board_wakes(&before, &cache.boards);
+        self.board_cache = Some(cache);
+        wakes
+    }
+
     /// The cache while it describes the current logs, else a fresh fold.
     pub(crate) fn board_state(&self) -> Cow<'_, BoardCache> {
         match self.board_cache.as_ref() {
@@ -160,8 +223,21 @@ impl State {
         self.refresh_board_cache();
         board_precheck(&self.board_state().boards, &canon.payload, no_seats())
             .map_err(|f| MoltError::BadPayload(f.reason.0))?;
+        if let Some(why) = self.wait_not_due(&canon.payload) {
+            return Err(MoltError::BadPayload(why));
+        }
         *payload = canon.payload;
         Ok(canon.minted)
+    }
+
+    /// The clock gate (C§2.4): a wait story this package closes before its
+    /// `at` by THIS seat's clock. Propose and sign only; the chain never checks.
+    pub(crate) fn wait_not_due(&self, payload: &Value) -> Option<String> {
+        let now = i64::try_from(self.presence_now()).unwrap_or(i64::MAX);
+        wait_closes(&self.board_state().boards, payload)
+            .into_iter()
+            .find(|(_, at)| at.and_utc().timestamp() > now)
+            .map(|(id, at)| format!("{WAIT_NOT_DUE}: {} {}", short_id(&id), fmt_datetime(at)))
     }
 
     /// The wire door: the canonical shape only; anything else on Quests,
@@ -185,8 +261,16 @@ impl State {
         self.board_state().void.get(&id).cloned()
     }
 
-    /// The typed read.
+    /// The typed read, each story with its chat (D2).
     pub(crate) fn board_read(&self) -> BoardView {
+        let cache = self.board_state();
+        let mut view = board_view(&cache.boards, &cache.derived());
+        self.annotate_story_chats(&mut view, &cache.gone);
+        view
+    }
+
+    /// [`Self::board_read`] without the chats.
+    fn board_read_plain(&self) -> BoardView {
         let cache = self.board_state();
         board_view(&cache.boards, &cache.derived())
     }
@@ -196,16 +280,33 @@ impl State {
         serde_json::to_value(self.board_read()).unwrap_or(Value::Null)
     }
 
-    /// `read_actions`' board part: every story in progress, in view order.
-    pub(crate) fn story_actions(&self) -> Vec<WakeAction> {
-        self.board_read()
-            .stories
+    /// The wait stories in progress whose `at` is reached at `now`.
+    pub(crate) fn waits_due(&self, now: u64) -> Vec<WaitDue> {
+        let cache = self.board_state();
+        waits_due(&cache.boards, &cache.derived(), now)
+    }
+
+    /// `read_actions`' board part: the wait stories due, then every work
+    /// story in progress in view order; a wait story not yet due is no action.
+    pub(crate) fn story_actions(&self, now: u64) -> Vec<WakeAction> {
+        let mut out: Vec<WakeAction> = self
+            .waits_due(now)
             .into_iter()
-            .filter(|s| s.status == StoryStatus::InProgress)
-            .map(|s| WakeAction::Story { story: s.id, board: s.board, title: s.title })
-            .collect()
+            .map(|w| WakeAction::WaitDue { story: w.story, board: w.board, title: w.title, at: w.at })
+            .collect();
+        out.extend(
+            self.board_read_plain()
+                .stories
+                .into_iter()
+                .filter(|s| s.status == StoryStatus::InProgress && matches!(s.kind, StoryKindView::Work { .. }))
+                .map(|s| WakeAction::Story { story: s.id, board: s.board, title: s.title }),
+        );
+        out
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod clock_tests;

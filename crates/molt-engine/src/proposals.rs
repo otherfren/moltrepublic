@@ -1207,6 +1207,11 @@ impl State {
             if let Some(why) = self.sign_blocker(proposal.0).filter(|w| w != crate::chain::RELAYS_WAIT) {
                 return Err(MoltError::CannotSign(why));
             }
+        } else if !late {
+            let card = self.proposals.get(&proposal.0).filter(|p| p.surface == Surface::Quests);
+            if let Some(why) = card.and_then(|p| self.wait_not_due(&p.payload)) {
+                return Err(MoltError::CannotSign(why));
+            }
         }
         // A2: the reason goes in FIRST — a tipping signature must never
         // leave its reasoning behind the decision
@@ -4489,7 +4494,7 @@ impl State {
     /// retention window are filtered ([`State::chat_visible`]) so the
     /// sidebar counts agree with what the read exposes. Every open vote
     /// without a message yet follows, by id, with count 0.
-    fn chat_channels(&self) -> Vec<ChannelInfo> {
+    pub(crate) fn chat_channels(&self) -> Vec<ChannelInfo> {
         let mut infos = vec![ChannelInfo {
             channel: ChannelRef::Group,
             ..ChannelInfo::default()
@@ -4544,6 +4549,7 @@ impl State {
                 ChannelRef::Group => {}
             }
         }
+        self.annotate_story_channels(&mut infos);
         infos
     }
 

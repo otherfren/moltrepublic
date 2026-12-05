@@ -188,3 +188,37 @@ fn show_takes_everything_and_human_only_for_now() {
     assert!(Show::parse("mine").is_err());
     assert!(Show::parse("problem").is_err());
 }
+
+#[test]
+fn a_story_topic_is_the_prefix_and_exactly_32_lowercase_hex() {
+    let s = id(7);
+    assert_eq!(story_topic(&s), format!("story:{s}"));
+    assert_eq!(story_of_topic(&story_topic(&s)), Some(s.clone()));
+    for odd in [
+        format!("Story:{s}"),
+        format!("story:{}", "AB".repeat(16)),
+        format!("story:{}", &s[..31]),
+        format!("story:{s}0"),
+        format!(" story:{s}"),
+        "story:".to_string(),
+        s.clone(),
+    ] {
+        assert_eq!(story_of_topic(&odd), None, "{odd}");
+    }
+    for reserved in ["story:x", "STORY:x", "Story:", "  story:abc"] {
+        assert!(is_reserved_topic(reserved), "{reserved}");
+    }
+    assert!(!is_reserved_topic("stories"));
+    assert!(!is_reserved_topic("my story:x"));
+}
+
+#[test]
+fn a_story_entry_without_a_chat_keeps_its_wire_shape() {
+    let st = fold(vec![vec![story(1, GENERAL_BOARD_ID, vec![])]]);
+    let mut v = view(&st);
+    let plain = serde_json::to_value(&v.stories[0]).expect("json");
+    assert!(plain.get("chat").is_none(), "{plain}");
+    v.stories[0].chat = Some(format!("topic:story:{}", id(1)));
+    let back: BoardView = serde_json::from_value(serde_json::to_value(&v).expect("json")).expect("back");
+    assert_eq!(back, v);
+}

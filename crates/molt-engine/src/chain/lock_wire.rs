@@ -1297,7 +1297,8 @@ impl State {
     /// valid restore consent at the height; a cut of this height with this
     /// seat's state hash; any other membership change only as registered
     /// here. The withdrawal, the settle, the seat-still-active gate and
-    /// the local vault/wallet checks do not hold.
+    /// the local vault/wallet checks do not hold; nor, pending a decision,
+    /// the clock gate of a wait story.
     fn lock_forced_invalid(&self, id: u64, change: &ChainChange, height: u64) -> Option<String> {
         if self.identity_sk.is_none() {
             return Some("no signing key".into());

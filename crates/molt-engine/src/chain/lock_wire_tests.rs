@@ -2498,3 +2498,80 @@ fn a_junk_promise_signature_is_no_evidence() {
     let kept = mara.chain.lock.run.as_ref().expect("run").evidence.get(&v.digest).map_or(0, Vec::len);
     assert_eq!(kept, 0, "junk kept as evidence");
 }
+
+/// S3 clock gate: wait story `#00000014` is due at [`WAIT_AT`], after `T`.
+const WAIT_AT: &str = "2025-06-27T06:00";
+const WAIT_ID: &str = "00000014000000000000000000000000";
+
+fn wait_due() -> u64 {
+    let at = molt_core::datetime::parse_datetime(WAIT_AT).expect("canonical");
+    u64::try_from(at.and_utc().timestamp()).expect("after 1970")
+}
+
+fn wait_not_due() -> String {
+    format!("wait story not due: #00000014 {WAIT_AT}")
+}
+
+fn wait_close() -> serde_json::Value {
+    json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+           "acts": [{"act": "story_close", "id": WAIT_ID, "verdict": "done"}]})
+}
+
+/// A lock republic whose block 1 holds the wait story.
+fn wait_republic() -> Builder {
+    let mut b = Builder::new_with_features(&SEATS, 2, &["memory", "quests"], false);
+    let add = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{"act": "wait_add",
+        "id": WAIT_ID, "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "w", "at": WAIT_AT}]});
+    b.commit(ChainChange::Applied { proposal_id: 100, surface: Surface::Quests, payload: add }, &["dora", "mara"]);
+    b
+}
+
+/// An acceptor whose clock falls behind `at` after its intent withholds
+/// its acceptance; once its clock passes `at` the card seals.
+#[test]
+fn an_acceptor_withholds_an_early_close_until_its_clock_passes() {
+    let b = wait_republic();
+    let mut net = Net::new(&b);
+    let due = wait_due();
+    net.at(due);
+    let id = propose(&mut net.seats[2], Surface::Quests, wait_close());
+    net.pump();
+    net.seats[1].chain_sign_and_gossip_approval(id);
+    assert!(net.seats[1].chain.own_approvals.contains(&id), "mara's intent");
+    hear(&mut net.seats[1], due - 60, &SEATS);
+    net.pump();
+    assert_eq!(net.heights(), vec![1, 1, 1], "one acceptance of two");
+    let change = net.seats[1].proposal_change(id).expect("change");
+    assert_eq!(net.seats[1].lock_withheld(id, &change, 2), Some(wait_not_due()));
+    let mut now = due;
+    for _ in 0..360 {
+        if net.heights() == vec![2, 2, 2] {
+            break;
+        }
+        now += 10;
+        net.tick(now);
+    }
+    assert_eq!(net.heights(), vec![2, 2, 2]);
+    assert!(net.seats.iter().all(|s| applied_id(s, 2) == Some(id)));
+}
+
+/// A leader whose clock is before `at` skips the early close and puts up
+/// the next ready card; once its clock passes the close is chosen.
+#[test]
+fn a_leader_skips_an_early_close_for_the_next_ready_card() {
+    let b = wait_republic();
+    let mut dora = seat("dora", &b);
+    let due = wait_due();
+    hear(&mut dora, due - 60, &SEATS);
+    wire(&mut dora, "walter", 1, WorkspaceEvent::Proposed { id: ProposalId(1), surface: Surface::Quests, payload: wait_close() });
+    assert!(dora.proposals.contains_key(&1), "the close is pending here");
+    let page = note(&mut dora, "page");
+    assert!(1 < page, "the close comes first");
+    dora.lock_note_intent(1, "walter");
+    dora.lock_note_intent(1, "mara");
+    dora.lock_note_intent(page, "mara");
+    let slot = dora.lock_slot().expect("slot");
+    assert_eq!(dora.lock_choose(&slot, None).map(|(id, _, _)| id), Some(page));
+    hear(&mut dora, due, &SEATS);
+    assert_eq!(dora.lock_choose(&slot, None).map(|(id, _, _)| id), Some(1));
+}

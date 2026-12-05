@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Waking this node's own seat (`docs/06_robo_scrum.md` §4.4):
-//! the triggers (`poked`, `vote_pending`, `kanban`, `task_start`, `test`)
+//! the triggers (`poked`, `vote_pending`, `board`, `wait_due`, `test`)
 //! mark a reason pending; ONE wake runs at a time and fires once the
 //! running one ended and `wake_min_interval_secs` passed, with every
 //! pending reason. No wake crosses the wire. The `read_actions` list says
@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use molt_core::wake::{WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
+use molt_core::board_fold::BoardsState;
+use molt_core::wake::{board_wakes, live_wait_keys, WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
 
 use crate::State;
@@ -43,7 +44,7 @@ impl WakeEnd {
     }
 }
 
-/// The wake bookkeeping. Runtime-only except `fired` (`kanban_wakes.json`).
+/// The wake bookkeeping. Runtime-only except `fired` (`board_wakes.json`).
 #[derive(Default)]
 pub(crate) struct WakeState {
     /// The wake command is running; cleared by its reaper thread.
@@ -69,8 +70,11 @@ pub(crate) struct WakeState {
     pub(crate) proposed_at: BTreeMap<u64, u64>,
     /// Pokes not yet answered by a chat read: poker → first arrival.
     pub(crate) pokes: BTreeMap<String, u64>,
-    /// Fired timed-wake keys (`kanban_wakes.json`); S4's `wait_due` fills it.
-    fired: BTreeSet<String>,
+    /// Open board batches ([`State::board_batch_begin`]); per-block board
+    /// wakes hold while one is open.
+    board_batch: u32,
+    /// Fired `wait_due` keys (`board_wakes.json`, [`molt_core::wake::wait_key`]).
+    pub(crate) fired: BTreeSet<String>,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
     pub(crate) log: Vec<String>,
@@ -105,21 +109,24 @@ impl State {
     /// A trigger: mark `reason` pending unless `wake_on` switches it off,
     /// then fire if nothing holds the wake back.
     pub(crate) fn wake_trigger(&mut self, reason: &str, by: &str) {
-        let s = &self.session.settings;
-        if reason != TEST_REASON {
-            if s.poke_wake_command.trim().is_empty() {
-                return;
-            }
-            if reason != CHAIN_STUCK_REASON && !s.wake_on.iter().any(|r| r == reason) {
-                tracing::debug!(reason, "wake_on=off");
-                return;
-            }
+        if !self.wake_armed(reason) {
+            tracing::debug!(reason, "wake=off");
+            return;
         }
         self.wake.pending.insert(reason.to_string());
         if !by.is_empty() {
             self.wake.pending_by = by.to_string();
         }
         self.wake_pump();
+    }
+
+    /// Whether a `reason` trigger would wake: a command is set and `wake_on`
+    /// holds the reason (test and chain-stuck wakes ignore `wake_on`).
+    fn wake_armed(&self, reason: &str) -> bool {
+        let s = &self.session.settings;
+        reason == TEST_REASON
+            || (!s.poke_wake_command.trim().is_empty()
+                && (reason == CHAIN_STUCK_REASON || s.wake_on.iter().any(|r| r == reason)))
     }
 
     /// Fire the pending reasons when no wake runs and the interval passed
@@ -234,21 +241,88 @@ impl State {
         }
     }
 
-    /// The timed wakes on the 1 s beat; S4's `wait_due` scan runs here.
-    fn timed_wakes(&mut self) {}
+    /// The `wait_due` trigger on the 1 s beat: every wait story due fires
+    /// once per `at` while the trigger is armed; keys no open wait story
+    /// holds are dropped once the chain is adopted.
+    fn timed_wakes(&mut self) {
+        if self.session.active_workspace.is_empty() {
+            return;
+        }
+        self.refresh_board_cache();
+        let mut changed = false;
+        // a refused or not yet adopted chain projects no story: pruning
+        // then would re-fire every due story after the catch-up
+        if self.chain.head.is_some() {
+            let live = live_wait_keys(&self.board_state().boards);
+            let before = self.wake.fired.len();
+            self.wake.fired.retain(|k| live.contains(k));
+            changed = self.wake.fired.len() != before;
+        }
+        let mut fire = false;
+        let due = if self.wake_armed("wait_due") { self.waits_due(self.presence_now()) } else { Vec::new() };
+        for w in due {
+            if self.wake.fired.insert(w.key()) {
+                tracing::debug!(story = %w.story, at = %w.at, "wait_due=fired");
+                changed = true;
+                fire = true;
+            }
+        }
+        if changed {
+            self.save_fired();
+        }
+        if fire {
+            self.wake_trigger("wait_due", "");
+        }
+    }
 
-    /// Persist the fired keys; the `wait_due` scan of S4 calls it.
-    #[expect(dead_code, reason = "S4 wait_due scan calls it")]
     fn save_fired(&self) {
         if let Some(active) = self.active.as_ref() {
             active
                 .handle
-                .save_kanban_wakes(self.wake.fired.iter().cloned().collect());
+                .save_board_wakes(self.wake.fired.iter().cloned().collect());
+        }
+    }
+
+    /// `board` (C§8): the applied Quests package `id` started or stopped a
+    /// board or brought a story onto a running one. Only a block applied
+    /// here calls this; a refold never does.
+    pub(crate) fn board_wake_of(&mut self, id: u64) {
+        if self.wake.board_batch > 0 {
+            return;
+        }
+        let wakes = self.board_wakes_of(id);
+        if !wakes.is_empty() {
+            tracing::debug!(id, events = wakes.len(), "board_wake");
+            self.wake_trigger("board", "");
+        }
+    }
+
+    /// Open a batch whose blocks are settled after one wholesale
+    /// re-projection (a branch switch, a relink, a tip swap, a branch
+    /// choice): the board before it. Its blocks wake nothing one by one.
+    pub(crate) fn board_batch_begin(&mut self) -> BoardsState {
+        self.refresh_board_fold();
+        self.wake.board_batch += 1;
+        self.board_state().boards.clone()
+    }
+
+    /// Close the batch: one `board` wake if the board before it and the
+    /// board after it differ by a C§8 event.
+    pub(crate) fn board_batch_end(&mut self, before: &BoardsState) {
+        self.wake.board_batch = self.wake.board_batch.saturating_sub(1);
+        if self.wake.board_batch > 0 {
+            return;
+        }
+        self.refresh_board_fold();
+        let wakes = board_wakes(before, &self.board_state().boards);
+        if !wakes.is_empty() {
+            tracing::debug!(events = wakes.len(), "board_wake=batch");
+            self.wake_trigger("board", "");
         }
     }
 
     /// `read_actions`: what this seat can act on now, derived on demand -
-    /// votes, stories in progress, unread pokes.
+    /// votes, wait stories due, stories in progress, unread pokes.
     pub(crate) fn read_actions(&mut self) -> Vec<WakeAction> {
         let me = self.member();
         let mut out: Vec<WakeAction> = self
@@ -267,7 +341,7 @@ impl State {
             _ => (0, 0),
         });
         self.refresh_board_cache();
-        out.extend(self.story_actions());
+        out.extend(self.story_actions(self.presence_now()));
         out.extend(self.wake.pokes.iter().map(|(by, since)| WakeAction::Poke {
             by: by.clone(),
             since: *since,
