@@ -3,7 +3,7 @@
 //! drop points, restart and compaction.
 
 use molt_core::board_fold::GENERAL_BOARD_ID;
-use molt_core::board_marks::{Mark, DAY_MS, ORPHAN_TTL_MS, TASK_MARKS_CAP};
+use molt_core::board_marks::{Mark, DAY_MS, TASK_MARKS_CAP};
 use molt_core::board_view::BoardView;
 use molt_core::{ChainChange, Command, EventEnvelope, MoltError, Surface, WorkspaceEvent};
 use serde_json::{json, Value};
@@ -184,57 +184,6 @@ fn the_event_pins_its_wire_shape() {
 }
 
 #[test]
-fn a_zero_or_far_future_stamp_is_refused_at_ingest() {
-    let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
-    let mut s = seat_at("b", &b);
-    wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, 0));
-    wire(&mut s, "a", 2, 1, tm(&id(2), Mark::Done, NOW + DAY_MS + 1));
-    assert!(s.board_marks.is_empty(), "{:?}", s.board_marks);
-    wire(&mut s, "a", 3, 2, tm(&id(2), Mark::Done, NOW + DAY_MS));
-    assert_eq!(mark_of(&s, &id(2), "a"), Some(Mark::Done), "a day ahead is clock skew");
-}
-
-#[test]
-fn a_live_removal_drops_the_mark_at_its_block_and_a_reused_id_starts_clean() {
-    let mut b = republic();
-    let other = id(30);
-    commit(
-        &mut b,
-        1,
-        pkg(vec![
-            story(1, 2),
-            story(3, 4),
-            story(5, 6),
-            json!({"act": "board_add", "id": other, "title": "b", "state": "planning"}),
-            json!({"act": "story_add", "id": id(7), "board": other, "title": "s", "tasks": [{"id": id(8), "title": "t"}]}),
-            story(9, 10),
-        ]),
-    );
-    let mut s = seat_at("c", &b);
-    s.refresh_board_fold();
-    for (i, t) in [2, 4, 6, 8, 10].iter().enumerate() {
-        let seq = 1 + u64::try_from(i).expect("small");
-        wire(&mut s, "a", seq, seq - 1, tm(&id(*t), Mark::Done, NOW));
-    }
-    let steps: [(Value, u32); 4] = [
-        (json!({"act": "story_close", "id": id(1), "verdict": "done"}), 2),
-        (json!({"act": "task_remove", "id": id(4)}), 4),
-        (json!({"act": "story_remove", "id": id(5)}), 6),
-        (json!({"act": "board_remove", "id": other}), 8),
-    ];
-    for (i, (act, task)) in steps.into_iter().enumerate() {
-        let block = commit(&mut b, 2 + u64::try_from(i).expect("small"), pkg(vec![act]));
-        s.receive_block(block);
-        assert!(!s.board_marks.contains_key(&id(task)), "task {task}: dropped at the block, not at a read");
-    }
-    assert_eq!(mark_of(&s, &id(10), "a"), Some(Mark::Done), "an untouched story keeps its mark");
-    let block = commit(&mut b, 6, pkg(vec![json!({"act": "task_add", "id": id(4), "story": id(9), "title": "again"})]));
-    s.receive_block(block);
-    assert!(task_marks(&mut s, &id(4)).is_empty());
-}
-
-#[test]
 fn an_orphan_survives_close_compaction_and_adopt_until_its_block_lands() {
     let _rt = runtime();
     let _g = _rt.enter();
@@ -252,27 +201,6 @@ fn an_orphan_survives_close_compaction_and_adopt_until_its_block_lands() {
     }
     s.receive_block(commit(&mut b, 2, pkg(vec![story(3, 4)])));
     assert_eq!(task_marks(&mut s, &id(4)), [("a".to_string(), Mark::Done)]);
-}
-
-#[test]
-fn an_orphan_older_than_14_days_goes_at_compaction_and_at_ingest() {
-    let _rt = runtime();
-    let _g = _rt.enter();
-    let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
-    let (mut s, _tmp, _dir) = stored_at(&b, "b");
-    wire(&mut s, "a", 1, 0, tm(&id(4), Mark::Done, NOW));
-    wire(&mut s, "a", 2, 1, tm(&id(5), Mark::Done, NOW + DAY_MS));
-    wire(&mut s, "a", 3, 2, tm(&id(2), Mark::Done, NOW));
-    // a stale orphan is refused at the door
-    wire(&mut s, "a", 4, 3, tm(&id(6), Mark::Done, NOW - ORPHAN_TTL_MS - 1));
-    assert!(!s.board_marks.contains_key(&id(6)));
-    // fourteen and a half days on: task 4's mark expired, task 5's (a day
-    // younger) not
-    s.compact_now(T + 14 * 86_400 + 43_200, true);
-    assert!(!s.board_marks.contains_key(&id(4)), "expired");
-    assert!(s.board_marks.contains_key(&id(5)), "younger than 14 days");
-    assert!(s.board_marks.contains_key(&id(2)), "a known task never expires");
 }
 
 #[test]
@@ -332,7 +260,8 @@ fn the_re_key_before_its_block_emits_nothing_until_the_new_device_declares() {
     all_capable(&mut s, &["b", "c"]);
     assert!(s.marks_capable());
     s.rekey_reset("c");
-    assert!(mark(&mut s, &id(2), Mark::Done).is_err(), "the device behind the re-key is unknown");
+    let e = mark(&mut s, &id(2), Mark::Done).expect_err("the device behind the re-key is unknown");
+    assert!(e.to_string().contains("marks wait for the restore"), "{e}");
     s.receive_block(restore(&mut b, "c"));
     assert!(mark(&mut s, &id(2), Mark::Done).is_err(), "the new device has not declared");
     assert!(own_marks_sent(&s).is_empty());
@@ -389,8 +318,8 @@ fn the_own_stamp_stays_monotone_across_a_restart_and_a_clock_stepping_back() {
     let mut held = Mark::Done;
     for snapshot in [false, true] {
         s = reopen(s, &dir, &b, "a", snapshot);
-        // the clock stepped back an hour
-        s.presence.clock_override = Some(T - 3600);
+        // the clock stepped back five minutes (beyond ten it restarts)
+        s.presence.clock_override = Some(T - 300);
         all_capable(&mut s, &["b", "c"]);
         assert_eq!(mark_of(&s, &t, "a"), Some(held), "snapshot {snapshot}");
         assert_eq!(mark_of(&s, &t, "b"), Some(Mark::Problem), "snapshot {snapshot}");
@@ -454,3 +383,164 @@ fn marks_survive_a_compaction_while_the_story_is_open() {
     assert_eq!(mark_of(&s, &t, "a"), Some(Mark::Done), "the compaction snapshot holds it");
     assert_eq!(s.own_mark_n, NOW);
 }
+
+#[test]
+fn a_zero_stamp_is_refused_and_a_future_one_clamped() {
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    let mut s = seat_at("b", &b);
+    wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, 0));
+    assert!(s.board_marks.is_empty(), "n = 0 is no mark");
+    wire(&mut s, "a", 2, 1, tm(&id(2), Mark::Done, NOW + 365 * DAY_MS));
+    assert_eq!(mark_of(&s, &id(2), "a"), Some(Mark::Done), "a year ahead is kept, clamped");
+}
+
+/// The view hides a closed story's marks and a removed task's; the fold
+/// drops none of them (a block may still be swapped out).
+#[test]
+fn the_fold_drops_no_mark() {
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2), story(3, 4)]));
+    let mut s = seat_at("c", &b);
+    wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, NOW));
+    wire(&mut s, "a", 2, 1, tm(&id(4), Mark::Done, NOW));
+    s.receive_block(commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})])));
+    s.receive_block(commit(&mut b, 3, pkg(vec![json!({"act": "task_remove", "id": id(4)})])));
+    assert!(s.board_marks.contains_key(&id(2)) && s.board_marks.contains_key(&id(4)), "{:?}", s.board_marks);
+    assert!(task_marks(&mut s, &id(2)).is_empty(), "a closed story shows no marks");
+    s.bump_applied_epoch();
+    s.refresh_board_fold();
+    assert_eq!(s.board_marks.len(), 2, "a refold drops nothing either");
+}
+
+/// A block closed the story; a lower contender at its height replaces it
+/// and the story is open again - with its marks.
+#[test]
+fn a_tip_swap_that_reopens_a_closed_story_keeps_its_marks() {
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    let base = b.clone();
+    let close = commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})]));
+    let mut s = seat_at("c", &base);
+    wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Working, NOW));
+    s.receive_block(close.clone());
+    assert!(task_marks(&mut s, &id(2)).is_empty(), "closed");
+    let than = crate::chain::block_hash(&base.republic_id, &close);
+    let rename = (0..40u64)
+        .map(|i| {
+            let p = pkg(vec![json!({"act": "story_set", "id": id(1), "fields": {"title": format!("t{i}")}})]);
+            base.seal(2, ChainChange::Applied { proposal_id: 50 + i, surface: Surface::Quests, payload: p }, &["a", "b"])
+        })
+        .find(|c| crate::chain::block_hash(&base.republic_id, c) < than)
+        .expect("a lower contender");
+    s.receive_block(rename);
+    assert!(read(&mut s).stories.iter().any(|x| x.id == id(1) && x.verdict.is_none()), "the story is open again");
+    assert_eq!(task_marks(&mut s, &id(2)), [("a".to_string(), Mark::Working)]);
+}
+
+#[test]
+fn a_mark_stamped_15_days_ago_waits_for_its_task() {
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    let mut s = seat_at("b", &b);
+    wire(&mut s, "a", 1, 0, tm(&id(4), Mark::Done, NOW - 15 * DAY_MS));
+    assert!(s.board_marks.contains_key(&id(4)), "it arrived just now");
+    s.receive_block(commit(&mut b, 2, pkg(vec![story(3, 4)])));
+    assert_eq!(task_marks(&mut s, &id(4)), [("a".to_string(), Mark::Done)]);
+}
+
+/// Both peers report this seat's head as theirs: the head is final.
+fn finalize(s: &mut crate::State, seq: u64) {
+    let head = s.chain.head.clone().expect("head");
+    let known = vec![molt_core::HeightHash { height: head.height, hash: head.hash.clone() }];
+    for from in ["b", "c"] {
+        let env = EventEnvelope { prev_seq: 0, seq, ts: 1, by: from.to_string(), body: WorkspaceEvent::chain_request(head.height + 1, known.clone()) };
+        s.cmd_net_delivered(from.to_string(), env, None).expect("acks");
+    }
+    assert!(s.is_final(head.height), "the head is final");
+}
+
+#[test]
+fn compaction_drops_an_orphan_14_days_after_arrival_and_a_closed_storys_marks_once_final() {
+    let _rt = runtime();
+    let _g = _rt.enter();
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2), story(3, 4)]));
+    let (mut s, _tmp, _dir) = stored_at(&b, "a");
+    wire(&mut s, "b", 1, 0, tm(&id(8), Mark::Done, NOW));
+    s.presence.clock_override = Some(T + 86_400);
+    wire(&mut s, "b", 2, 1, tm(&id(9), Mark::Done, NOW));
+    wire(&mut s, "b", 3, 2, tm(&id(2), Mark::Done, NOW));
+    wire(&mut s, "b", 4, 3, tm(&id(4), Mark::Done, NOW));
+    s.receive_block(commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(3), "verdict": "done"})])));
+    // fourteen and a half days after the first arrival
+    let later = T + 14 * 86_400 + 43_200;
+    s.presence.clock_override = Some(later);
+    s.compact_now(later, true);
+    assert!(!s.board_marks.contains_key(&id(8)), "expired");
+    assert!(s.board_marks.contains_key(&id(9)), "arrived a day later");
+    assert!(s.board_marks.contains_key(&id(4)), "its closing block is not final");
+    finalize(&mut s, 10);
+    s.compact_now(later, true);
+    assert!(!s.board_marks.contains_key(&id(4)), "final now");
+    assert!(s.board_marks.contains_key(&id(2)), "an open story's mark never goes");
+}
+
+#[test]
+fn a_seat_keeps_at_most_4096_marks_through_the_engine() {
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    let mut s = seat_at("b", &b);
+    // the lowest stamp sits on a known task
+    wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, NOW));
+    for i in 0..4096u32 {
+        let seq = 2 + u64::from(i);
+        wire(&mut s, "a", seq, seq - 1, tm(&id(10_000 + i), Mark::Working, NOW + 1 + u64::from(i)));
+    }
+    let held = s.board_marks.values().filter(|by| by.contains_key("a")).count();
+    assert_eq!(held, 4096);
+    assert!(!s.board_marks.contains_key(&id(2)), "the lowest stamp went, known task or not");
+}
+
+/// Seat a's clock ran a year ahead when it marked; corrected, its next
+/// mark wins at once on its own node and within ten minutes on a peer.
+#[test]
+fn a_corrected_clock_wins_again_at_once_here_and_within_ten_minutes_there() {
+    let _rt = runtime();
+    let _g = _rt.enter();
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    let (mut a, _tmp, _dir) = stored_at(&b, "a");
+    all_capable(&mut a, &["b", "c"]);
+    let mut peer = seat_at("b", &b);
+    a.presence.clock_override = Some(T + 365 * 86_400);
+    mark(&mut a, &id(2), Mark::Done).expect("ahead");
+    let ahead = *own_marks_sent(&a).last().expect("sent");
+    wire(&mut peer, "a", 1, 0, tm(&id(2), Mark::Done, ahead));
+    a.presence.clock_override = Some(T);
+    mark(&mut a, &id(2), Mark::Working).expect("corrected");
+    assert_eq!(mark_of(&a, &id(2), "a"), Some(Mark::Working), "at once on its own node");
+    let now = *own_marks_sent(&a).last().expect("sent");
+    assert!(now < ahead && now >= NOW, "{now}: the stamp restarted from the clock");
+    wire(&mut peer, "a", 2, 1, tm(&id(2), Mark::Working, now));
+    assert_eq!(mark_of(&peer, &id(2), "a"), Some(Mark::Done), "within ten minutes the clamp still holds");
+    a.presence.clock_override = Some(T + 601);
+    peer.presence.clock_override = Some(T + 601);
+    mark(&mut a, &id(2), Mark::Problem).expect("later");
+    let later = *own_marks_sent(&a).last().expect("sent");
+    wire(&mut peer, "a", 3, 2, tm(&id(2), Mark::Problem, later));
+    assert_eq!(mark_of(&peer, &id(2), "a"), Some(Mark::Problem), "past ten minutes it wins");
+}
+
+#[test]
+fn a_receiver_two_days_behind_keeps_a_peers_marks_in_order() {
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    let mut slow = seat_at("b", &b);
+    let theirs = NOW + 2 * DAY_MS;
+    wire(&mut slow, "a", 1, 0, tm(&id(2), Mark::Working, theirs));
+    assert_eq!(mark_of(&slow, &id(2), "a"), Some(Mark::Working));
+    wire(&mut slow, "a", 2, 1, tm(&id(2), Mark::Done, theirs + 5_000));
+    assert_eq!(mark_of(&slow, &id(2), "a"), Some(Mark::Done), "the peer's later mark wins");
+}
+

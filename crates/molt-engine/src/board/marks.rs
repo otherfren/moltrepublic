@@ -5,8 +5,8 @@
 //! Marks are indicators stored like chat; nodes may briefly differ (C§2.2).
 
 use molt_core::board_marks::{
-    cap_orphans, expire_orphans, is_newer, orphan_expired, prune_terminal, task_open, valid_task_id, Mark,
-    MarkEntry, MAX_AHEAD_MS, TASK_MARKS_CAP,
+    arrived, cap_seat, expire_orphans, is_newer, prune_terminal, task_open, valid_task_id, Mark, AHEAD_MS,
+    TASK_MARKS_CAP,
 };
 use molt_core::{Event, MemberId, MoltError, Reply, SessionScope, WorkspaceEvent};
 
@@ -15,36 +15,39 @@ use crate::State;
 /// Why `MarkTask` emits nothing: a seat may not decode the event.
 pub(crate) const MARKS_NOT_EVERYWHERE: &str = "marks need every seat on this build";
 
+/// Why `MarkTask` emits nothing while a seat moves to a new device.
+pub(crate) const MARKS_WAIT_FOR_RESTORE: &str = "marks wait for the restore";
+
 /// Why a new device marks nothing yet: its own restore is not known here.
 pub(crate) const NOT_THE_SEATS_DEVICE: &str = "this device is not the seat's yet";
 
 impl State {
-    /// Every roster seat but this one and `except` announced [`TASK_MARKS_CAP`].
-    fn every_seat_announced_marks(&self, except: &str) -> bool {
-        let me = self.member();
-        self.roster()
-            .into_iter()
-            .filter(|m| *m != me && m != except)
-            .all(|m| self.seat_announced(&m, TASK_MARKS_CAP) == Some(true))
+    /// An open restore card, or a re-key merged before its block: the
+    /// device behind it has not declared what it reads.
+    fn restore_in_flight(&self) -> bool {
+        self.restore_open() || !self.recovery.rekey_ahead.is_empty() || !self.recovery.rekey_ahead_for.is_empty()
     }
 
-    /// D1: every other roster seat announced [`TASK_MARKS_CAP`], and no
-    /// restore may hand a seat to a device that has not declared yet: an
-    /// open card, or a re-key merged before its block.
+    /// D1: no restore in flight, and every other roster seat announced
+    /// [`TASK_MARKS_CAP`].
     pub(crate) fn marks_capable(&self) -> bool {
-        !self.restore_open()
-            && self.recovery.rekey_ahead.is_empty()
-            && self.recovery.rekey_ahead_for.is_empty()
-            && self.every_seat_announced_marks("")
+        let me = self.member();
+        !self.restore_in_flight()
+            && self
+                .roster()
+                .into_iter()
+                .filter(|m| *m != me)
+                .all(|m| self.seat_announced(&m, TASK_MARKS_CAP) == Some(true))
     }
 
     /// A restore of `member` must bring a device that reads marks: they are
-    /// live here, or every third seat could send one (with none, this
-    /// node's own flag already says it).
+    /// live here, or every third seat announced them (with none, this
+    /// node's own flag says it).
     pub(crate) fn restore_needs_marks(&self, member: &str) -> bool {
         let me = self.member();
-        let third = self.roster().iter().any(|m| *m != me && m != member);
-        self.marks_live || (third && self.every_seat_announced_marks(member))
+        let third: Vec<MemberId> = self.roster().into_iter().filter(|m| *m != me && m != member).collect();
+        self.marks_live
+            || (!third.is_empty() && third.iter().all(|m| self.seat_announced(m, TASK_MARKS_CAP) == Some(true)))
     }
 
     /// The marks clock: ms since the epoch, the presence clock's source.
@@ -73,62 +76,64 @@ impl State {
             Some(false) => return Err(MoltError::BadPayload(format!("story closed: task {task}"))),
             Some(true) => {}
         }
+        if self.restore_in_flight() {
+            return Err(MoltError::Engine(MARKS_WAIT_FOR_RESTORE.to_string()));
+        }
         if !self.marks_capable() {
             return Err(MoltError::Engine(MARKS_NOT_EVERYWHERE.to_string()));
         }
-        let n = self.marks_now_ms().max(self.own_mark_n.saturating_add(1));
-        self.record_mark(me, task, MarkEntry { mark, n });
+        let now = self.marks_now_ms();
+        // a stamp from a clock that ran ahead and was corrected restarts here
+        let last = if self.own_mark_n > now.saturating_add(AHEAD_MS) { 0 } else { self.own_mark_n };
+        let n = now.max(last.saturating_add(1));
+        self.record_mark(me, task, mark, n);
         Ok(Reply::Ack)
     }
 
     /// A peer's mark: `from` is the authenticated sender, the only seat
-    /// whose mark it can set.
-    pub(crate) fn wire_task_marked(&mut self, from: MemberId, task: String, e: MarkEntry) {
+    /// whose mark it can set. No fold is read here.
+    pub(crate) fn wire_task_marked(&mut self, from: MemberId, task: String, mark: Mark, n: u64) {
         if !self.marks_live {
             self.marks_live = true;
             self.snapshot_to_disk();
         }
-        let now = self.marks_now_ms();
-        if !valid_task_id(&task) || e.n == 0 || e.n > now.saturating_add(MAX_AHEAD_MS) {
-            tracing::debug!(%from, %task, n = e.n, now, "task_mark=refused");
+        if !valid_task_id(&task) || n == 0 {
+            tracing::debug!(%from, %task, n, "task_mark=refused");
             return;
         }
-        self.refresh_board_fold();
-        let open = self.board_cache.as_ref().and_then(|c| task_open(&c.boards, &task));
-        if open == Some(false) || (open.is_none() && orphan_expired(e.n, now)) {
-            tracing::debug!(%from, %task, n = e.n, "task_mark=dropped");
+        // the clamp `apply` will use: the envelope's own clock
+        let e = arrived(mark, n, self.presence_now().saturating_mul(1000));
+        if !is_newer(&self.board_marks, &task, &from, &e) {
+            tracing::debug!(%from, %task, n, "task_mark=stale");
             return;
         }
-        if !is_newer(&self.board_marks, &task, &from, e.n) {
-            tracing::debug!(%from, %task, n = e.n, "task_mark=stale");
-            return;
-        }
-        self.record_mark(from.clone(), task, e);
-        if open.is_none() {
-            let gone = match self.board_cache.as_ref() {
-                Some(c) => cap_orphans(&mut self.board_marks, &c.boards, &from),
-                None => 0,
-            };
-            if gone > 0 {
-                tracing::debug!(%from, gone, "task_mark=orphans_capped");
-                self.emit_session(SessionScope::Full);
-            }
+        self.record_mark(from.clone(), task, mark, n);
+        let gone = cap_seat(&mut self.board_marks, &from);
+        if gone > 0 {
+            tracing::debug!(%from, gone, "task_mark=capped");
+            self.emit_session(SessionScope::Full);
         }
     }
 
-    fn record_mark(&mut self, by: MemberId, task: String, e: MarkEntry) {
-        let env = self.make_env(by.clone(), WorkspaceEvent::TaskMarked { task: task.clone(), mark: e.mark, n: e.n });
+    fn record_mark(&mut self, by: MemberId, task: String, mark: Mark, n: u64) {
+        // stamped by the marks clock: `apply` clamps and dates by it
+        let ts = self.presence_now();
+        let env = self.make_env_at(by.clone(), ts, WorkspaceEvent::TaskMarked { task: task.clone(), mark, n });
         self.record(env);
-        self.emit(Event::TaskMarked { task, by, mark: e.mark });
+        self.emit(Event::TaskMarked { task, by, mark });
     }
 
-    /// Compaction at `now` (seconds): closed stories' marks, and orphans
-    /// past the TTL.
+    /// The one place marks go besides the cap (compaction at `now`,
+    /// seconds): closed stories' marks once no applied block can still be
+    /// swapped out, and orphans 14 days after they arrived here.
     pub(crate) fn compact_marks(&mut self, now: u64) -> usize {
         self.refresh_board_fold();
-        let now = now.saturating_mul(1000);
+        let settled = self.chain.head.as_ref().map_or(true, |h| self.is_final(h.height));
         let gone = match self.board_cache.as_ref() {
-            Some(c) => prune_terminal(&mut self.board_marks, &c.boards) + expire_orphans(&mut self.board_marks, &c.boards, now),
+            Some(c) => {
+                let closed = if settled { prune_terminal(&mut self.board_marks, &c.boards) } else { 0 };
+                closed + expire_orphans(&mut self.board_marks, &c.boards, now.saturating_mul(1000))
+            }
             None => 0,
         };
         if gone > 0 {

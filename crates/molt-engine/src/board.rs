@@ -12,7 +12,6 @@ use molt_core::board_fold::{
     board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
     wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
 };
-use molt_core::board_marks::{dropped_by_step, prune_terminal, BoardMarks};
 use molt_core::board_review::{advisories, render_acts};
 use molt_core::board_view::{board_view, board_view_marked, BoardView, StoryKindView};
 use molt_core::datetime::fmt_datetime;
@@ -68,18 +67,15 @@ impl BoardCache {
         }
     }
 
-    /// THE fold step, for the full fold and the extension alike. With
-    /// `marks` (a live extension only) the step drops the marks of a task it
-    /// removes or a story it closes (§6: so a reused id starts clean);
-    /// returns how many tasks lost theirs.
-    fn step(&mut self, id: Option<u64>, payload: &Value, marks: Option<&mut BoardMarks>) -> usize {
+    /// THE fold step, for the full fold and the extension alike. It drops
+    /// no task mark: the block may still be swapped out (§4.5).
+    fn step(&mut self, id: Option<u64>, payload: &Value) {
         #[cfg(test)]
         FOLD_STEPS.with(|c| c.set(c.get() + 1));
         let removes = payload["acts"]
             .as_array()
             .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("story_remove" | "board_remove"))));
         let before: Vec<Id> = if removes { self.boards.stories.keys().cloned().collect() } else { Vec::new() };
-        let held = marks.as_ref().is_some_and(|m| !m.is_empty()).then(|| self.boards.clone());
         if let (FoldStep::Void(reason), Some(id)) = (board_fold_one(&mut self.boards, payload, no_seats()), id) {
             self.void.insert(id, reason.0);
         }
@@ -87,16 +83,6 @@ impl BoardCache {
             if !self.boards.stories.contains_key(&story) {
                 self.gone.insert(story);
             }
-        }
-        match (marks, held) {
-            (Some(m), Some(held)) => {
-                let gone = dropped_by_step(m, &held, &self.boards);
-                for t in &gone {
-                    m.remove(t);
-                }
-                gone.len()
-            }
-            _ => 0,
         }
     }
 
@@ -129,7 +115,7 @@ impl State {
         let (legacy, chain) = self.board_lens();
         let mut cache = BoardCache::empty(legacy, chain, self.applied_epoch);
         for (id, payload) in self.applied_entries(Surface::Quests) {
-            cache.step(id, payload, None);
+            cache.step(id, payload);
         }
         cache
     }
@@ -149,13 +135,15 @@ impl State {
     pub(crate) fn refresh_board_fold(&mut self) {
         let (legacy, chain) = self.board_lens();
         let epoch = self.applied_epoch;
-        let kept = self.board_cache.take().filter(|c| {
-            c.epoch == epoch
-                && ((c.chain == 0 && chain == 0 && c.legacy <= legacy)
-                    || (c.legacy == legacy && c.chain <= chain))
-        });
-        let live = kept.is_some();
-        let mut cache = kept.unwrap_or_else(|| BoardCache::empty(0, 0, epoch));
+        let mut cache = self
+            .board_cache
+            .take()
+            .filter(|c| {
+                c.epoch == epoch
+                    && ((c.chain == 0 && chain == 0 && c.legacy <= legacy)
+                        || (c.legacy == legacy && c.chain <= chain))
+            })
+            .unwrap_or_else(|| BoardCache::empty(0, 0, epoch));
         let tail = self
             .applied
             .get(&Surface::Quests)
@@ -171,20 +159,12 @@ impl State {
                     .skip(cache.chain),
             )
             .map(|(id, v)| (*id, v));
-        let mut dropped = 0;
         for (id, payload) in tail {
-            dropped += cache.step(id, payload, live.then_some(&mut self.board_marks));
-        }
-        // a refold drops by its final state only: a closed story's marks
-        if !live {
-            dropped += prune_terminal(&mut self.board_marks, &cache.boards);
+            cache.step(id, payload);
         }
         cache.legacy = legacy;
         cache.chain = chain;
         self.board_cache = Some(cache);
-        if dropped > 0 {
-            self.emit_session(molt_core::SessionScope::Full);
-        }
     }
 
     /// The wake events of the applied Quests package `id` (C§8): the board
@@ -201,35 +181,27 @@ impl State {
             return Vec::new();
         };
         let epoch = self.applied_epoch;
-        let kept = self
+        let mut cache = self
             .board_cache
             .take()
-            .filter(|c| c.epoch == epoch && c.legacy == legacy && c.chain <= at);
-        let live = kept.is_some();
-        let mut cache = kept.unwrap_or_else(|| {
-            let mut c = BoardCache::empty(legacy, 0, epoch);
-            for (pid, payload) in self.applied.get(&Surface::Quests).into_iter().flatten() {
-                c.step(*pid, payload, None);
-            }
-            c
-        });
-        let mut dropped = 0;
+            .filter(|c| c.epoch == epoch && c.legacy == legacy && c.chain <= at)
+            .unwrap_or_else(|| {
+                let mut c = BoardCache::empty(legacy, 0, epoch);
+                for (pid, payload) in self.applied.get(&Surface::Quests).into_iter().flatten() {
+                    c.step(*pid, payload);
+                }
+                c
+            });
         let entries = self.chain.applied.get(&Surface::Quests).map_or(&[][..], Vec::as_slice);
         for (pid, payload) in &entries[cache.chain..at] {
-            dropped += cache.step(*pid, payload, live.then_some(&mut self.board_marks));
+            cache.step(*pid, payload);
         }
         let before = cache.boards.clone();
         let (pid, payload) = &entries[at];
-        dropped += cache.step(*pid, payload, live.then_some(&mut self.board_marks));
-        if !live {
-            dropped += prune_terminal(&mut self.board_marks, &cache.boards);
-        }
+        cache.step(*pid, payload);
         cache.chain = at + 1;
         let wakes = board_wakes(&before, &cache.boards);
         self.board_cache = Some(cache);
-        if dropped > 0 {
-            self.emit_session(molt_core::SessionScope::Full);
-        }
         wakes
     }
 

@@ -375,10 +375,19 @@ fn mark_task(st: &mut crate::State) -> Result<molt_core::Reply, MoltError> {
 /// another device.
 #[test]
 fn an_old_device_marks_nothing_after_its_restore() {
-    let (_, restored, mut st) = dora_with_a_task(old_device());
-    assert!(!matches!(mark_task(&mut st), Err(MoltError::SeatRestoredElsewhere)));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let (base, restored, mut st) = dora_with_a_task(old_device());
+    let (mut stored, _tmp, _dir) = crate::tests::support::stored_chain_signer(&base, "dora", &["petra", "walter", "dora"]);
+    st.active = stored.active.take();
+    for m in ["petra", "walter"] {
+        let caps = vec![molt_core::board_marks::TASK_MARKS_CAP.to_string()];
+        st.cmd_net_mirror_decl(&m.to_string(), true, 0, 1_700_000_000, caps, 0, "").expect("declared");
+    }
+    mark_task(&mut st).expect("the seat's device marks");
     wire(&mut st, "petra", 10, WorkspaceEvent::Committed(restored.blocks[2].clone()));
-    assert!(matches!(mark_task(&mut st), Err(MoltError::SeatRestoredElsewhere)));
+    let e = mark_task(&mut st).expect_err("restored elsewhere");
+    assert_eq!(e.to_string(), "seat restored on another device");
 }
 
 /// ...and the new device marks nothing before its own restore is known:

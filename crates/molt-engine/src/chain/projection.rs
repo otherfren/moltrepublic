@@ -70,8 +70,6 @@ impl State {
                 }
                 self.bump_next_id_past_chain();
                 self.apply_chain_to_state();
-                // the refold drops closed stories' marks (§4.5)
-                self.refresh_board_fold();
             }
             Err(e) => {
                 tracing::warn!(error = %e, "rejecting an unverifiable chain");

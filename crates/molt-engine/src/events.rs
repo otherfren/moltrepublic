@@ -377,11 +377,18 @@ impl State {
                 }
             }
             WorkspaceEvent::TaskMarked { task, mark, n } => {
+                use molt_core::board_marks::{arrived, set_mark, set_own_mark, AHEAD_MS};
                 self.marks_live = true;
-                let e = molt_core::board_marks::MarkEntry { mark: *mark, n: *n };
-                molt_core::board_marks::set_mark(&mut self.board_marks, task, &env.by, e);
+                // the envelope's stamp is this node's clock at arrival: replay agrees
+                let now = env.ts.saturating_mul(1000);
+                let e = arrived(*mark, *n, now);
                 if env.by == self.member() {
-                    self.own_mark_n = self.own_mark_n.max(*n);
+                    set_own_mark(&mut self.board_marks, task, &env.by, e, now);
+                    if *n > self.own_mark_n || self.own_mark_n > now.saturating_add(AHEAD_MS) {
+                        self.own_mark_n = *n;
+                    }
+                } else {
+                    set_mark(&mut self.board_marks, task, &env.by, e);
                 }
             }
             WorkspaceEvent::Proposed {

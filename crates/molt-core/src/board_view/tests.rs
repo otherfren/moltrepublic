@@ -194,7 +194,7 @@ fn show_takes_the_four_values() {
 fn marks(set: &[(u32, &str, Mark)]) -> BoardMarks {
     let mut m = BoardMarks::new();
     for (t, seat, mark) in set {
-        set_mark(&mut m, &id(*t), seat, MarkEntry { mark: *mark, n: 1 });
+        set_mark(&mut m, &id(*t), seat, MarkEntry { mark: *mark, n: 1, eff: 1, at: 0 });
     }
     m
 }
@@ -299,7 +299,7 @@ fn mine_and_problem_keep_their_tasks_and_stories() {
     ]]);
     let m = {
         let mut m = marks(&[(11, "a", Mark::Working), (21, "b", Mark::Problem), (31, "b", Mark::Done)]);
-        set_mark(&mut m, &id(12), "a", MarkEntry { mark: Mark::None, n: 2 });
+        set_mark(&mut m, &id(12), "a", MarkEntry { mark: Mark::None, n: 2, eff: 2, at: 0 });
         m
     };
     let v = marked(&st, &m, "a");
