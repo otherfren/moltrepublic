@@ -21,19 +21,19 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Kanban, AppScreen, SurfaceTab, ViewItem, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, AppScreen, SurfaceTab, ViewItem, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip
 } from "components.slint";
 import {
-    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
+    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, BoardGroupHead, BoardRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
 // the four staged surfaces' badged DESIGN-MOCK panes (sample data lives
 // .slint-side only; the real governance views stay below in this file)
-import { MemoryPane, QuestsPane, BasketBar, VaultPane, WalletPane, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
+import { MemoryPane, BoardPane, VaultPane, WalletPane, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Kanban, Purse }
+export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Purse }
 
 // A settings form group: caption sitting tight above its control(s), so a
 // label+field pair reads as one unit inside the wider panel rhythm.
@@ -3424,7 +3424,9 @@ export component AppWindow inherits Window {
                                                 && (v.key != "declined" || s.declined-count > 0)
                                                 // Memory's outcome view (key "denied",
                                                 // same semantics as org's "declined")
-                                                && (v.key != "denied" || s.declined-count > 0): ViewRow {
+                                                && (v.key != "denied" || s.declined-count > 0)
+                                                // the boards below stand in for the Board view
+                                                && (s.key != "quests" || v.key != "board"): ViewRow {
                                                 // chat's "today" IS the group view —
                                                 // localized like the old group channel
                                                 // row it replaces
@@ -3465,6 +3467,36 @@ export component AppWindow inherits Window {
                                                     // scoped to a stale discussion)
                                                     if (s.key == "chat") {
                                                         root.select-channel("group");
+                                                    }
+                                                }
+                                            }
+                                            // Robo-Scrum: the boards in their state groups
+                                            if s.key == "quests" && v.key == "board": VerticalLayout {
+                                                spacing: 1px;
+                                                for b in Board.nav: VerticalLayout {
+                                                    if b.header: BoardGroupHead {
+                                                        label: b.label;
+                                                        foldable: b.group == 2;
+                                                        open: b.open;
+                                                        toggled => {
+                                                            Board.toggle("nav:finished");
+                                                        }
+                                                    }
+                                                    if !b.header: BoardRow {
+                                                        label: b.label;
+                                                        state: b.group;
+                                                        waits: b.waits;
+                                                        done: b.done;
+                                                        total: b.total;
+                                                        number: b.number;
+                                                        selected: b.id == Board.selected
+                                                            && root.selected-surface == "quests"
+                                                            && root.selected-view == "board";
+                                                        chosen => {
+                                                            root.mv-draft = "";
+                                                            Board.select(b.id);
+                                                            root.select-view("quests", "board");
+                                                        }
                                                     }
                                                 }
                                             }
@@ -8324,16 +8356,7 @@ export component AppWindow inherits Window {
                                 root.mem-export-open = true;
                             }
                         }
-                        if s.key == "quests": QuestsPane {
-                            view: root.selected-view;
-                            open-proposal(id) => {
-                                root.select-view("chat", "today");
-                                root.select-channel("patch:\{id}");
-                            }
-                            open-chat => {
-                                root.select-view("chat", "today");
-                            }
-                        }
+                        if s.key == "quests" && root.selected-view == "board": BoardPane { }
                         if s.key == "vault" && root.selected-view != "proposals": VaultPane {
                             view: root.selected-view;
                             real: root.vault-real;
@@ -8384,9 +8407,7 @@ export component AppWindow inherits Window {
                                     && (root.selected-view == "proposals"
                                         || root.selected-view == "accepted"
                                         || root.selected-view == "denied"))
-                                || (s.key == "wallet" && root.selected-view == "status"))
-                            // the kanban form and drill-in take the pane
-                            && !(s.key == "quests" && (Kanban.form-open || Kanban.sel != "")): VerticalLayout {
+                                || (s.key == "wallet" && root.selected-view == "status")): VerticalLayout {
                             spacing: 8px;
                             if root.selected-view != "accepted" && root.selected-view != "denied": Text {
                                 text: Strings.mv-pending;
@@ -8611,7 +8632,6 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if s.key == "quests" && root.selected-view == "proposals" && Kanban.basket-count > 0: BasketBar { }
                     }
                 }
                 }

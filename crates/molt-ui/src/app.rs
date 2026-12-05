@@ -178,7 +178,7 @@ pub fn run_app(
     actions::org::wire(&ui, &ctx);
     actions::vault::wire(&ui, &ctx);
     actions::wallet::wire(&ui, &ctx);
-    actions::kanban::wire(&ui, &ctx);
+    actions::board::wire(&ui);
     actions::wake::wire(&ui, &ctx);
     // Quit confirmed from the modal: end the Slint event loop so `ui.run()`
     // returns and the process shuts down.

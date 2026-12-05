@@ -328,6 +328,7 @@ pub(crate) fn view_icon(key: &str) -> &'static str {
         "accepted" => "✅",
         "denied" => "❌",
         "board" => "📋",
+        // gone with the backend's Surface::views() (robo-scrum S2 merge)
         "plan" => "🗓️",
         "calendar" => "📅",
         "dependencies" => "🔗",
@@ -464,8 +465,8 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Organization => "Organisation",
             Surface::Chat => "Chat",
             Surface::Memory => "Shared Memory",
-            // user-decided 2026-08-11: the board is named for what it shows
-            Surface::Quests => "Kanban",
+            // docs/06_robo_scrum.md §4.8
+            Surface::Quests => "Robo-Scrum",
             // user-decided 2026-08-19: the surface is named "Vault" in
             // both languages - it is the product's word for it
             Surface::Vault => "Vault",
@@ -477,7 +478,7 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Organization => "Organization",
             Surface::Chat => "Chat",
             Surface::Memory => "Shared Memory",
-            Surface::Quests => "Kanban",
+            Surface::Quests => "Robo-Scrum",
             Surface::Vault => "Vault",
             Surface::Wallet => "Wallet",
             Surface::Files => "Shared Files",
@@ -581,10 +582,6 @@ pub(crate) fn view_label(lang: i32, key: &str, en: &str) -> String {
         "proposals" => "Vorschläge",
         "accepted" => "Angenommen",
         "denied" => "Abgelehnt",
-        "calendar" => "Kalender",
-        "dependencies" => "Abhängigkeiten",
-        "plan" => "Planung",
-        "my-quests" => "Meine",
         "secrets" => "Geheimnisse",
         "requests" => "Anträge",
         "unsealed" => "Entsiegelt",
@@ -600,8 +597,8 @@ pub(crate) fn view_label(lang: i32, key: &str, en: &str) -> String {
 }
 
 /// The default transition op the GUI uses when proposing on a surface;
-/// `None` where only dedicated commands propose (the vault, the kanban
-/// changesets, the purse).
+/// `None` where only dedicated commands propose (the vault, the board
+/// packages, the purse).
 pub(crate) fn default_op(sf: Surface) -> Option<&'static str> {
     Some(match sf {
         Surface::Memory => "add_note",

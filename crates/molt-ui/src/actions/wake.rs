@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The wake on the UI thread (`docs_archive/kanban/kanban_workflows.md` §6.2, §8):
+//! The wake on the UI thread (`docs/06_robo_scrum.md` §4.4):
 //! the Agent tab (skill, wake test, wake lines), the applied `wake_on` and
 //! the coalesced notifications it switches.
 
 use std::cell::RefCell;
 
-use molt_core::wake::WakeAction;
 use molt_core::{Command, Event};
 use slint::ComponentHandle;
 
@@ -40,10 +39,7 @@ pub(crate) fn with_notices<R>(f: impl FnOnce(&mut NoticeUi) -> R) -> R {
 pub(crate) fn adopt(workspace: &str, lang: i32) {
     with_notices(|st| {
         if st.workspace != workspace {
-            // toasted starts outlive the switch: task ids never collide
-            let seen = std::mem::take(&mut st.notices.seen_starts);
             *st = NoticeUi { workspace: workspace.to_string(), ..NoticeUi::default() };
-            st.notices.seen_starts = seen;
         }
         st.lang = lang;
     });
@@ -54,17 +50,9 @@ pub(crate) fn set_wake_on(on: Vec<String>) {
     WAKE_ON.with_borrow_mut(|w| *w = on);
 }
 
-/// The applied `wake_on` (toasts follow the wake's switches, §8).
+/// The applied `wake_on` (toasts follow the wake's switches).
 fn wake_on() -> Vec<String> {
     WAKE_ON.with_borrow(Clone::clone)
-}
-
-/// New `task_start` actions: one notification each (§8).
-pub(crate) fn note_starts(ui: &AppWindow, actions: &[WakeAction]) {
-    let wake_on = wake_on();
-    if with_notices(|st| st.notices.note_starts(actions, &wake_on)) {
-        arm_notice_timer(ui);
-    }
 }
 
 /// An engine event on the UI thread: the notification it raises here.

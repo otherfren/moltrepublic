@@ -267,15 +267,15 @@ fn an_org_proposal_in_a_vault_republic_carries_no_vault() {
     assert_eq!(keys, vec!["memory"], "the vault never rides a set_features value");
 }
 
-/// S4: the Kanban is real - the wizard box is opt-in and reaches
+/// S4: Robo-Scrum is real - the wizard box is opt-in and reaches
 /// `CreatePropose`.
 #[test]
-fn a_ticked_kanban_reaches_create_propose() {
+fn a_ticked_board_reaches_create_propose() {
     i_slint_backend_testing::init_no_event_loop();
     let (ui, _shown) = setup_form(3, 5);
     let label = ui.global::<Strings>().get_feat_quests().to_string();
     let mut found = checks_in(&window_root(&ui), &label);
-    assert_eq!(found.len(), 1, "one kanban box on the setup form");
+    assert_eq!(found.len(), 1, "one Robo-Scrum box on the setup form");
     assert!(!ui.get_cw_feat_quests(), "off by default");
     click(&ui, &found.remove(0));
     assert_eq!(
@@ -299,7 +299,7 @@ fn the_feature_table_states_each_rows_status() {
         assert!(has_text(&row[0], "✓"), "{locked}: always on");
     }
     assert_eq!(count(&ui, &s.get_feat_st_active()), 4, "chat, file sharing, block format, shared memory");
-    assert_eq!(count(&ui, &s.get_feat_st_wip()), 3, "kanban, vault, wallet");
+    assert_eq!(count(&ui, &s.get_feat_st_wip()), 3, "Robo-Scrum, vault, wallet");
     assert_eq!(count(&ui, &s.get_feat_st_off()), 0);
     for name in [s.get_feat_quests(), s.get_feat_vault(), s.get_feat_wallet()] {
         assert!(checks_in(&window_root(&ui), &format!("{name}{}", s.get_feat_wip())).is_empty(), "{name}: no suffix");
@@ -330,13 +330,13 @@ fn the_feature_table_states_each_rows_status() {
     }
 }
 
-/// S4: the Organization modal votes the Kanban in.
+/// S4: the Organization modal votes Robo-Scrum in.
 #[test]
-fn the_org_modal_votes_the_kanban_in() {
+fn the_org_modal_votes_the_board_in() {
     let (ui, _shown, got) = org_modal(NEWER);
-    let quests = format!("{}{}", ui.global::<Strings>().get_feat_quests(), ui.global::<Strings>().get_feat_wip());
-    let mut boxes = checks_in(&modal(&ui), &quests);
-    assert_eq!(boxes.len(), 1, "one kanban box");
+    let board = format!("{}{}", ui.global::<Strings>().get_feat_quests(), ui.global::<Strings>().get_feat_wip());
+    let mut boxes = checks_in(&modal(&ui), &board);
+    assert_eq!(boxes.len(), 1, "one Robo-Scrum box");
     click(&ui, &boxes.remove(0));
     confirm(&ui);
     let got = got.borrow();

@@ -1119,3 +1119,20 @@ export component WordChip inherits Rectangle {
         }
     }
 }
+
+// A thin progress bar: `done` of `total` filled in `tone`.
+export component ProgressBar inherits Rectangle {
+    in property <int> done;
+    in property <int> total;
+    in property <color> tone: Theme.accent;
+    height: 4px;
+    border-radius: Theme.win95 ? 0px : self.height / 2;
+    background: Theme.line;
+    Rectangle {
+        x: 0;
+        width: root.total > 0 ? parent.width * min(1.0, root.done / root.total) : 0px;
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: root.tone;
+    }
+}

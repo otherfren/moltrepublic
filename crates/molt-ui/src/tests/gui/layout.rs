@@ -352,7 +352,7 @@ fn every_button_keeps_its_label_at_the_largest_font() {
             ..ProposalRow::default()
         },
     ]));
-    let surfaces: Vec<SurfaceTab> = ["chat", "organization", "memory", "vault", "kanban"]
+    let surfaces: Vec<SurfaceTab> = ["chat", "organization", "memory", "vault", "quests"]
         .iter()
         .map(|k| SurfaceTab {
             key: (*k).into(),
