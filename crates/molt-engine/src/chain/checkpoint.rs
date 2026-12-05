@@ -567,7 +567,7 @@ impl State {
                 // event, the org refresh and a Restored seat's stale
                 // announce-cooldown; stale signatures re-base once at the end.
                 let mut org_touched = false;
-                let mut board_touched = false;
+                let mut boards = Vec::new();
                 for block in &candidate {
                     match &block.change {
                         ChainChange::Applied {
@@ -586,7 +586,7 @@ impl State {
                             } else if *surface == Surface::Vault {
                                 self.after_vault_applied(payload);
                             } else if *surface == Surface::Quests {
-                                board_touched = true;
+                                boards.push(*proposal_id);
                             }
                         }
                         ChainChange::Membership {
@@ -602,7 +602,11 @@ impl State {
                 if org_touched {
                     self.after_org_applied();
                 }
-                if board_touched {
+                if !boards.is_empty() {
+                    // each suffix package wakes as it would have applied live
+                    for id in boards {
+                        self.board_wake_of(id);
+                    }
                     self.refresh_board_fold();
                 }
                 // never a start here (§3.3): only the purse's commit

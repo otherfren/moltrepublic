@@ -933,6 +933,7 @@ impl State {
         if !dropped.is_empty() {
             self.forget_wiki_stamps();
         }
+        let board_before = self.board_batch_begin();
         self.adopt_chain(candidate);
         let applied_now: BTreeSet<u64> = self
             .chain
@@ -966,6 +967,7 @@ impl State {
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
         });
+        self.board_batch_end(&board_before);
         self.judge_parked_approvals();
         self.persist_chain_now();
         let file = &mut self.chain.branch.file;

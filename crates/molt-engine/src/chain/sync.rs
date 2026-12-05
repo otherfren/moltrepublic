@@ -1043,6 +1043,7 @@ impl State {
         // the dropped suffix's fold order stamped cards; the other branch
         // folds them differently
         self.forget_wiki_stamps();
+        let board_before = self.board_batch_begin();
         self.adopt_chain(candidate);
         // R4: what our dropped suffix decided and theirs does not is a vote again
         // top-down: the newest restore of a seat finds its card first
@@ -1076,6 +1077,7 @@ impl State {
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
         });
+        self.board_batch_end(&board_before);
         self.judge_parked_approvals();
         self.persist_chain_now();
         self.emit_session(crate::SessionScope::Full);
@@ -1117,12 +1119,14 @@ impl State {
         tracing::info!(%from, fork = f, "attestation variant holds the slot - re-linking");
         self.note_fork(from, f, "relinked", mine, theirs, ids);
         let fresh: Vec<ChainBlock> = candidate.iter().filter(|b| b.height > old_head).cloned().collect();
+        let board_before = self.board_batch_begin();
         self.adopt_chain(candidate);
         self.in_block_batch(|st| {
             for b in &fresh {
                 st.after_block_applied(b);
             }
         });
+        self.board_batch_end(&board_before);
         self.clear_divergence(from);
         self.persist_chain_now();
         if !fresh.is_empty() {
@@ -1414,6 +1418,7 @@ impl State {
                 self.chain.walk = Some(walk);
                 self.chain.head_moved_at = self.presence_now();
                 self.cap_reports_from(block.height, &old);
+                let board_before = self.board_batch_begin();
                 self.apply_chain_to_state();
                 if let Some((ChainChange::Applied { proposal_id, .. }, b)) =
                     displaced.as_ref().map(|b| (&b.change, b))
@@ -1433,6 +1438,7 @@ impl State {
                     self.vault_displaced(std::slice::from_ref(b), &kept);
                 }
                 self.after_block_applied(&block);
+                self.board_batch_end(&board_before);
                 self.persist_chain_now();
             } else {
                 // revert — should not happen for a verified block
