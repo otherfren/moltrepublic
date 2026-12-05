@@ -263,6 +263,11 @@ impl Node {
         }
         ws.sync().expect("sync");
         drop(ws);
+        Node::start(root, rt)
+    }
+
+    /// A fresh engine and window on the workspace already in `root`.
+    fn start(root: &std::path::Path, rt: &tokio::runtime::Runtime) -> Node {
         let (w, _) = node_with_chat(root);
         let ui = AppWindow::new().expect("headless window");
         apply_strings(&ui, 0);
@@ -299,6 +304,32 @@ impl Node {
     fn nav(&self) -> Vec<String> {
         self.ui.global::<Board>().get_nav().iter().map(|r| r.label.to_string()).collect()
     }
+
+    /// The engine's dry run of the draft, landed as the window lands it.
+    fn dry_run(&self, rt: &tokio::runtime::Runtime) {
+        let (gen, payload) = crate::actions::board::with(|st| (st.gen, st.package().expect("a draft")));
+        let out = rt.block_on(crate::actions::board::preview(&self.w, payload));
+        crate::actions::board::land_preview(&self.ui, gen, out);
+    }
+
+    /// Wait until the chain head moves past `before`, then mirror.
+    fn await_head_past(&self, rt: &tokio::runtime::Runtime, before: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.head_hash(rt) == before {
+            assert!(std::time::Instant::now() < deadline, "the package never sealed");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        self.mirror(rt);
+    }
+
+    fn stored_draft(&self, rt: &tokio::runtime::Runtime) -> String {
+        rt.block_on(crate::actions::board::load_draft(&self.w))
+    }
+}
+
+/// The id the draft's first act names.
+fn first_staged() -> String {
+    crate::actions::board::with(|st| st.draft[0]["id"].as_str().expect("an id").to_string())
 }
 
 /// (a) A package proposed and approved through the engine shows in the
@@ -451,3 +482,137 @@ fn the_story_chat_button_asks_for_its_story() {
     assert_eq!(*asked.borrow(), [id(1)]);
 }
 
+
+/// S7: a story with two tasks goes through the draft - staged, marked in
+/// the table, dry-run by the engine - into ONE vote.
+#[test]
+fn a_story_with_two_tasks_goes_through_the_draft_into_one_vote() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = Node::open(tmp.path(), &rt, 2, &[], &[]);
+    crate::actions::board::wire_draft(&node.ui, &node.ctx(&rt));
+    let g = node.ui.global::<Board>();
+    let general = molt_core::board_fold::GENERAL_BOARD_ID;
+    assert!(!g.get_editing());
+    g.invoke_edit();
+    assert!(g.get_editing() && !g.get_drafting(), "the draft opens empty");
+    g.invoke_stage_new("story".into(), general.into(), "one".into());
+    let story = first_staged();
+    g.invoke_stage_new("task".into(), story.as_str().into(), "a".into());
+    g.invoke_stage_new("task".into(), story.as_str().into(), "b".into());
+    assert_eq!(g.get_counts().as_str(), "+3");
+    node.dry_run(&rt);
+    assert_eq!(node.story_row("one").mark, crate::board::MARK_ADDED, "the table shows the package, marked");
+    g.invoke_toggle(story.as_str().into());
+    assert_eq!((node.story_row("a").mark, node.story_row("b").mark), (crate::board::MARK_ADDED, crate::board::MARK_ADDED));
+    assert_eq!(g.get_void().as_str(), "");
+    let general_row = g.get_nav().iter().find(|r| r.label == "General").expect("general");
+    assert_eq!(general_row.mark, crate::board::MARK_CHANGED, "the nav marks the board it touches");
+
+    let (gen, payload) = crate::actions::board::with(|st| (st.gen, st.package().expect("a draft")));
+    let out = rt.block_on(crate::actions::board::propose(&node.w, payload));
+    crate::actions::board::land_proposed(&node.ui, gen, out);
+    assert!(!g.get_drafting() && !g.get_editing(), "the proposal carries it now");
+    node.mirror(&rt);
+    let pending = surface_tab(&node.ui, "quests").expect("the surface").pending;
+    assert_eq!(pending.row_count(), 1, "one vote");
+    let card = pending.row_data(0).expect("the card");
+    assert_eq!(card.notes.lines().count(), 3, "{}", card.notes);
+    assert!(card.notes.lines().next().is_some_and(|l| l.contains("add story") && l.contains("one")), "{}", card.notes);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !node.stored_draft(&rt).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the stored draft was never cleared");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// S7: the draft is stored as it changes and comes back after a restart.
+#[test]
+fn the_draft_survives_a_restart() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = Node::open(tmp.path(), &rt, 1, &[], &[]);
+    crate::actions::board::wire_draft(&node.ui, &node.ctx(&rt));
+    let g = node.ui.global::<Board>();
+    g.invoke_stage_new("story".into(), molt_core::board_fold::GENERAL_BOARD_ID.into(), "one".into());
+    let story = first_staged();
+    g.invoke_stage_new("task".into(), story.as_str().into(), "a".into());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !node.stored_draft(&rt).contains("task_add") {
+        assert!(std::time::Instant::now() < deadline, "the draft was never stored");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    rt.block_on(node.w.execute(Command::CloseWorkspace)).expect("closes");
+    drop(node);
+
+    let again = Node::start(tmp.path(), &rt);
+    let g = again.ui.global::<Board>();
+    assert!(!g.get_drafting(), "a new window starts without a draft");
+    let workspace = crate::actions::board::with(|st| st.workspace.clone());
+    let stored = again.stored_draft(&rt);
+    crate::actions::board::land_draft(&again.ui, &workspace, &stored);
+    assert!(g.get_drafting() && g.get_editing());
+    assert_eq!(g.get_counts().as_str(), "+2");
+    again.dry_run(&rt);
+    assert_eq!(again.story_row("one").mark, crate::board::MARK_ADDED);
+    assert_eq!(crate::actions::board::with(|st| st.draft[0]["id"].clone()), serde_json::Value::from(story));
+}
+
+/// S7: a package accepted meanwhile voids the draft, and the board says
+/// so before it is proposed.
+#[test]
+fn a_draft_voided_by_another_package_says_so() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let general = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": general, "title": "one"}]});
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, added)], &[]);
+    let g = node.ui.global::<Board>();
+    g.invoke_edit();
+    g.invoke_stage_new("task".into(), id(1).into(), "a".into());
+    node.dry_run(&rt);
+    assert_eq!(g.get_void().as_str(), "", "it applies");
+
+    let before = node.head_hash(&rt);
+    let theirs = json!({"op": "board_ops", "summary": "drop", "base_rev": 1,
+        "acts": [{"act": "story_remove", "id": id(1)}]});
+    rt.block_on(node.w.execute(Command::Propose { surface: Surface::Quests, payload: theirs })).expect("taken");
+    node.await_head_past(&rt, &before);
+    node.dry_run(&rt);
+    let void = g.get_void().to_string();
+    assert!(void.starts_with("would be void: "), "{void}");
+    assert!(g.get_drafting(), "the draft stays to be undone or discarded");
+    assert!(!g.get_rows().iter().any(|r| r.label == "one"), "the board as it now stands");
+}
+
+/// The AppButtons labelled `label`.
+#[cfg(feature = "live-preview")]
+fn buttons(ui: &AppWindow, label: &str) -> Vec<i_slint_backend_testing::ElementHandle> {
+    i_slint_backend_testing::ElementHandle::find_by_element_id(ui, "AppButton::abtn-label")
+        .filter(|e| e.accessible_label().is_some_and(|l| l == label))
+        .collect()
+}
+
+/// The draft's controls show only in the draft.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_draft_controls_show_only_in_the_draft() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    assert_eq!(buttons(&ui, "Edit").len(), 1);
+    assert!(buttons(&ui, "Propose").is_empty(), "no draft, no propose");
+    assert!(of(&ui, "BoardMenuButton", "More").is_empty());
+    click(&ui, &buttons(&ui, "Edit")[0]);
+    for b in ["Undo", "Discard", "Propose", "New story"] {
+        assert_eq!(buttons(&ui, b).len(), 1, "{b}");
+    }
+    assert_eq!(of(&ui, "BoardMenuButton", "More").len(), 1, "s1 offers its acts");
+    assert_eq!(of(&ui, "BoardPlusRow", "New board").len(), 1);
+    click(&ui, &buttons(&ui, "Discard")[0]);
+    assert!(buttons(&ui, "Propose").is_empty(), "an empty draft just closes");
+}

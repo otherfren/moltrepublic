@@ -590,6 +590,8 @@ export component BoardRow inherits Rectangle {
     in property <int> total;
     in property <string> number;
     in property <bool> selected;
+    // the draft mark (Board.mark-glyph)
+    in property <int> mark;
     callback chosen();
     border-radius: Theme.win95 ? 0px : 6px;
     background: root.selected ? Theme.raised : (ta.has-hover ? Theme.panel-2 : transparent);
@@ -622,9 +624,16 @@ export component BoardRow inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+            if root.mark > 0: Text {
+                text: Board.mark-glyph(root.mark);
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
             Text {
                 text: root.label;
-                color: root.selected ? Theme.text : Theme.dim;
+                color: root.mark == 3 ? Theme.faint : (root.selected ? Theme.text : Theme.dim);
                 font-size: 13px;
                 font-weight: root.selected ? 600 : 400;
                 vertical-alignment: center;
@@ -661,6 +670,47 @@ export component BoardRow inherits Rectangle {
     ta := TouchArea {
         clicked => {
             root.chosen();
+        }
+    }
+}
+
+// The small plus at the end of the board list: a new board, into the draft.
+export component BoardPlusRow inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 24px * Theme.ui-scale;
+    border-radius: Theme.win95 ? 0px : 6px;
+    background: pta.has-hover ? Theme.panel-2 : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: 26px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            width: 20px;
+            text: "+";
+            color: Theme.faint;
+            font-size: 13px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: Theme.faint;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+    pta := TouchArea {
+        clicked => {
+            root.clicked();
         }
     }
 }

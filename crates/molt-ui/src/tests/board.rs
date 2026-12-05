@@ -360,3 +360,194 @@ fn a_story_offers_its_chat_while_open_or_alive() {
     }
     assert_eq!((chat(&v, "alpha"), chat(&v, "done one")), (2, 2));
 }
+
+// ---- S7: the draft ----
+
+use crate::board::{MARK_ADDED, MARK_CHANGED, MARK_MOVED, MARK_REMOVED};
+
+/// The board the draft tests start from: `run` in execution with story
+/// `s1` (tasks `t2`, `t3`) and `s4` waiting for it, `plan` in planning
+/// with `s5`, and the General board.
+fn before_acts() -> Vec<Value> {
+    vec![
+        board(10, "run", "execution"),
+        board(20, "plan", "planning"),
+        story(1, &id(10), "s1", vec![task(2, "t2", false), task(3, "t3", true)]),
+        json!({"act": "story_add", "id": id(4), "board": id(10), "title": "s4", "waits_for": [id(1)]}),
+        story(5, &id(20), "s5", vec![]),
+    ]
+}
+
+/// A `BoardUi` on [`before_acts`] with `run` selected and its stories unfolded.
+fn drafting() -> BoardUi {
+    let mut ui = BoardUi::default();
+    ui.adopt("w", fold(vec![before_acts()]));
+    ui.selected = id(10);
+    ui.toggle(&id(1));
+    ui
+}
+
+/// What the engine's preview would answer for the draft: the fold of
+/// the base plus the draft as one more package.
+fn preview_of(ui: &mut BoardUi) {
+    let payload = ui.preview_due().expect("a draft wants a preview");
+    let after = fold(vec![before_acts(), payload["acts"].as_array().expect("acts").clone()]);
+    ui.adopt_preview(ui.gen, after, Vec::new());
+}
+
+fn row<'a>(rows: &'a [BoardTableRow], label: &str) -> &'a BoardTableRow {
+    rows.iter().find(|r| r.label == label).unwrap_or_else(|| panic!("no row {label}: {:?}", table_labels(rows)))
+}
+
+#[test]
+fn staging_collects_acts_in_order_and_undo_takes_back_the_latest() {
+    let mut ui = drafting();
+    assert!(ui.draft.is_empty() && !ui.editing);
+    let s = ui.stage_story(&id(10), "one");
+    let t = ui.stage_task(&s, "a");
+    ui.stage_task(&s, "b");
+    assert!(ui.editing, "staging is the draft");
+    let acts: Vec<&str> = ui.draft.iter().map(|a| a["act"].as_str().expect("act")).collect();
+    assert_eq!(acts, ["story_add", "task_add", "task_add"]);
+    assert_eq!(ui.draft[0]["board"], json!(id(10)));
+    assert_eq!(ui.draft[1]["story"], json!(s));
+    assert!(s.len() == 32 && t.len() == 32 && s != t, "ids minted here: {s} {t}");
+    let gen = ui.gen;
+    assert!(ui.undo());
+    assert_eq!(ui.draft.len(), 2);
+    assert!(ui.gen > gen, "an undo is a new draft");
+    ui.discard();
+    assert!(ui.draft.is_empty() && !ui.editing);
+    assert!(!ui.undo(), "nothing to undo");
+}
+
+#[test]
+fn the_package_carries_the_acts_the_base_rev_and_a_count_summary() {
+    let mut ui = drafting();
+    assert!(ui.package().is_none(), "no draft, no package");
+    let s = ui.stage_story(&id(10), "one");
+    ui.stage_task(&s, "a");
+    ui.stage_close(&id(1), "done");
+    ui.stage_remove(&id(2));
+    ui.stage_move(&id(4), molt_core::board_fold::GENERAL_BOARD_ID);
+    let p = ui.package().expect("a package");
+    assert_eq!(p["op"], json!("board_ops"));
+    assert_eq!(p["base_rev"], json!(ui.view.rev));
+    assert_eq!(p["acts"].as_array().map(Vec::len), Some(5));
+    assert_eq!(p["summary"], json!("+2 ~1 -1 →1"));
+    assert!(molt_core::board_fold::validate_board_payload(&p).is_ok(), "{p}");
+    assert_eq!(p["acts"][3], json!({"act": "task_remove", "id": id(2)}));
+}
+
+#[test]
+fn the_state_badge_and_the_plus_stage_board_acts() {
+    let mut ui = drafting();
+    ui.stage_state(&id(10), 2);
+    assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(10), "fields": {"state": "finished"}}));
+    let b = ui.stage_board("next");
+    assert_eq!(ui.draft[1], json!({"act": "board_add", "id": b, "title": "next", "state": "planning"}));
+    assert_eq!(ui.selected, b, "the new board is selected");
+    ui.stage_remove(&b);
+    assert_eq!(ui.draft[2], json!({"act": "board_remove", "id": b}));
+}
+
+#[test]
+fn the_draft_round_trips_through_its_stored_form() {
+    let mut ui = drafting();
+    assert_eq!(ui.draft_json(), "", "an empty draft stores nothing");
+    let s = ui.stage_story(&id(10), "one");
+    ui.stage_task(&s, "a");
+    let stored = ui.draft_json();
+    let mut again = drafting();
+    assert!(again.load_draft("w", &stored));
+    assert_eq!(again.draft, ui.draft);
+    assert!(again.editing);
+    assert!(!again.load_draft("other", &stored), "another workspace's answer");
+    let mut bad = drafting();
+    assert!(!bad.load_draft("w", "{not json"));
+    assert!(bad.draft.is_empty());
+}
+
+#[test]
+fn a_preview_is_asked_once_per_draft_and_board() {
+    let mut ui = drafting();
+    assert!(ui.preview_due().is_none(), "no draft");
+    ui.stage_story(&id(10), "one");
+    assert!(ui.preview_due().is_some());
+    assert!(ui.preview_due().is_none(), "asked already");
+    ui.stage_story(&id(10), "two");
+    assert!(ui.preview_due().is_some(), "a new draft");
+    ui.adopt("w", fold(vec![before_acts(), vec![story(9, &id(10), "theirs", vec![])]]));
+    assert!(ui.preview_due().is_some(), "a new board");
+    let stale = ui.gen - 1;
+    ui.adopt_preview(stale, ui.view.clone(), vec!["would be void: x".into()]);
+    assert!(ui.preview.is_none(), "an older draft's answer is dropped");
+}
+
+#[test]
+fn the_table_shows_the_draft_marked() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    let s = ui.stage_story(&id(10), "one");
+    ui.stage_task(&s, "a");
+    ui.stage_close(&id(1), "done");
+    ui.stage_remove(&id(4));
+    preview_of(&mut ui);
+    ui.toggle(&s);
+    let mut open = ui.open.clone();
+    open.insert(format!("g:{}:2", id(10)));
+    ui.open = open;
+    let rows = ui.rows(&l);
+    assert_eq!(row(&rows, "one").mark, MARK_ADDED);
+    assert_eq!(row(&rows, "a").mark, MARK_ADDED);
+    assert_eq!(row(&rows, "s1").mark, MARK_CHANGED);
+    assert_eq!(row(&rows, "s1").status, 2, "shown after the package: done");
+    assert_eq!(row(&rows, "s4").mark, MARK_REMOVED, "a removed story stays visible, marked");
+    assert_eq!(row(&rows, "t2").mark, 0);
+    let nav = ui.nav(&l);
+    let run = nav.iter().find(|r| r.label == "run").expect("run");
+    assert_eq!(run.mark, MARK_CHANGED, "the nav marks every board the draft touches");
+    let general = nav.iter().find(|r| r.label == "General").expect("general");
+    assert_eq!(general.mark, 0);
+}
+
+#[test]
+fn a_move_and_a_removed_board_are_marked_and_offered_only_where_they_apply() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    let rows = ui.rows(&l);
+    assert!(row(&rows, "s4").can_move, "a waiting story, another board exists");
+    assert!(!row(&rows, "s1").can_move, "in progress does not move");
+    assert!(row(&rows, "s1").can_task && row(&rows, "s1").can_done && row(&rows, "s1").can_remove);
+    assert!(row(&rows, "t2").can_remove && !row(&rows, "t2").can_task);
+    let (ids, labels) = ui.targets(&l);
+    assert_eq!(ids, [molt_core::board_fold::GENERAL_BOARD_ID.to_string(), id(20)]);
+    assert_eq!(labels, ["General", "plan"]);
+    ui.stage_move(&id(5), &id(10));
+    ui.stage_remove(&id(20));
+    ui.stage_remove(&id(4));
+    preview_of(&mut ui);
+    let nav = ui.nav(&l);
+    assert_eq!(nav.iter().find(|r| r.label == "plan").expect("plan").mark, MARK_REMOVED, "a removed board stays listed");
+    assert_eq!(nav.iter().find(|r| r.label == "run").expect("run").mark, MARK_CHANGED, "it receives a story");
+    let rows = ui.rows(&l);
+    assert_eq!(row(&rows, "s5").mark, MARK_MOVED);
+    assert_eq!(row(&rows, "s4").mark, MARK_REMOVED);
+    assert!(!row(&rows, "s4").can_task && !row(&rows, "s4").can_remove && !row(&rows, "s4").can_done, "a removed row offers nothing");
+    let (ids, _) = ui.targets(&l);
+    assert_eq!(ids, [molt_core::board_fold::GENERAL_BOARD_ID.to_string()], "a removed board takes no story");
+}
+
+#[test]
+fn a_void_draft_says_why_in_the_ui_language() {
+    let mut ui = drafting();
+    ui.stage_close(&id(1), "done");
+    let base = ui.view.clone();
+    let payload = ui.preview_due().expect("due");
+    assert!(payload["acts"].is_array());
+    ui.adopt_preview(ui.gen, base, vec!["would be void: 00000001 unknown story".to_string()]);
+    assert_eq!(ui.void_line(&Lexicon::en()), "would be void: 00000001 unknown story");
+    assert_eq!(ui.void_line(&Lexicon::de()), "wäre nichtig: 00000001 unknown story");
+    ui.discard();
+    assert_eq!(ui.void_line(&Lexicon::en()), "", "no draft, no void");
+}

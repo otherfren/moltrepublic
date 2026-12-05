@@ -27,7 +27,7 @@ import {
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip
 } from "components.slint";
 import {
-    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, BoardGroupHead, BoardRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
+    BusyModal, ChoiceCard, PendingBadge, SurfaceRow, ViewRow, GroupRow, BoardGroupHead, BoardRow, BoardPlusRow, EmojiGrid, ReactionPill, ChatRow, StatusPill, MemberPill, DetailGroup, RestoreWay, WayBranch, SeedPanel, SeedConfirmStep, RunView, RitualLog, WizardFrame, CharterView, FeatureTable, SealedPanel, FoldedStep, ProposalCard, DecisionTable, Spinner, DiffViewer, OrgBanner, LogoBox
 } from "parts.slint";
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
@@ -1998,6 +1998,8 @@ export component AppWindow inherits Window {
         || root.charter-view-open
         || root.mem-cs-confirm-open
         || root.mem-cs-stack-open
+        || Board.ask-kind != ""
+        || Board.discard-open
         || WikiState.tag-modal-open
         || WikiState.link-modal-open
         || WikiState.file-view-open
@@ -3103,6 +3105,10 @@ export component AppWindow inherits Window {
             root.charter-view-open = false;
         } else if (root.mem-cs-confirm-open) {
             root.mem-cs-confirm-open = false;
+        } else if (Board.ask-kind != "") {
+            Board.ask-kind = "";
+        } else if (Board.discard-open) {
+            Board.discard-open = false;
         } else if (root.mem-cs-stack-open) {
             root.mem-cs-stack-open = false;
         } else if (WikiState.tag-modal-open) {
@@ -3490,6 +3496,7 @@ export component AppWindow inherits Window {
                                                         done: b.done;
                                                         total: b.total;
                                                         number: b.number;
+                                                        mark: b.mark;
                                                         selected: b.id == Board.selected
                                                             && root.selected-surface == "quests"
                                                             && root.selected-view == "board";
@@ -3498,6 +3505,13 @@ export component AppWindow inherits Window {
                                                             Board.select(b.id);
                                                             root.select-view("quests", "board");
                                                         }
+                                                    }
+                                                }
+                                                BoardPlusRow {
+                                                    label: Strings.bd-new-board;
+                                                    clicked => {
+                                                        root.select-view("quests", "board");
+                                                        Board.ask("board", "");
                                                     }
                                                 }
                                             }
@@ -10490,6 +10504,47 @@ export component AppWindow inherits Window {
             accepted => {
                 del-dlg.confirm-from-field();
             }
+        }
+    }
+
+    // Modal: the title of a new board, story or task, into the draft.
+    if Board.ask-kind != "": bd-ask := ConfirmModal {
+        dialog-width: 420px;
+        child-focus: true;
+        title: Board.ask-kind == "board" ? Strings.bd-new-board
+            : Board.ask-kind == "story" ? Strings.bd-new-story : Strings.bd-new-task;
+        confirm-label: Strings.bd-add;
+        confirm-enabled: Board.ask-text != "";
+        dismissed => {
+            Board.ask-kind = "";
+        }
+        confirmed => {
+            Board.stage-new(Board.ask-kind, Board.ask-target, Board.ask-text);
+            Board.ask-kind = "";
+        }
+        AppField {
+            text <=> Board.ask-text;
+            placeholder: Strings.bd-title-ph;
+            init => {
+                self.focus-input();
+            }
+            accepted => {
+                bd-ask.confirm-from-field();
+            }
+        }
+    }
+
+    // Modal: discarding the board draft cannot be undone.
+    if Board.discard-open: ConfirmModal {
+        title: Strings.bd-discard-title;
+        body: Strings.bd-discard-body;
+        confirm-label: Strings.bd-discard;
+        dismissed => {
+            Board.discard-open = false;
+        }
+        confirmed => {
+            Board.discard-open = false;
+            Board.discard();
         }
     }
 

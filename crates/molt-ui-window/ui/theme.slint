@@ -1103,6 +1103,8 @@ export struct BoardNavRow {
     done: int,
     total: int,
     number: string,
+    // the draft: 0 untouched, 1 added, 2 changed, 3 removed, 4 moved
+    mark: int,
 }
 
 // One row of the board table, all one height (the rows are windowed).
@@ -1122,6 +1124,14 @@ export struct BoardTableRow {
     human: bool,
     // a story's chat: 0 none, 1 can open, 2 a thread is alive
     chat: int,
+    // the draft: 0 untouched, 1 added, 2 changed, 3 removed, 4 moved
+    mark: int,
+    // what the draft may do with the row
+    can-task: bool,
+    can-done: bool,
+    can-discard: bool,
+    can-remove: bool,
+    can-move: bool,
 }
 
 
@@ -2010,6 +2020,24 @@ export global Strings {
     in property <string> bd-empty;
     in property <string> bd-void;
     in property <string> bd-story-chat;
+    in property <string> bd-would-void;
+    in property <string> bd-edit;
+    in property <string> bd-draft;
+    in property <string> bd-undo;
+    in property <string> bd-discard;
+    in property <string> bd-propose;
+    in property <string> bd-discard-title;
+    in property <string> bd-discard-body;
+    in property <string> bd-new-board;
+    in property <string> bd-new-story;
+    in property <string> bd-new-task;
+    in property <string> bd-title-ph;
+    in property <string> bd-add;
+    in property <string> bd-act-done;
+    in property <string> bd-act-discard;
+    in property <string> bd-act-remove;
+    in property <string> bd-move-to;
+    in property <string> bd-more;
     in property <string> ch-topic-reserved;
     in property <string> nt-vote;
     in property <string> nt-board;
@@ -2154,10 +2182,47 @@ export global Board {
     in-out property <string> numbers;
     in-out property <bool> empty;
     in-out property <[BoardTableRow]> rows;
+    // the draft (docs/06_robo_scrum.md §4.7): staged acts, marked in place
+    in-out property <int> mark;
+    in-out property <bool> editing;
+    in-out property <bool> drafting;
+    in-out property <string> counts;
+    in-out property <string> void;
+    // where a waiting story of the selected board can move
+    in-out property <[string]> target-ids;
+    in-out property <[string]> target-labels;
+    // the title prompt: "" closed, else "board", "story" or "task"
+    in-out property <string> ask-kind;
+    in-out property <string> ask-target;
+    in-out property <string> ask-text;
+    in-out property <bool> discard-open;
     callback select(string);
     callback toggle(string);
     // open a story's chat
     callback story-chat(string);
+    callback edit();
+    // kind, target, title
+    callback stage-new(string, string, string);
+    callback stage-state(int);
+    // key, then "done", "discarded" or "remove"
+    callback row-act(string, string);
+    // story, board
+    callback move-story(string, string);
+    callback undo();
+    callback discard();
+    callback propose();
+    // the engine half: dry run, store, restore
+    callback preview-wanted();
+    callback draft-save(string);
+    callback draft-load();
+    public pure function mark-glyph(m: int) -> string {
+        return m == 1 ? "+" : m == 2 ? "~" : m == 3 ? "-" : m == 4 ? "→" : "";
+    }
+    public function ask(kind: string, target: string) {
+        self.ask-text = "";
+        self.ask-target = target;
+        self.ask-kind = kind;
+    }
     public pure function icon(state: int) -> string {
         return state == 0 ? "✏️" : state == 1 ? "▶️" : "✅";
     }

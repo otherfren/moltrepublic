@@ -5285,6 +5285,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "chrono",
+ "getrandom 0.2.17",
  "i-slint-backend-testing",
  "image",
  "molt-config",

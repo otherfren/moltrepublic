@@ -1,11 +1,11 @@
 # Robo-Scrum - implementation plan
 
 **Status: PLAN, PARTLY BUILT (2026-12-05).** Implements the
-concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to S6
-are on master (the fold, the wake names, the read and the read-only pane,
-the clock gate, the wakes, the marks, the story chat); S7 to S10 are
-open. The decisions in §2 were settled with the user on 2026-11-21,
-D7 to D9 on 2026-12-05; the next step is S7.
+concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). S1 to S7
+are built (the fold, the wake names, the read and the read-only pane,
+the clock gate, the wakes, the marks, the story chat, the draft); S8 to
+S10 are open. The decisions in §2 were settled with the user on 2026-11-21,
+D7 to D9 on 2026-12-05; the next step is S8.
 
 ## 1. What exists (inventory 2026-11-21)
 
@@ -263,6 +263,9 @@ to help close a wait story early; the chain never checks.
 - `ProposalView` keeps `rendered`, `advisories` and `void` for a
   `board_ops` proposal: the act lines, and "would be void: …" computed
   against the current board.
+- `board_preview` (S7) is the dry run the GUI draft reads: the boards
+  after the package (after the prefix that applies, while it would be
+  void) and its advisories. Nothing is proposed.
 - Co-equality: `MarkTask` is a tool; the draft commands are renamed
   `BoardDraftSave` / `BoardDraftLoad` and carry the new draft shape.
   The stored draft is `board_draft.json`; an old `kanban_draft.json`
