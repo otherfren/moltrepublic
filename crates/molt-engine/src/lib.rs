@@ -58,6 +58,7 @@ pub use founding::HANDLE_CHARSET_REFUSAL;
 pub use relay_msg::known_headlines;
 pub use relay_msg::{known_log_shapes, LogShape};
 mod session;
+mod story_chat;
 #[doc(hidden)]
 pub mod support_dump;
 mod threads;
@@ -2846,6 +2847,10 @@ impl State {
                 if surface == Surface::Quests {
                     self.refresh_board_cache();
                 }
+                // story chat titles read the board
+                if surface == Surface::Chat {
+                    self.refresh_board_fold();
+                }
                 let snap = self.snapshot(surface, channel, view.as_deref());
                 // retrieval IS the reading: the chat messages just handed
                 // out get the same honest receipts the GUI sends when it
@@ -3153,6 +3158,7 @@ impl State {
             Command::WikiDraftLoad => self.cmd_wiki_draft_load(),
             Command::BoardDraftSave { draft } => self.cmd_board_draft_save(draft),
             Command::BoardDraftLoad => self.cmd_board_draft_load(),
+            Command::BoardStoryChat { story } => self.cmd_board_story_chat(story),
             // vault/
             Command::VaultSeal { name, kind, text } => self.cmd_vault_seal(name, kind, text),
             Command::VaultReseal { secret_id } => self.cmd_vault_reseal(secret_id),

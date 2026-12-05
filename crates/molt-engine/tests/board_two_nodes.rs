@@ -213,8 +213,107 @@ async fn two_seats_share_the_board_and_its_voids_across_a_cut() {
     let before = x;
 
     // the cut drops the blocks, never the board
+    cut(&a, &b).await;
+    let (x, y) = boards_at(&a, &b, 3).await;
+    assert_eq!(x, before, "a's board moved at the cut");
+    assert_eq!(y, before, "b's board moved at the cut");
+
+    // the fold runs over the archive plus the new block
+    let (p4, _) = propose(&a, pkg("one done", 3, json!([{"act": "story_close", "id": one, "verdict": "done"}]))).await;
+    approve(&b, p4).await;
+    let (x, y) = boards_at(&a, &b, 4).await;
+    assert_eq!(x, y);
+    assert_eq!(status(&x, &one), StoryStatus::Done);
+    let p = x.boards.iter().find(|bd| bd.id == g).expect("general board").progress;
+    assert_eq!((p.stories_done, p.stories, p.tasks_done, p.tasks), (1, 1, 1, 1));
+}
+
+async fn story_channel(w: &WalletHandle, name: &str) -> Option<molt_core::ChannelInfo> {
+    match w
+        .execute(Command::ReadState { surface: Surface::Chat, channel: None, view: None })
+        .await
+        .expect("read chat")
+    {
+        Reply::State(s) => s
+            .channels
+            .into_iter()
+            .find(|c| c.channel == molt_core::ChannelRef::Topic { name: name.to_string() }),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// `w`'s listing of topic `name` once `pred` holds.
+async fn story_channel_when(
+    w: &WalletHandle,
+    name: &str,
+    pred: impl Fn(&molt_core::ChannelInfo) -> bool,
+) -> molt_core::ChannelInfo {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(c) = story_channel(w, name).await.filter(|c| pred(c)) {
+            return c;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{name}: {:?}", story_channel(w, name).await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Robo-Scrum S6: a story chat opened and written on one seat is the same
+/// story topic on the other, titled by the board there too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_story_chat_reaches_the_other_seat_titled_by_its_board() {
+    let relay = MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
+    let g = GENERAL_BOARD_ID;
+    let (p1, minted) = propose(&a, pkg("plan", 0, json!([{"act": "story_add", "board": g, "title": "one"}]))).await;
+    let story = minted[0].clone();
+    approve(&b, p1).await;
+    boards_at(&a, &b, 1).await;
+
+    let name = molt_core::board_view::story_topic(&story);
+    let opened = match a.execute(Command::BoardStoryChat { story: story.clone() }).await.expect("open") {
+        Reply::StoryChat { channel } => channel,
+        other => panic!("unexpected: {other:?}"),
+    };
+    assert_eq!(opened.channel, molt_core::ChannelRef::Topic { name: name.clone() });
+    a.execute(Command::Chat { body: "hi".into(), quote: None, channel: opened.channel.clone() })
+        .await
+        .expect("sent");
+    let seen = story_channel_when(&b, &name, |c| c.count == 1).await;
+    assert_eq!((seen.story.as_deref(), seen.title.as_str()), (Some(story.as_str()), "one"));
+    assert_eq!(board(&b).await.stories[0].chat, Some(format!("topic:{name}")));
+
+    let (p2, _) = propose(&a, pkg("rename", 1, json!([{"act": "story_set", "id": story, "fields": {"title": "two"}}]))).await;
+    approve(&b, p2).await;
+    story_channel_when(&b, &name, |c| c.title == "two").await;
+    story_channel_when(&a, &name, |c| c.title == "two").await;
+
+    // removed, then a cut: the fold re-runs over the archive and still
+    // knows the id left, so a later story reusing it gets no chat
+    let (p3, _) = propose(&a, pkg("drop", 2, json!([{"act": "story_remove", "id": story}]))).await;
+    approve(&b, p3).await;
+    boards_at(&a, &b, 3).await;
+    cut(&a, &b).await;
+    let (p4, _) = propose(&a, pkg("again", 3, json!([{"act": "story_add", "id": story, "board": g, "title": "again"}]))).await;
+    approve(&b, p4).await;
+    let (x, y) = boards_at(&a, &b, 4).await;
+    for (w, v) in [(&a, x), (&b, y)] {
+        assert_eq!((v.stories.len(), v.stories[0].chat.clone()), (1, None), "the reused id has no chat");
+        let left = story_channel(w, &name).await.expect("the old thread stays a topic");
+        assert_eq!(left.story, None);
+        match w.execute(Command::BoardStoryChat { story: story.clone() }).await {
+            Err(molt_core::MoltError::BadPayload(m)) => assert_eq!(m, "story chat unavailable"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}
+
+/// Both seats hold a checkpoint block.
+async fn cut(a: &WalletHandle, b: &WalletHandle) {
     a.execute(Command::ProposeCheckpoint).await.expect("cut proposed");
-    for w in [&a, &b] {
+    for w in [a, b] {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let cut = match w.execute(Command::ReadChain).await.expect("read chain") {
@@ -228,16 +327,4 @@ async fn two_seats_share_the_board_and_its_voids_across_a_cut() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
-    let (x, y) = boards_at(&a, &b, 3).await;
-    assert_eq!(x, before, "a's board moved at the cut");
-    assert_eq!(y, before, "b's board moved at the cut");
-
-    // the fold runs over the archive plus the new block
-    let (p4, _) = propose(&a, pkg("one done", 3, json!([{"act": "story_close", "id": one, "verdict": "done"}]))).await;
-    approve(&b, p4).await;
-    let (x, y) = boards_at(&a, &b, 4).await;
-    assert_eq!(x, y);
-    assert_eq!(status(&x, &one), StoryStatus::Done);
-    let p = x.boards.iter().find(|bd| bd.id == g).expect("general board").progress;
-    assert_eq!((p.stories_done, p.stories, p.tasks_done, p.tasks), (1, 1, 1, 1));
 }

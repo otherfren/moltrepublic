@@ -1506,7 +1506,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "chat_send",
             command: "chat",
             scope: Scope::Seat,
-            description: "Post a message to the ungated chat. The reply names the message `id` (the handle for react_chat, delete_chat, mark_read and `quote`). Every message rides the republic's ONE broadcast stream and every member receives it; `channel` merely files it under a view of that stream - a tag, never a boundary or a room (it hides nothing and grants nothing). Kinds: {\"kind\":\"group\"} the all-hands default; {\"kind\":\"patch\",\"id\":N} discussion attached to proposal N; {\"kind\":\"topic\",\"name\":\"…\"} a free named topic, created by simply posting to it. Pass `quote` (the quoted message's 32-char hex id, from read_state) to reply - and quoting a message that lives in another channel is the cross-post idiom: the original stays where it is, the quote carries it across. A review remark on a proposal belongs in ITS patch channel (the `channel` every propose/approve reply names), not in the group - also after the vote decided. A reason for your own vote goes with it, as approve/decline `note`. A long exchange - agents talking among themselves above all - belongs in a topic, not the group: a topic ends as a whole after its window of silence (thread_close, thread_forget end it sooner). A closed topic refuses new messages. An agent passes `operator` (its name): members then see an agent wrote it - an unchecked label, not an identity.",
+            description: "Post a message to the ungated chat. The reply names the message `id` (the handle for react_chat, delete_chat, mark_read and `quote`). Every message rides the republic's ONE broadcast stream and every member receives it; `channel` merely files it under a view of that stream - a tag, never a boundary or a room (it hides nothing and grants nothing). Kinds: {\"kind\":\"group\"} the all-hands default; {\"kind\":\"patch\",\"id\":N} discussion attached to proposal N; {\"kind\":\"topic\",\"name\":\"…\"} a free named topic, created by simply posting to it (a name starting `story:` is a story chat, see board_story_chat). Pass `quote` (the quoted message's 32-char hex id, from read_state) to reply - and quoting a message that lives in another channel is the cross-post idiom: the original stays where it is, the quote carries it across. A review remark on a proposal belongs in ITS patch channel (the `channel` every propose/approve reply names), not in the group - also after the vote decided. A reason for your own vote goes with it, as approve/decline `note`. A long exchange - agents talking among themselves above all - belongs in a topic, not the group: a topic ends as a whole after its window of silence (thread_close, thread_forget end it sooner). A closed topic refuses new messages. An agent passes `operator` (its name): members then see an agent wrote it - an unchecked label, not an identity.",
             schema: || {
                 let mut v = json!({
                     "type": "object",
@@ -5617,7 +5617,7 @@ pub(crate) mod tests {
             assert!(seen.contains(d.name), "the skill's script places `{}` nowhere", d.name);
         }
         for t in skill_list("READ_TOOLS") {
-            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view"].contains(&t), "{t} reads");
+            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_story_chat"].contains(&t), "{t} reads");
         }
         assert!(skill_list("DENY_TOOLS").contains(&"poke"));
         // owner decision 2026-12-04: a woken agent may skip a held seat
@@ -5668,7 +5668,7 @@ pub(crate) mod tests {
     /// Every board tool needs the seat key, and the guide names them.
     #[test]
     fn the_board_tools_are_seat_scope_and_in_the_guide() {
-        for name in ["board_view", "board_propose", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
+        for name in ["board_view", "board_propose", "board_story_chat", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
             assert_eq!(tool_named(name).scope, Scope::Seat, "{name}");
         }
         for name in ["board_view", "board_propose", "read_actions", "wake_skill"] {
@@ -5791,6 +5791,45 @@ pub(crate) mod tests {
         let d = tool_named("read_state").description;
         assert!(!d.contains("whole folded wiki rides along"), "the tree left the read on 2026-09-05");
         assert!(d.contains("wiki_docs") && d.contains("`board`") && d.contains("board_view"));
+    }
+
+    #[tokio::test]
+    async fn a_story_chat_opens_over_the_tool() {
+        let h = molt_engine::spawn(
+            GroupConfig {
+                member: "me".to_string(),
+                members: vec!["me".to_string()],
+                threshold: 1,
+                self_cosign: false,
+            },
+            SessionView::default(),
+        );
+        let on = call(&h, "propose", json!({ "surface": "organization",
+            "payload": { "op": "set_features", "value": "memory quests" } }))
+        .await
+        .expect("proposed");
+        call(&h, "approve", json!({ "proposal_id": on["id"] })).await.expect("approved");
+        let g = molt_core::board_fold::GENERAL_BOARD_ID;
+        let proposed = call(&h, "board_propose", json!({ "summary": "a", "base_rev": 0,
+            "acts": [{ "act": "story_add", "board": g, "title": "one" }] }))
+        .await
+        .expect("proposed");
+        let story = proposed["minted"][0].as_str().expect("a minted id").to_string();
+        call(&h, "approve", json!({ "proposal_id": proposed["id"] })).await.expect("approved");
+
+        let name = format!("story:{story}");
+        let opened = call(&h, "board_story_chat", json!({ "story": story })).await.expect("opened");
+        assert_eq!(opened["reply"], json!("story_chat"), "{opened}");
+        assert_eq!(opened["channel"]["channel"], json!({ "kind": "topic", "name": name }));
+        assert_eq!((opened["channel"]["title"].clone(), opened["channel"]["count"].clone()), (json!("one"), json!(0)));
+        call(&h, "chat_send", json!({ "body": "hi", "channel": { "kind": "topic", "name": name } })).await.expect("sent");
+        let again = call(&h, "board_story_chat", json!({ "story": story })).await.expect("opened again");
+        assert_eq!(again["channel"]["count"], json!(1), "{again}");
+        let board = call(&h, "board_view", json!({})).await.expect("the board");
+        assert_eq!(board["stories"][0]["chat"], json!(format!("topic:{name}")), "{board}");
+        let refused = call(&h, "chat_send", json!({ "body": "x", "channel": { "kind": "topic", "name": "Story: x" } })).await;
+        assert!(refused.is_err_and(|e| e.contains("reserved topic name")));
+        assert!(call(&h, "board_story_chat", json!({})).await.is_err());
     }
 
     #[tokio::test]

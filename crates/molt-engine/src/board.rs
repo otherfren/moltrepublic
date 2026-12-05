@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
     board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
-    wait_closes, BoardsState, Derived, FoldStep, StoryStatus,
+    wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
 };
 use molt_core::datetime::fmt_datetime;
 use molt_core::board_review::{advisories, render_acts};
@@ -49,6 +49,9 @@ pub(crate) struct BoardCache {
     void: BTreeMap<u64, String>,
     /// `derive(boards)` for the revision it was taken at.
     derived: Option<(u64, Derived)>,
+    /// Stories a package removed: their id never names a story chat again
+    /// (`docs/06_robo_scrum.md` §6).
+    pub(crate) gone: BTreeSet<Id>,
 }
 
 impl BoardCache {
@@ -60,6 +63,7 @@ impl BoardCache {
             epoch,
             void: BTreeMap::new(),
             derived: None,
+            gone: BTreeSet::new(),
         }
     }
 
@@ -67,8 +71,17 @@ impl BoardCache {
     fn step(&mut self, id: Option<u64>, payload: &Value) {
         #[cfg(test)]
         FOLD_STEPS.with(|c| c.set(c.get() + 1));
+        let removes = payload["acts"]
+            .as_array()
+            .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("story_remove" | "board_remove"))));
+        let before: Vec<Id> = if removes { self.boards.stories.keys().cloned().collect() } else { Vec::new() };
         if let (FoldStep::Void(reason), Some(id)) = (board_fold_one(&mut self.boards, payload, no_seats()), id) {
             self.void.insert(id, reason.0);
+        }
+        for story in before {
+            if !self.boards.stories.contains_key(&story) {
+                self.gone.insert(story);
+            }
         }
     }
 
@@ -248,8 +261,16 @@ impl State {
         self.board_state().void.get(&id).cloned()
     }
 
-    /// The typed read.
+    /// The typed read, each story with its chat (D2).
     pub(crate) fn board_read(&self) -> BoardView {
+        let cache = self.board_state();
+        let mut view = board_view(&cache.boards, &cache.derived());
+        self.annotate_story_chats(&mut view, &cache.gone);
+        view
+    }
+
+    /// [`Self::board_read`] without the chats.
+    fn board_read_plain(&self) -> BoardView {
         let cache = self.board_state();
         board_view(&cache.boards, &cache.derived())
     }
@@ -274,7 +295,7 @@ impl State {
             .map(|w| WakeAction::WaitDue { story: w.story, board: w.board, title: w.title, at: w.at })
             .collect();
         out.extend(
-            self.board_read()
+            self.board_read_plain()
                 .stories
                 .into_iter()
                 .filter(|s| s.status == StoryStatus::InProgress && matches!(s.kind, StoryKindView::Work { .. }))

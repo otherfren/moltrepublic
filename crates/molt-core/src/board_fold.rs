@@ -288,7 +288,7 @@ pub fn short_id(id: &str) -> String {
     format!("#{}", id.get(..8).unwrap_or(id))
 }
 
-fn is_hex32(s: &str) -> bool {
+pub(crate) fn is_hex32(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
