@@ -22,6 +22,8 @@ use serde_json::Value;
 /// The republic's persistent-change chain: a single-branch, threshold-signed
 /// sequence of commit blocks (the founding is block 0). See [`chain`].
 pub mod board_fold;
+pub mod board_review;
+pub mod board_view;
 pub mod branch;
 pub mod chain;
 pub mod datetime;

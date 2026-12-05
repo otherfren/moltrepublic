@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::datetime::{fmt_datetime, parse_datetime};
@@ -22,7 +23,8 @@ pub const GENERAL_BOARD_ID: &str = "00000000000000000000000000000000";
 const OP: &str = "board_ops";
 
 /// A board's voted state (C§3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// The stories are worked out; nothing runs.
     Planning,
@@ -62,7 +64,8 @@ impl Phase {
 }
 
 /// A story's voted, final verdict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// Done.
     Done,
@@ -1134,7 +1137,8 @@ pub fn board_canonicalize(
 // --------------------------------------------------------------- derive --
 
 /// A story's derived state (C§4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StoryStatus {
     /// Its board plans, or a prerequisite is not met.
     Waiting,
