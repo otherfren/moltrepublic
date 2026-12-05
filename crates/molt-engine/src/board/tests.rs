@@ -383,3 +383,23 @@ fn a_board_draft_for_another_workspace_is_dropped() {
         other => panic!("{other:?}"),
     }
 }
+
+/// S7 review 2 (5): a package too large for the relays is refused before
+/// the fold runs over it: the board as it stands, no void line.
+#[test]
+fn an_oversized_preview_is_refused_before_the_fold() {
+    let mut b = republic();
+    let g = GENERAL_BOARD_ID;
+    commit(&mut b, 1, pkg(vec![story(1, g, "one")]));
+    let mut s = seat("b", &b);
+    let huge = json!({"act": "story_add", "id": id(2), "board": g, "title": "x".repeat(400 * 1024)});
+    let Reply::BoardPreview { view, advisories, refusals, .. } =
+        s.handle(molt_core::Command::BoardPreview { payload: pkg(vec![huge, close(9, "done")]) }).expect("a preview")
+    else {
+        panic!("not a preview");
+    };
+    assert!(advisories.is_empty(), "never folded: {advisories:?}");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(refusals[0].contains("over what this republic's relays carry"), "{refusals:?}");
+    assert_eq!(view, read(&mut s), "the board as it stands");
+}

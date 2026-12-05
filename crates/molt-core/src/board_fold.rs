@@ -1283,6 +1283,8 @@ struct Work {
     removed_finished: BTreeSet<Id>,
     /// Stories not waiting when the package met the state; only these cannot move.
     not_waiting: BTreeSet<Id>,
+    /// Per board, its first open story: set while [`Work::offers`] runs.
+    open_on: Option<BTreeMap<Id, Id>>,
 }
 
 impl Work {
@@ -1341,28 +1343,12 @@ impl Work {
         Ok(())
     }
 
-    fn story_mut(&mut self, id: &str) -> Result<&mut Story, Fault> {
-        self.st
-            .stories
-            .get_mut(id)
-            .ok_or_else(|| Fault::at(id, "unknown story"))
-    }
-
-    fn task_mut(&mut self, id: &str) -> Result<&mut Task, Fault> {
-        self.st
-            .tasks
-            .get_mut(id)
-            .ok_or_else(|| Fault::at(id, "unknown task"))
-    }
-
     /// An act's own rules on the state it meets: THE checks, for the fold
     /// and for what an element offers ([`Offers`]).
     fn check(&self, act: &Act) -> Result<(), Fault> {
         match act {
             Act::BoardAdd { id, .. } => {
-                if let Some(id) = id {
-                    self.free(id)?;
-                }
+                self.free(id.as_deref().ok_or_else(|| Fault::from("board_add: id missing".to_string()))?)?;
             }
             Act::BoardSet { id, fields } => {
                 self.open_board(id)?;
@@ -1375,12 +1361,16 @@ impl Work {
                         ));
                     }
                     if to == Phase::Finished {
-                        if let Some((sid, _)) = self
-                            .st
-                            .stories
-                            .iter()
-                            .find(|(_, s)| s.board == *id && !s.is_terminal())
-                        {
+                        let open = match &self.open_on {
+                            Some(ix) => ix.get(id),
+                            None => self
+                                .st
+                                .stories
+                                .iter()
+                                .find(|(_, s)| s.board == *id && !s.is_terminal())
+                                .map(|(sid, _)| sid),
+                        };
+                        if let Some(sid) = open {
                             return Err(Fault::at(
                                 id,
                                 &format!("cannot finish: open story {}", short_id(sid)),
@@ -1390,12 +1380,12 @@ impl Work {
                 }
             }
             Act::StoryAdd { id, board, tasks, .. } => {
-                if let Some(id) = id {
-                    self.free(id)?;
-                }
+                let id = id.as_deref().ok_or_else(|| Fault::from("story_add: id missing".to_string()))?;
+                self.free(id)?;
                 self.open_board(board)?;
-                let mut seen: BTreeSet<&str> = id.iter().map(String::as_str).collect();
-                for tid in tasks.iter().filter_map(|t| t.id.as_deref()) {
+                let mut seen = BTreeSet::from([id]);
+                for t in tasks {
+                    let tid = t.id.as_deref().ok_or_else(|| Fault::from("task: id missing".to_string()))?;
                     self.free(tid)?;
                     if !seen.insert(tid) {
                         return Err(Fault::at(tid, "already exists"));
@@ -1403,9 +1393,7 @@ impl Work {
                 }
             }
             Act::WaitAdd { id, board, .. } => {
-                if let Some(id) = id {
-                    self.free(id)?;
-                }
+                self.free(id.as_deref().ok_or_else(|| Fault::from("wait_add: id missing".to_string()))?)?;
                 self.open_board(board)?;
             }
             Act::StorySet { id, fields } => match &self.open_story(id)?.kind {
@@ -1440,9 +1428,7 @@ impl Work {
                 if matches!(self.open_story(story)?.kind, StoryKind::Wait { .. }) {
                     return Err(Fault::at(story, "wait story: no tasks"));
                 }
-                if let Some(id) = &task.id {
-                    self.free(id)?;
-                }
+                self.free(task.id.as_deref().ok_or_else(|| Fault::from("task: id missing".to_string()))?)?;
             }
             Act::TaskSet { id, .. } | Act::TaskRemove { id } => self.open_task(id)?,
             Act::StoryRemove { id } => {
@@ -1457,9 +1443,9 @@ impl Work {
         Ok(())
     }
 
-    fn add_task(&mut self, t: NewTask, story: &str) -> Result<(), Fault> {
-        let id = t.id.ok_or_else(|| Fault::from("task: id missing".to_string()))?;
-        self.free(&id)?;
+    /// Insert a checked task: its id is there and free.
+    fn put_task(&mut self, t: NewTask, story: &str) {
+        let Some(id) = t.id else { return };
         self.st.tasks.insert(
             id,
             Task {
@@ -1469,7 +1455,6 @@ impl Work {
                 human: t.human,
             },
         );
-        Ok(())
     }
 
     fn drop_task(&mut self, id: &str) {
@@ -1492,107 +1477,53 @@ impl Work {
         self.removed.insert(id.to_string());
     }
 
+    /// One act: [`Work::check`], then the write, which cannot fail.
     fn apply(&mut self, act: Act) -> Result<(), Fault> {
         self.check(&act)?;
+        self.write(act);
+        Ok(())
+    }
+
+    /// The write of an act `check` passed: every id it names exists, or is
+    /// free and present for an add. Infallible by construction.
+    fn write(&mut self, act: Act) {
         match act {
-            Act::BoardAdd {
-                id,
-                title,
-                details,
-                state,
-                waits_for,
-                ..
-            } => {
-                let id = id.ok_or_else(|| Fault::from("board_add: id missing".to_string()))?;
-                self.st.boards.insert(
-                    id,
-                    Board {
-                        title,
-                        details,
-                        state,
-                        waits_for,
-                    },
-                );
+            Act::BoardAdd { id: Some(id), title, details, state, waits_for, .. } => {
+                self.st.boards.insert(id, Board { title, details, state, waits_for });
             }
             Act::BoardSet { id, fields } => {
-                let b = self
-                    .st
-                    .boards
-                    .get_mut(&id)
-                    .ok_or_else(|| Fault::at(&id, "unknown board"))?;
-                if let Some(v) = fields.title {
-                    b.title = v;
-                }
-                if let Some(v) = fields.details {
-                    b.details = v;
-                }
-                if let Some(v) = fields.state {
-                    b.state = v;
-                }
-                if let Some(v) = fields.waits_for {
-                    b.waits_for = v;
+                if let Some(b) = self.st.boards.get_mut(&id) {
+                    if let Some(v) = fields.title {
+                        b.title = v;
+                    }
+                    if let Some(v) = fields.details {
+                        b.details = v;
+                    }
+                    if let Some(v) = fields.state {
+                        b.state = v;
+                    }
+                    if let Some(v) = fields.waits_for {
+                        b.waits_for = v;
+                    }
                 }
             }
-            Act::StoryAdd {
-                id,
-                board,
-                title,
-                acceptance,
-                out_of_scope,
-                preconditions,
-                waits_for,
-                tasks,
-                ..
-            } => {
-                let id = id.ok_or_else(|| Fault::from("story_add: id missing".to_string()))?;
-                self.st.stories.insert(
-                    id.clone(),
-                    Story {
-                        board,
-                        title,
-                        verdict: None,
-                        kind: StoryKind::Work {
-                            acceptance,
-                            out_of_scope,
-                            preconditions,
-                            waits_for,
-                        },
-                    },
-                );
+            Act::StoryAdd { id: Some(id), board, title, acceptance, out_of_scope, preconditions, waits_for, tasks, .. } => {
+                let kind = StoryKind::Work { acceptance, out_of_scope, preconditions, waits_for };
+                self.st.stories.insert(id.clone(), Story { board, title, verdict: None, kind });
                 for t in tasks {
-                    self.add_task(t, &id)?;
+                    self.put_task(t, &id);
                 }
             }
-            Act::WaitAdd {
-                id,
-                board,
-                title,
-                at,
-                ..
-            } => {
-                let id = id.ok_or_else(|| Fault::from("wait_add: id missing".to_string()))?;
-                self.st.stories.insert(
-                    id,
-                    Story {
-                        board,
-                        title,
-                        verdict: None,
-                        kind: StoryKind::Wait { at },
-                    },
-                );
+            Act::WaitAdd { id: Some(id), board, title, at, .. } => {
+                self.st.stories.insert(id, Story { board, title, verdict: None, kind: StoryKind::Wait { at } });
             }
             Act::StorySet { id, fields } => {
-                let s = self.story_mut(&id)?;
+                let Some(s) = self.st.stories.get_mut(&id) else { return };
                 if let Some(v) = fields.title {
                     s.title = v;
                 }
                 match &mut s.kind {
-                    StoryKind::Work {
-                        acceptance,
-                        out_of_scope,
-                        preconditions,
-                        waits_for,
-                    } => {
+                    StoryKind::Work { acceptance, out_of_scope, preconditions, waits_for } => {
                         if let Some(v) = fields.acceptance {
                             *acceptance = v;
                         }
@@ -1614,16 +1545,18 @@ impl Work {
                 }
             }
             Act::StoryMove { id, board } => {
-                self.story_mut(&id)?.board = board;
+                if let Some(s) = self.st.stories.get_mut(&id) {
+                    s.board = board;
+                }
             }
             Act::StoryClose { id, verdict } => {
-                self.story_mut(&id)?.verdict = Some(verdict);
+                if let Some(s) = self.st.stories.get_mut(&id) {
+                    s.verdict = Some(verdict);
+                }
             }
-            Act::TaskAdd { task, story } => {
-                self.add_task(task, &story)?;
-            }
+            Act::TaskAdd { task, story } => self.put_task(task, &story),
             Act::TaskSet { id, fields } => {
-                let t = self.task_mut(&id)?;
+                let Some(t) = self.st.tasks.get_mut(&id) else { return };
                 if let Some(v) = fields.title {
                     t.title = v;
                 }
@@ -1634,14 +1567,10 @@ impl Work {
                     t.human = v;
                 }
             }
-            Act::TaskRemove { id } => {
-                self.drop_task(&id);
-            }
-            Act::StoryRemove { id } => {
-                self.drop_story(&id);
-            }
+            Act::TaskRemove { id } => self.drop_task(&id),
+            Act::StoryRemove { id } => self.drop_story(&id),
             Act::BoardRemove { id } => {
-                if self.board(&id)?.state == Phase::Finished {
+                if self.st.boards.get(&id).is_some_and(|b| b.state == Phase::Finished) {
                     self.removed_finished.insert(id.clone());
                 }
                 let on: Vec<Id> = self
@@ -1657,8 +1586,9 @@ impl Work {
                 self.st.boards.remove(&id);
                 self.removed.insert(id);
             }
+            // an add without an id: `check` refused it
+            Act::BoardAdd { id: None, .. } | Act::StoryAdd { id: None, .. } | Act::WaitAdd { id: None, .. } => {}
         }
-        Ok(())
     }
 
     /// The rules checked once, on the state after the last act.
@@ -1783,8 +1713,20 @@ fn find_cycle(links: &BTreeMap<&str, &[Id]>) -> Option<Id> {
 
 impl Work {
     /// What each element's own rules allow next ([`Offers`]).
-    fn offers(&self) -> Offers {
+    fn offers(&mut self) -> Offers {
+        let mut ix = BTreeMap::new();
+        for (sid, s) in self.st.stories.iter().filter(|(_, s)| !s.is_terminal()) {
+            ix.entry(s.board.clone()).or_insert_with(|| sid.clone());
+        }
+        self.open_on = Some(ix);
+        let out = self.offers_indexed();
+        self.open_on = None;
+        out
+    }
+
+    fn offers_indexed(&self) -> Offers {
         let mut out = Offers::default();
+        let fresh = (1u32..).map(|n| format!("ffffffff{n:024x}")).find(|x| self.free(x).is_ok()).unwrap_or_default();
         let mut offer = |el: &Id, name: &str, act: Act| {
             if self.check(&act).is_ok() {
                 out.acts.entry(el.clone()).or_default().push(name.to_string());
@@ -1799,7 +1741,7 @@ impl Work {
             }
             offer(id, "set", Act::BoardSet { id: id.clone(), fields: BoardFields::default() });
             offer(id, "remove", Act::BoardRemove { id: id.clone() });
-            let story = Act::WaitAdd { id: None, rf: None, board: id.clone(), title: String::new(), at: NaiveDateTime::MIN };
+            let story = Act::WaitAdd { id: Some(fresh.clone()), rf: None, board: id.clone(), title: String::new(), at: NaiveDateTime::MIN };
             offer(id, "story_add", story);
         }
         for id in self.st.stories.keys() {
@@ -1808,24 +1750,32 @@ impl Work {
             for v in [Verdict::Done, Verdict::Discarded] {
                 offer(id, v.as_str(), Act::StoryClose { id: id.clone(), verdict: v });
             }
-            let task = NewTask { id: None, rf: None, title: String::new(), details: String::new(), human: false };
+            let task = NewTask { id: Some(fresh.clone()), rf: None, title: String::new(), details: String::new(), human: false };
             offer(id, "task_add", Act::TaskAdd { task, story: id.clone() });
         }
         for id in self.st.tasks.keys() {
             offer(id, "set", Act::TaskSet { id: id.clone(), fields: TaskFields::default() });
             offer(id, "remove", Act::TaskRemove { id: id.clone() });
         }
-        for (id, s) in &self.st.stories {
-            let to: Vec<Id> = self
+        // a move checks the story, then the target board: each once
+        let movable: Vec<(&Id, &Story)> = self
+            .st
+            .stories
+            .iter()
+            .filter(|(id, s)| self.check(&Act::StoryMove { id: (*id).clone(), board: s.board.clone() }).is_ok())
+            .collect();
+        if let Some((rep, _)) = movable.first() {
+            let targets: Vec<&Id> = self
                 .st
                 .boards
                 .keys()
-                .filter(|b| **b != s.board)
-                .filter(|b| self.check(&Act::StoryMove { id: id.clone(), board: (*b).clone() }).is_ok())
-                .cloned()
+                .filter(|b| self.check(&Act::StoryMove { id: (*rep).clone(), board: (*b).clone() }).is_ok())
                 .collect();
-            if !to.is_empty() {
-                out.moves.insert(id.clone(), to);
+            for (id, s) in &movable {
+                let to: Vec<Id> = targets.iter().filter(|b| ***b != s.board).map(|b| (*b).clone()).collect();
+                if !to.is_empty() {
+                    out.moves.insert((*id).clone(), to);
+                }
             }
         }
         out
@@ -1836,6 +1786,7 @@ impl Work {
             st: st.clone(),
             removed: BTreeSet::new(),
             removed_finished: BTreeSet::new(),
+            open_on: None,
             not_waiting: derive(st)
                 .stories
                 .into_iter()
@@ -1977,11 +1928,16 @@ pub fn board_dry_run(st: &BoardsState, payload: Option<&Value>) -> Result<DryRun
             break;
         }
     }
-    let offers = w.offers();
+    // after an act fault every appended act still faults behind it
+    let offers = if void.is_some() { Offers::default() } else { w.offers() };
     if void.is_none() && payload.is_some() {
+        let acted = w.st.clone();
         match w.check_after() {
             Ok(()) => w.st.rev = st.rev.saturating_add(1),
-            Err(f) => void = Some(f),
+            Err(f) => {
+                w.st = acted;
+                void = Some(f);
+            }
         }
     }
     Ok(DryRun {
@@ -2023,3 +1979,6 @@ pub fn wait_closes(st: &BoardsState, payload: &Value) -> Vec<(Id, NaiveDateTime)
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod oracle;

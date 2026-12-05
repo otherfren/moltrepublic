@@ -251,13 +251,17 @@ impl State {
             )
         };
         self.refresh_board_cache();
+        // too large for the relays: refused before the fold runs over it
+        let oversize = canon.as_ref().and_then(|p| self.board_size_refusal(p));
         let cache = self.board_state();
-        let dry = board_dry_run(&cache.boards, canon.as_ref()).map_err(MoltError::BadPayload)?;
+        let dry = board_dry_run(&cache.boards, if oversize.is_some() { None } else { canon.as_ref() })
+            .map_err(MoltError::BadPayload)?;
         let mut view = board_view_marked(&dry.state, &derive(&dry.state), &self.board_marks, &self.member());
         self.annotate_story_chats(&mut view, &cache.gone);
         let advisories: Vec<String> = dry.void.iter().map(|f| format!("{WOULD_VOID_PREFIX}{}", f.reason.0)).collect();
-        let refusals: Vec<String> = match &canon {
-            Some(p) if advisories.is_empty() => self.board_refusal(p).into_iter().collect(),
+        let refusals: Vec<String> = match (&canon, oversize) {
+            (_, Some(why)) => vec![why],
+            (Some(p), None) if advisories.is_empty() => self.wait_not_due(p).into_iter().collect(),
             _ => Vec::new(),
         };
         Ok(molt_core::Reply::BoardPreview { view, advisories, refusals, offers: dry.offers })
@@ -266,13 +270,16 @@ impl State {
     /// Why this seat refuses to propose a canonical package that applies:
     /// the clock gate, then the transport size. Propose and preview share it.
     pub(crate) fn board_refusal(&self, payload: &Value) -> Option<String> {
-        self.wait_not_due(payload).or_else(|| {
-            match crate::proposals::validate_payload_fits(Surface::Quests, payload, &self.roster(), self.lock_enabled()) {
-                Ok(()) => None,
-                Err(MoltError::BadPayload(m)) => Some(m),
-                Err(e) => Some(e.to_string()),
-            }
-        })
+        self.wait_not_due(payload).or_else(|| self.board_size_refusal(payload))
+    }
+
+    /// The transport size refusal of a canonical package.
+    pub(crate) fn board_size_refusal(&self, payload: &Value) -> Option<String> {
+        match crate::proposals::validate_payload_fits(Surface::Quests, payload, &self.roster(), self.lock_enabled()) {
+            Ok(()) => None,
+            Err(MoltError::BadPayload(m)) => Some(m),
+            Err(e) => Some(e.to_string()),
+        }
     }
 
     /// The clock gate (C§2.4): a wait story this package closes before its

@@ -607,8 +607,9 @@ fn a_draft_voided_by_another_package_says_so() {
     rt.block_on(node.w.execute(Command::Propose { surface: Surface::Quests, payload: theirs })).expect("taken");
     node.await_head_past(&rt, &before);
     node.until("the draft says it would be void", |n| n.ui.global::<Board>().get_void().starts_with("would be void: "));
-    assert!(g.get_drafting(), "the draft stays to be undone or discarded");
+    assert!(g.get_drafting(), "the draft stays to be undone or discarded: Undo and Discard stand");
     assert!(!g.get_rows().iter().any(|r| r.label == "one"), "the board as it now stands");
+    assert!(!g.get_can_story() && !g.get_can_edit(), "nothing is offered behind the act that faults");
 }
 
 /// Round 2: an existing story edited in the draft shows `~` and its new

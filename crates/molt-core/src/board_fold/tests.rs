@@ -1118,59 +1118,104 @@ fn st_of(packages: Vec<Vec<Value>>) -> BoardsState {
 
 /// `run` in execution with story 1 (task 2) in progress and story 4
 /// waiting for it; `plan` in planning with story 5; wait story 6 on `run`;
-/// story 7 done on `run`.
+/// story 7 done and story 9 (task 12) discarded on `run`; `old` finished
+/// (id 50) with story 8 (task 11) discarded.
 fn offer_fixture() -> BoardsState {
     st_of(vec![
         vec![
             json!({"act": "board_add", "id": id(10), "title": "run", "state": "execution"}),
             json!({"act": "board_add", "id": id(20), "title": "plan", "state": "planning"}),
+            json!({"act": "board_add", "id": id(50), "title": "old", "state": "execution"}),
             json!({"act": "story_add", "id": id(1), "board": id(10), "title": "s1", "tasks": [{"id": id(2), "title": "t2"}]}),
             json!({"act": "story_add", "id": id(4), "board": id(10), "title": "s4", "waits_for": [id(1)]}),
             json!({"act": "story_add", "id": id(5), "board": id(20), "title": "s5"}),
             json!({"act": "wait_add", "id": id(6), "board": id(10), "title": "w", "at": "2026-12-01T09:30"}),
             json!({"act": "story_add", "id": id(7), "board": id(10), "title": "s7"}),
+            json!({"act": "story_add", "id": id(8), "board": id(50), "title": "s8", "tasks": [{"id": id(11), "title": "t11"}]}),
+            json!({"act": "story_add", "id": id(9), "board": id(10), "title": "s9", "tasks": [{"id": id(12), "title": "t12"}]}),
         ],
-        vec![json!({"act": "story_close", "id": id(7), "verdict": "done"})],
+        vec![
+            json!({"act": "story_close", "id": id(7), "verdict": "done"}),
+            json!({"act": "story_close", "id": id(8), "verdict": "discarded"}),
+            json!({"act": "story_close", "id": id(9), "verdict": "discarded"}),
+        ],
+        vec![json!({"act": "board_set", "id": id(50), "fields": {"state": "finished"}})],
     ])
 }
 
-/// Every candidate act on every element, as the draft's next act.
+/// Every act kind on every element id, and on an unknown one, each with
+/// the offer name it would answer to for an element of that kind.
 fn candidates(st: &BoardsState) -> Vec<(Id, String, Value)> {
+    let mut ids: Vec<Id> = st.boards.keys().chain(st.stories.keys()).chain(st.tasks.keys()).cloned().collect();
+    ids.push(id(999));
     let mut out = Vec::new();
-    for (b, board) in &st.boards {
-        // a step to the state it has is a no-op, not an offer
-        for s in ["planning", "execution", "finished"].into_iter().filter(|s| *s != board.state.as_str()) {
-            out.push((b.clone(), s.to_string(), json!({"act": "board_set", "id": b, "fields": {"state": s}})));
+    for e in &ids {
+        for s in ["planning", "execution", "finished"] {
+            out.push((e.clone(), s.to_string(), json!({"act": "board_set", "id": e, "fields": {"state": s}})));
         }
-        out.push((b.clone(), "set".into(), json!({"act": "board_set", "id": b, "fields": {"title": "x"}})));
-        out.push((b.clone(), "remove".into(), json!({"act": "board_remove", "id": b})));
-        out.push((b.clone(), "story_add".into(), json!({"act": "story_add", "id": id(998), "board": b, "title": "x"})));
-    }
-    for s in st.stories.keys() {
-        out.push((s.clone(), "set".into(), json!({"act": "story_set", "id": s, "fields": {"title": "x"}})));
-        out.push((s.clone(), "remove".into(), json!({"act": "story_remove", "id": s})));
-        out.push((s.clone(), "done".into(), json!({"act": "story_close", "id": s, "verdict": "done"})));
-        out.push((s.clone(), "discarded".into(), json!({"act": "story_close", "id": s, "verdict": "discarded"})));
-        out.push((s.clone(), "task_add".into(), json!({"act": "task_add", "id": id(999), "story": s, "title": "x"})));
-    }
-    for t in st.tasks.keys() {
-        out.push((t.clone(), "set".into(), json!({"act": "task_set", "id": t, "fields": {"title": "x"}})));
-        out.push((t.clone(), "remove".into(), json!({"act": "task_remove", "id": t})));
+        out.push((e.clone(), "set".into(), json!({"act": "board_set", "id": e, "fields": {"title": "x"}})));
+        out.push((e.clone(), "remove".into(), json!({"act": "board_remove", "id": e})));
+        out.push((e.clone(), "story_add".into(), json!({"act": "story_add", "id": id(998), "board": e, "title": "x"})));
+        out.push((e.clone(), "story_add".into(), json!({"act": "wait_add", "id": id(997), "board": e, "title": "x", "at": "2026-12-01T09:30"})));
+        out.push((e.clone(), "set".into(), json!({"act": "story_set", "id": e, "fields": {"title": "x"}})));
+        for b in st.boards.keys().chain(std::iter::once(&id(999))) {
+            out.push((e.clone(), format!("move {b}"), json!({"act": "story_move", "id": e, "board": b})));
+        }
+        out.push((e.clone(), "done".into(), json!({"act": "story_close", "id": e, "verdict": "done"})));
+        out.push((e.clone(), "discarded".into(), json!({"act": "story_close", "id": e, "verdict": "discarded"})));
+        out.push((e.clone(), "remove".into(), json!({"act": "story_remove", "id": e})));
+        out.push((e.clone(), "task_add".into(), json!({"act": "task_add", "id": id(996), "story": e, "title": "x"})));
+        out.push((e.clone(), "set".into(), json!({"act": "task_set", "id": e, "fields": {"title": "x"}})));
+        out.push((e.clone(), "remove".into(), json!({"act": "task_remove", "id": e})));
     }
     out
 }
 
-/// What an element offers never hides an act the fold would apply.
+/// Whether `cand`, appended to `draft`, passes its own act-local checks.
+fn act_local_ok(st: &BoardsState, draft: &[Value], cand: &Value) -> bool {
+    let mut w = Work::new(st);
+    if !draft.is_empty() {
+        for a in parse_package(&pkg(draft.to_vec()), Door::Canonical).expect("canonical").acts {
+            assert!(w.apply(a).is_ok(), "the draft's acts apply");
+        }
+    }
+    let act = parse_package(&pkg(vec![cand.clone()]), Door::Canonical).expect("canonical").acts.remove(0);
+    w.check(&act).is_ok()
+}
+
+/// The kind of element `el` is after the draft: the act an offer name means.
+fn kind_of(st: &BoardsState, el: &str) -> &'static str {
+    if st.boards.contains_key(el) {
+        "board"
+    } else if st.stories.contains_key(el) {
+        "story"
+    } else {
+        "task"
+    }
+}
+
+/// Offers and the fold's own act checks agree both ways, and nothing the
+/// fold would apply is hidden.
 fn assert_offers_cover_the_fold(st: &BoardsState, draft: &[Value]) {
     let p = (!draft.is_empty()).then(|| pkg(draft.to_vec()));
     let dry = board_dry_run(st, p.as_ref()).expect("canonical");
-    assert!(dry.void.is_none(), "the fixture draft applies");
     for (el, name, act) in candidates(&dry.state) {
+        let offered = match name.strip_prefix("move ") {
+            Some(b) => dry.offers.moves.get(&el).is_some_and(|m| m.iter().any(|x| x == b)),
+            None => dry.offers.acts.get(&el).is_some_and(|a| a.contains(&name)),
+        };
+        let a = act["act"].as_str().expect("act");
+        let own_kind = a.starts_with(kind_of(&dry.state, &el)) || a == "wait_add" && kind_of(&dry.state, &el) == "board";
+        let pointless = (a == "board_set" && dry.state.boards.get(&el).is_some_and(|b| b.state.as_str() == name))
+            || name.strip_prefix("move ").is_some_and(|b| dry.state.stories.get(&el).is_some_and(|s| s.board == b));
+        let local = act_local_ok(st, draft, &act);
+        if own_kind && !pointless {
+            assert_eq!(offered, local, "{} {a} {name}: offered {offered}, act-local {local}", short_id(&el));
+        }
         let mut acts = draft.to_vec();
-        acts.push(act);
-        if board_precheck(st, &pkg(acts), &seats()).is_ok() {
-            let offered = dry.offers.acts.get(&el).is_some_and(|a| a.contains(&name));
-            assert!(offered, "{} {name} applies but is not offered", short_id(&el));
+        acts.push(act.clone());
+        if board_precheck(st, &pkg(acts), &seats()).is_ok() && !pointless {
+            assert!(offered, "{} {a} {name} applies but is not offered", short_id(&el));
         }
     }
 }
@@ -1252,9 +1297,29 @@ fn a_story_added_in_the_draft_on_a_running_board_is_offered_a_move() {
 #[test]
 fn offers_cover_every_act_the_fold_would_apply() {
     let st = offer_fixture();
-    assert_offers_cover_the_fold(&st, &[]);
-    assert_offers_cover_the_fold(&st, &[json!({"act": "story_close", "id": id(1), "verdict": "done"})]);
-    assert_offers_cover_the_fold(&st, &[json!({"act": "story_remove", "id": id(5)})]);
+    for draft in [
+        vec![],
+        vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})],
+        // an id removed in the draft is not free again
+        vec![json!({"act": "story_remove", "id": id(5)})],
+        vec![json!({"act": "task_remove", "id": id(2)})],
+        // a finished board and a discarded story, removed
+        vec![json!({"act": "board_remove", "id": id(50)})],
+        vec![json!({"act": "story_remove", "id": id(9)})],
+        vec![json!({"act": "board_set", "id": id(10), "fields": {"state": "planning"}})],
+        vec![json!({"act": "story_add", "id": id(40), "board": id(20), "title": "n", "tasks": [{"id": id(41), "title": "t"}]})],
+    ] {
+        assert_offers_cover_the_fold(&st, &draft);
+    }
+    // a task of a closed story and a finished board take no act: the draft
+    // voids at that act and nothing is offered behind it
+    for act in [
+        json!({"act": "task_set", "id": id(12), "fields": {"title": "x"}}),
+        json!({"act": "board_set", "id": id(50), "fields": {"title": "x"}}),
+    ] {
+        let dry = board_dry_run(&st, Some(&pkg(vec![act]))).expect("canonical");
+        assert!(dry.void.is_some() && dry.offers.acts.is_empty());
+    }
 }
 
 #[test]
@@ -1268,4 +1333,178 @@ fn a_story_whose_tasks_share_an_id_faults_before_any_write() {
     let dry = board_dry_run(&st, Some(&p)).expect("canonical");
     assert_eq!(dry.void.map(|f| f.reason), board_precheck(&st, &p, &seats()).err().map(|f| f.reason));
     assert!(dry.state.stories.contains_key(&id(31)) && !dry.state.stories.contains_key(&id(32)), "the faulting act wrote nothing");
+}
+
+// ---- differential: the fold against the pre-refactor act application (S7 review 2, 4a) ----
+
+/// A fixed-seed LCG: deterministic, no RNG dependency in core.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next()).unwrap_or(0) % n
+    }
+
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[self.below(xs.len())]
+    }
+}
+
+/// An id from a small pool: the general board, ids the fixtures use, free ones.
+fn pool_id(r: &mut Lcg) -> String {
+    let n = *r.pick(&[0u32, 1, 2, 4, 5, 6, 7, 8, 10, 11, 20, 30, 31, 32]);
+    if n == 0 { GENERAL_BOARD_ID.to_string() } else { id(n) }
+}
+
+fn gen_act(r: &mut Lcg) -> Value {
+    let state = |r: &mut Lcg| *r.pick(&["planning", "execution", "finished"]);
+    let waits = |r: &mut Lcg| (0..r.below(3)).map(|_| pool_id(r)).collect::<Vec<_>>();
+    match r.below(12) {
+        0 => {
+            let st = *r.pick(&["planning", "execution"]);
+            json!({"act": "board_add", "id": pool_id(r), "title": "b", "state": st, "waits_for": waits(r)})
+        }
+        1 => {
+            let mut f = Map::new();
+            if r.below(2) == 0 { f.insert("state".into(), state(r).into()); }
+            if r.below(3) == 0 { f.insert("title".into(), "t".into()); }
+            if r.below(3) == 0 { f.insert("waits_for".into(), json!(waits(r))); }
+            if f.is_empty() { f.insert("state".into(), state(r).into()); }
+            json!({"act": "board_set", "id": pool_id(r), "fields": f})
+        }
+        2 => {
+            let tasks: Vec<Value> = (0..r.below(3)).map(|_| json!({"id": pool_id(r), "title": "t"})).collect();
+            json!({"act": "story_add", "id": pool_id(r), "board": pool_id(r), "title": "s", "waits_for": waits(r), "tasks": tasks})
+        }
+        3 => json!({"act": "wait_add", "id": pool_id(r), "board": pool_id(r), "title": "w", "at": "2026-12-01T09:30"}),
+        4 => {
+            let mut f = Map::new();
+            match r.below(4) {
+                0 => { f.insert("title".into(), "x".into()); }
+                1 => { f.insert("acceptance".into(), "a".into()); }
+                2 => { f.insert("at".into(), "2026-12-02T10:00".into()); }
+                _ => { f.insert("waits_for".into(), json!(waits(r))); }
+            }
+            json!({"act": "story_set", "id": pool_id(r), "fields": f})
+        }
+        5 => json!({"act": "story_move", "id": pool_id(r), "board": pool_id(r)}),
+        6 => json!({"act": "story_close", "id": pool_id(r), "verdict": *r.pick(&["done", "discarded"])}),
+        7 => json!({"act": "task_add", "id": pool_id(r), "story": pool_id(r), "title": "t", "human": r.below(2) == 0}),
+        8 => json!({"act": "task_set", "id": pool_id(r), "fields": {"human": r.below(2) == 0}}),
+        9 => json!({"act": "task_remove", "id": pool_id(r)}),
+        10 => json!({"act": "story_remove", "id": pool_id(r)}),
+        _ => json!({"act": "board_remove", "id": pool_id(r)}),
+    }
+}
+
+/// Fold `p` with the fold and with the oracle from equal states; both
+/// must agree on the step, the void reason and the state, rev included.
+fn assert_same(st: &mut BoardsState, p: &Value) -> FoldStep {
+    let mut old = st.clone();
+    let new_step = board_fold_one(st, p, &seats());
+    let old_step = oracle::fold_one(&mut old, p);
+    assert_eq!(new_step, old_step, "{p}");
+    assert_eq!(*st, old, "{p}");
+    new_step
+}
+
+#[test]
+fn the_fold_agrees_with_the_pre_refactor_application_on_generated_packages() {
+    let mut r = Lcg(0x5eed_0007);
+    let (mut applied, mut reasons) = (0, BTreeSet::new());
+    for round in 0..1500 {
+        let mut st = if round % 2 == 0 { offer_fixture() } else { BoardsState::default() };
+        for _ in 0..8 {
+            let n = if r.below(3) == 0 { 2 + r.below(3) } else { 1 };
+            let p = pkg((0..n).map(|_| gen_act(&mut r)).collect());
+            match assert_same(&mut st, &p) {
+                FoldStep::Applied => applied += 1,
+                FoldStep::Void(v) => {
+                    reasons.insert(v.0.split_once(' ').map_or(v.0.clone(), |(_, rest)| rest.to_string()));
+                }
+                FoldStep::Skipped => {}
+            }
+        }
+    }
+    assert!(applied > 500, "{applied} of 12000 applied");
+    assert!(reasons.len() > 15, "{reasons:?}");
+}
+
+#[test]
+fn the_fold_agrees_with_the_pre_refactor_application_on_the_order_rules() {
+    let g = GENERAL_BOARD_ID;
+    let story = |n: u32, b: &str| json!({"act": "story_add", "id": id(n), "board": b, "title": "s"});
+    let cases: Vec<Vec<Value>> = vec![
+        // two acts that each fault; the first reason wins
+        vec![json!({"act": "story_close", "id": id(77), "verdict": "done"}), json!({"act": "board_remove", "id": id(78)})],
+        // one act with two applicable faults: closed story and wait-only verdict
+        vec![json!({"act": "story_close", "id": id(7), "verdict": "discarded"})],
+        vec![json!({"act": "story_move", "id": id(7), "board": id(77)})],
+        vec![json!({"act": "story_set", "id": id(7), "fields": {"at": "2026-12-02T10:00"}})],
+        vec![json!({"act": "task_add", "id": id(2), "story": id(6), "title": "t"})],
+        vec![json!({"act": "story_add", "id": id(1), "board": id(77), "title": "s"})],
+        vec![json!({"act": "board_set", "id": id(77), "fields": {"state": "finished"}})],
+        vec![json!({"act": "board_set", "id": id(10), "fields": {"state": "finished"}})],
+        vec![json!({"act": "story_add", "id": id(40), "board": id(10), "title": "s", "tasks": [{"id": id(41), "title": "a"}, {"id": id(41), "title": "b"}]})],
+        vec![json!({"act": "story_add", "id": id(40), "board": id(10), "title": "s", "tasks": [{"id": id(40), "title": "a"}]})],
+        vec![json!({"act": "task_set", "id": id(2), "fields": {"title": "x"}}), json!({"act": "story_close", "id": id(1), "verdict": "done"}), json!({"act": "task_remove", "id": id(2)})],
+        // a story created in the package, then moved
+        vec![story(40, &id(10)), json!({"act": "story_move", "id": id(40), "board": id(20)})],
+        // an id removed, then reused
+        vec![json!({"act": "story_remove", "id": id(5)}), story(5, &id(10))],
+        vec![json!({"act": "task_remove", "id": id(2)}), json!({"act": "task_add", "id": id(2), "story": id(1), "title": "t"})],
+        // a same-state board_set is a no-op
+        vec![json!({"act": "board_set", "id": id(10), "fields": {"state": "execution"}})],
+        vec![json!({"act": "board_set", "id": g, "fields": {"state": "planning"}})],
+        // a terminal story's link across boards is dropped, an open one's voids
+        vec![json!({"act": "story_set", "id": id(4), "fields": {"waits_for": [id(5)]}})],
+        vec![json!({"act": "story_close", "id": id(4), "verdict": "discarded"}), json!({"act": "story_move", "id": id(5), "board": id(10)}), json!({"act": "board_remove", "id": id(20)})],
+        vec![json!({"act": "story_move", "id": id(4), "board": id(20)})],
+        vec![json!({"act": "board_remove", "id": id(10)}), json!({"act": "board_remove", "id": id(20)}), json!({"act": "board_remove", "id": g})],
+    ];
+    for acts in cases {
+        let mut st = offer_fixture();
+        assert_same(&mut st, &pkg(acts));
+    }
+}
+
+/// Review 2 (1b): a package-wide fault shows the state after all acts as
+/// the acts left it - not half cleaned by the checks after.
+#[test]
+fn a_package_wide_fault_shows_the_acts_untouched_by_the_after_checks() {
+    let st = st_of(vec![
+        vec![
+            json!({"act": "board_add", "id": id(10), "title": "run", "state": "execution"}),
+            json!({"act": "story_add", "id": id(1), "board": id(10), "title": "x"}),
+            json!({"act": "story_add", "id": id(2), "board": id(10), "title": "y", "waits_for": [id(1)]}),
+            json!({"act": "story_add", "id": id(3), "board": id(10), "title": "d", "waits_for": [id(1)]}),
+        ],
+        vec![json!({"act": "story_close", "id": id(3), "verdict": "done"})],
+    ]);
+    let dry = board_dry_run(&st, Some(&pkg(vec![json!({"act": "story_remove", "id": id(1)})]))).expect("canonical");
+    assert_eq!(dry.void.map(|f| f.reason.0), Some(format!("{} waits for removed {}", short_id(&id(2)), short_id(&id(1)))));
+    assert_eq!(dry.state.stories[&id(2)].waits_for(), [id(1)]);
+    assert_eq!(dry.state.stories[&id(3)].waits_for(), [id(1)], "the done story's link as the acts left it");
+    let only = BoardsState::default();
+    let dry = board_dry_run(&only, Some(&pkg(vec![json!({"act": "board_remove", "id": GENERAL_BOARD_ID})]))).expect("canonical");
+    assert_eq!(dry.void.map(|f| f.reason.0), Some("no open board".to_string()));
+    assert!(dry.state.boards.is_empty(), "the state after the acts");
+    assert_eq!(dry.state.rev, only.rev, "a void package moves no rev in the dry run");
+}
+
+/// Review 2 (2): after an act that faults, any act appended still faults
+/// behind it: nothing is offered until the draft is undone.
+#[test]
+fn an_act_fault_offers_nothing() {
+    let st = offer_fixture();
+    let dry = board_dry_run(&st, Some(&pkg(vec![json!({"act": "story_close", "id": id(77), "verdict": "done"})]))).expect("canonical");
+    assert!(dry.void.is_some());
+    assert!(dry.offers.acts.is_empty() && dry.offers.moves.is_empty(), "{:?}", dry.offers);
+    let wide = board_dry_run(&st, Some(&pkg(vec![json!({"act": "story_remove", "id": id(1)})]))).expect("canonical");
+    assert!(wide.void.is_some() && !wide.offers.acts.is_empty(), "a package-wide fault can still be repaired by a later act");
 }

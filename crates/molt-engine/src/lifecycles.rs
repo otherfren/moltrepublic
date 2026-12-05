@@ -1297,7 +1297,7 @@ impl State {
             return Ok(Reply::Ack);
         }
         if !workspace.is_empty() && workspace != self.session.active_workspace {
-            tracing::debug!(board_draft = "other_workspace", workspace);
+            tracing::warn!(board_draft = "other_workspace", workspace, active = %self.session.active_workspace);
             return Ok(Reply::Ack);
         }
         if let Some(active) = self.active.as_ref() {

@@ -5714,6 +5714,15 @@ pub(crate) mod tests {
         assert!(build("board_preview", &json!({ "summary": "s", "acts": acts })).is_err());
     }
 
+    /// The dry run takes an empty draft; a proposal does not.
+    #[test]
+    fn board_preview_takes_empty_acts_and_board_propose_does_not() {
+        let acts = |tool: &str| (tool_named(tool).schema)()["properties"]["acts"].clone();
+        assert_eq!(acts("board_propose")["minItems"], json!(1));
+        assert!(acts("board_preview").get("minItems").is_none(), "{}", acts("board_preview"));
+        assert!(matches!(build("board_preview", &json!({ "summary": "s", "base_rev": 0, "acts": [] })), Ok(Command::BoardPreview { .. })));
+    }
+
     /// The `wiki_edit` lesson: the vocabulary is discoverable from the tool.
     #[test]
     fn board_propose_carries_one_schema_per_act() {
