@@ -93,6 +93,7 @@ impl State {
         self.ensure_demo_net();
         let channel = channel.normalized().map_err(MoltError::BadPayload)?;
         self.refuse_closed_thread(&channel)?;
+        self.refuse_reserved_topic(&channel)?;
         let from = self.member();
         let id = self.post_message(from, body, quote, channel)?;
         Ok(Reply::Sent { id })
@@ -347,6 +348,7 @@ impl State {
         self.ensure_demo_net();
         let channel = channel.normalized().map_err(MoltError::BadPayload)?;
         self.refuse_closed_thread(&channel)?;
+        self.refuse_reserved_topic(&channel)?;
         if path.trim().is_empty() {
             return Err(MoltError::BadPayload(
                 "the file path must not be empty".into(),

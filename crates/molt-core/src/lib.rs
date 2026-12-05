@@ -6105,6 +6105,12 @@ pub enum Command {
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
     BoardDraftLoad,
+    /// Open a story's chat (`docs/06_robo_scrum.md` D2): its reserved
+    /// topic channel (`Reply::StoryChat`). The first `Chat` to it creates it.
+    BoardStoryChat {
+        /// The story's id.
+        story: String,
+    },
 
     // --- the vault (docs_archive/vault/vault_threshold_disclosure.md) ---
     /// Deposit a text under `name`; an existing own name is replaced. A
@@ -7842,6 +7848,12 @@ pub enum Reply {
         /// The serialized draft, exactly as saved.
         draft: String,
     },
+    /// A story's chat channel ([`Command::BoardStoryChat`]); `count` 0
+    /// while no thread of it is visible.
+    StoryChat {
+        /// The channel, as the chat read enumerates it.
+        channel: ChannelInfo,
+    },
     /// One page of the wiki's document list ([`Command::WikiList`]).
     WikiList {
         /// The page, path-sorted.
@@ -8346,6 +8358,12 @@ pub struct ChannelInfo {
     /// patch, or no known stamp).
     #[serde(default)]
     pub expires_at: u64,
+    /// The story whose chat this topic is (`docs/06_robo_scrum.md` D2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<String>,
+    /// A story topic's display title: the story's, else its short id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 /// **What the GUI window is showing right now** (`docs_archive/ui/gui_over_mcp.md`).

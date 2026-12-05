@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
     board_canonicalize, board_fold_one, board_precheck, derive, validate_board_wire, BoardsState,
-    Derived, FoldStep, StoryStatus,
+    Derived, FoldStep, Id, StoryStatus,
 };
 use molt_core::board_review::{advisories, render_acts};
 use molt_core::board_view::{board_view, BoardView};
@@ -39,6 +39,9 @@ pub(crate) struct BoardCache {
     void: BTreeMap<u64, String>,
     /// `derive(boards)` for the revision it was taken at.
     derived: Option<(u64, Derived)>,
+    /// Stories a package removed: their id never names a story chat again
+    /// (`docs/06_robo_scrum.md` §6).
+    pub(crate) gone: BTreeSet<Id>,
 }
 
 impl BoardCache {
@@ -50,13 +53,23 @@ impl BoardCache {
             epoch,
             void: BTreeMap::new(),
             derived: None,
+            gone: BTreeSet::new(),
         }
     }
 
     /// THE fold step, for the full fold and the extension alike.
     fn step(&mut self, id: Option<u64>, payload: &Value) {
+        let removes = payload["acts"]
+            .as_array()
+            .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("story_remove" | "board_remove"))));
+        let before: Vec<Id> = if removes { self.boards.stories.keys().cloned().collect() } else { Vec::new() };
         if let (FoldStep::Void(reason), Some(id)) = (board_fold_one(&mut self.boards, payload, no_seats()), id) {
             self.void.insert(id, reason.0);
+        }
+        for story in before {
+            if !self.boards.stories.contains_key(&story) {
+                self.gone.insert(story);
+            }
         }
     }
 
@@ -185,10 +198,12 @@ impl State {
         self.board_state().void.get(&id).cloned()
     }
 
-    /// The typed read.
+    /// The typed read, each story with its chat (D2).
     pub(crate) fn board_read(&self) -> BoardView {
         let cache = self.board_state();
-        board_view(&cache.boards, &cache.derived())
+        let mut view = board_view(&cache.boards, &cache.derived());
+        self.annotate_story_chats(&mut view, &cache.gone);
+        view
     }
 
     /// The read as the snapshot carries it.

@@ -4489,7 +4489,7 @@ impl State {
     /// retention window are filtered ([`State::chat_visible`]) so the
     /// sidebar counts agree with what the read exposes. Every open vote
     /// without a message yet follows, by id, with count 0.
-    fn chat_channels(&self) -> Vec<ChannelInfo> {
+    pub(crate) fn chat_channels(&self) -> Vec<ChannelInfo> {
         let mut infos = vec![ChannelInfo {
             channel: ChannelRef::Group,
             ..ChannelInfo::default()
@@ -4544,6 +4544,7 @@ impl State {
                 ChannelRef::Group => {}
             }
         }
+        self.annotate_story_channels(&mut infos);
         infos
     }
 

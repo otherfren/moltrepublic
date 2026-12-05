@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::board_fold::{
-    derive, BoardsState, Derived, Id, Phase, Story, StoryKind, StoryStatus, Verdict,
+    derive, is_hex32, BoardsState, Derived, Id, Phase, Story, StoryKind, StoryStatus, Verdict,
 };
 use crate::datetime::fmt_datetime;
 
@@ -72,6 +72,34 @@ pub struct StoryEntry {
     pub waits: WaitsView,
     /// Its tasks, by title, then id; none on a wait story.
     pub tasks: Vec<TaskEntry>,
+    /// The channel key of its story chat while a thread of it is visible (D2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+}
+
+/// The reserved topic prefix of a story chat (`docs/06_robo_scrum.md` D2).
+pub const STORY_TOPIC_PREFIX: &str = "story:";
+
+/// The topic name of story `id`'s chat.
+#[must_use]
+pub fn story_topic(id: &str) -> String {
+    format!("{STORY_TOPIC_PREFIX}{id}")
+}
+
+/// The story a topic name reserves: the exact prefix and 32 lowercase hex.
+#[must_use]
+pub fn story_of_topic(name: &str) -> Option<Id> {
+    name.strip_prefix(STORY_TOPIC_PREFIX)
+        .filter(|id| is_hex32(id))
+        .map(str::to_string)
+}
+
+/// Whether a free topic name falls under the reserved prefix (any case).
+#[must_use]
+pub fn is_reserved_topic(name: &str) -> bool {
+    name.trim()
+        .get(..STORY_TOPIC_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(STORY_TOPIC_PREFIX))
 }
 
 /// A story's kind and the fields only that kind has.
@@ -255,6 +283,7 @@ fn story_entry(st: &BoardsState, d: &Derived, id: &str, s: &Story) -> StoryEntry
         status,
         waits,
         tasks,
+        chat: None,
     }
 }
 

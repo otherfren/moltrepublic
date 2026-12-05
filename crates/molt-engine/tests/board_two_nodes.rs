@@ -241,3 +241,66 @@ async fn two_seats_share_the_board_and_its_voids_across_a_cut() {
     let p = x.boards.iter().find(|bd| bd.id == g).expect("general board").progress;
     assert_eq!((p.stories_done, p.stories, p.tasks_done, p.tasks), (1, 1, 1, 1));
 }
+
+async fn story_channel(w: &WalletHandle, name: &str) -> Option<molt_core::ChannelInfo> {
+    match w
+        .execute(Command::ReadState { surface: Surface::Chat, channel: None, view: None })
+        .await
+        .expect("read chat")
+    {
+        Reply::State(s) => s
+            .channels
+            .into_iter()
+            .find(|c| c.channel == molt_core::ChannelRef::Topic { name: name.to_string() }),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// `w`'s listing of topic `name` once `pred` holds.
+async fn story_channel_when(
+    w: &WalletHandle,
+    name: &str,
+    pred: impl Fn(&molt_core::ChannelInfo) -> bool,
+) -> molt_core::ChannelInfo {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(c) = story_channel(w, name).await.filter(|c| pred(c)) {
+            return c;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{name}: {:?}", story_channel(w, name).await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Robo-Scrum S6: a story chat opened and written on one seat is the same
+/// story topic on the other, titled by the board there too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_story_chat_reaches_the_other_seat_titled_by_its_board() {
+    let relay = MockRelay::run().await.expect("relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
+    let g = GENERAL_BOARD_ID;
+    let (p1, minted) = propose(&a, pkg("plan", 0, json!([{"act": "story_add", "board": g, "title": "one"}]))).await;
+    let story = minted[0].clone();
+    approve(&b, p1).await;
+    boards_at(&a, &b, 1).await;
+
+    let name = molt_core::board_view::story_topic(&story);
+    let opened = match a.execute(Command::BoardStoryChat { story: story.clone() }).await.expect("open") {
+        Reply::StoryChat { channel } => channel,
+        other => panic!("unexpected: {other:?}"),
+    };
+    assert_eq!(opened.channel, molt_core::ChannelRef::Topic { name: name.clone() });
+    a.execute(Command::Chat { body: "hi".into(), quote: None, channel: opened.channel.clone() })
+        .await
+        .expect("sent");
+    let seen = story_channel_when(&b, &name, |c| c.count == 1).await;
+    assert_eq!((seen.story.as_deref(), seen.title.as_str()), (Some(story.as_str()), "one"));
+    assert_eq!(board(&b).await.stories[0].chat, Some(format!("topic:{name}")));
+
+    let (p2, _) = propose(&a, pkg("rename", 1, json!([{"act": "story_set", "id": story, "fields": {"title": "two"}}]))).await;
+    approve(&b, p2).await;
+    story_channel_when(&b, &name, |c| c.title == "two").await;
+    story_channel_when(&a, &name, |c| c.title == "two").await;
+}
