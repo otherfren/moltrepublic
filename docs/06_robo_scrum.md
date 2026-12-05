@@ -221,27 +221,31 @@ to help close a wait story early; the chain never checks.
 
 - `Command::MarkTask { task, mark }`, mark `none | working | done |
   problem`; a tool on both surfaces (`board_mark`).
-- Event `TaskMarked { task, mark, n, rev, inc }`. `by` is the
-  MLS-authenticated sender, as for reactions. `inc` is the sender's
-  incarnation (the height of its seat's latest `Restored` block, 0
-  without one) and `n` a counter per incarnation; the higher
-  `(inc, n)` wins per `(task, seat)`. The envelope order is not
-  enough: the receiver re-records under its own seq, and in-order
-  delivery gives up after 900 s. `rev` is the sender's board revision
-  when it marked.
+- Event `TaskMarked { task, mark, n }`. `by` is the MLS-authenticated
+  sender, as for reactions. `n` is the sender's clock in milliseconds,
+  made monotone per device (`max(now, last + 1)`); the higher `n` wins
+  per `(task, seat)`. The envelope order is not enough: the receiver
+  re-records under its own seq, and in-order delivery gives up after
+  900 s. A receiver stores a stamp at most 10 minutes ahead of its own
+  clock, so a wrong clock costs minutes, never a seat's marks.
 - State: `board_marks` in `EngineStateDump`, `#[serde(default)]`.
-- A mark is dropped at the fold step that closes its story or removes
-  its task, story or board, and at the `Restored` block of its seat
-  when its `inc` is older. A mark whose task is unknown is dropped
-  only when this node's `rev` has reached the mark's `rev` (the task
-  was removed); before that it waits for its block. No drop happens
-  at a moment that differs per node. It is not in the checkpoint and
-  not in the recovery bootstrap: a recovered seat does not learn the
-  marks the others hold (C§2.2).
-- Once a node has sent or received a mark, it does not welcome a
-  restore onto a device without the capability, like the lock and
-  block-v2. A build below the capability cannot open a log that
-  holds a mark.
+- Marks are indicators and may differ between nodes for a while
+  (C§2.2); a repeated mark is sent again, which repairs a node that
+  lost one. Two stricter designs were built and dropped on
+  2026-12-05: incarnations with per-seat floors and a board revision
+  in the event, then drops at the fold step. Both bought determinism
+  nobody asked for and ways to diverge for good.
+- The fold never drops a mark; the view hides the marks of a closed
+  story and of an unknown task. Compaction drops them: a closed
+  story's once its block is final, an unknown task's 14 days after
+  the mark arrived. A seat holds at most 4096 marks. Marks are not in
+  the checkpoint and not in the recovery bootstrap: a recovered seat
+  does not learn the marks the others hold, and its old device's
+  marks stay until it marks anew.
+- Once a node has sent or received a mark, or every third seat has
+  announced the capability, it does not welcome a restore onto a
+  device without it, like the lock and block-v2. A build below the
+  capability cannot open a log that holds a mark.
 - Emitted only when every roster seat announced the capability (D1);
   until then the command answers with one short fault.
 - Progress (C§7) is computed on read from the fold state and the marks.
@@ -428,11 +432,18 @@ and, for the marks, S5.
 - **An id can be reused by a later package.** Nothing remembers removed
   ids; the engine mints random ones, so reuse takes a hand-built
   package and m signatures. S5 and S6 key marks and the story chat by
-  id and must drop them at removal, not at a later lookup.
+  id. The story chat never serves a removed id again (S6); a mark on a
+  removed task lingers unseen until compaction, so a reused id can
+  inherit it for up to 14 days.
 - **Below block-v2 a signature can outlive a tip swap.** A seat that
   signed a close at height h keeps that signature if the chain settles
   on another tip at h-1 that moved `at` later; from block-v2 on the
   re-sign is gated.
+- **A coordinator that has seen no mark and heard no seat welcomes an
+  older device.** Freshly recovered, it cannot know marks are in use;
+  the restored device then holds each owed mark for up to 900 s and
+  never acks it. Counting an unheard seat as marking was tried and
+  refused every restore before the capability is in use.
 - **Vote load is untested** (C, risks). Recurring work costs two votes
   per round. Nothing in this plan measures it; the first real republic
   will.
