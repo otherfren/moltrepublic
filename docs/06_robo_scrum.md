@@ -83,7 +83,7 @@ Findings that shape the plan (4 and 5 from the inventory of
 | D2 | What is the story chat on the wire? | A `Topic` channel with the reserved name `story:<id>`. No wire change; an old build shows an ordinary topic. A fourth `ChannelRef` variant would hit finding 1 and touch ~40 match sites. Cost: the topic thread rules (expiry, close line) apply to it. |
 | D3 | Is a package void when the board moved since it was drafted? | No. The Kanban voids on a stale `base_rev`; with versions handed on over days that would void almost every package. A package is void only if it no longer applies to the state it meets. `base_rev` stays as a display hint. |
 | D4 | What may a package remove? | A task of an open story, a story that is not done, and any board in any state with all its stories (C§2). A done story leaves only with its board. The blocker rule holds for what is still waited for. |
-| D5 | Tool names | `board_view`, `board_propose`, `board_mark`; `read_actions`, `wake_skill`, `test_wake` keep their names. The `quests_*` names go with the Kanban. |
+| D5 | Tool names | `board_view`, `board_propose`, `board_mark`; `board_draft_save`, `board_draft_load`; `read_actions`, `wake_skill`, `test_wake` keep their names. The `quests_*` names go with the Kanban. |
 | D7 | Is the general board special? | No. It is the first board and otherwise ordinary: it can be finished and removed. Instead, a package is void if no board is left in planning or execution after it. The chain does not require a board in planning: an empty planning group is a GUI matter (§4.7). |
 | D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
 | D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
@@ -234,8 +234,10 @@ to help close a wait story early; the chain never checks.
 - `ProposalView` keeps `rendered`, `advisories` and `void` for a
   `board_ops` proposal: the act lines, and "would be void: …" computed
   against the current board.
-- Co-equality: `MarkTask` is a tool; the draft commands keep their
-  variants and carry the new draft shape.
+- Co-equality: `MarkTask` is a tool; the draft commands are renamed
+  `BoardDraftSave` / `BoardDraftLoad` and carry the new draft shape.
+  The stored draft is `board_draft.json`; an old `kanban_draft.json`
+  is never read again.
 
 ### 4.7 GUI
 
@@ -283,6 +285,8 @@ Kept, each with a one-line comment at its site saying why:
   `Surface::ALL` and the frozen checkpoint set: renaming it changes
   signed bytes and strands every live republic;
 - the op name `kanban_ops`, where the fold recognises and skips it;
+- identifiers that name the feature key itself (`feat_quests`,
+  `feat-quests` and the like): the key is `quests` on the wire;
 - executed and superseded documents in the archive, which keep their
   text and get the new path only.
 
@@ -323,6 +327,13 @@ round-trip over loopback (propose, approve, fold on both); the fold
 survives a checkpoint cut; a republic with applied `kanban_ops` blocks
 opens, verifies and shows an empty board; the co-equality test.
 
+S2 is built on the short-lived branch `robo-scrum-s2` in two halves,
+backend first (core read contract `board_view.rs`, storage, engine,
+MCP), then the GUI; master gets it as one green merge. Between S2 and
+S4 no board change wakes a seat. The `quest:` wiki link scheme and its
+backlinks go with the Kanban (not in the concept). `show` takes
+`everything | human` until S5 adds `mine` and `problem`.
+
 **S3 - Clock gate.** Tests first, with `clock_override`: propose
 refused before `at`, accepted at `at`; approve refused before, signed
 after; the proposer's co-signature and the rebase re-sign refuse
@@ -330,7 +341,10 @@ alike; a pending early proposal is signed once the clock passes; a
 chain holding an early close verifies. This step gets its own review
 pass.
 
-**S4 - Wakes.** Tests: each of the three voted events fires `board`
+**S4 - Wakes.** Left by S2 for this step: `timed_wakes` is empty and
+`save_fired` unused; the fired set still holds old `task_start` keys
+and nothing prunes them; `task_wake_lead_min` is stored and read by
+nothing - it goes, with its settings field. Tests: each of the three voted events fires `board`
 once; a refold fires nothing; `wait_due` fires at `at` and once only
 across a restart; the old `wake_on` names still work.
 
