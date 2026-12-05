@@ -243,3 +243,125 @@ fn the_scroll_resets_per_board_and_clamps_when_rows_shrink() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16));
     assert_eq!(of(&ui, "BoardLine", "In progress (80)").len(), 1, "the band clamps onto the rows left");
 }
+
+/// One seat `a` of an `a`/`b` republic with the board, against a real
+/// engine: `rule_m` of two, `applied` committed before it opens.
+struct Node {
+    w: WalletHandle,
+    ui: AppWindow,
+    last: Arc<Mutex<Option<SessionSettings>>>,
+    chat_ui: Arc<Mutex<ChatUiState>>,
+}
+
+impl Node {
+    fn open(root: &std::path::Path, rt: &tokio::runtime::Runtime, rule_m: u8, applied: &[(Surface, serde_json::Value)], log: &[molt_core::WorkspaceEvent]) -> Node {
+        i_slint_backend_testing::init_no_event_loop();
+        let (mut ws, now) = chain_workspace_applied(root, rule_m, &["a", "b"], false, &["quests"], applied);
+        for (seq, body) in (2u64..).zip(log.iter().cloned()) {
+            ws.append(&molt_core::EventEnvelope { prev_seq: seq - 1, seq, ts: now, by: "b".to_string(), body })
+                .expect("append");
+        }
+        ws.sync().expect("sync");
+        drop(ws);
+        let (w, _) = node_with_chat(root);
+        let ui = AppWindow::new().expect("headless window");
+        apply_strings(&ui, 0);
+        crate::actions::board::with(|st| *st = crate::board::BoardUi::default());
+        crate::actions::board::wire(&ui);
+        let node = Node { w, ui, last: Arc::new(Mutex::new(None)), chat_ui: Arc::new(Mutex::new(ChatUiState::default())) };
+        rt.block_on(async {
+            let id = molt_storage::scan_workspaces(root).first().map(|e| e.info().id).expect("on disk");
+            node.w.execute(Command::OpenWorkspace { id }).await.expect("opens");
+        });
+        node.mirror(rt);
+        node
+    }
+
+    fn mirror(&self, rt: &tokio::runtime::Runtime) {
+        rt.block_on(mirror(&self.w, &self.ui, &self.last, &self.chat_ui));
+    }
+
+    fn head_hash(&self, rt: &tokio::runtime::Runtime) -> String {
+        match rt.block_on(self.w.execute(Command::Status)) {
+            Ok(Reply::Status(s)) => s.chain_sync.head_hash,
+            other => panic!("status: {other:?}"),
+        }
+    }
+
+    fn nav(&self) -> Vec<String> {
+        self.ui.global::<Board>().get_nav().iter().map(|r| r.label.to_string()).collect()
+    }
+}
+
+/// (a) A package proposed and approved through the engine shows in the
+/// nav and in its board's table.
+#[test]
+fn a_voted_package_reaches_the_nav_and_the_table() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let node = Node::open(tmp.path(), &rt, 1, &[], &[]);
+    assert_eq!(node.nav(), ["Planning", "General"]);
+    let before = node.head_hash(&rt);
+    let payload = json!({"op": "board_ops", "summary": "launch", "base_rev": 0, "acts": [
+        {"act": "board_add", "ref": "l", "title": "launch", "state": "execution"},
+        {"act": "story_add", "board": "@l", "title": "ship it", "tasks": [{"title": "tag", "human": true}]}
+    ]});
+    let reply = rt.block_on(node.w.execute(Command::Propose { surface: Surface::Quests, payload })).expect("taken");
+    assert!(matches!(reply, Reply::Proposed { .. }), "{reply:?}");
+    // 1-of-2: the proposer's own signature seals it; the first seal after
+    // an open waits for a head report
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while node.head_hash(&rt) == before {
+        assert!(std::time::Instant::now() < deadline, "the package never sealed");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    node.mirror(&rt);
+    assert_eq!(node.nav(), ["Planning", "General", "Execution", "launch"]);
+    let g = node.ui.global::<Board>();
+    let launch = g.get_nav().iter().find(|r| r.label == "launch").expect("launch").id;
+    g.invoke_select(launch);
+    assert_eq!(g.get_numbers().as_str(), "tasks 0/1 · stories 0/1");
+    let rows: Vec<String> = g.get_rows().iter().map(|r| r.label.to_string()).collect();
+    assert_eq!(rows, ["In progress (1)", "ship it"]);
+}
+
+/// (b) Applied blocks of the old Kanban leave the empty General board.
+#[test]
+fn applied_kanban_blocks_show_the_empty_general_board() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let kanban = json!({"op": "kanban_ops", "summary": "s", "base_rev": 0,
+        "ops": [{"act": "add", "id": id(1), "creator": "a", "title": "t", "assignees": ["a"]}]});
+    let node = Node::open(tmp.path(), &rt, 1, &[(Surface::Quests, kanban.clone()), (Surface::Quests, kanban)], &[]);
+    assert!(!node.head_hash(&rt).is_empty(), "the chain verified");
+    assert_eq!(node.nav(), ["Planning", "General"]);
+    let g = node.ui.global::<Board>();
+    assert!(g.get_present() && g.get_empty());
+    assert_eq!(g.get_rows().row_count(), 0);
+}
+
+/// (c) A pending package's card carries the engine's act lines and its
+/// would-be-void advisory.
+#[test]
+fn a_pending_package_card_carries_its_lines_and_the_void_note() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let g = molt_core::board_fold::GENERAL_BOARD_ID;
+    let added = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "story_add", "id": id(1), "board": g, "title": "kept"}]});
+    let pending = molt_core::WorkspaceEvent::Proposed {
+        id: ProposalId(7),
+        surface: Surface::Quests,
+        payload: json!({"op": "board_ops", "summary": "close", "base_rev": 1,
+            "acts": [{"act": "story_close", "id": id(9), "verdict": "done"}]}),
+    };
+    let node = Node::open(tmp.path(), &rt, 2, &[(Surface::Quests, added)], &[pending]);
+    let tab = surface_tab(&node.ui, "quests").expect("the surface");
+    let card = tab.pending.iter().find(|p| p.id == 7).expect("the pending card");
+    let short = molt_core::board_fold::short_id(&id(9));
+    assert!(card.notes.starts_with(&format!("close story {short}: done\nwould be void: ")), "{}", card.notes);
+    assert!(card.notes_bad);
+}
