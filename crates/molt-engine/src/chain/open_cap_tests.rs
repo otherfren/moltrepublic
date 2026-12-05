@@ -150,15 +150,15 @@ fn a_persist_vote_meets_the_gate_and_the_share_stays() {
 }
 
 #[test]
-fn a_kanban_changeset_meets_the_gate() {
+fn a_board_package_meets_the_gate() {
     let b = Builder::new_with_features(&["petra", "walter"], 2, &["quests"], false);
     let mut walter = genesis_seat("walter", &b, b.blocks.clone());
     fill_to_open_cap(&mut walter);
-    let add = json!({ "act": "add", "ref": "t", "title": "t", "assignees": ["walter"] });
+    let add = json!({ "act": "story_add", "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "t" });
     refused_unmoved(&mut walter, |w| {
         w.cmd_propose(
             Surface::Quests,
-            json!({ "op": "kanban_ops", "summary": "s", "base_rev": 0, "ops": [add] }),
+            json!({ "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [add] }),
         )
     });
 }

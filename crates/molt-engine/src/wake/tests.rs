@@ -1,33 +1,29 @@
-//! S2 wake keystones (`docs_archive/kanban/kanban_workflows.md` §9).
+//! Wake keystones (`docs/06_robo_scrum.md` §4.4).
 
+use molt_core::board_fold::GENERAL_BOARD_ID;
 use molt_core::wake::WakeAction;
-use molt_core::{ChainChange, ChannelRef, Command, MoltError, Reply, Surface};
+use molt_core::{ChainChange, ChannelRef, Command, MoltError, Surface};
 use serde_json::{json, Value};
 
 use crate::chain::test_support::{genesis_seat, Builder};
 
 /// Mon 2026-10-12, 12:00 UTC.
 const NOON: u64 = 1_791_806_400;
-const MIN: u64 = 60;
 
 fn tid(n: u32) -> String {
     format!("{n:08x}{}", "0".repeat(24))
 }
 
-fn cs(ops: Vec<Value>) -> Value {
-    json!({"op": "kanban_ops", "summary": "s", "base_rev": 0, "ops": ops})
+fn pkg(acts: Vec<Value>) -> Value {
+    json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts})
 }
 
-fn add(n: u32, assignees: &[&str], extra: Value) -> Value {
-    let mut v = json!({"act": "add", "id": tid(n), "creator": "mara", "title": "t", "assignees": assignees});
-    if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
-        m.extend(e.clone());
-    }
-    v
+fn story(n: u32, board: &str) -> Value {
+    json!({"act": "story_add", "id": tid(n), "board": board, "title": "a"})
 }
 
-fn st(n: u32, to: &str) -> Value {
-    json!({"act": "state", "id": tid(n), "to": to})
+fn run(board: &str) -> Value {
+    json!({"act": "board_set", "id": board, "fields": {"state": "execution"}})
 }
 
 fn republic() -> Builder {
@@ -59,18 +55,6 @@ fn seat(member: &str, b: &Builder, at: u64) -> crate::State {
 fn settle(s: &mut crate::State) {
     super::await_idle(s);
     s.wake_tick();
-}
-
-fn meeting(n: u32, extra: Value) -> Value {
-    let mut v = add(
-        n,
-        &["mara", "walter"],
-        json!({"when": {"start": "2026-10-12T14:00", "end": "2026-10-12T15:00"}}),
-    );
-    if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
-        m.extend(e.clone());
-    }
-    v
 }
 
 #[test]
@@ -131,162 +115,6 @@ fn wake_on_switches_a_reason_off() {
     assert!(s.wake.log.is_empty());
     s.wake_trigger("poked", "peer-1");
     assert_eq!(s.wake.log, ["poked"]);
-}
-
-#[test]
-fn every_node_wakes_on_an_applied_kanban_changeset() {
-    let mut b = republic();
-    let block = commit(&mut b, 1, cs(vec![add(1, &["mara"], json!({}))]));
-    for m in ["mara", "walter", "bot"] {
-        let mut s = seat(m, &republic(), NOON);
-        s.receive_block(block.clone());
-        assert_eq!(s.wake.log, ["kanban"], "{m}");
-    }
-}
-
-#[test]
-fn one_task_start_per_occurrence_on_assignee_nodes_only() {
-    let mut b = republic();
-    commit(&mut b, 1, cs(vec![meeting(7, json!({}))]));
-    let at = NOON + 110 * MIN; // 13:50, lead 10
-    for m in ["mara", "walter", "bot"] {
-        let mut s = seat(m, &b, at - 1);
-        s.wake_tick();
-        assert!(s.wake.log.is_empty(), "{m}: not yet");
-        s.presence.clock_override = Some(at);
-        s.wake_tick();
-        settle(&mut s);
-        s.presence.clock_override = Some(at + 30 * MIN);
-        s.wake_tick();
-        settle(&mut s);
-        let want: &[&str] = if m == "bot" { &[] } else { &["task_start"] };
-        assert_eq!(s.wake.log, want, "{m}");
-    }
-}
-
-#[test]
-fn a_missed_start_under_a_day_fires_once_as_late() {
-    let mut b = republic();
-    commit(&mut b, 1, cs(vec![meeting(7, json!({}))]));
-    let late = NOON + 5 * 60 * MIN; // 17:00, three hours past
-    let mut s = seat("mara", &b, late);
-    s.wake_tick();
-    assert_eq!(s.wake.log, ["task_start"]);
-    assert_eq!(
-        s.read_actions(),
-        [WakeAction::TaskStart {
-            task: tid(7),
-            occurrence: None,
-            begins: "2026-10-12T14:00".to_string(),
-            late: true
-        }]
-    );
-    let fired: Vec<String> = s.wake.fired.iter().cloned().collect();
-
-    // a restart: the sealed keys come back, nothing fires twice
-    let mut again = seat("mara", &b, late + MIN);
-    again.wake.adopt_fired(fired);
-    again.wake_tick();
-    assert!(again.wake.log.is_empty());
-
-    let mut stale = seat("mara", &b, NOON + 26 * 60 * MIN);
-    stale.wake_tick();
-    assert!(stale.wake.log.is_empty(), "a day late fires nothing");
-}
-
-#[test]
-fn a_blocked_appointment_fires_nothing_and_is_listed_late_once_unblocked() {
-    let mut b = republic();
-    commit(
-        &mut b,
-        1,
-        cs(vec![
-            add(1, &["walter"], json!({})),
-            meeting(2, json!({"blocked_by": [tid(1)]})),
-        ]),
-    );
-    let mut s = seat("mara", &b, NOON + 2 * 60 * MIN);
-    s.wake_tick();
-    assert!(s.wake.log.is_empty(), "blocked at its start");
-    assert!(s.read_actions().is_empty());
-
-    for (id, to) in [(2, "wip"), (3, "success")] {
-        let block = commit(&mut b, id, cs(vec![st(1, to)]));
-        s.receive_block(block);
-        settle(&mut s);
-    }
-    s.presence.clock_override = Some(NOON + 3 * 60 * MIN);
-    s.wake_tick();
-    assert_eq!(s.wake.log, ["kanban", "kanban"], "the unblock wakes as kanban, no task_start");
-    assert_eq!(
-        s.read_actions(),
-        [WakeAction::TaskStart {
-            task: tid(2),
-            occurrence: None,
-            begins: "2026-10-12T14:00".to_string(),
-            late: true
-        }]
-    );
-}
-
-#[test]
-fn read_actions_for_the_worked_example() {
-    let mut b = republic();
-    commit(
-        &mut b,
-        1,
-        cs(vec![
-            add(1, &["mara"], json!({})),
-            add(5, &["walter"], json!({"due": "2026-10-28"})),
-            add(2, &["walter"], json!({"blocked_by": [tid(1), tid(5)]})),
-            add(3, &["bot"], json!({"blocked_by": [tid(1)], "due": "2026-10-20"})),
-            add(4, &["mara"], json!({})),
-            add(6, &["mara"], json!({"blocked_by": [tid(1), tid(2), tid(3)], "due": "2026-10-23"})),
-        ]),
-    );
-    commit(&mut b, 2, cs(vec![st(1, "wip")]));
-    let mut mara = seat("mara", &b, NOON);
-    assert_eq!(
-        mara.read_actions(),
-        [WakeAction::TaskWip { task: tid(1) }, WakeAction::TaskStartable { task: tid(4) }]
-    );
-    let mut bot = seat("bot", &b, NOON);
-    assert!(bot.read_actions().is_empty(), "C waits for A");
-
-    let mut walter = seat("walter", &b, NOON);
-    walter.session.settings.poke_enabled = true;
-    let pid = crate::chain::test_support::propose(
-        &mut mara,
-        Surface::Quests,
-        cs(vec![json!({"act": "set", "id": tid(4), "fields": {"size": "S"}})]),
-    );
-    let card = mara.proposals.get(&pid).cloned().expect("card");
-    walter.proposals.insert(pid, card);
-    walter.wake.proposed_at.insert(pid, NOON - 5);
-    let me = walter.member();
-    walter.presence.clock_override = Some(NOON + 1);
-    walter.receive_poke("mara", &me);
-    assert_eq!(
-        walter.read_actions(),
-        [
-            WakeAction::Vote { proposal: pid, surface: Surface::Quests, since: NOON - 5 },
-            WakeAction::TaskStartable { task: tid(5) },
-            WakeAction::Poke { by: "mara".to_string(), since: NOON + 1 },
-        ]
-    );
-}
-
-#[test]
-fn the_read_actions_command_answers_the_list() {
-    let mut b = republic();
-    commit(&mut b, 1, cs(vec![add(4, &["mara"], json!({}))]));
-    let mut mara = seat("mara", &b, NOON);
-    match mara.handle(Command::ReadActions).expect("read") {
-        Reply::Actions { actions } => {
-            assert_eq!(actions, [WakeAction::TaskStartable { task: tid(4) }]);
-        }
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]
@@ -400,31 +228,6 @@ fn the_rest_counts_from_the_end_of_the_last_wake() {
 }
 
 #[test]
-fn a_start_moved_after_it_fired_fires_again_at_its_new_time() {
-    let mut b = republic();
-    commit(&mut b, 1, cs(vec![meeting(7, json!({}))]));
-    let at = NOON + 110 * MIN; // 13:50, lead 10
-    let mut s = seat("mara", &b, at);
-    s.wake_tick();
-    settle(&mut s);
-    assert_eq!(s.wake.log, ["task_start"]);
-    let moved = json!({"act": "set", "id": tid(7), "fields": {"when": {"start": "2026-10-12T16:00", "end": "2026-10-12T17:00"}}});
-    let block = commit(&mut b, 2, cs(vec![moved]));
-    s.presence.clock_override = Some(at + 5 * MIN);
-    s.receive_block(block);
-    settle(&mut s);
-    assert_eq!(s.wake.log, ["task_start", "kanban"]);
-    s.presence.clock_override = Some(NOON + 230 * MIN); // 15:50
-    s.wake_tick();
-    settle(&mut s);
-    assert_eq!(s.wake.log, ["task_start", "kanban", "task_start"], "a new start is a new appointment");
-    s.presence.clock_override = Some(NOON + 240 * MIN);
-    s.wake_tick();
-    settle(&mut s);
-    assert_eq!(s.wake.log.len(), 3, "and fires once");
-}
-
-#[test]
 fn a_plain_chat_read_like_the_gui_mirror_keeps_the_poke() {
     let b = republic();
     let mut walter = seat("walter", &b, NOON);
@@ -447,7 +250,7 @@ fn vote_actions_come_in_a_stable_order() {
         let pid = crate::chain::test_support::propose(
             &mut mara,
             Surface::Quests,
-            cs(vec![add(100 + n, &["mara"], json!({}))]),
+            pkg(vec![story(100 + n, GENERAL_BOARD_ID)]),
         );
         let card = mara.proposals.get(&pid).cloned().expect("card");
         walter.proposals.insert(pid, card);
@@ -471,10 +274,11 @@ fn vote_actions_come_in_a_stable_order() {
 }
 
 #[test]
-fn a_re_anchor_on_a_served_cut_wakes_for_its_quests_blocks() {
+fn a_re_anchor_on_a_served_cut_refolds_the_board() {
     use crate::chain::{checkpoint_state, checkpoint_state_hash};
+    let g = GENERAL_BOARD_ID;
     let mut b = republic();
-    commit(&mut b, 1, cs(vec![add(1, &["bot"], json!({}))]));
+    commit(&mut b, 1, pkg(vec![run(g), story(1, g)]));
     let blob = checkpoint_state(&b.blocks, 1).expect("state@1");
     let anchor = b.seal(
         2,
@@ -482,18 +286,23 @@ fn a_re_anchor_on_a_served_cut_wakes_for_its_quests_blocks() {
         &["mara", "walter"],
     );
     b.push(anchor.clone());
-    let block = commit(&mut b, 3, cs(vec![add(2, &["bot"], json!({}))]));
+    let block = commit(&mut b, 3, pkg(vec![story(2, g)]));
     let mut bot = genesis_seat("bot", &b, b.blocks[..1].to_vec());
     bot.session.active_workspace = "ws".to_string();
     bot.presence.clock_override = Some(NOON);
-    bot.session.settings.poke_wake_command = "true".to_string();
-    bot.session.settings.wake_min_interval_secs = 0;
     bot.receive_checkpoint_blob(blob);
     bot.receive_block(block);
     bot.receive_block(anchor);
     assert_eq!(bot.chain.head.as_ref().expect("head").height, 3, "re-anchored");
-    settle(&mut bot);
-    assert_eq!(bot.wake.log, ["kanban"]);
+    let stories: Vec<String> = bot
+        .read_actions()
+        .into_iter()
+        .filter_map(|a| match a {
+            WakeAction::Story { story, .. } => Some(story),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stories, [tid(1), tid(2)]);
 }
 
 fn write_script(path: &std::path::Path, body: &str) {

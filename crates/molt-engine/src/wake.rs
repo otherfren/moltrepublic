@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Waking this node's own seat (`docs_archive/kanban/kanban_workflows.md` §6.1):
+//! Waking this node's own seat (`docs/06_robo_scrum.md` §4.4):
 //! the triggers (`poked`, `vote_pending`, `kanban`, `task_start`, `test`)
 //! mark a reason pending; ONE wake runs at a time and fires once the
 //! running one ended and `wake_min_interval_secs` passed, with every
@@ -12,17 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use molt_core::kanban_wake::{key_begins, start_scan, task_actions, MISSED_HORIZON_SECS};
 use molt_core::wake::{WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
 
 use crate::State;
-
-/// Seconds between two task-timer scans while nothing is due nearer.
-const TIMER_IDLE_SECS: u64 = 3600;
-
-/// Fired keys are kept this long past their start, then forgotten.
-const FIRED_KEEP_SECS: i64 = 2 * MISSED_HORIZON_SECS;
 
 /// Bytes of a test wake's stderr kept while it runs.
 const STDERR_KEEP: usize = 4096;
@@ -76,10 +69,8 @@ pub(crate) struct WakeState {
     pub(crate) proposed_at: BTreeMap<u64, u64>,
     /// Pokes not yet answered by a chat read: poker → first arrival.
     pub(crate) pokes: BTreeMap<String, u64>,
-    /// Fired `task_start` keys (`task@start`).
+    /// Fired timed-wake keys (`kanban_wakes.json`); S4's `wait_due` fills it.
     fired: BTreeSet<String>,
-    /// Board revision, lead and seat the next timer check was computed for.
-    timer: Option<(u64, u16, String, u64)>,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
     pub(crate) log: Vec<String>,
@@ -96,14 +87,12 @@ impl WakeState {
         self.proposed_at.clear();
         self.pokes.clear();
         self.fired.clear();
-        self.timer = None;
         self.lines.clear();
     }
 
     /// The fired keys read at open.
     pub(crate) fn adopt_fired(&mut self, keys: Vec<String>) {
         self.fired = keys.into_iter().collect();
-        self.timer = None;
     }
 
     #[cfg(test)]
@@ -161,7 +150,7 @@ impl State {
         self.spawn_wake(&reasons, &by, None);
     }
 
-    /// The 1 s beat: hand back a finished wake, run the task timer, fire
+    /// The 1 s beat: hand back a finished wake, run the timed wakes, fire
     /// what waits.
     pub(crate) fn wake_tick(&mut self) {
         let ended = self
@@ -175,7 +164,7 @@ impl State {
             self.wake.last_at = Some(self.presence_now());
             self.wake_ended(end);
         }
-        self.task_timer();
+        self.timed_wakes();
         self.wake_pump();
     }
 
@@ -245,67 +234,11 @@ impl State {
         }
     }
 
-    /// The `task_start` trigger: every due start of this seat's timed
-    /// tasks fires once; a blocked one is consumed silently (§6.1).
-    fn task_timer(&mut self) {
-        if self.session.active_workspace.is_empty() {
-            return;
-        }
-        let now = self.presence_now();
-        let lead = self.session.settings.task_wake_lead_min;
-        let me = self.member();
-        self.refresh_kanban_cache();
-        let rev = self.kanban_cache.as_ref().map_or(0, |c| c.board.rev);
-        if let Some((r, l, m, at)) = &self.wake.timer {
-            if *r == rev && *l == lead && *m == me && now < *at {
-                return;
-            }
-        }
-        let Some(now_t) = crate::kanban::utc(now) else {
-            return;
-        };
-        let today = now_t.date();
-        let (scan, next) = {
-            let cache = self.kanban_board();
-            let derived = self.kanban_derived(&cache, today);
-            let scan = start_scan(&cache.board, &derived, &me, now_t, lead);
-            (scan.due, scan.next_fire)
-        };
-        let next_at = next
-            .map(|t| u64::try_from(t.and_utc().timestamp()).unwrap_or(u64::MAX))
-            .unwrap_or(u64::MAX)
-            .min(now.saturating_add(TIMER_IDLE_SECS))
-            // the day boundary changes what is blocked and due
-            .min(day_end(now));
-        self.wake.timer = Some((rev, lead, me, next_at));
-        let mut changed = self.prune_fired(now_t);
-        let mut fire = false;
-        for due in scan {
-            if self.wake.fired.insert(due.key()) {
-                changed = true;
-                if due.blocked {
-                    tracing::debug!(task = %due.task, "task_start=blocked");
-                } else {
-                    fire = true;
-                }
-            }
-        }
-        if changed {
-            self.save_fired();
-        }
-        if fire {
-            self.wake_trigger("task_start", "");
-        }
-    }
+    /// The timed wakes on the 1 s beat; S4's `wait_due` scan runs here.
+    fn timed_wakes(&mut self) {}
 
-    fn prune_fired(&mut self, now: chrono::NaiveDateTime) -> bool {
-        let before = self.wake.fired.len();
-        self.wake.fired.retain(|k| {
-            key_begins(k).is_some_and(|b| (now - b).num_seconds() < FIRED_KEEP_SECS)
-        });
-        self.wake.fired.len() != before
-    }
-
+    /// Persist the fired keys; the `wait_due` scan of S4 calls it.
+    #[expect(dead_code, reason = "S4 wait_due scan calls it")]
     fn save_fired(&self) {
         if let Some(active) = self.active.as_ref() {
             active
@@ -314,8 +247,8 @@ impl State {
         }
     }
 
-    /// `read_actions` (§6.1): what this seat can act on now, derived on
-    /// demand - votes, due starts, its wip and startable tasks, unread pokes.
+    /// `read_actions`: what this seat can act on now, derived on demand -
+    /// votes, stories in progress, unread pokes.
     pub(crate) fn read_actions(&mut self) -> Vec<WakeAction> {
         let me = self.member();
         let mut out: Vec<WakeAction> = self
@@ -333,18 +266,8 @@ impl State {
             WakeAction::Vote { proposal, since, .. } => (*since, *proposal),
             _ => (0, 0),
         });
-        if let Some(now) = crate::kanban::utc(self.presence_now()) {
-            self.refresh_kanban_cache();
-            let cache = self.kanban_board();
-            let derived = self.kanban_derived(&cache, now.date());
-            out.extend(task_actions(
-                &cache.board,
-                &derived,
-                &me,
-                now,
-                self.session.settings.task_wake_lead_min,
-            ));
-        }
+        self.refresh_board_cache();
+        out.extend(self.story_actions());
         out.extend(self.wake.pokes.iter().map(|(by, since)| WakeAction::Poke {
             by: by.clone(),
             since: *since,
@@ -529,11 +452,6 @@ impl Tail {
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         lines[lines.len().saturating_sub(STDERR_LINES)..].join("\n")
     }
-}
-
-/// The first second of the next UTC day.
-fn day_end(secs: u64) -> u64 {
-    (secs / 86_400 + 1).saturating_mul(86_400)
 }
 
 /// A wake line's body split into its text and how often it occurred.

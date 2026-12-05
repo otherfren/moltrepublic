@@ -1745,8 +1745,8 @@ impl State {
             tracing::warn!(error = %e, "kanban_wakes=unreadable");
             Vec::new()
         });
-        let kanban_draft = opened.read_kanban_draft().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "kanban_draft=unreadable");
+        let board_draft = opened.read_board_draft().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "board_draft=unreadable");
             String::new()
         });
         let wiki_draft = opened.read_wiki_draft().unwrap_or_else(|e| {
@@ -1814,7 +1814,7 @@ impl State {
         self.adopt_wiki_base(stored_wiki_base);
         // fired task starts survive a restart: a missed one fires once
         self.wake.adopt_fired(fired_starts);
-        self.kanban_draft = kanban_draft;
+        self.board_draft = board_draft;
         self.wiki_draft = wiki_draft;
         // re-verified under the chain's own vault context (plan 1.3.16)
         self.adopt_vault_base(stored_vault_base);

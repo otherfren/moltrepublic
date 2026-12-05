@@ -43,7 +43,7 @@ mod effects;
 mod files_state;
 mod founding;
 mod image_fit;
-mod kanban;
+mod board;
 mod lifecycles;
 #[doc(hidden)]
 pub mod log_read;
@@ -1913,8 +1913,8 @@ pub(crate) struct State {
     /// The folded Memory base, cached across reads (§4.1). Never persisted,
     /// never consensus input — a keystone pins it equal to a fresh fold.
     pub(crate) wiki_cache: Option<WikiCache>,
-    /// The folded kanban board, cached across reads like the wiki.
-    pub(crate) kanban_cache: Option<kanban::KanbanCache>,
+    /// The folded boards, cached across reads like the wiki.
+    pub(crate) board_cache: Option<board::BoardCache>,
     /// Bumped whenever the Memory projection changes in a way an APPEND
     /// cannot describe: a wholesale rebuild, a blob swap, a restore, a
     /// close. The cache extends itself only while this stands still.
@@ -2019,8 +2019,8 @@ pub(crate) struct State {
     pub(crate) presence: PresenceState,
     /// The wake hook's triggers, coalescing and task timer (§6.1).
     pub(crate) wake: wake::WakeState,
-    /// The open workspace's kanban basket; the store keeps it sealed.
-    pub(crate) kanban_draft: String,
+    /// The open workspace's board draft; the store keeps it sealed.
+    pub(crate) board_draft: String,
     /// The open workspace's wiki draft; the store keeps it sealed.
     pub(crate) wiki_draft: String,
     /// Are clearnet relays activated for THIS session? Runtime-only **on
@@ -2323,7 +2323,7 @@ impl State {
             ui_state: None,
             applied,
             wiki_cache: None,
-            kanban_cache: None,
+            board_cache: None,
             applied_epoch: 0,
             wiki_pending: HashMap::new(),
             wiki_graph: None,
@@ -2416,7 +2416,7 @@ impl State {
             chain: ChainProjection::default(),
             presence: PresenceState::default(),
             wake: wake::WakeState::default(),
-            kanban_draft: String::new(),
+            board_draft: String::new(),
             wiki_draft: String::new(),
             // the STORED decision is what a fresh process starts from
             // (ADR-0004 amendment): an operator who acknowledged clearnet
@@ -2844,7 +2844,7 @@ impl State {
                     self.refresh_wiki_cache();
                 }
                 if surface == Surface::Quests {
-                    self.refresh_kanban_read();
+                    self.refresh_board_cache();
                 }
                 let snap = self.snapshot(surface, channel, view.as_deref());
                 // retrieval IS the reading: the chat messages just handed
@@ -2866,11 +2866,11 @@ impl State {
                 with_texts,
                 surface,
             } => {
-                self.refresh_kanban_cache();
+                self.refresh_board_cache();
                 Ok(self.cmd_list_proposals(filter, limit, cursor, with_texts, surface))
             }
             Command::ReadProposal { id } => {
-                self.refresh_kanban_cache();
+                self.refresh_board_cache();
                 self.cmd_read_proposal(id)
             }
             Command::Status => Ok(Reply::Status(self.status())),
@@ -3151,8 +3151,8 @@ impl State {
             Command::ConfirmSeedBackup { phrase } => self.cmd_confirm_seed_backup(&phrase),
             Command::WikiDraftSave { draft } => self.cmd_wiki_draft_save(draft),
             Command::WikiDraftLoad => self.cmd_wiki_draft_load(),
-            Command::KanbanDraftSave { draft } => self.cmd_kanban_draft_save(draft),
-            Command::KanbanDraftLoad => self.cmd_kanban_draft_load(),
+            Command::BoardDraftSave { draft } => self.cmd_board_draft_save(draft),
+            Command::BoardDraftLoad => self.cmd_board_draft_load(),
             // vault/
             Command::VaultSeal { name, kind, text } => self.cmd_vault_seal(name, kind, text),
             Command::VaultReseal { secret_id } => self.cmd_vault_reseal(secret_id),

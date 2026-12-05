@@ -329,11 +329,11 @@ impl State {
                         return Ok(Reply::Ack);
                     }
                 }
-                // a kanban changeset arrives canonical (canonicalization runs
-                // only at propose, §4.3), its creators roster seats
+                // a board package arrives canonical (canonicalization runs
+                // only at propose); an old build's Kanban op is dropped here
                 if surface == molt_core::Surface::Quests {
-                    if let Err(e) = self.kanban_wire_check(&payload) {
-                        tracing::warn!(from = %from, error = %e, "dropping a malformed kanban proposal");
+                    if let Err(e) = self.board_wire_check(&payload) {
+                        tracing::warn!(from = %from, error = %e, "dropping a malformed board proposal");
                         return Ok(Reply::Ack);
                     }
                 }

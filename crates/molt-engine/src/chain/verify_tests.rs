@@ -563,7 +563,7 @@ fn the_fold_creates_a_missing_group_at_its_all_position() {
         ChainChange::Applied {
             proposal_id: 2,
             surface: Surface::Quests,
-            payload: json!({ "op": "add_quest", "title": "x" }),
+            payload: json!({ "op": "board_ops" }),
         },
         &["petra", "walter"],
     );
@@ -573,12 +573,12 @@ fn the_fold_creates_a_missing_group_at_its_all_position() {
         Surface::CHECKPOINT_V7_SURFACES.to_vec(),
         "re-created at its ALL position"
     );
-    let (_, quests) = st
+    let (_, board) = st
         .applied
         .iter()
         .find(|(s, _)| *s == Surface::Quests)
         .expect("the group appears with its first entry");
-    assert_eq!(quests.len(), 1);
+    assert_eq!(board.len(), 1);
 }
 
 /// A served blob whose applied groups deviate from the one shape every

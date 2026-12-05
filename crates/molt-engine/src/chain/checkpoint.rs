@@ -567,7 +567,7 @@ impl State {
                 // event, the org refresh and a Restored seat's stale
                 // announce-cooldown; stale signatures re-base once at the end.
                 let mut org_touched = false;
-                let mut quests_touched = false;
+                let mut board_touched = false;
                 for block in &candidate {
                     match &block.change {
                         ChainChange::Applied {
@@ -586,7 +586,7 @@ impl State {
                             } else if *surface == Surface::Vault {
                                 self.after_vault_applied(payload);
                             } else if *surface == Surface::Quests {
-                                quests_touched = true;
+                                board_touched = true;
                             }
                         }
                         ChainChange::Membership {
@@ -602,9 +602,8 @@ impl State {
                 if org_touched {
                     self.after_org_applied();
                 }
-                if quests_touched {
-                    self.refresh_kanban_fold();
-                    self.wake_trigger("kanban", "");
+                if board_touched {
+                    self.refresh_board_fold();
                 }
                 // never a start here (§3.3): only the purse's commit
                 self.wallet_on_commit();

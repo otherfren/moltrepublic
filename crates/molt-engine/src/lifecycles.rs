@@ -1291,21 +1291,21 @@ impl State {
         Ok(Reply::Ack)
     }
 
-    /// [`Command::KanbanDraftSave`]: held by the actor, sealed by the store.
-    pub(crate) fn cmd_kanban_draft_save(&mut self, draft: String) -> Result<Reply, MoltError> {
+    /// [`Command::BoardDraftSave`]: held by the actor, sealed by the store.
+    pub(crate) fn cmd_board_draft_save(&mut self, draft: String) -> Result<Reply, MoltError> {
         if self.session.active_workspace.is_empty() {
             return Ok(Reply::Ack);
         }
         if let Some(active) = self.active.as_ref() {
-            active.handle.save_kanban_draft(draft.clone());
+            active.handle.save_board_draft(draft.clone());
         }
-        self.kanban_draft = draft;
+        self.board_draft = draft;
         Ok(Reply::Ack)
     }
 
-    /// [`Command::KanbanDraftLoad`].
-    pub(crate) fn cmd_kanban_draft_load(&mut self) -> Result<Reply, MoltError> {
-        Ok(Reply::KanbanDraft { draft: self.kanban_draft.clone() })
+    /// [`Command::BoardDraftLoad`].
+    pub(crate) fn cmd_board_draft_load(&mut self) -> Result<Reply, MoltError> {
+        Ok(Reply::BoardDraft { draft: self.board_draft.clone() })
     }
 
     /// [`Command::WikiDraftLoad`] ("" = none).

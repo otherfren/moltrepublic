@@ -2063,7 +2063,7 @@ async fn the_feature_set_is_bound_into_what_every_member_signs() {
         .execute(Command::CreatePropose {
             name: "Chess Club".to_string(),
             agenda: "play chess".to_string(),
-            features: vec!["kanban".to_string()],
+            features: vec!["board".to_string()],
         })
         .await
         .expect_err("an unknown feature key must be refused");

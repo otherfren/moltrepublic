@@ -902,14 +902,14 @@ impl State {
         if surface == Surface::Files {
             self.prepare_files_proposal(&mut payload)?;
         }
-        let (minted, kanban_warnings) = if surface == Surface::Quests {
-            self.prepare_kanban_proposal(&mut payload)?
+        let (minted, board_warnings) = if surface == Surface::Quests {
+            self.prepare_board_proposal(&mut payload)?
         } else {
             (Vec::new(), Vec::new())
         };
         validate_payload_fits(surface, &payload, &self.roster(), self.lock_enabled())?;
         let mut warnings = self.wiki_patch_check(surface, &payload)?;
-        warnings.extend(kanban_warnings);
+        warnings.extend(board_warnings);
         warnings.extend(self.relay_cap_warning(surface, &payload));
         // R6: a pool edit that would strand a DECLARED member — sharing no
         // relay with what that seat is on record as reaching (R3b) — is the
@@ -2129,15 +2129,15 @@ impl State {
             pending_completion: p.pending_completion,
             sealing: self.chain.seal_held.contains(&id) && !self.chain_behind(),
             void: (p.surface == Surface::Quests && p.state == ProposalState::Applied)
-                .then(|| self.kanban_void(id))
+                .then(|| self.board_void(id))
                 .flatten(),
             advisories: if p.surface == Surface::Quests && p.state == ProposalState::Proposed {
-                self.kanban_advisories(&p.payload)
+                self.board_advisories(&p.payload)
             } else {
                 Vec::new()
             },
             rendered: if p.surface == Surface::Quests && p.state == ProposalState::Proposed {
-                self.kanban_rendered(&p.payload)
+                self.board_rendered(&p.payload)
             } else {
                 Vec::new()
             },
@@ -4643,7 +4643,7 @@ impl State {
             // false) rather than removed, so an older reader that still asks
             // is told "no archive" instead of failing to decode.
             has_archive: false,
-            board: (surface == Surface::Quests).then(|| self.kanban_board_view()),
+            board: (surface == Surface::Quests).then(|| self.board_view_json()),
             wallet: (surface == Surface::Wallet).then(|| Box::new(self.wallet_view())),
         }
     }

@@ -1438,8 +1438,8 @@ fn a_feature_edit_that_shrinks_repeats_or_invents_is_refused() {
     assert!(format!("{err:?}").contains("memory: cannot be disabled"), "{err:?}");
     let err = propose(&mut walter, "memory").expect_err("a no-op must be refused");
     assert!(format!("{err:?}").contains("already enabled"), "{err:?}");
-    let err = propose(&mut walter, "memory kanban").expect_err("an unknown key must be refused");
-    assert!(format!("{err:?}").contains("unknown feature: kanban"), "{err:?}");
+    let err = propose(&mut walter, "memory board").expect_err("an unknown key must be refused");
+    assert!(format!("{err:?}").contains("unknown feature: board"), "{err:?}");
     let err = propose(&mut walter, "").expect_err("an empty edit must be refused");
     assert!(format!("{err:?}").contains("nothing to enable"), "{err:?}");
 }
@@ -1528,7 +1528,7 @@ fn an_approval_on_a_disabled_surface_is_refused_until_enabled() {
     walter.receive_proposed(
         9,
         Surface::Quests,
-        serde_json::json!({ "op": "add_quest", "title": "t" }),
+        serde_json::json!({ "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{ "act": "story_add", "id": "00000001000000000000000000000000", "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "t" }] }),
         "peer",
     );
     let err = walter
@@ -1550,7 +1550,7 @@ fn an_approval_on_a_disabled_surface_is_refused_until_enabled() {
     walter.receive_proposed(
         9,
         Surface::Quests,
-        serde_json::json!({ "op": "add_quest", "title": "t" }),
+        serde_json::json!({ "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{ "act": "story_add", "id": "00000001000000000000000000000000", "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "t" }] }),
         "peer",
     );
     walter

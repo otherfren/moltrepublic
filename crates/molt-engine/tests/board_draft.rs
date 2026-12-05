@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! The kanban basket (`docs_archive/kanban/kanban_workflows.md` §8) survives a
-//! close and reopen, and is sealed at rest like the other state files.
+//! The board draft (`docs/06_robo_scrum.md` §4.7) survives a close and
+//! reopen, and is sealed at rest like the other state files.
 
 mod common;
 
@@ -13,14 +13,14 @@ use molt_core::{Command, Reply, SessionSettings, SessionView};
 use molt_engine::WalletHandle;
 
 async fn load(w: &WalletHandle) -> String {
-    match w.execute(Command::KanbanDraftLoad).await.expect("load") {
-        Reply::KanbanDraft { draft } => draft,
+    match w.execute(Command::BoardDraftLoad).await.expect("load") {
+        Reply::BoardDraft { draft } => draft,
         other => panic!("unexpected: {other:?}"),
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_basket_is_sealed_and_survives_a_reopen() {
+async fn the_board_draft_is_sealed_and_survives_a_reopen() {
     let tmp = tempfile::tempdir().expect("tmp");
     let root = tmp.path().join("workspaces");
     let session = SessionView {
@@ -32,8 +32,8 @@ async fn the_basket_is_sealed_and_survives_a_reopen() {
     };
     let w = molt_engine::__spawn_sim_founding(molt_core::GroupConfig::demo(), session, true);
     w.execute(Command::CreateStart {
-        name: "Basket Club".to_string(),
-        member: "petra".to_string(),
+        name: "a".to_string(),
+        member: "a".to_string(),
         threshold: 2,
         members: 3,
         relays: Vec::new(),
@@ -53,14 +53,14 @@ async fn the_basket_is_sealed_and_survives_a_reopen() {
     let id = read_session(&w).await.active_workspace.clone();
     let dir = molt_storage::find_workspace_dir(&root, &id).expect("dir");
 
-    let draft = r#"{"acts":[{"op":"add","title":"plaintext-marker"}]}"#.to_string();
-    w.execute(Command::KanbanDraftSave { draft: draft.clone() })
+    let draft = r#"{"acts":[{"act":"story_add","title":"plaintext-marker"}]}"#.to_string();
+    w.execute(Command::BoardDraftSave { draft: draft.clone() })
         .await
         .expect("save");
     assert_eq!(load(&w).await, draft);
     w.execute(Command::CloseWorkspace).await.expect("close");
 
-    let raw = std::fs::read(dir.join("kanban_draft.json")).expect("persisted");
+    let raw = std::fs::read(dir.join("board_draft.json")).expect("persisted");
     assert!(
         !raw.windows(b"plaintext-marker".len()).any(|x| x == b"plaintext-marker"),
         "sealed at rest"
@@ -69,12 +69,12 @@ async fn the_basket_is_sealed_and_survives_a_reopen() {
     w.execute(Command::OpenWorkspace { id: id.clone() })
         .await
         .expect("reopen");
-    assert_eq!(load(&w).await, draft, "the basket comes back");
+    assert_eq!(load(&w).await, draft, "the draft comes back");
 
-    w.execute(Command::KanbanDraftSave { draft: String::new() })
+    w.execute(Command::BoardDraftSave { draft: String::new() })
         .await
         .expect("clear");
     assert_eq!(load(&w).await, "");
     w.execute(Command::CloseWorkspace).await.expect("close");
-    assert!(!dir.join("kanban_draft.json").exists(), "empty removes the file");
+    assert!(!dir.join("board_draft.json").exists(), "empty removes the file");
 }
