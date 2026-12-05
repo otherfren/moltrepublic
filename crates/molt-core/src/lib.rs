@@ -6113,6 +6113,10 @@ pub enum Command {
     BoardDraftSave {
         /// The serialized draft ("" removes it).
         draft: String,
+        /// The workspace it belongs to; a save for another one than the
+        /// open one is dropped. "" skips the check.
+        #[serde(default)]
+        workspace: String,
     },
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
@@ -7873,6 +7877,9 @@ pub enum Reply {
     BoardDraft {
         /// The serialized draft, exactly as saved.
         draft: String,
+        /// The workspace it belongs to.
+        #[serde(default)]
+        workspace: String,
     },
     /// [`Command::BoardPreview`]: the boards after the longest prefix of
     /// the package that applies now - all of it unless it would be void.
@@ -7881,6 +7888,13 @@ pub enum Reply {
         view: board_view::BoardView,
         /// `would be void: <reason>` while it would.
         advisories: Vec<String>,
+        /// Why this seat would refuse to propose it though it applies
+        /// (the clock gate, the transport size).
+        #[serde(default)]
+        refusals: Vec<String>,
+        /// What each element offers as the draft's next act.
+        #[serde(default)]
+        offers: board_fold::Offers,
     },
     /// A story's chat channel ([`Command::BoardStoryChat`]); `count` 0
     /// while no thread of it is visible.

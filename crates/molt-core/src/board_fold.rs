@@ -1321,33 +1321,140 @@ impl Work {
             .ok_or_else(|| Fault::at(id, "unknown story"))
     }
 
-    fn open_story(&mut self, id: &str) -> Result<&mut Story, Fault> {
-        let s = self
-            .st
-            .stories
-            .get_mut(id)
-            .ok_or_else(|| Fault::at(id, "unknown story"))?;
+    fn open_story(&self, id: &str) -> Result<&Story, Fault> {
+        let s = self.story(id)?;
         if s.is_terminal() {
             return Err(Fault::at(id, "story closed"));
         }
         Ok(s)
     }
 
-    fn open_task(&mut self, id: &str) -> Result<&mut Task, Fault> {
-        let story = self
+    fn open_task(&self, id: &str) -> Result<(), Fault> {
+        let t = self
             .st
             .tasks
             .get(id)
-            .ok_or_else(|| Fault::at(id, "unknown task"))?
-            .story
-            .clone();
-        if self.st.stories.get(&story).map_or(true, Story::is_terminal) {
+            .ok_or_else(|| Fault::at(id, "unknown task"))?;
+        if self.st.stories.get(&t.story).map_or(true, Story::is_terminal) {
             return Err(Fault::at(id, "story closed"));
         }
+        Ok(())
+    }
+
+    fn story_mut(&mut self, id: &str) -> Result<&mut Story, Fault> {
+        self.st
+            .stories
+            .get_mut(id)
+            .ok_or_else(|| Fault::at(id, "unknown story"))
+    }
+
+    fn task_mut(&mut self, id: &str) -> Result<&mut Task, Fault> {
         self.st
             .tasks
             .get_mut(id)
             .ok_or_else(|| Fault::at(id, "unknown task"))
+    }
+
+    /// An act's own rules on the state it meets: THE checks, for the fold
+    /// and for what an element offers ([`Offers`]).
+    fn check(&self, act: &Act) -> Result<(), Fault> {
+        match act {
+            Act::BoardAdd { id, .. } => {
+                if let Some(id) = id {
+                    self.free(id)?;
+                }
+            }
+            Act::BoardSet { id, fields } => {
+                self.open_board(id)?;
+                if let Some(to) = fields.state {
+                    let from = self.board(id)?.state;
+                    if from != to && !from.may_step(to) {
+                        return Err(Fault::at(
+                            id,
+                            &format!("{} to {} not allowed", from.as_str(), to.as_str()),
+                        ));
+                    }
+                    if to == Phase::Finished {
+                        if let Some((sid, _)) = self
+                            .st
+                            .stories
+                            .iter()
+                            .find(|(_, s)| s.board == *id && !s.is_terminal())
+                        {
+                            return Err(Fault::at(
+                                id,
+                                &format!("cannot finish: open story {}", short_id(sid)),
+                            ));
+                        }
+                    }
+                }
+            }
+            Act::StoryAdd { id, board, tasks, .. } => {
+                if let Some(id) = id {
+                    self.free(id)?;
+                }
+                self.open_board(board)?;
+                let mut seen: BTreeSet<&str> = id.iter().map(String::as_str).collect();
+                for tid in tasks.iter().filter_map(|t| t.id.as_deref()) {
+                    self.free(tid)?;
+                    if !seen.insert(tid) {
+                        return Err(Fault::at(tid, "already exists"));
+                    }
+                }
+            }
+            Act::WaitAdd { id, board, .. } => {
+                if let Some(id) = id {
+                    self.free(id)?;
+                }
+                self.open_board(board)?;
+            }
+            Act::StorySet { id, fields } => match &self.open_story(id)?.kind {
+                StoryKind::Work { .. } if fields.at.is_some() => {
+                    return Err(Fault::at(id, "at: wait story only"));
+                }
+                StoryKind::Wait { .. }
+                    if fields.acceptance.is_some()
+                        || fields.out_of_scope.is_some()
+                        || fields.preconditions.is_some()
+                        || fields.waits_for.is_some() =>
+                {
+                    return Err(Fault::at(id, "wait story: title and at only"));
+                }
+                _ => {}
+            },
+            Act::StoryMove { id, board } => {
+                self.open_board(board)?;
+                if self.story(id)?.is_terminal() {
+                    return Err(Fault::at(id, "story closed"));
+                }
+                if self.not_waiting.contains(id) {
+                    return Err(Fault::at(id, "story not waiting"));
+                }
+            }
+            Act::StoryClose { id, verdict } => {
+                if matches!(self.open_story(id)?.kind, StoryKind::Wait { .. }) && *verdict != Verdict::Done {
+                    return Err(Fault::at(id, "wait story: done only"));
+                }
+            }
+            Act::TaskAdd { task, story } => {
+                if matches!(self.open_story(story)?.kind, StoryKind::Wait { .. }) {
+                    return Err(Fault::at(story, "wait story: no tasks"));
+                }
+                if let Some(id) = &task.id {
+                    self.free(id)?;
+                }
+            }
+            Act::TaskSet { id, .. } | Act::TaskRemove { id } => self.open_task(id)?,
+            Act::StoryRemove { id } => {
+                if self.story(id)?.verdict == Some(Verdict::Done) {
+                    return Err(Fault::at(id, "story done"));
+                }
+            }
+            Act::BoardRemove { id } => {
+                self.board(id)?;
+            }
+        }
+        Ok(())
     }
 
     fn add_task(&mut self, t: NewTask, story: &str) -> Result<(), Fault> {
@@ -1386,6 +1493,7 @@ impl Work {
     }
 
     fn apply(&mut self, act: Act) -> Result<(), Fault> {
+        self.check(&act)?;
         match act {
             Act::BoardAdd {
                 id,
@@ -1396,7 +1504,6 @@ impl Work {
                 ..
             } => {
                 let id = id.ok_or_else(|| Fault::from("board_add: id missing".to_string()))?;
-                self.free(&id)?;
                 self.st.boards.insert(
                     id,
                     Board {
@@ -1408,29 +1515,6 @@ impl Work {
                 );
             }
             Act::BoardSet { id, fields } => {
-                self.open_board(&id)?;
-                if let Some(to) = fields.state {
-                    let from = self.board(&id)?.state;
-                    if from != to && !from.may_step(to) {
-                        return Err(Fault::at(
-                            &id,
-                            &format!("{} to {} not allowed", from.as_str(), to.as_str()),
-                        ));
-                    }
-                    if to == Phase::Finished {
-                        if let Some((sid, _)) = self
-                            .st
-                            .stories
-                            .iter()
-                            .find(|(_, s)| s.board == id && !s.is_terminal())
-                        {
-                            return Err(Fault::at(
-                                &id,
-                                &format!("cannot finish: open story {}", short_id(sid)),
-                            ));
-                        }
-                    }
-                }
                 let b = self
                     .st
                     .boards
@@ -1461,8 +1545,6 @@ impl Work {
                 ..
             } => {
                 let id = id.ok_or_else(|| Fault::from("story_add: id missing".to_string()))?;
-                self.free(&id)?;
-                self.open_board(&board)?;
                 self.st.stories.insert(
                     id.clone(),
                     Story {
@@ -1489,8 +1571,6 @@ impl Work {
                 ..
             } => {
                 let id = id.ok_or_else(|| Fault::from("wait_add: id missing".to_string()))?;
-                self.free(&id)?;
-                self.open_board(&board)?;
                 self.st.stories.insert(
                     id,
                     Story {
@@ -1502,7 +1582,7 @@ impl Work {
                 );
             }
             Act::StorySet { id, fields } => {
-                let s = self.open_story(&id)?;
+                let s = self.story_mut(&id)?;
                 if let Some(v) = fields.title {
                     s.title = v;
                 }
@@ -1513,9 +1593,6 @@ impl Work {
                         preconditions,
                         waits_for,
                     } => {
-                        if fields.at.is_some() {
-                            return Err(Fault::at(&id, "at: wait story only"));
-                        }
                         if let Some(v) = fields.acceptance {
                             *acceptance = v;
                         }
@@ -1530,13 +1607,6 @@ impl Work {
                         }
                     }
                     StoryKind::Wait { at } => {
-                        if fields.acceptance.is_some()
-                            || fields.out_of_scope.is_some()
-                            || fields.preconditions.is_some()
-                            || fields.waits_for.is_some()
-                        {
-                            return Err(Fault::at(&id, "wait story: title and at only"));
-                        }
                         if let Some(v) = fields.at {
                             *at = v;
                         }
@@ -1544,32 +1614,16 @@ impl Work {
                 }
             }
             Act::StoryMove { id, board } => {
-                self.open_board(&board)?;
-                let s = self.story(&id)?;
-                if s.is_terminal() {
-                    return Err(Fault::at(&id, "story closed"));
-                }
-                if self.not_waiting.contains(&id) {
-                    return Err(Fault::at(&id, "story not waiting"));
-                }
-                self.open_story(&id)?.board = board;
+                self.story_mut(&id)?.board = board;
             }
             Act::StoryClose { id, verdict } => {
-                let s = self.open_story(&id)?;
-                if matches!(s.kind, StoryKind::Wait { .. }) && verdict != Verdict::Done {
-                    return Err(Fault::at(&id, "wait story: done only"));
-                }
-                s.verdict = Some(verdict);
+                self.story_mut(&id)?.verdict = Some(verdict);
             }
             Act::TaskAdd { task, story } => {
-                let s = self.open_story(&story)?;
-                if matches!(s.kind, StoryKind::Wait { .. }) {
-                    return Err(Fault::at(&story, "wait story: no tasks"));
-                }
                 self.add_task(task, &story)?;
             }
             Act::TaskSet { id, fields } => {
-                let t = self.open_task(&id)?;
+                let t = self.task_mut(&id)?;
                 if let Some(v) = fields.title {
                     t.title = v;
                 }
@@ -1581,13 +1635,9 @@ impl Work {
                 }
             }
             Act::TaskRemove { id } => {
-                self.open_task(&id)?;
                 self.drop_task(&id);
             }
             Act::StoryRemove { id } => {
-                if self.story(&id)?.verdict == Some(Verdict::Done) {
-                    return Err(Fault::at(&id, "story done"));
-                }
                 self.drop_story(&id);
             }
             Act::BoardRemove { id } => {
@@ -1732,6 +1782,55 @@ fn find_cycle(links: &BTreeMap<&str, &[Id]>) -> Option<Id> {
 }
 
 impl Work {
+    /// What each element's own rules allow next ([`Offers`]).
+    fn offers(&self) -> Offers {
+        let mut out = Offers::default();
+        let mut offer = |el: &Id, name: &str, act: Act| {
+            if self.check(&act).is_ok() {
+                out.acts.entry(el.clone()).or_default().push(name.to_string());
+            }
+        };
+        for (id, b) in &self.st.boards {
+            for to in [Phase::Planning, Phase::Execution, Phase::Finished] {
+                if to != b.state {
+                    let fields = BoardFields { state: Some(to), ..BoardFields::default() };
+                    offer(id, to.as_str(), Act::BoardSet { id: id.clone(), fields });
+                }
+            }
+            offer(id, "set", Act::BoardSet { id: id.clone(), fields: BoardFields::default() });
+            offer(id, "remove", Act::BoardRemove { id: id.clone() });
+            let story = Act::WaitAdd { id: None, rf: None, board: id.clone(), title: String::new(), at: NaiveDateTime::MIN };
+            offer(id, "story_add", story);
+        }
+        for id in self.st.stories.keys() {
+            offer(id, "set", Act::StorySet { id: id.clone(), fields: StoryFields::default() });
+            offer(id, "remove", Act::StoryRemove { id: id.clone() });
+            for v in [Verdict::Done, Verdict::Discarded] {
+                offer(id, v.as_str(), Act::StoryClose { id: id.clone(), verdict: v });
+            }
+            let task = NewTask { id: None, rf: None, title: String::new(), details: String::new(), human: false };
+            offer(id, "task_add", Act::TaskAdd { task, story: id.clone() });
+        }
+        for id in self.st.tasks.keys() {
+            offer(id, "set", Act::TaskSet { id: id.clone(), fields: TaskFields::default() });
+            offer(id, "remove", Act::TaskRemove { id: id.clone() });
+        }
+        for (id, s) in &self.st.stories {
+            let to: Vec<Id> = self
+                .st
+                .boards
+                .keys()
+                .filter(|b| **b != s.board)
+                .filter(|b| self.check(&Act::StoryMove { id: id.clone(), board: (*b).clone() }).is_ok())
+                .cloned()
+                .collect();
+            if !to.is_empty() {
+                out.moves.insert(id.clone(), to);
+            }
+        }
+        out
+    }
+
     fn new(st: &BoardsState) -> Self {
         Work {
             st: st.clone(),
@@ -1831,6 +1930,64 @@ pub fn board_apply(
     fold_result(st, payload).map_err(|f| PrecheckFault {
         reason: VoidReason(f.reason),
         element: f.element,
+    })
+}
+
+/// What each element would take as the draft's next act: the acts its
+/// own rules allow, judged by the fold's own checks. What the package as
+/// a whole leaves (blockers, links, an open board) is the dry run's void.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offers {
+    /// Per element: `set`, `remove`, `done`, `discarded`, `task_add`,
+    /// `story_add` on a board, and a board's next states by name.
+    #[serde(default)]
+    pub acts: BTreeMap<Id, Vec<String>>,
+    /// Per story that may move: the other boards it may move to.
+    #[serde(default)]
+    pub moves: BTreeMap<Id, Vec<Id>>,
+}
+
+/// A draft run through the fold once.
+#[derive(Clone, Debug)]
+pub struct DryRun {
+    /// The state after the acts that apply: all of them, or those before
+    /// the first act that faults.
+    pub state: BoardsState,
+    /// Why the package would void now.
+    pub void: Option<PrecheckFault>,
+    /// What each element offers on `state`.
+    pub offers: Offers,
+}
+
+/// Run a canonical draft (`None`: no acts) through the fold in one pass.
+///
+/// # Errors
+/// The shape check's first reason.
+pub fn board_dry_run(st: &BoardsState, payload: Option<&Value>) -> Result<DryRun, String> {
+    let acts = match payload {
+        Some(p) => parse_package(p, Door::Canonical)?.acts,
+        None => Vec::new(),
+    };
+    let mut w = Work::new(st);
+    let mut void = None;
+    for act in acts {
+        // `check` runs before any write, so a fault leaves the prefix whole
+        if let Err(f) = w.apply(act) {
+            void = Some(f);
+            break;
+        }
+    }
+    let offers = w.offers();
+    if void.is_none() && payload.is_some() {
+        match w.check_after() {
+            Ok(()) => w.st.rev = st.rev.saturating_add(1),
+            Err(f) => void = Some(f),
+        }
+    }
+    Ok(DryRun {
+        state: w.st,
+        void: void.map(|f| PrecheckFault { reason: VoidReason(f.reason), element: f.element }),
+        offers,
     })
 }
 

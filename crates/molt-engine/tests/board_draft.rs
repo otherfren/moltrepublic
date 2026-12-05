@@ -14,7 +14,7 @@ use molt_engine::WalletHandle;
 
 async fn load(w: &WalletHandle) -> String {
     match w.execute(Command::BoardDraftLoad).await.expect("load") {
-        Reply::BoardDraft { draft } => draft,
+        Reply::BoardDraft { draft, .. } => draft,
         other => panic!("unexpected: {other:?}"),
     }
 }
@@ -54,7 +54,7 @@ async fn the_board_draft_is_sealed_and_survives_a_reopen() {
     let dir = molt_storage::find_workspace_dir(&root, &id).expect("dir");
 
     let draft = r#"{"acts":[{"act":"story_add","title":"plaintext-marker"}]}"#.to_string();
-    w.execute(Command::BoardDraftSave { draft: draft.clone() })
+    w.execute(Command::BoardDraftSave { draft: draft.clone(), workspace: String::new() })
         .await
         .expect("save");
     assert_eq!(load(&w).await, draft);
@@ -71,7 +71,7 @@ async fn the_board_draft_is_sealed_and_survives_a_reopen() {
         .expect("reopen");
     assert_eq!(load(&w).await, draft, "the draft comes back");
 
-    w.execute(Command::BoardDraftSave { draft: String::new() })
+    w.execute(Command::BoardDraftSave { draft: String::new(), workspace: String::new() })
         .await
         .expect("clear");
     assert_eq!(load(&w).await, "");

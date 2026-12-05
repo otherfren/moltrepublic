@@ -1292,8 +1292,12 @@ impl State {
     }
 
     /// [`Command::BoardDraftSave`]: held by the actor, sealed by the store.
-    pub(crate) fn cmd_board_draft_save(&mut self, draft: String) -> Result<Reply, MoltError> {
+    pub(crate) fn cmd_board_draft_save(&mut self, draft: String, workspace: &str) -> Result<Reply, MoltError> {
         if self.session.active_workspace.is_empty() {
+            return Ok(Reply::Ack);
+        }
+        if !workspace.is_empty() && workspace != self.session.active_workspace {
+            tracing::debug!(board_draft = "other_workspace", workspace);
             return Ok(Reply::Ack);
         }
         if let Some(active) = self.active.as_ref() {
@@ -1305,7 +1309,7 @@ impl State {
 
     /// [`Command::BoardDraftLoad`].
     pub(crate) fn cmd_board_draft_load(&mut self) -> Result<Reply, MoltError> {
-        Ok(Reply::BoardDraft { draft: self.board_draft.clone() })
+        Ok(Reply::BoardDraft { draft: self.board_draft.clone(), workspace: self.session.active_workspace.clone() })
     }
 
     /// [`Command::WikiDraftLoad`] ("" = none).

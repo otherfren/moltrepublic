@@ -178,7 +178,7 @@ fn a_preview_shows_the_board_after_the_package_and_why_it_would_void() {
     commit(&mut b, 1, pkg(vec![story(1, g, "one")]));
     let mut s = seat("b", &b);
     let preview = |s: &mut crate::State, acts: Vec<Value>| match s.handle(molt_core::Command::BoardPreview { payload: pkg(acts) }) {
-        Ok(Reply::BoardPreview { view, advisories }) => (view, advisories),
+        Ok(Reply::BoardPreview { view, advisories, .. }) => (view, advisories),
         other => panic!("not a preview: {other:?}"),
     };
     let cards = s.proposals.len();
@@ -346,5 +346,40 @@ fn a_workspace_with_kanban_cards_and_blocks_survives_a_reopen() {
         assert_eq!(view.rev, 0);
         assert_eq!(view.boards.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [g]);
         assert!(s.board_void(1).is_none());
+    }
+}
+
+/// S7 review 4: with no acts the preview is the board as it stands and
+/// what each element offers, judged by the fold's own checks.
+#[test]
+fn an_empty_preview_carries_the_offers() {
+    let mut b = republic();
+    let g = GENERAL_BOARD_ID;
+    commit(&mut b, 1, pkg(vec![story(1, g, "one"), close(1, "done")]));
+    let mut s = seat("b", &b);
+    let empty = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": []});
+    let Reply::BoardPreview { view, advisories, offers, .. } =
+        s.handle(molt_core::Command::BoardPreview { payload: empty }).expect("a preview")
+    else {
+        panic!("not a preview");
+    };
+    assert_eq!(view, read(&mut s));
+    assert!(advisories.is_empty());
+    assert!(offers.acts.get(g).is_some_and(|a| a.iter().any(|x| x == "execution")));
+    assert!(!offers.acts.get(&id(1)).is_some_and(|a| a.iter().any(|x| x == "remove")), "a done story stays");
+}
+
+/// S7 review 13: a draft saved for another workspace than the open one is
+/// dropped; the load names the workspace it answers for.
+#[test]
+fn a_board_draft_for_another_workspace_is_dropped() {
+    let b = republic();
+    let mut s = seat("b", &b);
+    s.session.active_workspace = "w1".to_string();
+    s.handle(molt_core::Command::BoardDraftSave { draft: "x".into(), workspace: "w1".into() }).expect("saved");
+    s.handle(molt_core::Command::BoardDraftSave { draft: "y".into(), workspace: "w2".into() }).expect("dropped, not refused");
+    match s.handle(molt_core::Command::BoardDraftLoad).expect("load") {
+        Reply::BoardDraft { draft, workspace } => assert_eq!((draft.as_str(), workspace.as_str()), ("x", "w1")),
+        other => panic!("{other:?}"),
     }
 }

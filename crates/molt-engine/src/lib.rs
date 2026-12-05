@@ -3165,7 +3165,7 @@ impl State {
             Command::ConfirmSeedBackup { phrase } => self.cmd_confirm_seed_backup(&phrase),
             Command::WikiDraftSave { draft } => self.cmd_wiki_draft_save(draft),
             Command::WikiDraftLoad => self.cmd_wiki_draft_load(),
-            Command::BoardDraftSave { draft } => self.cmd_board_draft_save(draft),
+            Command::BoardDraftSave { draft, workspace } => self.cmd_board_draft_save(draft, &workspace),
             Command::MarkTask { task, mark } => self.cmd_mark_task(task, mark),
             Command::BoardDraftLoad => self.cmd_board_draft_load(),
             Command::BoardStoryChat { story } => self.cmd_board_story_chat(story),

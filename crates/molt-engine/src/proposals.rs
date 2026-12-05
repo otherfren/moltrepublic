@@ -292,7 +292,7 @@ const WIKI_NEIGHBOR_CAP: u32 = 500;
 /// Refuse a proposal the transport could never carry. Names the ONE thing
 /// the human can change — for an image proposal that is the image, for
 /// anything else the overshoot.
-fn validate_payload_fits(
+pub(crate) fn validate_payload_fits(
     surface: Surface,
     payload: &Value,
     roster: &[molt_core::MemberId],

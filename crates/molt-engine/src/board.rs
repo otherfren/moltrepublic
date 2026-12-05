@@ -9,10 +9,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
-    board_apply, board_canonicalize, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
+    board_canonicalize, board_dry_run, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
     wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
 };
-use molt_core::board_review::{advisories, render_acts};
+use molt_core::board_review::{advisories, render_acts, WOULD_VOID_PREFIX};
 use molt_core::board_view::{board_view, board_view_marked, BoardView, StoryKindView};
 use molt_core::datetime::fmt_datetime;
 use molt_core::wake::{board_wakes, waits_due, BoardWake, WaitDue, WakeAction};
@@ -226,34 +226,53 @@ impl State {
         self.refresh_board_cache();
         board_precheck(&self.board_state().boards, &canon.payload, no_seats())
             .map_err(|f| MoltError::BadPayload(f.reason.0))?;
-        if let Some(why) = self.wait_not_due(&canon.payload) {
+        if let Some(why) = self.board_refusal(&canon.payload) {
             return Err(MoltError::BadPayload(why));
         }
         *payload = canon.payload;
         Ok(canon.minted)
     }
 
-    /// [`molt_core::Command::BoardPreview`].
+    /// [`molt_core::Command::BoardPreview`]: one pass of the fold over the
+    /// draft, the offers for its next act, and what propose would refuse.
     pub(crate) fn cmd_board_preview(&mut self, payload: Value) -> Result<molt_core::Reply, MoltError> {
-        let canon = board_canonicalize(&payload, &mut || {
-            crate::chat::mint_message_id()
-                .map(|m| hex::encode(m.0))
-                .map_err(|e| e.to_string())
-        })
-        .map_err(MoltError::BadPayload)?;
+        let empty = payload["acts"].as_array().is_some_and(Vec::is_empty);
+        let canon = if empty {
+            None
+        } else {
+            Some(
+                board_canonicalize(&payload, &mut || {
+                    crate::chat::mint_message_id()
+                        .map(|m| hex::encode(m.0))
+                        .map_err(|e| e.to_string())
+                })
+                .map_err(MoltError::BadPayload)?
+                .payload,
+            )
+        };
         self.refresh_board_cache();
-        let advisories = self.board_advisories(&canon.payload);
         let cache = self.board_state();
-        let acts = canon.payload["acts"].as_array().cloned().unwrap_or_default();
-        let after = (1..=acts.len()).rev().find_map(|k| {
-            let mut p = canon.payload.clone();
-            p["acts"] = Value::Array(acts[..k].to_vec());
-            board_apply(&cache.boards, &p, no_seats()).ok()
-        });
-        let after = after.unwrap_or_else(|| cache.boards.clone());
-        let mut view = board_view_marked(&after, &derive(&after), &self.board_marks, &self.member());
+        let dry = board_dry_run(&cache.boards, canon.as_ref()).map_err(MoltError::BadPayload)?;
+        let mut view = board_view_marked(&dry.state, &derive(&dry.state), &self.board_marks, &self.member());
         self.annotate_story_chats(&mut view, &cache.gone);
-        Ok(molt_core::Reply::BoardPreview { view, advisories })
+        let advisories: Vec<String> = dry.void.iter().map(|f| format!("{WOULD_VOID_PREFIX}{}", f.reason.0)).collect();
+        let refusals: Vec<String> = match &canon {
+            Some(p) if advisories.is_empty() => self.board_refusal(p).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        Ok(molt_core::Reply::BoardPreview { view, advisories, refusals, offers: dry.offers })
+    }
+
+    /// Why this seat refuses to propose a canonical package that applies:
+    /// the clock gate, then the transport size. Propose and preview share it.
+    pub(crate) fn board_refusal(&self, payload: &Value) -> Option<String> {
+        self.wait_not_due(payload).or_else(|| {
+            match crate::proposals::validate_payload_fits(Surface::Quests, payload, &self.roster(), self.lock_enabled()) {
+                Ok(()) => None,
+                Err(MoltError::BadPayload(m)) => Some(m),
+                Err(e) => Some(e.to_string()),
+            }
+        })
     }
 
     /// The clock gate (C§2.4): a wait story this package closes before its

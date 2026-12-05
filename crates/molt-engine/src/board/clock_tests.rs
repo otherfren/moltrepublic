@@ -233,3 +233,27 @@ fn a_non_chain_approve_is_refused_before_at() {
     s.cmd_approve(ProposalId(close_card), None).expect("due");
     assert_eq!(s.board_state().boards.stories[&id(20)].verdict, Some(Verdict::Done));
 }
+
+/// S7 review 3: the preview names what propose would refuse - the clock
+/// gate - as a refusal, not a void, through the same check.
+#[test]
+fn the_preview_names_an_early_close_as_a_refusal() {
+    let b = with_waits();
+    let mut s = seat_at("b", &b, AT);
+    s.presence.clock_override = Some(secs(AT) - 1);
+    let Reply::BoardPreview { advisories, refusals, .. } =
+        s.handle(molt_core::Command::BoardPreview { payload: pkg(vec![close(20)]) }).expect("a preview")
+    else {
+        panic!("not a preview");
+    };
+    assert!(advisories.is_empty(), "it would apply: {advisories:?}");
+    assert_eq!(refusals, [not_due(20, AT)]);
+    assert_eq!(refused(s.cmd_propose(Surface::Quests, pkg(vec![close(20)]))), refusals[0], "propose says the same");
+    s.presence.clock_override = Some(secs(AT));
+    let Reply::BoardPreview { refusals, .. } =
+        s.handle(molt_core::Command::BoardPreview { payload: pkg(vec![close(20)]) }).expect("a preview")
+    else {
+        panic!("not a preview");
+    };
+    assert!(refusals.is_empty());
+}
