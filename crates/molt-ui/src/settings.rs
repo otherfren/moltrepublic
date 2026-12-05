@@ -120,7 +120,7 @@ fn wake_on_draft(ui: &AppWindow) -> Vec<String> {
         ui.get_cfg_wake_on_kanban(),
         ui.get_cfg_wake_on_start(),
     ];
-    molt_core::kanban_wake::WAKE_REASONS
+    molt_core::wake::WAKE_REASONS
         .iter()
         .zip(on)
         .filter(|(_, on)| *on)

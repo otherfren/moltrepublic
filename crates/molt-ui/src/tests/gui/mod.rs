@@ -40,6 +40,7 @@ mod majority;
 mod mirror;
 #[cfg(feature = "live-preview")]
 mod modals;
+mod org_clock;
 mod poke;
 mod recovery_backup;
 mod ritual_log;
@@ -59,6 +60,7 @@ mod tor_reset;
 #[cfg(feature = "live-preview")]
 mod vault_charter;
 mod version_panel;
+mod wake;
 #[cfg(feature = "live-preview")]
 mod wallet;
 mod wiki;

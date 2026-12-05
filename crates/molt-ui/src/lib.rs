@@ -73,6 +73,7 @@ mod log_view;
 mod mirror;
 mod models;
 mod net_tor;
+mod notices;
 mod patchview;
 mod settings;
 mod surfaces;

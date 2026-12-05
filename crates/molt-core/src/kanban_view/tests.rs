@@ -1,10 +1,11 @@
 use super::*;
-use crate::kanban_calendar::parse_date;
+use crate::datetime::parse_date;
 use crate::kanban_dates::derive;
 use crate::kanban_fold::tests::{add, cs, fold, id, ids, seats, set, st};
 use crate::kanban_fold::{kanban_fold_one, short_id, BoardState};
 use crate::kanban_review::{advisories, board_view};
-use crate::kanban_wake::{task_actions, WakeAction};
+use crate::kanban_wake::task_actions;
+use crate::wake::WakeAction;
 use serde_json::json;
 
 fn d(s: &str) -> NaiveDate {

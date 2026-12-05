@@ -6,32 +6,12 @@
 use std::collections::BTreeSet;
 
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
-use serde::{Deserialize, Serialize};
 
-use crate::kanban_calendar::{expand, fmt_date, fmt_datetime};
+use crate::datetime::{fmt_date, fmt_datetime, parse_datetime};
+use crate::kanban_calendar::expand;
 use crate::kanban_dates::{Derived, Shown};
 use crate::kanban_fold::{BoardState, TaskId, TaskState};
-use crate::{MemberId, Surface};
-
-/// Every reason a trigger may wake a seat, in `[node] wake_on` spelling.
-pub const WAKE_REASONS: [&str; 4] = ["poked", "vote_pending", "kanban", "task_start"];
-
-/// The reason a chain divergence that did not heal carries
-/// (`chain_divergence_plan.md` S4); never switched off by `wake_on`.
-pub const CHAIN_STUCK_REASON: &str = "chain_stuck";
-
-/// The reason a test wake carries; never switched off by `wake_on`.
-pub const TEST_REASON: &str = "test";
-
-/// The environment a wake command runs with: why, who poked, the
-/// workspace, pending votes and the `read_actions` length.
-pub const WAKE_ENV: [&str; 5] = [
-    "MOLT_WAKE_REASON",
-    "MOLT_WAKE_BY",
-    "MOLT_WAKE_WORKSPACE",
-    "MOLT_WAKE_PENDING",
-    "MOLT_WAKE_ACTIONS",
-];
+use crate::wake::WakeAction;
 
 /// A missed start older than this never fires (§6.1).
 pub const MISSED_HORIZON_SECS: i64 = 24 * 3600;
@@ -41,52 +21,6 @@ pub const LATE_GRACE_SECS: i64 = 60;
 
 /// How far ahead the timer looks for its next start.
 const LOOKAHEAD_DAYS: u64 = 15;
-
-/// One entry of the `read_actions` list: only what the seat can act on now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WakeAction {
-    /// A proposal waits for this seat's vote.
-    Vote {
-        /// The proposal.
-        proposal: u64,
-        /// Its surface.
-        surface: Surface,
-        /// When it was proposed (unix seconds; 0 = unknown).
-        since: u64,
-    },
-    /// A timed task of this seat reached its start (minus the lead).
-    TaskStart {
-        /// The task.
-        task: TaskId,
-        /// The occurrence's original date, for a series.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        occurrence: Option<String>,
-        /// When it begins (`YYYY-MM-DDTHH:MM` UTC); with `task` the key a
-        /// moved start fires anew under.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        begins: String,
-        /// The start has passed.
-        late: bool,
-    },
-    /// This seat's task in progress.
-    TaskWip {
-        /// The task.
-        task: TaskId,
-    },
-    /// This seat's `todo` task that is not blocked.
-    TaskStartable {
-        /// The task.
-        task: TaskId,
-    },
-    /// A member poked this seat and the chat was not read since.
-    Poke {
-        /// The poker.
-        by: MemberId,
-        /// When the first unread poke arrived (unix seconds).
-        since: u64,
-    },
-}
 
 /// A start of one of the seat's timed tasks whose fire time has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +53,7 @@ impl StartDue {
 #[must_use]
 pub fn key_begins(key: &str) -> Option<NaiveDateTime> {
     key.rsplit_once('@')
-        .and_then(|(_, t)| crate::kanban_calendar::parse_datetime(t))
+        .and_then(|(_, t)| parse_datetime(t))
 }
 
 /// What the `task_start` timer sees at `now`.

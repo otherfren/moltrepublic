@@ -3056,7 +3056,7 @@ fn validate_wake_settings(s: &SessionSettings) -> Result<(), MoltError> {
     if !(1..=molt_core::WAKE_TIMEOUT_MAX).contains(&s.wake_timeout_secs) {
         return Err(MoltError::Settings("wake_timeout_secs: 1..86400".to_string()));
     }
-    let reasons = molt_core::kanban_wake::WAKE_REASONS;
+    let reasons = molt_core::wake::WAKE_REASONS;
     for (i, r) in s.wake_on.iter().enumerate() {
         if !reasons.contains(&r.as_str()) {
             return Err(MoltError::Settings(format!("wake_on: unknown reason `{r}`")));

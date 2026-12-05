@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::NaiveDateTime;
 use serde_json::{Map, Value};
 
-use crate::kanban_calendar::{fmt_datetime, parse_datetime};
+use crate::datetime::{fmt_datetime, parse_datetime};
 
 pub use crate::wiki_fold::VoidReason;
 

@@ -555,6 +555,30 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
             cx.issue(Command::OverrideRestoreHold { proposal: ProposalId(id as u64) });
         });
     }
+    start_clock(ui);
+}
+
+/// §2.3: the clock line of Organization › Status.
+pub(crate) fn utc_clock(now: chrono::NaiveDateTime) -> String {
+    format!("{} UTC", now.format("%Y-%m-%d %H:%M"))
+}
+
+thread_local! {
+    static CLOCK: slint::Timer = slint::Timer::default();
+}
+
+/// Organization › Status shows the UTC time (§2.3).
+pub(crate) fn start_clock(ui: &AppWindow) {
+    let tick = |ui: &AppWindow| ui.set_org_utc_now(utc_clock(chrono::Utc::now().naive_utc()).into());
+    tick(ui);
+    let weak = ui.as_weak();
+    CLOCK.with(|t| {
+        t.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(10), move || {
+            if let Some(ui) = weak.upgrade() {
+                tick(&ui);
+            }
+        });
+    });
 }
 
 /// Toast WHICH file did not read - no Debug dump at the user.

@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{NaiveDate, NaiveDateTime};
 use serde_json::{Map, Value};
 
-use crate::kanban_calendar::{expand, fmt_date, parse_date, Repeat, When};
+use crate::datetime::{fmt_date, parse_date};
+use crate::kanban_calendar::{expand, Repeat, When};
 use crate::kanban_fold::{Size, TaskState};
 use crate::kanban_review::{advisory_kind, render_acts, AdvisoryKind};
 use crate::{ProposalState, ProposalView, SurfaceSnapshot, VoteState};

@@ -241,13 +241,6 @@ fn a_free_slot_prefills_the_form() {
     );
 }
 
-/// §2.3: Organization › Status shows the one clock everybody reads.
-#[test]
-fn the_status_clock_is_utc() {
-    let t = day(2026, 10, 9).and_hms_opt(14, 32, 59).expect("a time");
-    assert_eq!(utc_clock(t), "2026-10-09 14:32 UTC");
-}
-
 /// 1 pre timed 14 Oct 09-12; 2 dep timed 14 Oct 10-11, blocked by pre;
 /// 3 late due 1 Oct (overdue on the fixture's 12 Oct).
 fn conflicted() -> KanbanFeed {

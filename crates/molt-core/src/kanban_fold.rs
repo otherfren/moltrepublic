@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
-use crate::kanban_calendar::{fmt_date, is_occurrence, parse_date, Repeat, When};
+use crate::datetime::{fmt_date, parse_date};
+use crate::kanban_calendar::{is_occurrence, Repeat, When};
 pub use crate::wiki_fold::VoidReason;
 
 /// A task id: 32 lowercase hex chars (128 random bits, minted at propose).

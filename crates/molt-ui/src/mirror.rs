@@ -953,11 +953,11 @@ pub(crate) fn apply_session(
     ui.set_wake_test_check(sv.wake_test_check.as_str().into());
     ui.set_wake_test_stderr(sv.wake_test_stderr.as_str().into());
     ui.set_wake_last(sv.wake_last.as_str().into());
-    let skill = crate::actions::kanban::skill_text(lang, sv);
+    let skill = crate::actions::wake::skill_text(lang, sv);
     if ui.get_skill_text().as_str() != skill {
         ui.set_skill_text(skill.into());
     }
-    crate::actions::kanban::set_wake_on(sv.settings.wake_on.clone());
+    crate::actions::wake::set_wake_on(sv.settings.wake_on.clone());
     // a confirmed-but-switched-off pool is a DIFFERENT problem from an empty
     // one, and telling the user to "confirm a relay" they already confirmed
     // is advice that cannot help (review finding). The classification is
@@ -1892,6 +1892,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     ui.set_mp_img_budget(i32::try_from(b.org_stats.image_budget).unwrap_or(i32::MAX));
     crate::surfaces::apply_vault(ui, b);
     crate::wallet::apply_wallet(ui, b.lang, &b.workspace, b.wallet.as_ref());
+    crate::actions::wake::adopt(&b.workspace, b.lang);
     crate::actions::kanban::apply(ui, b);
 }
 
@@ -1927,7 +1928,7 @@ pub(crate) fn spawn_mirror(ctx: &Ctx) {
                 let weak2 = weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak2.upgrade() {
-                        crate::actions::kanban::notice_event(&ui, &ev);
+                        crate::actions::wake::notice_event(&ui, &ev);
                     }
                 });
             }

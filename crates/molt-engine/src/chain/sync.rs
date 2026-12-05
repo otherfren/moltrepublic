@@ -822,7 +822,7 @@ impl State {
     /// this seat and the session notice.
     fn announce_heal_stuck(&mut self, peer: &str, since: u64, secs: u64) {
         tracing::warn!(%peer, since, secs, "chain_heal_stuck");
-        self.wake_trigger(molt_core::kanban_wake::CHAIN_STUCK_REASON, "");
+        self.wake_trigger(molt_core::wake::CHAIN_STUCK_REASON, "");
         let me = self.member();
         let body = if peer.is_empty() {
             format!("chain not healed since height {since}")

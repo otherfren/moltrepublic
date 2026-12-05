@@ -33,6 +33,7 @@ use tokio::net::TcpListener;
 mod http;
 mod log_throttle;
 mod quests;
+mod wake;
 
 /// The protocol versions this server serves in SHAPE, both transports.
 /// Capped below 2026-07-28: under that version a `tools/list` result must
@@ -724,7 +725,7 @@ async fn call_tool(
             Ok(Reply::Session(s)) => (s.settings.mcp_port, s.config_path.clone()),
             _ => (0, String::new()),
         };
-        let v = quests::present_skill(port, &path);
+        let v = wake::present_skill(port, &path);
         return serde_json::to_string_pretty(&v).map_err(|e| e.to_string());
     }
     let reply = handle.execute(cmd).await.map_err(|e| e.to_string())?;
@@ -793,7 +794,7 @@ fn present(name: &str, args: &Value, mut value: Value) -> Result<Value, String> 
                 }
             }
             if let Some(o) = value.as_object_mut() {
-                o.insert("wake_skill".into(), Value::from(quests::WAKE_SKILL_NAME));
+                o.insert("wake_skill".into(), Value::from(wake::WAKE_SKILL_NAME));
             }
             Ok(value)
         }
@@ -3506,6 +3507,7 @@ pub fn tools() -> Vec<ToolDef> {
         },
     ];
     all.extend(quests::tools());
+    all.extend(wake::tools());
     all
 }
 
@@ -5559,14 +5561,14 @@ pub(crate) mod tests {
     /// is documented in the skill, beside the tools it sends the agent to.
     #[test]
     fn the_wake_skill_documents_every_reason_and_env_var() {
-        use molt_core::kanban_wake::{TEST_REASON, WAKE_ENV, WAKE_REASONS};
+        use molt_core::wake::{TEST_REASON, WAKE_ENV, WAKE_REASONS};
         for r in WAKE_REASONS.iter().chain(std::iter::once(&TEST_REASON)) {
             assert!(WAKE_SKILL.contains(&format!("`{r}`")), "the skill never names {r}");
         }
         for e in WAKE_ENV {
             assert!(WAKE_SKILL.contains(e), "the skill never names {e}");
         }
-        assert!(WAKE_SKILL.starts_with(&format!("---\nname: {}\n", quests::WAKE_SKILL_NAME)));
+        assert!(WAKE_SKILL.starts_with(&format!("---\nname: {}\n", wake::WAKE_SKILL_NAME)));
         assert!(WAKE_SKILL.contains("wake_timeout_secs"), "the script must end before the node's timeout");
         assert!(!WAKE_SKILL.contains('\u{2014}'), "no em dash");
     }

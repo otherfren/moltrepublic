@@ -1072,7 +1072,7 @@ impl State {
         self.chain.branch.unsaved = !self.persist_branch();
         let names = by.join(", ");
         tracing::warn!(base = base_height, by = %names, saved = !self.chain.branch.unsaved, "branch=abandoned");
-        self.wake_trigger(molt_core::kanban_wake::CHAIN_STUCK_REASON, "");
+        self.wake_trigger(molt_core::wake::CHAIN_STUCK_REASON, "");
         self.session.notice = format!("branch-abandoned:{base_height}:{}", by.join(","));
         self.emit_session(crate::SessionScope::Full);
     }

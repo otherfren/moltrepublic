@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Kanban pane's wiring (`docs_archive/kanban/kanban_workflows.md` §8): the
-//! UI-local state (filters, the basket, the form, the drill-in, the
-//! notification batch) lives here on the UI thread; every push re-renders
-//! the `Kanban` global from it and the engine's board.
+//! UI-local state (filters, the basket, the form, the drill-in) lives here
+//! on the UI thread; every push re-renders the `Kanban` global from it and
+//! the engine's board.
 
 use std::cell::RefCell;
 
@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
-use molt_core::{Command, Event, Reply, Surface};
+use molt_core::{Command, Reply, Surface};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -19,10 +19,9 @@ use crate::app::Ctx;
 use crate::i18n::{error_toast, Lexicon};
 use crate::kanban::{
     auto_summary, blocked_candidates, board, declined, detail, drop_target, filter_rows,
-    form_act, mine, needs_note, notice_reason, resolve_task, review, toggle_filter, Basket, Form,
-    KanbanFeed, Notices,
+    form_act, mine, needs_note, resolve_task, review, toggle_filter, Basket, Form, KanbanFeed,
 };
-use crate::kanban_views::{calendar, dependencies, drop_fields, plan, slot_range, utc_clock, CalSrc};
+use crate::kanban_views::{calendar, dependencies, drop_fields, plan, slot_range, CalSrc};
 use crate::models::{sync_rows, sync_strings};
 use crate::surfaces::SurfacesBundle;
 use crate::{AppWindow, Kanban, KbLine, KbPick, Strings};
@@ -37,7 +36,6 @@ pub(crate) struct KanbanUi {
     pub(crate) basket: Basket,
     pub(crate) form: Form,
     pub(crate) evidence: Vec<String>,
-    pub(crate) notices: Notices,
     /// A Propose is on its way to the engine.
     pub(crate) in_flight: bool,
     /// This workspace's stored basket was taken (once per workspace).
@@ -108,15 +106,6 @@ static SAVER: LazyLock<DraftSaver> = LazyLock::new(DraftSaver::default);
 
 thread_local! {
     static KB: RefCell<KanbanUi> = RefCell::new(KanbanUi::default());
-    // the APPLIED `wake_on`, never the settings draft
-    static WAKE_ON: RefCell<Vec<String>> = RefCell::new(
-        molt_core::kanban_wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect(),
-    );
-}
-
-/// The applied `wake_on` (the mirror, on every settings push).
-pub(crate) fn set_wake_on(on: Vec<String>) {
-    WAKE_ON.with_borrow_mut(|w| *w = on);
 }
 
 /// Open the drill-in of `id` (a unique prefix will do); "" closes it.
@@ -158,10 +147,7 @@ pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
     let k = ui.global::<Kanban>();
     with(|st| {
         if st.workspace != b.workspace {
-            // toasted starts outlive the switch: task ids never collide
-            let seen = std::mem::take(&mut st.notices.seen_starts);
             *st = KanbanUi { workspace: b.workspace.clone(), ..KanbanUi::default() };
-            st.notices.seen_starts = seen;
             k.set_sel("".into());
             k.set_form_open(false);
             k.set_basket_summary("".into());
@@ -332,68 +318,8 @@ fn render_form_pickers(k: &Kanban<'_>, st: &KanbanUi) {
 
 /// New `task_start` actions: one notification each (§8).
 fn note_starts(ui: &AppWindow) {
-    let wake_on = wake_on();
-    let armed = with(|st| {
-        let actions = st.feed.as_ref().map(|f| f.actions.clone()).unwrap_or_default();
-        st.notices.note_starts(&actions, &wake_on)
-    });
-    if armed {
-        arm_notice_timer(ui);
-    }
-}
-
-/// The applied `wake_on` (toasts follow the wake's switches, §8).
-fn wake_on() -> Vec<String> {
-    WAKE_ON.with_borrow(Clone::clone)
-}
-
-/// An engine event on the UI thread: the notification it raises here.
-pub(crate) fn notice_event(ui: &AppWindow, ev: &Event) {
-    if let Some((reason, by)) = notice_reason(ev, ui.get_node_member().as_str()) {
-        notice(ui, reason, &by);
-    }
-}
-
-/// A trigger from the event stream (UI thread): `poked` carries the poker.
-fn notice(ui: &AppWindow, reason: &'static str, by: &str) {
-    let wake_on = wake_on();
-    let armed = with(|st| {
-        if reason == "poked" {
-            st.notices.note_poke(by, &wake_on)
-        } else {
-            st.notices.note(reason, &wake_on)
-        }
-    });
-    if armed {
-        arm_notice_timer(ui);
-    }
-}
-
-thread_local! {
-    static NOTICE_TIMER: slint::Timer = slint::Timer::default();
-}
-
-/// A burst coalesces into one toast after a short quiet.
-fn arm_notice_timer(ui: &AppWindow) {
-    let weak = ui.as_weak();
-    NOTICE_TIMER.with(|t| {
-        t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(1500), move || {
-            if let Some(ui) = weak.upgrade() {
-                flush_notices(&ui);
-            }
-        });
-    });
-}
-
-/// Show the batched notification now.
-pub(crate) fn flush_notices(ui: &AppWindow) {
-    let poked = ui.global::<Strings>().get_toast_poked().to_string();
-    if let Some(msg) = with(|st| {
-        let l = Lexicon::of(st.lang);
-        st.notices.take(&l, &poked)
-    }) {
-        ui.invoke_show_toast(msg.into());
-    }
+    let actions = with(|st| st.feed.as_ref().map(|f| f.actions.clone()).unwrap_or_default());
+    crate::actions::wake::note_starts(ui, &actions);
 }
 
 fn save_basket(ctx: &Ctx) {
@@ -847,9 +773,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         });
     }
     wire_views(&k, &on_ui, ctx);
-    wire_settings(ui, ctx);
     start_actions_timer(ctx);
-    start_clock(ui);
 }
 
 /// The callbacks of plan, dependencies and calendar.
@@ -921,24 +845,6 @@ fn flip(set: &mut BTreeSet<String>, key: &str) {
 }
 
 thread_local! {
-    static CLOCK: slint::Timer = slint::Timer::default();
-}
-
-/// Organization › Status shows the UTC time (§2.3).
-pub(crate) fn start_clock(ui: &AppWindow) {
-    let tick = |ui: &AppWindow| ui.set_org_utc_now(utc_clock(chrono::Utc::now().naive_utc()).into());
-    tick(ui);
-    let weak = ui.as_weak();
-    CLOCK.with(|t| {
-        t.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(10), move || {
-            if let Some(ui) = weak.upgrade() {
-                tick(&ui);
-            }
-        });
-    });
-}
-
-thread_local! {
     static ACTIONS_TIMER: slint::Timer = slint::Timer::default();
 }
 
@@ -986,62 +892,4 @@ fn list_of(st: &mut KanbanUi, which: i32) -> &mut Vec<String> {
     } else {
         &mut st.form.scope
     }
-}
-
-/// The agent skill as the modal shows it: the UI language's text with
-/// this node's MCP port and config path filled in.
-pub(crate) fn skill_text(lang: i32, sv: &molt_core::SessionView) -> String {
-    molt_mcp::fill_wake_skill(crate::i18n::wake_skill(lang), sv.settings.mcp_port, &sv.config_path)
-}
-
-/// The Agent tab's buttons, the skill text and the chat's wake-line switch.
-fn wire_settings(ui: &AppWindow, ctx: &Ctx) {
-    ui.set_skill_text(molt_mcp::fill_wake_skill(crate::i18n::wake_skill(0), 0, "").into());
-    {
-        // the text in the field, saved or not
-        let cx = ctx.clone();
-        ui.on_wake_test(move |draft| cx.issue(Command::TestWake { command: Some(draft.to_string()) }));
-    }
-    {
-        let cx = ctx.clone();
-        ui.on_wake_lines_hide(move || {
-            cx.issue(Command::PatchSettings {
-                patch: serde_json::json!({ "wake_chat_lines": false }),
-            });
-        });
-    }
-    let weak = ui.as_weak();
-    let rt = ctx.rt.clone();
-    ui.on_skill_save(move || {
-        let Some(text) = weak.upgrade().map(|ui| ui.get_skill_text().to_string()) else {
-            return;
-        };
-        let weak = weak.clone();
-        rt.spawn_blocking(move || {
-            let Some(path) = rfd::FileDialog::new().set_file_name(molt_mcp::WAKE_SKILL_FILE).save_file() else {
-                return;
-            };
-            let outcome = write_skill(&path, &text);
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else { return };
-                match outcome {
-                    Ok(path) => {
-                        let saved = ui.global::<Strings>().get_skill_saved();
-                        ui.invoke_show_toast(format!("{saved} {}", path.display()).into());
-                    }
-                    Err(e) => ui.invoke_show_toast_error(format!("{}: {e}", molt_mcp::WAKE_SKILL_FILE).into()),
-                }
-            });
-        });
-    });
-}
-
-/// The skill at the path the save dialog returned (it asked before
-/// replacing a file); a link there is refused, never followed.
-pub(crate) fn write_skill(path: &std::path::Path, text: &str) -> std::io::Result<std::path::PathBuf> {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a link"));
-    }
-    std::fs::write(path, text)?;
-    Ok(path.to_path_buf())
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::kanban_calendar::parse_date;
+use crate::datetime::parse_date;
 use crate::kanban_fold::tests::{add, cs, fold, id, ids, set, st};
 use crate::kanban_fold::{kanban_fold_one, FoldStep};
 use serde_json::{json, Value};

@@ -215,10 +215,10 @@ fn wake_lead_or_default(v: u16) -> u16 {
     }
 }
 
-/// The known reasons of `wake_on`, deduplicated, in [`molt_core::kanban_wake::WAKE_REASONS`] order.
+/// The known reasons of `wake_on`, deduplicated, in [`molt_core::wake::WAKE_REASONS`] order.
 fn known_wake_reasons<'a>(v: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let named: Vec<&str> = v.into_iter().collect();
-    molt_core::kanban_wake::WAKE_REASONS
+    molt_core::wake::WAKE_REASONS
         .iter()
         .filter(|r| named.contains(r))
         .map(|r| (*r).to_string())

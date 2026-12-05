@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
-use molt_core::kanban_calendar::{fmt_date, fmt_datetime, parse_date, When};
+use molt_core::datetime::{fmt_date, fmt_datetime, parse_date};
+use molt_core::kanban_calendar::When;
 use molt_core::kanban_fold::short_id;
 use molt_core::kanban_view::{quests_view, type_key, type_slot, type_spellings, ViewFilter, ViewQuery};
 use serde_json::{json, Map, Value};
@@ -746,9 +747,4 @@ pub(crate) fn slot_range(a: NaiveDate, am: Option<u32>, b: NaiveDate, bm: Option
         }
         _ => (fmt_date(a.min(b)), fmt_date(a.max(b))),
     }
-}
-
-/// §2.3: the clock line of Organization › Status.
-pub(crate) fn utc_clock(now: NaiveDateTime) -> String {
-    format!("{} UTC", now.format("%Y-%m-%d %H:%M"))
 }

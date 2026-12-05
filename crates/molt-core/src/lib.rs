@@ -24,6 +24,7 @@ use serde_json::Value;
 pub mod board_fold;
 pub mod branch;
 pub mod chain;
+pub mod datetime;
 pub mod kanban_calendar;
 pub mod kanban_dates;
 pub mod kanban_fold;
@@ -35,6 +36,7 @@ pub mod majority;
 pub mod operator;
 pub mod relay;
 pub mod vault;
+pub mod wake;
 pub mod wallet;
 pub mod wiki_fold;
 pub mod wiki_patch;
@@ -484,7 +486,7 @@ pub struct SessionSettings {
     /// Minimum seconds between two wakes, every reason alike (0..=86400).
     #[serde(default = "default_wake_min_interval_secs")]
     pub wake_min_interval_secs: u64,
-    /// The triggers that wake ([`kanban_wake::WAKE_REASONS`]); absent = all.
+    /// The triggers that wake ([`wake::WAKE_REASONS`]); absent = all.
     #[serde(default = "default_wake_on")]
     pub wake_on: Vec<String>,
     /// Minutes before a task's start its `task_start` wake fires (0..=120).
@@ -578,7 +580,7 @@ pub fn default_wake_min_interval_secs() -> u64 {
 
 /// Default wake triggers: every reason.
 pub fn default_wake_on() -> Vec<String> {
-    kanban_wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect()
+    wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect()
 }
 
 /// Default `task_start` lead time in minutes (§11 Q12).
@@ -8034,7 +8036,7 @@ pub enum Reply {
     /// The `read_actions` list ([`Command::ReadActions`]).
     Actions {
         /// Votes, due starts, wip and startable tasks, unread pokes.
-        actions: Vec<kanban_wake::WakeAction>,
+        actions: Vec<wake::WakeAction>,
     },
     /// The member table (Organization → Members). A struct variant on
     /// purpose: the internally-tagged `reply` repr cannot serialize a bare

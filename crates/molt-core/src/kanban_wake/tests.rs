@@ -1,5 +1,5 @@
 use super::*;
-use crate::kanban_calendar::{parse_date, parse_datetime};
+use crate::datetime::{parse_date, parse_datetime};
 use crate::kanban_dates::derive;
 use crate::kanban_fold::tests::{add, cs, fold, id, ids, st};
 use serde_json::json;
@@ -201,26 +201,6 @@ fn meeting_ops() -> serde_json::Value {
         &["mara", "walter"],
         json!({"when": {"start": "2026-10-12T14:00", "end": "2026-10-12T15:00"}}),
     )])
-}
-
-#[test]
-fn the_list_entries_serialize_by_kind() {
-    let v = serde_json::to_value(vec![
-        start(7, None, "2026-10-12T14:00", false),
-        start(9, Some("2026-10-26"), "2026-10-26T09:00", true),
-        WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5 },
-        WakeAction::Poke { by: "walter".into(), since: 6 },
-    ])
-    .expect("json");
-    assert_eq!(
-        v,
-        json!([
-            {"kind": "task_start", "task": id(7), "begins": "2026-10-12T14:00", "late": false},
-            {"kind": "task_start", "task": id(9), "occurrence": "2026-10-26", "begins": "2026-10-26T09:00", "late": true},
-            {"kind": "vote", "proposal": 3, "surface": "quests", "since": 5},
-            {"kind": "poke", "by": "walter", "since": 6}
-        ])
-    );
 }
 
 #[test]

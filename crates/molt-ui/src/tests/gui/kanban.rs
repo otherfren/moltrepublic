@@ -258,31 +258,6 @@ fn a_propose_in_flight_keeps_what_was_staged_meanwhile() {
     assert!(with(|st| st.begin_propose(String::new(), "auto")).is_some(), "settled");
 }
 
-/// Toasts follow the APPLIED `wake_on` from the session push.
-#[test]
-fn notices_follow_the_applied_wake_on() {
-    if !BACKEND.with(|b| b.replace(true)) {
-        i_slint_backend_testing::init_no_event_loop();
-    }
-    with(|st| *st = crate::actions::kanban::KanbanUi::default());
-    let ui = AppWindow::new().expect("headless window");
-    let chat_ui = Arc::new(Mutex::new(ChatUiState::default()));
-    let mut sv = SessionView::default();
-    sv.settings.wake_on = vec!["vote_pending".to_string()];
-    apply_session(&ui, &sv, true, &chat_ui);
-    ui.set_node_member("a".into());
-    let applied = molt_core::Event::Applied { id: molt_core::ProposalId(1), surface: Surface::Quests };
-    crate::actions::kanban::notice_event(&ui, &applied);
-    let take = || with(|st| st.notices.take(&crate::i18n::Lexicon::en(), "poked"));
-    assert_eq!(take(), None, "kanban is switched off");
-    let proposed = molt_core::Event::Proposed { id: molt_core::ProposalId(2), surface: Surface::Quests, by: "b".into() };
-    crate::actions::kanban::notice_event(&ui, &proposed);
-    assert_eq!(take().as_deref(), Some("Vote waiting"));
-    let all = molt_core::kanban_wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect();
-    sv.settings.wake_on = all;
-    apply_session(&ui, &sv, true, &chat_ui);
-}
-
 /// The draft saves reach the engine in the order they were made.
 #[test]
 fn draft_saves_land_in_order() {
@@ -372,136 +347,6 @@ fn a_wiki_quest_link_and_its_backlink_lead_both_ways() {
         .global::<crate::WikiState>()
         .invoke_open_link(format!("quest:{}", &id[..4]).into());
     assert_eq!(k.get_sel().as_str(), "", "a prefix under 8 hex is no link");
-}
-
-#[test]
-fn the_wake_group_reads_into_the_settings_draft() {
-    if !BACKEND.with(|b| b.replace(true)) {
-        i_slint_backend_testing::init_no_event_loop();
-    }
-    let ui = AppWindow::new().expect("headless window");
-    let stored = SessionSettings::default();
-    apply_settings_fields(&ui, &stored);
-    assert!(ui.get_cfg_wake_on_kanban());
-    assert_eq!(ui.get_cfg_wake_rest().as_str(), "300");
-    ui.set_cfg_wake_on_kanban(false);
-    ui.set_cfg_wake_rest("90".into());
-    ui.set_cfg_wake_lead("999".into());
-    let d = read_settings_draft(&ui, &stored);
-    assert_eq!(d.wake_on, ["poked", "vote_pending", "task_start"]);
-    assert_eq!(d.wake_min_interval_secs, 90);
-    assert_eq!(d.task_wake_lead_min, molt_core::TASK_WAKE_LEAD_MAX, "clamped");
-    ui.set_cfg_wake_rest("x".into());
-    assert_eq!(read_settings_draft(&ui, &stored).wake_min_interval_secs, 300, "not a number keeps it");
-    assert_eq!(ui.get_cfg_wake_timeout().as_str(), "600");
-    assert!(ui.get_cfg_wake_chat_lines());
-    ui.set_cfg_wake_timeout("45".into());
-    ui.set_cfg_wake_chat_lines(false);
-    let d = read_settings_draft(&ui, &stored);
-    assert_eq!((d.wake_timeout_secs, d.wake_chat_lines), (45, false));
-    ui.set_cfg_wake_timeout("0".into());
-    assert_eq!(read_settings_draft(&ui, &stored).wake_timeout_secs, 1, "clamped");
-}
-
-/// A test wake's two lines reach the group chat through the real mirror;
-/// the control beside them switches both off, past lines included.
-#[test]
-fn a_test_wake_shows_in_the_chat_until_it_is_switched_off() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    let rt = rt();
-    let _guard = rt.enter();
-    let node = quests_node(tmp.path(), &rt);
-    crate::actions::kanban::wire(&node.ui, &node.ctx(&rt));
-    let wake_rows = |node: &Node| -> Vec<String> {
-        surface_tab(&node.ui, "chat")
-            .map(|s| s.log.iter().filter(|l| l.wake).map(|l| l.text.to_string()).collect())
-            .unwrap_or_default()
-    };
-    let until = |what: &str, done: &dyn Fn(&Node) -> bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            // the session apply rides the event loop the headless backend
-            // never drains: run it directly, like `mirror` does the surfaces
-            let sv = rt.block_on(async {
-                match node.w.execute(Command::ReadSession).await.expect("session") {
-                    Reply::Session(s) => *s,
-                    other => panic!("{other:?}"),
-                }
-            });
-            apply_session(&node.ui, &sv, true, &node.chat_ui);
-            node.mirror(&rt);
-            if done(&node) {
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "never: {what}");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    };
-    assert!(wake_rows(&node).is_empty());
-    // the draft, never saved
-    node.ui.invoke_wake_test("exit 4".into());
-    until("the test wake ends", &|n| n.ui.get_wake_test_result().as_str() == "exit 4");
-    assert_eq!(wake_rows(&node), ["wake: test", "wake: exit 4"]);
-    assert!(node.ui.get_cfg_wake_chat_lines());
-
-    node.ui.invoke_wake_lines_hide();
-    until("the switch lands", &|n| !n.ui.get_cfg_wake_chat_lines());
-    assert!(wake_rows(&node).is_empty(), "past lines are hidden too");
-    let stored = rt.block_on(async {
-        match node.w.execute(Command::ReadSession).await.expect("session") {
-            Reply::Session(s) => s.settings,
-            other => panic!("{other:?}"),
-        }
-    });
-    assert!(!stored.wake_chat_lines);
-    assert_eq!(stored.poke_wake_command, "", "the test stored no command");
-}
-
-/// The skill modal shows the one MCP text (§6.2).
-#[test]
-fn the_skill_modal_shows_the_mcp_skill() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    let rt = rt();
-    let _guard = rt.enter();
-    let node = quests_node(tmp.path(), &rt);
-    crate::actions::kanban::wire(&node.ui, &node.ctx(&rt));
-    let shown = node.ui.get_skill_text().to_string();
-    assert_eq!(shown, molt_mcp::fill_wake_skill(molt_mcp::WAKE_SKILL, 0, ""));
-    assert!(!shown.contains("{{"), "no placeholder reaches the modal");
-
-    // the UI language picks the text, the live config fills it
-    let mut sv = molt_core::SessionView::default();
-    sv.settings.mcp_port = 4711;
-    sv.config_path = "/srv/molt/config.toml".to_string();
-    let en = crate::actions::kanban::skill_text(0, &sv);
-    let de = crate::actions::kanban::skill_text(1, &sv);
-    assert!(en.starts_with("---\nname: moltrepublic-wake-script\n") && en.contains("# Build a wake script"));
-    assert!(de.contains("# Weckskript für MoltRepublic bauen"));
-    for text in [&en, &de] {
-        assert!(text.contains("http://localhost:4711/mcp") && text.contains("/srv/molt/config.toml"));
-        assert!(!text.contains("{{") && !text.contains('\u{2014}'));
-    }
-}
-
-/// English and German carry the same script: same lists, same limits.
-#[test]
-fn the_german_skill_carries_the_same_script() {
-    let lists = |text: &str| -> Vec<String> {
-        ["READ_TOOLS=(", "WRITE_TOOLS=(", "DENY_TOOLS=(", "TIMEOUT=\"", "flock -w "]
-            .iter()
-            .map(|key| {
-                let at = text.find(key).expect("in the script");
-                let rest = &text[at..];
-                // a list spans lines up to its `)`
-                let end = if key.ends_with('(') { rest.find(')') } else { rest.find(['|', '#', '\n']) }.expect("ends");
-                rest[..end].split_whitespace().collect::<Vec<_>>().join(" ")
-            })
-            .collect()
-    };
-    let (en, de) = (crate::i18n::wake_skill(0), crate::i18n::wake_skill(1));
-    let (en, de) = (lists(en), lists(de));
-    assert_eq!(en, de, "the tool lists, the timeout, the lock wait");
-    assert_eq!((en[3].as_str(), en[4].as_str()), ("TIMEOUT=\"8m\"", "flock -w 60 9"));
 }
 
 #[cfg(feature = "live-preview")]
@@ -682,18 +527,6 @@ fn the_calendar_stages_a_move_and_opens_a_free_slot() {
     assert_eq!(k.get_f_mode(), 1);
     assert_eq!(k.get_f_start().as_str(), format!("{day}T09:00"));
     assert_eq!(k.get_f_end().as_str(), format!("{day}T10:00"));
-}
-
-/// §2.3: Organization › Status carries the UTC clock.
-#[test]
-fn the_status_shows_the_utc_clock() {
-    if !BACKEND.with(|b| b.replace(true)) {
-        i_slint_backend_testing::init_no_event_loop();
-    }
-    let ui = AppWindow::new().expect("headless window");
-    crate::actions::kanban::start_clock(&ui);
-    let now = ui.get_org_utc_now().to_string();
-    assert!(now.ends_with(" UTC") && now.len() == "2026-10-09 14:32 UTC".len(), "{now}");
 }
 
 /// A real pointer drag of a month block onto the neighbouring day.

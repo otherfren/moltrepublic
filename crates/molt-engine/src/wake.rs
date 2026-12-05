@@ -12,9 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use molt_core::kanban_wake::{
-    key_begins, start_scan, task_actions, WakeAction, MISSED_HORIZON_SECS, TEST_REASON, WAKE_ENV,
-};
+use molt_core::kanban_wake::{key_begins, start_scan, task_actions, MISSED_HORIZON_SECS};
+use molt_core::wake::{WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
 
 use crate::State;
@@ -122,7 +121,7 @@ impl State {
             if s.poke_wake_command.trim().is_empty() {
                 return;
             }
-            if reason != molt_core::kanban_wake::CHAIN_STUCK_REASON && !s.wake_on.iter().any(|r| r == reason) {
+            if reason != CHAIN_STUCK_REASON && !s.wake_on.iter().any(|r| r == reason) {
                 tracing::debug!(reason, "wake_on=off");
                 return;
             }
