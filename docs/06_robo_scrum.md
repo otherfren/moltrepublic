@@ -84,7 +84,7 @@ Findings that shape the plan (4 and 5 from the inventory of
 | D3 | Is a package void when the board moved since it was drafted? | No. The Kanban voids on a stale `base_rev`; with versions handed on over days that would void almost every package. A package is void only if it no longer applies to the state it meets. `base_rev` stays as a display hint. |
 | D4 | What may a package remove? | A task of an open story, a story that is not done, and any board in any state with all its stories (C§2). A done story leaves only with its board. The blocker rule holds for what is still waited for. |
 | D5 | Tool names | `board_view`, `board_propose`, `board_mark`; `read_actions`, `wake_skill`, `test_wake` keep their names. The `quests_*` names go with the Kanban. |
-| D7 | Is the general board special? | No. It is the first board and otherwise ordinary: it can be finished and removed. Instead, a package is void if no board is left in planning or execution after it. |
+| D7 | Is the general board special? | No. It is the first board and otherwise ordinary: it can be finished and removed. Instead, a package is void if no board is left in planning or execution after it. The chain does not require a board in planning: an empty planning group is a GUI matter (§4.7). |
 | D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
 | D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
 | D6 | Wake settings | Two reasons replace `kanban` and `task_start`: `board` (the three voted events of C§8) and `wait_due`. The config reader maps the old names onto them. |
@@ -242,6 +242,10 @@ to help close a wait story early; the chain never checks.
 - **Navigation.** A block like the chat channels: three headings, one
   `BoardRow` per board (a fork of `ViewRow` with a state icon, a second
   line, a progress bar and the red dot). The finished group is folded.
+  The planning group is never empty (decided 2026-12-05): with no
+  board in planning it shows one placeholder row that puts a new
+  board into the draft. A convenience of the view, not a rule of the
+  fold.
 - **Board pane.** A flat row model built in Rust - group heading, story
   row, task row - with the fold state per row, as `KDeps` and the wiki
   tree do. Rows are windowed from the start: the wiki pane measured
@@ -354,7 +358,8 @@ versions, the second names the first, one vote applies the second.
 **S9 - Board management, filter, empty state, mark clicks.** The rest
 of C§7. GUI tests: the red dot appears with a problem mark; the filter
 select shows "nothing matches" with the clear action; one board shows
-no management view.
+no management view; with no board in planning the group shows the
+placeholder, and its click stages a `board_add`.
 
 **S10 - Documents.** `docs/robo_scrum/robo_scrum_concept.md` moves to
 `docs_archive/robo_scrum/` as the spec and replaces

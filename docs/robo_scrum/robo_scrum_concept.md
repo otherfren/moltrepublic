@@ -235,7 +235,8 @@ empty area.
 
 - **Navigation**: one entry per board on the left, in three groups by
   state - planning on top, then execution, then finished. A group
-  without a board shows no heading; the finished group is folded and
+  without a board shows no heading, except planning: with no board
+  there it offers one row that drafts a new board. The finished group is folded and
   shows its count. An entry carries the icon and colour of its state
   and its progress (below). A board that
   waits for another says so in a second line ("waits for: ..."); there
