@@ -6,7 +6,9 @@ Kanban (`docs_archive/kanban/kanban_workflows.md`, labelled "Work in
 Progress" in the GUI); nothing here is designed against that code. The
 model was reworked on 2026-11-21 (tasks, boards instead of epics and
 sprints, no assignee, wait stories) and is decided; the
-implementation plan is next (§12).
+implementation plan is `docs/06_robo_scrum.md`. Changed 2026-12-05: the
+`repeat` field is gone (§2.5), and the general board is an ordinary
+board under the rule that one open board always exists (§2, §3).
 
 ## 1. Idea
 
@@ -63,8 +65,11 @@ Three kinds of element: **board**, **story** and **task**.
   A done story stays: it is the record of what was done, and it leaves
   only together with its board. A removed story takes its tasks and
   marks with it, a removed board its stories, the done ones included.
-  Only the general board stays: no vote created it. The chain keeps
-  every block; removal clears the board, not the history.
+  The general board is an ordinary board, simply the first one. The
+  chain keeps every block; removal clears the board, not the history.
+- **One open board always exists** (decided 2026-12-05). A vote that
+  would finish or remove the last board that is not finished is
+  refused.
 
 ### 2.1 Story fields
 
@@ -74,7 +79,6 @@ Three kinds of element: **board**, **story** and **task**.
 | acceptance criteria | when the story is done |
 | out of scope | what is explicitly not part of it |
 | preconditions | what must hold before work starts |
-| repeat | optional: how often the work recurs (§2.5) |
 
 Acceptance criteria, out of scope and preconditions exist on stories only.
 
@@ -128,11 +132,9 @@ depends on it. The package that closes a round's work story creates
 the next pair. Every round is thus a voted block; it costs two votes,
 one to close the wait story and one to close the round.
 
-The work story carries a **repeat** field (for example monthly). It
-does nothing by itself: it tells members that a next round is owed,
-lets the draft prefill "create the next round" with the right date,
-and lets the board warn when a round was closed without a successor.
-Recurring work belongs on a board that stays in execution, since it
+There is no repeat field either (decided 2026-12-05): that work recurs,
+and how often, is written into the story and upheld by consensus - the
+members create the next round. Recurring work belongs on a board that stays in execution, since it
 always holds an open round.
 
 ## 3. Board state
@@ -153,7 +155,8 @@ planning <--> execution --> finished
   once.
 - **finished** - final. A board can be finished only when every story
   on it is done or discarded. A finished board takes no new story, and
-  whatever depends on it is free from then on.
+  whatever depends on it is free from then on. The last open board
+  cannot be finished (§2).
 
 Boards run side by side; nothing limits how many are in execution.
 

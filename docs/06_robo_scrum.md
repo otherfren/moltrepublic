@@ -2,8 +2,8 @@
 
 **Status: PLAN, open work, not built (2026-11-21).** Implements the
 concept in `docs/robo_scrum/robo_scrum_concept.md` (cited below as C§n). Nothing here is
-built. The decisions in §2 were settled with the user on 2026-11-21;
-the first step is S1.
+built. The decisions in §2 were settled with the user on 2026-11-21,
+D7 to D9 on 2026-12-05; the first step is S1.
 
 ## 1. What exists (inventory 2026-11-21)
 
@@ -71,8 +71,11 @@ Three findings that shape the plan:
 | D1 | How do task marks travel? | A new log event, emitted only once every roster seat has announced the capability (`seat_caps`, the mechanism of `recovery_auto_approval.md` §7e). It rides the delivery guarantee and the dump. The alternative, a control frame, is safe for old builds but has no resend and no persistence. |
 | D2 | What is the story chat on the wire? | A `Topic` channel with the reserved name `story:<id>`. No wire change; an old build shows an ordinary topic. A fourth `ChannelRef` variant would hit finding 1 and touch ~40 match sites. Cost: the topic thread rules (expiry, close line) apply to it. |
 | D3 | Is a package void when the board moved since it was drafted? | No. The Kanban voids on a stale `base_rev`; with versions handed on over days that would void almost every package. A package is void only if it no longer applies to the state it meets. `base_rev` stays as a display hint. |
-| D4 | What may a package remove? | A task of an open story, a story that is not done, and any board in any state with all its stories (C§2). A done story leaves only with its board; the general board never. The blocker rule holds for what is still waited for. |
+| D4 | What may a package remove? | A task of an open story, a story that is not done, and any board in any state with all its stories (C§2). A done story leaves only with its board. The blocker rule holds for what is still waited for. |
 | D5 | Tool names | `board_view`, `board_propose`, `board_mark`; `read_actions`, `wake_skill`, `test_wake` keep their names. The `quests_*` names go with the Kanban. |
+| D7 | Is the general board special? | No. It is the first board and otherwise ordinary: it can be finished and removed. Instead, a package is void if no board is left in planning or execution after it. |
+| D8 | Recurrence | No `repeat` field. Recurrence is written into the story and upheld by consensus (C§2.5). |
+| D9 | May a vote close a waiting story as done? | Yes. The fold refuses only what §4.2 lists. |
 | D6 | Wake settings | Two reasons replace `kanban` and `task_start`: `board` (the three voted events of C§8) and `wait_due`. The config reader maps the old names onto them. |
 
 ## 3. Library verdict
@@ -102,7 +105,7 @@ C§10).
   {"act":"board_add","id":"<hex32>","title":"…","details":"…","state":"planning","waits_for":[]},
   {"act":"board_set","id":"…","fields":{"title":"…","details":"…","state":"execution","waits_for":["…"]}},
   {"act":"story_add","id":"…","board":"…","title":"…","acceptance":"…","out_of_scope":"…",
-   "preconditions":"…","repeat":"monthly","waits_for":["…"],
+   "preconditions":"…","waits_for":["…"],
    "tasks":[{"id":"…","title":"…","details":"…","human":true}]},
   {"act":"wait_add","id":"…","board":"…","title":"…","at":"2026-12-01T00:00"},
   {"act":"story_set","id":"…","fields":{"title":"…","waits_for":["…"]}},
@@ -124,7 +127,13 @@ C§10).
   wire shape do not change. It decides nothing in the fold.
 - The general board is not created by an act: the empty fold state
   holds it under the fixed id of 32 zeros, in planning, with an empty
-  title that the view localizes.
+  title that the view localizes. From there on it is an ordinary
+  board (D7).
+- `board_add` names `planning` or `execution`. A wait story has no
+  `waits_for`.
+- Acts apply in order: an act sees the state the earlier acts of its
+  package left. The rules marked "after the package" in §4.2 are
+  checked once, on the state after the last act.
 
 ### 4.2 Fold
 
@@ -140,9 +149,10 @@ C§10).
 |---|---|
 | unknown id, duplicate id | every referenced element exists, every new id is free |
 | closed target | no act but a removal touches a finished board, a done or discarded story, or their tasks |
-| remove | the general board and a done story are never removed by themselves; a removed story takes its tasks, a removed board its stories, done ones included; links to a removed finished board go with it |
+| remove | a done story is never removed by itself, nor a task of a terminal story; a removed story takes its tasks, a removed board its stories, done ones included; links to a removed finished board go with it |
 | move | only a waiting story moves (C§2); its `waits_for` must lie inside the target board after the package |
 | finish | a board is finished only when every story on it is terminal (C§3) |
+| open board | a board in planning or execution exists after the package (D7) |
 | blocker | a discarded or removed story, and a removed board that is not finished, has no open dependent after the package (C§5) |
 | cross-board link | `waits_for` of a story names stories of its own board only |
 | cycle | none among the stories of a board, none among the boards |
@@ -275,7 +285,8 @@ Tests first: one per fault row of §4.2; a removed finished board
 leaves no trace in the state and frees nothing it had not freed;
 `story_remove` of a done story is void; the derived states of C§4; a
 `kanban_ops` entry is `Skipped`; a package of ten acts applies whole or
-not at all; the general board exists in the empty state; canonical
+not at all; the general board exists in the empty state and can be
+finished or removed once a second open board exists; canonical
 bytes of a package are pinned.
 
 **S2 - Engine, tools, and the Kanban goes.** `board.rs` replaces
