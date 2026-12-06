@@ -13,6 +13,7 @@ use crate::i18n::Lexicon;
 use crate::{BoardNavRow, BoardTableRow};
 
 mod draft;
+mod layout;
 
 pub(crate) use draft::{Form, Preview, TakeOver};
 #[cfg(test)]
