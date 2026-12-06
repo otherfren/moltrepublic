@@ -231,6 +231,179 @@ fn a_drop_stages_task_place() {
     assert_eq!(staged, [json!({"act": "task_place", "id": id(3), "before": id(2)})]);
 }
 
+/// Connect mode ends when another board is selected and when the draft
+/// is discarded.
+#[test]
+fn connect_mode_ends_on_a_board_switch_and_on_discard() {
+    let (ui, _shown) = editing_window();
+    let g = ui.global::<Board>();
+    g.invoke_connect(id(3).into());
+    assert!(g.get_connecting());
+    g.invoke_select(id(30).into());
+    assert!(!g.get_connecting(), "another board");
+    g.invoke_select(id(10).into());
+    g.invoke_connect(id(3).into());
+    assert!(g.get_connecting());
+    g.invoke_discard();
+    assert!(!g.get_connecting(), "the draft is gone");
+    assert!(g.get_cards().iter().all(|c| c.target == 0));
+}
+
+/// The menu was opened on a board a fold has since changed: its act
+/// stages nothing.
+#[test]
+fn a_menu_act_after_a_fold_closed_the_task_stages_nothing() {
+    let (ui, _shown) = editing_window();
+    let g = ui.global::<Board>();
+    g.invoke_open_menu(id(2).into());
+    assert!(g.get_menu_done());
+    let mut closed = view_packages();
+    closed.push(vec![close(2, "done")]);
+    crate::actions::board::show(&ui, "w", 0, Some(fold(closed)));
+    g.invoke_act(id(2).into(), "done".into());
+    g.invoke_move_task(id(4).into(), id(30).into());
+    assert!(crate::actions::board::with(|st| st.draft.is_empty()), "nothing staged");
+}
+
+/// A new font size re-lays the graph at once.
+#[test]
+fn a_new_font_size_re_lays_the_graph() {
+    let (ui, _shown) = board_window(&view());
+    ui.global::<Board>().invoke_select(id(10).into());
+    let w = card_of(&ui, "t2").w;
+    let chat_ui: Arc<Mutex<ChatUiState>> = Arc::new(Mutex::new(ChatUiState::default()));
+    let mut sv = SessionView::default();
+    sv.settings.font_app = 28;
+    crate::mirror::apply_session(&ui, &sv, false, &chat_ui);
+    assert!((card_of(&ui, "t2").w - 2.0 * w).abs() < 0.01, "{} vs {w}", card_of(&ui, "t2").w);
+}
+
+/// The conditional's modal confirms only with a time the fold takes.
+#[test]
+fn a_conditional_confirms_only_with_a_valid_time() {
+    let (ui, _shown) = editing_window();
+    let g = ui.global::<Board>();
+    g.invoke_open_new("time".into(), id(10).into());
+    g.set_ed_title("pause".into());
+    g.invoke_form_edited();
+    assert!(!g.get_ed_ok(), "no time");
+    g.set_ed_a("soon".into());
+    g.invoke_form_edited();
+    assert!(!g.get_ed_ok());
+    g.set_ed_a("2026-12-01 09:30".into());
+    g.invoke_form_edited();
+    assert!(g.get_ed_ok());
+}
+
+/// Press on `from`, move past the drag threshold to `via`.
+#[cfg(feature = "live-preview")]
+fn drag_start(ui: &AppWindow, from: slint::LogicalPosition, via: slint::LogicalPosition) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: from });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: from, button: PointerEventButton::Left });
+    for i in 1..=4 {
+        let f = i as f32 / 4.0;
+        let at = slint::LogicalPosition::new(from.x + (via.x - from.x) * f, from.y + (via.y - from.y) * f);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    }
+}
+
+/// Move to `to` and release there.
+#[cfg(feature = "live-preview")]
+fn drag_end(ui: &AppWindow, to: slint::LogicalPosition) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: to });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: to, button: PointerEventButton::Left });
+}
+
+#[cfg(feature = "live-preview")]
+fn at_card(ui: &AppWindow, title: &str, fx: f32) -> slint::LogicalPosition {
+    let e = of(ui, "TaskCard", title).into_iter().next().unwrap_or_else(|| panic!("no card {title}"));
+    let (p, s) = (e.absolute_position(), e.size());
+    slint::LogicalPosition::new(p.x + s.width * fx, p.y + 10.0)
+}
+
+/// The model is patched by row: a re-render mid-drag hands the dragged
+/// row another task, and the drop still names the task picked up.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_re_render_mid_drag_drops_the_task_picked_up() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let from = at_card(&ui, "t3", 0.3);
+    drag_start(&ui, from, slint::LogicalPosition::new(from.x + 30.0, from.y + 20.0));
+    assert!(ui.global::<crate::GraphDrag>().get_live());
+    let mut moved = view_packages();
+    moved.push(vec![json!({"act": "task_place", "id": id(3), "before": id(2)})]);
+    crate::actions::board::show(&ui, "w", 0, Some(fold(moved)));
+    assert_eq!(card_titles(&ui), ["t3", "t2", "t4"], "row 1 is t2 now");
+    drag_end(&ui, at_card(&ui, "t4", 0.9));
+    let staged = crate::actions::board::with(|st| st.draft.clone());
+    assert_eq!(staged, [json!({"act": "task_place", "id": id(3)})]);
+}
+
+/// The dragged task leaves the board mid-drag: no ghost stays, the
+/// release stages nothing.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_dragged_task_that_leaves_takes_its_ghost() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let from = at_card(&ui, "t4", 0.3);
+    drag_start(&ui, from, slint::LogicalPosition::new(from.x + 30.0, from.y - 30.0));
+    let drag = ui.global::<crate::GraphDrag>();
+    assert!(drag.get_live());
+    let mut gone = view_packages();
+    gone.push(vec![json!({"act": "task_remove", "id": id(4)})]);
+    crate::actions::board::show(&ui, "w", 0, Some(fold(gone)));
+    assert!(!drag.get_live(), "no ghost");
+    drag_end(&ui, at_card(&ui, "t2", 0.1));
+    assert!(crate::actions::board::with(|st| st.draft.is_empty()));
+}
+
+/// Escape cancels a drag: the ghost goes, the release stages nothing.
+#[cfg(feature = "live-preview")]
+#[test]
+fn escape_cancels_a_drag() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let from = at_card(&ui, "t3", 0.3);
+    let to = at_card(&ui, "t2", 0.1);
+    drag_start(&ui, from, slint::LogicalPosition::new((from.x + to.x) / 2.0, from.y + 5.0));
+    let drag = ui.global::<crate::GraphDrag>();
+    assert!(drag.get_live());
+    press(&ui, slint::platform::Key::Escape);
+    assert!(!drag.get_live());
+    drag_end(&ui, to);
+    assert!(crate::actions::board::with(|st| st.draft.is_empty()), "cancelled");
+    assert!(ui.global::<Board>().get_editing(), "the escape ended only the drag");
+}
+
+/// A join reads "all of".
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_join_reads_all_of() {
+    let v = fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), after(3, 10, "c", &[1, 2])]]);
+    let (ui, _shown) = board_window(&v);
+    rail_settled();
+    assert_eq!(ui.global::<Board>().get_joins().row_count(), 1);
+    assert_eq!(of(&ui, "JoinNode", "all of").len(), 1);
+    assert!(shown_text(&ui, "all of") >= 1, "the text, not only the label");
+}
+
+/// The filter control is its funnel and the word.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_filter_carries_its_icon() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    let icons = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "FilterIcon").filter(|e| e.size().width > 0.0).count();
+    assert_eq!(icons(), 0, "an empty board: no filter");
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    assert_eq!(icons(), 1);
+    assert_eq!(shown_text(&ui, "Filter"), 1);
+}
+
 /// The elements of component `ty` labelled `label`.
 #[cfg(feature = "live-preview")]
 fn of(ui: &AppWindow, ty: &str, label: &str) -> Vec<i_slint_backend_testing::ElementHandle> {

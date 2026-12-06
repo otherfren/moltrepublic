@@ -1155,7 +1155,7 @@ export struct BoardJoin {
     n: string,
 }
 
-// A join's chip on one of its predecessors.
+// A join's chip on one of its predecessors; ink -1 and n "+k" count the chips that did not fit.
 export struct BoardChip {
     x: length,
     y: length,
@@ -2060,6 +2060,7 @@ export global Strings {
     in property <string> bd-waiting;
     in property <string> bd-done;
     in property <string> bd-discarded;
+    in property <string> bd-problem;
     in property <string> bd-waits-for;
     in property <string> bd-tasks;
     in property <string> bd-human;

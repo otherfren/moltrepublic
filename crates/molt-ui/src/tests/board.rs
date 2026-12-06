@@ -706,24 +706,171 @@ fn connect_mode_offers_add_and_lift_and_greys_a_cycle() {
     assert!(cards(&ui).iter().all(|c| c.target == 0));
 }
 
+/// The latest render's graph, as the window would hold it.
+fn regraph(ui: &mut BoardUi) {
+    ui.graph = Some(ui.graph_in(&ui.frame(), &Lexicon::en()));
+}
+
 #[test]
 fn a_drop_stages_a_place_between_two_cards() {
-    let l = Lexicon::en();
     let mut ui = drafting();
-    let g = ui.graph_in(&ui.frame(), &l);
-    let (t2, t3) = (card(&g.cards, "t2").clone(), card(&g.cards, "t3").clone());
-    ui.graph = Some(g);
+    regraph(&mut ui);
+    let t2 = shown(&ui, "t2");
     // t3 dropped on t2's left half: before t2
     assert!(ui.drop_at(&id(3), t2.x + 4.0, t2.y + 4.0));
     assert_eq!(ui.draft[0], json!({"act": "task_place", "id": id(3), "before": id(2)}));
+    preview_of(&mut ui);
+    regraph(&mut ui);
+    let (t2, t3) = (shown(&ui, "t2"), shown(&ui, "t3"));
+    assert!(t3.x < t2.x, "the re-render shows t3 first");
     // t2 dropped on its own place: nothing
     assert!(!ui.drop_at(&id(2), t2.x + 4.0, t2.y + 4.0));
-    // t2 dropped right of t3: after t3, before t4
-    assert!(ui.drop_at(&id(2), t3.x + t3.w - 4.0, t3.y + 4.0));
-    assert_eq!(ui.draft[1], json!({"act": "task_place", "id": id(2), "before": id(4)}));
+    // t3 dropped right of t2: after t2, before t4
+    assert!(ui.drop_at(&id(3), t2.x + t2.w - 4.0, t2.y + 4.0));
+    assert_eq!(ui.draft[1], json!({"act": "task_place", "id": id(3), "before": id(4)}));
     let mut viewer = on(fold(vec![before_acts()]), 10);
-    viewer.graph = Some(viewer.graph_in(&viewer.frame(), &l));
+    regraph(&mut viewer);
     assert!(!viewer.drop_at(&id(3), t2.x + 4.0, t2.y + 4.0), "no dry run: place not offered");
+}
+
+/// Right of the last card is the end: a place without `before`.
+#[test]
+fn a_drop_after_the_last_card_places_last() {
+    let mut ui = drafting();
+    regraph(&mut ui);
+    let t4 = shown(&ui, "t4");
+    assert!(ui.drop_at(&id(2), t4.x + t4.w - 4.0, t4.y + 4.0));
+    assert_eq!(ui.draft[0], json!({"act": "task_place", "id": id(2)}));
+}
+
+/// A drop changes the priority, never the row: the row is what a task
+/// waits for.
+#[test]
+fn a_drop_across_rows_keeps_the_row() {
+    let mut ui = drafting();
+    regraph(&mut ui);
+    let (t3, t4) = (shown(&ui, "t3"), shown(&ui, "t4"));
+    assert!(t4.y > t3.y);
+    // right of t4 in row 1: after t4, the end
+    assert!(ui.drop_at(&id(3), t4.x + t4.w - 4.0, t4.y + 4.0));
+    assert_eq!(ui.draft[0], json!({"act": "task_place", "id": id(3)}));
+    preview_of(&mut ui);
+    assert_eq!(shown(&ui, "t3").y, t3.y, "still in row 0");
+}
+
+/// A drop farther than one gap from every card stages nothing.
+#[test]
+fn a_drop_far_from_every_card_stages_nothing() {
+    let mut ui = drafting();
+    regraph(&mut ui);
+    let g = ui.graph.as_ref().expect("graph");
+    let (w, h) = (g.width, g.height);
+    assert!(!ui.drop_at(&id(2), w + 400.0, h + 400.0));
+    assert!(ui.draft.is_empty());
+}
+
+fn graph_acts() -> Vec<Value> {
+    vec![
+        board(10, "g", "execution"),
+        task(1, 10, "a"),
+        after(2, 10, "b", &[1]),
+        after(3, 10, "c", &[1, 2]),
+        after(4, 10, "d", &[1, 2]),
+        task(5, 10, "e"),
+    ]
+}
+
+/// A removed task keeps its card as a ghost; a drop before it lands
+/// before the next live task, here the end.
+#[test]
+fn a_drop_on_a_removed_ghost_lands_past_it() {
+    let mut ui = on(fold(vec![graph_acts()]), 10);
+    ui.editing = true;
+    dry(&mut ui, &[graph_acts()]);
+    ui.stage_remove(&id(5));
+    dry(&mut ui, &[graph_acts()]);
+    regraph(&mut ui);
+    let e = shown(&ui, "e");
+    assert_eq!(e.mark, MARK_REMOVED);
+    assert!(ui.drop_at(&id(1), e.x + 4.0, e.y + 4.0));
+    assert_eq!(ui.draft[1], json!({"act": "task_place", "id": id(1)}));
+}
+
+/// A board may open with a time conditional.
+#[test]
+fn a_time_conditional_can_be_a_boards_first_element() {
+    let ui = on(
+        fold(vec![vec![
+            board(10, "g", "execution"),
+            json!({"act": "task_add", "id": id(1), "board": id(10), "title": "pause", "at": "2026-12-01T09:30"}),
+            after(2, 10, "after", &[1]),
+        ]]),
+        10,
+    );
+    let g = ui.graph_in(&ui.frame(), &Lexicon::en());
+    let p = card(&g.cards, "pause");
+    assert!(p.time && p.rank == "1" && (p.x, p.y) == (PAD, PAD), "{p:?}");
+    assert!(card(&g.cards, "after").y > p.y);
+    assert_eq!(g.edges.len(), 1);
+}
+
+/// A predecessor of many joins shows as many chips as fit on its card
+/// and counts the rest.
+#[test]
+fn chips_beyond_the_card_width_are_counted() {
+    let mut acts = vec![board(10, "g", "execution"), task(1, 10, "p")];
+    for k in 0..6u32 {
+        acts.push(task(100 + k, 10, &format!("q{k}")));
+        acts.push(after(200 + k, 10, &format!("r{k}"), &[1, 100 + k]));
+    }
+    let ui = on(fold(vec![acts]), 10);
+    let g = ui.graph_in(&ui.frame(), &Lexicon::en());
+    let p = card(&g.cards, "p");
+    let on_p: Vec<_> = g.chips.iter().filter(|c| c.y > p.y && c.y < p.y + p.h && c.x >= p.x && c.x < p.x + p.w).collect();
+    assert_eq!(on_p.len(), 4, "{on_p:?}");
+    let last = on_p.last().expect("chips");
+    assert_eq!((last.n.as_str(), last.ink), ("+3", -1));
+    assert!(on_p.iter().all(|c| c.x + c.size + 6.0 <= p.x + p.w), "inside the card");
+}
+
+/// A time conditional needs a time the fold takes.
+#[test]
+fn a_time_conditional_needs_a_valid_time() {
+    let ui = drafting();
+    let mut f = ui.form_new("time", &id(10));
+    f.title = "pause".into();
+    assert!(!f.ok(), "no time");
+    f.a = "tomorrow".into();
+    assert!(!f.ok());
+    f.a = "2026-13-01 09:30".into();
+    assert!(!f.ok());
+    f.a = " 2026-12-01 09:30 ".into();
+    assert!(f.ok());
+    f.a = "2026-12-01T09:30".into();
+    assert!(f.ok());
+}
+
+/// A menu act stages only what a dry run of the current board offers.
+#[test]
+fn a_menu_act_on_a_stale_offer_stages_nothing() {
+    let mut fresh = drafting();
+    assert!(fresh.menu_act(&id(3), "remove"));
+    assert_eq!(fresh.draft, [json!({"act": "task_remove", "id": id(3)})]);
+    assert!(!fresh.menu_act(&id(4), "remove"), "the dry run of that draft is not in yet");
+
+    let mut ui = drafting();
+    assert!(ui.menu_in(&ui.frame(), &id(2)).done, "the menu offered Done");
+    let closed = vec![before_acts(), vec![close(2, "done")]];
+    ui.adopt("w", fold(closed.clone()));
+    assert!(!ui.menu_act(&id(2), "done"));
+    assert!(!ui.menu_move(&id(5), &id(10)), "a stale dry run offers nothing");
+    assert!(ui.draft.is_empty());
+    dry(&mut ui, &closed);
+    assert!(!ui.menu_act(&id(2), "done"), "closed: not offered");
+    assert!(!ui.menu_act(&id(4), "bogus"));
+    assert!(!ui.menu_move(&id(5), &id(99)));
+    assert!(ui.menu_move(&id(5), &id(10)), "t5 waits, it moves");
+    assert_eq!(ui.draft, [json!({"act": "task_move", "id": id(5), "board": id(10)})]);
 }
 
 // ---- the proposal view and versions ----

@@ -15,7 +15,7 @@ use crate::board::{parse_view, BoardUi, Form, Preview, TakeOver};
 use crate::i18n::Lexicon;
 use crate::models::sync_rows;
 use crate::surfaces::SurfacesBundle;
-use crate::{AppWindow, Board, BoardPick, Strings, Theme};
+use crate::{AppWindow, Board, BoardPick, GraphDrag, Strings, Theme};
 
 fn show_index(s: Show) -> i32 {
     match s {
@@ -125,6 +125,11 @@ pub(crate) fn render(ui: &AppWindow) {
         sync_rows(&g.get_joins(), graph.joins.clone(), |m| g.set_joins(m));
         sync_rows(&g.get_chips(), graph.chips.clone(), |m| g.set_chips(m));
         sync_rows(&g.get_edges(), graph.edges.clone(), |m| g.set_edges(m));
+        let drag = ui.global::<GraphDrag>();
+        if drag.get_live() && !graph.cards.iter().any(|c| c.id == drag.get_key()) {
+            drag.set_live(false);
+            drag.set_key("".into());
+        }
         g.set_canvas_w(graph.width);
         g.set_canvas_h(graph.height);
         st.graph = Some(graph);
@@ -321,12 +326,13 @@ pub(crate) fn wire(ui: &AppWindow) {
         st.stage_state(&board, state);
     }));
     let weak = ui.as_weak();
-    g.on_act(move |key, act| then_store(&weak, |st| match act.as_str() {
-        "remove" => st.stage_remove(&key),
-        verdict => st.stage_close(&key, verdict),
+    g.on_act(move |key, act| then_store(&weak, |st| {
+        st.menu_act(&key, &act);
     }));
     let weak = ui.as_weak();
-    g.on_move_task(move |task, board| then_store(&weak, |st| st.stage_move(&task, &board)));
+    g.on_move_task(move |task, board| then_store(&weak, |st| {
+        st.menu_move(&task, &board);
+    }));
     let weak = ui.as_weak();
     g.on_connect(move |task| then_render(&weak, |st| st.connect = Some(task.to_string())));
     let weak = ui.as_weak();
@@ -353,7 +359,10 @@ pub(crate) fn wire(ui: &AppWindow) {
         st.undo();
     }));
     let weak = ui.as_weak();
-    g.on_discard(move || then_store(&weak, BoardUi::discard));
+    g.on_discard(move || then_store(&weak, |st| {
+        st.connect = None;
+        st.discard();
+    }));
     let weak = ui.as_weak();
     g.on_show_proposal(move |id| then_render(&weak, |st| st.show_proposal(u64::try_from(id).unwrap_or(0))));
     let weak = ui.as_weak();
@@ -461,7 +470,7 @@ pub(crate) async fn load_draft(w: &molt_engine::WalletHandle) -> (String, String
 pub(crate) fn land_draft(ui: &AppWindow, workspace: &str, stored: &str) {
     let loaded = with(|st| {
         let loaded = st.load_draft(workspace, stored);
-        // a stored draft this build cannot read is never overwritten
+        // a foreign-version draft is not loaded and no switch overwrites it; the first staged change does
         if st.workspace == workspace && (loaded || stored.is_empty()) {
             st.draft_known = true;
         }

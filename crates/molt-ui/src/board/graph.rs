@@ -79,7 +79,7 @@ fn status(t: &TaskEntry, l: &Lexicon) -> (i32, &'static str, &'static str) {
     match (t.verdict, problem(t), t.status) {
         (Some(Verdict::Done), ..) => (2, "✅", l.bd_done),
         (Some(Verdict::Discarded), ..) => (4, "✖️", l.bd_discarded),
-        (None, true, _) => (3, "⚠️", l.bd_mark_problem),
+        (None, true, _) => (3, "⚠️", l.bd_problem),
         // a time conditional waits for its time and a vote
         _ if matches!(t.kind, TaskKindView::Time { .. }) => (0, "⏰", l.bd_waiting),
         (None, false, TaskStatus::InProgress) => (1, "▶️", l.bd_in_progress),
@@ -191,14 +191,16 @@ impl BoardUi {
                         drag: connect.is_none() && Self::offered(f, id, "place"),
                         link: Self::offered(f, id, "set"),
                     });
-                    for (i, c) in node.chips.iter().enumerate() {
-                        g.chips.push(BoardChip {
-                            x: x + r.w / 2.0 + 10.0 * self.scale + i as f32 * (chip + 3.0),
-                            y: y + r.h - chip / 2.0,
-                            size: chip,
-                            ink: ink(Some(*c)),
-                            n: round(*c).into(),
-                        });
+                    // as many as fit right of the outgoing edge; the last counts the rest
+                    let fit = (((r.w / 2.0 - 16.0 * self.scale) / (chip + 3.0)).floor() as usize).max(1);
+                    let shown = if node.chips.len() > fit { fit - 1 } else { node.chips.len() };
+                    let at = |i: usize| x + r.w / 2.0 + 10.0 * self.scale + i as f32 * (chip + 3.0);
+                    for (i, c) in node.chips.iter().take(shown).enumerate() {
+                        g.chips.push(BoardChip { x: at(i), y: y + r.h - chip / 2.0, size: chip, ink: ink(Some(*c)), n: round(*c).into() });
+                    }
+                    if shown < node.chips.len() {
+                        let rest = node.chips.len() - shown;
+                        g.chips.push(BoardChip { x: at(shown), y: y + r.h - chip / 2.0, size: chip, ink: -1, n: format!("+{rest}").into() });
                     }
                 }
             }
@@ -221,7 +223,7 @@ impl BoardUi {
             return false;
         }
         let Some(g) = self.graph.as_ref() else { return false };
-        let Some(mut before) = drop_place(&g.geometry, task, x - PAD, y - PAD) else { return false };
+        let Some(mut before) = drop_place(&g.geometry, task, x - PAD, y - PAD, metrics(self.scale).gap_x) else { return false };
         // a removed task is no place to land before: the next one is
         while let Some(b) = before.as_ref().filter(|b| g.removed.contains(*b)) {
             let at = g.geometry.order.iter().position(|id| id == b).unwrap_or(usize::MAX - 1);

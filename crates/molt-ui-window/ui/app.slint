@@ -32,8 +32,9 @@ import {
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
 import { MemoryPane, BoardPane, VaultPane, WalletPane, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
+import { GraphDrag } from "graph.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Purse }
+export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Purse, GraphDrag }
 
 // A settings form group: caption sitting tight above its control(s), so a
 // label+field pair reads as one unit inside the wider panel rhythm.
@@ -2175,7 +2176,7 @@ export component AppWindow inherits Window {
     // would refuse a longer name on the first send, which is far too late to
     // tell the user about it
     property <int> nt-max: 64;
-    // a story chat's name (`story:`) is the engine's to give
+    // a task chat's name (`task:`) is the engine's to give
     pure callback topic-reserved(string) -> bool;
     property <string> mv-draft;
     // compose quote state: the id of the message the next send replies to
@@ -3044,7 +3045,10 @@ export component AppWindow inherits Window {
     // clickable (never during a running engine run). An open modal is
     // closed first, like a click on its scrim.
     function handle-escape() {
-        if (root.wizard-log-open) {
+        if (GraphDrag.live) {
+            GraphDrag.live = false;
+            GraphDrag.key = "";
+        } else if (root.wizard-log-open) {
             root.wizard-log-open = false;
         } else if (root.override-ask-open) {
             root.override-ask-open = false;

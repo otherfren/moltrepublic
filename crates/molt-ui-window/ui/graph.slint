@@ -88,6 +88,8 @@ export component GraphEdge {
 // canvas draws its ghost above every card.
 export global GraphDrag {
     in-out property <bool> live: false;
+    // the dragged card's key; cleared, it cancels the drag
+    in-out property <string> key;
     in-out property <length> x;
     in-out property <length> y;
     in-out property <length> width;
@@ -182,6 +184,8 @@ export component DragCard inherits Rectangle {
     in property <bool> drag-enabled: true;
     in property <color> ghost-color: Theme.accent;
     out property <bool> dragging: false;
+    // the key at drag start: a re-render may hand this row another card
+    property <string> drag-key;
     // swallows the click that ends a drag (clicked fires after the release)
     property <bool> drag-was: false;
     // the points are in the canvas viewport
@@ -191,7 +195,10 @@ export component DragCard inherits Rectangle {
     callback dropped(string, length, length);
     function end-drag() {
         root.dragging = false;
-        GraphDrag.live = false;
+        if (GraphDrag.key == root.drag-key) {
+            GraphDrag.live = false;
+            GraphDrag.key = "";
+        }
     }
     TouchArea {
         mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
@@ -202,8 +209,17 @@ export component DragCard inherits Rectangle {
             root.drag-was = false;
         }
         moved => {
-            if (self.pressed && root.drag-enabled && (root.dragging || Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6 || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6)) {
+            if (self.pressed && root.drag-enabled && !root.dragging && !root.drag-was && (Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6 || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6)) {
                 root.dragging = true;
+                root.drag-key = root.key;
+                GraphDrag.key = root.key;
+            }
+            // cancelled (Escape, or the card left the board)
+            if (root.dragging && GraphDrag.key != root.drag-key) {
+                root.dragging = false;
+                root.drag-was = true;
+            }
+            if (root.dragging) {
                 GraphDrag.live = true;
                 GraphDrag.x = root.x + self.mouse-x - self.pressed-x;
                 GraphDrag.y = root.y + self.mouse-y - self.pressed-y;
@@ -211,7 +227,7 @@ export component DragCard inherits Rectangle {
                 GraphDrag.height = root.height;
                 GraphDrag.radius = root.border-radius;
                 GraphDrag.ink = root.ghost-color;
-                root.drag-moved(root.key, root.x + self.mouse-x, root.y + self.mouse-y);
+                root.drag-moved(root.drag-key, root.x + self.mouse-x, root.y + self.mouse-y);
             }
         }
         pointer-event(ev) => {
@@ -222,9 +238,13 @@ export component DragCard inherits Rectangle {
                 root.right-pressed(root.key, root.x + self.mouse-x, root.y + self.mouse-y);
             }
             if (ev.kind == PointerEventKind.up && root.dragging) {
-                root.end-drag();
                 root.drag-was = true;
-                root.dropped(root.key, root.x + self.mouse-x, root.y + self.mouse-y);
+                if (GraphDrag.key == root.drag-key) {
+                    root.end-drag();
+                    root.dropped(root.drag-key, root.x + self.mouse-x, root.y + self.mouse-y);
+                } else {
+                    root.dragging = false;
+                }
             }
             if (ev.kind == PointerEventKind.cancel && root.dragging) {
                 root.end-drag();

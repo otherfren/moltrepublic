@@ -74,7 +74,7 @@ pub(crate) struct Form {
 impl Form {
     /// Whether the form can be staged: a title.
     pub(crate) fn ok(&self) -> bool {
-        !self.title.trim().is_empty()
+        !self.title.trim().is_empty() && (self.kind != "time" || molt_core::datetime::parse_datetime(&wire_at(&self.a)).is_some())
     }
 
     /// The optional task fields start unfolded when one is filled.
@@ -610,6 +610,7 @@ impl BoardUi {
     pub(crate) fn preview_due(&mut self) -> Option<(u64, u64, Value)> {
         if self.draft.is_empty() && !self.editing && self.viewing.is_none() {
             self.preview = None;
+            self.preview_for = None;
             self.asked = None;
             return None;
         }
@@ -630,7 +631,35 @@ impl BoardUi {
     pub(crate) fn adopt_preview(&mut self, gen: u64, rev: u64, p: Preview) {
         if gen == self.gen && rev == self.view.rev {
             self.preview = Some(p);
+            self.preview_for = Some((gen, rev));
         }
+    }
+
+    /// The latest dry run is of this draft on this board.
+    fn fresh(&self) -> bool {
+        self.preview_for == Some((self.gen, self.view.rev))
+    }
+
+    /// A card menu's act, staged only while the current dry run offers it.
+    pub(crate) fn menu_act(&mut self, id: &str, act: &str) -> bool {
+        if !matches!(act, "remove" | "done" | "discarded") || !self.fresh() || !Self::offered(&self.frame(), id, act) {
+            return false;
+        }
+        match act {
+            "remove" => self.stage_remove(id),
+            verdict => self.stage_close(id, verdict),
+        }
+        true
+    }
+
+    /// A card menu's move, staged only while the current dry run offers it.
+    pub(crate) fn menu_move(&mut self, id: &str, board: &str) -> bool {
+        let f = self.frame();
+        if !self.fresh() || f.marks.get(id) == Some(&MARK_REMOVED) || !f.offers.moves.get(id).is_some_and(|m| m.iter().any(|b| b == board)) {
+            return false;
+        }
+        self.stage_move(id, board);
+        true
     }
 
     /// The board after the draft, its marks and offers: once per render.

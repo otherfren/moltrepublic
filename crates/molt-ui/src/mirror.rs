@@ -748,8 +748,12 @@ pub(crate) fn apply_session(
 
     apply_runs(ui, sv);
     ui.global::<Theme>().set_theme_index(theme_index(&sv.theme));
+    let scale = ui.global::<Theme>().get_ui_scale();
     ui.global::<Theme>()
         .set_fs_app(f32::from(sv.settings.font_app));
+    if ui.global::<Theme>().get_ui_scale() != scale {
+        crate::actions::board::render(ui);
+    }
     ui.global::<Theme>()
         .set_fs_nav(f32::from(sv.settings.font_nav));
     ui.global::<Theme>()

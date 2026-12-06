@@ -1830,6 +1830,7 @@ lexicon! {
     bd_waiting: "waiting", "wartet";
     bd_done: "done", "erledigt";
     bd_discarded: "discarded", "verworfen";
+    bd_problem: "problem", "hakt";
     bd_waits_for: "waits for: {list}", "wartet auf: {list}";
     bd_tasks: "tasks", "Aufgaben";
     bd_human: "human", "Mensch";

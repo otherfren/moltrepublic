@@ -389,8 +389,9 @@ pub(crate) fn connect_targets(tasks: &[TaskIn], from: &str) -> ConnectTargets {
 }
 
 /// The `task_place` a drop at (x, y) means: `Some(before)`, `before` None
-/// for last; None when the order would not change.
-pub(crate) fn drop_place(g: &Geometry, dragged: &str, x: f32, y: f32) -> Option<Option<String>> {
+/// for last; None when the order would not change or no card is within
+/// `reach`.
+pub(crate) fn drop_place(g: &Geometry, dragged: &str, x: f32, y: f32, reach: f32) -> Option<Option<String>> {
     let d = g.order.iter().position(|id| id == dragged)?;
     let mut best: Option<(f32, &str, Rect)> = None;
     for p in &g.nodes {
@@ -403,7 +404,10 @@ pub(crate) fn drop_place(g: &Geometry, dragged: &str, x: f32, y: f32) -> Option<
             best = Some((dist, id, r));
         }
     }
-    let (_, target, r) = best?;
+    let (dist, target, r) = best?;
+    if dist > reach * reach {
+        return None;
+    }
     let before = if x < r.x + r.w / 2.0 {
         Some(target)
     } else {

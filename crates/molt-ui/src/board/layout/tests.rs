@@ -224,7 +224,7 @@ fn board_layout_300_tasks_finish_fast() {
     let l = layout(&tasks, 8);
     let g = geometry(&l, &M);
     let _ = connect_targets(&tasks, "t150");
-    let _ = drop_place(&g, "t3", 10.0, 10.0);
+    let _ = drop_place(&g, "t3", 10.0, 10.0, M.gap_x);
     assert!(started.elapsed() < std::time::Duration::from_millis(500), "took {:?}", started.elapsed());
     assert!(!l.cyclic);
     assert_eq!(l.nodes.iter().filter(|n| matches!(n.id, NodeId::Task(_))).count(), 300);
@@ -345,55 +345,63 @@ fn row_of_three() -> Geometry {
 #[test]
 fn board_layout_drop_left_half_goes_before_that_card() {
     let g = row_of_three();
-    assert_eq!(drop_place(&g, "c", 130.0, 20.0), Some(Some("b".into())));
-    assert_eq!(drop_place(&g, "c", 10.0, 20.0), Some(Some("a".into())));
+    assert_eq!(drop_place(&g, "c", 130.0, 20.0, M.gap_x), Some(Some("b".into())));
+    assert_eq!(drop_place(&g, "c", 10.0, 20.0, M.gap_x), Some(Some("a".into())));
 }
 
 #[test]
 fn board_layout_drop_right_half_goes_before_the_next_in_priority() {
     let g = row_of_three();
-    assert_eq!(drop_place(&g, "a", 200.0, 20.0), Some(Some("c".into())));
+    assert_eq!(drop_place(&g, "a", 200.0, 20.0, M.gap_x), Some(Some("c".into())));
     // right of the last card: last
-    assert_eq!(drop_place(&g, "a", 330.0, 20.0), Some(None));
-    // far right, nearest is still c
-    assert_eq!(drop_place(&g, "a", 900.0, 20.0), Some(None));
+    assert_eq!(drop_place(&g, "a", 330.0, 20.0, M.gap_x), Some(None));
+    // within one gap right of c: still last
+    assert_eq!(drop_place(&g, "a", 355.0, 20.0, M.gap_x), Some(None));
+}
+
+#[test]
+fn board_layout_drop_farther_than_a_gap_from_every_card_is_none() {
+    let g = row_of_three();
+    assert_eq!(drop_place(&g, "a", 900.0, 20.0, M.gap_x), None, "far right");
+    assert_eq!(drop_place(&g, "c", 10.0, 200.0, M.gap_x), None, "far below");
+    assert_eq!(drop_place(&g, "c", 10.0, 55.0, M.gap_x), Some(Some("a".into())), "within a gap below a");
 }
 
 #[test]
 fn board_layout_drop_that_changes_nothing_is_none() {
     let g = row_of_three();
-    assert_eq!(drop_place(&g, "b", 150.0, 20.0), None, "on itself");
-    assert_eq!(drop_place(&g, "b", 90.0, 20.0), None, "right of a is b's place");
-    assert_eq!(drop_place(&g, "b", 250.0, 20.0), None, "left of c is b's place");
-    assert_eq!(drop_place(&g, "c", 330.0, 20.0), None, "the last stays last");
-    assert_eq!(drop_place(&g, "a", 10.0, 20.0), None);
+    assert_eq!(drop_place(&g, "b", 150.0, 20.0, M.gap_x), None, "on itself");
+    assert_eq!(drop_place(&g, "b", 90.0, 20.0, M.gap_x), None, "right of a is b's place");
+    assert_eq!(drop_place(&g, "b", 250.0, 20.0, M.gap_x), None, "left of c is b's place");
+    assert_eq!(drop_place(&g, "c", 330.0, 20.0, M.gap_x), None, "the last stays last");
+    assert_eq!(drop_place(&g, "a", 10.0, 20.0, M.gap_x), None);
 }
 
 #[test]
 fn board_layout_drop_skips_the_dragged_card_as_successor() {
     // order a b c; drag b onto a's right half: b's own place
     let g = row_of_three();
-    assert_eq!(drop_place(&g, "b", 99.0, 20.0), None);
+    assert_eq!(drop_place(&g, "b", 99.0, 20.0, M.gap_x), None);
     // drag a onto b's right half: before c
-    assert_eq!(drop_place(&g, "a", 219.0, 20.0), Some(Some("c".into())));
+    assert_eq!(drop_place(&g, "a", 219.0, 20.0, M.gap_x), Some(Some("c".into())));
 }
 
 #[test]
 fn board_layout_drop_with_a_single_card() {
     let g = geometry(&layout(&[t("a", &[])], 8), &M);
-    assert_eq!(drop_place(&g, "a", 10.0, 10.0), None);
-    assert_eq!(drop_place(&g, "a", 90.0, 10.0), None);
+    assert_eq!(drop_place(&g, "a", 10.0, 10.0, M.gap_x), None);
+    assert_eq!(drop_place(&g, "a", 90.0, 10.0, M.gap_x), None);
     let g = geometry(&layout(&[], 8), &M);
-    assert_eq!(drop_place(&g, "a", 10.0, 10.0), None);
+    assert_eq!(drop_place(&g, "a", 10.0, 10.0, M.gap_x), None);
 }
 
 #[test]
 fn board_layout_drop_uses_priority_order_not_the_row() {
     // order: a, s, b; s sits in row 1 below a. Right half of a -> before s.
     let g = geometry(&layout(&[t("a", &[]), t("s", &["a"]), t("b", &[])], 8), &M);
-    assert_eq!(drop_place(&g, "b", 90.0, 20.0), Some(Some("s".into())));
+    assert_eq!(drop_place(&g, "b", 90.0, 20.0, M.gap_x), Some(Some("s".into())));
     // nearest card to a point in row 1 is s; left half -> before s
-    assert_eq!(drop_place(&g, "b", 5.0, 75.0), Some(Some("s".into())));
+    assert_eq!(drop_place(&g, "b", 5.0, 75.0, M.gap_x), Some(Some("s".into())));
 }
 
 #[test]
@@ -401,6 +409,6 @@ fn board_layout_joins_are_never_drop_targets() {
     // row 1: join at x [0,16], then "s" at [36,136]
     let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["a"]), t("j", &["a", "b"])], 8);
     let g = geometry(&l, &M);
-    // a point on the join is nearest to s (left half) - never the join
-    assert_eq!(drop_place(&g, "j", 8.0, 90.0), Some(Some("s".into())));
+    // a point right of the join is nearest to s (left half) - never the join
+    assert_eq!(drop_place(&g, "j", 18.0, 90.0, M.gap_x), Some(Some("s".into())));
 }

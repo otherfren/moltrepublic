@@ -3193,7 +3193,7 @@ export component BoardPane inherits VerticalLayout {
                 width: ch.n == "" ? ch.size : ch.size + 6px;
                 height: ch.size;
                 border-radius: ch.size / 2;
-                background: Board.join-ink(ch.ink);
+                background: ch.ink < 0 ? Theme.faint : Board.join-ink(ch.ink);
                 border-width: 1px;
                 border-color: Theme.panel;
                 Text {

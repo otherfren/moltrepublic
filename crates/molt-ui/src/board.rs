@@ -44,6 +44,8 @@ pub(crate) struct BoardUi {
     pub(crate) gen: u64,
     pub(crate) editing: bool,
     pub(crate) preview: Option<Preview>,
+    /// The draft and board revision the preview answers.
+    preview_for: Option<(u64, u64)>,
     /// The draft and board the latest dry run was asked for.
     asked: Option<(u64, BoardView)>,
     /// The board revision the draft was started on: its package's `base_rev`.
@@ -89,6 +91,7 @@ impl Default for BoardUi {
             gen: 0,
             editing: false,
             preview: None,
+            preview_for: None,
             asked: None,
             base_rev: None,
             sending: None,
