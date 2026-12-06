@@ -350,6 +350,7 @@ could start earlier if the user wants.
 | B6 | (a): model folder check, states, `wiki_models`, vector cache, RRF, `mode`, GUI bar meaning search | 12 |
 | B7 | (a): the Settings explainer (collapsed/expanded, copy buttons, strings EN/DE), README section | 6 |
 | B8 | (a): tests: older client shape; read key sees no settings; off adds nothing for agents; no outbound request | 4 |
+| B9 | the request log view (§11); independent of the gate, after B4 | open |
 
 The always-on part plus agent tools (B0-B4) comes to 40 h, the gate 2 h,
 semantic (B5-B8) 30 h. B1 and B0 run in parallel; B3 follows B2. The
@@ -374,3 +375,24 @@ Not looked up:
 - `charabia`'s dictionary;
 - RAM when quantised on load;
 - the real size of the upgraded index (the figures in §3 are estimates).
+
+## 11. Request log (user, 2026-12-06)
+
+While the read-only MCP key is set, the wiki navigation shows one more
+view: the MCP requests that reach this node, so the owner sees what
+others ask it.
+
+- Node-local and temporary: a bounded list in memory, never synced,
+  never written to disk, gone at restart. Not a surface, not on the
+  chain, not in a backup.
+- One line per request: time, tool, its arguments in short (for a
+  search the question), result count or refusal.
+- The view is absent while no read-only key is set.
+
+Open:
+- Requests on the read-only key only, or on the seat key too?
+- Every tool, or the wiki tools only?
+- How many lines are kept (proposed: the last 500).
+- Parity: the same list as an MCP read for the seat key, never for the
+  read-only key (the asker must not read what others asked).
+
