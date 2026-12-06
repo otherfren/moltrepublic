@@ -397,7 +397,8 @@ this node, so the owner sees what is asked of it.
   mark beyond that; all kept answers together stay under 16 MiB, the
   oldest answers go first while their lines stay.
 - Details carry two buttons: format (arguments and answer as indented
-  JSON, toggles back to raw) and copy to clipboard.
+  JSON, toggles back to raw) and copy to clipboard (the whole entry,
+  arguments and answer, in the form shown).
 
 Decided (user, 2026-12-06):
 - Every MCP request is listed, in two groups by key: read-only and
