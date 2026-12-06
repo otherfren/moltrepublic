@@ -1,6 +1,6 @@
 use super::*;
 use crate::board_fold::tests::{id, pkg, seats};
-use crate::board_fold::{board_fold, GENERAL_BOARD_ID};
+use crate::board_fold::board_fold;
 use serde_json::{json, Value};
 
 fn fold(packages: Vec<Vec<Value>>) -> BoardsState {
@@ -8,9 +8,12 @@ fn fold(packages: Vec<Vec<Value>>) -> BoardsState {
     board_fold(&applied, &seats())
 }
 
-fn story_with_task(story: u32, task: u32) -> Value {
-    json!({"act": "story_add", "id": id(story), "board": GENERAL_BOARD_ID, "title": "s",
-           "tasks": [{"id": id(task), "title": "t"}]})
+fn board() -> Value {
+    json!({"act": "board_add", "id": id(1), "title": "b", "state": "execution"})
+}
+
+fn task(n: u32) -> Value {
+    json!({"act": "task_add", "id": id(n), "board": id(1), "title": "t"})
 }
 
 fn e(mark: Mark, n: u64) -> MarkEntry {
@@ -89,10 +92,10 @@ fn an_own_mark_replaces_an_own_stamp_far_ahead_of_the_clock() {
 }
 
 #[test]
-fn compaction_drops_closed_stories_and_orphans_14_days_after_arrival() {
+fn compaction_drops_closed_tasks_and_orphans_14_days_after_arrival() {
     let st = fold(vec![
-        vec![story_with_task(1, 2), story_with_task(3, 4)],
-        vec![json!({"act": "story_close", "id": id(3), "verdict": "discarded"})],
+        vec![board(), task(2), task(4)],
+        vec![json!({"act": "task_close", "id": id(4), "verdict": "discarded"})],
     ]);
     let now = 100 * DAY_MS;
     let mut marks = BoardMarks::new();
@@ -129,4 +132,22 @@ fn the_mark_spellings_round_trip() {
     assert!(valid_task_id(&id(1)));
     assert!(!valid_task_id("ABCDEF0123456789abcdef0123456789"));
     assert!(!valid_task_id("abc"));
+}
+
+#[test]
+fn an_open_work_task_takes_a_mark_a_closed_task_or_a_time_conditional_does_not() {
+    let st = fold(vec![
+        vec![
+            board(),
+            task(2),
+            task(3),
+            json!({"act": "task_add", "id": id(4), "board": id(1), "title": "w", "at": "2026-12-01T00:00"}),
+        ],
+        vec![json!({"act": "task_close", "id": id(3), "verdict": "done"})],
+    ]);
+    assert_eq!((task_open(&st, &id(2)), task_markable(&st, &id(2))), (Some(true), Some(true)));
+    assert_eq!((task_open(&st, &id(3)), task_markable(&st, &id(3))), (Some(false), Some(false)));
+    assert_eq!((task_open(&st, &id(4)), task_markable(&st, &id(4))), (Some(true), Some(false)), "a time conditional");
+    assert_eq!((task_open(&st, &id(9)), task_markable(&st, &id(9))), (None, None));
+    assert_eq!(task_open(&st, &id(1)), None, "a board is no task");
 }

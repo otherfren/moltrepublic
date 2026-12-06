@@ -1,20 +1,19 @@
-//! What a voter sees of a pending `board_ops` package (`docs_archive/robo_scrum/robo_scrum_plan.md`
-//! §4.6): one line per act and the advisory lines against the current
+//! What a voter sees of a pending `task_ops` package (`docs/06_board_graph.md`
+//! §3.1): one line per act and the advisory lines against the current
 //! board. Display only, never consensus input.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::board_fold::{board_precheck, short_id, BoardsState};
+use crate::board_fold::{board_precheck, short_id, BoardsState, OP};
 
 /// The head of a would-void advisory; the GUI keys on it.
 pub const WOULD_VOID_PREFIX: &str = "would be void: ";
 
-const OP: &str = "board_ops";
 const TEXT_MAX: usize = 60;
 
-fn is_board_ops(payload: &Value) -> bool {
+fn is_task_ops(payload: &Value) -> bool {
     payload.get("op").and_then(Value::as_str) == Some(OP)
 }
 
@@ -44,9 +43,8 @@ struct Titles(BTreeMap<String, String>);
 impl Titles {
     fn of(st: &BoardsState) -> Titles {
         let boards = st.boards.iter().map(|(id, b)| (id.clone(), b.title.clone()));
-        let stories = st.stories.iter().map(|(id, s)| (id.clone(), s.title.clone()));
         let tasks = st.tasks.iter().map(|(id, t)| (id.clone(), t.title.clone()));
-        Titles(boards.chain(stories).chain(tasks).collect())
+        Titles(boards.chain(tasks).collect())
     }
 
     fn label(&self, id: &str) -> String {
@@ -64,13 +62,13 @@ impl Titles {
 }
 
 /// `key value` pairs of an object, in its (canonical, sorted) order.
-fn pairs(obj: Option<&Value>, skip: &[&str]) -> Vec<String> {
+fn pairs(obj: Option<&Value>, skip: &[&str], titles: &Titles) -> Vec<String> {
     obj.and_then(Value::as_object)
         .into_iter()
         .flatten()
         .filter(|(k, _)| !skip.contains(&k.as_str()))
-        .map(|(k, v)| match (k.as_str(), v) {
-            ("tasks", Value::Array(a)) => format!("tasks {}", a.len()),
+        .map(|(k, v)| match (k.as_str(), v.as_str()) {
+            ("before", Some(id)) => format!("before {}", titles.label(id)),
             _ => format!("{k} {}", shown(v)),
         })
         .collect()
@@ -84,12 +82,12 @@ fn line(head: String, fields: &[String]) -> String {
     }
 }
 
-/// One line per act of a `board_ops` package: the element by short id
+/// One line per act of a `task_ops` package: the element by short id
 /// and title, and each field it sets with its value now; first the
 /// proposal it replaces, if it names one. Empty for any other payload.
 #[must_use]
 pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
-    if !is_board_ops(payload) {
+    if !is_task_ops(payload) {
         return Vec::new();
     }
     let mut titles = Titles::of(st);
@@ -99,41 +97,40 @@ pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
         let id = a.get("id").and_then(Value::as_str).unwrap_or("");
         let field = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("");
         let fields = a.get("fields");
-        let set = |kind: &str, titles: &Titles| line(format!("set {kind} {}", titles.label(id)), &pairs(fields, &[]));
-        let new = ["act", "id", "ref", "title", "board", "story"];
-        let text = match a.get("act").and_then(Value::as_str).unwrap_or("") {
+        let set = |kind: &str, titles: &Titles| {
+            line(format!("set {kind} {}", titles.label(id)), &pairs(fields, &[], titles))
+        };
+        let new = ["act", "id", "ref", "title", "board"];
+        let text = match field("act") {
             "board_add" => {
                 titles.note(Some(id), a.get("title"));
-                line(format!("add board {}", titles.label(id)), &pairs(Some(a), &new))
-            }
-            "story_add" | "wait_add" => {
-                titles.note(Some(id), a.get("title"));
-                for t in a.get("tasks").and_then(Value::as_array).into_iter().flatten() {
-                    titles.note(t.get("id").and_then(Value::as_str), t.get("title"));
-                }
-                let kind = if field("act") == "wait_add" { "wait" } else { "story" };
-                let head = format!("add {kind} {} on {}", titles.label(id), titles.label(field("board")));
-                line(head, &pairs(Some(a), &new))
+                line(format!("add board {}", titles.label(id)), &pairs(Some(a), &new, &titles))
             }
             "task_add" => {
                 titles.note(Some(id), a.get("title"));
-                let head = format!("add task {} on {}", titles.label(id), titles.label(field("story")));
-                line(head, &pairs(Some(a), &new))
+                let kind = if a.get("at").is_some() { "conditional" } else { "task" };
+                let head = format!("add {kind} {} on {}", titles.label(id), titles.label(field("board")));
+                line(head, &pairs(Some(a), &new, &titles))
             }
             "board_set" => set("board", &titles),
-            "story_set" => set("story", &titles),
             "task_set" => set("task", &titles),
-            "story_move" => line(
-                format!("move story {}", titles.label(id)),
+            "task_place" => {
+                let to = match a.get("before").and_then(Value::as_str) {
+                    Some(b) => format!("before {}", titles.label(b)),
+                    None => "last".to_string(),
+                };
+                format!("place task {}: {to}", titles.label(id))
+            }
+            "task_move" => line(
+                format!("move task {}", titles.label(id)),
                 &[format!("board {}", titles.label(field("board")))],
             ),
-            "story_close" => format!("close story {}: {}", titles.label(id), field("verdict")),
+            "task_close" => format!("close task {}: {}", titles.label(id), field("verdict")),
             "task_remove" => format!("remove task {}", titles.label(id)),
-            "story_remove" => format!("remove story {}", titles.label(id)),
             "board_remove" => format!("remove board {}", titles.label(id)),
             other => format!("{other} {}", short_id(id)),
         };
-        if matches!(field("act"), "board_set" | "story_set" | "task_set") {
+        if matches!(field("act"), "board_set" | "task_set") {
             titles.note(Some(id), fields.and_then(|f| f.get("title")));
         }
         out.push(text);
@@ -141,11 +138,11 @@ pub fn render_acts(st: &BoardsState, payload: &Value) -> Vec<String> {
     out
 }
 
-/// `replaces #<id>` of a `board_ops` package that names an earlier version
+/// `replaces #<id>` of a `task_ops` package that names an earlier version
 /// by its proposal number; any other value renders nothing.
 #[must_use]
 pub fn replaces_line(payload: &Value) -> Option<String> {
-    if !is_board_ops(payload) {
+    if !is_task_ops(payload) {
         return None;
     }
     // the wire takes any one line; only a proposal number is shown
@@ -153,12 +150,12 @@ pub fn replaces_line(payload: &Value) -> Option<String> {
     Some(format!("replaces #{r}"))
 }
 
-/// The advisory lines on a pending `board_ops` package against the
+/// The advisory lines on a pending `task_ops` package against the
 /// current board: `would be void: <reason>` while it would. Empty for any
 /// other payload.
 #[must_use]
 pub fn advisories(st: &BoardsState, payload: &Value) -> Vec<String> {
-    if !is_board_ops(payload) {
+    if !is_task_ops(payload) {
         return Vec::new();
     }
     match board_precheck(st, payload, &BTreeSet::new()) {

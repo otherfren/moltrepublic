@@ -132,16 +132,22 @@ pub fn set_own_mark(marks: &mut BoardMarks, task: &str, seat: &str, e: MarkEntry
     set_mark(marks, task, seat, e)
 }
 
-/// `Some(true)` for a task of an open story, `Some(false)` for one of a
-/// terminal story, `None` for an unknown task.
+/// `Some(true)` for an open task, `Some(false)` for a closed one, `None`
+/// for an unknown task.
 #[must_use]
 pub fn task_open(st: &BoardsState, task: &str) -> Option<bool> {
-    let t = st.tasks.get(task)?;
-    Some(st.stories.get(&t.story).is_some_and(|s| !s.is_terminal()))
+    st.tasks.get(task).map(|t| !t.is_terminal())
+}
+
+/// Whether `task` takes a mark now: an open work task; a time conditional
+/// never does. `None` for an unknown task.
+#[must_use]
+pub fn task_markable(st: &BoardsState, task: &str) -> Option<bool> {
+    st.tasks.get(task).map(|t| !t.is_terminal() && !t.is_time())
 }
 
 /// Compaction, once the closing blocks are final: drop the marks of
-/// closed stories. Returns how many tasks lost theirs.
+/// closed tasks. Returns how many tasks lost theirs.
 pub fn prune_terminal(marks: &mut BoardMarks, st: &BoardsState) -> usize {
     let before = marks.len();
     marks.retain(|task, _| task_open(st, task) != Some(false));
@@ -196,7 +202,7 @@ pub fn visible(marks: &BoardMarks, task: &str) -> Vec<(String, Mark)> {
         .collect()
 }
 
-/// C§7: a task of an open story counts finished with a done mark and no
+/// C§7: an open task counts finished with a done mark and no
 /// problem mark (red beats green).
 #[must_use]
 pub fn finished_by_marks(marks: &BoardMarks, task: &str) -> bool {

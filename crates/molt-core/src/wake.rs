@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::board_fold::{BoardsState, Derived, Id, Phase, StoryKind, StoryStatus};
+use crate::board_fold::{BoardsState, Derived, Id, Phase, TaskKind, TaskStatus};
 use crate::datetime::fmt_datetime;
 use crate::{MemberId, Surface};
 
@@ -51,10 +51,10 @@ pub enum WakeAction {
         /// When it was proposed (unix seconds; 0 = unknown).
         since: u64,
     },
-    /// A wait story whose time has come: close it by a vote.
+    /// A time conditional whose time has come: close it by a vote.
     WaitDue {
-        /// The story.
-        story: String,
+        /// The task.
+        task: String,
         /// Its board.
         board: String,
         /// Its title.
@@ -62,10 +62,10 @@ pub enum WakeAction {
         /// Its timestamp (`YYYY-MM-DDTHH:MM`, UTC).
         at: String,
     },
-    /// A story in progress on a board in execution.
-    Story {
-        /// The story.
-        story: String,
+    /// A task in progress on a board in execution.
+    Task {
+        /// The task.
+        task: String,
         /// Its board.
         board: String,
         /// Its title.
@@ -93,17 +93,17 @@ pub enum BoardWake {
         /// The board.
         board: Id,
     },
-    /// An open story was created on, or moved onto, a board in execution.
+    /// An open task was created on, or moved onto, a board in execution.
     Arrived {
-        /// The story.
-        story: Id,
+        /// The task.
+        task: Id,
         /// Its board.
         board: Id,
     },
 }
 
 /// The wake events of one folded package: `before` and `after` are the
-/// board states around it. Boards first, then stories, each in id order.
+/// board states around it. Boards first, then tasks, each in id order.
 #[must_use]
 pub fn board_wakes(before: &BoardsState, after: &BoardsState) -> Vec<BoardWake> {
     let mut out = Vec::new();
@@ -117,21 +117,21 @@ pub fn board_wakes(before: &BoardsState, after: &BoardsState) -> Vec<BoardWake> 
             _ => {}
         }
     }
-    for (id, s) in &after.stories {
-        let running = after.boards.get(&s.board).is_some_and(|b| b.state == Phase::Execution);
-        let moved = before.stories.get(id).map_or(true, |x| x.board != s.board);
-        if running && moved && !s.is_terminal() {
-            out.push(BoardWake::Arrived { story: id.clone(), board: s.board.clone() });
+    for (id, t) in &after.tasks {
+        let running = after.boards.get(&t.board).is_some_and(|b| b.state == Phase::Execution);
+        let moved = before.tasks.get(id).map_or(true, |x| x.board != t.board);
+        if running && moved && !t.is_terminal() {
+            out.push(BoardWake::Arrived { task: id.clone(), board: t.board.clone() });
         }
     }
     out
 }
 
-/// One wait story whose time has come.
+/// One time conditional whose time has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitDue {
-    /// The story.
-    pub story: Id,
+    /// The task.
+    pub task: Id,
     /// Its board.
     pub board: Id,
     /// Its title.
@@ -144,29 +144,30 @@ impl WaitDue {
     /// The fired-set key: a moved `at` is a new key.
     #[must_use]
     pub fn key(&self) -> String {
-        wait_key(&self.story, &self.at)
+        wait_key(&self.task, &self.at)
     }
 }
 
-/// The fired-set key of a wait story at a timestamp.
+/// The fired-set key of a time conditional at a timestamp.
 #[must_use]
-pub fn wait_key(story: &str, at: &str) -> String {
-    format!("wait:{story}@{at}")
+pub fn wait_key(task: &str, at: &str) -> String {
+    format!("wait:{task}@{at}")
 }
 
-/// The wait stories in progress (C§4: board in execution, its boards
-/// finished) whose `at` is reached at `now` (unix seconds), in id order.
+/// The time conditionals in progress (board in execution, its boards
+/// finished, its prerequisites done) whose `at` is reached at `now` (unix
+/// seconds), in id order.
 #[must_use]
 pub fn waits_due(st: &BoardsState, derived: &Derived, now: u64) -> Vec<WaitDue> {
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    st.stories
+    st.tasks
         .iter()
-        .filter(|(id, _)| derived.stories.get(*id).is_some_and(|d| d.status == StoryStatus::InProgress))
-        .filter_map(|(id, s)| match &s.kind {
-            StoryKind::Wait { at } if at.and_utc().timestamp() <= now => Some(WaitDue {
-                story: id.clone(),
-                board: s.board.clone(),
-                title: s.title.clone(),
+        .filter(|(id, _)| derived.tasks.get(*id).is_some_and(|d| d.status == TaskStatus::InProgress))
+        .filter_map(|(id, t)| match &t.kind {
+            TaskKind::Time { at } if at.and_utc().timestamp() <= now => Some(WaitDue {
+                task: id.clone(),
+                board: t.board.clone(),
+                title: t.title.clone(),
                 at: fmt_datetime(*at),
             }),
             _ => None,
@@ -174,24 +175,21 @@ pub fn waits_due(st: &BoardsState, derived: &Derived, now: u64) -> Vec<WaitDue> 
         .collect()
 }
 
-/// The keys every open wait story holds now; a fired key outside it can
-/// never fire again (story gone or closed, `at` moved, a Kanban-era key).
+/// The keys every open time conditional holds now; a fired key outside it
+/// can never fire again (task gone or closed, `at` moved, an older key).
 #[must_use]
 pub fn live_wait_keys(st: &BoardsState) -> std::collections::BTreeSet<String> {
-    st.stories
+    st.tasks
         .iter()
-        .filter(|(_, s)| !s.is_terminal())
-        .filter_map(|(id, s)| match &s.kind {
-            StoryKind::Wait { at } => Some(wait_key(id, &fmt_datetime(*at))),
-            StoryKind::Work { .. } => None,
-        })
+        .filter(|(_, t)| !t.is_terminal())
+        .filter_map(|(id, t)| t.at().map(|at| wait_key(id, &fmt_datetime(at))))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board_fold::{board_fold_one, derive, FoldStep, GENERAL_BOARD_ID};
+    use crate::board_fold::{board_fold_one, derive, FoldStep};
     use serde_json::{json, Value};
 
     fn id(n: u32) -> String {
@@ -201,31 +199,37 @@ mod tests {
     #[test]
     fn the_list_entries_serialize_by_kind() {
         let v = serde_json::to_value(vec![
-            WakeAction::Story { story: id(7), board: id(1), title: "a".into() },
+            WakeAction::Task { task: id(7), board: id(1), title: "a".into() },
             WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5 },
-            WakeAction::WaitDue { story: id(8), board: id(1), title: "w".into(), at: "2026-10-12T14:00".into() },
+            WakeAction::WaitDue { task: id(8), board: id(1), title: "w".into(), at: "2026-10-12T14:00".into() },
             WakeAction::Poke { by: "b".into(), since: 6 },
         ])
         .expect("json");
         assert_eq!(
             v,
             json!([
-                {"kind": "story", "story": id(7), "board": id(1), "title": "a"},
+                {"kind": "task", "task": id(7), "board": id(1), "title": "a"},
                 {"kind": "vote", "proposal": 3, "surface": "quests", "since": 5},
-                {"kind": "wait_due", "story": id(8), "board": id(1), "title": "w", "at": "2026-10-12T14:00"},
+                {"kind": "wait_due", "task": id(8), "board": id(1), "title": "w", "at": "2026-10-12T14:00"},
                 {"kind": "poke", "by": "b", "since": 6}
             ])
         );
     }
 
+    /// The board every test starts from, in planning.
     fn g() -> String {
-        GENERAL_BOARD_ID.to_string()
+        id(1)
+    }
+
+    fn base() -> BoardsState {
+        let add = json!({"act": "board_add", "id": g(), "title": "g", "state": "planning"});
+        fold(&BoardsState::default(), vec![add]).1
     }
 
     /// Fold one package onto a clone: the states before and after.
     fn fold(st: &BoardsState, acts: Vec<Value>) -> (BoardsState, BoardsState) {
         let mut after = st.clone();
-        let pkg = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts});
+        let pkg = json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": acts});
         assert_eq!(board_fold_one(&mut after, &pkg, &Default::default()), FoldStep::Applied);
         (st.clone(), after)
     }
@@ -239,57 +243,57 @@ mod tests {
         json!({"act": "board_set", "id": board, "fields": {"state": state}})
     }
 
-    fn story(n: u32, board: &str) -> Value {
-        json!({"act": "story_add", "id": id(n), "board": board, "title": "a"})
+    fn task(n: u32, board: &str) -> Value {
+        json!({"act": "task_add", "id": id(n), "board": board, "title": "a"})
     }
 
     fn wait(n: u32, board: &str, at: &str) -> Value {
-        json!({"act": "wait_add", "id": id(n), "board": board, "title": "w", "at": at})
+        json!({"act": "task_add", "id": id(n), "board": board, "title": "w", "at": at})
     }
 
     #[test]
     fn a_board_entering_execution_wakes_once_however_it_gets_there() {
-        let (w, st) = wakes(&BoardsState::default(), vec![state(&g(), "execution")]);
+        let (w, st) = wakes(&base(), vec![state(&g(), "execution")]);
         assert_eq!(w, [BoardWake::Started { board: g() }]);
-        let add = json!({"act": "board_add", "id": id(1), "title": "b", "state": "execution"});
+        let add = json!({"act": "board_add", "id": id(2), "title": "b", "state": "execution"});
         let (w, _) = wakes(&st, vec![add]);
-        assert_eq!(w, [BoardWake::Started { board: id(1) }], "added in execution");
-        let add = json!({"act": "board_add", "id": id(1), "title": "b", "state": "planning"});
+        assert_eq!(w, [BoardWake::Started { board: id(2) }], "added in execution");
+        let add = json!({"act": "board_add", "id": id(2), "title": "b", "state": "planning"});
         assert!(wakes(&st, vec![add]).0.is_empty(), "added in planning");
     }
 
     #[test]
     fn a_board_back_to_planning_wakes_and_finishing_does_not() {
-        let (_, st) = wakes(&BoardsState::default(), vec![story(1, &g()), state(&g(), "execution")]);
+        let (_, st) = wakes(&base(), vec![task(11, &g()), state(&g(), "execution")]);
         assert_eq!(wakes(&st, vec![state(&g(), "planning")]).0, [BoardWake::Stopped { board: g() }]);
         let add = json!({"act": "board_add", "id": id(9), "title": "b", "state": "planning"});
-        let close = json!({"act": "story_close", "id": id(1), "verdict": "done"});
+        let close = json!({"act": "task_close", "id": id(11), "verdict": "done"});
         let (w, st) = wakes(&st, vec![add, close]);
-        assert!(w.is_empty(), "a closed story wakes nobody: {w:?}");
+        assert!(w.is_empty(), "a closed task wakes nobody: {w:?}");
         assert!(wakes(&st, vec![state(&g(), "finished")]).0.is_empty());
     }
 
     #[test]
-    fn a_story_arriving_on_a_running_board_wakes() {
+    fn a_task_arriving_on_a_running_board_wakes() {
         let add = json!({"act": "board_add", "id": id(5), "title": "b", "state": "planning"});
-        let (_, st) = wakes(&BoardsState::default(), vec![add, state(&g(), "execution"), story(1, &id(5))]);
-        assert_eq!(wakes(&st, vec![story(2, &g())]).0, [BoardWake::Arrived { story: id(2), board: g() }]);
+        let (_, st) = wakes(&base(), vec![add, state(&g(), "execution"), task(11, &id(5))]);
+        assert_eq!(wakes(&st, vec![task(12, &g())]).0, [BoardWake::Arrived { task: id(12), board: g() }]);
         assert_eq!(
-            wakes(&st, vec![wait(3, &g(), "2026-10-12T14:00")]).0,
-            [BoardWake::Arrived { story: id(3), board: g() }],
-            "a wait story too"
+            wakes(&st, vec![wait(13, &g(), "2026-10-12T14:00")]).0,
+            [BoardWake::Arrived { task: id(13), board: g() }],
+            "a time conditional too"
         );
-        let mv = json!({"act": "story_move", "id": id(1), "board": g()});
-        assert_eq!(wakes(&st, vec![mv]).0, [BoardWake::Arrived { story: id(1), board: g() }]);
-        assert!(wakes(&st, vec![story(4, &id(5))]).0.is_empty(), "onto a planning board");
+        let mv = json!({"act": "task_move", "id": id(11), "board": g()});
+        assert_eq!(wakes(&st, vec![mv]).0, [BoardWake::Arrived { task: id(11), board: g() }]);
+        assert!(wakes(&st, vec![task(14, &id(5))]).0.is_empty(), "onto a planning board");
     }
 
     #[test]
     fn nothing_else_on_a_board_wakes() {
-        let (_, st) = wakes(&BoardsState::default(), vec![story(1, &g()), state(&g(), "execution")]);
+        let (_, st) = wakes(&base(), vec![task(11, &g()), task(12, &g()), state(&g(), "execution")]);
         let edits = vec![
-            json!({"act": "story_set", "id": id(1), "fields": {"title": "b"}}),
-            json!({"act": "task_add", "id": id(7), "story": id(1), "title": "t"}),
+            json!({"act": "task_set", "id": id(11), "fields": {"title": "b"}}),
+            json!({"act": "task_place", "id": id(11)}),
             json!({"act": "board_set", "id": g(), "fields": {"title": "x"}}),
         ];
         assert!(wakes(&st, edits).0.is_empty());
@@ -297,11 +301,8 @@ mod tests {
 
     #[test]
     fn several_events_in_one_package_are_all_named() {
-        let (w, _) = wakes(&BoardsState::default(), vec![state(&g(), "execution"), story(1, &g())]);
-        assert_eq!(
-            w,
-            [BoardWake::Started { board: g() }, BoardWake::Arrived { story: id(1), board: g() }]
-        );
+        let (w, _) = wakes(&base(), vec![state(&g(), "execution"), task(11, &g())]);
+        assert_eq!(w, [BoardWake::Started { board: g() }, BoardWake::Arrived { task: id(11), board: g() }]);
     }
 
     const AT: &str = "2026-10-12T14:00";
@@ -309,30 +310,31 @@ mod tests {
     const AT_SECS: u64 = 1_791_813_600;
 
     #[test]
-    fn a_wait_story_is_due_at_its_time_on_a_running_board_only() {
-        let (_, plan) = wakes(&BoardsState::default(), vec![wait(1, &g(), AT), story(2, &g())]);
+    fn a_time_conditional_is_due_at_its_time_once_in_progress() {
+        let (_, plan) = wakes(&base(), vec![wait(11, &g(), AT), task(12, &g())]);
         assert!(waits_due(&plan, &derive(&plan), AT_SECS + 3600).is_empty(), "planning");
         let (_, run) = wakes(&plan, vec![state(&g(), "execution")]);
         assert!(waits_due(&run, &derive(&run), AT_SECS - 1).is_empty(), "not before");
         let due = waits_due(&run, &derive(&run), AT_SECS);
-        let want = WaitDue { story: id(1), board: g(), title: "w".into(), at: AT.into() };
+        let want = WaitDue { task: id(11), board: g(), title: "w".into(), at: AT.into() };
         assert_eq!(due, [want]);
-        assert_eq!(due[0].key(), format!("wait:{}@{AT}", id(1)));
-        let close = json!({"act": "story_close", "id": id(1), "verdict": "done"});
+        assert_eq!(due[0].key(), format!("wait:{}@{AT}", id(11)));
+        let close = json!({"act": "task_close", "id": id(11), "verdict": "done"});
         let (_, closed) = wakes(&run, vec![close]);
         assert!(waits_due(&closed, &derive(&closed), AT_SECS).is_empty(), "closed");
+        // one that waits for an open task is not due yet
+        let gated = json!({"act": "task_add", "id": id(13), "board": g(), "title": "w", "at": AT, "waits_for": [id(12)]});
+        let (_, gated) = wakes(&closed, vec![gated]);
+        assert!(waits_due(&gated, &derive(&gated), AT_SECS).is_empty(), "a prerequisite is open");
     }
 
     #[test]
-    fn the_live_keys_follow_the_open_wait_stories() {
-        let (_, st) = wakes(&BoardsState::default(), vec![wait(1, &g(), AT), wait(2, &g(), AT), story(3, &g())]);
-        let close = json!({"act": "story_close", "id": id(2), "verdict": "done"});
-        let moved = json!({"act": "story_set", "id": id(1), "fields": {"at": "2026-10-13T09:00"}});
+    fn the_live_keys_follow_the_open_time_conditionals() {
+        let (_, st) = wakes(&base(), vec![wait(11, &g(), AT), wait(12, &g(), AT), task(13, &g())]);
+        let close = json!({"act": "task_close", "id": id(12), "verdict": "done"});
+        let moved = json!({"act": "task_set", "id": id(11), "fields": {"at": "2026-10-13T09:00"}});
         let (_, st) = wakes(&st, vec![close, moved]);
-        assert_eq!(
-            live_wait_keys(&st).into_iter().collect::<Vec<_>>(),
-            [wait_key(&id(1), "2026-10-13T09:00")]
-        );
+        assert_eq!(live_wait_keys(&st).into_iter().collect::<Vec<_>>(), [wait_key(&id(11), "2026-10-13T09:00")]);
     }
 
     #[test]

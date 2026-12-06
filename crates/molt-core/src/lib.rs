@@ -6121,18 +6121,18 @@ pub enum Command {
     /// Read the open workspace's stored board draft
     /// (`Reply::BoardDraft`; "" = none).
     BoardDraftLoad,
-    /// A `board_ops` package as a dry run (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7):
+    /// A `task_ops` package as a dry run (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7):
     /// the boards after it and its advisories, nothing proposed
     /// (`Reply::BoardPreview`).
     BoardPreview {
         /// The package, as `Propose` on Quests takes it.
         payload: serde_json::Value,
     },
-    /// Open a story's chat (`docs_archive/robo_scrum/robo_scrum_plan.md` D2): its reserved
-    /// topic channel (`Reply::StoryChat`). The first `Chat` to it creates it.
-    BoardStoryChat {
-        /// The story's id.
-        story: String,
+    /// Open a task's chat (`docs/06_board_graph.md` §3): its reserved
+    /// topic channel (`Reply::TaskChat`). The first `Chat` to it creates it.
+    BoardTaskChat {
+        /// The task's id.
+        task: String,
     },
     /// Set this seat's mark on a board task, without a vote
     /// (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5); `none` removes it.
@@ -7805,8 +7805,8 @@ pub enum Reply {
         /// reply says which.
         #[serde(default)]
         repaired: Vec<WikiRepairedLinks>,
-        /// The ids the engine minted for a `board_ops` package's adds, in
-        /// act order, a story before its tasks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.1).
+        /// The ids the engine minted for a `task_ops` package's adds, in
+        /// act order (`docs/06_board_graph.md` §3.1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         minted: Vec<String>,
     },
@@ -7896,9 +7896,9 @@ pub enum Reply {
         #[serde(default)]
         offers: board_fold::Offers,
     },
-    /// A story's chat channel ([`Command::BoardStoryChat`]); `count` 0
+    /// A task's chat channel ([`Command::BoardTaskChat`]); `count` 0
     /// while no thread of it is visible.
-    StoryChat {
+    TaskChat {
         /// The channel, as the chat read enumerates it.
         channel: ChannelInfo,
     },
@@ -8330,15 +8330,15 @@ pub struct ProposalView {
     /// holds no such seal. Additive with a default.
     #[serde(default)]
     pub sealing: bool,
-    /// An applied `board_ops` package the fold voided: the reason. The block
+    /// An applied `task_ops` package the fold voided: the reason. The block
     /// stays applied; this is the Accepted row's marker. Display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub void: Option<String>,
-    /// Advisory lines on a pending `board_ops` package against this
+    /// Advisory lines on a pending `task_ops` package against this
     /// reader's board (`board_review::advisories`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<String>,
-    /// A pending `board_ops` package's acts, one line each with the values
+    /// A pending `task_ops` package's acts, one line each with the values
     /// it sets (`board_review::render_acts`). Display only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rendered: Vec<String>,
@@ -8406,10 +8406,10 @@ pub struct ChannelInfo {
     /// patch, or no known stamp).
     #[serde(default)]
     pub expires_at: u64,
-    /// The story whose chat this topic is (`docs_archive/robo_scrum/robo_scrum_plan.md` D2).
+    /// The task whose chat this topic is (`docs/06_board_graph.md` §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub story: Option<String>,
-    /// A story topic's display title: the story's, else its short id.
+    pub task: Option<String>,
+    /// A task topic's display title: the task's, else its short id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
 }
