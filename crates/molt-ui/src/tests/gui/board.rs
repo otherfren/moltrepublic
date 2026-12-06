@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board graph in the window (`docs/06_board_graph.md`): fed a
+//! The board graph in the window (`docs_archive/robo_scrum/board_graph.md`): fed a
 //! serialized `BoardView` at the pane's own seam, or a real engine.
 
 use molt_core::board_fold::OP;

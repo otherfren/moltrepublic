@@ -1,4 +1,4 @@
-//! The task chat (`docs/06_board_graph.md` §3): the reserved topic
+//! The task chat (`docs_archive/robo_scrum/board_graph.md` §3): the reserved topic
 //! `task:<id>`, opened from the task, titled by the board; `story:` stays
 //! reserved.
 

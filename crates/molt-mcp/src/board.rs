@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The board tools (`docs/06_board_graph.md` §3.1): typed wrappers
+//! The board tools (`docs_archive/robo_scrum/board_graph.md` §3.1): typed wrappers
 //! over `ReadState` and `Propose` on Quests, and the draft commands.
 
 use molt_core::board_marks::Mark;

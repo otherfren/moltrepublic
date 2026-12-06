@@ -1,4 +1,4 @@
-//! The boards as one read (`docs/06_board_graph.md` §3): the typed
+//! The boards as one read (`docs_archive/robo_scrum/board_graph.md` §3): the typed
 //! contract the GUI and the `board_view` tool read. Built from the fold
 //! state and its derivation only; field names are wire names.
 

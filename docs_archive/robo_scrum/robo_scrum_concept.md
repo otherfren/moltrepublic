@@ -4,7 +4,7 @@
 the gated board: boards, tasks, time conditionals, marks, packages, the
 task graph view and the wakes. Decided with the user 2026-11-17 to
 2026-12-06; the one-level model and the graph view are the plan
-`docs/06_board_graph.md` (decisions §9). The earlier Board > Story >
+`docs_archive/robo_scrum/board_graph.md` (decisions §9). The earlier Board > Story >
 Task design is the executed plan `docs_archive/robo_scrum/robo_scrum_plan.md`
 (history only). It replaced the Kanban
 (`docs_archive/robo_scrum/kanban_workflows.md`, superseded).

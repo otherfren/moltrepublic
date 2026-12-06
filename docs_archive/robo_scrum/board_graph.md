@@ -1,11 +1,12 @@
 # The board as a task graph
 
-**Status: PLAN, not built. Decisions in §9 (2026-12-06).** Replaces the tabular board view and collapses the model to
-one level. Requested by the user 2026-12-06; decided the same day: one
-level (tasks only), the join conditional is derived by the view,
-priority is voted in the package, no work duration.
+**Status: EXECUTED 2026-12-06 (S0-S7). The shipping spec is
+`robo_scrum_concept.md`; this plan is history.** It replaced the tabular
+board view and collapsed the model to one level (tasks only); the join
+conditional is derived by the view, priority is voted in the package.
+Open remainder: `docs/10_known_debt.md`, "Board graph remainder".
 
-Supersedes, once built, these parts of
+Superseded these parts of
 `docs_archive/robo_scrum/robo_scrum_concept.md`: §2 (hierarchy, the
 general board, "one open board always exists"), §2.4 (wait story), §5
 ("no ranking or priority"), §7 (table, filter, placeholder row).

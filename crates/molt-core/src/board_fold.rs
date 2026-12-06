@@ -1,4 +1,4 @@
-//! The Robo-Scrum boards as a deterministic FOLD (`docs/06_board_graph.md`
+//! The Robo-Scrum boards as a deterministic FOLD (`docs_archive/robo_scrum/board_graph.md`
 //! §3, §3.1): applied `task_ops` packages in chain order over the empty
 //! state. One level: a board holds tasks in a voted priority order. A
 //! package applies all-or-nothing; one that breaks a rule is VOID - it

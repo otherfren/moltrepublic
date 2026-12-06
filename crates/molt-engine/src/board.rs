@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Robo-Scrum boards in the engine (`docs/06_board_graph.md` §3):
+//! The Robo-Scrum boards in the engine (`docs_archive/robo_scrum/board_graph.md` §3):
 //! canonicalization and the precheck at propose, the wire check at
 //! ingest, the fold cache over the applied Quests log (the wiki fold-cache
 //! precedent), and what a card and the read show.
@@ -50,7 +50,7 @@ pub(crate) struct BoardCache {
     /// `derive(boards)` for the revision it was taken at.
     derived: Option<(u64, Derived)>,
     /// Tasks a package removed: their id never names a task chat again
-    /// (`docs/06_board_graph.md` §3).
+    /// (`docs_archive/robo_scrum/board_graph.md` §3).
     pub(crate) gone: BTreeSet<Id>,
 }
 

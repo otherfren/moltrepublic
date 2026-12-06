@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board draft (`docs/06_board_graph.md` §6): staged acts, the
+//! The board draft (`docs_archive/robo_scrum/board_graph.md` §6): staged acts, the
 //! engine's dry run of them, and the graph and nav they mark. What a card
 //! offers is the dry run's `offers` - the fold's own checks; nothing here
 //! judges an act.
@@ -21,7 +21,7 @@ pub(crate) const MARK_CHANGED: i32 = 2;
 pub(crate) const MARK_REMOVED: i32 = 3;
 pub(crate) const MARK_MOVED: i32 = 4;
 
-/// 2: `task_ops` (`docs/06_board_graph.md` §3.1); a `board_ops` draft is dropped.
+/// 2: `task_ops` (`docs_archive/robo_scrum/board_graph.md` §3.1); a `board_ops` draft is dropped.
 const DRAFT_VERSION: u64 = 2;
 
 /// What "take over and continue" did.

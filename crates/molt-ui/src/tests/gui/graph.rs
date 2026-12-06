@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The graph canvas pieces (`ui/graph.slint`, docs/06_board_graph.md S0):
+//! The graph canvas pieces (`ui/graph.slint`, docs_archive/robo_scrum/board_graph.md S0):
 //! what the software renderer draws, model-driven geometry on a 2D
 //! canvas, and the hand-built card drag.
 

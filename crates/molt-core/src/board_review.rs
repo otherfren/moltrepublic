@@ -1,4 +1,4 @@
-//! What a voter sees of a pending `task_ops` package (`docs/06_board_graph.md`
+//! What a voter sees of a pending `task_ops` package (`docs_archive/robo_scrum/board_graph.md`
 //! §3.1): one line per act and the advisory lines against the current
 //! board. Display only, never consensus input.
 

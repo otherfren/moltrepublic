@@ -6128,7 +6128,7 @@ pub enum Command {
         /// The package, as `Propose` on Quests takes it.
         payload: serde_json::Value,
     },
-    /// Open a task's chat (`docs/06_board_graph.md` §3): its reserved
+    /// Open a task's chat (`docs_archive/robo_scrum/board_graph.md` §3): its reserved
     /// topic channel (`Reply::TaskChat`). The first `Chat` to it creates it.
     BoardTaskChat {
         /// The task's id.
@@ -7806,7 +7806,7 @@ pub enum Reply {
         #[serde(default)]
         repaired: Vec<WikiRepairedLinks>,
         /// The ids the engine minted for a `task_ops` package's adds, in
-        /// act order (`docs/06_board_graph.md` §3.1).
+        /// act order (`docs_archive/robo_scrum/board_graph.md` §3.1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         minted: Vec<String>,
     },
@@ -8406,7 +8406,7 @@ pub struct ChannelInfo {
     /// patch, or no known stamp).
     #[serde(default)]
     pub expires_at: u64,
-    /// The task whose chat this topic is (`docs/06_board_graph.md` §3).
+    /// The task whose chat this topic is (`docs_archive/robo_scrum/board_graph.md` §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// A task topic's display title: the task's, else its short id.

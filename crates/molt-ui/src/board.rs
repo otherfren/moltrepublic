@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board as a task graph (`docs/06_board_graph.md`): the nav and head
+//! The board as a task graph (`docs_archive/robo_scrum/board_graph.md`): the nav and head
 //! from a `BoardView`, the graph (`graph.rs` over `layout.rs`), and the
 //! draft (`draft.rs`). Pure; the window wiring is `actions/board.rs`.
 

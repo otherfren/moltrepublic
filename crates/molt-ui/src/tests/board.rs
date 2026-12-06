@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board as a task graph (`docs/06_board_graph.md`): the nav, the
+//! The board as a task graph (`docs_archive/robo_scrum/board_graph.md`): the nav, the
 //! head, the graph projection and the draft, built from a `BoardView`.
 
 use std::collections::BTreeSet;

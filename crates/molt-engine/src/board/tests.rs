@@ -1,4 +1,4 @@
-//! Board keystones (`docs/06_board_graph.md` §3): both doors, the
+//! Board keystones (`docs_archive/robo_scrum/board_graph.md` §3): both doors, the
 //! precheck, the fold cache, the void marker and the card's lines.
 
 use molt_core::board_fold::short_id;

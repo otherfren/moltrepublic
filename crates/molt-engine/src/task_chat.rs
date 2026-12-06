@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The task chat (`docs/06_board_graph.md` §3): a topic thread under the
+//! The task chat (`docs_archive/robo_scrum/board_graph.md` §3): a topic thread under the
 //! reserved name `task:<id>`, opened from the task, titled by the board.
 //! No wire change: an older build shows an ordinary topic.
 

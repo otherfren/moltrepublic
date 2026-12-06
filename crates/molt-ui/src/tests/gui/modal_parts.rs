@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The modal pieces (docs/06_board_graph.md S6): `AppArea`'s opt-in
+//! The modal pieces (docs_archive/robo_scrum/board_graph.md S6): `AppArea`'s opt-in
 //! resize grip and a `ConfirmModal` that never outgrows the window.
 
 use super::lab::*;

@@ -1,4 +1,4 @@
-//! The clock gate (`docs/06_board_graph.md` §3): a seat refuses by its
+//! The clock gate (`docs_archive/robo_scrum/board_graph.md` §3): a seat refuses by its
 //! own clock to help close a time conditional early; the chain never checks.
 
 use molt_core::board_fold::{short_id, Verdict};

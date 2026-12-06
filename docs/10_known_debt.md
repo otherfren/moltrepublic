@@ -49,7 +49,7 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
 
 ## Board graph remainder (2026-12-06)
 
-From `docs/06_board_graph.md`.
+From `docs_archive/robo_scrum/board_graph.md`.
 
 - **A Tab-focused field in a scrolled modal does not scroll into
   view.**

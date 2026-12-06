@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The selected board as the window draws it (`docs/06_board_graph.md`
+//! The selected board as the window draws it (`docs_archive/robo_scrum/board_graph.md`
 //! §4-6): the layout of the board after the draft, as card, join, chip
 //! and edge rows in canvas coordinates, and what a card's menu offers.
 
