@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Generic pieces of a 2D graph canvas (docs/06_board_graph.md, S0): no
+// board semantics here. Every coordinate is in the canvas viewport.
+
+import { Theme } from "theme.slint";
+
+// One axis-parallel stroke from (x0, y0) to (x1, y1).
+export component EdgeSegment inherits Rectangle {
+    in property <length> x0;
+    in property <length> y0;
+    in property <length> x1;
+    in property <length> y1;
+    in property <length> thickness: 2px;
+    in property <color> ink: Theme.faint;
+    x: min(root.x0, root.x1) - root.thickness / 2;
+    y: min(root.y0, root.y1) - root.thickness / 2;
+    width: max(root.x1 - root.x0, root.x0 - root.x1) + root.thickness;
+    height: max(root.y1 - root.y0, root.y0 - root.y1) + root.thickness;
+    background: root.ink;
+}
+
+// A filled head pointing down, its tip at (tip-x, tip-y).
+export component ArrowHead inherits Path {
+    in property <length> tip-x;
+    in property <length> tip-y;
+    in property <length> size: 10px;
+    in property <color> ink: Theme.faint;
+    x: root.tip-x - root.size / 2;
+    y: root.tip-y - root.size * 0.8;
+    width: root.size;
+    height: root.size * 0.8;
+    viewbox-width: 10;
+    viewbox-height: 8;
+    commands: "M 0 0 L 10 0 L 5 8 Z";
+    fill: root.ink;
+    stroke-width: 0px;
+}
+
+// An edge drawn down, across, down: from (x0, y0) to mid-y, over to x1,
+// down to the head's tip at (x1, y1).
+export component GraphEdge {
+    x: 0px;
+    y: 0px;
+    width: 0px;
+    height: 0px;
+    in property <length> x0;
+    in property <length> y0;
+    in property <length> x1;
+    in property <length> y1;
+    in property <length> mid-y;
+    in property <length> thickness: 2px;
+    in property <length> head-size: 10px;
+    in property <color> ink: Theme.faint;
+    EdgeSegment {
+        x0: root.x0;
+        y0: root.y0;
+        x1: root.x0;
+        y1: root.mid-y;
+        thickness: root.thickness;
+        ink: root.ink;
+    }
+    EdgeSegment {
+        x0: root.x0;
+        y0: root.mid-y;
+        x1: root.x1;
+        y1: root.mid-y;
+        thickness: root.thickness;
+        ink: root.ink;
+    }
+    EdgeSegment {
+        x0: root.x1;
+        y0: root.mid-y;
+        x1: root.x1;
+        y1: root.y1 - root.head-size * 0.8;
+        thickness: root.thickness;
+        ink: root.ink;
+    }
+    ArrowHead {
+        tip-x: root.x1;
+        tip-y: root.y1;
+        size: root.head-size;
+        ink: root.ink;
+    }
+}
+
+// The one card drag in flight (a pointer drags one card at a time); the
+// canvas draws its ghost above every card.
+export global GraphDrag {
+    in-out property <bool> live: false;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+    in-out property <length> radius;
+    in-out property <color> ink;
+}
+
+// A scrollable canvas of content-width x content-height. The mouse never
+// flicks it (a flick would steal a card drag): the wheel scrolls (Shift
+// for sideways) and a drag on the empty background pans.
+export component GraphCanvas inherits Rectangle {
+    in property <length> content-width;
+    in property <length> content-height;
+    out property <length> scroll-x: fl.viewport-x;
+    out property <length> scroll-y: fl.viewport-y;
+    // a click on the empty background, in viewport coordinates
+    callback background-clicked(length, length);
+    public function scroll-to(sx: length, sy: length) {
+        fl.viewport-x = max(fl.width - fl.viewport-width, min(0px, sx));
+        fl.viewport-y = max(fl.height - fl.viewport-height, min(0px, sy));
+    }
+    clip: true;
+    fl := Flickable {
+        interactive: false;
+        viewport-width: max(self.width, root.content-width);
+        viewport-height: max(self.height, root.content-height);
+        TouchArea {
+            property <length> start-x;
+            property <length> start-y;
+            width: fl.viewport-width;
+            height: fl.viewport-height;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    self.start-x = fl.viewport-x;
+                    self.start-y = fl.viewport-y;
+                }
+            }
+            // the area moves with the viewport, so the drift is relative to
+            // the press point in the moved area: stable, never oscillates
+            moved => {
+                root.scroll-to(fl.viewport-x + self.mouse-x - self.pressed-x, fl.viewport-y + self.mouse-y - self.pressed-y);
+            }
+            clicked => {
+                if (Math.abs((fl.viewport-x - self.start-x) / 1px) <= 4 && Math.abs((fl.viewport-y - self.start-y) / 1px) <= 4) {
+                    root.background-clicked(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
+        @children
+        ghost := Rectangle {
+            visible: GraphDrag.live;
+            x: GraphDrag.x;
+            y: GraphDrag.y;
+            width: GraphDrag.width;
+            height: GraphDrag.height;
+            border-radius: GraphDrag.radius;
+            border-width: 2px;
+            border-color: GraphDrag.ink;
+            background: GraphDrag.ink.with-alpha(0.15);
+        }
+    }
+    Rectangle {
+        visible: fl.viewport-height > fl.height + 1px;
+        x: parent.width - 6px;
+        width: 4px;
+        height: max(24px, fl.height * fl.height / fl.viewport-height);
+        y: (fl.height - self.height) * (-fl.viewport-y) / max(1px, fl.viewport-height - fl.height);
+        border-radius: 2px;
+        background: Theme.faint;
+        opacity: 0.4;
+    }
+    Rectangle {
+        visible: fl.viewport-width > fl.width + 1px;
+        y: parent.height - 6px;
+        height: 4px;
+        width: max(24px, fl.width * fl.width / fl.viewport-width);
+        x: (fl.width - self.width) * (-fl.viewport-x) / max(1px, fl.viewport-width - fl.width);
+        border-radius: 2px;
+        background: Theme.faint;
+        opacity: 0.4;
+    }
+}
+
+// A card a member can click or drag, placed in a GraphCanvas at x/y with
+// its content as children. A drag starts past 6px, the canvas's ghost
+// follows the pointer, the release reports the drop point. A child with
+// its own TouchArea (a handle) keeps its presses. A context menu opens
+// from `right-pressed`: this area would starve a ContextMenuArea.
+export component DragCard inherits Rectangle {
+    in property <string> key;
+    in property <bool> drag-enabled: true;
+    in property <color> ghost-color: Theme.accent;
+    out property <bool> dragging: false;
+    // swallows the click that ends a drag (clicked fires after the release)
+    property <bool> drag-was: false;
+    // the points are in the canvas viewport
+    callback clicked(string);
+    callback right-pressed(string, length, length);
+    callback drag-moved(string, length, length);
+    callback dropped(string, length, length);
+    function end-drag() {
+        root.dragging = false;
+        GraphDrag.live = false;
+    }
+    TouchArea {
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+        clicked => {
+            if (!root.drag-was) {
+                root.clicked(root.key);
+            }
+            root.drag-was = false;
+        }
+        moved => {
+            if (self.pressed && root.drag-enabled && (root.dragging || Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6 || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6)) {
+                root.dragging = true;
+                GraphDrag.live = true;
+                GraphDrag.x = root.x + self.mouse-x - self.pressed-x;
+                GraphDrag.y = root.y + self.mouse-y - self.pressed-y;
+                GraphDrag.width = root.width;
+                GraphDrag.height = root.height;
+                GraphDrag.radius = root.border-radius;
+                GraphDrag.ink = root.ghost-color;
+                root.drag-moved(root.key, root.x + self.mouse-x, root.y + self.mouse-y);
+            }
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.drag-was = false;
+            }
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right && !root.dragging) {
+                root.right-pressed(root.key, root.x + self.mouse-x, root.y + self.mouse-y);
+            }
+            if (ev.kind == PointerEventKind.up && root.dragging) {
+                root.end-drag();
+                root.drag-was = true;
+                root.dropped(root.key, root.x + self.mouse-x, root.y + self.mouse-y);
+            }
+            if (ev.kind == PointerEventKind.cancel && root.dragging) {
+                root.end-drag();
+            }
+        }
+    }
+    @children
+}

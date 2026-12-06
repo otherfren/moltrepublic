@@ -163,6 +163,8 @@ bincode                  = "1"       # snapshot the provider's byte-keyed storag
 # backend-winit gives a real window.
 slint       = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "compat-1-2"] }
 slint-build = "1"
+# test-only, behind molt-ui/live-preview (already in that graph): loads lone components
+slint-interpreter = { version = "1", default-features = false, features = ["compat-1-2"] }
 # native file picker (chat file sharing). XDG portal backend: pure Rust
 # (zbus), no GTK build dependency; talks to the desktop's portal service.
 # MUST stay on the async-std/async-io flavor, NOT "tokio": Slint's winit
