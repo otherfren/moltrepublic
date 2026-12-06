@@ -29,6 +29,7 @@ fn no_gui_test_shows_a_window_past_the_guard() {
     // split, so this file's own source does not match
     let needle = concat!(".sh", "ow()");
     let guard_call = concat!("ui", ".sh", "ow().expect(\"show headless\");");
+    let lab_call = concat!("inst", ".sh", "ow().expect(\"show headless\");");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/gui");
     let mut bare = Vec::new();
     for entry in std::fs::read_dir(&dir).expect("read the gui test dir") {
@@ -45,6 +46,10 @@ fn no_gui_test_shows_a_window_past_the_guard() {
             }
             // the guard's own call
             if name == "mod.rs" && code == guard_call {
+                continue;
+            }
+            // the lab's call, paired with its own `LabShown` guard
+            if name == "lab.rs" && code == lab_call {
                 continue;
             }
             bare.push(format!("{name}:{}", i + 1));
