@@ -12,13 +12,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
+use tantivy::columnar::StrColumn;
+use tantivy::query::{BooleanQuery, BoostQuery, Occur, Query, QueryParser, TermQuery};
+use tantivy::query_grammar::{
+    self, Delimiter, Occur as UOccur, UserInputAst, UserInputLeaf,
+};
 use tantivy::schema::{
-    Facet, FacetOptions, Field, IndexRecordOption, Schema, Value as _, STORED, STRING, TEXT,
+    Facet, FacetOptions, Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions,
+    Value as _, FAST, STORED, STRING, TEXT,
 };
 use tantivy::snippet::SnippetGenerator;
-use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
+use tantivy::{
+    doc, DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher, TantivyDocument,
+    Term,
+};
 
+use super::analysis::{self, Lang};
 use super::{front_matter, graph};
 
 /// The longest property value that becomes a facet.
@@ -51,16 +60,39 @@ pub(crate) struct Filters {
     pub(crate) props: Vec<(String, String)>,
 }
 
+/// One text in its German and its English analysis.
+#[derive(Clone, Copy)]
+struct Lf {
+    de: Field,
+    en: Field,
+}
+
 struct Fields {
     path: Field,
     title: Field,
     body: Field,
-    header: Field,
-    alias: Field,
     folder: Field,
     facet: Field,
     files: Field,
+    title_l: Lf,
+    alias_l: Lf,
+    tags_l: Lf,
+    header_l: Lf,
+    headings_l: Lf,
+    body_l: Lf,
+    gram: Field,
 }
+
+/// BM25F field weights (§2); tantivy has no native BM25F, so they are
+/// boosts in one query.
+const W_TITLE: f32 = 3.0;
+const W_ALIAS: f32 = 3.0;
+const W_TAGS: f32 = 2.0;
+const W_HEADER: f32 = 2.0;
+const W_HEADINGS: f32 = 1.5;
+const W_BODY: f32 = 1.0;
+const W_FILES: f32 = 1.0;
+const W_GRAM: f32 = 0.5;
 
 /// The index and everything needed to query it.
 pub(crate) struct WikiSearch {
@@ -74,22 +106,36 @@ impl WikiSearch {
     /// A fresh empty index.
     pub(crate) fn new() -> tantivy::Result<Self> {
         let mut sb = Schema::builder();
-        let path = sb.add_text_field("path", STRING | STORED);
-        let title = sb.add_text_field("title", TEXT | STORED);
-        let body = sb.add_text_field("body", TEXT | STORED);
-        // the header's own text, so a page is findable under what it
-        // DECLARES and not only under its prose
-        let header = sb.add_text_field("header", TEXT);
-        // aliases keep their own field instead of joining `title`: `title`
-        // is STORED and is the title a hit displays, and a short field
-        // ranks a name match high by itself (BM25 normalises by length)
-        let alias = sb.add_text_field("alias", TEXT);
+        let path = sb.add_text_field("path", STRING | STORED | FAST);
+        // display and snippet text only; the analysed `<f>_de` / `<f>_en`
+        // fields are what a query reads
+        let title = sb.add_text_field("title", STORED);
+        let body = sb.add_text_field("body", STORED);
         let folder = sb.add_text_field("folder", STRING);
         let facet = sb.add_facet_field("facet", FacetOptions::default());
         // R22: the `upload:` destinations, so "which pages reference this
         // file" is a search and not a sweep over every page
         let files = sb.add_text_field("files", TEXT);
+        let analyzed = |name: &str| {
+            TextOptions::default().set_indexing_options(
+                TextFieldIndexing::default()
+                    .set_tokenizer(name)
+                    .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+            )
+        };
+        let mut lf = |f: &str| Lf {
+            de: sb.add_text_field(&format!("{f}_de"), analyzed(analysis::DE)),
+            en: sb.add_text_field(&format!("{f}_en"), analyzed(analysis::EN)),
+        };
+        let title_l = lf("title");
+        let alias_l = lf("alias");
+        let tags_l = lf("tags");
+        let header_l = lf("header");
+        let headings_l = lf("headings");
+        let body_l = lf("body");
+        let gram = sb.add_text_field("gram", analyzed(analysis::GRAM));
         let index = Index::create_in_ram(sb.build());
+        analysis::register(&index)?;
         // one worker: the index is small and the actor is not waiting on
         // throughput, it is waiting on latency
         let writer = index.writer_with_num_threads(1, 15_000_000)?;
@@ -105,11 +151,16 @@ impl WikiSearch {
                 path,
                 title,
                 body,
-                header,
-                alias,
                 folder,
                 facet,
                 files,
+                title_l,
+                alias_l,
+                tags_l,
+                header_l,
+                headings_l,
+                body_l,
+                gram,
             },
         })
     }
@@ -146,23 +197,53 @@ impl WikiSearch {
         let (props, _) = front_matter::properties(content);
         let props = props.unwrap_or_default();
         let (_, body) = front_matter::split(content);
-        let mut header = Vec::new();
+        let aliases = props.get("aliases").map(graph::scalar_strings).unwrap_or_default();
+        let tags = props.get("tags").map(graph::scalar_strings).unwrap_or_default();
+        let mut rest = Vec::new();
         for (key, value) in &props {
-            // aliases have their own field: one fact, one place
-            if key != "aliases" {
-                header.extend(graph::scalar_strings(value));
+            if key != "aliases" && key != "tags" {
+                rest.extend(graph::scalar_strings(value));
             }
         }
-        let aliases = props.get("aliases").map(graph::scalar_strings).unwrap_or_default();
+        let title = front_matter::title_of(&props, content).unwrap_or_default();
+        let (headings, sections) = analysis::outline(body);
         let mut d = doc!(
             self.f.path => path,
-            self.f.title => front_matter::title_of(&props, content).unwrap_or_default(),
+            self.f.title => title.as_str(),
             self.f.body => body,
-            self.f.header => header.join(" "),
-            self.f.alias => aliases.join(" "),
             self.f.folder => folder_of(path),
             self.f.files => file_hexes(content),
         );
+        // each text goes into its own language's analysis; a short section
+        // takes the page's, a page whose prose cannot tell goes into both
+        let page = analysis::detect_markdown(&title, body);
+        let put = |d: &mut TantivyDocument, lf: Lf, lang: Option<Lang>, text: &str| {
+            if text.trim().is_empty() {
+                return;
+            }
+            if lang != Some(Lang::En) {
+                d.add_text(lf.de, text);
+            }
+            if lang != Some(Lang::De) {
+                d.add_text(lf.en, text);
+            }
+        };
+        put(&mut d, self.f.title_l, page, &title);
+        put(&mut d, self.f.alias_l, page, &aliases.join("\n"));
+        put(&mut d, self.f.tags_l, page, &tags.join("\n"));
+        put(&mut d, self.f.header_l, page, &rest.join("\n"));
+        put(&mut d, self.f.headings_l, page, &headings.join("\n"));
+        for range in sections {
+            let text = &body[range];
+            let own = if text.len() >= analysis::SECTION_DETECT_BYTES {
+                analysis::detect_markdown("", text)
+            } else {
+                None
+            };
+            put(&mut d, self.f.body_l, own.or(page), text);
+        }
+        let short = [title.as_str(), &aliases.join(" "), &tags.join(" "), &headings.join(" ")].join(" ");
+        d.add_text(self.f.gram, short);
         for facet in facets_of(&props) {
             d.add_facet(self.f.facet, facet);
         }
@@ -170,6 +251,16 @@ impl WikiSearch {
         // commit says so - a lost document is a stale hit, never a wrong
         // answer about the republic
         let _ = self.writer.add_document(d);
+    }
+
+    /// The committed index's size in RAM, 0 when it cannot be read.
+    #[cfg(test)]
+    pub(crate) fn ram_bytes(&self) -> u64 {
+        self.reader
+            .searcher()
+            .space_usage()
+            .map(|u| u.total().get_bytes())
+            .unwrap_or(0)
     }
 
     fn commit(&mut self) -> tantivy::Result<()> {
@@ -195,17 +286,7 @@ impl WikiSearch {
         let text = text.trim();
         if !text.is_empty() {
             check_query_shape(text)?;
-            let parser = QueryParser::for_index(
-                &self.index,
-                vec![
-                    self.f.title,
-                    self.f.body,
-                    self.f.header,
-                    self.f.alias,
-                    self.f.files,
-                ],
-            );
-            clauses.push((Occur::Must, parser.parse_query(text)?));
+            clauses.extend(self.text_clauses(text)?);
         }
         for tag in &filters.tags {
             clauses.push((Occur::Must, facet_clause(self.f.facet, &facet_path("tags", tag))));
@@ -229,36 +310,247 @@ impl WikiSearch {
             return Ok((Vec::new(), false));
         }
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
+        let ranked = self.ranked(&searcher, &*query, cursor, limit)?;
         // one past the page, so "is there more" needs no second search
-        let found = searcher.search(
-            &*query,
-            &TopDocs::with_limit(limit + 1).and_offset(cursor).order_by_score(),
-        )?;
-        let more = found.len() > limit;
-        let mut snippets = SnippetGenerator::create(&searcher, &*query, self.f.body).ok();
-        if let Some(g) = snippets.as_mut() {
-            g.set_max_num_chars(160);
-        }
+        let more = ranked.len() > cursor.saturating_add(limit);
+        let generators: Vec<SnippetGenerator> =
+            [self.f.body_l.de, self.f.body_l.en]
+                .into_iter()
+                .filter_map(|field| {
+                    let mut g = SnippetGenerator::create(&searcher, &*query, field).ok()?;
+                    g.set_max_num_chars(160);
+                    Some(g)
+                })
+                .collect();
         let mut hits = Vec::new();
-        for (score, addr) in found.into_iter().take(limit) {
+        for (score, path, addr) in ranked.into_iter().skip(cursor).take(limit) {
             let d: TantivyDocument = searcher.doc(addr)?;
             let text_of = |field: Field| {
                 d.get_first(field)
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
             };
-            let snippet = snippets
-                .as_ref()
-                .map(|g| g.snippet_from_doc(&d).fragment().to_string())
+            let body = text_of(self.f.body).unwrap_or_default();
+            let snippet = generators
+                .iter()
+                .map(|g| g.snippet(&body))
+                .max_by_key(|s| s.highlighted().len())
+                .filter(|s| !s.highlighted().is_empty())
+                .map(|s| s.fragment().to_string())
                 .unwrap_or_default();
             hits.push(Hit {
-                path: text_of(self.f.path).unwrap_or_default(),
+                path,
                 title: text_of(self.f.title).filter(|t| !t.is_empty()),
                 score,
                 snippet,
             });
         }
         Ok((hits, more))
+    }
+
+    /// The query text as clauses: the parsed query over the weighted
+    /// fields, and the grams of its bare words as an alternative that only
+    /// widens (never a phrase, never a negated word). A query with a `+`
+    /// part keeps the parsed query required and the grams only score.
+    fn text_clauses(&self, text: &str) -> tantivy::Result<Vec<(Occur, Box<dyn Query>)>> {
+        let invalid = |e: &dyn std::fmt::Display| tantivy::TantivyError::InvalidArgument(e.to_string());
+        let ast = query_grammar::parse_query(text)
+            .map_err(|_| tantivy::TantivyError::InvalidArgument(format!("syntax: {text}")))?;
+        let f = &self.f;
+        let weighted = [
+            (f.title_l, W_TITLE),
+            (f.alias_l, W_ALIAS),
+            (f.tags_l, W_TAGS),
+            (f.header_l, W_HEADER),
+            (f.headings_l, W_HEADINGS),
+            (f.body_l, W_BODY),
+        ];
+        let mut defaults = vec![f.files];
+        for (lf, _) in weighted {
+            defaults.extend([lf.de, lf.en]);
+        }
+        let mut parser = QueryParser::for_index(&self.index, defaults);
+        for (lf, w) in weighted {
+            parser.set_field_boost(lf.de, w);
+            parser.set_field_boost(lf.en, w);
+        }
+        parser.set_field_boost(f.files, W_FILES);
+        let main = parser
+            .build_query_from_user_input_ast(with_field_aliases(ast.clone()))
+            .map_err(|e| invalid(&e))?;
+
+        let mut words = Vec::new();
+        bare_words(&ast, false, &mut words);
+        let mut out: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        if words.is_empty() {
+            out.push((Occur::Must, main));
+            return Ok(out);
+        }
+        let grams = QueryParser::for_index(&self.index, vec![f.gram])
+            .build_query_from_user_input_ast(UserInputAst::Clause(
+                words
+                    .into_iter()
+                    .map(|w| (Some(UOccur::Should), UserInputAst::Leaf(Box::new(w))))
+                    .collect(),
+            ))
+            .map_err(|e| invalid(&e))?;
+        let grams: Box<dyn Query> = Box::new(BoostQuery::new(grams, W_GRAM));
+        if has_required(&ast) {
+            out.push((Occur::Must, main));
+            out.push((Occur::Should, grams));
+        } else {
+            let either: Box<dyn Query> =
+                Box::new(BooleanQuery::new(vec![(Occur::Should, main), (Occur::Should, grams)]));
+            out.push((Occur::Must, either));
+            // a negated part holds against the gram alternative as well
+            for neg in negated(&ast) {
+                let q = parser
+                    .build_query_from_user_input_ast(with_field_aliases(neg))
+                    .map_err(|e| invalid(&e))?;
+                out.push((Occur::MustNot, q));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The hits up to one past the page, best first, equal scores by path.
+    /// A tie across the page's edge widens the fetch until it is whole.
+    fn ranked(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        cursor: usize,
+        limit: usize,
+    ) -> tantivy::Result<Vec<(f32, String, DocAddress)>> {
+        let edge = cursor.saturating_add(limit);
+        // tantivy's collector reserves its limit up front: never past the index
+        let docs = usize::try_from(searcher.num_docs()).unwrap_or(usize::MAX).max(1);
+        // past the page's one-past slot by one more, so a tie there shows
+        let mut want = edge.saturating_add(2).min(docs);
+        let found = loop {
+            let found = searcher.search(query, &TopDocs::with_limit(want).order_by_score())?;
+            let cut = want < docs
+                && found.len() == want
+                && found.get(edge).map(|h| h.0) == found.last().map(|h| h.0);
+            if !cut {
+                break found;
+            }
+            want = want.saturating_mul(2).min(docs);
+        };
+        // the path from its fast column: no stored document is read for
+        // the hits before the page
+        let mut columns: BTreeMap<u32, Option<StrColumn>> = BTreeMap::new();
+        let mut out = Vec::with_capacity(found.len());
+        for (score, addr) in found {
+            let column = match columns.entry(addr.segment_ord) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => e.insert(
+                    searcher
+                        .segment_reader(addr.segment_ord)
+                        .fast_fields()
+                        .str("path")?,
+                ),
+            };
+            let mut path = String::new();
+            if let Some(c) = column {
+                if let Some(ord) = c.term_ords(addr.doc_id).next() {
+                    c.ord_to_str(ord, &mut path)?;
+                }
+            }
+            out.push((score, path, addr));
+        }
+        out.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(out)
+    }
+}
+
+/// `field:` names the query syntax promises, mapped to the analysed
+/// fields that now hold the text (`header` held the tags too).
+fn alias_targets(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "title" => &["title_de", "title_en"],
+        "body" => &["body_de", "body_en"],
+        "alias" => &["alias_de", "alias_en"],
+        "tags" => &["tags_de", "tags_en"],
+        "headings" => &["headings_de", "headings_en"],
+        "header" => &["header_de", "header_en", "tags_de", "tags_en"],
+        _ => return None,
+    })
+}
+
+fn leaf_field(leaf: &mut UserInputLeaf) -> Option<&mut Option<String>> {
+    match leaf {
+        UserInputLeaf::Literal(l) => Some(&mut l.field_name),
+        UserInputLeaf::Range { field, .. }
+        | UserInputLeaf::Set { field, .. }
+        | UserInputLeaf::Regex { field, .. } => Some(field),
+        UserInputLeaf::All | UserInputLeaf::Exists { .. } => None,
+    }
+}
+
+fn with_field_aliases(ast: UserInputAst) -> UserInputAst {
+    match ast {
+        UserInputAst::Clause(parts) => UserInputAst::Clause(
+            parts
+                .into_iter()
+                .map(|(occur, sub)| (occur, with_field_aliases(sub)))
+                .collect(),
+        ),
+        UserInputAst::Boost(sub, by) => UserInputAst::Boost(Box::new(with_field_aliases(*sub)), by),
+        UserInputAst::Leaf(mut leaf) => {
+            let targets = leaf_field(&mut leaf)
+                .and_then(|f| f.as_deref())
+                .and_then(alias_targets);
+            match targets {
+                None => UserInputAst::Leaf(leaf),
+                Some(targets) => UserInputAst::Clause(
+                    targets
+                        .iter()
+                        .map(|t| {
+                            let mut one = leaf.clone();
+                            if let Some(f) = leaf_field(&mut one) {
+                                *f = Some((*t).to_string());
+                            }
+                            (Some(UOccur::Should), UserInputAst::Leaf(one))
+                        })
+                        .collect(),
+                ),
+            }
+        }
+    }
+}
+
+/// The unquoted, unfielded, unnegated words: what grams may widen.
+fn bare_words(ast: &UserInputAst, negated: bool, out: &mut Vec<UserInputLeaf>) {
+    match ast {
+        UserInputAst::Clause(parts) => {
+            for (occur, sub) in parts {
+                bare_words(sub, negated || *occur == Some(UOccur::MustNot), out);
+            }
+        }
+        UserInputAst::Boost(sub, _) => bare_words(sub, negated, out),
+        UserInputAst::Leaf(leaf) => {
+            if let UserInputLeaf::Literal(l) = &**leaf {
+                if !negated && l.field_name.is_none() && l.delimiter == Delimiter::None && !l.prefix {
+                    out.push(UserInputLeaf::Literal(l.clone()));
+                }
+            }
+        }
+    }
+}
+
+fn has_required(ast: &UserInputAst) -> bool {
+    matches!(ast, UserInputAst::Clause(parts) if parts.iter().any(|(o, _)| *o == Some(UOccur::Must)))
+}
+
+fn negated(ast: &UserInputAst) -> Vec<UserInputAst> {
+    match ast {
+        UserInputAst::Clause(parts) => parts
+            .iter()
+            .filter(|(o, _)| *o == Some(UOccur::MustNot))
+            .map(|(_, sub)| sub.clone())
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -522,6 +814,10 @@ mod tests {
             .search("title:Müller", &Filters::default(), 10, 0)
             .expect("search");
         assert!(hits.is_empty(), "an alias is not the title");
+        let (hits, _) = s
+            .search("title:bob", &Filters::default(), 10, 0)
+            .expect("search");
+        assert_eq!(paths(&hits), vec!["people/bob.md"], "the title prefix still works");
     }
 
     /// §4.6: the facets the index already writes become a query path, and
@@ -557,6 +853,162 @@ mod tests {
         // a filter alone is a query - it needs no text
         let (hits, _) = s.search("", &props(&[("status", "final")]), 10, 0).expect("q");
         assert_eq!(paths(&hits), vec!["b.md"]);
+    }
+
+    /// `docs_archive/wiki/wiki_search.md` §3: inflection, spelling variants and
+    /// compound parts find the page, in German and English.
+    #[test]
+    fn inflection_variants_and_compound_parts_find_the_page() {
+        let t = tree(&[
+            (
+                "abstimmung.md",
+                "# Abstimmung\nJede Abstimmung braucht eine einfache Mehrheit der Mitglieder.\n",
+            ),
+            ("schluessel.md", "# Schlüssel\nDer Schlüssel hängt neben der Tür im Flur.\n"),
+            ("strasse.md", "# Straße\nDie Straße wird jeden Samstag von uns gefegt.\n"),
+            ("block.md", "# Blockformat\nSo schreiben wir einen Antrag im festen Aufbau.\n"),
+            ("votes.md", "# Votes\nMembers cast their votes on every proposal in the group.\n"),
+        ]);
+        let s = WikiSearch::build(&t).expect("index");
+        for (query, want) in [
+            ("abstimmungen", "abstimmung.md"),
+            ("schluessel", "schluessel.md"),
+            ("strasse", "strasse.md"),
+            ("format", "block.md"),
+            ("voting", "votes.md"),
+        ] {
+            let (hits, _) = s.search(query, &Filters::default(), 10, 0).expect("q");
+            assert_eq!(paths(&hits).first(), Some(&want), "{query}: {hits:?}");
+            assert!(!hits[0].snippet.is_empty() || query == "format", "{query}: no snippet");
+        }
+    }
+
+    /// Grams widen bare words only: a quoted phrase stays a phrase, and a
+    /// negated word excludes no compound that merely contains it.
+    #[test]
+    fn grams_do_not_widen_phrases_or_negations() {
+        let t = tree(&[
+            ("a.md", "# A\nDer Apfel ist rot und grün gestreift.\n"),
+            ("b.md", "# B\nDas Gras ist grün, die Rose rot.\n"),
+            ("c.md", "# Blockformat\nSo schreiben wir einen Garten-Antrag.\n"),
+            ("d.md", "# Format\nAuch hier ein Garten.\n"),
+        ]);
+        let s = WikiSearch::build(&t).expect("index");
+        let (hits, _) = s.search("\"rot und grün\"", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["a.md"], "the phrase, not its last word");
+        let (hits, _) = s.search("garten -format", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["c.md"], "-format excludes the word, not the compound");
+        let (hits, _) = s.search("format", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["d.md", "c.md"], "a bare word still reaches the compound");
+    }
+
+    /// The page language comes from prose: a German page that opens with
+    /// a code block still gets the German analysis.
+    #[test]
+    fn a_page_opening_with_code_is_detected_by_its_prose() {
+        let code = "```\nfn main() {\n    let value = read_the_config(\"settings.toml\");\n    \
+                    println!(\"the value is {value}\");\n}\n```\n"
+            .repeat(3);
+        let page = format!(
+            "# Abstimmung\n{code}\nJede Abstimmung braucht die Mehrheit der anwesenden Mitglieder, \
+             sonst wird sie vertagt und beim nächsten Treffen wiederholt.\n"
+        );
+        let s = WikiSearch::build(&tree(&[("a.md", &page)])).expect("index");
+        let (hits, _) = s.search("abstimmungen", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["a.md"]);
+    }
+
+    /// A page size from the wire never sizes tantivy's collector.
+    #[test]
+    fn a_huge_limit_is_capped_by_the_index() {
+        let s = WikiSearch::build(&tree(&[("a.md", "# A\nwort\n")])).expect("index");
+        let huge = usize::try_from(u32::MAX).expect("fits");
+        let (hits, more) = s.search("wort", &Filters::default(), huge, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["a.md"]);
+        assert!(!more);
+        let (hits, more) = s.search("wort", &Filters::default(), huge, huge).expect("q");
+        assert!(hits.is_empty() && !more);
+    }
+
+    /// A long English section on a German page is analysed as English.
+    #[test]
+    fn a_section_is_analysed_in_its_own_language() {
+        let de = "Die Gruppe trifft sich jeden Monat und bespricht offene Fragen, \
+                  die Kasse und die Termine für den nächsten Monat in aller Ruhe. "
+            .repeat(4);
+        let en = "Every member casts votes on the open proposals before the deadline, \
+                  and the results are written down for everyone who could not attend. "
+            .repeat(4);
+        let page = format!("# Treffen\n{de}\n## Summary\n{en}\n");
+        let s = WikiSearch::build(&tree(&[("a.md", &page)])).expect("index");
+        let (hits, _) = s.search("voting", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["a.md"]);
+    }
+
+    /// BM25F weights: a page named after the word outranks a page that
+    /// mentions it once.
+    #[test]
+    fn a_title_match_outranks_a_passing_mention() {
+        let t = tree(&[
+            (
+                "a.md",
+                "# Garten\nIm Garten steht ein Kompost neben den Beeten, dazu Wasser und Werkzeug.\n",
+            ),
+            ("b.md", "# Kompost\nWas hineingehört und wann wir umsetzen.\n"),
+        ]);
+        let s = WikiSearch::build(&t).expect("index");
+        let (hits, _) = s.search("kompost", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["b.md", "a.md"]);
+    }
+
+    /// Equal scores rank by path, on every page of the result.
+    #[test]
+    fn equal_scores_rank_by_path() {
+        let t = tree(&[
+            ("c.md", "# X\ngleich\n"),
+            ("a.md", "# X\ngleich\n"),
+            ("b.md", "# X\ngleich\n"),
+        ]);
+        let mut s = WikiSearch::build(&t).expect("index");
+        // a re-indexed document moves to a later segment
+        s.update(&t, &["a.md".to_string()].into_iter().collect()).expect("update");
+        let (hits, _) = s.search("gleich", &Filters::default(), 10, 0).expect("q");
+        assert_eq!(paths(&hits), vec!["a.md", "b.md", "c.md"]);
+        let (hits, more) = s.search("gleich", &Filters::default(), 1, 1).expect("q");
+        assert_eq!(paths(&hits), vec!["b.md"]);
+        assert!(more);
+
+        // a tie spanning every page edge still pages in path order
+        let t: BTreeMap<String, String> = (0..7)
+            .rev()
+            .map(|i| (format!("d{i}.md"), "# X\ngleich\n".to_string()))
+            .collect();
+        let mut s = WikiSearch::build(&t).expect("index");
+        let moved = ["d0.md", "d1.md", "d2.md"].map(str::to_string).into_iter().collect();
+        s.update(&t, &moved).expect("update");
+        let mut seen = Vec::new();
+        for cursor in [0, 2, 4, 6] {
+            let (hits, more) = s.search("gleich", &Filters::default(), 2, cursor).expect("q");
+            assert_eq!(more, cursor < 6, "cursor {cursor}");
+            seen.extend(hits.into_iter().map(|h| h.path));
+        }
+        let want: Vec<String> = (0..7).map(|i| format!("d{i}.md")).collect();
+        assert_eq!(seen, want);
+    }
+
+    /// §2 [verify in B2]: a replaced document stays in the BM25 statistics
+    /// until its segment merges, so scores follow the edit history.
+    #[test]
+    fn a_replaced_document_still_counts_in_the_statistics() {
+        let t = tree(&[("a.md", "# A\nwort\n"), ("b.md", "# B\nwort\n")]);
+        let mut s = WikiSearch::build(&t).expect("index");
+        s.update(&t, &["a.md".to_string()].into_iter().collect()).expect("update");
+        let searcher = s.reader.searcher();
+        assert_eq!(searcher.num_docs(), 2);
+        let df = searcher
+            .doc_freq(&Term::from_field_text(s.f.body_l.de, "wort"))
+            .expect("doc freq");
+        assert_eq!(df, 3, "the deleted copy still counts");
     }
 
     /// An empty query with no filter is not "everything".

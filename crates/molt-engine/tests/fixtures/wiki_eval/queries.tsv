@@ -1,0 +1,50 @@
+q01	de	abstimmungen	governance/abstimmungen.md=3,treasury/budgetantrag.md=1,governance/geschaeftsordnung.md=1
+q02	de	wie wir abstimmen	governance/abstimmungen.md=3,governance/geschaeftsordnung.md=1
+q03	de	format	governance/blockformat.md=3
+q04	de	werkstatt	bike/fahrradwerkstatt.md=3,bike/reparaturtermin.md=2,onboarding/schluesseluebergabe.md=1
+q05	de	strasse	rota/strassenreinigung.md=3,kitchen/muell.md=1
+q06	de	schluessel	onboarding/schluesseluebergabe.md=3,rota/putzplan.md=1
+q07	de	mueller	misc/nachbarschaft.md=3
+q08	de	muell trennen	kitchen/muell.md=3,kitchen/gemeinschaftskueche.md=1
+q09	de	kassenbericht	treasury/kassenbericht.md=3,governance/mitgliederversammlung.md=2
+q10	de	giessplan	garden/giessplan.md=3,garden/beete.md=1
+q11	de	gießen im sommer	garden/giessplan.md=3
+q12	de	mitgliedsbeitrag	treasury/beitraege.md=3,onboarding/neue_mitglieder.md=1
+q13	de	beschlussfähig	governance/quorum.md=3,governance/geschaeftsordnung.md=1
+q14	de	werkzeugbibliothek	tools/werkzeugverleih.md=3,tools/bohrmaschine.md=1
+q15	de	datensicherung	ops/datensicherung.md=3,ops/relay_betrieb.md=1
+q16	de	werkzeug ausleihen	tools/werkzeugverleih.md=3,tools/bohrmaschine.md=2,bike/fahrradwerkstatt.md=1
+q17	de	konflikt	conflict/konfliktloesung.md=3,conflict/mediation.md=2
+q18	de	protokoll	meetings/protokoll_vorlage.md=3,meetings/sitzungstermine.md=1
+q19	de	kochen	kitchen/kochabend.md=3,kitchen/gemeinschaftskueche.md=2
+q20	de	datenschutz fotos	privacy/datenschutz.md=3,events/sommerfest.md=1
+q21	en	voting	governance/voting_rules.md=3,governance/proposals.md=2,events/event_checklist.md=1
+q22	en	how do we vote	governance/voting_rules.md=3,governance/proposals.md=2
+q23	en	proposals	governance/proposals.md=3,treasury/budget_requests.md=1
+q24	en	motions	governance/proposals.md=3
+q25	en	meeting minutes	meetings/minutes_guide.md=3,meetings/facilitation.md=1
+q26	en	meetings	meetings/facilitation.md=3,meetings/minutes_guide.md=2
+q27	en	reimbursed receipts	treasury/expense_claims.md=3,treasury/budget_requests.md=1
+q28	en	backups	ops/backups.md=3,ops/relay_hosting.md=1
+q29	en	relay server	ops/relay_hosting.md=3,ops/backups.md=1
+q30	en	recovery phrase	ops/recovery_phrase.md=3,onboarding/welcome_guide.md=1
+q31	en	watering	garden/watering.md=3,garden/seed_swap.md=1
+q32	en	seeds	garden/seed_swap.md=3
+q33	en	lending tools	tools/tool_library.md=3
+q34	en	shared kitchen	kitchen/shared_kitchen_rules.md=3
+q35	en	cleaning rota	rota/cleaning_rota.md=3
+q36	en	data protection	privacy/data_protection.md=3
+q37	en	glossary	glossary/glossary_en.md=3
+q38	en	conflict	conflict/conflict_resolution.md=3
+q39	en	welcome new members	onboarding/welcome_guide.md=3
+q40	en	bike workshop	bike/workshop_rules.md=3,bike/fahrradwerkstatt.md=2
+q41	x	majority decision rules	governance/abstimmungen.md=3,governance/quorum.md=1,governance/voting_rules.md=2
+q42	x	bike repair appointment	bike/reparaturtermin.md=3,bike/fahrradwerkstatt.md=2,bike/workshop_rules.md=1
+q43	x	garden watering schedule	garden/giessplan.md=3,garden/watering.md=2
+q44	x	treasurer report	treasury/kassenbericht.md=3,governance/mitgliederversammlung.md=1
+q45	x	waste separation	kitchen/muell.md=3,kitchen/shared_kitchen_rules.md=2
+q46	x	sitzungsprotokoll schreiben	meetings/minutes_guide.md=3,meetings/protokoll_vorlage.md=2
+q47	x	konfliktlösung	conflict/conflict_resolution.md=3,conflict/konfliktloesung.md=2,conflict/mediation.md=1
+q48	x	leihfrist	tools/tool_library.md=3,tools/werkzeugverleih.md=2
+q49	x	datenschutz	privacy/data_protection.md=3,privacy/datenschutz.md=2
+q50	x	wiederherstellungsphrase	ops/recovery_phrase.md=3,ops/wiederherstellung.md=2

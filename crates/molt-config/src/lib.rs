@@ -50,6 +50,24 @@ pub struct Config {
     /// The purse's daemon (`[wallet]`).
     #[serde(default)]
     pub wallet: WalletConfig,
+    /// This seat's wiki search (`[wiki]`, `docs_archive/wiki/wiki_search.md` §6).
+    #[serde(default)]
+    pub wiki: WikiConfig,
+}
+
+/// This seat's wiki search. Personal: nothing here reaches another seat.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WikiConfig {
+    /// The agent search tools (off by default, D7).
+    #[serde(default)]
+    pub agent_search: bool,
+    /// Meaning search from the model in `model_dir`.
+    #[serde(default)]
+    pub semantic: bool,
+    /// The operator's model folder; "" = none.
+    #[serde(default)]
+    pub model_dir: String,
 }
 
 /// The purse's Monero daemon (`[wallet]`). Written only off its defaults,
@@ -839,9 +857,20 @@ pub struct Settings {
     pub wallet_daemon_login: String,
     /// `mainnet` | `stagenet` | `testnet`.
     pub wallet_network: String,
+    /// `[wiki] agent_search`.
+    pub wiki_agent_search: bool,
+    /// `[wiki] semantic`.
+    pub wiki_semantic: bool,
+    /// `[wiki] model_dir`.
+    pub wiki_model_dir: String,
 }
 
 impl Settings {
+    /// Every `[wiki]` key at its default.
+    fn wiki_is_default(&self) -> bool {
+        !self.wiki_agent_search && !self.wiki_semantic && self.wiki_model_dir.is_empty()
+    }
+
     /// No daemon, mainnet: nothing to write under `[wallet]`.
     fn wallet_is_default(&self) -> bool {
         self.wallet_daemon_url.is_empty()
@@ -900,6 +929,9 @@ impl Default for Settings {
             wallet_daemon_confirmed: false,
             wallet_daemon_login: String::new(),
             wallet_network: molt_core::wallet::default_wallet_network(),
+            wiki_agent_search: false,
+            wiki_semantic: false,
+            wiki_model_dir: String::new(),
         }
     }
 }
@@ -976,6 +1008,9 @@ impl From<&Config> for Settings {
             wallet_daemon_url: usable_daemon_url(&c.wallet.daemon_url),
             wallet_daemon_login: usable_daemon_login(&c.wallet.daemon_login),
             wallet_network: c.wallet.network.as_str().to_string(),
+            wiki_agent_search: c.wiki.agent_search,
+            wiki_semantic: c.wiki.semantic,
+            wiki_model_dir: c.wiki.model_dir.clone(),
         }
     }
 }
@@ -1125,6 +1160,7 @@ clearnet_enabled = {clearnet_enabled}
 # publish_timeout_secs = {publish_timeout_secs}
 {relays}
 {wallet}
+{wiki}
 [ui]
 # GUI language: "en" | "de".
 lang = {lang}
@@ -1197,6 +1233,7 @@ renderer = {renderer}
         relay_doc = RELAY_SECTION_DOC,
         relays = render_relays(&settings.relays),
         wallet = render_wallet(settings),
+        wiki = render_wiki(settings),
         clearnet_enabled = settings.clearnet_relays_enabled,
         connect_timeout_secs = default_relay_connect_timeout_secs(),
         publish_timeout_secs = default_relay_publish_timeout_secs(),
@@ -1246,6 +1283,24 @@ fn render_wallet(s: &Settings) -> String {
     }
     out.push_str(&format!("network = {}\n", toml_str(&s.wallet_network)));
     out
+}
+
+/// The `[wiki]` section for [`render`], commented out while at its defaults.
+fn render_wiki(s: &Settings) -> String {
+    let doc = "# This seat's wiki search; nothing here reaches another seat.\n\
+               # agent_search = the agent search tools; semantic = meaning search\n\
+               # from the model folder model_dir (the app never downloads one).\n";
+    if s.wiki_is_default() {
+        return format!(
+            "{doc}# [wiki]\n# agent_search = false\n# semantic = false\n# model_dir = \"\"\n"
+        );
+    }
+    format!(
+        "{doc}[wiki]\nagent_search = {}\nsemantic = {}\nmodel_dir = {}\n",
+        s.wiki_agent_search,
+        s.wiki_semantic,
+        toml_str(&s.wiki_model_dir)
+    )
 }
 
 /// Lenient parse: keep every field that is present and well-typed, default the
@@ -1418,6 +1473,17 @@ pub fn salvage(text: &str) -> Settings {
         }
         if let Some(token) = mcp.get("read_token").and_then(toml::Value::as_str) {
             s.mcp_read_token = token.to_string();
+        }
+    }
+    if let Some(wiki) = value.get("wiki") {
+        if let Some(v) = wiki.get("agent_search").and_then(toml::Value::as_bool) {
+            s.wiki_agent_search = v;
+        }
+        if let Some(v) = wiki.get("semantic").and_then(toml::Value::as_bool) {
+            s.wiki_semantic = v;
+        }
+        if let Some(v) = wiki.get("model_dir").and_then(toml::Value::as_str) {
+            s.wiki_model_dir = v.to_string();
         }
     }
     if let Some(wallet) = value.get("wallet") {
@@ -1710,6 +1776,7 @@ pub fn apply(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
 
     apply_relays(settings, doc);
     apply_wallet(settings, doc);
+    apply_wiki(settings, doc);
 
     let ui = table_at(doc.as_table_mut(), &["ui"]);
     set_str(ui, "lang", &settings.lang);
@@ -1813,6 +1880,18 @@ fn apply_wallet(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
         }
     }
     set_str(wallet, "network", &settings.wallet_network);
+}
+
+/// `[wiki]` only off its defaults, so an older build still opens the file.
+fn apply_wiki(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
+    if settings.wiki_is_default() {
+        doc.as_table_mut().remove("wiki");
+        return;
+    }
+    let wiki = table_at(doc.as_table_mut(), &["wiki"]);
+    set_bool(wiki, "agent_search", settings.wiki_agent_search);
+    set_bool(wiki, "semantic", settings.wiki_semantic);
+    set_str(wiki, "model_dir", &settings.wiki_model_dir);
 }
 
 /// Walk (and create where missing) the table at `path`. Inline tables the
@@ -1981,7 +2060,14 @@ mod tests {
     /// settings hold.
     #[test]
     fn a_written_config_stays_readable_by_v0_1_1() {
-        let s = Settings { discussion_groups_open: vec!["memory".to_string()], ..non_default_settings() };
+        // `[wiki]` postdates v0.1.1: written only once the operator sets it
+        let s = Settings {
+            discussion_groups_open: vec!["memory".to_string()],
+            wiki_agent_search: false,
+            wiki_semantic: false,
+            wiki_model_dir: String::new(),
+            ..non_default_settings()
+        };
         let rendered = render(&s);
         assert_eq!(keys_outside_v0_1_1(&rendered), Vec::<String>::new());
         let saved = update(&rendered, &s).expect("update");
@@ -2422,6 +2508,9 @@ mod tests {
             lang: "de".to_string(),
             theme: "brutalism".to_string(),
             renderer: "software".to_string(),
+            wiki_agent_search: true,
+            wiki_semantic: true,
+            wiki_model_dir: "/srv/molt/model".to_string(),
             font_app: 16,
             font_nav: 12,
             font_editor: 15,
@@ -2833,6 +2922,32 @@ mod nym_tests {
         assert_eq!(parse(&text).expect("parses").wallet.network, WalletNetwork::Mainnet);
         let saved = update(&update("", &wallet_settings()).expect("set"), &Settings::default()).expect("reset");
         assert!(!saved.contains("[wallet]"), "{saved}");
+    }
+
+    /// `docs_archive/wiki/wiki_search.md` §6: `[wiki]` survives render, strict parse,
+    /// salvage and a runtime save; at its defaults it stays commented out.
+    #[test]
+    fn the_wiki_section_round_trips_and_stays_out_at_its_defaults() {
+        let s = Settings {
+            wiki_agent_search: true,
+            wiki_semantic: true,
+            wiki_model_dir: "/models/a".to_string(),
+            ..Settings::default()
+        };
+        let text = render(&s);
+        assert_eq!(Settings::from(&parse(&text).expect("parses")), s);
+        assert_eq!(salvage(&text), s);
+        let saved = update("", &s).expect("updates");
+        assert_eq!(Settings::from(&parse(&saved).expect("parses")), s);
+
+        let text = render(&Settings::default());
+        assert!(!text.lines().any(|l| l.trim() == "[wiki]"), "{text}");
+        assert!(text.contains("# agent_search = false"), "{text}");
+        let parsed = parse(&text).expect("parses");
+        assert!(!parsed.wiki.agent_search && !parsed.wiki.semantic && parsed.wiki.model_dir.is_empty());
+        let reset = update(&saved, &Settings::default()).expect("reset");
+        assert!(!reset.contains("[wiki]"), "{reset}");
+        assert!(parse("[wiki]\nagent = true\n").is_err(), "typos are refused");
     }
 
     /// The daemon URL follows the relay host rule; a refused one never
