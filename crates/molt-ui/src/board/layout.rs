@@ -2,7 +2,6 @@
 //! The board graph's layout (`docs/06_board_graph.md` §5): rows from
 //! dependencies, columns from priority, derived joins, and pixel geometry.
 //! Pure; no crossing reduction - priority fixes the order inside a row.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

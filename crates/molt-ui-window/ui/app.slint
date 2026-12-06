@@ -3151,6 +3151,8 @@ export component AppWindow inherits Window {
         } else if (root.relay-clearnet-modal-open) {
             // Escape = cancel: the acknowledgement drops with it
             root.close-clearnet-warning();
+        } else if (Board.connecting) {
+            Board.connect-end();
         } else if (root.screen == AppScreen.open) {
             root.navigate(AppScreen.choice);
         } else if (root.screen == AppScreen.restore && !root.restore-running) {
@@ -3492,15 +3494,7 @@ export component AppWindow inherits Window {
                                                             Board.toggle("nav:finished");
                                                         }
                                                     }
-                                                    if b.placeholder: BoardPlusRow {
-                                                        label: b.label;
-                                                        glyph: "✏️";
-                                                        clicked => {
-                                                            root.select-view("quests", "board");
-                                                            Board.open-new("board", "");
-                                                        }
-                                                    }
-                                                    if !b.header && !b.placeholder: BoardRow {
+                                                    if !b.header: BoardRow {
                                                         label: b.label;
                                                         state: b.group;
                                                         waits: b.waits;
@@ -10541,14 +10535,14 @@ export component AppWindow inherits Window {
 
     // Modal: a board element's editor; what it holds goes into the draft.
     if Board.ed-kind != "": bd-ed := ConfirmModal {
-        dialog-width: 480px;
+        dialog-width: 720px;
         child-focus: true;
         title: Board.ed-kind == "board" ? (Board.ed-new ? Strings.bd-new-board : Strings.bd-edit-board)
-            : Board.ed-kind == "story" ? (Board.ed-new ? Strings.bd-new-story : Strings.bd-edit-story)
-            : Board.ed-kind == "wait" ? (Board.ed-new ? Strings.bd-new-wait : Strings.bd-edit-wait)
+            : Board.ed-kind == "time" ? (Board.ed-new ? Strings.bd-new-cond : Strings.bd-edit-cond)
             : (Board.ed-new ? Strings.bd-new-task : Strings.bd-edit-task);
         confirm-label: Board.ed-new ? Strings.bd-add : Strings.bd-save;
         confirm-enabled: Board.ed-ok;
+        property <length> grip-max: max(120px, root.height - 260px);
         dismissed => {
             Board.ed-kind = "";
         }
@@ -10569,41 +10563,80 @@ export component AppWindow inherits Window {
                 bd-ed.confirm-from-field();
             }
         }
-        if Board.ed-kind == "wait": Text {
+        if Board.ed-kind == "time": Text {
             text: Strings.bd-f-at;
             color: Theme.dim;
             font-size: Theme.fs-cap;
         }
-        if Board.ed-kind == "wait": AppField {
+        if Board.ed-kind == "time": AppField {
             text <=> Board.ed-a;
             placeholder: Strings.bd-at-ph;
+            accepted => {
+                bd-ed.confirm-from-field();
+            }
         }
-        if Board.ed-kind == "board" || Board.ed-kind == "task": AppArea {
-            height: 4 * 1.2 * Theme.fs-body + 16px;
+        if Board.ed-kind != "time": AppArea {
+            resizable: true;
+            base-height: 5 * 1.2 * Theme.fs-body + 16px;
+            grip-max: bd-ed.grip-max;
             text <=> Board.ed-a;
             placeholder: Strings.bd-f-details;
+            ctrl-accepted => {
+                bd-ed.confirm-from-field();
+            }
         }
-        if Board.ed-kind == "story": AppArea {
-            height: 3 * 1.2 * Theme.fs-body + 16px;
-            text <=> Board.ed-a;
-            placeholder: Strings.bd-f-acceptance;
+        if Board.ed-kind == "task": AppCheck {
+            label: Strings.bd-f-human;
+            checked: Board.ed-human;
+            toggled(on) => {
+                Board.ed-human = on;
+            }
         }
-        if Board.ed-kind == "story": AppArea {
-            height: 2 * 1.2 * Theme.fs-body + 16px;
+        if Board.ed-kind == "task": HorizontalLayout {
+            alignment: start;
+            AppButton {
+                label: (Board.ed-more ? "▾ " : "▸ ") + Strings.bd-f-more;
+                clicked => {
+                    Board.ed-more = !Board.ed-more;
+                }
+            }
+        }
+        if Board.ed-kind == "task" && Board.ed-more: AppArea {
+            resizable: true;
+            base-height: 3 * 1.2 * Theme.fs-body + 16px;
+            grip-max: bd-ed.grip-max;
             text <=> Board.ed-b;
-            placeholder: Strings.bd-f-out-of-scope;
+            placeholder: Strings.bd-f-acceptance;
+            ctrl-accepted => {
+                bd-ed.confirm-from-field();
+            }
         }
-        if Board.ed-kind == "story": AppArea {
-            height: 2 * 1.2 * Theme.fs-body + 16px;
+        if Board.ed-kind == "task" && Board.ed-more: AppArea {
+            resizable: true;
+            base-height: 2 * 1.2 * Theme.fs-body + 16px;
+            grip-max: bd-ed.grip-max;
             text <=> Board.ed-c;
-            placeholder: Strings.bd-f-preconditions;
+            placeholder: Strings.bd-f-out-of-scope;
+            ctrl-accepted => {
+                bd-ed.confirm-from-field();
+            }
         }
-        if Board.ed-kind == "story" && Board.ed-waits.length > 0: Text {
+        if Board.ed-kind == "task" && Board.ed-more: AppArea {
+            resizable: true;
+            base-height: 2 * 1.2 * Theme.fs-body + 16px;
+            grip-max: bd-ed.grip-max;
+            text <=> Board.ed-d;
+            placeholder: Strings.bd-f-preconditions;
+            ctrl-accepted => {
+                bd-ed.confirm-from-field();
+            }
+        }
+        if Board.ed-waits.length > 0: Text {
             text: Strings.bd-f-waits;
             color: Theme.dim;
             font-size: Theme.fs-cap;
         }
-        if Board.ed-kind == "story": VerticalLayout {
+        VerticalLayout {
             for w[i] in Board.ed-waits: AppCheck {
                 label: w.label;
                 checked: w.on;

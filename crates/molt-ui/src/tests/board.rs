@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The read-only board (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7, C§7): the nav rows
-//! and the table rows built from a `BoardView`.
+//! The board as a task graph (`docs/06_board_graph.md`): the nav, the
+//! head, the graph projection and the draft, built from a `BoardView`.
 
 use std::collections::BTreeSet;
 
-use molt_core::board_fold::{board_fold_one, BoardsState, FoldStep, GENERAL_BOARD_ID};
-use molt_core::board_view::{board_view_of, BoardView};
+use molt_core::board_fold::{board_dry_run, board_fold, board_fold_one, BoardsState, FoldStep, OP};
+use molt_core::board_review::WOULD_VOID_PREFIX;
+use molt_core::board_view::{board_view_of, BoardView, Show};
 use serde_json::{json, Value};
 
-use crate::board::{head, nav_rows, parse_view, resolve_selected, table_rows, BoardUi};
+use crate::board::{head, nav_rows, parse_view, resolve_selected, BoardUi, Form, Preview, TakeOver, MARK_ADDED, MARK_CHANGED, MARK_MOVED, MARK_REMOVED, PAD};
 use crate::i18n::Lexicon;
-use crate::{BoardNavRow, BoardTableRow};
+use crate::{BoardCard, BoardNavRow};
 
 pub(crate) fn id(n: u32) -> String {
     format!("{n:08x}{:024}", 0)
+}
+
+pub(crate) fn pkg(acts: Vec<Value>) -> Value {
+    json!({"op": OP, "summary": "s", "base_rev": 0, "acts": acts})
 }
 
 /// The boards after each package applies, in order.
@@ -21,8 +26,7 @@ pub(crate) fn fold(packages: Vec<Vec<Value>>) -> BoardView {
     let seats: BTreeSet<String> = ["a", "b"].into_iter().map(String::from).collect();
     let mut st = BoardsState::default();
     for acts in packages {
-        let p = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts});
-        assert_eq!(board_fold_one(&mut st, &p, &seats), FoldStep::Applied, "the fixture applies");
+        assert_eq!(board_fold_one(&mut st, &pkg(acts), &seats), FoldStep::Applied, "the fixture applies");
     }
     board_view_of(&st)
 }
@@ -31,23 +35,21 @@ pub(crate) fn board(n: u32, title: &str, state: &str) -> Value {
     json!({"act": "board_add", "id": id(n), "title": title, "state": state})
 }
 
-pub(crate) fn story(n: u32, board: &str, title: &str, tasks: Vec<Value>) -> Value {
-    json!({"act": "story_add", "id": id(n), "board": board, "title": title, "tasks": tasks})
+pub(crate) fn task(n: u32, board: u32, title: &str) -> Value {
+    json!({"act": "task_add", "id": id(n), "board": id(board), "title": title})
 }
 
-pub(crate) fn task(n: u32, title: &str, human: bool) -> Value {
-    json!({"id": id(n), "title": title, "human": human})
+/// A task waiting for `waits`.
+pub(crate) fn after(n: u32, board: u32, title: &str, waits: &[u32]) -> Value {
+    let w: Vec<String> = waits.iter().map(|w| id(*w)).collect();
+    json!({"act": "task_add", "id": id(n), "board": id(board), "title": title, "waits_for": w})
 }
 
-fn close(n: u32, verdict: &str) -> Value {
-    json!({"act": "story_close", "id": id(n), "verdict": verdict})
+pub(crate) fn close(n: u32, verdict: &str) -> Value {
+    json!({"act": "task_close", "id": id(n), "verdict": verdict})
 }
 
 fn labels(rows: &[BoardNavRow]) -> Vec<String> {
-    rows.iter().map(|r| r.label.to_string()).collect()
-}
-
-fn table_labels(rows: &[BoardTableRow]) -> Vec<String> {
     rows.iter().map(|r| r.label.to_string()).collect()
 }
 
@@ -59,8 +61,9 @@ fn three_boards() -> BoardView {
             board(10, "run", "execution"),
             board(20, "old", "execution"),
             json!({"act": "board_add", "id": id(30), "title": "next", "state": "planning", "waits_for": [id(10)]}),
-            story(1, &id(10), "s1", vec![task(2, "t2", false), task(3, "t3", true)]),
-            story(4, &id(20), "s4", vec![]),
+            task(2, 10, "t2"),
+            json!({"act": "task_add", "id": id(3), "board": id(10), "title": "t3", "human": true}),
+            task(4, 20, "t4"),
         ],
         vec![close(4, "done")],
         vec![json!({"act": "board_set", "id": id(20), "fields": {"state": "finished"}})],
@@ -72,23 +75,25 @@ fn the_nav_groups_boards_by_state_and_the_finished_group_folds_with_its_count() 
     let l = Lexicon::en();
     let v = three_boards();
     let folded = nav_rows(&v, &l, false);
-    assert_eq!(labels(&folded), ["Planning", "General", "next", "Execution", "run", "Finished (1)"]);
+    assert_eq!(labels(&folded), ["Planning", "next", "Execution", "run", "Finished (1)"]);
     let heads: Vec<bool> = folded.iter().map(|r| r.header).collect();
-    assert_eq!(heads, [true, false, false, true, false, true]);
-    assert!(!folded[5].open, "the finished group starts folded");
+    assert_eq!(heads, [true, false, true, false, true]);
+    assert!(!folded[4].open, "the finished group starts folded");
     let open = nav_rows(&v, &l, true);
     assert_eq!(labels(&open).last().map(String::as_str), Some("old"));
-    assert!(open[5].open);
-    assert_eq!(open[6].group, 2);
+    assert!(open[4].open);
+    assert_eq!(open[5].group, 2);
 }
 
+/// No board exists by default (§3): no heading, no placeholder.
 #[test]
-fn a_group_without_a_board_shows_no_heading() {
+fn a_republic_without_a_board_shows_none() {
     let l = Lexicon::en();
-    let v = board_view_of(&BoardsState::default());
-    assert_eq!(labels(&nav_rows(&v, &l, false)), ["Planning", "General"]);
-    let de = Lexicon::de();
-    assert_eq!(labels(&nav_rows(&v, &de, false)), ["Planung", "Allgemein"], "the general board is localized");
+    let v = fold(vec![]);
+    assert!(v.boards.is_empty());
+    assert!(nav_rows(&v, &l, true).is_empty());
+    assert_eq!(resolve_selected(&v, ""), "");
+    assert!(head(&v, "", &l).is_none());
 }
 
 #[test]
@@ -99,289 +104,188 @@ fn a_waiting_board_names_its_open_prerequisite_boards() {
     assert_eq!(next.waits, "waits for: run");
     let run = rows.iter().find(|r| r.label == "run").expect("run");
     assert_eq!(run.waits, "", "nothing open to wait for");
-}
-
-#[test]
-fn nav_progress_counts_tasks_or_the_stories_of_a_board_without_tasks() {
-    let l = Lexicon::en();
-    let rows = nav_rows(&three_boards(), &l, true);
-    let run = rows.iter().find(|r| r.label == "run").expect("run");
     assert_eq!((run.done, run.total, run.number.as_str()), (0, 2, "0/2"));
-    let old = rows.iter().find(|r| r.label == "old").expect("old");
-    assert_eq!((old.done, old.total, old.number.as_str()), (1, 1, "1/1"), "no tasks: the story number");
-    let general = rows.iter().find(|r| r.label == "General").expect("general");
-    assert_eq!((general.done, general.total, general.number.as_str()), (0, 0, "0/0"));
 }
 
 #[test]
-fn the_head_carries_both_numbers_or_the_stories_only() {
+fn the_head_counts_the_tasks() {
     let l = Lexicon::en();
     let v = three_boards();
     let h = head(&v, &id(10), &l).expect("run");
-    assert_eq!((h.title.as_str(), h.state, h.done, h.total), ("run", 1, 0, 2));
-    assert_eq!(h.numbers, "tasks 0/2 · stories 0/1");
+    assert_eq!((h.title.as_str(), h.state, h.done, h.total, h.empty), ("run", 1, 0, 2, false));
+    assert_eq!(h.numbers, "tasks 0/2");
     let h = head(&v, &id(20), &l).expect("old");
-    assert_eq!((h.state, h.done, h.total, h.numbers.as_str()), (2, 1, 1, "stories 1/1"));
-    let h = head(&v, &id(30), &l).expect("next");
-    assert_eq!(h.waits, "waits for: run");
-    let h = head(&v, GENERAL_BOARD_ID, &Lexicon::de()).expect("general");
-    assert_eq!((h.title.as_str(), h.empty), ("Allgemein", true));
+    assert_eq!((h.state, h.done, h.total), (2, 1, 1));
+    let h = head(&v, &id(30), &Lexicon::de()).expect("next");
+    assert_eq!((h.waits.as_str(), h.empty, h.numbers.as_str()), ("wartet auf: run", true, "Aufgaben 0/0"));
 }
 
 #[test]
 fn the_selection_survives_and_falls_back_to_the_first_board() {
     let v = three_boards();
     assert_eq!(resolve_selected(&v, &id(10)), id(10));
-    assert_eq!(resolve_selected(&v, &id(99)), GENERAL_BOARD_ID, "a vanished board");
-    assert_eq!(resolve_selected(&v, ""), GENERAL_BOARD_ID);
+    assert_eq!(resolve_selected(&v, &id(99)), id(30), "a vanished board: the first, planning");
+    assert_eq!(resolve_selected(&v, ""), id(30));
 }
 
-/// One board with a story in each group: done, discarded, in progress,
-/// waiting on a story, plus a wait story.
-fn grouped() -> BoardView {
-    let b = id(10);
-    fold(vec![
-        vec![
-            board(10, "b", "execution"),
-            story(1, &b, "alpha", vec![task(2, "t-a", false), task(3, "t-b", true)]),
-            story(4, &b, "done one", vec![task(5, "t-c", false)]),
-            story(6, &b, "dropped", vec![]),
-            json!({"act": "story_add", "id": id(7), "board": b, "title": "later", "waits_for": [id(1)]}),
-            json!({"act": "wait_add", "id": id(8), "board": b, "title": "pause", "at": "2026-12-01T09:30"}),
-        ],
-        vec![close(4, "done"), close(6, "discarded")],
-    ])
-}
-
-#[test]
-fn the_table_groups_stories_by_status_and_folds_the_finished_group() {
-    let l = Lexicon::en();
-    let ui = BoardUi::default();
-    let rows = table_rows(&grouped(), &id(10), &ui.open, &l);
-    assert_eq!(
-        table_labels(&rows),
-        ["In progress (2)", "alpha", "pause", "Waiting (1)", "later", "Finished (2)"]
-    );
-    let kinds: Vec<i32> = rows.iter().map(|r| r.kind).collect();
-    assert_eq!(kinds, [0, 1, 1, 0, 1, 0]);
-    let mut open = ui.open.clone();
-    open.insert(format!("g:{}:2", id(10)));
-    let rows = table_rows(&grouped(), &id(10), &open, &l);
-    let tail: Vec<(String, i32)> = rows[5..].iter().map(|r| (r.label.to_string(), r.status)).collect();
-    assert_eq!(
-        tail,
-        [("Finished (2)".to_string(), 2), ("done one".to_string(), 2), ("dropped".to_string(), 3)]
-    );
-}
-
-#[test]
-fn a_story_unfolds_to_its_tasks_and_stays_open_across_a_refresh() {
-    let l = Lexicon::en();
-    let mut ui = BoardUi::default();
-    ui.adopt("w", grouped());
-    let alpha = |rows: &[BoardTableRow]| rows.iter().find(|r| r.label == "alpha").cloned().expect("alpha");
-    let rows = table_rows(&ui.view, &id(10), &ui.open, &l);
-    assert!(alpha(&rows).foldable && !alpha(&rows).open);
-    ui.toggle(&id(1));
-    let rows = table_rows(&ui.view, &id(10), &ui.open, &l);
-    assert!(alpha(&rows).open);
-    assert_eq!(table_labels(&rows)[1..4], ["alpha", "t-a", "t-b"]);
-    assert!(rows[3].human && !rows[2].human, "the human tag rides the task");
-    assert_eq!(rows[2].kind, 2);
-    // a refresh with a new task keeps the fold
-    let v = fold(vec![
-        vec![
-            board(10, "b", "execution"),
-            story(1, &id(10), "alpha", vec![task(2, "t-a", false), task(3, "t-b", true), task(9, "t-c", false)]),
-        ],
-    ]);
-    ui.adopt("w", v);
-    let rows = table_rows(&ui.view, &id(10), &ui.open, &l);
-    assert_eq!(table_labels(&rows), ["In progress (1)", "alpha", "t-a", "t-b", "t-c"]);
-    ui.toggle(&id(1));
-    assert_eq!(table_rows(&ui.view, &id(10), &ui.open, &l).len(), 2);
-    ui.toggle(&format!("g:{}:0", id(10)));
-    assert_eq!(table_labels(&table_rows(&ui.view, &id(10), &ui.open, &l)), ["In progress (1)"]);
-}
-
-#[test]
-fn a_workspace_switch_resets_the_folds_and_the_selection() {
-    let mut ui = BoardUi::default();
-    ui.adopt("w1", grouped());
-    ui.toggle(&id(1));
-    ui.selected = id(10);
-    ui.adopt("w1", grouped());
-    assert!(ui.open.contains(&id(1)) && ui.selected == id(10));
-    ui.adopt("w2", grouped());
-    assert!(!ui.open.contains(&id(1)));
-    assert_eq!(ui.selected, "");
-}
-
-/// The table groups fold per board.
-#[test]
-fn a_group_fold_belongs_to_its_board() {
-    let l = Lexicon::en();
-    let v = fold(vec![vec![
-        board(10, "a", "execution"),
-        board(20, "b", "execution"),
-        story(1, &id(10), "s-a", vec![]),
-        story(2, &id(20), "s-b", vec![]),
-    ]]);
-    let mut ui = BoardUi::default();
-    ui.adopt("w", v);
-    ui.toggle(&format!("g:{}:0", id(10)));
-    assert_eq!(table_labels(&table_rows(&ui.view, &id(10), &ui.open, &l)), ["In progress (1)"]);
-    assert_eq!(table_labels(&table_rows(&ui.view, &id(20), &ui.open, &l)), ["In progress (1)", "s-b"]);
-}
-
-/// Only what folds enters the fold set: a task or a task-less story
-/// never does.
-#[test]
-fn only_a_foldable_key_toggles() {
-    let mut ui = BoardUi::default();
-    ui.adopt("w", grouped());
-    let before = ui.open.clone();
-    for key in [id(2), id(7), "junk".to_string()] {
-        ui.toggle(&key);
-        assert_eq!(ui.open, before, "{key}");
-    }
-    for key in [id(1), format!("g:{}:1", id(10)), crate::board::FINISHED_KEY.to_string()] {
-        ui.toggle(&key);
-        assert!(ui.open.contains(&key), "{key}");
-    }
-}
-
-#[test]
-fn a_story_without_tasks_does_not_fold() {
-    let l = Lexicon::en();
-    let rows = table_rows(&grouped(), &id(10), &BoardUi::default().open, &l);
-    let later = rows.iter().find(|r| r.label == "later").expect("later");
-    assert!(!later.foldable);
-}
-
-#[test]
-fn a_waiting_story_names_planning_its_stories_and_the_boards() {
-    let l = Lexicon::en();
-    let rows = table_rows(&grouped(), &id(10), &BoardUi::default().open, &l);
-    let later = rows.iter().find(|r| r.label == "later").expect("later");
-    assert_eq!(later.note, "waits for: alpha");
-    let b = id(10);
-    let v = fold(vec![vec![
-        board(20, "first", "execution"),
-        json!({"act": "board_add", "id": b, "title": "b", "state": "planning", "waits_for": [id(20)]}),
-        story(1, &b, "s", vec![]),
-    ]]);
-    let rows = table_rows(&v, &b, &BoardUi::default().open, &l);
-    let s = rows.iter().find(|r| r.label == "s").expect("s");
-    assert_eq!(s.note, "waits for: board in planning, first");
-    let rows = table_rows(&v, &b, &BoardUi::default().open, &Lexicon::de());
-    let s = rows.iter().find(|r| r.label == "s").expect("s");
-    assert_eq!(s.note, "wartet auf: Board in Planung, first");
-}
-
-#[test]
-fn a_wait_story_shows_its_time() {
-    let l = Lexicon::en();
-    let rows = table_rows(&grouped(), &id(10), &BoardUi::default().open, &l);
-    let pause = rows.iter().find(|r| r.label == "pause").expect("pause");
-    assert!(pause.wait);
-    assert_eq!(pause.note, "not before 2026-12-01 09:30 UTC");
-}
-
-#[test]
-fn the_rows_of_one_board_only() {
-    let l = Lexicon::en();
-    let v = three_boards();
-    let rows = table_rows(&v, &id(10), &BoardUi::default().open, &l);
-    assert_eq!(table_labels(&rows), ["In progress (1)", "s1"]);
-    assert!(table_rows(&v, GENERAL_BOARD_ID, &BoardUi::default().open, &l).is_empty());
-}
-
-/// An absent board is the empty default; one that does not deserialize
-/// shows no board at all rather than pass for a real empty one.
+/// An absent or unreadable board shows no board at all.
 #[test]
 fn a_board_that_does_not_deserialize_shows_no_board() {
     let l = Lexicon::en();
-    assert_eq!(parse_view(None), board_view_of(&BoardsState::default()));
     let bad = parse_view(Some(&json!({"columns": []})));
-    assert!(bad.boards.is_empty() && bad.stories.is_empty());
+    assert!(bad.boards.is_empty() && bad.tasks.is_empty());
+    assert_eq!(parse_view(None), bad);
     assert!(nav_rows(&bad, &l, true).is_empty());
-    assert_eq!(resolve_selected(&bad, ""), "");
-    assert!(head(&bad, "", &l).is_none());
     let v = three_boards();
     let wire = serde_json::to_value(&v).expect("serialize");
     assert_eq!(parse_view(Some(&wire)), v);
 }
 
-/// A waits reference outside the view falls back to the short id.
 #[test]
 fn a_missing_waits_reference_reads_as_its_short_id() {
     let l = Lexicon::en();
-    let mut v = grouped();
-    let later = v.stories.iter_mut().find(|s| s.title == "later").expect("later");
-    later.waits.stories = vec![id(77)];
-    later.waits.boards = vec![id(88)];
-    let rows = table_rows(&v, &id(10), &BoardUi::default().open, &l);
-    let note = rows.iter().find(|r| r.label == "later").expect("later").note.to_string();
-    let short = molt_core::board_fold::short_id;
-    assert_eq!(note, format!("waits for: {}, {}", short(&id(77)), short(&id(88))));
     let mut v = three_boards();
     let next = v.boards.iter_mut().find(|b| b.title == "next").expect("next");
     next.waits_for_open = vec![id(99)];
     let row = nav_rows(&v, &l, false).into_iter().find(|r| r.label == "next").expect("next");
-    assert_eq!(row.waits.as_str(), format!("waits for: {}", short(&id(99))));
+    assert_eq!(row.waits.as_str(), format!("waits for: {}", molt_core::board_fold::short_id(&id(99))));
 }
 
 /// Every board and notice string, in both languages.
 #[test]
-fn ui_strings_carry_no_em_dash() {
+fn ui_strings_carry_no_em_dash_and_no_story() {
     let lex = include_str!("../i18n.rs");
     let lines: Vec<&str> = lex.lines().filter(|l| l.starts_with("    bd_") || l.starts_with("    nt_")).collect();
     assert!(lines.len() >= 16, "{} lines", lines.len());
     for line in lines {
         assert!(!line.contains('\u{2014}') && !line.contains("&mdash;"), "{line}");
+        assert!(!line.to_lowercase().contains("story") && !line.contains("Story"), "{line}");
     }
 }
 
-/// The chat entry: on every open story, on a closed one only while its
-/// thread is alive; a live thread reads as such.
+// ---- the graph ----
+
+/// `g` on board 10 (execution): `a`, `b` after `a`, `c` after `a` and `b`
+/// (a join), `d` after `a` and `b` too (the same join), `e` alone.
+fn graph_view() -> BoardView {
+    fold(vec![vec![
+        board(10, "g", "execution"),
+        task(1, 10, "a"),
+        after(2, 10, "b", &[1]),
+        after(3, 10, "c", &[1, 2]),
+        after(4, 10, "d", &[1, 2]),
+        task(5, 10, "e"),
+    ]])
+}
+
+fn on(v: BoardView, board: u32) -> BoardUi {
+    let mut ui = BoardUi::default();
+    ui.adopt("w", v);
+    ui.selected = id(board);
+    ui
+}
+
+fn card<'a>(cards: &'a [BoardCard], title: &str) -> &'a BoardCard {
+    cards.iter().find(|c| c.title == title).unwrap_or_else(|| panic!("no card {title}"))
+}
+
 #[test]
-fn a_story_offers_its_chat_while_open_or_alive() {
+fn the_graph_follows_the_layout_rows_joins_edges_and_chips() {
     let l = Lexicon::en();
-    let mut open = BoardUi::default().open;
-    open.insert(format!("g:{}:2", id(10)));
-    let chat = |v: &BoardView, title: &str| {
-        table_rows(v, &id(10), &open, &l).into_iter().find(|r| r.label == title).expect(title).chat
-    };
-    let mut v = grouped();
-    assert_eq!((chat(&v, "alpha"), chat(&v, "done one"), chat(&v, "dropped")), (1, 0, 0));
-    for s in v.stories.iter_mut().filter(|s| s.title == "alpha" || s.title == "done one") {
-        s.chat = Some(format!("topic:story:{}", s.id));
-    }
-    assert_eq!((chat(&v, "alpha"), chat(&v, "done one")), (2, 2));
+    let ui = on(graph_view(), 10);
+    let g = ui.graph_in(&ui.frame(), &l);
+    let titles: Vec<&str> = g.cards.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, ["a", "e", "b", "c", "d"], "rows, each by priority");
+    let (a, b, c) = (card(&g.cards, "a"), card(&g.cards, "b"), card(&g.cards, "c"));
+    assert_eq!((a.x, a.y), (PAD, PAD), "the first card at the margin");
+    assert!(b.y > a.y && c.y > b.y, "a dependent sits a row below");
+    assert_eq!(card(&g.cards, "e").y, a.y, "no predecessor: row 0");
+    assert_eq!(card(&g.cards, "d").y, c.y);
+    assert_eq!(g.joins.len(), 1, "c and d share one join");
+    let j = &g.joins[0];
+    assert!(j.y > b.y && j.y < c.y && j.ink == 0 && j.n.is_empty());
+    // a -> b, a -> join, b -> join, join -> c, join -> d
+    assert_eq!(g.edges.len(), 5);
+    assert_eq!(g.edges.iter().filter(|e| e.ink == 0).count(), 4, "edges touching the join take its colour");
+    assert_eq!(g.edges.iter().filter(|e| e.ink < 0).count(), 1);
+    assert_eq!(g.chips.len(), 2, "one chip on each predecessor of the join");
+    assert!(g.chips.iter().all(|ch| ch.ink == 0 && ch.n.is_empty()));
+    let ch = g.chips.iter().find(|ch| ch.y < b.y).expect("a's chip");
+    assert!(ch.x > a.x + a.w / 2.0 && ch.x < a.x + a.w && ch.y > a.y, "on a's lower edge, right of its outgoing edge");
+    assert!(g.width >= c.x + c.w + PAD && g.height >= c.y + c.h + PAD);
 }
 
-// ---- S7: the draft ----
+/// The palette wraps after four joins: the fifth carries a round number,
+/// on the join and on its chips.
+#[test]
+fn a_wrapped_palette_numbers_the_join_and_its_chips() {
+    let l = Lexicon::en();
+    let mut acts = vec![board(10, "g", "execution")];
+    for k in 0..5u32 {
+        acts.push(task(100 + 2 * k, 10, &format!("p{k}")));
+        acts.push(task(101 + 2 * k, 10, &format!("q{k}")));
+        acts.push(after(200 + k, 10, &format!("r{k}"), &[100 + 2 * k, 101 + 2 * k]));
+    }
+    let ui = on(fold(vec![acts]), 10);
+    let g = ui.graph_in(&ui.frame(), &l);
+    assert_eq!(g.joins.len(), 5);
+    assert_eq!(g.joins.iter().map(|j| j.ink).collect::<Vec<_>>(), [0, 1, 2, 3, 0]);
+    assert_eq!(g.joins[4].n, "2");
+    assert_eq!(g.chips.iter().filter(|c| c.n == "2").count(), 2);
+}
 
-use crate::board::{Form, Preview, MARK_ADDED, MARK_CHANGED, MARK_MOVED, MARK_REMOVED};
-use molt_core::board_fold::{board_dry_run, board_fold};
-use molt_core::board_review::WOULD_VOID_PREFIX;
+#[test]
+fn a_card_shows_rank_status_marks_and_the_human_tag() {
+    let l = Lexicon::en();
+    let mut v = fold(vec![
+        vec![
+            board(10, "g", "execution"),
+            task(1, 10, "a"),
+            after(2, 10, "b", &[1]),
+            json!({"act": "task_add", "id": id(3), "board": id(10), "title": "c", "human": true}),
+            task(4, 10, "d"),
+            task(5, 10, "e"),
+            json!({"act": "task_add", "id": id(6), "board": id(10), "title": "pause", "at": "2026-12-01T09:30"}),
+        ],
+        vec![close(4, "done"), close(5, "discarded")],
+    ]);
+    let t = v.tasks.iter_mut().find(|t| t.title == "c").expect("c");
+    t.marks = vec![
+        molt_core::board_view::SeatMark { seat: "a".into(), mark: molt_core::board_marks::Mark::Working },
+        molt_core::board_view::SeatMark { seat: "b".into(), mark: molt_core::board_marks::Mark::Problem },
+    ];
+    let ui = on(v, 10);
+    let g = ui.graph_in(&ui.frame(), &l);
+    let a = card(&g.cards, "a");
+    assert_eq!((a.rank.as_str(), a.tone, a.glyph.as_str(), a.status.as_str()), ("1", 1, "▶️", "in progress"));
+    let b = card(&g.cards, "b");
+    assert_eq!((b.rank.as_str(), b.tone, b.status.as_str()), ("2", 0, "waiting"));
+    let c = card(&g.cards, "c");
+    assert_eq!((c.tone, c.glyph.as_str(), c.human), (3, "⚠️", true), "a problem mark shows red");
+    assert_eq!((c.marks.as_str(), c.marks_label.as_str()), ("▶️⚠️", "▶️ a  ⚠️ b"), "one glyph per seat");
+    let d = card(&g.cards, "d");
+    assert_eq!((d.tone, d.closed, d.status.as_str()), (2, true, "done"), "closed cards stay, greyed");
+    let e = card(&g.cards, "e");
+    assert_eq!((e.tone, e.closed, e.glyph.as_str()), (4, true, "✖️"));
+    let p = card(&g.cards, "pause");
+    assert_eq!((p.time, p.at.as_str(), p.glyph.as_str(), p.rank.as_str()), (true, "2026-12-01 09:30", "⏰", "6"));
+    let de = ui.graph_in(&ui.frame(), &Lexicon::de());
+    assert_eq!(card(&de.cards, "a").status, "in Arbeit");
+}
 
-/// The board the draft tests start from: `run` in execution with story
-/// `s1` (tasks `t2`, `t3`) and `s4` waiting for it, `plan` in planning
-/// with `s5`, and the General board.
+// ---- the draft ----
+
+/// The board the draft tests start from: `run` in execution with `t2`,
+/// `t3` (human), `t4` after `t2`; `plan` in planning with `t5`.
 fn before_acts() -> Vec<Value> {
     vec![
         board(10, "run", "execution"),
         board(20, "plan", "planning"),
-        story(1, &id(10), "s1", vec![task(2, "t2", false), task(3, "t3", true)]),
-        json!({"act": "story_add", "id": id(4), "board": id(10), "title": "s4", "waits_for": [id(1)]}),
-        story(5, &id(20), "s5", vec![]),
+        task(2, 10, "t2"),
+        json!({"act": "task_add", "id": id(3), "board": id(10), "title": "t3", "human": true}),
+        after(4, 10, "t4", &[2]),
+        task(5, 20, "t5"),
     ]
-}
-
-fn pkg(acts: Vec<Value>) -> Value {
-    json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts})
 }
 
 pub(crate) fn state_of(base: &[Vec<Value>]) -> BoardsState {
@@ -403,37 +307,36 @@ fn preview_of(ui: &mut BoardUi) {
     dry(ui, &[before_acts()]);
 }
 
-/// A `BoardUi` editing [`before_acts`] with `run` selected, `s1` unfolded
-/// and the empty draft's offers in.
+/// A `BoardUi` editing [`before_acts`] with `run` selected and the empty
+/// draft's offers in.
 fn drafting() -> BoardUi {
-    let mut ui = BoardUi::default();
-    ui.adopt("w", fold(vec![before_acts()]));
-    ui.selected = id(10);
-    ui.toggle(&id(1));
+    let mut ui = on(fold(vec![before_acts()]), 10);
     ui.editing = true;
     preview_of(&mut ui);
     ui
 }
 
-fn row<'a>(rows: &'a [BoardTableRow], label: &str) -> &'a BoardTableRow {
-    rows.iter().find(|r| r.label == label).unwrap_or_else(|| panic!("no row {label}: {:?}", table_labels(rows)))
+fn cards(ui: &BoardUi) -> Vec<BoardCard> {
+    ui.graph_in(&ui.frame(), &Lexicon::en()).cards
+}
+
+fn shown(ui: &BoardUi, title: &str) -> BoardCard {
+    card(&cards(ui), title).clone()
 }
 
 #[test]
 fn staging_collects_acts_in_order_and_undo_takes_back_the_latest() {
     let mut ui = drafting();
     assert!(ui.draft.is_empty());
-    let s = ui.stage_story(&id(10), "one");
-    let t = ui.stage_task(&s, "a");
-    ui.stage_task(&s, "b");
+    let a = ui.stage_task(&id(10), "a");
+    let b = ui.stage_task(&id(10), "b");
     let acts: Vec<&str> = ui.draft.iter().map(|a| a["act"].as_str().expect("act")).collect();
-    assert_eq!(acts, ["story_add", "task_add", "task_add"]);
+    assert_eq!(acts, ["task_add", "task_add"]);
     assert_eq!(ui.draft[0]["board"], json!(id(10)));
-    assert_eq!(ui.draft[1]["story"], json!(s));
-    assert!(s.len() == 32 && t.len() == 32 && s != t, "ids minted here: {s} {t}");
+    assert!(a.len() == 32 && b.len() == 32 && a != b, "ids minted here: {a} {b}");
     let gen = ui.gen;
     assert!(ui.undo());
-    assert_eq!(ui.draft.len(), 2);
+    assert_eq!(ui.draft.len(), 1);
     assert!(ui.gen > gen, "an undo is a new draft");
     ui.discard();
     assert!(ui.draft.is_empty() && !ui.editing);
@@ -441,29 +344,32 @@ fn staging_collects_acts_in_order_and_undo_takes_back_the_latest() {
 }
 
 #[test]
-fn the_package_carries_the_acts_and_a_count_summary() {
+fn the_package_is_task_ops_with_a_count_summary() {
     let mut ui = drafting();
     assert!(ui.package().is_none(), "no draft, no package");
-    let s = ui.stage_story(&id(10), "one");
-    ui.stage_task(&s, "a");
-    ui.stage_close(&id(1), "done");
-    ui.stage_remove(&id(2));
-    ui.stage_move(&id(4), molt_core::board_fold::GENERAL_BOARD_ID);
+    ui.stage_task(&id(10), "one");
+    ui.stage_close(&id(2), "done");
+    ui.stage_remove(&id(3));
+    ui.stage_move(&id(5), &id(10));
+    ui.stage_place(&id(4), Some(&id(2)));
     let p = ui.package().expect("a package");
-    assert_eq!(p["op"], json!("board_ops"));
+    assert_eq!(p["op"], json!("task_ops"));
     assert_eq!(p["acts"].as_array().map(Vec::len), Some(5));
-    assert_eq!(p["summary"], json!("+2 ~1 -1 →1"));
+    assert_eq!(p["summary"], json!("+1 ~2 -1 →1"));
     assert!(molt_core::board_fold::validate_board_payload(&p).is_ok(), "{p}");
-    assert_eq!(p["acts"][3], json!({"act": "task_remove", "id": id(2)}));
+    assert_eq!(p["acts"][2], json!({"act": "task_remove", "id": id(3)}));
+    assert_eq!(p["acts"][4], json!({"act": "task_place", "id": id(4), "before": id(2)}));
+    ui.stage_place(&id(2), None);
+    assert_eq!(ui.draft[5], json!({"act": "task_place", "id": id(2)}), "absent before: last");
 }
 
-/// Review 5: `base_rev` is the board the draft was started on, stored with it.
+/// `base_rev` is the board the draft was started on, stored with it.
 #[test]
 fn base_rev_is_the_board_the_draft_started_on() {
     let mut ui = drafting();
     let started = ui.view.rev;
-    ui.stage_story(&id(10), "one");
-    ui.adopt("w", fold(vec![before_acts(), vec![story(9, &id(10), "theirs", vec![])]]));
+    ui.stage_task(&id(10), "one");
+    ui.adopt("w", fold(vec![before_acts(), vec![task(9, 10, "theirs")]]));
     assert_ne!(ui.view.rev, started);
     assert_eq!(ui.package().expect("a package")["base_rev"], json!(started));
     let stored = ui.draft_json();
@@ -471,12 +377,12 @@ fn base_rev_is_the_board_the_draft_started_on() {
     assert!(again.load_draft("w", &stored));
     assert_eq!(again.package().expect("restored")["base_rev"], json!(started));
     ui.discard();
-    ui.stage_story(&id(10), "two");
+    ui.stage_task(&id(10), "two");
     assert_eq!(ui.package().expect("a package")["base_rev"], json!(ui.view.rev), "a new draft, a new start");
 }
 
 #[test]
-fn the_state_badge_and_the_plus_stage_board_acts() {
+fn the_state_badge_and_a_new_board_stage_board_acts() {
     let mut ui = drafting();
     ui.stage_state(&id(10), 2);
     assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(10), "fields": {"state": "finished"}}));
@@ -491,9 +397,9 @@ fn the_state_badge_and_the_plus_stage_board_acts() {
 fn the_draft_round_trips_through_its_stored_form() {
     let mut ui = drafting();
     assert_eq!(ui.draft_json(), "", "an empty draft stores nothing");
-    let s = ui.stage_story(&id(10), "one");
-    ui.stage_task(&s, "a");
+    ui.stage_task(&id(10), "a");
     let stored = ui.draft_json();
+    assert_eq!(serde_json::from_str::<Value>(&stored).expect("json")["v"], json!(2));
     let mut again = drafting();
     assert!(again.load_draft("w", &stored));
     assert_eq!(again.draft, ui.draft);
@@ -505,13 +411,14 @@ fn the_draft_round_trips_through_its_stored_form() {
     assert!(bad.draft.is_empty());
 }
 
-/// Review 7: an unknown version or a non-object act starts empty.
+/// A draft of version 1 (`board_ops`) or another shape starts empty.
 #[test]
 fn a_stored_draft_of_another_version_or_shape_is_not_loaded() {
     for stored in [
-        json!({"v": 2, "acts": [{"act": "story_add"}]}).to_string(),
-        json!({"acts": [{"act": "story_add"}]}).to_string(),
-        json!({"v": 1, "acts": ["story_add", 3]}).to_string(),
+        json!({"v": 1, "acts": [{"act": "story_add"}]}).to_string(),
+        json!({"v": 3, "acts": [{"act": "task_add"}]}).to_string(),
+        json!({"acts": [{"act": "task_add"}]}).to_string(),
+        json!({"v": 2, "acts": ["task_add", 3]}).to_string(),
     ] {
         let mut ui = drafting();
         assert!(!ui.load_draft("w", &stored), "{stored}");
@@ -521,23 +428,22 @@ fn a_stored_draft_of_another_version_or_shape_is_not_loaded() {
 
 #[test]
 fn a_preview_is_asked_once_per_draft_and_board() {
-    let mut ui = BoardUi::default();
-    ui.adopt("w", fold(vec![before_acts()]));
+    let mut ui = on(fold(vec![before_acts()]), 10);
     assert!(ui.preview_due().is_none(), "not editing, no draft");
     ui.editing = true;
     assert!(ui.preview_due().is_some(), "editing wants the offers");
     assert!(ui.preview_due().is_none(), "asked already");
-    ui.stage_story(&id(10), "one");
+    ui.stage_task(&id(10), "one");
     assert!(ui.preview_due().is_some(), "a new draft");
-    ui.adopt("w", fold(vec![before_acts(), vec![story(9, &id(10), "theirs", vec![])]]));
+    ui.adopt("w", fold(vec![before_acts(), vec![task(9, 10, "theirs")]]));
     assert!(ui.preview_due().is_some(), "a new board");
 }
 
-/// Review 6: an answer for another draft or another board is dropped.
+/// An answer for another draft or another board is dropped.
 #[test]
 fn a_dry_run_of_another_draft_or_board_is_dropped() {
     let mut ui = drafting();
-    ui.stage_close(&id(1), "done");
+    ui.stage_close(&id(2), "done");
     let (gen, rev, _) = ui.preview_due().expect("due");
     let stale = || Preview { advisories: vec!["would be void: x".into()], ..Preview::default() };
     ui.adopt_preview(gen - 1, rev, stale());
@@ -548,109 +454,94 @@ fn a_dry_run_of_another_draft_or_board_is_dropped() {
 }
 
 #[test]
-fn the_table_shows_the_draft_marked() {
+fn the_graph_shows_the_draft_marked_and_a_removed_card_in_place() {
     let l = Lexicon::en();
     let mut ui = drafting();
-    let s = ui.stage_story(&id(10), "one");
-    ui.stage_task(&s, "a");
-    ui.stage_close(&id(1), "done");
-    ui.stage_remove(&id(4));
+    let ranks = |ui: &BoardUi| cards(ui).iter().map(|c| (c.title.to_string(), c.x)).collect::<Vec<_>>();
+    let before = ranks(&ui);
+    ui.stage_task(&id(10), "one");
+    ui.stage_close(&id(2), "done");
+    ui.stage_remove(&id(3));
     preview_of(&mut ui);
-    ui.toggle(&s);
-    ui.open.insert(format!("g:{}:2", id(10)));
-    let rows = ui.rows(&l);
-    assert_eq!(row(&rows, "one").mark, MARK_ADDED);
-    assert_eq!(row(&rows, "a").mark, MARK_ADDED);
-    assert_eq!(row(&rows, "s1").mark, MARK_CHANGED);
-    assert_eq!(row(&rows, "s1").status, 2, "shown after the package: done");
-    assert_eq!(row(&rows, "s4").mark, MARK_REMOVED, "a removed story stays visible, marked");
-    assert_eq!(row(&rows, "t2").mark, 0);
+    assert_eq!(shown(&ui, "one").mark, MARK_ADDED);
+    let t2 = shown(&ui, "t2");
+    assert_eq!((t2.mark, t2.tone, t2.closed), (MARK_CHANGED, 2, true), "shown after the package: done");
+    let t3 = shown(&ui, "t3");
+    assert_eq!((t3.mark, t3.closed), (MARK_REMOVED, true), "a removed task stays visible, marked");
+    let x3 = before.iter().find(|(t, _)| t == "t3").map(|p| p.1);
+    assert_eq!(Some(t3.x), x3, "at its former place");
+    assert_eq!(shown(&ui, "t4").mark, 0);
     let nav = ui.nav(&l);
-    assert_eq!(nav.iter().find(|r| r.label == "run").expect("run").mark, MARK_CHANGED, "the nav marks every board the draft touches");
-    assert_eq!(nav.iter().find(|r| r.label == "General").expect("general").mark, 0);
+    assert_eq!(nav.iter().find(|r| r.label == "run").expect("run").mark, MARK_CHANGED, "the nav marks the board the draft touches");
+    assert_eq!(nav.iter().find(|r| r.label == "plan").expect("plan").mark, 0);
 }
 
-/// Review 4: what a row offers is the dry run's, not a rule of the GUI.
+/// What a card offers is the dry run's, not a rule of the GUI.
 #[test]
-fn a_row_offers_what_the_dry_run_offers() {
-    let l = Lexicon::en();
+fn a_card_offers_what_the_dry_run_offers() {
     let mut ui = drafting();
-    let rows = ui.rows(&l);
-    let ids = |r: &BoardTableRow| slint::Model::iter(&r.move_ids).map(|x| x.to_string()).collect::<Vec<_>>();
-    assert!(row(&rows, "s4").can_move, "a waiting story, another board exists");
-    assert_eq!(ids(row(&rows, "s4")), [molt_core::board_fold::GENERAL_BOARD_ID.to_string(), id(20)]);
-    assert!(!row(&rows, "s1").can_move, "in progress does not move");
-    assert!(row(&rows, "s1").can_task && row(&rows, "s1").can_done && row(&rows, "s1").can_remove && row(&rows, "s1").can_edit);
-    assert!(row(&rows, "t2").can_remove && row(&rows, "t2").can_edit && !row(&rows, "t2").can_task);
-    // scenario A: the board goes back to planning in the draft; s1 met it running
-    ui.stage_state(&id(10), 0);
-    preview_of(&mut ui);
-    assert!(!row(&ui.rows(&l), "s1").can_move, "the fold judges the state the package met");
-    // scenario B: a story the draft adds on a running board moves
-    let s = ui.stage_story(&id(10), "fresh");
-    preview_of(&mut ui);
-    assert!(row(&ui.rows(&l), "fresh").can_move, "{s} counts as waiting");
-    let mut ui = drafting();
-    ui.stage_move(&id(5), &id(10));
-    ui.stage_remove(&id(20));
+    let t2 = shown(&ui, "t2");
+    assert!(t2.drag && t2.link, "an open task places and sets");
+    let m = ui.menu_in(&ui.frame(), &id(4));
+    assert!(m.edit && m.remove && m.discard, "{m:?}");
+    assert_eq!(m.moves.iter().map(|b| b.label.to_string()).collect::<Vec<_>>(), ["plan"], "a waiting task moves");
+    assert!(ui.menu_in(&ui.frame(), &id(2)).moves.is_empty(), "in progress does not move");
     ui.stage_remove(&id(4));
+    ui.stage_move(&id(5), &id(10));
     preview_of(&mut ui);
-    let nav = ui.nav(&l);
-    assert_eq!(nav.iter().find(|r| r.label == "plan").expect("plan").mark, MARK_REMOVED, "a removed board stays listed");
-    assert_eq!(nav.iter().find(|r| r.label == "run").expect("run").mark, MARK_CHANGED, "it receives a story");
-    let rows = ui.rows(&l);
-    assert_eq!(row(&rows, "s5").mark, MARK_MOVED);
-    let gone = row(&rows, "s4");
-    assert_eq!(gone.mark, MARK_REMOVED);
-    assert!(!gone.can_task && !gone.can_remove && !gone.can_done && !gone.can_edit, "a removed row offers nothing");
+    let gone = shown(&ui, "t4");
+    assert!(!gone.drag && !gone.link, "a removed card offers nothing");
+    let m = ui.menu_in(&ui.frame(), &id(4));
+    assert!(!m.edit && !m.remove && !m.done && m.moves.is_empty());
+    assert_eq!(shown(&ui, "t5").mark, MARK_MOVED, "the moved task on its new board");
+    assert_eq!(ui.nav(&Lexicon::en()).iter().find(|r| r.label == "plan").expect("plan").mark, MARK_CHANGED, "it left plan");
 }
 
 /// Without a dry run in, nothing is offered.
 #[test]
 fn no_dry_run_offers_nothing() {
-    let l = Lexicon::en();
-    let mut ui = BoardUi::default();
-    ui.adopt("w", fold(vec![before_acts()]));
-    ui.selected = id(10);
-    let rows = ui.rows(&l);
-    assert!(rows.iter().all(|r| !(r.can_edit || r.can_remove || r.can_done || r.can_task || r.can_move)));
+    let ui = on(fold(vec![before_acts()]), 10);
+    assert!(cards(&ui).iter().all(|c| !(c.drag || c.link)));
+    let m = ui.menu_in(&ui.frame(), &id(2));
+    assert!(!m.edit && !m.remove && !m.done && m.moves.is_empty());
+    assert!(m.markable && m.chat, "marks and the chat need no draft");
 }
 
 #[test]
 fn a_void_draft_says_why_in_the_ui_language() {
     let mut ui = drafting();
-    ui.stage_close(&id(1), "done");
+    ui.stage_close(&id(2), "done");
     let (gen, rev, payload) = ui.preview_due().expect("due");
     assert!(payload["acts"].is_array());
-    let p = Preview { advisories: vec!["would be void: 00000001 unknown story".to_string()], ..Preview::default() };
+    let p = Preview { advisories: vec!["would be void: 00000001 unknown task".to_string()], ..Preview::default() };
     ui.adopt_preview(gen, rev, p);
-    assert_eq!(ui.void_line(&Lexicon::en()), "would be void: 00000001 unknown story");
-    assert_eq!(ui.void_line(&Lexicon::de()), "wäre nichtig: 00000001 unknown story");
+    assert_eq!(ui.void_line(&Lexicon::en()), "would be void: 00000001 unknown task");
+    assert_eq!(ui.void_line(&Lexicon::de()), "wäre nichtig: 00000001 unknown task");
     ui.discard();
     assert_eq!(ui.void_line(&Lexicon::en()), "", "no draft, no void");
 }
 
-/// Review 3: what propose would refuse is its own line, not a void.
+/// What propose would refuse is its own line, not a void.
 #[test]
 fn a_refusal_is_its_own_line() {
     let mut ui = drafting();
-    ui.stage_close(&id(1), "done");
+    ui.stage_close(&id(2), "done");
     let (gen, rev, _) = ui.preview_due().expect("due");
-    ui.adopt_preview(gen, rev, Preview { refusals: vec!["wait story not due: x".into()], ..Preview::default() });
-    assert_eq!(ui.void_line(&Lexicon::en()), "cannot propose: wait story not due: x");
-    assert_eq!(ui.void_line(&Lexicon::de()), "nicht vorschlagbar: wait story not due: x");
+    ui.adopt_preview(gen, rev, Preview { refusals: vec!["not due: x".into()], ..Preview::default() });
+    assert_eq!(ui.void_line(&Lexicon::en()), "cannot propose: not due: x");
+    assert_eq!(ui.void_line(&Lexicon::de()), "nicht vorschlagbar: not due: x");
 }
 
-/// Review 1 and 2: one propose at a time; what was staged meanwhile stays.
+/// One propose at a time; what was staged meanwhile stays.
 #[test]
 fn a_propose_in_flight_takes_its_acts_and_leaves_the_later_ones() {
     let mut ui = drafting();
-    ui.stage_story(&id(10), "one");
-    ui.stage_story(&id(10), "two");
+    ui.stage_task(&id(10), "one");
+    ui.stage_task(&id(10), "two");
     let sent = ui.send().expect("a package");
     assert_eq!(sent["acts"].as_array().map(Vec::len), Some(2));
     assert!(ui.send().is_none(), "a second click sends nothing");
-    let late = ui.stage_story(&id(10), "three");
+    let late = ui.stage_task(&id(10), "three");
     ui.sent(true);
     assert_eq!(ui.draft.len(), 1, "the sent acts leave");
     assert_eq!(ui.draft[0]["id"], json!(late));
@@ -662,22 +553,21 @@ fn a_propose_in_flight_takes_its_acts_and_leaves_the_later_ones() {
     assert!(ui.draft.is_empty() && !ui.editing);
 }
 
-/// Review 10: one render builds the board after the draft once.
+/// One render builds the board after the draft once.
 #[test]
 fn a_render_builds_one_frame() {
     let l = Lexicon::en();
     let mut ui = drafting();
-    ui.stage_close(&id(1), "done");
+    ui.stage_close(&id(2), "done");
     preview_of(&mut ui);
     let before = crate::board::draft_frames();
     let f = ui.frame();
     ui.resolve(&f);
-    let rows = ui.rows_in(&f, &l);
-    let _ = (ui.nav_in(&f, &l), ui.head_in(&f, &l), ui.manage_rows(&f, &l), ui.nothing_in(&f, &rows), ui.void_line(&l));
+    let _ = (ui.nav_in(&f, &l), ui.head_in(&f, &l), ui.manage_rows(&f, &l), ui.graph_in(&f, &l), ui.filter_shown(&f), ui.void_line(&l));
     assert_eq!(crate::board::draft_frames() - before, 1);
 }
 
-// ---- S7 round 2: editing in the draft ----
+// ---- the editor ----
 
 /// Stage `f` and dry-run the result.
 fn staged(ui: &mut BoardUi, f: &Form) -> bool {
@@ -689,63 +579,74 @@ fn staged(ui: &mut BoardUi, f: &Form) -> bool {
 }
 
 #[test]
-fn editing_a_story_stages_only_the_changed_fields_and_undo_restores() {
-    let l = Lexicon::en();
+fn editing_a_task_stages_only_the_changed_fields_and_undo_restores() {
     let mut ui = drafting();
-    let mut f = ui.form_edit(&id(1), &l).expect("s1 edits");
-    assert_eq!((f.kind.as_str(), f.title.as_str(), f.a.as_str()), ("story", "s1", ""));
+    let mut f = ui.form_edit(&id(2)).expect("t2 edits");
+    assert_eq!((f.kind.as_str(), f.title.as_str(), f.a.as_str(), f.human), ("task", "t2", "", false));
+    assert!(!f.more(), "no optional field filled: folded");
     assert!(!ui.stage_form(&f), "nothing changed, nothing staged");
     f.title = "one".into();
-    f.c = "ready".into();
+    f.d = "ready".into();
+    f.human = true;
     assert!(staged(&mut ui, &f));
-    assert_eq!(ui.draft, [json!({"act": "story_set", "id": id(1), "fields": {"title": "one", "preconditions": "ready"}})]);
-    assert_eq!(row(&ui.rows(&l), "one").mark, MARK_CHANGED);
+    assert_eq!(ui.draft, [json!({"act": "task_set", "id": id(2), "fields": {"title": "one", "preconditions": "ready", "human": true}})]);
+    assert_eq!(shown(&ui, "one").mark, MARK_CHANGED);
+    assert!(ui.form_edit(&id(2)).expect("edits").more(), "a filled optional field: unfolded from the start");
     assert!(ui.undo());
-    assert_eq!(row(&ui.rows(&l), "s1").mark, 0, "undo restores");
+    assert_eq!(shown(&ui, "t2").mark, 0, "undo restores");
 }
 
+/// The waits-for pick offers the board's other tasks that close no cycle.
 #[test]
-fn waits_for_is_edited_as_a_pick_from_the_boards_other_stories() {
-    let l = Lexicon::en();
+fn waits_for_is_a_pick_without_the_tasks_that_close_a_cycle() {
     let mut ui = drafting();
-    let mut f = ui.form_edit(&id(4), &l).expect("s4 edits");
-    assert_eq!(f.waits, [(id(1), "s1".to_string(), true)]);
+    let f = ui.form_edit(&id(2)).expect("t2 edits");
+    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["t3"], "t4 waits for t2: a cycle");
+    let mut f = ui.form_edit(&id(4)).expect("t4 edits");
+    assert_eq!(f.waits, [(id(2), "t2".to_string(), true), (id(3), "t3".to_string(), false)]);
     f.waits[0].2 = false;
+    f.waits[1].2 = true;
     assert!(ui.stage_form(&f));
-    assert_eq!(ui.draft[0], json!({"act": "story_set", "id": id(4), "fields": {"waits_for": []}}));
+    assert_eq!(ui.draft[0], json!({"act": "task_set", "id": id(4), "fields": {"waits_for": [id(3)]}}));
 }
 
 #[test]
-fn a_new_story_carries_its_fields_and_a_new_wait_story_its_time() {
-    let l = Lexicon::en();
+fn a_new_task_carries_its_fields_and_a_new_conditional_its_time() {
     let mut ui = drafting();
-    let mut f = ui.form_new("story", &id(10), &l);
-    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["s1", "s4"]);
+    let mut f = ui.form_new("task", &id(10));
+    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["t2", "t3", "t4"]);
     f.title = "one".into();
-    f.a = "it ships".into();
+    f.a = "the details".into();
+    f.b = "it ships".into();
+    f.human = true;
     f.waits[0].2 = true;
     assert!(ui.stage_form(&f));
-    let s = ui.draft[0]["id"].as_str().expect("minted").to_string();
-    assert_eq!(ui.draft[0], json!({"act": "story_add", "id": s, "board": id(10), "title": "one", "acceptance": "it ships", "waits_for": [id(1)]}));
-    let mut w = ui.form_new("wait", &id(10), &l);
+    let t = ui.draft[0]["id"].as_str().expect("minted").to_string();
+    assert_eq!(
+        ui.draft[0],
+        json!({"act": "task_add", "id": t, "board": id(10), "title": "one", "details": "the details", "acceptance": "it ships", "human": true, "waits_for": [id(2)]})
+    );
+    let mut w = ui.form_new("time", &id(10));
     w.title = "pause".into();
     w.a = "2026-12-01 09:30".into();
     assert!(staged(&mut ui, &w));
     let wid = ui.draft[1]["id"].as_str().expect("minted").to_string();
-    assert_eq!(ui.draft[1], json!({"act": "wait_add", "id": wid, "board": id(10), "title": "pause", "at": "2026-12-01T09:30"}));
-    let mut e = ui.form_edit(&wid, &l).expect("the staged wait story edits");
-    assert_eq!((e.kind.as_str(), e.a.as_str()), ("wait", "2026-12-01 09:30"));
+    assert_eq!(ui.draft[1], json!({"act": "task_add", "id": wid, "board": id(10), "title": "pause", "at": "2026-12-01T09:30"}));
+    assert_eq!(ui.void_line(&Lexicon::en()), "", "the fold takes it");
+    let p = shown(&ui, "pause");
+    assert!(p.time && p.mark == MARK_ADDED);
+    let mut e = ui.form_edit(&wid).expect("the staged conditional edits");
+    assert_eq!((e.kind.as_str(), e.a.as_str()), ("time", "2026-12-01 09:30"));
     e.a = "2026-12-02 10:00".into();
     assert!(ui.stage_form(&e));
-    assert_eq!(ui.draft[2], json!({"act": "story_set", "id": wid, "fields": {"at": "2026-12-02T10:00"}}));
+    assert_eq!(ui.draft[2], json!({"act": "task_set", "id": wid, "fields": {"at": "2026-12-02T10:00"}}));
 }
 
-/// Review 9: a title of blanks is no title.
+/// A title of blanks is no title.
 #[test]
 fn a_blank_title_neither_enables_nor_stages() {
-    let l = Lexicon::en();
     let mut ui = drafting();
-    let mut f = ui.form_new("story", &id(10), &l);
+    let mut f = ui.form_new("task", &id(10));
     f.title = "  ".into();
     assert!(!f.ok());
     assert!(!ui.stage_form(&f));
@@ -756,81 +657,82 @@ fn a_blank_title_neither_enables_nor_stages() {
 }
 
 #[test]
-fn a_task_edits_its_title_and_details_and_toggles_the_human_tag() {
-    let l = Lexicon::en();
-    let mut ui = drafting();
-    let mut f = ui.form_edit(&id(2), &l).expect("t2 edits");
-    assert_eq!(f.kind, "task");
-    f.a = "the details".into();
-    assert!(ui.stage_form(&f));
-    assert_eq!(ui.draft[0], json!({"act": "task_set", "id": id(2), "fields": {"details": "the details"}}));
-    ui.stage_human(&id(3));
-    assert_eq!(ui.draft[1], json!({"act": "task_set", "id": id(3), "fields": {"human": false}}));
-    let mut t = ui.form_new("task", &id(1), &l);
-    t.title = "t9".into();
-    t.a = "d".into();
-    assert!(staged(&mut ui, &t));
-    let tid = ui.draft[2]["id"].as_str().expect("minted").to_string();
-    assert_eq!(ui.draft[2], json!({"act": "task_add", "id": tid, "story": id(1), "title": "t9", "details": "d"}));
-    let rows = ui.rows(&l);
-    assert_eq!(row(&rows, "t3").mark, MARK_CHANGED);
-    assert!(!row(&rows, "t3").human, "shown after the package");
-}
-
-#[test]
-fn a_board_edits_its_title_and_details_and_its_badge_offers_the_folds_steps() {
+fn a_board_edits_its_title_details_and_waits_for() {
     let l = Lexicon::en();
     let mut ui = drafting();
     let h = ui.head(&l).expect("run");
-    assert_eq!(h.steps, [0], "open stories: back to planning only");
-    assert!(h.can_edit && h.can_remove && h.can_story);
-    let mut f = ui.form_edit(&id(10), &l).expect("run edits");
+    assert_eq!(h.steps, [0], "open tasks: back to planning only");
+    assert!(h.can_edit && h.can_remove && h.can_task);
+    let mut f = ui.form_edit(&id(20)).expect("plan edits");
     assert_eq!(f.kind, "board");
+    assert_eq!(f.waits, [(id(10), "run".to_string(), false)], "the board's waits-for pick");
     f.title = "go".into();
     f.a = "why".into();
+    f.waits[0].2 = true;
     assert!(ui.stage_form(&f));
-    assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(10), "fields": {"title": "go", "details": "why"}}));
-    let mut b = ui.form_new("board", "", &l);
+    assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(20), "fields": {"title": "go", "details": "why", "waits_for": [id(10)]}}));
+    let mut b = ui.form_new("board", "");
+    assert_eq!(b.waits.len(), 2);
     b.title = "next".into();
     b.a = "later".into();
+    b.waits[0].2 = true;
     assert!(ui.stage_form(&b));
     let bid = ui.draft[1]["id"].as_str().expect("minted").to_string();
-    assert_eq!(ui.draft[1], json!({"act": "board_add", "id": bid, "title": "next", "details": "later", "state": "planning"}));
+    let first = b.waits[0].0.clone();
+    assert_eq!(ui.draft[1], json!({"act": "board_add", "id": bid, "title": "next", "waits_for": [first], "details": "later", "state": "planning"}));
     assert_eq!(ui.selected, bid, "the new board is selected");
 }
 
-/// A closed story and a wait story offer what the fold takes of them.
+// ---- connect mode and the drag ----
+
 #[test]
-fn a_closed_story_and_a_wait_story_offer_what_the_fold_takes() {
-    let l = Lexicon::en();
-    let base = vec![
-        before_acts(),
-        vec![json!({"act": "wait_add", "id": id(6), "board": id(10), "title": "pause", "at": "2026-12-01T09:30"})],
-        vec![close(4, "done")],
-    ];
-    let mut ui = BoardUi::default();
-    ui.adopt("w", fold(base.clone()));
-    ui.selected = id(10);
-    ui.editing = true;
-    ui.open.insert(format!("g:{}:2", id(10)));
-    dry(&mut ui, &base);
-    let rows = ui.rows(&l);
-    let done = row(&rows, "s4");
-    assert!(!done.can_remove && !done.can_done && !done.can_discard && !done.can_edit && !done.can_task, "a done story stays as it is");
-    let wait = row(&rows, "pause");
-    assert!(wait.can_edit && wait.can_done && !wait.can_discard && !wait.can_task, "a wait story: done only, no tasks");
+fn connect_mode_offers_add_and_lift_and_greys_a_cycle() {
+    let mut ui = drafting();
+    ui.connect = Some(id(2));
+    let c = cards(&ui);
+    assert_eq!(card(&c, "t2").target, 4, "the source");
+    assert_eq!(card(&c, "t3").target, 1, "may add");
+    assert_eq!(card(&c, "t4").target, 3, "t4 waits for t2: a cycle, greyed");
+    assert!(c.iter().all(|c| !c.drag), "no drag while connecting");
+    assert!(ui.connect_click(&id(3)));
+    assert_eq!(ui.draft[0], json!({"act": "task_set", "id": id(2), "fields": {"waits_for": [id(3)]}}));
+    assert_eq!(card(&cards(&ui), "t3").target, 2, "before the dry run lands: may lift");
+    assert!(!ui.connect_click(&id(4)), "a cycle is not offered");
+    assert!(ui.connect_click(&id(3)));
+    assert_eq!(ui.draft[1], json!({"act": "task_set", "id": id(2), "fields": {"waits_for": []}}));
+    preview_of(&mut ui);
+    assert_eq!(card(&cards(&ui), "t3").target, 1);
+    ui.connect = None;
+    assert!(cards(&ui).iter().all(|c| c.target == 0));
 }
 
-// ---- S8: the proposal view and versions ----
+#[test]
+fn a_drop_stages_a_place_between_two_cards() {
+    let l = Lexicon::en();
+    let mut ui = drafting();
+    let g = ui.graph_in(&ui.frame(), &l);
+    let (t2, t3) = (card(&g.cards, "t2").clone(), card(&g.cards, "t3").clone());
+    ui.graph = Some(g);
+    // t3 dropped on t2's left half: before t2
+    assert!(ui.drop_at(&id(3), t2.x + 4.0, t2.y + 4.0));
+    assert_eq!(ui.draft[0], json!({"act": "task_place", "id": id(3), "before": id(2)}));
+    // t2 dropped on its own place: nothing
+    assert!(!ui.drop_at(&id(2), t2.x + 4.0, t2.y + 4.0));
+    // t2 dropped right of t3: after t3, before t4
+    assert!(ui.drop_at(&id(2), t3.x + t3.w - 4.0, t3.y + 4.0));
+    assert_eq!(ui.draft[1], json!({"act": "task_place", "id": id(2), "before": id(4)}));
+    let mut viewer = on(fold(vec![before_acts()]), 10);
+    viewer.graph = Some(viewer.graph_in(&viewer.frame(), &l));
+    assert!(!viewer.drop_at(&id(3), t2.x + 4.0, t2.y + 4.0), "no dry run: place not offered");
+}
 
-use crate::board::TakeOver;
-use molt_core::board_view::Show;
+// ---- the proposal view and versions ----
 
-/// A pending package of seat b's: story 7 with a task on `run`.
+/// A pending package of seat b's: task 70 on `run`, t2 closed.
 fn pending_pkg() -> Value {
-    json!({"op": "board_ops", "summary": "theirs", "base_rev": 1, "acts": [
-        {"act": "story_add", "id": id(70), "board": id(10), "title": "theirs", "tasks": [{"id": id(71), "title": "tt"}]},
-        {"act": "story_close", "id": id(1), "verdict": "done"}
+    json!({"op": OP, "summary": "theirs", "base_rev": 1, "acts": [
+        {"act": "task_add", "id": id(70), "board": id(10), "title": "theirs"},
+        {"act": "task_close", "id": id(2), "verdict": "done"}
     ]})
 }
 
@@ -842,20 +744,18 @@ fn with_pending() -> BoardUi {
 
 #[test]
 fn a_pending_package_shows_as_the_board_with_its_acts_marked() {
-    let l = Lexicon::en();
     let mut ui = with_pending();
-    let s = ui.stage_story(&id(10), "mine");
+    let s = ui.stage_task(&id(10), "mine");
     ui.show_proposal(7);
     let (_, _, payload) = ui.preview_due().expect("the proposal is dry-run");
     assert_eq!(payload["acts"], pending_pkg()["acts"], "its own acts, not the draft");
     let (gen, rev) = (ui.gen, ui.view.rev);
-    let st = state_of(&[before_acts()]);
-    let d = board_dry_run(&st, Some(&pkg(pending_pkg()["acts"].as_array().cloned().unwrap_or_default()))).expect("canonical");
+    let d = board_dry_run(&state_of(&[before_acts()]), Some(&pkg(pending_pkg()["acts"].as_array().cloned().unwrap_or_default()))).expect("canonical");
     ui.adopt_preview(gen, rev, Preview { view: board_view_of(&d.state), offers: d.offers, ..Preview::default() });
-    let rows = ui.rows(&l);
-    assert_eq!(row(&rows, "theirs").mark, MARK_ADDED);
-    assert!(!rows.iter().any(|r| r.label == "mine"), "the draft stays out of it");
-    assert!(rows.iter().all(|r| !(r.can_edit || r.can_remove || r.can_move)), "a proposal is read, not edited");
+    let c = cards(&ui);
+    assert_eq!(card(&c, "theirs").mark, MARK_ADDED);
+    assert!(!c.iter().any(|c| c.title == "mine"), "the draft stays out of it");
+    assert!(c.iter().all(|c| !(c.drag || c.link)), "a proposal is read, not edited");
     assert_eq!(ui.draft.len(), 1, "the draft is kept");
     ui.close_proposal();
     assert!(ui.preview_due().is_some(), "back to the draft");
@@ -876,14 +776,14 @@ fn taking_over_loads_the_acts_and_names_the_version_replaced() {
     assert!(again.load_draft("w", &stored));
     assert_eq!(again.package().expect("restored")["replaces"], json!("7"));
     ui.discard();
-    ui.stage_story(&id(10), "fresh");
+    ui.stage_task(&id(10), "fresh");
     assert!(ui.package().expect("a package").get("replaces").is_none(), "a new draft replaces nothing");
 }
 
 #[test]
 fn taking_over_asks_before_it_replaces_a_draft() {
     let mut ui = with_pending();
-    ui.stage_story(&id(10), "mine");
+    ui.stage_task(&id(10), "mine");
     ui.show_proposal(7);
     assert_eq!(ui.take_over(false), TakeOver::AskFirst);
     assert_eq!(ui.draft.len(), 1, "nothing replaced yet");
@@ -900,147 +800,49 @@ fn a_decided_proposal_leaves_the_view() {
     assert_eq!(ui.take_over(false), TakeOver::Gone);
 }
 
-// ---- S9: filter, placeholder, management, marks ----
-
-#[test]
-fn the_filter_narrows_the_table_and_says_when_nothing_matches() {
-    let l = Lexicon::en();
-    let mut ui = drafting();
-    ui.show = Show::Human;
-    let rows = ui.rows(&l);
-    assert!(rows.iter().any(|r| r.label == "t3") && !rows.iter().any(|r| r.label == "t2"), "{:?}", table_labels(&rows));
-    assert!(!ui.nothing_matches(&l));
-    ui.show = Show::Problem;
-    assert!(ui.rows(&l).is_empty());
-    assert!(ui.nothing_matches(&l), "a set filter that leaves nothing says so");
-    ui.show = Show::Everything;
-    assert!(!ui.nothing_matches(&l));
-    ui.selected = molt_core::board_fold::GENERAL_BOARD_ID.to_string();
-    ui.show = Show::Problem;
-    assert!(!ui.nothing_matches(&l), "an empty board is no filter result");
-}
-
-#[test]
-fn with_no_board_in_planning_the_group_offers_a_placeholder() {
-    let l = Lexicon::en();
-    let mut ui = BoardUi::default();
-    ui.adopt("w", fold(vec![vec![
-        board(10, "run", "execution"),
-        json!({"act": "board_set", "id": molt_core::board_fold::GENERAL_BOARD_ID, "fields": {"state": "execution"}}),
-    ]]));
-    let nav = ui.nav(&l);
-    assert_eq!(nav[0].label, "Planning");
-    assert!(nav[1].placeholder, "{:?}", labels(&nav));
-    assert_eq!(nav[1].label, "Plan a new board");
-    let with = drafting().nav(&l);
-    assert!(!with.iter().any(|r| r.placeholder), "a board in planning: no placeholder");
-}
-
-#[test]
-fn several_boards_are_managed_with_their_waits_for() {
-    let l = Lexicon::en();
-    let mut ui = drafting();
-    let rows = ui.manage_rows(&ui.frame(), &l);
-    assert_eq!(rows.iter().map(|r| r.label.to_string()).collect::<Vec<_>>(), ["General", "plan", "run"]);
-    assert!(rows.iter().all(|r| r.can_edit), "the dry run offers each its set");
-    let mut f = ui.form_edit(&id(20), &l).expect("plan edits");
-    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["General", "run"]);
-    f.waits[1].2 = true;
-    assert!(ui.stage_form(&f));
-    assert_eq!(ui.draft[0], json!({"act": "board_set", "id": id(20), "fields": {"waits_for": [id(10)]}}));
-    let mut one = BoardUi::default();
-    one.adopt("w", fold(vec![]));
-    assert!(one.manage_rows(&one.frame(), &l).is_empty(), "one board shows no management");
-}
-
-#[test]
-fn a_task_row_shows_the_seats_marks_and_mine() {
-    let l = Lexicon::en();
-    let mut v = fold(vec![before_acts()]);
-    for s in &mut v.stories {
-        for t in &mut s.tasks {
-            t.markable = true;
-            if t.title == "t2" {
-                t.marks = vec![
-                    molt_core::board_view::SeatMark { seat: "a".into(), mark: molt_core::board_marks::Mark::Working },
-                    molt_core::board_view::SeatMark { seat: "b".into(), mark: molt_core::board_marks::Mark::Problem },
-                ];
-                t.mine = true;
-            }
-        }
-    }
-    for b in &mut v.boards {
-        b.problem = b.id == id(10);
-    }
-    let mut ui = BoardUi::default();
-    ui.adopt("w", v);
-    ui.me = "a".into();
-    ui.selected = id(10);
-    ui.toggle(&id(1));
-    let rows = ui.rows(&l);
-    let t2 = row(&rows, "t2");
-    assert_eq!(t2.marks.as_str(), "▶️ a  ⚠️ b");
-    assert_eq!(t2.my_mark, 1, "working");
-    assert!(t2.markable);
-    assert_eq!(row(&rows, "t3").my_mark, 0);
-    let nav = ui.nav(&l);
-    assert!(nav.iter().find(|r| r.label == "run").expect("run").problem, "the red dot");
-    assert!(!nav.iter().find(|r| r.label == "plan").expect("plan").problem);
-    assert!(ui.head(&l).expect("run").problem);
-}
-
-// ---- S8/S9 review ----
-
-/// Review 2: a task takes a mark by the committed board: none for one the
-/// draft only adds, still for one whose story the draft closes.
-#[test]
-fn markable_follows_the_committed_board() {
-    let l = Lexicon::en();
-    let mut v = fold(vec![before_acts()]);
-    for t in v.stories.iter_mut().flat_map(|s| &mut s.tasks) {
-        t.markable = true;
-    }
-    let mut ui = BoardUi::default();
-    ui.adopt("w", v);
-    ui.selected = id(10);
-    ui.editing = true;
-    ui.toggle(&id(1));
-    ui.stage_task(&id(1), "fresh");
-    ui.stage_close(&id(1), "done");
-    preview_of(&mut ui);
-    ui.open.insert(format!("g:{}:2", id(10)));
-    let rows = ui.rows(&l);
-    assert!(!row(&rows, "fresh").markable, "a task only the draft adds takes no mark");
-    assert!(row(&rows, "t2").markable, "the engine still takes a mark on the committed task");
-}
-
-/// Review 3: nothing is staged while a proposal is shown.
+/// Nothing is staged while a proposal is shown.
 #[test]
 fn nothing_stages_while_a_proposal_is_shown() {
-    let l = Lexicon::en();
     let mut ui = with_pending();
     ui.show_proposal(7);
     let gen = ui.gen;
-    let mut f = ui.form_new("board", "", &l);
+    let mut f = ui.form_new("board", "");
     f.title = "next".into();
     assert!(!ui.stage_form(&f));
-    ui.stage_story(&id(10), "x");
-    ui.stage_remove(&id(1));
+    ui.stage_task(&id(10), "x");
+    ui.stage_remove(&id(2));
+    ui.stage_place(&id(2), None);
     assert!(ui.draft.is_empty() && ui.gen == gen, "the hidden draft takes nothing");
 }
 
-/// Review 8: rows the draft marks stay under any filter; showing or
-/// taking over a proposal clears the filter.
+// ---- filter, management, marks ----
+
+/// The filter shows only where some option keeps a part of the board,
+/// and a set one dims what it leaves out instead of removing it.
 #[test]
-fn the_filter_keeps_what_the_draft_marks() {
-    let l = Lexicon::en();
+fn the_filter_shows_when_it_would_narrow_and_dims_what_it_leaves_out() {
     let mut ui = drafting();
-    ui.stage_task(&id(1), "fresh");
+    let f = ui.frame();
+    assert!(ui.filter_shown(&f), "t3 needs a person, t2 not: Human narrows");
+    let only_human = on(fold(vec![vec![board(10, "b", "execution"), json!({"act": "task_add", "id": id(1), "board": id(10), "title": "x", "human": true})]]), 10);
+    assert!(!only_human.filter_shown(&only_human.frame()), "every task kept: nothing to narrow");
+    let plain = on(fold(vec![vec![board(10, "b", "execution"), task(1, 10, "x")]]), 10);
+    assert!(!plain.filter_shown(&plain.frame()), "no task kept: nothing to narrow");
+    ui.show = Show::Human;
+    let c = cards(&ui);
+    assert_eq!(c.len(), 3, "nothing removed");
+    assert!(!card(&c, "t3").dim && card(&c, "t2").dim && card(&c, "t4").dim);
+    let mut set = plain;
+    set.show = Show::Human;
+    assert!(set.filter_shown(&set.frame()), "a set filter stays shown");
+    // what the draft marks is never dimmed
+    ui.stage_task(&id(10), "fresh");
     preview_of(&mut ui);
-    ui.show = Show::Problem;
-    let rows = ui.rows(&l);
-    assert!(rows.iter().any(|r| r.label == "fresh"), "{:?}", table_labels(&rows));
-    assert!(!rows.iter().any(|r| r.label == "t2"), "unmarked rows still filtered");
+    assert!(!shown(&ui, "fresh").dim);
+}
+
+#[test]
+fn showing_or_taking_over_a_proposal_clears_the_filter() {
     let mut p = with_pending();
     p.show = Show::Mine;
     p.show_proposal(7);
@@ -1051,15 +853,50 @@ fn the_filter_keeps_what_the_draft_marks() {
 }
 
 #[test]
-fn a_row_the_draft_keeps_under_a_filter_stays_in_place() {
+fn several_boards_are_managed_with_their_waits_for() {
     let l = Lexicon::en();
+    let ui = drafting();
+    let rows = ui.manage_rows(&ui.frame(), &l);
+    assert_eq!(rows.iter().map(|r| r.label.to_string()).collect::<Vec<_>>(), ["plan", "run"]);
+    assert!(rows.iter().all(|r| r.can_edit), "the dry run offers each its set");
+    let mut one = BoardUi::default();
+    one.adopt("w", fold(vec![vec![board(10, "b", "planning")]]));
+    assert!(one.manage_rows(&one.frame(), &l).is_empty(), "one board shows no management");
+}
+
+#[test]
+fn the_menu_offers_marks_and_the_red_dot_shows() {
+    let l = Lexicon::en();
+    let mut v = fold(vec![before_acts()]);
+    let t2 = v.tasks.iter_mut().find(|t| t.title == "t2").expect("t2");
+    t2.marks = vec![molt_core::board_view::SeatMark { seat: "a".into(), mark: molt_core::board_marks::Mark::Working }];
+    t2.mine = true;
+    for b in &mut v.boards {
+        b.problem = b.id == id(10);
+    }
+    let mut ui = on(v, 10);
+    ui.me = "a".into();
+    let m = ui.menu_in(&ui.frame(), &id(2));
+    assert!(m.markable);
+    assert_eq!(m.my_mark, 1, "working");
+    assert_eq!(ui.menu_in(&ui.frame(), &id(3)).my_mark, 0);
+    let nav = ui.nav(&l);
+    assert!(nav.iter().find(|r| r.label == "run").expect("run").problem, "the red dot");
+    assert!(!nav.iter().find(|r| r.label == "plan").expect("plan").problem);
+    assert!(ui.head(&l).expect("run").problem);
+    ui.show = Show::Mine;
+    assert!(!shown(&ui, "t2").dim && shown(&ui, "t3").dim);
+}
+
+/// A task takes a mark by the committed board: none for one the draft
+/// only adds, still for one the draft closes.
+#[test]
+fn markable_follows_the_committed_board() {
     let mut ui = drafting();
-    let mut f = ui.form_edit(&id(2), &l).expect("t2 edits");
-    f.title = "t2x".into();
-    assert!(ui.stage_form(&f));
+    let fresh = ui.stage_task(&id(10), "fresh");
+    ui.stage_close(&id(2), "done");
     preview_of(&mut ui);
-    ui.show = Show::Human;
-    let labels = table_labels(&ui.rows(&l));
-    let at = |t: &str| labels.iter().position(|x| x == t).unwrap_or_else(|| panic!("no {t}: {labels:?}"));
-    assert!(at("t2x") < at("t3"), "{labels:?}");
+    assert!(!ui.menu_in(&ui.frame(), &fresh).markable, "a task only the draft adds takes no mark");
+    assert!(!ui.menu_in(&ui.frame(), &fresh).chat, "nor a chat");
+    assert!(ui.menu_in(&ui.frame(), &id(2)).markable, "the engine still takes a mark on the committed task");
 }

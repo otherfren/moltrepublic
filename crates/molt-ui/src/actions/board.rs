@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board pane's wiring (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7): the UI-local
-//! state (selection, folds, the draft) lives here on the UI thread; every
-//! push and every click re-renders the `Board` global from it.
+//! The board pane's wiring (`docs/06_board_graph.md` §6): the UI-local
+//! state (selection, the draft, connect mode) lives here on the UI thread;
+//! every push and every click re-renders the `Board` global from it.
 
 use std::cell::RefCell;
 
@@ -15,7 +15,7 @@ use crate::board::{parse_view, BoardUi, Form, Preview, TakeOver};
 use crate::i18n::Lexicon;
 use crate::models::sync_rows;
 use crate::surfaces::SurfacesBundle;
-use crate::{AppWindow, Board, BoardPick, Strings};
+use crate::{AppWindow, Board, BoardPick, Strings, Theme};
 
 fn show_index(s: Show) -> i32 {
     match s {
@@ -93,12 +93,18 @@ pub(crate) fn render(ui: &AppWindow) {
     let g = ui.global::<Board>();
     let due = with(|st| {
         let l = Lexicon::of(st.lang);
+        st.scale = ui.global::<Theme>().get_ui_scale();
         let f = st.frame();
         st.resolve(&f);
+        // connect mode ends with its source's board, its offer, or the draft view
+        if st.connect.as_ref().is_some_and(|c| st.viewing.is_some() || !f.shown.tasks.iter().any(|t| &t.id == c && t.board == st.selected) || !crate::board::BoardUi::offered(&f, c, "set")) {
+            st.connect = None;
+        }
         let due = st.preview_due();
         sync_rows(&g.get_nav(), st.nav_in(&f, &l), |m| g.set_nav(m));
         let h = st.head_in(&f, &l);
         g.set_present(h.is_some());
+        g.set_none(f.shown.boards.is_empty());
         let h = h.unwrap_or_default();
         g.set_selected(st.selected.as_str().into());
         g.set_title(h.title.into());
@@ -112,13 +118,19 @@ pub(crate) fn render(ui: &AppWindow) {
         sync_rows(&g.get_steps(), h.steps, |m| g.set_steps(m));
         g.set_can_edit(h.can_edit);
         g.set_can_remove(h.can_remove);
-        g.set_can_story(h.can_story);
+        g.set_can_task(h.can_task);
         g.set_problem(h.problem);
-        let rows = st.rows_in(&f, &l);
-        let nothing = st.nothing_in(&f, &rows);
-        sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
-        g.set_nothing(nothing);
+        let graph = st.graph_in(&f, &l);
+        sync_rows(&g.get_cards(), graph.cards.clone(), |m| g.set_cards(m));
+        sync_rows(&g.get_joins(), graph.joins.clone(), |m| g.set_joins(m));
+        sync_rows(&g.get_chips(), graph.chips.clone(), |m| g.set_chips(m));
+        sync_rows(&g.get_edges(), graph.edges.clone(), |m| g.set_edges(m));
+        g.set_canvas_w(graph.width);
+        g.set_canvas_h(graph.height);
+        st.graph = Some(graph);
         g.set_filter(show_index(st.show));
+        g.set_filter_shown(st.filter_shown(&f));
+        g.set_connecting(st.connect.is_some());
         let manage = st.manage_rows(&f, &l);
         st.managing &= !manage.is_empty();
         g.set_can_manage(!manage.is_empty());
@@ -188,6 +200,9 @@ fn open_form(ui: &AppWindow, f: Form, new: bool) {
     g.set_ed_a(f.a.as_str().into());
     g.set_ed_b(f.b.as_str().into());
     g.set_ed_c(f.c.as_str().into());
+    g.set_ed_d(f.d.as_str().into());
+    g.set_ed_human(f.human);
+    g.set_ed_more(f.more());
     let picks: Vec<BoardPick> =
         f.waits.iter().map(|(id, label, on)| BoardPick { id: id.as_str().into(), label: label.as_str().into(), on: *on }).collect();
     g.set_ed_waits(ModelRc::new(VecModel::from(picks)));
@@ -205,16 +220,53 @@ fn read_form(ui: &AppWindow) -> Option<Form> {
         a: g.get_ed_a().to_string(),
         b: g.get_ed_b().to_string(),
         c: g.get_ed_c().to_string(),
+        d: g.get_ed_d().to_string(),
+        human: g.get_ed_human(),
         waits: g.get_ed_waits().iter().map(|p| (p.id.to_string(), p.label.to_string(), p.on)).collect(),
         ..base
     })
+}
+
+/// Fill the card menu for task `id`.
+fn open_menu(ui: &AppWindow, id: &str) {
+    let m = with(|st| st.menu_in(&st.frame(), id));
+    let g = ui.global::<Board>();
+    g.set_menu_id(id.into());
+    g.set_menu_markable(m.markable);
+    g.set_menu_my_mark(m.my_mark);
+    g.set_menu_edit(m.edit);
+    g.set_menu_done(m.done);
+    g.set_menu_discard(m.discard);
+    g.set_menu_remove(m.remove);
+    g.set_menu_chat(m.chat);
+    g.set_menu_moves(ModelRc::new(VecModel::from(m.moves)));
+}
+
+/// A card click: in connect mode it adds or lifts the dependency, else it
+/// opens the editor where the draft offers it.
+fn card_clicked(ui: &AppWindow, id: &str) {
+    if with(|st| st.connect.is_some()) {
+        if with(|st| st.connect_click(id)) {
+            changed(ui);
+        }
+        return;
+    }
+    let editable = with(|st| crate::board::BoardUi::offered(&st.frame(), id, "set"));
+    if editable {
+        if let Some(f) = with(|st| st.form_edit(id)) {
+            open_form(ui, f, false);
+        }
+    }
 }
 
 /// Wire the `Board` global's UI-local callbacks.
 pub(crate) fn wire(ui: &AppWindow) {
     let g = ui.global::<Board>();
     let weak = ui.as_weak();
-    g.on_select(move |id| then_render(&weak, |st| st.selected = id.to_string()));
+    g.on_select(move |id| then_render(&weak, |st| {
+        st.selected = id.to_string();
+        st.connect = None;
+    }));
     let weak = ui.as_weak();
     g.on_toggle(move |key| then_render(&weak, |st| st.toggle(&key)));
     let weak = ui.as_weak();
@@ -222,13 +274,16 @@ pub(crate) fn wire(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_open_new(move |kind, target| {
         let Some(ui) = weak.upgrade() else { return };
-        let f = with(|st| st.form_new(&kind, &target, &Lexicon::of(st.lang)));
+        let f = with(|st| {
+            st.connect = None;
+            st.form_new(&kind, &target)
+        });
         open_form(&ui, f, true);
     });
     let weak = ui.as_weak();
     g.on_open_edit(move |id| {
         let Some(ui) = weak.upgrade() else { return };
-        if let Some(f) = with(|st| st.form_edit(&id, &Lexicon::of(st.lang))) {
+        if let Some(f) = with(|st| st.form_edit(&id)) {
             open_form(&ui, f, false);
         }
     });
@@ -266,13 +321,33 @@ pub(crate) fn wire(ui: &AppWindow) {
         st.stage_state(&board, state);
     }));
     let weak = ui.as_weak();
-    g.on_row_act(move |key, act| then_store(&weak, |st| match act.as_str() {
+    g.on_act(move |key, act| then_store(&weak, |st| match act.as_str() {
         "remove" => st.stage_remove(&key),
-        "human" => st.stage_human(&key),
         verdict => st.stage_close(&key, verdict),
     }));
     let weak = ui.as_weak();
-    g.on_move_story(move |story, board| then_store(&weak, |st| st.stage_move(&story, &board)));
+    g.on_move_task(move |task, board| then_store(&weak, |st| st.stage_move(&task, &board)));
+    let weak = ui.as_weak();
+    g.on_connect(move |task| then_render(&weak, |st| st.connect = Some(task.to_string())));
+    let weak = ui.as_weak();
+    g.on_connect_end(move || then_render(&weak, |st| st.connect = None));
+    let weak = ui.as_weak();
+    g.on_card_clicked(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        card_clicked(&ui, &id);
+    });
+    let weak = ui.as_weak();
+    g.on_open_menu(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        open_menu(&ui, &id);
+    });
+    let weak = ui.as_weak();
+    g.on_dropped(move |id, x, y| {
+        let Some(ui) = weak.upgrade() else { return };
+        if with(|st| st.drop_at(&id, x, y)) {
+            changed(&ui);
+        }
+    });
     let weak = ui.as_weak();
     g.on_undo(move || then_store(&weak, |st| {
         st.undo();
@@ -549,16 +624,16 @@ pub(crate) fn wire_draft(ui: &AppWindow, ctx: &crate::app::Ctx) {
     });
 }
 
-/// Ask the engine for `story`'s chat channel: its select key and title.
-pub(crate) async fn story_chat(w: &molt_engine::WalletHandle, story: String) -> Result<(String, String), molt_core::MoltError> {
-    match w.execute(molt_core::Command::BoardStoryChat { story }).await? {
-        molt_core::Reply::StoryChat { channel } => Ok((crate::channels::channel_key(&channel.channel), channel.title)),
+/// Ask the engine for `task`'s chat channel: its select key and title.
+pub(crate) async fn task_chat(w: &molt_engine::WalletHandle, task: String) -> Result<(String, String), molt_core::MoltError> {
+    match w.execute(molt_core::Command::BoardTaskChat { task }).await? {
+        molt_core::Reply::TaskChat { channel } => Ok((crate::channels::channel_key(&channel.channel), channel.title)),
         other => Err(molt_core::MoltError::BadPayload(format!("unexpected reply: {other:?}"))),
     }
 }
 
-/// The chat surface on the story's channel, or the fault as a toast.
-pub(crate) fn land_story_chat(ui: &AppWindow, outcome: Result<(String, String), molt_core::MoltError>) {
+/// The chat surface on the task's channel, or the fault as a toast.
+pub(crate) fn land_task_chat(ui: &AppWindow, outcome: Result<(String, String), molt_core::MoltError>) {
     match outcome {
         Ok((key, title)) => {
             ui.invoke_select_view("chat".into(), "today".into());
@@ -569,16 +644,16 @@ pub(crate) fn land_story_chat(ui: &AppWindow, outcome: Result<(String, String), 
     }
 }
 
-/// Wire the story chat entry (the engine round trip needs the context).
-pub(crate) fn wire_story_chat(ui: &AppWindow, ctx: &crate::app::Ctx) {
+/// Wire the task chat entry (the engine round trip needs the context).
+pub(crate) fn wire_task_chat(ui: &AppWindow, ctx: &crate::app::Ctx) {
     let cx = ctx.clone();
-    ui.global::<Board>().on_story_chat(move |story| {
-        let (w, weak, story) = (cx.wallet.clone(), cx.weak.clone(), story.to_string());
+    ui.global::<Board>().on_task_chat(move |task| {
+        let (w, weak, task) = (cx.wallet.clone(), cx.weak.clone(), task.to_string());
         cx.rt.spawn(async move {
-            let outcome = story_chat(&w, story).await;
+            let outcome = task_chat(&w, task).await;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
-                    land_story_chat(&ui, outcome);
+                    land_task_chat(&ui, outcome);
                 }
             });
         });

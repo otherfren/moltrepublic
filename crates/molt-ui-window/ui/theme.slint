@@ -164,7 +164,7 @@ export struct ProposalRow {
     img-b64: string, // a pending set_image's embedded bytes (base64; "" else)
     charter-op: bool, // set_charter → long text, capped + scrollable
     patch-op: bool, // wiki_patch → the raw git patch, monospace + scrollable
-    board-op: bool, // a pending board_ops package: opens on the board
+    board-op: bool, // a pending task_ops package: opens on the board
     relay-op: bool, // set_relays → the card renders the pool diff rows
     relay-changes: [RelayChange], // union of current+proposed pool, marked
     votes: [MemberVoteMark], // per-member stance, roster order
@@ -1108,49 +1108,74 @@ export struct BoardNavRow {
     mark: int,
     // a task on it carries a problem mark: the red dot
     problem: bool,
-    // the planning group's stand-in when no board is in planning
-    placeholder: bool,
     // the management view: the dry run offers its set
     can-edit: bool,
 }
 
-// One row of the board table, all one height (the rows are windowed).
-export struct BoardTableRow {
-    // 0 group heading, 1 story, 2 task
-    kind: int,
-    // what `Board.toggle` folds
-    key: string,
-    label: string,
-    note: string,
-    // a heading: its group (0 in progress, 1 waiting, 2 finished);
-    // a story: 0 waiting, 1 in progress, 2 done, 3 discarded
-    status: int,
-    open: bool,
-    foldable: bool,
-    wait: bool,
+// One task card of the graph (docs/06_board_graph.md §4), placed by
+// molt-ui `board/graph.rs` in canvas coordinates.
+export struct BoardCard {
+    id: string,
+    title: string,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    // a time conditional: `at` instead of marks
+    time: bool,
+    at: string,
+    rank: string,
+    // 0 waiting, 1 in progress, 2 done, 3 problem, 4 discarded
+    tone: int,
+    glyph: string,
+    status: string,
     human: bool,
-    // a story's chat: 0 none, 1 can open, 2 a thread is alive
-    chat: int,
+    // one glyph per seat, and the same with the seats
+    marks: string,
+    marks-label: string,
+    closed: bool,
+    // a set filter excludes it
+    dim: bool,
     // the draft: 0 untouched, 1 added, 2 changed, 3 removed, 4 moved
     mark: int,
-    // what the draft may do with the row
-    can-task: bool,
-    can-done: bool,
-    can-discard: bool,
-    can-remove: bool,
-    can-move: bool,
-    can-edit: bool,
-    // the boards a move may go to, as the dry run offers them
-    move-ids: [string],
-    move-labels: [string],
-    // a task: the seats' marks ("▶️ a  ✅ b"), this seat's (0 none,
-    // 1 working, 2 done, 3 problem), and whether it takes one now
-    marks: string,
-    my-mark: int,
-    markable: bool,
+    // connect mode: 0 off, 1 may add, 2 may lift, 3 not offered, 4 the source
+    target: int,
+    // may be dragged (place) / start connect mode (set)
+    drag: bool,
+    link: bool,
 }
 
-// One story the editor's waits-for pick offers.
+// A derived join: a node in its palette colour.
+export struct BoardJoin {
+    x: length,
+    y: length,
+    size: length,
+    ink: int,
+    // the palette's round when it wrapped, else ""
+    n: string,
+}
+
+// A join's chip on one of its predecessors.
+export struct BoardChip {
+    x: length,
+    y: length,
+    size: length,
+    ink: int,
+    n: string,
+}
+
+// One edge: down from (x0, y0) to mid-y, across, down to (x1, y1).
+export struct BoardEdge {
+    x0: length,
+    y0: length,
+    mid-y: length,
+    x1: length,
+    y1: length,
+    // a join's palette slot, -1 neutral
+    ink: int,
+}
+
+// One element the editor's waits-for pick offers, or a move target.
 export struct BoardPick {
     id: string,
     label: string,
@@ -2028,21 +2053,20 @@ export global Strings {
     in property <string> pv-copy;
     in property <string> pv-copied;
     // Robo-Scrum
-    in property <string> bd-general;
     in property <string> bd-planning;
     in property <string> bd-execution;
     in property <string> bd-finished;
     in property <string> bd-in-progress;
     in property <string> bd-waiting;
+    in property <string> bd-done;
+    in property <string> bd-discarded;
     in property <string> bd-waits-for;
-    in property <string> bd-board-planning;
-    in property <string> bd-not-before;
     in property <string> bd-tasks;
-    in property <string> bd-stories;
     in property <string> bd-human;
+    in property <string> bd-no-board;
     in property <string> bd-empty;
+    in property <string> bd-task-chat;
     in property <string> bd-void;
-    in property <string> bd-story-chat;
     in property <string> bd-would-void;
     in property <string> bd-edit;
     in property <string> bd-draft;
@@ -2052,8 +2076,8 @@ export global Strings {
     in property <string> bd-discard-title;
     in property <string> bd-discard-body;
     in property <string> bd-new-board;
-    in property <string> bd-new-story;
     in property <string> bd-new-task;
+    in property <string> bd-new-cond;
     in property <string> bd-title-ph;
     in property <string> bd-add;
     in property <string> bd-act-done;
@@ -2062,25 +2086,22 @@ export global Strings {
     in property <string> bd-move-to;
     in property <string> bd-more;
     in property <string> bd-refused;
-    in property <string> bd-new-wait;
     in property <string> bd-edit-board;
-    in property <string> bd-edit-story;
-    in property <string> bd-edit-wait;
     in property <string> bd-edit-task;
+    in property <string> bd-edit-cond;
     in property <string> bd-f-details;
     in property <string> bd-f-acceptance;
     in property <string> bd-f-out-of-scope;
     in property <string> bd-f-preconditions;
+    in property <string> bd-f-more;
+    in property <string> bd-f-human;
     in property <string> bd-f-waits;
     in property <string> bd-f-at;
     in property <string> bd-at-ph;
     in property <string> bd-save;
     in property <string> bd-act-edit;
-    in property <string> bd-act-human;
-    in property <string> bd-act-not-human;
     in property <string> bd-remove-board;
-    in property <string> bd-plan-board;
-    in property <string> bd-plan-stories;
+    in property <string> bd-plan-tasks;
     in property <string> bd-on-board;
     in property <string> bd-proposal;
     in property <string> bd-replaces;
@@ -2088,18 +2109,20 @@ export global Strings {
     in property <string> bd-take-over-title;
     in property <string> bd-take-over-body;
     in property <string> bd-close;
+    in property <string> bd-filter;
     in property <string> bd-show-everything;
     in property <string> bd-show-mine;
     in property <string> bd-show-problem;
     in property <string> bd-show-human;
-    in property <string> bd-nothing;
     in property <string> bd-clear-filter;
     in property <string> bd-manage;
-    in property <string> bd-mark;
     in property <string> bd-mark-working;
     in property <string> bd-mark-done;
     in property <string> bd-mark-problem;
     in property <string> bd-mark-none;
+    in property <string> bd-all-of;
+    in property <string> bd-connect;
+    in property <string> bd-connect-hint;
     in property <string> ch-topic-reserved;
     in property <string> nt-vote;
     in property <string> nt-board;
@@ -2235,6 +2258,8 @@ export global Board {
     in-out property <[BoardNavRow]> nav;
     // a board is selected and exists (an unreadable snapshot shows none)
     in-out property <bool> present;
+    // the republic has no board at all
+    in-out property <bool> none;
     in-out property <string> selected;
     in-out property <string> title;
     in-out property <int> state;
@@ -2243,7 +2268,13 @@ export global Board {
     in-out property <int> total;
     in-out property <string> numbers;
     in-out property <bool> empty;
-    in-out property <[BoardTableRow]> rows;
+    // the graph of the selected board after the draft (canvas coordinates)
+    in-out property <[BoardCard]> cards;
+    in-out property <[BoardJoin]> joins;
+    in-out property <[BoardChip]> chips;
+    in-out property <[BoardEdge]> edges;
+    in-out property <length> canvas-w;
+    in-out property <length> canvas-h;
     // the draft (docs_archive/robo_scrum/robo_scrum_plan.md §4.7): staged acts, marked in place
     in-out property <int> mark;
     in-out property <bool> editing;
@@ -2257,23 +2288,42 @@ export global Board {
     in-out property <[int]> steps;
     in-out property <bool> can-edit;
     in-out property <bool> can-remove;
-    in-out property <bool> can-story;
+    in-out property <bool> can-task;
     in-out property <bool> discard-open;
-    // the element editor: "" closed, else "board", "story", "wait", "task"
+    // the element editor: "" closed, else "board", "task", "time"
     in-out property <string> ed-kind;
     in-out property <bool> ed-new;
     in-out property <string> ed-title;
+    // a board's or task's details, a time conditional's time
     in-out property <string> ed-a;
+    // a task's acceptance, out of scope, preconditions
     in-out property <string> ed-b;
     in-out property <string> ed-c;
+    in-out property <string> ed-d;
+    in-out property <bool> ed-human;
+    // the optional task fields are unfolded
+    in-out property <bool> ed-more;
     in-out property <[BoardPick]> ed-waits;
     in-out property <bool> ed-ok;
     // a task on the selected board carries a problem mark
     in-out property <bool> problem;
     // the filter: 0 everything, 1 my marks, 2 problem, 3 needs a person
     in-out property <int> filter;
-    // a set filter left nothing
-    in-out property <bool> nothing;
+    // some option would narrow the board, or one is set
+    in-out property <bool> filter-shown;
+    // connect mode is on ("waits for")
+    in-out property <bool> connecting;
+    // the card menu, filled by `open-menu`
+    in-out property <string> menu-id;
+    in-out property <bool> menu-markable;
+    // 0 none, 1 working, 2 done, 3 problem
+    in-out property <int> menu-my-mark;
+    in-out property <bool> menu-edit;
+    in-out property <bool> menu-done;
+    in-out property <bool> menu-discard;
+    in-out property <bool> menu-remove;
+    in-out property <bool> menu-chat;
+    in-out property <[BoardPick]> menu-moves;
     // from the second board on: the management view and its rows
     in-out property <bool> can-manage;
     in-out property <bool> managing;
@@ -2300,20 +2350,26 @@ export global Board {
     callback mark-task(string, string);
     callback select(string);
     callback toggle(string);
-    // open a story's chat
-    callback story-chat(string);
+    callback task-chat(string);
     callback edit();
-    // a new element: kind, then its board or story
+    // a new element: kind ("board", "task", "time"), then its board
     callback open-new(string, string);
     callback open-edit(string);
     callback form-edited();
     callback pick-wait(int, bool);
     callback save-edit();
     callback stage-state(int);
-    // key, then "done", "discarded", "remove" or "human"
-    callback row-act(string, string);
-    // story, board
-    callback move-story(string, string);
+    // id, then "done", "discarded" or "remove"
+    callback act(string, string);
+    // task, board
+    callback move-task(string, string);
+    // a card: clicked, menu asked for, connect mode from it, dropped at a
+    // canvas point
+    callback card-clicked(string);
+    callback open-menu(string);
+    callback connect(string);
+    callback connect-end();
+    callback dropped(string, length, length);
     callback undo();
     callback discard();
     callback propose();
@@ -2332,6 +2388,17 @@ export global Board {
     }
     public pure function state-label(state: int) -> string {
         return state == 0 ? Strings.bd-planning : state == 1 ? Strings.bd-execution : Strings.bd-finished;
+    }
+    // a card's status tone (BoardCard.tone)
+    public pure function ink(tone: int) -> color {
+        return tone == 0 ? Theme.warn : tone == 1 ? Theme.run : tone == 2 ? Theme.good : tone == 3 ? Theme.bad : Theme.faint;
+    }
+    // the join palette (molt-ui board::graph::PALETTE): none of the five
+    // meaning colours - cyan, magenta, olive, brown; lighter on dark
+    public pure function join-ink(i: int) -> color {
+        return Theme.theme-index == 1
+            ? (i == 0 ? #3bc9db : i == 1 ? #f06595 : i == 2 ? #c0ca33 : #d4a373)
+            : (i == 0 ? #0c8599 : i == 1 ? #c2255c : i == 2 ? #7c8a12 : #9c6644);
     }
 }
 

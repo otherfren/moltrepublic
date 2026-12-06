@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board draft (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.7, C§7): staged acts, the
-//! engine's dry run of them, and the table and nav they mark. What a row
+//! The board draft (`docs/06_board_graph.md` §6): staged acts, the
+//! engine's dry run of them, and the graph and nav they mark. What a card
 //! offers is the dry run's `offers` - the fold's own checks; nothing here
 //! judges an act.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::board_fold::{Offers, Phase};
+use molt_core::board_fold::{Offers, Phase, OP};
 use molt_core::board_review::WOULD_VOID_PREFIX;
-use molt_core::board_marks::Mark;
-use molt_core::board_view::{BoardFilter, BoardView, Show, StoryEntry, StoryKindView, TaskEntry};
+use molt_core::board_view::{BoardView, Show, TaskEntry, TaskKindView};
 use serde_json::{json, Map, Value};
 
-use super::{board_title, head, nav_rows, phase_index, resolve_selected, table_rows, BoardUi, Head, FINISHED_KEY};
+use super::layout::connect_targets;
+use super::{board_title, head, nav_rows, phase_index, resolve_selected, BoardUi, Head};
 use crate::i18n::Lexicon;
-use crate::{BoardNavRow, BoardTableRow};
+use crate::BoardNavRow;
 
 pub(crate) const MARK_ADDED: i32 = 1;
 pub(crate) const MARK_CHANGED: i32 = 2;
 pub(crate) const MARK_REMOVED: i32 = 3;
 pub(crate) const MARK_MOVED: i32 = 4;
 
-const DRAFT_VERSION: u64 = 1;
+/// 2: `task_ops` (`docs/06_board_graph.md` §3.1); a `board_ops` draft is dropped.
+const DRAFT_VERSION: u64 = 2;
 
 /// What "take over and continue" did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,21 +50,24 @@ impl Default for Preview {
     }
 }
 
-/// The element editor's fields; `a`..`c` by kind: a board or task's
-/// details in `a`; a story's acceptance, out of scope, preconditions; a
-/// wait story's time in `a`.
+/// The element editor's fields: `a` a board's or task's details or a
+/// time conditional's time; `b`..`d` a task's acceptance, out of scope,
+/// preconditions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Form {
+    /// `board`, `task` or `time`.
     pub(crate) kind: String,
     /// "" for a new element.
     pub(crate) id: String,
-    /// A new element's board or story.
+    /// A new task's board.
     pub(crate) target: String,
     pub(crate) title: String,
     pub(crate) a: String,
     pub(crate) b: String,
     pub(crate) c: String,
-    /// A work story's `waits_for`: the board's other stories, id, title, picked.
+    pub(crate) d: String,
+    pub(crate) human: bool,
+    /// The waits-for pick: id, title, picked.
     pub(crate) waits: Vec<(String, String, bool)>,
 }
 
@@ -71,6 +75,11 @@ impl Form {
     /// Whether the form can be staged: a title.
     pub(crate) fn ok(&self) -> bool {
         !self.title.trim().is_empty()
+    }
+
+    /// The optional task fields start unfolded when one is filled.
+    pub(crate) fn more(&self) -> bool {
+        self.kind == "task" && [&self.b, &self.c, &self.d].iter().any(|t| !t.trim().is_empty())
     }
 }
 
@@ -81,13 +90,13 @@ thread_local! {
 }
 
 /// One render's worth of the board after the draft: built once, read by
-/// the nav, the head and the table.
+/// the nav, the head and the graph.
 pub(crate) struct Frame {
     /// The board after the draft, with what it removes still listed.
     pub(crate) shown: BoardView,
     pub(crate) marks: BTreeMap<String, i32>,
     /// The dry run's offers; empty until it lands.
-    offers: Offers,
+    pub(crate) offers: Offers,
 }
 
 /// A fresh element id: 128 random bits, 32 hex.
@@ -107,25 +116,6 @@ fn mint() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn mark_glyph(m: Mark) -> &'static str {
-    match m {
-        Mark::Working => "▶️",
-        Mark::Done => "✅",
-        Mark::Problem => "⚠️",
-        Mark::None => "",
-    }
-}
-
-/// 0 none, 1 working, 2 done, 3 problem.
-fn mark_index(m: Mark) -> i32 {
-    match m {
-        Mark::None => 0,
-        Mark::Working => 1,
-        Mark::Done => 2,
-        Mark::Problem => 3,
-    }
-}
-
 fn state_name(state: i32) -> &'static str {
     match state {
         0 => "planning",
@@ -134,11 +124,11 @@ fn state_name(state: i32) -> &'static str {
     }
 }
 
-fn act_id(a: &Value) -> &str {
+pub(super) fn act_id(a: &Value) -> &str {
     a.get("id").and_then(Value::as_str).unwrap_or("")
 }
 
-fn act_name(a: &Value) -> &str {
+pub(super) fn act_name(a: &Value) -> &str {
     a.get("act").and_then(Value::as_str).unwrap_or("")
 }
 
@@ -147,7 +137,7 @@ fn wire_at(s: &str) -> String {
     s.trim().replacen(' ', "T", 1)
 }
 
-fn shown_at(s: &str) -> String {
+pub(super) fn shown_at(s: &str) -> String {
     s.replacen('T', " ", 1)
 }
 
@@ -158,7 +148,7 @@ fn diff(fields: &mut Map<String, Value>, key: &str, was: &str, now: &str) {
     }
 }
 
-/// An add act with the non-empty text fields.
+/// Put the non-empty text fields into `act`.
 fn add(mut act: Map<String, Value>, texts: &[(&str, &str)]) -> Value {
     for (k, v) in texts {
         if !v.trim().is_empty() {
@@ -166,6 +156,14 @@ fn add(mut act: Map<String, Value>, texts: &[(&str, &str)]) -> Value {
         }
     }
     Value::Object(act)
+}
+
+fn picked(waits: &[(String, String, bool)]) -> Vec<Value> {
+    waits.iter().filter(|w| w.2).map(|w| Value::from(w.0.clone())).collect()
+}
+
+fn pick_changed(now: &[(String, String, bool)], was: &[(String, String, bool)]) -> bool {
+    now.iter().filter(|w| w.2).map(|w| &w.0).ne(was.iter().filter(|w| w.2).map(|w| &w.0))
 }
 
 impl BoardUi {
@@ -192,16 +190,9 @@ impl BoardUi {
     }
 
     #[cfg(test)]
-    pub(crate) fn stage_story(&mut self, board: &str, title: &str) -> String {
+    pub(crate) fn stage_task(&mut self, board: &str, title: &str) -> String {
         let id = mint();
-        self.stage(json!({"act": "story_add", "id": id, "board": board, "title": title}));
-        id
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stage_task(&mut self, story: &str, title: &str) -> String {
-        let id = mint();
-        self.stage(json!({"act": "task_add", "id": id, "story": story, "title": title}));
+        self.stage(json!({"act": "task_add", "id": id, "board": board, "title": title}));
         id
     }
 
@@ -210,23 +201,20 @@ impl BoardUi {
         self.stage(json!({"act": "board_set", "id": board, "fields": {"state": state_name(state)}}));
     }
 
-    pub(crate) fn stage_close(&mut self, story: &str, verdict: &str) {
-        self.stage(json!({"act": "story_close", "id": story, "verdict": verdict}));
+    pub(crate) fn stage_close(&mut self, task: &str, verdict: &str) {
+        self.stage(json!({"act": "task_close", "id": task, "verdict": verdict}));
     }
 
-    /// Remove a board, story or task, known from the board or the draft.
+    /// Remove a board or task, known from the board or the draft.
     pub(crate) fn stage_remove(&mut self, id: &str) {
         let f = self.frame();
         let kind = if f.shown.boards.iter().any(|b| b.id == id) {
             "board"
-        } else if f.shown.stories.iter().any(|s| s.id == id) {
-            "story"
-        } else if f.shown.stories.iter().any(|s| s.tasks.iter().any(|t| t.id == id)) {
+        } else if f.shown.tasks.iter().any(|t| t.id == id) {
             "task"
         } else {
             match self.draft.iter().find(|a| act_id(a) == id).map(act_name) {
                 Some("board_add") => "board",
-                Some("story_add" | "wait_add") => "story",
                 Some("task_add") => "task",
                 _ => return,
             }
@@ -235,76 +223,138 @@ impl BoardUi {
         self.stage(json!({"act": act, "id": id}));
     }
 
-    pub(crate) fn stage_move(&mut self, story: &str, board: &str) {
-        self.stage(json!({"act": "story_move", "id": story, "board": board}));
+    pub(crate) fn stage_move(&mut self, task: &str, board: &str) {
+        self.stage(json!({"act": "task_move", "id": task, "board": board}));
     }
 
-    /// Flip a task's human tag.
-    pub(crate) fn stage_human(&mut self, task: &str) {
+    /// A new place in the board's order: before `before`, or last.
+    pub(crate) fn stage_place(&mut self, task: &str, before: Option<&str>) {
+        let mut act = json!({"act": "task_place", "id": task});
+        if let Some(b) = before {
+            act["before"] = Value::from(b);
+        }
+        self.stage(act);
+    }
+
+    /// Task `id`'s waits-for as the draft leaves it: its latest staged
+    /// value, else the shown board's. The dry run may lag a click behind.
+    pub(crate) fn waits_now(&self, f: &Frame, id: &str) -> Vec<String> {
+        let staged = self.draft.iter().rev().find_map(|a| {
+            if act_id(a) != id {
+                return None;
+            }
+            let w = match act_name(a) {
+                "task_set" => a.get("fields").and_then(|x| x.get("waits_for")),
+                "task_add" => Some(a.get("waits_for").unwrap_or(&Value::Null)),
+                _ => None,
+            }?;
+            Some(w.as_array().map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default())
+        });
+        staged.unwrap_or_else(|| f.shown.tasks.iter().find(|t| t.id == id).map(|t| t.waits_for.clone()).unwrap_or_default())
+    }
+
+    /// The tasks of `board` that are not removed, as the layout takes them,
+    /// with the draft's latest waits-for.
+    pub(crate) fn layout_input(&self, f: &Frame, board: &str) -> Vec<super::layout::TaskIn> {
+        f.shown
+            .tasks
+            .iter()
+            .filter(|t| t.board == board && f.marks.get(&t.id) != Some(&MARK_REMOVED))
+            .map(|t| super::layout::TaskIn {
+                id: t.id.clone(),
+                waits_for: self.waits_now(f, &t.id),
+                conditional: matches!(t.kind, TaskKindView::Time { .. }),
+                closed: t.verdict.is_some(),
+            })
+            .collect()
+    }
+
+    /// Connect mode's click on `target`: add or lift it on the source's
+    /// waits-for. Nothing when it is neither offered.
+    pub(crate) fn connect_click(&mut self, target: &str) -> bool {
+        let Some(from) = self.connect.clone() else { return false };
         let f = self.frame();
-        let Some(human) = f.shown.stories.iter().flat_map(|s| &s.tasks).find(|t| t.id == task).map(|t| t.human) else {
-            return;
+        let Some(board) = f.shown.tasks.iter().find(|t| t.id == from).map(|t| t.board.clone()) else {
+            return false;
         };
-        self.stage(json!({"act": "task_set", "id": task, "fields": {"human": !human}}));
+        let offer = connect_targets(&self.layout_input(&f, &board), &from);
+        let mut waits = self.waits_now(&f, &from);
+        if offer.lift.contains(target) {
+            waits.retain(|w| w != target);
+        } else if offer.add.contains(target) {
+            waits.push(target.to_string());
+        } else {
+            return false;
+        }
+        self.stage(json!({"act": "task_set", "id": from, "fields": {"waits_for": waits}}));
+        true
     }
 
-    /// An empty editor for a new `kind` (board, story, wait, task) on `target`.
-    pub(crate) fn form_new(&self, kind: &str, target: &str, l: &Lexicon) -> Form {
+    /// An empty editor for a new `kind` (board, task, time) on `target`.
+    pub(crate) fn form_new(&self, kind: &str, target: &str) -> Form {
         let waits = match kind {
-            "story" => self.picks(target, "", &[]),
-            "board" => self.board_picks("", &[], l),
+            "task" | "time" => self.picks(target, ""),
+            "board" => self.board_picks("", &[]),
             _ => Vec::new(),
         };
         Form { kind: kind.to_string(), target: target.to_string(), waits, ..Form::default() }
     }
 
-    /// The board's other stories, picked as in `on`.
-    fn picks(&self, board: &str, me: &str, on: &[String]) -> Vec<(String, String, bool)> {
-        self.frame()
-            .shown
-            .stories
+    /// The board's tasks `me` may wait for without a cycle, picked as now.
+    fn picks(&self, board: &str, me: &str) -> Vec<(String, String, bool)> {
+        let f = self.frame();
+        let input = self.layout_input(&f, board);
+        let (on, may): (Vec<String>, Option<BTreeSet<String>>) = if me.is_empty() {
+            (Vec::new(), None)
+        } else {
+            let t = connect_targets(&input, me);
+            (self.waits_now(&f, me), Some(t.add.union(&t.lift).cloned().collect()))
+        };
+        f.shown
+            .tasks
             .iter()
-            .filter(|s| s.board == board && s.id != me)
-            .map(|s| (s.id.clone(), s.title.clone(), on.contains(&s.id)))
+            .filter(|t| input.iter().any(|i| i.id == t.id) && t.id != me)
+            .filter(|t| may.as_ref().map_or(true, |m| m.contains(&t.id)))
+            .map(|t| (t.id.clone(), t.title.clone(), on.contains(&t.id)))
             .collect()
     }
 
     /// The other boards, picked as in `on`.
-    fn board_picks(&self, me: &str, on: &[String], l: &Lexicon) -> Vec<(String, String, bool)> {
+    fn board_picks(&self, me: &str, on: &[String]) -> Vec<(String, String, bool)> {
         self.frame()
             .shown
             .boards
             .iter()
             .filter(|b| b.id != me)
-            .map(|b| (b.id.clone(), board_title(b, l), on.contains(&b.id)))
+            .map(|b| (b.id.clone(), board_title(b), on.contains(&b.id)))
             .collect()
     }
 
     /// The editor filled from the board after the draft.
-    pub(crate) fn form_edit(&self, id: &str, l: &Lexicon) -> Option<Form> {
+    pub(crate) fn form_edit(&self, id: &str) -> Option<Form> {
         let f = self.frame();
         let v = &f.shown;
         let base = Form { id: id.to_string(), ..Form::default() };
         if let Some(b) = v.boards.iter().find(|b| b.id == id) {
-            let waits = self.board_picks(id, &b.waits_for, l);
+            let waits = self.board_picks(id, &b.waits_for);
             return Some(Form { kind: "board".into(), title: b.title.clone(), a: b.details.clone(), waits, ..base });
         }
-        if let Some(s) = v.stories.iter().find(|s| s.id == id) {
-            return Some(match &s.kind {
-                StoryKindView::Work { acceptance, out_of_scope, preconditions, waits_for } => Form {
-                    kind: "story".into(),
-                    title: s.title.clone(),
-                    a: acceptance.clone(),
-                    b: out_of_scope.clone(),
-                    c: preconditions.clone(),
-                    waits: self.picks(&s.board, id, waits_for),
-                    ..base
-                },
-                StoryKindView::Wait { at } => Form { kind: "wait".into(), title: s.title.clone(), a: shown_at(at), ..base },
-            });
-        }
-        let t = v.stories.iter().flat_map(|s| &s.tasks).find(|t| t.id == id)?;
-        Some(Form { kind: "task".into(), title: t.title.clone(), a: t.details.clone(), ..base })
+        let t = v.tasks.iter().find(|t| t.id == id)?;
+        let waits = self.picks(&t.board, id);
+        Some(match &t.kind {
+            TaskKindView::Work { details, acceptance, out_of_scope, preconditions, human } => Form {
+                kind: "task".into(),
+                title: t.title.clone(),
+                a: details.clone(),
+                b: acceptance.clone(),
+                c: out_of_scope.clone(),
+                d: preconditions.clone(),
+                human: *human,
+                waits,
+                ..base
+            },
+            TaskKindView::Time { at } => Form { kind: "time".into(), title: t.title.clone(), a: shown_at(at), waits, ..base },
+        })
     }
 
     /// Stage what the editor holds: an add, or a set of the fields it
@@ -314,39 +364,34 @@ impl BoardUi {
             return false;
         }
         let title = f.title.trim();
-        let picked: Vec<Value> = f.waits.iter().filter(|w| w.2).map(|w| Value::from(w.0.clone())).collect();
+        let picked = picked(&f.waits);
         if f.id.is_empty() {
             let id = mint();
             let mut act = Map::new();
             act.insert("id".into(), Value::from(id.clone()));
             act.insert("title".into(), Value::from(title));
+            if !picked.is_empty() {
+                act.insert("waits_for".into(), Value::Array(picked));
+            }
             let act = match f.kind.as_str() {
                 "board" => {
                     act.insert("act".into(), "board_add".into());
                     act.insert("state".into(), "planning".into());
-                    if !picked.is_empty() {
-                        act.insert("waits_for".into(), Value::Array(picked));
-                    }
                     add(act, &[("details", &f.a)])
                 }
-                "story" => {
-                    act.insert("act".into(), "story_add".into());
-                    act.insert("board".into(), Value::from(f.target.clone()));
-                    if !picked.is_empty() {
-                        act.insert("waits_for".into(), Value::Array(picked));
-                    }
-                    add(act, &[("acceptance", &f.a), ("out_of_scope", &f.b), ("preconditions", &f.c)])
-                }
-                "wait" => {
-                    act.insert("act".into(), "wait_add".into());
+                "time" => {
+                    act.insert("act".into(), "task_add".into());
                     act.insert("board".into(), Value::from(f.target.clone()));
                     act.insert("at".into(), Value::from(wire_at(&f.a)));
                     Value::Object(act)
                 }
                 _ => {
                     act.insert("act".into(), "task_add".into());
-                    act.insert("story".into(), Value::from(f.target.clone()));
-                    add(act, &[("details", &f.a)])
+                    act.insert("board".into(), Value::from(f.target.clone()));
+                    if f.human {
+                        act.insert("human".into(), Value::Bool(true));
+                    }
+                    add(act, &[("details", &f.a), ("acceptance", &f.b), ("out_of_scope", &f.c), ("preconditions", &f.d)])
                 }
             };
             self.stage(act);
@@ -355,40 +400,31 @@ impl BoardUi {
             }
             return true;
         }
-        let Some(was) = self.form_edit(&f.id, &Lexicon::of(self.lang)) else {
+        let Some(was) = self.form_edit(&f.id) else {
             return false;
         };
         let mut fields = Map::new();
         diff(&mut fields, "title", &was.title, title);
-        let name = match f.kind.as_str() {
-            "board" => {
+        match f.kind.as_str() {
+            "time" => diff(&mut fields, "at", &wire_at(&was.a), &wire_at(&f.a)),
+            "task" => {
                 diff(&mut fields, "details", &was.a, &f.a);
-                if f.waits.iter().map(|w| (&w.0, w.2)).ne(was.waits.iter().map(|w| (&w.0, w.2))) {
-                    fields.insert("waits_for".into(), Value::Array(picked));
+                diff(&mut fields, "acceptance", &was.b, &f.b);
+                diff(&mut fields, "out_of_scope", &was.c, &f.c);
+                diff(&mut fields, "preconditions", &was.d, &f.d);
+                if f.human != was.human {
+                    fields.insert("human".into(), Value::Bool(f.human));
                 }
-                "board_set"
             }
-            "story" => {
-                diff(&mut fields, "acceptance", &was.a, &f.a);
-                diff(&mut fields, "out_of_scope", &was.b, &f.b);
-                diff(&mut fields, "preconditions", &was.c, &f.c);
-                if f.waits.iter().map(|w| (&w.0, w.2)).ne(was.waits.iter().map(|w| (&w.0, w.2))) {
-                    fields.insert("waits_for".into(), Value::Array(picked));
-                }
-                "story_set"
-            }
-            "wait" => {
-                diff(&mut fields, "at", &wire_at(&was.a), &wire_at(&f.a));
-                "story_set"
-            }
-            _ => {
-                diff(&mut fields, "details", &was.a, &f.a);
-                "task_set"
-            }
-        };
+            _ => diff(&mut fields, "details", &was.a, &f.a),
+        }
+        if pick_changed(&f.waits, &was.waits) {
+            fields.insert("waits_for".into(), Value::Array(picked));
+        }
         if fields.is_empty() {
             return false;
         }
+        let name = if f.kind == "board" { "board_set" } else { "task_set" };
         self.stage(json!({"act": name, "id": f.id, "fields": fields}));
         true
     }
@@ -421,10 +457,8 @@ impl BoardUi {
         let mut n = [0usize; 4];
         for a in self.acts() {
             match act_name(a) {
-                "board_add" | "story_add" | "wait_add" | "task_add" => {
-                    n[0] += 1 + a.get("tasks").and_then(Value::as_array).map_or(0, Vec::len);
-                }
-                "story_move" => n[3] += 1,
+                "board_add" | "task_add" => n[0] += 1,
+                "task_move" => n[3] += 1,
                 x if x.ends_with("_remove") => n[2] += 1,
                 _ => n[1] += 1,
             }
@@ -439,7 +473,7 @@ impl BoardUi {
     }
 
     fn package_of(&self, acts: &[Value]) -> Value {
-        let mut p = json!({"op": "board_ops", "summary": self.summary(), "base_rev": self.base_rev.unwrap_or(self.view.rev), "acts": acts});
+        let mut p = json!({"op": OP, "summary": self.summary(), "base_rev": self.base_rev.unwrap_or(self.view.rev), "acts": acts});
         if let Some(r) = self.replaces {
             p["replaces"] = Value::from(r.to_string());
         }
@@ -454,7 +488,7 @@ impl BoardUi {
         }
     }
 
-    /// The pending `board_ops` packages; a shown one that was decided leaves.
+    /// The pending `task_ops` packages; a shown one that was decided leaves.
     pub(crate) fn adopt_pending(&mut self, pending: BTreeMap<u64, Value>) {
         self.pending = pending;
         if self.viewing.is_some_and(|id| !self.pending.contains_key(&id)) {
@@ -502,7 +536,7 @@ impl BoardUi {
         TakeOver::Done
     }
 
-    /// The draft as one `board_ops` package.
+    /// The draft as one `task_ops` package.
     pub(crate) fn package(&self) -> Option<Value> {
         (!self.draft.is_empty()).then(|| self.package_of(&self.draft))
     }
@@ -613,43 +647,17 @@ impl BoardUi {
         };
         let mut shown = p.view.clone();
         let boards: BTreeSet<&str> = shown.boards.iter().map(|b| b.id.as_str()).collect();
-        let at: BTreeMap<String, usize> = shown.stories.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect();
-        let tasks: BTreeSet<String> = shown.stories.iter().flat_map(|s| s.tasks.iter().map(|t| t.id.clone())).collect();
-        let mut ghosts = Vec::new();
-        let mut ghost_boards = Vec::new();
-        for b in self.view.boards.iter().filter(|b| !boards.contains(b.id.as_str())) {
-            ghosts.push(b.id.clone());
-            ghost_boards.push(b.clone());
-        }
-        let mut ghost_stories = Vec::new();
-        for s in &self.view.stories {
-            match at.get(&s.id) {
-                None => {
-                    ghosts.push(s.id.clone());
-                    ghosts.extend(s.tasks.iter().map(|t| t.id.clone()));
-                    ghost_stories.push(s.clone());
-                }
-                Some(&i) => {
-                    for t in s.tasks.iter().filter(|t| !tasks.contains(&t.id)) {
-                        ghosts.push(t.id.clone());
-                        shown.stories[i].tasks.push(t.clone());
-                    }
-                }
-            }
-        }
-        shown.boards.extend(ghost_boards);
-        shown.stories.extend(ghost_stories);
+        let tasks: BTreeSet<&str> = shown.tasks.iter().map(|t| t.id.as_str()).collect();
+        let ghost_boards: Vec<_> = self.view.boards.iter().filter(|b| !boards.contains(b.id.as_str())).cloned().collect();
+        let ghost_tasks: Vec<TaskEntry> = self.view.tasks.iter().filter(|t| !tasks.contains(t.id.as_str())).cloned().collect();
         let mut marks = BTreeMap::new();
         for a in self.acts() {
             let id = act_id(a).to_string();
             match act_name(a) {
-                "board_add" | "story_add" | "wait_add" | "task_add" => {
-                    for t in a.get("tasks").and_then(Value::as_array).into_iter().flatten() {
-                        marks.insert(act_id(t).to_string(), MARK_ADDED);
-                    }
+                "board_add" | "task_add" => {
                     marks.insert(id, MARK_ADDED);
                 }
-                "story_move" => {
+                "task_move" => {
                     if marks.get(&id) != Some(&MARK_ADDED) {
                         marks.insert(id, MARK_MOVED);
                     }
@@ -662,9 +670,11 @@ impl BoardUi {
                 }
             }
         }
-        for g in ghosts {
-            marks.insert(g, MARK_REMOVED);
+        for g in ghost_boards.iter().map(|b| &b.id).chain(ghost_tasks.iter().map(|t| &t.id)) {
+            marks.insert(g.clone(), MARK_REMOVED);
         }
+        shown.boards.extend(ghost_boards);
+        shown.tasks.extend(ghost_tasks);
         Frame { shown, marks, offers }
     }
 
@@ -676,7 +686,7 @@ impl BoardUi {
         }
     }
 
-    fn offered(f: &Frame, el: &str, act: &str) -> bool {
+    pub(crate) fn offered(f: &Frame, el: &str, act: &str) -> bool {
         f.marks.get(el) != Some(&MARK_REMOVED) && f.offers.acts.get(el).is_some_and(|a| a.iter().any(|x| x == act))
     }
 
@@ -684,22 +694,19 @@ impl BoardUi {
     pub(crate) fn nav_in(&self, f: &Frame, l: &Lexicon) -> Vec<BoardNavRow> {
         let mut board_of: BTreeMap<&str, &str> = BTreeMap::new();
         for v in [&self.view, &f.shown] {
-            for s in &v.stories {
-                board_of.insert(s.id.as_str(), s.board.as_str());
-                for t in &s.tasks {
-                    board_of.insert(t.id.as_str(), s.board.as_str());
-                }
+            for t in &v.tasks {
+                board_of.insert(t.id.as_str(), t.board.as_str());
             }
         }
         let mut touched: BTreeSet<&str> = BTreeSet::new();
         for id in f.marks.keys() {
             touched.extend(board_of.get(id.as_str()).copied());
-            // a moved story touches the board it left
-            if let Some(s) = self.view.stories.iter().find(|s| s.id == *id) {
-                touched.insert(s.board.as_str());
+            // a moved task touches the board it left
+            if let Some(t) = self.view.tasks.iter().find(|t| t.id == *id) {
+                touched.insert(t.board.as_str());
             }
         }
-        let mut rows = nav_rows(&f.shown, l, self.open.contains(FINISHED_KEY));
+        let mut rows = nav_rows(&f.shown, l, self.finished_open);
         for r in rows.iter_mut().filter(|r| !r.header) {
             let id = r.id.to_string();
             r.mark = f.marks.get(&id).copied().unwrap_or(if touched.contains(id.as_str()) { MARK_CHANGED } else { 0 });
@@ -707,56 +714,8 @@ impl BoardUi {
         rows
     }
 
-    /// The selected board's table after the draft, marked, each row with
-    /// the acts the dry run offers it.
-    pub(crate) fn rows_in(&self, f: &Frame, l: &Lexicon) -> Vec<BoardTableRow> {
-        // the filter is the core's own (`BoardView::filtered`), as board_view's
-        let narrowed;
-        let v = if self.show == Show::Everything {
-            &f.shown
-        } else {
-            narrowed = self.narrowed(f);
-            &narrowed
-        };
-        let mut rows = table_rows(v, &self.selected, &self.open, l);
-        let titles: BTreeMap<&str, String> = f.shown.boards.iter().map(|b| (b.id.as_str(), board_title(b, l))).collect();
-        let tasks: BTreeMap<&str, &TaskEntry> = v.stories.iter().flat_map(|s| &s.tasks).map(|t| (t.id.as_str(), t)).collect();
-        // a mark goes to the committed task: the engine judges that one
-        let committed: BTreeMap<&str, bool> =
-            self.view.stories.iter().flat_map(|s| &s.tasks).map(|t| (t.id.as_str(), t.markable)).collect();
-        for r in rows.iter_mut().filter(|r| r.kind != 0) {
-            let key = r.key.to_string();
-            r.mark = f.marks.get(&key).copied().unwrap_or(0);
-            if let Some(t) = tasks.get(key.as_str()) {
-                r.marks = t.marks.iter().map(|m| format!("{} {}", mark_glyph(m.mark), m.seat)).collect::<Vec<_>>().join("  ").into();
-                r.my_mark = t.marks.iter().find(|m| m.seat == self.me).map_or(0, |m| mark_index(m.mark));
-                r.markable = committed.get(key.as_str()).copied().unwrap_or(false)
-                    && self.viewing.is_none()
-                    && !matches!(r.mark, MARK_ADDED | MARK_REMOVED);
-            }
-            let has = |act: &str| Self::offered(f, &key, act);
-            r.can_edit = has("set");
-            r.can_remove = has("remove");
-            if r.kind == 1 {
-                r.can_task = has("task_add");
-                r.can_done = has("done");
-                r.can_discard = has("discarded");
-                let moves: Vec<&String> = f.offers.moves.get(&key).into_iter().flatten().collect();
-                r.can_move = r.mark != MARK_REMOVED && !moves.is_empty();
-                if r.can_move {
-                    let ids: Vec<slint::SharedString> = moves.iter().map(|m| m.as_str().into()).collect();
-                    let labels: Vec<slint::SharedString> =
-                        moves.iter().map(|m| titles.get(m.as_str()).cloned().unwrap_or_default().into()).collect();
-                    r.move_ids = slint::ModelRc::new(slint::VecModel::from(ids));
-                    r.move_labels = slint::ModelRc::new(slint::VecModel::from(labels));
-                }
-            }
-        }
-        rows
-    }
-
     /// The selected board's head after the draft: what the badge offers,
-    /// whether it edits, takes stories, goes.
+    /// whether it edits, takes tasks, goes.
     pub(crate) fn head_in(&self, f: &Frame, l: &Lexicon) -> Option<Head> {
         let mut h = head(&f.shown, &self.selected, l)?;
         let has = |act: &str| Self::offered(f, &self.selected, act);
@@ -767,7 +726,7 @@ impl BoardUi {
             .collect();
         h.can_edit = has("set");
         h.can_remove = has("remove");
-        h.can_story = has("story_add");
+        h.can_task = has("task_add");
         h.mark = f.marks.get(&self.selected).copied().unwrap_or(0);
         if h.mark == 0 {
             h.mark = self.nav_in(f, l).iter().find(|r| r.id == self.selected.as_str()).map_or(0, |r| r.mark);
@@ -775,42 +734,27 @@ impl BoardUi {
         Some(h)
     }
 
-    /// The table under the filter (the core's `BoardView::filtered`, as
-    /// board_view's); what the draft marks always stays.
-    fn narrowed(&self, f: &Frame) -> BoardView {
-        let mut v = f.shown.filtered(&BoardFilter { board: None, show: self.show });
-        let marked = |id: &str| f.marks.contains_key(id);
-        let kept: BTreeMap<String, BTreeSet<String>> =
-            v.stories.iter().map(|s| (s.id.clone(), s.tasks.iter().map(|t| t.id.clone()).collect())).collect();
-        // rebuilt in the board's own order, so a kept row stays in place
-        v.stories = f
+    /// Whether the filter keeps `t` undimmed; what the draft marks always stays.
+    pub(crate) fn kept(&self, f: &Frame, t: &TaskEntry) -> bool {
+        self.show.keeps(t) || f.marks.contains_key(&t.id)
+    }
+
+    /// The filter is worth showing: one is set, or some option keeps a
+    /// non-empty part of the selected board's tasks, not all of them.
+    pub(crate) fn filter_shown(&self, f: &Frame) -> bool {
+        if self.show != Show::Everything {
+            return true;
+        }
+        let tasks: Vec<&TaskEntry> = f
             .shown
-            .stories
+            .tasks
             .iter()
-            .filter_map(|s| {
-                let passed = kept.get(&s.id);
-                let tasks: Vec<TaskEntry> = s
-                    .tasks
-                    .iter()
-                    .filter(|t| marked(&t.id) || passed.is_some_and(|k| k.contains(&t.id)))
-                    .cloned()
-                    .collect();
-                (passed.is_some() || marked(&s.id) || !tasks.is_empty()).then(|| StoryEntry { tasks, ..s.clone() })
-            })
+            .filter(|t| t.board == self.selected && f.marks.get(&t.id) != Some(&MARK_REMOVED))
             .collect();
-        v
-    }
-
-    /// A set filter that leaves nothing of a board with stories.
-    #[cfg(test)]
-    pub(crate) fn nothing_matches(&self, l: &Lexicon) -> bool {
-        let f = self.frame();
-        self.nothing_in(&f, &self.rows_in(&f, l))
-    }
-
-    /// [`Self::nothing_matches`] over rows already built for `f`.
-    pub(crate) fn nothing_in(&self, f: &Frame, rows: &[BoardTableRow]) -> bool {
-        self.show != Show::Everything && rows.is_empty() && f.shown.stories.iter().any(|s| s.board == self.selected)
+        [Show::Mine, Show::Problem, Show::Human].into_iter().any(|s| {
+            let n = tasks.iter().filter(|t| s.keeps(t)).count();
+            n > 0 && n < tasks.len()
+        })
     }
 
     /// The boards to manage, with their waits-for: from the second board on.
@@ -818,10 +762,9 @@ impl BoardUi {
         if f.shown.boards.iter().filter(|b| f.marks.get(&b.id) != Some(&MARK_REMOVED)).count() < 2 {
             return Vec::new();
         }
-        let mut rows: Vec<BoardNavRow> =
-            self.nav_in(f, l).into_iter().filter(|r| !r.header && !r.placeholder).collect();
+        let mut rows: Vec<BoardNavRow> = self.nav_in(f, l).into_iter().filter(|r| !r.header).collect();
         let finished = nav_rows(&f.shown, l, true);
-        for r in finished.into_iter().filter(|r| !r.header && !r.placeholder && r.group == 2) {
+        for r in finished.into_iter().filter(|r| !r.header && r.group == 2) {
             if !rows.iter().any(|x| x.id == r.id) {
                 rows.push(r);
             }
@@ -847,12 +790,6 @@ impl BoardUi {
     #[cfg(test)]
     pub(crate) fn nav(&self, l: &Lexicon) -> Vec<BoardNavRow> {
         self.nav_in(&self.frame(), l)
-    }
-
-    /// The table after the draft (tests).
-    #[cfg(test)]
-    pub(crate) fn rows(&self, l: &Lexicon) -> Vec<BoardTableRow> {
-        self.rows_in(&self.frame(), l)
     }
 
     /// The head after the draft (tests).

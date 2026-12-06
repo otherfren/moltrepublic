@@ -145,13 +145,13 @@ fn board_notes_flag_a_would_be_void_package_and_a_void_one() {
     let mut card = super::channels::view_of(1, "", ProposalState::Proposed);
     card.surface = Surface::Quests;
     card.rendered = vec!["add board 1a2b c".to_string()];
-    card.advisories = vec![format!("{}story gone", molt_core::board_review::WOULD_VOID_PREFIX)];
+    card.advisories = vec![format!("{}task gone", molt_core::board_review::WOULD_VOID_PREFIX)];
     let row = proposal_row(0, &card);
-    assert_eq!(row.notes, "add board 1a2b c\nwould be void: story gone");
+    assert_eq!(row.notes, "add board 1a2b c\nwould be void: task gone");
     assert!(row.notes_bad);
-    card.void = Some("story gone".to_string());
+    card.void = Some("task gone".to_string());
     let row = proposal_row(1, &card);
-    assert_eq!((row.notes.as_str(), row.notes_bad), ("nichtig: story gone", true));
+    assert_eq!((row.notes.as_str(), row.notes_bad), ("nichtig: task gone", true));
 }
 
 /// The set_relays vote card shows the CHANGES: every pool member of the

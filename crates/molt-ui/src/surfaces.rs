@@ -206,7 +206,7 @@ pub(crate) struct SurfacesBundle {
     pub(crate) workspace: String,
     /// The Robo-Scrum boards (`None` = no such surface in this charter).
     pub(crate) board: Option<molt_core::board_view::BoardView>,
-    /// The pending `board_ops` packages, by proposal.
+    /// The pending `task_ops` packages, by proposal.
     pub(crate) board_pending: std::collections::BTreeMap<u64, serde_json::Value>,
 }
 
@@ -1216,7 +1216,7 @@ pub(crate) struct ProposalRowData {
     /// wiki_patch: the proposed value IS a raw git patch — monospace,
     /// capped + scrollable.
     pub(crate) patch_op: bool,
-    /// A pending `board_ops` package: the card opens it on the board.
+    /// A pending `task_ops` package: the card opens it on the board.
     pub(crate) board_op: bool,
     /// set_relays: the vote card renders the pool DIFF instead of the
     /// generic Ist/Soll pair — one row per union member, marked
@@ -1707,7 +1707,7 @@ pub(crate) async fn gather_surfaces(
         i32::try_from(unread.get("group").copied().unwrap_or(0)).unwrap_or(i32::MAX);
     let selected_label = infos
         .iter()
-        .find(|i| i.channel == selected && i.story.is_some() && !i.title.is_empty())
+        .find(|i| i.channel == selected && i.task.is_some() && !i.title.is_empty())
         .map_or_else(|| channel_display_label(&selected, &titles), |i| i.title.clone());
     let selected_closed = selected_channel_closed(&selected, &infos, &known);
     let selected_org = selected_channel_org(&selected, &known);
@@ -1771,7 +1771,7 @@ pub(crate) async fn gather_surfaces(
         .iter()
         .filter(|(sf, _)| *sf == Surface::Quests)
         .flat_map(|(_, snap)| &snap.pending)
-        .filter(|p| p.payload.get("op").and_then(serde_json::Value::as_str) == Some("board_ops"))
+        .filter(|p| p.payload.get("op").and_then(serde_json::Value::as_str) == Some(molt_core::board_fold::OP))
         .map(|p| (p.id.0, p.payload.clone()))
         .collect();
     let surfaces: Vec<SurfaceData> = snaps
@@ -2290,7 +2290,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
             .to_string(),
         charter_op: op == "set_charter",
         patch_op: op == "wiki_patch",
-        board_op: op == "board_ops",
+        board_op: op == molt_core::board_fold::OP,
         relay_changes: match op {
             "set_relays" => relay_pool_diff(&p.current, &p.proposed),
             // the feature vote reuses the set-diff rows; keys render as
