@@ -132,9 +132,8 @@ cards with row and column, joins, and edges out.
 Rule 4 can make edges cross; the priority order wins.
 
 Arrows are drawn as orthogonal segments (down, across, down) built from
-rectangles plus a head glyph, because `Path` is not drawn by Slint's
-software renderer, which `[ui] renderer` can select. S0 confirms this
-before anything builds on it.
+rectangles plus a `Path` head; see the S0 outcome for why `Path` is
+safe in both renderers.
 
 ## 6. Interaction
 
@@ -207,3 +206,35 @@ draft's staging, storage and take-over (`draft.rs:171-600`) stay.
    never in use.
 7. A task waiting for a task and a time conditional gets a join below
    both.
+
+## S0 outcome (2026-12-06)
+
+- **`Path` is drawn by the software renderer.** The plan's assumption
+  was wrong: `i-slint-renderer-software` 1.17 draws `Path` behind its
+  `path` feature (`lib.rs:2993-3015`, `path.rs`, zeno), and its `std`
+  feature, which our graph enables, turns `path` on (its `Cargo.toml`
+  `[features]`). Pinned by a software-renderer snapshot
+  (`tests/gui/graph.rs`). Edges stay rectangles (crisp, cheap); only
+  the head is a `Path`.
+- **Components** (`crates/molt-ui-window/ui/graph.slint`, no board
+  semantics): `EdgeSegment`, `ArrowHead`, `GraphEdge` (down, across,
+  down, head at `(x1, y1)`), `GraphCanvas` (content size from Rust,
+  wheel scrolls, background drag pans, `scroll-to`,
+  `background-clicked`), `DragCard` (`clicked`, `right-pressed`,
+  `drag-moved`, `dropped` with viewport points) and the `GraphDrag`
+  global whose ghost the canvas draws above every card.
+- **The canvas `Flickable` is `interactive: false`.** An interactive
+  one takes any press that moves more than 8 px within 500 ms
+  (`i-slint-core` `items/flickable.rs:366-368,709-716`): a quick card
+  drag scrolled the canvas instead. Pinned by the drag test.
+- `z` must be a literal in 1.17, so a dragged card cannot raise itself;
+  hence the canvas-drawn ghost.
+- The element search of `i-slint-backend-testing` skips clipped
+  elements; tests place what they look up inside the view.
+- S6 pieces built: `AppArea` takes `resizable` (set `base-height`, not
+  `height`; `grip-min`, `grip-max`), and `ConfirmModal` caps its card at
+  the window height less 48 px and scrolls its body. A reference copy
+  of the old dialog pins that a dialog that fits is unchanged.
+- Component tests compile a small `.slint` source over the interpreter
+  (`tests/gui/lab.rs`, live-preview only), so nothing test-only enters
+  the window module.

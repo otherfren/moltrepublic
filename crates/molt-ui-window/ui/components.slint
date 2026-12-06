@@ -832,7 +832,8 @@ export component ConfirmModal inherits Rectangle {
         // never narrower than the content wants: a third button or a larger
         // app font must widen the dialog, not poke out of it
         width: min(max(root.dialog-width, dlg.preferred-width), root.width - 48px);
-        height: dlg.preferred-height;
+        // a taller dialog scrolls its body; title and buttons stay
+        height: min(dlg.preferred-height, root.height - 48px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: Theme.panel;
@@ -843,27 +844,48 @@ export component ConfirmModal inherits Rectangle {
         TouchArea { }
         dlg := VerticalLayout {
             padding: 22px;
-            spacing: 12px;
-            Text {
+            // the gaps of the former single 12px-spaced column: none above
+            // an empty body
+            spacing: 0px;
+            cm-title := Text {
                 text: root.title;
                 color: Theme.text;
                 font-size: Theme.fs-h2;
                 font-weight: 700;
                 wrap: word-wrap;
             }
-            if root.body != "": Text {
-                text: root.body;
-                color: Theme.dim;
-                font-size: Theme.fs-body;
-                wrap: word-wrap;
-                // a wrapping Text reports its UNwrapped line as preferred
-                // width, which would balloon the dialog to the window edge
-                // on a long body - wrap at dialog-width instead of driving it
-                preferred-width: 0;
-            }
-            @children
             Rectangle {
-                height: 4px;
+                height: cm-content.preferred-height > 0 ? 12px : 0px;
+            }
+            // not interactive: a flick would steal a drag inside (a grip, a
+            // text selection); the wheel still scrolls
+            cm-body := Flickable {
+                interactive: false;
+                min-height: min(cm-content.preferred-height, 48px);
+                preferred-height: cm-content.preferred-height;
+                min-width: cm-content.min-width;
+                preferred-width: cm-content.preferred-width;
+                viewport-width: self.width;
+                viewport-height: cm-content.preferred-height;
+                cm-content := VerticalLayout {
+                    width: cm-body.width;
+                    height: self.preferred-height;
+                    spacing: 12px;
+                    if root.body != "": Text {
+                        text: root.body;
+                        color: Theme.dim;
+                        font-size: Theme.fs-body;
+                        wrap: word-wrap;
+                        // a wrapping Text reports its UNwrapped line as preferred
+                        // width, which would balloon the dialog to the window edge
+                        // on a long body - wrap at dialog-width instead of driving it
+                        preferred-width: 0;
+                    }
+                    @children
+                }
+            }
+            Rectangle {
+                height: 28px;
             }
             HorizontalLayout {
                 spacing: 10px;
@@ -892,6 +914,18 @@ export component ConfirmModal inherits Rectangle {
                         root.confirmed();
                     }
                 }
+            }
+        }
+        Rectangle {
+            x: parent.width - 9px;
+            y: cm-body.y;
+            width: 4px;
+            height: cm-body.height;
+            ScrollHint {
+                x: 0px;
+                view-h: cm-body.height;
+                content-h: cm-body.viewport-height;
+                scroll-y: cm-body.viewport-y;
             }
         }
     }
@@ -968,7 +1002,17 @@ export component AppArea inherits Rectangle {
     // belongs to the text, so the combination has to be CAPTURED on the
     // way down - the focused TextInput would consume it first.
     callback ctrl-accepted();
-    height: 240px;
+    // opt-in grip on the lower edge: set `base-height` instead of `height`
+    in property <bool> resizable: false;
+    in property <length> base-height: 240px;
+    in property <length> grip-min: 3 * 1.2 * root.font-size + 16px;
+    // bind it to the window when the area sits in one
+    in property <length> grip-max: 640px;
+    property <length> chosen: -1px;
+    pure function clamp-h(h: length) -> length {
+        return max(root.grip-min, min(root.grip-max, h));
+    }
+    height: root.resizable ? root.clamp-h(root.chosen < 0 ? root.base-height : root.chosen) : root.base-height;
     background: Theme.panel;
     border-radius: Theme.radius;
     border-width: Theme.border-w;
@@ -1047,6 +1091,26 @@ export component AppArea inherits Rectangle {
         view-h: fl.height;
         content-h: fl.viewport-height;
         scroll-y: fl.viewport-y;
+    }
+    if root.resizable: grip := Rectangle {
+        y: parent.height - 8px;
+        height: 8px;
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 3px;
+            border-radius: Theme.win95 ? 0px : 1.5px;
+            background: grip-ta.pressed || grip-ta.has-hover ? Theme.accent : Theme.line;
+        }
+        // current height + pointer drift: the grip moves with the edge, so
+        // the drift settles to zero (the splitter idiom)
+        grip-ta := TouchArea {
+            mouse-cursor: MouseCursor.row-resize;
+            moved => {
+                root.chosen = root.clamp-h(root.height + self.mouse-y - self.pressed-y);
+            }
+        }
     }
 }
 

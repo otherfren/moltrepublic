@@ -41,6 +41,8 @@ mod log_tab;
 mod logo;
 #[cfg(feature = "live-preview")]
 mod majority;
+#[cfg(feature = "live-preview")]
+mod modal_parts;
 mod mirror;
 #[cfg(feature = "live-preview")]
 mod modals;
