@@ -170,12 +170,13 @@ pub(super) fn apply(w: &mut Work, act: Act) -> Result<(), Fault> {
             if w.not_waiting.contains(&id) {
                 return Err(Fault::at(&id, "task not waiting"));
             }
-            if from != board {
-                unlist(w, &id, &from);
-                let end = w.st.boards.get(&board).map_or(0, |b| b.order.len());
-                list(w, &id, &board, end);
-                open_task_mut(w, &id)?.board = board;
+            if from == board {
+                return Err(Fault::at(&id, "task_move: same board"));
             }
+            unlist(w, &id, &from);
+            let end = w.st.boards.get(&board).map_or(0, |b| b.order.len());
+            list(w, &id, &board, end);
+            open_task_mut(w, &id)?.board = board;
         }
         Act::TaskClose { id, verdict } => {
             let t = open_task_mut(w, &id)?;

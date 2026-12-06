@@ -85,7 +85,7 @@ fn step(s: &mut BoardsState, acts: Vec<Value>) -> FoldStep {
 fn applied(s: &mut BoardsState, acts: Vec<Value>) {
     let st = step(s, acts);
     assert_eq!(st, FoldStep::Applied);
-    assert_order_is_the_task_set(s);
+    assert_invariants(s);
 }
 
 fn body(s: &BoardsState) -> String {
@@ -128,6 +128,46 @@ pub(crate) fn assert_order_is_the_task_set(s: &BoardsState) {
     for (tid, t) in &s.tasks {
         assert!(s.boards.contains_key(&t.board), "{} on an unknown board", short_id(tid));
     }
+}
+
+/// The rules every applied state keeps, written apart from `check_after`.
+pub(crate) fn assert_invariants(s: &BoardsState) {
+    assert_order_is_the_task_set(s);
+    for (tid, t) in &s.tasks {
+        for w in &t.waits_for {
+            let x = s.tasks.get(w).unwrap_or_else(|| panic!("{} waits for missing {}", short_id(tid), short_id(w)));
+            assert_eq!(x.board, t.board, "{} waits across boards", short_id(tid));
+            if t.verdict.is_none() {
+                assert_ne!(x.verdict, Some(Verdict::Discarded), "{} open, waits for discarded", short_id(tid));
+            }
+        }
+        if s.boards.get(&t.board).is_some_and(|b| b.state == Phase::Finished) {
+            assert!(t.verdict.is_some(), "{} open on a finished board", short_id(tid));
+        }
+    }
+    for (bid, b) in &s.boards {
+        for w in &b.waits_for {
+            assert!(s.boards.contains_key(w), "{} waits for missing board {}", short_id(bid), short_id(w));
+        }
+    }
+    assert_acyclic(s.tasks.iter().map(|(id, t)| (id, &t.waits_for)).collect(), "tasks");
+    assert_acyclic(s.boards.iter().map(|(id, b)| (id, &b.waits_for)).collect(), "boards");
+}
+
+/// Kahn: peel nodes nothing left waits on; a remainder is a cycle.
+fn assert_acyclic(links: BTreeMap<&Id, &Vec<Id>>, what: &str) {
+    let mut left = links;
+    loop {
+        let blocked: BTreeSet<&Id> = left.values().flat_map(|ws| ws.iter()).collect();
+        let free: Vec<&Id> = left.keys().filter(|k| !blocked.contains(*k)).copied().collect();
+        if free.is_empty() {
+            break;
+        }
+        for k in free {
+            left.remove(k);
+        }
+    }
+    assert!(left.is_empty(), "a cycle among {what}: {:?}", left.keys().map(|k| short_id(k)).collect::<Vec<_>>());
 }
 
 /// Board 1 in execution with task 10, board 2 in planning.
@@ -799,9 +839,8 @@ fn a_move_leaves_the_old_order_and_lands_last_on_the_new_board() {
     applied(&mut s, vec![mv(21, 1)]);
     assert_eq!(order(&s, 2), idv(&[20, 22]));
     assert_eq!(order(&s, 1), idv(&[10, 11, 21]));
-    // a move onto its own board changes nothing
-    applied(&mut s, vec![mv(20, 2)]);
-    assert_eq!(order(&s, 2), idv(&[20, 22]));
+    let r = void(&mut s, vec![mv(20, 2)]);
+    assert_eq!(r, format!("{} task_move: same board", short_id(&id(20))));
     // moved, then placed in the same package
     applied(&mut s, vec![mv(22, 1), place(22, Some(10))]);
     assert_eq!(order(&s, 1), idv(&[22, 10, 11, 21]));
@@ -1166,8 +1205,7 @@ fn assert_offers_cover_the_fold(st: &BoardsState, draft: &[Value]) {
         let a = act["act"].as_str().expect("act");
         let kind = kind_of(&dry.state, &el);
         let own_kind = if a == "task_add" { kind == "board" } else { a.starts_with(kind) };
-        let pointless = (a == "board_set" && dry.state.boards.get(&el).is_some_and(|b| b.state.as_str() == name))
-            || name.strip_prefix("move ").is_some_and(|b| dry.state.tasks.get(&el).is_some_and(|s| s.board == b));
+        let pointless = a == "board_set" && dry.state.boards.get(&el).is_some_and(|b| b.state.as_str() == name);
         let local = act_local_ok(st, draft, &act);
         if own_kind && !pointless {
             assert_eq!(offered, local, "{} {a} {name}: offered {offered}, act-local {local}", short_id(&el));
@@ -1370,7 +1408,7 @@ fn assert_same(st: &mut BoardsState, p: &Value) -> FoldStep {
     let old_step = oracle::fold_one(&mut old, p);
     assert_eq!(new_step, old_step, "{p}");
     assert_eq!(*st, old, "{p}");
-    assert_order_is_the_task_set(st);
+    assert_invariants(st);
     new_step
 }
 
@@ -1399,7 +1437,7 @@ fn the_fold_agrees_with_the_oracle_on_generated_packages_and_keeps_the_order() {
     }
     assert!(applied > 500, "{applied} of 12000 applied");
     assert!(reordered > 200, "{reordered} applied packages changed an order");
-    for want in ["before: unknown task", "before: another board", "task not waiting", "task closed", "task done"] {
+    for want in ["before: unknown task", "before: another board", "task not waiting", "task closed", "task done", "task_move: same board"] {
         assert!(reasons.contains(want), "{want} never generated: {reasons:?}");
     }
     assert!(reasons.len() > 15, "{reasons:?}");
@@ -1438,6 +1476,10 @@ fn the_fold_agrees_with_the_oracle_on_the_order_rules() {
         vec![json!({"act": "task_set", "id": id(4), "fields": {"waits_for": [id(5)]}})],
         vec![json!({"act": "task_close", "id": id(4), "verdict": "discarded"}), json!({"act": "task_move", "id": id(5), "board": id(10)}), json!({"act": "board_remove", "id": id(20)})],
         vec![json!({"act": "task_move", "id": id(4), "board": id(20)})],
+        // onto its own board: waiting, in progress, created in the package
+        vec![json!({"act": "task_move", "id": id(5), "board": id(20)})],
+        vec![json!({"act": "task_move", "id": id(1), "board": id(10)})],
+        vec![task(40, &id(10)), json!({"act": "task_move", "id": id(40), "board": id(10)})],
         vec![json!({"act": "board_remove", "id": id(10)}), json!({"act": "board_remove", "id": id(20)}), json!({"act": "board_remove", "id": id(50)})],
     ];
     for acts in cases {

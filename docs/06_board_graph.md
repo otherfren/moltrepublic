@@ -56,12 +56,13 @@ One level: a board holds tasks.
   no ties, no gaps. A new task lands at the end unless the act names a
   place. The card shows the position over all tasks of the board,
   closed ones included: a number changes only when a task is placed,
-  moved away or removed.
+  moved away or removed, or another task is added with `before`.
 - **Status** as today, per task: waiting, in progress (derived), done,
   discarded. A verdict is voted (`task_close`).
-- **Time conditional**: title and `at`, no marks, no criteria. Closed by
-  a vote once the signer's clock has reached `at` (the existing clock
-  gate, unchanged). It may be the first element of a board.
+- **Time conditional**: title, `at` and `waits_for`; no marks, no
+  criteria. Closed by a vote once the signer's clock has reached `at`
+  (the existing clock gate, unchanged). It may be the first element of
+  a board.
 - **Join conditional** is not in the model. It is what the view draws
   for a task with two or more open or closed predecessors (§5).
 - **No board exists by default.** The general board and the "no open
@@ -86,14 +87,16 @@ build are lost, the chain stays valid.
 | `board_remove` | id |
 | `task_add` | id/ref, board, title, details, acceptance, out_of_scope, preconditions, human, waits_for, `at`?, `before`? |
 | `task_set` | id, fields (title, details, acceptance, out_of_scope, preconditions, human, waits_for, at) |
-| `task_place` | id, `before`? (absent: last) |
-| `task_move` | id, board (waiting tasks only; lands last) |
+| `task_place` | id, `before`? (absent: last); open tasks only, a closed task may be the `before` |
+| `task_move` | id, board (waiting tasks only, another board; lands last) |
 | `task_close` | id, verdict |
 | `task_remove` | id |
 
-New void reasons: `before: unknown task`, `before: another board`.
-Gone: every `wait story: ...` reason except "done only" and "title and
-at only", `no open board`, `story done`-style reasons renamed to task.
+New void reasons: `before: unknown task`, `before: another board`,
+`task_move: same board`. The wait-story reasons become `time
+conditional: done only` and `time conditional: title, at and waits_for
+only`; every other `wait story: ...` reason, `no open board` and the
+`story done`-style reasons (renamed to task) are gone.
 
 ## 4. Card
 
@@ -205,7 +208,8 @@ draft's staging, storage and take-over (`draft.rs:171-600`) stay.
    execution.
 4. A closed card stays in the graph, greyed.
 5. The priority number is fixed: it changes only when a task is
-   placed, moved away or removed.
+   placed, moved away or removed, or another task is added with
+   `before`.
 6. `board_ops` boards are dropped without migration; the board was
    never in use.
 7. A task waiting for a task and a time conditional gets a join below

@@ -1299,11 +1299,8 @@ impl Work {
             }
             Act::TaskMove { id, board } => {
                 self.open_board(board)?;
-                if self.task(id)?.is_terminal() {
-                    return Err(Fault::at(id, "task closed"));
-                }
-                if self.not_waiting.contains(id) {
-                    return Err(Fault::at(id, "task not waiting"));
+                if self.movable(id)?.board == *board {
+                    return Err(Fault::at(id, "task_move: same board"));
                 }
             }
             Act::TaskClose { id, verdict } => {
@@ -1318,6 +1315,18 @@ impl Work {
             }
         }
         Ok(())
+    }
+
+    /// A move's rules on the task alone.
+    fn movable(&self, id: &str) -> Result<&Task, Fault> {
+        let t = self.task(id)?;
+        if t.is_terminal() {
+            return Err(Fault::at(id, "task closed"));
+        }
+        if self.not_waiting.contains(id) {
+            return Err(Fault::at(id, "task not waiting"));
+        }
+        Ok(t)
     }
 
     fn order_mut(&mut self, board: &str) -> Option<&mut Vec<Id>> {
@@ -1420,9 +1429,6 @@ impl Work {
             }
             Act::TaskMove { id, board } => {
                 let Some(from) = self.st.tasks.get(&id).map(|t| t.board.clone()) else { return };
-                if from == board {
-                    return;
-                }
                 if let Some(o) = self.order_mut(&from) {
                     o.retain(|x| *x != id);
                 }
@@ -1594,24 +1600,12 @@ impl Work {
             }
         }
         // a move checks the task, then the target board: each once
-        let movable: Vec<(&Id, &Task)> = self
-            .st
-            .tasks
-            .iter()
-            .filter(|(id, t)| self.check(&Act::TaskMove { id: (*id).clone(), board: t.board.clone() }).is_ok())
-            .collect();
-        if let Some((rep, _)) = movable.first() {
-            let targets: Vec<&Id> = self
-                .st
-                .boards
-                .keys()
-                .filter(|b| self.check(&Act::TaskMove { id: (*rep).clone(), board: (*b).clone() }).is_ok())
-                .collect();
-            for (id, t) in &movable {
-                let to: Vec<Id> = targets.iter().filter(|b| ***b != t.board).map(|b| (*b).clone()).collect();
-                if !to.is_empty() {
-                    out.moves.insert((*id).clone(), to);
-                }
+        let targets: Vec<&Id> = self.st.boards.keys().filter(|b| self.open_board(b).is_ok()).collect();
+        for id in self.st.tasks.keys() {
+            let Ok(t) = self.movable(id) else { continue };
+            let to: Vec<Id> = targets.iter().filter(|b| ***b != t.board).map(|b| (*b).clone()).collect();
+            if !to.is_empty() {
+                out.moves.insert(id.clone(), to);
             }
         }
         out
