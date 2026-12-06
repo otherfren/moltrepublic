@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Robo-Scrum boards in the engine (`docs/06_board_graph.md` §3,
-//! `docs_archive/robo_scrum/robo_scrum_plan.md` §4.6): canonicalization and the precheck at propose, the wire check at
+//! The Robo-Scrum boards in the engine (`docs/06_board_graph.md` §3):
+//! canonicalization and the precheck at propose, the wire check at
 //! ingest, the fold cache over the applied Quests log (the wiki fold-cache
 //! precedent), and what a card and the read show.
 
