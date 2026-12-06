@@ -36,14 +36,34 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
   notes.
 - **The desktop notice "Board changed" fires on every board package.**
   Coalesce or narrow to the three voted events.
-- **`WakeAction::Story` has no row in the GUI's action list.**
+- **`read_actions`' board entries (`task`, `wait_due`) have no row in
+  the GUI.**
 - **A workspace switch from MCP drops a queued GUI draft save** (warn
   logged).
 - **The draft flush on quit and the single render per mirror push have
   no test of their own.**
 - **Vote load is unmeasured**: recurring work costs two votes a round.
-- **Window module not re-measured** after ~2,300 Slint lines left;
-  re-date the figure in `CLAUDE.md` at the next release build.
+- **Window module not re-measured** after the old board view left and
+  the graph canvas came in; re-date the figure in `CLAUDE.md` at the
+  next release build.
+
+## Board graph remainder (2026-12-06)
+
+From `docs/06_board_graph.md`.
+
+- **A Tab-focused field in a scrolled modal does not scroll into
+  view.**
+- **The drag ghost is an outline only**, not the card.
+- **No culling for large boards.** Every card is drawn; a board of
+  several hundred cards is unmeasured (no 300-card test yet).
+- **The fold's differential generator never produces a cycle in an
+  otherwise accepted package**; only a hand-written test covers
+  `waits_for forms a cycle`.
+- **A ui-scale change re-lays the graph only on the next render.**
+- **A time conditional's time is free text** (`YYYY-MM-DD HH:MM`, UTC),
+  no picker.
+- **A running board that vanishes whole in a branch switch wakes
+  nobody**: the `board` wake compares one package's before and after.
 
 ## Wallet Stage 1 - open items (2026-10-10)
 

@@ -70,7 +70,7 @@ An agent today, for "find X and read the three best": 1 `wiki_search` +
 | determinism | one seat: same index state, same order, ties by path |
 
 Non-goals:
-- boards, stories, tasks, file names, chat (D4);
+- boards, tasks, file names, chat (D4);
 - anything on the chain or the wire (D3);
 - downloads (D1);
 - a bundled model (D5);

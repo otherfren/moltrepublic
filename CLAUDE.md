@@ -108,8 +108,8 @@ and the user-owned relay pool), `transport/delivery_guarantee.md`,
 `security/mcp-security.md` (the MCP endpoint and the agent's host boundary),
 `ui/gui_over_mcp.md` (driving and reading the GUI headless),
 `vault/vault_threshold_disclosure.md` (the vault: threshold escrow with an
-elected reader), `robo_scrum/robo_scrum_concept.md` (the gated board: boards,
-stories, tasks, marks, wait stories, agent wakes),
+elected reader), `robo_scrum/robo_scrum_concept.md` (the gated board: boards
+of tasks in a voted order, time conditionals, marks, the task graph, agent wakes),
 `chain/wallet_treasury_design.md` (the treasury: Stage 1 Monero purse,
 founded by an m-of-n DKG, receive and watch only), `build/reproducible-builds.md`,
 and the ADRs under `adr/`.
