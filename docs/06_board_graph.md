@@ -113,6 +113,10 @@ at only", `no open board`, `story done`-style reasons renamed to task.
   shows its time; a join shows nothing but its colour and "all of".
 - Every predecessor of a join carries a chip in the join's colour.
 - Closed cards stay in place, dimmed.
+- Cards are compact (user, 2026-12-06): a small fixed size, the title
+  elided, and the status carried by the card's colour (an edge stripe
+  or tint in the meaning colours of the spec) with the icon beside it,
+  so colour never stands alone.
 
 ## 5. Layout
 
