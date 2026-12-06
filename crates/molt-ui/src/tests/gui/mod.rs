@@ -28,6 +28,10 @@ mod files;
 #[cfg(feature = "live-preview")]
 mod founding_charter;
 mod founding_fold;
+#[cfg(feature = "live-preview")]
+mod graph;
+#[cfg(feature = "live-preview")]
+mod lab;
 mod layout;
 #[cfg(feature = "live-preview")]
 mod link_relays;
