@@ -1261,26 +1261,29 @@ fn the_fork_winner_serves_its_branch() {
     assert!(winner.next_seq >= before + 3, "its three blocks from the fork went out");
 }
 
-/// S4: a divergence that does not heal in 15 minutes goes loud once - a
-/// chat line from this seat and a session notice; healing resets it.
+/// S4, issue #16: a divergence that does not heal in 15 minutes goes loud
+/// once - a wake and a session notice, no chat line; healing resets it.
 #[test]
 fn an_unhealed_divergence_goes_loud_once() {
     let (win, lose) = forked_pair();
     let mut loser = chain_peer("walter", &lose, lose.blocks.clone());
+    loser.session.settings.poke_wake_command = "true".to_string();
+    loser.session.settings.wake_min_interval_secs = 0;
     loser.presence.clock_override = Some(1_000);
     loser.receive_block_from("petra", win.blocks[3].clone());
     loser.chain_heal_tick();
     loser.presence.clock_override = Some(1_000 + 899);
     loser.chain_heal_tick();
-    assert!(loser.chat.is_empty());
+    assert!(loser.wake.log.is_empty());
     loser.presence.clock_override = Some(1_000 + 900);
     loser.chain_heal_tick();
-    assert_eq!(loser.chat.len(), 1);
-    assert!(loser.chat[0].body.starts_with("chain not healed with petra"), "{}", loser.chat[0].body);
+    assert_eq!(loser.wake.log, [molt_core::wake::CHAIN_STUCK_REASON]);
     assert!(loser.session.notice.starts_with("chain-heal-stuck:petra:"));
+    assert!(loser.chat.is_empty(), "no chat line: {:?}", loser.chat.first().map(|m| &m.body));
+    loser.wake.set_running(false);
     loser.presence.clock_override = Some(1_000 + 2_000);
     loser.chain_heal_tick();
-    assert_eq!(loser.chat.len(), 1, "once per episode");
+    assert_eq!(loser.wake.log.len(), 1, "once per episode");
     // the rest of the winner's branch arrives: healed, reset
     for blk in [&win.blocks[2], &win.blocks[1]] {
         loser.receive_block_from("petra", blk.clone());

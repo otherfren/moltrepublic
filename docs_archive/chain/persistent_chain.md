@@ -338,8 +338,8 @@ state; a signature is only its expression at one head+1.
   asker, the same refused (or unlinkable) block from the same peer. Three
   rounds in a row set `status.chain_sync.heal_stuck` (peer, since, height,
   rule) and announce it once through the `chain_heal_stuck` path (warning,
-  wake, chat line, notice) - so it is not purely diagnostic: one wake and
-  one chat line per stuck round. A head move of the asker, or a request at or
+  wake, notice; no chat line since issue #16) - so it is not purely
+  diagnostic: one wake per stuck round. A head move of the asker, or a request at or
   beyond the server's head, ends the round. The rounds are part of the
   snapshot; after a restart one more round re-flags with the original
   `since`. Only the newest `ChainRequest` of a sender (by seq, per

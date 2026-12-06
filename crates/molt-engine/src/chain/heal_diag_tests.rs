@@ -177,6 +177,7 @@ fn a_repeated_request_reads_heal_stuck_on_the_server_until_the_peer_moves() {
     let stuck = walter.chain_sync().heal_stuck.expect("stuck after three rounds");
     assert_eq!((stuck.peer.as_str(), stuck.height, stuck.since), ("petra", 2, T + 1_000));
     assert!(walter.session.notice.starts_with("chain-heal-stuck:petra"), "{}", walter.session.notice);
+    assert!(walter.chat.is_empty(), "issue #16: no chat line");
     wire(&mut walter, "petra", 13, head_report(&b, 2));
     assert!(walter.chain_sync().heal_stuck.is_none(), "the peer's head moved");
 }
