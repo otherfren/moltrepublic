@@ -804,8 +804,8 @@ impl State {
         }
     }
 
-    /// The divergence did not heal in [`HEAL_STUCK_SECS`]: a wake, a chat
-    /// line from this seat and a warning, once per episode.
+    /// The divergence did not heal in [`HEAL_STUCK_SECS`]: a wake, a
+    /// warning and the session notice, once per episode.
     fn escalate_unhealed(&mut self, now: u64) {
         let (peer, since) = self
             .chain
@@ -818,20 +818,11 @@ impl State {
         self.announce_heal_stuck(&peer, since, secs);
     }
 
-    /// The loud half of a stuck heal: a warning, a wake, a chat line from
-    /// this seat and the session notice.
+    /// The loud half of a stuck heal; no chat line, splits mostly heal
+    /// by themselves (issue #16).
     fn announce_heal_stuck(&mut self, peer: &str, since: u64, secs: u64) {
         tracing::warn!(%peer, since, secs, "chain_heal_stuck");
         self.wake_trigger(molt_core::wake::CHAIN_STUCK_REASON, "");
-        let me = self.member();
-        let body = if peer.is_empty() {
-            format!("chain not healed since height {since}")
-        } else {
-            format!("chain not healed with {peer} since height {since}")
-        };
-        if let Err(e) = self.post_message(me, body, None, molt_core::ChannelRef::Group) {
-            tracing::warn!(error = %e, "chain_heal_stuck chat=failed");
-        }
         self.session.notice = format!("chain-heal-stuck:{peer}:{since}");
         self.emit_session(crate::SessionScope::Full);
     }
