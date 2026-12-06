@@ -388,6 +388,11 @@ this node, so the owner sees what is asked of it.
 - One line per request: time, tool, its arguments in short (for a
   search the question), result count or refusal.
 - The view is absent while MCP is off.
+- Layout: two panes that together fill the area, a splitter between
+  them changes their heights. Above, the list, one compact line per
+  request. A click on a line opens its details below: time, key, tool,
+  the full arguments, and the answer's outcome (result count, size,
+  refusal or error). The answer's body is not kept.
 
 Decided (user, 2026-12-06):
 - Every MCP request is listed, in two groups by key: read-only and
