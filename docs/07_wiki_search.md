@@ -1,7 +1,7 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
-**Status: PLAN, approved, scheduled after Robo-Scrum
-(`docs_archive/robo_scrum/robo_scrum_plan.md`); decisions D1-D8 by the user 2026-11-24.**
+**Status: PLAN, approved, PARTLY BUILT: B1, B2 and the `[wiki]` config
+keys of B0 are built (§11); decisions D1-D8 by the user 2026-11-24.**
 Better word search in the wiki for everyone. A per-seat switch adds
 search tools for agents, and meaning search from a model file the
 operator brings, if a measured gate says so.
@@ -374,3 +374,45 @@ Not looked up:
 - `charabia`'s dictionary;
 - RAM when quantised on load;
 - the real size of the upgraded index (the figures in §3 are estimates).
+
+## 11. Built (B1, B2, B0 config)
+
+| piece | where |
+|---|---|
+| eval corpus: 60 invented pages (40 de, 20 en), 50 graded queries (20 de, 20 en, 10 x); an x query's other-language page is graded 3, a same-language twin 2 | `crates/molt-engine/tests/fixtures/wiki_eval/` |
+| harness: recall@10, nDCG@10, MRR per query language, floors pinned; `WIKI_EVAL_VERBOSE=1` lists the misses | `crates/molt-engine/src/wiki_index/eval.rs` |
+| analysis: German (stop words, `german2` ae/oe/ue folding, Snowball with its ß and umlaut folding) and English (stop words, Snowball); whatlang on the first 240 bytes of the page and of every section of ≥ 400 bytes (allowlist de/en; a shorter section takes the page's language, a page with < 40 letters goes into both); 3-4-grams of words ≥ 4 letters at the word's position | `crates/molt-engine/src/wiki_index/analysis.rs` |
+| index: `<f>_de` / `<f>_en` for title, alias, tags, header, headings, body; `gram` over title, alias, tags, headings; boosts 3/3/2/2/1.5/1, files 1, gram 0.5; equal scores by path (path is a fast field); snippet from the best-highlighting analysis | `crates/molt-engine/src/wiki_index/search.rs` |
+| `[wiki] agent_search / semantic / model_dir`, off-default only; file-owned in the engine (like `[ui] renderer`) until `SessionSettings` carries them | `crates/molt-config/src/lib.rs`, `crates/molt-engine/src/configstore.rs` |
+
+Each text goes into ONE language's fields, not both: the query is analysed
+both ways, so it meets every page in that page's own analysis, and the
+index stays below 2× instead of the 2-2.5× of §3.
+
+Measured on the eval corpus (debug build):
+
+| | before B2 | after B2 |
+|---|---|---|
+| nDCG@10 all / de / en / x | 0.773 / 0.811 / 0.981 / 0.279 | 0.825 / 0.923 / 0.990 / 0.297 |
+| recall@10 all | 0.757 | 0.870 |
+| MRR all | 0.910 | 0.955 |
+| index bytes (60 pages) | 89,791 | 169,440 (1.89×) |
+
+Budget at 2,000 pages (the corpus copied, `budget_at_two_thousand_pages`,
+`--release --include-ignored`, one run, noisy at this size):
+
+| | pre-B2 index | B2 | budget |
+|---|---|---|---|
+| index RAM | 1.82 MB | 3.10 MB (1.70×) | ≤ 3× |
+| first build | 49 ms | 127 ms (2.6×) | ≤ 3×, ≤ 10 s |
+| query p95 | - | 1.1 ms | ≤ 50 ms |
+
+Language detection is most of the build: on every section it measured
+5× the pre-B2 build, so a section under 400 bytes takes its page's
+language. The n-gram field was not the cost.
+
+Known miss: Snowball conflates `Müller` and `Müll` (both stem to `mull`).
+
+Spikes:
+- `charabia` 0.10 German segmentation: LEAVE. Its 31,268-word dictionary is a copy of `uschindler/german-decompounder` `dictionary-de.txt` with no licence beside it in the crate, and the crate pulls `csv`, `irg-kvariants`, `unicode-normalization` and more even without default features. Revisit only with the dictionary's licence settled.
+- Deleted documents: `update` deletes and re-adds; the stale document stays in tantivy's BM25 statistics until its segment merges, so a seat's scores drift slightly with edit history. Accepted (results need not be identical across seats; one seat is deterministic, ties by path).

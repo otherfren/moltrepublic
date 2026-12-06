@@ -306,7 +306,11 @@ impl Store {
         // carries - so a save must keep the file's value instead of writing
         // the placeholder `file_settings` had to put there.
         let mut settings = settings.clone();
-        settings.renderer = molt_config::salvage(&base).renderer;
+        let file = molt_config::salvage(&base);
+        settings.renderer = file.renderer;
+        settings.wiki_agent_search = file.wiki_agent_search;
+        settings.wiki_semantic = file.wiki_semantic;
+        settings.wiki_model_dir = file.wiki_model_dir;
         let new_text = molt_config::update(&base, &settings).map_err(|_| {
             "config.toml on disk is invalid; fix it or run --repair-config".to_string()
         })?;
@@ -484,6 +488,10 @@ pub(crate) fn file_settings(s: &SessionSettings, language: &str, theme: &str) ->
         wallet_daemon_confirmed: s.wallet_daemon_confirmed,
         wallet_daemon_login: s.wallet_daemon_login.clone(),
         wallet_network: s.wallet_network.clone(),
+        // file-owned like `renderer` until the session carries them
+        wiki_agent_search: false,
+        wiki_semantic: false,
+        wiki_model_dir: String::new(),
     }
 }
 
@@ -508,7 +516,7 @@ fn merge3(base: &Settings, ours: Settings, theirs: &Settings) -> Settings {
         wake_on, wake_timeout_secs, wake_chat_lines, log_file, read_receipts, anonymity, tor_mode, tor_port, mcp_port,
         mcp_allow, mcp_token, mcp_read_token, lang, theme, font_app, font_nav, font_editor,
         discussion_groups_open, renderer, relays, clearnet_relays_enabled, wallet_daemon_url, wallet_daemon_confirmed,
-        wallet_daemon_login, wallet_network,
+        wallet_daemon_login, wallet_network, wiki_agent_search, wiki_semantic, wiki_model_dir,
     )
 }
 
@@ -877,6 +885,40 @@ mod tests {
                 text.contains("renderer = \"software\""),
                 "a save reset the renderer:\n{text}"
             );
+        });
+    }
+
+    /// `[wiki]` is file-owned until the session carries it: a settings save
+    /// keeps a hand-set value.
+    #[test]
+    fn a_save_keeps_the_file_owned_wiki_keys() {
+        rt().block_on(async {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("config.toml");
+            std::fs::write(
+                &path,
+                molt_config::render(&Settings {
+                    wiki_agent_search: true,
+                    wiki_model_dir: "/m".to_string(),
+                    ..Settings::default()
+                }),
+            )
+            .expect("seed config");
+            let (wallet, _store) =
+                spawn_with_config(GroupConfig::demo(), SessionView::default(), path.clone())
+                    .expect("spawn with config");
+            wallet
+                .execute(Command::SetNodePosture {
+                    posture: molt_core::NodePosture::of(&SessionSettings {
+                        mcp_port: 5555,
+                        ..SessionSettings::default()
+                    }),
+                })
+                .await
+                .expect("posture");
+            let text = wait_for_file(&path, |t| t.contains("port = 5555")).await;
+            let s = molt_config::salvage(&text);
+            assert!(s.wiki_agent_search && s.wiki_model_dir == "/m", "a save reset [wiki]:\n{text}");
         });
     }
 
