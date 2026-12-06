@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Robo-Scrum boards in the engine (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.1,
-//! §4.6): canonicalization and the precheck at propose, the wire check at
+//! The Robo-Scrum boards in the engine (`docs/06_board_graph.md` §3,
+//! `docs_archive/robo_scrum/robo_scrum_plan.md` §4.6): canonicalization and the precheck at propose, the wire check at
 //! ingest, the fold cache over the applied Quests log (the wiki fold-cache
 //! precedent), and what a card and the read show.
 
@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::board_fold::{
     board_canonicalize, board_dry_run, board_fold_one, board_precheck, derive, short_id, validate_board_wire,
-    wait_closes, BoardsState, Derived, FoldStep, Id, StoryStatus,
+    wait_closes, BoardsState, Derived, FoldStep, Id, TaskStatus,
 };
 use molt_core::board_review::{advisories, render_acts, WOULD_VOID_PREFIX};
-use molt_core::board_view::{board_view, board_view_marked, BoardView, StoryKindView};
+use molt_core::board_view::{board_view, board_view_marked, BoardView, TaskKindView};
 use molt_core::datetime::fmt_datetime;
 use molt_core::wake::{board_wakes, waits_due, BoardWake, WaitDue, WakeAction};
 use molt_core::{MoltError, Surface};
@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::State;
 
 /// The clock gate's refusal; a standing approval meets it on every head move.
-pub(crate) const WAIT_NOT_DUE: &str = "wait story not due";
+pub(crate) const WAIT_NOT_DUE: &str = "time conditional not due";
 
 /// The fold reads no seat; its `seats` argument stays for the API's sake.
 fn no_seats() -> &'static BTreeSet<String> {
@@ -49,8 +49,8 @@ pub(crate) struct BoardCache {
     void: BTreeMap<u64, String>,
     /// `derive(boards)` for the revision it was taken at.
     derived: Option<(u64, Derived)>,
-    /// Stories a package removed: their id never names a story chat again
-    /// (`docs_archive/robo_scrum/robo_scrum_plan.md` §6).
+    /// Tasks a package removed: their id never names a task chat again
+    /// (`docs/06_board_graph.md` §3).
     pub(crate) gone: BTreeSet<Id>,
 }
 
@@ -74,14 +74,14 @@ impl BoardCache {
         FOLD_STEPS.with(|c| c.set(c.get() + 1));
         let removes = payload["acts"]
             .as_array()
-            .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("story_remove" | "board_remove"))));
-        let before: Vec<Id> = if removes { self.boards.stories.keys().cloned().collect() } else { Vec::new() };
+            .is_some_and(|acts| acts.iter().any(|a| matches!(a["act"].as_str(), Some("task_remove" | "board_remove"))));
+        let before: Vec<Id> = if removes { self.boards.tasks.keys().cloned().collect() } else { Vec::new() };
         if let (FoldStep::Void(reason), Some(id)) = (board_fold_one(&mut self.boards, payload, no_seats()), id) {
             self.void.insert(id, reason.0);
         }
-        for story in before {
-            if !self.boards.stories.contains_key(&story) {
-                self.gone.insert(story);
+        for task in before {
+            if !self.boards.tasks.contains_key(&task) {
+                self.gone.insert(task);
             }
         }
     }
@@ -213,7 +213,7 @@ impl State {
         }
     }
 
-    /// The propose door for a `board_ops` package: canonicalize, then
+    /// The propose door for a `task_ops` package: canonicalize, then
     /// refuse what would void now with the first reason. Returns the minted
     /// ids.
     pub(crate) fn prepare_board_proposal(&mut self, payload: &mut Value) -> Result<Vec<String>, MoltError> {
@@ -257,7 +257,7 @@ impl State {
         let dry = board_dry_run(&cache.boards, if oversize.is_some() { None } else { canon.as_ref() })
             .map_err(MoltError::BadPayload)?;
         let mut view = board_view_marked(&dry.state, &derive(&dry.state), &self.board_marks, &self.member());
-        self.annotate_story_chats(&mut view, &cache.gone);
+        self.annotate_task_chats(&mut view, &cache.gone);
         let advisories: Vec<String> = dry.void.iter().map(|f| format!("{WOULD_VOID_PREFIX}{}", f.reason.0)).collect();
         let refusals: Vec<String> = match (&canon, oversize) {
             (_, Some(why)) => vec![why],
@@ -282,7 +282,7 @@ impl State {
         }
     }
 
-    /// The clock gate (C§2.4): a wait story this package closes before its
+    /// The clock gate: a time conditional this package closes before its
     /// `at` by THIS seat's clock. Propose and sign only; the chain never checks.
     pub(crate) fn wait_not_due(&self, payload: &Value) -> Option<String> {
         let now = i64::try_from(self.presence_now()).unwrap_or(i64::MAX);
@@ -313,11 +313,11 @@ impl State {
         self.board_state().void.get(&id).cloned()
     }
 
-    /// The typed read, each story with its chat (D2).
+    /// The typed read, each task with its chat.
     pub(crate) fn board_read(&self) -> BoardView {
         let cache = self.board_state();
         let mut view = board_view_marked(&cache.boards, &cache.derived(), &self.board_marks, &self.member());
-        self.annotate_story_chats(&mut view, &cache.gone);
+        self.annotate_task_chats(&mut view, &cache.gone);
         view
     }
 
@@ -332,26 +332,26 @@ impl State {
         serde_json::to_value(self.board_read()).unwrap_or(Value::Null)
     }
 
-    /// The wait stories in progress whose `at` is reached at `now`.
+    /// The time conditionals in progress whose `at` is reached at `now`.
     pub(crate) fn waits_due(&self, now: u64) -> Vec<WaitDue> {
         let cache = self.board_state();
         waits_due(&cache.boards, &cache.derived(), now)
     }
 
-    /// `read_actions`' board part: the wait stories due, then every work
-    /// story in progress in view order; a wait story not yet due is no action.
-    pub(crate) fn story_actions(&self, now: u64) -> Vec<WakeAction> {
+    /// `read_actions`' board part: the time conditionals due, then every
+    /// work task in progress in view order; one not yet due is no action.
+    pub(crate) fn task_actions(&self, now: u64) -> Vec<WakeAction> {
         let mut out: Vec<WakeAction> = self
             .waits_due(now)
             .into_iter()
-            .map(|w| WakeAction::WaitDue { story: w.story, board: w.board, title: w.title, at: w.at })
+            .map(|w| WakeAction::WaitDue { task: w.task, board: w.board, title: w.title, at: w.at })
             .collect();
         out.extend(
             self.board_read_plain()
-                .stories
+                .tasks
                 .into_iter()
-                .filter(|s| s.status == StoryStatus::InProgress && matches!(s.kind, StoryKindView::Work { .. }))
-                .map(|s| WakeAction::Story { story: s.id, board: s.board, title: s.title }),
+                .filter(|t| t.status == TaskStatus::InProgress && matches!(t.kind, TaskKindView::Work { .. }))
+                .map(|t| WakeAction::Task { task: t.id, board: t.board, title: t.title }),
         );
         out
     }

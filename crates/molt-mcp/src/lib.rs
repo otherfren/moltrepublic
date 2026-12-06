@@ -74,7 +74,7 @@ set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_
 picture; a picture is `path` on this node or inline base64, never share_file); memory add_note {title}; files persist {id} (the engine fills the \
 share's identity; a live share only), unpersist {id, at: unix now} (a \
 persistent share only), delete {id} (a temporary share - gone for good); \
-quests board_ops (typed: board_propose, dry run board_preview; read: board_view; task marks: board_mark); the vault has its own tools \
+quests task_ops (typed: board_propose, dry run board_preview; read: board_view; task marks: board_mark); the vault has its own tools \
 (vault_seal, vault_reseal, vault_grant, vault_read; release_effects fires what \
 waits for final), the purse too (wallet_init, \
 wallet_consent, wallet_retry, wallet_acknowledge_loss). Woken by the wake command \
@@ -1505,7 +1505,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "chat_send",
             command: "chat",
             scope: Scope::Seat,
-            description: "Post a message to the ungated chat. The reply names the message `id` (the handle for react_chat, delete_chat, mark_read and `quote`). Every message rides the republic's ONE broadcast stream and every member receives it; `channel` merely files it under a view of that stream - a tag, never a boundary or a room (it hides nothing and grants nothing). Kinds: {\"kind\":\"group\"} the all-hands default; {\"kind\":\"patch\",\"id\":N} discussion attached to proposal N; {\"kind\":\"topic\",\"name\":\"…\"} a free named topic, created by simply posting to it (a name starting `story:` is a story chat, see board_story_chat). Pass `quote` (the quoted message's 32-char hex id, from read_state) to reply - and quoting a message that lives in another channel is the cross-post idiom: the original stays where it is, the quote carries it across. A review remark on a proposal belongs in ITS patch channel (the `channel` every propose/approve reply names), not in the group - also after the vote decided. A reason for your own vote goes with it, as approve/decline `note`. A long exchange - agents talking among themselves above all - belongs in a topic, not the group: a topic ends as a whole after its window of silence (thread_close, thread_forget end it sooner). A closed topic refuses new messages. An agent passes `operator` (its name): members then see an agent wrote it - an unchecked label, not an identity.",
+            description: "Post a message to the ungated chat. The reply names the message `id` (the handle for react_chat, delete_chat, mark_read and `quote`). Every message rides the republic's ONE broadcast stream and every member receives it; `channel` merely files it under a view of that stream - a tag, never a boundary or a room (it hides nothing and grants nothing). Kinds: {\"kind\":\"group\"} the all-hands default; {\"kind\":\"patch\",\"id\":N} discussion attached to proposal N; {\"kind\":\"topic\",\"name\":\"…\"} a free named topic, created by simply posting to it (a name starting `task:` is a task chat, see board_task_chat; `story:` is reserved). Pass `quote` (the quoted message's 32-char hex id, from read_state) to reply - and quoting a message that lives in another channel is the cross-post idiom: the original stays where it is, the quote carries it across. A review remark on a proposal belongs in ITS patch channel (the `channel` every propose/approve reply names), not in the group - also after the vote decided. A reason for your own vote goes with it, as approve/decline `note`. A long exchange - agents talking among themselves above all - belongs in a topic, not the group: a topic ends as a whole after its window of silence (thread_close, thread_forget end it sooner). A closed topic refuses new messages. An agent passes `operator` (its name): members then see an agent wrote it - an unchecked label, not an identity.",
             schema: || {
                 let mut v = json!({
                     "type": "object",
@@ -1764,7 +1764,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "surface": { "type": "string", "enum": gated_enum() },
-                    "payload": { "type": "object", "description": "surface-specific transition {\"op\": ...}: organization set_name/set_charter/set_chat_retention/set_thread_retention {value}, set_image {path | bytes_b64, value?}, remove_image, set_relays {value: \"wss://a wss://b\"}, set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_b64, value?}/remove_member_image/set_member_desc {member, value} (own seat only, square picture); memory add_note {title}, wiki_patch {value: git-format patch, summary} (raw - wiki_edit is the structured way); quests board_ops {summary, base_rev, replaces?, acts} (typed: board_propose); wallet: use wallet_init; vault: use vault_seal / vault_grant; files persist {id} / unpersist {id, at} / delete {id} (id = the SHARE's chat message id from read_uploads, `at` = a unix stamp within an hour of this clock and not before the share; delete removes a temporary share for good)" }
+                    "payload": { "type": "object", "description": "surface-specific transition {\"op\": ...}: organization set_name/set_charter/set_chat_retention/set_thread_retention {value}, set_image {path | bytes_b64, value?}, remove_image, set_relays {value: \"wss://a wss://b\"}, set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_b64, value?}/remove_member_image/set_member_desc {member, value} (own seat only, square picture); memory add_note {title}, wiki_patch {value: git-format patch, summary} (raw - wiki_edit is the structured way); quests task_ops {summary, base_rev, replaces?, acts} (typed: board_propose); wallet: use wallet_init; vault: use vault_seal / vault_grant; files persist {id} / unpersist {id, at} / delete {id} (id = the SHARE's chat message id from read_uploads, `at` = a unix stamp within an hour of this clock and not before the share; delete removes a temporary share for good)" }
                 },
                 "required": ["surface", "payload"]
             }),
@@ -2646,7 +2646,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
-                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a story while running, wait_due = a wait story's time came" },
+                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came" },
                     "wake_timeout_secs": { "type": "integer", "description": "seconds a wake may run before its script is killed, 1..86400 (default 600)" },
                     "wake_chat_lines": { "type": "boolean", "description": "show the poke and test wake lines in the group chat (default true)" },
                     "log_file": { "type": "boolean", "description": "also write the log to a daily file, readable with read_log (default true; applies at the next start)" },
@@ -2724,7 +2724,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "tor_port": { "type": "integer" },
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
-                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a story while running, wait_due = a wait story's time came" },
+                    "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came" },
                     "mcp_token": { "type": "string", "description": "write-only: the seat key" },
                     "mcp_read_token": { "type": "string", "description": "write-only: the read-only key; \"\" switches it off" },
                     "s3_secret_key": { "type": "string", "description": "write-only: the S3 secret" },
@@ -5628,7 +5628,7 @@ pub(crate) mod tests {
             assert!(seen.contains(d.name), "the skill's script places `{}` nowhere", d.name);
         }
         for t in skill_list("READ_TOOLS") {
-            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_story_chat", "board_draft_load", "board_preview", "resolve_upload", "branch_status", "net_list_backups"].contains(&t), "{t} reads");
+            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_task_chat", "board_draft_load", "board_preview", "resolve_upload", "branch_status", "net_list_backups"].contains(&t), "{t} reads");
         }
         // owner decision 2026-12-05: a woken agent may what the seat may
         for text in [WAKE_SKILL, WAKE_SKILL_DE] {
@@ -5643,6 +5643,24 @@ pub(crate) mod tests {
         // owner decision 2026-12-05: a woken agent proposes board packages too
         assert!(skill_list("WRITE_TOOLS").contains(&"board_mark") && skill_list("WRITE_TOOLS").contains(&"board_propose"));
         assert!(WAKE_SKILL.contains("board_mark \"working\"") && WAKE_SKILL_DE.contains("board_mark \"working\""));
+    }
+
+    /// The one-level board: both skills speak of tasks, close a due time
+    /// conditional with `task_close` and open a task's chat.
+    #[test]
+    fn the_wake_skills_speak_the_one_level_board() {
+        for text in [WAKE_SKILL, WAKE_SKILL_DE] {
+            assert!(text.contains("{\"act\": \"task_close\", \"id\": "), "the close act");
+            assert!(text.contains("board_task_chat") && text.contains("{\"task\": \"<id>\"}"));
+            assert!(list_in(text, "READ_TOOLS").contains(&"board_task_chat"));
+            for gone in ["story", "Story", "Warte-Story", "story_close", "board_story_chat"] {
+                assert!(!text.contains(gone), "{gone}");
+            }
+        }
+        assert!(WAKE_SKILL.contains("For every `task` in read_actions (a task in progress"));
+        assert!(WAKE_SKILL.contains("(a time conditional whose time came)") && WAKE_SKILL.contains("A time conditional takes no mark."));
+        assert!(WAKE_SKILL_DE.contains("Für jede `task` in read_actions (eine Aufgabe in Arbeit"));
+        assert!(WAKE_SKILL_DE.contains("(eine Zeitbedingung, deren Zeit gekommen ist)"));
     }
 
     #[test]
@@ -5688,7 +5706,7 @@ pub(crate) mod tests {
     /// Every board tool needs the seat key, and the guide names them.
     #[test]
     fn the_board_tools_are_seat_scope_and_in_the_guide() {
-        for name in ["board_view", "board_propose", "board_preview", "board_story_chat", "board_mark", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
+        for name in ["board_view", "board_propose", "board_preview", "board_task_chat", "board_mark", "board_draft_save", "board_draft_load", "read_actions", "test_wake", "wake_skill"] {
             assert_eq!(tool_named(name).scope, Scope::Seat, "{name}");
         }
         for name in ["board_view", "board_propose", "board_mark", "read_actions", "wake_skill"] {
@@ -5699,14 +5717,14 @@ pub(crate) mod tests {
 
     #[test]
     fn board_propose_builds_one_package() {
-        let acts = json!([{ "act": "story_add", "ref": "a", "board": "00000000000000000000000000000000", "title": "a" }]);
+        let acts = json!([{ "act": "task_add", "ref": "a", "board": "00000000000000000000000000000000", "title": "a" }]);
         let cmd = build("board_propose", &json!({ "summary": "s", "base_rev": 3, "acts": acts }))
             .expect("builds");
         let Command::Propose { surface, payload } = cmd else {
             panic!("not a propose: {cmd:?}");
         };
         assert_eq!(surface, Surface::Quests);
-        assert_eq!(payload, json!({ "op": "board_ops", "summary": "s", "base_rev": 3, "acts": acts }));
+        assert_eq!(payload, json!({ "op": "task_ops", "summary": "s", "base_rev": 3, "acts": acts }));
         let Command::Propose { payload, .. } =
             build("board_propose", &json!({ "summary": "s", "base_rev": 3, "acts": acts, "replaces": 12 })).expect("builds")
         else {
@@ -5720,12 +5738,12 @@ pub(crate) mod tests {
 
     #[test]
     fn board_preview_builds_the_same_package_as_a_dry_run() {
-        let acts = json!([{ "act": "story_add", "ref": "a", "board": "00000000000000000000000000000000", "title": "a" }]);
+        let acts = json!([{ "act": "task_add", "ref": "a", "board": "00000000000000000000000000000000", "title": "a" }]);
         let cmd = build("board_preview", &json!({ "summary": "s", "base_rev": 3, "acts": acts })).expect("builds");
         let Command::BoardPreview { payload } = cmd else {
             panic!("not a preview: {cmd:?}");
         };
-        assert_eq!(payload, json!({ "op": "board_ops", "summary": "s", "base_rev": 3, "acts": acts }));
+        assert_eq!(payload, json!({ "op": "task_ops", "summary": "s", "base_rev": 3, "acts": acts }));
         assert!(build("board_preview", &json!({ "summary": "s", "acts": acts })).is_err());
     }
 
@@ -5749,9 +5767,16 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["board_add", "board_set", "story_add", "wait_add", "story_set", "story_move", "story_close",
-             "task_add", "task_set", "task_remove", "story_remove", "board_remove"]
+            ["board_add", "board_set", "board_remove", "task_add", "task_set", "task_place", "task_move",
+             "task_close", "task_remove"]
         );
+        let req = |i: usize| acts[i]["required"].clone();
+        assert_eq!(req(3), json!(["act", "board", "title"]));
+        assert_eq!(req(5), json!(["act", "id"]), "task_place: `before` absent = last");
+        for (i, key) in [(3, "at"), (3, "before"), (3, "waits_for"), (4, "fields"), (5, "before")] {
+            assert!(acts[i]["properties"].get(key).is_some(), "{} {key}", kinds[i]);
+        }
+        assert!(acts[4]["properties"]["fields"]["properties"].get("at").is_some());
         assert!(schema["properties"].get("replaces").is_some());
     }
 
@@ -5761,7 +5786,7 @@ pub(crate) mod tests {
     fn the_review_read_maps_the_lifecycle_like_read_proposal() {
         let card = |id: u64, state: &str, extra: Value| {
             let mut c = json!({ "id": id, "surface": "quests", "approvals": 1, "threshold": 2,
-                "state": state, "payload": { "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [] } });
+                "state": state, "payload": { "op": "task_ops", "summary": "s", "base_rev": 0, "acts": [] } });
             if let (Some(c), Some(e)) = (c.as_object_mut(), extra.as_object()) {
                 c.extend(e.clone());
             }
@@ -5848,7 +5873,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_story_chat_opens_over_the_tool() {
+    async fn a_task_chat_opens_over_the_tool() {
         let h = molt_engine::spawn(
             GroupConfig {
                 member: "me".to_string(),
@@ -5863,27 +5888,30 @@ pub(crate) mod tests {
         .await
         .expect("proposed");
         call(&h, "approve", json!({ "proposal_id": on["id"] })).await.expect("approved");
-        let g = molt_core::board_fold::GENERAL_BOARD_ID;
         let proposed = call(&h, "board_propose", json!({ "summary": "a", "base_rev": 0,
-            "acts": [{ "act": "story_add", "board": g, "title": "one" }] }))
+            "acts": [{ "act": "board_add", "ref": "g", "title": "g", "state": "planning" },
+                     { "act": "task_add", "board": "@g", "title": "one" }] }))
         .await
         .expect("proposed");
-        let story = proposed["minted"][0].as_str().expect("a minted id").to_string();
+        let task = proposed["minted"][1].as_str().expect("a minted id").to_string();
         call(&h, "approve", json!({ "proposal_id": proposed["id"] })).await.expect("approved");
 
-        let name = format!("story:{story}");
-        let opened = call(&h, "board_story_chat", json!({ "story": story })).await.expect("opened");
-        assert_eq!(opened["reply"], json!("story_chat"), "{opened}");
+        let name = format!("task:{task}");
+        let opened = call(&h, "board_task_chat", json!({ "task": task })).await.expect("opened");
+        assert_eq!(opened["reply"], json!("task_chat"), "{opened}");
         assert_eq!(opened["channel"]["channel"], json!({ "kind": "topic", "name": name }));
+        assert_eq!(opened["channel"]["task"], json!(task));
         assert_eq!((opened["channel"]["title"].clone(), opened["channel"]["count"].clone()), (json!("one"), json!(0)));
         call(&h, "chat_send", json!({ "body": "hi", "channel": { "kind": "topic", "name": name } })).await.expect("sent");
-        let again = call(&h, "board_story_chat", json!({ "story": story })).await.expect("opened again");
+        let again = call(&h, "board_task_chat", json!({ "task": task })).await.expect("opened again");
         assert_eq!(again["channel"]["count"], json!(1), "{again}");
         let board = call(&h, "board_view", json!({})).await.expect("the board");
-        assert_eq!(board["stories"][0]["chat"], json!(format!("topic:{name}")), "{board}");
-        let refused = call(&h, "chat_send", json!({ "body": "x", "channel": { "kind": "topic", "name": "Story: x" } })).await;
-        assert!(refused.is_err_and(|e| e.contains("reserved topic name")));
-        assert!(call(&h, "board_story_chat", json!({})).await.is_err());
+        assert_eq!(board["tasks"][0]["chat"], json!(format!("topic:{name}")), "{board}");
+        for reserved in ["Task: x", "Story: x"] {
+            let refused = call(&h, "chat_send", json!({ "body": "x", "channel": { "kind": "topic", "name": reserved } })).await;
+            assert!(refused.is_err_and(|e| e.contains("reserved topic name")), "{reserved}");
+        }
+        assert!(call(&h, "board_task_chat", json!({})).await.is_err());
     }
 
     #[tokio::test]
@@ -5903,41 +5931,55 @@ pub(crate) mod tests {
         .expect("proposed");
         let voted = call(&h, "approve", json!({ "proposal_id": on["id"] })).await.expect("approved");
         assert_eq!(voted["state"], json!("applied"), "{voted}");
-        let g = molt_core::board_fold::GENERAL_BOARD_ID;
+        let empty = call(&h, "board_view", json!({})).await.expect("the board");
+        assert_eq!((empty["boards"].clone(), empty["tasks"].clone()), (json!([]), json!([])), "no board by default");
         let proposed = call(&h, "board_propose", json!({
             "summary": "a",
             "base_rev": 0,
             "acts": [
-                { "act": "board_set", "id": g, "fields": { "state": "execution" } },
-                { "act": "story_add", "board": g, "title": "one", "tasks": [{ "title": "t", "human": true }] }
+                { "act": "board_add", "ref": "g", "title": "g", "state": "execution" },
+                { "act": "task_add", "ref": "one", "board": "@g", "title": "one", "human": true },
+                { "act": "task_add", "board": "@g", "title": "w", "at": "2999-01-01T00:00", "before": "@one" }
             ]
         }))
         .await
         .expect("proposed");
-        let story = proposed["minted"][0].as_str().expect("a minted id").to_string();
+        let g = proposed["minted"][0].as_str().expect("the board id").to_string();
+        let task = proposed["minted"][1].as_str().expect("a minted id").to_string();
+        let wait = proposed["minted"][2].as_str().expect("a minted id").to_string();
         let id = proposed["id"].as_u64().expect("a proposal id");
         let review = call(&h, "board_view", json!({ "proposal": id })).await.expect("the review read");
         let lines = review["proposal"]["rendered"].as_array().expect("rendered");
-        assert!(lines.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("add story") && l.contains(" one on "))), "{lines:?}");
-        assert!(review.get("stories").is_none());
+        assert!(lines.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("add task") && l.contains(" one on "))), "{lines:?}");
+        assert!(lines.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("add conditional"))), "{lines:?}");
+        assert!(review.get("tasks").is_none());
         call(&h, "approve", json!({ "proposal_id": id })).await.expect("approved");
         let board = call(&h, "board_view", json!({ "board": g, "show": "human" })).await.expect("the board");
         assert_eq!(board["reply"], json!("board_view"));
-        assert_eq!(board["stories"][0]["id"], json!(story), "{board}");
-        assert_eq!(board["stories"][0]["status"], json!("in_progress"));
+        assert_eq!(board["tasks"].as_array().map(Vec::len), Some(1), "{board}");
+        assert_eq!(board["tasks"][0]["id"], json!(task), "{board}");
+        assert_eq!(board["tasks"][0]["status"], json!("in_progress"));
+        assert_eq!(board["tasks"][0]["kind"], json!("work"));
+        assert_eq!(board["tasks"][0]["rank"], json!(2));
+        assert_eq!(board["boards"][0]["order"], json!([wait, task]));
+        let all = call(&h, "board_view", json!({})).await.expect("the board");
+        assert_eq!((all["tasks"][0]["kind"].clone(), all["tasks"][0]["at"].clone()), (json!("time"), json!("2999-01-01T00:00")));
+        assert!(all["tasks"][0].get("markable").is_none(), "a time conditional takes no mark");
+        assert!(call(&h, "board_mark", json!({ "task": wait, "mark": "done" })).await.is_err());
         assert!(call(&h, "board_view", json!({ "board": "ffffffffffffffffffffffffffffffff" })).await.is_err());
-        let task = proposed["minted"][1].as_str().expect("the task id").to_string();
-        assert!(call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board")["stories"].as_array().expect("stories").is_empty());
+        assert!(call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board")["tasks"].as_array().expect("tasks").is_empty());
         call(&h, "board_mark", json!({ "task": task, "mark": "done" })).await.expect("marked");
         let mine = call(&h, "board_view", json!({ "show": "mine" })).await.expect("the board");
-        assert_eq!(mine["stories"][0]["tasks"][0]["marks"], json!([{ "seat": "me", "mark": "done" }]), "{mine}");
-        assert_eq!(mine["stories"][0]["ready_to_close"], json!(true));
+        assert_eq!(mine["tasks"][0]["marks"], json!([{ "seat": "me", "mark": "done" }]), "{mine}");
         assert_eq!(mine["boards"][0]["progress"]["tasks_done"], json!(1));
         assert!(call(&h, "board_mark", json!({ "task": "ffffffffffffffffffffffffffffffff", "mark": "done" })).await.is_err());
+        let place = call(&h, "board_preview", json!({ "summary": "p", "base_rev": 1,
+            "acts": [{ "act": "task_place", "id": task, "before": wait }] })).await.expect("a preview");
+        assert_eq!(place["view"]["boards"][0]["order"], json!([task, wait]), "{place}");
         let actions = call(&h, "read_actions", json!({})).await.expect("the list");
         assert_eq!(actions["reply"], json!("actions"));
         assert!(
-            actions["actions"].as_array().expect("actions").contains(&json!({ "kind": "story", "story": story, "board": g, "title": "one" })),
+            actions["actions"].as_array().expect("actions").contains(&json!({ "kind": "task", "task": task, "board": g, "title": "one" })),
             "{actions}"
         );
         // no open workspace: the draft is not kept (tests/board_draft.rs keeps one)

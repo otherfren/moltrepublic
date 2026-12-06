@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! **Robo-Scrum S2 keystone** (`docs_archive/robo_scrum/robo_scrum_plan.md` §5): two real
+//! **Board keystone** (`docs/06_board_graph.md` §3): two real
 //! engines of a 2-of-2 republic run board packages through the real
 //! governance path. Both serve the same board, a package the fold voids is
 //! void on both, and after a checkpoint cut the fold re-runs over the
@@ -12,7 +12,7 @@ mod common;
 use common::{adopt_relay, engine, read_session, wait_for};
 use std::time::Duration;
 
-use molt_core::board_fold::{StoryStatus, GENERAL_BOARD_ID};
+use molt_core::board_fold::TaskStatus;
 use molt_core::board_marks::Mark;
 use molt_core::board_view::BoardView;
 use molt_core::{Command, Reply, Surface};
@@ -145,7 +145,7 @@ async fn boards_at(a: &WalletHandle, b: &WalletHandle, rev: u64) -> (BoardView, 
 }
 
 fn pkg(summary: &str, base_rev: u64, acts: Value) -> Value {
-    json!({"op": "board_ops", "summary": summary, "base_rev": base_rev, "acts": acts})
+    json!({"op": "task_ops", "summary": summary, "base_rev": base_rev, "acts": acts})
 }
 
 async fn void_of(w: &WalletHandle, id: u64) -> Option<String> {
@@ -157,8 +157,8 @@ async fn void_of(w: &WalletHandle, id: u64) -> Option<String> {
         .and_then(|p| p.void.clone())
 }
 
-fn status(v: &BoardView, story: &str) -> StoryStatus {
-    v.stories.iter().find(|s| s.id == story).expect("story").status
+fn status(v: &BoardView, task: &str) -> TaskStatus {
+    v.tasks.iter().find(|t| t.id == task).expect("task").status
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -174,41 +174,40 @@ async fn two_seats_share_the_board_and_its_voids_across_a_cut() {
     let url = relay.url().await.to_string();
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
-    let g = GENERAL_BOARD_ID;
-
     let (p1, minted) = propose(
         &a,
         pkg(
             "plan",
             0,
             json!([
-                {"act": "board_set", "id": g, "fields": {"state": "execution"}},
-                {"act": "story_add", "ref": "one", "board": g, "title": "one", "tasks": [{"title": "t"}]},
-                {"act": "story_add", "board": g, "title": "two", "waits_for": ["@one"]}
+                {"act": "board_add", "ref": "g", "title": "g", "state": "execution"},
+                {"act": "task_add", "ref": "one", "board": "@g", "title": "one"},
+                {"act": "task_add", "board": "@g", "title": "two", "waits_for": ["@one"], "before": "@one"}
             ]),
         ),
     )
     .await;
-    let [one, _task, two] = <[String; 3]>::try_from(minted).expect("three minted ids");
+    let [g, one, two] = <[String; 3]>::try_from(minted).expect("three minted ids");
     approve(&b, p1).await;
     let (x, y) = boards_at(&a, &b, 1).await;
     assert_eq!(x, y, "the board differs between the seats");
-    assert_eq!(status(&x, &one), StoryStatus::InProgress);
-    assert_eq!(status(&x, &two), StoryStatus::Waiting);
+    assert_eq!(status(&x, &one), TaskStatus::InProgress);
+    assert_eq!(status(&x, &two), TaskStatus::Waiting);
+    assert_eq!(x.boards[0].order, [two.clone(), one.clone()], "the voted order");
 
     // two cards that both apply now; sealed in order, the second voids
-    let drop_two = pkg("drop two", 1, json!([{"act": "story_close", "id": two, "verdict": "discarded"}]));
+    let drop_two = pkg("drop two", 1, json!([{"act": "task_close", "id": two, "verdict": "discarded"}]));
     let (p2, _) = propose(&a, drop_two).await;
-    let (p3, _) = propose(&a, pkg("rename two", 1, json!([{"act": "story_set", "id": two, "fields": {"title": "2"}}]))).await;
+    let (p3, _) = propose(&a, pkg("rename two", 1, json!([{"act": "task_set", "id": two, "fields": {"title": "2"}}]))).await;
     approve(&b, p2).await;
     boards_at(&a, &b, 2).await;
     approve(&b, p3).await;
     let (x, y) = boards_at(&a, &b, 3).await;
     assert_eq!(x, y, "the void changed the boards differently");
-    assert_eq!(status(&x, &two), StoryStatus::Discarded, "the void left two as it was");
+    assert_eq!(status(&x, &two), TaskStatus::Discarded, "the void left two as it was");
     for w in [&a, &b] {
         let void = void_of(w, p3).await;
-        assert!(void.as_deref().is_some_and(|r| r.contains("story closed")), "{void:?}");
+        assert!(void.as_deref().is_some_and(|r| r.contains("task closed")), "{void:?}");
         assert_eq!(void_of(w, p2).await, None);
     }
     let before = x;
@@ -220,16 +219,17 @@ async fn two_seats_share_the_board_and_its_voids_across_a_cut() {
     assert_eq!(y, before, "b's board moved at the cut");
 
     // the fold runs over the archive plus the new block
-    let (p4, _) = propose(&a, pkg("one done", 3, json!([{"act": "story_close", "id": one, "verdict": "done"}]))).await;
+    let (p4, _) = propose(&a, pkg("one done", 3, json!([{"act": "task_close", "id": one, "verdict": "done"}]))).await;
     approve(&b, p4).await;
     let (x, y) = boards_at(&a, &b, 4).await;
     assert_eq!(x, y);
-    assert_eq!(status(&x, &one), StoryStatus::Done);
-    let p = x.boards.iter().find(|bd| bd.id == g).expect("general board").progress;
-    assert_eq!((p.stories_done, p.stories, p.tasks_done, p.tasks), (1, 1, 1, 1));
+    assert_eq!(status(&x, &one), TaskStatus::Done);
+    let p = x.boards.iter().find(|bd| bd.id == g).expect("the board").progress;
+    assert_eq!((p.tasks_done, p.tasks), (1, 1), "the discarded task leaves the total");
+    assert_eq!(x.tasks.iter().map(|t| t.rank).collect::<Vec<_>>(), [1, 2], "closed tasks keep their place");
 }
 
-async fn story_channel(w: &WalletHandle, name: &str) -> Option<molt_core::ChannelInfo> {
+async fn task_channel(w: &WalletHandle, name: &str) -> Option<molt_core::ChannelInfo> {
     match w
         .execute(Command::ReadState { surface: Surface::Chat, channel: None, view: None })
         .await
@@ -244,68 +244,71 @@ async fn story_channel(w: &WalletHandle, name: &str) -> Option<molt_core::Channe
 }
 
 /// `w`'s listing of topic `name` once `pred` holds.
-async fn story_channel_when(
+async fn task_channel_when(
     w: &WalletHandle,
     name: &str,
     pred: impl Fn(&molt_core::ChannelInfo) -> bool,
 ) -> molt_core::ChannelInfo {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
-        if let Some(c) = story_channel(w, name).await.filter(|c| pred(c)) {
+        if let Some(c) = task_channel(w, name).await.filter(|c| pred(c)) {
             return c;
         }
-        assert!(tokio::time::Instant::now() < deadline, "{name}: {:?}", story_channel(w, name).await);
+        assert!(tokio::time::Instant::now() < deadline, "{name}: {:?}", task_channel(w, name).await);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-/// Robo-Scrum S6: a story chat opened and written on one seat is the same
-/// story topic on the other, titled by the board there too.
+/// A task chat opened and written on one seat is the same task topic on
+/// the other, titled by the board there too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_story_chat_reaches_the_other_seat_titled_by_its_board() {
+async fn a_task_chat_reaches_the_other_seat_titled_by_its_board() {
     let relay = MockRelay::run().await.expect("relay");
     let url = relay.url().await.to_string();
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
-    let g = GENERAL_BOARD_ID;
-    let (p1, minted) = propose(&a, pkg("plan", 0, json!([{"act": "story_add", "board": g, "title": "one"}]))).await;
-    let story = minted[0].clone();
+    let plan = json!([
+        {"act": "board_add", "ref": "g", "title": "g", "state": "planning"},
+        {"act": "task_add", "board": "@g", "title": "one"}
+    ]);
+    let (p1, minted) = propose(&a, pkg("plan", 0, plan)).await;
+    let (g, task) = (minted[0].clone(), minted[1].clone());
     approve(&b, p1).await;
     boards_at(&a, &b, 1).await;
 
-    let name = molt_core::board_view::story_topic(&story);
-    let opened = match a.execute(Command::BoardStoryChat { story: story.clone() }).await.expect("open") {
-        Reply::StoryChat { channel } => channel,
+    let name = molt_core::board_view::task_topic(&task);
+    let opened = match a.execute(Command::BoardTaskChat { task: task.clone() }).await.expect("open") {
+        Reply::TaskChat { channel } => channel,
         other => panic!("unexpected: {other:?}"),
     };
     assert_eq!(opened.channel, molt_core::ChannelRef::Topic { name: name.clone() });
     a.execute(Command::Chat { body: "hi".into(), quote: None, channel: opened.channel.clone() })
         .await
         .expect("sent");
-    let seen = story_channel_when(&b, &name, |c| c.count == 1).await;
-    assert_eq!((seen.story.as_deref(), seen.title.as_str()), (Some(story.as_str()), "one"));
-    assert_eq!(board(&b).await.stories[0].chat, Some(format!("topic:{name}")));
+    let seen = task_channel_when(&b, &name, |c| c.count == 1).await;
+    assert_eq!((seen.task.as_deref(), seen.title.as_str()), (Some(task.as_str()), "one"));
+    assert_eq!(board(&b).await.tasks[0].chat, Some(format!("topic:{name}")));
 
-    let (p2, _) = propose(&a, pkg("rename", 1, json!([{"act": "story_set", "id": story, "fields": {"title": "two"}}]))).await;
+    let (p2, _) = propose(&a, pkg("rename", 1, json!([{"act": "task_set", "id": task, "fields": {"title": "two"}}]))).await;
     approve(&b, p2).await;
-    story_channel_when(&b, &name, |c| c.title == "two").await;
-    story_channel_when(&a, &name, |c| c.title == "two").await;
+    task_channel_when(&b, &name, |c| c.title == "two").await;
+    task_channel_when(&a, &name, |c| c.title == "two").await;
 
     // removed, then a cut: the fold re-runs over the archive and still
-    // knows the id left, so a later story reusing it gets no chat
-    let (p3, _) = propose(&a, pkg("drop", 2, json!([{"act": "story_remove", "id": story}]))).await;
+    // knows the id left, so a later task reusing it gets no chat
+    let (p3, _) = propose(&a, pkg("drop", 2, json!([{"act": "task_remove", "id": task}]))).await;
     approve(&b, p3).await;
     boards_at(&a, &b, 3).await;
     cut(&a, &b).await;
-    let (p4, _) = propose(&a, pkg("again", 3, json!([{"act": "story_add", "id": story, "board": g, "title": "again"}]))).await;
+    let (p4, _) = propose(&a, pkg("again", 3, json!([{"act": "task_add", "id": task, "board": g, "title": "again"}]))).await;
     approve(&b, p4).await;
     let (x, y) = boards_at(&a, &b, 4).await;
     for (w, v) in [(&a, x), (&b, y)] {
-        assert_eq!((v.stories.len(), v.stories[0].chat.clone()), (1, None), "the reused id has no chat");
-        let left = story_channel(w, &name).await.expect("the old thread stays a topic");
-        assert_eq!(left.story, None);
-        match w.execute(Command::BoardStoryChat { story: story.clone() }).await {
-            Err(molt_core::MoltError::BadPayload(m)) => assert_eq!(m, "story chat unavailable"),
+        assert_eq!((v.tasks.len(), v.tasks[0].chat.clone()), (1, None), "the reused id has no chat");
+        let left = task_channel(w, &name).await.expect("the old thread stays a topic");
+        assert_eq!(left.task, None);
+        match w.execute(Command::BoardTaskChat { task: task.clone() }).await {
+            Err(molt_core::MoltError::BadPayload(m)) => assert_eq!(m, "task chat unavailable"),
             other => panic!("unexpected: {other:?}"),
         }
     }
@@ -351,9 +354,8 @@ async fn marks_on(w: &WalletHandle, task: &str, want: &[(&str, Mark)]) -> BoardV
     loop {
         let v = board(w).await;
         let got: Vec<(String, Mark)> = v
-            .stories
+            .tasks
             .iter()
-            .flat_map(|s| &s.tasks)
             .filter(|t| t.id == task)
             .flat_map(|t| t.marks.iter().map(|m| (m.seat.clone(), m.mark)))
             .collect();
@@ -371,34 +373,32 @@ async fn a_mark_crosses_to_the_other_seat_and_counts_on_both() {
     let url = relay.url().await.to_string();
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
-    let g = GENERAL_BOARD_ID;
     let (p1, minted) = propose(
         &a,
         pkg(
             "plan",
             0,
             json!([
-                {"act": "board_set", "id": g, "fields": {"state": "execution"}},
-                {"act": "story_add", "board": g, "title": "one", "tasks": [{"title": "t"}]}
+                {"act": "board_add", "ref": "g", "title": "g", "state": "execution"},
+                {"act": "task_add", "board": "@g", "title": "one"}
             ]),
         ),
     )
     .await;
-    let task = minted[1].clone();
+    let (g, task) = (minted[0].clone(), minted[1].clone());
     approve(&b, p1).await;
     boards_at(&a, &b, 1).await;
 
     mark(&a, &task, Mark::Done).await;
     for w in [&a, &b] {
         let v = marks_on(w, &task, &[("a", Mark::Done)]).await;
-        let p = v.boards.iter().find(|x| x.id == g).expect("general board").progress;
+        let p = v.boards.iter().find(|x| x.id == g).expect("the board").progress;
         assert_eq!((p.tasks_done, p.tasks), (1, 1));
-        assert!(v.stories[0].ready_to_close);
     }
     mark(&b, &task, Mark::Problem).await;
     for w in [&a, &b] {
         let v = marks_on(w, &task, &[("a", Mark::Done), ("b", Mark::Problem)]).await;
-        assert!(v.boards.iter().find(|x| x.id == g).expect("general board").problem, "the red dot");
+        assert!(v.boards.iter().find(|x| x.id == g).expect("the board").problem, "the red dot");
         assert_eq!(v.boards[0].progress.tasks_done, 0, "red beats green");
     }
     mark(&b, &task, Mark::None).await;

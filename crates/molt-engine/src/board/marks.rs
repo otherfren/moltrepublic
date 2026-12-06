@@ -5,7 +5,7 @@
 //! Marks are indicators stored like chat; nodes may briefly differ (C§2.2).
 
 use molt_core::board_marks::{
-    arrived, cap_seat, expire_orphans, is_newer, prune_terminal, task_open, valid_task_id, Mark, AHEAD_MS,
+    arrived, cap_seat, expire_orphans, is_newer, prune_terminal, task_markable, task_open, valid_task_id, Mark, AHEAD_MS,
     TASK_MARKS_CAP,
 };
 use molt_core::{Event, MemberId, MoltError, Reply, SessionScope, WorkspaceEvent};
@@ -71,10 +71,14 @@ impl State {
             return Err(MoltError::Engine(NOT_THE_SEATS_DEVICE.to_string()));
         }
         self.refresh_board_cache();
-        match task_open(&self.board_state().boards, &task) {
-            None => return Err(MoltError::BadPayload(format!("unknown task {task}"))),
-            Some(false) => return Err(MoltError::BadPayload(format!("story closed: task {task}"))),
-            Some(true) => {}
+        let cache = self.board_state();
+        let open = (task_open(&cache.boards, &task), task_markable(&cache.boards, &task));
+        drop(cache);
+        match open {
+            (None, _) => return Err(MoltError::BadPayload(format!("unknown task {task}"))),
+            (Some(false), _) => return Err(MoltError::BadPayload(format!("task closed: {task}"))),
+            (_, Some(false)) => return Err(MoltError::BadPayload(format!("time conditional takes no mark: {task}"))),
+            _ => {}
         }
         if self.restore_in_flight() {
             return Err(MoltError::Engine(MARKS_WAIT_FOR_RESTORE.to_string()));
@@ -124,7 +128,7 @@ impl State {
     }
 
     /// The one place marks go besides the cap (compaction at `now`,
-    /// seconds): closed stories' marks once no applied block can still be
+    /// seconds): closed tasks' marks once no applied block can still be
     /// swapped out, and orphans 14 days after they arrived here.
     pub(crate) fn compact_marks(&mut self, now: u64) -> usize {
         self.refresh_board_fold();

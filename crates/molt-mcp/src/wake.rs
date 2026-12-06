@@ -27,7 +27,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "read_actions",
             command: "read_actions",
             scope: Scope::Seat,
-            description: "What your seat can act on now - the entry point on every wake. `actions`: vote {proposal, surface, since}, wait_due {story, board, title, at} (its time came: a vote may close it done), story {story, board, title} (in progress), poke {by, since}. Read a story with board_view. Empty = nothing to do.",
+            description: "What your seat can act on now - the entry point on every wake. `actions`: vote {proposal, surface, since}, wait_due {task, board, title, at} (a time conditional whose time came: a vote may close it done), task {task, board, title} (in progress), poke {by, since}. Read a task with board_view. Empty = nothing to do.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadActions),
         },

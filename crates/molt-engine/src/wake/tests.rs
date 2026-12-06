@@ -1,6 +1,5 @@
 //! Wake keystones (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4).
 
-use molt_core::board_fold::GENERAL_BOARD_ID;
 use molt_core::wake::WakeAction;
 use molt_core::{ChainChange, ChannelRef, Command, MoltError, Surface};
 use serde_json::{json, Value};
@@ -15,11 +14,18 @@ fn tid(n: u32) -> String {
 }
 
 fn pkg(acts: Vec<Value>) -> Value {
-    json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts})
+    json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": acts})
 }
 
-fn story(n: u32, board: &str) -> Value {
-    json!({"act": "story_add", "id": tid(n), "board": board, "title": "a"})
+/// The board the tests use; no board exists by default.
+const G: &str = "000000b0000000000000000000000000";
+
+fn board() -> Value {
+    json!({"act": "board_add", "id": G, "title": "g", "state": "planning"})
+}
+
+fn task(n: u32, board: &str) -> Value {
+    json!({"act": "task_add", "id": tid(n), "board": board, "title": "a"})
 }
 
 fn run(board: &str) -> Value {
@@ -242,7 +248,8 @@ fn a_plain_chat_read_like_the_gui_mirror_keeps_the_poke() {
 
 #[test]
 fn vote_actions_come_in_a_stable_order() {
-    let b = republic();
+    let mut b = republic();
+    commit(&mut b, 1, pkg(vec![board()]));
     let mut mara = seat("mara", &b, NOON);
     let mut walter = seat("walter", &b, NOON);
     let mut ids = Vec::new();
@@ -250,7 +257,7 @@ fn vote_actions_come_in_a_stable_order() {
         let pid = crate::chain::test_support::propose(
             &mut mara,
             Surface::Quests,
-            pkg(vec![story(100 + n, GENERAL_BOARD_ID)]),
+            pkg(vec![task(100 + n, G)]),
         );
         let card = mara.proposals.get(&pid).cloned().expect("card");
         walter.proposals.insert(pid, card);
@@ -276,9 +283,9 @@ fn vote_actions_come_in_a_stable_order() {
 #[test]
 fn a_re_anchor_on_a_served_cut_refolds_the_board() {
     use crate::chain::{checkpoint_state, checkpoint_state_hash};
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), story(1, g)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), task(1, g)]));
     let blob = checkpoint_state(&b.blocks, 1).expect("state@1");
     let anchor = b.seal(
         2,
@@ -286,7 +293,7 @@ fn a_re_anchor_on_a_served_cut_refolds_the_board() {
         &["mara", "walter"],
     );
     b.push(anchor.clone());
-    let block = commit(&mut b, 3, pkg(vec![story(2, g)]));
+    let block = commit(&mut b, 3, pkg(vec![task(2, g)]));
     let mut bot = genesis_seat("bot", &b, b.blocks[..1].to_vec());
     bot.session.active_workspace = "ws".to_string();
     bot.presence.clock_override = Some(NOON);
@@ -294,15 +301,15 @@ fn a_re_anchor_on_a_served_cut_refolds_the_board() {
     bot.receive_block(block);
     bot.receive_block(anchor);
     assert_eq!(bot.chain.head.as_ref().expect("head").height, 3, "re-anchored");
-    let stories: Vec<String> = bot
+    let tasks: Vec<String> = bot
         .read_actions()
         .into_iter()
         .filter_map(|a| match a {
-            WakeAction::Story { story, .. } => Some(story),
+            WakeAction::Task { task, .. } => Some(task),
             _ => None,
         })
         .collect();
-    assert_eq!(stories, [tid(1), tid(2)]);
+    assert_eq!(tasks, [tid(1), tid(2)]);
 }
 
 fn set_state(board: &str, state: &str) -> Value {
@@ -310,7 +317,7 @@ fn set_state(board: &str, state: &str) -> Value {
 }
 
 fn wait(n: u32, board: &str, at: &str) -> Value {
-    json!({"act": "wait_add", "id": tid(n), "board": board, "title": "w", "at": at})
+    json!({"act": "task_add", "id": tid(n), "board": board, "title": "w", "at": at})
 }
 
 /// 2026-10-12T14:00 UTC, two hours after NOON.
@@ -327,29 +334,29 @@ fn woken_by(b: &Builder, block: &molt_core::ChainBlock) -> Vec<String> {
 
 #[test]
 fn each_voted_board_event_wakes_board_once_and_nothing_else_does() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    let started = commit(&mut b, 1, pkg(vec![set_state(g, "execution")]));
+    let started = commit(&mut b, 1, pkg(vec![board(), set_state(g, "execution")]));
     assert_eq!(woken_by(&republic(), &started), ["board"], "a board enters execution");
 
     let at_one = b.clone();
-    let arrived = commit(&mut b, 2, pkg(vec![story(1, g), story(2, g)]));
-    assert_eq!(woken_by(&at_one, &arrived), ["board"], "two stories arrive: one wake");
+    let arrived = commit(&mut b, 2, pkg(vec![task(1, g), task(2, g)]));
+    assert_eq!(woken_by(&at_one, &arrived), ["board"], "two tasks arrive: one wake");
 
     let add = json!({"act": "board_add", "id": tid(9), "title": "b", "state": "planning"});
     let at_two = b.clone();
-    let quiet = commit(&mut b, 3, pkg(vec![add, story(3, &tid(9))]));
+    let quiet = commit(&mut b, 3, pkg(vec![add, task(3, &tid(9))]));
     assert!(woken_by(&at_two, &quiet).is_empty(), "onto a planning board");
 
     let at_three = b.clone();
-    let moved = commit(&mut b, 4, pkg(vec![json!({"act": "story_move", "id": tid(3), "board": g})]));
-    assert_eq!(woken_by(&at_three, &moved), ["board"], "a story moved onto a running board");
+    let moved = commit(&mut b, 4, pkg(vec![json!({"act": "task_move", "id": tid(3), "board": g})]));
+    assert_eq!(woken_by(&at_three, &moved), ["board"], "a task moved onto a running board");
 
     let at_four = b.clone();
-    let edit = json!({"act": "story_set", "id": tid(1), "fields": {"title": "b"}});
-    let close = json!({"act": "story_close", "id": tid(2), "verdict": "done"});
+    let edit = json!({"act": "task_set", "id": tid(1), "fields": {"title": "b"}});
+    let close = json!({"act": "task_close", "id": tid(2), "verdict": "done"});
     let edited = commit(&mut b, 5, pkg(vec![edit, close]));
-    assert!(woken_by(&at_four, &edited).is_empty(), "a changed or closed story");
+    assert!(woken_by(&at_four, &edited).is_empty(), "a changed or closed task");
 
     let at_five = b.clone();
     let stopped = commit(&mut b, 6, pkg(vec![set_state(g, "planning")]));
@@ -388,13 +395,13 @@ fn reopened(s: crate::State, tmp: &tempfile::TempDir, dir: &std::path::Path, at:
 
 #[test]
 fn a_reopen_fires_no_board_wake() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![set_state(g, "execution"), story(1, g)]));
-    commit(&mut b, 2, pkg(vec![story(2, g)]));
+    commit(&mut b, 1, pkg(vec![board(), set_state(g, "execution"), task(1, g)]));
+    commit(&mut b, 2, pkg(vec![task(2, g)]));
     let (s, tmp, dir) = stored(&b);
     let mut back = reopened(s, &tmp, &dir, NOON);
-    assert_eq!(back.board_read().stories.len(), 2, "the board is back");
+    assert_eq!(back.board_read().tasks.len(), 2, "the board is back");
     back.wake_tick();
     settle(&mut back);
     assert!(!back.wake.log.iter().any(|r| r.contains("board")), "{:?}", back.wake.log);
@@ -402,12 +409,12 @@ fn a_reopen_fires_no_board_wake() {
 
 #[test]
 fn a_void_board_package_fires_nothing() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g)]));
     let at_one = b.clone();
-    // a story onto an unknown board voids the whole package, start included
-    let void = commit(&mut b, 2, pkg(vec![story(1, g), story(2, &tid(99))]));
+    // a task onto an unknown board voids the whole package, start included
+    let void = commit(&mut b, 2, pkg(vec![task(1, g), task(2, &tid(99))]));
     let mut s = seat("walter", &at_one, NOON);
     s.receive_block(void);
     settle(&mut s);
@@ -457,15 +464,18 @@ fn planning_board(n: u32) -> Value {
 
 #[test]
 fn a_branch_switch_wakes_once_on_the_net_board_change() {
-    let g = GENERAL_BOARD_ID;
-    let start = pkg(vec![run(g)]);
+    let g = G;
+    let start = pkg(vec![board(), run(g)]);
     // both branches hold the same start package: no net change, no wake
     let (win, lose) = losing_first(&[(1, start.clone()), (2, planning_board(8))], |n| {
         vec![(3, planning_board(1000 + n)), (1, start.clone())]
     });
     assert!(woken(&switch(&win, &lose).0).is_empty(), "a shared start");
-    // the winner drops the start: the switch reads as a stop
-    let (win, lose) = losing_first(&[(1, start.clone())], |n| vec![(3, planning_board(1000 + n))]);
+    // the winner holds the board but drops the start: the switch reads as a stop
+    let (win, lose) = losing_first(&[(1, start.clone())], |n| {
+        let other = json!({"act": "board_add", "id": tid(1000 + n), "title": "b", "state": "planning"});
+        vec![(3, pkg(vec![board(), other]))]
+    });
     assert_eq!(woken(&switch(&win, &lose).0), ["board"], "a dropped start");
 }
 
@@ -476,11 +486,12 @@ fn woken(log: &[String]) -> Vec<String> {
 
 #[test]
 fn a_branch_switch_folds_the_board_once_not_per_block() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let k = 8u32;
-    let mine: Vec<(u64, Value)> = (0..k).map(|i| (u64::from(i) + 1, pkg(vec![story(i, g)]))).collect();
+    let acts = |i: u32, t: u32| if i == 0 { vec![board(), task(t, g)] } else { vec![task(t, g)] };
+    let mine: Vec<(u64, Value)> = (0..k).map(|i| (u64::from(i) + 1, pkg(acts(i, i)))).collect();
     let (win, lose) = losing_first(&mine, |n| {
-        (0..k).map(|i| (u64::from(i) + 100, pkg(vec![story(1000 + n * 100 + i, g)]))).collect()
+        (0..k).map(|i| (u64::from(i) + 100, pkg(acts(i, 1000 + n * 100 + i)))).collect()
     });
     let (_, steps) = switch(&win, &lose);
     let k = usize::try_from(k).expect("small");
@@ -489,9 +500,9 @@ fn a_branch_switch_folds_the_board_once_not_per_block() {
 
 #[test]
 fn an_unadopted_chain_prunes_no_fired_key() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), wait(1, g, AT)]));
     let key = format!("wait:{}@{AT}", tid(1));
     let mut bad = b.blocks.clone();
     bad[1].sigs.clear();
@@ -514,10 +525,10 @@ fn an_unadopted_chain_prunes_no_fired_key() {
 }
 
 #[test]
-fn a_due_story_waits_for_an_armed_wake() {
-    let g = GENERAL_BOARD_ID;
+fn a_due_time_conditional_waits_for_an_armed_wake() {
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), wait(1, g, AT)]));
     let mut s = seat("walter", &b, AT_SECS);
     s.session.settings.wake_on = vec!["poked".to_string()];
     s.wake_tick();
@@ -534,9 +545,9 @@ fn a_due_story_waits_for_an_armed_wake() {
 #[test]
 fn a_re_anchor_on_a_served_cut_wakes_like_the_live_path() {
     use crate::chain::{checkpoint_state, checkpoint_state_hash};
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), story(1, g)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), task(1, g)]));
     let blob = checkpoint_state(&b.blocks, 1).expect("state@1");
     let anchor = b.seal(
         2,
@@ -544,8 +555,8 @@ fn a_re_anchor_on_a_served_cut_wakes_like_the_live_path() {
         &["mara", "walter"],
     );
     b.push(anchor.clone());
-    let edit = commit(&mut b, 3, pkg(vec![json!({"act": "story_set", "id": tid(1), "fields": {"title": "b"}})]));
-    let arrive = commit(&mut b, 4, pkg(vec![story(2, g)]));
+    let edit = commit(&mut b, 3, pkg(vec![json!({"act": "task_set", "id": tid(1), "fields": {"title": "b"}})]));
+    let arrive = commit(&mut b, 4, pkg(vec![task(2, g)]));
     for (suffix, want) in [(vec![edit.clone()], &[][..]), (vec![edit, arrive], &["board"][..])] {
         let mut bot = genesis_seat("bot", &b, b.blocks[..1].to_vec());
         bot.session.active_workspace = "ws".to_string();
@@ -566,9 +577,9 @@ fn a_re_anchor_on_a_served_cut_wakes_like_the_live_path() {
 
 #[test]
 fn wait_due_fires_at_its_time_once_across_a_restart() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), wait(1, g, AT)]));
     let (mut s, tmp, dir) = stored(&b);
     s.presence.clock_override = Some(AT_SECS - 1);
     s.wake_tick();
@@ -590,10 +601,10 @@ fn wait_due_fires_at_its_time_once_across_a_restart() {
 }
 
 #[test]
-fn a_wait_story_on_a_planning_board_fires_when_the_board_starts() {
-    let g = GENERAL_BOARD_ID;
+fn a_time_conditional_on_a_planning_board_fires_when_the_board_starts() {
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![wait(1, g, AT)]));
+    commit(&mut b, 1, pkg(vec![board(), wait(1, g, AT)]));
     let mut s = seat("walter", &b, AT_SECS + 3600);
     s.wake_tick();
     assert!(s.wake.log.is_empty(), "planning");
@@ -607,9 +618,9 @@ fn a_wait_story_on_a_planning_board_fires_when_the_board_starts() {
 
 #[test]
 fn a_moved_at_fires_anew_and_dead_keys_go() {
-    let g = GENERAL_BOARD_ID;
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT), wait(2, g, AT)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), wait(1, g, AT), wait(2, g, AT)]));
     let mut s = seat("walter", &b, AT_SECS);
     let legacy = format!("{}@{AT}", tid(7));
     s.wake.adopt_fired(vec![legacy.clone()]);
@@ -619,13 +630,13 @@ fn a_moved_at_fires_anew_and_dead_keys_go() {
     assert_eq!(s.wake.fired.len(), 2);
 
     let later = "2026-10-12T15:00";
-    let moved = json!({"act": "story_set", "id": tid(1), "fields": {"at": later}});
-    let close = json!({"act": "story_close", "id": tid(2), "verdict": "done"});
+    let moved = json!({"act": "task_set", "id": tid(1), "fields": {"at": later}});
+    let close = json!({"act": "task_close", "id": tid(2), "verdict": "done"});
     s.receive_block(commit(&mut b, 2, pkg(vec![moved, close])));
     settle(&mut s);
     s.wake.log.clear();
     s.wake_tick();
-    assert!(s.wake.fired.is_empty(), "the old at and the closed story are gone");
+    assert!(s.wake.fired.is_empty(), "the old at and the closed one are gone");
     s.presence.clock_override = Some(AT_SECS + 3600);
     s.wake_tick();
     assert_eq!(s.wake.log, ["wait_due"], "the moved at fires anew");
@@ -633,16 +644,16 @@ fn a_moved_at_fires_anew_and_dead_keys_go() {
 }
 
 #[test]
-fn read_actions_lists_a_due_wait_story_and_no_early_one() {
-    let g = GENERAL_BOARD_ID;
+fn read_actions_lists_a_due_time_conditional_and_no_early_one() {
+    let g = G;
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![run(g), wait(1, g, AT), wait(2, g, "2026-10-13T09:00"), story(3, g)]));
+    commit(&mut b, 1, pkg(vec![board(), run(g), wait(1, g, AT), wait(2, g, "2026-10-13T09:00"), task(3, g)]));
     let mut s = seat("walter", &b, AT_SECS);
     assert_eq!(
         s.read_actions(),
         [
-            WakeAction::WaitDue { story: tid(1), board: g.to_string(), title: "w".into(), at: AT.into() },
-            WakeAction::Story { story: tid(3), board: g.to_string(), title: "a".into() },
+            WakeAction::WaitDue { task: tid(1), board: g.to_string(), title: "w".into(), at: AT.into() },
+            WakeAction::Task { task: tid(3), board: g.to_string(), title: "a".into() },
         ]
     );
 }

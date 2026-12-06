@@ -58,7 +58,7 @@ pub use founding::HANDLE_CHARSET_REFUSAL;
 pub use relay_msg::known_headlines;
 pub use relay_msg::{known_log_shapes, LogShape};
 mod session;
-mod story_chat;
+mod task_chat;
 #[doc(hidden)]
 pub mod support_dump;
 mod threads;
@@ -2856,7 +2856,7 @@ impl State {
                 if surface == Surface::Quests {
                     self.refresh_board_cache();
                 }
-                // story chat titles read the board
+                // task chat titles read the board
                 if surface == Surface::Chat {
                     self.refresh_board_fold();
                 }
@@ -3168,7 +3168,7 @@ impl State {
             Command::BoardDraftSave { draft, workspace } => self.cmd_board_draft_save(draft, &workspace),
             Command::MarkTask { task, mark } => self.cmd_mark_task(task, mark),
             Command::BoardDraftLoad => self.cmd_board_draft_load(),
-            Command::BoardStoryChat { story } => self.cmd_board_story_chat(story),
+            Command::BoardTaskChat { task } => self.cmd_board_task_chat(task),
             Command::BoardPreview { payload } => self.cmd_board_preview(payload),
             // vault/
             Command::VaultSeal { name, kind, text } => self.cmd_vault_seal(name, kind, text),

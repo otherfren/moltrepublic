@@ -356,10 +356,11 @@ fn a_cut_latches_the_restore_it_prunes() {
 fn dora_with_a_task(sk: zeroize::Zeroizing<Vec<u8>>) -> (Builder, Builder, crate::State) {
     let mut base = Builder::new_with_features(&["petra", "walter", "dora"], 2, &["quests"], true);
     let task = format!("{:032x}", 2);
-    let story = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": [
-        {"act": "story_add", "id": format!("{:032x}", 1), "board": molt_core::board_fold::GENERAL_BOARD_ID,
-         "title": "s", "tasks": [{"id": task, "title": "t"}]}]});
-    base.commit(ChainChange::Applied { proposal_id: 1, surface: Surface::Quests, payload: story }, &["petra", "walter"]);
+    let board = format!("{:032x}", 1);
+    let add = json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": [
+        {"act": "board_add", "id": board, "title": "b", "state": "planning"},
+        {"act": "task_add", "id": task, "board": board, "title": "t"}]});
+    base.commit(ChainChange::Applied { proposal_id: 1, surface: Surface::Quests, payload: add }, &["petra", "walter"]);
     let mut st = genesis_seat("dora", &base, base.blocks.clone());
     on_device(&mut st, sk);
     let mut restored = base.clone();

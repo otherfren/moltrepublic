@@ -2499,7 +2499,7 @@ fn a_junk_promise_signature_is_no_evidence() {
     assert_eq!(kept, 0, "junk kept as evidence");
 }
 
-/// S3 clock gate: wait story `#00000014` is due at [`WAIT_AT`], after `T`.
+/// The clock gate: time conditional `#00000014` is due at [`WAIT_AT`], after `T`.
 const WAIT_AT: &str = "2025-06-27T06:00";
 const WAIT_ID: &str = "00000014000000000000000000000000";
 
@@ -2509,19 +2509,21 @@ fn wait_due() -> u64 {
 }
 
 fn wait_not_due() -> String {
-    format!("wait story not due: #00000014 {WAIT_AT}")
+    format!("time conditional not due: #00000014 {WAIT_AT}")
 }
 
 fn wait_close() -> serde_json::Value {
-    json!({"op": "board_ops", "summary": "s", "base_rev": 0,
-           "acts": [{"act": "story_close", "id": WAIT_ID, "verdict": "done"}]})
+    json!({"op": "task_ops", "summary": "s", "base_rev": 0,
+           "acts": [{"act": "task_close", "id": WAIT_ID, "verdict": "done"}]})
 }
 
-/// A lock republic whose block 1 holds the wait story.
+/// A lock republic whose block 1 holds the time conditional.
 fn wait_republic() -> Builder {
     let mut b = Builder::new_with_features(&SEATS, 2, &["memory", "quests"], false);
-    let add = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{"act": "wait_add",
-        "id": WAIT_ID, "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "w", "at": WAIT_AT}]});
+    let board = "000000b0000000000000000000000000";
+    let add = json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": [
+        {"act": "board_add", "id": board, "title": "g", "state": "planning"},
+        {"act": "task_add", "id": WAIT_ID, "board": board, "title": "w", "at": WAIT_AT}]});
     b.commit(ChainChange::Applied { proposal_id: 100, surface: Surface::Quests, payload: add }, &["dora", "mara"]);
     b
 }

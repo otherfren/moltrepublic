@@ -1,8 +1,7 @@
-//! Robo-Scrum S5 (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, D1): the capability
-//! gate, the higher `n` per `(task, seat)`, the sender's own seat, the
-//! drop points, restart and compaction.
+//! Task marks (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.5, D1): the
+//! capability gate, the higher `n` per `(task, seat)`, the sender's own
+//! seat, the drop points, restart and compaction.
 
-use molt_core::board_fold::GENERAL_BOARD_ID;
 use molt_core::board_marks::{Mark, DAY_MS, TASK_MARKS_CAP};
 use molt_core::board_view::BoardView;
 use molt_core::{ChainChange, Command, EventEnvelope, MoltError, Surface, WorkspaceEvent};
@@ -20,13 +19,23 @@ fn id(n: u32) -> String {
 }
 
 fn pkg(acts: Vec<Value>) -> Value {
-    json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts})
+    json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": acts})
 }
 
-/// Story `s` with one task `t` on the general board.
-fn story(s: u32, t: u32) -> Value {
-    json!({"act": "story_add", "id": id(s), "board": GENERAL_BOARD_ID, "title": "s",
-           "tasks": [{"id": id(t), "title": "t"}]})
+const G: u32 = 0xb0;
+
+/// The board every test's tasks sit on; no board exists by default.
+fn board() -> Value {
+    json!({"act": "board_add", "id": id(G), "title": "g", "state": "planning"})
+}
+
+/// Task `t` on the board.
+fn task(t: u32) -> Value {
+    json!({"act": "task_add", "id": id(t), "board": id(G), "title": "t"})
+}
+
+fn close(t: u32) -> Value {
+    json!({"act": "task_close", "id": id(t), "verdict": "done"})
 }
 
 fn republic() -> Builder {
@@ -73,9 +82,8 @@ fn read(s: &mut crate::State) -> BoardView {
 
 fn task_marks(s: &mut crate::State, task: &str) -> Vec<(String, Mark)> {
     read(s)
-        .stories
+        .tasks
         .iter()
-        .flat_map(|x| &x.tasks)
         .filter(|t| t.id == task)
         .flat_map(|t| t.marks.iter().map(|m| (m.seat.clone(), m.mark)))
         .collect()
@@ -134,7 +142,7 @@ fn reopen(s: crate::State, dir: &std::path::Path, b: &Builder, member: &str, sna
 #[test]
 fn the_higher_n_wins_through_the_in_order_hold() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let t = id(2);
     let w = molt_core::ACCEPT_WINDOW_BITS;
     let mut s = seat_at("b", &b);
@@ -154,7 +162,7 @@ fn the_higher_n_wins_through_the_in_order_hold() {
 #[test]
 fn a_mark_from_one_seat_never_sets_another_seats() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let t = id(2);
     let mut s = seat_at("c", &b);
     // an envelope claiming another author is not delivered at all
@@ -188,7 +196,7 @@ fn an_orphan_survives_close_compaction_and_adopt_until_its_block_lands() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let (mut s, _tmp, dir) = stored_at(&b, "b");
     // a marked task 4; its block has not reached b
     wire(&mut s, "a", 1, 0, tm(&id(4), Mark::Done, NOW));
@@ -199,7 +207,7 @@ fn an_orphan_survives_close_compaction_and_adopt_until_its_block_lands() {
         s = reopen(s, &dir, &b, "b", snapshot);
         assert!(s.board_marks.contains_key(&id(4)), "close and adopt keep it (snapshot {snapshot})");
     }
-    s.receive_block(commit(&mut b, 2, pkg(vec![story(3, 4)])));
+    s.receive_block(commit(&mut b, 2, pkg(vec![task(4)])));
     assert_eq!(task_marks(&mut s, &id(4)), [("a".to_string(), Mark::Done)]);
 }
 
@@ -209,7 +217,8 @@ fn a_refold_of_many_packages_loses_no_mark_on_an_open_task() {
     let _g = _rt.enter();
     let mut b = republic();
     for p in 0..10u32 {
-        let acts = (0..10u32).map(|i| story(1000 + p * 10 + i, 2000 + p * 10 + i)).collect();
+        let mut acts: Vec<Value> = if p == 0 { vec![board()] } else { Vec::new() };
+        acts.extend((0..10u32).map(|i| task(2000 + p * 10 + i)));
         commit(&mut b, 1 + u64::from(p), pkg(acts));
     }
     let (mut s, _tmp, dir) = stored_at(&b, "a");
@@ -232,7 +241,7 @@ fn the_command_refuses_while_a_seat_lacks_the_capability_and_emits_nothing() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let (mut s, _tmp, _dir) = stored_at(&b, "a");
     let t = id(2);
     let seq = s.next_seq;
@@ -255,7 +264,7 @@ fn the_re_key_before_its_block_emits_nothing_until_the_new_device_declares() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let (mut s, _tmp, _dir) = stored_at(&b, "a");
     all_capable(&mut s, &["b", "c"]);
     assert!(s.marks_capable());
@@ -275,7 +284,7 @@ fn a_restored_seat_must_announce_the_capability_again() {
     let _g = _rt.enter();
     assert!(crate::net::mirror::own_caps(false).contains(&TASK_MARKS_CAP.to_string()), "this build announces it");
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let (mut s, _tmp, _dir) = stored_at(&b, "a");
     all_capable(&mut s, &["b", "c"]);
     assert!(s.marks_capable());
@@ -288,8 +297,8 @@ fn mark_none_removes_a_repeat_emits_again_and_a_closed_or_unknown_task_is_refuse
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2), story(3, 4)]));
-    commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(3), "verdict": "done"})]));
+    commit(&mut b, 1, pkg(vec![board(), task(2), task(4)]));
+    commit(&mut b, 2, pkg(vec![close(4)]));
     let (mut s, _tmp, _dir) = stored_at(&b, "a");
     all_capable(&mut s, &["b", "c"]);
     mark(&mut s, &id(2), Mark::Problem).expect("marked");
@@ -299,8 +308,30 @@ fn mark_none_removes_a_repeat_emits_again_and_a_closed_or_unknown_task_is_refuse
     assert!(!read(&mut s).boards[0].problem);
     mark(&mut s, &id(2), Mark::None).expect("again");
     assert_eq!(own_marks_sent(&s), [NOW, NOW + 1, NOW + 2], "one clock second, still monotone; a repeat repairs a peer");
-    assert!(matches!(mark(&mut s, &id(4), Mark::Done), Err(MoltError::BadPayload(_))));
+    let closed = mark(&mut s, &id(4), Mark::Done).expect_err("closed");
+    assert!(matches!(&closed, MoltError::BadPayload(m) if m.starts_with("task closed")), "{closed}");
     assert!(matches!(mark(&mut s, &id(9), Mark::Done), Err(MoltError::BadPayload(_))));
+}
+
+/// A time conditional takes no mark: refused by `task_markable`, nothing sent.
+#[test]
+fn a_time_conditional_takes_no_mark() {
+    let _rt = runtime();
+    let _g = _rt.enter();
+    let mut b = republic();
+    let at = json!({"act": "task_add", "id": id(5), "board": id(G), "title": "w", "at": "2026-12-05T12:00"});
+    commit(&mut b, 1, pkg(vec![board(), task(2), at]));
+    let (mut s, _tmp, _dir) = stored_at(&b, "a");
+    all_capable(&mut s, &["b", "c"]);
+    let seq = s.next_seq;
+    let e = mark(&mut s, &id(5), Mark::Working).expect_err("a time conditional");
+    assert!(matches!(&e, MoltError::BadPayload(m) if m.starts_with("time conditional takes no mark")), "{e}");
+    assert_eq!(s.next_seq, seq, "nothing was recorded");
+    // a peer's mark on it is stored, never shown
+    wire(&mut s, "b", 1, 0, tm(&id(5), Mark::Done, NOW));
+    assert!(s.board_marks.contains_key(&id(5)));
+    assert!(task_marks(&mut s, &id(5)).is_empty());
+    mark(&mut s, &id(2), Mark::Working).expect("a work task takes one");
 }
 
 #[test]
@@ -308,7 +339,7 @@ fn the_own_stamp_stays_monotone_across_a_restart_and_a_clock_stepping_back() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let t = id(2);
     let (mut s, _tmp, dir) = stored_at(&b, "a");
     all_capable(&mut s, &["b", "c"]);
@@ -339,7 +370,7 @@ fn the_new_devices_later_mark_wins_on_every_node_whatever_the_order() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let before = b.clone();
     let restored = restore(&mut b, "c");
     let old = tm(&id(2), Mark::Problem, NOW - 60_000);
@@ -364,11 +395,11 @@ fn the_new_devices_later_mark_wins_on_every_node_whatever_the_order() {
 }
 
 #[test]
-fn marks_survive_a_compaction_while_the_story_is_open() {
+fn marks_survive_a_compaction_while_the_task_is_open() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let t = id(2);
     let (mut s, _tmp, dir) = stored_at(&b, "a");
     all_capable(&mut s, &["b", "c"]);
@@ -387,7 +418,7 @@ fn marks_survive_a_compaction_while_the_story_is_open() {
 #[test]
 fn a_zero_stamp_is_refused_and_a_future_one_clamped() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let mut s = seat_at("b", &b);
     wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, 0));
     assert!(s.board_marks.is_empty(), "n = 0 is no mark");
@@ -395,32 +426,32 @@ fn a_zero_stamp_is_refused_and_a_future_one_clamped() {
     assert_eq!(mark_of(&s, &id(2), "a"), Some(Mark::Done), "a year ahead is kept, clamped");
 }
 
-/// The view hides a closed story's marks and a removed task's; the fold
+/// The view hides a closed task's marks and a removed task's; the fold
 /// drops none of them (a block may still be swapped out).
 #[test]
 fn the_fold_drops_no_mark() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2), story(3, 4)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2), task(4)]));
     let mut s = seat_at("c", &b);
     wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, NOW));
     wire(&mut s, "a", 2, 1, tm(&id(4), Mark::Done, NOW));
-    s.receive_block(commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})])));
+    s.receive_block(commit(&mut b, 2, pkg(vec![close(2)])));
     s.receive_block(commit(&mut b, 3, pkg(vec![json!({"act": "task_remove", "id": id(4)})])));
     assert!(s.board_marks.contains_key(&id(2)) && s.board_marks.contains_key(&id(4)), "{:?}", s.board_marks);
-    assert!(task_marks(&mut s, &id(2)).is_empty(), "a closed story shows no marks");
+    assert!(task_marks(&mut s, &id(2)).is_empty(), "a closed task shows no marks");
     s.bump_applied_epoch();
     s.refresh_board_fold();
     assert_eq!(s.board_marks.len(), 2, "a refold drops nothing either");
 }
 
-/// A block closed the story; a lower contender at its height replaces it
-/// and the story is open again - with its marks.
+/// A block closed the task; a lower contender at its height replaces it
+/// and the task is open again - with its marks.
 #[test]
-fn a_tip_swap_that_reopens_a_closed_story_keeps_its_marks() {
+fn a_tip_swap_that_reopens_a_closed_task_keeps_its_marks() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let base = b.clone();
-    let close = commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(1), "verdict": "done"})]));
+    let close = commit(&mut b, 2, pkg(vec![close(2)]));
     let mut s = seat_at("c", &base);
     wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Working, NOW));
     s.receive_block(close.clone());
@@ -428,24 +459,24 @@ fn a_tip_swap_that_reopens_a_closed_story_keeps_its_marks() {
     let than = crate::chain::block_hash(&base.republic_id, &close);
     let rename = (0..40u64)
         .map(|i| {
-            let p = pkg(vec![json!({"act": "story_set", "id": id(1), "fields": {"title": format!("t{i}")}})]);
+            let p = pkg(vec![json!({"act": "task_set", "id": id(2), "fields": {"title": format!("t{i}")}})]);
             base.seal(2, ChainChange::Applied { proposal_id: 50 + i, surface: Surface::Quests, payload: p }, &["a", "b"])
         })
         .find(|c| crate::chain::block_hash(&base.republic_id, c) < than)
         .expect("a lower contender");
     s.receive_block(rename);
-    assert!(read(&mut s).stories.iter().any(|x| x.id == id(1) && x.verdict.is_none()), "the story is open again");
+    assert!(read(&mut s).tasks.iter().any(|x| x.id == id(2) && x.verdict.is_none()), "the task is open again");
     assert_eq!(task_marks(&mut s, &id(2)), [("a".to_string(), Mark::Working)]);
 }
 
 #[test]
 fn a_mark_stamped_15_days_ago_waits_for_its_task() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let mut s = seat_at("b", &b);
     wire(&mut s, "a", 1, 0, tm(&id(4), Mark::Done, NOW - 15 * DAY_MS));
     assert!(s.board_marks.contains_key(&id(4)), "it arrived just now");
-    s.receive_block(commit(&mut b, 2, pkg(vec![story(3, 4)])));
+    s.receive_block(commit(&mut b, 2, pkg(vec![task(4)])));
     assert_eq!(task_marks(&mut s, &id(4)), [("a".to_string(), Mark::Done)]);
 }
 
@@ -461,18 +492,18 @@ fn finalize(s: &mut crate::State, seq: u64) {
 }
 
 #[test]
-fn compaction_drops_an_orphan_14_days_after_arrival_and_a_closed_storys_marks_once_final() {
+fn compaction_drops_an_orphan_14_days_after_arrival_and_a_closed_tasks_marks_once_final() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2), story(3, 4)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2), task(4)]));
     let (mut s, _tmp, _dir) = stored_at(&b, "a");
     wire(&mut s, "b", 1, 0, tm(&id(8), Mark::Done, NOW));
     s.presence.clock_override = Some(T + 86_400);
     wire(&mut s, "b", 2, 1, tm(&id(9), Mark::Done, NOW));
     wire(&mut s, "b", 3, 2, tm(&id(2), Mark::Done, NOW));
     wire(&mut s, "b", 4, 3, tm(&id(4), Mark::Done, NOW));
-    s.receive_block(commit(&mut b, 2, pkg(vec![json!({"act": "story_close", "id": id(3), "verdict": "done"})])));
+    s.receive_block(commit(&mut b, 2, pkg(vec![close(4)])));
     // fourteen and a half days after the first arrival
     let later = T + 14 * 86_400 + 43_200;
     s.presence.clock_override = Some(later);
@@ -483,13 +514,13 @@ fn compaction_drops_an_orphan_14_days_after_arrival_and_a_closed_storys_marks_on
     finalize(&mut s, 10);
     s.compact_now(later, true);
     assert!(!s.board_marks.contains_key(&id(4)), "final now");
-    assert!(s.board_marks.contains_key(&id(2)), "an open story's mark never goes");
+    assert!(s.board_marks.contains_key(&id(2)), "an open task's mark never goes");
 }
 
 #[test]
 fn a_seat_keeps_at_most_4096_marks_through_the_engine() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let mut s = seat_at("b", &b);
     // the lowest stamp sits on a known task
     wire(&mut s, "a", 1, 0, tm(&id(2), Mark::Done, NOW));
@@ -509,7 +540,7 @@ fn a_corrected_clock_wins_again_at_once_here_and_within_ten_minutes_there() {
     let _rt = runtime();
     let _g = _rt.enter();
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let (mut a, _tmp, _dir) = stored_at(&b, "a");
     all_capable(&mut a, &["b", "c"]);
     let mut peer = seat_at("b", &b);
@@ -535,7 +566,7 @@ fn a_corrected_clock_wins_again_at_once_here_and_within_ten_minutes_there() {
 #[test]
 fn a_receiver_two_days_behind_keeps_a_peers_marks_in_order() {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![story(1, 2)]));
+    commit(&mut b, 1, pkg(vec![board(), task(2)]));
     let mut slow = seat_at("b", &b);
     let theirs = NOW + 2 * DAY_MS;
     wire(&mut slow, "a", 1, 0, tm(&id(2), Mark::Working, theirs));

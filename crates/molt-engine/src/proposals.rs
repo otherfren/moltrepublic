@@ -4550,7 +4550,7 @@ impl State {
                 ChannelRef::Group => {}
             }
         }
-        self.annotate_story_channels(&mut infos);
+        self.annotate_task_channels(&mut infos);
         infos
     }
 

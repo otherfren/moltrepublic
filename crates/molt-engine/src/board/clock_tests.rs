@@ -1,8 +1,7 @@
-//! Robo-Scrum S3, the clock gate (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.3): a seat
-//! refuses by its own clock to help close a wait story early; the chain
-//! never checks.
+//! The clock gate (`docs/06_board_graph.md` §3): a seat refuses by its
+//! own clock to help close a time conditional early; the chain never checks.
 
-use molt_core::board_fold::{short_id, Verdict, GENERAL_BOARD_ID};
+use molt_core::board_fold::{short_id, Verdict};
 use molt_core::datetime::parse_datetime;
 use molt_core::{ChainChange, EventEnvelope, MoltError, ProposalId, ProposalRecord, ProposalState, Reply, Surface, WorkspaceEvent};
 use serde_json::{json, Value};
@@ -23,23 +22,29 @@ fn secs(t: &str) -> u64 {
 }
 
 fn pkg(acts: Vec<Value>) -> Value {
-    json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts})
+    json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": acts})
+}
+
+const G: u32 = 0xb0;
+
+fn board() -> Value {
+    json!({"act": "board_add", "id": id(G), "title": "g", "state": "planning"})
 }
 
 fn wait(n: u32, at: &str) -> Value {
-    json!({"act": "wait_add", "id": id(n), "board": GENERAL_BOARD_ID, "title": "w", "at": at})
+    json!({"act": "task_add", "id": id(n), "board": id(G), "title": "w", "at": at})
 }
 
 fn close(n: u32) -> Value {
-    json!({"act": "story_close", "id": id(n), "verdict": "done"})
+    json!({"act": "task_close", "id": id(n), "verdict": "done"})
 }
 
 fn set_at(n: u32, at: &str) -> Value {
-    json!({"act": "story_set", "id": id(n), "fields": {"at": at}})
+    json!({"act": "task_set", "id": id(n), "fields": {"at": at}})
 }
 
 fn not_due(n: u32, at: &str) -> String {
-    format!("wait story not due: {} {at}", short_id(&id(n)))
+    format!("time conditional not due: {} {at}", short_id(&id(n)))
 }
 
 fn republic() -> Builder {
@@ -51,10 +56,10 @@ fn commit(b: &mut Builder, pid: u64, payload: Value) -> molt_core::ChainBlock {
     b.commit(change, &["a", "b"])
 }
 
-/// Wait story 20 due at [`AT`], 21 due at [`LATER`], sealed at height 1.
+/// Time conditional 20 due at [`AT`], 21 due at [`LATER`], sealed at height 1.
 fn with_waits() -> Builder {
     let mut b = republic();
-    commit(&mut b, 1, pkg(vec![wait(20, AT), wait(21, LATER)]));
+    commit(&mut b, 1, pkg(vec![board(), wait(20, AT), wait(21, LATER)]));
     b
 }
 
@@ -165,7 +170,7 @@ fn a_standing_close_is_not_re_signed_at_the_rebase_once_its_at_moved_later() {
 }
 
 #[test]
-fn a_package_closing_a_due_and_an_early_wait_story_is_refused() {
+fn a_package_closing_a_due_and_an_early_time_conditional_is_refused() {
     let b = with_waits();
     let mut s = seat_at("c", &b, AT);
     let both = pkg(vec![close(20), close(21)]);
@@ -188,7 +193,7 @@ fn set_at_and_close_in_one_package_is_judged_on_the_later_at() {
     s.cmd_propose(Surface::Quests, pulled).expect("past the ratified at");
 }
 
-/// The rule is honest-node only (§6): m signatures close a wait story
+/// The rule is honest-node only (§6): m signatures close a time conditional
 /// early, and every node takes the block whatever its clock says.
 #[test]
 fn a_chain_holding_an_early_close_verifies_and_applies() {
@@ -201,7 +206,7 @@ fn a_chain_holding_an_early_close_verifies_and_applies() {
     live.receive_block(early);
     for st in [&s, &live] {
         assert_eq!(st.chain.head.as_ref().expect("head").height, 2);
-        assert_eq!(st.board_state().boards.stories[&id(21)].verdict, Some(Verdict::Done));
+        assert_eq!(st.board_state().boards.tasks[&id(21)].verdict, Some(Verdict::Done));
         assert!(st.board_void(2).is_none());
     }
 }
@@ -222,8 +227,8 @@ fn a_non_chain_approve_is_refused_before_at() {
     let on = decide(&mut s, Surface::Organization, json!({"op": "set_features", "value": "memory quests"}));
     s.cmd_approve(ProposalId(on), None).expect("quests on");
     assert!(!s.is_chain_governed());
-    let add = decide(&mut s, Surface::Quests, pkg(vec![wait(20, AT)]));
-    s.cmd_approve(ProposalId(add), None).expect("wait story");
+    let add = decide(&mut s, Surface::Quests, pkg(vec![board(), wait(20, AT)]));
+    s.cmd_approve(ProposalId(add), None).expect("time conditional");
     let close_card = decide(&mut s, Surface::Quests, pkg(vec![close(20)]));
     let later = decide(&mut s, Surface::Quests, pkg(vec![set_at(20, LATER)]));
     s.cmd_approve(ProposalId(later), None).expect("at moved");
@@ -231,10 +236,10 @@ fn a_non_chain_approve_is_refused_before_at() {
     assert_eq!(s.proposals.get(&close_card).expect("card").state, ProposalState::Proposed);
     s.presence.clock_override = Some(secs(LATER));
     s.cmd_approve(ProposalId(close_card), None).expect("due");
-    assert_eq!(s.board_state().boards.stories[&id(20)].verdict, Some(Verdict::Done));
+    assert_eq!(s.board_state().boards.tasks[&id(20)].verdict, Some(Verdict::Done));
 }
 
-/// S7 review 3: the preview names what propose would refuse - the clock
+/// The preview names what propose would refuse - the clock
 /// gate - as a refusal, not a void, through the same check.
 #[test]
 fn the_preview_names_an_early_close_as_a_refusal() {

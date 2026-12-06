@@ -241,8 +241,8 @@ impl State {
         }
     }
 
-    /// The `wait_due` trigger on the 1 s beat: every wait story due fires
-    /// once per `at` while the trigger is armed; keys no open wait story
+    /// The `wait_due` trigger on the 1 s beat: every time conditional due
+    /// fires once per `at` while the trigger is armed; keys no open one
     /// holds are dropped once the chain is adopted.
     fn timed_wakes(&mut self) {
         if self.session.active_workspace.is_empty() {
@@ -250,8 +250,8 @@ impl State {
         }
         self.refresh_board_cache();
         let mut changed = false;
-        // a refused or not yet adopted chain projects no story: pruning
-        // then would re-fire every due story after the catch-up
+        // a refused or not yet adopted chain projects no task: pruning
+        // then would re-fire every due one after the catch-up
         if self.chain.head.is_some() {
             let live = live_wait_keys(&self.board_state().boards);
             let before = self.wake.fired.len();
@@ -262,7 +262,7 @@ impl State {
         let due = if self.wake_armed("wait_due") { self.waits_due(self.presence_now()) } else { Vec::new() };
         for w in due {
             if self.wake.fired.insert(w.key()) {
-                tracing::debug!(story = %w.story, at = %w.at, "wait_due=fired");
+                tracing::debug!(task = %w.task, at = %w.at, "wait_due=fired");
                 changed = true;
                 fire = true;
             }
@@ -284,7 +284,7 @@ impl State {
     }
 
     /// `board` (C§8): the applied Quests package `id` started or stopped a
-    /// board or brought a story onto a running one. Only a block applied
+    /// board or brought a task onto a running one. Only a block applied
     /// here calls this; a refold never does.
     pub(crate) fn board_wake_of(&mut self, id: u64) {
         if self.wake.board_batch > 0 {
@@ -322,7 +322,7 @@ impl State {
     }
 
     /// `read_actions`: what this seat can act on now, derived on demand -
-    /// votes, wait stories due, stories in progress, unread pokes.
+    /// votes, time conditionals due, tasks in progress, unread pokes.
     pub(crate) fn read_actions(&mut self) -> Vec<WakeAction> {
         let me = self.member();
         let mut out: Vec<WakeAction> = self
@@ -341,7 +341,7 @@ impl State {
             _ => (0, 0),
         });
         self.refresh_board_cache();
-        out.extend(self.story_actions(self.presence_now()));
+        out.extend(self.task_actions(self.presence_now()));
         out.extend(self.wake.pokes.iter().map(|(by, since)| WakeAction::Poke {
             by: by.clone(),
             since: *since,

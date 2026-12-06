@@ -563,7 +563,7 @@ fn the_fold_creates_a_missing_group_at_its_all_position() {
         ChainChange::Applied {
             proposal_id: 2,
             surface: Surface::Quests,
-            payload: json!({ "op": "board_ops" }),
+            payload: json!({ "op": "task_ops" }),
         },
         &["petra", "walter"],
     );

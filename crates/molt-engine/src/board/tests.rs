@@ -1,7 +1,7 @@
-//! Robo-Scrum S2 keystones (`docs_archive/robo_scrum/robo_scrum_plan.md` §5): both doors, the
+//! Board keystones (`docs/06_board_graph.md` §3): both doors, the
 //! precheck, the fold cache, the void marker and the card's lines.
 
-use molt_core::board_fold::{short_id, GENERAL_BOARD_ID};
+use molt_core::board_fold::short_id;
 use molt_core::board_review::WOULD_VOID_PREFIX;
 use molt_core::board_view::BoardView;
 use molt_core::wake::WakeAction;
@@ -15,15 +15,26 @@ fn id(n: u32) -> String {
 }
 
 fn pkg(acts: Vec<Value>) -> Value {
-    json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": acts})
+    json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": acts})
 }
 
-fn story(n: u32, board: &str, title: &str) -> Value {
-    json!({"act": "story_add", "id": id(n), "board": board, "title": title})
+/// The board the tests put their tasks on; no board exists by default.
+const G: u32 = 0xb0;
+
+fn g() -> String {
+    id(G)
+}
+
+fn board_add() -> Value {
+    json!({"act": "board_add", "id": g(), "title": "g", "state": "planning"})
+}
+
+fn task(n: u32, board: &str, title: &str) -> Value {
+    json!({"act": "task_add", "id": id(n), "board": board, "title": title})
 }
 
 fn close(n: u32, verdict: &str) -> Value {
-    json!({"act": "story_close", "id": id(n), "verdict": verdict})
+    json!({"act": "task_close", "id": id(n), "verdict": verdict})
 }
 
 fn run(board: &str) -> Value {
@@ -79,13 +90,15 @@ fn wire(s: &mut crate::State, seq: u64, pid: u64, payload: Value) {
 fn only_a_canonical_package_passes_the_wire_door() {
     let b = republic();
     let mut s = seat("b", &b);
-    let g = GENERAL_BOARD_ID;
+    let g = &g();
     let drops = [
         json!({"op": "kanban_ops", "summary": "s", "base_rev": 0,
                "ops": [{"act": "add", "id": id(1), "creator": "a", "title": "t", "assignees": ["a"]}]}),
-        pkg(vec![json!({"act": "story_add", "ref": "x", "board": g, "title": "a"})]),
-        pkg(vec![json!({"act": "story_close", "id": "@x", "verdict": "done"})]),
-        pkg(vec![json!({"act": "story_add", "board": g, "title": "a"})]),
+        json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+               "acts": [{"act": "story_add", "id": id(1), "board": g, "title": "a"}]}),
+        pkg(vec![json!({"act": "task_add", "ref": "x", "board": g, "title": "a"})]),
+        pkg(vec![json!({"act": "task_close", "id": "@x", "verdict": "done"})]),
+        pkg(vec![json!({"act": "task_add", "board": g, "title": "a"})]),
         json!({"op": "other", "title": "t"}),
     ];
     for (i, p) in drops.iter().enumerate() {
@@ -93,7 +106,7 @@ fn only_a_canonical_package_passes_the_wire_door() {
         wire(&mut s, pid, pid, p.clone());
         assert!(!s.proposals.contains_key(&pid), "{p}");
     }
-    wire(&mut s, 200, 200, pkg(vec![story(1, g, "a")]));
+    wire(&mut s, 200, 200, pkg(vec![board_add(), task(1, g, "a")]));
     assert!(s.proposals.contains_key(&200), "a canonical package is recorded");
 }
 
@@ -103,20 +116,22 @@ fn the_propose_door_mints_ids_and_resolves_refs() {
     let mut s = seat("b", &b);
     let payload = pkg(vec![
         json!({"act": "board_add", "ref": "x", "title": "a", "state": "planning"}),
-        json!({"act": "story_add", "ref": "s", "board": "@x", "title": "one",
-               "tasks": [{"title": "t"}]}),
+        json!({"act": "task_add", "ref": "one", "board": "@x", "title": "one"}),
+        json!({"act": "task_add", "ref": "two", "board": "@x", "title": "two", "waits_for": ["@one"], "before": "@one"}),
     ]);
     let Reply::Proposed { id: pid, minted, .. } =
         s.cmd_propose(Surface::Quests, payload).expect("propose")
     else {
         panic!("not a Proposed reply");
     };
-    assert_eq!(minted.len(), 3, "board, story, task");
+    assert_eq!(minted.len(), 3, "board, two tasks");
     assert!(minted.iter().all(|m| m.len() == 32), "{minted:?}");
     let recorded = &s.proposals.get(&pid.0).expect("card").payload;
+    assert_eq!(recorded["op"], json!("task_ops"));
     assert_eq!(recorded["acts"][0]["id"], json!(minted[0]));
     assert_eq!(recorded["acts"][1]["board"], json!(minted[0]));
-    assert_eq!(recorded["acts"][1]["tasks"][0]["id"], json!(minted[2]));
+    assert_eq!(recorded["acts"][2]["waits_for"], json!([minted[1]]));
+    assert_eq!(recorded["acts"][2]["before"], json!(minted[1]));
     assert!(s.board_wire_check(recorded).is_ok(), "what is signed passes the wire door");
 }
 
@@ -130,33 +145,47 @@ fn the_propose_door_refuses_a_bad_shape_and_what_would_void_now() {
     assert!(matches!(&shape, MoltError::BadPayload(m) if m.contains("verdict")), "{shape}");
     let void = s
         .cmd_propose(Surface::Quests, pkg(vec![close(9, "done")]))
-        .expect_err("unknown story");
-    assert!(matches!(&void, MoltError::BadPayload(m) if m.contains("unknown story")), "{void}");
-    let old = s
-        .cmd_propose(
-            Surface::Quests,
-            json!({"op": "kanban_ops", "summary": "s", "base_rev": 0, "ops": []}),
-        )
-        .expect_err("the Kanban op");
-    assert!(matches!(old, MoltError::BadPayload(_)));
+        .expect_err("unknown task");
+    assert!(matches!(&void, MoltError::BadPayload(m) if m.contains("unknown task")), "{void}");
+    let no_board = s
+        .cmd_propose(Surface::Quests, pkg(vec![task(1, &g(), "a")]))
+        .expect_err("no board exists by default");
+    assert!(matches!(&no_board, MoltError::BadPayload(m) if m.contains("unknown board")), "{no_board}");
+    for old in [
+        json!({"op": "kanban_ops", "summary": "s", "base_rev": 0, "ops": []}),
+        json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{"act": "board_add", "title": "a", "state": "planning"}]}),
+        pkg(vec![json!({"act": "story_add", "board": g(), "title": "a"})]),
+    ] {
+        let e = s.cmd_propose(Surface::Quests, old.clone()).expect_err("an old op or act");
+        assert!(matches!(e, MoltError::BadPayload(_)), "{old}");
+    }
     assert!(s.proposals.is_empty(), "nothing was minted");
 }
 
 #[test]
 fn a_pending_package_renders_its_acts_and_says_when_it_would_void() {
     let mut b = republic();
-    let g = GENERAL_BOARD_ID;
-    commit(&mut b, 1, pkg(vec![story(1, g, "one")]));
+    let g = &g();
+    commit(&mut b, 1, pkg(vec![board_add(), task(1, g, "one"), task(2, g, "two")]));
     let mut s = seat("b", &b);
     let pid = crate::chain::test_support::propose(
         &mut s,
         Surface::Quests,
-        pkg(vec![json!({"act": "story_set", "id": id(1), "fields": {"title": "two"}})]),
+        pkg(vec![
+            json!({"act": "task_set", "id": id(1), "fields": {"title": "uno"}}),
+            json!({"act": "task_place", "id": id(2), "before": id(1)}),
+        ]),
     );
     s.refresh_board_cache();
     let card = s.proposals.get(&pid).cloned().expect("card");
     let v = s.view(pid, &card);
-    assert_eq!(v.rendered, [format!("set story {} one: title two", short_id(&id(1)))]);
+    assert_eq!(
+        v.rendered,
+        [
+            format!("set task {} one: title uno", short_id(&id(1))),
+            format!("place task {} two: before {} uno", short_id(&id(2)), short_id(&id(1))),
+        ]
+    );
     assert!(v.advisories.is_empty(), "applies cleanly");
 
     let gone = commit(&mut b, 2, pkg(vec![close(1, "discarded")]));
@@ -165,45 +194,48 @@ fn a_pending_package_renders_its_acts_and_says_when_it_would_void() {
     let card = s.proposals.get(&pid).cloned().expect("card");
     assert_eq!(
         s.view(pid, &card).advisories,
-        [format!("{WOULD_VOID_PREFIX}{} story closed", short_id(&id(1)))]
+        [format!("{WOULD_VOID_PREFIX}{} task closed", short_id(&id(1)))]
     );
 }
 
-/// S7: the draft's dry run - the board after the package, nothing
-/// proposed; a void one shows the prefix that applies and says why.
+/// The draft's dry run - the board after the package, nothing proposed;
+/// a void one shows the prefix that applies and says why.
 #[test]
 fn a_preview_shows_the_board_after_the_package_and_why_it_would_void() {
     let mut b = republic();
-    let g = GENERAL_BOARD_ID;
-    commit(&mut b, 1, pkg(vec![story(1, g, "one")]));
+    let g = &g();
+    commit(&mut b, 1, pkg(vec![board_add(), task(1, g, "one")]));
     let mut s = seat("b", &b);
     let preview = |s: &mut crate::State, acts: Vec<Value>| match s.handle(molt_core::Command::BoardPreview { payload: pkg(acts) }) {
         Ok(Reply::BoardPreview { view, advisories, .. }) => (view, advisories),
         other => panic!("not a preview: {other:?}"),
     };
     let cards = s.proposals.len();
-    let task = json!({"act": "task_add", "id": id(2), "story": id(1), "title": "t"});
-    let (view, advisories) = preview(&mut s, vec![task, story(3, g, "two")]);
+    let first = json!({"act": "task_add", "id": id(2), "board": g, "title": "zero", "before": id(1)});
+    let (view, advisories) = preview(&mut s, vec![first, task(3, g, "two")]);
     assert!(advisories.is_empty(), "{advisories:?}");
-    let titles: Vec<&str> = view.stories.iter().map(|x| x.title.as_str()).collect();
-    assert_eq!(titles, ["one", "two"]);
-    assert_eq!(view.stories[0].tasks.len(), 1, "the task on its story");
+    let titles: Vec<&str> = view.tasks.iter().map(|x| x.title.as_str()).collect();
+    assert_eq!(titles, ["zero", "one", "two"], "in the voted order");
+    assert_eq!(view.tasks.iter().map(|t| t.rank).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(view.boards[0].order, [id(2), id(1), id(3)]);
     assert_eq!(s.proposals.len(), cards, "nothing proposed");
 
-    let (view, advisories) = preview(&mut s, vec![story(3, g, "two"), close(9, "done")]);
-    assert_eq!(advisories, [format!("{WOULD_VOID_PREFIX}{} unknown story", short_id(&id(9)))]);
-    assert_eq!(view.stories.len(), 2, "the prefix that applies");
+    let (view, advisories) = preview(&mut s, vec![task(3, g, "two"), close(9, "done")]);
+    assert_eq!(advisories, [format!("{WOULD_VOID_PREFIX}{} unknown task", short_id(&id(9)))]);
+    assert_eq!(view.tasks.len(), 2, "the prefix that applies");
     let (view, _) = preview(&mut s, vec![close(9, "done")]);
     assert_eq!(view, read(&mut s), "nothing applies: the board as it is");
+    let (_, advisories) = preview(&mut s, vec![json!({"act": "task_place", "id": id(1), "before": id(9)})]);
+    assert_eq!(advisories, [format!("{WOULD_VOID_PREFIX}{} before: unknown task", short_id(&id(1)))]);
     assert!(s.handle(molt_core::Command::BoardPreview { payload: json!({"op": "x"}) }).is_err(), "a bad shape");
 }
 
 #[test]
 fn a_voided_package_leaves_the_board_unchanged_on_every_node_and_names_its_reason() {
-    let g = GENERAL_BOARD_ID;
+    let g = &g();
     let mut b = republic();
-    let first = commit(&mut b, 1, pkg(vec![story(1, g, "a")]));
-    let dup = commit(&mut b, 2, pkg(vec![story(2, g, "b"), story(1, g, "again")]));
+    let first = commit(&mut b, 1, pkg(vec![board_add(), task(1, g, "a")]));
+    let dup = commit(&mut b, 2, pkg(vec![task(2, g, "b"), task(1, g, "again")]));
     let mut views = Vec::new();
     for m in ["a", "b", "c"] {
         let mut s = seat(m, &republic());
@@ -212,7 +244,8 @@ fn a_voided_package_leaves_the_board_unchanged_on_every_node_and_names_its_reaso
         s.receive_block(dup.clone());
         let after = read(&mut s);
         assert_eq!(after.rev, 2, "a void package still counts");
-        assert_eq!(after.stories, before.stories, "and changes nothing else");
+        assert_eq!(after.tasks, before.tasks, "and changes nothing else");
+        assert_eq!(after.boards, before.boards);
         let snap = s.snapshot(Surface::Quests, None, None);
         let row = snap.accepted.iter().find(|v| v.id.0 == 2).expect("accepted row");
         assert!(row.void.as_deref().is_some_and(|r| r.contains("already exists")), "{:?}", row.void);
@@ -225,15 +258,16 @@ fn a_voided_package_leaves_the_board_unchanged_on_every_node_and_names_its_reaso
 
 #[test]
 fn the_fold_cache_equals_a_fresh_fold_after_every_block() {
-    let g = GENERAL_BOARD_ID;
+    let g = &g();
     let mut b = republic();
     let mut s = seat("b", &b);
     let packages = [
-        pkg(vec![story(1, g, "a")]),
+        pkg(vec![board_add(), task(1, g, "a")]),
         pkg(vec![run(g)]),
-        pkg(vec![story(2, g, "b"), story(1, g, "again")]),
+        pkg(vec![task(2, g, "b"), task(1, g, "again")]),
         pkg(vec![close(1, "done")]),
         pkg(vec![close(1, "done")]),
+        pkg(vec![task(3, g, "c"), json!({"act": "task_place", "id": id(3), "before": id(1)})]),
     ];
     for (i, p) in packages.into_iter().enumerate() {
         let block = commit(&mut b, 1 + u64::try_from(i).expect("small"), p);
@@ -249,43 +283,53 @@ fn the_fold_cache_equals_a_fresh_fold_after_every_block() {
         s.board_cache = saved;
     }
     let c = s.board_cache.as_ref().expect("warm");
-    assert_eq!(c.boards.rev, 5);
+    assert_eq!(c.boards.rev, 6);
     assert_eq!(c.void.keys().copied().collect::<Vec<_>>(), [3, 5], "the dup add and the second close voided");
+    assert_eq!(c.boards.boards[g].order, [id(3), id(1)]);
 }
 
+/// No board exists by default: a fresh republic reads zero boards, and a
+/// Kanban or development-build `board_ops` entry is skipped, not void.
 #[test]
-fn applied_kanban_blocks_verify_and_leave_the_general_board_alone() {
-    let g = GENERAL_BOARD_ID;
+fn a_republic_starts_without_a_board_and_old_board_blocks_are_skipped() {
     let mut b = republic();
     let kanban = json!({"op": "kanban_ops", "summary": "s", "base_rev": 0,
         "ops": [{"act": "add", "id": id(1), "creator": "a", "title": "t", "assignees": ["a"]}]});
+    let board_ops = json!({"op": "board_ops", "summary": "s", "base_rev": 0,
+        "acts": [{"act": "board_add", "id": id(5), "title": "old", "state": "execution"}]});
+    let mut fresh = seat("b", &b);
+    let v = read(&mut fresh);
+    assert_eq!((v.rev, v.boards.len(), v.tasks.len()), (0, 0, 0), "no board by default");
+    assert!(fresh.read_actions().is_empty());
     commit(&mut b, 1, kanban.clone());
     commit(&mut b, 2, kanban);
+    commit(&mut b, 3, board_ops);
     let mut s = seat("b", &b);
-    assert_eq!(s.chain.head.as_ref().expect("verified").height, 2);
+    assert_eq!(s.chain.head.as_ref().expect("verified").height, 3);
     let v = read(&mut s);
-    assert_eq!(v.rev, 0, "a Kanban entry is skipped, not void");
-    assert_eq!(v.boards.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [g]);
-    assert!(v.stories.is_empty());
-    assert!(s.board_void(1).is_none());
+    assert_eq!(v.rev, 0, "an old entry is skipped, not void");
+    assert!(v.boards.is_empty() && v.tasks.is_empty(), "{v:?}");
+    assert!((1..=3).all(|p| s.board_void(p).is_none()));
 
-    s.receive_block(commit(&mut b, 3, pkg(vec![story(2, g, "a")])));
+    s.receive_block(commit(&mut b, 4, pkg(vec![board_add(), task(2, &g(), "a")])));
     let v = read(&mut s);
     assert_eq!(v.rev, 1);
-    assert_eq!(v.stories.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [id(2)]);
+    assert_eq!(v.tasks.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [id(2)]);
 }
 
 #[test]
-fn read_actions_lists_votes_stories_in_progress_and_pokes() {
-    let g = GENERAL_BOARD_ID;
+fn read_actions_lists_votes_tasks_in_progress_and_pokes() {
+    let g = &g();
     let mut b = republic();
     commit(
         &mut b,
         1,
         pkg(vec![
+            board_add(),
             run(g),
-            story(1, g, "one"),
-            json!({"act": "story_add", "id": id(2), "board": g, "title": "two", "waits_for": [id(1)]}),
+            task(1, g, "one"),
+            json!({"act": "task_add", "id": id(2), "board": g, "title": "two", "waits_for": [id(1)]}),
+            json!({"act": "task_add", "id": id(3), "board": g, "title": "w", "at": "2999-01-01T00:00"}),
         ]),
     );
     let mut a = seat("a", &b);
@@ -298,25 +342,24 @@ fn read_actions_lists_votes_stories_in_progress_and_pokes() {
     s.presence.clock_override = Some(10);
     let me = s.member();
     s.receive_poke("a", &me);
-    let story_one = WakeAction::Story { story: id(1), board: g.to_string(), title: "one".to_string() };
+    let task_one = WakeAction::Task { task: id(1), board: g.to_string(), title: "one".to_string() };
     assert_eq!(
         s.read_actions(),
         [
             WakeAction::Vote { proposal: pid, surface: Surface::Quests, since: 5 },
-            story_one.clone(),
+            task_one.clone(),
             WakeAction::Poke { by: "a".to_string(), since: 10 },
         ],
-        "story two waits"
+        "task two waits; a time conditional not yet due is no action"
     );
     match s.handle(molt_core::Command::ReadActions).expect("read") {
-        Reply::Actions { actions } => assert!(actions.contains(&story_one), "{actions:?}"),
+        Reply::Actions { actions } => assert!(actions.contains(&task_one), "{actions:?}"),
         other => panic!("{other:?}"),
     }
 }
 
 #[test]
 fn a_workspace_with_kanban_cards_and_blocks_survives_a_reopen() {
-    let g = GENERAL_BOARD_ID;
     let mut b = republic();
     let kanban = |n: u32| {
         json!({"op": "kanban_ops", "summary": "s", "base_rev": 0,
@@ -344,33 +387,43 @@ fn a_workspace_with_kanban_cards_and_blocks_survives_a_reopen() {
         }
         let view = read(&mut s);
         assert_eq!(view.rev, 0);
-        assert_eq!(view.boards.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [g]);
+        assert!(view.boards.is_empty());
         assert!(s.board_void(1).is_none());
     }
 }
 
-/// S7 review 4: with no acts the preview is the board as it stands and
-/// what each element offers, judged by the fold's own checks.
+/// With no acts the preview is the board as it stands and what each
+/// element offers, judged by the fold's own checks; with no board too.
 #[test]
 fn an_empty_preview_carries_the_offers() {
-    let mut b = republic();
-    let g = GENERAL_BOARD_ID;
-    commit(&mut b, 1, pkg(vec![story(1, g, "one"), close(1, "done")]));
-    let mut s = seat("b", &b);
-    let empty = json!({"op": "board_ops", "summary": "s", "base_rev": 0, "acts": []});
-    let Reply::BoardPreview { view, advisories, offers, .. } =
-        s.handle(molt_core::Command::BoardPreview { payload: empty }).expect("a preview")
-    else {
-        panic!("not a preview");
+    let empty = json!({"op": "task_ops", "summary": "s", "base_rev": 0, "acts": []});
+    let preview = |s: &mut crate::State| {
+        let Reply::BoardPreview { view, advisories, offers, refusals } =
+            s.handle(molt_core::Command::BoardPreview { payload: empty.clone() }).expect("a preview")
+        else {
+            panic!("not a preview");
+        };
+        (view, advisories, offers, refusals)
     };
+    let mut none = seat("b", &republic());
+    let (view, advisories, offers, refusals) = preview(&mut none);
+    assert!(view.boards.is_empty() && advisories.is_empty() && refusals.is_empty());
+    assert!(offers.acts.is_empty(), "no board, nothing offered");
+
+    let mut b = republic();
+    let g = &g();
+    commit(&mut b, 1, pkg(vec![board_add(), task(1, g, "one"), close(1, "done"), task(2, g, "two")]));
+    let mut s = seat("b", &b);
+    let (view, advisories, offers, _) = preview(&mut s);
     assert_eq!(view, read(&mut s));
     assert!(advisories.is_empty());
     assert!(offers.acts.get(g).is_some_and(|a| a.iter().any(|x| x == "execution")));
-    assert!(!offers.acts.get(&id(1)).is_some_and(|a| a.iter().any(|x| x == "remove")), "a done story stays");
+    assert!(!offers.acts.get(&id(1)).is_some_and(|a| a.iter().any(|x| x == "remove")), "a done task stays");
+    assert!(offers.acts.get(&id(2)).is_some_and(|a| a.iter().any(|x| x == "place")), "{offers:?}");
 }
 
-/// S7 review 13: a draft saved for another workspace than the open one is
-/// dropped; the load names the workspace it answers for.
+/// A draft saved for another workspace than the open one is dropped; the
+/// load names the workspace it answers for.
 #[test]
 fn a_board_draft_for_another_workspace_is_dropped() {
     let b = republic();
@@ -384,15 +437,39 @@ fn a_board_draft_for_another_workspace_is_dropped() {
     }
 }
 
-/// S7 review 2 (5): a package too large for the relays is refused before
-/// the fold runs over it: the board as it stands, no void line.
+/// The engine keeps the draft opaque: one written by the old model loads
+/// back as it was, and its acts are refused at both doors, never proposed.
+#[test]
+fn an_old_model_draft_is_kept_opaque_and_its_acts_never_propose() {
+    let b = republic();
+    let mut s = seat("b", &b);
+    s.session.active_workspace = "w1".to_string();
+    let old = json!({"v": 1, "base_rev": 0, "replaces": null,
+        "acts": [{"act": "story_add", "ref": "s", "board": "00000000000000000000000000000000", "title": "a",
+                  "tasks": [{"title": "t"}]}]});
+    s.handle(molt_core::Command::BoardDraftSave { draft: old.to_string(), workspace: "w1".into() }).expect("saved");
+    match s.handle(molt_core::Command::BoardDraftLoad).expect("load") {
+        Reply::BoardDraft { draft, .. } => assert_eq!(draft, old.to_string()),
+        other => panic!("{other:?}"),
+    }
+    let acts = old["acts"].clone();
+    for op in ["task_ops", "board_ops"] {
+        let p = json!({"op": op, "summary": "s", "base_rev": 0, "acts": acts});
+        assert!(s.handle(molt_core::Command::BoardPreview { payload: p.clone() }).is_err(), "{op}");
+        assert!(s.cmd_propose(Surface::Quests, p).is_err(), "{op}");
+    }
+    assert!(s.proposals.is_empty());
+}
+
+/// A package too large for the relays is refused before the fold runs
+/// over it: the board as it stands, no void line.
 #[test]
 fn an_oversized_preview_is_refused_before_the_fold() {
     let mut b = republic();
-    let g = GENERAL_BOARD_ID;
-    commit(&mut b, 1, pkg(vec![story(1, g, "one")]));
+    let g = &g();
+    commit(&mut b, 1, pkg(vec![board_add(), task(1, g, "one")]));
     let mut s = seat("b", &b);
-    let huge = json!({"act": "story_add", "id": id(2), "board": g, "title": "x".repeat(400 * 1024)});
+    let huge = json!({"act": "task_add", "id": id(2), "board": g, "title": "x".repeat(400 * 1024)});
     let Reply::BoardPreview { view, advisories, refusals, .. } =
         s.handle(molt_core::Command::BoardPreview { payload: pkg(vec![huge, close(9, "done")]) }).expect("a preview")
     else {
@@ -404,12 +481,12 @@ fn an_oversized_preview_is_refused_before_the_fold() {
     assert_eq!(view, read(&mut s), "the board as it stands");
 }
 
-/// S8: a decided version's card still names the version it replaced.
+/// A decided version's card still names the version it replaced.
 #[test]
 fn an_applied_version_names_the_one_it_replaced() {
     let mut b = republic();
-    let g = GENERAL_BOARD_ID;
-    let mut p = pkg(vec![story(1, g, "one")]);
+    let g = &g();
+    let mut p = pkg(vec![board_add(), task(1, g, "one")]);
     p["replaces"] = json!("7");
     commit(&mut b, 1, p);
     let mut s = seat("b", &b);

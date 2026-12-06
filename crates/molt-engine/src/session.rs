@@ -1816,7 +1816,7 @@ impl State {
         // it here: bytes that do not answer the commitment are deleted, and
         // the holder goes base-pending rather than reading a wrong wiki.
         self.adopt_wiki_base(stored_wiki_base);
-        // fired wait stories survive a restart: each fires once
+        // fired time conditionals survive a restart: each fires once
         self.wake.adopt_fired(fired_waits);
         self.board_draft = board_draft;
         self.wiki_draft = wiki_draft;

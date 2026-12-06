@@ -1528,7 +1528,7 @@ fn an_approval_on_a_disabled_surface_is_refused_until_enabled() {
     walter.receive_proposed(
         9,
         Surface::Quests,
-        serde_json::json!({ "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{ "act": "story_add", "id": "00000001000000000000000000000000", "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "t" }] }),
+        serde_json::json!({ "op": "task_ops", "summary": "s", "base_rev": 0, "acts": [{ "act": "board_add", "id": "00000001000000000000000000000000", "title": "t", "state": "planning" }] }),
         "peer",
     );
     let err = walter
@@ -1550,7 +1550,7 @@ fn an_approval_on_a_disabled_surface_is_refused_until_enabled() {
     walter.receive_proposed(
         9,
         Surface::Quests,
-        serde_json::json!({ "op": "board_ops", "summary": "s", "base_rev": 0, "acts": [{ "act": "story_add", "id": "00000001000000000000000000000000", "board": molt_core::board_fold::GENERAL_BOARD_ID, "title": "t" }] }),
+        serde_json::json!({ "op": "task_ops", "summary": "s", "base_rev": 0, "acts": [{ "act": "board_add", "id": "00000001000000000000000000000000", "title": "t", "state": "planning" }] }),
         "peer",
     );
     walter

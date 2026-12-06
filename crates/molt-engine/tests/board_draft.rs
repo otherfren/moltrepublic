@@ -53,7 +53,7 @@ async fn the_board_draft_is_sealed_and_survives_a_reopen() {
     let id = read_session(&w).await.active_workspace.clone();
     let dir = molt_storage::find_workspace_dir(&root, &id).expect("dir");
 
-    let draft = r#"{"acts":[{"act":"story_add","title":"plaintext-marker"}]}"#.to_string();
+    let draft = r#"{"acts":[{"act":"task_add","title":"plaintext-marker"}]}"#.to_string();
     w.execute(Command::BoardDraftSave { draft: draft.clone(), workspace: String::new() })
         .await
         .expect("save");
