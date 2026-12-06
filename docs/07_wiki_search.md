@@ -389,10 +389,11 @@ others ask it.
   search the question), result count or refusal.
 - The view is absent while no read-only key is set.
 
-Open:
-- Requests on the read-only key only, or on the seat key too?
-- Every tool, or the wiki tools only?
-- How many lines are kept (proposed: the last 500).
-- Parity: the same list as an MCP read for the seat key, never for the
-  read-only key (the asker must not read what others asked).
-
+Decided (user, 2026-12-06):
+- Every MCP request is listed, in two groups by key: read-only and
+  seat.
+- Every tool; the list can be filtered by tool.
+- The last 500 lines per group are kept, so seat traffic cannot push
+  the read-only lines out.
+- Parity: the seat key reads the same list over MCP; the read-only key
+  never does.
