@@ -1,7 +1,7 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
 **Status: PLAN, approved, PARTLY BUILT: B1, B2 and the `[wiki]` config
-keys of B0 are built (§11); decisions D1-D8 by the user 2026-11-24.**
+keys of B0 are built (§12); decisions D1-D8 by the user 2026-11-24.**
 Better word search in the wiki for everyone. A per-seat switch adds
 search tools for agents, and meaning search from a model file the
 operator brings, if a measured gate says so.
@@ -350,6 +350,7 @@ could start earlier if the user wants.
 | B6 | (a): model folder check, states, `wiki_models`, vector cache, RRF, `mode`, GUI bar meaning search | 12 |
 | B7 | (a): the Settings explainer (collapsed/expanded, copy buttons, strings EN/DE), README section | 6 |
 | B8 | (a): tests: older client shape; read key sees no settings; off adds nothing for agents; no outbound request | 4 |
+| B9 | the MCP log view (§11); independent of the gate, after B4 | open |
 
 The always-on part plus agent tools (B0-B4) comes to 40 h, the gate 2 h,
 semantic (B5-B8) 30 h. B1 and B0 run in parallel; B3 follows B2. The
@@ -375,7 +376,40 @@ Not looked up:
 - RAM when quantised on load;
 - the real size of the upgraded index (the figures in §3 are estimates).
 
-## 11. Built (B1, B2, B0 config)
+## 11. MCP log (user, 2026-12-06)
+
+A view named "MCP log" in the navigation under Organization, shown
+whenever the node's MCP endpoint is in use: the MCP requests that reach
+this node, so the owner sees what is asked of it.
+
+- Node-local and temporary: a bounded list in memory, never synced,
+  never written to disk, gone at restart. Not a surface, not on the
+  chain, not in a backup.
+- One line per request: time, tool, its arguments in short (for a
+  search the question), result count or refusal.
+- The view is absent while MCP is off.
+- Layout: two panes that together fill the area, a splitter between
+  them changes their heights. Above, the list, one compact line per
+  request. A click on a line opens its details below: time, key, tool,
+  the full arguments, the answer's outcome (result count, size,
+  refusal or error) and the answer itself.
+- The answer is kept up to 64 KiB per request, cut with a visible
+  mark beyond that; all kept answers together stay under 16 MiB, the
+  oldest answers go first while their lines stay.
+- Details carry two buttons: format (arguments and answer as indented
+  JSON, toggles back to raw) and copy to clipboard (the whole entry,
+  arguments and answer, in the form shown).
+
+Decided (user, 2026-12-06):
+- Every MCP request is listed, in two groups by key: read-only and
+  seat.
+- Every tool; the list can be filtered by tool.
+- The last 500 lines per group are kept, so seat traffic cannot push
+  the read-only lines out.
+- Parity: the seat key reads the same list over MCP; the read-only key
+  never does.
+
+## 12. Built (B1, B2, B0 config)
 
 | piece | where |
 |---|---|
