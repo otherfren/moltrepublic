@@ -391,8 +391,13 @@ this node, so the owner sees what is asked of it.
 - Layout: two panes that together fill the area, a splitter between
   them changes their heights. Above, the list, one compact line per
   request. A click on a line opens its details below: time, key, tool,
-  the full arguments, and the answer's outcome (result count, size,
-  refusal or error). The answer's body is not kept.
+  the full arguments, the answer's outcome (result count, size,
+  refusal or error) and the answer itself.
+- The answer is kept up to 64 KiB per request, cut with a visible
+  mark beyond that; all kept answers together stay under 16 MiB, the
+  oldest answers go first while their lines stay.
+- Details carry two buttons: format (arguments and answer as indented
+  JSON, toggles back to raw) and copy to clipboard.
 
 Decided (user, 2026-12-06):
 - Every MCP request is listed, in two groups by key: read-only and
