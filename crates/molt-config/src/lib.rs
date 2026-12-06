@@ -50,7 +50,7 @@ pub struct Config {
     /// The purse's daemon (`[wallet]`).
     #[serde(default)]
     pub wallet: WalletConfig,
-    /// This seat's wiki search (`[wiki]`, `docs/07_wiki_search.md` §6).
+    /// This seat's wiki search (`[wiki]`, `docs_archive/wiki/wiki_search.md` §6).
     #[serde(default)]
     pub wiki: WikiConfig,
 }
@@ -2924,7 +2924,7 @@ mod nym_tests {
         assert!(!saved.contains("[wallet]"), "{saved}");
     }
 
-    /// `docs/07_wiki_search.md` §6: `[wiki]` survives render, strict parse,
+    /// `docs_archive/wiki/wiki_search.md` §6: `[wiki]` survives render, strict parse,
     /// salvage and a runtime save; at its defaults it stays commented out.
     #[test]
     fn the_wiki_section_round_trips_and_stays_out_at_its_defaults() {

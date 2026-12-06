@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Text analysis for the wiki index (`docs/07_wiki_search.md` §3): a German
+//! Text analysis for the wiki index (`docs_archive/wiki/wiki_search.md` §3): a German
 //! and an English analyzer, per-section language detection, and character
 //! n-grams for the short fields.
 
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use tantivy::tokenizer::{
     Language, LowerCaser, RemoveLongFilter, SimpleTokenizer, Stemmer, StopWordFilter,
     TextAnalyzer, Token, TokenFilter, TokenStream, Tokenizer,
@@ -42,8 +42,8 @@ pub(crate) fn register(index: &Index) -> tantivy::Result<()> {
     let de = TextAnalyzer::builder(SimpleTokenizer::default())
         .filter(RemoveLongFilter::limit(MAX_TOKEN))
         .filter(LowerCaser)
-        .filter(stop(Language::German)?)
         .filter(GermanVariants)
+        .filter(stop(Language::German)?)
         .filter(Stemmer::new(Language::German))
         .build();
     let en = TextAnalyzer::builder(SimpleTokenizer::default())
@@ -56,6 +56,40 @@ pub(crate) fn register(index: &Index) -> tantivy::Result<()> {
     index.tokenizers().register(EN, en);
     index.tokenizers().register(GRAM, GramTokenizer::default());
     Ok(())
+}
+
+/// The language of markdown, told from its prose: `lead` (a title) and
+/// the text outside code, tables, HTML and bare URLs.
+pub(crate) fn detect_markdown(lead: &str, markdown: &str) -> Option<Lang> {
+    detect(&prose(lead, markdown))
+}
+
+fn prose(lead: &str, markdown: &str) -> String {
+    let mut out = lead.trim().to_string();
+    let mut skip = 0usize;
+    for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
+        if out.len() >= DETECT_SAMPLE {
+            break;
+        }
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => skip += 1,
+            Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) => {
+                skip = skip.saturating_sub(1);
+            }
+            Event::Text(t) if skip == 0 => {
+                let words: Vec<&str> = t
+                    .split_whitespace()
+                    .filter(|w| !w.contains("://") && !w.starts_with("www."))
+                    .collect();
+                if !words.is_empty() {
+                    out.push(' ');
+                    out.push_str(&words.join(" "));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The language of `text`, `None` when it is too short to tell.
@@ -331,6 +365,11 @@ mod tests {
         }
         assert_eq!(tokens(DE, "Quelle"), tokens(DE, "quelle"));
         assert_eq!(tokens(DE, "und die Abstimmung"), tokens(DE, "Abstimmung"), "stop words go");
+        assert_eq!(
+            tokens(DE, "fuer ueber Abstimmung"),
+            tokens(DE, "Abstimmung"),
+            "a spelled-out umlaut stop word goes too"
+        );
     }
 
     #[test]

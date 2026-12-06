@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The ranking harness of `docs/07_wiki_search.md` §8: an invented corpus
+//! The ranking harness of `docs_archive/wiki/wiki_search.md` §8: an invented corpus
 //! (`tests/fixtures/wiki_eval/`) with graded judgments, scored by
 //! recall@10, nDCG@10 and MRR per query language.
 
@@ -227,29 +227,28 @@ fn p95(mut v: Vec<std::time::Duration>) -> std::time::Duration {
 mod tests {
     use super::*;
 
-    /// §8 budgets at 2,000 pages; `--ignored`, best in `--release`.
+    /// §8 budgets at 2,000 pages: RAM and build ≤ 3x the pre-B2 index,
+    /// build ≤ 10 s, p95 ≤ 50 ms. Debug builds run analysis code far
+    /// slower than tantivy, so this runs `--release --include-ignored`.
     #[test]
-    #[ignore = "a measurement, not a check"]
+    #[ignore = "release-only measurement"]
     fn budget_at_two_thousand_pages() {
         let pages = scaled(&corpus(), 2_000);
-        let (legacy_bytes, legacy_build) = legacy_index(&pages);
-        let started = Instant::now();
-        let index = WikiSearch::build(&pages).expect("index");
-        let build = started.elapsed();
-        let (mut outline, mut detect) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-        for content in pages.values() {
-            let (_, body) = crate::wiki_index::front_matter::split(content);
-            let t = Instant::now();
-            let (_, sections) = crate::wiki_index::analysis::outline(body);
-            outline += t.elapsed();
-            let t = Instant::now();
-            let _ = crate::wiki_index::analysis::detect(body);
-            for s in sections {
-                let _ = crate::wiki_index::analysis::detect(&body[s]);
-            }
-            detect += t.elapsed();
+        let mut legacy_build = std::time::Duration::MAX;
+        let mut legacy_bytes = 0;
+        let mut build = std::time::Duration::MAX;
+        let mut index = None;
+        // best of three: one run at this size is mostly scheduler noise
+        for _ in 0..3 {
+            let (bytes, took) = legacy_index(&pages);
+            legacy_bytes = bytes;
+            legacy_build = legacy_build.min(took);
+            let started = Instant::now();
+            let built = WikiSearch::build(&pages).expect("index");
+            build = build.min(started.elapsed());
+            index = Some(built);
         }
-        eprintln!("outline_ms={} detect_every_section_ms={}", outline.as_millis(), detect.as_millis());
+        let index = index.expect("built");
         let mut times = Vec::new();
         for _ in 0..5 {
             for q in queries() {
@@ -258,16 +257,20 @@ mod tests {
                 times.push(t.elapsed());
             }
         }
+        let ram = ratio(index.ram_bytes(), legacy_bytes);
+        let build_ratio = build.as_secs_f64() / legacy_build.as_secs_f64();
+        let p95 = p95(times);
         eprintln!(
-            "pages=2000 build_ms={} legacy_build_ms={} index_bytes={} legacy_bytes={} ram_ratio={:.2} build_ratio={:.2} p95_us={}",
+            "pages=2000 build_ms={} legacy_build_ms={} index_bytes={} legacy_bytes={legacy_bytes} ram_ratio={ram:.2} build_ratio={build_ratio:.2} p95_us={}",
             build.as_millis(),
             legacy_build.as_millis(),
             index.ram_bytes(),
-            legacy_bytes,
-            ratio(index.ram_bytes(), legacy_bytes),
-            build.as_secs_f64() / legacy_build.as_secs_f64(),
-            p95(times).as_micros()
+            p95.as_micros()
         );
+        assert!(ram <= 3.0, "ram_ratio={ram:.2}");
+        assert!(build_ratio <= 3.0, "build_ratio={build_ratio:.2}");
+        assert!(build.as_secs() < 10, "build_ms={}", build.as_millis());
+        assert!(p95.as_millis() <= 50, "p95_us={}", p95.as_micros());
     }
 
     #[test]
@@ -313,9 +316,18 @@ mod tests {
             built.as_millis(),
             report(&scores)
         );
-        for (lang, ndcg, recall) in [("all", 0.82, 0.86), ("de", 0.91, 0.95), ("en", 0.98, 0.99)] {
+        // (lang, nDCG@10, recall@10, MRR), each just under its measured value
+        for (lang, ndcg, recall, mrr) in [
+            ("all", 0.82, 0.865, 0.95),
+            ("de", 0.92, 0.955, 0.935),
+            ("en", 0.985, 0.995, 0.995),
+            ("x", 0.295, 0.43, 0.895),
+        ] {
             let s = scores[lang];
-            assert!(s.ndcg >= ndcg && s.recall >= recall, "{lang}: {s:?}");
+            assert!(
+                s.ndcg >= ndcg && s.recall >= recall && s.mrr >= mrr,
+                "{lang}: {s:?}"
+            );
         }
         assert!(bytes <= 3 * legacy_bytes, "RAM budget: {bytes} > 3 x {legacy_bytes}");
     }

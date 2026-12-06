@@ -188,7 +188,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 yaml-rust2 = { version = "0.12", default-features = false }
 # full-text over the wiki (§4.6). default-features OFF: the default set pulls
 # zstd (C) via columnar-zstd-compression. `stemmer` (rust-stemmers) and
-# `stopwords` came back with docs/07_wiki_search.md B2: every page section is
+# `stopwords` came back with docs_archive/wiki/wiki_search.md B2: every page section is
 # analysed in its OWN detected language, so a stemmer never reads the other
 # one. All pure Rust; the graph carries no *-sys crate, which
 # crates/molt-engine/tests/c_free_guard.rs keeps true.

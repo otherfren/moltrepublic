@@ -100,6 +100,12 @@ numbered files of `docs/`.
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_v016.md`
   (→ `docs/02_rejoin_v017.md`; C.3 is `docs/01_c3_unanchored_device.md`)
 
+**Moved 2026-12-06.**
+
+- Partly executed, remainder in `docs/`: `wiki/wiki_search.md`
+  (→ `docs/07_wiki_search.md`; the word search, its eval harness and the
+  `[wiki]` config keys are built)
+
 ## Rules
 
 - **Do not implement NEW work from a historical record in here.** If
