@@ -245,6 +245,13 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     }
 
     {
+        let cx = ctx.clone();
+        ui.on_agent_search_toggled(move |on| {
+            cx.issue(Command::PatchSettings { patch: serde_json::json!({ "wiki_agent_search": on }) });
+        });
+    }
+
+    {
         // Revoke the read-only key: empty IS the value (read access off),
         // and the config writer drops the key rather than storing "".
         let cx = ctx.clone();

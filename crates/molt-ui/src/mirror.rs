@@ -1014,6 +1014,7 @@ pub(crate) fn apply_session(
     // …and so is the purse's node (its one door is patch_settings)
     crate::wallet::apply_node(ui, lang, &sv.settings);
     crate::wallet::apply_loss(ui, sv);
+    crate::settings::apply_wiki_search(ui, lang, sv);
 
     if !settings_changed {
         apply_strings(ui, lang);

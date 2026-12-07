@@ -13,6 +13,7 @@
 
 #[cfg(feature = "live-preview")]
 mod agent_tab;
+mod agent_search;
 mod board;
 #[cfg(feature = "live-preview")]
 mod chain_surface;

@@ -1758,6 +1758,8 @@ export component AppWindow inherits Window {
     callback discard-and-leave();
     callback rotate-token();
     callback rotate-read-token();
+    // the wiki search switch for agents: acts at once (patch_settings)
+    callback agent-search-toggled(bool);
     callback revoke-read-token();
     callback quit();
     // body + quoted message id ("" = plain message)
@@ -2700,6 +2702,9 @@ export component AppWindow inherits Window {
     in-out property <string> cfg-mcp-allow: "127.0.0.1";
     in-out property <string> cfg-mcp-token;
     in-out property <string> cfg-mcp-read-token;
+    // live, not a draft field: the session's value and its index row
+    in-out property <bool> wiki-agent-search: false;
+    in property <string> wiki-index-line;
     in-out property <int> cfg-network-index: 0;
     in-out property <int> cfg-tor-mode-index: 0;
     // per-row enabled flags for the tor-mode dropdown (["local","embedded",
@@ -9888,6 +9893,32 @@ export component AppWindow inherits Window {
                                     color: Theme.faint;
                                     font-size: Theme.fs-cap;
                                     wrap: word-wrap;
+                                }
+                            }
+                            FieldLabel {
+                                label: Strings.set-agent-search;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    AppCheck {
+                                        label: Strings.set-agent-search-note;
+                                        checked: root.wiki-agent-search;
+                                        toggled(on) => {
+                                            root.agent-search-toggled(on);
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            text: Strings.set-wiki-index;
+                                            color: Theme.faint;
+                                            font-size: Theme.fs-cap;
+                                        }
+                                        Text {
+                                            text: root.wiki-index-line;
+                                            color: Theme.text;
+                                            font-size: Theme.fs-cap;
+                                        }
+                                    }
                                 }
                             }
                         }

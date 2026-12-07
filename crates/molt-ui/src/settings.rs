@@ -276,6 +276,28 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_tor_port(s.tor_port as i32);
 }
 
+/// The Settings index row (`wiki_search.md` §6).
+pub(crate) fn wiki_index_line(lang: i32, v: &molt_core::WikiSearchView) -> String {
+    let l = crate::i18n::Lexicon::of(lang);
+    match v.index_state.as_str() {
+        "ready" => {
+            #[allow(clippy::cast_precision_loss)] // a display figure
+            let mb = v.index_bytes as f64 / 1_000_000.0;
+            l.set_wiki_index_ready
+                .replace("{p}", &v.index_pages.to_string())
+                .replace("{mb}", &format!("{mb:.1}"))
+        }
+        "building" => l.set_wiki_index_building.to_string(),
+        _ => l.set_wiki_index_off.to_string(),
+    }
+}
+
+/// The live wiki search block: the switch and the index row.
+pub(crate) fn apply_wiki_search(ui: &AppWindow, lang: i32, sv: &molt_core::SessionView) {
+    ui.set_wiki_agent_search(sv.settings.wiki_agent_search);
+    ui.set_wiki_index_line(wiki_index_line(lang, &sv.wiki_search).into());
+}
+
 /// The endpoint to acknowledge before it is used: plaintext to a clearnet
 /// host that `confirmed` does not name yet.
 pub(crate) fn s3_plaintext_ask(endpoint: &str, confirmed: &str) -> Option<String> {
