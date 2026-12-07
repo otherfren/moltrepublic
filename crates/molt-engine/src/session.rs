@@ -1094,6 +1094,7 @@ impl State {
                 for seat in &mut view.create.seats {
                     seat.link.clear();
                 }
+                view.notice.clear();
                 Reply::Session(view)
             }
             other => other,
