@@ -1,7 +1,7 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
-**Status: PARTLY EXECUTED (2026-12-06): B1, B2 and the `[wiki]` config
-keys of B0 are built (§12). Open items moved to `docs/07_wiki_search.md`;
+**Status: PARTLY EXECUTED (2026-12-07): B0-B4 and the MCP log (B9) are
+built (§12). Open items moved to `docs/07_wiki_search.md`;
 kept for the design, the decisions D1-D8 (user, 2026-11-24) and the
 measurements.**
 Better word search in the wiki for everyone. A per-seat switch adds
@@ -410,7 +410,7 @@ Decided (user, 2026-12-06):
 - Parity: the seat key reads the same list over MCP; the read-only key
   never does.
 
-## 12. Built (B1, B2, B0 config)
+## 12. Built (B0-B4, B9)
 
 | piece | where |
 |---|---|
@@ -421,7 +421,10 @@ Decided (user, 2026-12-06):
 | index: `<f>_de` / `<f>_en` for title, alias, tags, header, headings, body; `title` and `body` stored only (display, snippets); boosts 3/3/2/2/1.5/1, files 1; equal scores by path (path is a fast field); snippet from the better-highlighting analysis | `crates/molt-engine/src/wiki_index/search.rs` |
 | query: tantivy syntax, parsed to its AST first. `title:`, `body:`, `alias:`, `header:` (header and tags), `tags:`, `headings:` map to both analyses. The gram field is a separate alternative built from the bare words only (no quoted phrase, no fielded or negated word), weight 0.5; with a `+` part it only scores. A top-level `-` part also excludes from the gram alternative | same |
 | page size: the collector's limit is capped by the index size | same |
-| `[wiki] agent_search / semantic / model_dir`, off-default only; file-owned in the engine (like `[ui] renderer`) until `SessionSettings` carries them | `crates/molt-config/src/lib.rs`, `crates/molt-engine/src/configstore.rs` |
+| B0: `[wiki] agent_search / semantic / model_dir` in `SessionSettings` (`wiki_agent_search`, `wiki_semantic`, `wiki_model_dir`); `patch_settings` sets them, a wholesale save keeps them; `read_session` carries `wiki_search` (switches, index state off/building/ready, pages, bytes); off, the agent options and reads answer `agent search is off: [wiki] agent_search`; the D3 test pins that the switch and the index change no envelope, cap, mirror, workspace file or synced event | `crates/molt-engine/src/configstore.rs`, `session.rs`, `src/tests/wiki_agent_tests.rs` |
+| B3: `wiki_search` options `mode` (lexical; semantic/hybrid answer "no model on this seat"), `fields`, `relation`, `lang`, an opaque `cursor` bound to the index revision (`page_cursor`), page ≤ 50; a hit carries `section` (heading path, byte range), `snippets` with match offsets (≤ 3, ≤ 300 bytes, body only), `why` (matched terms per field), `lang`. `wiki_read` / `wiki_read_many` (≤ 50 items) read by heading or byte range under one byte budget (64 KiB default, 384 KiB max), `truncated` when cut. Both keys | `crates/molt-engine/src/wiki_index/detail.rs`, `analysis.rs` (`sections`, `spans`), `proposals.rs`, `crates/molt-mcp/src/lib.rs` |
+| B4: Settings > MCP: the switch (acts at once via `patch_settings`) and the index row, EN/DE; the wiki bar already runs the B2 index through the same `WikiSearch` | `crates/molt-ui-window/ui/app.slint`, `crates/molt-ui/src/settings.rs` |
+| B9: the MCP log (§11). Recorded at `molt_mcp::dispatch_tool`, the one place every transport's `tools/call` passes; the buffer lives in the engine (`mcp_log.rs`, shared by the handle and the actor) so the GUI and the seat tool `read_mcp_log` read it through one `Command::ReadMcpLog`, and a handle method, not a `Command`, records it so no client forges a line. Redaction runs before storing, in `crates/molt-mcp/src/call_log.rs`: one `(tool, field)` table over arguments and answers at any depth, then every redacted value is scrubbed wherever the text echoes it. Schema fields carrying a secret are marked `writeOnly`; a guard test fails on a secret-named field without the marker and on a marker without a rule. The log's own read keeps its line, not its body | `crates/molt-engine/src/mcp_log.rs`, `crates/molt-mcp/src/call_log.rs`, `crates/molt-ui/src/mcp_log_view.rs` |
 
 Each text is indexed in ONE language's fields, not both. The query is
 analysed both ways, so it meets every page in that page's own analysis.

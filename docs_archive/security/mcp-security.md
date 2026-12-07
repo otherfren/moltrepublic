@@ -124,7 +124,11 @@ never reads one back, and a read-only client never sees a secret at all.
 * The read set is the WIKI and the SHARED FILES, nothing else (product
   decision 2026-09-04): `wiki_list`, `wiki_get`, `wiki_search`, `wiki_links`,
   `wiki_neighbors`, `wiki_props`, `wiki_changes`, `wiki_health`,
-  `wiki_resolve`, `read_uploads`. A tool is seat-scope unless that list names
+  `wiki_resolve`, `wiki_read`, `wiki_read_many`, `read_uploads`. The
+  agent options of `wiki_search` and the two section reads answer
+  `agent search is off: [wiki] agent_search` until the seat switches
+  them on (`docs_archive/wiki/wiki_search.md` §5); the switch is the
+  seat's, never the read key's. A tool is seat-scope unless that list names
   it, and a test pins the list, so a new tool cannot drift into the read
   scope by omission.
 * **Writing the wiki is Seat.** `wiki_edit`
@@ -299,6 +303,20 @@ Consequences worth knowing before opening the port:
   seat otherwise has no way to reach. Seat scope only: a log names members,
   relays and paths. It carries what stderr carries, nothing more; a secret
   that must not reach stderr must not be logged in the first place.
+
+* `read_mcp_log` returns the MCP log: every `tools/call` that reached
+  this node, in memory only, 500 lines per key group
+  (`docs_archive/wiki/wiki_search.md` §11). Seat scope only. Recorded
+  at `dispatch_tool`, the one place every transport's call passes,
+  AFTER redaction (`molt-mcp/src/call_log.rs`): the four stored
+  secrets, `secret_key`, `token`, every `seed` / `phrase` /
+  `passphrase`, the restore secret, recovery and invite links, vault
+  plaintext (`vault_seal` / `vault_read` `text`), and `read_session`'s
+  links and notice read `[redacted]` in arguments and answers, and any
+  echo of a redacted value in an error or a summary is scrubbed too. A
+  schema field carrying a secret is marked `writeOnly`; a guard test
+  fails when one has no rule. The handshake (`initialize`, a bearer
+  header) is never logged. The log's own read keeps no answer.
 
 * `support_dump` writes state and log into one local archive for a
   hand-over ("The support dump" below). Seat scope only, for the log it
