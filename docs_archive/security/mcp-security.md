@@ -305,18 +305,39 @@ Consequences worth knowing before opening the port:
   that must not reach stderr must not be logged in the first place.
 
 * `read_mcp_log` returns the MCP log: every `tools/call` that reached
-  this node, in memory only, 500 lines per key group
-  (`docs_archive/wiki/wiki_search.md` §11). Seat scope only. Recorded
-  at `dispatch_tool`, the one place every transport's call passes,
-  AFTER redaction (`molt-mcp/src/call_log.rs`): the four stored
-  secrets, `secret_key`, `token`, every `seed` / `phrase` /
-  `passphrase`, the restore secret, recovery and invite links, vault
-  plaintext (`vault_seal` / `vault_read` `text`), and `read_session`'s
-  links and notice read `[redacted]` in arguments and answers, and any
-  echo of a redacted value in an error or a summary is scrubbed too. A
-  schema field carrying a secret is marked `writeOnly`; a guard test
-  fails when one has no rule. The handshake (`initialize`, a bearer
-  header) is never logged. The log's own read keeps no answer.
+  this node, in memory only (`docs_archive/wiki/wiki_search.md` §11).
+  Seat scope only. Bounds: 500 lines per key group; per line the tool
+  name 64 characters, the short form 120, the arguments and the answer
+  64 KiB each (cut with a visible mark); 16 MiB of arguments and answers
+  together, the oldest bodies dropped first while their lines stay.
+  Recorded at `dispatch_tool`, the one place every transport's call
+  passes, AFTER redaction (`molt-mcp/src/call_log.rs`):
+  - arguments are walked against the tool's own schema: a declared
+    field named by a rule reads `[redacted]` (the four stored secrets,
+    `secret_key`, `token`, `seed`, `phrase`, `passphrase`, `invite`,
+    `secret`, `link` for every tool; `vault_seal` `text`); a field the
+    schema does not declare keeps its name only; a free-form object the
+    schema leaves open (a page header) is content and kept;
+  - a call to an unknown tool, a refused call and one its tool cannot
+    parse keep argument names only, never a value;
+  - answers: the same names wherever the reply's structure carries
+    them, plus `vault_text` `text` and the session's `notice`; fields
+    holding documents or proposal payloads (`props`, `payload`,
+    `applied`, `value`, `args`, `terms`, `reactions`) are not descended;
+  - every redacted value of 8 bytes or more is also scrubbed wherever
+    the text echoes it, raw or JSON-escaped (an error message);
+  - a URL's userinfo and credential query parameters (`token`, `key`,
+    `password`, `sig`, the `X-Amz-*` signatures and others) are
+    replaced in any logged string that parses as a URL;
+  - `test_wake`'s command line is user-written free text: only its
+    first 12 characters are kept;
+  - control and bidi characters in the tool name and the short form are
+    escaped: the content is untrusted input from other clients, which
+    the tool description says.
+  A schema field carrying a secret is marked `writeOnly`; a guard test
+  fails when a secret-looking name has no marker or a marker has no
+  rule. The handshake (`initialize`, a bearer header) is never logged.
+  The log's own read keeps its line, not its answer, and is not parsed.
 
 * `support_dump` writes state and log into one local archive for a
   hand-over ("The support dump" below). Seat scope only, for the log it
