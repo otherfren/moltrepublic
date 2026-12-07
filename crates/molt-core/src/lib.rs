@@ -540,6 +540,17 @@ pub struct SessionSettings {
     /// `mainnet` | `stagenet` | `testnet` (W11: mainnet by default).
     #[serde(default = "wallet::default_wallet_network")]
     pub wallet_network: String,
+    /// `[wiki] agent_search`: the agent search tools on both MCP keys
+    /// (`docs_archive/wiki/wiki_search.md` §5). Off by default (D7).
+    #[serde(default)]
+    pub wiki_agent_search: bool,
+    /// `[wiki] semantic`: meaning search from the model in
+    /// [`Self::wiki_model_dir`].
+    #[serde(default)]
+    pub wiki_semantic: bool,
+    /// `[wiki] model_dir` ("" = none).
+    #[serde(default)]
+    pub wiki_model_dir: String,
 }
 
 /// Default alert sound: silent until the operator opts in.
@@ -670,6 +681,9 @@ impl Default for SessionSettings {
             wallet_daemon_confirmed: false,
             wallet_daemon_login: String::new(),
             wallet_network: wallet::default_wallet_network(),
+            wiki_agent_search: false,
+            wiki_semantic: false,
+            wiki_model_dir: String::new(),
         }
     }
 }
@@ -4737,6 +4751,25 @@ pub struct SessionView {
     /// while nothing waits.
     #[serde(default, skip_serializing_if = "EffectsWait::is_none")]
     pub effects_wait: EffectsWait,
+    /// The wiki search's per-seat state (`docs_archive/wiki/wiki_search.md`
+    /// §6), derived when the view leaves the actor.
+    #[serde(default)]
+    pub wiki_search: WikiSearchView,
+}
+
+/// [`SessionView::wiki_search`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSearchView {
+    /// [`SessionSettings::wiki_agent_search`].
+    pub agent_search: bool,
+    /// [`SessionSettings::wiki_semantic`].
+    pub semantic: bool,
+    /// `"off"` (no wiki open), `"building"` or `"ready"`.
+    pub index_state: String,
+    /// Documents in the ready index.
+    pub index_pages: u64,
+    /// The ready index's size in RAM.
+    pub index_bytes: u64,
 }
 
 impl Default for SessionView {
@@ -4778,6 +4811,7 @@ impl Default for SessionView {
             join: JoinState::default(),
             net_health: NetHealth::default(),
             effects_wait: EffectsWait::default(),
+            wiki_search: WikiSearchView::default(),
         }
     }
 }
@@ -10454,6 +10488,10 @@ pub enum MoltError {
     /// The engine task is gone or did not answer.
     #[error("engine: {0}")]
     Engine(String),
+    /// An agent search option or tool while
+    /// [`SessionSettings::wiki_agent_search`] is off.
+    #[error("agent search is off: [wiki] agent_search")]
+    AgentSearchOff,
     /// This seat runs on another device now: nothing this node does
     /// reaches the group.
     #[error("seat evicted - rejoin with a link")]

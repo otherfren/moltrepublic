@@ -1403,6 +1403,10 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
         wallet_daemon_confirmed: d.wallet_daemon_confirmed,
         wallet_daemon_login: d.wallet_daemon_login,
         wallet_network: d.wallet_network,
+        // the door is patch_settings; the engine keeps the stored ones
+        wiki_agent_search: d.wiki_agent_search,
+        wiki_semantic: d.wiki_semantic,
+        wiki_model_dir: d.wiki_model_dir,
     })
 }
 
@@ -2496,7 +2500,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_session",
             command: "read_session",
             scope: Scope::Seat,
-            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The four secrets (mcp_token, mcp_read_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not).",
+            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The four secrets (mcp_token, mcp_read_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`).",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadSession),
         },
@@ -2754,6 +2758,9 @@ pub fn tools() -> Vec<ToolDef> {
                 schema["properties"]["wake_timeout_secs"] = json!({ "type": "integer", "description": "seconds a wake may run before its script is killed, 1..86400 (default 600)" });
                 schema["properties"]["wake_chat_lines"] = json!({ "type": "boolean", "description": "show the poke and test wake lines in the group chat (default true)" });
                 schema["properties"]["log_file"] = json!({ "type": "boolean", "description": "also write the log to a daily file, readable with read_log (default true; applies at the next start)" });
+                schema["properties"]["wiki_agent_search"] = json!({ "type": "boolean", "description": "the agent search options and wiki_read / wiki_read_many on both keys (default false)" });
+                schema["properties"]["wiki_semantic"] = json!({ "type": "boolean", "description": "meaning search from the model in wiki_model_dir (default false)" });
+                schema["properties"]["wiki_model_dir"] = json!({ "type": "string", "description": "the folder holding the model; \"\" = none" });
                 schema
             },
             build: |args| Ok(Command::PatchSettings { patch: args.clone() }),

@@ -358,6 +358,9 @@ fn main() -> anyhow::Result<()> {
                 flat.wallet_daemon_login.clone()
             },
             wallet_network: flat.wallet_network.clone(),
+            wiki_agent_search: flat.wiki_agent_search,
+            wiki_semantic: flat.wiki_semantic,
+            wiki_model_dir: flat.wiki_model_dir.clone(),
         },
         log_dir: match (&log_guard, &log_dir) {
             (Some(_), Some(dir)) => dir.display().to_string(),

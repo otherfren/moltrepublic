@@ -2894,6 +2894,23 @@ impl State {
         Ok(Reply::WikiProps { keys, index_rev })
     }
 
+    /// [`molt_core::SessionView::wiki_search`].
+    pub(crate) fn wiki_search_view(&self) -> molt_core::WikiSearchView {
+        let settings = &self.session.settings;
+        let (index_state, (index_pages, index_bytes)) = match self.wiki_search.as_ref() {
+            Some(s) => ("ready", s.stats()),
+            None if self.wiki_index_building.is_some() => ("building", (0, 0)),
+            None => ("off", (0, 0)),
+        };
+        molt_core::WikiSearchView {
+            agent_search: settings.wiki_agent_search,
+            semantic: settings.wiki_semantic,
+            index_state: index_state.to_string(),
+            index_pages,
+            index_bytes,
+        }
+    }
+
     /// [`Command::WikiSearch`] (§4.6).
     #[allow(clippy::too_many_arguments)] // mirrors the Command's own field set
     pub(crate) fn cmd_wiki_search(
@@ -3910,6 +3927,8 @@ impl State {
         self.wiki_graph_epoch = epoch;
         self.wiki_search = Some(indexes.search);
         self.wiki_search_epoch = epoch;
+        // the Settings index row
+        self.emit_session(molt_core::SessionScope::Full);
         // …and the appends that arrived meanwhile are folded on now. The
         // dirty sets are taken HERE, never at kick-off: taking them early
         // and then discarding the result would lose the paths.

@@ -191,6 +191,10 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         wallet_daemon_confirmed: stored.wallet_daemon_confirmed,
         wallet_daemon_login: stored.wallet_daemon_login.clone(),
         wallet_network: stored.wallet_network.clone(),
+        // its door is patch_settings (the switch acts at once)
+        wiki_agent_search: stored.wiki_agent_search,
+        wiki_semantic: stored.wiki_semantic,
+        wiki_model_dir: stored.wiki_model_dir.clone(),
     }
 }
 

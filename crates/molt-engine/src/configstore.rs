@@ -308,9 +308,6 @@ impl Store {
         let mut settings = settings.clone();
         let file = molt_config::salvage(&base);
         settings.renderer = file.renderer;
-        settings.wiki_agent_search = file.wiki_agent_search;
-        settings.wiki_semantic = file.wiki_semantic;
-        settings.wiki_model_dir = file.wiki_model_dir;
         let new_text = molt_config::update(&base, &settings).map_err(|_| {
             "config.toml on disk is invalid; fix it or run --repair-config".to_string()
         })?;
@@ -488,10 +485,9 @@ pub(crate) fn file_settings(s: &SessionSettings, language: &str, theme: &str) ->
         wallet_daemon_confirmed: s.wallet_daemon_confirmed,
         wallet_daemon_login: s.wallet_daemon_login.clone(),
         wallet_network: s.wallet_network.clone(),
-        // file-owned like `renderer` until the session carries them
-        wiki_agent_search: false,
-        wiki_semantic: false,
-        wiki_model_dir: String::new(),
+        wiki_agent_search: s.wiki_agent_search,
+        wiki_semantic: s.wiki_semantic,
+        wiki_model_dir: s.wiki_model_dir.clone(),
     }
 }
 
@@ -603,6 +599,9 @@ fn session_settings(s: &Settings) -> SessionSettings {
         wallet_daemon_confirmed: s.wallet_daemon_confirmed,
         wallet_daemon_login: s.wallet_daemon_login.clone(),
         wallet_network: s.wallet_network.clone(),
+        wiki_agent_search: s.wiki_agent_search,
+        wiki_semantic: s.wiki_semantic,
+        wiki_model_dir: s.wiki_model_dir.clone(),
     }
 }
 
@@ -888,37 +887,42 @@ mod tests {
         });
     }
 
-    /// `[wiki]` is file-owned until the session carries it: a settings save
-    /// keeps a hand-set value.
+    /// `[wiki]` rides the session: a hand edit reaches it, a save writes
+    /// the session's values.
     #[test]
-    fn a_save_keeps_the_file_owned_wiki_keys() {
+    fn the_wiki_keys_round_trip_through_the_session() {
         rt().block_on(async {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("config.toml");
-            std::fs::write(
-                &path,
-                molt_config::render(&Settings {
-                    wiki_agent_search: true,
-                    wiki_model_dir: "/m".to_string(),
-                    ..Settings::default()
-                }),
-            )
-            .expect("seed config");
+            std::fs::write(&path, molt_config::render(&Settings::default())).expect("seed config");
             let (wallet, _store) =
                 spawn_with_config(GroupConfig::demo(), SessionView::default(), path.clone())
                     .expect("spawn with config");
+            let edited = molt_config::render(&Settings {
+                wiki_agent_search: true,
+                wiki_model_dir: "/m".to_string(),
+                ..Settings::default()
+            });
+            std::fs::write(&path, edited).expect("hand edit");
+            let mut seen = false;
+            for _ in 0..200 {
+                let s = session(&wallet).await.settings;
+                if s.wiki_agent_search && s.wiki_model_dir == "/m" {
+                    seen = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert!(seen, "a hand edit of [wiki] never reached the session");
             wallet
-                .execute(Command::SetNodePosture {
-                    posture: molt_core::NodePosture::of(&SessionSettings {
-                        mcp_port: 5555,
-                        ..SessionSettings::default()
-                    }),
+                .execute(Command::PatchSettings {
+                    patch: serde_json::json!({ "wiki_agent_search": false, "wiki_semantic": true }),
                 })
                 .await
-                .expect("posture");
-            let text = wait_for_file(&path, |t| t.contains("port = 5555")).await;
+                .expect("patch");
+            let text = wait_for_file(&path, |t| t.contains("semantic = true")).await;
             let s = molt_config::salvage(&text);
-            assert!(s.wiki_agent_search && s.wiki_model_dir == "/m", "a save reset [wiki]:\n{text}");
+            assert!(!s.wiki_agent_search && s.wiki_semantic && s.wiki_model_dir == "/m", "{text}");
         });
     }
 

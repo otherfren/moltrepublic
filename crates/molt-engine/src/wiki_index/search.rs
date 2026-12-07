@@ -100,6 +100,8 @@ pub(crate) struct WikiSearch {
     writer: IndexWriter<TantivyDocument>,
     reader: IndexReader,
     f: Fields,
+    /// `(pages, ram bytes)` at the last commit.
+    stats: (u64, u64),
 }
 
 impl WikiSearch {
@@ -162,6 +164,7 @@ impl WikiSearch {
                 body_l,
                 gram,
             },
+            stats: (0, 0),
         })
     }
 
@@ -254,7 +257,6 @@ impl WikiSearch {
     }
 
     /// The committed index's size in RAM, 0 when it cannot be read.
-    #[cfg(test)]
     pub(crate) fn ram_bytes(&self) -> u64 {
         self.reader
             .searcher()
@@ -263,10 +265,17 @@ impl WikiSearch {
             .unwrap_or(0)
     }
 
+    /// `(pages, ram bytes)` of the committed index.
+    pub(crate) fn stats(&self) -> (u64, u64) {
+        self.stats
+    }
+
     fn commit(&mut self) -> tantivy::Result<()> {
         self.writer.commit()?;
         // ReloadPolicy::Manual: without this the searcher never sees it
-        self.reader.reload()
+        self.reader.reload()?;
+        self.stats = (self.reader.searcher().num_docs(), self.ram_bytes());
+        Ok(())
     }
 
     /// Run one query. `cursor` is an offset into the ranked hits.

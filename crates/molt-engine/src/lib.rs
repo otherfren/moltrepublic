@@ -3019,6 +3019,7 @@ impl State {
                 );
                 view.clearnet_session = self.clearnet_session;
                 view.effects_wait = self.effects_wait();
+                view.wiki_search = self.wiki_search_view();
                 Ok(Reply::Session(Box::new(view)))
             }
             Command::RelayAdd { url } => self.cmd_relay_add(url),

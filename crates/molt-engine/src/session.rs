@@ -528,6 +528,9 @@ impl State {
         stored.wallet_daemon_login = merged.wallet_daemon_login.clone();
         stored.wallet_network = merged.wallet_network.clone();
         stored.s3_plaintext_confirmed = merged.s3_plaintext_confirmed.clone();
+        stored.wiki_agent_search = merged.wiki_agent_search;
+        stored.wiki_semantic = merged.wiki_semantic;
+        stored.wiki_model_dir = merged.wiki_model_dir.clone();
         let named = |key: &str, value: &str| names.contains(key).then(|| value.to_string());
         let secrets = molt_core::NodePosture {
             mcp_token: named("mcp_token", &merged.mcp_token),
@@ -639,6 +642,10 @@ impl State {
         settings.wallet_network = self.session.settings.wallet_network.clone();
         // the plaintext S3 acknowledgement too: a save neither grants nor drops it
         settings.s3_plaintext_confirmed = self.session.settings.s3_plaintext_confirmed.clone();
+        // `[wiki]` too: its door is `patch_settings`
+        settings.wiki_agent_search = self.session.settings.wiki_agent_search;
+        settings.wiki_semantic = self.session.settings.wiki_semantic;
+        settings.wiki_model_dir = self.session.settings.wiki_model_dir.clone();
         self.session.settings = settings;
         self.sync_relay_gate();
         self.prune_backup_checks();
@@ -3162,6 +3169,29 @@ mod patch_tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert!(after.is_empty(), "the acknowledged notice is gone: {after:?}");
+    }
+
+    /// `[wiki]` has one door, `patch_settings`: a wholesale save keeps it,
+    /// and `read_session` says what is on (`wiki_search.md` §6).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_wiki_keys_are_patched_and_a_save_keeps_them() {
+        let w = node();
+        w.execute(Command::PatchSettings {
+            patch: serde_json::json!({ "wiki_agent_search": true, "wiki_semantic": true, "wiki_model_dir": "/m" }),
+        })
+        .await
+        .expect("patch");
+        w.execute(Command::SaveSettings { settings: molt_core::SessionSettings::default() })
+            .await
+            .expect("save");
+        let view = match w.execute(Command::ReadSession).await.expect("read") {
+            Reply::Session(s) => s,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let s = &view.settings;
+        assert!(s.wiki_agent_search && s.wiki_semantic && s.wiki_model_dir == "/m", "a save reset [wiki]");
+        assert!(view.wiki_search.agent_search && view.wiki_search.semantic);
+        assert_eq!(view.wiki_search.index_state, "off", "no wiki open");
     }
 
     /// **A patch changes what it names and NOTHING else.**
