@@ -817,6 +817,17 @@ fn a_time_conditional_can_be_a_boards_first_element() {
     assert_eq!(g.edges.len(), 1);
 }
 
+/// A render without a model change does no layout work.
+#[test]
+fn two_renders_of_one_state_lay_out_once() {
+    let ui = on(fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), after(2, 10, "b", &[1])]]), 10);
+    let before = crate::board::layouts();
+    let one = ui.graph_in(&ui.frame(), &Lexicon::en());
+    let two = ui.graph_in(&ui.frame(), &Lexicon::en());
+    assert_eq!(crate::board::layouts() - before, 1);
+    assert_eq!(one.cards, two.cards);
+}
+
 /// With gaps in a row the canvas still holds every card, so a scroll
 /// reaches each one.
 #[test]

@@ -2538,9 +2538,7 @@ component BoardManageLine inherits Rectangle {
 // stands beside the word, so colour never stands alone.
 component TaskCard inherits DragCard {
     in property <BoardCard> c;
-    // a click waits out a double-click before it acts
-    in-out property <bool> waiting: false;
-    callback single(string);
+    callback menu(string);
     property <color> tone: Board.ink(c.tone);
     key: c.id;
     x: c.x;
@@ -2558,16 +2556,10 @@ component TaskCard inherits DragCard {
     accessible-role: list-item;
     accessible-label: c.title;
     accessible-action-default => {
-        Board.card-clicked(c.id);
-    }
-    // Slint's default double-click interval; the platform's own is not
-    // readable from here
-    Timer {
-        interval: 500ms;
-        running: root.waiting;
-        triggered => {
-            root.waiting = false;
-            root.single(root.key);
+        if (Board.connecting) {
+            Board.card-clicked(c.id);
+        } else {
+            Board.card-opened(c.id);
         }
     }
     if !c.time: Rectangle {
@@ -2674,13 +2666,37 @@ component TaskCard inherits DragCard {
                 font-weight: 600;
                 vertical-alignment: center;
             }
+            Rectangle {
+                width: 18px * Theme.ui-scale;
+                height: 18px * Theme.ui-scale;
+                border-radius: self.height / 2;
+                background: mta.has-hover ? Theme.raised : transparent;
+                accessible-role: button;
+                accessible-label: Strings.bd-menu;
+                accessible-action-default => {
+                    root.menu(c.id);
+                }
+                Text {
+                    text: "⋯";
+                    color: Theme.dim;
+                    font-size: Theme.fs-body;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                mta := TouchArea {
+                    clicked => {
+                        root.menu(c.id);
+                    }
+                }
+            }
         }
     }
 }
 
 // A shown join: "all of" and the titles it waits for, in its palette
 // colour. Hovered, it lights its edges and the cards it waits for; a
-// double-click opens the full list.
+// click opens the full list.
 component JoinNode inherits Rectangle {
     in property <BoardJoin> j;
     property <color> ink: Board.join-ink(j.ink);
@@ -2727,7 +2743,8 @@ component JoinNode inherits Rectangle {
                 Board.hot-join = -1;
             }
         }
-        double-clicked => {
+        clicked => {
+            Board.guard-on = true;
             Board.open-join(j.k);
         }
     }
@@ -3372,24 +3389,16 @@ export component BoardPane inherits VerticalLayout {
             }
             for c in Board.cards: TaskCard {
                 c: c;
-                // a double-click would open the same editor: no wait
                 clicked(k) => {
-                    if (Board.connecting || (Board.editing && c.link)) {
+                    if (Board.connecting) {
                         Board.card-clicked(k);
                     } else {
-                        self.waiting = true;
-                    }
-                }
-                single(k) => {
-                    if (!Board.modal-open) {
-                        root.show-menu(k, c.x + 12px, c.y + c.h);
-                    }
-                }
-                double-clicked(k) => {
-                    self.waiting = false;
-                    if (!Board.connecting && !(Board.editing && c.link)) {
+                        Board.guard-on = true;
                         Board.card-opened(k);
                     }
+                }
+                menu(k) => {
+                    root.show-menu(k, c.x + 12px, c.y + c.h);
                 }
                 right-pressed(k, px, py) => {
                     if (!Board.connecting) {

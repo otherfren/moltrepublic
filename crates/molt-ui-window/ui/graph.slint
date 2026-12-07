@@ -190,8 +190,6 @@ export component DragCard inherits Rectangle {
     property <bool> drag-was: false;
     // the points are in the canvas viewport
     callback clicked(string);
-    // the second click of a double-click follows its own `clicked`
-    callback double-clicked(string);
     callback right-pressed(string, length, length);
     callback drag-moved(string, length, length);
     callback dropped(string, length, length);
@@ -209,11 +207,6 @@ export component DragCard inherits Rectangle {
                 root.clicked(root.key);
             }
             root.drag-was = false;
-        }
-        double-clicked => {
-            if (!root.dragging) {
-                root.double-clicked(root.key);
-            }
         }
         moved => {
             if (self.pressed && root.drag-enabled && !root.dragging && !root.drag-was && (Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6 || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6)) {

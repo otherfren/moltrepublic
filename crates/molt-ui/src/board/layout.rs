@@ -213,11 +213,12 @@ impl Plan {
             let (lo, hi) = cols.fold((usize::MAX, 0), |(lo, hi), c| (lo.min(c), hi.max(c)));
             if lo > hi { 0 } else { (lo + hi) / 2 }
         };
-        let mut last: Option<(usize, usize)> = None;
-        for &(r, is_task, _, k) in &items {
-            let ideal = if !is_task {
-                centre(&mut gr.sets[k].iter().map(|&p| task_at[p].1))
-            } else {
+        let mut placed = Vec::with_capacity(items.len());
+        for row in items.chunk_by(|a, b| a.0 == b.0) {
+            let ideal = |&(_, is_task, _, k): &(usize, bool, usize, usize)| {
+                if !is_task {
+                    return centre(&mut gr.sets[k].iter().map(|&p| task_at[p].1));
+                }
                 match gr.of[k] {
                     Some(g) if joined[g] => {
                         let jc = join_at[g].map_or(0, |(_, c)| c);
@@ -227,17 +228,38 @@ impl Plan {
                     _ => centre(&mut preds[k].iter().map(|&p| task_at[p].1)),
                 }
             };
-            let c = match last {
-                Some((lr, lc)) if lr == r => ideal.max(lc + 1),
-                _ => ideal,
-            };
-            last = Some((r, c));
-            if is_task {
-                task_at[k] = (r, c);
-            } else {
-                join_at[k] = Some((r, c));
+            // tasks in priority order; a join before the first task whose
+            // slot is not left of its own
+            let mut joins: Vec<(usize, (usize, bool, usize, usize))> =
+                row.iter().filter(|it| !it.1).map(|it| (ideal(it), *it)).collect();
+            joins.sort_unstable();
+            let mut joins = joins.into_iter().peekable();
+            let mut order: Vec<(usize, (usize, bool, usize, usize))> = Vec::with_capacity(row.len());
+            for it in row.iter().filter(|it| it.1) {
+                let want = ideal(it);
+                while let Some(j) = joins.next_if(|j| j.0 <= want) {
+                    order.push(j);
+                }
+                order.push((want, *it));
+            }
+            order.extend(joins);
+            // a run wanting one slot is centred on it
+            let mut next = 0usize;
+            for run in order.chunk_by(|a, b| a.0 == b.0) {
+                let start = next.max(run[0].0.saturating_sub(run.len() / 2));
+                for (i, &(_, it)) in run.iter().enumerate() {
+                    let c = start + i;
+                    if it.1 {
+                        task_at[it.3] = (it.0, c);
+                    } else {
+                        join_at[it.3] = Some((it.0, c));
+                    }
+                    placed.push(it);
+                }
+                next = start + run.len();
             }
         }
+        let items = placed;
         let occupied = task_at.iter().copied().chain(join_at.iter().flatten().copied()).collect();
         let mut edges = Vec::new();
         for (g, set) in gr.sets.iter().enumerate() {
@@ -260,19 +282,28 @@ impl Plan {
     /// segment contacts with every edge sharing neither end (an own pair
     /// counted once).
     fn contacts(&self, own: &[usize]) -> usize {
+        let mut mine = vec![false; self.edges.len()];
+        for &i in own {
+            mine[i] = true;
+        }
         let mut c = 0;
         for &i in own {
             let (f, t) = self.edges[i];
-            let (s, e) = (self.at(f), self.at(t));
-            c += (s.0 + 1..e.0).filter(|&r| self.occupied.contains(&(r, s.1))).count();
+            c += self.passed(i);
             for (j, &(f2, t2)) in self.edges.iter().enumerate() {
-                if f2 == f || t2 == t || (j < i && own.contains(&j)) {
+                if f2 == f || t2 == t || (j < i && mine[j]) {
                     continue;
                 }
                 c += self.segs[i].iter().map(|a| self.segs[j].iter().filter(|b| touch(*a, **b)).count()).sum::<usize>();
             }
         }
         c
+    }
+
+    /// The cards edge `i` runs through on its way down.
+    fn passed(&self, i: usize) -> usize {
+        let (s, e) = (self.at(self.edges[i].0), self.at(self.edges[i].1));
+        (s.0 + 1..e.0).filter(|&r| self.occupied.contains(&(r, s.1))).count()
     }
 
     /// The edges that belong to group `g`: direct, or into and out of its join.
@@ -295,8 +326,48 @@ impl Plan {
         })
     }
 
-    /// Every contact on the board.
+    /// Every contact on the board, as `contacts` over all edges counts
+    /// them; segments bucketed by column and lane.
     fn total(&self) -> usize {
+        let foreign = |i: usize, j: usize| {
+            let ((f, t), (f2, t2)) = (self.edges[i], self.edges[j]);
+            f != f2 && t != t2
+        };
+        let (mut vs, mut hs): (HashMap<usize, Vec<(usize, usize, usize)>>, HashMap<usize, Vec<(usize, usize, usize)>>) =
+            (HashMap::new(), HashMap::new());
+        let mut c = 0;
+        for (i, segs) in self.segs.iter().enumerate() {
+            c += self.passed(i);
+            for s in segs {
+                match *s {
+                    Seg::V { x, y0, y1 } => vs.entry(x).or_default().push((y0, y1, i)),
+                    Seg::H { y, x0, x1 } => hs.entry(y).or_default().push((x0, x1, i)),
+                }
+            }
+        }
+        let overlapping = |list: &[(usize, usize, usize)]| {
+            let mut n = 0;
+            for (k, &(a0, a1, i)) in list.iter().enumerate() {
+                n += list[k + 1..].iter().filter(|&&(b0, b1, j)| a0 <= b1 && b0 <= a1 && foreign(i, j)).count();
+            }
+            n
+        };
+        c += vs.values().map(|l| overlapping(l)).sum::<usize>();
+        c += hs.values().map(|l| overlapping(l)).sum::<usize>();
+        for (&y, list) in &hs {
+            for &(x0, x1, i) in list {
+                for x in x0..=x1 {
+                    let Some(col) = vs.get(&x) else { continue };
+                    c += col.iter().filter(|&&(y0, y1, j)| y0 <= y && y <= y1 && foreign(i, j)).count();
+                }
+            }
+        }
+        c
+    }
+
+    /// `total` the slow way, for the test that pins them equal.
+    #[cfg(test)]
+    fn total_naive(&self) -> usize {
         let all: Vec<usize> = (0..self.edges.len()).collect();
         self.contacts(&all)
     }
@@ -310,12 +381,20 @@ impl Plan {
 
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Layouts computed on this thread (cost tests).
+    pub(crate) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A decision record: a group joined, its own contacts direct and joined.
 #[cfg(test)]
 pub(crate) struct Probe {
     pub direct_total: usize,
     pub total: usize,
     pub joined: Vec<(usize, usize)>,
+    /// Groups whose direct edges touch anything.
+    pub contacted: usize,
 }
 
 #[cfg(test)]
@@ -325,7 +404,8 @@ pub(crate) fn probe(tasks: &[TaskIn]) -> Probe {
     let gr = groups(&preds);
     let all_direct = Plan::new(&preds, &topo, &gr, &vec![false; gr.sets.len()]);
     let (_, plan, joined) = decide(&preds, &topo, &gr);
-    Probe { direct_total: all_direct.total(), total: plan.total(), joined }
+    let contacted = (0..gr.sets.len()).filter(|&g| all_direct.contacts(&all_direct.own(&gr, g)) > 0).count();
+    Probe { direct_total: all_direct.total(), total: plan.total(), joined, contacted }
 }
 
 /// Predecessors by index, cycle-broken, and a topological order.
@@ -369,19 +449,22 @@ fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan
     for &g in &tangled {
         joined[g] = true;
     }
-    let all = Plan::new(preds, topo, gr, &joined);
     let mut record = Vec::new();
-    let mut plan = if !tangled.is_empty() && all.total() < direct.total() {
-        all
-    } else {
-        joined.fill(false);
-        let mut plan = direct;
-        one_by_one(preds, topo, gr, &tangled, &mut joined, &mut plan, &mut record);
-        plan
+    let direct_total = direct.total();
+    let all = (!tangled.is_empty()).then(|| Plan::new(preds, topo, gr, &joined));
+    let all_total = all.as_ref().map(Plan::total);
+    let mut plan = match (all, all_total) {
+        (Some(all), Some(t)) if t < direct_total => (all, t),
+        _ => {
+            joined.fill(false);
+            let mut plan = (direct, direct_total);
+            one_by_one(preds, topo, gr, &tangled, &mut joined, &mut plan, &mut record);
+            plan
+        }
     };
     let rest: Vec<usize> = (0..gr.sets.len()).filter(|g| !tangled.contains(g)).collect();
     one_by_one(preds, topo, gr, &rest, &mut joined, &mut plan, &mut record);
-    (joined, plan, record)
+    (joined, plan.0, record)
 }
 
 /// Joins each of `groups` in turn where that strictly lowers its own
@@ -392,7 +475,7 @@ fn one_by_one(
     gr: &Groups,
     groups: &[usize],
     joined: &mut [bool],
-    plan: &mut Plan,
+    plan: &mut (Plan, usize),
     record: &mut Vec<(usize, usize)>,
 ) {
     loop {
@@ -401,19 +484,21 @@ fn one_by_one(
             if joined[g] {
                 continue;
             }
-            let direct = plan.contacts(&plan.own(gr, g));
+            let direct = plan.0.contacts(&plan.0.own(gr, g));
             if direct == 0 {
                 continue;
             }
             joined[g] = true;
             let trial = Plan::new(preds, topo, gr, joined);
             let with = trial.contacts(&trial.own(gr, g));
-            if with < direct && trial.total() <= plan.total() {
-                *plan = trial;
-                record.push((direct, with));
-                again = true;
-            } else {
-                joined[g] = false;
+            let total = if with < direct { Some(trial.total()) } else { None };
+            match total {
+                Some(t) if t <= plan.1 => {
+                    *plan = (trial, t);
+                    record.push((direct, with));
+                    again = true;
+                }
+                _ => joined[g] = false,
             }
         }
         if !again {
@@ -425,6 +510,8 @@ fn one_by_one(
 /// Lays one board out; `palette` is the number of join colours. A group
 /// takes a join only where that strictly lowers its own contacts (§7).
 pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
+    #[cfg(test)]
+    LAYOUTS.with(|c| c.set(c.get() + 1));
     let palette = palette.max(1);
     let (kept, index) = dedup(tasks);
     let n = kept.len();
@@ -661,11 +748,15 @@ pub(crate) fn drop_place(g: &Geometry, dragged: &str, x: f32, y: f32, reach: f32
             })
             .collect();
         cards.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
-        let on = cards.iter().find(|(_, r)| x >= r.x && x <= r.x + r.w);
-        if on.is_none() && !cards.is_empty() {
-            // a gap: before the card on its right, else last
-            let before = cards.iter().find(|(_, r)| r.x > x).map(|(id, _)| *id);
-            return (!unchanged(before)).then(|| before.map(String::from));
+        let on = cards.iter().any(|(_, r)| x >= r.x && x <= r.x + r.w);
+        let near = cards.iter().map(|(_, r)| (r.x - x).max(x - (r.x + r.w))).fold(f32::INFINITY, f32::min);
+        // a gap: before the card on its right; right of the row's last
+        // card it counts as that card's right half, below
+        if let Some((before, _)) = cards.iter().find(|(_, r)| r.x > x).filter(|_| !on) {
+            if near > reach || unchanged(Some(before)) {
+                return None;
+            }
+            return Some(Some((*before).to_string()));
         }
     }
     let mut best: Option<(f32, &str, Rect)> = None;

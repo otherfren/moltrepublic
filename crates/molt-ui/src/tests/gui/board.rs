@@ -620,6 +620,7 @@ fn dragging_a_card_stages_its_place() {
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: to, button: slint::platform::PointerEventButton::Left });
     let staged = crate::actions::board::with(|st| st.draft.clone());
     assert_eq!(staged, [json!({"act": "task_place", "id": id(3), "before": id(2)})]);
+    assert_eq!(ui.global::<Board>().get_ed_kind().as_str(), "", "a drag opens no modal");
 }
 
 /// A right press on a card opens its menu with what the draft offers.
@@ -761,8 +762,8 @@ fn the_hover_highlight_never_outlives_its_join() {
     assert_eq!(g.get_hot_join(), -1, "the join went away");
 }
 
-/// A join lists what it waits for, cut at four lines; a double-click
-/// opens the whole list with each task's status.
+/// A join lists what it waits for, cut at four lines; a click opens the
+/// whole list with each task's status.
 #[cfg(feature = "live-preview")]
 #[test]
 fn a_join_lists_its_tasks_and_opens_the_whole_list() {
@@ -782,8 +783,12 @@ fn a_join_lists_its_tasks_and_opens_the_whole_list() {
         assert!(shown_text(&ui, t) >= 1, "{t} shows in the box");
     }
     let join = of(&ui, "JoinNode", "all of").into_iter().next().expect("the join");
+    click(&ui, &join);
+    assert!(g.get_join_open(), "one click opens the list");
+    g.set_join_open(false);
     double_click(&ui, middle(&join));
     assert!(g.get_join_open());
+    assert_eq!(open_dialogs(&ui), 1, "a double click opens it once");
     let rows: Vec<(String, String)> = g.get_join_rows().iter().map(|r| (r.title.to_string(), r.status.to_string())).collect();
     assert_eq!(rows.len(), 5);
     assert_eq!(rows[1], ("w2".to_string(), "done".to_string()));
@@ -795,8 +800,8 @@ fn a_join_lists_its_tasks_and_opens_the_whole_list() {
     assert!(!g.get_join_open());
 }
 
-/// A double-click on a closed task opens it read-only: every field, no
-/// save, only close.
+/// A double-click on a closed task opens it read-only, once: every field,
+/// no save, only close.
 #[cfg(feature = "live-preview")]
 #[test]
 fn a_double_click_on_a_closed_task_opens_it_read_only() {
@@ -817,8 +822,8 @@ fn a_double_click_on_a_closed_task_opens_it_read_only() {
     assert_eq!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppArea").count(), 4);
     assert!(buttons(&ui, "Save").is_empty() && buttons(&ui, "Cancel").is_empty());
     assert!(buttons(&ui, "▸ Criteria and scope").is_empty() && buttons(&ui, "▾ Criteria and scope").is_empty());
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(550));
-    assert!(of(&ui, "BoardMenuItem", "Close as done").is_empty(), "the double-click opened no menu");
+    assert_eq!(open_dialogs(&ui), 1);
+    assert!(of(&ui, "BoardMenuItem", "Close as done").is_empty(), "no menu");
     click(&ui, &buttons(&ui, "Close")[0]);
     assert_eq!(g.get_ed_kind().as_str(), "");
     assert!(crate::actions::board::with(|st| st.draft.is_empty()), "nothing staged");
@@ -869,8 +874,100 @@ fn a_double_click_in_the_draft_edits() {
     double_click(&ui, middle(&of(&ui, "TaskCard", "t4")[0]));
     assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly()), ("task", false));
     assert_eq!(buttons(&ui, "Save").len(), 1);
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(550));
-    assert_eq!(g.get_ed_kind().as_str(), "task", "the second click did not dismiss it");
+    assert_eq!(open_dialogs(&ui), 1, "the second click did not dismiss it");
+}
+
+/// A click at the window's top left corner: the scrim of any open dialog.
+#[cfg(feature = "live-preview")]
+fn scrim_click(ui: &AppWindow) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let at = slint::LogicalPosition::new(5.0, 5.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+}
+
+/// The dialogs open on screen.
+#[cfg(feature = "live-preview")]
+fn open_dialogs(ui: &AppWindow) -> usize {
+    i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "ConfirmModal").filter(|e| e.size().width > 0.0).count()
+}
+
+/// A board on a window so wide that its card `t2` (closed) sits beside the
+/// dialog, under its scrim.
+#[cfg(feature = "live-preview")]
+fn wide_closed_window() -> (AppWindow, Shown, slint::LogicalPosition) {
+    let mut done = view_packages();
+    done.push(vec![close(2, "done")]);
+    let (ui, shown) = board_window(&fold(done));
+    ui.window().set_size(slint::PhysicalSize::new(2600, 800));
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let at = middle(&of(&ui, "TaskCard", "t2")[0]);
+    assert!(at.x < (2600.0 - 860.0) / 2.0, "beside the dialog: {at:?}");
+    (ui, shown, at)
+}
+
+/// A board dialog ignores the rest of the clicks that opened it until the
+/// pointer moves away; then a scrim click closes it. Other dialogs close on
+/// the first scrim click.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_board_dialog_ignores_the_opening_spot_until_the_pointer_leaves() {
+    let (ui, _shown, at) = wide_closed_window();
+    let g = ui.global::<Board>();
+    double_click(&ui, at);
+    assert_eq!((g.get_ed_kind().as_str(), open_dialogs(&ui)), ("task", 1));
+    scrim_click(&ui);
+    assert_eq!(g.get_ed_kind().as_str(), "", "away from the spot a scrim click closes it");
+    ui.set_confirm_quit_open(true);
+    scrim_click(&ui);
+    assert!(!ui.get_confirm_quit_open(), "another dialog closes on the first scrim click");
+}
+
+/// One click opens a card's modal at once, no timer; a closed card's is
+/// read-only.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_click_opens_the_modal_at_once() {
+    let (ui, _shown, at) = wide_closed_window();
+    let g = ui.global::<Board>();
+    let shot = ui.window();
+    shot.dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+    shot.dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+    shot.dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly(), open_dialogs(&ui)), ("task", true, 1));
+}
+
+/// The card's menu button opens the menu, not the modal; so does a right
+/// click.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_menu_button_opens_the_menu_and_not_the_modal() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let card = of(&ui, "TaskCard", "t2").into_iter().next().expect("t2");
+    let button = card.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "Menu")).find_first().expect("the button");
+    click(&ui, &button);
+    assert_eq!(g.get_ed_kind().as_str(), "", "no modal");
+    assert_eq!(g.get_menu_id().as_str(), id(2));
+    assert!(!of(&ui, "BoardMenuItem", "▶️ I am on it").is_empty(), "the menu is open");
+}
+
+/// In connect mode a click on a card picks it and opens nothing.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_click_in_connect_mode_picks_and_opens_nothing() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    g.invoke_connect(id(3).into());
+    click(&ui, &of(&ui, "TaskCard", "t2")[0]);
+    assert_eq!(g.get_ed_kind().as_str(), "");
+    let staged = crate::actions::board::with(|st| st.draft.clone());
+    assert_eq!(staged, [json!({"act": "task_set", "id": id(3), "fields": {"waits_for": [id(2)]}})]);
 }
 
 /// In the draft one click on an editable card opens its editor at once.
@@ -883,30 +980,20 @@ fn a_click_on_an_editable_card_in_the_draft_acts_at_once() {
     assert_eq!(ui.global::<Board>().get_ed_kind().as_str(), "task", "no double-click wait");
 }
 
-/// A triple click opens the read-only modal once and no menu over it.
+/// A triple click leaves one modal open and no menu.
 #[cfg(feature = "live-preview")]
 #[test]
-fn a_triple_click_opens_the_modal_and_no_menu() {
+fn a_triple_click_opens_the_modal_once() {
     use slint::platform::{PointerEventButton, WindowEvent};
-    let mut done = view_packages();
-    done.push(vec![close(2, "done")]);
-    let (ui, _shown) = board_window(&fold(done));
-    // wide: the card sits beside the dialog, under its scrim
-    ui.window().set_size(slint::PhysicalSize::new(2600, 800));
-    rail_settled();
+    let (ui, _shown, at) = wide_closed_window();
     let g = ui.global::<Board>();
-    click(&ui, &of(&ui, "BoardRow", "run")[0]);
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
-    let at = middle(&of(&ui, "TaskCard", "t2")[0]);
-    assert!(at.x < (2600.0 - 860.0) / 2.0, "beside the dialog: {at:?}");
     ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
-    for _ in 0..3 {
+    for n in 1..=3 {
         ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
         ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
-        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+        assert_eq!(open_dialogs(&ui), 1, "after click {n} the one dialog stays");
     }
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
-    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly()), ("task", true), "the modal stays up");
+    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly()), ("task", true));
     assert!(of(&ui, "BoardMenuItem", "Close as done").is_empty() && of(&ui, "BoardMenuItem", "▶️ I am on it").is_empty(), "no menu");
 }
 
@@ -1618,11 +1705,11 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     ui.set_selected_view("board".into());
     let _shown = show_headless(ui);
     rail_settled();
-    click(ui, &of(ui, "TaskCard", "one")[0]);
-    assert!(of(ui, "BoardMenuItem", "▶️ I am on it").is_empty(), "a click waits out a double-click");
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(550));
+    let card = of(ui, "TaskCard", "one").into_iter().next().expect("the card");
+    let button = card.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "Menu")).find_first().expect("the menu button");
+    click(ui, &button);
     let working = of(ui, "BoardMenuItem", "▶️ I am on it");
-    assert_eq!(working.len(), 1, "outside the draft a click opens the menu");
+    assert_eq!(working.len(), 1, "the menu button opens the menu");
     working[0].invoke_accessible_default_action();
     node.until("the mark shows on the card", |n| {
         n.mirror(&rt);

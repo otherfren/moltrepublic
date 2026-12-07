@@ -2119,6 +2119,7 @@ export global Strings {
     in property <string> bd-edit-cond;
     in property <string> bd-f-details;
     in property <string> field-required;
+    in property <string> bd-menu;
     in property <string> bd-f-acceptance;
     in property <string> bd-f-out-of-scope;
     in property <string> bd-f-preconditions;
@@ -2354,6 +2355,8 @@ export global Board {
     in-out property <bool> ed-at-missing;
     // shown, not edited: a closed task, or one the draft offers no edit for
     in-out property <bool> ed-readonly;
+    // a click opened the modal
+    in-out property <bool> guard-on;
     // a task on the selected board carries a problem mark
     in-out property <bool> problem;
     // the filter: 0 everything, 1 my marks, 2 problem, 3 needs a person
@@ -2383,7 +2386,6 @@ export global Board {
     in-out property <string> view-title;
     in-out property <string> replaces;
     in-out property <bool> take-over-ask;
-    out property <bool> modal-open: root.ed-kind != "" || root.join-open || root.discard-open || root.take-over-ask;
     // the shown package's card: this seat's vote (0 open, 1 approved,
     // 2 declined) and why it may not vote ("" = it may)
     in-out property <int> view-my-vote;

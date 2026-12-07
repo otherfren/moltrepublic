@@ -406,8 +406,9 @@ pub(crate) fn wire(ui: &AppWindow) {
             st.connect = None;
             st.form_open(&id)
         });
-        if let Some(f) = f {
-            open_form(&ui, f, false);
+        match f {
+            Some(f) => open_form(&ui, f, false),
+            None => ui.global::<Board>().set_guard_on(false),
         }
     });
     let weak = ui.as_weak();
@@ -415,6 +416,7 @@ pub(crate) fn wire(ui: &AppWindow) {
         let Some(ui) = weak.upgrade() else { return };
         let rows = with(|st| st.join_rows(usize::try_from(k).unwrap_or(usize::MAX), &Lexicon::of(st.lang)));
         if rows.is_empty() {
+            ui.global::<Board>().set_guard_on(false);
             return;
         }
         let g = ui.global::<Board>();

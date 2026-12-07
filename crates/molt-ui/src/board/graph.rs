@@ -148,7 +148,7 @@ impl BoardUi {
                 closed: t.verdict.is_some(),
             })
             .collect();
-        let lay = layout(&input, PALETTE);
+        let lay = self.laid_out(input.clone());
         let m = metrics(self.scale);
         let geo = geometry(&lay, &m);
         let removed: BTreeSet<String> =
@@ -263,6 +263,19 @@ impl BoardUi {
         g.geometry = geo;
         g.removed = removed;
         g
+    }
+
+    /// The layout of `input`, computed once per distinct input.
+    fn laid_out(&self, input: Vec<TaskIn>) -> super::layout::Layout {
+        let mut memo = self.layout_memo.borrow_mut();
+        if let Some((was, palette, lay)) = memo.as_ref() {
+            if *was == input && *palette == PALETTE {
+                return lay.clone();
+            }
+        }
+        let lay = layout(&input, PALETTE);
+        *memo = Some((input, PALETTE, lay.clone()));
+        lay
     }
 
     /// Join `k`'s full list as the latest render drew it: title and status.

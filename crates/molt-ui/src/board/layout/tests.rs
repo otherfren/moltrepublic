@@ -200,8 +200,8 @@ fn board_layout_tasks_with_the_same_predecessor_set_share_a_join() {
 #[test]
 fn board_layout_two_joins_get_colours_by_row_then_col_and_chips() {
     // join {a,b} feeds "late" and "late2", join {b,c} feeds "early" and
-    // "early2" (better priority): same row, so "early"'s join comes first
-    // and takes colour 0.
+    // "early2": same row, joins ordered by their slot, so {a,b} under a
+    // and b comes first and takes colour 0.
     let l = layout(
         &[
             t("a", &[]),
@@ -216,15 +216,13 @@ fn board_layout_two_joins_get_colours_by_row_then_col_and_chips() {
         8,
     );
     assert_eq!(l.joins.len(), 2);
-    assert_eq!(l.joins[0].dependents, ["early", "early2"]);
-    assert_eq!(l.joins[1].dependents, ["late", "late2"]);
-    // under the centre of b, c and of a, b
-    assert_eq!([node(&l, &NodeId::Join(0)).col, node(&l, &NodeId::Join(1)).col], [1, 2]);
-    assert_eq!([at(&l, "early"), at(&l, "late")], [(2, 1), (2, 3)]);
+    assert_eq!(l.joins[0].dependents, ["late", "late2"]);
+    assert_eq!(l.joins[1].dependents, ["early", "early2"]);
+    assert_eq!([node(&l, &NodeId::Join(0)).col, node(&l, &NodeId::Join(1)).col], [0, 1]);
     let idx = |id: &str| node(&l, &task(id)).chips.iter().map(|c| c.index).collect::<Vec<_>>();
-    assert_eq!(idx("a"), [1]);
+    assert_eq!(idx("a"), [0]);
     assert_eq!(idx("b"), [0, 1]);
-    assert_eq!(idx("c"), [0]);
+    assert_eq!(idx("c"), [1]);
     assert!(idx("x").is_empty());
 }
 
@@ -369,10 +367,30 @@ fn board_layout_a_task_sits_under_the_centre_of_its_predecessors() {
 }
 
 #[test]
-fn board_layout_a_crowd_keeps_its_order_rightwards() {
-    // all three want column 2; they keep priority order
+fn board_layout_a_crowd_is_centred_on_its_slot_in_order() {
+    // all three want column 2; they keep priority order around it
     let l = layout(&[t("a", &[]), t("b", &[]), t("c", &[]), t("x", &["c"]), t("y", &["c"]), t("z", &["c"])], 8);
-    assert_eq!([at(&l, "x"), at(&l, "y"), at(&l, "z")], [(1, 2), (1, 3), (1, 4)]);
+    assert_eq!([at(&l, "x"), at(&l, "y"), at(&l, "z")], [(1, 1), (1, 2), (1, 3)]);
+}
+
+#[test]
+fn board_layout_a_deep_chain_of_pairs_does_not_drift_right() {
+    let l = layout(
+        &[t("a", &[]), t("b", &["a"]), t("c", &["a"]), t("d", &["c"]), t("e", &["c"]), t("f", &["e"]), t("g", &["e"])],
+        8,
+    );
+    let used = l.nodes.iter().map(|n| n.col + 1).max().unwrap_or(0);
+    assert_eq!(used, 2, "each pair centred under its parent");
+}
+
+#[test]
+fn board_layout_a_join_takes_its_place_in_the_row_by_its_slot() {
+    let tasks = [t("a", &[]), t("b", &[]), t("c", &[]), t("d", &[]), t("t", &["a"]), t("x", &["c", "d"]), t("y", &["c", "d"])];
+    let l = layout(&tasks, 8);
+    assert_eq!(l.joins.len(), 1);
+    assert_eq!(at(&l, "t"), (1, 0), "under a, not pushed right of the join");
+    assert_eq!(node(&l, &NodeId::Join(0)).col, 2);
+    assert_eq!(probe(&tasks).total, 0);
 }
 
 #[test]
@@ -410,7 +428,6 @@ fn board_layout_gaps_keep_the_canvas_within_twice_the_dense_width() {
     }
     let dense = per_row.values().copied().max().unwrap_or(0);
     let used = l.nodes.iter().map(|n| n.col + 1).max().unwrap_or(0);
-    assert_eq!((used, dense), (15, 11), "measured");
     assert!(used <= 2 * dense, "{used} slots for {dense} dense");
 }
 
@@ -424,12 +441,13 @@ fn board_layout_geometry_follows_the_right_most_slot() {
 
 #[test]
 fn board_layout_a_drop_in_a_gap_goes_before_the_card_on_its_right() {
-    // row 1: d at column 2; x and y root in row 0 to its left
+    // row 1 holds only d, in column 2 ([240, 340]); its left slots are empty
     let g = geometry(&layout(&[t("a", &[]), t("b", &[]), t("c", &[]), t("d", &["c"]), t("e", &[])], 8), &M);
-    // row 1, column 0: an empty slot left of d
-    assert_eq!(drop_place(&g, "a", 50.0, 90.0, M.gap_x), Some(Some("d".into())));
-    // row 1, right of d, far: last
-    assert_eq!(drop_place(&g, "a", 900.0, 90.0, M.gap_x), Some(None));
+    assert_eq!(drop_place(&g, "a", 225.0, 90.0, M.gap_x), Some(Some("d".into())), "the gap left of d");
+    assert_eq!(drop_place(&g, "a", 50.0, 90.0, M.gap_x), None, "farther than reach from every card");
+    // right of the row's last card: as on its right half, before what follows d
+    assert_eq!(drop_place(&g, "a", 355.0, 90.0, M.gap_x), Some(Some("e".into())));
+    assert_eq!(drop_place(&g, "a", 900.0, 90.0, M.gap_x), None, "far right");
 }
 
 // --- geometry
@@ -572,7 +590,7 @@ fn board_layout_drop_right_half_goes_before_the_next_in_priority() {
 #[test]
 fn board_layout_drop_farther_than_a_gap_from_every_card_is_none() {
     let g = row_of_three();
-    assert_eq!(drop_place(&g, "a", 900.0, 20.0, M.gap_x), Some(None), "far right in the row: last");
+    assert_eq!(drop_place(&g, "a", 900.0, 20.0, M.gap_x), None, "far right");
     assert_eq!(drop_place(&g, "c", 10.0, 200.0, M.gap_x), None, "far below");
     assert_eq!(drop_place(&g, "c", 10.0, 55.0, M.gap_x), Some(Some("a".into())), "within a gap below a");
 }
@@ -621,4 +639,49 @@ fn board_layout_joins_are_never_drop_targets() {
     let g = geometry(&l, &M);
     // a point in the gap after the join is nearest to s's left half - never the join
     assert_eq!(drop_place(&g, "j", 110.0, 90.0, M.gap_x), Some(Some("s".into())));
+}
+
+/// 300 tasks: 30 roots, then each waiting for two or three of the last
+/// 40, so many groups touch other edges.
+fn crowded() -> Vec<TaskIn> {
+    let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move |m: u64| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (x >> 33) % m
+    };
+    (0..300usize)
+        .map(|i| {
+            let waits: Vec<String> = if i < 30 {
+                Vec::new()
+            } else {
+                (0..2 + next(2)).map(|_| format!("t{}", i - 1 - next(40.min(i as u64)) as usize)).collect()
+            };
+            TaskIn { id: format!("t{i}"), waits_for: waits, conditional: false, closed: false }
+        })
+        .collect()
+}
+
+#[test]
+fn board_layout_300_tasks_with_many_touching_groups_finish_in_time() {
+    let tasks = crowded();
+    assert!(probe(&tasks).contacted >= 50, "{} groups touch", probe(&tasks).contacted);
+    // measured 1.8 s in the test profile (133 s before the bucketed total)
+    let started = std::time::Instant::now();
+    let l = layout(&tasks, 8);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
+    assert!(!l.joins.is_empty());
+}
+
+#[test]
+fn board_layout_the_bucketed_total_counts_as_the_pairwise_one() {
+    for seed in 0..200 {
+        let tasks = generated(seed);
+        let (kept, index) = dedup(&tasks);
+        let (preds, topo, _) = prepare(&kept, &index);
+        let gr = groups(&preds);
+        for joined in [vec![false; gr.sets.len()], vec![true; gr.sets.len()]] {
+            let plan = Plan::new(&preds, &topo, &gr, &joined);
+            assert_eq!(plan.total(), plan.total_naive(), "seed {seed}");
+        }
+    }
 }

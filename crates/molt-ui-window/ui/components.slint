@@ -823,21 +823,23 @@ export component ConfirmModal inherits Rectangle {
             reject
         }
     }
-    // the platform's double-click interval (Slint's default)
-    property <duration> opened;
+    // opt-in for a dialog a click opened: the rest of a double or triple
+    // click lands on it, so it ignores the pointer until the pointer moves
+    // away from where it first met it by Slint's double-click radius
+    in property <bool> click-guard: false;
+    property <bool> armed: !root.click-guard;
+    property <bool> seen;
+    property <length> gx;
+    property <length> gy;
     init => {
-        root.opened = animation-tick();
         if (!root.child-focus) {
             kb.focus();
         }
     }
-    // scrim: absorbs clicks to the app behind; outside click cancels, but
-    // not the rest of the double-click that opened the dialog
+    // scrim: absorbs clicks to the app behind; outside click cancels
     TouchArea {
         clicked => {
-            if (animation-tick() - root.opened >= 500ms) {
-                root.dismissed();
-            }
+            root.dismissed();
         }
     }
     cm-card := Rectangle {
@@ -959,6 +961,18 @@ export component ConfirmModal inherits Rectangle {
                 moved => {
                     root.grown = max(0px, min(root.width - 48px - root.dialog-width, cm-card.width - root.dialog-width + 2 * (self.mouse-x - self.pressed-x)));
                 }
+            }
+        }
+    }
+    if !root.armed: TouchArea {
+        pointer-event(ev) => {
+            if (!root.seen) {
+                root.seen = true;
+                root.gx = self.mouse-x;
+                root.gy = self.mouse-y;
+            } else if (ev.kind == PointerEventKind.move
+                && (Math.abs((self.mouse-x - root.gx) / 1px) > 10 || Math.abs((self.mouse-y - root.gy) / 1px) > 10)) {
+                root.armed = true;
             }
         }
     }

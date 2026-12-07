@@ -1861,6 +1861,7 @@ lexicon! {
     bd_edit_cond: "Edit conditional", "Bedingung bearbeiten";
     bd_f_details: "Details", "Details";
     field_required: "required", "erforderlich";
+    bd_menu: "Menu", "Menü";
     bd_f_acceptance: "Acceptance criteria", "Akzeptanzkriterien";
     bd_f_out_of_scope: "Out of scope", "Nicht Teil davon";
     bd_f_preconditions: "Preconditions", "Voraussetzungen";

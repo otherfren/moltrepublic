@@ -3113,12 +3113,14 @@ export component AppWindow inherits Window {
         } else if (root.mem-cs-confirm-open) {
             root.mem-cs-confirm-open = false;
         } else if (Board.ed-kind != "") {
+            Board.guard-on = false;
             Board.ed-kind = "";
         } else if (Board.discard-open) {
             Board.discard-open = false;
         } else if (Board.take-over-ask) {
             Board.take-over-ask = false;
         } else if (Board.join-open) {
+            Board.guard-on = false;
             Board.join-open = false;
         } else if (root.mem-cs-stack-open) {
             root.mem-cs-stack-open = false;
@@ -10546,6 +10548,7 @@ export component AppWindow inherits Window {
     if Board.ed-kind != "": bd-ed := ConfirmModal {
         dialog-width: 860px;
         width-grip: true;
+        click-guard: Board.guard-on;
         child-focus: !Board.ed-readonly;
         title: Board.ed-readonly ? (Board.ed-kind == "time" ? Strings.bd-view-cond : Strings.bd-view-task)
             : Board.ed-kind == "board" ? (Board.ed-new ? Strings.bd-new-board : Strings.bd-edit-board)
@@ -10556,12 +10559,14 @@ export component AppWindow inherits Window {
         confirm-enabled: Board.ed-readonly || Board.ed-ok;
         property <length> grip-max: max(120px, root.height - 260px);
         dismissed => {
+            Board.guard-on = false;
             Board.ed-kind = "";
         }
         confirmed => {
             if (!Board.ed-readonly) {
                 Board.save-edit();
             }
+            Board.guard-on = false;
             Board.ed-kind = "";
         }
         FieldLabel {
@@ -10696,13 +10701,16 @@ export component AppWindow inherits Window {
     // Modal: everything a join waits for, read-only.
     if Board.join-open: ConfirmModal {
         dialog-width: 520px;
+        click-guard: Board.guard-on;
         title: Strings.bd-join-title;
         cancel-label: "";
         confirm-label: Strings.bd-close;
         dismissed => {
+            Board.guard-on = false;
             Board.join-open = false;
         }
         confirmed => {
+            Board.guard-on = false;
             Board.join-open = false;
         }
         for r in Board.join-rows: HorizontalLayout {

@@ -366,17 +366,21 @@ drops such a payload before it can be proposed.
     colours the card's stripe and tint. A time conditional is a pill
     showing its time. A closed card stays in place, dimmed.
   - **Rows from dependencies**: a task with no predecessor sits in row
-    0; any other task one row below its lowest predecessor. Inside a row,
-    joins come first, then the tasks by priority; edges may cross,
-    priority wins.
+    0; any other task one row below its lowest predecessor. Inside a row
+    the tasks keep priority order; a join stands before the first task
+    whose slot is not left of its own (joins among themselves by slot).
+    Edges may cross, priority wins.
   - **Columns with gaps**: columns are slots one card plus one gap
     wide. Row 0 is dense. Rows are placed top to bottom, each left to
-    right in that order: a node takes the slot under the centre of its
-    predecessors (a join: of the tasks it waits for; a join's
-    dependents: under the join, spread around it), never left of its
-    left neighbour's slot plus one. The canvas is as wide as the
-    right-most slot used. A drop in a row's gap goes before the card on
-    its right, right of the row's last card it goes last.
+    right in that order: a node wants the slot under the centre of its
+    outermost predecessors (a join: of the tasks it waits for; a join's
+    dependents: under the join, spread around it). A run of k
+    neighbours wanting one slot is centred on it: it starts at that
+    slot less k/2, never left of its left neighbour's slot plus one.
+    The canvas is as wide as the right-most slot used. A drop in a
+    row's gap goes before the card on its right; right of the row's last
+    card it counts as that card's right half; farther than one gap from
+    every card it is discarded.
   - **Direct or joined**: tasks sharing a set of two or more
     predecessors are a group, drawn direct first (each predecessor to
     each dependent). A group's contacts are what its own edges touch:
@@ -397,9 +401,8 @@ drops such a payload before it can be proposed.
     predecessor title, at most four; a cut list ends in "...". Rows are
     as tall as their tallest box. Every predecessor of a shown join
     carries a chip in the join's colour. Hovering a join lights its
-    edges and outlines the cards it waits for in its colour; a
-    double-click opens the full list read-only, each title with its
-    status.
+    edges and outlines the cards it waits for in its colour; a click
+    opens the full list read-only, each title with its status.
   - **Edges** run down, across, down, with an arrow head: predecessor to
     dependent, or predecessors to the join and the join to its
     dependents. Edges at a join take its colour, muted at rest.
@@ -412,15 +415,17 @@ drops such a payload before it can be proposed.
     for"); a click on another card adds or lifts that dependency, a
     click on the background or Escape ends it. Cards that would close a
     cycle are greyed.
-  - **Card menu** (right click): the seat's mark, edit, close as done or
-    discarded, move to another board, remove, task chat - each only
-    where the fold's own checks offer it.
-  - **Double-click** on a card opens its modal: editable where the draft
-    offers the edit, read-only otherwise (every field shown, only
-    Close). In the draft one click on an editable card opens it at once;
-    elsewhere a single click waits out the double-click interval (500 ms)
-    before its menu opens, and opens nothing while a modal is up. The
-    dialog's scrim ignores clicks inside that interval after it opened.
+  - **Card menu** (right click, or the card's "⋯" button): the seat's
+    mark, edit, close as done or discarded, move to another board,
+    remove, task chat - each only where the fold's own checks offer it.
+  - **A click** on a card, in the draft or not, opens its modal at once:
+    editable where the draft offers the edit, read-only otherwise (every
+    field shown, only Close; closed cards included). A click on a join
+    opens its full list. A dialog a click opened ignores the pointer
+    until it has left the opening spot by more than Slint's
+    double-click radius (10 px), so the rest of a double or triple click
+    neither closes nor acts on it; no other dialog does this. In connect
+    mode a click picks; a drag never opens anything.
   - "New task" and "New conditional" (asks for the time) on the board;
     a join is never created by hand. The state badge in the head offers
     the allowed changes.

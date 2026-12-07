@@ -29,6 +29,12 @@ pub(crate) fn draft_frames() -> usize {
     draft::FRAMES.with(std::cell::Cell::get)
 }
 
+/// Layouts computed on this thread.
+#[cfg(test)]
+pub(crate) fn layouts() -> usize {
+    layout::LAYOUTS.with(std::cell::Cell::get)
+}
+
 /// The fold key of the nav's finished group.
 pub(crate) const FINISHED_KEY: &str = "nav:finished";
 
@@ -79,6 +85,8 @@ pub(crate) struct BoardUi {
     pub(crate) graph: Option<Graph>,
     /// Logical pixels per pixel of the default font.
     pub(crate) scale: f32,
+    /// The latest layout and the input it was laid out from.
+    layout_memo: std::cell::RefCell<Option<(Vec<layout::TaskIn>, usize, layout::Layout)>>,
 }
 
 impl Default for BoardUi {
@@ -109,6 +117,7 @@ impl Default for BoardUi {
             connect: None,
             graph: None,
             scale: 1.0,
+            layout_memo: std::cell::RefCell::default(),
         }
     }
 }
