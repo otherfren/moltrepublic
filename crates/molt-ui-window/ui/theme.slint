@@ -1035,31 +1035,33 @@ export global Theme {
     // Fired when the in-app ThemeSwitch picks a theme; Rust binds this to a
     // SetTheme command so the change round-trips through the engine (co-equal).
     callback picked(int);
-    out property <Palette> active: theme-index == 0
+    // `in-out` here and on the colours, though nothing sets them: Slint pastes
+    // an unset cheap binding into every reader, the palette into each read (issue 17)
+    in-out property <Palette> active: theme-index == 0
         ? Palettes.light
         : (theme-index == 2 ? Palettes.win95 : Palettes.dark);
     out property <bool> win95: theme-index == 2;
 
     // Convenience tokens (used across the app), derived from the active palette.
-    out property <color> bg: active.bg-base;
-    out property <color> panel: active.bg-surface;
-    out property <color> panel-2: active.bg-elevated;
-    out property <color> raised: active.raised;
-    out property <color> line: active.border-subtle;
-    out property <color> text: active.text-primary;
-    out property <color> dim: active.text-secondary;
-    out property <color> faint: active.text-faint;
-    out property <color> accent: active.accent-primary;
-    out property <color> accent-soft: active.accent-primary.transparentize(0.84);
+    in-out property <color> bg: active.bg-base;
+    in-out property <color> panel: active.bg-surface;
+    in-out property <color> panel-2: active.bg-elevated;
+    in-out property <color> raised: active.raised;
+    in-out property <color> line: active.border-subtle;
+    in-out property <color> text: active.text-primary;
+    in-out property <color> dim: active.text-secondary;
+    in-out property <color> faint: active.text-faint;
+    in-out property <color> accent: active.accent-primary;
+    in-out property <color> accent-soft: active.accent-primary.transparentize(0.84);
     // chat zebra stripe — deliberately NOT panel-2, so author blocks read
     // against the chat panel they sit on
-    out property <color> zebra: active.text-primary.transparentize(0.94);
-    out property <color> accent-ink: active.accent-foreground;
-    out property <color> good: active.accent-good;
-    out property <color> warn: active.accent-warn;
-    out property <color> bad: active.accent-bad;
-    out property <color> moved: active.accent-moved;
-    out property <color> run: active.accent-run;
+    in-out property <color> zebra: active.text-primary.transparentize(0.94);
+    in-out property <color> accent-ink: active.accent-foreground;
+    in-out property <color> good: active.accent-good;
+    in-out property <color> warn: active.accent-warn;
+    in-out property <color> bad: active.accent-bad;
+    in-out property <color> moved: active.accent-moved;
+    in-out property <color> run: active.accent-run;
 
     out property <length> radius: theme-index == 0 ? 4px : (win95 ? 0px : 8px);
     out property <length> border-w: win95 ? 2px : 1px;
