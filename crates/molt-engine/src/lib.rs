@@ -2967,7 +2967,10 @@ impl State {
                 props,
                 limit,
                 cursor,
-            } => self.cmd_wiki_search(query, tags, kind, folder, props, limit, cursor),
+                options,
+            } => self.cmd_wiki_search(query, tags, kind, folder, props, limit, cursor, options),
+            Command::WikiRead { item, max_bytes } => self.cmd_wiki_read(vec![item], max_bytes, false),
+            Command::WikiReadMany { items, max_bytes } => self.cmd_wiki_read(items, max_bytes, true),
 
             // net/ (engine-internal, sent by the node's own supervisor)
             Command::NetDelivered {

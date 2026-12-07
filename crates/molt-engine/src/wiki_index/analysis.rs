@@ -34,28 +34,44 @@ pub(crate) enum Lang {
     En,
 }
 
-pub(crate) fn register(index: &Index) -> tantivy::Result<()> {
+fn build(lang: Lang) -> tantivy::Result<TextAnalyzer> {
     let stop = |l: Language| {
         StopWordFilter::new(l)
             .ok_or_else(|| tantivy::TantivyError::InvalidArgument(format!("stopwords={l:?}")))
     };
-    let de = TextAnalyzer::builder(SimpleTokenizer::default())
-        .filter(RemoveLongFilter::limit(MAX_TOKEN))
-        .filter(LowerCaser)
-        .filter(GermanVariants)
-        .filter(stop(Language::German)?)
-        .filter(Stemmer::new(Language::German))
-        .build();
-    let en = TextAnalyzer::builder(SimpleTokenizer::default())
-        .filter(RemoveLongFilter::limit(MAX_TOKEN))
-        .filter(LowerCaser)
-        .filter(stop(Language::English)?)
-        .filter(Stemmer::new(Language::English))
-        .build();
-    index.tokenizers().register(DE, de);
-    index.tokenizers().register(EN, en);
+    Ok(match lang {
+        Lang::De => TextAnalyzer::builder(SimpleTokenizer::default())
+            .filter(RemoveLongFilter::limit(MAX_TOKEN))
+            .filter(LowerCaser)
+            .filter(GermanVariants)
+            .filter(stop(Language::German)?)
+            .filter(Stemmer::new(Language::German))
+            .build(),
+        Lang::En => TextAnalyzer::builder(SimpleTokenizer::default())
+            .filter(RemoveLongFilter::limit(MAX_TOKEN))
+            .filter(LowerCaser)
+            .filter(stop(Language::English)?)
+            .filter(Stemmer::new(Language::English))
+            .build(),
+    })
+}
+
+pub(crate) fn register(index: &Index) -> tantivy::Result<()> {
+    index.tokenizers().register(DE, build(Lang::De)?);
+    index.tokenizers().register(EN, build(Lang::En)?);
     index.tokenizers().register(GRAM, GramTokenizer::default());
     Ok(())
+}
+
+/// The analyzer the index runs for `lang`; without its stop words only if
+/// tantivy lost the list (it ships both).
+pub(crate) fn analyzer(lang: Lang) -> TextAnalyzer {
+    build(lang).unwrap_or_else(|_| {
+        TextAnalyzer::builder(SimpleTokenizer::default())
+            .filter(RemoveLongFilter::limit(MAX_TOKEN))
+            .filter(LowerCaser)
+            .build()
+    })
 }
 
 /// The language of markdown, told from its prose: `lead` (a title) and
@@ -113,36 +129,38 @@ pub(crate) fn detect(text: &str) -> Option<Lang> {
     }
 }
 
-/// A body's headings and its sections: each section starts at a heading
-/// (the first one at 0) and runs to the next.
-pub(crate) fn outline(body: &str) -> (Vec<String>, Vec<Range<usize>>) {
-    let mut headings = Vec::new();
-    let mut starts = vec![0];
-    let mut current: Option<String> = None;
+/// A body's headings in order: level, text and byte start.
+fn heads(body: &str) -> Vec<(u8, String, usize)> {
+    let mut out = Vec::new();
+    let mut current: Option<(u8, String, usize)> = None;
     for (event, range) in Parser::new(body).into_offset_iter() {
         match event {
-            Event::Start(Tag::Heading { .. }) => {
-                if range.start > 0 {
-                    starts.push(range.start);
-                }
-                current = Some(String::new());
+            Event::Start(Tag::Heading { level, .. }) => {
+                current = Some((level as u8, String::new(), range.start));
             }
             Event::End(TagEnd::Heading(_)) => {
-                if let Some(h) = current.take() {
-                    let h = h.trim().to_string();
-                    if !h.is_empty() {
-                        headings.push(h);
-                    }
+                if let Some((level, h, start)) = current.take() {
+                    out.push((level, h.trim().to_string(), start));
                 }
             }
             Event::Text(t) | Event::Code(t) => {
-                if let Some(h) = current.as_mut() {
+                if let Some((_, h, _)) = current.as_mut() {
                     h.push_str(&t);
                 }
             }
             _ => {}
         }
     }
+    out
+}
+
+/// A body's headings and its sections: each section starts at a heading
+/// (the first one at 0) and runs to the next.
+pub(crate) fn outline(body: &str) -> (Vec<String>, Vec<Range<usize>>) {
+    let heads = heads(body);
+    let headings = heads.iter().filter(|h| !h.1.is_empty()).map(|h| h.1.clone()).collect();
+    let mut starts = vec![0];
+    starts.extend(heads.iter().map(|h| h.2).filter(|s| *s > 0));
     let mut sections = Vec::with_capacity(starts.len());
     for (i, s) in starts.iter().enumerate() {
         let end = starts.get(i + 1).copied().unwrap_or(body.len());
@@ -151,6 +169,51 @@ pub(crate) fn outline(body: &str) -> (Vec<String>, Vec<Range<usize>>) {
         }
     }
     (headings, sections)
+}
+
+/// The heading path (outermost first) of every heading.
+fn paths(heads: &[(u8, String, usize)]) -> Vec<Vec<String>> {
+    let mut stack: Vec<(u8, String)> = Vec::new();
+    heads
+        .iter()
+        .map(|(level, text, _)| {
+            while stack.last().is_some_and(|(l, _)| l >= level) {
+                stack.pop();
+            }
+            stack.push((*level, text.clone()));
+            stack.iter().map(|(_, t)| t.clone()).collect()
+        })
+        .collect()
+}
+
+/// [`outline`]'s sections, each with its heading path; text before the
+/// first heading has an empty path.
+pub(crate) fn sections(body: &str) -> Vec<(Vec<String>, Range<usize>)> {
+    let heads = heads(body);
+    let paths = paths(&heads);
+    outline(body)
+        .1
+        .into_iter()
+        .map(|r| {
+            let path = heads.iter().position(|h| h.2 == r.start).map(|i| paths[i].clone()).unwrap_or_default();
+            (path, r)
+        })
+        .collect()
+}
+
+/// Every heading's whole section, its subsections included: to the next
+/// heading of the same or a higher level.
+pub(crate) fn spans(body: &str) -> Vec<(Vec<String>, Range<usize>)> {
+    let heads = heads(body);
+    let paths = paths(&heads);
+    heads
+        .iter()
+        .enumerate()
+        .map(|(i, (level, _, start))| {
+            let end = heads[i + 1..].iter().find(|h| h.0 <= *level).map_or(body.len(), |h| h.2);
+            (paths[i].clone(), *start..end)
+        })
+        .collect()
 }
 
 /// Snowball's `german2` prelude: `ae`/`oe`/`ue` read as the umlaut (not

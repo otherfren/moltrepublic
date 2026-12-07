@@ -1410,6 +1410,71 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
     })
 }
 
+/// `wiki_search`'s arguments; any agent option makes it a rich search.
+fn wiki_search_arg(args: &Value) -> Result<Command, String> {
+    let page_cursor = match args.get("cursor") {
+        Some(Value::String(c)) => Some(c.clone()),
+        _ => None,
+    };
+    let relation = match args.get("relation") {
+        None | Some(Value::Null) => None,
+        Some(r) => Some(molt_core::WikiRelationFilter {
+            target: str_arg(r, "target").map_err(|e| format!("relation: {e}"))?,
+            predicate: opt_str_arg(r, "predicate")?,
+        }),
+    };
+    let options = molt_core::WikiSearchOptions {
+        mode: opt_str_arg(args, "mode")?,
+        fields: str_list_arg(args, "fields")?,
+        relation,
+        lang: opt_str_arg(args, "lang")?,
+        cursor: page_cursor,
+    };
+    let rich = flag_arg(args, "detail") || options != molt_core::WikiSearchOptions::default();
+    Ok(Command::WikiSearch {
+        query: opt_str_arg(args, "query")?.unwrap_or_default(),
+        tags: str_list_arg(args, "tags")?,
+        kind: opt_str_arg(args, "type")?,
+        folder: opt_str_arg(args, "folder")?,
+        props: str_map_arg(args, "props")?,
+        limit: opt_u32_arg(args, "limit")?,
+        cursor: match args.get("cursor") {
+            Some(Value::String(_)) => 0,
+            _ => opt_u32_arg(args, "cursor")?,
+        },
+        options: rich.then_some(options),
+    })
+}
+
+/// One `wiki_read` item.
+fn wiki_read_item(v: &Value) -> Result<molt_core::WikiReadItem, String> {
+    let bytes = match v.get("bytes") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) if a.len() == 2 => {
+            let n = |x: &Value| x.as_u64().ok_or_else(|| "bytes: [start, end]".to_string());
+            Some([n(&a[0])?, n(&a[1])?])
+        }
+        Some(_) => return Err("bytes: [start, end]".to_string()),
+    };
+    Ok(molt_core::WikiReadItem {
+        path: str_arg(v, "path")?,
+        heading: str_list_arg(v, "heading")?,
+        bytes,
+    })
+}
+
+fn wiki_read_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "description": "the document's path" },
+            "heading": { "type": "array", "items": { "type": "string" }, "description": "optional: a heading path, its tail suffices; reads the section with its subsections" },
+            "bytes": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "optional: [start, end) in the document, e.g. a hit's section.bytes" }
+        },
+        "required": ["path"]
+    })
+}
+
 /// The host posture from `set_node_posture`'s arguments. Every non-secret
 /// key is required (a defaulted `anonymity` would read as "Tor off"); an
 /// absent secret keeps the stored one.
@@ -2120,7 +2185,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "wiki_search",
             command: "wiki_search",
             scope: Scope::Read,
-            description: "Search the wiki. `query` is tantivy syntax (`+must -not \"phrase\" title:term`) over title, body, the header's own values, the aliases a page declares and the `upload:` file references it carries - so a page is found under its name, and a file's pages under its checksum (the first 12 hex digits find every carrying page, however long the reference was written). `tags`, `type`, `folder` and `props` narrow it. `props` is an object of front-matter pairs (`{\"status\": \"draft\"}`) that must ALL match, with the value written exactly as wiki_props reports it; a value over 64 characters is not faceted and matches nothing. The hits arrive under `hits`, each with a snippet. Page with `limit` and `cursor`. An empty query with no filter finds nothing, never everything. While the index rebuilds the reply is `index_building: true` with `hits` empty - ask again.",
+            description: "Search the wiki. `query` is tantivy syntax (`+must -not \"phrase\" title:term`) over title, body, the header's own values, the aliases a page declares and the `upload:` file references it carries - so a page is found under its name, and a file's pages under its checksum (the first 12 hex digits find every carrying page, however long the reference was written). `tags`, `type`, `folder` and `props` narrow it. `props` is an object of front-matter pairs (`{\"status\": \"draft\"}`) that must ALL match, with the value written exactly as wiki_props reports it; a value over 64 characters is not faceted and matches nothing. The hits arrive under `hits`, each with a snippet. Page with `limit` and `cursor`. An empty query with no filter finds nothing, never everything. While the index rebuilds the reply is `index_building: true` with `hits` empty - ask again. Agent options (need `[wiki] agent_search` on this seat, else `agent search is off: [wiki] agent_search`): `detail`, `mode`, `fields`, `relation`, `lang` or a string `cursor` each ask for hits with `section` (heading path, byte range for wiki_read), `snippets` (with match `offsets`), `why` (matched terms per field) and `lang`, at most 50 per page, and an opaque `page_cursor` that is refused once the wiki moved.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2130,17 +2195,53 @@ pub fn tools() -> Vec<ToolDef> {
                     "folder": { "type": "string", "description": "optional: only documents in this folder" },
                     "props": { "type": "object", "additionalProperties": { "type": ["string", "integer"] }, "description": "optional: front-matter pairs that must all match, e.g. {\"status\": \"draft\"}; a number is taken as its decimal text" },
                     "limit": { "type": "integer", "description": "optional: page size, 1..=500 (default 100)" },
-                    "cursor": { "type": "integer", "description": "optional: continue after this many hits" }
+                    "cursor": { "type": ["integer", "string"], "description": "optional: continue after this many hits, or a reply's page_cursor" },
+                    "detail": { "type": "boolean", "description": "optional: hits with section, snippets, why and lang" },
+                    "mode": { "type": "string", "enum": ["lexical", "semantic", "hybrid"], "description": "optional: lexical (default); the others need a model on this seat" },
+                    "fields": { "type": "array", "items": { "type": "string", "enum": ["title", "alias", "tags", "header", "headings", "body", "files"] }, "description": "optional: the query reads only these" },
+                    "relation": { "type": "object", "properties": { "target": { "type": "string" }, "predicate": { "type": "string" } }, "required": ["target"], "description": "optional: only documents linking to target, under predicate when given" },
+                    "lang": { "type": "string", "enum": ["de", "en"], "description": "optional: only this language's analysis" }
                 }
             }),
-            build: |args| Ok(Command::WikiSearch {
-                query: opt_str_arg(args, "query")?.unwrap_or_default(),
-                tags: str_list_arg(args, "tags")?,
-                kind: opt_str_arg(args, "type")?,
-                folder: opt_str_arg(args, "folder")?,
-                props: str_map_arg(args, "props")?,
-                limit: opt_u32_arg(args, "limit")?,
-                cursor: opt_u32_arg(args, "cursor")?,
+            build: wiki_search_arg,
+        },
+        ToolDef {
+            name: "wiki_read",
+            command: "wiki_read",
+            scope: Scope::Read,
+            description: "Read part of one wiki document: a section by `heading` (with its subsections), a byte range `bytes` (a wiki_search hit's section.bytes), or the whole document. Cut at `max_bytes` (default 65536, at most 393216); `truncated: true` = read on from bytes[1]. Needs `[wiki] agent_search` on this seat.",
+            schema: || {
+                let mut v = wiki_read_item_schema();
+                v["properties"]["max_bytes"] = json!({ "type": "integer", "description": "optional: byte cap" });
+                v
+            },
+            build: |args| Ok(Command::WikiRead {
+                item: wiki_read_item(args)?,
+                max_bytes: opt_u32_arg(args, "max_bytes")?,
+            }),
+        },
+        ToolDef {
+            name: "wiki_read_many",
+            command: "wiki_read_many",
+            scope: Scope::Read,
+            description: "wiki_read for up to 50 items in one call, under ONE byte cap shared in order (`max_bytes`, default 65536, at most 393216). An item that cannot be read carries `error` instead of failing the call. Needs `[wiki] agent_search` on this seat.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "items": { "type": "array", "items": wiki_read_item_schema(), "maxItems": 50 },
+                    "max_bytes": { "type": "integer", "description": "optional: the shared byte cap" }
+                },
+                "required": ["items"]
+            }),
+            build: |args| Ok(Command::WikiReadMany {
+                items: args
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "`items` is required".to_string())?
+                    .iter()
+                    .map(wiki_read_item)
+                    .collect::<Result<_, _>>()?,
+                max_bytes: opt_u32_arg(args, "max_bytes")?,
             }),
         },
         ToolDef {
@@ -5454,6 +5555,8 @@ pub(crate) mod tests {
                 "wiki_list",
                 "wiki_neighbors",
                 "wiki_props",
+                "wiki_read",
+                "wiki_read_many",
                 "wiki_resolve",
                 "wiki_search",
             ],
@@ -5700,6 +5803,55 @@ pub(crate) mod tests {
         assert_eq!(skill["skill"], json!(fill_wake_skill(WAKE_SKILL, 4711, "/srv/molt/config.toml")));
         assert!(skill["skill"].as_str().expect("text").contains("localhost:4711/mcp"));
         assert_eq!(skill["name"], json!("moltrepublic-wake-script"));
+    }
+
+    fn solo() -> WalletHandle {
+        molt_engine::spawn(
+            GroupConfig { member: "me".to_string(), members: vec!["me".to_string()], threshold: 1, self_cosign: false },
+            SessionView::default(),
+        )
+    }
+
+    /// `wiki_search.md` §5: the agent options and reads answer the refusal
+    /// until the seat switches them on; then the read key gets them too.
+    #[tokio::test]
+    async fn the_agent_search_tools_follow_the_switch() {
+        let h = solo();
+        let patch = "diff --git a/a.md b/a.md\nnew file mode 100644\n--- /dev/null\n+++ b/a.md\n@@ -0,0 +1,3 @@\n+# A\n+## One\n+eins\n";
+        let id = match h
+            .execute(Command::Propose {
+                surface: molt_core::Surface::Memory,
+                payload: json!({ "op": "wiki_patch", "value": patch, "summary": "+1" }),
+            })
+            .await
+            .expect("propose")
+        {
+            Reply::Proposed { id, .. } => id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        h.execute(Command::Approve { proposal: id, note: None }).await.expect("approve");
+        let off = call(&h, "wiki_read", json!({ "path": "a.md" })).await;
+        assert_eq!(off, Err("agent search is off: [wiki] agent_search".to_string()));
+        let off = call(&h, "wiki_search", json!({ "query": "eins", "detail": true })).await;
+        assert_eq!(off, Err("agent search is off: [wiki] agent_search".to_string()));
+        call(&h, "patch_settings", json!({ "wiki_agent_search": true })).await.expect("on");
+        let mut found = Value::Null;
+        for _ in 0..200 {
+            found = call(&h, "wiki_search", json!({ "query": "eins", "detail": true })).await.expect("search");
+            if found["index_building"] != json!(true) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(found["hits"][0]["section"]["heading"], json!(["A", "One"]), "{found}");
+        let bytes = found["hits"][0]["section"]["bytes"].clone();
+        let mut authed = LineSession { scope: Some(Scope::Read), ..LineSession::default() };
+        let req = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "wiki_read", "arguments": { "path": "a.md", "bytes": bytes } } });
+        let resp = handle_rpc(&h, req, None, &mut authed).await.expect("a reply");
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        let v: Value = serde_json::from_str(text).expect("json");
+        assert_eq!(v["sections"][0]["text"], json!("## One\neins\n"), "{v}");
     }
 
     #[test]

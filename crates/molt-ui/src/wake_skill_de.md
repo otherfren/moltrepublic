@@ -249,7 +249,7 @@ unset KEY
 
 READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposals read_proposal
             board_view board_task_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
-            wiki_health wiki_resolve wiki_changes wiki_draft_load board_draft_load
+            wiki_health wiki_resolve wiki_changes wiki_read wiki_read_many wiki_draft_load board_draft_load
             read_session read_chain read_mirror read_uploads resolve_upload read_ui_state read_log
             branch_status net_list_backups board_preview)
 WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close thread_reopen thread_forget

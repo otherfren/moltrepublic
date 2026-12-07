@@ -58,7 +58,16 @@ pub(crate) struct Filters {
     /// Header `(key, value)` pairs; every one must match, and the value
     /// reads exactly as the inventory reports it.
     pub(crate) props: Vec<(String, String)>,
+    /// Only these documents.
+    pub(crate) paths: Option<BTreeSet<String>>,
+    /// The query text reads only these fields ([`FIELD_NAMES`]); empty = all.
+    pub(crate) fields: Vec<String>,
+    /// The query text reads only this analysis.
+    pub(crate) lang: Option<Lang>,
 }
+
+/// The fields a query may be narrowed to.
+pub(crate) const FIELD_NAMES: [&str; 7] = ["title", "alias", "tags", "header", "headings", "body", "files"];
 
 /// One text in its German and its English analysis.
 #[derive(Clone, Copy)]
@@ -295,7 +304,7 @@ impl WikiSearch {
         let text = text.trim();
         if !text.is_empty() {
             check_query_shape(text)?;
-            clauses.extend(self.text_clauses(text)?);
+            clauses.extend(self.text_clauses(text, filters)?);
         }
         for tag in &filters.tags {
             clauses.push((Occur::Must, facet_clause(self.f.facet, &facet_path("tags", tag))));
@@ -305,6 +314,22 @@ impl WikiSearch {
         }
         for (key, value) in &filters.props {
             clauses.push((Occur::Must, facet_clause(self.f.facet, &facet_path(key, value))));
+        }
+        if let Some(paths) = &filters.paths {
+            if paths.is_empty() {
+                return Ok((Vec::new(), false));
+            }
+            let any: Vec<(Occur, Box<dyn Query>)> = paths
+                .iter()
+                .map(|p| {
+                    let q: Box<dyn Query> = Box::new(TermQuery::new(
+                        Term::from_field_text(self.f.path, p),
+                        IndexRecordOption::Basic,
+                    ));
+                    (Occur::Should, q)
+                })
+                .collect();
+            clauses.push((Occur::Must, Box::new(BooleanQuery::new(any))));
         }
         if let Some(folder) = &filters.folder {
             clauses.push((
@@ -361,35 +386,57 @@ impl WikiSearch {
     /// fields, and the grams of its bare words as an alternative that only
     /// widens (never a phrase, never a negated word). A query with a `+`
     /// part keeps the parsed query required and the grams only score.
-    fn text_clauses(&self, text: &str) -> tantivy::Result<Vec<(Occur, Box<dyn Query>)>> {
+    fn text_clauses(&self, text: &str, filters: &Filters) -> tantivy::Result<Vec<(Occur, Box<dyn Query>)>> {
         let invalid = |e: &dyn std::fmt::Display| tantivy::TantivyError::InvalidArgument(e.to_string());
         let ast = query_grammar::parse_query(text)
             .map_err(|_| tantivy::TantivyError::InvalidArgument(format!("syntax: {text}")))?;
         let f = &self.f;
-        let weighted = [
-            (f.title_l, W_TITLE),
-            (f.alias_l, W_ALIAS),
-            (f.tags_l, W_TAGS),
-            (f.header_l, W_HEADER),
-            (f.headings_l, W_HEADINGS),
-            (f.body_l, W_BODY),
-        ];
-        let mut defaults = vec![f.files];
-        for (lf, _) in weighted {
-            defaults.extend([lf.de, lf.en]);
+        let wants = |name: &str| filters.fields.is_empty() || filters.fields.iter().any(|f| f == name);
+        let weighted: Vec<(Lf, f32)> = [
+            ("title", f.title_l, W_TITLE),
+            ("alias", f.alias_l, W_ALIAS),
+            ("tags", f.tags_l, W_TAGS),
+            ("header", f.header_l, W_HEADER),
+            ("headings", f.headings_l, W_HEADINGS),
+            ("body", f.body_l, W_BODY),
+        ]
+        .into_iter()
+        .filter(|(name, _, _)| wants(name))
+        .map(|(_, lf, w)| (lf, w))
+        .collect();
+        let langs = |lf: Lf| -> Vec<Field> {
+            match filters.lang {
+                Some(Lang::De) => vec![lf.de],
+                Some(Lang::En) => vec![lf.en],
+                None => vec![lf.de, lf.en],
+            }
+        };
+        let mut defaults = Vec::new();
+        if wants("files") {
+            defaults.push(f.files);
+        }
+        for (lf, _) in &weighted {
+            defaults.extend(langs(*lf));
+        }
+        if defaults.is_empty() {
+            return Err(invalid(&"fields: none to search"));
         }
         let mut parser = QueryParser::for_index(&self.index, defaults);
-        for (lf, w) in weighted {
-            parser.set_field_boost(lf.de, w);
-            parser.set_field_boost(lf.en, w);
+        for (lf, w) in &weighted {
+            for field in langs(*lf) {
+                parser.set_field_boost(field, *w);
+            }
         }
         parser.set_field_boost(f.files, W_FILES);
+        let short_fields = ["title", "alias", "tags", "headings"].iter().any(|n| wants(n));
         let main = parser
             .build_query_from_user_input_ast(with_field_aliases(ast.clone()))
             .map_err(|e| invalid(&e))?;
 
         let mut words = Vec::new();
-        bare_words(&ast, false, &mut words);
+        if short_fields {
+            bare_words(&ast, false, &mut words);
+        }
         let mut out: Vec<(Occur, Box<dyn Query>)> = Vec::new();
         if words.is_empty() {
             out.push((Occur::Must, main));
