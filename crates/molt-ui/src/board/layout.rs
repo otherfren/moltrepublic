@@ -176,6 +176,9 @@ struct Groups<'a> {
     of: Vec<Option<usize>>,
 }
 
+/// Segment spans (from, to, edge) by column or lane.
+type Buckets = HashMap<usize, Vec<(usize, usize, usize)>>;
+
 /// One try: where every task and every shown join sits, and the edges.
 struct Plan {
     task_at: Vec<(usize, usize)>,
@@ -333,8 +336,7 @@ impl Plan {
             let ((f, t), (f2, t2)) = (self.edges[i], self.edges[j]);
             f != f2 && t != t2
         };
-        let (mut vs, mut hs): (HashMap<usize, Vec<(usize, usize, usize)>>, HashMap<usize, Vec<(usize, usize, usize)>>) =
-            (HashMap::new(), HashMap::new());
+        let (mut vs, mut hs): (Buckets, Buckets) = (HashMap::new(), HashMap::new());
         let mut c = 0;
         for (i, segs) in self.segs.iter().enumerate() {
             c += self.passed(i);
