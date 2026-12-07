@@ -373,12 +373,16 @@ drops such a payload before it can be proposed.
     predecessors are a group, drawn direct first (each predecessor to
     each dependent). A group's contacts are what its own edges touch:
     a crossing or collinear overlap with an edge sharing neither end, and
-    a card passed on the way down. A group gets a join, one row below
-    its lowest predecessor with its dependents one row lower, only if its
-    edges into and out of the join have strictly fewer contacts than its
-    direct edges. Groups are decided in priority order of their best
-    dependent, passes repeat until none changes, and a join once taken
-    stays, so the decision terminates.
+    a card passed on the way down. A join sits one row below its group's
+    lowest predecessor, its dependents one row lower. First, every group
+    whose own direct edges touch each other is joined at once if that
+    lowers the board's total contacts; otherwise those groups are
+    decided one at a time. Then the remaining groups one at a time: a
+    group joins only if its edges into and out of the join have strictly
+    fewer contacts than its direct edges and the board's total does not
+    rise. One at a time goes in priority order of the best dependent,
+    passes repeat until none changes, and a join once taken stays, so
+    the decision terminates.
   - **Joins** (§2.6) are boxes: "all of" in a colour from a fixed
     palette of four that avoids the meaning colours (with its round
     number once the palette runs out), then one elided line per

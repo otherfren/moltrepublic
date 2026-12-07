@@ -123,18 +123,42 @@ fn generated(seed: u64) -> Vec<TaskIn> {
 }
 
 #[test]
-fn board_layout_every_join_lowered_its_own_contacts_when_decided() {
+fn board_layout_joins_never_raise_the_board_s_contacts() {
     let mut joins = 0;
     for seed in 0..400 {
         let tasks = generated(seed);
         let p = probe(&tasks);
+        assert!(p.total <= p.direct_total, "seed {seed}: {} > {}", p.total, p.direct_total);
         for (direct, with) in &p.joined {
-            assert!(with < direct, "seed {seed}: {with} >= {direct}");
+            assert!(with < direct, "seed {seed}: a one-at-a-time join kept {with} >= {direct}");
         }
-        joins += p.joined.len();
-        assert_eq!(layout(&tasks, 8).joins.len(), p.joined.len(), "seed {seed}");
+        joins += layout(&tasks, 8).joins.len();
     }
     assert!(joins > 0, "the generator makes joins at all");
+}
+
+/// Blocks of two tasks waiting for the same two, `k` side by side.
+fn blocks(k: usize) -> Vec<TaskIn> {
+    let mut tasks = Vec::new();
+    for i in 0..k {
+        tasks.push(t(&format!("a{i}"), &[]));
+        tasks.push(t(&format!("b{i}"), &[]));
+    }
+    for i in 0..k {
+        let (a, b) = (format!("a{i}"), format!("b{i}"));
+        tasks.push(t(&format!("p{i}"), &[&a, &b]));
+        tasks.push(t(&format!("q{i}"), &[&a, &b]));
+    }
+    tasks
+}
+
+#[test]
+fn board_layout_blocks_side_by_side_stay_direct() {
+    // dense columns pack five joins under ten predecessors: worse than direct
+    let p = probe(&blocks(5));
+    assert_eq!(p.total, p.direct_total);
+    assert!(layout(&blocks(5), 8).joins.is_empty());
+    assert_eq!(layout(&blocks(1), 8).joins.len(), 1, "one block alone");
 }
 
 #[test]

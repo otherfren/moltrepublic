@@ -266,8 +266,18 @@ impl Plan {
         self.edges.iter().enumerate().filter(|(_, e)| mine(e)).map(|(i, _)| i).collect()
     }
 
+    /// Contacts among group `g`'s own direct edges.
+    fn tangled(&self, gr: &Groups, g: usize) -> bool {
+        let own = self.own(gr, g);
+        own.iter().enumerate().any(|(k, &i)| {
+            own[k + 1..].iter().any(|&j| {
+                let ((f, t), (f2, t2)) = (self.edges[i], self.edges[j]);
+                f != f2 && t != t2 && self.segs[i].iter().any(|a| self.segs[j].iter().any(|b| touch(*a, *b)))
+            })
+        })
+    }
+
     /// Every contact on the board.
-    #[cfg(test)]
     fn total(&self) -> usize {
         let all: Vec<usize> = (0..self.edges.len()).collect();
         self.contacts(&all)
@@ -332,15 +342,44 @@ fn groups(preds: &[Vec<usize>]) -> Groups<'_> {
     gr
 }
 
-/// Which groups take a join, the plan they make, and per join its own
-/// contacts direct and joined at decision time.
+/// Which groups take a join, the plan they make, and per join taken one
+/// at a time its own contacts direct and joined.
 fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan, Vec<(usize, usize)>) {
+    let direct = Plan::new(preds, topo, gr, &vec![false; gr.sets.len()]);
+    let tangled: Vec<usize> = (0..gr.sets.len()).filter(|&g| direct.tangled(gr, g)).collect();
     let mut joined = vec![false; gr.sets.len()];
-    let mut plan = Plan::new(preds, topo, gr, &joined);
+    for &g in &tangled {
+        joined[g] = true;
+    }
+    let all = Plan::new(preds, topo, gr, &joined);
     let mut record = Vec::new();
+    let mut plan = if !tangled.is_empty() && all.total() < direct.total() {
+        all
+    } else {
+        joined.fill(false);
+        let mut plan = direct;
+        one_by_one(preds, topo, gr, &tangled, &mut joined, &mut plan, &mut record);
+        plan
+    };
+    let rest: Vec<usize> = (0..gr.sets.len()).filter(|g| !tangled.contains(g)).collect();
+    one_by_one(preds, topo, gr, &rest, &mut joined, &mut plan, &mut record);
+    (joined, plan, record)
+}
+
+/// Joins each of `groups` in turn where that strictly lowers its own
+/// contacts and does not raise the board's; passes until none changes.
+fn one_by_one(
+    preds: &[Vec<usize>],
+    topo: &[usize],
+    gr: &Groups,
+    groups: &[usize],
+    joined: &mut [bool],
+    plan: &mut Plan,
+    record: &mut Vec<(usize, usize)>,
+) {
     loop {
         let mut again = false;
-        for g in 0..gr.sets.len() {
+        for &g in groups {
             if joined[g] {
                 continue;
             }
@@ -349,10 +388,10 @@ fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan
                 continue;
             }
             joined[g] = true;
-            let trial = Plan::new(preds, topo, gr, &joined);
+            let trial = Plan::new(preds, topo, gr, joined);
             let with = trial.contacts(&trial.own(gr, g));
-            if with < direct {
-                plan = trial;
+            if with < direct && trial.total() <= plan.total() {
+                *plan = trial;
                 record.push((direct, with));
                 again = true;
             } else {
@@ -360,10 +399,9 @@ fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan
             }
         }
         if !again {
-            break;
+            return;
         }
     }
-    (joined, plan, record)
 }
 
 /// Lays one board out; `palette` is the number of join colours. A group
