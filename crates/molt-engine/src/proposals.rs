@@ -3107,7 +3107,8 @@ impl State {
         let (tree, wiki_rev) = self.wiki_base()?;
         let cap = match max_bytes {
             0 => molt_core::WIKI_READ_DEFAULT,
-            n => n.min(molt_core::WIKI_READ_MAX),
+            // one character at least, so a read always advances
+            n => n.clamp(4, molt_core::WIKI_READ_MAX),
         };
         let mut budget = usize::try_from(cap).unwrap_or(0);
         let mut sections = Vec::with_capacity(items.len());

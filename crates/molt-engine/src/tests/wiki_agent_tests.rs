@@ -59,6 +59,7 @@ fn seat(agent: bool) -> (crate::State, tempfile::TempDir) {
     b.commit_wiki(1, "a.md", PAGE, &["petra", "walter"]);
     b.commit_wiki(2, "b.md", "---\npart_of: \"[[a.md]]\"\n---\n# B\neins\n", &["petra", "walter"]);
     b.commit_wiki(3, "c.md", "# C\nThe meeting decides by voting, every member gets one vote in it.\n", &["petra", "walter"]);
+    b.commit_wiki(4, "d.md", "€€\n", &["petra", "walter"]);
     let (mut st, tmp, _dir) = stored_chain_signer(&b, "walter", &["petra", "walter"]);
     st.session.settings.wiki_agent_search = agent;
     let _ = st.handle(search("eins")).expect("the first read builds");
@@ -178,6 +179,9 @@ fn a_read_returns_a_section_a_range_or_the_document_under_its_cap() {
     assert_eq!(r.text, one.text);
     let cut = read(&mut st, item("a.md", &[], None), 5);
     assert!(cut.truncated && cut.text == "# A\ni" && cut.bytes == [0, 5]);
+    // a cap below one character still advances
+    let euro = read(&mut st, item("d.md", &[], None), 1);
+    assert!(euro.truncated && euro.text == "€" && euro.bytes == [0, 3], "{euro:?}");
     assert!(st.handle(Command::WikiRead { item: item("zz.md", &[], None), max_bytes: 0 }).is_err());
     assert!(st.handle(Command::WikiRead { item: item("a.md", &["Nope"], None), max_bytes: 0 }).is_err());
 }
