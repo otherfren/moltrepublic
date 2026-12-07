@@ -136,7 +136,16 @@ fn heads(body: &str) -> Vec<(u8, String, usize)> {
     for (event, range) in Parser::new(body).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                current = Some((level as u8, String::new(), range.start));
+                use pulldown_cmark::HeadingLevel as H;
+                let level = match level {
+                    H::H1 => 1,
+                    H::H2 => 2,
+                    H::H3 => 3,
+                    H::H4 => 4,
+                    H::H5 => 5,
+                    H::H6 => 6,
+                };
+                current = Some((level, String::new(), range.start));
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some((level, h, start)) = current.take() {

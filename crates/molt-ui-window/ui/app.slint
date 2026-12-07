@@ -21,7 +21,7 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, AppScreen, SurfaceTab, ViewItem, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, AppScreen, SurfaceTab, ViewItem, McpLogRow, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip
@@ -1760,6 +1760,9 @@ export component AppWindow inherits Window {
     callback rotate-read-token();
     // the wiki search switch for agents: acts at once (patch_settings)
     callback agent-search-toggled(bool);
+    // Organization > MCP log: re-read the engine's log / re-render it
+    callback mcp-log-refresh();
+    callback mcp-log-render();
     callback revoke-read-token();
     callback quit();
     // body + quoted message id ("" = plain message)
@@ -2705,6 +2708,16 @@ export component AppWindow inherits Window {
     // live, not a draft field: the session's value and its index row
     in-out property <bool> wiki-agent-search: false;
     in property <string> wiki-index-line;
+    // the MCP endpoint is on (a seat key is set): the MCP log view is listed
+    in property <bool> mcp-on: false;
+    in property <[McpLogRow]> ml-rows;
+    in-out property <int> ml-selected: 0;
+    in property <string> ml-detail;
+    in-out property <bool> ml-formatted: false;
+    // "" = both groups, "read", "seat"
+    in-out property <string> ml-group: "";
+    in-out property <string> ml-tool: "";
+    in-out property <float> ml-split: 0.5;
     in-out property <int> cfg-network-index: 0;
     in-out property <int> cfg-tor-mode-index: 0;
     // per-row enabled flags for the tor-mode dropdown (["local","embedded",
@@ -3443,6 +3456,7 @@ export component AppWindow inherits Window {
                                             if (v.key != "pending" || s.pending-count > 0)
                                                 && (v.key != "accepted" || s.applied-count > 0)
                                                 && (v.key != "declined" || s.declined-count > 0)
+                                                && (v.key != "mcp_log" || root.mcp-on)
                                                 // Memory's outcome view (key "denied",
                                                 // same semantics as org's "declined")
                                                 && (v.key != "denied" || s.declined-count > 0)
@@ -8236,6 +8250,158 @@ export component AppWindow inherits Window {
                         // read-only cards (the decision fell); the list keeps
                         // only declines inside the retention window, so the
                         // pane empties on the same rhythm as the group chat
+                        if s.key == "organization" && root.selected-view == "mcp_log": ml-wrap := VerticalLayout {
+                            padding: Theme.pane-gap;
+                            spacing: 8px;
+                            property <length> avail: surf-rect.height - 120px;
+                            pure function clamp-ml(h: length) -> length {
+                                return max(80px, min(self.avail - 80px, h));
+                            }
+                            Timer {
+                                interval: 2s;
+                                running: true;
+                                triggered => {
+                                    root.mcp-log-refresh();
+                                }
+                            }
+                            init => {
+                                root.mcp-log-refresh();
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: Strings.ml-title;
+                                    color: Theme.text;
+                                    font-size: Theme.fs-h2;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                for g in [{ key: "", label: Strings.ml-all }, { key: "read", label: Strings.ml-read }, { key: "seat", label: Strings.ml-seat }]: AppButton {
+                                    height: 26px * Theme.ui-scale;
+                                    pad: 10px * Theme.ui-scale;
+                                    primary: root.ml-group == g.key;
+                                    label: g.label;
+                                    clicked => {
+                                        root.ml-group = g.key;
+                                        root.mcp-log-render();
+                                    }
+                                }
+                                AppField {
+                                    width: 200px * Theme.ui-scale;
+                                    text <=> root.ml-tool;
+                                    placeholder: Strings.ml-filter;
+                                    edited => {
+                                        root.mcp-log-render();
+                                    }
+                                }
+                            }
+                            ml-list := Rectangle {
+                                height: ml-wrap.clamp-ml(root.ml-split * ml-wrap.avail);
+                                background: Theme.bg;
+                                border-width: Theme.border-w;
+                                border-color: Theme.line;
+                                clip: true;
+                                Flickable {
+                                    viewport-height: ml-lines.preferred-height;
+                                    ml-lines := VerticalLayout {
+                                        alignment: start;
+                                        padding: 4px;
+                                        if root.ml-rows.length == 0: Text {
+                                            text: Strings.ml-empty;
+                                            color: Theme.faint;
+                                            font-size: Theme.fs-cap;
+                                        }
+                                        for r in root.ml-rows: Rectangle {
+                                            height: 22px * Theme.ui-scale;
+                                            background: r.seq == root.ml-selected ? Theme.accent.with-alpha(0.25)
+                                                : mlta.has-hover ? Theme.line : transparent;
+                                            Text {
+                                                x: 4px;
+                                                width: parent.width - 8px;
+                                                text: r.line;
+                                                color: r.refused ? Theme.faint : Theme.text;
+                                                font-family: "DejaVu Sans Mono";
+                                                font-size: Theme.fs-cap;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                            }
+                                            mlta := TouchArea {
+                                                clicked => {
+                                                    root.ml-selected = r.seq;
+                                                    root.mcp-log-render();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // the grab handle between list and details
+                            Rectangle {
+                                height: Theme.pane-gap;
+                                Rectangle {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 120px;
+                                    height: 4px;
+                                    border-radius: Theme.win95 ? 0px : 2px;
+                                    background: mlsta.pressed || mlsta.has-hover ? Theme.accent : Theme.line;
+                                }
+                                mlsta := TouchArea {
+                                    mouse-cursor: MouseCursor.row-resize;
+                                    moved => {
+                                        root.ml-split = ml-wrap.clamp-ml(ml-list.height + (self.mouse-y - self.pressed-y)) / max(ml-wrap.avail, 1px);
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    AppButton {
+                                        height: 26px * Theme.ui-scale;
+                                        pad: 10px * Theme.ui-scale;
+                                        enabled: root.ml-detail != "";
+                                        label: root.ml-formatted ? Strings.ml-raw : Strings.ml-format;
+                                        clicked => {
+                                            root.ml-formatted = !root.ml-formatted;
+                                            root.mcp-log-render();
+                                        }
+                                    }
+                                    AppButton {
+                                        height: 26px * Theme.ui-scale;
+                                        pad: 10px * Theme.ui-scale;
+                                        enabled: root.ml-detail != "";
+                                        label: Strings.ml-copy;
+                                        clicked => {
+                                            root.copy-text(root.ml-detail);
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    background: Theme.bg;
+                                    border-width: Theme.border-w;
+                                    border-color: Theme.line;
+                                    clip: true;
+                                    Flickable {
+                                        viewport-height: ml-text.preferred-height + 8px;
+                                        ml-text := Text {
+                                            x: 6px;
+                                            y: 4px;
+                                            width: parent.width - 12px;
+                                            text: root.ml-detail == "" ? Strings.ml-pick : root.ml-detail;
+                                            color: root.ml-detail == "" ? Theme.faint : Theme.text;
+                                            font-family: "DejaVu Sans Mono";
+                                            font-size: Theme.fs-cap;
+                                            wrap: char-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (s.key == "organization" || s.key == "files") && root.selected-view == "declined": VerticalLayout {
                             padding: Theme.pane-gap;
                             spacing: Theme.pane-gap;

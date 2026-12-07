@@ -1015,6 +1015,8 @@ pub(crate) fn apply_session(
     crate::wallet::apply_node(ui, lang, &sv.settings);
     crate::wallet::apply_loss(ui, sv);
     crate::settings::apply_wiki_search(ui, lang, sv);
+    // an empty seat key starts no endpoint: the MCP log view goes with it
+    ui.set_mcp_on(!sv.settings.mcp_token.is_empty());
 
     if !settings_changed {
         apply_strings(ui, lang);

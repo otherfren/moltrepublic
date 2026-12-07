@@ -33,7 +33,7 @@ use tower_service::Service;
 
 use crate::log_throttle::LogThrottle;
 use crate::{
-    call_tool, live_tokens, supported_versions, tool_defs, tools, Credentials, Scope,
+    dispatch_tool, live_tokens, supported_versions, tool_defs, Called, Credentials, Scope, READ_ONLY_REFUSAL,
     INSTRUCTIONS, MAX_RPC_LINE,
 };
 
@@ -208,25 +208,15 @@ impl ServerHandler for Seat {
     ) -> Result<CallToolResponse, McpError> {
         let scope = scope_of(&ctx)?;
         let name = request.name.as_ref();
-        // a protocol error, not a tool result: the line loop's contract
-        if scope == Scope::Read
-            && tools()
-                .iter()
-                .any(|t| t.name == name && t.scope == Scope::Seat)
-        {
-            return Err(McpError::new(
-                ErrorCode(-32001),
-                "unauthorized: read-only token",
-                None,
-            ));
-        }
         let args = request
             .arguments
             .map(Value::Object)
             .unwrap_or_else(|| json!({}));
-        let result = match call_tool(&self.handle, name, &args, scope).await {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-            Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
+        let result = match dispatch_tool(&self.handle, name, &args, scope).await {
+            // a protocol error, not a tool result: the line loop's contract
+            Called::Refused => return Err(McpError::new(ErrorCode(-32001), READ_ONLY_REFUSAL, None)),
+            Called::Done(Ok(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Called::Done(Err(msg)) => CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         Ok(result.into())
     }

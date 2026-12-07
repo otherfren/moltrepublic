@@ -172,6 +172,7 @@ pub fn run_app(
     // --- actions: each becomes a Command on the shared engine ---
     actions::workspace::wire(&ui, &ctx);
     actions::settings::wire(&ui, &ctx);
+    let _ = crate::mcp_log_view::wire(&ui, &ctx);
     actions::relays::wire(&ui, &ctx);
     actions::ritual::wire(&ui, &ctx);
     actions::chat::wire(&ui, &ctx);

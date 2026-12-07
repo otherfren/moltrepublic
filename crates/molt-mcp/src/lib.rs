@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+mod call_log;
 mod http;
 mod log_throttle;
 mod board;
@@ -679,14 +680,11 @@ async fn handle_rpc(
             // the scope refusal is a PROTOCOL error, not a tool result: a
             // read-only client must not have to parse prose to learn it
             // asked for something its key does not carry
-            if scope == Scope::Read
-                && tools()
-                    .iter()
-                    .any(|t| t.name == name && t.scope == Scope::Seat)
-            {
-                return Some(error_response(id, -32001, "unauthorized: read-only token"));
-            }
-            match call_tool(handle, name, &args, scope).await {
+            let done = match dispatch_tool(handle, name, &args, scope).await {
+                Called::Refused => return Some(error_response(id, -32001, READ_ONLY_REFUSAL)),
+                Called::Done(done) => done,
+            };
+            match done {
                 Ok(text) => Some(ok(
                     id,
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
@@ -702,6 +700,34 @@ async fn handle_rpc(
     }
 }
 
+/// The scope refusal's text.
+pub(crate) const READ_ONLY_REFUSAL: &str = "unauthorized: read-only token";
+
+/// How a `tools/call` ended at [`dispatch_tool`].
+pub(crate) enum Called {
+    /// The key does not carry the tool: a protocol error.
+    Refused,
+    /// The tool's text, or its error text.
+    Done(Result<String, String>),
+}
+
+/// Every `tools/call` of every transport passes here: the scope gate, the
+/// call, and its redacted line in the MCP log.
+pub(crate) async fn dispatch_tool(handle: &WalletHandle, name: &str, args: &Value, scope: Scope) -> Called {
+    let refused = scope == Scope::Read && tools().iter().any(|t| t.name == name && t.scope == Scope::Seat);
+    let called = if refused {
+        Called::Refused
+    } else {
+        Called::Done(call_tool(handle, name, args, scope).await)
+    };
+    let ended = match &called {
+        Called::Refused => call_log::Ended::Refused(READ_ONLY_REFUSAL),
+        Called::Done(r) => call_log::Ended::Done(r),
+    };
+    handle.record_mcp(call_log::entry(scope, name, args, ended, call_log::now_ms()));
+    called
+}
+
 /// Look the tool up in the catalogue, build its command, execute it on the
 /// shared handle, and return the reply as pretty JSON text.
 async fn call_tool(
@@ -715,7 +741,7 @@ async fn call_tool(
         .find(|t| t.name == name)
         .ok_or_else(|| format!("unknown tool: {name}"))?;
     if def.scope == Scope::Seat && scope == Scope::Read {
-        return Err("unauthorized: read-only token".to_string());
+        return Err(READ_ONLY_REFUSAL.to_string());
     }
     let cmd = (def.build)(args)?;
     if name == "wake_skill" {
@@ -1852,7 +1878,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "name": { "type": "string", "description": "at most 64 chars" },
                     "kind": { "type": "string", "description": "at most 24 chars, e.g. text, password, key, will" },
-                    "text": { "type": "string" }
+                    "text": { "type": "string", "writeOnly": true }
                 },
                 "required": ["name", "kind", "text"]
             }),
@@ -2069,7 +2095,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "dest": { "type": "string", "description": "target file: absolute, or a bare name in the download directory" },
-                    "passphrase": { "type": "string", "description": "at least 10 characters" }
+                    "passphrase": { "type": "string", "writeOnly": true, "description": "at least 10 characters" }
                 },
                 "required": ["dest", "passphrase"]
             }),
@@ -2084,7 +2110,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "the bundle file" },
-                    "passphrase": { "type": "string" }
+                    "passphrase": { "type": "string", "writeOnly": true }
                 },
                 "required": ["path", "passphrase"]
             }),
@@ -2242,6 +2268,30 @@ pub fn tools() -> Vec<ToolDef> {
                     .map(wiki_read_item)
                     .collect::<Result<_, _>>()?,
                 max_bytes: opt_u32_arg(args, "max_bytes")?,
+            }),
+        },
+        ToolDef {
+            name: "read_mcp_log",
+            command: "read_mcp_log",
+            scope: Scope::Seat,
+            description: "The MCP calls that reached this node, newest first, in memory only (gone at restart): the last 500 lines per key group (`read`, `seat`). An answer is kept up to 64 KiB (`cut`), all kept answers up to 16 MiB; past that the oldest answers go (`answer` null) and their lines stay. Secrets, phrases and links are `[redacted]` before anything is kept. This tool's own line keeps no answer. `group` and `tool` narrow it, `limit` caps the lines.",
+            schema: || json!({
+                "type": "object",
+                "properties": {
+                    "group": { "type": "string", "enum": ["read", "seat"], "description": "optional: only this key group" },
+                    "tool": { "type": "string", "description": "optional: only this tool" },
+                    "limit": { "type": "integer", "description": "optional: at most this many lines (default all)" }
+                }
+            }),
+            build: |args| Ok(Command::ReadMcpLog {
+                group: match opt_str_arg(args, "group")?.as_deref() {
+                    None => None,
+                    Some("read") => Some(molt_core::McpGroup::Read),
+                    Some("seat") => Some(molt_core::McpGroup::Seat),
+                    Some(g) => return Err(format!("group: read | seat, not {g}")),
+                },
+                tool: opt_str_arg(args, "tool")?,
+                limit: opt_u32_arg(args, "limit")?,
             }),
         },
         ToolDef {
@@ -2801,9 +2851,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "anonymity": { "type": "string", "enum": ["tor", "none"] },
                     "tor_mode": { "type": "string", "enum": ["local", "embedded", "whonix"] },
                     "tor_port": { "type": "integer" },
-                    "mcp_token": { "type": "string", "description": "write-only: the seat key; omit to keep it" },
-                    "mcp_read_token": { "type": "string", "description": "write-only: the read-only key; \"\" switches it off" },
-                    "s3_secret_key": { "type": "string", "description": "write-only: the S3 secret; omit to keep it" }
+                    "mcp_token": { "type": "string", "writeOnly": true, "description": "write-only: the seat key; omit to keep it" },
+                    "mcp_read_token": { "type": "string", "writeOnly": true, "description": "write-only: the read-only key; \"\" switches it off" },
+                    "s3_secret_key": { "type": "string", "writeOnly": true, "description": "write-only: the S3 secret; omit to keep it" }
                 },
                 "required": ["headless", "workspace_dir", "download_dir", "mcp_port", "mcp_allow", "anonymity", "tor_mode", "tor_port"]
             }),
@@ -2830,12 +2880,12 @@ pub fn tools() -> Vec<ToolDef> {
                     "poke_wake_command": { "type": "string", "description": "local shell hook a wake runs; \"\" clears it" },
                     "wake_min_interval_secs": { "type": "integer", "description": "minimum seconds between two wakes, 0..86400" },
                     "wake_on": { "type": "array", "items": { "type": "string", "enum": ["poked", "vote_pending", "board", "wait_due"] }, "description": "triggers that wake; board = a board starts, stops or gets a task while running, wait_due = a time conditional's time came" },
-                    "mcp_token": { "type": "string", "description": "write-only: the seat key" },
-                    "mcp_read_token": { "type": "string", "description": "write-only: the read-only key; \"\" switches it off" },
-                    "s3_secret_key": { "type": "string", "description": "write-only: the S3 secret" },
+                    "mcp_token": { "type": "string", "writeOnly": true, "description": "write-only: the seat key" },
+                    "mcp_read_token": { "type": "string", "writeOnly": true, "description": "write-only: the read-only key; \"\" switches it off" },
+                    "s3_secret_key": { "type": "string", "writeOnly": true, "description": "write-only: the S3 secret" },
                     "wallet_daemon_url": { "type": "string", "description": "the purse's Monero node, https:// or http:// (plaintext on the clearnet); \"\" = none" },
                     "wallet_daemon_confirmed": { "type": "boolean", "description": "use this node; for a non-onion one this is the exposure acknowledgement" },
-                    "wallet_daemon_login": { "type": "string", "description": "write-only: user:password" },
+                    "wallet_daemon_login": { "type": "string", "writeOnly": true, "description": "write-only: user:password" },
                     "wallet_network": { "type": "string", "enum": ["mainnet", "stagenet", "testnet"] },
                     "s3_backup": { "type": "boolean" },
                     "s3_endpoint": { "type": "string" },
@@ -2984,7 +3034,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "target": { "type": "string", "enum": ["workspaces"], "description": "which bucket to probe; omit = workspaces (the only one)" },
                     "endpoint": { "type": "string", "description": "https://… or http://… endpoint (MinIO/onion supported, path-style); omit to use settings.s3_endpoint - shared by both buckets" },
                     "access_key": { "type": "string", "description": "access key id; omit to use the saved one" },
-                    "secret_key": { "type": "string", "description": "secret key; omit to use the saved one" },
+                    "secret_key": { "type": "string", "writeOnly": true, "description": "secret key; omit to use the saved one" },
                     "bucket": { "type": "string", "description": "bucket to probe; omit to use the saved one" }
                 }
             }),
@@ -3202,7 +3252,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
-                    "phrase": { "type": "string", "description": "the workspace's recovery phrase (verified before any key is removed)" }
+                    "phrase": { "type": "string", "writeOnly": true, "description": "the workspace's recovery phrase (verified before any key is removed)" }
                 },
                 "required": ["id", "phrase"]
             }),
@@ -3220,7 +3270,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
-                    "phrase": { "type": "string", "description": "the workspace's recovery phrase" }
+                    "phrase": { "type": "string", "writeOnly": true, "description": "the workspace's recovery phrase" }
                 },
                 "required": ["id", "phrase"]
             }),
@@ -3256,7 +3306,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "id": { "type": "string", "description": "the workspace id from read_session" },
                     "path": { "type": "string", "description": "an absolute target path (~ expanded; an existing file is replaced)" },
                     "name": { "type": "string", "description": "a bare file name inside the download directory" },
-                    "passphrase": { "type": "string", "description": "export passphrase, minimum 10 characters" }
+                    "passphrase": { "type": "string", "writeOnly": true, "description": "export passphrase, minimum 10 characters" }
                 },
                 "required": ["id", "passphrase"]
             }),
@@ -3308,7 +3358,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "way": { "type": "string", "enum": ["s3", "file"] },
                     "target": { "type": "string", "description": "file way: the *.molt.enc path; s3 way: the 64-hex workspace id (newest backup) or a full molt/<id>/<ts>.molt.enc object key" },
-                    "secret": { "type": "string", "description": "the blob's secret - the recovery phrase (24 words) for automatic S3 backups, the export passphrase for manual file exports" },
+                    "secret": { "type": "string", "writeOnly": true, "description": "the blob's secret - the recovery phrase (24 words) for automatic S3 backups, the export passphrase for manual file exports" },
                     "replace": { "type": "boolean", "description": "same-id collision policy: true trashes the existing local workspace first (recoverable 30 days); default false refuses" }
                 },
                 "required": ["way", "target", "secret"]
@@ -3428,8 +3478,8 @@ pub fn tools() -> Vec<ToolDef> {
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "link": { "type": "string", "description": "the molt://recover/… link (must carry the transport handover)" },
-                    "phrase": { "type": "string", "description": "the seat's recovery phrase" },
+                    "link": { "type": "string", "writeOnly": true, "description": "the molt://recover/… link (must carry the transport handover)" },
+                    "phrase": { "type": "string", "writeOnly": true, "description": "the seat's recovery phrase" },
                     "relays": { "type": "array", "items": { "type": "string" }, "description": "the relays to dial among the link's own; omitted = every one this node can dial" }
                 },
                 "required": ["link", "phrase"]
@@ -3525,7 +3575,7 @@ pub fn tools() -> Vec<ToolDef> {
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "phrase": { "type": "string", "description": "the re-typed recovery phrase (whitespace-normalized compare)" }
+                    "phrase": { "type": "string", "writeOnly": true, "description": "the re-typed recovery phrase (whitespace-normalized compare)" }
                 },
                 "required": ["phrase"]
             }),
@@ -3541,7 +3591,7 @@ pub fn tools() -> Vec<ToolDef> {
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "invite": { "type": "string", "description": "the molt://invite/… link (one opaque segment; older path-shaped links still parse)" },
+                    "invite": { "type": "string", "writeOnly": true, "description": "the molt://invite/… link (one opaque segment; older path-shaped links still parse)" },
                     "member": { "type": "string", "description": "the joiner's handle (ASCII + ä ö ü ß)" },
                     "relays": { "type": "array", "items": { "type": "string" }, "description": "the relays to dial among the link's own; omitted = every one this node can dial" }
                 },
@@ -5803,6 +5853,140 @@ pub(crate) mod tests {
         assert_eq!(skill["skill"], json!(fill_wake_skill(WAKE_SKILL, 4711, "/srv/molt/config.toml")));
         assert!(skill["skill"].as_str().expect("text").contains("localhost:4711/mcp"));
         assert_eq!(skill["name"], json!("moltrepublic-wake-script"));
+    }
+
+    fn write_only_fields(v: &Value, out: &mut Vec<String>) {
+        if let Some(props) = v.get("properties").and_then(Value::as_object) {
+            for (k, p) in props {
+                if p.get("writeOnly") == Some(&json!(true)) {
+                    out.push(k.clone());
+                }
+                write_only_fields(p, out);
+            }
+        }
+        if let Some(items) = v.get("items") {
+            write_only_fields(items, out);
+        }
+    }
+
+    /// The MCP log's guard: a schema field that looks like a secret is
+    /// marked `writeOnly`, and every `writeOnly` field has a redaction rule.
+    #[test]
+    fn every_secret_field_has_a_redaction_rule() {
+        const LOOKS_SECRET: &[&str] = &["token", "secret", "phrase", "seed", "login", "invite", "link", "password"];
+        // named like a secret, but not one: an id, a switch, a public key id
+        const NOT_SECRET: &[&str] = &["secret_id", "repair_links"];
+        fn named(v: &Value, out: &mut Vec<(String, bool)>) {
+            if let Some(props) = v.get("properties").and_then(Value::as_object) {
+                for (k, p) in props {
+                    out.push((k.clone(), p.get("writeOnly") == Some(&json!(true))));
+                    named(p, out);
+                }
+            }
+            if let Some(items) = v.get("items") {
+                named(items, out);
+            }
+        }
+        for t in tools() {
+            let schema = (t.schema)();
+            let mut fields = Vec::new();
+            named(&schema, &mut fields);
+            for (field, marked) in fields {
+                let looks = LOOKS_SECRET.iter().any(|w| field.contains(w)) && !NOT_SECRET.contains(&field.as_str());
+                assert!(!looks || marked, "{}.{field} looks secret but is not writeOnly", t.name);
+                assert!(!marked || call_log::redacts(t.name, &field), "{}.{field} is writeOnly with no redaction rule", t.name);
+            }
+        }
+    }
+
+    async fn log_text(h: &WalletHandle) -> String {
+        match h.execute(Command::ReadMcpLog { group: None, tool: None, limit: 0 }).await.expect("log") {
+            Reply::McpLog { entries } => serde_json::to_string(&entries).expect("json"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// Every `writeOnly` field of every tool, sent as a marked value: the
+    /// stored line and the seat's read-back hold none of them.
+    #[tokio::test]
+    async fn no_write_only_argument_reaches_the_log() {
+        let h = solo();
+        let mut sent = Vec::new();
+        for t in tools() {
+            let mut fields = Vec::new();
+            write_only_fields(&(t.schema)(), &mut fields);
+            for field in fields {
+                let marked = format!("SENTINEL{}x{field}", t.name.replace('_', ""));
+                // a set_node_posture / patch_settings token must stay usable
+                let _ = dispatch_tool(&h, t.name, &json!({ field.clone(): marked.clone() }), Scope::Seat).await;
+                sent.push(marked);
+            }
+        }
+        assert!(sent.len() >= 15, "{sent:?}");
+        let stored = log_text(&h).await;
+        let read_back = call(&h, "read_mcp_log", json!({})).await.expect("read").to_string();
+        for marked in &sent {
+            assert!(!stored.contains(marked.as_str()), "{marked} stored");
+            assert!(!read_back.contains(marked.as_str()), "{marked} read back");
+        }
+        assert!(stored.contains(call_log::REDACTED), "{stored}");
+    }
+
+    /// Answers: a revealed phrase, a ritual's seed and links, a token a
+    /// client put in its own arguments.
+    #[tokio::test]
+    async fn no_secret_answer_reaches_the_log() {
+        let h = solo();
+        let answers = [
+            ("reveal_seed", json!({ "reply": "seed", "seed": "SEEDWORDS one two" })),
+            ("read_session", json!({ "create": { "seed": "SEEDWORDS three", "invites": [{ "link": "molt://LINKSECRET" }] },
+                "settings": { "mcp_token": "TOKSECRET" }, "notice": "use molt://LINKSECRET" })),
+            ("vault_read", json!({ "text": "VAULTPLAIN" })),
+        ];
+        for (tool, answer) in &answers {
+            let done: Result<String, String> = Ok(answer.to_string());
+            h.record_mcp(call_log::entry(Scope::Seat, tool, &json!({ "token": "ARGTOKEN" }), call_log::Ended::Done(&done), 1));
+        }
+        let failed: Result<String, String> = Err("bad phrase SEEDWORDS one two".to_string());
+        h.record_mcp(call_log::entry(Scope::Seat, "decrypt_workspace", &json!({ "phrase": "SEEDWORDS one two" }), call_log::Ended::Done(&failed), 2));
+        let stored = log_text(&h).await;
+        let read_back = call(&h, "read_mcp_log", json!({})).await.expect("read").to_string();
+        for secret in ["SEEDWORDS", "LINKSECRET", "TOKSECRET", "VAULTPLAIN", "ARGTOKEN"] {
+            assert!(!stored.contains(secret), "{secret} stored: {stored}");
+            assert!(!read_back.contains(secret), "{secret} read back");
+        }
+    }
+
+    /// The seat key reads the list the GUI reads; the read key is refused
+    /// and its refusal is a line of its own group; the read tool keeps its
+    /// line, never its body.
+    #[tokio::test]
+    async fn the_log_lists_both_groups_and_only_the_seat_reads_it() {
+        let h = solo();
+        call(&h, "read_session", json!({})).await.expect("seat call");
+        let mut authed = LineSession { scope: Some(Scope::Read), ..LineSession::default() };
+        let req = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "read_mcp_log", "arguments": {} } });
+        let resp = handle_rpc(&h, req, None, &mut authed).await.expect("a reply");
+        assert_eq!(resp["error"]["message"], json!(READ_ONLY_REFUSAL), "{resp}");
+        let over_mcp = call(&h, "read_mcp_log", json!({})).await.expect("read");
+        let lines = over_mcp["entries"].as_array().expect("entries");
+        assert_eq!(lines[0]["group"], json!("read"));
+        assert_eq!(lines[0]["outcome"], json!("refused"));
+        assert_eq!(lines[1]["tool"], json!("read_session"));
+        assert_eq!(lines[1]["group"], json!("seat"));
+        let again = call(&h, "read_mcp_log", json!({ "tool": "read_mcp_log" })).await.expect("read");
+        let own = &again["entries"][0];
+        assert_eq!(own["tool"], json!("read_mcp_log"));
+        assert!(own["answer"].is_null(), "{own}");
+        let gui = match h.execute(Command::ReadMcpLog { group: Some(molt_core::McpGroup::Seat), tool: None, limit: 0 }).await {
+            Ok(Reply::McpLog { entries }) => entries,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let seat = call(&h, "read_mcp_log", json!({ "group": "seat" })).await.expect("read");
+        // a read lists what was recorded before it
+        assert_eq!(seat["entries"], serde_json::to_value(&gui).expect("json"));
+        assert!(lines[1]["count"].is_null(), "a session carries no single result list");
     }
 
     fn solo() -> WalletHandle {

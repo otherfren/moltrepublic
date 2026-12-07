@@ -108,6 +108,9 @@ pub(crate) struct Detail {
     pub(crate) snippets: Vec<Snippet>,
 }
 
+/// The richest section so far: match count, heading path, range, matches.
+type Best = (usize, Vec<String>, Range<usize>, Vec<Range<usize>>);
+
 /// Where `content` matches `terms`; `only` narrows to one analysis.
 pub(crate) fn detail(content: &str, terms: &Terms, only: Option<Lang>) -> Detail {
     let props = front_matter::properties(content).0.unwrap_or_default();
@@ -126,7 +129,7 @@ pub(crate) fn detail(content: &str, terms: &Terms, only: Option<Lang>) -> Detail
     let langs = |lang: Option<Lang>| -> Vec<Lang> {
         [Lang::De, Lang::En]
             .into_iter()
-            .filter(|l| lang.is_none_or(|x| x == *l) && only.is_none_or(|o| o == *l))
+            .filter(|l| lang.map_or(true, |x| x == *l) && only.map_or(true, |o| o == *l))
             .collect()
     };
     let matches = |lang: Option<Lang>, text: &str| -> Vec<(Lang, String, Range<usize>)> {
@@ -151,7 +154,7 @@ pub(crate) fn detail(content: &str, terms: &Terms, only: Option<Lang>) -> Detail
     note("tags", &matches(page, &strings("tags").join("\n")));
     note("header", &matches(page, &rest.join("\n")));
     note("headings", &matches(page, &headings.join("\n")));
-    let mut best: Option<(usize, Vec<String>, Range<usize>, Vec<Range<usize>>)> = None;
+    let mut best: Option<Best> = None;
     for (path, range) in analysis::sections(body) {
         let text = &body[range.clone()];
         let own = if text.len() >= analysis::SECTION_DETECT_BYTES {
@@ -164,7 +167,7 @@ pub(crate) fn detail(content: &str, terms: &Terms, only: Option<Lang>) -> Detail
         let mut at: Vec<Range<usize>> = found.into_iter().map(|(_, _, r)| r).collect();
         at.sort_by_key(|r| (r.start, r.end));
         at.dedup();
-        if best.as_ref().is_none_or(|b| at.len() > b.0) {
+        if best.as_ref().map_or(true, |b| at.len() > b.0) {
             best = Some((at.len(), path, range, at));
         }
     }

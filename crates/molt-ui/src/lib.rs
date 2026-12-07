@@ -69,6 +69,7 @@ mod i18n;
 mod images;
 mod labels;
 mod log_view;
+mod mcp_log_view;
 mod mirror;
 mod models;
 mod net_tor;

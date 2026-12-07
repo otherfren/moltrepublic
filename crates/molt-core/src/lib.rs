@@ -203,6 +203,9 @@ impl Surface {
                 // declined organization changes, within the display-retention
                 // window; the GUI shows this entry only while non-empty too
                 ("declined", "Declined"),
+                // node-local, never synced: the MCP calls that reached this
+                // node; the GUI lists it only while the endpoint is on
+                ("mcp_log", "MCP log"),
             ],
             // "today" is the general view: everything within the chat
             // retention window (the key predates the renames and stays —
@@ -5553,6 +5556,18 @@ pub enum Command {
         #[serde(default)]
         max_bytes: u32,
     },
+    /// The MCP log (`docs_archive/wiki/wiki_search.md` §11), newest first.
+    ReadMcpLog {
+        /// Only this key group.
+        #[serde(default)]
+        group: Option<McpGroup>,
+        /// Only this tool.
+        #[serde(default)]
+        tool: Option<String>,
+        /// At most this many lines (0 = all).
+        #[serde(default)]
+        limit: u32,
+    },
     /// The documents within `depth` hops of one (§4.5), nearest first,
     /// each with the edge that reached it.
     WikiNeighbors {
@@ -8012,6 +8027,11 @@ pub enum Reply {
         /// The base revision they were read at.
         wiki_rev: u64,
     },
+    /// The MCP log ([`Command::ReadMcpLog`]).
+    McpLog {
+        /// Newest first.
+        entries: Vec<McpLogEntry>,
+    },
     /// The documents near one ([`Command::WikiNeighbors`]).
     WikiNeighbors {
         /// Nearest first.
@@ -8728,6 +8748,58 @@ pub struct WikiHit {
     pub snippets: Vec<WikiSnippet>,
 }
 
+/// Which key a logged MCP call came with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpGroup {
+    /// The read-only key.
+    Read,
+    /// The seat key (and stdio).
+    Seat,
+}
+
+/// How a logged MCP call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpOutcome {
+    /// The tool answered.
+    Ok,
+    /// The tool answered with an error.
+    Error,
+    /// The key does not carry the tool.
+    Refused,
+}
+
+/// One line of the MCP log, redacted before it was stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpLogEntry {
+    /// Ascending over both groups.
+    pub seq: u64,
+    /// Milliseconds since the epoch.
+    pub at_ms: u64,
+    /// The key group.
+    pub group: McpGroup,
+    /// The tool.
+    pub tool: String,
+    /// The arguments in short (a search's question).
+    pub short: String,
+    /// The arguments as JSON.
+    pub args: String,
+    /// How it ended.
+    pub outcome: McpOutcome,
+    /// The answer's result count, when it carries a list.
+    #[serde(default)]
+    pub count: Option<u64>,
+    /// The whole answer's size.
+    pub bytes: u64,
+    /// The answer as kept; `None` once dropped for room, or for the log's
+    /// own read.
+    #[serde(default)]
+    pub answer: Option<String>,
+    /// The kept answer was cut.
+    #[serde(default)]
+    pub cut: bool,
+}
 /// The agent options of [`Command::WikiSearch`] (`wiki_search.md` §7).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WikiSearchOptions {

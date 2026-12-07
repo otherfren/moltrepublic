@@ -40,6 +40,7 @@ mod link_relays;
 mod log_tab;
 #[cfg(feature = "live-preview")]
 mod logo;
+mod mcp_log;
 #[cfg(feature = "live-preview")]
 mod majority;
 #[cfg(feature = "live-preview")]
