@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use molt_core::board_fold::{TaskStatus, Verdict};
 use molt_core::board_marks::Mark;
 use molt_core::board_view::{TaskEntry, TaskKindView};
+use slint::SharedString;
 
 use super::draft::{shown_at, Frame, MARK_ADDED, MARK_REMOVED};
 use super::layout::{connect_targets, drop_place, geometry, layout, Colour, Geometry, Metrics, NodeId, TaskIn, JOIN_LINES};
@@ -223,6 +224,7 @@ impl BoardUi {
                         target,
                         drag: connect.is_none() && Self::offered(f, id, "place"),
                         link: Self::offered(f, id, "set"),
+                        via: -1,
                     });
                     // as many as fit right of the outgoing edge; the last counts the rest
                     let fit = (((r.w / 2.0 - 16.0 * self.scale) / (chip + 3.0)).floor() as usize).max(1);
@@ -238,12 +240,21 @@ impl BoardUi {
                 }
             }
         }
+        // (waited-for card, waiting card, ink) of every drawn dependency
+        let mut waits: Vec<(String, String, i32)> = Vec::new();
         for e in &geo.edges {
             let Some(first) = e.segments.first() else { continue };
             let (x0, y0) = (first.x + m.line / 2.0, first.y);
             let mid = e.segments.get(1).map_or(y0, |s| s.y + m.line / 2.0);
             let join = join_index(&e.from).or_else(|| join_index(&e.to)).unwrap_or(-1);
-            g.edges.push(BoardEdge { x0: x0 + PAD, y0: y0 + PAD, mid_y: mid + PAD, x1: e.head.0 + PAD, y1: e.head.1 + PAD, ink: ink(e.colour), join });
+            let to = match &e.to {
+                NodeId::Task(t) => t.as_str().into(),
+                NodeId::Join(_) => SharedString::new(),
+            };
+            g.edges.push(BoardEdge { x0: x0 + PAD, y0: y0 + PAD, mid_y: mid + PAD, x1: e.head.0 + PAD, y1: e.head.1 + PAD, ink: ink(e.colour), join, to });
+            if let (NodeId::Task(a), NodeId::Task(b)) = (&e.from, &e.to) {
+                waits.push((a.clone(), b.clone(), -1));
+            }
         }
         g.join_preds = lay.joins.iter().map(|j| j.preds.clone()).collect();
         for (k, j) in lay.joins.iter().enumerate() {
@@ -251,6 +262,7 @@ impl BoardUi {
                 let Some(c) = g.cards.iter().find(|c| c.id.as_str() == p.as_str()) else { continue };
                 g.halos.push(BoardHalo {
                     join: i32::try_from(k).unwrap_or(i32::MAX),
+                    card: SharedString::new(),
                     ink: ink(Some(j.colour)),
                     x: c.x,
                     y: c.y,
@@ -259,6 +271,19 @@ impl BoardUi {
                     time: c.time,
                 });
             }
+        }
+        for (k, j) in lay.joins.iter().enumerate() {
+            let k = i32::try_from(k).unwrap_or(i32::MAX);
+            for d in &j.dependents {
+                if let Some(c) = g.cards.iter_mut().find(|c| c.id.as_str() == d.as_str()) {
+                    c.via = k;
+                }
+                waits.extend(j.preds.iter().map(|p| (p.clone(), d.clone(), ink(Some(j.colour)))));
+            }
+        }
+        for (pred, card, ink) in waits {
+            let Some(c) = g.cards.iter().find(|c| c.id.as_str() == pred.as_str()) else { continue };
+            g.halos.push(BoardHalo { join: -1, card: card.as_str().into(), ink, x: c.x, y: c.y, w: c.w, h: c.h, time: c.time });
         }
         g.geometry = geo;
         g.removed = removed;

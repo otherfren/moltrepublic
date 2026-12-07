@@ -1152,6 +1152,8 @@ export struct BoardCard {
     // may be dragged (place) / start connect mode (set)
     drag: bool,
     link: bool,
+    // the join it waits behind, -1 none
+    via: int,
 }
 
 // A shown join: a box in its palette colour listing what it waits for.
@@ -1174,6 +1176,8 @@ export struct BoardJoin {
 // The outline a hovered join puts on a card it waits for.
 export struct BoardHalo {
     join: int,
+    // the waiting card when no join is hovered, else ""
+    card: string,
     ink: int,
     x: length,
     y: length,
@@ -1210,6 +1214,8 @@ export struct BoardEdge {
     ink: int,
     // the join it runs into or out of, -1 none
     join: int,
+    // the card it ends at, "" a join
+    to: string,
 }
 
 // One element the editor's waits-for pick offers, or a move target.
@@ -2342,6 +2348,9 @@ export global Board {
     in-out property <[BoardHalo]> halos;
     // the join under the pointer, -1 none: set here, never by Rust
     in-out property <int> hot-join: -1;
+    // the held card and the join it waits behind
+    in-out property <string> hot-card;
+    in-out property <int> hot-via: -1;
     // a join's full list, opened by a double-click
     in-out property <bool> join-open;
     in-out property <[BoardLine]> join-rows;

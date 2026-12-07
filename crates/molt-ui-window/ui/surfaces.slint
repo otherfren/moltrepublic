@@ -2540,6 +2540,16 @@ component TaskCard inherits DragCard {
     in property <BoardCard> c;
     callback menu(string);
     property <color> tone: Board.ink(c.tone);
+    property <bool> lit: Board.hot-card == c.id;
+    changed held => {
+        if (self.held) {
+            Board.hot-card = c.id;
+            Board.hot-via = c.via;
+        } else if (Board.hot-card == c.id) {
+            Board.hot-card = "";
+            Board.hot-via = -1;
+        }
+    }
     key: c.id;
     x: c.x;
     y: c.y;
@@ -2550,8 +2560,8 @@ component TaskCard inherits DragCard {
     opacity: c.dim || c.target == 3 ? 0.3 : (c.closed ? 0.55 : 1.0);
     border-radius: c.time ? c.h / 2 : (Theme.win95 ? 0px : 8px);
     background: Theme.panel.mix(root.tone, c.closed ? 0.95 : 0.86);
-    border-width: c.target == 1 || c.target == 2 ? 2px : (c.target == 4 ? 3px : (c.time ? 2px : Theme.border-w));
-    border-color: (c.target > 0 && c.target < 3) || c.target == 4 ? Theme.accent : (c.time ? root.tone : Theme.line);
+    border-width: root.lit || c.target == 4 ? 3px : (c.target == 1 || c.target == 2 || c.time ? 2px : Theme.border-w);
+    border-color: root.lit || (c.target > 0 && c.target < 3) || c.target == 4 ? Theme.accent : (c.time ? root.tone : Theme.line);
     clip: true;
     accessible-role: list-item;
     accessible-label: c.title;
@@ -2700,7 +2710,7 @@ component TaskCard inherits DragCard {
 component JoinNode inherits Rectangle {
     in property <BoardJoin> j;
     property <color> ink: Board.join-ink(j.ink);
-    property <bool> hot: Board.hot-join == j.k;
+    property <bool> hot: Board.hot-join == j.k || Board.hot-via == j.k;
     x: j.x;
     y: j.y;
     width: j.w;
@@ -2753,14 +2763,14 @@ component JoinNode inherits Rectangle {
 // The outline a hovered join puts on a card it waits for.
 component JoinHalo inherits Rectangle {
     in property <BoardHalo> h;
-    property <bool> hot: Board.hot-join == h.join;
+    property <bool> hot: h.card == "" ? Board.hot-join == h.join : Board.hot-card == h.card;
     x: h.x - 3px;
     y: h.y - 3px;
     width: root.hot ? h.w + 6px : 0px;
     height: root.hot ? h.h + 6px : 0px;
     border-radius: h.time ? self.height / 2 : (Theme.win95 ? 0px : 10px);
     border-width: 3px;
-    border-color: Board.join-ink(h.ink);
+    border-color: h.ink < 0 ? Theme.accent : Board.join-ink(h.ink);
 }
 
 // One chosen element of a waits-for pick, removable by its X.
@@ -3379,10 +3389,13 @@ export component BoardPane inherits VerticalLayout {
                 mid-y: e.mid-y;
                 x1: e.x1;
                 y1: e.y1;
-                thickness: e.join >= 0 && e.join == Board.hot-join ? 3px : 2px;
+                property <bool> hot: (e.join >= 0 && e.join == Board.hot-join)
+                    || (e.to != "" && e.to == Board.hot-card)
+                    || (e.to == "" && e.join >= 0 && e.join == Board.hot-via);
+                thickness: self.hot ? 3px : 2px;
                 head-size: 9px * Theme.ui-scale;
-                ink: e.ink < 0 ? Theme.faint
-                    : (e.join == Board.hot-join ? Board.join-ink(e.ink) : Board.join-ink(e.ink).with-alpha(0.5));
+                ink: e.ink < 0 ? (self.hot ? Theme.accent : Theme.faint)
+                    : (self.hot ? Board.join-ink(e.ink) : Board.join-ink(e.ink).with-alpha(0.5));
             }
             for j in Board.joins: JoinNode {
                 j: j;

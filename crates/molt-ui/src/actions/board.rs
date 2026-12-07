@@ -139,6 +139,11 @@ pub(crate) fn render(ui: &AppWindow) {
         sync_rows(&g.get_chips(), graph.chips.clone(), |m| g.set_chips(m));
         sync_rows(&g.get_edges(), graph.edges.clone(), |m| g.set_edges(m));
         sync_rows(&g.get_halos(), graph.halos.clone(), |m| g.set_halos(m));
+        let held = g.get_hot_card();
+        if !held.is_empty() && !graph.cards.iter().any(|c| c.id == held && c.via == g.get_hot_via()) {
+            g.set_hot_card("".into());
+            g.set_hot_via(-1);
+        }
         let drag = ui.global::<GraphDrag>();
         if drag.get_live() && !graph.cards.iter().any(|c| c.id == drag.get_key()) {
             drag.set_live(false);
@@ -304,7 +309,10 @@ pub(crate) fn wire(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_select(move |id| {
         if let Some(ui) = weak.upgrade() {
-            ui.global::<Board>().set_hot_join(-1);
+            let g = ui.global::<Board>();
+            g.set_hot_join(-1);
+            g.set_hot_card("".into());
+            g.set_hot_via(-1);
         }
         then_render(&weak, |st| {
             st.selected = id.to_string();

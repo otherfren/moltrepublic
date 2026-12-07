@@ -1871,7 +1871,7 @@ lexicon! {
     bd_discard_body: "Every staged change is lost.", "Alle vorgemerkten Änderungen gehen verloren.";
     bd_new_board: "New board", "Neues Board";
     bd_new_task: "New task", "Neue Aufgabe";
-    bd_new_cond: "New conditional", "Neue Bedingung";
+    bd_new_cond: "New time conditional", "Neue Zeitbedingung";
     bd_add: "Add", "Hinzufügen";
     bd_act_done: "Close as done", "Als erledigt schließen";
     bd_act_discard: "Close as discarded", "Als verworfen schließen";
@@ -1881,7 +1881,7 @@ lexicon! {
     bd_refused: "cannot propose: {reason}", "nicht vorschlagbar: {reason}";
     bd_edit_board: "Edit board", "Board bearbeiten";
     bd_edit_task: "Edit task", "Aufgabe bearbeiten";
-    bd_edit_cond: "Edit conditional", "Bedingung bearbeiten";
+    bd_edit_cond: "Edit time conditional", "Zeitbedingung bearbeiten";
     bd_f_details: "Details", "Details";
     field_required: "required", "erforderlich";
     bd_menu: "Menu", "Menü";
@@ -1920,7 +1920,7 @@ lexicon! {
     bd_now: "Now", "Jetzt";
     bd_wait_add: "+ Add", "+ Hinzufügen";
     bd_view_task: "Task", "Aufgabe";
-    bd_view_cond: "Conditional", "Bedingung";
+    bd_view_cond: "Time conditional", "Zeitbedingung";
     bd_connect: "Waits for", "Wartet auf";
     bd_connect_hint: "Waits for: click a task to add or lift. Esc ends.", "Wartet auf: Aufgabe anklicken zum Setzen oder Lösen. Esc beendet.";
     ch_topic_reserved: "Reserved for task chats", "Für Aufgaben-Chats reserviert";

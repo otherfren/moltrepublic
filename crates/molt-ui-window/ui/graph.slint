@@ -184,6 +184,7 @@ export component DragCard inherits Rectangle {
     in property <bool> drag-enabled: true;
     in property <color> ghost-color: Theme.accent;
     out property <bool> dragging: false;
+    out property <bool> held: ta.pressed && !root.dragging;
     // the key at drag start: a re-render may hand this row another card
     property <string> drag-key;
     // swallows the click that ends a drag (clicked fires after the release)
@@ -200,7 +201,7 @@ export component DragCard inherits Rectangle {
             GraphDrag.key = "";
         }
     }
-    TouchArea {
+    ta := TouchArea {
         mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
         clicked => {
             if (!root.drag-was) {

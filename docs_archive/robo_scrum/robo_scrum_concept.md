@@ -403,6 +403,8 @@ drops such a payload before it can be proposed.
     carries a chip in the join's colour. Hovering a join lights its
     edges and outlines the cards it waits for in its colour; a click
     opens the full list read-only, each title with its status.
+    A card held down lights itself, the edges into it and the cards it
+    waits for directly (through its join too); the release ends it.
   - **Edges** run down, across, down, with an arrow head: predecessor to
     dependent, or predecessors to the join and the join to its
     dependents. Edges at a join take its colour, muted at rest.
@@ -426,7 +428,7 @@ drops such a payload before it can be proposed.
     double-click radius (10 px), so the rest of a double or triple click
     neither closes nor acts on it; no other dialog does this. In connect
     mode a click picks; a drag never opens anything.
-  - "New task" and "New conditional" (asks for the time) on the board;
+  - "New task" and "New time conditional" (asks for the time) on the board;
     a join is never created by hand. The state badge in the head offers
     the allowed changes.
 - **Edit modal**: 860 px wide, widened by a grip on its right edge up

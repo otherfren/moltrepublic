@@ -500,7 +500,7 @@ fn an_empty_board_offers_new_task() {
     assert_eq!((act["act"].clone(), act["board"].clone()), (json!("task_add"), json!(id(30))));
 }
 
-/// The draft's controls, "New task" and "New conditional" show only in the draft.
+/// The draft's controls, "New task" and "New time conditional" show only in the draft.
 #[cfg(feature = "live-preview")]
 #[test]
 fn the_draft_controls_show_only_in_the_draft() {
@@ -512,7 +512,7 @@ fn the_draft_controls_show_only_in_the_draft() {
     assert!(of(&ui, "Rectangle", "Waits for").is_empty(), "no connect handle outside the draft");
     click(&ui, &buttons(&ui, "Edit")[0]);
     land_dry_run(&ui, &view_packages());
-    for b in ["Undo", "Discard", "Propose", "New task", "New conditional"] {
+    for b in ["Undo", "Discard", "Propose", "New task", "New time conditional"] {
         assert_eq!(buttons(&ui, b).len(), 1, "{b}");
     }
     assert!(buttons(&ui, "New wait story").is_empty());
@@ -521,13 +521,13 @@ fn the_draft_controls_show_only_in_the_draft() {
     assert!(buttons(&ui, "Propose").is_empty(), "an empty draft just closes");
 }
 
-/// "New conditional" asks for a title and a time and stages a time task.
+/// "New time conditional" asks for a title and a time and stages a time task.
 #[cfg(feature = "live-preview")]
 #[test]
 fn a_new_conditional_is_a_title_and_a_time() {
     let (ui, _shown) = editing_window();
     rail_settled();
-    click(&ui, &buttons(&ui, "New conditional")[0]);
+    click(&ui, &buttons(&ui, "New time conditional")[0]);
     let g = ui.global::<Board>();
     assert_eq!(g.get_ed_kind().as_str(), "time");
     assert_eq!(shown_text(&ui, "Not before (UTC, YYYY-MM-DD HH:MM)"), 1, "the label names the format");
@@ -735,6 +735,45 @@ fn hovering_a_join_lights_what_it_waits_for() {
     let far = slint::LogicalPosition::new(middle(&join).x + 600.0, middle(&join).y + 300.0);
     ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: far });
     assert_eq!((g.get_hot_join(), lit_halos(&ui)), (-1, 0));
+}
+
+/// Holding a card lights it, the edges into it and the cards it waits
+/// for directly; the release puts them back.
+#[cfg(feature = "live-preview")]
+#[test]
+fn holding_a_card_lights_what_it_waits_for() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let chain = fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), after(3, 10, "p", &[1, 2]), after(4, 10, "z", &[3])]]);
+    let (ui, _shown) = board_window(&chain);
+    rail_settled();
+    let g = ui.global::<Board>();
+    assert_eq!(g.get_joins().row_count(), 0);
+    assert_eq!((g.get_hot_card().as_str(), lit_halos(&ui)), ("", 0));
+    let at = middle(&of(&ui, "TaskCard", "p")[0]);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+    assert_eq!(g.get_hot_card().as_str(), id(3));
+    assert_eq!(lit_halos(&ui), 2, "a and b, not z");
+    assert_eq!(g.get_edges().iter().filter(|e| e.to.as_str() == id(3)).count(), 2);
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+    assert_eq!((g.get_hot_card().as_str(), lit_halos(&ui)), ("", 0));
+}
+
+/// A held card behind a join lights the join and all it waits for.
+#[cfg(feature = "live-preview")]
+#[test]
+fn holding_a_card_behind_a_join_lights_the_join() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let (ui, _shown) = board_window(&crossing_view());
+    rail_settled();
+    let g = ui.global::<Board>();
+    let at = middle(&of(&ui, "TaskCard", "q")[0]);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+    assert_eq!((g.get_hot_card().as_str(), g.get_hot_via()), (id(4).as_str(), 0));
+    assert_eq!(lit_halos(&ui), 2, "a and b");
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+    assert_eq!((g.get_hot_card().as_str(), g.get_hot_via(), lit_halos(&ui)), ("", -1, 0));
 }
 
 /// A hovered join that goes away, or a board select, leaves nothing lit.
@@ -1078,7 +1117,7 @@ fn pills_add_and_remove_what_a_task_waits_for() {
     assert_eq!(staged, [json!({"act": "task_set", "id": id(4), "fields": {"waits_for": [id(3)]}})]);
 }
 
-/// "New conditional" has the same waits-for select, and "Now" writes the
+/// "New time conditional" has the same waits-for select, and "Now" writes the
 /// clock in the field's format.
 #[cfg(feature = "live-preview")]
 #[test]
@@ -1086,7 +1125,7 @@ fn a_conditional_picks_its_waits_and_now_fills_the_time() {
     let (ui, _shown) = editing_window();
     rail_settled();
     let g = ui.global::<Board>();
-    click(&ui, &buttons(&ui, "New conditional")[0]);
+    click(&ui, &buttons(&ui, "New time conditional")[0]);
     assert_eq!(g.get_ed_add_labels().row_count(), 4, "the prompt and three tasks");
     let modal = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog");
     assert!(modal.query_descendants().match_type_name("AppDropdown").find_first().is_some(), "the same select");
@@ -1130,7 +1169,7 @@ fn a_conditional_typed_by_key_names_what_is_missing_and_then_enables() {
     let (ui, _shown) = editing_window();
     rail_settled();
     let g = ui.global::<Board>();
-    click(&ui, &buttons(&ui, "New conditional")[0]);
+    click(&ui, &buttons(&ui, "New time conditional")[0]);
     assert!(missing_labels(&ui).is_empty(), "nothing typed yet");
     type_text(&ui, "p");
     assert_eq!(missing_labels(&ui), ["Not before (UTC, YYYY-MM-DD HH:MM) (required)"]);
