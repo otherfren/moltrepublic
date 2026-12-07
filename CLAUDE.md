@@ -533,7 +533,8 @@ both verified red-without/green-with).
   resolves a different `slint` feature set, so a solo window build is thrown
   away the moment `-p molt-ui` is built after it
   (`UnitDependencyInfoChanged`, verified 2026-08-21 — it cost a full
-  10-minute rebuild).
+  10-minute rebuild). After it, `python3 scripts/check-window-inlining.py`
+  fails if a shared control got inlined again (issue 17).
 - **GUI iteration goes through `scripts/dev-ui.sh` — NOT the 9-GiB build.**
   It sets `SLINT_LIVE_PREVIEW=1` + the `live-preview` feature chain
   (molt-app → molt-ui → molt-ui-window → `slint/live-preview`, Slint ≥ 1.13):
