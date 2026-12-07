@@ -65,68 +65,80 @@ export component AppButton inherits Rectangle {
     // the box follows the font: a fixed height cuts the label off as soon
     // as the operator raises the app font size
     height: 34px * Theme.ui-scale;
-    border-radius: Theme.radius;
-    border-width: Theme.border-w;
-    border-color: root.primary ? Theme.accent : (Theme.win95 ? #000000 : Theme.line);
-    opacity: root.enabled ? 1.0 : 0.45;
-    background: root.primary
-        ? (ta.pressed ? Theme.accent.darker(0.25) : (ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent))
-        : (ta.pressed ? Theme.panel-2 : (ta.has-hover ? Theme.raised : Theme.panel));
 
-    if Theme.win95: Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: 2px;
-        background: ta.pressed ? #000000 : #ffffff;
-    }
-    if Theme.win95: Rectangle {
-        x: 0;
-        y: 0;
-        width: 2px;
-        height: parent.height;
-        background: ta.pressed ? #000000 : #ffffff;
-    }
+    // the dimming layer, never the root: an `opacity` on a component's root
+    // makes Slint inline the whole component at every use (issue 17)
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: Theme.border-w;
+        border-color: root.primary ? Theme.accent : (Theme.win95 ? #000000 : Theme.line);
+        opacity: root.enabled ? 1.0 : 0.45;
+        background: root.primary
+            ? (ta.pressed ? Theme.accent.darker(0.25) : (ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent))
+            : (ta.pressed ? Theme.panel-2 : (ta.has-hover ? Theme.raised : Theme.panel));
 
-    HorizontalLayout {
-        padding-left: root.pad;
-        padding-right: root.pad;
-        // icon-only buttons: no gap next to the empty label, else the
-        // icon sits off-center
-        spacing: root.label == "" ? 0px : 7px;
-        alignment: center;
-        if root.icon-set: Image {
-            source: root.icon;
-            colorize: root.primary ? Theme.accent-ink : Theme.text;
-            width: root.icon-size;
-            height: root.icon-size;
-            y: (parent.height - self.height) / 2;
+        if Theme.win95: Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 2px;
+            background: ta.pressed ? #000000 : #ffffff;
         }
-        if root.emoji != "": Text {
-            text: root.emoji;
-            font-family: "Twemoji Mozilla";
-            font-size: Theme.fs-body + 2px;
-            vertical-alignment: center;
+        if Theme.win95: Rectangle {
+            x: 0;
+            y: 0;
+            width: 2px;
+            height: parent.height;
+            background: ta.pressed ? #000000 : #ffffff;
         }
-        // icon-only buttons drop the label element entirely — even an empty
-        // Text skews the centered icon by its residual layout slot
-        if root.label != "": abtn-label := Text {
-            text: root.label;
-            color: root.primary ? Theme.accent-ink : Theme.text;
-            font-size: Theme.fs-body;
-            font-weight: 600;
-            vertical-alignment: center;
-            // both lines of a wrapped label sit centred over each other; on a
-            // single-line label the Text is exactly as wide as it needs, so
-            // this is a no-op there
-            horizontal-alignment: center;
-            wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
+
+        HorizontalLayout {
+            padding-left: root.pad;
+            padding-right: root.pad;
+            // icon-only buttons: no gap next to the empty label, else the
+            // icon sits off-center
+            spacing: root.label == "" ? 0px : 7px;
+            alignment: center;
+            if root.icon-set: abtn-icon := Image {
+                source: root.icon;
+                colorize: root.primary ? Theme.accent-ink : Theme.text;
+                width: root.icon-size;
+                height: root.icon-size;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.emoji != "": abtn-emoji := Text {
+                text: root.emoji;
+                font-family: "Twemoji Mozilla";
+                font-size: Theme.fs-body + 2px;
+                vertical-alignment: center;
+            }
+            // icon-only buttons drop the label element entirely — even an empty
+            // Text skews the centered icon by its residual layout slot
+            if root.label != "": abtn-label := Text {
+                text: root.label;
+                color: root.primary ? Theme.accent-ink : Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                vertical-alignment: center;
+                // both lines of a wrapped label sit centred over each other; on a
+                // single-line label the Text is exactly as wide as it needs, so
+                // this is a no-op there
+                horizontal-alignment: center;
+                wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
+            }
         }
-    }
-    ta := TouchArea {
-        enabled: root.enabled;
-        clicked => {
-            root.clicked();
+        ta := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                root.clicked();
+            }
+        }
+        if root.tooltip != "" && !root.tooltip-overlay: HoverTip {
+            label: root.tooltip;
+            shown: ta.has-hover;
+            x: root.tooltip-left ? -(self.width + 6px) : (parent.width - self.width) / 2;
+            y: root.tooltip-left ? (parent.height - self.height) / 2
+                : (root.tooltip-below ? parent.height + 6px : -(self.height + 6px));
         }
     }
 
@@ -149,13 +161,6 @@ export component AppButton inherits Rectangle {
         if (root.tip-on) {
             root.show-tip();
         }
-    }
-    if root.tooltip != "" && !root.tooltip-overlay: HoverTip {
-        label: root.tooltip;
-        shown: ta.has-hover;
-        x: root.tooltip-left ? -(self.width + 6px) : (parent.width - self.width) / 2;
-        y: root.tooltip-left ? (parent.height - self.height) / 2
-            : (root.tooltip-below ? parent.height + 6px : -(self.height + 6px));
     }
 }
 
@@ -407,40 +412,44 @@ export component AppCheck inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
     height: 28px * Theme.ui-scale;
-    opacity: root.enabled ? 1.0 : 0.45;
 
-    HorizontalLayout {
-        spacing: 10px;
-        alignment: start;
-        Rectangle {
-            width: 20px * Theme.ui-scale;
-            height: self.width;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.win95 ? 0px : 4px;
-            border-width: Theme.border-w;
-            border-color: root.checked ? Theme.accent : Theme.line;
-            background: root.checked ? Theme.accent : Theme.panel;
-            if root.checked: Text {
-                text: "✓";
-                color: Theme.accent-ink;
+    // on a layer, not the root: see AppButton
+    Rectangle {
+        opacity: root.enabled ? 1.0 : 0.45;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Rectangle {
+                width: 20px * Theme.ui-scale;
+                height: self.width;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.win95 ? 0px : 4px;
+                border-width: Theme.border-w;
+                border-color: root.checked ? Theme.accent : Theme.line;
+                background: root.checked ? Theme.accent : Theme.panel;
+                if root.checked: Text {
+                    text: "✓";
+                    color: Theme.accent-ink;
+                    font-size: Theme.fs-body;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            chk-label := Text {
+                text: root.label;
+                color: Theme.text;
                 font-size: Theme.fs-body;
-                font-weight: 700;
-                horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
-        Text {
-            text: root.label;
-            color: Theme.text;
-            font-size: Theme.fs-body;
-            vertical-alignment: center;
-        }
-    }
-    ta := TouchArea {
-        enabled: root.enabled;
-        clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
+        ta := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
         }
     }
 }

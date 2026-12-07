@@ -23,6 +23,8 @@ mod cut_wait;
 mod chat_replies;
 #[cfg(feature = "live-preview")]
 mod chat_scroll;
+#[cfg(feature = "live-preview")]
+mod controls_look;
 mod discussion;
 mod discussion_groups;
 mod files;
