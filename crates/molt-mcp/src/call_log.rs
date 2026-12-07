@@ -2,6 +2,12 @@
 
 //! What a tool call leaves in the MCP log (`docs_archive/wiki/wiki_search.md`
 //! §11), redacted BEFORE it is stored: the log never holds a secret.
+//!
+//! Arguments are walked against the tool's own schema: a declared field is
+//! kept unless a rule names it, an undeclared one keeps its name only, and a
+//! free-form object the schema leaves open (a page's header) is content and
+//! kept as written. Answers have no schema: the rules apply to the reply's
+//! structure, and the fields that carry user documents are not descended.
 
 use molt_core::{McpGroup, McpLogEntry, McpOutcome};
 use serde_json::Value;
@@ -10,10 +16,11 @@ use crate::Scope;
 
 /// What a redacted value reads as.
 pub(crate) const REDACTED: &str = "[redacted]";
+/// What an argument value the log does not keep reads as.
+const OMITTED: &str = "[omitted]";
 
-/// `(tool, field)`: the field never reaches the log, in the call's
-/// arguments or its answer, at any depth. `"*"` is every tool. A schema
-/// property marked `writeOnly` must be covered here (guard test).
+/// `(tool, field)`: the argument never reaches the log. `"*"` is every
+/// tool. A schema property marked `writeOnly` must be covered (guard test).
 pub(crate) const REDACT: &[(&str, &str)] = &[
     ("*", "mcp_token"),
     ("*", "mcp_read_token"),
@@ -24,41 +31,59 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
     ("*", "phrase"),
     ("*", "passphrase"),
     ("*", "token"),
-    ("restore_start", "secret"),
-    ("recover_start", "link"),
-    ("join_start", "invite"),
+    ("*", "invite"),
+    ("*", "secret"),
+    ("*", "link"),
     ("vault_seal", "text"),
-    ("vault_read", "text"),
-    // a running ritual's invite links, and a minted recovery link on the notice
-    ("read_session", "link"),
-    ("read_session", "invite"),
-    ("read_session", "notice"),
 ];
+
+/// `(reply, field)`: the answer field never reaches the log; the `"*"`
+/// argument rules apply to answers as well.
+const REDACT_ANSWER: &[(&str, &str)] = &[("vault_text", "text"), ("session", "notice")];
+
+/// Answer fields that hold user documents or proposal payloads: their keys
+/// are content (a header key named `token`), so no rule applies inside.
+const DOCUMENT_FIELDS: &[&str] = &["props", "payload", "applied", "value", "args", "terms", "reactions"];
+
+/// `(tool, field)`: operator-written free text, kept only as its start.
+const PREFIX_ONLY: &[(&str, &str)] = &[("test_wake", "command")];
+const PREFIX_CHARS: usize = 12;
+
+/// Query parameters that carry a credential.
+const CREDENTIAL_PARAMS: &[&str] = &[
+    "token",
+    "access_token",
+    "auth",
+    "key",
+    "apikey",
+    "api_key",
+    "password",
+    "pass",
+    "secret",
+    "sig",
+    "signature",
+    "credential",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
+];
+
+/// A redacted value shorter than this is not scrubbed from the rest: it
+/// would blank common words.
+const MIN_ECHO: usize = 8;
 
 /// The tool whose answer is the log itself: its line is kept, its body never.
 pub(crate) const READ_LOG_TOOL: &str = "read_mcp_log";
 
 const SHORT_CHARS: usize = 80;
+const TOOL_CHARS: usize = 64;
 
 pub(crate) fn redacts(tool: &str, field: &str) -> bool {
     REDACT.iter().any(|(t, f)| (*t == "*" || *t == tool) && *f == field)
 }
 
-fn redact(tool: &str, v: &mut Value, found: &mut Vec<String>) {
-    match v {
-        Value::Object(o) => {
-            for (k, child) in o.iter_mut() {
-                if redacts(tool, k) {
-                    collect_strings(child, found);
-                    *child = Value::String(REDACTED.to_string());
-                } else {
-                    redact(tool, child, found);
-                }
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|c| redact(tool, c, found)),
-        _ => {}
-    }
+fn redacts_answer(reply: &str, field: &str) -> bool {
+    redacts("", field) || REDACT_ANSWER.iter().any(|(r, f)| *r == reply && *f == field)
 }
 
 fn collect_strings(v: &Value, out: &mut Vec<String>) {
@@ -70,14 +95,182 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// `text` with every secret value it echoes replaced.
+/// A URL's userinfo and credential parameters, replaced.
+fn scrub_url(s: &mut String, found: &mut Vec<String>) {
+    if !s.contains("://") {
+        return;
+    }
+    let Ok(mut url) = url::Url::parse(s) else { return };
+    if url.host().is_none() {
+        return;
+    }
+    let mut changed = false;
+    if !url.username().is_empty() {
+        found.push(url.username().to_string());
+        changed |= url.set_username("redacted").is_ok();
+    }
+    if let Some(p) = url.password().map(str::to_string) {
+        found.push(p);
+        changed |= url.set_password(Some("redacted")).is_ok();
+    }
+    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    if pairs.iter().any(|(k, _)| CREDENTIAL_PARAMS.contains(&k.to_ascii_lowercase().as_str())) {
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in &pairs {
+            if CREDENTIAL_PARAMS.contains(&k.to_ascii_lowercase().as_str()) {
+                found.push(v.clone());
+                q.append_pair(k, "redacted");
+            } else {
+                q.append_pair(k, v);
+            }
+        }
+        url.set_query(Some(&q.finish()));
+        changed = true;
+    }
+    if changed {
+        *s = url.to_string();
+    }
+}
+
+fn scrub_urls(v: &mut Value, found: &mut Vec<String>) {
+    match v {
+        Value::String(s) => scrub_url(s, found),
+        Value::Object(o) => o.values_mut().for_each(|c| scrub_urls(c, found)),
+        Value::Array(a) => a.iter_mut().for_each(|c| scrub_urls(c, found)),
+        _ => {}
+    }
+}
+
+/// The property schemas an object schema declares, through its alternatives.
+fn declared<'a>(schema: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        out.extend(props.iter().map(|(k, v)| (k.as_str(), v)));
+    }
+    for key in ["oneOf", "anyOf", "allOf"] {
+        for alt in schema.get(key).and_then(Value::as_array).into_iter().flatten() {
+            declared(alt, out);
+        }
+    }
+}
+
+fn prefix(s: &str) -> String {
+    let mut out: String = s.chars().take(PREFIX_CHARS).collect();
+    if s.chars().count() > PREFIX_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// Arguments against the tool's schema; at the `root` an object schema
+/// without properties declares no arguments, below it a free-form object.
+fn redact_args(tool: &str, v: &mut Value, schema: &Value, root: bool, found: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            let mut props = Vec::new();
+            declared(schema, &mut props);
+            if props.is_empty() && !root {
+                // a free-form object: content, kept as written
+                scrub_urls(v, found);
+                return;
+            }
+            let open = schema.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false));
+            for (k, child) in o.iter_mut() {
+                match props.iter().find(|(name, _)| *name == k.as_str()) {
+                    Some(_) if redacts(tool, k) => {
+                        collect_strings(child, found);
+                        *child = Value::String(REDACTED.to_string());
+                    }
+                    Some(_) if PREFIX_ONLY.iter().any(|(t, f)| *t == tool && *f == k.as_str()) => {
+                        if let Value::String(s) = child {
+                            *s = prefix(s);
+                        }
+                    }
+                    Some((_, sub)) => redact_args(tool, child, sub, false, found),
+                    None if open => scrub_urls(child, found),
+                    None => {
+                        collect_strings(child, found);
+                        *child = Value::String(OMITTED.to_string());
+                    }
+                }
+            }
+        }
+        Value::Array(a) => {
+            let items = schema.get("items").cloned().unwrap_or(Value::Null);
+            a.iter_mut().for_each(|c| redact_args(tool, c, &items, false, found));
+        }
+        Value::String(s) => scrub_url(s, found),
+        _ => {}
+    }
+}
+
+/// Names only: every value replaced.
+fn keys_only(v: &mut Value, found: &mut Vec<String>) {
+    collect_strings(v, found);
+    match v {
+        Value::Object(o) => o.values_mut().for_each(|c| *c = Value::String(OMITTED.to_string())),
+        other => *other = Value::String(OMITTED.to_string()),
+    }
+}
+
+fn redact_answer(reply: &str, v: &mut Value, found: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            for (k, child) in o.iter_mut() {
+                if redacts_answer(reply, k) {
+                    collect_strings(child, found);
+                    *child = Value::String(REDACTED.to_string());
+                } else if DOCUMENT_FIELDS.contains(&k.as_str()) {
+                    scrub_urls(child, found);
+                } else {
+                    redact_answer(reply, child, found);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|c| redact_answer(reply, c, found)),
+        Value::String(s) => scrub_url(s, found),
+        _ => {}
+    }
+}
+
+/// `text` with every redacted value it echoes replaced, raw or JSON-escaped.
 fn scrub(mut text: String, secrets: &[String]) -> String {
-    for s in secrets {
+    for s in secrets.iter().filter(|s| s.len() >= MIN_ECHO) {
         if text.contains(s.as_str()) {
             text = text.replace(s.as_str(), REDACTED);
         }
+        let escaped = serde_json::to_string(s).unwrap_or_default();
+        let escaped = escaped.trim_matches('"');
+        if escaped != s && text.contains(escaped) {
+            text = text.replace(escaped, REDACTED);
+        }
     }
     text
+}
+
+/// Control and bidi characters as visible escapes: a client's text cannot
+/// fake a line or reorder one.
+pub fn printable(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => {
+                out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn capped(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
 }
 
 fn short_of(tool: &str, args: &Value) -> String {
@@ -88,21 +281,20 @@ fn short_of(tool: &str, args: &Value) -> String {
             if let Value::Object(o) = args {
                 for (k, v) in o {
                     match v {
-                        Value::String(s) => parts.push(format!("{k}={s}")),
+                        Value::String(s) => parts.push(format!("{k}={}", capped(s, SHORT_CHARS))),
                         Value::Number(n) => parts.push(format!("{k}={n}")),
                         Value::Bool(b) => parts.push(format!("{k}={b}")),
                         _ => parts.push(k.clone()),
+                    }
+                    if parts.len() > 8 {
+                        break;
                     }
                 }
             }
             parts.join(" ")
         }
     };
-    let mut s: String = text.chars().take(SHORT_CHARS).collect();
-    if text.chars().count() > SHORT_CHARS {
-        s.push('…');
-    }
-    s
+    printable(&capped(&text, SHORT_CHARS))
 }
 
 /// The length of the answer's top-level list, when it has exactly one.
@@ -126,24 +318,33 @@ pub(crate) enum Ended<'a> {
 pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at_ms: u64) -> McpLogEntry {
     let mut found = Vec::new();
     let mut args = args.clone();
-    redact(tool, &mut args, &mut found);
+    let def = crate::tools().into_iter().find(|t| t.name == tool);
+    let parsed = def.as_ref().is_some_and(|d| (d.build)(&args).is_ok());
+    match (&ended, def) {
+        (Ended::Done(_), Some(d)) if parsed => redact_args(tool, &mut args, &(d.schema)(), true, &mut found),
+        _ => keys_only(&mut args, &mut found),
+    }
     let (outcome, text) = match ended {
-        Ended::Refused(msg) => (McpOutcome::Refused, msg.to_string()),
-        Ended::Done(Ok(text)) => (McpOutcome::Ok, text.clone()),
-        Ended::Done(Err(msg)) => (McpOutcome::Error, msg.clone()),
+        Ended::Refused(msg) => (McpOutcome::Refused, msg),
+        Ended::Done(Ok(text)) => (McpOutcome::Ok, text.as_str()),
+        Ended::Done(Err(msg)) => (McpOutcome::Error, msg.as_str()),
     };
     let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     let mut count = None;
-    let answer = match serde_json::from_str::<Value>(&text) {
-        Ok(mut v) if outcome == McpOutcome::Ok => {
-            count = count_of(&v);
-            redact(tool, &mut v, &mut found);
-            serde_json::to_string(&v).unwrap_or_default()
-        }
-        _ => text,
+    let answer = if tool == READ_LOG_TOOL {
+        None
+    } else {
+        let kept = match serde_json::from_str::<Value>(text) {
+            Ok(mut v) if outcome == McpOutcome::Ok => {
+                count = count_of(&v);
+                let reply = v.get("reply").and_then(Value::as_str).unwrap_or_default().to_string();
+                redact_answer(&reply, &mut v, &mut found);
+                serde_json::to_string(&v).unwrap_or_default()
+            }
+            _ => text.to_string(),
+        };
+        Some(scrub(kept, &found))
     };
-    let answer = scrub(answer, &found);
-    let args_text = scrub(serde_json::to_string(&args).unwrap_or_default(), &found);
     McpLogEntry {
         seq: 0,
         at_ms,
@@ -151,13 +352,13 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
             Scope::Read => McpGroup::Read,
             Scope::Seat => McpGroup::Seat,
         },
-        tool: tool.to_string(),
+        tool: printable(&capped(tool, TOOL_CHARS)),
         short: scrub(short_of(tool, &args), &found),
-        args: args_text,
+        args: scrub(serde_json::to_string(&args).unwrap_or_default(), &found),
         outcome,
         count,
         bytes,
-        answer: (tool != READ_LOG_TOOL).then_some(answer),
+        answer,
         cut: false,
     }
 }

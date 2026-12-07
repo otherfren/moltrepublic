@@ -64,7 +64,7 @@ fn the_view_lists_the_engine_log_filters_it_and_opens_a_line() {
     w.record_mcp(entry(McpGroup::Seat, "read_session", McpOutcome::Ok));
     w.record_mcp(entry(McpGroup::Read, "propose", McpOutcome::Refused));
     let (ui, _cx, kept) = window(&w, &rt);
-    crate::mcp_log_view::land(&ui, &kept, rt.block_on(crate::mcp_log_view::read(&w)));
+    refresh(&ui, &kept, &w, &rt);
     assert_eq!(ui.get_ml_rows().row_count(), 3);
     ui.set_ml_group("read".into());
     ui.invoke_mcp_log_render();
@@ -93,4 +93,37 @@ fn the_view_is_listed_only_while_the_endpoint_is_on() {
     crate::mirror::apply_session(&ui, &sv, false, &cx.chat_ui);
     assert!(ui.get_mcp_on());
     assert!(molt_core::Surface::Organization.views().iter().any(|(k, _)| *k == "mcp_log"));
+}
+
+fn refresh(ui: &AppWindow, kept: &crate::mcp_log_view::Kept, w: &WalletHandle, rt: &tokio::runtime::Runtime) {
+    let since = crate::mcp_log_view::since(kept);
+    let fresh = rt.block_on(crate::mcp_log_view::read(w, since)).expect("a read");
+    crate::mcp_log_view::land(ui, kept, fresh);
+}
+
+#[test]
+fn a_refresh_patches_the_list_in_place_and_keeps_the_selection() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = molt_engine::spawn(GroupConfig::demo(), SessionView::default());
+    w.record_mcp(entry(McpGroup::Read, "wiki_search", McpOutcome::Ok));
+    w.record_mcp(entry(McpGroup::Seat, "read_session", McpOutcome::Ok));
+    let (ui, _cx, kept) = window(&w, &rt);
+    refresh(&ui, &kept, &w, &rt);
+    let before = ui.get_ml_rows();
+    let picked = before.row_data(1).expect("a row");
+    ui.set_ml_selected(picked.seq);
+    ui.invoke_mcp_log_render();
+    let detail = ui.get_ml_detail();
+    assert!(!detail.is_empty());
+    ui.set_ml_scroll(-10.0);
+    w.record_mcp(entry(McpGroup::Seat, "status", McpOutcome::Ok));
+    refresh(&ui, &kept, &w, &rt);
+    assert!((ui.get_ml_scroll() - (-10.0 - ui.get_ml_row_h())).abs() < 0.01, "the reader's place moved");
+    let after = ui.get_ml_rows();
+    assert!(before == after, "the list was swapped");
+    assert_eq!(after.row_count(), 3);
+    assert_eq!(after.row_data(2).expect("a row").seq, picked.seq);
+    assert_eq!(ui.get_ml_selected(), picked.seq);
+    assert_eq!(ui.get_ml_detail(), detail);
 }

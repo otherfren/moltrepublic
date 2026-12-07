@@ -2718,6 +2718,9 @@ export component AppWindow inherits Window {
     in-out property <string> ml-group: "";
     in-out property <string> ml-tool: "";
     in-out property <float> ml-split: 0.5;
+    // the list's scroll, kept when lines arrive on top
+    in-out property <length> ml-scroll: 0px;
+    out property <length> ml-row-h: 22px * Theme.ui-scale;
     in-out property <int> cfg-network-index: 0;
     in-out property <int> cfg-tor-mode-index: 0;
     // per-row enabled flags for the tor-mode dropdown (["local","embedded",
@@ -8304,6 +8307,7 @@ export component AppWindow inherits Window {
                                 clip: true;
                                 Flickable {
                                     viewport-height: ml-lines.preferred-height;
+                                    viewport-y <=> root.ml-scroll;
                                     ml-lines := VerticalLayout {
                                         alignment: start;
                                         padding: 4px;
@@ -8313,7 +8317,7 @@ export component AppWindow inherits Window {
                                             font-size: Theme.fs-cap;
                                         }
                                         for r in root.ml-rows: Rectangle {
-                                            height: 22px * Theme.ui-scale;
+                                            height: root.ml-row-h;
                                             background: r.seq == root.ml-selected ? Theme.accent.with-alpha(0.25)
                                                 : mlta.has-hover ? Theme.line : transparent;
                                             Text {

@@ -17,6 +17,8 @@ molt-core.workspace = true
 molt-engine.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+# credentials in logged URLs (call_log.rs): the WHATWG parser, never a hand-rolled one
+url.workspace = true
 tracing.workspace = true
 # constant-time token comparison (review F6)
 subtle = "2"

@@ -6,14 +6,29 @@
 use std::sync::{Arc, Mutex};
 
 use molt_core::{Command, McpGroup, McpLogEntry, McpOutcome, Reply};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::app::Ctx;
 use crate::i18n::Lexicon;
 use crate::{AppWindow, McpLogRow};
 
-/// The lines last read, for the details pane.
-pub(crate) type Kept = Arc<Mutex<Vec<McpLogEntry>>>;
+/// The lines read so far, newest first, and the newest seq among them.
+#[derive(Default)]
+pub(crate) struct Lines {
+    entries: Vec<McpLogEntry>,
+    since: u64,
+}
+
+/// The view's copy of the log, grown by incremental reads.
+pub(crate) type Kept = Arc<Mutex<Lines>>;
+
+/// One incremental read ([`Command::ReadMcpLog`] after `since`).
+pub(crate) struct Fresh {
+    entries: Vec<McpLogEntry>,
+    dropped: Vec<u64>,
+    oldest_read: u64,
+    oldest_seat: u64,
+}
 
 fn clock(at_ms: u64, with_date: bool) -> String {
     let at = i64::try_from(at_ms).ok().and_then(chrono::DateTime::from_timestamp_millis);
@@ -52,8 +67,8 @@ pub(crate) fn line(lang: i32, e: &McpLogEntry) -> String {
         "{}  {}  {}  {}  -> {}",
         clock(e.at_ms, false),
         group_word(&l, e.group),
-        e.tool,
-        e.short,
+        molt_mcp::printable(&e.tool),
+        molt_mcp::printable(&e.short),
         outcome(&l, e)
     )
 }
@@ -73,21 +88,22 @@ pub(crate) fn detail(lang: i32, e: &McpLogEntry, formatted: bool) -> String {
         Some(a) => shape(a),
         None => l.ml_no_answer.to_string(),
     };
+    let args = if e.args.is_empty() { l.ml_no_answer.to_string() } else { shape(&e.args) };
     format!(
         "{}  {}  {}\n{} {}  {} {} B\n\n{}\n\n{}",
         clock(e.at_ms, true),
         group_word(&l, e.group),
-        e.tool,
+        molt_mcp::printable(&e.tool),
         l.ml_outcome,
         outcome(&l, e),
         l.ml_size,
         e.bytes,
-        shape(&e.args),
+        args,
         answer
     )
 }
 
-fn shown(ui: &AppWindow, kept: &[McpLogEntry]) -> Vec<McpLogEntry> {
+fn shown<'a>(ui: &AppWindow, kept: &'a [McpLogEntry]) -> Vec<&'a McpLogEntry> {
     let tool = ui.get_ml_tool().trim().to_string();
     let group = ui.get_ml_group();
     kept.iter()
@@ -97,49 +113,119 @@ fn shown(ui: &AppWindow, kept: &[McpLogEntry]) -> Vec<McpLogEntry> {
             _ => true,
         })
         .filter(|e| tool.is_empty() || e.tool.contains(&tool))
-        .cloned()
         .collect()
 }
 
-/// Re-render the list and the selected line's details from `kept`.
+fn row(lang: i32, e: &McpLogEntry) -> McpLogRow {
+    McpLogRow {
+        seq: i32::try_from(e.seq).unwrap_or(i32::MAX),
+        line: line(lang, e).into(),
+        refused: e.outcome != McpOutcome::Ok,
+    }
+}
+
+/// Patch `m` (newest first, by seq) to `want` in place; the rows put above
+/// the first row that was already there.
+fn patch(m: &VecModel<McpLogRow>, want: Vec<McpLogRow>) -> usize {
+    let mut above = 0;
+    let mut seen_old = false;
+    let mut j = 0;
+    for r in want {
+        while j < m.row_count() && m.row_data(j).is_some_and(|o| o.seq > r.seq) {
+            m.remove(j);
+        }
+        match m.row_data(j) {
+            Some(o) if o.seq == r.seq => {
+                seen_old = true;
+                if o != r {
+                    m.set_row_data(j, r);
+                }
+            }
+            _ => {
+                if !seen_old {
+                    above += 1;
+                }
+                m.insert(j, r);
+            }
+        }
+        j += 1;
+    }
+    while m.row_count() > j {
+        m.remove(m.row_count() - 1);
+    }
+    above
+}
+
+/// Re-render the list in place and the selected line's details.
 fn render(ui: &AppWindow, kept: &[McpLogEntry]) {
     let lang = ui.get_lang_index();
-    let rows: Vec<McpLogRow> = shown(ui, kept)
-        .iter()
-        .map(|e| McpLogRow {
-            seq: i32::try_from(e.seq).unwrap_or(i32::MAX),
-            line: line(lang, e).into(),
-            refused: e.outcome != McpOutcome::Ok,
-        })
-        .collect();
-    ui.set_ml_rows(ModelRc::new(VecModel::from(rows)));
+    let want: Vec<McpLogRow> = shown(ui, kept).into_iter().map(|e| row(lang, e)).collect();
+    let rows = ui.get_ml_rows();
+    let above = match rows.as_any().downcast_ref::<VecModel<McpLogRow>>() {
+        Some(m) => patch(m, want),
+        None => {
+            ui.set_ml_rows(ModelRc::new(VecModel::from(want)));
+            0
+        }
+    };
+    // rows added on top move the list down: keep what the reader looks at
+    if above > 0 && ui.get_ml_scroll() < 0.0 {
+        #[allow(clippy::cast_precision_loss)] // a row count
+        let shift = above as f32 * ui.get_ml_row_h();
+        ui.set_ml_scroll(ui.get_ml_scroll() - shift);
+    }
     let selected = i64::from(ui.get_ml_selected());
-    let text = kept
+    let text: slint::SharedString = kept
         .iter()
         .find(|e| i64::try_from(e.seq).ok() == Some(selected))
         .map(|e| detail(lang, e, ui.get_ml_formatted()))
-        .unwrap_or_default();
-    ui.set_ml_detail(text.into());
-}
-
-/// The whole log, newest first.
-pub(crate) async fn read(w: &molt_engine::WalletHandle) -> Vec<McpLogEntry> {
-    match w.execute(Command::ReadMcpLog { group: None, tool: None, limit: 0 }).await {
-        Ok(Reply::McpLog { entries }) => entries,
-        _ => Vec::new(),
+        .unwrap_or_default()
+        .into();
+    if ui.get_ml_detail() != text {
+        ui.set_ml_detail(text);
     }
 }
 
-/// Keep a fresh read and show it.
-pub(crate) fn land(ui: &AppWindow, kept: &Kept, entries: Vec<McpLogEntry>) {
-    if let Ok(mut k) = kept.lock() {
-        *k = entries;
-        render(ui, &k);
+/// The lines after the view's newest one.
+pub(crate) async fn read(w: &molt_engine::WalletHandle, since: u64) -> Option<Fresh> {
+    match w.execute(Command::ReadMcpLog { group: None, tool: None, limit: 0, since_seq: since }).await {
+        Ok(Reply::McpLog { entries, dropped, oldest_read, oldest_seat }) => {
+            Some(Fresh { entries, dropped, oldest_read, oldest_seat })
+        }
+        _ => None,
     }
+}
+
+/// The newest seq the view holds.
+pub(crate) fn since(kept: &Kept) -> u64 {
+    kept.lock().map_or(0, |k| k.since)
+}
+
+/// Merge a read into the view's copy and patch the list.
+pub(crate) fn land(ui: &AppWindow, kept: &Kept, fresh: Fresh) {
+    let Ok(mut k) = kept.lock() else { return };
+    let since = k.since;
+    let mut newer: Vec<McpLogEntry> = fresh.entries.into_iter().filter(|e| e.seq > since).collect();
+    k.since = newer.first().map_or(since, |e| e.seq.max(since));
+    newer.append(&mut k.entries);
+    for e in &mut newer {
+        if fresh.dropped.contains(&e.seq) {
+            e.answer = None;
+            e.args.clear();
+        }
+    }
+    let oldest = |g: McpGroup| match g {
+        McpGroup::Read => fresh.oldest_read,
+        McpGroup::Seat => fresh.oldest_seat,
+    };
+    newer.retain(|e| oldest(e.group) != 0 && e.seq >= oldest(e.group));
+    k.entries = newer;
+    render(ui, &k.entries);
 }
 
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) -> Kept {
     let kept: Kept = Arc::default();
+    ui.set_ml_rows(ModelRc::new(VecModel::<McpLogRow>::default()));
     {
         let cx = ctx.clone();
         let kept = kept.clone();
@@ -147,8 +233,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) -> Kept {
             let cx = cx.clone();
             let kept = kept.clone();
             cx.rt.clone().spawn(async move {
-                let entries = read(&cx.wallet).await;
-                let _ = cx.weak.upgrade_in_event_loop(move |ui| land(&ui, &kept, entries));
+                let Some(fresh) = read(&cx.wallet, since(&kept)).await else { return };
+                let _ = cx.weak.upgrade_in_event_loop(move |ui| land(&ui, &kept, fresh));
             });
         });
     }
@@ -158,7 +244,7 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) -> Kept {
         ui.on_mcp_log_render(move || {
             let Some(ui) = weak.upgrade() else { return };
             if let Ok(k) = kept.lock() {
-                render(&ui, &k);
+                render(&ui, &k.entries);
             }
         });
     }

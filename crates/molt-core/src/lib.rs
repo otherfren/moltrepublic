@@ -5567,6 +5567,9 @@ pub enum Command {
         /// At most this many lines (0 = all).
         #[serde(default)]
         limit: u32,
+        /// Only lines after this one (0 = all).
+        #[serde(default)]
+        since_seq: u64,
     },
     /// The documents within `depth` hops of one (§4.5), nearest first,
     /// each with the edge that reached it.
@@ -8031,6 +8034,15 @@ pub enum Reply {
     McpLog {
         /// Newest first.
         entries: Vec<McpLogEntry>,
+        /// Lines at or before `since_seq` whose bodies were dropped since.
+        #[serde(default)]
+        dropped: Vec<u64>,
+        /// The oldest line each group still keeps (0 = none); older ones are gone.
+        #[serde(default)]
+        oldest_read: u64,
+        /// [`Self::McpLog::oldest_read`] for the seat group.
+        #[serde(default)]
+        oldest_seat: u64,
     },
     /// The documents near one ([`Command::WikiNeighbors`]).
     WikiNeighbors {
@@ -8783,7 +8795,7 @@ pub struct McpLogEntry {
     pub tool: String,
     /// The arguments in short (a search's question).
     pub short: String,
-    /// The arguments as JSON.
+    /// The arguments as JSON; empty once dropped for room.
     pub args: String,
     /// How it ended.
     pub outcome: McpOutcome,
@@ -8796,7 +8808,7 @@ pub struct McpLogEntry {
     /// own read.
     #[serde(default)]
     pub answer: Option<String>,
-    /// The kept answer was cut.
+    /// The kept arguments or answer were cut.
     #[serde(default)]
     pub cut: bool,
 }

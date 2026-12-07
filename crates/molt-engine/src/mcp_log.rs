@@ -10,10 +10,14 @@ use molt_core::{McpGroup, McpLogEntry};
 
 /// Lines kept per key group.
 pub const LINES_PER_GROUP: usize = 500;
-/// The longest answer kept per line.
+/// The longest answer, and the longest arguments, kept per line.
 pub const ANSWER_CAP: usize = 64 * 1024;
-/// All kept answers together.
-pub const ANSWERS_TOTAL: usize = 16 * 1024 * 1024;
+/// All kept arguments and answers together.
+pub const BODIES_TOTAL: usize = 16 * 1024 * 1024;
+/// The longest tool name kept, in characters.
+pub const TOOL_CHARS: usize = 64;
+/// The longest short form kept, in characters.
+pub const SHORT_CHARS: usize = 120;
 
 /// Two rings, one per key group, so seat traffic cannot push the read-only
 /// lines out.
@@ -26,7 +30,42 @@ pub struct McpLog {
 }
 
 fn body_len(e: &McpLogEntry) -> usize {
-    e.answer.as_ref().map_or(0, String::len)
+    e.args.len() + e.answer.as_ref().map_or(0, String::len)
+}
+
+/// Cut `text` past `cap` bytes on a character boundary, with a visible mark.
+fn cut(text: &mut String, cap: usize) -> bool {
+    if text.len() <= cap {
+        return false;
+    }
+    let mut end = cap;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let rest = text.len() - end;
+    text.truncate(end);
+    text.push_str(&format!("\n[cut: {rest} more bytes]"));
+    true
+}
+
+fn chars(text: &mut String, max: usize) {
+    if let Some((at, _)) = text.char_indices().nth(max) {
+        text.truncate(at);
+        text.push('…');
+    }
+}
+
+/// What one read returns.
+#[derive(Debug, Default)]
+pub struct Read {
+    /// Newest first.
+    pub entries: Vec<McpLogEntry>,
+    /// Lines at or before `since` whose bodies are gone.
+    pub dropped: Vec<u64>,
+    /// The oldest line the read group keeps (0 = none).
+    pub oldest_read: u64,
+    /// The oldest line the seat group keeps (0 = none).
+    pub oldest_seat: u64,
 }
 
 impl McpLog {
@@ -34,18 +73,11 @@ impl McpLog {
     pub fn record(&mut self, mut e: McpLogEntry) {
         self.seq += 1;
         e.seq = self.seq;
-        if let Some(a) = e.answer.as_mut() {
-            if a.len() > ANSWER_CAP {
-                let mut end = ANSWER_CAP;
-                while !a.is_char_boundary(end) {
-                    end -= 1;
-                }
-                let rest = a.len() - end;
-                a.truncate(end);
-                a.push_str(&format!("\n[cut: {rest} more bytes]"));
-                e.cut = true;
-            }
-        }
+        chars(&mut e.tool, TOOL_CHARS);
+        chars(&mut e.short, SHORT_CHARS);
+        let args_cut = cut(&mut e.args, ANSWER_CAP);
+        let answer_cut = e.answer.as_mut().is_some_and(|a| cut(a, ANSWER_CAP));
+        e.cut = e.cut || args_cut || answer_cut;
         self.kept += body_len(&e);
         let ring = match e.group {
             McpGroup::Read => &mut self.read,
@@ -57,33 +89,52 @@ impl McpLog {
                 self.kept -= body_len(&old);
             }
         }
-        while self.kept > ANSWERS_TOTAL {
+        while self.kept > BODIES_TOTAL {
             let oldest = self
                 .read
                 .iter_mut()
                 .chain(self.seat.iter_mut())
-                .filter(|e| e.answer.is_some())
+                .filter(|e| body_len(e) > 0)
                 .min_by_key(|e| e.seq);
             let Some(e) = oldest else { break };
             self.kept -= body_len(e);
             e.answer = None;
+            e.args.clear();
+        }
+    }
+
+    /// Newest first, narrowed to a group, a tool and the lines after
+    /// `since`, at most `limit` lines.
+    pub fn read(&self, group: Option<McpGroup>, tool: Option<&str>, since: u64, limit: usize) -> Read {
+        let wanted = |e: &&McpLogEntry| group.map_or(true, |g| e.group == g) && tool.map_or(true, |t| e.tool == t);
+        let mut out: Vec<&McpLogEntry> =
+            self.read.iter().chain(self.seat.iter()).filter(wanted).filter(|e| e.seq > since).collect();
+        out.sort_by_key(|e| std::cmp::Reverse(e.seq));
+        let dropped = if since == 0 {
+            Vec::new()
+        } else {
+            self.read
+                .iter()
+                .chain(self.seat.iter())
+                .filter(wanted)
+                .filter(|e| e.seq <= since && e.answer.is_none() && e.args.is_empty())
+                .map(|e| e.seq)
+                .collect()
+        };
+        Read {
+            entries: out.into_iter().take(limit).cloned().collect(),
+            dropped,
+            oldest_read: self.read.front().map_or(0, |e| e.seq),
+            oldest_seat: self.seat.front().map_or(0, |e| e.seq),
         }
     }
 
     /// Newest first, narrowed to a group and a tool, at most `limit` lines.
     pub fn entries(&self, group: Option<McpGroup>, tool: Option<&str>, limit: usize) -> Vec<McpLogEntry> {
-        let mut out: Vec<&McpLogEntry> = self
-            .read
-            .iter()
-            .chain(self.seat.iter())
-            .filter(|e| group.map_or(true, |g| e.group == g))
-            .filter(|e| tool.map_or(true, |t| e.tool == t))
-            .collect();
-        out.sort_by_key(|e| std::cmp::Reverse(e.seq));
-        out.into_iter().take(limit).cloned().collect()
+        self.read(group, tool, 0, limit).entries
     }
 
-    /// Bytes of all kept answers.
+    /// Bytes of all kept arguments and answers.
     pub fn kept_bytes(&self) -> usize {
         self.kept
     }
@@ -137,15 +188,52 @@ mod tests {
     #[test]
     fn past_the_total_the_oldest_answers_go_and_their_lines_stay() {
         let mut log = McpLog::default();
-        let n = ANSWERS_TOTAL / ANSWER_CAP + 3;
+        let n = BODIES_TOTAL / ANSWER_CAP + 3;
         for i in 0..n {
             let group = if i % 2 == 0 { McpGroup::Read } else { McpGroup::Seat };
             log.record(line(group, "wiki_get", ANSWER_CAP));
         }
-        assert!(log.kept_bytes() <= ANSWERS_TOTAL);
+        assert!(log.kept_bytes() <= BODIES_TOTAL);
         let all = log.entries(None, None, usize::MAX);
         assert_eq!(all.len(), n, "a line went with its answer");
         let dropped: Vec<u64> = all.iter().filter(|e| e.answer.is_none()).map(|e| e.seq).collect();
-        assert_eq!(dropped, vec![3, 2, 1], "not the oldest answers");
+        let k = u64::try_from(dropped.len()).expect("small");
+        assert!(k >= 3 && dropped == (1..=k).rev().collect::<Vec<u64>>(), "not the oldest answers: {dropped:?}");
+    }
+
+    #[test]
+    fn long_arguments_and_names_count_into_the_total() {
+        let mut log = McpLog::default();
+        for i in 0..2 * LINES_PER_GROUP {
+            let group = if i % 2 == 0 { McpGroup::Read } else { McpGroup::Seat };
+            let mut e = line(group, &"t".repeat(1 << 20), 0);
+            e.answer = None;
+            e.args = "x".repeat(1 << 20);
+            e.short = "s".repeat(1 << 20);
+            log.record(e);
+        }
+        assert!(log.kept_bytes() <= BODIES_TOTAL, "{}", log.kept_bytes());
+        let all = log.entries(None, None, usize::MAX);
+        assert_eq!(all.len(), 2 * LINES_PER_GROUP, "the lines stay");
+        let held: usize = all.iter().map(|e| e.args.len() + e.tool.len() + e.short.len()).sum();
+        assert!(held <= BODIES_TOTAL + all.len() * 4 * (TOOL_CHARS + SHORT_CHARS), "{held}");
+        let newest = &all[0];
+        assert!(newest.cut && newest.args.ends_with("more bytes]") && newest.tool.chars().count() == TOOL_CHARS + 1);
+        assert!(all.last().is_some_and(|e| e.args.is_empty()), "the oldest arguments went first");
+    }
+
+    #[test]
+    fn a_read_since_a_line_returns_newer_lines_and_lost_bodies() {
+        let mut log = McpLog::default();
+        log.record(line(McpGroup::Read, "a", 1));
+        log.record(line(McpGroup::Seat, "b", 1));
+        let first = log.read(None, None, 0, usize::MAX);
+        assert_eq!((first.oldest_read, first.oldest_seat), (1, 2));
+        for _ in 0..BODIES_TOTAL / ANSWER_CAP + 1 {
+            log.record(line(McpGroup::Seat, "c", ANSWER_CAP));
+        }
+        let next = log.read(None, None, 2, usize::MAX);
+        assert!(next.entries.iter().all(|e| e.seq > 2));
+        assert_eq!(next.dropped, vec![1, 2]);
     }
 }

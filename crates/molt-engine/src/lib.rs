@@ -2988,17 +2988,22 @@ impl State {
                 cursor,
                 options,
             } => self.cmd_wiki_search(query, tags, kind, folder, props, limit, cursor, options),
-            Command::ReadMcpLog { group, tool, limit } => {
+            Command::ReadMcpLog { group, tool, limit, since_seq } => {
                 let limit = match limit {
                     0 => usize::MAX,
                     n => usize::try_from(n).unwrap_or(usize::MAX),
                 };
-                let entries = self
+                let read = self
                     .mcp_log
                     .lock()
-                    .map(|log| log.entries(group, tool.as_deref(), limit))
+                    .map(|log| log.read(group, tool.as_deref(), since_seq, limit))
                     .unwrap_or_default();
-                Ok(Reply::McpLog { entries })
+                Ok(Reply::McpLog {
+                    entries: read.entries,
+                    dropped: read.dropped,
+                    oldest_read: read.oldest_read,
+                    oldest_seat: read.oldest_seat,
+                })
             }
             Command::WikiRead { item, max_bytes } => self.cmd_wiki_read(vec![item], max_bytes, false),
             Command::WikiReadMany { items, max_bytes } => self.cmd_wiki_read(items, max_bytes, true),
