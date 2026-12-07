@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The board graph's layout (`docs_archive/robo_scrum/board_graph.md` §5): rows from
-//! dependencies, columns from priority, derived joins, and pixel geometry.
-//! Pure; no crossing reduction - priority fixes the order inside a row.
+//! The board graph's layout (`docs_archive/robo_scrum/robo_scrum_concept.md` §7): rows
+//! from dependencies, columns from priority, a join only where direct edges
+//! would cross, and pixel geometry. Pure; no crossing reduction - priority
+//! fixes the order inside a row.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// The predecessor lines a join box shows; past it the last reads "...".
+pub(crate) const JOIN_LINES: usize = 4;
 
 /// One task of the board, in priority order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,10 +80,15 @@ pub(crate) struct Metrics {
     pub card_h: f32,
     pub gap_x: f32,
     pub gap_y: f32,
-    /// A join's side.
-    pub join: f32,
+    /// One line of a join box.
+    pub join_line: f32,
     /// An edge's stroke width.
     pub line: f32,
+}
+
+/// A join box's height: its heading and one line per predecessor, capped.
+pub(crate) fn join_height(m: &Metrics, preds: usize) -> f32 {
+    m.join_line * (preds.min(JOIN_LINES) as f32 + 1.5)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,7 +134,142 @@ pub(crate) struct ConnectTargets {
     pub lift: BTreeSet<String>,
 }
 
-/// Lays one board out; `palette` is the number of join colours.
+/// An edge piece on the abstract grid: x a column; y 4 per row, a row's
+/// cards at [4r, 4r + 2], the lane above row r at 4r - 1.
+#[derive(Clone, Copy, Debug)]
+enum Seg {
+    V { x: usize, y0: usize, y1: usize },
+    H { y: usize, x0: usize, x1: usize },
+}
+
+/// Down, across, down from (row, col) `s` to `t`, as drawn.
+fn segments((sr, sc): (usize, usize), (tr, tc): (usize, usize)) -> Vec<Seg> {
+    let (top, lane, bottom) = (4 * sr + 2, (4 * tr).saturating_sub(1), 4 * tr);
+    if sc == tc {
+        return vec![Seg::V { x: sc, y0: top, y1: bottom }];
+    }
+    vec![
+        Seg::V { x: sc, y0: top, y1: lane },
+        Seg::H { y: lane, x0: sc.min(tc), x1: sc.max(tc) },
+        Seg::V { x: tc, y0: lane, y1: bottom },
+    ]
+}
+
+/// Any contact, ends included: a corner on a line reads as a crossing too.
+fn touch(a: Seg, b: Seg) -> bool {
+    let overlap = |a0: usize, a1: usize, b0: usize, b1: usize| a0 <= b1 && b0 <= a1;
+    match (a, b) {
+        (Seg::V { x, y0, y1 }, Seg::V { x: x2, y0: z0, y1: z1 }) => x == x2 && overlap(y0, y1, z0, z1),
+        (Seg::H { y, x0, x1 }, Seg::H { y: y2, x0: w0, x1: w1 }) => y == y2 && overlap(x0, x1, w0, w1),
+        (Seg::V { x, y0, y1 }, Seg::H { y, x0, x1 }) | (Seg::H { y, x0, x1 }, Seg::V { x, y0, y1 }) => {
+            x0 <= x && x <= x1 && y0 <= y && y <= y1
+        }
+    }
+}
+
+/// The groups: every set of two or more predecessors, numbered in priority
+/// order of its best dependent, with its dependents in priority order.
+struct Groups<'a> {
+    sets: Vec<&'a [usize]>,
+    deps: Vec<Vec<usize>>,
+    of: Vec<Option<usize>>,
+}
+
+/// One try: where every task and every shown join sits, and the edges.
+struct Plan {
+    task_at: Vec<(usize, usize)>,
+    join_at: Vec<Option<(usize, usize)>>,
+    /// (row, a task after the joins, priority, task index or group), sorted.
+    items: Vec<(usize, bool, usize, usize)>,
+    /// Nodes per row.
+    width: Vec<usize>,
+    /// (from, to): a task index, or the task count + a group.
+    edges: Vec<(usize, usize)>,
+    segs: Vec<Vec<Seg>>,
+}
+
+impl Plan {
+    fn new(preds: &[Vec<usize>], topo: &[usize], gr: &Groups, joined: &[bool]) -> Plan {
+        let n = preds.len();
+        let mut row = vec![0usize; n];
+        let mut join_row: Vec<Option<usize>> = vec![None; gr.sets.len()];
+        for &i in topo {
+            let below = preds[i].iter().map(|p| row[*p] + 1).max().unwrap_or(0);
+            row[i] = match gr.of[i] {
+                Some(g) if joined[g] => *join_row[g].get_or_insert(below) + 1,
+                _ => below,
+            };
+        }
+        let mut items: Vec<(usize, bool, usize, usize)> = (0..n).map(|i| (row[i], true, i, i)).collect();
+        for (g, r) in join_row.iter().enumerate() {
+            if let Some(r) = r {
+                items.push((*r, false, gr.deps[g].first().copied().unwrap_or(0), g));
+            }
+        }
+        items.sort_unstable();
+        let (mut task_at, mut join_at, mut width) = (vec![(0, 0); n], vec![None; gr.sets.len()], Vec::new());
+        for &(r, is_task, _, k) in &items {
+            if width.len() <= r {
+                width.resize(r + 1, 0);
+            }
+            let c = width[r];
+            width[r] += 1;
+            if is_task {
+                task_at[k] = (r, c);
+            } else {
+                join_at[k] = Some((r, c));
+            }
+        }
+        let mut edges = Vec::new();
+        for (g, set) in gr.sets.iter().enumerate() {
+            if joined[g] {
+                edges.extend(set.iter().map(|&p| (p, n + g)));
+            }
+        }
+        for (i, ps) in preds.iter().enumerate() {
+            match gr.of[i] {
+                Some(g) if joined[g] => edges.push((n + g, i)),
+                _ => edges.extend(ps.iter().map(|&p| (p, i))),
+            }
+        }
+        let mut plan = Plan { task_at, join_at, items, width, edges, segs: Vec::new() };
+        plan.segs = plan.edges.iter().map(|&(f, t)| segments(plan.at(f), plan.at(t))).collect();
+        plan
+    }
+
+    fn at(&self, key: usize) -> (usize, usize) {
+        match self.task_at.get(key) {
+            Some(a) => *a,
+            None => self.join_at.get(key - self.task_at.len()).copied().flatten().unwrap_or_default(),
+        }
+    }
+
+    /// Whether a direct edge of group `g` touches an edge that shares
+    /// neither its source nor its target, or runs down through a node.
+    fn crosses(&self, gr: &Groups, g: usize) -> bool {
+        for &d in &gr.deps[g] {
+            for &p in gr.sets[g] {
+                let (s, t) = (self.at(p), self.at(d));
+                if (s.0 + 1..t.0).any(|r| s.1 < self.width.get(r).copied().unwrap_or(0)) {
+                    return true;
+                }
+                let mine = segments(s, t);
+                let hit = self.edges.iter().zip(&self.segs).any(|(&(from, to), other)| {
+                    from != p && to != d && mine.iter().any(|a| other.iter().any(|b| touch(*a, *b)))
+                });
+                if hit {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Lays one board out; `palette` is the number of join colours. A group
+/// is drawn direct unless one of its edges crosses another or runs through
+/// a node; such groups take their join in group order, re-checked until
+/// none is left.
 pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
     let palette = palette.max(1);
     let (kept, index) = dedup(tasks);
@@ -141,84 +285,74 @@ pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
         .collect();
     let (preds, topo, cyclic) = acyclic(&raw);
 
-    let mut row = vec![0usize; n];
-    let mut groups: BTreeMap<&[usize], usize> = BTreeMap::new();
-    let mut group_row: Vec<usize> = Vec::new();
-    let mut group_deps: Vec<Vec<usize>> = Vec::new();
-    let mut group_of: Vec<Option<usize>> = vec![None; n];
-    for &i in &topo {
-        row[i] = match preds[i].as_slice() {
-            [] => 0,
-            [p] => row[*p] + 1,
-            ps => {
-                let g = *groups.entry(ps).or_insert_with(|| {
-                    group_row.push(ps.iter().map(|p| row[*p]).max().unwrap_or(0) + 1);
-                    group_deps.push(Vec::new());
-                    group_row.len() - 1
-                });
-                group_deps[g].push(i);
-                group_of[i] = Some(g);
-                group_row[g] + 1
+    let mut gr = Groups { sets: Vec::new(), deps: Vec::new(), of: vec![None; n] };
+    let mut by_set: BTreeMap<&[usize], usize> = BTreeMap::new();
+    for (i, ps) in preds.iter().enumerate() {
+        if ps.len() < 2 {
+            continue;
+        }
+        let g = *by_set.entry(ps.as_slice()).or_insert_with(|| {
+            gr.sets.push(ps.as_slice());
+            gr.deps.push(Vec::new());
+            gr.sets.len() - 1
+        });
+        gr.deps[g].push(i);
+        gr.of[i] = Some(g);
+    }
+    let mut joined = vec![false; gr.sets.len()];
+    let mut plan = Plan::new(&preds, &topo, &gr, &joined);
+    loop {
+        let mut again = false;
+        for g in 0..gr.sets.len() {
+            if !joined[g] && plan.crosses(&gr, g) {
+                joined[g] = true;
+                plan = Plan::new(&preds, &topo, &gr, &joined);
+                again = true;
             }
-        };
+        }
+        if !again {
+            break;
+        }
     }
 
-    // (row, task after join, priority, task index or group)
-    let mut items: Vec<(usize, bool, usize, usize)> = (0..n).map(|i| (row[i], true, i, i)).collect();
-    for (g, deps) in group_deps.iter_mut().enumerate() {
-        deps.sort_unstable();
-        items.push((group_row[g], false, deps.first().copied().unwrap_or(0), g));
-    }
-    items.sort_unstable();
-
-    let mut join_no = vec![0usize; group_deps.len()];
-    let mut by_join: Vec<usize> = Vec::with_capacity(group_deps.len());
-    for &(_, is_task, _, item) in &items {
+    let mut join_no = vec![0usize; gr.sets.len()];
+    let mut by_join: Vec<usize> = Vec::new();
+    for &(_, is_task, _, item) in &plan.items {
         if !is_task {
             join_no[item] = by_join.len();
             by_join.push(item);
         }
     }
-    let mut group_preds: Vec<&[usize]> = vec![&[]; group_deps.len()];
-    for (ps, &g) in &groups {
-        group_preds[g] = ps;
-    }
     let colour = |k: usize| Colour { index: k % palette, wrapped: k / palette };
     let mut chips: Vec<Vec<Colour>> = vec![Vec::new(); n];
     let mut joins = Vec::with_capacity(by_join.len());
     for (k, &g) in by_join.iter().enumerate() {
-        for &p in group_preds[g] {
+        for &p in gr.sets[g] {
             chips[p].push(colour(k));
         }
         joins.push(Join {
-            preds: group_preds[g].iter().map(|&p| kept[p].id.clone()).collect(),
-            dependents: group_deps[g].iter().map(|&d| kept[d].id.clone()).collect(),
+            preds: gr.sets[g].iter().map(|&p| kept[p].id.clone()).collect(),
+            dependents: gr.deps[g].iter().map(|&d| kept[d].id.clone()).collect(),
             colour: colour(k),
         });
     }
 
     let tid = |i: usize| NodeId::Task(kept[i].id.clone());
-    let mut nodes = Vec::with_capacity(items.len());
+    let mut nodes = Vec::with_capacity(plan.items.len());
     let mut edges = Vec::new();
-    let (mut col, mut last_row) = (0, None);
-    for &(r, is_task, _, item) in &items {
-        if last_row != Some(r) {
-            last_row = Some(r);
-            col = 0;
-        }
+    for &(r, is_task, _, item) in &plan.items {
         if is_task {
-            match (group_of[item], preds[item].as_slice()) {
-                (Some(g), _) => {
+            match gr.of[item] {
+                Some(g) if joined[g] => {
                     let k = join_no[g];
                     edges.push(Edge { from: NodeId::Join(k), to: tid(item), colour: Some(colour(k)) });
                 }
-                (None, [p]) => edges.push(Edge { from: tid(*p), to: tid(item), colour: None }),
-                _ => {}
+                _ => edges.extend(preds[item].iter().map(|&p| Edge { from: tid(p), to: tid(item), colour: None })),
             }
             nodes.push(Node {
                 id: tid(item),
                 row: r,
-                col,
+                col: plan.task_at[item].1,
                 conditional: kept[item].conditional,
                 closed: kept[item].closed,
                 colour: None,
@@ -227,18 +361,17 @@ pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
         } else {
             let k = join_no[item];
             let c = colour(k);
-            edges.extend(group_preds[item].iter().map(|&p| Edge { from: tid(p), to: NodeId::Join(k), colour: Some(c) }));
+            edges.extend(gr.sets[item].iter().map(|&p| Edge { from: tid(p), to: NodeId::Join(k), colour: Some(c) }));
             nodes.push(Node {
                 id: NodeId::Join(k),
                 row: r,
-                col,
+                col: plan.join_at[item].map_or(0, |a| a.1),
                 conditional: false,
                 closed: false,
                 colour: Some(c),
                 chips: Vec::new(),
             });
         }
-        col += 1;
     }
 
     Layout { nodes, joins, edges, order: kept.iter().map(|t| t.id.clone()).collect(), cyclic }
@@ -301,28 +434,38 @@ fn acyclic(preds: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>, bool) {
     (out, topo, cyclic)
 }
 
-/// Pixel geometry: rows of card height, each packed from the left.
+/// Pixel geometry: each row as tall as its tallest node, packed from the left.
 pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
-    let row_y = |r: usize| r as f32 * (m.card_h + m.gap_y);
+    let tall = |id: &NodeId| match id {
+        NodeId::Task(_) => m.card_h,
+        NodeId::Join(k) => join_height(m, layout.joins.get(*k).map_or(0, |j| j.preds.len())),
+    };
+    let rows = layout.nodes.iter().map(|n| n.row + 1).max().unwrap_or(0);
+    let mut row_h = vec![m.card_h; rows];
+    for n in &layout.nodes {
+        row_h[n.row] = row_h[n.row].max(tall(&n.id));
+    }
+    let mut row_y = Vec::with_capacity(rows);
+    let mut y = 0.0f32;
+    for h in &row_h {
+        row_y.push(y);
+        y += h + m.gap_y;
+    }
+    let height = if rows == 0 { 0.0 } else { y - m.gap_y };
     let mut nodes = Vec::with_capacity(layout.nodes.len());
     let mut at: HashMap<&NodeId, (Rect, usize)> = HashMap::with_capacity(layout.nodes.len());
-    let (mut x, mut last_row, mut width, mut rows) = (0.0f32, None, 0.0f32, 0usize);
+    let (mut x, mut last_row, mut width) = (0.0f32, None, 0.0f32);
     for n in &layout.nodes {
         if last_row != Some(n.row) {
             last_row = Some(n.row);
             x = 0.0;
         }
-        let rect = match n.id {
-            NodeId::Task(_) => Rect { x, y: row_y(n.row), w: m.card_w, h: m.card_h },
-            NodeId::Join(_) => Rect { x, y: row_y(n.row) + (m.card_h - m.join) / 2.0, w: m.join, h: m.join },
-        };
+        let rect = Rect { x, y: row_y[n.row], w: m.card_w, h: tall(&n.id) };
         x += rect.w + m.gap_x;
         width = width.max(rect.x + rect.w);
-        rows = rows.max(n.row + 1);
         at.insert(&n.id, (rect, n.row));
         nodes.push(Placed { id: n.id.clone(), rect });
     }
-    let height = if rows == 0 { 0.0 } else { rows as f32 * m.card_h + (rows - 1) as f32 * m.gap_y };
 
     let edges = layout
         .edges
@@ -330,7 +473,7 @@ pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
         .filter_map(|e| {
             let (s, _) = at.get(&e.from)?;
             let (t, t_row) = at.get(&e.to)?;
-            let (segments, head) = route(*s, *t, row_y(*t_row) - m.gap_y / 2.0, m.line);
+            let (segments, head) = route(*s, *t, row_y[*t_row] - m.gap_y / 2.0, m.line);
             Some(EdgeGeom { from: e.from.clone(), to: e.to.clone(), colour: e.colour, segments, head })
         })
         .collect();

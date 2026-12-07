@@ -21,7 +21,7 @@
 // Each pane is one component taking only the selected sub-view key, so the
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
-import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
@@ -2538,6 +2538,9 @@ component BoardManageLine inherits Rectangle {
 // stands beside the word, so colour never stands alone.
 component TaskCard inherits DragCard {
     in property <BoardCard> c;
+    // a click waits out a double-click before it acts
+    in-out property <bool> waiting: false;
+    callback single(string);
     property <color> tone: Board.ink(c.tone);
     key: c.id;
     x: c.x;
@@ -2556,6 +2559,14 @@ component TaskCard inherits DragCard {
     accessible-label: c.title;
     accessible-action-default => {
         Board.card-clicked(c.id);
+    }
+    Timer {
+        interval: 300ms;
+        running: root.waiting;
+        triggered => {
+            root.waiting = false;
+            root.single(root.key);
+        }
     }
     if !c.time: Rectangle {
         x: 0px;
@@ -2665,25 +2676,210 @@ component TaskCard inherits DragCard {
     }
 }
 
-// A derived join: "all of" in its palette colour, the palette's round when
-// it wrapped.
+// A shown join: "all of" and the titles it waits for, in its palette
+// colour. Hovered, it lights its edges and the cards it waits for; a
+// double-click opens the full list.
 component JoinNode inherits Rectangle {
     in property <BoardJoin> j;
+    property <color> ink: Board.join-ink(j.ink);
+    property <bool> hot: Board.hot-join == j.k;
     x: j.x;
     y: j.y;
-    width: j.size;
-    height: j.size;
-    border-radius: j.size / 2;
-    background: Board.join-ink(j.ink);
-    accessible-role: text;
+    width: j.w;
+    height: j.h;
+    border-radius: Theme.win95 ? 0px : 8px;
+    background: Theme.panel.mix(root.ink, root.hot ? 0.7 : 0.88);
+    border-width: root.hot ? 3px : 2px;
+    border-color: root.ink;
+    clip: true;
+    accessible-role: list-item;
     accessible-label: Strings.bd-all-of + (j.n == "" ? "" : " " + j.n);
-    Text {
-        text: Strings.bd-all-of + (j.n == "" ? "" : "\n" + j.n);
-        color: #ffffff;
-        font-size: 10px * Theme.ui-scale;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    VerticalLayout {
+        padding-left: 10px * Theme.ui-scale;
+        padding-right: 8px * Theme.ui-scale;
+        padding-top: j.line / 4;
+        padding-bottom: j.line / 4;
+        Text {
+            height: j.line;
+            text: Strings.bd-all-of + (j.n == "" ? "" : " " + j.n);
+            color: root.ink;
+            font-size: Theme.fs-cap;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        for l in j.lines: Text {
+            height: j.line;
+            text: l;
+            color: Theme.text;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { }
+    }
+    TouchArea {
+        changed has-hover => {
+            if (self.has-hover) {
+                Board.hot-join = j.k;
+            } else if (Board.hot-join == j.k) {
+                Board.hot-join = -1;
+            }
+        }
+        double-clicked => {
+            Board.open-join(j.k);
+        }
+    }
+}
+
+// The outline a hovered join puts on a card it waits for.
+component JoinHalo inherits Rectangle {
+    in property <BoardHalo> h;
+    property <bool> hot: Board.hot-join == h.join;
+    x: h.x - 3px;
+    y: h.y - 3px;
+    width: root.hot ? h.w + 6px : 0px;
+    height: root.hot ? h.h + 6px : 0px;
+    border-radius: h.time ? self.height / 2 : (Theme.win95 ? 0px : 10px);
+    border-width: 3px;
+    border-color: Board.join-ink(h.ink);
+}
+
+// One chosen element of a waits-for pick, removable by its X.
+component WaitPill inherits Rectangle {
+    in property <BoardPick> p;
+    in property <bool> read-only;
+    callback drop(string);
+    property <length> pad: 9px * Theme.ui-scale;
+    property <length> cap: 280px * Theme.ui-scale;
+    width: min(root.cap, pill-row.preferred-width + 2 * root.pad);
+    height: 24px * Theme.ui-scale;
+    border-radius: Theme.win95 ? 0px : self.height / 2;
+    background: Theme.accent-soft;
+    accessible-role: list-item;
+    accessible-label: p.label;
+    pill-row := HorizontalLayout {
+        x: root.pad;
+        width: parent.width - 2 * root.pad;
+        height: parent.height;
+        spacing: 4px;
+        Text {
+            text: p.label;
+            color: Theme.text;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.read-only: Rectangle {
+            width: 16px * Theme.ui-scale;
+            border-radius: self.width / 2;
+            background: xta.has-hover ? Theme.raised : transparent;
+            accessible-role: button;
+            accessible-label: Strings.bd-act-remove + " " + p.label;
+            accessible-action-default => {
+                root.drop(p.id);
+            }
+            Text {
+                text: "×";
+                color: Theme.dim;
+                font-size: Theme.fs-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            xta := TouchArea {
+                clicked => {
+                    root.drop(p.id);
+                }
+            }
+        }
+    }
+}
+
+// The chosen pills side by side and WRAPPING: TagFlow's measured idiom.
+component WaitPills inherits Rectangle {
+    in property <[BoardPick]> pills;
+    in property <bool> read-only;
+    callback drop(string);
+    property <length> gap: 6px;
+    property <length> cell-h: 24px * Theme.ui-scale;
+    property <length> cell-w: mcol.preferred-width;
+    property <bool> fits: mrow.preferred-width <= root.width;
+    property <int> cols: max(1, Math.floor((root.width + root.gap) / (root.cell-w + root.gap)));
+    property <int> rows: Math.ceil(root.pills.length / root.cols);
+    height: root.fits ? root.cell-h : root.rows * root.cell-h + max(0, root.rows - 1) * root.gap;
+    mcol := VerticalLayout {
+        visible: false;
+        for p in root.pills: WaitPill {
+            p: p;
+            read-only: root.read-only;
+        }
+    }
+    mrow := HorizontalLayout {
+        visible: false;
+        spacing: root.gap;
+        for p in root.pills: WaitPill {
+            p: p;
+            read-only: root.read-only;
+        }
+    }
+    if root.fits: HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: root.gap;
+        alignment: start;
+        for p in root.pills: WaitPill {
+            p: p;
+            read-only: root.read-only;
+            drop(id) => {
+                root.drop(id);
+            }
+        }
+    }
+    if !root.fits: Rectangle {
+        width: 100%;
+        height: 100%;
+        for p[i] in root.pills: WaitPill {
+            x: Math.mod(i, root.cols) * (root.cell-w + root.gap);
+            y: Math.floor(i / root.cols) * (root.cell-h + root.gap);
+            width: root.cell-w;
+            height: root.cell-h;
+            p: p;
+            read-only: root.read-only;
+            drop(id) => {
+                root.drop(id);
+            }
+        }
+    }
+}
+
+// A waits-for pick: the chosen elements as pills and a select of what may
+// still be added (`adds`: its prompt first).
+export component WaitPicker inherits VerticalLayout {
+    in property <[BoardPick]> chosen;
+    in property <[string]> adds;
+    in property <bool> read-only;
+    callback add(int);
+    callback drop(string);
+    spacing: 6px;
+    if root.chosen.length > 0: WaitPills {
+        pills: root.chosen;
+        read-only: root.read-only;
+        drop(id) => {
+            root.drop(id);
+        }
+    }
+    if !root.read-only && root.adds.length > 1: HorizontalLayout {
+        alignment: start;
+        AppDropdown {
+            width: 300px * Theme.ui-scale;
+            model: root.adds;
+            current-index: 0;
+            changed(i) => {
+                self.current-index = 0;
+                if (i > 0) {
+                    root.add(i);
+                }
+            }
+        }
     }
 }
 
@@ -2975,11 +3171,13 @@ export component BoardPane inherits VerticalLayout {
             // hidden while no option would narrow the board; a set one dims
             if Board.filter-shown: HorizontalLayout {
                 spacing: 6px;
+                horizontal-stretch: 0;
                 VerticalLayout {
                     alignment: center;
                     FilterIcon { }
                 }
                 Text {
+                    horizontal-stretch: 0;
                     text: Strings.bd-filter;
                     color: Theme.dim;
                     font-size: Theme.fs-cap;
@@ -3162,9 +3360,10 @@ export component BoardPane inherits VerticalLayout {
                 mid-y: e.mid-y;
                 x1: e.x1;
                 y1: e.y1;
-                thickness: 2px;
+                thickness: e.join >= 0 && e.join == Board.hot-join ? 3px : 2px;
                 head-size: 9px * Theme.ui-scale;
-                ink: e.ink < 0 ? Theme.faint : Board.join-ink(e.ink);
+                ink: e.ink < 0 ? Theme.faint
+                    : (e.join == Board.hot-join ? Board.join-ink(e.ink) : Board.join-ink(e.ink).with-alpha(0.5));
             }
             for j in Board.joins: JoinNode {
                 j: j;
@@ -3172,10 +3371,24 @@ export component BoardPane inherits VerticalLayout {
             for c in Board.cards: TaskCard {
                 c: c;
                 clicked(k) => {
-                    if (Board.connecting || (Board.editing && c.link)) {
+                    if (Board.connecting) {
+                        Board.card-clicked(k);
+                    } else {
+                        // the second click of a double-click
+                        self.waiting = !self.waiting;
+                    }
+                }
+                single(k) => {
+                    if (Board.editing && c.link) {
                         Board.card-clicked(k);
                     } else {
                         root.show-menu(k, c.x + 12px, c.y + c.h);
+                    }
+                }
+                double-clicked(k) => {
+                    if (!Board.connecting) {
+                        self.waiting = false;
+                        Board.card-opened(k);
                     }
                 }
                 right-pressed(k, px, py) => {
@@ -3186,6 +3399,9 @@ export component BoardPane inherits VerticalLayout {
                 dropped(k, px, py) => {
                     Board.dropped(k, px, py);
                 }
+            }
+            for h in Board.halos: JoinHalo {
+                h: h;
             }
             for ch in Board.chips: Rectangle {
                 x: ch.x;

@@ -31,7 +31,7 @@ import {
 } from "parts.slint";
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
-import { MemoryPane, BoardPane, VaultPane, WalletPane, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
+import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
 import { GraphDrag } from "graph.slint";
 
 export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Purse, GraphDrag }
@@ -2002,6 +2002,7 @@ export component AppWindow inherits Window {
         || Board.ed-kind != ""
         || Board.discard-open
         || Board.take-over-ask
+        || Board.join-open
         || WikiState.tag-modal-open
         || WikiState.link-modal-open
         || WikiState.file-view-open
@@ -3116,6 +3117,8 @@ export component AppWindow inherits Window {
             Board.discard-open = false;
         } else if (Board.take-over-ask) {
             Board.take-over-ask = false;
+        } else if (Board.join-open) {
+            Board.join-open = false;
         } else if (root.mem-cs-stack-open) {
             root.mem-cs-stack-open = false;
         } else if (WikiState.tag-modal-open) {
@@ -10538,65 +10541,95 @@ export component AppWindow inherits Window {
     }
 
     // Modal: a board element's editor; what it holds goes into the draft.
+    // Read-only, it shows a task no edit is offered for.
     if Board.ed-kind != "": bd-ed := ConfirmModal {
-        dialog-width: 720px;
-        child-focus: true;
-        title: Board.ed-kind == "board" ? (Board.ed-new ? Strings.bd-new-board : Strings.bd-edit-board)
+        dialog-width: 860px;
+        width-grip: true;
+        child-focus: !Board.ed-readonly;
+        title: Board.ed-readonly ? (Board.ed-kind == "time" ? Strings.bd-view-cond : Strings.bd-view-task)
+            : Board.ed-kind == "board" ? (Board.ed-new ? Strings.bd-new-board : Strings.bd-edit-board)
             : Board.ed-kind == "time" ? (Board.ed-new ? Strings.bd-new-cond : Strings.bd-edit-cond)
             : (Board.ed-new ? Strings.bd-new-task : Strings.bd-edit-task);
-        confirm-label: Board.ed-new ? Strings.bd-add : Strings.bd-save;
-        confirm-enabled: Board.ed-ok;
+        confirm-label: Board.ed-readonly ? Strings.bd-close : (Board.ed-new ? Strings.bd-add : Strings.bd-save);
+        cancel-label: Board.ed-readonly ? "" : Strings.close-ws-cancel;
+        confirm-enabled: Board.ed-readonly || Board.ed-ok;
         property <length> grip-max: max(120px, root.height - 260px);
         dismissed => {
             Board.ed-kind = "";
         }
         confirmed => {
-            Board.save-edit();
+            if (!Board.ed-readonly) {
+                Board.save-edit();
+            }
             Board.ed-kind = "";
         }
-        AppField {
-            text <=> Board.ed-title;
-            placeholder: Strings.bd-title-ph;
-            init => {
-                self.focus-input();
-            }
-            edited => {
-                Board.form-edited();
-            }
-            accepted => {
-                bd-ed.confirm-from-field();
-            }
-        }
-        if Board.ed-kind == "time": Text {
-            text: Strings.bd-f-at;
-            color: Theme.dim;
-            font-size: Theme.fs-cap;
-        }
-        if Board.ed-kind == "time": AppField {
-            text <=> Board.ed-a;
-            placeholder: Strings.bd-at-ph;
-            accepted => {
-                bd-ed.confirm-from-field();
+        FieldLabel {
+            label: Strings.bd-f-title;
+            AppField {
+                text <=> Board.ed-title;
+                read-only: Board.ed-readonly;
+                placeholder: Strings.bd-title-ph;
+                init => {
+                    if (!Board.ed-readonly) {
+                        self.focus-input();
+                    }
+                }
+                edited => {
+                    Board.form-edited();
+                }
+                accepted => {
+                    bd-ed.confirm-from-field();
+                }
             }
         }
-        if Board.ed-kind != "time": AppArea {
-            resizable: true;
-            base-height: 5 * 1.2 * Theme.fs-body + 16px;
-            grip-max: bd-ed.grip-max;
-            text <=> Board.ed-a;
-            placeholder: Strings.bd-f-details;
-            ctrl-accepted => {
-                bd-ed.confirm-from-field();
+        if Board.ed-kind == "time": FieldLabel {
+            label: Strings.bd-f-at;
+            HorizontalLayout {
+                spacing: 8px;
+                AppField {
+                    horizontal-stretch: 1;
+                    text <=> Board.ed-a;
+                    read-only: Board.ed-readonly;
+                    placeholder: Strings.bd-at-ph;
+                    edited => {
+                        Board.form-edited();
+                    }
+                    accepted => {
+                        bd-ed.confirm-from-field();
+                    }
+                }
+                if !Board.ed-readonly: AppButton {
+                    label: Strings.bd-now;
+                    clicked => {
+                        Board.ed-a = Board.now-utc();
+                        Board.form-edited();
+                    }
+                }
+            }
+        }
+        if Board.ed-kind != "time": FieldLabel {
+            label: Strings.bd-f-details;
+            AppArea {
+                resizable: true;
+                read-only: Board.ed-readonly;
+                base-height: 5 * 1.2 * Theme.fs-body + 16px;
+                grip-max: bd-ed.grip-max;
+                text <=> Board.ed-a;
+                placeholder: Strings.bd-f-details;
+                ctrl-accepted => {
+                    bd-ed.confirm-from-field();
+                }
             }
         }
         if Board.ed-kind == "task": AppCheck {
             label: Strings.bd-f-human;
+            enabled: !Board.ed-readonly;
             checked: Board.ed-human;
             toggled(on) => {
                 Board.ed-human = on;
             }
         }
-        if Board.ed-kind == "task": HorizontalLayout {
+        if Board.ed-kind == "task" && !Board.ed-readonly: HorizontalLayout {
             alignment: start;
             AppButton {
                 label: (Board.ed-more ? "▾ " : "▸ ") + Strings.bd-f-more;
@@ -10605,48 +10638,91 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if Board.ed-kind == "task" && Board.ed-more: AppArea {
-            resizable: true;
-            base-height: 3 * 1.2 * Theme.fs-body + 16px;
-            grip-max: bd-ed.grip-max;
-            text <=> Board.ed-b;
-            placeholder: Strings.bd-f-acceptance;
-            ctrl-accepted => {
-                bd-ed.confirm-from-field();
-            }
-        }
-        if Board.ed-kind == "task" && Board.ed-more: AppArea {
-            resizable: true;
-            base-height: 2 * 1.2 * Theme.fs-body + 16px;
-            grip-max: bd-ed.grip-max;
-            text <=> Board.ed-c;
-            placeholder: Strings.bd-f-out-of-scope;
-            ctrl-accepted => {
-                bd-ed.confirm-from-field();
-            }
-        }
-        if Board.ed-kind == "task" && Board.ed-more: AppArea {
-            resizable: true;
-            base-height: 2 * 1.2 * Theme.fs-body + 16px;
-            grip-max: bd-ed.grip-max;
-            text <=> Board.ed-d;
-            placeholder: Strings.bd-f-preconditions;
-            ctrl-accepted => {
-                bd-ed.confirm-from-field();
-            }
-        }
-        if Board.ed-waits.length > 0: Text {
-            text: Strings.bd-f-waits;
-            color: Theme.dim;
-            font-size: Theme.fs-cap;
-        }
-        VerticalLayout {
-            for w[i] in Board.ed-waits: AppCheck {
-                label: w.label;
-                checked: w.on;
-                toggled(on) => {
-                    Board.pick-wait(i, on);
+        if Board.ed-kind == "task" && Board.ed-more: FieldLabel {
+            label: Strings.bd-f-acceptance;
+            AppArea {
+                resizable: true;
+                read-only: Board.ed-readonly;
+                base-height: 3 * 1.2 * Theme.fs-body + 16px;
+                grip-max: bd-ed.grip-max;
+                text <=> Board.ed-b;
+                placeholder: Strings.bd-f-acceptance;
+                ctrl-accepted => {
+                    bd-ed.confirm-from-field();
                 }
+            }
+        }
+        if Board.ed-kind == "task" && Board.ed-more: FieldLabel {
+            label: Strings.bd-f-out-of-scope;
+            AppArea {
+                resizable: true;
+                read-only: Board.ed-readonly;
+                base-height: 2 * 1.2 * Theme.fs-body + 16px;
+                grip-max: bd-ed.grip-max;
+                text <=> Board.ed-c;
+                placeholder: Strings.bd-f-out-of-scope;
+                ctrl-accepted => {
+                    bd-ed.confirm-from-field();
+                }
+            }
+        }
+        if Board.ed-kind == "task" && Board.ed-more: FieldLabel {
+            label: Strings.bd-f-preconditions;
+            AppArea {
+                resizable: true;
+                read-only: Board.ed-readonly;
+                base-height: 2 * 1.2 * Theme.fs-body + 16px;
+                grip-max: bd-ed.grip-max;
+                text <=> Board.ed-d;
+                placeholder: Strings.bd-f-preconditions;
+                ctrl-accepted => {
+                    bd-ed.confirm-from-field();
+                }
+            }
+        }
+        if Board.ed-chosen.length > 0 || (!Board.ed-readonly && Board.ed-add-labels.length > 1): FieldLabel {
+            label: Strings.bd-f-waits;
+            WaitPicker {
+                chosen: Board.ed-chosen;
+                adds: Board.ed-add-labels;
+                read-only: Board.ed-readonly;
+                add(i) => {
+                    Board.add-wait(i);
+                }
+                drop(id) => {
+                    Board.drop-wait(id);
+                }
+            }
+        }
+    }
+
+    // Modal: everything a join waits for, read-only.
+    if Board.join-open: ConfirmModal {
+        dialog-width: 520px;
+        title: Strings.bd-join-title;
+        cancel-label: "";
+        confirm-label: Strings.bd-close;
+        dismissed => {
+            Board.join-open = false;
+        }
+        confirmed => {
+            Board.join-open = false;
+        }
+        for r in Board.join-rows: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: r.title;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                overflow: elide;
+            }
+            Text {
+                text: r.status;
+                color: Board.ink(r.tone);
+                font-size: Theme.fs-cap;
+                font-weight: 600;
+                vertical-alignment: center;
             }
         }
     }

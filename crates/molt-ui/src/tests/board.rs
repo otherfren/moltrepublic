@@ -601,9 +601,9 @@ fn editing_a_task_stages_only_the_changed_fields_and_undo_restores() {
 fn waits_for_is_a_pick_without_the_tasks_that_close_a_cycle() {
     let mut ui = drafting();
     let f = ui.form_edit(&id(2)).expect("t2 edits");
-    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["t3"], "t4 waits for t2: a cycle");
+    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["#2 t3"], "t4 waits for t2: a cycle");
     let mut f = ui.form_edit(&id(4)).expect("t4 edits");
-    assert_eq!(f.waits, [(id(2), "t2".to_string(), true), (id(3), "t3".to_string(), false)]);
+    assert_eq!(f.waits, [(id(2), "#1 t2".to_string(), true), (id(3), "#2 t3".to_string(), false)], "rank and title");
     f.waits[0].2 = false;
     f.waits[1].2 = true;
     assert!(ui.stage_form(&f));
@@ -614,7 +614,7 @@ fn waits_for_is_a_pick_without_the_tasks_that_close_a_cycle() {
 fn a_new_task_carries_its_fields_and_a_new_conditional_its_time() {
     let mut ui = drafting();
     let mut f = ui.form_new("task", &id(10));
-    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["t2", "t3", "t4"]);
+    assert_eq!(f.waits.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["#1 t2", "#2 t3", "#3 t4"]);
     f.title = "one".into();
     f.a = "the details".into();
     f.b = "it ships".into();
@@ -650,6 +650,8 @@ fn a_blank_title_neither_enables_nor_stages() {
     f.title = "  ".into();
     assert!(!f.ok());
     assert!(!ui.stage_form(&f));
+    f.title = "x".into();
+    assert!(f.ok(), "one character is a title");
     f.title = " one ".into();
     assert!(f.ok());
     assert!(ui.stage_form(&f));

@@ -201,7 +201,11 @@ fn a_card_click_opens_the_editor() {
     g.invoke_card_clicked(id(4).into());
     assert_eq!((g.get_ed_kind().as_str(), g.get_ed_title().as_str()), ("task", "t4"));
     let picks: Vec<(String, bool)> = g.get_ed_waits().iter().map(|p| (p.label.to_string(), p.on)).collect();
-    assert_eq!(picks, [("t2".to_string(), true), ("t3".to_string(), false)], "the waits-for checklist");
+    assert_eq!(picks, [("#1 t2".to_string(), true), ("#2 t3".to_string(), false)], "rank and title");
+    let chosen: Vec<String> = g.get_ed_chosen().iter().map(|p| p.label.to_string()).collect();
+    assert_eq!(chosen, ["#1 t2"], "the pills");
+    let adds: Vec<String> = g.get_ed_add_labels().iter().map(|l| l.to_string()).collect();
+    assert_eq!(adds, ["+ Add", "#2 t3"], "the select: its prompt, then what may still be added");
     assert!(!g.get_ed_more(), "the optional fields start folded");
 }
 
@@ -214,7 +218,7 @@ fn a_board_edits_its_waits_for_in_the_modal() {
     assert_eq!(g.get_ed_kind().as_str(), "board");
     let picks: Vec<String> = g.get_ed_waits().iter().map(|p| p.label.to_string()).collect();
     assert_eq!(picks, ["next", "old"]);
-    g.invoke_pick_wait(0, true);
+    g.invoke_add_wait(1);
     g.invoke_save_edit();
     let staged = crate::actions::board::with(|st| st.draft.clone());
     assert_eq!(staged, [json!({"act": "board_set", "id": id(10), "fields": {"waits_for": [id(30)]}})]);
@@ -379,12 +383,16 @@ fn escape_cancels_a_drag() {
     assert!(ui.global::<Board>().get_editing(), "the escape ended only the drag");
 }
 
+/// `g`: `p` and `q` both wait for `a` and `b`, whose direct edges cross.
+fn crossing_view() -> BoardView {
+    fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), after(3, 10, "p", &[1, 2]), after(4, 10, "q", &[1, 2])]])
+}
+
 /// A join reads "all of".
 #[cfg(feature = "live-preview")]
 #[test]
 fn a_join_reads_all_of() {
-    let v = fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), after(3, 10, "c", &[1, 2])]]);
-    let (ui, _shown) = board_window(&v);
+    let (ui, _shown) = board_window(&crossing_view());
     rail_settled();
     assert_eq!(ui.global::<Board>().get_joins().row_count(), 1);
     assert_eq!(of(&ui, "JoinNode", "all of").len(), 1);
@@ -522,7 +530,7 @@ fn a_new_conditional_is_a_title_and_a_time() {
     click(&ui, &buttons(&ui, "New conditional")[0]);
     let g = ui.global::<Board>();
     assert_eq!(g.get_ed_kind().as_str(), "time");
-    assert_eq!(shown_text(&ui, "Not before (UTC)"), 1);
+    assert_eq!(shown_text(&ui, "Not before (UTC, YYYY-MM-DD HH:MM)"), 1, "the label names the format");
     assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppArea").next().is_none(), "no details");
     g.set_ed_title("pause".into());
     g.set_ed_a("2026-12-01 09:30".into());
@@ -536,7 +544,7 @@ fn a_new_conditional_is_a_title_and_a_time() {
     assert_eq!(of(&ui, "TaskCard", "pause").len(), 1);
 }
 
-/// The task modal: 720 px, details resizable, the optional fields behind
+/// The task modal: 860 px, details resizable, the optional fields behind
 /// one unfold button, unfolded from the start when one is filled.
 #[cfg(feature = "live-preview")]
 #[test]
@@ -548,8 +556,8 @@ fn the_task_modal_folds_the_optional_fields() {
     g.invoke_open_edit(id(2).into());
     assert_eq!(areas(), 1, "details only");
     let modal = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog");
-    assert_eq!(modal.size().width, 720.0);
-    assert_eq!(shown_text(&ui, "Needs a person"), 1, "the human check");
+    assert_eq!(modal.size().width, 860.0);
+    assert_eq!(shown_text(&ui, "Needs a human"), 1, "the human check");
     click(&ui, &buttons(&ui, "▸ Criteria and scope")[0]);
     assert!(g.get_ed_more());
     assert_eq!(areas(), 4);
@@ -665,6 +673,262 @@ fn one_board_shows_no_management_view() {
     click(&ui, &of(&ui, "BoardPlusRow", "Manage boards")[0]);
     assert!(ui.global::<Board>().get_managing());
     assert!(of(&ui, "BoardManageLine", "next").len() == 1, "the boards, with what they wait for");
+}
+
+/// The filter's label sits right against its select.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_filter_label_sits_against_its_select() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let label = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Filter")
+        .find(|e| e.size().width > 0.0)
+        .expect("the label");
+    let select = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppDropdown")
+        .find(|e| e.size().width > 0.0)
+        .expect("the select");
+    let gap = select.absolute_position().x - (label.absolute_position().x + label.size().width);
+    assert!((0.0..=10.0).contains(&gap), "the gap is {gap}");
+}
+
+/// The centre of `e`.
+#[cfg(feature = "live-preview")]
+fn middle(e: &i_slint_backend_testing::ElementHandle) -> slint::LogicalPosition {
+    let (p, s) = (e.absolute_position(), e.size());
+    slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0)
+}
+
+/// Two real clicks at `at`, close enough to count as one double-click.
+#[cfg(feature = "live-preview")]
+fn double_click(ui: &AppWindow, at: slint::LogicalPosition) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    for _ in 0..2 {
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+    }
+}
+
+/// The join halos drawn now.
+#[cfg(feature = "live-preview")]
+fn lit_halos(ui: &AppWindow) -> usize {
+    i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "JoinHalo").filter(|e| e.size().width > 0.0).count()
+}
+
+/// Hovering a join lights it, its edges and the cards it waits for; the
+/// pointer leaving puts them back.
+#[cfg(feature = "live-preview")]
+#[test]
+fn hovering_a_join_lights_what_it_waits_for() {
+    let (ui, _shown) = board_window(&crossing_view());
+    rail_settled();
+    let g = ui.global::<Board>();
+    assert_eq!(g.get_joins().row_count(), 1);
+    assert_eq!(g.get_edges().iter().filter(|e| e.join == 0).count(), 4, "two in, two out");
+    assert_eq!((g.get_hot_join(), lit_halos(&ui)), (-1, 0));
+    let join = of(&ui, "JoinNode", "all of").into_iter().next().expect("the join");
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: middle(&join) });
+    assert_eq!(g.get_hot_join(), 0);
+    assert_eq!(lit_halos(&ui), 2, "a and b");
+    let far = slint::LogicalPosition::new(middle(&join).x + 600.0, middle(&join).y + 300.0);
+    ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: far });
+    assert_eq!((g.get_hot_join(), lit_halos(&ui)), (-1, 0));
+}
+
+/// A join lists what it waits for, cut at four lines; a double-click
+/// opens the whole list with each task's status.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_join_lists_its_tasks_and_opens_the_whole_list() {
+    let mut acts = vec![board(10, "g", "execution")];
+    for k in 1..=5u32 {
+        acts.push(task(k, 10, &format!("w{k}")));
+    }
+    acts.push(after(6, 10, "x", &[1, 2, 3, 4, 5]));
+    acts.push(after(7, 10, "y", &[1, 2, 3, 4, 5]));
+    let (ui, _shown) = board_window(&fold(vec![acts, vec![close(2, "done")]]));
+    rail_settled();
+    let g = ui.global::<Board>();
+    let j = g.get_joins().row_data(0).expect("the join");
+    let lines: Vec<String> = j.lines.iter().map(|l| l.to_string()).collect();
+    assert_eq!(lines, ["w1", "w2", "w3", "..."]);
+    for t in ["w1", "w3", "..."] {
+        assert!(shown_text(&ui, t) >= 1, "{t} shows in the box");
+    }
+    let join = of(&ui, "JoinNode", "all of").into_iter().next().expect("the join");
+    double_click(&ui, middle(&join));
+    assert!(g.get_join_open());
+    let rows: Vec<(String, String)> = g.get_join_rows().iter().map(|r| (r.title.to_string(), r.status.to_string())).collect();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[1], ("w2".to_string(), "done".to_string()));
+    let modal = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog");
+    let listed = modal.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "w5")).find_all();
+    assert_eq!(listed.len(), 1, "the modal lists the fifth");
+    assert!(buttons(&ui, "Save").is_empty() && buttons(&ui, "Cancel").is_empty(), "read-only");
+    click(&ui, &buttons(&ui, "Close")[0]);
+    assert!(!g.get_join_open());
+}
+
+/// A double-click on a closed task opens it read-only: every field, no
+/// save, only close.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_double_click_on_a_closed_task_opens_it_read_only() {
+    let mut done = view_packages();
+    done.push(vec![json!({"act": "task_set", "id": id(2), "fields": {"acceptance": "it ships"}})]);
+    done.push(vec![close(2, "done")]);
+    let (ui, _shown) = board_window(&fold(done));
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let t2 = of(&ui, "TaskCard", "t2").into_iter().next().expect("t2");
+    double_click(&ui, middle(&t2));
+    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_title().as_str()), ("task", "t2"));
+    assert!(g.get_ed_readonly());
+    assert_eq!(shown_text(&ui, "Task"), 1, "a title that says no edit");
+    assert_eq!(shown_text(&ui, "Acceptance criteria"), 1, "every field shown");
+    assert_eq!(g.get_ed_b().as_str(), "it ships");
+    assert_eq!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppArea").count(), 4);
+    assert!(buttons(&ui, "Save").is_empty() && buttons(&ui, "Cancel").is_empty());
+    assert!(buttons(&ui, "▸ Criteria and scope").is_empty() && buttons(&ui, "▾ Criteria and scope").is_empty());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(350));
+    assert!(of(&ui, "BoardMenuItem", "Close as done").is_empty(), "the double-click opened no menu");
+    click(&ui, &buttons(&ui, "Close")[0]);
+    assert_eq!(g.get_ed_kind().as_str(), "");
+    assert!(crate::actions::board::with(|st| st.draft.is_empty()), "nothing staged");
+}
+
+/// In the draft a double-click opens an offered task for editing.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_double_click_in_the_draft_edits() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    double_click(&ui, middle(&of(&ui, "TaskCard", "t4")[0]));
+    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly()), ("task", false));
+    assert_eq!(buttons(&ui, "Save").len(), 1);
+}
+
+/// Every field keeps its label above it, filled or not.
+#[cfg(feature = "live-preview")]
+#[test]
+fn every_field_keeps_its_label() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    g.invoke_open_edit(id(4).into());
+    click(&ui, &buttons(&ui, "▸ Criteria and scope")[0]);
+    g.set_ed_title("x".into());
+    g.set_ed_a("some".into());
+    g.set_ed_b("some".into());
+    g.set_ed_c("some".into());
+    g.set_ed_d("some".into());
+    for label in ["Title", "Details", "Acceptance criteria", "Out of scope", "Preconditions"] {
+        assert_eq!(shown_text(&ui, label), 1, "{label} stays when filled");
+    }
+    let handles = of(&ui, "Rectangle", "Waits for").len();
+    assert_eq!(shown_text(&ui, "Waits for"), handles + 1, "the cards' handles and the label");
+}
+
+/// The modal widens by its grip, never narrower than it opened.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_modal_widens_by_its_grip() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    ui.global::<Board>().invoke_open_edit(id(2).into());
+    let card = || i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog").size().width;
+    assert_eq!(card(), 860.0);
+    let grip = || i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-wgrip").next().expect("the grip");
+    let from = middle(&grip());
+    drag_start(&ui, from, slint::LogicalPosition::new(from.x + 60.0, from.y));
+    drag_end(&ui, slint::LogicalPosition::new(from.x + 60.0, from.y));
+    assert!((card() - 980.0).abs() < 1.0, "{}", card());
+    let from = middle(&grip());
+    drag_start(&ui, from, slint::LogicalPosition::new(from.x - 400.0, from.y));
+    drag_end(&ui, slint::LogicalPosition::new(from.x - 400.0, from.y));
+    assert_eq!(card(), 860.0, "the default is the floor");
+    let from = middle(&grip());
+    drag_start(&ui, from, slint::LogicalPosition::new(from.x + 600.0, from.y));
+    drag_end(&ui, slint::LogicalPosition::new(from.x + 600.0, from.y));
+    assert_eq!(card(), 1200.0 - 48.0, "the window less its margin is the cap");
+}
+
+/// The waits-for select adds a pill, a pill's X removes it; the save
+/// stages exactly the pills.
+#[cfg(feature = "live-preview")]
+#[test]
+fn pills_add_and_remove_what_a_task_waits_for() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    g.invoke_open_edit(id(4).into());
+    let modal = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog");
+    let select = modal.query_descendants().match_type_name("AppDropdown").find_first().expect("the select");
+    click(&ui, &select);
+    let entry = of(&ui, "Rectangle", "#2 t3");
+    assert_eq!(entry.len(), 1, "t3 may be added");
+    // a popup's elements report popup coordinates; it opens 2px below the select
+    let (sp, ss, ep, es) = (select.absolute_position(), select.size(), entry[0].absolute_position(), entry[0].size());
+    let at = slint::LogicalPosition::new(sp.x + ep.x + es.width / 2.0, sp.y + ss.height + 2.0 + ep.y + es.height / 2.0);
+    for ev in [
+        slint::platform::WindowEvent::PointerMoved { position: at },
+        slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left },
+        slint::platform::WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left },
+    ] {
+        ui.window().dispatch_event(ev);
+    }
+    let chosen: Vec<String> = g.get_ed_chosen().iter().map(|p| p.label.to_string()).collect();
+    assert_eq!(chosen, ["#1 t2", "#2 t3"]);
+    assert_eq!(g.get_ed_add_labels().row_count(), 1, "nothing left to add");
+    let x = of(&ui, "Rectangle", "Remove #1 t2");
+    assert_eq!(x.len(), 1);
+    click(&ui, &x[0]);
+    assert_eq!(g.get_ed_chosen().iter().map(|p| p.label.to_string()).collect::<Vec<_>>(), ["#2 t3"]);
+    click(&ui, &buttons(&ui, "Save")[0]);
+    let staged = crate::actions::board::with(|st| st.draft.clone());
+    assert_eq!(staged, [json!({"act": "task_set", "id": id(4), "fields": {"waits_for": [id(3)]}})]);
+}
+
+/// "New conditional" has the same waits-for select, and "Now" writes the
+/// clock in the field's format.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_conditional_picks_its_waits_and_now_fills_the_time() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &buttons(&ui, "New conditional")[0]);
+    assert_eq!(g.get_ed_add_labels().row_count(), 4, "the prompt and three tasks");
+    let modal = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog");
+    assert!(modal.query_descendants().match_type_name("AppDropdown").find_first().is_some(), "the same select");
+    click(&ui, &buttons(&ui, "Now")[0]);
+    let at = g.get_ed_a().to_string();
+    assert!(molt_core::datetime::parse_datetime(&at.replacen(' ', "T", 1)).is_some(), "{at}");
+    g.set_ed_title("p".into());
+    g.invoke_form_edited();
+    assert!(g.get_ed_ok());
+}
+
+/// One typed character is a title: Add enables and stages it.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_one_character_title_enables_add() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &buttons(&ui, "New task")[0]);
+    assert!(!g.get_ed_ok());
+    type_char(&ui, "x");
+    assert_eq!(g.get_ed_title().as_str(), "x", "the title field had the focus");
+    assert!(g.get_ed_ok());
+    let add = buttons(&ui, "Add");
+    assert_eq!(add.len(), 1);
+    click(&ui, &add[0]);
+    let act = crate::actions::board::with(|st| st.draft.first().cloned()).expect("staged");
+    assert_eq!((act["act"].clone(), act["title"].clone()), (json!("task_add"), json!("x")));
 }
 
 // ---- against a real engine ----
@@ -1199,6 +1463,8 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     let _shown = show_headless(ui);
     rail_settled();
     click(ui, &of(ui, "TaskCard", "one")[0]);
+    assert!(of(ui, "BoardMenuItem", "▶️ I am on it").is_empty(), "a click waits out a double-click");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(350));
     let working = of(ui, "BoardMenuItem", "▶️ I am on it");
     assert_eq!(working.len(), 1, "outside the draft a click opens the menu");
     working[0].invoke_accessible_default_action();

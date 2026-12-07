@@ -175,6 +175,7 @@ export component AppField inherits Rectangle {
     // input looks like every other grey box makes the user hunt for where
     // to start.
     in property <bool> hero: false;
+    in property <bool> read-only: false;
     callback accepted();
     callback edited();
     // the dialog that owns this field hands it the focus on open, so the
@@ -214,6 +215,7 @@ export component AppField inherits Rectangle {
             font-size: Theme.fs-body;
             vertical-alignment: center;
             single-line: true;
+            read-only: root.read-only;
             input-type: root.secret ? InputType.password
                 : (root.numeric ? InputType.number : InputType.text);
             accepted => {
@@ -780,6 +782,10 @@ export component ConfirmModal inherits Rectangle {
     in property <string> alt-label;
     in property <bool> confirm-enabled: true;
     in property <length> dialog-width: 400px;
+    // opt-in grip on the right edge: from dialog-width up to the window
+    // less the margin
+    in property <bool> width-grip: false;
+    property <length> grown: 0px;
     callback confirmed();
     callback alted();
     callback dismissed();
@@ -831,7 +837,7 @@ export component ConfirmModal inherits Rectangle {
     cm-card := Rectangle {
         // never narrower than the content wants: a third button or a larger
         // app font must widen the dialog, not poke out of it
-        width: min(max(root.dialog-width, dlg.preferred-width), root.width - 48px);
+        width: min(max(root.dialog-width + root.grown, dlg.preferred-width), root.width - 48px);
         // a taller dialog scrolls its body; title and buttons stay
         height: min(dlg.preferred-height, root.height - 48px);
         x: (parent.width - self.width) / 2;
@@ -928,6 +934,27 @@ export component ConfirmModal inherits Rectangle {
                 scroll-y: cm-body.viewport-y;
             }
         }
+        if root.width-grip: cm-wgrip := Rectangle {
+            x: parent.width - 8px;
+            width: 8px;
+            height: parent.height;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 3px;
+                height: 40px;
+                border-radius: Theme.win95 ? 0px : 1.5px;
+                background: wgrip-ta.pressed || wgrip-ta.has-hover ? Theme.accent : Theme.line;
+            }
+            // the card stays centred: twice the drift keeps the edge under
+            // the pointer, so the drift settles to zero
+            wgrip-ta := TouchArea {
+                mouse-cursor: MouseCursor.col-resize;
+                moved => {
+                    root.grown = max(0px, min(root.width - 48px - root.dialog-width, cm-card.width - root.dialog-width + 2 * (self.mouse-x - self.pressed-x)));
+                }
+            }
+        }
     }
 }
 
@@ -1002,6 +1029,7 @@ export component AppArea inherits Rectangle {
     // belongs to the text, so the combination has to be CAPTURED on the
     // way down - the focused TextInput would consume it first.
     callback ctrl-accepted();
+    in property <bool> read-only: false;
     // opt-in grip on the lower edge: set `base-height` instead of `height`
     in property <bool> resizable: false;
     in property <length> base-height: 240px;
@@ -1082,6 +1110,7 @@ export component AppArea inherits Rectangle {
                     font-size: root.font-size;
                     single-line: false;
                     wrap: word-wrap;
+                    read-only: root.read-only;
                 }
             }
         }

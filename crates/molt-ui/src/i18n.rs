@@ -1865,9 +1865,9 @@ lexicon! {
     bd_f_out_of_scope: "Out of scope", "Nicht Teil davon";
     bd_f_preconditions: "Preconditions", "Voraussetzungen";
     bd_f_more: "Criteria and scope", "Kriterien und Abgrenzung";
-    bd_f_human: "Needs a person", "Braucht einen Menschen";
+    bd_f_human: "Needs a human", "Braucht einen Menschen";
     bd_f_waits: "Waits for", "Wartet auf";
-    bd_f_at: "Not before (UTC)", "Nicht vor (UTC)";
+    bd_f_at: "Not before (UTC, YYYY-MM-DD HH:MM)", "Nicht vor (UTC, JJJJ-MM-TT HH:MM)";
     bd_at_ph: "YYYY-MM-DD HH:MM", "JJJJ-MM-TT HH:MM";
     bd_save: "Save", "Speichern";
     bd_act_edit: "Edit", "Bearbeiten";
@@ -1884,7 +1884,7 @@ lexicon! {
     bd_show_everything: "Everything", "Alles";
     bd_show_mine: "My marks", "Meine Markierungen";
     bd_show_problem: "Problem", "Problem";
-    bd_show_human: "Needs a person", "Braucht einen Menschen";
+    bd_show_human: "Needs a human", "Braucht einen Menschen";
     bd_clear_filter: "Clear filter", "Filter löschen";
     bd_manage: "Manage boards", "Boards verwalten";
     bd_mark_working: "I am on it", "Ich bin dran";
@@ -1892,6 +1892,12 @@ lexicon! {
     bd_mark_problem: "Problem", "Problem";
     bd_mark_none: "No mark", "Keine Markierung";
     bd_all_of: "all of", "alle";
+    bd_join_title: "Waits for all of", "Wartet auf alle";
+    bd_f_title: "Title", "Titel";
+    bd_now: "Now", "Jetzt";
+    bd_wait_add: "+ Add", "+ Hinzufügen";
+    bd_view_task: "Task", "Aufgabe";
+    bd_view_cond: "Conditional", "Bedingung";
     bd_connect: "Waits for", "Wartet auf";
     bd_connect_hint: "Waits for: click a task to add or lift. Esc ends.", "Wartet auf: Aufgabe anklicken zum Setzen oder Lösen. Esc beendet.";
     ch_topic_reserved: "Reserved for task chats", "Für Aufgaben-Chats reserviert";

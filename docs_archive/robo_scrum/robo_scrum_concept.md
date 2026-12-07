@@ -166,9 +166,9 @@ since it always holds an open round.
 ### 2.6 Join conditional
 
 A join is not in the model and never on the wire. The view derives one
-for every set of two or more predecessors that one or more tasks share
-(§7): it reads "all of" and stands for "every one of these is done".
-Nobody creates or votes a join.
+for a set of two or more predecessors that one or more tasks share, and
+only where the direct arrows would cross (§7): it reads "all of" and
+stands for "every one of these is done". Nobody creates or votes a join.
 
 ## 3. Board state
 
@@ -366,17 +366,29 @@ drops such a payload before it can be proposed.
     colours the card's stripe and tint. A time conditional is a pill
     showing its time. A closed card stays in place, dimmed.
   - **Rows from dependencies**: a task with no predecessor sits in row
-    0; a task with one predecessor one row below it; tasks sharing a set
-    of two or more predecessors hang below one join, which sits one row
-    below the lowest of them. Inside a row, joins come first, then the
-    tasks by priority; edges may cross, priority wins.
-  - **Joins** (§2.6) are round, read "all of", and take a colour from a
-    fixed palette of four that avoids the meaning colours; when the
-    palette runs out a join also shows its round number. Every
-    predecessor of a join carries a chip in the join's colour.
+    0; any other task one row below its lowest predecessor. Inside a row,
+    joins come first, then the tasks by priority; edges may cross,
+    priority wins.
+  - **Direct or joined**: tasks sharing a set of two or more
+    predecessors are a group, drawn direct first (each predecessor to
+    each dependent). A group gets a join, one row below its lowest
+    predecessor with its dependents one row lower, only if one of its
+    direct edges crosses another edge (different source and target) or
+    runs through a card. Groups are decided in priority order of their
+    best dependent; each pass joins any group whose direct edges cross,
+    and passes repeat until none does.
+  - **Joins** (§2.6) are boxes: "all of" in a colour from a fixed
+    palette of four that avoids the meaning colours (with its round
+    number once the palette runs out), then one elided line per
+    predecessor title, at most four; a cut list ends in "...". Rows are
+    as tall as their tallest box. Every predecessor of a shown join
+    carries a chip in the join's colour. Hovering a join lights its
+    edges and outlines the cards it waits for in its colour; a
+    double-click opens the full list read-only, each title with its
+    status.
   - **Edges** run down, across, down, with an arrow head: predecessor to
     dependent, or predecessors to the join and the join to its
-    dependents. Edges at a join take its colour.
+    dependents. Edges at a join take its colour, muted at rest.
 - **The draft drives every change.** "Edit" switches the board to the
   draft; on an empty board the button reads "Plan tasks". In the draft:
   - **Drag to place**: drag a card and drop it between two cards; this
@@ -389,17 +401,27 @@ drops such a payload before it can be proposed.
   - **Card menu** (right click): the seat's mark, edit, close as done or
     discarded, move to another board, remove, task chat - each only
     where the fold's own checks offer it.
+  - **Double-click** on a card opens its modal: editable where the draft
+    offers the edit, read-only otherwise (every field shown, only
+    Close). A single click waits out the double-click before it acts.
   - "New task" and "New conditional" (asks for the time) on the board;
     a join is never created by hand. The state badge in the head offers
     the allowed changes.
-- **Edit modal**: 720 px wide, at most the window height less 48 px,
-  the body scrolls, text areas carry a drag grip. A task shows title,
-  details, the human tag, the waits-for checklist, and behind one unfold
-  button acceptance, out of scope and preconditions (unfolded when one
-  is filled). A time conditional shows title, time (`YYYY-MM-DD HH:MM`,
-  UTC) and waits-for; a board title, details and the boards it waits
-  for.
-- **One filter, a select**, labelled with a filter icon: *show*
+- **Edit modal**: 860 px wide, widened by a grip on its right edge up
+  to the window width less 48 px, never below 860 px; at most the
+  window height less 48 px, the body scrolls, text areas carry a drag
+  grip. Every field keeps its label above it. A task shows title,
+  details, the human tag ("Needs a human"), waits-for, and behind one
+  unfold button acceptance, out of scope and preconditions (unfolded
+  when one is filled). A time conditional shows title, time
+  (`YYYY-MM-DD HH:MM`, UTC, the label names the format; "Now" fills the
+  clock) and waits-for; a board title, details and the boards it waits
+  for. Waits-for is the chosen elements as wrapping pills, each removed
+  by its X, and a select ("#rank title") of what may still be added,
+  without anything that would close a cycle. A title of one character
+  is enough.
+- **One filter, a select**, labelled with a filter icon and "Filter"
+  right against the select: *show*
   (everything, my marks, problem, human). It is hidden while no option
   would narrow the board (each keeps all of its tasks or none) and no
   filter is set. A set filter dims the cards it excludes; what the draft

@@ -67,8 +67,10 @@ pub(crate) struct Form {
     pub(crate) c: String,
     pub(crate) d: String,
     pub(crate) human: bool,
-    /// The waits-for pick: id, title, picked.
+    /// The waits-for pick: id, label, picked.
     pub(crate) waits: Vec<(String, String, bool)>,
+    /// Shown, not edited: nothing stages from it.
+    pub(crate) readonly: bool,
 }
 
 impl Form {
@@ -139,6 +141,11 @@ fn wire_at(s: &str) -> String {
 
 pub(super) fn shown_at(s: &str) -> String {
     s.replacen('T', " ", 1)
+}
+
+/// The clock now, as the editor spells a time.
+pub(crate) fn now_utc() -> String {
+    shown_at(&molt_core::datetime::fmt_datetime(chrono::Utc::now().naive_utc()))
 }
 
 /// Put `key` into `fields` when `now` differs from `was`.
@@ -315,7 +322,10 @@ impl BoardUi {
             .iter()
             .filter(|t| input.iter().any(|i| i.id == t.id) && t.id != me)
             .filter(|t| may.as_ref().map_or(true, |m| m.contains(&t.id)))
-            .map(|t| (t.id.clone(), t.title.clone(), on.contains(&t.id)))
+            .map(|t| {
+                let label = if t.rank == u32::MAX { t.title.clone() } else { format!("#{} {}", t.rank, t.title) };
+                (t.id.clone(), label, on.contains(&t.id))
+            })
             .collect()
     }
 
@@ -328,6 +338,13 @@ impl BoardUi {
             .filter(|b| b.id != me)
             .map(|b| (b.id.clone(), board_title(b), on.contains(&b.id)))
             .collect()
+    }
+
+    /// Task `id`'s modal: editable where the draft offers its edit, else
+    /// read-only.
+    pub(crate) fn form_open(&self, id: &str) -> Option<Form> {
+        let readonly = !Self::offered(&self.frame(), id, "set");
+        self.form_edit(id).map(|f| Form { readonly, ..f })
     }
 
     /// The editor filled from the board after the draft.
@@ -360,7 +377,7 @@ impl BoardUi {
     /// Stage what the editor holds: an add, or a set of the fields it
     /// changed. Nothing without a title or without a change.
     pub(crate) fn stage_form(&mut self, f: &Form) -> bool {
-        if !f.ok() || self.viewing.is_some() {
+        if !f.ok() || f.readonly || self.viewing.is_some() {
             return false;
         }
         let title = f.title.trim();

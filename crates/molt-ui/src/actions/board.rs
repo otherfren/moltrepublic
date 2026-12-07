@@ -13,7 +13,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::board::{parse_view, BoardUi, Form, Preview, TakeOver};
 use crate::i18n::Lexicon;
-use crate::models::sync_rows;
+use crate::models::{models_eq, patch_nested, sync_model, sync_rows};
 use crate::surfaces::SurfacesBundle;
 use crate::{AppWindow, Board, BoardPick, GraphDrag, Strings, Theme};
 
@@ -122,9 +122,20 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_problem(h.problem);
         let graph = st.graph_in(&f, &l);
         sync_rows(&g.get_cards(), graph.cards.clone(), |m| g.set_cards(m));
-        sync_rows(&g.get_joins(), graph.joins.clone(), |m| g.set_joins(m));
+        let cur = g.get_joins();
+        let joins: Vec<crate::BoardJoin> = graph
+            .joins
+            .iter()
+            .enumerate()
+            .map(|(i, j)| {
+                let was = cur.row_data(i);
+                crate::BoardJoin { lines: patch_nested(was.as_ref().map(|w| &w.lines), j.lines.iter().collect(), PartialEq::eq), ..j.clone() }
+            })
+            .collect();
+        sync_model(&cur, joins, join_eq, |m| g.set_joins(m));
         sync_rows(&g.get_chips(), graph.chips.clone(), |m| g.set_chips(m));
         sync_rows(&g.get_edges(), graph.edges.clone(), |m| g.set_edges(m));
+        sync_rows(&g.get_halos(), graph.halos.clone(), |m| g.set_halos(m));
         let drag = ui.global::<GraphDrag>();
         if drag.get_live() && !graph.cards.iter().any(|c| c.id == drag.get_key()) {
             drag.set_live(false);
@@ -171,6 +182,11 @@ pub(crate) fn render(ui: &AppWindow) {
     }
 }
 
+/// Joins compare their lines by content.
+fn join_eq(a: &crate::BoardJoin, b: &crate::BoardJoin) -> bool {
+    models_eq(&a.lines, &b.lines) && crate::BoardJoin { lines: a.lines.clone(), ..b.clone() } == *a
+}
+
 /// A draft change: store it, then render.
 fn changed(ui: &AppWindow) {
     let stored = with(|st| {
@@ -197,6 +213,17 @@ fn then_store(weak: &slint::Weak<AppWindow>, f: impl FnOnce(&mut BoardUi)) {
     }
 }
 
+/// The pills and the select's entries from the picks as they stand.
+fn sync_picks(ui: &AppWindow) {
+    let g = ui.global::<Board>();
+    let picks = g.get_ed_waits();
+    let chosen: Vec<BoardPick> = picks.iter().filter(|p| p.on).collect();
+    let prompt = ui.global::<Strings>().get_bd_wait_add();
+    let adds: Vec<slint::SharedString> = std::iter::once(prompt).chain(picks.iter().filter(|p| !p.on).map(|p| p.label)).collect();
+    g.set_ed_chosen(ModelRc::new(VecModel::from(chosen)));
+    g.set_ed_add_labels(ModelRc::new(VecModel::from(adds)));
+}
+
 /// Fill the editor from `f` and open it.
 fn open_form(ui: &AppWindow, f: Form, new: bool) {
     let g = ui.global::<Board>();
@@ -207,10 +234,12 @@ fn open_form(ui: &AppWindow, f: Form, new: bool) {
     g.set_ed_c(f.c.as_str().into());
     g.set_ed_d(f.d.as_str().into());
     g.set_ed_human(f.human);
-    g.set_ed_more(f.more());
+    g.set_ed_more(f.more() || f.readonly);
+    g.set_ed_readonly(f.readonly);
     let picks: Vec<BoardPick> =
         f.waits.iter().map(|(id, label, on)| BoardPick { id: id.as_str().into(), label: label.as_str().into(), on: *on }).collect();
     g.set_ed_waits(ModelRc::new(VecModel::from(picks)));
+    sync_picks(ui);
     g.set_ed_ok(f.ok());
     g.set_ed_kind(f.kind.as_str().into());
     with(|st| st.form = Some(f));
@@ -299,15 +328,30 @@ pub(crate) fn wire(ui: &AppWindow) {
         ui.global::<Board>().set_ed_ok(ok);
     });
     let weak = ui.as_weak();
-    g.on_pick_wait(move |i, on| {
+    g.on_add_wait(move |i| {
         let Some(ui) = weak.upgrade() else { return };
         let picks = ui.global::<Board>().get_ed_waits();
-        let Ok(i) = usize::try_from(i) else { return };
-        if let Some(mut p) = picks.row_data(i) {
-            p.on = on;
-            picks.set_row_data(i, p);
+        let Some(nth) = usize::try_from(i).ok().and_then(|i| i.checked_sub(1)) else { return };
+        let Some(row) = (0..picks.row_count()).filter(|r| picks.row_data(*r).is_some_and(|p| !p.on)).nth(nth) else { return };
+        if let Some(mut p) = picks.row_data(row) {
+            p.on = true;
+            picks.set_row_data(row, p);
         }
+        sync_picks(&ui);
     });
+    let weak = ui.as_weak();
+    g.on_drop_wait(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let picks = ui.global::<Board>().get_ed_waits();
+        for row in 0..picks.row_count() {
+            if let Some(mut p) = picks.row_data(row).filter(|p| p.id == id && p.on) {
+                p.on = false;
+                picks.set_row_data(row, p);
+            }
+        }
+        sync_picks(&ui);
+    });
+    g.on_now_utc(|| crate::board::now_utc().into());
     let weak = ui.as_weak();
     g.on_save_edit(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -341,6 +385,28 @@ pub(crate) fn wire(ui: &AppWindow) {
     g.on_card_clicked(move |id| {
         let Some(ui) = weak.upgrade() else { return };
         card_clicked(&ui, &id);
+    });
+    let weak = ui.as_weak();
+    g.on_card_opened(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let f = with(|st| {
+            st.connect = None;
+            st.form_open(&id)
+        });
+        if let Some(f) = f {
+            open_form(&ui, f, false);
+        }
+    });
+    let weak = ui.as_weak();
+    g.on_open_join(move |k| {
+        let Some(ui) = weak.upgrade() else { return };
+        let rows = with(|st| st.join_rows(usize::try_from(k).unwrap_or(usize::MAX), &Lexicon::of(st.lang)));
+        if rows.is_empty() {
+            return;
+        }
+        let g = ui.global::<Board>();
+        g.set_join_rows(ModelRc::new(VecModel::from(rows)));
+        g.set_join_open(true);
     });
     let weak = ui.as_weak();
     g.on_open_menu(move |id| {

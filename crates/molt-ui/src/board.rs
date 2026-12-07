@@ -14,7 +14,7 @@ mod draft;
 mod graph;
 mod layout;
 
-pub(crate) use draft::{Form, Preview, TakeOver};
+pub(crate) use draft::{now_utc, Form, Preview, TakeOver};
 #[cfg(test)]
 pub(crate) use draft::{MARK_ADDED, MARK_CHANGED, MARK_MOVED, MARK_REMOVED};
 pub(crate) use graph::Graph;

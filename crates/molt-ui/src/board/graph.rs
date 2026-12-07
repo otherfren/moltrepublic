@@ -10,10 +10,10 @@ use molt_core::board_marks::Mark;
 use molt_core::board_view::{TaskEntry, TaskKindView};
 
 use super::draft::{shown_at, Frame, MARK_ADDED, MARK_REMOVED};
-use super::layout::{connect_targets, drop_place, geometry, layout, Colour, Geometry, Metrics, NodeId, TaskIn};
+use super::layout::{connect_targets, drop_place, geometry, layout, Colour, Geometry, Metrics, NodeId, TaskIn, JOIN_LINES};
 use super::{board_title, BoardUi};
 use crate::i18n::Lexicon;
-use crate::{BoardCard, BoardChip, BoardEdge, BoardJoin, BoardPick};
+use crate::{BoardCard, BoardChip, BoardEdge, BoardHalo, BoardJoin, BoardLine, BoardPick};
 
 /// The join colours (`Board.join-ink` in theme.slint).
 const PALETTE: usize = 4;
@@ -22,7 +22,7 @@ const PALETTE: usize = 4;
 pub(crate) const PAD: f32 = 16.0;
 
 fn metrics(scale: f32) -> Metrics {
-    Metrics { card_w: 184.0 * scale, card_h: 64.0 * scale, gap_x: 28.0 * scale, gap_y: 44.0 * scale, join: 44.0 * scale, line: 2.0 }
+    Metrics { card_w: 184.0 * scale, card_h: 64.0 * scale, gap_x: 28.0 * scale, gap_y: 44.0 * scale, join_line: 17.0 * scale, line: 2.0 }
 }
 
 /// One render's graph.
@@ -32,6 +32,9 @@ pub(crate) struct Graph {
     pub(crate) joins: Vec<BoardJoin>,
     pub(crate) chips: Vec<BoardChip>,
     pub(crate) edges: Vec<BoardEdge>,
+    pub(crate) halos: Vec<BoardHalo>,
+    /// Per shown join, the tasks it waits for.
+    pub(crate) join_preds: Vec<Vec<String>>,
     pub(crate) width: f32,
     pub(crate) height: f32,
     geometry: Geometry,
@@ -91,6 +94,23 @@ fn ink(c: Option<Colour>) -> i32 {
     c.map_or(-1, |c| i32::try_from(c.index).unwrap_or(0))
 }
 
+fn join_index(id: &NodeId) -> Option<i32> {
+    match id {
+        NodeId::Join(k) => Some(i32::try_from(*k).unwrap_or(i32::MAX)),
+        NodeId::Task(_) => None,
+    }
+}
+
+/// A join box's lines: the titles, or as many as fit and "...".
+fn join_lines(titles: Vec<String>) -> Vec<slint::SharedString> {
+    let cut = titles.len() > JOIN_LINES;
+    let mut out: Vec<slint::SharedString> = titles.into_iter().take(if cut { JOIN_LINES - 1 } else { JOIN_LINES }).map(Into::into).collect();
+    if cut {
+        out.push("...".into());
+    }
+    out
+}
+
 fn round(c: Colour) -> String {
     if c.wrapped == 0 {
         String::new()
@@ -144,8 +164,21 @@ impl BoardUi {
             let (x, y) = (r.x + PAD, r.y + PAD);
             match &placed.id {
                 NodeId::Join(k) => {
-                    let c = lay.joins[*k].colour;
-                    g.joins.push(BoardJoin { x, y, size: r.w, ink: ink(Some(c)), n: round(c).into() });
+                    let join = &lay.joins[*k];
+                    let c = join.colour;
+                    let title = |id: &String| tasks.iter().find(|t| &t.id == id).map(|t| t.title.clone()).unwrap_or_default();
+                    let lines = join_lines(join.preds.iter().map(title).collect());
+                    g.joins.push(BoardJoin {
+                        k: i32::try_from(*k).unwrap_or(i32::MAX),
+                        x,
+                        y,
+                        w: r.w,
+                        h: r.h,
+                        line: m.join_line,
+                        ink: ink(Some(c)),
+                        n: round(c).into(),
+                        lines: slint::ModelRc::new(slint::VecModel::from(lines)),
+                    });
                 }
                 NodeId::Task(id) => {
                     let Some(t) = tasks.iter().find(|t| &t.id == id) else { continue };
@@ -209,11 +242,41 @@ impl BoardUi {
             let Some(first) = e.segments.first() else { continue };
             let (x0, y0) = (first.x + m.line / 2.0, first.y);
             let mid = e.segments.get(1).map_or(y0, |s| s.y + m.line / 2.0);
-            g.edges.push(BoardEdge { x0: x0 + PAD, y0: y0 + PAD, mid_y: mid + PAD, x1: e.head.0 + PAD, y1: e.head.1 + PAD, ink: ink(e.colour) });
+            let join = join_index(&e.from).or_else(|| join_index(&e.to)).unwrap_or(-1);
+            g.edges.push(BoardEdge { x0: x0 + PAD, y0: y0 + PAD, mid_y: mid + PAD, x1: e.head.0 + PAD, y1: e.head.1 + PAD, ink: ink(e.colour), join });
+        }
+        g.join_preds = lay.joins.iter().map(|j| j.preds.clone()).collect();
+        for (k, j) in lay.joins.iter().enumerate() {
+            for p in &j.preds {
+                let Some(c) = g.cards.iter().find(|c| c.id.as_str() == p.as_str()) else { continue };
+                g.halos.push(BoardHalo {
+                    join: i32::try_from(k).unwrap_or(i32::MAX),
+                    ink: ink(Some(j.colour)),
+                    x: c.x,
+                    y: c.y,
+                    w: c.w,
+                    h: c.h,
+                    time: c.time,
+                });
+            }
         }
         g.geometry = geo;
         g.removed = removed;
         g
+    }
+
+    /// Join `k`'s full list as the latest render drew it: title and status.
+    pub(crate) fn join_rows(&self, k: usize, l: &Lexicon) -> Vec<BoardLine> {
+        let Some(preds) = self.graph.as_ref().and_then(|g| g.join_preds.get(k)) else { return Vec::new() };
+        let f = self.frame();
+        preds
+            .iter()
+            .filter_map(|id| f.shown.tasks.iter().find(|t| &t.id == id))
+            .map(|t| {
+                let (tone, _, word) = status(t, l);
+                BoardLine { title: t.title.as_str().into(), status: word.into(), tone }
+            })
+            .collect()
     }
 
     /// A card dropped at canvas point (x, y): its new place, staged.

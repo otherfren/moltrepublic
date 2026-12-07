@@ -28,7 +28,7 @@ fn set(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|s| String::from(*s)).collect()
 }
 
-const M: Metrics = Metrics { card_w: 100.0, card_h: 40.0, gap_x: 20.0, gap_y: 30.0, join: 16.0, line: 2.0 };
+const M: Metrics = Metrics { card_w: 100.0, card_h: 40.0, gap_x: 20.0, gap_y: 30.0, join_line: 16.0, line: 2.0 };
 
 #[test]
 fn board_layout_roots_share_row_zero_in_priority_order() {
@@ -63,24 +63,72 @@ fn board_layout_unknown_predecessors_are_ignored() {
 }
 
 #[test]
-fn board_layout_diamond_makes_a_join() {
-    let l = layout(&[t("top", &[]), t("l", &["top"]), t("r", &["top"]), t("bottom", &["r", "l"])], 8);
+fn board_layout_two_adjacent_predecessors_of_one_task_go_direct() {
+    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["a", "b"])], 8);
+    assert!(l.joins.is_empty(), "nothing crosses: no join");
+    assert_eq!(at(&l, "c"), (1, 0));
+    assert_eq!(edges(&l), [(task("a"), task("c"), None), (task("b"), task("c"), None)]);
+    assert!(l.nodes.iter().all(|n| n.chips.is_empty()), "no join, no chip");
+}
+
+#[test]
+fn board_layout_two_predecessors_of_two_tasks_cross_and_join() {
+    let l = layout(&[t("a", &[]), t("b", &[]), t("p", &["a", "b"]), t("q", &["a", "b"])], 8);
+    assert_eq!(l.joins.len(), 1, "a -> q and b -> p cross");
+    assert_eq!(node(&l, &NodeId::Join(0)).row, 1);
+    assert_eq!([at(&l, "p"), at(&l, "q")], [(2, 0), (2, 1)]);
+}
+
+#[test]
+fn board_layout_a_foreign_edge_between_the_predecessors_makes_a_join() {
+    // f stands between a and b; g hangs below f, d below a and b
+    let l = layout(&[t("a", &[]), t("f", &[]), t("b", &[]), t("d", &["a", "b"]), t("g", &["f"])], 8);
+    assert_eq!(l.joins.len(), 1, "b -> d crosses f -> g");
+    assert_eq!(l.joins[0].dependents, ["d"]);
+}
+
+#[test]
+fn board_layout_a_card_in_the_way_makes_a_join() {
+    // a -> d would run down through x
+    let l = layout(&[t("a", &[]), t("b", &[]), t("x", &["a"]), t("y", &["b"]), t("d", &["a", "y"])], 8);
+    assert_eq!(at(&l, "x"), (1, 0));
     assert_eq!(l.joins.len(), 1);
+    assert_eq!(at(&l, "d"), (3, 0));
+}
+
+#[test]
+fn board_layout_direct_or_joined_is_a_pure_function_of_tasks_and_order() {
+    let tasks = [t("a", &[]), t("b", &[]), t("c", &[]), t("d", &[]), t("x", &["a", "c"]), t("y", &["b", "d"])];
+    let l = layout(&tasks, 8);
+    assert_eq!(l, layout(&tasks, 8));
+    assert_eq!(l.joins.iter().map(|j| j.dependents.clone()).collect::<Vec<_>>(), [vec!["x".to_string()], vec!["y".to_string()]]);
+}
+
+#[test]
+fn board_layout_diamond_goes_direct() {
+    let l = layout(&[t("top", &[]), t("l", &["top"]), t("r", &["top"]), t("bottom", &["r", "l"])], 8);
+    assert!(l.joins.is_empty());
+    assert_eq!(at(&l, "bottom"), (2, 0));
+    assert_eq!(edges(&l).iter().filter(|(_, to, _)| *to == task("bottom")).count(), 2);
+}
+
+#[test]
+fn board_layout_a_shown_join_carries_colour_edges_and_chips() {
+    // p and q both wait for a and b: their direct edges would cross
+    let l = layout(&[t("a", &[]), t("b", &[]), t("p", &["b", "a"]), t("q", &["a", "b"])], 8);
     let j = NodeId::Join(0);
     let jn = node(&l, &j);
-    assert_eq!((jn.row, jn.col), (2, 0));
-    assert_eq!(at(&l, "bottom"), (3, 0));
-    assert_eq!(l.joins[0].preds, ["l", "r"]);
-    assert_eq!(l.joins[0].dependents, ["bottom"]);
+    assert_eq!((jn.row, jn.col), (1, 0));
+    assert_eq!(l.joins[0].preds, ["a", "b"]);
+    assert_eq!(l.joins[0].dependents, ["p", "q"]);
     assert_eq!(jn.colour, Some(Colour { index: 0, wrapped: 0 }));
     let e = edges(&l);
-    assert!(e.contains(&(task("l"), j.clone(), Some(0))));
-    assert!(e.contains(&(task("r"), j.clone(), Some(0))));
-    assert!(e.contains(&(j, task("bottom"), Some(0))));
-    assert!(!e.iter().any(|(f, to, _)| *to == task("bottom") && *f != NodeId::Join(0)));
-    assert_eq!(node(&l, &task("l")).chips, [Colour { index: 0, wrapped: 0 }]);
-    assert!(node(&l, &task("top")).chips.is_empty());
-    assert!(node(&l, &task("bottom")).chips.is_empty());
+    assert!(e.contains(&(task("a"), j.clone(), Some(0))));
+    assert!(e.contains(&(task("b"), j.clone(), Some(0))));
+    assert!(e.contains(&(j.clone(), task("p"), Some(0))));
+    assert!(!e.iter().any(|(f, to, _)| *to == task("p") && *f != j));
+    assert_eq!(node(&l, &task("a")).chips, [Colour { index: 0, wrapped: 0 }]);
+    assert!(node(&l, &task("p")).chips.is_empty());
 }
 
 #[test]
@@ -115,8 +163,8 @@ fn board_layout_two_joins_get_colours_by_row_then_col_and_chips() {
 
 #[test]
 fn board_layout_joins_lead_their_row() {
-    // row 1 holds the single-predecessor task "s" and the join of "j".
-    let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["a"]), t("j", &["a", "b"])], 8);
+    // s waits for b; j for a and b: a -> j would cross b -> s
+    let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["b"]), t("j", &["a", "b"])], 8);
     assert_eq!(node(&l, &NodeId::Join(0)).row, 1);
     assert_eq!(node(&l, &NodeId::Join(0)).col, 0);
     assert_eq!(at(&l, "s"), (1, 1));
@@ -124,15 +172,13 @@ fn board_layout_joins_lead_their_row() {
 }
 
 #[test]
-fn board_layout_a_time_conditional_and_a_task_make_a_join_below_both() {
+fn board_layout_a_time_conditional_and_a_task_go_direct_side_by_side() {
     let mut tasks = vec![t("when", &[]), t("work", &[]), t("then", &["when", "work"])];
     tasks[0].conditional = true;
     let l = layout(&tasks, 8);
-    assert_eq!(l.joins.len(), 1);
-    assert_eq!(node(&l, &NodeId::Join(0)).row, 1);
-    assert_eq!(at(&l, "then"), (2, 0));
+    assert!(l.joins.is_empty());
+    assert_eq!(at(&l, "then"), (1, 0));
     assert!(node(&l, &task("when")).conditional);
-    assert_eq!(node(&l, &task("when")).chips.len(), 1);
 }
 
 #[test]
@@ -156,17 +202,18 @@ fn board_layout_closed_tasks_keep_their_place() {
 
 #[test]
 fn board_layout_colours_wrap_with_a_round_counter() {
-    let mut tasks = vec![t("r0", &[]), t("r1", &[])];
-    let mut deps = Vec::new();
+    // five pairs d, e waiting for r0 and their own p: each pair crosses
+    let mut tasks = vec![t("r0", &[])];
+    for i in 0..5 {
+        tasks.push(t(&format!("p{i}"), &[]));
+    }
     for i in 0..5 {
         let p = format!("p{i}");
-        tasks.push(t(&p, &[]));
-        deps.push((format!("d{i}"), p));
-    }
-    for (d, p) in &deps {
-        tasks.push(t(d, &["r0", p]));
+        tasks.push(t(&format!("d{i}"), &["r0", &p]));
+        tasks.push(t(&format!("e{i}"), &["r0", &p]));
     }
     let l = layout(&tasks, 2);
+    assert_eq!(l.joins.len(), 5);
     let cs: Vec<Colour> = (0..5).map(|k| node(&l, &NodeId::Join(k)).colour.expect("a join has a colour")).collect();
     assert_eq!(cs.iter().map(|c| (c.index, c.wrapped)).collect::<Vec<_>>(), [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2)]);
     assert_eq!(l.joins[2].colour, Colour { index: 0, wrapped: 1 });
@@ -175,7 +222,7 @@ fn board_layout_colours_wrap_with_a_round_counter() {
 
 #[test]
 fn board_layout_a_palette_of_zero_still_colours() {
-    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["a", "b"])], 0);
+    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["a", "b"]), t("d", &["a", "b"])], 0);
     assert_eq!(l.joins[0].colour, Colour { index: 0, wrapped: 0 });
 }
 
@@ -247,16 +294,36 @@ fn board_layout_columns_are_dense_per_row() {
 
 #[test]
 fn board_layout_geometry_places_cards_and_joins() {
-    let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["a"]), t("j", &["a", "b"])], 8);
+    let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["b"]), t("j", &["a", "b"])], 8);
     let g = geometry(&l, &M);
     let r = |id: NodeId| g.nodes.iter().find(|p| p.id == id).expect("placed").rect;
     assert_eq!(r(task("a")), Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 });
     assert_eq!(r(task("b")), Rect { x: 120.0, y: 0.0, w: 100.0, h: 40.0 });
-    // row 1: the join first (centred vertically in the row), then "s"
-    assert_eq!(r(NodeId::Join(0)), Rect { x: 0.0, y: 70.0 + 12.0, w: 16.0, h: 16.0 });
-    assert_eq!(r(task("s")), Rect { x: 36.0, y: 70.0, w: 100.0, h: 40.0 });
-    assert_eq!(r(task("j")), Rect { x: 0.0, y: 140.0, w: 100.0, h: 40.0 });
-    assert_eq!((g.width, g.height), (220.0, 180.0));
+    // row 1: the join box first, card wide, a heading and two lines tall
+    assert_eq!(r(NodeId::Join(0)), Rect { x: 0.0, y: 70.0, w: 100.0, h: 56.0 });
+    assert_eq!(r(task("s")), Rect { x: 120.0, y: 70.0, w: 100.0, h: 40.0 });
+    // the row is as tall as the join
+    assert_eq!(r(task("j")), Rect { x: 0.0, y: 70.0 + 56.0 + 30.0, w: 100.0, h: 40.0 });
+    assert_eq!((g.width, g.height), (220.0, 196.0));
+}
+
+#[test]
+fn board_layout_a_long_join_list_caps_its_height_and_rows_never_overlap() {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let mut tasks: Vec<TaskIn> = names.iter().map(|n| t(n, &[])).collect();
+    tasks.push(t("x", &names));
+    tasks.push(t("y", &names));
+    let l = layout(&tasks, 8);
+    let g = geometry(&l, &M);
+    let join = g.nodes.iter().find(|p| p.id == NodeId::Join(0)).expect("a join").rect;
+    assert_eq!(join.h, M.join_line * (JOIN_LINES as f32 + 1.5));
+    for (i, a) in g.nodes.iter().enumerate() {
+        for b in &g.nodes[i + 1..] {
+            let (a, b) = (a.rect, b.rect);
+            let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
 }
 
 #[test]
@@ -406,9 +473,9 @@ fn board_layout_drop_uses_priority_order_not_the_row() {
 
 #[test]
 fn board_layout_joins_are_never_drop_targets() {
-    // row 1: join at x [0,16], then "s" at [36,136]
-    let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["a"]), t("j", &["a", "b"])], 8);
+    // row 1: the join at x [0,100], then "s" at [120,220]
+    let l = layout(&[t("a", &[]), t("b", &[]), t("s", &["b"]), t("j", &["a", "b"])], 8);
     let g = geometry(&l, &M);
-    // a point right of the join is nearest to s (left half) - never the join
-    assert_eq!(drop_place(&g, "j", 18.0, 90.0, M.gap_x), Some(Some("s".into())));
+    // a point in the gap after the join is nearest to s's left half - never the join
+    assert_eq!(drop_place(&g, "j", 110.0, 90.0, M.gap_x), Some(Some("s".into())));
 }

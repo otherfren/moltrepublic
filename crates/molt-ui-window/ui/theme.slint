@@ -1145,14 +1145,40 @@ export struct BoardCard {
     link: bool,
 }
 
-// A derived join: a node in its palette colour.
+// A shown join: a box in its palette colour listing what it waits for.
 export struct BoardJoin {
+    // its index, as `BoardEdge.join` and `BoardHalo.join` name it
+    k: int,
     x: length,
     y: length,
-    size: length,
+    w: length,
+    h: length,
+    // one listed line's height
+    line: length,
     ink: int,
     // the palette's round when it wrapped, else ""
     n: string,
+    // the predecessor titles; a cut list ends in "..."
+    lines: [string],
+}
+
+// The outline a hovered join puts on a card it waits for.
+export struct BoardHalo {
+    join: int,
+    ink: int,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    time: bool,
+}
+
+// One task in a join's full list.
+export struct BoardLine {
+    title: string,
+    status: string,
+    // BoardCard.tone
+    tone: int,
 }
 
 // A join's chip on one of its predecessors; ink -1 and n "+k" count the chips that did not fit.
@@ -1173,6 +1199,8 @@ export struct BoardEdge {
     y1: length,
     // a join's palette slot, -1 neutral
     ink: int,
+    // the join it runs into or out of, -1 none
+    join: int,
 }
 
 // One element the editor's waits-for pick offers, or a move target.
@@ -2122,6 +2150,12 @@ export global Strings {
     in property <string> bd-mark-problem;
     in property <string> bd-mark-none;
     in property <string> bd-all-of;
+    in property <string> bd-join-title;
+    in property <string> bd-f-title;
+    in property <string> bd-now;
+    in property <string> bd-wait-add;
+    in property <string> bd-view-task;
+    in property <string> bd-view-cond;
     in property <string> bd-connect;
     in property <string> bd-connect-hint;
     in property <string> ch-topic-reserved;
@@ -2274,6 +2308,12 @@ export global Board {
     in-out property <[BoardJoin]> joins;
     in-out property <[BoardChip]> chips;
     in-out property <[BoardEdge]> edges;
+    in-out property <[BoardHalo]> halos;
+    // the join under the pointer, -1 none: set here, never by Rust
+    in-out property <int> hot-join: -1;
+    // a join's full list, opened by a double-click
+    in-out property <bool> join-open;
+    in-out property <[BoardLine]> join-rows;
     in-out property <length> canvas-w;
     in-out property <length> canvas-h;
     // the draft (docs_archive/robo_scrum/robo_scrum_plan.md §4.7): staged acts, marked in place
@@ -2304,8 +2344,14 @@ export global Board {
     in-out property <bool> ed-human;
     // the optional task fields are unfolded
     in-out property <bool> ed-more;
+    // every pick with its state; the chosen ones as pills; the select's
+    // entries, its prompt first
     in-out property <[BoardPick]> ed-waits;
+    in-out property <[BoardPick]> ed-chosen;
+    in-out property <[string]> ed-add-labels;
     in-out property <bool> ed-ok;
+    // shown, not edited: a closed task, or one the draft offers no edit for
+    in-out property <bool> ed-readonly;
     // a task on the selected board carries a problem mark
     in-out property <bool> problem;
     // the filter: 0 everything, 1 my marks, 2 problem, 3 needs a person
@@ -2357,7 +2403,11 @@ export global Board {
     callback open-new(string, string);
     callback open-edit(string);
     callback form-edited();
-    callback pick-wait(int, bool);
+    // the select's entry i (its prompt is 0), a pill's id
+    callback add-wait(int);
+    callback drop-wait(string);
+    // the clock now, as `YYYY-MM-DD HH:MM` UTC
+    callback now-utc() -> string;
     callback save-edit();
     callback stage-state(int);
     // id, then "done", "discarded" or "remove"
@@ -2367,6 +2417,9 @@ export global Board {
     // a card: clicked, menu asked for, connect mode from it, dropped at a
     // canvas point
     callback card-clicked(string);
+    // a double-click: the task's modal, read-only where no edit is offered
+    callback card-opened(string);
+    callback open-join(int);
     callback open-menu(string);
     callback connect(string);
     callback connect-end();
