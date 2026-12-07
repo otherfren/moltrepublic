@@ -817,6 +817,23 @@ fn a_time_conditional_can_be_a_boards_first_element() {
     assert_eq!(g.edges.len(), 1);
 }
 
+/// With gaps in a row the canvas still holds every card, so a scroll
+/// reaches each one.
+#[test]
+fn a_gapped_board_keeps_every_card_on_the_canvas() {
+    let ui = on(
+        fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), task(3, 10, "c"), after(4, 10, "d", &[3]), after(5, 10, "e", &[4])]]),
+        10,
+    );
+    let g = ui.graph_in(&ui.frame(), &Lexicon::en());
+    let (c, d) = (card(&g.cards, "c"), card(&g.cards, "d"));
+    assert_eq!(d.x, c.x, "d sits under c, a gap left of it");
+    for k in &g.cards {
+        assert!(k.x >= 0.0 && k.x + k.w <= g.width && k.y + k.h <= g.height, "{} outside the canvas", k.title);
+    }
+    assert_eq!(g.width, c.x + c.w + PAD);
+}
+
 /// A predecessor of many joins shows as many chips as fit on its card
 /// and counts the rest.
 #[test]

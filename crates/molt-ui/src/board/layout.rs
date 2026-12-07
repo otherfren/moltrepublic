@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The board graph's layout (`docs_archive/robo_scrum/robo_scrum_concept.md` §7): rows
-//! from dependencies, columns from priority, a join only where it lowers
-//! the contacts of the edges it replaces, and pixel geometry. Pure; no crossing reduction - priority
-//! fixes the order inside a row.
+//! from dependencies, each node under its predecessors in priority order
+//! (gaps allowed), a join only where it lowers the contacts of the edges
+//! it replaces, and pixel geometry. Pure.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The predecessor lines a join box shows; past it the last reads "...".
 pub(crate) const JOIN_LINES: usize = 4;
@@ -182,8 +182,8 @@ struct Plan {
     join_at: Vec<Option<(usize, usize)>>,
     /// (row, a task after the joins, priority, task index or group), sorted.
     items: Vec<(usize, bool, usize, usize)>,
-    /// Nodes per row.
-    width: Vec<usize>,
+    /// Every (row, column) a node takes.
+    occupied: HashSet<(usize, usize)>,
     /// (from, to): a task index, or the task count + a group.
     edges: Vec<(usize, usize)>,
     segs: Vec<Vec<Seg>>,
@@ -208,19 +208,37 @@ impl Plan {
             }
         }
         items.sort_unstable();
-        let (mut task_at, mut join_at, mut width) = (vec![(0, 0); n], vec![None; gr.sets.len()], Vec::new());
+        let (mut task_at, mut join_at) = (vec![(0, 0); n], vec![None; gr.sets.len()]);
+        let centre = |cols: &mut dyn Iterator<Item = usize>| {
+            let (lo, hi) = cols.fold((usize::MAX, 0), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            if lo > hi { 0 } else { (lo + hi) / 2 }
+        };
+        let mut last: Option<(usize, usize)> = None;
         for &(r, is_task, _, k) in &items {
-            if width.len() <= r {
-                width.resize(r + 1, 0);
-            }
-            let c = width[r];
-            width[r] += 1;
+            let ideal = if !is_task {
+                centre(&mut gr.sets[k].iter().map(|&p| task_at[p].1))
+            } else {
+                match gr.of[k] {
+                    Some(g) if joined[g] => {
+                        let jc = join_at[g].map_or(0, |(_, c)| c);
+                        let j = gr.deps[g].iter().position(|&d| d == k).unwrap_or(0);
+                        (jc + j).saturating_sub((gr.deps[g].len() - 1) / 2)
+                    }
+                    _ => centre(&mut preds[k].iter().map(|&p| task_at[p].1)),
+                }
+            };
+            let c = match last {
+                Some((lr, lc)) if lr == r => ideal.max(lc + 1),
+                _ => ideal,
+            };
+            last = Some((r, c));
             if is_task {
                 task_at[k] = (r, c);
             } else {
                 join_at[k] = Some((r, c));
             }
         }
+        let occupied = task_at.iter().copied().chain(join_at.iter().flatten().copied()).collect();
         let mut edges = Vec::new();
         for (g, set) in gr.sets.iter().enumerate() {
             if joined[g] {
@@ -233,7 +251,7 @@ impl Plan {
                 _ => edges.extend(ps.iter().map(|&p| (p, i))),
             }
         }
-        let mut plan = Plan { task_at, join_at, items, width, edges, segs: Vec::new() };
+        let mut plan = Plan { task_at, join_at, items, occupied, edges, segs: Vec::new() };
         plan.segs = plan.edges.iter().map(|&(f, t)| segments(plan.at(f), plan.at(t))).collect();
         plan
     }
@@ -246,7 +264,7 @@ impl Plan {
         for &i in own {
             let (f, t) = self.edges[i];
             let (s, e) = (self.at(f), self.at(t));
-            c += (s.0 + 1..e.0).filter(|&r| s.1 < self.width.get(r).copied().unwrap_or(0)).count();
+            c += (s.0 + 1..e.0).filter(|&r| self.occupied.contains(&(r, s.1))).count();
             for (j, &(f2, t2)) in self.edges.iter().enumerate() {
                 if f2 == f || t2 == t || (j < i && own.contains(&j)) {
                     continue;
@@ -533,7 +551,7 @@ fn acyclic(preds: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>, bool) {
     (out, topo, cyclic)
 }
 
-/// Pixel geometry: each row as tall as its tallest node, packed from the left.
+/// Pixel geometry: each row as tall as its tallest node, one slot per column.
 pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
     let tall = |id: &NodeId| match id {
         NodeId::Task(_) => m.card_h,
@@ -553,14 +571,9 @@ pub(crate) fn geometry(layout: &Layout, m: &Metrics) -> Geometry {
     let height = if rows == 0 { 0.0 } else { y - m.gap_y };
     let mut nodes = Vec::with_capacity(layout.nodes.len());
     let mut at: HashMap<&NodeId, (Rect, usize)> = HashMap::with_capacity(layout.nodes.len());
-    let (mut x, mut last_row, mut width) = (0.0f32, None, 0.0f32);
+    let mut width = 0.0f32;
     for n in &layout.nodes {
-        if last_row != Some(n.row) {
-            last_row = Some(n.row);
-            x = 0.0;
-        }
-        let rect = Rect { x, y: row_y[n.row], w: m.card_w, h: tall(&n.id) };
-        x += rect.w + m.gap_x;
+        let rect = Rect { x: n.col as f32 * (m.card_w + m.gap_x), y: row_y[n.row], w: m.card_w, h: tall(&n.id) };
         width = width.max(rect.x + rect.w);
         at.insert(&n.id, (rect, n.row));
         nodes.push(Placed { id: n.id.clone(), rect });
@@ -635,6 +648,26 @@ pub(crate) fn connect_targets(tasks: &[TaskIn], from: &str) -> ConnectTargets {
 /// `reach`.
 pub(crate) fn drop_place(g: &Geometry, dragged: &str, x: f32, y: f32, reach: f32) -> Option<Option<String>> {
     let d = g.order.iter().position(|id| id == dragged)?;
+    let unchanged = |before: Option<&str>| before == Some(dragged) || before == g.order.get(d + 1).map(String::as_str);
+    let in_row = g.nodes.iter().find(|p| p.rect.y <= y && y <= p.rect.y + p.rect.h).map(|p| p.rect.y);
+    if let Some(row_y) = in_row {
+        let mut cards: Vec<(&str, Rect)> = g
+            .nodes
+            .iter()
+            .filter(|p| p.rect.y == row_y)
+            .filter_map(|p| match &p.id {
+                NodeId::Task(id) => Some((id.as_str(), p.rect)),
+                NodeId::Join(_) => None,
+            })
+            .collect();
+        cards.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let on = cards.iter().find(|(_, r)| x >= r.x && x <= r.x + r.w);
+        if on.is_none() && !cards.is_empty() {
+            // a gap: before the card on its right, else last
+            let before = cards.iter().find(|(_, r)| r.x > x).map(|(id, _)| *id);
+            return (!unchanged(before)).then(|| before.map(String::from));
+        }
+    }
     let mut best: Option<(f32, &str, Rect)> = None;
     for p in &g.nodes {
         let NodeId::Task(id) = &p.id else { continue };
@@ -656,7 +689,7 @@ pub(crate) fn drop_place(g: &Geometry, dragged: &str, x: f32, y: f32, reach: f32
         let t = g.order.iter().position(|id| id == target)?;
         g.order[t + 1..].iter().map(String::as_str).find(|id| *id != dragged)
     };
-    if before == Some(dragged) || before == g.order.get(d + 1).map(String::as_str) {
+    if unchanged(before) {
         return None;
     }
     Some(before.map(String::from))

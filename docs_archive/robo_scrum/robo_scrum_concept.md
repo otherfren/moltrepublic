@@ -369,6 +369,14 @@ drops such a payload before it can be proposed.
     0; any other task one row below its lowest predecessor. Inside a row,
     joins come first, then the tasks by priority; edges may cross,
     priority wins.
+  - **Columns with gaps**: columns are slots one card plus one gap
+    wide. Row 0 is dense. Rows are placed top to bottom, each left to
+    right in that order: a node takes the slot under the centre of its
+    predecessors (a join: of the tasks it waits for; a join's
+    dependents: under the join, spread around it), never left of its
+    left neighbour's slot plus one. The canvas is as wide as the
+    right-most slot used. A drop in a row's gap goes before the card on
+    its right, right of the row's last card it goes last.
   - **Direct or joined**: tasks sharing a set of two or more
     predecessors are a group, drawn direct first (each predecessor to
     each dependent). A group's contacts are what its own edges touch:

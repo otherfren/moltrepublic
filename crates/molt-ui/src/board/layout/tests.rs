@@ -153,11 +153,10 @@ fn blocks(k: usize) -> Vec<TaskIn> {
 }
 
 #[test]
-fn board_layout_blocks_side_by_side_stay_direct() {
-    // dense columns pack five joins under ten predecessors: worse than direct
+fn board_layout_blocks_side_by_side_all_join() {
     let p = probe(&blocks(5));
-    assert_eq!(p.total, p.direct_total);
-    assert!(layout(&blocks(5), 8).joins.is_empty());
+    assert_eq!((p.direct_total, p.total), (35, 0));
+    assert_eq!(layout(&blocks(5), 8).joins.len(), 5);
     assert_eq!(layout(&blocks(1), 8).joins.len(), 1, "one block alone");
 }
 
@@ -219,8 +218,9 @@ fn board_layout_two_joins_get_colours_by_row_then_col_and_chips() {
     assert_eq!(l.joins.len(), 2);
     assert_eq!(l.joins[0].dependents, ["early", "early2"]);
     assert_eq!(l.joins[1].dependents, ["late", "late2"]);
-    assert_eq!([node(&l, &NodeId::Join(0)).col, node(&l, &NodeId::Join(1)).col], [0, 1]);
-    assert_eq!([at(&l, "early"), at(&l, "late")], [(2, 0), (2, 2)]);
+    // under the centre of b, c and of a, b
+    assert_eq!([node(&l, &NodeId::Join(0)).col, node(&l, &NodeId::Join(1)).col], [1, 2]);
+    assert_eq!([at(&l, "early"), at(&l, "late")], [(2, 1), (2, 3)]);
     let idx = |id: &str| node(&l, &task(id)).chips.iter().map(|c| c.index).collect::<Vec<_>>();
     assert_eq!(idx("a"), [1]);
     assert_eq!(idx("b"), [0, 1]);
@@ -343,15 +343,93 @@ fn board_layout_300_tasks_finish_fast() {
 }
 
 #[test]
-fn board_layout_columns_are_dense_per_row() {
-    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["a"]), t("d", &["a", "b"]), t("e", &["b"])], 8);
+fn board_layout_row_zero_is_dense_and_every_row_keeps_its_order() {
+    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["a"]), t("d", &["a", "b"]), t("e", &["b"]), t("f", &[])], 8);
     let mut rows: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
     for n in &l.nodes {
         rows.entry(n.row).or_default().push(n.col);
     }
+    assert_eq!(rows[&0], [0, 1, 2]);
     for cols in rows.values() {
-        assert_eq!(*cols, (0..cols.len()).collect::<Vec<_>>());
+        assert!(cols.windows(2).all(|w| w[0] < w[1]), "{cols:?}");
     }
+}
+
+#[test]
+fn board_layout_a_task_sits_under_its_predecessor() {
+    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &[]), t("d", &["c"])], 8);
+    assert_eq!(at(&l, "d"), (1, 2), "under c, a gap before it");
+}
+
+#[test]
+fn board_layout_a_task_sits_under_the_centre_of_its_predecessors() {
+    let l = layout(&[t("a", &[]), t("x", &[]), t("y", &[]), t("b", &[]), t("d", &["a", "b"])], 8);
+    assert!(l.joins.is_empty());
+    assert_eq!(at(&l, "d"), (1, 1), "the centre of 0 and 3, rounded down");
+}
+
+#[test]
+fn board_layout_a_crowd_keeps_its_order_rightwards() {
+    // all three want column 2; they keep priority order
+    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &[]), t("x", &["c"]), t("y", &["c"]), t("z", &["c"])], 8);
+    assert_eq!([at(&l, "x"), at(&l, "y"), at(&l, "z")], [(1, 2), (1, 3), (1, 4)]);
+}
+
+#[test]
+fn board_layout_a_join_s_dependents_spread_under_it() {
+    let l = layout(&blocks(2), 8);
+    assert_eq!(l.joins.len(), 2);
+    let col = |k: usize| node(&l, &NodeId::Join(k)).col;
+    assert_eq!([col(0), col(1)], [0, 2], "under their predecessors");
+    assert_eq!([at(&l, "p0"), at(&l, "q0"), at(&l, "p1"), at(&l, "q1")], [(2, 0), (2, 1), (2, 2), (2, 3)]);
+}
+
+/// A board of `n` tasks: eight roots, then each waiting for one to three
+/// earlier ones.
+fn wide(n: usize) -> Vec<TaskIn> {
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |m: u64| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (x >> 33) % m
+    };
+    (0..n)
+        .map(|i| {
+            let k = if i < 8 { 0 } else { 1 + next(3) };
+            let waits: Vec<String> = (0..k).map(|_| format!("t{}", next(i as u64))).collect();
+            TaskIn { id: format!("t{i}"), waits_for: waits, conditional: false, closed: false }
+        })
+        .collect()
+}
+
+#[test]
+fn board_layout_gaps_keep_the_canvas_within_twice_the_dense_width() {
+    let l = layout(&wide(60), 8);
+    let mut per_row: std::collections::BTreeMap<usize, usize> = Default::default();
+    for n in &l.nodes {
+        *per_row.entry(n.row).or_default() += 1;
+    }
+    let dense = per_row.values().copied().max().unwrap_or(0);
+    let used = l.nodes.iter().map(|n| n.col + 1).max().unwrap_or(0);
+    assert_eq!((used, dense), (15, 11), "measured");
+    assert!(used <= 2 * dense, "{used} slots for {dense} dense");
+}
+
+#[test]
+fn board_layout_geometry_follows_the_right_most_slot() {
+    let g = geometry(&layout(&[t("a", &[]), t("b", &[]), t("c", &[]), t("d", &["c"])], 8), &M);
+    let d = g.nodes.iter().find(|p| p.id == task("d")).expect("d").rect;
+    assert_eq!((d.x, d.y), (240.0, 70.0), "column 2 of row 1");
+    assert_eq!(g.width, 340.0);
+}
+
+#[test]
+fn board_layout_a_drop_in_a_gap_goes_before_the_card_on_its_right() {
+    // row 1: d at column 2; x and y root in row 0 to its left
+    let g = geometry(&layout(&[t("a", &[]), t("b", &[]), t("c", &[]), t("d", &["c"]), t("e", &[])], 8), &M);
+    // row 1, column 0: an empty slot left of d
+    assert_eq!(drop_place(&g, "a", 50.0, 90.0, M.gap_x), Some(Some("d".into())));
+    // row 1, right of d, far: last
+    assert_eq!(drop_place(&g, "a", 900.0, 90.0, M.gap_x), Some(None));
 }
 
 // --- geometry
@@ -399,9 +477,10 @@ fn board_layout_geometry_of_nothing_is_empty() {
 
 #[test]
 fn board_layout_edge_runs_down_across_down() {
-    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["b"])], 8);
+    // c sits under a, the centre of a and b
+    let l = layout(&[t("a", &[]), t("b", &[]), t("c", &["a", "b"])], 8);
     let g = geometry(&l, &M);
-    let e = g.edges.iter().find(|e| e.to == task("c")).expect("the edge");
+    let e = g.edges.iter().find(|e| e.from == task("b") && e.to == task("c")).expect("the edge");
     // from b's bottom centre (170, 40) to c's top centre (50, 70); lane at 55
     assert_eq!(e.segments.len(), 3);
     assert_eq!(e.segments[0], Rect { x: 169.0, y: 40.0, w: 2.0, h: 16.0 });
@@ -493,7 +572,7 @@ fn board_layout_drop_right_half_goes_before_the_next_in_priority() {
 #[test]
 fn board_layout_drop_farther_than_a_gap_from_every_card_is_none() {
     let g = row_of_three();
-    assert_eq!(drop_place(&g, "a", 900.0, 20.0, M.gap_x), None, "far right");
+    assert_eq!(drop_place(&g, "a", 900.0, 20.0, M.gap_x), Some(None), "far right in the row: last");
     assert_eq!(drop_place(&g, "c", 10.0, 200.0, M.gap_x), None, "far below");
     assert_eq!(drop_place(&g, "c", 10.0, 55.0, M.gap_x), Some(Some("a".into())), "within a gap below a");
 }

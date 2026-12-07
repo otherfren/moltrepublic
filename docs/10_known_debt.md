@@ -64,8 +64,6 @@ From `docs_archive/robo_scrum/board_graph.md`.
   no picker.
 - **A running board that vanishes whole in a branch switch wakes
   nobody**: the `board` wake compares one package's before and after.
-- **Joins rarely pay while columns are packed densely**; placing a node
-  under its predecessors (gaps, order kept) is the open layout step.
 
 ## Wallet Stage 1 - open items (2026-10-10)
 
