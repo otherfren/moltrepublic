@@ -167,7 +167,7 @@ since it always holds an open round.
 
 A join is not in the model and never on the wire. The view derives one
 for a set of two or more predecessors that one or more tasks share, and
-only where the direct arrows would cross (§7): it reads "all of" and
+only where it untangles the direct arrows (§7): it reads "all of" and
 stands for "every one of these is done". Nobody creates or votes a join.
 
 ## 3. Board state
@@ -371,12 +371,14 @@ drops such a payload before it can be proposed.
     priority wins.
   - **Direct or joined**: tasks sharing a set of two or more
     predecessors are a group, drawn direct first (each predecessor to
-    each dependent). A group gets a join, one row below its lowest
-    predecessor with its dependents one row lower, only if one of its
-    direct edges crosses another edge (different source and target) or
-    runs through a card. Groups are decided in priority order of their
-    best dependent; each pass joins any group whose direct edges cross,
-    and passes repeat until none does.
+    each dependent). A group's contacts are what its own edges touch:
+    a crossing or collinear overlap with an edge sharing neither end, and
+    a card passed on the way down. A group gets a join, one row below
+    its lowest predecessor with its dependents one row lower, only if its
+    edges into and out of the join have strictly fewer contacts than its
+    direct edges. Groups are decided in priority order of their best
+    dependent, passes repeat until none changes, and a join once taken
+    stays, so the decision terminates.
   - **Joins** (§2.6) are boxes: "all of" in a colour from a fixed
     palette of four that avoids the meaning colours (with its round
     number once the palette runs out), then one elided line per
@@ -403,19 +405,25 @@ drops such a payload before it can be proposed.
     where the fold's own checks offer it.
   - **Double-click** on a card opens its modal: editable where the draft
     offers the edit, read-only otherwise (every field shown, only
-    Close). A single click waits out the double-click before it acts.
+    Close). In the draft one click on an editable card opens it at once;
+    elsewhere a single click waits out the double-click interval (500 ms)
+    before its menu opens, and opens nothing while a modal is up. The
+    dialog's scrim ignores clicks inside that interval after it opened.
   - "New task" and "New conditional" (asks for the time) on the board;
     a join is never created by hand. The state badge in the head offers
     the allowed changes.
 - **Edit modal**: 860 px wide, widened by a grip on its right edge up
   to the window width less 48 px, never below 860 px; at most the
   window height less 48 px, the body scrolls, text areas carry a drag
-  grip. Every field keeps its label above it. A task shows title,
+  grip. Every field keeps its label above it and no placeholder repeats
+  it; once the form is typed in, an unmet required field (a title, a
+  conditional's time that does not parse) shows its label in the
+  problem colour with "(required)". A task shows title,
   details, the human tag ("Needs a human"), waits-for, and behind one
   unfold button acceptance, out of scope and preconditions (unfolded
   when one is filled). A time conditional shows title, time
   (`YYYY-MM-DD HH:MM`, UTC, the label names the format; "Now" fills the
-  clock) and waits-for; a board title, details and the boards it waits
+  clock's minute, so the conditional is due at once) and waits-for; a board title, details and the boards it waits
   for. Waits-for is the chosen elements as wrapping pills, each removed
   by its X, and a select ("#rank title") of what may still be added,
   without anything that would close a cycle. A title of one character

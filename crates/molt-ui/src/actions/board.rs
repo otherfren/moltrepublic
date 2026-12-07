@@ -132,6 +132,9 @@ pub(crate) fn render(ui: &AppWindow) {
                 crate::BoardJoin { lines: patch_nested(was.as_ref().map(|w| &w.lines), j.lines.iter().collect(), PartialEq::eq), ..j.clone() }
             })
             .collect();
+        if cur.row_count() != joins.len() || cur.iter().zip(&joins).any(|(a, b)| !join_eq(&a, b)) {
+            g.set_hot_join(-1);
+        }
         sync_model(&cur, joins, join_eq, |m| g.set_joins(m));
         sync_rows(&g.get_chips(), graph.chips.clone(), |m| g.set_chips(m));
         sync_rows(&g.get_edges(), graph.edges.clone(), |m| g.set_edges(m));
@@ -241,6 +244,8 @@ fn open_form(ui: &AppWindow, f: Form, new: bool) {
     g.set_ed_waits(ModelRc::new(VecModel::from(picks)));
     sync_picks(ui);
     g.set_ed_ok(f.ok());
+    g.set_ed_title_missing(false);
+    g.set_ed_at_missing(false);
     g.set_ed_kind(f.kind.as_str().into());
     with(|st| st.form = Some(f));
 }
@@ -297,10 +302,15 @@ fn card_clicked(ui: &AppWindow, id: &str) {
 pub(crate) fn wire(ui: &AppWindow) {
     let g = ui.global::<Board>();
     let weak = ui.as_weak();
-    g.on_select(move |id| then_render(&weak, |st| {
-        st.selected = id.to_string();
-        st.connect = None;
-    }));
+    g.on_select(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<Board>().set_hot_join(-1);
+        }
+        then_render(&weak, |st| {
+            st.selected = id.to_string();
+            st.connect = None;
+        });
+    });
     let weak = ui.as_weak();
     g.on_toggle(move |key| then_render(&weak, |st| st.toggle(&key)));
     let weak = ui.as_weak();
@@ -324,8 +334,11 @@ pub(crate) fn wire(ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_form_edited(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let ok = read_form(&ui).is_some_and(|f| f.ok());
-        ui.global::<Board>().set_ed_ok(ok);
+        let Some(f) = read_form(&ui) else { return };
+        let g = ui.global::<Board>();
+        g.set_ed_ok(f.ok());
+        g.set_ed_title_missing(f.title_missing());
+        g.set_ed_at_missing(f.at_missing());
     });
     let weak = ui.as_weak();
     g.on_add_wait(move |i| {

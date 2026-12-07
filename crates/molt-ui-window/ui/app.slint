@@ -40,10 +40,11 @@ export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Purse, Grap
 // label+field pair reads as one unit inside the wider panel rhythm.
 component FieldLabel inherits VerticalLayout {
     in property <string> label;
+    in property <bool> missing;
     spacing: 6px;
     Text {
-        text: root.label;
-        color: Theme.text;
+        text: root.missing ? root.label + " (" + Strings.field-required + ")" : root.label;
+        color: root.missing ? Theme.bad : Theme.text;
     }
     @children
 }
@@ -10565,10 +10566,10 @@ export component AppWindow inherits Window {
         }
         FieldLabel {
             label: Strings.bd-f-title;
+            missing: Board.ed-title-missing;
             AppField {
                 text <=> Board.ed-title;
                 read-only: Board.ed-readonly;
-                placeholder: Strings.bd-title-ph;
                 init => {
                     if (!Board.ed-readonly) {
                         self.focus-input();
@@ -10584,13 +10585,13 @@ export component AppWindow inherits Window {
         }
         if Board.ed-kind == "time": FieldLabel {
             label: Strings.bd-f-at;
+            missing: Board.ed-at-missing;
             HorizontalLayout {
                 spacing: 8px;
                 AppField {
                     horizontal-stretch: 1;
                     text <=> Board.ed-a;
                     read-only: Board.ed-readonly;
-                    placeholder: Strings.bd-at-ph;
                     edited => {
                         Board.form-edited();
                     }
@@ -10615,7 +10616,6 @@ export component AppWindow inherits Window {
                 base-height: 5 * 1.2 * Theme.fs-body + 16px;
                 grip-max: bd-ed.grip-max;
                 text <=> Board.ed-a;
-                placeholder: Strings.bd-f-details;
                 ctrl-accepted => {
                     bd-ed.confirm-from-field();
                 }
@@ -10646,7 +10646,6 @@ export component AppWindow inherits Window {
                 base-height: 3 * 1.2 * Theme.fs-body + 16px;
                 grip-max: bd-ed.grip-max;
                 text <=> Board.ed-b;
-                placeholder: Strings.bd-f-acceptance;
                 ctrl-accepted => {
                     bd-ed.confirm-from-field();
                 }
@@ -10660,7 +10659,6 @@ export component AppWindow inherits Window {
                 base-height: 2 * 1.2 * Theme.fs-body + 16px;
                 grip-max: bd-ed.grip-max;
                 text <=> Board.ed-c;
-                placeholder: Strings.bd-f-out-of-scope;
                 ctrl-accepted => {
                     bd-ed.confirm-from-field();
                 }
@@ -10674,7 +10672,6 @@ export component AppWindow inherits Window {
                 base-height: 2 * 1.2 * Theme.fs-body + 16px;
                 grip-max: bd-ed.grip-max;
                 text <=> Board.ed-d;
-                placeholder: Strings.bd-f-preconditions;
                 ctrl-accepted => {
                     bd-ed.confirm-from-field();
                 }

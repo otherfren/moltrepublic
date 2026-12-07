@@ -80,28 +80,61 @@ fn board_layout_two_predecessors_of_two_tasks_cross_and_join() {
 }
 
 #[test]
-fn board_layout_a_foreign_edge_between_the_predecessors_makes_a_join() {
-    // f stands between a and b; g hangs below f, d below a and b
-    let l = layout(&[t("a", &[]), t("f", &[]), t("b", &[]), t("d", &["a", "b"]), t("g", &["f"])], 8);
-    assert_eq!(l.joins.len(), 1, "b -> d crosses f -> g");
-    assert_eq!(l.joins[0].dependents, ["d"]);
+fn board_layout_a_join_that_keeps_the_crossing_is_not_shown() {
+    // f stands between a and b; b -> d crosses f -> g whether d waits
+    // direct or below a join, so it stays direct
+    let tasks = [t("a", &[]), t("f", &[]), t("b", &[]), t("d", &["a", "b"]), t("g", &["f"])];
+    assert!(probe(&tasks).direct_total > 0, "it does cross");
+    assert!(layout(&tasks, 8).joins.is_empty());
 }
 
 #[test]
-fn board_layout_a_card_in_the_way_makes_a_join() {
-    // a -> d would run down through x
+fn board_layout_a_card_in_the_way_stays_direct_when_a_join_would_pass_it_too() {
+    // a -> d runs down through x; so would a -> the join
     let l = layout(&[t("a", &[]), t("b", &[]), t("x", &["a"]), t("y", &["b"]), t("d", &["a", "y"])], 8);
     assert_eq!(at(&l, "x"), (1, 0));
-    assert_eq!(l.joins.len(), 1);
-    assert_eq!(at(&l, "d"), (3, 0));
+    assert!(l.joins.is_empty());
+    assert_eq!(at(&l, "d"), (2, 0));
 }
 
 #[test]
-fn board_layout_direct_or_joined_is_a_pure_function_of_tasks_and_order() {
+fn board_layout_interleaved_sets_never_end_with_more_contacts_than_all_direct() {
     let tasks = [t("a", &[]), t("b", &[]), t("c", &[]), t("d", &[]), t("x", &["a", "c"]), t("y", &["b", "d"])];
     let l = layout(&tasks, 8);
-    assert_eq!(l, layout(&tasks, 8));
-    assert_eq!(l.joins.iter().map(|j| j.dependents.clone()).collect::<Vec<_>>(), [vec!["x".to_string()], vec!["y".to_string()]]);
+    assert_eq!(l, layout(&tasks, 8), "a pure function of tasks and order");
+    let p = probe(&tasks);
+    assert!(p.total <= p.direct_total, "{} > {}", p.total, p.direct_total);
+}
+
+/// Small graphs, each task waiting for a few earlier ones.
+fn generated(seed: u64) -> Vec<TaskIn> {
+    let mut x = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    let mut next = move |m: u64| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (x >> 33) % m
+    };
+    let n = 3 + next(7) as usize;
+    (0..n)
+        .map(|i| {
+            let waits: Vec<String> = (0..i).filter(|_| next(3) == 0).map(|p| format!("t{p}")).collect();
+            TaskIn { id: format!("t{i}"), waits_for: waits, conditional: false, closed: false }
+        })
+        .collect()
+}
+
+#[test]
+fn board_layout_every_join_lowered_its_own_contacts_when_decided() {
+    let mut joins = 0;
+    for seed in 0..400 {
+        let tasks = generated(seed);
+        let p = probe(&tasks);
+        for (direct, with) in &p.joined {
+            assert!(with < direct, "seed {seed}: {with} >= {direct}");
+        }
+        joins += p.joined.len();
+        assert_eq!(layout(&tasks, 8).joins.len(), p.joined.len(), "seed {seed}");
+    }
+    assert!(joins > 0, "the generator makes joins at all");
 }
 
 #[test]
@@ -143,17 +176,27 @@ fn board_layout_tasks_with_the_same_predecessor_set_share_a_join() {
 
 #[test]
 fn board_layout_two_joins_get_colours_by_row_then_col_and_chips() {
-    // join {a,b} feeds "late" (priority 5), join {b,c} feeds "early" (priority 3):
-    // same row, so "early"'s join comes first and takes colour 0.
+    // join {a,b} feeds "late" and "late2", join {b,c} feeds "early" and
+    // "early2" (better priority): same row, so "early"'s join comes first
+    // and takes colour 0.
     let l = layout(
-        &[t("a", &[]), t("b", &[]), t("c", &[]), t("early", &["b", "c"]), t("x", &[]), t("late", &["a", "b"])],
+        &[
+            t("a", &[]),
+            t("b", &[]),
+            t("c", &[]),
+            t("early", &["b", "c"]),
+            t("early2", &["b", "c"]),
+            t("x", &[]),
+            t("late", &["a", "b"]),
+            t("late2", &["a", "b"]),
+        ],
         8,
     );
     assert_eq!(l.joins.len(), 2);
-    assert_eq!(l.joins[0].dependents, ["early"]);
-    assert_eq!(l.joins[1].dependents, ["late"]);
+    assert_eq!(l.joins[0].dependents, ["early", "early2"]);
+    assert_eq!(l.joins[1].dependents, ["late", "late2"]);
     assert_eq!([node(&l, &NodeId::Join(0)).col, node(&l, &NodeId::Join(1)).col], [0, 1]);
-    assert_eq!([at(&l, "early"), at(&l, "late")], [(2, 0), (2, 1)]);
+    assert_eq!([at(&l, "early"), at(&l, "late")], [(2, 0), (2, 2)]);
     let idx = |id: &str| node(&l, &task(id)).chips.iter().map(|c| c.index).collect::<Vec<_>>();
     assert_eq!(idx("a"), [1]);
     assert_eq!(idx("b"), [0, 1]);
@@ -183,11 +226,11 @@ fn board_layout_a_time_conditional_and_a_task_go_direct_side_by_side() {
 
 #[test]
 fn board_layout_join_sits_below_its_lowest_predecessor() {
-    // "c" waits for "a" and for "b", which itself waits for "a".
-    let l = layout(&[t("a", &[]), t("b", &["a"]), t("c", &["a", "b"])], 8);
+    // "c" and "e" wait for "a" and for "b", which itself waits for "a".
+    let l = layout(&[t("a", &[]), t("b", &["a"]), t("c", &["a", "b"]), t("e", &["a", "b"])], 8);
     assert_eq!(at(&l, "b"), (1, 0));
     assert_eq!(node(&l, &NodeId::Join(0)).row, 2);
-    assert_eq!(at(&l, "c"), (3, 0));
+    assert_eq!([at(&l, "c"), at(&l, "e")], [(3, 0), (3, 1)]);
     assert_eq!(l.joins[0].preds, ["a", "b"]);
 }
 
@@ -202,22 +245,19 @@ fn board_layout_closed_tasks_keep_their_place() {
 
 #[test]
 fn board_layout_colours_wrap_with_a_round_counter() {
-    // five pairs d, e waiting for r0 and their own p: each pair crosses
-    let mut tasks = vec![t("r0", &[])];
+    // five chains of 2 -> 2 blocks, each block below the last: each crosses
+    let mut tasks = vec![t("r0", &[]), t("p0", &[])];
     for i in 0..5 {
-        tasks.push(t(&format!("p{i}"), &[]));
-    }
-    for i in 0..5 {
-        let p = format!("p{i}");
-        tasks.push(t(&format!("d{i}"), &["r0", &p]));
-        tasks.push(t(&format!("e{i}"), &["r0", &p]));
+        let (a, b) = if i == 0 { ("r0".to_string(), "p0".to_string()) } else { (format!("d{}", i - 1), format!("e{}", i - 1)) };
+        tasks.push(t(&format!("d{i}"), &[&a, &b]));
+        tasks.push(t(&format!("e{i}"), &[&a, &b]));
     }
     let l = layout(&tasks, 2);
     assert_eq!(l.joins.len(), 5);
     let cs: Vec<Colour> = (0..5).map(|k| node(&l, &NodeId::Join(k)).colour.expect("a join has a colour")).collect();
     assert_eq!(cs.iter().map(|c| (c.index, c.wrapped)).collect::<Vec<_>>(), [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2)]);
     assert_eq!(l.joins[2].colour, Colour { index: 0, wrapped: 1 });
-    assert_eq!(node(&l, &task("r0")).chips.len(), 5);
+    assert_eq!(node(&l, &task("r0")).chips.len(), 1);
 }
 
 #[test]

@@ -220,11 +220,12 @@ fn the_graph_follows_the_layout_rows_joins_edges_and_chips() {
 #[test]
 fn a_wrapped_palette_numbers_the_join_and_its_chips() {
     let l = Lexicon::en();
-    let mut acts = vec![board(10, "g", "execution")];
+    // a chain of 2 -> 2 blocks, each below the last
+    let mut acts = vec![board(10, "g", "execution"), task(100, 10, "p"), task(101, 10, "q")];
     for k in 0..5u32 {
-        acts.push(task(100 + 2 * k, 10, &format!("p{k}")));
-        acts.push(task(101 + 2 * k, 10, &format!("q{k}")));
-        acts.push(after(200 + k, 10, &format!("r{k}"), &[100 + 2 * k, 101 + 2 * k]));
+        let pair = if k == 0 { [100, 101] } else { [200 + k - 1, 300 + k - 1] };
+        acts.push(after(200 + k, 10, &format!("r{k}"), &pair));
+        acts.push(after(300 + k, 10, &format!("s{k}"), &pair));
     }
     let ui = on(fold(vec![acts]), 10);
     let g = ui.graph_in(&ui.frame(), &l);
@@ -821,17 +822,20 @@ fn a_time_conditional_can_be_a_boards_first_element() {
 #[test]
 fn chips_beyond_the_card_width_are_counted() {
     let mut acts = vec![board(10, "g", "execution"), task(1, 10, "p")];
-    for k in 0..6u32 {
+    for k in 0..12u32 {
         acts.push(task(100 + k, 10, &format!("q{k}")));
         acts.push(after(200 + k, 10, &format!("r{k}"), &[1, 100 + k]));
+        acts.push(after(300 + k, 10, &format!("s{k}"), &[1, 100 + k]));
     }
     let ui = on(fold(vec![acts]), 10);
     let g = ui.graph_in(&ui.frame(), &Lexicon::en());
+    let joins = g.joins.len();
+    assert!(joins >= 5, "{joins} joins");
     let p = card(&g.cards, "p");
     let on_p: Vec<_> = g.chips.iter().filter(|c| c.y > p.y && c.y < p.y + p.h && c.x >= p.x && c.x < p.x + p.w).collect();
     assert_eq!(on_p.len(), 4, "{on_p:?}");
     let last = on_p.last().expect("chips");
-    assert_eq!((last.n.as_str(), last.ink), ("+3", -1));
+    assert_eq!((last.n.to_string(), last.ink), (format!("+{}", joins - 3), -1));
     assert!(on_p.iter().all(|c| c.x + c.size + 6.0 <= p.x + p.w), "inside the card");
 }
 

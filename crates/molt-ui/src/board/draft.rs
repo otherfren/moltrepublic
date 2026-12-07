@@ -76,7 +76,16 @@ pub(crate) struct Form {
 impl Form {
     /// Whether the form can be staged: a title.
     pub(crate) fn ok(&self) -> bool {
-        !self.title.trim().is_empty() && (self.kind != "time" || molt_core::datetime::parse_datetime(&wire_at(&self.a)).is_some())
+        !self.title_missing() && !self.at_missing()
+    }
+
+    pub(crate) fn title_missing(&self) -> bool {
+        self.title.trim().is_empty()
+    }
+
+    /// A conditional's time is empty or does not parse.
+    pub(crate) fn at_missing(&self) -> bool {
+        self.kind == "time" && molt_core::datetime::parse_datetime(&wire_at(&self.a)).is_none()
     }
 
     /// The optional task fields start unfolded when one is filled.
@@ -143,9 +152,18 @@ pub(super) fn shown_at(s: &str) -> String {
     s.replacen('T', " ", 1)
 }
 
-/// The clock now, as the editor spells a time.
+#[cfg(test)]
+thread_local! {
+    /// A fixed clock for tests.
+    pub(crate) static CLOCK: std::cell::Cell<Option<chrono::NaiveDateTime>> = const { std::cell::Cell::new(None) };
+}
+
+/// The clock's minute, as the editor spells a time.
 pub(crate) fn now_utc() -> String {
-    shown_at(&molt_core::datetime::fmt_datetime(chrono::Utc::now().naive_utc()))
+    let now = chrono::Utc::now().naive_utc();
+    #[cfg(test)]
+    let now = CLOCK.with(std::cell::Cell::get).unwrap_or(now);
+    shown_at(&molt_core::datetime::fmt_datetime(now))
 }
 
 /// Put `key` into `fields` when `now` differs from `was`.

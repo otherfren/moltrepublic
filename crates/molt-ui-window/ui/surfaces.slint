@@ -2560,8 +2560,10 @@ component TaskCard inherits DragCard {
     accessible-action-default => {
         Board.card-clicked(c.id);
     }
+    // Slint's default double-click interval; the platform's own is not
+    // readable from here
     Timer {
-        interval: 300ms;
+        interval: 500ms;
         running: root.waiting;
         triggered => {
             root.waiting = false;
@@ -3370,24 +3372,22 @@ export component BoardPane inherits VerticalLayout {
             }
             for c in Board.cards: TaskCard {
                 c: c;
+                // a double-click would open the same editor: no wait
                 clicked(k) => {
-                    if (Board.connecting) {
+                    if (Board.connecting || (Board.editing && c.link)) {
                         Board.card-clicked(k);
                     } else {
-                        // the second click of a double-click
-                        self.waiting = !self.waiting;
+                        self.waiting = true;
                     }
                 }
                 single(k) => {
-                    if (Board.editing && c.link) {
-                        Board.card-clicked(k);
-                    } else {
+                    if (!Board.modal-open) {
                         root.show-menu(k, c.x + 12px, c.y + c.h);
                     }
                 }
                 double-clicked(k) => {
-                    if (!Board.connecting) {
-                        self.waiting = false;
+                    self.waiting = false;
+                    if (!Board.connecting && !(Board.editing && c.link)) {
                         Board.card-opened(k);
                     }
                 }

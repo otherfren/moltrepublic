@@ -823,15 +823,21 @@ export component ConfirmModal inherits Rectangle {
             reject
         }
     }
+    // the platform's double-click interval (Slint's default)
+    property <duration> opened;
     init => {
+        root.opened = animation-tick();
         if (!root.child-focus) {
             kb.focus();
         }
     }
-    // scrim: absorbs clicks to the app behind; outside click cancels
+    // scrim: absorbs clicks to the app behind; outside click cancels, but
+    // not the rest of the double-click that opened the dialog
     TouchArea {
         clicked => {
-            root.dismissed();
+            if (animation-tick() - root.opened >= 500ms) {
+                root.dismissed();
+            }
         }
     }
     cm-card := Rectangle {

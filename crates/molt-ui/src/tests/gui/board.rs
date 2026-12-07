@@ -736,6 +736,31 @@ fn hovering_a_join_lights_what_it_waits_for() {
     assert_eq!((g.get_hot_join(), lit_halos(&ui)), (-1, 0));
 }
 
+/// A hovered join that goes away, or a board select, leaves nothing lit.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_hover_highlight_never_outlives_its_join() {
+    let (ui, _shown) = board_window(&crossing_view());
+    rail_settled();
+    let g = ui.global::<Board>();
+    let hover = || {
+        let join = of(&ui, "JoinNode", "all of").into_iter().next().expect("the join");
+        let far = slint::LogicalPosition::new(middle(&join).x + 600.0, middle(&join).y + 300.0);
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: far });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: middle(&join) });
+        assert_eq!(g.get_hot_join(), 0);
+    };
+    hover();
+    g.invoke_select(id(10).into());
+    assert_eq!(g.get_hot_join(), -1, "a board select");
+    hover();
+    let fewer = fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), after(3, 10, "p", &[1, 2])]]);
+    let wire = serde_json::to_value(&fewer).expect("serialize");
+    crate::actions::board::show(&ui, "w", 0, Some(crate::board::parse_view(Some(&wire))));
+    assert_eq!(g.get_joins().row_count(), 0);
+    assert_eq!(g.get_hot_join(), -1, "the join went away");
+}
+
 /// A join lists what it waits for, cut at four lines; a double-click
 /// opens the whole list with each task's status.
 #[cfg(feature = "live-preview")]
@@ -792,10 +817,45 @@ fn a_double_click_on_a_closed_task_opens_it_read_only() {
     assert_eq!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppArea").count(), 4);
     assert!(buttons(&ui, "Save").is_empty() && buttons(&ui, "Cancel").is_empty());
     assert!(buttons(&ui, "▸ Criteria and scope").is_empty() && buttons(&ui, "▾ Criteria and scope").is_empty());
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(350));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(550));
     assert!(of(&ui, "BoardMenuItem", "Close as done").is_empty(), "the double-click opened no menu");
     click(&ui, &buttons(&ui, "Close")[0]);
     assert_eq!(g.get_ed_kind().as_str(), "");
+    assert!(crate::actions::board::with(|st| st.draft.is_empty()), "nothing staged");
+}
+
+/// Ctrl held around one key.
+#[cfg(feature = "live-preview")]
+fn ctrl(ui: &AppWindow, key: slint::platform::Key) {
+    use slint::platform::{Key, WindowEvent};
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    type_char(ui, &slint::SharedString::from(key));
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+}
+
+/// Enter and Ctrl+Enter close a read-only modal and stage nothing.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_keyboard_closes_a_read_only_modal_without_staging() {
+    let mut done = view_packages();
+    done.push(vec![json!({"act": "task_set", "id": id(2), "fields": {"acceptance": "it ships"}})]);
+    done.push(vec![close(2, "done")]);
+    let (ui, _shown) = board_window(&fold(done));
+    rail_settled();
+    let g = ui.global::<Board>();
+    g.invoke_select(id(10).into());
+    g.invoke_card_opened(id(2).into());
+    assert!(g.get_ed_readonly());
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(g.get_ed_kind().as_str(), "", "Enter closes");
+    g.invoke_card_opened(id(2).into());
+    let area = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppArea").next().expect("details");
+    click(&ui, &area);
+    ctrl(&ui, slint::platform::Key::Return);
+    assert_eq!(g.get_ed_kind().as_str(), "", "Ctrl+Enter from a field closes");
+    g.invoke_card_opened(id(2).into());
+    ctrl(&ui, slint::platform::Key::Return);
+    assert_eq!(g.get_ed_kind().as_str(), "", "Ctrl+Enter closes");
     assert!(crate::actions::board::with(|st| st.draft.is_empty()), "nothing staged");
 }
 
@@ -809,6 +869,45 @@ fn a_double_click_in_the_draft_edits() {
     double_click(&ui, middle(&of(&ui, "TaskCard", "t4")[0]));
     assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly()), ("task", false));
     assert_eq!(buttons(&ui, "Save").len(), 1);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(550));
+    assert_eq!(g.get_ed_kind().as_str(), "task", "the second click did not dismiss it");
+}
+
+/// In the draft one click on an editable card opens its editor at once.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_click_on_an_editable_card_in_the_draft_acts_at_once() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    click(&ui, &of(&ui, "TaskCard", "t4")[0]);
+    assert_eq!(ui.global::<Board>().get_ed_kind().as_str(), "task", "no double-click wait");
+}
+
+/// A triple click opens the read-only modal once and no menu over it.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_triple_click_opens_the_modal_and_no_menu() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let mut done = view_packages();
+    done.push(vec![close(2, "done")]);
+    let (ui, _shown) = board_window(&fold(done));
+    // wide: the card sits beside the dialog, under its scrim
+    ui.window().set_size(slint::PhysicalSize::new(2600, 800));
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
+    let at = middle(&of(&ui, "TaskCard", "t2")[0]);
+    assert!(at.x < (2600.0 - 860.0) / 2.0, "beside the dialog: {at:?}");
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    for _ in 0..3 {
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+    }
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
+    assert_eq!((g.get_ed_kind().as_str(), g.get_ed_readonly()), ("task", true), "the modal stays up");
+    assert!(of(&ui, "BoardMenuItem", "Close as done").is_empty() && of(&ui, "BoardMenuItem", "▶️ I am on it").is_empty(), "no menu");
 }
 
 /// Every field keeps its label above it, filled or not.
@@ -904,12 +1003,69 @@ fn a_conditional_picks_its_waits_and_now_fills_the_time() {
     assert_eq!(g.get_ed_add_labels().row_count(), 4, "the prompt and three tasks");
     let modal = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "ConfirmModal::cm-card").next().expect("the dialog");
     assert!(modal.query_descendants().match_type_name("AppDropdown").find_first().is_some(), "the same select");
+    let clock = molt_core::datetime::parse_datetime("2031-02-03T04:05").expect("a time") + chrono::Duration::seconds(59);
+    crate::board::CLOCK.with(|c| c.set(Some(clock)));
     click(&ui, &buttons(&ui, "Now")[0]);
+    crate::board::CLOCK.with(|c| c.set(None));
     let at = g.get_ed_a().to_string();
+    assert_eq!(at, "2031-02-03 04:05", "the clock's minute: due at once");
     assert!(molt_core::datetime::parse_datetime(&at.replacen(' ', "T", 1)).is_some(), "{at}");
     g.set_ed_title("p".into());
     g.invoke_form_edited();
     assert!(g.get_ed_ok());
+}
+
+/// Type `text` one key at a time.
+#[cfg(feature = "live-preview")]
+fn type_text(ui: &AppWindow, text: &str) {
+    for c in text.chars() {
+        type_char(ui, &c.to_string());
+    }
+}
+
+/// The labels shown in the problem colour.
+#[cfg(feature = "live-preview")]
+fn missing_labels(ui: &AppWindow) -> Vec<String> {
+    i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "FieldLabel")
+        .filter(|e| e.size().width > 0.0)
+        .filter_map(|e| e.query_descendants().match_type_name("Text").find_first())
+        .filter_map(|t| t.accessible_label())
+        .map(|l| l.to_string())
+        .filter(|l| l.ends_with("(required)"))
+        .collect()
+}
+
+/// A conditional typed key by key: each unmet field says so once the
+/// form was touched, and Save enables when the time parses.
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_conditional_typed_by_key_names_what_is_missing_and_then_enables() {
+    let (ui, _shown) = editing_window();
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &buttons(&ui, "New conditional")[0]);
+    assert!(missing_labels(&ui).is_empty(), "nothing typed yet");
+    type_text(&ui, "p");
+    assert_eq!(missing_labels(&ui), ["Not before (UTC, YYYY-MM-DD HH:MM) (required)"]);
+    assert!(!g.get_ed_ok());
+    let field = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppField")
+        .filter(|e| e.size().width > 0.0)
+        .nth(1)
+        .expect("the time field");
+    click(&ui, &field);
+    type_text(&ui, "2030-01-0");
+    assert!(!g.get_ed_ok(), "half a time");
+    assert_eq!(missing_labels(&ui).len(), 1, "does not parse yet");
+    type_text(&ui, "1 10:00");
+    assert_eq!(g.get_ed_a().as_str(), "2030-01-01 10:00");
+    assert!(g.get_ed_ok());
+    assert!(missing_labels(&ui).is_empty());
+    let title = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "AppField").find(|e| e.size().width > 0.0).expect("the title");
+    click(&ui, &title);
+    press(&ui, slint::platform::Key::Backspace);
+    assert_eq!(missing_labels(&ui), ["Title (required)"]);
+    assert_eq!(buttons(&ui, "Add").len(), 1);
+    assert!(!g.get_ed_ok(), "Add is disabled");
 }
 
 /// One typed character is a title: Add enables and stages it.
@@ -1464,7 +1620,7 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     rail_settled();
     click(ui, &of(ui, "TaskCard", "one")[0]);
     assert!(of(ui, "BoardMenuItem", "▶️ I am on it").is_empty(), "a click waits out a double-click");
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(350));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(550));
     let working = of(ui, "BoardMenuItem", "▶️ I am on it");
     assert_eq!(working.len(), 1, "outside the draft a click opens the menu");
     working[0].invoke_accessible_default_action();

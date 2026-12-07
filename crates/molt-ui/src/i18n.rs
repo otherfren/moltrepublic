@@ -1849,7 +1849,6 @@ lexicon! {
     bd_new_board: "New board", "Neues Board";
     bd_new_task: "New task", "Neue Aufgabe";
     bd_new_cond: "New conditional", "Neue Bedingung";
-    bd_title_ph: "Title", "Titel";
     bd_add: "Add", "Hinzufügen";
     bd_act_done: "Close as done", "Als erledigt schließen";
     bd_act_discard: "Close as discarded", "Als verworfen schließen";
@@ -1861,6 +1860,7 @@ lexicon! {
     bd_edit_task: "Edit task", "Aufgabe bearbeiten";
     bd_edit_cond: "Edit conditional", "Bedingung bearbeiten";
     bd_f_details: "Details", "Details";
+    field_required: "required", "erforderlich";
     bd_f_acceptance: "Acceptance criteria", "Akzeptanzkriterien";
     bd_f_out_of_scope: "Out of scope", "Nicht Teil davon";
     bd_f_preconditions: "Preconditions", "Voraussetzungen";
@@ -1868,7 +1868,6 @@ lexicon! {
     bd_f_human: "Needs a human", "Braucht einen Menschen";
     bd_f_waits: "Waits for", "Wartet auf";
     bd_f_at: "Not before (UTC, YYYY-MM-DD HH:MM)", "Nicht vor (UTC, JJJJ-MM-TT HH:MM)";
-    bd_at_ph: "YYYY-MM-DD HH:MM", "JJJJ-MM-TT HH:MM";
     bd_save: "Save", "Speichern";
     bd_act_edit: "Edit", "Bearbeiten";
     bd_remove_board: "Remove board", "Board entfernen";

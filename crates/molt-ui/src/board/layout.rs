@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The board graph's layout (`docs_archive/robo_scrum/robo_scrum_concept.md` §7): rows
-//! from dependencies, columns from priority, a join only where direct edges
-//! would cross, and pixel geometry. Pure; no crossing reduction - priority
+//! from dependencies, columns from priority, a join only where it lowers
+//! the contacts of the edges it replaces, and pixel geometry. Pure; no crossing reduction - priority
 //! fixes the order inside a row.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -155,7 +155,8 @@ fn segments((sr, sc): (usize, usize), (tr, tc): (usize, usize)) -> Vec<Seg> {
     ]
 }
 
-/// Any contact, ends included: a corner on a line reads as a crossing too.
+/// Any contact, ends included: a corner on a line reads as a crossing too;
+/// a collinear overlap is one contact.
 fn touch(a: Seg, b: Seg) -> bool {
     let overlap = |a0: usize, a1: usize, b0: usize, b1: usize| a0 <= b1 && b0 <= a1;
     match (a, b) {
@@ -237,6 +238,41 @@ impl Plan {
         plan
     }
 
+    /// Contacts of the edges at `own`: cards passed on the way down, and
+    /// segment contacts with every edge sharing neither end (an own pair
+    /// counted once).
+    fn contacts(&self, own: &[usize]) -> usize {
+        let mut c = 0;
+        for &i in own {
+            let (f, t) = self.edges[i];
+            let (s, e) = (self.at(f), self.at(t));
+            c += (s.0 + 1..e.0).filter(|&r| s.1 < self.width.get(r).copied().unwrap_or(0)).count();
+            for (j, &(f2, t2)) in self.edges.iter().enumerate() {
+                if f2 == f || t2 == t || (j < i && own.contains(&j)) {
+                    continue;
+                }
+                c += self.segs[i].iter().map(|a| self.segs[j].iter().filter(|b| touch(*a, **b)).count()).sum::<usize>();
+            }
+        }
+        c
+    }
+
+    /// The edges that belong to group `g`: direct, or into and out of its join.
+    fn own(&self, gr: &Groups, g: usize) -> Vec<usize> {
+        let n = self.task_at.len();
+        let mine = |&(f, t): &(usize, usize)| {
+            f == n + g || t == n + g || (gr.sets[g].contains(&f) && gr.deps[g].contains(&t))
+        };
+        self.edges.iter().enumerate().filter(|(_, e)| mine(e)).map(|(i, _)| i).collect()
+    }
+
+    /// Every contact on the board.
+    #[cfg(test)]
+    fn total(&self) -> usize {
+        let all: Vec<usize> = (0..self.edges.len()).collect();
+        self.contacts(&all)
+    }
+
     fn at(&self, key: usize) -> (usize, usize) {
         match self.task_at.get(key) {
             Some(a) => *a,
@@ -244,36 +280,28 @@ impl Plan {
         }
     }
 
-    /// Whether a direct edge of group `g` touches an edge that shares
-    /// neither its source nor its target, or runs down through a node.
-    fn crosses(&self, gr: &Groups, g: usize) -> bool {
-        for &d in &gr.deps[g] {
-            for &p in gr.sets[g] {
-                let (s, t) = (self.at(p), self.at(d));
-                if (s.0 + 1..t.0).any(|r| s.1 < self.width.get(r).copied().unwrap_or(0)) {
-                    return true;
-                }
-                let mine = segments(s, t);
-                let hit = self.edges.iter().zip(&self.segs).any(|(&(from, to), other)| {
-                    from != p && to != d && mine.iter().any(|a| other.iter().any(|b| touch(*a, *b)))
-                });
-                if hit {
-                    return true;
-                }
-            }
-        }
-        false
-    }
 }
 
-/// Lays one board out; `palette` is the number of join colours. A group
-/// is drawn direct unless one of its edges crosses another or runs through
-/// a node; such groups take their join in group order, re-checked until
-/// none is left.
-pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
-    let palette = palette.max(1);
+/// A decision record: a group joined, its own contacts direct and joined.
+#[cfg(test)]
+pub(crate) struct Probe {
+    pub direct_total: usize,
+    pub total: usize,
+    pub joined: Vec<(usize, usize)>,
+}
+
+#[cfg(test)]
+pub(crate) fn probe(tasks: &[TaskIn]) -> Probe {
     let (kept, index) = dedup(tasks);
-    let n = kept.len();
+    let (preds, topo, _) = prepare(&kept, &index);
+    let gr = groups(&preds);
+    let all_direct = Plan::new(&preds, &topo, &gr, &vec![false; gr.sets.len()]);
+    let (_, plan, joined) = decide(&preds, &topo, &gr);
+    Probe { direct_total: all_direct.total(), total: plan.total(), joined }
+}
+
+/// Predecessors by index, cycle-broken, and a topological order.
+fn prepare(kept: &[&TaskIn], index: &HashMap<&str, usize>) -> (Vec<Vec<usize>>, Vec<usize>, bool) {
     let raw: Vec<Vec<usize>> = kept
         .iter()
         .map(|t| {
@@ -283,9 +311,11 @@ pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
             p
         })
         .collect();
-    let (preds, topo, cyclic) = acyclic(&raw);
+    acyclic(&raw)
+}
 
-    let mut gr = Groups { sets: Vec::new(), deps: Vec::new(), of: vec![None; n] };
+fn groups(preds: &[Vec<usize>]) -> Groups<'_> {
+    let mut gr = Groups { sets: Vec::new(), deps: Vec::new(), of: vec![None; preds.len()] };
     let mut by_set: BTreeMap<&[usize], usize> = BTreeMap::new();
     for (i, ps) in preds.iter().enumerate() {
         if ps.len() < 2 {
@@ -299,21 +329,52 @@ pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
         gr.deps[g].push(i);
         gr.of[i] = Some(g);
     }
+    gr
+}
+
+/// Which groups take a join, the plan they make, and per join its own
+/// contacts direct and joined at decision time.
+fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan, Vec<(usize, usize)>) {
     let mut joined = vec![false; gr.sets.len()];
-    let mut plan = Plan::new(&preds, &topo, &gr, &joined);
+    let mut plan = Plan::new(preds, topo, gr, &joined);
+    let mut record = Vec::new();
     loop {
         let mut again = false;
         for g in 0..gr.sets.len() {
-            if !joined[g] && plan.crosses(&gr, g) {
-                joined[g] = true;
-                plan = Plan::new(&preds, &topo, &gr, &joined);
+            if joined[g] {
+                continue;
+            }
+            let direct = plan.contacts(&plan.own(gr, g));
+            if direct == 0 {
+                continue;
+            }
+            joined[g] = true;
+            let trial = Plan::new(preds, topo, gr, &joined);
+            let with = trial.contacts(&trial.own(gr, g));
+            if with < direct {
+                plan = trial;
+                record.push((direct, with));
                 again = true;
+            } else {
+                joined[g] = false;
             }
         }
         if !again {
             break;
         }
     }
+    (joined, plan, record)
+}
+
+/// Lays one board out; `palette` is the number of join colours. A group
+/// takes a join only where that strictly lowers its own contacts (§7).
+pub(crate) fn layout(tasks: &[TaskIn], palette: usize) -> Layout {
+    let palette = palette.max(1);
+    let (kept, index) = dedup(tasks);
+    let n = kept.len();
+    let (preds, topo, cyclic) = prepare(&kept, &index);
+    let gr = groups(&preds);
+    let (joined, plan, _) = decide(&preds, &topo, &gr);
 
     let mut join_no = vec![0usize; gr.sets.len()];
     let mut by_join: Vec<usize> = Vec::new();
