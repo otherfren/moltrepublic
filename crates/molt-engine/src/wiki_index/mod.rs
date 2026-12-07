@@ -8,6 +8,7 @@
 //! Pure functions only; the engine owns the state that holds their results.
 
 pub(crate) mod analysis;
+pub(crate) mod detail;
 pub(crate) mod front_matter;
 pub(crate) mod graph;
 pub(crate) mod search;

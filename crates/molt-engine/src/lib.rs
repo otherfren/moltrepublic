@@ -47,6 +47,7 @@ mod board;
 mod lifecycles;
 #[doc(hidden)]
 pub mod log_read;
+pub mod mcp_log;
 mod loopback_mesh;
 mod net;
 mod nostr_ritual;
@@ -219,7 +220,12 @@ pub struct WalletHandle {
     minority_seam: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lock_seams: std::sync::Arc<chain::LockSeams>,
     farewells: Farewells,
+    mcp_log: SharedMcpLog,
 }
+
+/// The MCP log, shared by the handle (which records) and the actor (which
+/// answers [`Command::ReadMcpLog`]).
+pub(crate) type SharedMcpLog = std::sync::Arc<std::sync::Mutex<mcp_log::McpLog>>;
 
 /// The last sends of a ritual that is ending (the abort to the members, a
 /// member's decline): a quitting process waits for them
@@ -240,6 +246,14 @@ impl WalletHandle {
             }
         };
         let _ = tokio::time::timeout(cap, all).await;
+    }
+
+    /// Append one MCP call, already redacted by the MCP layer, to the MCP
+    /// log. A handle method, never a [`Command`]: no client can forge a line.
+    pub fn record_mcp(&self, entry: molt_core::McpLogEntry) {
+        if let Ok(mut log) = self.mcp_log.lock() {
+            log.record(entry);
+        }
     }
 
     /// Execute one command and await its reply.
@@ -853,6 +867,7 @@ fn spawn_actor(
     let seal_first = state.seal_first.clone();
     let minority_seam = state.minority_seam.clone();
     let lock_seams = state.lock_seams.clone();
+    let mcp_log = state.mcp_log.clone();
     if vault::receipts::lab_complain_at_spawn() {
         tracing::warn!("vault_lab=complain");
         vault_seams.lab.complain.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -896,6 +911,7 @@ fn spawn_actor(
         minority_seam,
         lock_seams,
         farewells,
+        mcp_log,
     }
 }
 
@@ -2009,6 +2025,8 @@ pub(crate) struct State {
     pub(crate) minority_seam: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The sealing lock's test seams (never a `Command`).
     pub(crate) lock_seams: std::sync::Arc<chain::LockSeams>,
+    /// The MCP log ([`mcp_log`]).
+    pub(crate) mcp_log: SharedMcpLog,
     /// Grant answers and asks of the open workspace (vault plan S4).
     pub(crate) vault_grants: vault::grant::GrantRuntime,
     /// The kind-445 group runtime of an open Nostr workspace (N5.2), with the
@@ -2362,6 +2380,7 @@ impl State {
             seal_first: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             minority_seam: std::sync::Arc::default(),
             lock_seams: std::sync::Arc::default(),
+            mcp_log: std::sync::Arc::default(),
             vault_grants: vault::grant::GrantRuntime::default(),
             group_net: None,
             wire_sizes: proposals::WireSizes::default(),
@@ -2967,7 +2986,27 @@ impl State {
                 props,
                 limit,
                 cursor,
-            } => self.cmd_wiki_search(query, tags, kind, folder, props, limit, cursor),
+                options,
+            } => self.cmd_wiki_search(query, tags, kind, folder, props, limit, cursor, options),
+            Command::ReadMcpLog { group, tool, limit, since_seq } => {
+                let limit = match limit {
+                    0 => usize::MAX,
+                    n => usize::try_from(n).unwrap_or(usize::MAX),
+                };
+                let read = self
+                    .mcp_log
+                    .lock()
+                    .map(|log| log.read(group, tool.as_deref(), since_seq, limit))
+                    .unwrap_or_default();
+                Ok(Reply::McpLog {
+                    entries: read.entries,
+                    dropped: read.dropped,
+                    oldest_read: read.oldest_read,
+                    oldest_seat: read.oldest_seat,
+                })
+            }
+            Command::WikiRead { item, max_bytes } => self.cmd_wiki_read(vec![item], max_bytes, false),
+            Command::WikiReadMany { items, max_bytes } => self.cmd_wiki_read(items, max_bytes, true),
 
             // net/ (engine-internal, sent by the node's own supervisor)
             Command::NetDelivered {
@@ -3019,6 +3058,7 @@ impl State {
                 );
                 view.clearnet_session = self.clearnet_session;
                 view.effects_wait = self.effects_wait();
+                view.wiki_search = self.wiki_search_view();
                 Ok(Reply::Session(Box::new(view)))
             }
             Command::RelayAdd { url } => self.cmd_relay_add(url),

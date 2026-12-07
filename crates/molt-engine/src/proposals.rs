@@ -279,6 +279,19 @@ const WIKI_PAGE_DEFAULT: u32 = 100;
 const WIKI_PAGE_MAX: u32 = 500;
 /// The page size a caller's `limit` asks for: 0 is the default, the rest
 /// is clamped to the maximum.
+/// The offset an opaque page cursor (`r<rev>:<offset>`) names, refused
+/// once the wiki moved past the revision it was cut at.
+fn page_cursor_offset(cursor: &str, wiki_rev: u64) -> Result<usize, MoltError> {
+    let bad = || MoltError::BadPayload("cursor: not one this search gave".to_string());
+    let (rev, at) = cursor.strip_prefix('r').and_then(|c| c.split_once(':')).ok_or_else(bad)?;
+    let rev: u64 = rev.parse().map_err(|_| bad())?;
+    let at: usize = at.parse().map_err(|_| bad())?;
+    if rev != wiki_rev {
+        return Err(MoltError::BadPayload("cursor: the index moved - search again".to_string()));
+    }
+    Ok(at)
+}
+
 fn wiki_page_size(limit: u32) -> usize {
     usize::try_from(match limit {
         0 => WIKI_PAGE_DEFAULT,
@@ -2894,7 +2907,35 @@ impl State {
         Ok(Reply::WikiProps { keys, index_rev })
     }
 
-    /// [`Command::WikiSearch`] (§4.6).
+    /// [`molt_core::SessionView::wiki_search`].
+    pub(crate) fn wiki_search_view(&self) -> molt_core::WikiSearchView {
+        let settings = &self.session.settings;
+        let (index_state, (index_pages, index_bytes)) = match self.wiki_search.as_ref() {
+            Some(s) => ("ready", s.stats()),
+            None if self.wiki_index_building.is_some() => ("building", (0, 0)),
+            None => ("off", (0, 0)),
+        };
+        molt_core::WikiSearchView {
+            agent_search: settings.wiki_agent_search,
+            semantic: settings.wiki_semantic,
+            index_state: index_state.to_string(),
+            index_pages,
+            index_bytes,
+        }
+    }
+
+    /// The agent search tools and options need `[wiki] agent_search`
+    /// (`wiki_search.md` §5).
+    pub(crate) fn require_agent_search(&self) -> Result<(), MoltError> {
+        if self.session.settings.wiki_agent_search {
+            Ok(())
+        } else {
+            Err(MoltError::AgentSearchOff)
+        }
+    }
+
+    /// [`Command::WikiSearch`] (§4.6); with `options` the agent search
+    /// (`wiki_search.md` §7).
     #[allow(clippy::too_many_arguments)] // mirrors the Command's own field set
     pub(crate) fn cmd_wiki_search(
         &mut self,
@@ -2905,9 +2946,55 @@ impl State {
         props: Vec<(String, String)>,
         limit: u32,
         cursor: u32,
+        options: Option<molt_core::WikiSearchOptions>,
     ) -> Result<Reply, MoltError> {
         self.require_feature(Surface::Memory)?;
+        let rich = options.is_some();
+        let opts = options.unwrap_or_default();
+        if rich {
+            self.require_agent_search()?;
+        }
+        match opts.mode.as_deref() {
+            None | Some("lexical") => {}
+            Some("semantic" | "hybrid") => {
+                return Err(MoltError::BadPayload("no model on this seat".to_string()));
+            }
+            Some(m) => return Err(MoltError::BadPayload(format!("mode: lexical | semantic | hybrid, not {m}"))),
+        }
+        let lang = match opts.lang.as_deref() {
+            None => None,
+            Some("de") => Some(wiki_index::analysis::Lang::De),
+            Some("en") => Some(wiki_index::analysis::Lang::En),
+            Some(l) => return Err(MoltError::BadPayload(format!("lang: de | en, not {l}"))),
+        };
+        if let Some(f) = opts.fields.iter().find(|f| !wiki_index::search::FIELD_NAMES.contains(&f.as_str())) {
+            return Err(MoltError::BadPayload(format!(
+                "fields: {}, not {f}",
+                wiki_index::search::FIELD_NAMES.join(" | ")
+            )));
+        }
         self.refresh_wiki_search()?;
+        let paths = match &opts.relation {
+            None => None,
+            Some(rel) => {
+                self.refresh_wiki_graph();
+                if self.wiki_graph.is_none() {
+                    self.spawn_wiki_index_build();
+                    return Err(self.index_building());
+                }
+                let graph = self.wiki_graph_held()?;
+                Some(
+                    graph
+                        .inn
+                        .get(&rel.target)
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| rel.predicate.is_none() || e.predicate == rel.predicate)
+                        .map(|e| e.to.clone())
+                        .collect(),
+                )
+            }
+        };
         if self.wiki_search.is_none() {
             self.spawn_wiki_index_build();
             // E4 (R7): empty AND saying why, rather than a hard error
@@ -2918,11 +3005,18 @@ impl State {
                 index_rev: 0,
                 wiki_rev,
                 index_building: true,
+                page_cursor: None,
             });
         }
-        let page = wiki_page_size(limit);
-        let start = usize::try_from(cursor).unwrap_or(0);
+        let mut page = wiki_page_size(limit);
         let wiki_rev = self.wiki_base()?.1;
+        let mut start = usize::try_from(cursor).unwrap_or(0);
+        if rich {
+            page = page.min(usize::try_from(molt_core::WIKI_AGENT_HITS_MAX).unwrap_or(50));
+            if let Some(c) = &opts.cursor {
+                start = page_cursor_offset(c, wiki_rev)?;
+            }
+        }
         let index = self
             .wiki_search
             .as_ref()
@@ -2932,27 +3026,119 @@ impl State {
             kind,
             folder,
             props,
+            paths,
+            fields: opts.fields,
+            lang,
         };
         let (hits, more) = index
             .search(&query, &filters, page, start)
             .map_err(|e| MoltError::BadPayload(format!("query: {e}")))?;
-        let next_cursor =
-            more.then(|| u32::try_from(start + hits.len()).unwrap_or(u32::MAX));
-        Ok(Reply::WikiSearch {
-            hits: hits
-                .into_iter()
-                .map(|h| molt_core::WikiHit {
+        let next = start + hits.len();
+        let next_cursor = more.then(|| u32::try_from(next).unwrap_or(u32::MAX));
+        let terms = rich.then(|| wiki_index::detail::Terms::of(&query));
+        let tree = match &terms {
+            Some(_) => Some(self.wiki_base()?.0),
+            None => None,
+        };
+        let hits = hits
+            .into_iter()
+            .map(|h| {
+                let mut hit = molt_core::WikiHit {
                     path: h.path,
                     title: h.title,
                     score: h.score,
                     snippet: h.snippet,
-                })
-                .collect(),
+                    section: None,
+                    lang: None,
+                    why: None,
+                    snippets: Vec::new(),
+                };
+                let content = tree.as_ref().and_then(|t| t.get(&hit.path));
+                if let (Some(terms), Some(content)) = (&terms, content) {
+                    let d = wiki_index::detail::detail(content, terms, lang);
+                    let n = |x: usize| u64::try_from(x).unwrap_or(u64::MAX);
+                    hit.section = Some(molt_core::WikiHitSection {
+                        heading: d.heading,
+                        bytes: [n(d.bytes.start), n(d.bytes.end)],
+                    });
+                    hit.lang = d.lang.map(|l| wiki_index::detail::code(l).to_string());
+                    hit.why = Some(molt_core::WikiWhy { terms: d.why });
+                    hit.snippets = d
+                        .snippets
+                        .into_iter()
+                        .map(|s| molt_core::WikiSnippet {
+                            field: "body".to_string(),
+                            text: s.text,
+                            offsets: s.offsets.into_iter().map(|r| [n(r.start), n(r.end)]).collect(),
+                        })
+                        .collect();
+                }
+                hit
+            })
+            .collect();
+        Ok(Reply::WikiSearch {
+            hits,
             next_cursor,
             index_rev: wiki_rev,
             wiki_rev,
             index_building: false,
+            page_cursor: (rich && more).then(|| format!("r{wiki_rev}:{next}")),
         })
+    }
+
+    /// [`Command::WikiRead`] and [`Command::WikiReadMany`]: sections under
+    /// one byte cap shared in order. A single read fails on a bad item; of
+    /// many, each item carries its own error.
+    pub(crate) fn cmd_wiki_read(
+        &mut self,
+        items: Vec<molt_core::WikiReadItem>,
+        max_bytes: u32,
+        many: bool,
+    ) -> Result<Reply, MoltError> {
+        self.require_feature(Surface::Memory)?;
+        self.require_agent_search()?;
+        if items.len() > molt_core::WIKI_READ_MANY_ITEMS {
+            return Err(MoltError::BadPayload(format!(
+                "at most {} items",
+                molt_core::WIKI_READ_MANY_ITEMS
+            )));
+        }
+        self.refresh_wiki_cache();
+        let (tree, wiki_rev) = self.wiki_base()?;
+        let cap = match max_bytes {
+            0 => molt_core::WIKI_READ_DEFAULT,
+            // one character at least, so a read always advances
+            n => n.clamp(4, molt_core::WIKI_READ_MAX),
+        };
+        let mut budget = usize::try_from(cap).unwrap_or(0);
+        let mut sections = Vec::with_capacity(items.len());
+        for item in items {
+            let read = match tree.get(&item.path) {
+                None => Err(format!("no such document: {}", item.path)),
+                Some(content) => wiki_index::detail::read(content, &item.heading, item.bytes, budget),
+            };
+            match read {
+                Ok(r) => {
+                    budget -= r.text.len();
+                    let n = |x: usize| u64::try_from(x).unwrap_or(u64::MAX);
+                    sections.push(molt_core::WikiSectionText {
+                        path: item.path,
+                        heading: r.heading,
+                        bytes: [n(r.bytes.start), n(r.bytes.end)],
+                        text: r.text,
+                        truncated: r.truncated,
+                        error: String::new(),
+                    });
+                }
+                Err(e) if many => sections.push(molt_core::WikiSectionText {
+                    path: item.path,
+                    error: e,
+                    ..Default::default()
+                }),
+                Err(e) => return Err(MoltError::BadPayload(e)),
+            }
+        }
+        Ok(Reply::WikiSections { sections, wiki_rev })
     }
 
     /// [`Command::WikiChanges`] (§4.11): what the documents did since a
@@ -3910,6 +4096,8 @@ impl State {
         self.wiki_graph_epoch = epoch;
         self.wiki_search = Some(indexes.search);
         self.wiki_search_epoch = epoch;
+        // the Settings index row
+        self.emit_session(molt_core::SessionScope::Full);
         // …and the appends that arrived meanwhile are folded on now. The
         // dirty sets are taken HERE, never at kick-off: taking them early
         // and then discarding the result would lose the paths.
@@ -6311,7 +6499,7 @@ mod wiki_maintenance_tests {
         assert!(index_building && dangling_total == 0 && wiki_rev == 1);
 
         let Reply::WikiSearch { index_building, hits, .. } = st
-            .cmd_wiki_search("A".to_string(), vec![], None, None, vec![], 0, 0)
+            .cmd_wiki_search("A".to_string(), vec![], None, None, vec![], 0, 0, None)
             .expect("search answers")
         else {
             panic!("not a search reply");

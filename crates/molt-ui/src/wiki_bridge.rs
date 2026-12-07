@@ -2397,6 +2397,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                         props: Vec::new(),
                         limit: 50,
                         cursor: 0,
+                        options: None,
                     })
                     .await;
                 // "the index is still building" is NOT "nothing matched" -

@@ -181,6 +181,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
         E::Vault(r) => format!("Vault: {}", localize_vault_refusal(lang, r)),
         E::Wallet(r) => format!("Kasse: {}", localize_wallet_refusal(lang, r)),
         E::FeatureDisabled(k) => format!("{k}: nicht aktiviert"),
+        E::AgentSearchOff => "Agenten-Suche ist aus: [wiki] agent_search".to_string(),
         E::AlreadyTerminal(id, st) => format!("Vorschlag #{} ist bereits {st:?}", id.0),
         E::NotTheProposer(id) => format!("Vorschlag #{}: nur wer vorschlägt, zieht zurück", id.0),
         E::AlreadyApproved(id) => format!(
@@ -1005,6 +1006,28 @@ lexicon! {
     set_revoke: "Revoke", "Entziehen";
     set_token_note: "Sent by clients as the token (Bearer or initialize). A rotation applies at once.", "Von Clients als Token gesendet (Bearer oder initialize). Eine Rotation gilt sofort.";
     set_read_token_note: "Reads only the wiki and the shared files. Empty = off.", "Liest nur das Wiki und die geteilten Dateien. Leer = aus.";
+    ml_title: "MCP log", "MCP-Log";
+    ml_all: "All", "Alle";
+    ml_read: "read-only", "nur lesen";
+    ml_seat: "seat", "Sitz";
+    ml_filter: "Filter by tool", "Nach Tool filtern";
+    ml_ok: "ok", "ok";
+    ml_error: "error", "Fehler";
+    ml_refused: "refused", "abgelehnt";
+    ml_outcome: "outcome", "Ergebnis";
+    ml_size: "size", "Größe";
+    ml_no_answer: "(answer not kept)", "(Antwort nicht behalten)";
+    ml_format: "Format", "Formatieren";
+    ml_raw: "Raw", "Roh";
+    ml_copy: "Copy", "Kopieren";
+    ml_empty: "No MCP calls yet.", "Noch keine MCP-Aufrufe.";
+    ml_pick: "Click a line for its details.", "Zeile anklicken für Details.";
+    set_agent_search: "Wiki search for agents", "Wiki-Suche für Agenten";
+    set_agent_search_note: "Search options and section reads for both keys. This seat only.", "Suchoptionen und Abschnitte lesen für beide Schlüssel. Nur dieser Sitz.";
+    set_wiki_index: "Index", "Index";
+    set_wiki_index_ready: "ready - {p} pages - {mb} MB", "bereit - {p} Seiten - {mb} MB";
+    set_wiki_index_building: "building", "wird gebaut";
+    set_wiki_index_off: "not built yet", "noch nicht gebaut";
     peek_show: "Reveal", "Anzeigen";
     peek_hide: "Hide", "Verbergen";
     field_headless: "Headless (MCP only, no GUI)", "Headless (nur MCP, keine GUI)";

@@ -13,6 +13,7 @@
 
 #[cfg(feature = "live-preview")]
 mod agent_tab;
+mod agent_search;
 mod board;
 #[cfg(feature = "live-preview")]
 mod chain_surface;
@@ -39,6 +40,7 @@ mod link_relays;
 mod log_tab;
 #[cfg(feature = "live-preview")]
 mod logo;
+mod mcp_log;
 #[cfg(feature = "live-preview")]
 mod majority;
 #[cfg(feature = "live-preview")]

@@ -74,6 +74,7 @@ fn search(query: &str, props: &[(&str, &str)]) -> Command {
             .collect(),
         limit: 0,
         cursor: 0,
+        options: None,
     }
 }
 

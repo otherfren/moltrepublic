@@ -400,6 +400,13 @@ export struct LinkPreview {
 
 // One sub-view of a surface (nav entry), from molt-core's shared view list.
 // `icon` is a Twemoji glyph (colorful emoji font), picked in Rust per key.
+// One line of the MCP log view.
+export struct McpLogRow {
+    seq: int,
+    line: string,
+    refused: bool,
+}
+
 export struct ViewItem {
     key: string,
     name: string,
@@ -1266,6 +1273,28 @@ export global Strings {
     in property <string> set-revoke;
     in property <string> set-token-note;
     in property <string> set-read-token-note;
+    in property <string> ml-title;
+    in property <string> ml-all;
+    in property <string> ml-read;
+    in property <string> ml-seat;
+    in property <string> ml-filter;
+    in property <string> ml-ok;
+    in property <string> ml-error;
+    in property <string> ml-refused;
+    in property <string> ml-outcome;
+    in property <string> ml-size;
+    in property <string> ml-no-answer;
+    in property <string> ml-format;
+    in property <string> ml-raw;
+    in property <string> ml-copy;
+    in property <string> ml-empty;
+    in property <string> ml-pick;
+    in property <string> set-agent-search;
+    in property <string> set-agent-search-note;
+    in property <string> set-wiki-index;
+    in property <string> set-wiki-index-ready;
+    in property <string> set-wiki-index-building;
+    in property <string> set-wiki-index-off;
     in property <string> peek-show;
     in property <string> peek-hide;
     in property <string> field-headless;

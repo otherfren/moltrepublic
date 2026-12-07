@@ -203,6 +203,9 @@ impl Surface {
                 // declined organization changes, within the display-retention
                 // window; the GUI shows this entry only while non-empty too
                 ("declined", "Declined"),
+                // node-local, never synced: the MCP calls that reached this
+                // node; the GUI lists it only while the endpoint is on
+                ("mcp_log", "MCP log"),
             ],
             // "today" is the general view: everything within the chat
             // retention window (the key predates the renames and stays —
@@ -540,6 +543,17 @@ pub struct SessionSettings {
     /// `mainnet` | `stagenet` | `testnet` (W11: mainnet by default).
     #[serde(default = "wallet::default_wallet_network")]
     pub wallet_network: String,
+    /// `[wiki] agent_search`: the agent search tools on both MCP keys
+    /// (`docs_archive/wiki/wiki_search.md` §5). Off by default (D7).
+    #[serde(default)]
+    pub wiki_agent_search: bool,
+    /// `[wiki] semantic`: meaning search from the model in
+    /// [`Self::wiki_model_dir`].
+    #[serde(default)]
+    pub wiki_semantic: bool,
+    /// `[wiki] model_dir` ("" = none).
+    #[serde(default)]
+    pub wiki_model_dir: String,
 }
 
 /// Default alert sound: silent until the operator opts in.
@@ -670,6 +684,9 @@ impl Default for SessionSettings {
             wallet_daemon_confirmed: false,
             wallet_daemon_login: String::new(),
             wallet_network: wallet::default_wallet_network(),
+            wiki_agent_search: false,
+            wiki_semantic: false,
+            wiki_model_dir: String::new(),
         }
     }
 }
@@ -4737,6 +4754,25 @@ pub struct SessionView {
     /// while nothing waits.
     #[serde(default, skip_serializing_if = "EffectsWait::is_none")]
     pub effects_wait: EffectsWait,
+    /// The wiki search's per-seat state (`docs_archive/wiki/wiki_search.md`
+    /// §6), derived when the view leaves the actor.
+    #[serde(default)]
+    pub wiki_search: WikiSearchView,
+}
+
+/// [`SessionView::wiki_search`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSearchView {
+    /// [`SessionSettings::wiki_agent_search`].
+    pub agent_search: bool,
+    /// [`SessionSettings::wiki_semantic`].
+    pub semantic: bool,
+    /// `"off"` (no wiki open), `"building"` or `"ready"`.
+    pub index_state: String,
+    /// Documents in the ready index.
+    pub index_pages: u64,
+    /// The ready index's size in RAM.
+    pub index_bytes: u64,
 }
 
 impl Default for SessionView {
@@ -4778,6 +4814,7 @@ impl Default for SessionView {
             join: JoinState::default(),
             net_health: NetHealth::default(),
             effects_wait: EffectsWait::default(),
+            wiki_search: WikiSearchView::default(),
         }
     }
 }
@@ -5496,6 +5533,43 @@ pub enum Command {
         /// Continue after this many hits.
         #[serde(default)]
         cursor: u32,
+        /// The agent options (`docs_archive/wiki/wiki_search.md` §7); `Some`
+        /// asks for the richer hits and needs `[wiki] agent_search`.
+        #[serde(default)]
+        options: Option<WikiSearchOptions>,
+    },
+    /// Sections of one document (`wiki_search.md` §7), byte-capped. Needs
+    /// `[wiki] agent_search`.
+    WikiRead {
+        /// What to read.
+        item: WikiReadItem,
+        /// Byte cap, clamped to 1..=[`WIKI_READ_MAX`] (0 = [`WIKI_READ_DEFAULT`]).
+        #[serde(default)]
+        max_bytes: u32,
+    },
+    /// [`Command::WikiRead`] for up to [`WIKI_READ_MANY_ITEMS`] items under
+    /// one byte cap shared in order.
+    WikiReadMany {
+        /// What to read, in order.
+        items: Vec<WikiReadItem>,
+        /// The shared cap, clamped like [`Command::WikiRead`]'s.
+        #[serde(default)]
+        max_bytes: u32,
+    },
+    /// The MCP log (`docs_archive/wiki/wiki_search.md` §11), newest first.
+    ReadMcpLog {
+        /// Only this key group.
+        #[serde(default)]
+        group: Option<McpGroup>,
+        /// Only this tool.
+        #[serde(default)]
+        tool: Option<String>,
+        /// At most this many lines (0 = all).
+        #[serde(default)]
+        limit: u32,
+        /// Only lines after this one (0 = all).
+        #[serde(default)]
+        since_seq: u64,
     },
     /// The documents within `depth` hops of one (§4.5), nearest first,
     /// each with the edge that reached it.
@@ -7945,6 +8019,30 @@ pub enum Reply {
         /// nothing could be read, not because nothing matched (R7).
         #[serde(default)]
         index_building: bool,
+        /// With options: the opaque next page, refused once the index moved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_cursor: Option<String>,
+    },
+    /// Document sections ([`Command::WikiRead`], [`Command::WikiReadMany`]).
+    WikiSections {
+        /// In the order asked.
+        sections: Vec<WikiSectionText>,
+        /// The base revision they were read at.
+        wiki_rev: u64,
+    },
+    /// The MCP log ([`Command::ReadMcpLog`]).
+    McpLog {
+        /// Newest first.
+        entries: Vec<McpLogEntry>,
+        /// Lines at or before `since_seq` whose bodies were dropped since.
+        #[serde(default)]
+        dropped: Vec<u64>,
+        /// The oldest line each group still keeps (0 = none); older ones are gone.
+        #[serde(default)]
+        oldest_read: u64,
+        /// [`Self::McpLog::oldest_read`] for the seat group.
+        #[serde(default)]
+        oldest_seat: u64,
     },
     /// The documents near one ([`Command::WikiNeighbors`]).
     WikiNeighbors {
@@ -8647,7 +8745,176 @@ pub struct WikiHit {
     pub score: f32,
     /// A fragment of the body around the match.
     pub snippet: String,
+    /// With options: the best header section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<WikiHitSection>,
+    /// With options: the page's language (`de`, `en`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    /// With options: the matched analysed terms by `<field>_<lang>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<WikiWhy>,
+    /// With options: up to three fragments of the section with the match
+    /// offsets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<WikiSnippet>,
 }
+
+/// Which key a logged MCP call came with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpGroup {
+    /// The read-only key.
+    Read,
+    /// The seat key (and stdio).
+    Seat,
+}
+
+/// How a logged MCP call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpOutcome {
+    /// The tool answered.
+    Ok,
+    /// The tool answered with an error.
+    Error,
+    /// The key does not carry the tool.
+    Refused,
+}
+
+/// One line of the MCP log, redacted before it was stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpLogEntry {
+    /// Ascending over both groups.
+    pub seq: u64,
+    /// Milliseconds since the epoch.
+    pub at_ms: u64,
+    /// The key group.
+    pub group: McpGroup,
+    /// The tool.
+    pub tool: String,
+    /// The arguments in short (a search's question).
+    pub short: String,
+    /// The arguments as JSON; empty once dropped for room.
+    pub args: String,
+    /// How it ended.
+    pub outcome: McpOutcome,
+    /// The answer's result count, when it carries a list.
+    #[serde(default)]
+    pub count: Option<u64>,
+    /// The whole answer's size.
+    pub bytes: u64,
+    /// The answer as kept; `None` once dropped for room, or for the log's
+    /// own read.
+    #[serde(default)]
+    pub answer: Option<String>,
+    /// The kept arguments or answer were cut.
+    #[serde(default)]
+    pub cut: bool,
+}
+/// The agent options of [`Command::WikiSearch`] (`wiki_search.md` §7).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSearchOptions {
+    /// `lexical` (the default), `semantic` or `hybrid`.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Only these fields: `title alias tags header headings body files`.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Only documents with this relation.
+    #[serde(default)]
+    pub relation: Option<WikiRelationFilter>,
+    /// Only the `de` or the `en` analysis.
+    #[serde(default)]
+    pub lang: Option<String>,
+    /// A previous reply's `page_cursor`; wins over the numeric cursor.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// Documents linking to `target`, under `predicate` when given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiRelationFilter {
+    /// The linked document's path.
+    pub target: String,
+    /// The header key or inline predicate of the link.
+    #[serde(default)]
+    pub predicate: Option<String>,
+}
+
+/// [`WikiHit::section`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiHitSection {
+    /// The heading path, outermost first; empty before the first heading.
+    pub heading: Vec<String>,
+    /// `[start, end)` in the whole document, front matter included.
+    pub bytes: [u64; 2],
+}
+
+/// [`WikiHit::why`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiWhy {
+    /// Matched terms by `<field>_<lang>`.
+    pub terms: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// [`WikiHit::snippets`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSnippet {
+    /// The field it comes from.
+    pub field: String,
+    /// At most [`WIKI_SNIPPET_BYTES`].
+    pub text: String,
+    /// `[start, end)` of each match in `text`.
+    pub offsets: Vec<[u64; 2]>,
+}
+
+/// The longest snippet of a [`WikiSnippet`].
+pub const WIKI_SNIPPET_BYTES: usize = 300;
+/// The most hits a page with options carries.
+pub const WIKI_AGENT_HITS_MAX: u32 = 50;
+/// [`Command::WikiRead`]'s default byte cap.
+pub const WIKI_READ_DEFAULT: u32 = 64 * 1024;
+/// The largest byte cap a read may ask for: a reply stays under the MCP
+/// line bound even when JSON escaping doubles it.
+pub const WIKI_READ_MAX: u32 = 384 * 1024;
+/// The most items of one [`Command::WikiReadMany`].
+pub const WIKI_READ_MANY_ITEMS: usize = 50;
+
+/// One read of [`Command::WikiRead`]: the whole document, a section by its
+/// heading path (with its subsections), or a byte range.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiReadItem {
+    /// The document's path.
+    pub path: String,
+    /// A heading path; its tail suffices (`["One"]` finds `A > One`).
+    #[serde(default)]
+    pub heading: Vec<String>,
+    /// `[start, end)` in the whole document, as a hit's `section.bytes`.
+    #[serde(default)]
+    pub bytes: Option<[u64; 2]>,
+}
+
+/// One section read ([`Reply::WikiSections`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSectionText {
+    /// The document's path.
+    pub path: String,
+    /// The section's heading path (empty for the whole document or a range).
+    #[serde(default)]
+    pub heading: Vec<String>,
+    /// `[start, end)` of `text` in the whole document.
+    pub bytes: [u64; 2],
+    /// The text, cut at the byte cap.
+    pub text: String,
+    /// The cap cut it: read on from `bytes[1]`.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Why this item has no text (an unknown path or heading).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
 
 /// One document within reach of another ([`Reply::WikiNeighbors`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10454,6 +10721,10 @@ pub enum MoltError {
     /// The engine task is gone or did not answer.
     #[error("engine: {0}")]
     Engine(String),
+    /// An agent search option or tool while
+    /// [`SessionSettings::wiki_agent_search`] is off.
+    #[error("agent search is off: [wiki] agent_search")]
+    AgentSearchOff,
     /// This seat runs on another device now: nothing this node does
     /// reaches the group.
     #[error("seat evicted - rejoin with a link")]
