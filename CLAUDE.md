@@ -469,7 +469,15 @@ both verified red-without/green-with).
 - `cargo build` builds the whole workspace including the Slint GUI (slow first
   build). Headless vs GUI is a runtime choice, not a separate build.
 - **The Slint-generated window lives in its own crate, `molt-ui-window`, as a
-  compile-time firewall** (2026-07-13): `ui/app.slint` compiles to a ~400k-line
+  compile-time firewall** (2026-07-13). **Measured 2026-12-07 (25 GiB box,
+  rustc 1.95.0 + Slint 1.17, `cargo build -j 1`, dev profile): the window
+  rustc peaks at 11.4 GiB RSS, 5m18s for window + molt-ui, generated module
+  59.6 MB.** Before that day's fix it was 22.3 GiB and 161.9 MB: an `opacity`
+  on `AppButton`'s root made Slint inline it at every use, and every
+  `Theme.<color>` read pasted the whole palette (issue 17). A component whose
+  root carries `opacity`, `visible`, a drop shadow or a percentage size is
+  inlined at each use; keep those off the root of anything used often. The
+  figures below are the history before that fix. `ui/app.slint` compiles to a ~400k-line
   Rust module whose single rustc **peaked at 13.4 GiB RSS / 8m23s — measured
   2026-09-04 on the 15.9 GiB box, rustc 1.95.0 + Slint 1.17, `cargo build -j 1`,
   dev profile, incremental and debuginfo both off per the pins below** (the
