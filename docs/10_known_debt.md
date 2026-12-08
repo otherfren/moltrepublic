@@ -47,6 +47,16 @@ From `docs_archive/robo_scrum/robo_scrum_plan.md`, executed.
   the graph canvas came in; re-date the figure in `CLAUDE.md` at the
   next release build.
 
+## Upgrade edges found by the v0.1.9 release review (2026-12-08)
+
+- A pending `kanban_ops` card from v0.1.8 shows no content on v0.1.9 and
+  can still be approved into a block that does nothing
+  (`proposals.rs`, `vote_moot` / `sign_blocker`).
+- A retired board op dropped at ingest (`net/ingest.rs`) does not call
+  `note_dropped_proposal`; the older proposer sees its card open forever.
+- The marks restore refusal (`board/marks.rs`) holds even with the
+  Quests feature off.
+
 ## Board graph remainder (2026-12-06)
 
 From `docs_archive/robo_scrum/board_graph.md`.
