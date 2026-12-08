@@ -3144,7 +3144,7 @@ export component BoardPane inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 badge := TagChip {
-                    label: Board.state-label(Board.state);
+                    label: Board.state-label(Board.state) + (Board.editing && Board.steps.length > 0 ? " ▾" : "");
                     glyph: Board.icon(Board.state);
                     tone: Board.tone(Board.state);
                     accessible-role: button;
@@ -3260,11 +3260,17 @@ export component BoardPane inherits VerticalLayout {
                     Board.open-new("time", Board.selected);
                 }
             }
-            if Board.editing && (Board.can-edit || Board.can-remove): VerticalLayout {
+            if Board.editing && (Board.can-edit || Board.can-remove || Board.steps.length > 0): VerticalLayout {
                 alignment: center;
                 BoardMenuButton {
                     glyph: "⋯";
                     label: Strings.bd-more;
+                    for st in Board.steps: BoardMenuItem {
+                        label: Strings.bd-state-to + " " + Board.state-label(st);
+                        clicked => {
+                            Board.stage-state(st);
+                        }
+                    }
                     if Board.can-edit: BoardMenuItem {
                         label: Strings.bd-edit-board;
                         clicked => {

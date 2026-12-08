@@ -430,7 +430,8 @@ drops such a payload before it can be proposed.
     mode a click picks; a drag never opens anything.
   - "New task" and "New time conditional" (asks for the time) on the board;
     a join is never created by hand. The state badge in the head offers
-    the allowed changes.
+    the allowed changes and shows a "▾" while it does; the board's
+    "⋯" menu lists the same changes ("State: ...").
 - **Edit modal**: 860 px wide, widened by a grip on its right edge up
   to the window width less 48 px, never below 860 px; at most the
   window height less 48 px, the body scrolls, text areas carry a drag

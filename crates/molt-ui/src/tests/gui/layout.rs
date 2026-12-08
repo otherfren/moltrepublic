@@ -1539,6 +1539,25 @@ fn set_decided_surface(ui: &AppWindow, key: &str, view: &str, when: &str) {
     }])));
 }
 
+/// With nothing pending, the applied table starts near the top, not at
+/// half height.
+#[cfg(feature = "live-preview")]
+#[test]
+fn an_empty_pending_list_leaves_the_page_to_the_applied_table() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    ui.set_screen(AppScreen::Main);
+    apply_strings(&ui, 0);
+    let _shown = show_headless(&ui);
+    for (key, view) in [("quests", "proposals"), ("vault", "proposals")] {
+        set_decided_surface(&ui, key, view, "2026-06-02 13:37");
+        let table = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "DecisionTable").next().expect("the table");
+        let y = table.absolute_position().y;
+        assert!(y < 250.0, "{key}: the table starts at {y}");
+    }
+}
+
 /// **Every decided-votes table names WHEN the vote was decided.** The
 /// Accepted panels carried no date at all - a decision without its date
 /// is not a record. The column is fixed-width, so the cell shows the

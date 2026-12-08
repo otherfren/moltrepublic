@@ -1918,6 +1918,7 @@ lexicon! {
     bd_join_title: "Waits for all of", "Wartet auf alle";
     bd_f_title: "Title", "Titel";
     bd_now: "Now", "Jetzt";
+    bd_state_to: "State:", "Zustand:";
     bd_wait_add: "+ Add", "+ Hinzufügen";
     bd_view_task: "Task", "Aufgabe";
     bd_view_cond: "Time conditional", "Zeitbedingung";

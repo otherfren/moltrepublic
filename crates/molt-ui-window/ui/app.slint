@@ -8639,6 +8639,8 @@ export component AppWindow inherits Window {
                             }
                             if root.selected-view != "accepted" && root.selected-view != "denied": Rectangle {
                                 vertical-stretch: 1;
+                                // nothing pending: the page belongs to the log below
+                                max-height: s.pending-count == 0 ? 28px * Theme.ui-scale : 100000px;
                                 clip: true;
                                 gp-fl := Flickable {
                                     width: 100%;

@@ -500,6 +500,30 @@ fn an_empty_board_offers_new_task() {
     assert_eq!((act["act"].clone(), act["board"].clone()), (json!("task_add"), json!(id(30))));
 }
 
+/// In the draft the state badge shows it opens, and the board's menu
+/// offers the same state changes.
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_draft_shows_where_the_state_changes() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    let g = ui.global::<Board>();
+    let arrows = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Text").filter(|e| e.accessible_label().is_some_and(|l| l.ends_with(" ▾"))).count();
+    assert_eq!(arrows(), 0, "outside the draft the badge only shows");
+    click(&ui, &buttons(&ui, "Edit")[0]);
+    land_dry_run(&ui, &view_packages());
+    assert!(g.get_steps().row_count() > 0);
+    assert_eq!(arrows(), 1);
+    click(&ui, &of(&ui, "BoardMenuButton", "More")[0]);
+    let item = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "BoardMenuItem")
+        .find(|e| e.accessible_label().is_some_and(|l| l.starts_with("State: ")))
+        .expect("the menu's state change");
+    item.invoke_accessible_default_action();
+    let staged = crate::actions::board::with(|st| st.draft.clone());
+    assert!(staged.iter().any(|a| a["act"] == "board_set" && a["fields"]["state"].is_string()), "{staged:?}");
+}
+
 /// The draft's controls, "New task" and "New time conditional" show only in the draft.
 #[cfg(feature = "live-preview")]
 #[test]
