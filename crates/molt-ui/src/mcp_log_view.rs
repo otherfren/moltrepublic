@@ -12,11 +12,16 @@ use crate::app::Ctx;
 use crate::i18n::Lexicon;
 use crate::{AppWindow, McpLogRow};
 
+/// Lines per page.
+pub(crate) const PAGE: usize = 50;
+
 /// The lines read so far, newest first, and the newest seq among them.
 #[derive(Default)]
 pub(crate) struct Lines {
     entries: Vec<McpLogEntry>,
     since: u64,
+    /// The newest seq listed while a later page is open (0 = follow the log).
+    pin: u64,
 }
 
 /// The view's copy of the log, grown by incremental reads.
@@ -156,10 +161,22 @@ fn patch(m: &VecModel<McpLogRow>, want: Vec<McpLogRow>) -> usize {
     above
 }
 
-/// Re-render the list in place and the selected line's details.
-fn render(ui: &AppWindow, kept: &[McpLogEntry]) {
+/// Re-render the open page in place and the selected line's details.
+fn render(ui: &AppWindow, lines: &mut Lines) {
     let lang = ui.get_lang_index();
-    let want: Vec<McpLogRow> = shown(ui, kept).into_iter().map(|e| row(lang, e)).collect();
+    // a later page lists only what was there when it was opened
+    lines.pin = match ui.get_ml_page() {
+        p if p <= 0 => 0,
+        _ if lines.pin == 0 => lines.since,
+        _ => lines.pin,
+    };
+    let (pin, kept) = (lines.pin, lines.entries.as_slice());
+    let listed: Vec<&McpLogEntry> = shown(ui, kept).into_iter().filter(|e| pin == 0 || e.seq <= pin).collect();
+    let pages = listed.len().div_ceil(PAGE).max(1);
+    let page = usize::try_from(ui.get_ml_page()).unwrap_or(0).min(pages - 1);
+    ui.set_ml_pages(i32::try_from(pages).unwrap_or(i32::MAX));
+    ui.set_ml_page(i32::try_from(page).unwrap_or(0));
+    let want: Vec<McpLogRow> = listed.into_iter().skip(page * PAGE).take(PAGE).map(|e| row(lang, e)).collect();
     let rows = ui.get_ml_rows();
     let above = match rows.as_any().downcast_ref::<VecModel<McpLogRow>>() {
         Some(m) => patch(m, want),
@@ -188,7 +205,7 @@ fn render(ui: &AppWindow, kept: &[McpLogEntry]) {
 
 /// The lines after the view's newest one.
 pub(crate) async fn read(w: &molt_engine::WalletHandle, since: u64) -> Option<Fresh> {
-    match w.execute(Command::ReadMcpLog { group: None, tool: None, limit: 0, since_seq: since }).await {
+    match w.execute(Command::ReadMcpLog { group: None, tool: None, limit: 0, since_seq: since, before_seq: 0 }).await {
         Ok(Reply::McpLog { entries, dropped, oldest_read, oldest_seat }) => {
             Some(Fresh { entries, dropped, oldest_read, oldest_seat })
         }
@@ -220,7 +237,7 @@ pub(crate) fn land(ui: &AppWindow, kept: &Kept, fresh: Fresh) {
     };
     newer.retain(|e| oldest(e.group) != 0 && e.seq >= oldest(e.group));
     k.entries = newer;
-    render(ui, &k.entries);
+    render(ui, &mut k);
 }
 
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) -> Kept {
@@ -243,8 +260,8 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) -> Kept {
         let kept = kept.clone();
         ui.on_mcp_log_render(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if let Ok(k) = kept.lock() {
-                render(&ui, &k.entries);
+            if let Ok(mut k) = kept.lock() {
+                render(&ui, &mut k);
             }
         });
     }

@@ -306,7 +306,7 @@ Consequences worth knowing before opening the port:
 
 * `read_mcp_log` returns the MCP log: every `tools/call` that reached
   this node, in memory only (`docs_archive/wiki/wiki_search.md` §11).
-  Seat scope only. Bounds: 500 lines per key group; per line the tool
+  Seat scope only. Bounds: 1000 read-only lines and 100 seat lines; per line the tool
   name 64 characters, the short form 120, the arguments and the answer
   64 KiB each (cut with a visible mark); 16 MiB of arguments and answers
   together, the oldest bodies dropped first while their lines stay.

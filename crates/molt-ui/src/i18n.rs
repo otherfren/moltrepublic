@@ -1022,6 +1022,8 @@ lexicon! {
     ml_copy: "Copy", "Kopieren";
     ml_empty: "No MCP calls yet.", "Noch keine MCP-Aufrufe.";
     ml_pick: "Click a line for its details.", "Zeile anklicken für Details.";
+    ml_newer: "Newer lines", "Neuere Zeilen";
+    ml_older: "Older lines", "Ältere Zeilen";
     set_agent_search: "Wiki search for agents", "Wiki-Suche für Agenten";
     set_agent_search_note: "Search options and section reads for both keys. This seat only.", "Suchoptionen und Abschnitte lesen für beide Schlüssel. Nur dieser Sitz.";
     set_wiki_index: "Index", "Index";

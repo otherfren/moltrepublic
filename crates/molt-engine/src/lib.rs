@@ -2988,7 +2988,7 @@ impl State {
                 cursor,
                 options,
             } => self.cmd_wiki_search(query, tags, kind, folder, props, limit, cursor, options),
-            Command::ReadMcpLog { group, tool, limit, since_seq } => {
+            Command::ReadMcpLog { group, tool, limit, since_seq, before_seq } => {
                 let limit = match limit {
                     0 => usize::MAX,
                     n => usize::try_from(n).unwrap_or(usize::MAX),
@@ -2996,7 +2996,7 @@ impl State {
                 let read = self
                     .mcp_log
                     .lock()
-                    .map(|log| log.read(group, tool.as_deref(), since_seq, limit))
+                    .map(|log| log.read(group, tool.as_deref(), since_seq, before_seq, limit))
                     .unwrap_or_default();
                 Ok(Reply::McpLog {
                     entries: read.entries,

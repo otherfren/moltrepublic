@@ -127,3 +127,40 @@ fn a_refresh_patches_the_list_in_place_and_keeps_the_selection() {
     assert_eq!(ui.get_ml_selected(), picked.seq);
     assert_eq!(ui.get_ml_detail(), detail);
 }
+
+#[test]
+fn the_list_is_paged_and_a_page_back_holds_still() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = molt_engine::spawn(GroupConfig::demo(), SessionView::default());
+    let page = crate::mcp_log_view::PAGE;
+    for _ in 0..2 * page + 20 {
+        w.record_mcp(entry(McpGroup::Read, "wiki_search", McpOutcome::Ok));
+    }
+    let (ui, _cx, kept) = window(&w, &rt);
+    refresh(&ui, &kept, &w, &rt);
+    let seqs = |ui: &AppWindow| ui.get_ml_rows().iter().map(|r| r.seq).collect::<Vec<i32>>();
+    let total = i32::try_from(2 * page + 20).expect("small");
+    let step = i32::try_from(page).expect("small");
+    assert_eq!((ui.get_ml_rows().row_count(), ui.get_ml_pages()), (page, 3));
+    assert_eq!(seqs(&ui)[0], total);
+    ui.set_ml_page(1);
+    ui.invoke_mcp_log_render();
+    let second = seqs(&ui);
+    assert_eq!((second[0], second.len()), (total - step, page));
+    w.record_mcp(entry(McpGroup::Seat, "status", McpOutcome::Ok));
+    refresh(&ui, &kept, &w, &rt);
+    assert_eq!(seqs(&ui), second, "a new line moved the page being read");
+    ui.set_ml_page(2);
+    ui.invoke_mcp_log_render();
+    assert_eq!(ui.get_ml_rows().row_count(), 20);
+    ui.set_ml_page(9);
+    ui.invoke_mcp_log_render();
+    assert_eq!(ui.get_ml_page(), 2, "past the last page");
+    ui.set_ml_page(0);
+    ui.invoke_mcp_log_render();
+    assert_eq!(seqs(&ui)[0], total + 1, "the first page follows the log");
+    ui.set_ml_group("seat".into());
+    ui.invoke_mcp_log_render();
+    assert_eq!((ui.get_ml_rows().row_count(), ui.get_ml_pages()), (1, 1));
+}

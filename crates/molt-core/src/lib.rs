@@ -5570,6 +5570,9 @@ pub enum Command {
         /// Only lines after this one (0 = all).
         #[serde(default)]
         since_seq: u64,
+        /// Only lines before this one (0 = all): the next page back.
+        #[serde(default)]
+        before_seq: u64,
     },
     /// The documents within `depth` hops of one (§4.5), nearest first,
     /// each with the edge that reached it.

@@ -405,8 +405,10 @@ Decided (user, 2026-12-06):
 - Every MCP request is listed, in two groups by key: read-only and
   seat.
 - Every tool; the list can be filtered by tool.
-- The last 500 lines per group are kept, so seat traffic cannot push
-  the read-only lines out.
+- The last 1000 read-only lines and the last 100 seat lines are kept
+  (user, 2026-12-10; 500 each before), so seat traffic cannot push the
+  read-only lines out. The view shows 50 lines a page; over MCP
+  `before_seq` with `limit` pages back.
 - Parity: the seat key reads the same list over MCP; the read-only key
   never does.
 

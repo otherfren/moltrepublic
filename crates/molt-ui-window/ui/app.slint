@@ -2719,6 +2719,9 @@ export component AppWindow inherits Window {
     // "" = both groups, "read", "seat"
     in-out property <string> ml-group: "";
     in-out property <string> ml-tool: "";
+    // 0 = the newest lines
+    in-out property <int> ml-page: 0;
+    in property <int> ml-pages: 1;
     in-out property <float> ml-split: 0.5;
     // the list's scroll, kept when lines arrive on top
     in-out property <length> ml-scroll: 0px;
@@ -8293,6 +8296,8 @@ export component AppWindow inherits Window {
                                     label: g.label;
                                     clicked => {
                                         root.ml-group = g.key;
+                                        root.ml-page = 0;
+                                        root.ml-scroll = 0px;
                                         root.mcp-log-render();
                                     }
                                 }
@@ -8301,6 +8306,38 @@ export component AppWindow inherits Window {
                                     text <=> root.ml-tool;
                                     placeholder: Strings.ml-filter;
                                     edited => {
+                                        root.ml-page = 0;
+                                        root.ml-scroll = 0px;
+                                        root.mcp-log-render();
+                                    }
+                                }
+                                AppButton {
+                                    height: 26px * Theme.ui-scale;
+                                    pad: 10px * Theme.ui-scale;
+                                    enabled: root.ml-page > 0;
+                                    label: "<";
+                                    tooltip: Strings.ml-newer;
+                                    clicked => {
+                                        root.ml-page -= 1;
+                                        root.ml-scroll = 0px;
+                                        root.mcp-log-render();
+                                    }
+                                }
+                                Text {
+                                    text: (root.ml-page + 1) + " / " + root.ml-pages;
+                                    color: Theme.text;
+                                    font-size: Theme.fs-cap;
+                                    vertical-alignment: center;
+                                }
+                                AppButton {
+                                    height: 26px * Theme.ui-scale;
+                                    pad: 10px * Theme.ui-scale;
+                                    enabled: root.ml-page + 1 < root.ml-pages;
+                                    label: ">";
+                                    tooltip: Strings.ml-older;
+                                    clicked => {
+                                        root.ml-page += 1;
+                                        root.ml-scroll = 0px;
                                         root.mcp-log-render();
                                     }
                                 }
