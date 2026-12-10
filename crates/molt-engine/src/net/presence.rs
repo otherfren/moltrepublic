@@ -450,8 +450,8 @@ impl State {
     /// Unlike the mesh fold this RECOMPUTES fully, `Down` included: a live
     /// group runtime is itself the proof that the open path's fail-closed
     /// config verdict passed (a refused dialer never builds one), and the
-    /// one `Down` this fold owns — a dead subscription — really is terminal
-    /// (the inbox loop returned; nothing re-subscribes until reopen).
+    /// one `Down` this fold owns is a subscription no relay has taken yet
+    /// (the inbox loop keeps trying).
     pub(crate) fn apply_group_health(&mut self, h: molt_net::group_runtime::GroupHealth) {
         self.delivery.before_join = h.before_join;
         self.delivery.mls_behind = h.mls_behind;

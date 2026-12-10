@@ -831,6 +831,7 @@ where
         ack_wake,
         stop_rx,
         cfg.resend_after,
+        (cfg.retry_base, cfg.retry_cap),
     ));
     GroupHandle {
         stop,
@@ -3116,26 +3117,25 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     ack_wake: std::sync::Arc<tokio::sync::Notify>,
     mut stop: watch::Receiver<bool>,
     resend_after: Duration,
+    retry: (Duration, Duration),
 ) {
-    let mut sub = match channel.subscribe().await {
-        Ok(s) => {
-            tracing::debug!(me = %me, "group inbox subscribed");
-            s
+    let mut wait = retry.0;
+    let mut sub = loop {
+        match channel.subscribe().await {
+            Ok(s) => {
+                tracing::debug!(me = %me, "group inbox subscribed");
+                break s;
+            }
+            Err(e) => {
+                tracing::warn!(me = %me, error = %e, retry_in_ms = wait.as_millis(), "group_inbox=deaf");
+                let _ = health.send(GroupHealth { deaf: Some(e.to_string()), ..GroupHealth::default() });
+            }
         }
-        Err(e) => {
-            tracing::warn!(me = %me, error = %e, "group inbox subscribe failed - the runtime is deaf");
-            let _ = health.send(GroupHealth {
-                subscribed: false,
-                deaf: Some(e.to_string()),
-                opaque_frames: 0,
-                live_opaque: 0,
-                before_join: 0,
-                catching_up: false,
-                replaying: false,
-                mls_behind: false,
-            });
-            return;
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = stop.changed() => return,
         }
+        wait = (wait * 2).min(retry.1);
     };
     // an opaque frame stamped before this is history, not a live loss
     let opened_at = crate::ritual_net::now_secs();
@@ -5940,6 +5940,40 @@ mod tests {
             wake_rx,
             health_tx,
         )
+    }
+
+    /// Field 2026-12-10: a seat restarted while no relay answered and
+    /// stayed without a 445 subscription for hours.
+    #[tokio::test]
+    async fn a_start_without_a_relay_subscribes_once_one_answers() {
+        use crate::mls::MlsMember;
+        use std::sync::atomic::Ordering;
+        let (url, up, _relay) = flaky_relay().await;
+        let mut walter = MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]), "walter").expect("walter");
+        walter.create_group().expect("group");
+        let (health_tx, mut health) = watch::channel(GroupHealth::default());
+        let (_wake_tx, wake_rx) = watch::channel(0u64);
+        let handle = spawn_group(
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            SignalSink::default(),
+            wake_rx,
+            health_tx,
+        );
+        let wait = std::time::Duration::from_secs(15);
+        tokio::time::timeout(wait, health.wait_for(|h| h.deaf.is_some()))
+            .await
+            .expect("the failed subscription was never reported")
+            .expect("health");
+        up.store(true, Ordering::SeqCst);
+        tokio::time::timeout(wait, health.wait_for(|h| h.subscribed && h.deaf.is_none()))
+            .await
+            .expect("the relay is back and nothing subscribed again")
+            .expect("health");
+        handle.shutdown().await;
     }
 
     /// **A publish that works again lifts the send-failed flag.**
