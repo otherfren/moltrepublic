@@ -84,7 +84,8 @@ fn evidence_of_branch(sender: &mut State, holder: &mut State) {
 }
 
 /// A seat that is merely behind on the same branch: the evidence extends
-/// its chain, one confirmation catches it up, nothing drops.
+/// its chain; held while adopting is blocked (evicted here), one
+/// confirmation catches it up once it is not, nothing drops.
 #[test]
 fn a_stuck_seat_adopts_what_extends_its_chain() {
     let (x, _) = fork();
@@ -93,10 +94,12 @@ fn a_stuck_seat_adopts_what_extends_its_chain() {
     let mut a = a;
     a.chain.peer_heights.insert("b".to_string(), 1);
     keyed(&mut a);
+    b.delivery.evicted = true;
     deliver(&a, &mut b, "b");
     let seen = b.seat_evidence("a");
     assert_eq!((seen.inbound.as_str(), seen.kind.as_str(), seen.blocks, seen.from_height), ("ready", "extends", 2, 2));
     assert_eq!(head(&b), 1, "held, not adopted");
+    b.delivery.evicted = false;
     assert_eq!(adopted(b.cmd_evidence_adopt("a").expect("adopt")), ("extended".to_string(), 2));
     assert_eq!(head(&b), head(&a));
     assert_eq!(b.seat_evidence("a").inbound, "adopted");
@@ -290,7 +293,7 @@ fn a_replayed_offer_stays_finished() {
     a.chain.peer_heights.insert("b".to_string(), 1);
     keyed(&mut a);
     deliver(&a, &mut b, "b");
-    b.cmd_evidence_adopt("a").expect("adopt");
+    assert_eq!(b.seat_evidence("a").inbound, "adopted", "on arrival");
     deliver(&a, &mut b, "b");
     assert_eq!(b.seat_evidence("a").inbound, "adopted");
     let e = b.cmd_evidence_adopt("a").expect_err("once");
@@ -306,7 +309,7 @@ fn an_offer_is_due_only_where_the_normal_path_fails() {
     let (x, _) = fork();
     let mut a = genesis_seat("a", &x, x.blocks.clone());
     a.chain.peer_heights.insert("b".to_string(), 1);
-    assert!(a.evidence_due().is_empty(), "plain lag is the catch-up's");
+    assert!(a.evidence_due(1_000).is_empty(), "plain lag is the catch-up's");
     a.chain.heal_loops.push(HealLoop {
         peer: "b".to_string(),
         asker: false,
@@ -318,15 +321,15 @@ fn an_offer_is_due_only_where_the_normal_path_fails() {
         loud: false,
     });
     a.chain.diverged.insert("c".to_string(), molt_core::ChainDivergence { peer: "c".to_string(), since_height: 1, seen_ts: 0 });
-    assert_eq!(a.evidence_due(), vec!["b".to_string()], "a diverged peer waits for a manual offer");
+    assert_eq!(a.evidence_due(1_000), vec!["b".to_string()], "a diverged peer waits for a manual offer");
     assert!(a.seat_evidence("c").anchor_outdated, "and says why");
-    a.note_auto_offer("b");
+    a.note_auto_offer("b", 1_000);
     for h in [2, 1, 2, 0] {
         a.chain.peer_heights.insert("b".to_string(), h);
-        assert!(a.evidence_due().is_empty(), "a peer cannot re-trigger by its claims: {h}");
+        assert!(a.evidence_due(1_000).is_empty(), "a peer cannot re-trigger by its claims: {h}");
     }
     a.chain.peer_heights.insert("b".to_string(), 3);
-    assert_eq!(a.evidence_due(), vec!["b".to_string()], "past the offered range");
+    assert_eq!(a.evidence_due(1_000), vec!["b".to_string()], "past the offered range");
 }
 
 /// H1: a want is deduplicated, capped at the offer, bounded per offer and
@@ -389,7 +392,8 @@ fn a_variant_prefix_with_a_new_suffix_extends() {
     let offer = molt_storage::content_hash(payload.as_bytes());
     b.cmd_net_evidence_part(&pk("a"), &b.republic_id(), &offer, (0, 1), payload).expect("ack");
     let seen = b.seat_evidence("a");
-    assert_eq!((seen.inbound.as_str(), seen.kind.as_str(), seen.blocks), ("ready", "extends", 1));
+    assert_eq!((seen.inbound.as_str(), seen.kind.as_str()), ("adopted", "extends"));
+    assert_eq!(b.chain.blocks, x.blocks, "the one new block, on the held prefix");
     assert!(b.chain.branch.file.evidence.is_empty());
 }
 
@@ -403,7 +407,11 @@ fn adopt_rechecks_against_the_current_head() {
     let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
     a.chain.peer_heights.insert("b".to_string(), 1);
     keyed(&mut a);
+    // held: an evicted seat does not adopt on arrival
+    b.delivery.evicted = true;
     deliver(&a, &mut b, "b");
+    b.delivery.evicted = false;
+    assert_eq!(b.seat_evidence("a").inbound, "ready");
     b.receive_block_from("c", y.blocks[2].clone());
     let held = b.chain.head.clone();
     let e = b.cmd_evidence_adopt("a").expect_err("stale");
@@ -429,7 +437,8 @@ fn a_new_pass_reopens_a_refused_offer() {
     b.receive_block_from("a", x.blocks[2].clone());
     deliver(&a, &mut b, "b");
     let seen = b.seat_evidence("a");
-    assert_eq!((seen.inbound.as_str(), seen.kind.as_str()), ("ready", "extends"));
+    assert_eq!((seen.inbound.as_str(), seen.kind.as_str()), ("adopted", "extends"));
+    assert_eq!(head(&b), head(&a));
 }
 
 /// M2 + the re-ask: a missing part is asked for a bounded number of
@@ -458,7 +467,8 @@ fn a_missing_part_is_asked_then_a_new_pass_completes() {
     let seen = b.seat_evidence("a");
     assert_eq!((seen.inbound.as_str(), seen.reason.as_str(), seen.in_parts), ("refused", "incomplete", 1));
     b.cmd_net_evidence_part(&pk("a"), &rid, &offer, (0, 2), one.to_string()).expect("ack");
-    assert_eq!(b.seat_evidence("a").inbound, "ready", "the kept part plus the new pass");
+    assert_eq!(b.seat_evidence("a").inbound, "adopted", "the kept part plus the new pass");
+    assert_eq!(head(&b), head(&a));
 }
 
 /// M3, after the fix round: evidence already held is not written again -
@@ -490,6 +500,8 @@ fn a_corrected_offer_is_judged_at_the_same_head() {
     let (x, _) = fork();
     let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
     keyed(&mut b);
+    // the head stands: nothing is adopted on arrival
+    b.delivery.evicted = true;
     let rid = b.republic_id();
     let from = &pk("a");
     // a forged run: refused whole (the payload is dropped)
@@ -587,7 +599,7 @@ fn the_seat_table_counts_arrived_parts() {
     assert_eq!((seen.inbound.as_str(), seen.in_parts, seen.in_total), ("receiving", 1, 2));
     b.cmd_net_evidence_part(&pk("a"), &rid, &offer, (1, 2), two.to_string()).expect("ack");
     let seen = b.seat_evidence("a");
-    assert_eq!((seen.inbound.as_str(), seen.in_parts, seen.in_total, seen.kind.as_str()), ("ready", 2, 2, "extends"));
+    assert_eq!((seen.inbound.as_str(), seen.in_parts, seen.in_total, seen.kind.as_str()), ("adopted", 2, 2, "extends"));
 }
 
 /// Finding 5 of the fix round: one session event per offer state change -
@@ -654,7 +666,7 @@ fn an_automatic_offer_latches_only_when_it_went_out() {
     a.chain.evidence.no_net = true;
     let mut ev = a.subscribe_events();
     a.evidence_tick(1_000);
-    assert_eq!(a.evidence_due(), vec!["b".to_string()], "no relay channel: nothing latched");
+    assert_eq!(a.evidence_due(1_000), vec!["b".to_string()], "no relay channel: nothing latched");
     assert!(a.chain.evidence.auto_top.is_empty(), "the latch waits for the send");
     assert_eq!(
         (a.seat_evidence("b").out.as_str(), a.seat_evidence("b").reason.as_str()),
@@ -861,4 +873,178 @@ fn finished_offers_are_bounded() {
         b.cmd_evidence_dismiss("a").expect("dismiss");
     }
     assert!(b.chain.evidence.finished.len() <= 256);
+}
+
+/// A heal loop this seat serves for `peer` without progress.
+fn stuck(st: &mut State, peer: &str, height: u64) {
+    st.chain.heal_loops.push(HealLoop {
+        peer: peer.to_string(),
+        asker: false,
+        height,
+        key: "k".to_string(),
+        rounds: super::sync::HEAL_LOOP_ROUNDS,
+        since: 1,
+        rule: String::new(),
+        loud: false,
+    });
+}
+
+/// `run` from `from` as one single-part offer, at the presence clock `now`.
+fn offer_run(to: &mut State, from: &str, payload: &str, now: u64) -> String {
+    to.presence.clock_override = Some(now);
+    let offer = molt_storage::content_hash(payload.as_bytes());
+    to.cmd_net_evidence_part(&pk(from), &to.republic_id(), &offer, (0, 1), payload.to_string()).expect("ack");
+    offer
+}
+
+fn tick_at(st: &mut State, now: u64) {
+    st.presence.clock_override = Some(now);
+    st.evidence_tick(now);
+}
+
+/// E1, the field case: relay-replayed older bundles spend the judge
+/// budget and the fresh one is refused; once the window refills the tick
+/// judges the kept bundle and the seat reaches the sender's head.
+#[test]
+fn replayed_offers_spend_the_budget_until_the_window_refills() {
+    let (x, _) = fork();
+    let mut a = genesis_seat("a", &x, x.blocks.clone());
+    let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
+    a.chain.peer_heights.insert("b".to_string(), 1);
+    keyed(&mut a);
+    keyed(&mut b);
+    b.chain.evidence.no_net = true;
+    for run in [&x.blocks[..1], &x.blocks[..2], &x.blocks[1..2]] {
+        offer_run(&mut b, "a", &serde_json::to_string(run).expect("json"), 1_000);
+    }
+    deliver(&a, &mut b, "b");
+    assert_eq!(b.seat_evidence("a").reason, "one bundle per head");
+    tick_at(&mut b, 1_000 + evidence::JUDGE_REFILL_SECS - 1);
+    assert_eq!((b.seat_evidence("a").reason.as_str(), head(&b)), ("one bundle per head", 1), "not before the window ends");
+    tick_at(&mut b, 1_000 + evidence::JUDGE_REFILL_SECS);
+    assert_eq!(head(&b), head(&a), "judged again and taken in");
+}
+
+/// E1, the bound: at most `JUDGE_MAX_PER_HEAD` evaluations per sender in
+/// one window at a standing head; the tick judges a kept refusal once per
+/// window, never on every tick.
+#[test]
+fn the_judge_budget_holds_within_the_window() {
+    let (x, _) = fork();
+    let mut a = genesis_seat("a", &x, x.blocks.clone());
+    let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
+    // a believes b is further than it is: the run does not link, the
+    // payload is kept
+    a.chain.peer_heights.insert("b".to_string(), 2);
+    keyed(&mut a);
+    keyed(&mut b);
+    b.chain.evidence.no_net = true;
+    b.presence.clock_override = Some(1_000);
+    let offer = deliver(&a, &mut b, "b");
+    let rid = b.republic_id();
+    for _ in 0..3 {
+        b.cmd_net_evidence_part(&pk("a"), &rid, &offer, (0, 1), String::new()).expect("ack");
+    }
+    let count = |st: &State| (st.chain.evidence.judged["a"].count, st.chain.evidence.judged["a"].since);
+    assert_eq!(b.seat_evidence("a").reason, "one bundle per head", "the fourth is refused");
+    assert_eq!(count(&b), (3, 1_000));
+    for t in [1_001, 1_300, 1_599] {
+        tick_at(&mut b, t);
+    }
+    assert_eq!(count(&b), (3, 1_000), "no tick judges inside the window");
+    tick_at(&mut b, 1_600);
+    assert_eq!(b.seat_evidence("a").reason, "does not link to this chain", "judged again");
+    assert_eq!(count(&b), (1, 1_600), "a new window");
+    for t in [1_601, 1_900, 2_199] {
+        tick_at(&mut b, t);
+    }
+    assert_eq!(count(&b), (1, 1_600), "one evaluation per window from the tick");
+    b.presence.clock_override = Some(2_199);
+    for _ in 0..3 {
+        b.cmd_net_evidence_part(&pk("a"), &rid, &offer, (0, 1), String::new()).expect("ack");
+    }
+    assert_eq!(count(&b), (3, 1_600), "passes spend the rest of the window");
+    assert_eq!(b.seat_evidence("a").reason, "one bundle per head");
+}
+
+/// E2: a stuck peer that did not move is offered again after 600 s, then
+/// 1200 s, capped at an hour; a head that passed the offer starts over.
+#[test]
+fn an_automatic_offer_repeats_on_a_backoff_while_the_peer_stands_still() {
+    let (x, _) = fork();
+    let mut a = genesis_seat("a", &x, x.blocks[..3].to_vec());
+    a.chain.peer_heights.insert("b".to_string(), 1);
+    stuck(&mut a, "b", 2);
+    let mut at = 1_000;
+    a.note_auto_offer("b", at);
+    for wait in [600, 1_200, 2_400, 3_600, 3_600] {
+        assert!(a.evidence_due(at + wait - 1).is_empty(), "not before {wait}");
+        assert_eq!(a.evidence_due(at + wait), vec!["b".to_string()], "after {wait}");
+        at += wait;
+        a.note_auto_offer("b", at);
+    }
+    a.chain.peer_heights.insert("b".to_string(), 2);
+    assert_eq!(a.evidence_due(at + 1), vec!["b".to_string()], "past the offered range: at once");
+    a.receive_block_from("c", x.blocks[3].clone());
+    assert_eq!(head(&a), 3);
+    at += 1;
+    a.note_auto_offer("b", at);
+    assert!(a.evidence_due(at + 599).is_empty());
+    assert_eq!(a.evidence_due(at + 600), vec!["b".to_string()], "the backoff started over");
+}
+
+/// E2: a peer's changing claims below the offered range neither bring
+/// the repeat earlier nor reset its backoff.
+#[test]
+fn a_peers_claims_do_not_bring_the_offer_earlier() {
+    let (x, _) = fork();
+    let mut a = genesis_seat("a", &x, x.blocks.clone());
+    a.chain.peer_heights.insert("b".to_string(), 1);
+    stuck(&mut a, "b", 2);
+    a.note_auto_offer("b", 1_000);
+    for (t, h) in [(1_100, 0), (1_200, 2), (1_300, 1), (1_599, 2)] {
+        a.chain.peer_heights.insert("b".to_string(), h);
+        assert!(a.evidence_due(t).is_empty(), "claim {h} at {t}");
+    }
+    assert_eq!(a.evidence_due(1_600), vec!["b".to_string()]);
+    a.note_auto_offer("b", 1_600);
+    for h in [0, 2, 1, 2] {
+        a.chain.peer_heights.insert("b".to_string(), h);
+        assert!(a.evidence_due(2_799).is_empty(), "claim {h}");
+    }
+    assert_eq!(a.evidence_due(2_800), vec!["b".to_string()]);
+}
+
+/// E3: a bundle that extends this chain is taken in on arrival; another
+/// branch still waits for `evidence_adopt`; an evicted or abandoned seat
+/// takes nothing in and holds the bundle.
+#[test]
+fn an_extending_bundle_is_adopted_on_arrival() {
+    let (x, _) = fork();
+    let mut a = genesis_seat("a", &x, x.blocks.clone());
+    a.chain.peer_heights.insert("b".to_string(), 1);
+    keyed(&mut a);
+    let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
+    deliver(&a, &mut b, "b");
+    assert_eq!(head(&b), head(&a), "no command");
+    let seen = b.seat_evidence("a");
+    assert_eq!((seen.inbound.as_str(), seen.kind.as_str()), ("adopted", "extends"));
+    let (win, lose, w, l) = ranked_split();
+    let mut sender = genesis_seat(w, &win, win.blocks.clone());
+    let mut holder = genesis_seat(l, &lose, lose.blocks.clone());
+    evidence_of_branch(&mut sender, &mut holder);
+    assert_eq!(holder.seat_evidence(w).inbound, "ready");
+    assert_eq!(holder.chain.blocks, lose.blocks, "another branch waits for the confirmation");
+    for blocked in ["evicted", "abandoned"] {
+        let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
+        if blocked == "evicted" {
+            b.delivery.evicted = true;
+        } else {
+            b.chain.branch.file.abandoned = Some(molt_core::branch::BranchAbandoned::default());
+        }
+        deliver(&a, &mut b, "b");
+        assert_eq!(head(&b), 1, "{blocked}: nothing adopted");
+        let seen = b.seat_evidence("a");
+        assert_eq!((seen.inbound.as_str(), seen.kind.as_str()), ("ready", "extends"), "{blocked}: held");
+    }
 }

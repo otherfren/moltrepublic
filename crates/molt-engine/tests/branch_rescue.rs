@@ -353,10 +353,22 @@ async fn evidence_from(w: &WalletHandle, from: &str) -> molt_core::branch::SeatE
     status(w).await.seats.into_iter().find(|s| s.member == from).map(|s| s.evidence).unwrap_or_default()
 }
 
+/// `w` took an extending bundle in on arrival from one of `from` (every
+/// seat it is stuck for offers; the first to arrive is adopted).
+async fn adopted_from_any(w: &WalletHandle, from: &[&str]) -> bool {
+    for f in from {
+        let e = evidence_from(w, f).await;
+        if e.inbound == "adopted" && e.kind == "extends" {
+            return true;
+        }
+    }
+    false
+}
+
 /// The evidence exchange (`chain_rescue_plan.md` §5a), 2-of-3: walter
 /// reads nothing of the group, mara offers her blocks over the seats' own
-/// wrapped channel, walter confirms once and is level. Nothing needs a
-/// file or a passphrase.
+/// wrapped channel, walter takes them in on arrival and is level. Nothing
+/// needs a file, a passphrase or a confirmation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stuck_seat_catches_up_from_offered_evidence() {
     trace();
@@ -371,13 +383,7 @@ async fn a_stuck_seat_catches_up_from_offered_evidence() {
     eventually("sealed without walter", 180, || async { !open_cards(&mara).await.contains(&p) }).await;
     assert_ne!(head(&walter).await, head(&mara).await, "walter is stuck");
     mara.execute(Command::EvidenceOffer { member: "walter".to_string() }).await.expect("offer");
-    eventually("walter holds the evidence", 180, || async {
-        let e = evidence_from(&walter, "mara").await;
-        e.inbound == "ready" && e.kind == "extends"
-    })
-    .await;
-    assert_ne!(head(&walter).await, head(&mara).await, "held, not adopted");
-    walter.execute(Command::EvidenceAdopt { member: "mara".to_string() }).await.expect("adopt");
+    eventually("walter takes the evidence in", 180, || async { adopted_from_any(&walter, &["mara", "dora"]).await }).await;
     eventually("walter is level", 60, || async { head(&walter).await == head(&mara).await }).await;
     eventually("mara saw it sent", 60, || async { evidence_from(&mara, "walter").await.out == "sent" }).await;
 }
@@ -421,7 +427,7 @@ async fn a_split_converges_by_adopting_evidence() {
 
 /// The automatic offer end to end: walter's catch-up requests reach mara,
 /// her answers never reach walter; after the stuck rounds mara offers by
-/// herself, walter confirms once and is level - no manual offer.
+/// herself, walter takes it in and is level - no command on either side.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stuck_seat_gets_the_offer_by_itself() {
     trace();
@@ -437,10 +443,8 @@ async fn a_stuck_seat_gets_the_offer_by_itself() {
     // walter keeps asking; every answer is lost on the way back
     eventually("the offer arrives by itself", 300, || async {
         walter.__beacon_now();
-        let e = evidence_from(&walter, "mara").await;
-        e.inbound == "ready" && e.kind == "extends"
+        adopted_from_any(&walter, &["mara", "dora"]).await
     })
     .await;
-    walter.execute(Command::EvidenceAdopt { member: "mara".to_string() }).await.expect("adopt");
     eventually("walter is level", 60, || async { head(&walter).await == head(&mara).await }).await;
 }

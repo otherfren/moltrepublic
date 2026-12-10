@@ -30,10 +30,16 @@ const BYTES_FACTOR: usize = 3;
 /// Finished offers remembered against relay replays.
 const FINISHED_MAX: usize = 256;
 /// The most content evaluations (hash + JSON parse) of one sender's
-/// offers per chain head; a head that moved refills the count.
+/// offers per chain head and window; a head that moved refills the count.
 const JUDGE_MAX_PER_HEAD: u32 = 3;
+/// A standing head's judge budget refills after this long (presence clock).
+pub(crate) const JUDGE_REFILL_SECS: u64 = 600;
 /// Between two automatic-offer attempts at one peer.
 const AUTO_RETRY_SECS: u64 = 30;
+/// The first repeat of an automatic offer to a peer that stands still;
+/// it doubles per repeat up to [`AUTO_REPEAT_MAX_SECS`].
+const AUTO_REPEAT_SECS: u64 = 600;
+const AUTO_REPEAT_MAX_SECS: u64 = 3600;
 
 /// Refusals a human reads.
 pub(crate) const TOO_LARGE: &str = "too large: use the file";
@@ -96,6 +102,32 @@ pub(crate) struct JudgedHead {
     pub(crate) head: String,
     pub(crate) offer: String,
     pub(crate) count: u32,
+    /// The window's start (presence clock).
+    pub(crate) since: u64,
+}
+
+impl JudgedHead {
+    /// The budget still counts: same head, window not elapsed.
+    fn open(&self, head: &str, now: u64) -> bool {
+        self.head == head && now.saturating_sub(self.since) < JUDGE_REFILL_SECS
+    }
+}
+
+/// This seat's last automatic offer to one peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AutoOffer {
+    /// This seat's head height then.
+    pub(crate) top: u64,
+    /// When it went out (presence clock).
+    pub(crate) at: u64,
+    /// Repeats in a row while the peer's head did not pass `top`.
+    pub(crate) tries: u32,
+}
+
+impl AutoOffer {
+    fn repeat_after(&self) -> u64 {
+        AUTO_REPEAT_SECS.checked_shl(self.tries).unwrap_or(u64::MAX).min(AUTO_REPEAT_MAX_SECS)
+    }
 }
 
 /// The exchange's runtime (memory only; another branch is kept in
@@ -104,9 +136,9 @@ pub(crate) struct JudgedHead {
 pub(crate) struct EvidenceRuntime {
     pub(crate) out: BTreeMap<MemberId, Outgoing>,
     pub(crate) inbound: BTreeMap<MemberId, Incoming>,
-    /// Per peer, this seat's head height at its last automatic offer: no
-    /// new one until the peer's own head passed it.
-    pub(crate) auto_top: BTreeMap<MemberId, u64>,
+    /// Per peer, the last automatic offer: the next when the peer's head
+    /// passed it, or after a backoff while the peer stands still.
+    pub(crate) auto_top: BTreeMap<MemberId, AutoOffer>,
     /// Per peer, the last tick an automatic offer was ATTEMPTED: the gap
     /// keeps a peer without a relay channel from a build every tick.
     pub(crate) auto_tried: BTreeMap<MemberId, u64>,
@@ -461,27 +493,20 @@ impl State {
     /// held (a run that extends this chain, or another branch); `again`
     /// = a re-judge of a payload already counted.
     ///
-    /// The budget is per sender and head: one evaluation per offer and
-    /// head, at most [`JUDGE_MAX_PER_HEAD`] evaluations of ANY offers per
-    /// head - network input cannot run hash + parse over 4 MiB
-    /// unboundedly, and a corrected offer still gets its evaluation; a
-    /// head that moved refills the count.
+    /// The budget is per sender, head and [`JUDGE_REFILL_SECS`] window:
+    /// one evaluation per offer, at most [`JUDGE_MAX_PER_HEAD`]
+    /// evaluations of ANY offers - network input cannot run hash + parse
+    /// over 4 MiB unboundedly, and a corrected offer still gets its
+    /// evaluation; a moved head or an elapsed window refills the count.
     fn take_evidence(&mut self, member: &str, offer: &str, payload: String, again: bool) {
         let head = self.chain.head.as_ref().map(|h| h.hash.clone()).unwrap_or_default();
-        let spent = match self.chain.evidence.judged.get(member) {
-            Some(j) if j.head == head => j.count >= JUDGE_MAX_PER_HEAD || (j.offer == offer && !again),
-            _ => false,
-        };
+        let now = self.presence_now();
+        let window = self.chain.evidence.judged.get(member).filter(|j| j.open(&head, now)).cloned();
+        let spent = window.as_ref().is_some_and(|j| j.count >= JUDGE_MAX_PER_HEAD || (j.offer == offer && !again));
         let outcome = if spent { Err(ONE_PER_HEAD.to_string()) } else { self.judge_evidence(member, offer, &payload) };
         if !spent {
-            let count = self
-                .chain
-                .evidence
-                .judged
-                .get(member)
-                .filter(|j| j.head == head)
-                .map_or(1, |j| j.count.saturating_add(1));
-            self.chain.evidence.judged.insert(member.to_string(), JudgedHead { head: head.clone(), offer: offer.to_string(), count });
+            let (count, since) = window.map_or((1, now), |j| (j.count.saturating_add(1), j.since));
+            self.chain.evidence.judged.insert(member.to_string(), JudgedHead { head: head.clone(), offer: offer.to_string(), count, since });
         }
         let entry = self.chain.evidence.inbound.entry(member.to_string()).or_default();
         entry.judged_head = head;
@@ -500,6 +525,10 @@ impl State {
                 entry.have = entry.total;
                 tracing::info!(peer = %member, kind, blocks = blocks.len(), from = from_height, "evidence=ready");
                 entry.blocks = blocks;
+                if kind == "extends" && self.adopt_blocked().is_none() {
+                    // a catch-up: no confirmation (2026-12-10)
+                    let _ = self.adopt_held(member, true);
+                }
             }
             Err(why) => {
                 tracing::warn!(peer = %member, reason = %why, "evidence=refused");
@@ -574,15 +603,30 @@ impl State {
     /// (D3), re-checked against the head NOW; the ingest gates hold here
     /// too. A run whose kind changed since it was judged is judged again.
     pub(crate) fn cmd_evidence_adopt(&mut self, member: &str) -> Result<Reply, MoltError> {
+        if let Some(e) = self.adopt_blocked() {
+            return Err(e);
+        }
+        let (outcome, fork) = self.adopt_held(member, false)?;
+        Ok(Reply::EvidenceAdopted { outcome, fork })
+    }
+
+    /// Why nothing may be adopted now.
+    fn adopt_blocked(&self) -> Option<MoltError> {
         if self.delivery.evicted {
-            return Err(MoltError::SeatEvicted);
+            return Some(MoltError::SeatEvicted);
         }
         if self.branch_abandoned() {
-            return Err(err(super::branch::ABANDONED));
+            return Some(err(super::branch::ABANDONED));
         }
         if self.chain.head.is_none() {
-            return Err(err("no chain yet"));
+            return Some(err("no chain yet"));
         }
+        None
+    }
+
+    /// The held bundle of `member` to the fork rule; the caller checked
+    /// [`Self::adopt_blocked`]. `auto` = taken on arrival.
+    fn adopt_held(&mut self, member: &str, auto: bool) -> Result<(String, u64), MoltError> {
         let Some(entry) = self.chain.evidence.inbound.get(member).cloned() else {
             return Err(err(NOTHING_TO_ADOPT));
         };
@@ -609,7 +653,7 @@ impl State {
         };
         let (outcome, fork) = self.adopt_branch(member, blocks);
         let after = self.chain.head.as_ref().map_or(0, |h| h.height);
-        tracing::info!(peer = %member, fork, %outcome, from = head, to = after, "evidence=adopted");
+        tracing::info!(peer = %member, fork, %outcome, from = head, to = after, auto, "evidence=adopted");
         self.chain.evidence.finish(&entry.offer);
         let took = matches!(outcome.as_str(), "extended" | "rebased" | "tip_swapped" | "relinked");
         if let Some(e) = self.chain.evidence.inbound.get_mut(member) {
@@ -618,7 +662,7 @@ impl State {
             e.payload.clear();
         }
         self.emit_session(crate::SessionScope::Full);
-        Ok(Reply::EvidenceAdopted { outcome, fork })
+        Ok((outcome, fork))
     }
 
     /// `evidence_dismiss`.
@@ -663,7 +707,10 @@ impl State {
             .evidence
             .inbound
             .iter()
-            .filter(|(_, e)| e.state == "refused" && transient(&e.reason) && !e.payload.is_empty() && e.judged_head != head)
+            .filter(|(m, e)| {
+                let refilled = !self.chain.evidence.judged.get(*m).is_some_and(|j| j.open(&head, now));
+                e.state == "refused" && transient(&e.reason) && !e.payload.is_empty() && (e.judged_head != head || refilled)
+            })
             .map(|(m, e)| (m.clone(), e.offer.clone(), e.payload.clone()))
             .collect();
         let rejudged = again.len();
@@ -676,7 +723,7 @@ impl State {
         if self.branch_abandoned() {
             return;
         }
-        for peer in self.evidence_due() {
+        for peer in self.evidence_due(now) {
             if self.chain.evidence.auto_tried.get(&peer).is_some_and(|at| now.saturating_sub(*at) < AUTO_RETRY_SECS) {
                 continue;
             }
@@ -691,7 +738,7 @@ impl State {
                 // refusal holds until the head or the claim moves
                 Ok(true) => {
                     self.chain.evidence.auto_failed.remove(&peer);
-                    self.note_auto_offer(&peer);
+                    self.note_auto_offer(&peer, now);
                 }
                 Ok(false) => {
                     self.chain.evidence.auto_failed.remove(&peer);
@@ -706,18 +753,27 @@ impl State {
     }
 
     /// Remember an automatic offer to `peer`: the next waits until the
-    /// peer's own head passed this seat's head now.
-    pub(crate) fn note_auto_offer(&mut self, peer: &str) {
+    /// peer's own head passed this seat's head now, or for the backoff.
+    pub(crate) fn note_auto_offer(&mut self, peer: &str, now: u64) {
         let top = self.chain.head.as_ref().map_or(0, |h| h.height);
-        self.chain.evidence.auto_top.insert(peer.to_string(), top);
+        let tries = match self.chain.evidence.auto_top.get(peer) {
+            Some(last) if !self.passed(peer, last.top) => last.tries.saturating_add(1),
+            _ => 0,
+        };
+        self.chain.evidence.auto_top.insert(peer.to_string(), AutoOffer { top, at: now, tries });
+    }
+
+    /// `peer`'s claimed head reached `top`.
+    fn passed(&self, peer: &str, top: u64) -> bool {
+        self.chain.peer_heights.get(peer).is_some_and(|h| *h >= top)
     }
 
     /// The peers an automatic offer is due to: stuck in a catch-up this
     /// seat serves without progress - never plain lag, never a diverged
     /// peer (a restore on its branch may have moved its key: the manual
     /// offer only), and not again until the peer's head passed the last
-    /// offer's range.
-    pub(crate) fn evidence_due(&self) -> Vec<MemberId> {
+    /// offer's range or the backoff elapsed.
+    pub(crate) fn evidence_due(&self, now: u64) -> Vec<MemberId> {
         let me = self.member();
         let stuck: std::collections::BTreeSet<&str> = self
             .chain
@@ -730,7 +786,9 @@ impl State {
             .into_iter()
             .filter(|m| *m != me && stuck.contains(m.as_str()) && !self.chain.diverged.contains_key(m))
             .filter(|m| {
-                self.chain.evidence.auto_top.get(m).map_or(true, |top| self.chain.peer_heights.get(m).is_some_and(|h| h >= top))
+                self.chain.evidence.auto_top.get(m).map_or(true, |last| {
+                    self.passed(m, last.top) || now.saturating_sub(last.at) >= last.repeat_after()
+                })
             })
             .collect()
     }

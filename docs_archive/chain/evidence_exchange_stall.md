@@ -1,7 +1,7 @@
 # The evidence exchange stalls where it is needed
 
-**Status: OPEN (2026-12-10). Plan, execution-ready. Amends
-`docs_archive/chain/chain_rescue_plan.md` §5a.**
+**Status: EXECUTED (2026-12-10). E1-E3 are built; the rules live in
+`docs_archive/chain/chain_rescue_plan.md` §5a. Left open: see the end.**
 
 ## Field case (v0.1.9, a 2-of-3 republic, 2026-12-10)
 
@@ -35,8 +35,9 @@ frames may be old, so the start REQ keeps no `since`.
 one. `evidence_tick` judges a kept transient refusal again when the head
 moved OR the window refilled (today: head only).
 
-Bound kept: at most 3 evaluations of at most 4 MiB per sender in ten
-minutes at a standing head.
+Bound kept: at most 3 evaluations of at most 4 MiB per sender and
+window at a standing head (the window is fixed, so up to 6 across a
+window's edge).
 
 ### E2. An automatic offer is repeated while the peer stands still
 
@@ -81,9 +82,13 @@ Existing tests that expect `ready` for `extends` move to the new outcome.
   "confirmation" state the new rules.
 - The descriptions of `evidence_offer` and `evidence_adopt` in
   `molt-mcp/src/lib.rs`.
-- This file moves to `docs_archive/chain/` with status EXECUTED.
 
-## Not in scope
+## Left open
+
+- One inbound entry per sender: an older replay that arrives after the
+  current bundle replaces it; the repeat offer (E2) brings it back.
+- `evidence_adopt` on a bundle that turned `extends` answers `stale`
+  although the re-judge adopted it.
 
 - A seat that is deaf says so only in `net_health`; a notice or a wake
   reason for it is its own item.
