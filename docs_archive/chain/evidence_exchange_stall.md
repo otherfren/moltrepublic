@@ -60,7 +60,9 @@ When `take_evidence` judges `extends`, the run goes to `adopt_branch` at
 once, through the same checks `cmd_evidence_adopt` runs (not evicted, not
 abandoned, a head exists, re-checked against the head). The entry ends
 `adopted` or `kept`; log `evidence=adopted auto=true`. `other-branch`
-keeps the confirmation. `evidence_adopt` stays for a held bundle.
+keeps the confirmation, and so does a run from a sender this seat holds
+as diverged (release review: a replayed bundle would clear the
+divergence). `evidence_adopt` stays for a held bundle.
 
 ## Tests first (`chain/evidence_tests.rs`)
 

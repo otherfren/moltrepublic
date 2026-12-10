@@ -1048,3 +1048,27 @@ fn an_extending_bundle_is_adopted_on_arrival() {
         assert_eq!((seen.inbound.as_str(), seen.kind.as_str()), ("ready", "extends"), "{blocked}: held");
     }
 }
+
+/// A sender this seat holds as diverged is not cleared by a replayed
+/// bundle: the run waits for the confirmation.
+#[test]
+fn an_extending_bundle_of_a_diverged_sender_waits() {
+    let (x, _) = fork();
+    let mut a = genesis_seat("a", &x, x.blocks.clone());
+    a.chain.peer_heights.insert("b".to_string(), 1);
+    keyed(&mut a);
+    let mut b = genesis_seat("b", &x, x.blocks[..2].to_vec());
+    mark_diverged(&mut b, "a");
+    deliver(&a, &mut b, "b");
+    assert_eq!(head(&b), 1, "adopted from a diverged sender");
+    assert!(b.chain.diverged.contains_key("a"), "the divergence was cleared");
+    assert_eq!(b.seat_evidence("a").inbound, "ready");
+}
+
+#[test]
+fn the_repeat_backoff_never_wraps() {
+    for tries in [0, 1, 2, 3, 61, 62, 63, 64, u32::MAX] {
+        let wait = super::evidence::AutoOffer { top: 0, at: 0, tries }.repeat_after();
+        assert!((600..=3600).contains(&wait), "tries={tries}: {wait}");
+    }
+}

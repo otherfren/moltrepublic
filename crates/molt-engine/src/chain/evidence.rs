@@ -125,8 +125,8 @@ pub(crate) struct AutoOffer {
 }
 
 impl AutoOffer {
-    fn repeat_after(&self) -> u64 {
-        AUTO_REPEAT_SECS.checked_shl(self.tries).unwrap_or(u64::MAX).min(AUTO_REPEAT_MAX_SECS)
+    pub(crate) fn repeat_after(&self) -> u64 {
+        (AUTO_REPEAT_SECS << self.tries.min(3)).min(AUTO_REPEAT_MAX_SECS)
     }
 }
 
@@ -525,8 +525,9 @@ impl State {
                 entry.have = entry.total;
                 tracing::info!(peer = %member, kind, blocks = blocks.len(), from = from_height, "evidence=ready");
                 entry.blocks = blocks;
-                if kind == "extends" && self.adopt_blocked().is_none() {
-                    // a catch-up: no confirmation (2026-12-10)
+                // a catch-up: no confirmation (2026-12-10); a diverged
+                // sender would be cleared by a replayed bundle
+                if kind == "extends" && self.adopt_blocked().is_none() && !self.chain.diverged.contains_key(member) {
                     let _ = self.adopt_held(member, true);
                 }
             }
