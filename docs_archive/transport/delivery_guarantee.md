@@ -1263,7 +1263,12 @@ leaves out is served the next turn; each later want that leaves one out
 takes the slot, and a seq inside a chunk of lower ones waits for them -
 it may settle at the order bound, then the resend round brings it. A
 reserved seq beyond one window above the turn's lowest is read on its
-own, so the lowest keep their read. Budgets
+own, so the lowest keep their read. A want that lands while its asker's
+turn is out takes the slot when the turn requeues its remainder: its
+lowest seq above the remainder is reserved, the rest of it is asked
+again (v0.1.11; before, it queued behind the remainder and a spent window
+dropped it with the whole entry,
+`group_runtime::tests::a_want_landing_during_a_turn_is_reserved_on_requeue`). Budgets
 (64 frames per asker per 10 s, 384 per minute, the 60 s per-seq refusal)
 and the wire are unchanged. With the probe off, a seq the order bound
 settled is not named again but stays owed: the frontier never passes it,

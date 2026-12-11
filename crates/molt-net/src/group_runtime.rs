@@ -180,10 +180,21 @@ struct GapAsks {
 }
 
 impl GapAsks {
-    /// Seqs a turn did not serve, never displacing the reserved one.
+    /// Seqs a turn did not serve, never displacing the reserved one. A
+    /// want that landed meanwhile reserves its lowest seq above them, or
+    /// it waits behind them and meets a spent window.
     fn requeue(&self, to: &MemberId, later: Vec<u64>) {
         if let Ok(mut p) = self.pending.lock() {
-            p.entry(to.clone()).or_default().keep(later);
+            let ask = p.entry(to.clone()).or_default();
+            let top = later.iter().max().copied();
+            let landed = top.and_then(|t| ask.seqs.range((std::ops::Bound::Excluded(t), std::ops::Bound::Unbounded)).next().copied());
+            ask.keep(later);
+            if let Some(r) = landed {
+                // the slot lies above the base (`turn_reads`): the rest of
+                // that want is asked again
+                ask.seqs.retain(|s| *s < r);
+                ask.reserved = Some(r);
+            }
         }
         self.wake.notify_one();
     }
@@ -6971,6 +6982,24 @@ mod tests {
             eprintln!("n={n} frame_ms={frame_ms} frontier_60s lowest_first={old} reserve={new} turns={turns}");
             assert!(new + turns >= old, "n={n} frame_ms={frame_ms}: frontier {new} after {turns} turns, lowest first {old}");
         }
+    }
+
+    /// (g): a want that lands while its asker's turn is out reserves its
+    /// lowest seq the turn's remainder pushes out of the queue.
+    #[test]
+    fn a_want_landing_during_a_turn_is_reserved_on_requeue() {
+        let asks = GapAsks::default();
+        let to: MemberId = "petra".into();
+        let mut q = GapAsk::default();
+        q.name((1..=200).collect());
+        let (_, _, later) = gap_turn(q, GAP_TURN_FRAMES, |_| true);
+        asks.pending.lock().expect("asks").entry(to.clone()).or_default().name(vec![500, 501]);
+        asks.requeue(&to, later);
+        let q = asks.pending.lock().expect("asks").remove(&to).expect("queued");
+        assert_eq!(q.reserved, Some(500), "{q:?}");
+        assert!(q.seqs.iter().all(|s| *s < 500), "the reserved seq lies above the base: {q:?}");
+        let (now, _, _) = gap_turn(q, GAP_TURN_FRAMES, |_| true);
+        assert!(now.contains(&500), "the next turn serves it: {now:?}");
     }
 
     /// A want above a full queue whose lower seqs the sender never serves:

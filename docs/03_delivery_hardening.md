@@ -3,10 +3,10 @@
 **Status: OPEN WORK. (d), (f), (h), (i) are built in v0.1.6
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
-behaviour in v0.1.8 (§10, §11, §22), (m) and (n) in v0.1.11
+behaviour in v0.1.8 (§10, §11, §22), (g) (§13), (m) and (n)
 (`relay_pool.md` §5.4), (o) (§14) and (p)
-(`docs_archive/files/mirroring.md` §3.2) in v0.1.11; open: (e), (g),
-(k), (l)'s repair decision and the residuals below.**
+(`docs_archive/files/mirroring.md` §3.2) in v0.1.11; open: (e), (k),
+(l)'s repair decision and the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -25,12 +25,6 @@ a second cause.
 **(e) Re-offer only what is missing.** Re-offer what the lagging peer's
 last ack sheet lacks instead of the whole tail (`group_runtime.rs`,
 `publish_pass`). 10 h.
-
-**(g) A want that lands while a gap turn is out.** It joins the lowest
-seqs behind the turn's remainder, is not reserved, and can meet a spent
-answer window; then the whole entry is dropped and the asker's 10 s
-re-ask brings it. Reserve it on requeue if that delay shows in the
-field. Small.
 
 **(k) A stored replay that never reaches its final EOSE.** Field,
 2026-12-04: one node logged `relay replay paged reason="replay_bound"
