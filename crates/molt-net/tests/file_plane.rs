@@ -894,3 +894,34 @@ async fn a_transient_publish_failure_is_retried_not_fatal() {
         .expect("every piece landed on the relay");
     assert_eq!(got, bytes);
 }
+
+/// v0.1.10 acceptance (p): a resumable job whose first subscription finds
+/// no relay up (embedded Tor still bootstrapping) waits for one instead of
+/// failing the download.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumable_fetch_waits_for_a_relay_that_is_not_up_yet() {
+    let (_relay, direct) = fast_relay().await;
+    let target = direct.trim_start_matches("ws://").trim_end_matches('/').to_string();
+    let proxy = common::proxy::Cuttable::run(target).await;
+    let proxied = format!("ws://127.0.0.1:{}", proxy.port);
+    let bytes = pattern(PIECE_PAYLOAD_LEN + 5);
+    let (manifest, expect, _) = expect_of(&bytes);
+    let now = unix_now();
+    publish_pieces(&GroupChannel::new(dialer(), vec![direct], SEED), &manifest, &bytes, now - 60, true).await;
+
+    proxy.cut().await;
+    let fetcher = GroupChannel::new(dialer(), vec![proxied], SEED);
+    let proxy_ref = &proxy;
+    let restore = async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        proxy_ref.restore();
+    };
+    let mut keep = |_: Vec<(u32, u32)>| true;
+    let mut got: Vec<u8> = Vec::new();
+    let opts = FetchOpts { quiet: Duration::from_millis(300), ceiling: Some(Duration::from_secs(30)), on_quiet: Some(&mut keep) };
+    let (fetched, ()) = tokio::join!(fetch_series_v2_with(&fetcher, &KEY, now - 120, &expect, &mut got, opts), restore);
+    let m = fetched.expect("the fetch completes once the relay is up");
+    assert_eq!(m, manifest);
+    got.truncate(bytes.len());
+    assert_eq!(got, bytes);
+}

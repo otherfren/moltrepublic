@@ -193,7 +193,16 @@ since the job started it sends `PieceWanted` for them, and again every
 watchdog, the park persists, cancel). Progress rides `DownloadView` (percent =
 verified pieces). The job ends on completion, on a failure (both remove
 it) - the honest failures left are a landing that cannot be written and
-a relay pool that cannot be dialed at start.
+a withdrawn relay pool. A pool that cannot be dialed at start (embedded
+Tor still bootstrapping) costs a delay since v0.1.11: the job's first
+subscription is retried on a backoff (1 s doubling to 60 s, within a
+ceiling if one is set; `file_fetch=no_relay` at attempts 1, 2, 4 ...),
+which covers downloads, the mirror worker, the wiki and vault bases and
+vault payloads; a later re-placement that fails keeps the old
+subscription, and a dead relay mid-fetch is a quiet slice. The legacy v1
+one-shot (`fetch_series`) still fails at once; its download reads
+`Failed` and a retry asks fresh. Pin:
+`tests/file_plane.rs::a_resumable_fetch_waits_for_a_relay_that_is_not_up_yet`.
 
 ### 3.3 The mirror worker - as built in M4
 

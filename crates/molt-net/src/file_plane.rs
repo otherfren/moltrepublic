@@ -1107,6 +1107,39 @@ pub fn missing_ranges(
     out
 }
 
+/// The first retry of a resumable fetch's subscription; doubling to [`FETCH_SUB_RETRY_CAP`].
+const FETCH_SUB_RETRY: Duration = Duration::from_secs(1);
+const FETCH_SUB_RETRY_CAP: Duration = Duration::from_secs(60);
+
+/// A fetch's first subscription. The resumable job waits out an
+/// unreachable pool (a relay not up yet) on a backoff, within its ceiling;
+/// the one-shot and a withdrawn pool fail at once.
+async fn first_fetch_sub(
+    chan: &GroupChannel,
+    start_stamp: u64,
+    resumable: bool,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<crate::ritual_net::CatchupSub, NetError> {
+    let mut wait = FETCH_SUB_RETRY;
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        let err = match chan.subscribe_files_from(start_stamp, MAX_CATCHUP_WINDOWS).await {
+            Ok(sub) => return Ok(sub),
+            Err(e @ NetError::Unreachable(_)) if resumable => e,
+            Err(e) => return Err(e),
+        };
+        if deadline.is_some_and(|d| tokio::time::Instant::now() + wait >= d) {
+            return Err(err);
+        }
+        if attempt.is_power_of_two() {
+            tracing::info!(attempt, retry_in_ms = wait.as_millis(), error = %err, "file_fetch=no_relay");
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(FETCH_SUB_RETRY_CAP);
+    }
+}
+
 /// Fetch a v2 series that started at `start_stamp`: subscribe the windows
 /// from there to now (at most [`MAX_CATCHUP_WINDOWS`]; no stored-event
 /// cut-off, a backpressured channel), open every piece under the file's
@@ -1136,7 +1169,8 @@ pub async fn fetch_series_v2_with(
     let outer = outer_key(key);
     let count = layout.count;
     let chunk_slots = usize::try_from(layout.chunks).unwrap_or(usize::MAX);
-    let mut sub = chan.subscribe_files_from(start_stamp, MAX_CATCHUP_WINDOWS).await?;
+    let deadline = opts.ceiling.map(|c| tokio::time::Instant::now() + c);
+    let mut sub = first_fetch_sub(chan, start_stamp, opts.on_quiet.is_some(), deadline).await?;
     let mut top: Option<TopRecord> = None;
     let mut top_hash = [0u8; 32];
     let mut rivals: std::collections::VecDeque<(TopRecord, [u8; 32])> = std::collections::VecDeque::new();
@@ -1152,7 +1186,6 @@ pub async fn fetch_series_v2_with(
     let mut pending = Unverified::default();
     // a resumed job skips what it verified before
     let mut verified: HashSet<u32> = sink.held().into_iter().filter(|i| *i < count).collect();
-    let deadline = opts.ceiling.map(|c| tokio::time::Instant::now() + c);
     let per = u32::try_from(HASHES_PER_CHUNK).unwrap_or(u32::MAX);
     loop {
         let done = top.is_some()

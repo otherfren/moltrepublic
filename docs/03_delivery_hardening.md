@@ -4,9 +4,9 @@
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
 behaviour in v0.1.8 (§10, §11, §22), (m) and (n) in v0.1.11
-(`relay_pool.md` §5.4), (o) in v0.1.11 (§14); open: (e), (g), (k),
-(l)'s repair decision, (p) from the v0.1.10 acceptance run and the
-residuals below.**
+(`relay_pool.md` §5.4), (o) (§14) and (p)
+(`docs_archive/files/mirroring.md` §3.2) in v0.1.11; open: (e), (g),
+(k), (l)'s repair decision and the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -66,11 +66,6 @@ read as unknown (§22 of `docs_archive/transport/delivery_guarantee.md`).
 Decision needed: truncate the active segment at the first frame that
 fails (losing what peers already hold), or re-align by the envelope's own
 seq. Neither exists today. To be decided.
-
-**(p) File plane subscriptions.** `file_plane.rs` places its fetch
-subscriptions once (`subscribe_files_at`, `subscribe_files_from`) and
-returns the error. Check that every caller retries; the group inbox had
-this shape until v0.1.10. Not checked.
 
 ## Residuals of the built items
 
