@@ -1,6 +1,6 @@
 # Chain rescue: m members choose a branch
 
-**Status (archived 2026-11-29): PARTLY EXECUTED. Built and dark (`BRANCH_CHOICE_AVAILABLE = false`); the open items for going live are in `docs/04_branch_choice_live.md`. Since v0.1.7 adopted evidence of another branch goes to the fork rule (§5a, "confirmation"); it no longer waits for the choice.**
+**Status (archived 2026-11-29): PARTLY EXECUTED. Built and dark (`BRANCH_CHOICE_AVAILABLE = false`); it stays dark (owner decision 2026-12-12), what going live would need is in `docs_archive/chain/branch_choice_live.md`. Since v0.1.7 adopted evidence of another branch goes to the fork rule (§5a, "confirmation"); it no longer waits for the choice.**
 
 **Status before archiving: PARTLY BUILT (v0.1.3, 2026-11-24): the block, its verification,
 the evidence bundle, `branch_status`, the vote with the durable choice

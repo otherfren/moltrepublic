@@ -1,13 +1,15 @@
 # Branch choice: going live
 
-**Status: OPEN WORK, the remainder of `docs_archive/chain/chain_rescue_plan.md`
-(PARTLY EXECUTED). The branch choice is built and dark
-(`BRANCH_CHOICE_AVAILABLE = false`, `chain/branch.rs`). Open owner
-decision: live or dark.** Gap 14 of
+**Status: SHELVED (owner decision 2026-12-12: the branch choice stays
+dark). Not open work; the lists below are the record of what going live
+would need. The remainder of `docs_archive/chain/chain_rescue_plan.md`
+(PARTLY EXECUTED). The choice is built and dark
+(`BRANCH_CHOICE_AVAILABLE = false`, `chain/branch.rs`); status, export,
+import and the evidence exchange stay as diagnostics.** Gap 14 of
 `docs_archive/rejoin/rejoin_completion_plan.md` (§C.6, 30 h); decisions Q6
 (pause rule) and Q7 (live after keystones and a field run) there.
 
-## Owner decision: live or dark
+## Owner decision: live or dark (decided: dark)
 
 Q7 (2026-11-27) said live after C.6's keystones and a field run, with the
 pause rule. Route 3 (v0.1.5) shipped it dark again. The choice: keep it a

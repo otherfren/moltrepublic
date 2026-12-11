@@ -82,7 +82,7 @@ numbered files of `docs/`.
 
 - Partly executed, remainder in `docs/`: `rejoin/rejoin_completion_plan.md`
   (→ `rejoin/rejoin_v016.md`), `chain/chain_rescue_plan.md`
-  (→ `docs/04_branch_choice_live.md`), `transport/rekey_binding_plan.md`
+  (→ `chain/branch_choice_live.md`, shelved 2026-12-12), `transport/rekey_binding_plan.md`
   (stage 1 built, stage 2 dropped; residuals in `docs/02_rejoin_v017.md`)
 - Built and dark: `chain/chain_lock_design.md`,
   `chain/chain_lock_wiring_plan.md` (open items in

@@ -28,7 +28,7 @@ B, C; line numbers are master `757a0743` plus the working tree above.
 ## Not in scope
 
 - The transport-level silence and lateness between B and the others.
-- The branch choice going live (`docs/04_branch_choice_live.md`).
+- The branch choice going live (`docs_archive/chain/branch_choice_live.md`).
 - Strict Order Mode (`docs/05_strict_order_mode.md`), the only real cure
   for the residual race of D1.
 
@@ -535,7 +535,7 @@ changes and the reply says so. Never an operator override of the rule.
   bundle built before its sender re-based decides exactly as a late
   delivery of the same blocks would.
 - The branch choice stays what it is for: a threshold override of the
-  rule, dark (`docs/04_branch_choice_live.md`).
+  rule, dark (`docs_archive/chain/branch_choice_live.md`).
 
 Wire/byte layout: none (evidence parts unchanged; no signed layout).
 Co-equality: no new `Command`; `evidence_adopt` stays a tool, one new
@@ -572,7 +572,7 @@ Co-equality: no new `Command`; `evidence_adopt` stays a tool, one new
   if this chain wins (`kept`)".
 - `docs_archive/chain/chain_rescue_plan.md` §5a rows "receiving" and
   "confirmation": (ii) now adopts by the rule; status line notes it.
-- `docs/04_branch_choice_live.md`: evidence of another branch no longer
+- `docs_archive/chain/branch_choice_live.md`: evidence of another branch no longer
   waits for the choice.
 - `docs_archive/chain/persistent_chain.md` §7.3: the rule's second
   transport.
