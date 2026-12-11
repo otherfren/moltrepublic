@@ -429,6 +429,14 @@ re-placement said `Deaf`, so a node whose only relay went away read `ok`
 silently dropped flow only at the idle bound (150 s, keepalive 45 s). Pin:
 `group_runtime::tests::a_standing_subscription_that_loses_its_only_relay_reads_deaf`.
 
+A relay's redials after a session ended log `relay connect failed` (or
+`relay connect timed out`) at WARN on attempts 1, 2, 4, 8 ... of the
+streak and at DEBUG between, with `relay= via= attempt= retry_in_ms=
+error=`; `relay connected attempt=` ends the streak. Before, every repeat
+of the same error text was DEBUG, so attempts 2 to 5 were invisible (and
+two alternating texts warned on every attempt). Pin:
+`tests/relay_diagnostics.rs::a_redial_streak_logs_at_doubling_attempts`.
+
 ## 6. What the user sees
 
 - Settings → Nostr relays is a dedicated tab with the relay-pool editor: add, remove, reorder (the

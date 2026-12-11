@@ -860,10 +860,9 @@ async fn supervise(
     // even under Tor, §10.14) — the single most useful field when an
     // operator says "Tor runs but the client will not connect"
     let via = crate::relay_ws::dialer_for(&shared.dialer, &url).route();
+    // attempts since the last connect; a failure is loud only at 1, 2, 4,
+    // 8 ... so the backoff shows without burying everything else
     let mut attempt: u32 = 0;
-    // the last failure reported at WARN — an identical repeat stays on
-    // DEBUG so a permanently dead relay does not bury everything else
-    let mut last_reason: Option<String> = None;
     loop {
         let ws = match session.take() {
             Some(ws) => ws,
@@ -885,8 +884,7 @@ async fn supervise(
                             ms = began.elapsed().as_millis(),
                             "relay connected"
                         );
-                        // a fresh failure after a good session is loud again
-                        last_reason = None;
+                        attempt = 0;
                         ws
                     }
                     // parked until consent returns: no timer, no dial
@@ -897,26 +895,24 @@ async fn supervise(
                             return;
                         }
                         backoff = initial;
-                        last_reason = None;
+                        attempt = 0;
                         continue;
                     }
                     Ok(Err(e)) => {
                         shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                         let reason = e.to_string();
-                        let repeat = last_reason.as_deref() == Some(reason.as_str());
-                        if repeat {
+                        if !attempt.is_power_of_two() {
                             tracing::debug!(
                                 relay = %url, via = %via, attempt,
-                                retry_in_s = backoff.as_secs(), error = %reason,
+                                retry_in_ms = backoff.as_millis(), error = %reason,
                                 "relay connect failed again"
                             );
                         } else {
                             tracing::warn!(
                                 relay = %url, via = %via, attempt,
-                                retry_in_s = backoff.as_secs(), error = %reason,
+                                retry_in_ms = backoff.as_millis(), error = %reason,
                                 "relay connect failed"
                             );
-                            last_reason = Some(reason);
                         }
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(cap);
@@ -924,29 +920,22 @@ async fn supervise(
                     }
                     Err(_) => {
                         shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
-                        // the SAME repeat suppression as the error arm. A
-                        // firewalled or blackholed relay (or a dead SOCKS
-                        // port) is the most common PERMANENT failure, and it
-                        // lands here — unsuppressed it warned every
-                        // connect timeout + backoff forever, burying the
-                        // diagnostics this reporting exists to surface.
-                        const TIMED_OUT: &str = "connect timed out";
-                        let repeat = last_reason.as_deref() == Some(TIMED_OUT);
-                        if repeat {
+                        // the error arm's thinning: a blackholed relay is the
+                        // most common PERMANENT failure and lands here
+                        if !attempt.is_power_of_two() {
                             tracing::debug!(
                                 relay = %url, via = %via, attempt,
                                 after_s = shared.connect_timeout.as_secs(),
-                                retry_in_s = backoff.as_secs(),
+                                retry_in_ms = backoff.as_millis(),
                                 "relay connect timed out again"
                             );
                         } else {
                             tracing::warn!(
                                 relay = %url, via = %via, attempt,
                                 after_s = shared.connect_timeout.as_secs(),
-                                retry_in_s = backoff.as_secs(),
+                                retry_in_ms = backoff.as_millis(),
                                 "relay connect timed out"
                             );
-                            last_reason = Some(TIMED_OUT.to_string());
                         }
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(cap);

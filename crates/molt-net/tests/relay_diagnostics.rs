@@ -21,6 +21,8 @@ use std::time::Duration;
 use molt_net::dial::Dialer;
 use molt_net::relay_runtime::RelayRuntime;
 
+mod common;
+
 /// A `MakeWriter` that appends every formatted event into a shared buffer.
 #[derive(Clone)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -79,13 +81,8 @@ fn dead_port() -> u16 {
 /// KEYSTONE — a relay that cannot be reached logs the RELAY, the ROUTE and
 /// the REASON on ONE line. Verified red by deleting the `Ok(Err(e))` arm in
 /// `subscribe`'s first-connect; before the fix that arm was
-/// `.ok().and_then(Result::ok)` and nothing was emitted at all.
-///
-/// KNOWN GAP: this pins the FIRST connect (what an operator meets at
-/// startup). `supervise`'s reconnect reports through the same shape but is
-/// not pinned here — that needs a relay that connects and then dies, i.e.
-/// the cuttable proxy in `tests/nostr_relay_runtime.rs::proxy`. Deleting the
-/// supervise warn alone leaves this test green.
+/// `.ok().and_then(Result::ok)` and nothing was emitted at all. The
+/// supervisor's redial is pinned by `a_redial_streak_logs_at_doubling_attempts`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreachable_relay_logs_the_reason_not_silence() {
     let buf = capture_logs();
@@ -117,6 +114,44 @@ async fn an_unreachable_relay_logs_the_reason_not_silence() {
         reported.is_some(),
         "no single line carries relay + route + cause, got:\n{log}"
     );
+}
+
+/// v0.1.10 acceptance: after a standing relay went away only the first
+/// failed redial reached the log. A repeat is loud at attempts 1, 2, 4, 8 ...
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redial_streak_logs_at_doubling_attempts() {
+    let buf = capture_logs();
+    let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+    let target = relay.url().await.to_string().trim_start_matches("ws://").trim_end_matches('/').to_string();
+    let proxy = common::proxy::Cuttable::run(target).await;
+    let url = format!("ws://127.0.0.1:{}", proxy.port);
+    let rt = RelayRuntime::new(Dialer::direct(), vec![url.clone()])
+        .with_backoff(Duration::from_millis(20), Duration::from_millis(80));
+    let _sub = rt
+        .subscribe(nostr::Filter::new().kind(nostr::Kind::Custom(445)))
+        .await
+        .expect("subscribed");
+    proxy.cut().await;
+    let loud = |n: u32| {
+        logged(&buf).lines().any(|l| {
+            l.contains(" WARN ")
+                && l.contains("relay connect failed")
+                && l.contains(&format!("relay={url} "))
+                && l.contains(&format!("attempt={n} "))
+                && l.contains("retry_in_ms=")
+        })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !loud(8) {
+        assert!(tokio::time::Instant::now() < deadline, "no WARN at attempt 8:\n{}", logged(&buf));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for n in [1, 2, 4] {
+        assert!(loud(n), "attempt {n} not at WARN:\n{}", logged(&buf));
+    }
+    for n in [3, 5, 6, 7] {
+        assert!(!loud(n), "attempt {n} at WARN:\n{}", logged(&buf));
+    }
 }
 
 /// An empty pool connects to nothing BY DESIGN (ADR-0004), which from the
