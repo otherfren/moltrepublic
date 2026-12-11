@@ -5,8 +5,8 @@
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
 behaviour in v0.1.8 (§10, §11, §22), (g) (§13), (m) and (n)
 (`relay_pool.md` §5.4), (o) (§14), (p)
-(`docs_archive/files/mirroring.md` §3.2) and (k) (§23) in v0.1.11;
-open: (e), (l)'s repair and the residuals below.**
+(`docs_archive/files/mirroring.md` §3.2), (k) (§23) and (l)'s repair
+(§24) in v0.1.11; open: (e) and the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -25,15 +25,6 @@ a second cause.
 **(e) Re-offer only what is missing.** Re-offer what the lagging peer's
 last ack sheet lacks instead of the whole tail (`group_runtime.rs`,
 `publish_pass`). 10 h.
-
-**(l) Repair a log the pre-fix migration damaged.** Field, 2026-12-03:
-a killed segment-key migration dropped frames (fixed), so every later
-frame sat one position off and failed to authenticate; the next open
-refused the log. While a log is unreadable the runtime now treats every
-read as unknown (§22 of `docs_archive/transport/delivery_guarantee.md`).
-Decision needed: truncate the active segment at the first frame that
-fails (losing what peers already hold), or re-align by the envelope's own
-seq. Neither exists today. To be decided.
 
 ## Residuals of the built items
 
@@ -61,6 +52,9 @@ seq. Neither exists today. To be decided.
   each session in the field are still unconfirmed (needs a DEBUG log);
   the stored walk assumes newest first, like the paging. A session that
   dies mid-page re-reads that page.
+- **(l) log re-alignment (§24).** A shifted segment that rotated
+  before the restart, and a dropped run at the end of a non-active
+  segment, are still refused at open.
 - **(j) skip by default (§11).** The window is not on it yet: its seat
   menu still offers only the re-fetch (`give_up: false`, then "Stop
   waiting"), and its vote pills do not show `held`. A GUI pass.

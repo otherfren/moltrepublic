@@ -70,7 +70,7 @@ use molt_core::{
     TRANSPORT_STATE_VERSION,
 };
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Segment rotation threshold (~8 MiB keeps recovery scans and future
 /// S3 diff-uploads bounded).
@@ -1444,6 +1444,7 @@ impl OpenedWorkspace {
                     no: *no,
                     first_seq,
                     dek: segkeys::SegmentKeyTable::fresh_dek()?,
+                    realigned: false,
                 });
             }
             let data = read_capped(path, READ_CAP_SEGMENT, "log segment")?;
@@ -1606,6 +1607,7 @@ impl OpenedWorkspace {
                 no,
                 first_seq: self.next_seq,
                 dek: segkeys::SegmentKeyTable::fresh_dek()?,
+                realigned: false,
             });
             segkeys::write_table(&self.dir, &self.key, &self.id, &table)?;
             self.seg_keys = Some(table);
@@ -3064,7 +3066,27 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
     // its first seq and its own key.
     let seg_keys = segkeys::read_table(ws_dir, &key, &id)?;
     let compaction_floor = seg_keys.as_ref().map(|t| t.floor).unwrap_or(0);
-    let replay = replay_log(ws_dir, &key, &id, seg_keys.as_ref())?;
+    let mut failed_in = None;
+    let (replay, seg_keys) = match replay_log(ws_dir, &key, &id, seg_keys.as_ref(), &mut failed_in) {
+        Ok(r) => (r, seg_keys),
+        Err(e) => {
+            let (Some(no), Some(table)) = (failed_in, seg_keys.as_ref()) else { return Err(e) };
+            let out = realign_shifted_log(ws_dir, &key, &id, table, no)?;
+            if out.moved == 0 {
+                return Err(e);
+            }
+            let outcome = if out.done { "done" } else { "refused" };
+            tracing::warn!(
+                log_realign = outcome, segment = no, frames = out.frames,
+                moved = out.moved, unplaced = out.unplaced, after = out.after, "log realign"
+            );
+            if !out.done {
+                return Err(e);
+            }
+            let seg_keys = segkeys::read_table(ws_dir, &key, &id)?;
+            (replay_log(ws_dir, &key, &id, seg_keys.as_ref(), &mut None)?, seg_keys)
+        }
+    };
     let snapshot = covering_snapshot(ws_dir, &key, &id, compaction_floor, &replay)?;
     let floor = snapshot.as_ref().map(|s| s.at_seq).unwrap_or(0);
     let tail: Vec<EventEnvelope> = replay.history.into_iter().filter(|e| e.seq > floor).collect();
@@ -3155,6 +3177,138 @@ fn open_transport_state(
     }
 }
 
+/// Where a re-alignment keeps the damaged segment it replaced (§24).
+const REALIGN_KEPT: &str = "realign.damaged";
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: stop a re-alignment after its key table, before the swap.
+    static REALIGN_STOP_AFTER_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What [`realign_shifted_log`] found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct RealignOutcome {
+    /// Frames in the damaged segment.
+    frames: u64,
+    /// Frames that authenticate only above their position.
+    moved: u64,
+    /// Frames that authenticate nowhere in reach.
+    unplaced: u64,
+    /// Segments behind the damaged one (then nothing is moved).
+    after: usize,
+    /// The re-aligned log was written.
+    done: bool,
+}
+
+/// How far above its position a shifted frame is searched: more frames
+/// than one segment can hold, so every dropped run is in reach.
+// the smallest frame: header, nonce, tag
+const REALIGN_REACH: u64 = SEGMENT_ROTATE_BYTES / (8 + 24 + 16) + 1;
+
+/// The `seq` an envelope plaintext states, also for a newer node's event.
+fn envelope_seq(plaintext: &[u8]) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Seq {
+        seq: u64,
+    }
+    serde_json::from_slice::<Seq>(plaintext).ok().map(|s| s.seq)
+}
+
+/// Re-align the log the pre-fix migration shifted (§24): it dropped a run
+/// of frames from segment `no`, so every frame appended after sits below
+/// the seq its AAD binds. Each frame is placed where it AUTHENTICATES and
+/// its envelope states that seq; the frames past a gap move to new
+/// segments whose table entries state their first seq. Writes nothing
+/// unless every frame is placed; the damaged segment is kept beside.
+fn realign_shifted_log(
+    ws_dir: &Path,
+    key: &[u8; 32],
+    id: &[u8; 32],
+    table: &segkeys::SegmentKeyTable,
+    no: u64,
+) -> Result<RealignOutcome, StorageError> {
+    let mut out = RealignOutcome::default();
+    let (Some(first), Some(dek)) = (table.first_seq(no), table.dek(no)) else {
+        return Ok(out);
+    };
+    let path = ws_dir.join("log").join(segment_name(no));
+    let data = read_capped(&path, READ_CAP_SEGMENT, "log segment")?;
+    let (frames, torn) = split_frames(&data);
+    if torn.is_some() {
+        return Ok(out);
+    }
+    let under = |k: &[u8; 32], seq: u64, f: &RawFrame<'_>| {
+        decrypt_frame(k, id, no, seq, f.nonce, f.ciphertext).ok().filter(|p| envelope_seq(p) == Some(seq))
+    };
+    out.frames = u64::try_from(frames.len()).unwrap_or(u64::MAX);
+    let (mut next, mut keep_end, mut shifted) = (first, 0usize, false);
+    let mut placed: Vec<(u64, Zeroizing<Vec<u8>>)> = Vec::new();
+    // bounds the open: past it, a frame that does not follow on is unplaced
+    let mut budget = REALIGN_REACH.saturating_mul(4);
+    for frame in &frames {
+        if !shifted {
+            if under(&dek, next, frame).or_else(|| under(key, next, frame)).is_some() {
+                next += 1;
+                keep_end = frame.end;
+                continue;
+            }
+            shifted = true;
+        }
+        // appended after the migration: under the segment's own key
+        let reach = REALIGN_REACH.min(budget.max(1));
+        let found = (next..next.saturating_add(reach)).find_map(|seq| under(&dek, seq, frame).map(|p| (seq, p)));
+        budget = budget.saturating_sub(found.as_ref().map_or(reach, |(seq, _)| seq - next + 1));
+        match found {
+            Some((seq, plain)) => {
+                out.moved += 1;
+                placed.push((seq, Zeroizing::new(plain)));
+                next = seq + 1;
+            }
+            None => out.unplaced += 1,
+        }
+    }
+    // the moved runs take the numbers above `no`: only free behind the
+    // newest segment, or behind an earlier killed re-alignment's own
+    out.after = list_sorted(&ws_dir.join("log"), ".mlog")
+        .iter()
+        .filter(|(n, _)| *n > no && table.dek(*n).is_some() && !table.realigned(*n))
+        .count();
+    if out.moved == 0 || out.unplaced > 0 || out.after > 0 {
+        return Ok(out);
+    }
+    let kept = format!("log/{REALIGN_KEPT}-{no:06}");
+    if !ws_dir.join(&kept).exists() {
+        write_atomic(ws_dir, &kept, &data, false)?;
+    }
+    let mut table = table.clone();
+    let mut target = no;
+    let mut run: Vec<u8> = Vec::new();
+    let mut run_dek = [0u8; 32];
+    for (i, (seq, plain)) in placed.iter().enumerate() {
+        if i == 0 || placed[i - 1].0 + 1 != *seq {
+            if i > 0 {
+                write_atomic(ws_dir, &format!("log/{}", segment_name(target)), &run, false)?;
+            }
+            target += 1;
+            run.clear();
+            run_dek = segkeys::SegmentKeyTable::fresh_dek()?;
+            table.put(segkeys::SegmentKey { no: target, first_seq: *seq, dek: run_dek, realigned: true });
+        }
+        run.extend_from_slice(&encode_frame(&run_dek, id, target, *seq, plain)?);
+    }
+    run_dek.zeroize();
+    write_atomic(ws_dir, &format!("log/{}", segment_name(target)), &run, false)?;
+    segkeys::write_table(ws_dir, key, id, &table)?;
+    #[cfg(test)]
+    if REALIGN_STOP_AFTER_TABLE.with(std::cell::Cell::get) {
+        return Err(StorageError::Corrupt("test stop".to_string()));
+    }
+    write_atomic(ws_dir, &format!("log/{}", segment_name(no)), &data[..keep_end], false)?;
+    out.done = true;
+    Ok(out)
+}
+
 /// What replaying the surviving log segments produced.
 struct LogReplay {
     /// Every decodable envelope, in seq order.
@@ -3178,6 +3332,7 @@ fn replay_log(
     key: &[u8; 32],
     id: &[u8; 32],
     seg_keys: Option<&segkeys::SegmentKeyTable>,
+    failed_in: &mut Option<u64>,
 ) -> Result<LogReplay, StorageError> {
     let mut segments = list_sorted(&ws_dir.join("log"), ".mlog");
     if let Some(table) = seg_keys {
@@ -3240,12 +3395,15 @@ fn replay_log(
         // the same log — refuse rather than replay at a shifted seq (the AAD
         // would fail anyway, but the honest error names the cause)
         if let Some(stated) = seg_keys.and_then(|t| t.first_seq(*seg_no)) {
-            if stated != expected_seq {
+            // a re-aligned segment starts past the frames the migration lost
+            let gap = stated > expected_seq && seg_keys.is_some_and(|t| t.realigned(*seg_no));
+            if stated != expected_seq && !gap {
                 return Err(StorageError::Corrupt(format!(
                     "log key table says segment {seg_no} starts at seq {stated}, \
                      the surviving log reaches it at {expected_seq}"
                 )));
             }
+            expected_seq = stated;
         }
         let seg_key = seg_keys.and_then(|t| t.dek(*seg_no)).unwrap_or(*key);
         let mut seg_len = 0u64;
@@ -3261,11 +3419,18 @@ fn replay_log(
                 Ok(p) => p,
                 // a half-finished F6 migration: this segment is still under
                 // the workspace key (see `decrypt_log_frame`)
-                Err(e) if seg_key != *key => {
-                    decrypt_frame(key, id, *seg_no, expected_seq, frame.nonce, frame.ciphertext)
-                        .map_err(|_| e)?
+                Err(e) => {
+                    let fallback = (seg_key != *key)
+                        .then(|| decrypt_frame(key, id, *seg_no, expected_seq, frame.nonce, frame.ciphertext).ok())
+                        .flatten();
+                    match fallback {
+                        Some(p) => p,
+                        None => {
+                            *failed_in = Some(*seg_no);
+                            return Err(e);
+                        }
+                    }
                 }
-                Err(e) => return Err(e),
             };
             match serde_json::from_slice::<EventEnvelope>(&plaintext) {
                 Ok(env) => {
@@ -5498,7 +5663,7 @@ mod tests {
     /// S7: the DEK never reaches Debug output.
     #[test]
     fn a_segment_key_debugs_without_its_dek() {
-        let key = segkeys::SegmentKey { no: 7, first_seq: 1, dek: [0xabu8; 32] };
+        let key = segkeys::SegmentKey { no: 7, first_seq: 1, dek: [0xabu8; 32], realigned: false };
         let shown = format!("{key:?}");
         assert!(shown.contains("no: 7"));
         assert!(!shown.contains("ab, ab") && !shown.contains("171"), "{shown}");
@@ -5746,6 +5911,7 @@ mod tests {
                 no,
                 first_seq,
                 dek: segkeys::SegmentKeyTable::fresh_dek().expect("dek"),
+                realigned: false,
             });
         }
         segkeys::write_table(&dir, &ws.key, &ws.id, &table).expect("table");
@@ -5767,6 +5933,105 @@ mod tests {
         drop(ws);
         let (ws, _) = open_workspace(&dir).expect("reopen");
         assert_eq!(ws.read_log_from(1).expect("read").len(), 11);
+    }
+
+    /// The log the pre-fix migration left (§24): segment 2 holds seqs 5, 6;
+    /// 7 and 8 were dropped; 9..=11 were appended after it at positions
+    /// 7..=9. Returns the workspace dir and segment 2's damaged bytes.
+    fn shifted_log(root: &Path, extra: Option<Vec<u8>>) -> (PathBuf, Vec<u8>) {
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(root, &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 1, 3);
+        ws.migrate_to_segment_keys().expect("migrate");
+        ws.append(&chat(8, "msg 8")).expect("append");
+        ws.sync().expect("sync");
+        let dir = ws.dir().to_path_buf();
+        let (key, id) = (*ws.key, ws.id);
+        let dek = ws.seg_keys.as_ref().and_then(|t| t.dek(2)).expect("segment 2 key");
+        drop(ws);
+        let path = dir.join("log").join(segment_name(2));
+        let data = fs::read(&path).expect("segment 2");
+        let (frames, _) = split_frames(&data);
+        let mut damaged = data[..frames[1].end].to_vec();
+        for (i, seq) in (9..=11u64).enumerate() {
+            let plain = serde_json::to_vec(&chat(seq, &format!("msg {seq}"))).expect("encode");
+            damaged.extend_from_slice(&encode_frame(&dek, &id, 2, seq, &plain).expect("frame"));
+            if i == 0 {
+                if let Some(junk) = &extra {
+                    damaged.extend_from_slice(&encode_frame(&key, &id, 2, 99, junk).expect("junk"));
+                }
+            }
+        }
+        fs::write(&path, &damaged).expect("write the damage");
+        (dir, damaged)
+    }
+
+    /// §24: a log shifted by the killed migration is re-aligned at open by
+    /// each frame's own seq; the original stays beside it, and a second open
+    /// finds nothing to do.
+    #[test]
+    fn a_log_shifted_by_the_killed_migration_is_realigned_at_open() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (dir, damaged) = shifted_log(tmp.path(), None);
+        let (mut ws, loaded) = open_workspace(&dir).expect("the shifted log opens");
+        let seqs: Vec<u64> = loaded.tail.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 9, 10, 11]);
+        assert!(loaded.tail.iter().filter(|e| e.seq >= 9).all(|e| matches!(&e.body, WorkspaceEvent::Chat(m) if m.body == format!("msg {}", e.seq))), "{:?}", loaded.tail);
+        assert_eq!(ws.next_seq, 12);
+        let kept = dir.join("log").join(format!("{REALIGN_KEPT}-000002"));
+        assert_eq!(fs::read(&kept).expect("the damaged original is kept"), damaged);
+        ws.append(&chat(12, "after the repair")).expect("append");
+        assert_eq!(ws.read_log_range(5, 12).expect("read").iter().map(|e| e.seq).collect::<Vec<_>>(), vec![5, 6, 9, 10, 11, 12]);
+        drop(ws);
+
+        let before = dir_bytes(&dir.join("log"));
+        let (_ws, loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(loaded.tail.last().map(|e| e.seq), Some(12));
+        assert_eq!(dir_bytes(&dir.join("log")), before, "a log that reads fine is not touched");
+    }
+
+    /// §24: a frame that authenticates nowhere leaves the log exactly as it
+    /// was, with the count it could not place.
+    #[test]
+    fn a_log_with_an_unplaceable_frame_is_left_as_it_was() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (dir, _) = shifted_log(tmp.path(), Some(b"not an envelope".to_vec()));
+        let before = dir_bytes(&dir.join("log"));
+        let table = segkeys::read_table(&dir, &workspace_key_of(&dir), &id_of(&dir)).expect("table").expect("some");
+        let out = realign_shifted_log(&dir, &workspace_key_of(&dir), &id_of(&dir), &table, 2).expect("plan");
+        assert_eq!((out.frames, out.moved, out.unplaced, out.after, out.done), (6, 3, 1, 0, false));
+        assert!(open_workspace(&dir).is_err(), "still refused");
+        assert_eq!(dir_bytes(&dir.join("log")), before, "nothing written");
+    }
+
+    /// §24: killed after the key table landed and before the segment swap,
+    /// the next open re-runs the re-alignment from the damaged segment.
+    #[test]
+    fn a_realignment_killed_before_the_swap_finishes_at_the_next_open() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (dir, _) = shifted_log(tmp.path(), None);
+        REALIGN_STOP_AFTER_TABLE.with(|s| s.set(true));
+        assert!(open_workspace(&dir).is_err(), "killed mid-repair");
+        REALIGN_STOP_AFTER_TABLE.with(|s| s.set(false));
+        let (_ws, loaded) = open_workspace(&dir).expect("finished at the next open");
+        let seqs: Vec<u64> = loaded.tail.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 9, 10, 11]);
+    }
+
+    fn dir_bytes(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        fs::read_dir(dir)
+            .expect("dir")
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).expect("read")))
+            .collect()
+    }
+
+    fn workspace_key_of(dir: &Path) -> [u8; 32] {
+        open_key_material(dir, &read_manifest(dir).expect("manifest")).expect("key").0
+    }
+
+    fn id_of(dir: &Path) -> [u8; 32] {
+        open_key_material(dir, &read_manifest(dir).expect("manifest")).expect("key").1
     }
 
     /// **WP4a §A.4: dropping a segment erases its key first, then unlinks the

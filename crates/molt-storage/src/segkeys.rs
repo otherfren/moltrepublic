@@ -61,6 +61,10 @@ pub(crate) struct SegmentKey {
     pub first_seq: u64,
     /// This segment's data key. Erasing it is the deletion.
     pub dek: [u8; 32],
+    /// Written by a re-alignment (§24): `first_seq` may lie above where
+    /// the segment before it ends. An older build refuses such a gap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub realigned: bool,
 }
 
 // manual: the DEK is key material — never in Debug output
@@ -117,6 +121,11 @@ impl SegmentKeyTable {
     /// This segment's data key, if the table knows it.
     pub(crate) fn dek(&self, no: u64) -> Option<[u8; 32]> {
         self.segments.iter().find(|s| s.no == no).map(|s| s.dek)
+    }
+
+    /// Whether a re-alignment wrote this segment.
+    pub(crate) fn realigned(&self, no: u64) -> bool {
+        self.segments.iter().any(|s| s.no == no && s.realigned)
     }
 
     /// The seq of this segment's first frame, if known.

@@ -1909,8 +1909,8 @@ The storage writer raises `log_unreadable()` for its read-failure
 episode (first failure until a read covering the failed range succeeds,
 or 60 s without a failure). `StatusView.own_log_unreadable`
 mirrors it; the channel verdict degrades with `own log unreadable`, which
-never counts toward the locked-out verdict. Repairing a log already
-damaged is open (`docs/03_delivery_hardening.md` (l)). Pins:
+never counts toward the locked-out verdict. A log the killed migration
+already damaged is re-aligned at the next open (§24). Pins:
 `molt-storage` `a_failed_log_read_is_an_error_and_raises_the_flag`,
 `group_runtime::tests::{an_unreadable_want_is_never_answered_gone,
 an_unreadable_range_is_not_listed, an_unreadable_log_refuses_no_sheet_as_ahead,
@@ -1952,3 +1952,44 @@ re-reads that page. Pins: `relay_flood_bound`
 `a_mismatching_stored_walk_is_discarded`;
 `group_runtime::tests::the_inbox_resumes_and_saves_the_persisted_page_walk`;
 `molt-storage` `a_transport_save_persists_the_relay_walks`.
+
+## 24. A log the killed migration shifted is re-aligned at open (v0.1.11)
+
+The pre-fix segment-key migration (fixed in `ce3b230b`) dropped the
+frames a run had appended under the new key from the active segment.
+Every frame appended after it sat below its seq: the AAD
+(`workspace_id | segment | seq`) binds the seq, so those frames failed
+to authenticate and the next open refused the log.
+
+When `replay_log` fails to authenticate a frame in a keyed segment,
+`open_workspace` runs `realign_shifted_log` on that segment, never on a
+log that reads fine:
+
+- Frames that open at their position stay, byte for byte.
+- Each later frame is searched upward from where the previous one ended,
+  under the segment's key, at most `SEGMENT_ROTATE_BYTES / 48 + 1` seqs
+  (more frames than a segment holds; the open's total search is bounded
+  at four times that). It is placed only where it AUTHENTICATES and its
+  envelope's own `seq` equals that seq. Nothing is accepted
+  unauthenticated.
+- Each run of consecutive seqs past a gap is re-sealed into a new
+  segment `no+1, no+2, ...` under a fresh key; its key-table entry
+  carries `realigned: true` and the run's `first_seq`. Replay accepts a
+  first seq above the running count only for such an entry; an older
+  build refuses the gap.
+- Order: keep the damaged segment as `log/realign.damaged-<no>` (never
+  overwritten), write the new segments, the key table, then swap the
+  shortened segment in. A kill before the swap leaves the damaged segment
+  in place and the next open runs it again.
+- A frame it cannot place, or a normal segment behind the damaged one,
+  writes nothing: the open fails as before.
+
+Logged once: `log_realign=done|refused segment= frames= moved= unplaced=
+after=`. The dropped frames are lost; their seqs read as absent, so a
+named want for one is answered `gone`. Not handled: a shifted segment
+that rotated before the restart (`after > 0`), and a dropped run at the
+end of a non-active segment (a gap before the next segment, no frame
+shifted; the open still refuses it). Pins: `molt-storage`
+`a_log_shifted_by_the_killed_migration_is_realigned_at_open`,
+`a_log_with_an_unplaceable_frame_is_left_as_it_was`,
+`a_realignment_killed_before_the_swap_finishes_at_the_next_open`.
