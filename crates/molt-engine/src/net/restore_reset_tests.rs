@@ -6,6 +6,7 @@
 //! (`delivery_guarantee.md` §11). No decision here reads a clock.
 
 use crate::chain::test_support::{chain_peer, wire, Builder};
+use super::test_support::logged_during;
 use molt_core::{AcceptedWindow, ChainBlock, MessageId, ProposalId, RestoreProof, WorkspaceEvent};
 
 const SEATS: [&str; 3] = ["petra", "walter", "dora"];
@@ -71,34 +72,6 @@ fn streak(st: &crate::State) -> u32 {
         .into_iter()
         .find(|s| s.member == "dora")
         .map_or(0, |s| s.dup_streak)
-}
-
-#[derive(Clone, Default)]
-struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogBuf {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log buffer").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
-    type Writer = LogBuf;
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-fn logged_during(f: impl FnOnce()) -> String {
-    let buf = LogBuf::default();
-    let subscriber = tracing_subscriber::fmt().with_writer(buf.clone()).with_ansi(false).without_time().finish();
-    tracing::subscriber::with_default(subscriber, f);
-    let text = String::from_utf8_lossy(&buf.0.lock().expect("log buffer")).to_string();
-    text
 }
 
 /// (1) A healthy window an older build wrote, met by a resend to the group

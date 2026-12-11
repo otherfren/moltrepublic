@@ -1311,7 +1311,13 @@ silent seat holding the group floor for days never gets a healthy seat
 blamed for the moments it is owed a fresh message, and a returning seat
 working through its backlog is not marked. The `send_ok` that clears the
 warning also lifts the unreachable pin `send_failed` set. A seat that
-never acked is never named. Pins:
+never acked is never named. In the channel verdict a named seat reads
+`<seat>: <reason>`; the broadcast outbox's own stall (`send_failed` on the
+own seat) reads as the bare reason and logs `outbox keeps failing
+channel=group` (v0.1.11; it used to log the own seat as a failing member
+and drop the peer's name from the verdict,
+`net::presence_tests::a_stuck_outbox_names_the_channel_and_a_stuck_peer_its_seat`).
+Pins:
 `group_runtime::tests::{a_seat_pins_only_while_its_own_floor_stands_heard_and_owed,
 the_give_up_warning_names_only_the_seat_that_pins_the_floor,
 a_silent_seat_is_not_blamed_for_the_floor,

@@ -230,6 +230,32 @@ fn a_stuck_group_outbox_joins_the_channel_verdict() {
     }
 }
 
+/// v0.1.10 acceptance: the broadcast outbox's stall logged the own seat as
+/// a member; a peer's stall joined the verdict without its name.
+#[test]
+fn a_stuck_outbox_names_the_channel_and_a_stuck_peer_its_seat() {
+    let mut st = presence_fixture(); // ada is the local member
+    let logs = logged_during(|| {
+        st.cmd_net_send_failed("ada".to_string(), "no relay accepted the frame".to_string(), None)
+            .expect("ack");
+    });
+    assert!(!logs.contains("member=ada") && !logs.contains("to a member"), "{logs}");
+    assert!(logs.contains("channel=group"), "{logs}");
+    st.cmd_net_send_failed("bob".to_string(), "not acknowledging deliveries".to_string(), None)
+        .expect("ack");
+    st.apply_group_health(molt_net::group_runtime::GroupHealth {
+        subscribed: true,
+        ..Default::default()
+    });
+    match &st.session.net_health {
+        molt_core::NetHealth::Degraded { reason } => {
+            assert!(reason.contains("no relay accepted the frame") && !reason.contains("ada"), "{reason}");
+            assert!(reason.contains("bob: not acknowledging deliveries"), "{reason}");
+        }
+        other => panic!("both stalls must surface, got {other:?}"),
+    }
+}
+
 /// `Down` is the open/config path's verdict (fail-closed dialer,
 /// detached reopen) — runtime link signals must never lift it.
 #[test]

@@ -329,11 +329,14 @@ impl State {
         if !self.net_generation_current(generation) {
             return Ok(Reply::Ack);
         }
-        tracing::warn!(%member, %reason, "sends to a member keep failing - outbox is backing off");
-        self.delivery.send_stuck.insert(member.clone(), reason);
         // the group runtime names the OWN seat for its broadcast outbox: a
         // presence pin on this node could never lift (nothing sights itself)
-        if member != self.member() {
+        if member == self.member() {
+            tracing::warn!(channel = %"group", %reason, "outbox keeps failing - backing off");
+            self.delivery.send_stuck.insert(member, reason);
+        } else {
+            tracing::warn!(%member, %reason, "sends to a member keep failing - outbox is backing off");
+            self.delivery.send_stuck.insert(member.clone(), reason);
             self.delivery.unreachable.insert(member);
         }
         self.refresh_member_pills();
@@ -483,7 +486,13 @@ impl State {
             }
             // a stuck broadcast outbox names no peer — the channel is the
             // trouble, so its reason joins the channel verdict
-            parts.extend(self.delivery.send_stuck.values().cloned());
+            let me = self.member();
+            parts.extend(
+                self.delivery
+                    .send_stuck
+                    .iter()
+                    .map(|(m, r)| if *m == me { r.clone() } else { format!("{m}: {r}") }),
+            );
             self.push_own_log_part(&mut parts);
             // the deaf-node signature - the OWN outbox stalls (nobody acks)
             // while LIVE frames arrive that no held key opens. B3: reported,
