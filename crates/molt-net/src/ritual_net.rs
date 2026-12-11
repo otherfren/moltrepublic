@@ -430,7 +430,15 @@ pub struct GroupChannel {
     /// deadline of a TEMPORARY share. `None` for everything that must stay
     /// fetchable (persistent shares, wiki and vault bases).
     file_expires_at: Option<u64>,
+    /// The live subscription's unfinished page walks, shared by every
+    /// re-placement (`delivery_guarantee.md` §23).
+    walks: crate::relay_runtime::WalkBook,
 }
+
+/// The walk key of the live 445 subscription. Its filter changes only by
+/// whole windows of the last two days, all inside the tail's 48 h reach,
+/// so a roll keeps the walk (§23).
+const LIVE_WALK_KEY: &str = "445-live-v1";
 
 /// How long a relay is asked to keep a 445 frame of the running group:
 /// the runtime never asks for a window older than the current UTC day
@@ -489,7 +497,20 @@ impl GroupChannel {
             hex::encode(&Sha256::digest(rotation_seed)[..8])
         };
         let dialer = dialer.isolated(&format!("group:{sub_lane}"));
-        Self { dialer, relays, rotation_seed, pool, group_expiry_secs: None, file_expires_at: None }
+        Self {
+            dialer,
+            relays,
+            rotation_seed,
+            pool,
+            group_expiry_secs: None,
+            file_expires_at: None,
+            walks: crate::relay_runtime::WalkBook::new(),
+        }
+    }
+
+    /// The live subscription's page walks - the runtime seeds and saves them.
+    pub fn walk_book(&self) -> crate::relay_runtime::WalkBook {
+        self.walks.clone()
     }
 
     /// [`RitualNet::until_dialable`] for this channel's relays.
@@ -629,7 +650,10 @@ impl GroupChannel {
         tags: Vec<String>,
         since: Option<u64>,
     ) -> Result<GroupSub, NetError> {
-        let sub = self.subscribe_tags(&tags).await?;
+        let sub = match since {
+            None => self.subscribe_live_tags(&tags).await?,
+            Some(_) => self.subscribe_tags(&tags).await?,
+        };
         Ok(GroupSub {
             sub,
             tags,
@@ -742,6 +766,12 @@ impl GroupChannel {
         self.subscribe_tags_kind(crate::kinds::KIND_GROUP, tags, false).await
     }
 
+    /// [`Self::subscribe_tags`] for the live subscription: its page walk
+    /// survives a re-placement.
+    async fn subscribe_live_tags(&self, tags: &[String]) -> Result<Subscription, NetError> {
+        self.place(crate::kinds::KIND_GROUP, tags, false, None, true).await
+    }
+
     /// [`Self::subscribe_tags`] for a caller-chosen kind (445 group frames,
     /// 447 file chunks — same anonymous h-tag filter shape). `files` = the
     /// unbounded, backpressured file shape.
@@ -762,6 +792,17 @@ impl GroupChannel {
         tags: &[String],
         files: bool,
         since: Option<u64>,
+    ) -> Result<Subscription, NetError> {
+        self.place(kind, tags, files, since, false).await
+    }
+
+    async fn place(
+        &self,
+        kind: u16,
+        tags: &[String],
+        files: bool,
+        since: Option<u64>,
+        walk: bool,
     ) -> Result<Subscription, NetError> {
         let mut filter = Filter::new()
             .kind(Kind::Custom(kind))
@@ -785,6 +826,9 @@ impl GroupChannel {
                 .with_channel_capacity(crate::relay_runtime::FILE_SUB_CAPACITY);
         } else if let Some(bound) = group_history_bound() {
             runtime = runtime.with_history_bound(bound);
+        }
+        if walk {
+            runtime = runtime.with_walks(self.walks.clone(), LIVE_WALK_KEY);
         }
         runtime.subscribe(filter).await
     }
@@ -992,7 +1036,11 @@ impl GroupSub {
             // reported deafness while reception was in fact complete.
             let covered = current.iter().all(|t| self.tags.contains(t));
             if !covered && tokio::time::Instant::now() >= self.retry_at {
-                match self.channel.subscribe_tags(&current).await {
+                let placed = match self.since {
+                    None => self.channel.subscribe_live_tags(&current).await,
+                    Some(_) => self.channel.subscribe_tags(&current).await,
+                };
+                match placed {
                     Ok(sub) => {
                         // the old subscription drops here — its supervisors
                         // abort (pure inbound, the sanctioned abort)

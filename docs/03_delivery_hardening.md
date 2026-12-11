@@ -4,9 +4,9 @@
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
 behaviour in v0.1.8 (§10, §11, §22), (g) (§13), (m) and (n)
-(`relay_pool.md` §5.4), (o) (§14) and (p)
-(`docs_archive/files/mirroring.md` §3.2) in v0.1.11; open: (e), (k),
-(l)'s repair decision and the residuals below.**
+(`relay_pool.md` §5.4), (o) (§14), (p)
+(`docs_archive/files/mirroring.md` §3.2) and (k) (§23) in v0.1.11;
+open: (e), (l)'s repair and the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -25,32 +25,6 @@ a second cause.
 **(e) Re-offer only what is missing.** Re-offer what the lagging peer's
 last ack sheet lacks instead of the whole tail (`group_runtime.rs`,
 `publish_pass`). 10 h.
-
-**(k) A stored replay that never reaches its final EOSE.** Field,
-2026-12-04: one node logged `relay replay paged reason="replay_bound"
-got=5001` with the same `until` four times in 11 hours on one relay; the
-named wants (then gated on `replaying`) never went out, and a re-fetch
-stood at `frontier=0`. v0.1.8 bounds that gate (§10 of
-`docs_archive/transport/delivery_guarantee.md`), so the walk no longer
-depends on the replay; the replay itself is not fixed. What the code
-shows (`relay_runtime.rs`):
-- The resume cursor moves only at a replay's final EOSE (C7). The page
-  walk (`Replay.until`) lives in the relay's supervisor: it survives a
-  session death and the page reconnects, but a new `Subscription` (a
-  runtime rebuild, the 445 resubscribe on a window roll, a restart) and
-  a stuck round start again at page 1 from the old cursor. A session that
-  dies mid-page re-reads that page from its top.
-- So a relay whose backlog since the cursor takes longer to walk than
-  the gap between two such restarts never finishes: each restart re-reads
-  a backlog that only grows, and `replaying` stays up the whole time. The
-  same `until` four times fits page 1 ending at an unchanged oldest event
-  under an unchanged cursor.
-- Not confirmed: the relay's page order and what ended each session (the
-  INFO log does not say). Needs a DEBUG log of such a relay.
-- Decision needed: persist the walk (`until`, `newest`) per relay beside
-  the cursor so a rebuild or restart resumes it (engine-owned or
-  supervisor-owned field, `TransportState` ownership rule), or move the
-  cursor per page where the relay pages oldest first. Medium.
 
 **(l) Repair a log the pre-fix migration damaged.** Field, 2026-12-03:
 a killed segment-key migration dropped frames (fixed), so every later
@@ -83,6 +57,10 @@ seq. Neither exists today. To be decided.
   `resync_seat`. Own frames that move no frontier (`Lock*`,
   `BranchChoice*`, `CheckpointServedPart`) wait behind an open hole:
   Strict Order Mode runs slower meanwhile.
+- **(k) persisted walk (§23).** The relay's page order and what ended
+  each session in the field are still unconfirmed (needs a DEBUG log);
+  the stored walk assumes newest first, like the paging. A session that
+  dies mid-page re-reads that page.
 - **(j) skip by default (§11).** The window is not on it yet: its seat
   menu still offers only the re-fetch (`give_up: false`, then "Stop
   waiting"), and its vote pills do not show `held`. A GUI pass.

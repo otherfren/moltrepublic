@@ -1916,3 +1916,39 @@ damaged is open (`docs/03_delivery_hardening.md` (l)). Pins:
 an_unreadable_range_is_not_listed, an_unreadable_log_refuses_no_sheet_as_ahead,
 an_unreadable_own_log_is_loud_and_holds_the_cursor}`,
 `net::presence_tests::an_unreadable_own_log_is_a_status_fact_and_degrades_health`.
+
+## 23. A page walk survives a resubscribe and a restart (v0.1.11)
+
+Field, 2026-12-04: one relay logged `relay replay paged` with the same
+`until` four times in 11 hours. A stored replay moves the cursor only at
+its final EOSE (C7) and the walk (`Replay.until`, `newest`) lived only in
+the relay's supervisor, so every new `Subscription` (runtime rebuild, the
+445 window roll, restart) began again at page 1; a backlog that takes
+longer to walk than the gap between two of those never finished.
+
+Now the walk is kept per relay in a `WalkBook`
+(`RelayRuntime::with_walks(book, key)`) and persisted as
+`TransportState.relay_walks` (`RelayWalk { key, since, until, newest }`,
+additive). Supervisor-owned: it moves with the cursors (only a page or
+an EOSE changes it), so it rides `SaveTransport` beside them, written by
+the inbox through `StateStore::update` when the book ticks.
+
+| event | walk |
+|---|---|
+| a page hits the bound | stored: `until` of the next page, `newest` so far, the cursor it ran under |
+| final EOSE, stuck, relay withdrawn | dropped |
+| subscribe | resumed if `key` matches, `since` equals the relay's current cursor and `until <= newest + 1`; otherwise dropped, page 1 |
+| subscribe | walks of relays outside the pool dropped |
+
+A resumed walk can only skip events newer than its `until` that its own
+filter did not name; the tail after the last page re-reads from the
+cursor less 48 h. So a key may span filters only where that tail covers
+every event the changed filter adds. Only the live 445 subscription
+opts in (`445-live-v1`): its tags change by whole day windows inside the
+skew margin, all younger than the tail's reach. Catch-up, ritual, recent
+and file subscriptions keep page 1. A session that dies mid-page still
+re-reads that page. Pins: `relay_flood_bound`
+`a_rebuilt_subscription_resumes_the_page_walk`,
+`a_mismatching_stored_walk_is_discarded`;
+`group_runtime::tests::the_inbox_resumes_and_saves_the_persisted_page_walk`;
+`molt-storage` `a_transport_save_persists_the_relay_walks`.

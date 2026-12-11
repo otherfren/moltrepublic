@@ -4733,6 +4733,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             // open, which reads as "the runtime republishes
                             // the whole log after a restart".
                             ts.group = state.group;
+                            ts.relay_walks = state.relay_walks;
                             // …and the file plane (mirroring §3.2/§3.4): the
                             // publish queue, the daily counter and the gossip
                             // ride the cursor saves; the fetch and mirror jobs
@@ -7462,6 +7463,24 @@ mod tests {
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");
         assert_eq!(ws.read_transport_state().vault_seed, Some(vault));
+    }
+
+    /// §23: the relay page walks ride the supervisor's transport save.
+    #[test]
+    fn a_transport_save_persists_the_relay_walks() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        let mut ts = TransportState::default();
+        let walk = molt_core::RelayWalk { key: "k".into(), since: None, until: 90, newest: Some(100) };
+        ts.relay_walks.insert("ws://a.example".into(), walk);
+        handle.save_transport_state(ts.clone());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_transport_state().relay_walks, ts.relay_walks);
     }
 
     /// Effect gate E-V: the answer ops reach the disk, survive a stale

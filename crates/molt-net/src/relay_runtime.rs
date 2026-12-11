@@ -151,6 +151,78 @@ pub struct RelayRuntime {
     auth_keys: Option<nostr::Keys>,
     /// Connect and publish deadlines (the config's; tests pin their own).
     timeouts: RelayTimeouts,
+    /// Where an unfinished page walk is kept, under this subscription key.
+    walks: Option<(WalkBook, String)>,
+}
+
+/// Per relay URL, the unfinished stored-replay walk of one subscription
+/// identity (`delivery_guarantee.md` §23): shared by every resubscribe of
+/// it, seeded from and saved to `TransportState::relay_walks` by the owner.
+#[derive(Clone, Debug)]
+pub struct WalkBook {
+    walks: Arc<std::sync::Mutex<std::collections::BTreeMap<String, molt_core::RelayWalk>>>,
+    changed: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Default for WalkBook {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WalkBook {
+    /// An empty book.
+    pub fn new() -> Self {
+        Self { walks: Arc::default(), changed: Arc::new(tokio::sync::watch::channel(0).0) }
+    }
+
+    /// The walks now - what the owner persists.
+    pub fn snapshot(&self) -> std::collections::BTreeMap<String, molt_core::RelayWalk> {
+        self.walks.lock().map(|w| w.clone()).unwrap_or_default()
+    }
+
+    /// Adopt persisted walks for relays this book holds none for.
+    pub fn seed(&self, walks: std::collections::BTreeMap<String, molt_core::RelayWalk>) {
+        if let Ok(mut held) = self.walks.lock() {
+            for (url, walk) in walks {
+                held.entry(url).or_insert(walk);
+            }
+        }
+    }
+
+    /// Ticks whenever a walk is stored or dropped.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    fn get(&self, url: &str) -> Option<molt_core::RelayWalk> {
+        self.walks.lock().ok().and_then(|w| w.get(url).cloned())
+    }
+
+    fn put(&self, url: &str, walk: molt_core::RelayWalk) {
+        let fresh = self.walks.lock().is_ok_and(|mut w| w.insert(url.to_string(), walk.clone()) != Some(walk));
+        if fresh {
+            self.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    fn forget(&self, url: &str) {
+        if self.walks.lock().is_ok_and(|mut w| w.remove(url).is_some()) {
+            self.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Drop every walk of a relay outside `urls` (withdrawn from the pool).
+    fn retain(&self, urls: &[String]) {
+        let dropped = self.walks.lock().is_ok_and(|mut w| {
+            let before = w.len();
+            w.retain(|u, _| urls.contains(u));
+            w.len() != before
+        });
+        if dropped {
+            self.changed.send_modify(|n| *n += 1);
+        }
+    }
 }
 
 // manual: the auth keys hold a SECRET key — never in Debug output
@@ -241,7 +313,17 @@ impl RelayRuntime {
             channel_capacity: None,
             sub_timing: (KEEPALIVE, SUB_IDLE_TIMEOUT),
             timeouts: RelayTimeouts::configured(),
+            walks: None,
         }
+    }
+
+    /// Keep this subscription's unfinished page walks in `book` under
+    /// `key`, so a resubscribe with the same key resumes them. A caller
+    /// may share a key only between filters whose every event the tail
+    /// after the walk re-reads (`delivery_guarantee.md` §23).
+    #[must_use]
+    pub fn with_walks(self, book: WalkBook, key: impl Into<String>) -> Self {
+        Self { walks: Some((book, key.into())), ..self }
     }
 
     /// Override the connect and publish deadlines (tests use milliseconds).
@@ -611,6 +693,7 @@ struct SubShared {
     sub_timing: (Duration, Duration),
     /// The (re)connect deadline.
     connect_timeout: Duration,
+    walks: Option<(WalkBook, String)>,
 }
 
 impl RelayRuntime {
@@ -660,19 +743,27 @@ impl RelayRuntime {
             history_bound: self.history_bound,
             sub_timing: self.sub_timing,
             connect_timeout: self.timeouts.connect,
+            walks: self.walks.clone(),
         });
+        if let Some((book, _)) = &self.walks {
+            book.retain(&self.urls);
+        }
+        let mut walks = Vec::with_capacity(self.urls.len());
+        for url in &self.urls {
+            walks.push(resume_walk(&shared, url).await);
+        }
         // the FIRST connects run CONCURRENTLY and bounded: sequentially, one
         // relay that accepts TCP but never answers the WS upgrade would wedge
         // subscribe() — and with it the engine task driving it (review
         // finding, HIGH)
-        let firsts = futures_util::future::join_all(self.urls.iter().map(|url| {
+        let firsts = futures_util::future::join_all(self.urls.iter().zip(&walks).map(|(url, walk)| {
             let shared = shared.clone();
             let via = crate::relay_ws::dialer_for(&self.dialer, url).route();
             async move {
                 let began = tokio::time::Instant::now();
                 // every outcome is reported: a node that reached no relay must
                 // say why, in the log and in the error
-                match tokio::time::timeout(shared.connect_timeout, connect_and_req(&shared, url, &Replay::default())).await {
+                match tokio::time::timeout(shared.connect_timeout, connect_and_req(&shared, url, walk)).await {
                     Ok(Ok(ws)) => {
                         tracing::info!(
                             relay = %url, via = %via,
@@ -706,7 +797,7 @@ impl RelayRuntime {
         // never part of and synced() would lie (review finding, HIGH)
         let mut gated: Vec<String> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
-        for (url, first) in self.urls.iter().zip(firsts) {
+        for ((url, first), walk) in self.urls.iter().zip(firsts).zip(walks) {
             let first = first.map_err(|why| failures.push(why)).ok();
             let up = first.is_some();
             if up {
@@ -720,7 +811,7 @@ impl RelayRuntime {
             let shared = shared.clone();
             let url = url.clone();
             let counts = up;
-            supervisors.push(tokio::spawn(supervise(shared, url, first, counts)));
+            supervisors.push(tokio::spawn(supervise(shared, url, first, counts, walk)));
         }
         if gated.is_empty() {
             // abort before returning: a dropped JoinHandle DETACHES, and a
@@ -827,6 +918,40 @@ async fn place_req(
         .await
 }
 
+/// The walk to resume on `url`: the stored one if it still fits, else page
+/// 1 (a misfit is dropped - re-reading is safe, skipping is not).
+async fn resume_walk(shared: &SubShared, url: &str) -> Replay {
+    let Some((book, key)) = &shared.walks else { return Replay::default() };
+    let Some(walk) = book.get(url) else { return Replay::default() };
+    let cursor = shared.cursors.lock().await.get(url).copied();
+    if walk_fits(&walk, key, cursor) {
+        return Replay { until: Some(walk.until), newest: walk.newest, tail: false };
+    }
+    tracing::info!(relay = %url, until = walk.until, "relay_walk=discarded");
+    book.forget(url);
+    Replay::default()
+}
+
+/// A stored walk resumes only under its own key and cursor, and only if
+/// its `until` lies within what it read.
+fn walk_fits(walk: &molt_core::RelayWalk, key: &str, cursor: Option<u64>) -> bool {
+    walk.key == key
+        && walk.since == cursor
+        && walk.newest.is_some_and(|n| walk.until <= n.saturating_add(PAGE_OVERLAP))
+}
+
+/// Store `url`'s walk after a page, or drop it once the replay ended.
+async fn record_walk(shared: &SubShared, url: &str, replay: &Replay) {
+    let Some((book, key)) = &shared.walks else { return };
+    match replay.until {
+        Some(until) if !replay.tail => {
+            let since = shared.cursors.lock().await.get(url).copied();
+            book.put(url, molt_core::RelayWalk { key: key.clone(), since, until, newest: replay.newest });
+        }
+        _ => book.forget(url),
+    }
+}
+
 /// Move a relay's resume cursor forward to `stamp` (already clamped to now).
 async fn advance_cursor(shared: &SubShared, url: &str, stamp: u64) {
     let mut c = shared.cursors.lock().await;
@@ -844,6 +969,7 @@ async fn supervise(
     url: String,
     first: Option<RelayWs>,
     counts_toward_eose: bool,
+    mut replay: Replay,
 ) {
     let (initial, cap) = shared.backoff;
     let mut backoff = initial;
@@ -854,7 +980,6 @@ async fn supervise(
     // a late relay answers into its own count: `first_read` sees it,
     // `full()` does not
     let mut answer = Answer { counted: false, late: !counts_toward_eose };
-    let mut replay = Replay::default();
     let mut stuck_rounds: u32 = 0;
     // the route this relay actually takes (a Local relay is dialed direct
     // even under Tor, §10.14) — the single most useful field when an
@@ -891,6 +1016,8 @@ async fn supervise(
                     Ok(Err(NetError::Withdrawn)) => {
                         shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                         tracing::info!(relay = %url, "relay withdrawn - parked");
+                        replay = Replay::default();
+                        record_walk(&shared, &url, &replay).await;
                         if !shared.dialer.until_any_allowed(std::slice::from_ref(&url)).await {
                             return;
                         }
@@ -952,6 +1079,7 @@ async fn supervise(
             // holds nothing up
             SessionEnd::Died => shared.replay.end(&url),
             SessionEnd::Paged => {
+                record_walk(&shared, &url, &replay).await;
                 // the next page follows promptly; the backoff is for failures
                 shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                 shared.down_reasons.lock().await.insert(url.clone(), RelayDownReason::ReplayBound);
@@ -959,6 +1087,7 @@ async fn supervise(
                 continue;
             }
             SessionEnd::Stuck => {
+                record_walk(&shared, &url, &replay).await;
                 shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                 shared.down_reasons.lock().await.insert(url.clone(), RelayDownReason::ReplayStuck);
                 stuck_rounds += 1;
@@ -1183,6 +1312,7 @@ async fn read_session(
                 }
                 let paged = replay.until.is_some();
                 *replay = Replay::default();
+                record_walk(shared, url, replay).await;
                 shared.down_reasons.lock().await.remove(url);
                 if !*eose_counted {
                     *eose_counted = true;

@@ -2439,6 +2439,11 @@ pub struct TransportState {
     /// optimization — correctness rests on the ACK/rewind layer (§4.3).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub relay_cursors: BTreeMap<String, u64>,
+    /// Per relay URL: the stored replay's page walk, so a resubscribe or a
+    /// restart resumes it (`delivery_guarantee.md` §23). Supervisor-owned,
+    /// rides `SaveTransport` beside the cursors.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub relay_walks: BTreeMap<String, RelayWalk>,
     /// The BROADCAST send cursor: ONE publish position for the whole republic,
     /// because one kind-445 event reaches every member (§4.1). The per-member
     /// ACK half — `acked_floor`/`ack_seen` — stays in [`Self::outbound`]; only
@@ -2825,6 +2830,24 @@ pub struct PendingRekeyWelcome {
     /// The coordinator's chain runs the new block format.
     #[serde(default)]
     pub block_v2: bool,
+}
+
+/// One relay's unfinished stored-replay walk: valid only for the same
+/// subscription `key` under the same resume cursor `since`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayWalk {
+    /// The subscription identity the walk was paged under.
+    #[serde(default)]
+    pub key: String,
+    /// The resume cursor the walk started from (`None` = none).
+    #[serde(default)]
+    pub since: Option<u64>,
+    /// The next page's upper bound.
+    #[serde(default)]
+    pub until: u64,
+    /// Newest clamped `created_at` read so far.
+    #[serde(default)]
+    pub newest: Option<u64>,
 }
 
 /// The broadcast transport's send position and its resend budget.
@@ -10902,6 +10925,10 @@ mod tests {
             ..TransportState::default()
         };
         st.relay_cursors.insert("wss://relay.example".to_string(), 1_753_900_000);
+        st.relay_walks.insert(
+            "wss://relay.example".to_string(),
+            RelayWalk { key: "k".to_string(), since: None, until: 1_753_800_000, newest: Some(1_753_900_000) },
+        );
         let json = serde_json::to_value(&st).expect("encode");
         let back: TransportState = serde_json::from_value(json).expect("decode");
         assert_eq!(back, st, "v4 fields survive the round trip");
@@ -10915,7 +10942,7 @@ mod tests {
 
         let legacy = serde_json::to_value(TransportState::default()).expect("encode default");
         let obj = legacy.as_object().expect("object");
-        for key in ["kind", "relays", "rotation_seed", "relay_cursors", "wallet_status", "wallet_view"] {
+        for key in ["kind", "relays", "rotation_seed", "relay_cursors", "relay_walks", "wallet_status", "wallet_view"] {
             assert!(
                 !obj.contains_key(key),
                 "default state must not serialize `{key}` — legacy shape preserved"

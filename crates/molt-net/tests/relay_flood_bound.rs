@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use molt_net::dial::Dialer;
-use molt_net::relay_runtime::{RelayDownReason, RelayHealth, RelayRuntime};
+use molt_net::relay_runtime::{RelayDownReason, RelayHealth, RelayRuntime, WalkBook};
 use nostr::{Alphabet, EventBuilder, Filter, Keys, Kind, SingleLetterTag, Tag, Timestamp};
 use nostr_relay_builder::MockRelay;
 
@@ -346,4 +346,102 @@ async fn twelve_thousand_events_page_through_the_production_bound() {
         Some((now - 10).saturating_sub(48 * 3600))
     );
     assert_eq!(rt.health().await.get(&relay.url), Some(&RelayHealth::Up));
+}
+
+/// Read `sub` until `book` holds a walk for `url` whose `until` is not
+/// `past`; that walk's `until`, and what was read.
+async fn walk_until(
+    sub: &mut molt_net::relay_runtime::Subscription,
+    book: &WalkBook,
+    url: &str,
+    past: Option<u64>,
+) -> (u64, Vec<nostr::EventId>) {
+    let mut got = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(w) = book.snapshot().get(url).filter(|w| Some(w.until) != past) {
+            return (w.until, got);
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no new walk stored past {past:?}");
+        if let Some(ev) = sub.recv(Duration::from_millis(20)).await {
+            got.push(ev.id);
+        }
+    }
+}
+
+fn walking_runtime(url: &str, book: &WalkBook) -> RelayRuntime {
+    RelayRuntime::new(dialer(), vec![url.to_string()])
+        .with_history_bound(10)
+        .with_channel_capacity(4)
+        // the pause after a page: the resubscribe lands inside it
+        .with_backoff(Duration::from_millis(600), Duration::from_secs(2))
+        .with_walks(book.clone(), "k")
+}
+
+/// §23 keystone: a walk cut by a resubscribe, and once more by a restart
+/// through the persisted transport state, resumes where it stood - every
+/// page is asked for once, page 1 never again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rebuilt_subscription_resumes_the_page_walk() {
+    let now = Timestamp::now().as_secs();
+    let store = events(50, now - 10, 10);
+    let relay = scripted_relay(store.clone(), Script::Honest).await;
+    let book = WalkBook::new();
+    let mut got = std::collections::HashSet::new();
+
+    let mut sub = walking_runtime(&relay.url, &book).subscribe(filter()).await.expect("subscribe");
+    let (u2, read) = walk_until(&mut sub, &book, &relay.url, None).await;
+    got.extend(read);
+    drop(sub);
+
+    let mut sub = walking_runtime(&relay.url, &book).subscribe(filter()).await.expect("resubscribe");
+    let (_, read) = walk_until(&mut sub, &book, &relay.url, Some(u2)).await;
+    got.extend(read);
+    drop(sub);
+
+    let persisted = molt_core::TransportState { relay_walks: book.snapshot(), ..Default::default() };
+    let json = serde_json::to_string(&persisted).expect("encode");
+    let reopened: molt_core::TransportState = serde_json::from_str(&json).expect("decode");
+    let book = WalkBook::new();
+    book.seed(reopened.relay_walks);
+    let mut sub = walking_runtime(&relay.url, &book).subscribe(filter()).await.expect("after restart");
+    got.extend(drain(&mut sub).await);
+    assert!(sub.synced(Duration::from_secs(2)).await, "the walk finished");
+
+    assert!(store.iter().all(|e| got.contains(&e.id)), "{} of 50", got.len());
+    let reqs = relay.reqs.lock().expect("log").clone();
+    let page_one = reqs.iter().filter(|f| f.get("until").is_none() && f.get("since").is_none()).count();
+    assert_eq!(page_one, 1, "page 1 asked again: {reqs:?}");
+    let untils: Vec<u64> = reqs.iter().filter_map(|f| f.get("until").and_then(|v| v.as_u64())).collect();
+    assert!(untils.windows(2).all(|w| w[1] < w[0]), "a page asked twice: {untils:?}");
+    assert_eq!(untils.first(), Some(&u2));
+    assert!(book.snapshot().is_empty(), "a finished walk is dropped");
+}
+
+/// A stored walk under another key, another cursor, or for a relay no
+/// longer in the pool is discarded: the replay starts at page 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mismatching_stored_walk_is_discarded() {
+    let now = Timestamp::now().as_secs();
+    let store = events(5, now - 10, 10);
+    let walk = |key: &str, since: Option<u64>| molt_core::RelayWalk {
+        key: key.to_string(),
+        since,
+        until: now - 30,
+        newest: Some(now - 10),
+    };
+    for stale in [walk("other", None), walk("k", Some(now - 100))] {
+        let relay = scripted_relay(store.clone(), Script::Honest).await;
+        let book = WalkBook::new();
+        let mut seeded = std::collections::BTreeMap::new();
+        seeded.insert(relay.url.clone(), stale.clone());
+        seeded.insert("ws://withdrawn.example".to_string(), walk("k", None));
+        book.seed(seeded);
+        let mut sub = walking_runtime(&relay.url, &book).subscribe(filter()).await.expect("subscribe");
+        let got = drain(&mut sub).await;
+        assert_eq!(got.len(), 5, "{stale:?}");
+        let reqs = relay.reqs.lock().expect("log").clone();
+        assert_eq!(reqs[0].get("until"), None, "resumed a misfit {stale:?}: {reqs:?}");
+        assert!(book.snapshot().is_empty(), "kept a misfit {stale:?}: {:?}", book.snapshot());
+    }
 }

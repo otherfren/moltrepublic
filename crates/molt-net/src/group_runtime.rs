@@ -3115,6 +3115,17 @@ fn before_join(joined_at: u64, at: u64) -> bool {
     at < joined_at
 }
 
+/// Persist the live subscription's page walks (§23), supervisor-owned.
+async fn save_walks<S: StateStore>(store: &S, walks: std::collections::BTreeMap<String, molt_core::RelayWalk>) {
+    store
+        .update(move |s| {
+            let changed = s.relay_walks != walks;
+            s.relay_walks = walks;
+            changed
+        })
+        .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     channel: GroupChannel,
@@ -3130,6 +3141,9 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     resend_after: Duration,
     retry: (Duration, Duration),
 ) {
+    let walks = channel.walk_book();
+    walks.seed(store.load().await.relay_walks);
+    let mut walk_changes = walks.changes();
     let mut wait = retry.0;
     let mut sub = loop {
         match channel.subscribe().await {
@@ -3175,6 +3189,10 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     let mut heard_ack = false;
     let mut acked_at_epoch: Option<u64> = None;
     loop {
+        if walk_changes.has_changed().unwrap_or(false) {
+            walk_changes.borrow_and_update();
+            save_walks(&store, walks.snapshot()).await;
+        }
         if state.catching_up && sub.replayed() {
             state.catching_up = false;
             let _ = health.send(state.clone());
@@ -4368,6 +4386,43 @@ mod tests {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         while health_rx.borrow_and_update().catching_up {
             assert!(tokio::time::Instant::now() < deadline, "the replay never finished");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        handle.shutdown().await;
+    }
+
+    /// §23: the inbox resumes the persisted page walk and saves its end -
+    /// a walk the relay finishes leaves the stored state.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_inbox_resumes_and_saves_the_persisted_page_walk() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let mut alice = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), "alice")
+            .expect("alice");
+        alice.create_group().expect("group");
+        let store = crate::MemStateStore::default();
+        let now = crate::ritual_net::now_secs();
+        let walk = molt_core::RelayWalk { key: "445-live-v1".into(), since: None, until: now - 60, newest: Some(now - 30) };
+        let mut seeded = TransportState::default();
+        seeded.relay_walks.insert(url.clone(), walk);
+        seeded.relay_walks.insert("ws://gone.example".into(), molt_core::RelayWalk::default());
+        store.save(seeded).await;
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health_tx, _health) = watch::channel(GroupHealth::default());
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        let handle = spawn_group(
+            chan,
+            MlsChannel::new(alice),
+            GroupNetConfig::fast("alice".into(), Vec::new()),
+            crate::MemLog::default(),
+            store.clone(),
+            NullSink,
+            wake_rx,
+            health_tx,
+        );
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !store.load().await.relay_walks.is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "{:?}", store.load().await.relay_walks);
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         handle.shutdown().await;
