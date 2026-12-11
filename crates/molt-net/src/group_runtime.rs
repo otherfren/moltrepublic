@@ -3273,7 +3273,14 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                 echo_winners(&mls, &channel, created_at, &mut echoed);
             }
             // a contest decided off this loop's last frame still echoes
-            GroupRecv::Idle => echo_winners(&mls, &channel, crate::ritual_net::now_secs(), &mut echoed),
+            GroupRecv::Idle => {
+                // a quiet relay that is up again ends the deafness
+                if state.deaf.take().is_some() {
+                    tracing::info!(me = %me, "group inbox hears again");
+                    let _ = health.send(state.clone());
+                }
+                echo_winners(&mls, &channel, crate::ritual_net::now_secs(), &mut echoed);
+            }
             GroupRecv::Deaf(why) => {
                 if state.deaf.as_deref() != Some(why.as_str()) {
                     tracing::warn!(me = %me, why = %why, "group inbox went deaf");
@@ -5860,9 +5867,18 @@ mod tests {
                     continue;
                 }
                 let upstream = upstream.clone();
+                let flag = flag.clone();
                 tokio::spawn(async move {
                     if let Ok(mut server) = tokio::net::TcpStream::connect(&upstream).await {
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                        let down = async {
+                            while flag.load(Ordering::SeqCst) {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                        };
+                        tokio::select! {
+                            _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                            () = down => {}
+                        }
                     }
                 });
             }
@@ -5972,6 +5988,46 @@ mod tests {
         tokio::time::timeout(wait, health.wait_for(|h| h.subscribed && h.deaf.is_none()))
             .await
             .expect("the relay is back and nothing subscribed again")
+            .expect("health");
+        handle.shutdown().await;
+    }
+
+    /// v0.1.10 acceptance: a standing subscription whose only relay went
+    /// away kept reading healthy.
+    #[tokio::test]
+    async fn a_standing_subscription_that_loses_its_only_relay_reads_deaf() {
+        use crate::mls::MlsMember;
+        use std::sync::atomic::Ordering;
+        let (url, up, _relay) = flaky_relay().await;
+        up.store(true, Ordering::SeqCst);
+        let mut walter = MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]), "walter").expect("walter");
+        walter.create_group().expect("group");
+        let (health_tx, mut health) = watch::channel(GroupHealth::default());
+        let (_wake_tx, wake_rx) = watch::channel(0u64);
+        let handle = spawn_group(
+            crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]),
+            MlsChannel::new(walter),
+            GroupNetConfig::fast("walter".into(), vec!["petra".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            SignalSink::default(),
+            wake_rx,
+            health_tx,
+        );
+        let wait = std::time::Duration::from_secs(20);
+        tokio::time::timeout(wait, health.wait_for(|h| h.subscribed && h.deaf.is_none()))
+            .await
+            .expect("never subscribed")
+            .expect("health");
+        up.store(false, Ordering::SeqCst);
+        tokio::time::timeout(wait, health.wait_for(|h| h.subscribed && h.deaf.is_some()))
+            .await
+            .expect("the lost relay was never reported")
+            .expect("health");
+        up.store(true, Ordering::SeqCst);
+        tokio::time::timeout(wait, health.wait_for(|h| h.subscribed && h.deaf.is_none()))
+            .await
+            .expect("the relay is back and the inbox still reads deaf")
             .expect("health");
         handle.shutdown().await;
     }

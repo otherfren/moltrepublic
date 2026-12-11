@@ -3,9 +3,9 @@
 **Status: OPEN WORK. (d), (f), (h), (i) are built in v0.1.6
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
-behaviour in v0.1.8 (§10, §11, §22); open: (e), (g), (k), (l)'s repair
-decision, (m)-(p) from the v0.1.10 acceptance run and the residuals
-below.**
+behaviour in v0.1.8 (§10, §11, §22), (m) in v0.1.11
+(`relay_pool.md` §5.4); open: (e), (g), (k), (l)'s repair decision,
+(n)-(p) from the v0.1.10 acceptance run and the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -65,13 +65,6 @@ read as unknown (§22 of `docs_archive/transport/delivery_guarantee.md`).
 Decision needed: truncate the active segment at the first frame that
 fails (losing what peers already hold), or re-align by the envelope's own
 seq. Neither exists today. To be decided.
-
-**(m) A standing subscription that loses its only relay reads healthy.**
-v0.1.10 acceptance run, one observation: the node's `net_health` stayed
-`ok` after its only relay went away. The path exists
-(`Subscription::deaf` -> `GroupRecv::Deaf` -> `GroupHealth.deaf`), so
-either the relay's health stays `Up` until something notices the dead
-socket, or the verdict is lost on the way. Reproduce first. Small.
 
 **(n) Reconnect attempts are silent.** Same run: the first failed connect
 is logged, attempts 2 to 5 are not; an operator cannot see the backoff

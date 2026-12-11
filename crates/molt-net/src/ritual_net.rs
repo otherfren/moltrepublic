@@ -1019,8 +1019,11 @@ impl GroupSub {
             let now = tokio::time::Instant::now();
             if now >= deadline {
                 // while deaf, the budget elapsing is NOT the honest quiet
-                return match &self.deaf {
-                    Some(why) => GroupRecv::Deaf(why.clone()),
+                if let Some(why) = &self.deaf {
+                    return GroupRecv::Deaf(why.clone());
+                }
+                return match self.sub.deaf().await {
+                    Some(why) => GroupRecv::Deaf(why),
                     None => GroupRecv::Idle,
                 };
             }

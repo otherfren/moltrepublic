@@ -416,6 +416,19 @@ disproving landing, NIP-11), `relay_size::tests`,
 `molt-engine/tests/org_effective.rs::a_size_refused_proposal_is_flagged_and_the_next_one_warns`,
 `molt-ui` `a_size_capped_relay_says_so_in_the_pool`.
 
+### 5.4 A standing subscription that loses its relays (v0.1.11)
+
+The live 445 subscription (`GroupSub::recv`) ends each quiet slice by
+asking its relays: with none `Up` it answers `Deaf("no live relay
+connection (0 of n up, reconnecting)")`, which the group inbox turns into
+`GroupHealth.deaf` and the channel verdict into `relays: ...` (Degraded).
+The next quiet slice with a relay up again, or the next frame, lifts it
+(`group inbox hears again`). Before, only a failed window-roll
+re-placement said `Deaf`, so a node whose only relay went away read `ok`
+(v0.1.10 acceptance run). A cleanly closed socket goes `Down` at once; a
+silently dropped flow only at the idle bound (150 s, keepalive 45 s). Pin:
+`group_runtime::tests::a_standing_subscription_that_loses_its_only_relay_reads_deaf`.
+
 ## 6. What the user sees
 
 - Settings → Nostr relays is a dedicated tab with the relay-pool editor: add, remove, reorder (the
