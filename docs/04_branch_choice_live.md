@@ -60,8 +60,6 @@ merge conflicts with the archive move.
   ends the old leaf.
 - **Field run.** Copies of a split republic choose a branch, rejoin by
   link, reach one head, and a vote seals.
-- **Later, optional.** Adopting an extending evidence bundle automatically
-  instead of by `evidence_adopt`.
 
 Declared and unresolved: the shared seat's single choice across a device
 restore during a split (rescue plan §2, amnesia); the default refusal
