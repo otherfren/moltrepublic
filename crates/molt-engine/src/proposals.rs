@@ -2846,8 +2846,7 @@ impl State {
                 self.wiki_graph_dirty.clear();
                 self.wiki_search = None;
                 self.wiki_search_dirty.clear();
-                self.meaning.vectors = None;
-                self.meaning.dirty.clear();
+                self.meaning.drop_vectors();
             }
         }
     }
@@ -3055,6 +3054,7 @@ impl State {
             std::collections::BTreeMap::new();
         let (hits, more) = match (meaning, model) {
             (Some(mode), Some(model)) => {
+                wiki_index::search::check_query_shape(&query).map_err(query_err)?;
                 let lexical = match mode {
                     wiki_index::semantic::Mode::Hybrid => {
                         index.search(&query, &filters, wiki_index::semantic::DEPTH, 0).map_err(query_err)?.0

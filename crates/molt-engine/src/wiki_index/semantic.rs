@@ -100,6 +100,7 @@ pub(crate) fn pins() -> Vec<&'static PinnedModel> {
 /// Why a folder did not become a model. The text is the state's reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CheckError {
+    Relative,
     Unreadable,
     Missing(&'static str),
     WrongHash { file: &'static str, hash12: String },
@@ -109,6 +110,7 @@ pub(crate) enum CheckError {
 impl std::fmt::Display for CheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CheckError::Relative => write!(f, "not an absolute path"),
             CheckError::Unreadable => write!(f, "cannot read the folder"),
             CheckError::Missing(file) => write!(f, "{file} missing"),
             CheckError::WrongHash { file, hash12 } => write!(f, "not a supported model: {file} {hash12}"),
@@ -135,19 +137,31 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The file's bytes when its size is a pinned one, else only its hash
-/// (streamed, so a stray huge file is never held in RAM).
+/// (streamed, so a stray huge file is never held in RAM). Never more than
+/// the size it had when opened, plus one byte to notice growth.
 fn read_file(dir: &Path, name: &'static str, sizes: &[u64]) -> Result<(String, Option<Vec<u8>>), CheckError> {
-    let path = dir.join(name);
-    let meta = match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() => m,
-        Ok(_) => return Err(CheckError::Missing(name)),
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    // a FIFO swapped in must not block the open
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).unwrap_or(0));
+    let file = match open.open(dir.join(name)) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(CheckError::Missing(name)),
         Err(_) => return Err(CheckError::Unreadable),
     };
-    let mut file = std::fs::File::open(&path).map_err(|_| CheckError::Unreadable)?;
-    if sizes.contains(&meta.len()) {
-        let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let meta = file.metadata().map_err(|_| CheckError::Unreadable)?;
+    if !meta.is_file() {
+        return Err(CheckError::Missing(name));
+    }
+    let len = meta.len();
+    let mut file = file.take(len.saturating_add(1));
+    if sizes.contains(&len) {
+        let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
         file.read_to_end(&mut bytes).map_err(|_| CheckError::Unreadable)?;
+        if u64::try_from(bytes.len()).ok() != Some(len) {
+            return Err(CheckError::Unreadable);
+        }
         Ok((hex(&Sha256::digest(&bytes)), Some(bytes)))
     } else {
         let mut h = Sha256::new();
@@ -159,6 +173,10 @@ fn read_file(dir: &Path, name: &'static str, sizes: &[u64]) -> Result<(String, O
 /// Check a folder against `pins`: the matrix picks the model, the
 /// tokenizer must be one of that model's.
 pub(crate) fn verify(dir: &Path, pins: &[&'static PinnedModel]) -> Result<Verified, CheckError> {
+    // a relative folder would resolve against moltd's working directory
+    if !dir.is_absolute() {
+        return Err(CheckError::Relative);
+    }
     if !std::fs::metadata(dir).is_ok_and(|m| m.is_dir()) || std::fs::read_dir(dir).is_err() {
         return Err(CheckError::Unreadable);
     }
@@ -457,15 +475,32 @@ mod tests {
         pages.iter().map(|(p, c)| ((*p).to_string(), (*c).to_string())).collect()
     }
 
+    /// The figures of `wiki_search.md` §4 and §13.2, written out again.
     #[test]
     fn the_pins_are_the_files_the_gate_measured() {
-        let blink = &MODELS[0];
         assert_eq!(MODELS.len(), 1, "potion was never measured");
+        let blink = &MODELS[0];
+        assert_eq!((blink.name, blink.dims), ("blink-multilingual-64M", 256));
         assert_eq!(blink.matrix.versions, &[(256_000_088, "e5709f744dde2ccdff6799e608308765cb55f7ca9287f33f38bfe2d4a965b3d0")]);
-        assert_eq!(blink.tokenizer.versions.len(), 2, "both published tokenizer.json");
-        for (bytes, hash) in blink.tokenizer.versions.iter().chain(blink.matrix.versions) {
-            assert!(*bytes > 0 && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()));
-        }
+        assert_eq!(
+            blink.tokenizer.versions,
+            &[
+                (8_277_389, "169193dd66d750ee493719971bb325ecd35347fe2145d1e7eb4b863f7b5a19c0"),
+                (11_647_800, "ef35c27d219591f17dede1e0c14f4c5b9ccf5240faad4b1bb24bcbf51470b97d"),
+            ]
+        );
+        assert_eq!(blink.config, r#"{"max_length": 8192, "normalize": true, "embedding_dtype": "float32"}"#);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_place_of_a_file_is_refused_without_blocking() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let pin = fixture::write(tmp.path());
+        std::fs::remove_file(tmp.path().join(MATRIX)).expect("rm");
+        let made = std::process::Command::new("mkfifo").arg(tmp.path().join(MATRIX)).status().expect("mkfifo");
+        assert!(made.success());
+        assert_eq!(verify(tmp.path(), &[pin]).err(), Some(CheckError::Missing(MATRIX)));
     }
 
     #[test]

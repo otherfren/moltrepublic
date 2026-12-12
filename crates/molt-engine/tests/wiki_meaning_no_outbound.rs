@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(missing_docs)]
 
-//! D1 (`docs_archive/wiki/wiki_search.md` §0, §7): choosing a model folder
-//! and loading it opens no socket. Its own test binary, so no other test's
-//! sockets share the process; `/proc/self/fd` is sampled throughout the
-//! check. The embedding crates' closure carries no network crate
-//! (`embedding_c_free_guard.rs`); this is the behavioural half.
+//! D1 (`docs_archive/wiki/wiki_search.md` §0, §7) through the public
+//! engine: a refused folder's check and the real model's load (ignored)
+//! open no socket; `/proc/self/fd` is sampled throughout. The proof is the
+//! embedding closure's pin (`embedding_c_free_guard.rs`); the fixture
+//! model's load and meaning search are watched the same way in the lib
+//! test `loading_a_model_and_searching_by_meaning_opens_no_socket`.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;

@@ -690,6 +690,7 @@ impl State {
         self.invalidate_backup_listing_on_target_change(&settings);
         self.invalidate_tor_test_on_anonymity_change(&settings);
         let moved = daemon_moved(&self.session.settings, &settings);
+        let model_moved = self.session.settings.wiki_model_dir.trim() != settings.wiki_model_dir.trim();
         let dialable = self.dialable_group_relays();
         let was_clearnet = self.clearnet_session;
         // fail closed: an edit can withdraw clearnet consent, never grant it
@@ -713,6 +714,9 @@ impl State {
         self.mark_restart_required();
         if moved {
             self.wallet_daemon_changed();
+        }
+        if model_moved {
+            self.start_wiki_model_check();
         }
         self.session.notice = "config-reloaded".to_string();
         self.emit_session(SessionScope::Full);

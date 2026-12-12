@@ -5601,7 +5601,8 @@ pub enum Command {
     NetWikiVectorsReady {
         /// The `applied_epoch` the build started under.
         epoch: u64,
-        /// The model check generation it used.
+        /// The vectors generation it used (bumped per model check and per
+        /// wiki change the vectors cannot follow).
         generation: u64,
     },
     /// Full-text search over the wiki (§4.6). The text is tantivy's query

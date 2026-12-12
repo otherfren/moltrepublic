@@ -24,24 +24,58 @@ pub(crate) enum ModelState {
     Failed(String),
 }
 
-type ModelSlot = Arc<Mutex<Option<(u64, Result<Loaded, CheckError>)>>>;
-type VectorSlot = Arc<Mutex<Option<(u64, u64, Vectors)>>>;
+pub(crate) type ModelSlot = Arc<Mutex<Option<(u64, Result<Loaded, CheckError>)>>>;
+/// `(build, (applied_epoch, generation), vectors)`.
+pub(crate) type VectorSlot = Arc<Mutex<Option<(u64, (u64, u64), Vectors)>>>;
+
+/// Above this many changed paths the vectors rebuild off the actor.
+const ON_ACTOR_PATHS: usize = 16;
+
+/// Park a check's outcome for the actor unless a newer check already did.
+pub(crate) fn stage_model(slot: &ModelSlot, generation: u64, outcome: Result<Loaded, CheckError>) {
+    if let Ok(mut s) = slot.lock() {
+        if s.as_ref().map_or(true, |(g, _)| *g < generation) {
+            *s = Some((generation, outcome));
+        }
+    }
+}
+
+/// Park a vectors build for the actor unless a later build already did.
+pub(crate) fn stage_vectors(slot: &VectorSlot, build: u64, at: (u64, u64), vectors: Vectors) {
+    if let Ok(mut s) = slot.lock() {
+        if s.as_ref().map_or(true, |(b, ..)| *b < build) {
+            *s = Some((build, at, vectors));
+        }
+    }
+}
 
 /// The meaning search's per-node state.
 #[derive(Default)]
 pub(crate) struct Meaning {
     /// Bumped per check; a late result of an older one is dropped.
-    generation: u64,
+    pub(crate) generation: u64,
     dir: String,
     pub(crate) state: ModelState,
-    staging: ModelSlot,
+    pub(crate) staging: ModelSlot,
     pub(crate) vectors: Option<Vectors>,
-    /// `(applied_epoch, generation)` the vectors describe.
+    /// Bumped per check and per wiki change the vectors cannot follow.
+    vectors_generation: u64,
+    /// `(applied_epoch, vectors_generation)` the vectors describe.
     vectors_at: (u64, u64),
     /// Paths changed since the vectors last caught up.
     pub(crate) dirty: BTreeSet<String>,
-    building: Option<(u64, u64)>,
-    vectors_staging: VectorSlot,
+    pub(crate) building: Option<(u64, u64)>,
+    builds: u64,
+    pub(crate) vectors_staging: VectorSlot,
+}
+
+impl Meaning {
+    /// Forget the vectors and whatever build is still under way for them.
+    pub(crate) fn drop_vectors(&mut self) {
+        self.vectors = None;
+        self.dirty.clear();
+        self.vectors_generation += 1;
+    }
 }
 
 fn info(pin: &semantic::PinnedModel) -> molt_core::WikiModelInfo {
@@ -71,8 +105,7 @@ impl State {
     pub(crate) fn start_wiki_model_check(&mut self) {
         let m = &mut self.meaning;
         m.generation += 1;
-        m.vectors = None;
-        m.dirty.clear();
+        m.drop_vectors();
         m.dir = self.session.settings.wiki_model_dir.trim().to_string();
         if m.dir.is_empty() {
             m.state = ModelState::None;
@@ -100,9 +133,7 @@ impl State {
                 Ok(Err(e)) => Err(e),
                 Err(_) => Err(CheckError::Load),
             };
-            if let Ok(mut slot) = staging.lock() {
-                *slot = Some((generation, outcome));
-            }
+            stage_model(&staging, generation, outcome);
             crate::send_internal(&cmd_tx, molt_core::Command::NetWikiModel { generation, loading: false }).await;
         });
     }
@@ -125,20 +156,31 @@ impl State {
 
     /// [`molt_core::Command::NetWikiModel`].
     pub(crate) fn cmd_net_wiki_model(&mut self, generation: u64, loading: bool) -> Result<Reply, MoltError> {
-        if generation != self.meaning.generation {
+        let current = self.meaning.generation;
+        let answer = !loading && generation == current;
+        // an older check's outcome is no answer; it must not stay parked either
+        let taken = self.meaning.staging.lock().ok().and_then(|mut s| {
+            let g = s.as_ref().map(|(g, _)| *g)?;
+            (g != current || answer).then(|| s.take()).flatten()
+        });
+        if generation != current {
             return Ok(Reply::Ack);
         }
         if loading {
             self.meaning.state = ModelState::Loading;
         } else {
-            let taken = self.meaning.staging.lock().ok().and_then(|mut s| s.take());
             match taken {
-                Some((g, outcome)) => self.install_wiki_model(g, outcome),
-                None => self.meaning.state = ModelState::Failed(CheckError::Load.to_string()),
+                Some((g, outcome)) if g == current => self.install_wiki_model(g, outcome),
+                _ => self.meaning.state = ModelState::Failed(CheckError::Load.to_string()),
             }
         }
         self.emit_session(molt_core::SessionScope::Full);
         Ok(Reply::Ack)
+    }
+
+    /// What a vectors build describes.
+    pub(crate) fn vectors_stamp(&self) -> (u64, u64) {
+        (self.applied_epoch, self.meaning.vectors_generation)
     }
 
     /// [`molt_core::WikiSearchView::model`].
@@ -173,28 +215,36 @@ impl State {
         Ok(loaded.clone())
     }
 
-    /// Bring the vectors up to the fold ON the actor (a handful of
-    /// documents per patch); a wholesale move drops them for a rebuild.
+    /// Bring the vectors up to the fold: a few changed paths ON the actor
+    /// over the fold cache, more (or a wholesale move) dropped for a
+    /// rebuild off it.
     fn refresh_wiki_vectors(&mut self, loaded: &Loaded) {
-        let at = (self.applied_epoch, self.meaning.generation);
+        let at = self.vectors_stamp();
         if self.meaning.vectors.is_some() && self.meaning.vectors_at != at {
             self.meaning.vectors = None;
         }
         if self.meaning.vectors.is_none() || self.meaning.dirty.is_empty() {
             return;
         }
-        let dirty = std::mem::take(&mut self.meaning.dirty);
-        let Ok(tree) = self.wiki_base().map(|(t, _)| t.into_owned()) else {
+        if self.meaning.dirty.len() > ON_ACTOR_PATHS {
+            self.meaning.drop_vectors();
+            return;
+        }
+        self.refresh_wiki_cache();
+        let Some(cache) = self.wiki_cache.take() else {
+            self.meaning.drop_vectors();
             return;
         };
+        let dirty = std::mem::take(&mut self.meaning.dirty);
         if let Some(v) = self.meaning.vectors.as_mut() {
-            v.update(&loaded.model, &tree, &dirty);
+            v.update(&loaded.model, &cache.tree, &dirty);
         }
+        self.wiki_cache = Some(cache);
     }
 
     /// Build the vectors OFF the actor, one build at a time.
     fn spawn_wiki_vectors_build(&mut self, loaded: Arc<Loaded>) {
-        let at = (self.applied_epoch, self.meaning.generation);
+        let at = self.vectors_stamp();
         if self.meaning.building == Some(at) {
             return;
         }
@@ -209,12 +259,12 @@ impl State {
             return;
         };
         self.meaning.building = Some(at);
+        self.meaning.builds += 1;
+        let build = self.meaning.builds;
         let staging = self.meaning.vectors_staging.clone();
         tokio::spawn(async move {
             if let Ok(v) = tokio::task::spawn_blocking(move || Vectors::build(&loaded.model, &tree)).await {
-                if let Ok(mut slot) = staging.lock() {
-                    *slot = Some((at.0, at.1, v));
-                }
+                stage_vectors(&staging, build, at, v);
             }
             crate::send_internal(&cmd_tx, molt_core::Command::NetWikiVectorsReady { epoch: at.0, generation: at.1 })
                 .await;
@@ -227,8 +277,8 @@ impl State {
             self.meaning.building = None;
         }
         let taken = self.meaning.vectors_staging.lock().ok().and_then(|mut s| s.take());
-        if let Some((e, g, v)) = taken {
-            if (e, g) == (self.applied_epoch, self.meaning.generation) {
+        if let Some((_, (e, g), v)) = taken {
+            if (e, g) == self.vectors_stamp() {
                 self.meaning.vectors = Some(v);
                 self.meaning.vectors_at = (e, g);
                 if let ModelState::Ready(loaded) = &self.meaning.state {

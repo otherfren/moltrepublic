@@ -642,7 +642,7 @@ const MAX_QUERY_BYTES: usize = 1024;
 /// twice, so the cost doubles per level.
 const MAX_QUERY_DEPTH: usize = 8;
 
-fn check_query_shape(text: &str) -> tantivy::Result<()> {
+pub(crate) fn check_query_shape(text: &str) -> tantivy::Result<()> {
     let invalid = |m: &str| Err(tantivy::TantivyError::InvalidArgument(m.to_string()));
     if text.len() > MAX_QUERY_BYTES {
         return invalid("too long");
