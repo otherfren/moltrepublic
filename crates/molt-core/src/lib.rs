@@ -4796,6 +4796,60 @@ pub struct WikiSearchView {
     pub index_pages: u64,
     /// The ready index's size in RAM.
     pub index_bytes: u64,
+    /// The meaning model of [`SessionSettings::wiki_model_dir`].
+    #[serde(default)]
+    pub model: WikiModelState,
+    /// The section vectors' size in RAM; 0 until built.
+    #[serde(default)]
+    pub vectors_bytes: u64,
+}
+
+/// [`WikiSearchView::model`]: one model folder's check (`wiki_search.md` §6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiModelState {
+    /// The folder this state describes ("" = none chosen).
+    #[serde(default)]
+    pub dir: String,
+    /// `none`, `checking`, `loading`, `ready` or `failed`.
+    #[serde(default)]
+    pub state: String,
+    /// The pinned model's name once its hashes matched.
+    #[serde(default)]
+    pub name: String,
+    /// Why it `failed`: `cannot read the folder`, `<file> missing`,
+    /// `not a supported model: <file> <hash12>`, `cannot load the model`.
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// One model this build accepts ([`Reply::WikiModels`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiModelInfo {
+    /// The model's name.
+    pub name: String,
+    /// Who publishes it.
+    pub publisher: String,
+    /// Its licence.
+    pub licence: String,
+    /// The languages it covers, as its card states them.
+    pub languages: String,
+    /// Vector dimensions.
+    pub dims: u32,
+    /// Where to get it, as text: the app never fetches it.
+    pub source: String,
+    /// Every accepted file version; a file may appear more than once.
+    pub files: Vec<WikiModelFile>,
+}
+
+/// [`WikiModelInfo::files`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiModelFile {
+    /// `tokenizer.json` or `model.safetensors`.
+    pub name: String,
+    /// Its size.
+    pub bytes: u64,
+    /// Its SHA-256, hex.
+    pub sha256: String,
 }
 
 impl Default for SessionView {
@@ -5531,6 +5585,25 @@ pub enum Command {
     /// the ontology as it IS, derived from the fold. A view, never a
     /// registry: it answers "what is usual here", it governs nothing.
     WikiProps,
+    /// The meaning models this build accepts, with the current folder's
+    /// state (`docs_archive/wiki/wiki_search.md` §6). Nothing is fetched.
+    WikiModels,
+    /// A model folder check moved on (engine-internal): `loading` once the
+    /// hashes matched, else finished, its result in a shared slot.
+    NetWikiModel {
+        /// The check it belongs to; a stale one is dropped.
+        generation: u64,
+        /// The hashes matched and the load began.
+        loading: bool,
+    },
+    /// An off-actor build of the wiki's section vectors finished
+    /// (engine-internal); the vectors ride a shared slot.
+    NetWikiVectorsReady {
+        /// The `applied_epoch` the build started under.
+        epoch: u64,
+        /// The model check generation it used.
+        generation: u64,
+    },
     /// Full-text search over the wiki (§4.6). The text is tantivy's query
     /// syntax (`+must -not "phrase" title:term`); the filters are facets.
     WikiSearch {
@@ -8031,6 +8104,13 @@ pub enum Reply {
         /// The base revision the inventory reflects.
         index_rev: u64,
     },
+    /// [`Command::WikiModels`].
+    WikiModels {
+        /// The pinned list.
+        models: Vec<WikiModelInfo>,
+        /// The chosen folder's state.
+        current: WikiModelState,
+    },
     /// Search hits ([`Command::WikiSearch`]), best first.
     WikiSearch {
         /// The page of hits.
@@ -8882,6 +8962,9 @@ pub struct WikiHitSection {
 pub struct WikiWhy {
     /// Matched terms by `<field>_<lang>`.
     pub terms: std::collections::BTreeMap<String, Vec<String>>,
+    /// The hit's 1-based place on the meaning side (`semantic`, `hybrid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_rank: Option<u32>,
 }
 
 /// [`WikiHit::snippets`].

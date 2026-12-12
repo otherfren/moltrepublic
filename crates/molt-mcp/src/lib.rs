@@ -2212,7 +2212,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "wiki_search",
             command: "wiki_search",
             scope: Scope::Read,
-            description: "Search the wiki. `query` is tantivy syntax (`+must -not \"phrase\" title:term`) over title, body, the header's own values, the aliases a page declares and the `upload:` file references it carries - so a page is found under its name, and a file's pages under its checksum (the first 12 hex digits find every carrying page, however long the reference was written). `tags`, `type`, `folder` and `props` narrow it. `props` is an object of front-matter pairs (`{\"status\": \"draft\"}`) that must ALL match, with the value written exactly as wiki_props reports it; a value over 64 characters is not faceted and matches nothing. The hits arrive under `hits`, each with a snippet. Page with `limit` and `cursor`. An empty query with no filter finds nothing, never everything. While the index rebuilds the reply is `index_building: true` with `hits` empty - ask again. Agent options (need `[wiki] agent_search` on this seat, else `agent search is off: [wiki] agent_search`): `detail`, `mode`, `fields`, `relation`, `lang` or a string `cursor` each ask for hits with `section` (heading path, byte range for wiki_read), `snippets` (with match `offsets`), `why` (matched terms per field) and `lang`, at most 50 per page, and an opaque `page_cursor` that is refused once the wiki moved.",
+            description: "Search the wiki. `query` is tantivy syntax (`+must -not \"phrase\" title:term`) over title, body, the header's own values, the aliases a page declares and the `upload:` file references it carries - so a page is found under its name, and a file's pages under its checksum (the first 12 hex digits find every carrying page, however long the reference was written). `tags`, `type`, `folder` and `props` narrow it. `props` is an object of front-matter pairs (`{\"status\": \"draft\"}`) that must ALL match, with the value written exactly as wiki_props reports it; a value over 64 characters is not faceted and matches nothing. The hits arrive under `hits`, each with a snippet. Page with `limit` and `cursor`. An empty query with no filter finds nothing, never everything. While the index rebuilds the reply is `index_building: true` with `hits` empty - ask again. Agent options (need `[wiki] agent_search` on this seat, else `agent search is off: [wiki] agent_search`): `detail`, `mode`, `fields`, `relation`, `lang` or a string `cursor` each ask for hits with `section` (heading path, byte range for wiki_read), `snippets` (with match `offsets`), `why` (matched terms per field) and `lang`, at most 50 per page, and an opaque `page_cursor` that is refused once the wiki moved. `mode` `semantic` or `hybrid` needs a ready model and `[wiki] semantic` (else `no model on this seat` or `meaning search is off: [wiki] semantic`); a hit found by meaning carries `why.semantic_rank`.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -2224,13 +2224,21 @@ pub fn tools() -> Vec<ToolDef> {
                     "limit": { "type": "integer", "description": "optional: page size, 1..=500 (default 100)" },
                     "cursor": { "type": ["integer", "string"], "description": "optional: continue after this many hits, or a reply's page_cursor" },
                     "detail": { "type": "boolean", "description": "optional: hits with section, snippets, why and lang" },
-                    "mode": { "type": "string", "enum": ["lexical", "semantic", "hybrid"], "description": "optional: lexical (default); the others need a model on this seat" },
+                    "mode": { "type": "string", "enum": ["lexical", "semantic", "hybrid"], "description": "optional: lexical (default); semantic and hybrid need a ready model" },
                     "fields": { "type": "array", "items": { "type": "string", "enum": ["title", "alias", "tags", "header", "headings", "body", "files"] }, "description": "optional: the query reads only these" },
                     "relation": { "type": "object", "properties": { "target": { "type": "string" }, "predicate": { "type": "string" } }, "required": ["target"], "description": "optional: only documents linking to target, under predicate when given" },
                     "lang": { "type": "string", "enum": ["de", "en"], "description": "optional: only this language's analysis" }
                 }
             }),
             build: wiki_search_arg,
+        },
+        ToolDef {
+            name: "wiki_models",
+            command: "wiki_models",
+            scope: Scope::Seat,
+            description: "The meaning models this node accepts, as data: name, publisher, licence, languages, dims, `files` (name, bytes, sha256; a file may have more than one accepted version) and `source` as text - nothing is fetched. `current` = the chosen folder's state (see read_session `wiki_search.model`). Choose a folder with patch_settings `wiki_model_dir`.",
+            schema: || json!({ "type": "object", "properties": {} }),
+            build: |_| Ok(Command::WikiModels),
         },
         ToolDef {
             name: "wiki_read",
@@ -2656,7 +2664,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "read_session",
             command: "read_session",
             scope: Scope::Seat,
-            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The four secrets (mcp_token, mcp_read_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`).",
+            description: "Read the shared app/session state the GUI mirrors: current screen, surface + sub-view, language, workspaces, run lifecycles, and settings. Carries the recovery phrase of a RUNNING ritual (create.seed / join.seed, cleared at the seal); a stored workspace's phrase is a pull (reveal_seed), the list only flags has_seed. A run is done when its run.outcome is 1 (ok) or 2 (failed); `notice` is the GUI's transient toast, cleared by every run start. `effects_wait` (absent = none) = effects waiting for final: `count`, `seats` (status.chain_sync.final_wait), `other_branch` (those of them on another branch; absent = none) and `line` (\"3 effects wait for c\", \"... - other branch\"). The four secrets (mcp_token, mcp_read_token, s3_secret_key, wallet_daemon_login) are write-only and read back as \"\". `wake_skill` names the wake-script skill (the wake_skill tool serves it); `wake_test`, `wake_test_check` and `wake_test_stderr` report the last test_wake, `wake_last` how the last real wake failed (\"\" = it did not). `wiki_search` = this seat's search switches and its index (`index_state` off | building | ready, `index_pages`, `index_bytes`), the meaning model (`model`: `dir`, `state` none | checking | loading | ready | failed, `name`, `reason`) and `vectors_bytes`.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReadSession),
         },
@@ -3753,7 +3761,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 105] = [
+        const INTERNAL: [&str; 107] = [
             // not a door of its own: chat_send/approve/decline/withdraw
             // build it from their `operator`/`agent` arguments
             "as_operator",
@@ -3810,6 +3818,10 @@ pub(crate) mod tests {
             // the off-actor wiki INDEX build reporting its own result: an
             // agent must not be able to hand this node an index
             "net_wiki_index_ready",
+            // the model check and the vector build report back; an agent
+            // must not hand this node a model or vectors it did not make
+            "net_wiki_model",
+            "net_wiki_vectors_ready",
             // K6: the folded wiki base arriving off the actor. Never a
             // tool - a forged base would replace the republic's knowledge
             // (the bytes are checked against the chain's commitment, so
@@ -5617,6 +5629,60 @@ pub(crate) mod tests {
             ],
             "the read key reaches the WIKI and the SHARED FILES, nothing else"
         );
+    }
+
+    /// D7 (`docs_archive/wiki/wiki_search.md` §5): meaning search adds
+    /// `wiki_models` on the seat key and nothing else; the read key's list
+    /// is pinned above. The list is the one before meaning search.
+    #[test]
+    fn meaning_search_adds_one_seat_tool_and_nothing_else() {
+        const BEFORE: &[&str] = &[
+            "approve", "approve_branch", "backup_fetch", "read_actions", "wake_skill", "backup_now", "board_draft_load", "board_draft_save",
+            "board_mark", "board_preview", "board_propose", "board_task_chat", "board_view", "branch_export",
+            "branch_import", "branch_status", "cancel_download", "chat_send", "choose_branch", "clear_notice",
+            "close_workspace", "confirm_seed_backup", "create_cancel", "create_finish", "create_propose",
+            "create_start", "decline", "decrypt_workspace", "delete_chat", "delete_workspace",
+            "download_file", "encrypt_workspace", "evidence_adopt", "evidence_dismiss", "evidence_offer",
+            "export_workspace", "files_export", "join_cancel", "join_confirm_charter", "join_decline_charter",
+            "join_finish", "join_start", "list_proposals", "mark_channel_read", "mark_read", "navigate",
+            "net_list_backups", "net_reset_tor", "net_test_s3", "net_test_tor", "open_workspace",
+            "override_restore_hold", "patch_settings", "poke", "propose", "propose_checkpoint", "react_chat",
+            "read_chain", "read_log", "read_mcp_log", "read_members", "read_mirror", "read_proposal",
+            "read_session", "read_state", "read_ui_state", "read_uploads", "recover_cancel",
+            "recover_invite_start", "recover_start", "relay_add", "relay_clearnet_session", "relay_confirm",
+            "relay_move", "relay_probe", "relay_remove", "relay_revoke", "release_effects", "remove_file",
+            "resolve_upload", "restore_cancel", "restore_finish", "restore_start", "resync_seat",
+            "reveal_seed", "save_settings", "select_surface", "select_view", "set_discussion_group",
+            "set_fonts", "set_language", "set_mirror", "set_mirror_dir", "set_node_posture",
+            "set_read_receipts", "set_theme", "set_workspace_backup", "share_file", "status", "support_dump",
+            "test_wake", "thread_close", "thread_forget", "thread_reopen", "ui_action", "vault_grant",
+            "vault_read", "vault_reseal", "vault_seal", "wallet_acknowledge_loss", "wallet_consent",
+            "wallet_init", "wallet_retry", "wiki_changes", "wiki_draft_load", "wiki_draft_save", "wiki_edit",
+            "wiki_export", "wiki_get", "wiki_health", "wiki_links", "wiki_list", "wiki_neighbors",
+            "wiki_props", "wiki_read", "wiki_read_many", "wiki_resolve", "wiki_search", "withdraw",
+        ];
+        let now: std::collections::BTreeSet<&str> = tools().iter().map(|t| t.name).collect();
+        let before: std::collections::BTreeSet<&str> = BEFORE.iter().copied().collect();
+        assert_eq!(now.difference(&before).copied().collect::<Vec<_>>(), ["wiki_models"]);
+        assert!(before.difference(&now).next().is_none(), "a tool went away");
+        assert_eq!(tool_named("wiki_models").scope, Scope::Seat, "a host path's state is seat-only");
+    }
+
+    /// The read key reaches neither the model list nor the settings, and its
+    /// wiki_search answer names no folder.
+    #[tokio::test]
+    async fn the_read_key_sees_no_model_or_settings() {
+        let h = wallet();
+        for tool in ["wiki_models", "read_session", "patch_settings"] {
+            let resp = dispatch_tool(&h, tool, &json!({}), Scope::Read).await;
+            assert!(matches!(resp, Called::Refused), "{tool} reached the read key");
+        }
+        let models = call(&h, "wiki_models", json!({})).await.expect("seat call");
+        assert!(models["models"][0]["source"].as_str().is_some_and(|s| s.starts_with("huggingface.co/")), "{models}");
+        assert_eq!(models["current"]["state"], json!("none"));
+        if let Called::Done(Ok(text)) = dispatch_tool(&h, "wiki_search", &json!({ "query": "eins" }), Scope::Read).await {
+            assert!(!text.contains("model") && !text.contains("dir"), "{text}");
+        }
     }
 
     #[tokio::test]

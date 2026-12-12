@@ -542,6 +542,10 @@ impl State {
             || secrets.mcp_read_token.is_some()
             || secrets.s3_secret_key.is_some();
         let reply = self.cmd_save_settings(merged)?;
+        // naming the folder again re-checks it: its files may have changed
+        if names.contains("wiki_model_dir") {
+            self.start_wiki_model_check();
+        }
         if sets_a_secret {
             self.cmd_set_node_posture(secrets)?;
         }

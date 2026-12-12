@@ -204,8 +204,8 @@ fn a_read_of_many_shares_one_cap_and_reports_per_item() {
     assert!(st.handle(Command::WikiReadMany { items: too_many, max_bytes: 0 }).is_err());
 }
 
-/// D3: no other seat can tell. Both switches, a model folder and a built
-/// index leave no envelope, no capability, no mirror declaration change,
+/// D3: no other seat can tell. Both switches, a model folder, a hybrid
+/// search and a built index leave no envelope, no capability, no mirror declaration change,
 /// no file in the workspace and no event but the session's own.
 #[test]
 fn the_switches_and_the_index_leave_no_trace_another_seat_could_see() {
@@ -218,8 +218,12 @@ fn the_switches_and_the_index_leave_no_trace_another_seat_could_see() {
     let mirror = serde_json::to_value(&st.files.mirror).expect("mirror");
     let files = files_under(&dir);
 
+    let models = tempfile::tempdir().expect("models");
+    crate::wiki_index::semantic::fixture::write(models.path());
+    let model_files = files_under(models.path());
     st.handle(Command::PatchSettings {
-        patch: json!({ "wiki_agent_search": true, "wiki_semantic": true, "wiki_model_dir": "/m" }),
+        patch: json!({ "wiki_agent_search": true, "wiki_semantic": true,
+            "wiki_model_dir": models.path().display().to_string() }),
     })
     .expect("patch");
     // the first read starts the build (inline here) and says so
@@ -228,6 +232,13 @@ fn the_switches_and_the_index_leave_no_trace_another_seat_could_see() {
         Reply::WikiSearch { hits, .. } => assert_eq!(hits.len(), 1),
         other => panic!("unexpected: {other:?}"),
     }
+    let hybrid = rich("eins", WikiSearchOptions { mode: Some("hybrid".to_string()), ..Default::default() });
+    match st.handle(hybrid).expect("hybrid") {
+        Reply::WikiSearch { hits, .. } => assert_eq!(hits.len(), 1),
+        other => panic!("unexpected: {other:?}"),
+    }
+    assert!(st.meaning.vectors.is_some(), "the vectors were built");
+    assert_eq!(files_under(models.path()), model_files, "the model folder is only read");
     st.handle(Command::PatchSettings { patch: json!({ "wiki_agent_search": false, "wiki_semantic": false }) })
         .expect("patch off");
 

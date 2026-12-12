@@ -73,6 +73,7 @@ mod wallet_scan;
 mod wallet_seat;
 mod wiki_export;
 mod wiki_index;
+mod wiki_meaning;
 
 /// The wiki's body links — markdown destinations ending in `.md` plus the
 /// readable `[[Name]]` / `[[pred::Name]]` form, code masked out. ONE
@@ -882,6 +883,9 @@ fn spawn_actor(
     // the backup ticker lives as long as the actor: its synchronous decide
     // pass spawns real upload tasks for due workspaces (backup.rs; story 12)
     state.spawn_ticker_every(Command::BackupTick, backup::BACKUP_TICK_MS);
+    if !state.session.settings.wiki_model_dir.trim().is_empty() {
+        state.start_wiki_model_check();
+    }
     tokio::spawn(async move {
         while let Some(env) = cmd_rx.recv().await {
             // A handler that answers OFF the actor TAKES the slot and
@@ -1971,6 +1975,9 @@ pub(crate) struct State {
     /// command carries only the epoch they were built under - the
     /// `restore_staging` idiom.
     pub(crate) wiki_index_staging: std::sync::Arc<std::sync::Mutex<Option<WikiIndexes>>>,
+    /// Meaning search: the model folder's check, the model, the section
+    /// vectors (`wiki_meaning.rs`).
+    pub(crate) meaning: wiki_meaning::Meaning,
     /// Every known proposal — stored as the schema type
     /// ([`molt_core::ProposalRecord`]), so snapshots need no conversion.
     pub(crate) proposals: HashMap<u64, ProposalRecord>,
@@ -2362,6 +2369,7 @@ impl State {
             wiki_search_dirty: std::collections::BTreeSet::new(),
             wiki_index_building: None,
             wiki_index_staging: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            meaning: wiki_meaning::Meaning::default(),
             proposals: HashMap::new(),
             next_id: 1,
             retired: std::collections::BTreeSet::new(),
@@ -2948,6 +2956,11 @@ impl State {
             } => self.cmd_wiki_list(prefix, cursor, limit),
             Command::WikiGet { path } => self.cmd_wiki_get(path),
             Command::NetWikiIndexReady { epoch } => self.cmd_net_wiki_index_ready(epoch),
+            Command::WikiModels => self.cmd_wiki_models(),
+            Command::NetWikiModel { generation, loading } => self.cmd_net_wiki_model(generation, loading),
+            Command::NetWikiVectorsReady { epoch, generation } => {
+                self.cmd_net_wiki_vectors_ready(epoch, generation)
+            }
             Command::WikiChanges {
                 since_rev,
                 limit,

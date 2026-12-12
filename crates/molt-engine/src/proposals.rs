@@ -292,6 +292,18 @@ fn page_cursor_offset(cursor: &str, wiki_rev: u64) -> Result<usize, MoltError> {
     Ok(at)
 }
 
+/// A meaning-only hit's snippet: its section's start, at most 160 chars
+/// like the word search's.
+fn meaning_snippet(section: &str) -> String {
+    section.chars().take(160).collect()
+}
+
+/// RRF and cosine scores are small; a ranking, never a percentage.
+#[allow(clippy::as_conversions)] // f64 -> f32 has no From; the order is what counts
+fn meaning_score(s: f64) -> f32 {
+    s as f32
+}
+
 fn wiki_page_size(limit: u32) -> usize {
     usize::try_from(match limit {
         0 => WIKI_PAGE_DEFAULT,
@@ -2827,12 +2839,15 @@ impl State {
             Some(paths) => {
                 self.wiki_graph_dirty.extend(paths.iter().cloned());
                 self.wiki_search_dirty.extend(paths.iter().cloned());
+                self.meaning.dirty.extend(paths.iter().cloned());
             }
             None => {
                 self.wiki_graph = None;
                 self.wiki_graph_dirty.clear();
                 self.wiki_search = None;
                 self.wiki_search_dirty.clear();
+                self.meaning.vectors = None;
+                self.meaning.dirty.clear();
             }
         }
     }
@@ -2921,6 +2936,8 @@ impl State {
             index_state: index_state.to_string(),
             index_pages,
             index_bytes,
+            model: self.wiki_model_view(),
+            vectors_bytes: self.meaning.vectors.as_ref().map_or(0, wiki_index::semantic::Vectors::ram_bytes),
         }
     }
 
@@ -2954,13 +2971,16 @@ impl State {
         if rich {
             self.require_agent_search()?;
         }
-        match opts.mode.as_deref() {
-            None | Some("lexical") => {}
-            Some("semantic" | "hybrid") => {
-                return Err(MoltError::BadPayload("no model on this seat".to_string()));
-            }
+        let meaning = match opts.mode.as_deref() {
+            None | Some("lexical") => None,
+            Some("semantic") => Some(wiki_index::semantic::Mode::Semantic),
+            Some("hybrid") => Some(wiki_index::semantic::Mode::Hybrid),
             Some(m) => return Err(MoltError::BadPayload(format!("mode: lexical | semantic | hybrid, not {m}"))),
-        }
+        };
+        let model = match meaning {
+            Some(_) => Some(self.meaning_model()?),
+            None => None,
+        };
         let lang = match opts.lang.as_deref() {
             None => None,
             Some("de") => Some(wiki_index::analysis::Lang::De),
@@ -3030,9 +3050,59 @@ impl State {
             fields: opts.fields,
             lang,
         };
-        let (hits, more) = index
-            .search(&query, &filters, page, start)
-            .map_err(|e| MoltError::BadPayload(format!("query: {e}")))?;
+        let query_err = |e: tantivy::TantivyError| MoltError::BadPayload(format!("query: {e}"));
+        let mut meaning_of: std::collections::BTreeMap<String, (Option<u32>, Option<wiki_index::semantic::Chunk>)> =
+            std::collections::BTreeMap::new();
+        let (hits, more) = match (meaning, model) {
+            (Some(mode), Some(model)) => {
+                let lexical = match mode {
+                    wiki_index::semantic::Mode::Hybrid => {
+                        index.search(&query, &filters, wiki_index::semantic::DEPTH, 0).map_err(query_err)?.0
+                    }
+                    wiki_index::semantic::Mode::Semantic => Vec::new(),
+                };
+                let allowed = index.paths_matching(&filters).map_err(query_err)?;
+                let lex_paths: Vec<String> = lexical.iter().map(|h| h.path.clone()).collect();
+                let Some(fused) = self.meaning_ranking(mode, model, &query, &lex_paths, allowed.as_ref()) else {
+                    let wiki_rev = self.wiki_base()?.1;
+                    return Ok(Reply::WikiSearch {
+                        hits: Vec::new(),
+                        next_cursor: None,
+                        index_rev: wiki_rev,
+                        wiki_rev,
+                        index_building: true,
+                        page_cursor: None,
+                    });
+                };
+                let more = fused.len() > start.saturating_add(page);
+                let tree = self.wiki_base()?.0;
+                let mut lexical: std::collections::BTreeMap<String, wiki_index::search::Hit> =
+                    lexical.into_iter().map(|h| (h.path.clone(), h)).collect();
+                let hits = fused
+                    .into_iter()
+                    .skip(start)
+                    .take(page)
+                    .map(|f| {
+                        let content = tree.get(&f.path).map(String::as_str).unwrap_or_default();
+                        let lex = lexical.remove(&f.path);
+                        let snippet = match (&lex, &f.chunk) {
+                            (Some(h), _) if !h.snippet.is_empty() => h.snippet.clone(),
+                            (_, Some(c)) => content.get(c.bytes.clone()).map(meaning_snippet).unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        meaning_of.insert(f.path.clone(), (f.semantic_rank, f.chunk));
+                        wiki_index::search::Hit {
+                            title: lex.and_then(|h| h.title).or_else(|| wiki_index::front_matter::title(content)),
+                            path: f.path,
+                            score: meaning_score(f.score),
+                            snippet,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                (hits, more)
+            }
+            _ => index.search(&query, &filters, page, start).map_err(query_err)?,
+        };
         let next = start + hits.len();
         let next_cursor = more.then(|| u32::try_from(next).unwrap_or(u32::MAX));
         let terms = rich.then(|| wiki_index::detail::Terms::of(&query));
@@ -3062,7 +3132,15 @@ impl State {
                         bytes: [n(d.bytes.start), n(d.bytes.end)],
                     });
                     hit.lang = d.lang.map(|l| wiki_index::detail::code(l).to_string());
-                    hit.why = Some(molt_core::WikiWhy { terms: d.why });
+                    let (semantic_rank, chunk) = meaning_of.remove(&hit.path).unwrap_or_default();
+                    // a hit found by meaning alone shows the section that matched
+                    if let (true, Some(c)) = (d.why.is_empty(), chunk) {
+                        hit.section = Some(molt_core::WikiHitSection {
+                            heading: c.heading,
+                            bytes: [n(c.bytes.start), n(c.bytes.end)],
+                        });
+                    }
+                    hit.why = Some(molt_core::WikiWhy { terms: d.why, semantic_rank });
                     hit.snippets = d
                         .snippets
                         .into_iter()

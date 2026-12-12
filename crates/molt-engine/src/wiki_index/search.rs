@@ -306,39 +306,9 @@ impl WikiSearch {
             check_query_shape(text)?;
             clauses.extend(self.text_clauses(text, filters)?);
         }
-        for tag in &filters.tags {
-            clauses.push((Occur::Must, facet_clause(self.f.facet, &facet_path("tags", tag))));
-        }
-        if let Some(kind) = &filters.kind {
-            clauses.push((Occur::Must, facet_clause(self.f.facet, &facet_path("type", kind))));
-        }
-        for (key, value) in &filters.props {
-            clauses.push((Occur::Must, facet_clause(self.f.facet, &facet_path(key, value))));
-        }
-        if let Some(paths) = &filters.paths {
-            if paths.is_empty() {
-                return Ok((Vec::new(), false));
-            }
-            let any: Vec<(Occur, Box<dyn Query>)> = paths
-                .iter()
-                .map(|p| {
-                    let q: Box<dyn Query> = Box::new(TermQuery::new(
-                        Term::from_field_text(self.f.path, p),
-                        IndexRecordOption::Basic,
-                    ));
-                    (Occur::Should, q)
-                })
-                .collect();
-            clauses.push((Occur::Must, Box::new(BooleanQuery::new(any))));
-        }
-        if let Some(folder) = &filters.folder {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(self.f.folder, folder),
-                    IndexRecordOption::Basic,
-                )),
-            ));
+        match self.filter_clauses(filters) {
+            Some(f) => clauses.extend(f),
+            None => return Ok((Vec::new(), false)),
         }
         if clauses.is_empty() {
             return Ok((Vec::new(), false));
@@ -380,6 +350,63 @@ impl WikiSearch {
             });
         }
         Ok((hits, more))
+    }
+
+    /// The filters as required clauses; `None` when they match nothing.
+    fn filter_clauses(&self, filters: &Filters) -> Option<Vec<(Occur, Box<dyn Query>)>> {
+        let mut out: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        for tag in &filters.tags {
+            out.push((Occur::Must, facet_clause(self.f.facet, &facet_path("tags", tag))));
+        }
+        if let Some(kind) = &filters.kind {
+            out.push((Occur::Must, facet_clause(self.f.facet, &facet_path("type", kind))));
+        }
+        for (key, value) in &filters.props {
+            out.push((Occur::Must, facet_clause(self.f.facet, &facet_path(key, value))));
+        }
+        if let Some(paths) = &filters.paths {
+            if paths.is_empty() {
+                return None;
+            }
+            let any: Vec<(Occur, Box<dyn Query>)> = paths
+                .iter()
+                .map(|p| {
+                    let q: Box<dyn Query> = Box::new(TermQuery::new(
+                        Term::from_field_text(self.f.path, p),
+                        IndexRecordOption::Basic,
+                    ));
+                    (Occur::Should, q)
+                })
+                .collect();
+            out.push((Occur::Must, Box::new(BooleanQuery::new(any))));
+        }
+        if let Some(folder) = &filters.folder {
+            out.push((
+                Occur::Must,
+                Box::new(TermQuery::new(
+                    Term::from_field_text(self.f.folder, folder),
+                    IndexRecordOption::Basic,
+                )),
+            ));
+        }
+        Some(out)
+    }
+
+    /// The documents the filters let through; `None` when nothing filters.
+    pub(crate) fn paths_matching(&self, filters: &Filters) -> tantivy::Result<Option<BTreeSet<String>>> {
+        let Some(clauses) = self.filter_clauses(filters) else {
+            return Ok(Some(BTreeSet::new()));
+        };
+        if clauses.is_empty() {
+            return Ok(None);
+        }
+        let searcher = self.reader.searcher();
+        let docs = usize::try_from(searcher.num_docs()).unwrap_or(usize::MAX);
+        if docs == 0 {
+            return Ok(Some(BTreeSet::new()));
+        }
+        let query = BooleanQuery::new(clauses);
+        Ok(Some(self.ranked(&searcher, &query, 0, docs)?.into_iter().map(|(_, p, _)| p).collect()))
     }
 
     /// The query text as clauses: the parsed query over the weighted

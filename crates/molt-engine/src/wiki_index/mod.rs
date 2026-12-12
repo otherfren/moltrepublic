@@ -12,6 +12,7 @@ pub(crate) mod detail;
 pub(crate) mod front_matter;
 pub(crate) mod graph;
 pub(crate) mod search;
+pub(crate) mod semantic;
 
 #[cfg(test)]
 mod eval;

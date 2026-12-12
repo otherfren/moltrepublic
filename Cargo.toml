@@ -202,6 +202,8 @@ whatlang = { version = "0.18", default-features = false }
 # pick its pure-Rust regex. crates/molt-engine/tests/embedding_c_free_guard.rs
 model2vec-rs = { version = "=0.6.0", default-features = false, features = ["local-only"] }
 tokenizers   = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
+# test fixtures only: a tiny model written by code
+safetensors  = { version = "=0.5.3", default-features = false, features = ["std"] }
 # block-level diffs for the wiki's pending-change preview (molt-ui) — the
 # insta/cargo-insta diff engine, not a hand-rolled LCS
 similar     = "2"
