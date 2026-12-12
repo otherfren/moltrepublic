@@ -4549,7 +4549,7 @@ mod tests {
         store.save(seeded).await;
         let (_wake, wake_rx) = watch::channel(0u64);
         let (health_tx, _health) = watch::channel(GroupHealth::default());
-        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
         let handle = spawn_group(
             chan,
             MlsChannel::new(alice),
@@ -4565,6 +4565,7 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "{:?}", store.load().await.relay_walks);
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        assert_eq!(crate::relay_runtime::__walks_resumed(&url), 1, "the stored walk was not resumed");
         handle.shutdown().await;
     }
 

@@ -418,6 +418,76 @@ async fn a_rebuilt_subscription_resumes_the_page_walk() {
     assert!(book.snapshot().is_empty(), "a finished walk is dropped");
 }
 
+/// §23: pages read off the relay but still unread in the channel are not
+/// walked past. A rebuild drops them; the next subscription reads them
+/// again, even where they lie beyond the tail's 48 h reach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_left_unread_in_the_channel_is_read_again_after_a_rebuild() {
+    let now = Timestamp::now().as_secs();
+    let store = events(40, now - 10, 6 * 3600);
+    let relay = scripted_relay(store.clone(), Script::Honest).await;
+    let book = WalkBook::new();
+    let runtime = |book: &WalkBook| {
+        RelayRuntime::new(dialer(), vec![relay.url.clone()])
+            .with_history_bound(10)
+            .with_backoff(Duration::from_millis(20), Duration::from_secs(2))
+            .with_walks(book.clone(), "k")
+    };
+    let sub = runtime(&book).subscribe(filter()).await.expect("subscribe");
+    // nothing consumed: the supervisor reads pages into the channel
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while relay.reqs.lock().expect("log").len() < 3 {
+        assert!(tokio::time::Instant::now() < deadline, "the walk never paged");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(sub);
+    assert!(book.snapshot().is_empty(), "an unconsumed page moved the walk: {:?}", book.snapshot());
+
+    let mut sub = runtime(&book).subscribe(filter()).await.expect("rebuild");
+    let got = drain(&mut sub).await;
+    let missing: Vec<u64> = store.iter().filter(|e| !got.contains(&e.id)).map(|e| e.created_at.as_secs()).collect();
+    assert!(missing.is_empty(), "skipped {} of 40: {missing:?}", missing.len());
+}
+
+/// §23: the walk stands at the last page the consumer took, not at the
+/// one the supervisor read: a rebuild with part of a page unread re-reads
+/// that page and no page before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rebuild_resumes_at_the_last_consumed_page() {
+    let now = Timestamp::now().as_secs();
+    let store = events(40, now - 10, 6 * 3600);
+    let relay = scripted_relay(store.clone(), Script::Honest).await;
+    let book = WalkBook::new();
+    let runtime = |book: &WalkBook| {
+        RelayRuntime::new(dialer(), vec![relay.url.clone()])
+            .with_history_bound(10)
+            .with_backoff(Duration::from_millis(20), Duration::from_secs(2))
+            .with_walks(book.clone(), "k")
+    };
+    let mut sub = runtime(&book).subscribe(filter()).await.expect("subscribe");
+    let mut got = Vec::new();
+    // page 1 and three events of page 2
+    for _ in 0..13 {
+        got.push(sub.recv(Duration::from_secs(5)).await.expect("an event").id);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while relay.reqs.lock().expect("log").len() < 3 {
+        assert!(tokio::time::Instant::now() < deadline, "the walk never paged");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(sub);
+    let page_two = book.snapshot().get(&relay.url).map(|w| w.until).expect("page 1 was consumed");
+    let reqs = relay.reqs.lock().expect("log").clone();
+    assert_eq!(reqs[1].get("until").and_then(|v| v.as_u64()), Some(page_two), "{reqs:?}");
+
+    let mut sub = runtime(&book).subscribe(filter()).await.expect("rebuild");
+    got.extend(drain(&mut sub).await);
+    let missing: Vec<u64> = store.iter().filter(|e| !got.contains(&e.id)).map(|e| e.created_at.as_secs()).collect();
+    assert!(missing.is_empty(), "skipped {} of 40: {missing:?}", missing.len());
+    let resumed = relay.reqs.lock().expect("log")[reqs.len()].clone();
+    assert_eq!(resumed.get("until").and_then(|v| v.as_u64()), Some(page_two), "{resumed:?}");
+}
+
 /// A stored walk under another key, another cursor, or for a relay no
 /// longer in the pool is discarded: the replay starts at page 1.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

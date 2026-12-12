@@ -50,7 +50,8 @@ a second cause.
 - **(k) persisted walk (§23).** The relay's page order and what ended
   each session in the field are still unconfirmed (needs a DEBUG log);
   the stored walk assumes newest first, like the paging. A session that
-  dies mid-page re-reads that page.
+  dies mid-page re-reads that page. A frame in the epoch hold at a kill is
+  not re-read; only the sender's re-offer brings it back.
 - **(l) log re-alignment (§24).** A shifted segment that rotated
   before the restart, and a dropped run at the end of a non-active
   segment, are still refused at open.

@@ -482,7 +482,9 @@ impl DedupRing {
 /// AUTH), so losing them on teardown is lossless by construction — the
 /// drain rule that governs the delivery path does not apply here.
 pub struct Subscription {
-    rx: mpsc::Receiver<Event>,
+    rx: mpsc::Receiver<Fan>,
+    /// Where a walk lands once the consumer took the page before it.
+    walks: Option<WalkBook>,
     readers: Vec<tokio::task::JoinHandle<()>>,
     /// How many relays actually accepted the REQ — the EOSE gate's
     /// denominator (a dead relay never joined, so it cannot wedge the gate).
@@ -512,11 +514,23 @@ impl Subscription {
     /// `timeout` (also `None` once every reader has ended and the buffer is
     /// drained).
     pub async fn recv(&mut self, timeout: Duration) -> Option<Event> {
-        let got = tokio::time::timeout(timeout, self.rx.recv()).await.ok().flatten();
-        if got.is_some() {
-            self.received += 1;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match tokio::time::timeout_at(deadline, self.rx.recv()).await.ok().flatten()? {
+                Fan::Event(event) => {
+                    self.received += 1;
+                    return Some(event);
+                }
+                Fan::Walk(url, walk) => {
+                    if let Some(book) = &self.walks {
+                        match walk {
+                            Some(walk) => book.put(&url, walk),
+                            None => book.forget(&url),
+                        }
+                    }
+                }
+            }
         }
-        got
     }
 
     /// Whether a stored replay is still coming in: a relay has not ended
@@ -677,7 +691,7 @@ impl Drop for Subscription {
 struct SubShared {
     dialer: Dialer,
     filter: Filter,
-    tx: mpsc::Sender<Event>,
+    tx: mpsc::Sender<Fan>,
     dedup: Arc<Mutex<DedupRing>>,
     cursors: Arc<Mutex<std::collections::HashMap<String, u64>>>,
     eose_tx: Arc<tokio::sync::watch::Sender<usize>>,
@@ -840,6 +854,7 @@ impl RelayRuntime {
         }
         Ok(Subscription {
             rx,
+            walks: self.walks.as_ref().map(|(book, _)| book.clone()),
             readers: supervisors,
             connected: gated.len(),
             eose: eose_rx,
@@ -925,11 +940,24 @@ async fn resume_walk(shared: &SubShared, url: &str) -> Replay {
     let Some(walk) = book.get(url) else { return Replay::default() };
     let cursor = shared.cursors.lock().await.get(url).copied();
     if walk_fits(&walk, key, cursor) {
+        tracing::info!(relay = %url, until = walk.until, "relay_walk=resumed");
+        if let Ok(mut n) = WALKS_RESUMED.lock() {
+            *n.entry(url.to_string()).or_default() += 1;
+        }
         return Replay { until: Some(walk.until), newest: walk.newest, tail: false };
     }
     tracing::info!(relay = %url, until = walk.until, "relay_walk=discarded");
     book.forget(url);
     Replay::default()
+}
+
+static WALKS_RESUMED: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Test seam: how often a stored walk was resumed on `url` in this process.
+#[doc(hidden)]
+pub fn __walks_resumed(url: &str) -> u64 {
+    WALKS_RESUMED.lock().map_or(0, |n| n.get(url).copied().unwrap_or(0))
 }
 
 /// A stored walk resumes only under its own key and cursor, and only if
@@ -940,16 +968,26 @@ fn walk_fits(walk: &molt_core::RelayWalk, key: &str, cursor: Option<u64>) -> boo
         && walk.newest.is_some_and(|n| walk.until <= n.saturating_add(PAGE_OVERLAP))
 }
 
-/// Store `url`'s walk after a page, or drop it once the replay ended.
-async fn record_walk(shared: &SubShared, url: &str, replay: &Replay) {
-    let Some((book, key)) = &shared.walks else { return };
-    match replay.until {
+/// What the fan-in channel carries: an event, or a walk change that lands
+/// in the book only once the consumer took everything queued before it.
+#[derive(Debug)]
+enum Fan {
+    Event(Event),
+    Walk(String, Option<molt_core::RelayWalk>),
+}
+
+/// Queue `url`'s walk after a page, or its drop once the replay ended;
+/// `false` once the consumer is gone.
+async fn record_walk(shared: &SubShared, url: &str, replay: &Replay) -> bool {
+    let Some((_, key)) = &shared.walks else { return true };
+    let walk = match replay.until {
         Some(until) if !replay.tail => {
             let since = shared.cursors.lock().await.get(url).copied();
-            book.put(url, molt_core::RelayWalk { key: key.clone(), since, until, newest: replay.newest });
+            Some(molt_core::RelayWalk { key: key.clone(), since, until, newest: replay.newest })
         }
-        _ => book.forget(url),
-    }
+        _ => None,
+    };
+    shared.tx.send(Fan::Walk(url.to_string(), walk)).await.is_ok()
 }
 
 /// Move a relay's resume cursor forward to `stamp` (already clamped to now).
@@ -1017,7 +1055,9 @@ async fn supervise(
                         shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                         tracing::info!(relay = %url, "relay withdrawn - parked");
                         replay = Replay::default();
-                        record_walk(&shared, &url, &replay).await;
+                        if !record_walk(&shared, &url, &replay).await {
+                            return;
+                        }
                         if !shared.dialer.until_any_allowed(std::slice::from_ref(&url)).await {
                             return;
                         }
@@ -1079,7 +1119,9 @@ async fn supervise(
             // holds nothing up
             SessionEnd::Died => shared.replay.end(&url),
             SessionEnd::Paged => {
-                record_walk(&shared, &url, &replay).await;
+                if !record_walk(&shared, &url, &replay).await {
+                    return;
+                }
                 // the next page follows promptly; the backoff is for failures
                 shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                 shared.down_reasons.lock().await.insert(url.clone(), RelayDownReason::ReplayBound);
@@ -1087,7 +1129,9 @@ async fn supervise(
                 continue;
             }
             SessionEnd::Stuck => {
-                record_walk(&shared, &url, &replay).await;
+                if !record_walk(&shared, &url, &replay).await {
+                    return;
+                }
                 shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                 shared.down_reasons.lock().await.insert(url.clone(), RelayDownReason::ReplayStuck);
                 stuck_rounds += 1;
@@ -1294,7 +1338,7 @@ async fn read_session(
                 }
                 let fresh = shared.dedup.lock().await.fresh(event.id);
                 if fresh {
-                    if shared.tx.send(event.into_owned()).await.is_err() {
+                    if shared.tx.send(Fan::Event(event.into_owned())).await.is_err() {
                         return SessionEnd::ConsumerGone;
                     }
                     shared.replay.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1312,7 +1356,9 @@ async fn read_session(
                 }
                 let paged = replay.until.is_some();
                 *replay = Replay::default();
-                record_walk(shared, url, replay).await;
+                if !record_walk(shared, url, replay).await {
+                    return SessionEnd::ConsumerGone;
+                }
                 shared.down_reasons.lock().await.remove(url);
                 if !*eose_counted {
                     *eose_counted = true;

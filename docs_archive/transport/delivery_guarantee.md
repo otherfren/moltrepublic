@@ -1934,10 +1934,23 @@ the inbox through `StateStore::update` when the book ticks.
 
 | event | walk |
 |---|---|
-| a page hits the bound | stored: `until` of the next page, `newest` so far, the cursor it ran under |
-| final EOSE, stuck, relay withdrawn | dropped |
+| a page hits the bound, and the consumer took that page | stored: `until` of the next page, `newest` so far, the cursor it ran under |
+| final EOSE, stuck, relay withdrawn, once the consumer took what came before | dropped |
 | subscribe | resumed if `key` matches, `since` equals the relay's current cursor and `until <= newest + 1`; otherwise dropped, page 1 |
 | subscribe | walks of relays outside the pool dropped |
+
+The book moves only behind the consumer: a page's walk rides the fan-in
+channel after that page's events and lands in the book when
+`Subscription::recv` takes it, so a page read off the relay but still in
+the channel (up to a page plus 64) is never walked past. A rebuild (the
+window roll, a runtime restart) drops the channel and resumes at the last
+page the consumer took; a kill after a save re-reads from the same place.
+A frame the inbox took into the epoch hold
+(`docs_archive/ritual/detached_reattach.md` §2.4) counts as taken: the
+hold is memory-only, as it was behind the cursor before the walk, and a
+frame lost from it is covered like any other, by the sender's re-offer
+of what this seat's sheet does not mark (own commits ride the log and are
+re-offered too, §25).
 
 A resumed walk can only skip events newer than its `until` that its own
 filter did not name; the tail after the last page re-reads from the
@@ -1946,9 +1959,12 @@ every event the changed filter adds. Only the live 445 subscription
 opts in (`445-live-v1`): its tags change by whole day windows inside the
 skew margin, all younger than the tail's reach. Catch-up, ritual, recent
 and file subscriptions keep page 1. A session that dies mid-page still
-re-reads that page. Pins: `relay_flood_bound`
+re-reads that page. A resume logs `relay_walk=resumed relay= until=`, a
+misfit `relay_walk=discarded`. Pins: `relay_flood_bound`
 `a_rebuilt_subscription_resumes_the_page_walk`,
-`a_mismatching_stored_walk_is_discarded`;
+`a_mismatching_stored_walk_is_discarded`,
+`a_page_left_unread_in_the_channel_is_read_again_after_a_rebuild`,
+`a_rebuild_resumes_at_the_last_consumed_page`;
 `group_runtime::tests::the_inbox_resumes_and_saves_the_persisted_page_walk`;
 `molt-storage` `a_transport_save_persists_the_relay_walks`.
 
