@@ -199,7 +199,9 @@ subscription is retried on a backoff (1 s doubling to 60 s, within a
 ceiling if one is set; `file_fetch=no_relay` at attempts 1, 2, 4 ...),
 which covers downloads, the mirror worker, the wiki and vault bases and
 vault payloads; a later re-placement that fails keeps the old
-subscription, and a dead relay mid-fetch is a quiet slice. The legacy v1
+subscription, and a dead relay mid-fetch is a quiet slice. A waiting
+fetch keeps the relay pool it started with (its `GroupChannel`): a pool
+edit meanwhile does not reach it. The legacy v1
 one-shot (`fetch_series`) still fails at once; its download reads
 `Failed` and a retry asks fresh. Pin:
 `tests/file_plane.rs::a_resumable_fetch_waits_for_a_relay_that_is_not_up_yet`.
