@@ -24,7 +24,9 @@ a second cause.
 
 - **(e) re-offer what is missing (§25).** Sheets live in memory: after a
   restart, a round serves the whole walk until each audience peer sent a
-  sheet; a never-acked heard peer keeps every round whole.
+  sheet; a never-acked heard peer keeps every round whole. A peer whose
+  clock stepped back keeps a sheet narrowed to what its sheets agree on
+  until its clock passes the held stamp: rounds re-offer more meanwhile.
 - **(d) fresh frames first (§18).** A seat on v0.1.5 or older, or one not
   heard since the open, whose floor stands more than 640 positions below
   the log end holds fresh frames behind the walk for everyone. A sender

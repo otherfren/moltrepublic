@@ -2017,9 +2017,11 @@ sheet landing mid-walk counts for the rest of it:
 | no usable sheet | the whole walk |
 
 A sheet is usable when this runtime applied it to the peer's floor (§4.4,
-including §11's regression rewind) and no newer one (`at`) of that peer
-arrived; an older one is ignored, as it may predate a regression. The
-runtime forgets a peer's sheet on: a sheet silent about this seat (a reset
+including §11's regression rewind). A newer one (`at`) replaces it; an
+older-or-equal one narrows it to what both hold (the lower floor, the
+seqs both mark), since the peer's clock may have stepped back across a
+regression; a sheet with no stamp (`at = 0`, an older build) leaves none.
+The runtime forgets a peer's sheet on: a sheet silent about this seat (a reset
 window, an operator resync), an `ack_ahead` verdict or a held ahead
 episode (§11), an unread log (§22), and its own merge of that peer's
 re-key. Sheets live in memory only: after a runtime start, a walk resumed
@@ -2050,4 +2052,6 @@ two_lagging_peers_get_the_union_of_what_they_lack,
 a_peer_without_a_sheet_gets_the_whole_tail,
 a_peer_whose_window_was_reset_gets_the_whole_tail_again,
 a_sheet_holds_only_what_it_marks_above_the_floor,
-a_sheet_is_kept_only_while_it_is_the_newest_usable_one}`.
+a_sheet_is_kept_only_while_it_is_the_newest_usable_one,
+an_older_sheet_narrows_the_held_one_to_what_both_hold,
+an_older_stamped_sheet_lacking_a_seq_brings_it_back}`.

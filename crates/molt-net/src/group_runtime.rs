@@ -694,6 +694,19 @@ impl PeerSheet {
         seq <= self.floor
             || (seq.saturating_add(molt_core::ACCEPT_WINDOW_BITS) >= self.window.high && self.window.is_accepted(seq))
     }
+
+    /// The sheet holding exactly what both hold, stamped as `self`.
+    fn intersect(&self, other: &PeerSheet) -> PeerSheet {
+        let low = if self.floor <= other.floor { self } else { other };
+        let floor = low.floor;
+        // above the lower floor only that sheet's window can hold anything
+        let from = floor.saturating_add(1).max(low.window.high.saturating_sub(molt_core::ACCEPT_WINDOW_BITS));
+        let mut window = molt_core::AcceptedWindow::default();
+        for seq in (from..=low.window.high).filter(|s| self.holds(*s) && other.holds(*s)) {
+            window.accept(seq);
+        }
+        PeerSheet { at: self.at, window, floor }
+    }
 }
 
 /// The last usable sheet per peer (delivery guarantee §25), shared by the
@@ -702,13 +715,21 @@ impl PeerSheet {
 struct Sheets(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<MemberId, PeerSheet>>>);
 
 impl Sheets {
-    /// Keep `from`'s sheet unless a newer one is held.
+    /// A newer sheet replaces the held one; an older-or-equal one narrows it
+    /// to what both hold, as it may postdate a regression its clock hides.
     fn note(&self, from: &MemberId, at: u64, window: &molt_core::AcceptedWindow, floor: u64) {
         let Ok(mut map) = self.0.lock() else { return };
-        if map.get(from).is_some_and(|s| s.at > at) {
+        // an older build's sheets cannot be ordered at all
+        if at == 0 {
+            map.remove(from);
             return;
         }
-        map.insert(from.clone(), PeerSheet { at, window: window.for_sheet(), floor });
+        let new = PeerSheet { at, window: window.for_sheet(), floor };
+        let kept = match map.remove(from) {
+            Some(held) if held.at >= at => held.intersect(&new),
+            _ => new,
+        };
+        map.insert(from.clone(), kept);
     }
 
     fn forget(&self, from: &MemberId) {
@@ -8404,12 +8425,23 @@ mod tests {
 
         /// Peer `i` (`name`) claims every own seq of the sender but `holes`.
         fn claim(&self, i: usize, name: &str, holes: &[u64]) {
+            self.claim_at(i, name, holes, None);
+        }
+
+        /// As `claim`, stamped `at` (default now); returns the stamp.
+        fn claim_at(&self, i: usize, name: &str, holes: &[u64], at: Option<u64>) -> u64 {
             let mut w = molt_core::AcceptedWindow::default();
             for s in (1..=self.n).filter(|s| !holes.contains(s)) {
                 w.accept(s);
             }
             let claims = std::collections::BTreeMap::from([(self.who.clone(), w)]);
-            self.peers[i].0.publish_ack(crate::group_ack::GroupAck::new(name.into(), claims));
+            let mut ack = crate::group_ack::GroupAck::new(name.into(), claims);
+            if let Some(at) = at {
+                ack.at = at;
+            }
+            let stamp = ack.at;
+            self.peers[i].0.publish_ack(ack);
+            stamp
         }
 
         async fn floor_is(&self, peer: &str, want: u64) {
@@ -8442,10 +8474,13 @@ mod tests {
         lag.claim(0, "petra", &holes);
         lag.floor_is("petra", 16).await;
         lag.peers[0].1.until("the holes never arrived", 30, |s| holes.iter().all(|h| s.contains(h))).await;
-        assert_eq!(__outbox_published("erik"), 5, "the round re-offered more than the holes");
         lag.claim(0, "petra", &[]);
         lag.floor_is("petra", 300).await;
+        // every publish arrives (duplicates too), however many rounds ran
+        let published = || usize::try_from(__outbox_published("erik")).expect("count");
+        lag.peers[0].1.until("a publish never arrived", 30, |s| s.len() >= published()).await;
         let seen = lag.peers[0].1.seqs();
+        assert_eq!(seen.len(), published());
         assert!(seen.iter().all(|s| holes.contains(s)), "a held envelope was re-offered: {seen:?}");
         lag.shutdown().await;
     }
@@ -8528,8 +8563,48 @@ mod tests {
         assert!(Round::default().re_offers(1_990), "no audience: the whole walk");
     }
 
-    /// (e) A sheet older than the one held is ignored; a silent sheet and
-    /// an `ack_ahead` verdict leave none to keep.
+    /// (e) An older-or-equal sheet holds only what both sheets hold; a
+    /// sheet without a stamp is not kept.
+    #[test]
+    fn an_older_sheet_narrows_the_held_one_to_what_both_hold() {
+        let petra = "petra".to_string();
+        let peers = std::collections::BTreeSet::from([petra.clone()]);
+        let window = |seqs: &[u64]| {
+            let mut w = molt_core::AcceptedWindow::default();
+            for s in seqs {
+                w.accept(*s);
+            }
+            w
+        };
+        let sheets = Sheets::default();
+        sheets.note(&petra, 10, &window(&[995, 996, 1_000]), 3);
+        sheets.note(&petra, 10, &window(&[995, 997, 1_000]), 2);
+        let lacks = |s: u64| sheets.lacked(&peers, s);
+        assert!(!lacks(2) && lacks(3), "the lower floor");
+        assert!(!lacks(995) && !lacks(1_000));
+        assert!(lacks(996) && lacks(997), "held by one sheet only");
+        sheets.note(&petra, 9, &window(&[995]), 0);
+        assert!(!lacks(995) && lacks(2) && lacks(1_000));
+        sheets.note(&petra, 11, &window(&[996, 997]), 0);
+        assert!(!lacks(996) && !lacks(997) && lacks(995), "a newer sheet replaces");
+        sheets.note(&petra, 0, &window(&[996, 997]), 999);
+        assert!(lacks(996) && lacks(1), "an unstamped sheet");
+    }
+
+    /// (e) M1: a peer whose clock went back sends sheets stamped before
+    /// the held one; one lacking a seq the held one names brings it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_older_stamped_sheet_lacking_a_seq_brings_it_back() {
+        let lag = Lagging::new("ebba", 120, &["petra"], &["petra"]).await;
+        let first = lag.claim_at(0, "petra", &[30], None);
+        lag.floor_is("petra", 29).await;
+        lag.peers[0].1.until("30 never arrived", 30, |s| s.contains(&30)).await;
+        lag.claim_at(0, "petra", &[30, 60], Some(first.saturating_sub(60_000)));
+        lag.peers[0].1.until("60 never came back", 30, |s| s.contains(&60)).await;
+        lag.shutdown().await;
+    }
+
+    /// (e) A silent sheet and an `ack_ahead` verdict leave no sheet to keep.
     #[tokio::test]
     async fn a_sheet_is_kept_only_while_it_is_the_newest_usable_one() {
         let petra = "petra".to_string();
@@ -8539,7 +8614,9 @@ mod tests {
         w.accept(5);
         sheets.note(&petra, 10, &w, 0);
         sheets.note(&petra, 9, &molt_core::AcceptedWindow::default(), 0);
-        assert!(!sheets.lacked(&peers, 5), "an older sheet replaced a newer one");
+        assert!(sheets.lacked(&peers, 5), "an older sheet lacking 5 was ignored");
+        sheets.note(&petra, 11, &w, 0);
+        assert!(!sheets.lacked(&peers, 5));
         sheets.forget(&petra);
         assert!(sheets.lacked(&peers, 5));
 
