@@ -5672,7 +5672,7 @@ pub(crate) mod tests {
     /// wiki_search answer names no folder.
     #[tokio::test]
     async fn the_read_key_sees_no_model_or_settings() {
-        let h = wallet();
+        let h = solo();
         for tool in ["wiki_models", "read_session", "patch_settings"] {
             let resp = dispatch_tool(&h, tool, &json!({}), Scope::Read).await;
             assert!(matches!(resp, Called::Refused), "{tool} reached the read key");
@@ -5680,9 +5680,34 @@ pub(crate) mod tests {
         let models = call(&h, "wiki_models", json!({})).await.expect("seat call");
         assert!(models["models"][0]["source"].as_str().is_some_and(|s| s.starts_with("huggingface.co/")), "{models}");
         assert_eq!(models["current"]["state"], json!("none"));
-        if let Called::Done(Ok(text)) = dispatch_tool(&h, "wiki_search", &json!({ "query": "eins" }), Scope::Read).await {
-            assert!(!text.contains("model") && !text.contains("dir"), "{text}");
+        call(&h, "patch_settings", json!({ "wiki_model_dir": "/invented/q7-models" })).await.expect("seat");
+        let patch = "diff --git a/a.md b/a.md\nnew file mode 100644\n--- /dev/null\n+++ b/a.md\n@@ -0,0 +1,2 @@\n+# A\n+eins\n";
+        let id = match h
+            .execute(Command::Propose {
+                surface: molt_core::Surface::Memory,
+                payload: json!({ "op": "wiki_patch", "value": patch, "summary": "+1" }),
+            })
+            .await
+            .expect("propose")
+        {
+            Reply::Proposed { id, .. } => id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        h.execute(Command::Approve { proposal: id, note: None }).await.expect("approve");
+        let mut text = String::new();
+        for _ in 0..200 {
+            text = match dispatch_tool(&h, "wiki_search", &json!({ "query": "eins" }), Scope::Read).await {
+                Called::Done(Ok(t)) => t,
+                Called::Done(Err(e)) => panic!("the read key's search failed: {e}"),
+                Called::Refused => panic!("the read key lost wiki_search"),
+            };
+            if text.contains("a.md") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        assert!(text.contains("a.md"), "{text}");
+        assert!(!text.contains("q7") && !text.contains("model"), "{text}");
     }
 
     #[tokio::test]

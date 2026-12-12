@@ -61,7 +61,6 @@ NO_BARE_SCAN_FILES = {
     "crates/molt-ui/src/tests/gui/wiki.rs": "the headless wiki tests drive the sample tree by name",
     "crates/molt-ui/src/tests/gui/wiki_files.rs": "the file-reference tests' one-page fixture is a wiki path",
     "crates/molt-ui/src/tests/gui/wiki_file_picker.rs": "the picker tests' fixture tree is wiki paths",
-    "crates/molt-ui/src/tests/gui/meaning_search.rs": "the bar tests' hits are invented wiki paths",
     # the strict fold's fixtures + doc examples are WIKI paths (a.md, b.md,
     # folder/file.md), never repo docs — same class as the sample tree
     "crates/molt-core/src/wiki_fold.rs": "fold keystone fixtures",
@@ -75,7 +74,6 @@ NO_BARE_SCAN_FILES = {
     "crates/molt-engine/tests/wiki_query.rs": "the search/traversal keystones' fixtures are wiki paths",
     "crates/molt-engine/src/tests/wiki_agent_tests.rs": "the agent search tests' fixtures are wiki paths",
     "crates/molt-engine/src/tests/wiki_meaning_tests.rs": "the meaning search tests' fixtures are wiki paths",
-    "crates/molt-engine/src/wiki_index/semantic.rs": "its vector tests' fixtures are wiki paths",
     "crates/molt-engine/tests/wiki_edit.rs": "the write-path keystones' fixtures are wiki paths",
     "crates/molt-engine/tests/org_effective.rs": "the size-warning keystone's wiki dry run fixture is a wiki path",
     "crates/molt-engine/tests/wiki_files.rs": "the file-reference keystones' fixtures are wiki paths",
@@ -105,6 +103,15 @@ NO_BARE_SCAN_FILES = {
     "docs_archive/reviews/mcp_agent_friction_2026-09-06.md": "quoted wiki paths from the second run",
     "docs_archive/reviews/agent_wiki_round_2_briefing.md": "the agents' friction.md scratch file",
 }
+
+# Files whose wiki-path fixtures sit in string literals only: the bare
+# scan blanks the literals and still reads every comment and identifier.
+NO_BARE_SCAN_IN_STRINGS = {
+    "crates/molt-ui/src/tests/gui/meaning_search.rs": "the bar tests' hits are invented wiki paths",
+    "crates/molt-engine/src/wiki_index/semantic.rs": "its vector tests' fixtures are wiki paths",
+}
+
+STRING_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 
 PATH_RE = re.compile(r"(?<![\w/-])((?:docs|docs_archive)/[A-Za-z0-9_./-]+\.md)")
 # A bare name starts at a true boundary — a leading `-` would split
@@ -159,6 +166,8 @@ def main() -> int:
                 broken.append((str(f), target, "PATH"))
         if f.suffix in NO_BARE_SCAN or str(f) in NO_BARE_SCAN_FILES:
             continue
+        if str(f) in NO_BARE_SCAN_IN_STRINGS:
+            text = STRING_RE.sub('""', text)
         for m in BARE_RE.finditer(text):
             name = m.group(1)
             if name in NOT_REFERENCES:
