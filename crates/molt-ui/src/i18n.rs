@@ -1052,7 +1052,7 @@ lexicon! {
     set_model_step2: "2. Put both in one folder.", "2. Lege beide in einen Ordner.";
     set_model_step3: "3. Choose the folder.", "3. Wähle den Ordner.";
     set_model_step4: "4. Wait for \"ready\", then switch Meaning on.", "4. Warte auf \"bereit\", dann schalte Bedeutung ein.";
-    set_model_cost: "Uses about {mb} MB of disk and RAM on this computer.", "Braucht etwa {mb} MB Platte und RAM auf diesem Rechner.";
+    set_model_cost: "Uses about {mb} MB of disk; in RAM about half that, briefly twice that while loading.", "Braucht etwa {mb} MB Platte; im RAM etwa die Hälfte, beim Laden kurz das Doppelte.";
     set_copy_address: "Copy address", "Adresse kopieren";
     set_copy_hash: "Copy hash", "Hash kopieren";
     set_choose_folder: "Choose folder", "Ordner wählen";

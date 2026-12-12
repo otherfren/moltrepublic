@@ -284,8 +284,8 @@ fn the_explainer_lists_what_the_engine_returns() {
         }
         at += 2 + m.files.len();
         if i == 0 {
-            assert_eq!(wiki_model_cost(0, &lines, &current), format!("Uses about {mb} MB of disk and RAM on this computer."));
-            assert_eq!(wiki_model_cost(1, &lines, &current), format!("Braucht etwa {mb} MB Platte und RAM auf diesem Rechner."));
+            assert_eq!(wiki_model_cost(0, &lines, &current), format!("Uses about {mb} MB of disk; in RAM about half that, briefly twice that while loading."));
+            assert_eq!(wiki_model_cost(1, &lines, &current), format!("Braucht etwa {mb} MB Platte; im RAM etwa die Hälfte, beim Laden kurz das Doppelte."));
         }
     }
     assert_eq!(at, lines.len());

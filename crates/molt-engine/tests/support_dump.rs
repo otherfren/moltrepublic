@@ -310,3 +310,25 @@ fn a_new_dump_keeps_the_newest_five_and_nothing_else_is_touched() {
     want.sort();
     assert_eq!(left, want);
 }
+
+/// **A shared dump carries no model folder or meaning choice** (D3): the
+/// host path and the seat's own choice stay on this seat; a local dump keeps
+/// them.
+#[tokio::test]
+async fn a_shared_dump_leaves_the_meaning_model_on_this_seat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = "/invented/host/model-folder-q7";
+    let mut session = open_session(dir.path());
+    session.settings.wiki_model_dir = folder.to_string();
+    session.settings.wiki_semantic = true;
+    let w = molt_engine::spawn(GroupConfig::demo(), session);
+    let local = json(&unpack(&dump(&w, 2).await.0), "read_session.json");
+    assert_eq!(local["settings"]["wiki_model_dir"], folder, "{local}");
+    let (path, _, _) = shared_dump(&w).await;
+    let shared = json(&unpack(&path), "read_session.json");
+    assert!(!shared.to_string().contains(folder), "{shared}");
+    assert_eq!(shared["settings"]["wiki_semantic"], false);
+    assert_eq!(shared["wiki_search"]["semantic"], false);
+    assert_eq!(shared["wiki_search"]["model"]["name"], "");
+    assert_eq!(shared["wiki_search"]["vectors_bytes"], 0);
+}

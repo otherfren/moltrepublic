@@ -1092,6 +1092,7 @@ impl State {
             state.push((stem, reply_json(self.handle(cmd))));
         }
         state.push(("list_proposals", reply_json(self.every_proposal())));
+        let sharing = share.is_some();
         let session = self.handle(Command::ReadSession).map(|reply| match reply {
             // a running ritual's phrase is the seat's, never a hand-over's
             Reply::Session(mut view) => {
@@ -1103,6 +1104,14 @@ impl State {
                     seat.link.clear();
                 }
                 view.notice.clear();
+                if sharing {
+                    // the model folder is host information, the meaning switch this seat's choice (D3)
+                    view.settings.wiki_model_dir.clear();
+                    view.settings.wiki_semantic = false;
+                    view.wiki_search.semantic = false;
+                    view.wiki_search.model = molt_core::WikiModelState::default();
+                    view.wiki_search.vectors_bytes = 0;
+                }
                 Reply::Session(view)
             }
             other => other,
