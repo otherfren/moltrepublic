@@ -724,7 +724,8 @@ unseen owed seq loses it silently.
 - **Visibility.** `inbound_held member= missing_seq= held= frontier=
   since_s=` once per episode (after 2 s); a hold stuck for minutes repeats
   `inbound_held_stuck member= held= frontier= since_s=` (WARN, first at
-  120 s, then at most once per 600 s; a `from_start` hold that
+  120 s, then at most once per 600 s; an owed gap and the sender's
+  answers have their own lines, §26; a `from_start` hold that
   holds frames behind a frontier that stood still for 1800 s adds
   `remedy=resync_seat`) - one INFO line followed by silence
   hid the 2026-11-27 deadlock for four hours; `inbound_held_cleared member=
@@ -2090,3 +2091,55 @@ a_sheet_holds_only_what_it_marks_above_the_floor,
 a_sheet_is_kept_only_while_it_is_the_newest_usable_one,
 an_older_sheet_narrows_the_held_one_to_what_both_hold,
 an_older_stamped_sheet_lacking_a_seq_brings_it_back}`.
+
+## 26. A gap that stays owed says where its frames went (v0.1.11)
+
+Field 2026-12-12 (issue 20): a sender logged `gap_answered resent=16
+gone=0` 543 times in five hours for one asker, with no seqs and no log
+from the asker. A long re-fetch that walks and a loop that re-serves the
+same seqs read the same. Both sides now name it. No wire change.
+
+**Sender.** Every gap turn logs where each asked seq went, as count plus
+lowest and highest seq:
+
+`gap_answered to= resent= resent_lo= resent_hi= gone= gone_lo= gone_hi=
+asked= asked_lo= asked_hi= refused= refused_lo= refused_hi= cut= cut_lo=
+cut_hi= failed= beyond=` (INFO when something was re-published or is
+gone; the same fields as `gap_unanswered` at DEBUG otherwise). `refused`:
+re-published to this asker within 60 s; `beyond`: above the publish
+cursor (the outbox's); `failed`: framing failed or no relay took it;
+`cut`: the rest - past the turn, the window or minute budget, or below a
+read window. A re-fetch shows `resent_lo` rising turn by turn; a loop
+shows the same span again after each 60 s refusal.
+
+**Asker.** Per sender, an owed episode (`owed_since`, a missing, released
+or held seq, or an unaccepted prev) older than 120 s warns, then at most
+once per 600 s:
+
+`inbound_gap_stuck member= frontier= oldest= owed_s= owed= held= listed=
+seen= asked= resent= landed= held_cap= held_order= declined= repeat=
+absent= waiting=`
+
+`oldest`: the lowest owed seq (missing, released, or listed and neither
+accepted nor held); `owed`: missing plus released; `listed`: the held
+listing's `through`; `seen`: the highest seq seen this session; `asked`:
+seqs named this episode; `resent`: seqs the sender answered `resent`
+above the frontier. Each of those is followed until it arrives:
+`landed` (accepted), `held_cap` (above the cap without a link),
+`held_order` (behind a lower missing or held seq), `declined` (the D7
+park left it unaccepted), `repeat` (already accepted or held), `absent`
+(not arrived within the sender's 60 s refusal window); `waiting` are
+still inside it (at most 4,096 followed). The counts reset when the
+episode ends. A walking re-fetch shows `frontier` and `landed` rising; a
+frame that never reaches the engine shows `absent`.
+
+The sender's `status.seats[].acked_floor` for the asker rises with the
+asker's frontier during a re-fetch and stands during a loop: readable
+without the asker's log.
+
+Pins: `group_runtime::tests::a_gap_turn_report_accounts_for_every_asked_seq`,
+`net::delivery::tests::a_stuck_gap_says_where_the_resent_frames_went`;
+`net::delivery::gap_sim_tests::{a_wake_behind_a_long_foreign_span_closes_with_one_resend,
+a_long_refetch_republishes_each_owed_frame_once}` drive the asker
+against a model of the sender's gap loop (one resend per owed frame,
+turns of 16 about 20 s apart at 1.2 s a publish).

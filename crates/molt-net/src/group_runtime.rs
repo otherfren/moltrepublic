@@ -172,6 +172,76 @@ fn turn_reads(reserved: Option<u64>, base: &[u64]) -> (Vec<u64>, Vec<(u64, u64)>
     (serve, reads)
 }
 
+/// How many seqs, and the lowest and highest, for one log field set.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SeqSpan {
+    n: usize,
+    lo: u64,
+    hi: u64,
+}
+
+impl SeqSpan {
+    fn of(seqs: impl IntoIterator<Item = u64>) -> SeqSpan {
+        seqs.into_iter().fold(SeqSpan::default(), |s, q| SeqSpan {
+            n: s.n + 1,
+            lo: if s.n == 0 { q } else { s.lo.min(q) },
+            hi: s.hi.max(q),
+        })
+    }
+}
+
+/// Where every seq of one gap turn's ask went.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GapTurnReport {
+    asked: SeqSpan,
+    resent: SeqSpan,
+    gone: SeqSpan,
+    refused: SeqSpan,
+    failed: SeqSpan,
+    beyond: SeqSpan,
+    cut: SeqSpan,
+}
+
+impl GapTurnReport {
+    fn of(asked: &[u64], cursor: u64, refused: impl Fn(u64) -> bool, resent: &[u64], gone: &[u64], failed: &[u64]) -> GapTurnReport {
+        let done = |s: &u64| resent.contains(s) || gone.contains(s) || failed.contains(s);
+        let rest = || asked.iter().copied().filter(|s| !done(s));
+        GapTurnReport {
+            asked: SeqSpan::of(asked.iter().copied()),
+            resent: SeqSpan::of(resent.iter().copied()),
+            gone: SeqSpan::of(gone.iter().copied()),
+            failed: SeqSpan::of(failed.iter().copied()),
+            beyond: SeqSpan::of(rest().filter(|s| *s > cursor)),
+            refused: SeqSpan::of(rest().filter(|s| *s <= cursor && refused(*s))),
+            cut: SeqSpan::of(rest().filter(|s| *s <= cursor && !refused(*s))),
+        }
+    }
+
+    fn log(&self, to: &MemberId) {
+        let (a, r, g, x, f, b, c) = (self.asked, self.resent, self.gone, self.refused, self.failed, self.beyond, self.cut);
+        macro_rules! line {
+            ($level:ident, $msg:literal) => {
+                tracing::$level!(
+                    %to,
+                    resent = r.n, resent_lo = r.lo, resent_hi = r.hi,
+                    gone = g.n, gone_lo = g.lo, gone_hi = g.hi,
+                    asked = a.n, asked_lo = a.lo, asked_hi = a.hi,
+                    refused = x.n, refused_lo = x.lo, refused_hi = x.hi,
+                    cut = c.n, cut_lo = c.lo, cut_hi = c.hi,
+                    failed = f.n, beyond = b.n,
+                    $msg
+                )
+            };
+        }
+        // a turn that served nothing repeats every ask: not worth an INFO
+        if r.n + g.n > 0 {
+            line!(info, "gap_answered");
+        } else if a.n > 0 {
+            line!(debug, "gap_unanswered");
+        }
+    }
+}
+
 /// The pending gap asks, one entry per asker, served round-robin.
 #[derive(Debug, Default)]
 struct GapAsks {
@@ -1040,7 +1110,10 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             .saturating_sub(w.1)
             .min(GAP_TURN_FRAMES)
             .min(GAP_FRAMES_PER_MIN.saturating_sub(minute.1));
-        let (reserved, base, later) = ask.split(room, |s| s <= cursor && !refused.contains_key(&(to.clone(), s)));
+        let asked: Vec<u64> = ask.reserved.iter().chain(ask.seqs.iter()).copied().collect();
+        let refused_now = |s: u64| refused.contains_key(&(to.clone(), s));
+        let refused_asked: Vec<u64> = asked.iter().copied().filter(|s| refused_now(*s)).collect();
+        let (reserved, base, later) = ask.split(room, |s| s <= cursor && !refused_now(s));
         // cut by the turn: back into the queue behind the other askers; cut
         // by a budget: dropped, the asker asks again
         if !later.is_empty() && room == GAP_TURN_FRAMES {
@@ -1049,12 +1122,14 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
         let (serve, reads) = turn_reads(reserved, &base);
         let (found, gone) = turn_lookup(&log, &me, &serve, reads).await;
         let mut resent = Vec::new();
+        let mut failed = Vec::new();
         for env in &found {
             let seq = env.seq;
             let Some(frame) = mls.group_frame(env) else {
                 if mls.evicted() {
                     return;
                 }
+                failed.push(seq);
                 continue;
             };
             refused.insert((to.clone(), seq), now);
@@ -1064,14 +1139,20 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
             gap_delay(&GAP_RESEND_DELAY_MS).await;
             match channel.publish_frame(&frame.exporter, &frame.ciphertext).await {
                 Ok((_, report)) if !report.accepted.is_empty() => resent.push(seq),
-                Ok(_) => tracing::debug!(%to, seq, "gap resend accepted by no relay"),
-                Err(e) => tracing::debug!(%to, seq, error = %e, "gap resend failed"),
+                Ok(_) => {
+                    failed.push(seq);
+                    tracing::debug!(%to, seq, "gap resend accepted by no relay");
+                }
+                Err(e) => {
+                    failed.push(seq);
+                    tracing::debug!(%to, seq, error = %e, "gap resend failed");
+                }
             }
         }
+        GapTurnReport::of(&asked, cursor, |s| refused_asked.contains(&s), &resent, &gone, &failed).log(&to);
         if resent.is_empty() && gone.is_empty() {
             continue;
         }
-        tracing::info!(%to, resent = resent.len(), gone = gone.len(), "gap_answered");
         publish_gap_answer(&channel, &mls, crate::gap::GapAnswer::new(me.clone(), to, resent, gone)).await;
     }
 }
@@ -7049,6 +7130,22 @@ mod tests {
         walter.shutdown().await;
         petra.shutdown().await;
         drop(relay);
+    }
+
+    /// Every seq a turn was asked lands in exactly one bucket of its log
+    /// line: re-published, gone, refused, failed, never offered, or cut.
+    #[test]
+    fn a_gap_turn_report_accounts_for_every_asked_seq() {
+        let span = |n, lo, hi| SeqSpan { n, lo, hi };
+        let r = GapTurnReport::of(&[13, 3, 5, 7, 9, 11, 2000], 1000, |s| s == 5, &[3, 9], &[7], &[11]);
+        assert_eq!(r.asked, span(7, 3, 2000));
+        assert_eq!(r.resent, span(2, 3, 9));
+        assert_eq!(r.gone, span(1, 7, 7));
+        assert_eq!(r.refused, span(1, 5, 5));
+        assert_eq!(r.failed, span(1, 11, 11));
+        assert_eq!(r.beyond, span(1, 2000, 2000));
+        assert_eq!(r.cut, span(1, 13, 13));
+        assert_eq!(SeqSpan::of([]), span(0, 0, 0));
     }
 
     /// A gap queue as the sender's loop drives it.

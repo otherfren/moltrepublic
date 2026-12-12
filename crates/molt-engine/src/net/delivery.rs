@@ -55,6 +55,9 @@ const SESSION_MAX: usize = 65_536;
 /// Re-publications of a listed seq that never landed before it is given up.
 const LISTED_TRIES: u8 = 3;
 
+/// Seqs a sender said it re-published that are tracked until they land.
+const TOLD_MAX: usize = 4096;
+
 /// Listing asks of ours a sender leaves unanswered before its repeats count
 /// as resend rounds again (§10(c)): it answers every listing ask, so it is
 /// no longer filling our gap. Named asks never count - a refused or
@@ -185,6 +188,26 @@ pub(crate) struct SenderHold {
     /// The frontier as last seen by the gap beat, and since when it stands.
     stalled_at: u64,
     stalled_since: Option<u64>,
+    /// This owed episode, for `inbound_gap_stuck`.
+    gap: GapEpisode,
+}
+
+/// What became of the seqs asked by name in one owed episode.
+#[derive(Debug, Default)]
+struct GapEpisode {
+    asked: u32,
+    /// Answered `resent`, not arrived yet: seq -> when.
+    told: std::collections::BTreeMap<u64, u64>,
+    resent: u32,
+    landed: u32,
+    held_cap: u32,
+    held_order: u32,
+    declined: u32,
+    /// Arrived while already accepted or held.
+    repeat: u32,
+    /// Not arrived within the sender's refusal window.
+    absent: u32,
+    warned_at: Option<u64>,
 }
 
 impl SenderHold {
@@ -282,6 +305,7 @@ impl SenderHold {
             self.owed_since.get_or_insert(now);
         } else {
             self.owed_since = None;
+            self.gap = GapEpisode::default();
         }
     }
 
@@ -308,6 +332,53 @@ impl SenderHold {
         let shift = self.probe_asks.saturating_sub(1).min(6);
         let every = GAP_ASK_EVERY_SECS.saturating_mul(1 << shift).min(PROBE_EVERY_MAX_SECS);
         now.saturating_sub(at) >= every
+    }
+
+    /// A gap owed past [`HOLD_WARN_AFTER_SECS`] warns, at most once per
+    /// [`HOLD_WARN_EVERY_SECS`], with where the re-published frames went.
+    fn warn_gap_stuck(&mut self, member: &str, window: &molt_core::AcceptedWindow, seen: u64, now: u64) {
+        let refuse = molt_net::group_runtime::GAP_RESEND_REFUSE.as_secs();
+        let before = self.gap.told.len();
+        self.gap.told.retain(|_, at| now.saturating_sub(*at) < refuse);
+        self.gap.absent = self.gap.absent.saturating_add(u32::try_from(before - self.gap.told.len()).unwrap_or(u32::MAX));
+        let Some(since) = self.owed_since else { return };
+        let due = self.gap.warned_at.map_or(now.saturating_sub(since) >= HOLD_WARN_AFTER_SECS, |t| {
+            now.saturating_sub(t) >= HOLD_WARN_EVERY_SECS
+        });
+        if !due {
+            return;
+        }
+        self.gap.warned_at = Some(now);
+        let owed: Vec<u64> = self
+            .missing
+            .keys()
+            .filter(|s| !self.refused.contains(s))
+            .chain(self.released.keys())
+            .copied()
+            .collect();
+        let unlisted = self.listing.iter().flat_map(|l| l.own.iter()).find(|s| !window.is_accepted(**s) && !self.held.contains_key(s));
+        let oldest = owed.iter().chain(unlisted).min().copied().unwrap_or(self.frontier + 1);
+        let g = &self.gap;
+        tracing::warn!(
+            member = %member,
+            frontier = self.frontier,
+            oldest,
+            owed_s = now.saturating_sub(since),
+            owed = owed.len(),
+            held = self.held.len(),
+            listed = self.listing.as_ref().map_or(0, |l| l.through),
+            seen,
+            asked = g.asked,
+            resent = g.resent,
+            landed = g.landed,
+            held_cap = g.held_cap,
+            held_order = g.held_order,
+            declined = g.declined,
+            repeat = g.repeat,
+            absent = g.absent,
+            waiting = g.told.len(),
+            "inbound_gap_stuck"
+        );
     }
 
     /// Chain `seq` (accepted, predecessor `prev`) onto the frontier.
@@ -338,6 +409,7 @@ impl SenderHold {
         self.released.retain(|s, _| *s > f);
         self.session.retain(|s| *s > f);
         self.refused.retain(|s| *s > f);
+        self.gap.told.retain(|s, _| *s > f);
         if self.listing.as_ref().is_some_and(|l| l.through <= f) {
             self.listing = None;
         }
@@ -898,7 +970,9 @@ impl State {
             from_start,
             ..SenderHold::new(start, links)
         });
+        let told = hold.gap.told.remove(&envelope.seq).is_some();
         if is_dup || hold.held.contains_key(&envelope.seq) {
+            hold.gap.repeat += u32::from(told);
             hold.passed(envelope.seq, now);
             if is_dup {
                 return self.deliver_gated(from, envelope);
@@ -940,10 +1014,28 @@ impl State {
         let wait = (envelope.seq > hold.cap() && !linked)
             || (envelope.prev_seq != 0 && order_sensitive(&envelope.body) && hold.blocks(envelope.seq));
         if wait {
+            if told {
+                if envelope.seq > hold.cap() && !linked {
+                    hold.gap.held_cap += 1;
+                } else {
+                    hold.gap.held_order += 1;
+                }
+            }
             self.hold_envelope(&from, envelope, now);
             return Ok(Reply::Ack);
         }
+        let seq = envelope.seq;
         let reply = self.deliver_tracked(&from, envelope);
+        if told {
+            let accepted = self.delivery.accepted.get(&from).is_some_and(|w| w.is_accepted(seq));
+            if let Some(hold) = self.delivery.inbound.get_mut(&from) {
+                if accepted {
+                    hold.gap.landed += 1;
+                } else {
+                    hold.gap.declined += 1;
+                }
+            }
+        }
         self.apply_ready(&from, "arrived");
         reply
     }
@@ -1340,6 +1432,7 @@ impl State {
                     let want = molt_net::gap::GapWant::new(me.clone(), m.clone(), ask.clone());
                     if group.handle.publish_control(want.to_frame()) {
                         tracing::debug!(member = %m, seqs = ?ask, "gap_want");
+                        hold.gap.asked = hold.gap.asked.saturating_add(u32::try_from(ask.len()).unwrap_or(u32::MAX));
                         for s in &ask {
                             if let Some(g) = hold.missing.get_mut(s) {
                                 g.asked_at = Some(now);
@@ -1351,6 +1444,7 @@ impl State {
                     }
                 }
             }
+            hold.warn_gap_stuck(&m, &window, seen, now);
             if asked && hold.answers {
                 hold.unanswered = hold.unanswered.saturating_add(1);
                 // never inside the sender's own refusal window: a seq it
@@ -1430,6 +1524,13 @@ impl State {
             if let Some(g) = hold.missing.get_mut(s) {
                 g.settle_at.get_or_insert(now + GAP_PASS_GRACE_SECS);
             }
+            if *s > hold.frontier {
+                hold.gap.resent = hold.gap.resent.saturating_add(1);
+                hold.gap.told.insert(*s, now);
+            }
+        }
+        while hold.gap.told.len() > TOLD_MAX {
+            hold.gap.told.pop_first();
         }
         // a `gone` outside what this seat asked is no answer: an older
         // sender says it for seqs it never read (§13)
@@ -2316,4 +2417,40 @@ mod tests {
         assert_eq!(st.delivery.accepted["bob"].frontier, 10, "level");
         assert!(st.status().behind.is_empty(), "level, not behind");
     }
+
+    /// A gap that stays owed warns at a bounded rate with where the frames
+    /// the sender says it re-published went: one held behind a lower seq,
+    /// two that never arrived.
+    #[tokio::test]
+    async fn a_stuck_gap_says_where_the_resent_frames_went() {
+        let logs = crate::net::test_support::logged_during(|| {
+            let mut st = presence_fixture();
+            land(&mut st, chat(1, 0, "base"));
+            land(&mut st, chat(2, 1, "second"));
+            crate::net::delivery_tests::attach_dead_group(&mut st, false);
+            at(&mut st, 0);
+            land(&mut st, chat(6, 5, "six"));
+            st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 10, vec![3, 4, 5, 6]);
+            st.cmd_net_delivery_tick().expect("tick");
+            at(&mut st, GAP_ASK_AFTER_SECS);
+            st.cmd_net_delivery_tick().expect("tick");
+            assert_eq!(named_at(&st, T + GAP_ASK_AFTER_SECS), vec![3, 4, 5], "asked");
+            st.cmd_net_gap_answered("bob".to_string(), "ada".to_string(), vec![3, 4, 5], Vec::new());
+            land(&mut st, chat(4, 3, "four"));
+            for t in GAP_ASK_AFTER_SECS + 1..=HOLD_WARN_AFTER_SECS + HOLD_WARN_EVERY_SECS + 5 {
+                at(&mut st, t);
+                st.cmd_net_delivery_tick().expect("tick");
+            }
+        });
+        let warns: Vec<&str> = logs.lines().filter(|l| l.contains("inbound_gap_stuck")).collect();
+        assert_eq!(warns.len(), 2, "{logs}");
+        let first = warns[0];
+        for field in ["member=bob", "oldest=3", "owed=2", "resent=3", "held_order=1", "held_cap=0", "declined=0", "absent=2"] {
+            assert!(first.contains(field), "{field} missing: {first}");
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "gap_sim_tests.rs"]
+mod gap_sim_tests;
