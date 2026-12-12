@@ -52,6 +52,8 @@ yaml-rust2.workspace = true
 pulldown-cmark.workspace = true
 tantivy.workspace = true
 whatlang.workspace = true
+model2vec-rs.workspace = true
+tokenizers.workspace = true
 
 [dev-dependencies]
 chrono = { workspace = true, features = ["clock"] }

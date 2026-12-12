@@ -400,6 +400,9 @@ ring-flavored `tokio-rustls`; ADR-0005 (2026-07-31) decided against the pool
   BINARY's graph (`crates/molt-app/tests/embedded_tor.rs`, an
   `--features embedded-tor` build).
 
+- **The wiki meaning search (`model2vec-rs` + `tokenizers`) has NO exception.**
+  `crates/molt-engine/tests/embedding_c_free_guard.rs` checks the resolved graph of every feature set (closure, features, build scripts, `links`, `-sys`, network crates) and names whoever flips `esaxx-rs/cpp`, `onig` or `hf-hub` back on.
+
 Keep new code pure-Rust where you can; these are the sanctioned exceptions.
 
 ## MLS / OpenMLS + transport-crate specifics

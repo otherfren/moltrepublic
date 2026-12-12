@@ -197,6 +197,11 @@ yaml-rust2 = { version = "0.12", default-features = false }
 tantivy = { version = "0.26", default-features = false, features = ["lz4-compression", "stemmer", "stopwords"] }
 # the section language for the analysis above: trigram detection, pure Rust
 whatlang = { version = "0.18", default-features = false }
+# wiki meaning search (docs_archive/wiki/wiki_search.md §4): defaults pull onig
+# (C), hf-hub (downloads) and esaxx-rs/cpp (C++); tokenizers is named only to
+# pick its pure-Rust regex. crates/molt-engine/tests/embedding_c_free_guard.rs
+model2vec-rs = { version = "=0.6.0", default-features = false, features = ["local-only"] }
+tokenizers   = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
 # block-level diffs for the wiki's pending-change preview (molt-ui) — the
 # insta/cargo-insta diff engine, not a hand-rolled LCS
 similar     = "2"
