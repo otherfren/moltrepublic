@@ -235,6 +235,8 @@ impl State {
                     let loaded = loaded.clone();
                     self.refresh_wiki_vectors(&loaded);
                 }
+                // the Settings meaning row's size
+                self.emit_session(molt_core::SessionScope::Full);
             }
         }
         Ok(Reply::Ack)

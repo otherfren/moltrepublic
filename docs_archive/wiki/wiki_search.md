@@ -1,7 +1,8 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
-**Status: PARTLY EXECUTED (2026-12-07): B0-B4 and the MCP log (B9) are
-built (§12). Open items moved to `docs/07_wiki_search.md`;
+**Status: PARTLY EXECUTED (2026-12-12): B0-B5, the engine and MCP side
+of B6 and B8, and the MCP log (B9) are built (§12). Open items (the GUI
+of B6, B7) moved to `docs/07_wiki_search.md`;
 kept for the design, the decisions D1-D8 (user, 2026-11-24) and the
 measurements.**
 Better word search in the wiki for everyone. A per-seat switch adds
@@ -133,12 +134,16 @@ languages share.
 
 | model | publisher, licence | languages | dims | `model.safetensors` | `tokenizer.json` |
 |---|---|---|---|---|---|
-| blink-multilingual-64M (recommended) | Minish, MIT | 100+ | 256 | 256.0 MB, sha256 `e5709f744dde2ccdff6799e608308765cb55f7ca9287f33f38bfe2d4a965b3d0` | 8.3 MB, sha256 `169193dd66d750ee493719971bb325ecd35347fe2145d1e7eb4b863f7b5a19c0` |
+| blink-multilingual-64M (recommended) | Minish, MIT | 100+ | 256 | 256,000,088 B, sha256 `e5709f744dde2ccdff6799e608308765cb55f7ca9287f33f38bfe2d4a965b3d0` | 8,277,389 B, sha256 `169193dd66d750ee493719971bb325ecd35347fe2145d1e7eb4b863f7b5a19c0`; or the 2026-11-28 re-issue, 11,647,800 B, sha256 `ef35c27d219591f17dede1e0c14f4c5b9ccf5240faad4b1bb24bcbf51470b97d` |
 | potion-multilingual-128M | Minish, MIT | 101 | 256 | 512.4 MB, sha256 `14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397` | 18.6 MB, sha256 `19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1` |
 
-Names, sizes and hashes were queried from the Hugging Face API on
-2026-11-24 and MUST be re-verified against the real files before any
-hash is pinned in code.
+Pinned in code (`wiki_index/semantic.rs` `MODELS`, 2026-12-12): blink
+only, every hash re-verified against the real files. A pin is a LIST
+per file: both published `tokenizer.json` are accepted (same
+vocabulary, identical gate metrics). potion is NOT pinned: not
+measured, files not re-verified; its row is the 2026-11-24 API query.
+The model's `config.json` is pinned as text too, so a folder needs only
+the two files.
 
 Sources (shown as text):
 - `huggingface.co/minishlab/blink-multilingual-64M`
@@ -146,7 +151,7 @@ Sources (shown as text):
 
 Cost with a model:
 - disk is the files;
-- RAM about the files' size while Meaning is on (f32 as loaded; quantising on load is a B5 question);
+- RAM: quantised to 8 bit on load (126 MB steady for blink, 575 MB peak during the load; metrics equal f32 to three decimals);
 - vectors about 2 MB per 2,000 pages.
 
 blink's card reports the highest MMTEB mean among the static models it
@@ -162,6 +167,7 @@ Runtimes (scratch `cargo tree`, outside the repo, deleted):
 | runtime | facts | verdict |
 |---|---|---|
 | `model2vec-rs` 0.5.1 | defaults: `onig` (C) + `hf-hub` (downloads). With only `local-only`: 90 crates, no `cc`, no `-sys`; tokenising these vocabularies that way is unverified | TAKE for the B5 spike |
+| `model2vec-rs` =0.6.0 + `tokenizers` =0.21.4 (`fancy-regex`), defaults off | built 2026-12-12: 26 crates added to the lockfile; `esaxx-rs` stays without `cpp`; loads from bytes, so the hashed bytes are the loaded bytes | TAKE: shipping, held by `tests/embedding_c_free_guard.rs` |
 | `candle` 0.11 | pure Rust, 170 crates | fallback for a transformer model |
 | `tract-onnx` 0.23 | pulls `cc` | LEAVE |
 | `ort` / `fastembed` | C++ ONNX Runtime | LEAVE |
@@ -259,10 +265,16 @@ exception in length only.
 |---|---|---|
 | no model | off - no model | aus - kein Modell |
 | checking | checking | wird geprüft |
+| loading | loading | wird geladen |
 | ready | ready - {name} | bereit - {name} |
-| wrong hash | not a supported model: {hash12} | kein passendes Modell: {hash12} |
-| tokenizer missing | tokenizer.json missing | tokenizer.json fehlt |
+| wrong hash | not a supported model: {file} {hash12} | kein passendes Modell: {file} {hash12} |
+| a file missing | {file} missing | {file} fehlt |
 | unreadable | cannot read the folder | Ordner nicht lesbar |
+| load failed | cannot load the model | Modell nicht ladbar |
+
+The engine reports `state` (`none`, `checking`, `loading`, `ready`,
+`failed`) and, when failed, `reason` in the EN wording above; the GUI
+maps both to its language.
 | index | building {n} of {m} / ready - {p} pages - {mb} MB | wird gebaut {n} von {m} / bereit - {p} Seiten - {mb} MB |
 
 The address is TEXT. "Copy address" fills the clipboard; opening a
@@ -281,8 +293,8 @@ MCP parity, seat key only (the read-only key reads no settings):
 
 | tool | content |
 |---|---|
-| `read_session` | `wiki_search: {agent_search, index_state, semantic, model: {dir, name, state, reason}}` |
-| `wiki_models` (new, seat scope) | the pinned list as data: name, publisher, licence, languages, dims, files `{name, bytes, sha256}`, source as text, current state. Nothing is fetched |
+| `read_session` | `wiki_search: {agent_search, index_state, semantic, model: {dir, name, state, reason}, vectors_bytes}` |
+| `wiki_models` (new, seat scope) | the pinned list as data: name, publisher, licence, languages, dims, files `{name, bytes, sha256}` (a file once per accepted version), source as text, current state. Nothing is fetched |
 | `patch_settings` | sets the three keys; a folder is checked like the GUI's |
 
 Docs: the user README gets a "Meaning search" section with the four steps and the table. Release notes say: better word search for everyone, agent tools opt-in, no model included.
@@ -412,7 +424,7 @@ Decided (user, 2026-12-06):
 - Parity: the seat key reads the same list over MCP; the read-only key
   never does.
 
-## 12. Built (B0-B4, B9)
+## 12. Built (B0-B5, B6 and B8 engine/MCP, B9)
 
 | piece | where |
 |---|---|
@@ -427,6 +439,9 @@ Decided (user, 2026-12-06):
 | B3: `wiki_search` options `mode` (lexical; semantic/hybrid answer "no model on this seat"), `fields`, `relation`, `lang`, an opaque `cursor` bound to the index revision (`page_cursor`), page ≤ 50; a hit carries `section` (heading path, byte range), `snippets` with match offsets (≤ 3, ≤ 300 bytes, body only), `why` (matched terms per field), `lang`. `wiki_read` / `wiki_read_many` (≤ 50 items) read by heading or byte range under one byte budget (64 KiB default, 384 KiB max), `truncated` when cut. Both keys | `crates/molt-engine/src/wiki_index/detail.rs`, `analysis.rs` (`sections`, `spans`), `proposals.rs`, `crates/molt-mcp/src/lib.rs` |
 | B4: Settings > MCP: the switch (acts at once via `patch_settings`) and the index row, EN/DE; the wiki bar already runs the B2 index through the same `WikiSearch` | `crates/molt-ui-window/ui/app.slint`, `crates/molt-ui/src/settings.rs` |
 | B9: the MCP log (§11). Recorded at `molt_mcp::dispatch_tool`, the one place every transport's `tools/call` passes; the buffer lives in the engine (`mcp_log.rs`, shared by the handle and the actor) so the GUI and the seat tool `read_mcp_log` read it through one `Command::ReadMcpLog` (incremental: `since_seq`, answering the newer lines, the lines whose bodies went and the oldest line per group), and a handle method, not a `Command`, records it so no client forges a line. Bounds: 500 lines per group; tool name 64 chars, short form 120; arguments and answer 64 KiB each with a cut mark; 16 MiB of bodies in all, oldest bodies first, lines stay. Redaction before storing, in `crates/molt-mcp/src/call_log.rs`: arguments against the tool's schema (rules on declared fields, undeclared names keep no value, open objects are content), answers by the reply's structure except document fields, names only for unknown, refused and unparsable calls, echo scrub raw and JSON-escaped for values of ≥ 8 bytes, URL credentials, `test_wake` command cut to 12 chars, control and bidi characters escaped; the full list is in `docs_archive/security/mcp-security.md`. Schema fields carrying a secret are marked `writeOnly`; a guard test over `properties`, `items`, `oneOf`, `anyOf`, `allOf` and `additionalProperties` fails on a secret-looking name without the marker and on a marker without a rule. The GUI view patches its list in place and keeps the selection and the reader's place | `crates/molt-engine/src/mcp_log.rs`, `crates/molt-mcp/src/call_log.rs`, `crates/molt-ui/src/mcp_log_view.rs` |
+| B5: `model2vec-rs` =0.6.0 (`local-only`) + `tokenizers` =0.21.4 (`fancy-regex`), defaults off. The guard reads `cargo metadata --offline --locked` for the default resolution, `embedded-tor`, `ui-testing`, `live-preview` and `--all-features`, each also filtered to three native targets; over the closure of the two crates (normal + build edges) it refuses forbidden features (`esaxx-rs/{default,cpp,cc}`, `tokenizers/{default,onig,esaxx_fast,http,hf-hub,rustls-tls}`, `model2vec-rs/{default,onig,fancy-regex,hf-hub,ureq}`) naming the chain that enabled each, forbidden packages (native toolchains, C libraries, any network crate), `-sys` crates (`js-sys`/`web-sys` only when no native target reaches them), a `links` key or a build script not on its reasoned allowlist; synthetic graphs pin that every rule fires | `Cargo.toml`, `crates/molt-engine/tests/embedding_c_free_guard.rs` |
+| B6 engine/MCP: the folder check off the actor (sizes first, the bytes hashed are the bytes loaded, `quantize_int8`), states `none / checking / loading / ready / failed` + reason in `read_session` `wiki_search.model`; section vectors (the lexical side's header sections) as a RAM cache, built off the actor on the first meaning read (`index_building: true` meanwhile), updated per applied patch; `mode` `semantic` (cosine, page = best section) or `hybrid` (RRF k = 60 over the top 100 of each side, ties by path); filters (tags, type, folder, props, relation) narrow both sides first, `fields`/`lang` only the word side; a meaning-only hit carries its section and `why.semantic_rank`. Refusals: `no model on this seat`, `meaning search is off: [wiki] semantic`. `wiki_models` (seat). Internal `NetWikiModel`, `NetWikiVectorsReady`. Naming `wiki_model_dir` in `patch_settings` re-checks; a chosen folder is checked at start | `crates/molt-engine/src/wiki_index/semantic.rs`, `src/wiki_meaning.rs`, `proposals.rs`, `crates/molt-mcp/src/lib.rs` |
+| B8 engine/MCP tests: older client shape (`an_older_client_without_mode_sees_today_s_shape`), read key sees no model or settings, meaning adds only `wiki_models` (seat) to the tool list, no socket during a folder check (`wiki_meaning_no_outbound.rs`; the real-model load too, ignored), the D3 test extended with a model folder and a hybrid search. Eval with the real model (ignored, `MOLT_WIKI_MODEL_DIR`): lexical 0.825 / 0.297 exactly, hybrid 0.897 / 0.588, semantic 0.888 / 0.700, int8 equal to f32, both tokenizer versions equal | `src/tests/wiki_meaning_tests.rs`, `src/tests/wiki_agent_tests.rs`, `src/wiki_index/eval.rs`, `crates/molt-mcp/src/lib.rs` |
 
 Each text is indexed in ONE language's fields, not both. The query is
 analysed both ways, so it meets every page in that page's own analysis.

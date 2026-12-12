@@ -1,7 +1,8 @@
 # Hybrid wiki search: what is left
 
 **Status: OPEN WORK, the remainder of `docs_archive/wiki/wiki_search.md`
-(PARTLY EXECUTED: B0-B4 and B9 built, 2026-12-07). Decisions D1-D8 (user, 2026-11-24) and step ids keep their
+(PARTLY EXECUTED: B0-B5, B9 and the engine/MCP side of B6 and B8 built,
+2026-12-12; what is built is in its §12). Decisions D1-D8 (user, 2026-11-24) and step ids keep their
 numbers; read the archived section named in each row before starting.**
 
 ## 1. Open steps
@@ -9,10 +10,10 @@ numbers; read the archived section named in each row before starting.**
 | step | content (red test first) | spec in the archive | agent-h |
 |---|---|---|---|
 | GATE | DECIDED 2026-12-12: (a), build the Meaning row (numbers in §4) | §8 | - |
-| B5 | (a): spike `model2vec-rs` `local-only` + blink: `c_free_guard`, binary growth, RAM as loaded, re-verify hashes against the real files (spike done, see §4) | §4 | 8 |
-| B6 | (a): model folder check, states, `wiki_models`, vector cache, RRF, `mode`, GUI bar meaning search | §4, §5 | 12 |
-| B7 | (a): the Settings explainer (collapsed/expanded, copy buttons, strings EN/DE), README section | §6 | 6 |
-| B8 | (a): tests: older client shape; read key sees no settings; off adds nothing for agents; no outbound request | §7 | 4 |
+| ~~B5~~ | DONE 2026-12-12: dependency, guard, hashes pinned (archive §12) | §4 | - |
+| B6 | engine/MCP DONE 2026-12-12. Open: the GUI bar's meaning search (send `options.mode = "hybrid"` when `wiki_search.model.state` is `ready` and `semantic` is on; `index_building: true` while the vectors build) | §4, §5 | 3 |
+| B7 | (a): the Settings explainer (collapsed/expanded, copy buttons, strings EN/DE), README section; the data comes from `wiki_models` and `read_session` `wiki_search.model` | §6 | 6 |
+| B8 | engine/MCP tests DONE 2026-12-12. Open: the GUI tests of B6/B7 | §7 | 1 |
 
 ## 2. The semantic gate
 
