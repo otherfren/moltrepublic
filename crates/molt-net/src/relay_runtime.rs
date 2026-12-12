@@ -502,6 +502,8 @@ pub struct Subscription {
     health: Arc<Mutex<std::collections::HashMap<String, RelayHealth>>>,
     down_reasons: Arc<Mutex<std::collections::HashMap<String, RelayDownReason>>>,
     urls: Vec<String>,
+    /// Relays down only between two replay pages.
+    paging: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl Subscription {
@@ -553,11 +555,12 @@ impl Subscription {
     /// The channel itself never closes (reconnect supervisors hold the
     /// senders), so this health read is the only honest deafness signal.
     pub async fn deaf(&self) -> Option<String> {
+        let paging = self.paging.lock().map(|p| p.clone()).unwrap_or_default();
         let health = self.health.lock().await;
         let up = self
             .urls
             .iter()
-            .filter(|u| matches!(health.get(*u), Some(RelayHealth::Up)))
+            .filter(|u| matches!(health.get(*u), Some(RelayHealth::Up)) || paging.contains(*u))
             .count();
         (up == 0).then(|| {
             format!("no live relay connection (0 of {} up, reconnecting)", self.urls.len())
@@ -708,6 +711,7 @@ struct SubShared {
     /// The (re)connect deadline.
     connect_timeout: Duration,
     walks: Option<(WalkBook, String)>,
+    paging: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl RelayRuntime {
@@ -758,6 +762,7 @@ impl RelayRuntime {
             sub_timing: self.sub_timing,
             connect_timeout: self.timeouts.connect,
             walks: self.walks.clone(),
+            paging: Arc::default(),
         });
         if let Some((book, _)) = &self.walks {
             book.retain(&self.urls);
@@ -864,6 +869,7 @@ impl RelayRuntime {
             health: self.health.clone(),
             down_reasons: self.down_reasons.clone(),
             urls: self.urls.clone(),
+            paging: shared.paging.clone(),
         })
     }
 }
@@ -990,6 +996,17 @@ async fn record_walk(shared: &SubShared, url: &str, replay: &Replay) -> bool {
     shared.tx.send(Fan::Walk(url.to_string(), walk)).await.is_ok()
 }
 
+/// Mark `url` as down only until its next page's connect resolves.
+fn set_paging(shared: &SubShared, url: &str, on: bool) {
+    if let Ok(mut p) = shared.paging.lock() {
+        if on {
+            p.insert(url.to_string());
+        } else {
+            p.remove(url);
+        }
+    }
+}
+
 /// Move a relay's resume cursor forward to `stamp` (already clamped to now).
 async fn advance_cursor(shared: &SubShared, url: &str, stamp: u64) {
     let mut c = shared.cursors.lock().await;
@@ -1035,6 +1052,7 @@ async fn supervise(
                 let began = tokio::time::Instant::now();
                 let outcome =
                     tokio::time::timeout(shared.connect_timeout, connect_and_req(&shared, &url, &replay)).await;
+                set_paging(&shared, &url, false);
                 // NEVER discard the reason. This arm used to be a bare `_`,
                 // so every connect failure — proxy refused, TLS rejected, WS
                 // upgrade 4xx, auth required — vanished and the loop retried
@@ -1123,6 +1141,7 @@ async fn supervise(
                     return;
                 }
                 // the next page follows promptly; the backoff is for failures
+                set_paging(&shared, &url, true);
                 shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                 shared.down_reasons.lock().await.insert(url.clone(), RelayDownReason::ReplayBound);
                 tokio::time::sleep(initial).await;

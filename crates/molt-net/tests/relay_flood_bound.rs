@@ -488,6 +488,25 @@ async fn a_rebuild_resumes_at_the_last_consumed_page() {
     assert_eq!(resumed.get("until").and_then(|v| v.as_u64()), Some(page_two), "{resumed:?}");
 }
 
+/// relay_pool §5.4: a lone relay between two replay pages is not "no
+/// relay up" - the subscription does not read deaf at every page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lone_relay_between_replay_pages_does_not_read_deaf() {
+    let now = Timestamp::now().as_secs();
+    let relay = scripted_relay(events(30, now - 10, 10), Script::Honest).await;
+    let rt = RelayRuntime::new(dialer(), vec![relay.url.clone()])
+        .with_history_bound(10)
+        .with_backoff(Duration::from_millis(1500), Duration::from_secs(3));
+    let sub = rt.clone().subscribe(filter()).await.expect("subscribe");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while rt.down_reasons().await.get(&relay.url) != Some(&RelayDownReason::ReplayBound) {
+        assert!(tokio::time::Instant::now() < deadline, "never paged");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(rt.health().await.get(&relay.url), Some(&RelayHealth::Down));
+    assert_eq!(sub.deaf().await, None, "deaf between two pages");
+}
+
 /// A stored walk under another key, another cursor, or for a relay no
 /// longer in the pool is discarded: the replay starts at page 1.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

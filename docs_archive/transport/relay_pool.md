@@ -426,8 +426,12 @@ The next quiet slice with a relay up again, or the next frame, lifts it
 (`group inbox hears again`). Before, only a failed window-roll
 re-placement said `Deaf`, so a node whose only relay went away read `ok`
 (v0.1.10 acceptance run). A cleanly closed socket goes `Down` at once; a
-silently dropped flow only at the idle bound (150 s, keepalive 45 s). Pin:
-`group_runtime::tests::a_standing_subscription_that_loses_its_only_relay_reads_deaf`.
+silently dropped flow only at the idle bound (150 s, keepalive 45 s). A
+relay `Down` only between two replay pages (`replay_bound`, until the next
+page's connect resolves) counts as up here, so a one-relay pool does not
+read deaf at every page. Pins:
+`group_runtime::tests::a_standing_subscription_that_loses_its_only_relay_reads_deaf`,
+`tests/relay_flood_bound.rs::a_lone_relay_between_replay_pages_does_not_read_deaf`.
 
 A relay's redials after a session ended log `relay connect failed` (or
 `relay connect timed out`) at WARN on attempts 1, 2, 4, 8 ... of the
