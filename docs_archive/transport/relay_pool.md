@@ -435,11 +435,13 @@ read deaf at every page. Pins:
 
 A relay's redials after a session ended log `relay connect failed` (or
 `relay connect timed out`) at WARN on attempts 1, 2, 4, 8 ... of the
-streak and at DEBUG between, with `relay= via= attempt= retry_in_ms=
+streak and on the first attempt with a reason this streak has not warned
+yet, at DEBUG otherwise, with `relay= via= attempt= retry_in_ms=
 error=`; `relay connected attempt=` ends the streak. Before, every repeat
 of the same error text was DEBUG, so attempts 2 to 5 were invisible (and
-two alternating texts warned on every attempt). Pin:
-`tests/relay_diagnostics.rs::a_redial_streak_logs_at_doubling_attempts`.
+two alternating texts warned on every attempt; now once each). Pins:
+`tests/relay_diagnostics.rs::{a_redial_streak_logs_at_doubling_attempts,
+a_new_redial_reason_warns_at_once}`.
 
 ## 6. What the user sees
 

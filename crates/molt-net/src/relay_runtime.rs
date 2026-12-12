@@ -1040,9 +1040,10 @@ async fn supervise(
     // even under Tor, §10.14) — the single most useful field when an
     // operator says "Tor runs but the client will not connect"
     let via = crate::relay_ws::dialer_for(&shared.dialer, &url).route();
-    // attempts since the last connect; a failure is loud only at 1, 2, 4,
-    // 8 ... so the backoff shows without burying everything else
+    // attempts since the last connect; a failure is loud at 1, 2, 4, 8 ...
+    // and for a reason this streak has not warned yet
     let mut attempt: u32 = 0;
+    let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         let ws = match session.take() {
             Some(ws) => ws,
@@ -1066,6 +1067,7 @@ async fn supervise(
                             "relay connected"
                         );
                         attempt = 0;
+                        warned.clear();
                         ws
                     }
                     // parked until consent returns: no timer, no dial
@@ -1081,12 +1083,13 @@ async fn supervise(
                         }
                         backoff = initial;
                         attempt = 0;
+                        warned.clear();
                         continue;
                     }
                     Ok(Err(e)) => {
                         shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                         let reason = e.to_string();
-                        if !attempt.is_power_of_two() {
+                        if !loud_attempt(attempt, &reason, &mut warned) {
                             tracing::debug!(
                                 relay = %url, via = %via, attempt,
                                 retry_in_ms = backoff.as_millis(), error = %reason,
@@ -1107,7 +1110,7 @@ async fn supervise(
                         shared.health.lock().await.insert(url.clone(), RelayHealth::Down);
                         // the error arm's thinning: a blackholed relay is the
                         // most common PERMANENT failure and lands here
-                        if !attempt.is_power_of_two() {
+                        if !loud_attempt(attempt, "timed out", &mut warned) {
                             tracing::debug!(
                                 relay = %url, via = %via, attempt,
                                 after_s = shared.connect_timeout.as_secs(),
@@ -1191,6 +1194,17 @@ async fn supervise(
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(cap);
     }
+}
+
+/// Whether a failed redial warns: at a doubling attempt, or for a reason
+/// not warned yet in this streak (two alternating texts warn once each).
+fn loud_attempt(attempt: u32, reason: &str, warned: &mut std::collections::HashSet<String>) -> bool {
+    let fresh = !warned.contains(reason);
+    let loud = attempt.is_power_of_two() || fresh;
+    if loud && fresh {
+        warned.insert(reason.to_string());
+    }
+    loud
 }
 
 /// Whether a relay's first answer was counted, and into which count.

@@ -116,41 +116,90 @@ async fn an_unreachable_relay_logs_the_reason_not_silence() {
     );
 }
 
+/// A relay reached once, through a listener that answers every later
+/// redial `k` with an HTTP refusal: 403 before `switch_at`, 500 from it on
+/// (one fixed text each, unlike a cut socket's reset-or-EOF race). The
+/// subscription's first session is aborted, so the redial streak starts.
+async fn redial_streak(switch_at: u32) -> (String, molt_net::relay_runtime::Subscription, nostr_relay_builder::MockRelay) {
+    use tokio::io::AsyncWriteExt;
+    let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+    let target = relay.url().await.to_string().trim_start_matches("ws://").trim_end_matches('/').to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("ws://127.0.0.1:{}", listener.local_addr().expect("addr").port());
+    let session: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::default();
+    let held = session.clone();
+    tokio::spawn(async move {
+        let mut redial = 0u32;
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            if held.lock().expect("session").is_none() {
+                let target = target.clone();
+                let forward = tokio::spawn(async move {
+                    if let Ok(mut out) = tokio::net::TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                    }
+                });
+                *held.lock().expect("session") = Some(forward);
+                continue;
+            }
+            redial += 1;
+            let status: &[u8] = if redial < switch_at { b"403 Forbidden" } else { b"500 Internal Server Error" };
+            let _ = inbound.write_all(&[b"HTTP/1.1 ", status, b"\r\nContent-Length: 0\r\n\r\n"].concat()).await;
+        }
+    });
+    let rt = RelayRuntime::new(Dialer::direct(), vec![url.clone()])
+        .with_backoff(Duration::from_millis(20), Duration::from_millis(80));
+    let sub = rt
+        .subscribe(nostr::Filter::new().kind(nostr::Kind::Custom(445)))
+        .await
+        .expect("subscribed");
+    session.lock().expect("session").as_ref().expect("the first session").abort();
+    (url, sub, relay)
+}
+
+/// `url`'s failed-redial line at `attempt`, once logged.
+fn redial_line(buf: &Arc<Mutex<Vec<u8>>>, url: &str, attempt: u32) -> Option<String> {
+    logged(buf)
+        .lines()
+        .find(|l| {
+            l.contains("relay connect failed") && l.contains(&format!("relay={url} ")) && l.contains(&format!("attempt={attempt} "))
+        })
+        .map(str::to_string)
+}
+
+async fn until_attempt(buf: &Arc<Mutex<Vec<u8>>>, url: &str, attempt: u32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while redial_line(buf, url, attempt).is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "no attempt {attempt}:\n{}", logged(buf));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// v0.1.10 acceptance: after a standing relay went away only the first
 /// failed redial reached the log. A repeat is loud at attempts 1, 2, 4, 8 ...
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_redial_streak_logs_at_doubling_attempts() {
     let buf = capture_logs();
-    let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
-    let target = relay.url().await.to_string().trim_start_matches("ws://").trim_end_matches('/').to_string();
-    let proxy = common::proxy::Cuttable::run(target).await;
-    let url = format!("ws://127.0.0.1:{}", proxy.port);
-    let rt = RelayRuntime::new(Dialer::direct(), vec![url.clone()])
-        .with_backoff(Duration::from_millis(20), Duration::from_millis(80));
-    let _sub = rt
-        .subscribe(nostr::Filter::new().kind(nostr::Kind::Custom(445)))
-        .await
-        .expect("subscribed");
-    proxy.cut().await;
-    let loud = |n: u32| {
-        logged(&buf).lines().any(|l| {
-            l.contains(" WARN ")
-                && l.contains("relay connect failed")
-                && l.contains(&format!("relay={url} "))
-                && l.contains(&format!("attempt={n} "))
-                && l.contains("retry_in_ms=")
-        })
-    };
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !loud(8) {
-        assert!(tokio::time::Instant::now() < deadline, "no WARN at attempt 8:\n{}", logged(&buf));
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let (url, _sub, _relay) = redial_streak(u32::MAX).await;
+    until_attempt(&buf, &url, 8).await;
+    for n in 1..=8 {
+        let l = redial_line(&buf, &url, n).expect("attempt logged");
+        let loud = l.contains(" WARN ") && l.contains("retry_in_ms=") && l.contains("403");
+        assert_eq!(loud, n.is_power_of_two(), "attempt {n}: {l}");
     }
-    for n in [1, 2, 4] {
-        assert!(loud(n), "attempt {n} not at WARN:\n{}", logged(&buf));
-    }
-    for n in [3, 5, 6, 7] {
-        assert!(!loud(n), "attempt {n} at WARN:\n{}", logged(&buf));
+}
+
+/// A redial that fails for a NEW reason is loud at once, whatever the
+/// attempt; the same reason again is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_redial_reason_warns_at_once() {
+    let buf = capture_logs();
+    let (url, _sub, _relay) = redial_streak(5).await;
+    until_attempt(&buf, &url, 8).await;
+    let five = redial_line(&buf, &url, 5).expect("attempt 5");
+    assert!(five.contains(" WARN ") && five.contains("500"), "a new reason not at WARN: {five}");
+    for n in [3, 6, 7] {
+        let l = redial_line(&buf, &url, n).expect("attempt logged");
+        assert!(!l.contains(" WARN "), "attempt {n} at WARN: {l}");
     }
 }
 
