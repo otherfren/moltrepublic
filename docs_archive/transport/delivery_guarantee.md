@@ -2075,7 +2075,12 @@ Residuals: a window that regresses after its last sheet (a hard kill)
 gets what it lost one round later, after its next sheet - as the floor,
 which stood on the same claims. The coordinator's own re-key commit does
 not forget the restored seat's sheet; the new device's first sheet is
-silent about this seat and does.
+silent about this seat and does. An own unowed frame (`Lock*`,
+`BranchChoice*`) that every audience peer's floor passes or window marks
+is no longer re-offered by chance beside another peer's hole; nothing
+relied on that: the lock re-sends as fresh frames on its own timer
+(`LOCK_RETRANSMIT_SECS`, asks included), branch choice is dark, and a
+`CheckpointServedPart` below `offered` was skipped before as well.
 
 Pins: `group_runtime::tests::{a_round_re_offers_only_the_scattered_seqs_a_peer_lacks,
 two_lagging_peers_get_the_union_of_what_they_lack,
