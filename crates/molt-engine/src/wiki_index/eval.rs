@@ -342,7 +342,7 @@ mod tests {
         assert!(bytes <= 3 * legacy_bytes, "RAM budget: {bytes} > 3 x {legacy_bytes}");
     }
 
-    /// The meaning side of the gate (`docs/07_wiki_search.md` §4), run
+    /// The meaning side of the gate (`docs_archive/wiki/wiki_search.md` §13.2), run
     /// through the shipping check, load, vectors and fusion.
     mod meaning {
         use super::*;

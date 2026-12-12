@@ -1,10 +1,9 @@
 # Hybrid wiki search: BM25F + multilingual embeddings
 
-**Status: PARTLY EXECUTED (2026-12-12): B0-B5, the engine and MCP side
-of B6 and B8, and the MCP log (B9) are built (§12). Open items (the GUI
-of B6, B7) moved to `docs/07_wiki_search.md`;
-kept for the design, the decisions D1-D8 (user, 2026-11-24) and the
-measurements.**
+**Status: EXECUTED (2026-12-12): every step, B0-B9, is built (§12); the
+gate and its numbers are §13. Leftovers are in `docs/10_known_debt.md`
+("Wiki meaning search remainder"). Kept for the design, the decisions
+D1-D8 (user, 2026-11-24) and the measurements.**
 Better word search in the wiki for everyone. A per-seat switch adds
 search tools for agents, and meaning search from a model file the
 operator brings, if a measured gate says so.
@@ -360,7 +359,7 @@ could start earlier if the user wants.
 | B0 | the `[wiki]` keys BUILT; open: refusal, `read_session`/`patch_settings`, D3 invariant test | 5 |
 | B3 | agent tools: options, sections, offsets, `why`, `wiki_read`, `wiki_read_many`, cursor | 10 |
 | B4 | GUI: the Settings block (switch, index row) and the bar on the upgraded index (live-preview chain) | 5 |
-| GATE | measure, user decides (a) or (c) | 2 |
+| GATE | DECIDED 2026-12-12: (a) (§13.1) | 2 |
 | B5 | (a): spike `model2vec-rs` `local-only` + blink: `c_free_guard`, binary growth, RAM as loaded, re-verify hashes against the real files | 8 |
 | B6 | (a): model folder check, states, `wiki_models`, vector cache, RRF, `mode`, GUI bar meaning search | 12 |
 | B7 | (a): the Settings explainer (collapsed/expanded, copy buttons, strings EN/DE), README section | 6 |
@@ -380,14 +379,10 @@ window build is needed only at release.
 
 ## 10. Still open
 
-Nothing for the user before B1. At the gate: (a) or (c), with the
-numbers.
-
-Not looked up:
-- German-specific quality numbers;
-- CPU latency per chunk;
-- whether `model2vec-rs` `local-only` tokenises these vocabularies;
-- RAM when quantised on load;
+Answered by the spike (§13.2): CPU latency per chunk, the tokenisation of
+these vocabularies, the RAM when quantised on load. Not looked up: a
+German number on a public benchmark (§13.2 has only the eval corpus's 20
+invented de queries); listed in `docs/10_known_debt.md`.
 
 ## 11. MCP log (user, 2026-12-06)
 
@@ -424,7 +419,7 @@ Decided (user, 2026-12-06):
 - Parity: the seat key reads the same list over MCP; the read-only key
   never does.
 
-## 12. Built (B0-B5, B6 and B8 engine/MCP, B9)
+## 12. Built (B0-B9)
 
 | piece | where |
 |---|---|
@@ -441,6 +436,9 @@ Decided (user, 2026-12-06):
 | B9: the MCP log (§11). Recorded at `molt_mcp::dispatch_tool`, the one place every transport's `tools/call` passes; the buffer lives in the engine (`mcp_log.rs`, shared by the handle and the actor) so the GUI and the seat tool `read_mcp_log` read it through one `Command::ReadMcpLog` (incremental: `since_seq`, answering the newer lines, the lines whose bodies went and the oldest line per group), and a handle method, not a `Command`, records it so no client forges a line. Bounds: 500 lines per group; tool name 64 chars, short form 120; arguments and answer 64 KiB each with a cut mark; 16 MiB of bodies in all, oldest bodies first, lines stay. Redaction before storing, in `crates/molt-mcp/src/call_log.rs`: arguments against the tool's schema (rules on declared fields, undeclared names keep no value, open objects are content), answers by the reply's structure except document fields, names only for unknown, refused and unparsable calls, echo scrub raw and JSON-escaped for values of ≥ 8 bytes, URL credentials, `test_wake` command cut to 12 chars, control and bidi characters escaped; the full list is in `docs_archive/security/mcp-security.md`. Schema fields carrying a secret are marked `writeOnly`; a guard test over `properties`, `items`, `oneOf`, `anyOf`, `allOf` and `additionalProperties` fails on a secret-looking name without the marker and on a marker without a rule. The GUI view patches its list in place and keeps the selection and the reader's place | `crates/molt-engine/src/mcp_log.rs`, `crates/molt-mcp/src/call_log.rs`, `crates/molt-ui/src/mcp_log_view.rs` |
 | B5: `model2vec-rs` =0.6.0 (`local-only`) + `tokenizers` =0.21.4 (`fancy-regex`), defaults off. The guard reads `cargo metadata --offline --locked` for the default resolution, `embedded-tor`, `ui-testing`, `live-preview` and `--all-features`, each also filtered to three native targets; over the closure of the two crates (normal + build edges) it refuses forbidden features (`esaxx-rs/{default,cpp,cc}`, `tokenizers/{default,onig,esaxx_fast,http,hf-hub,rustls-tls}`, `model2vec-rs/{default,onig,fancy-regex,hf-hub,ureq}`) naming the chain that enabled each, forbidden packages (native toolchains, C libraries, any network crate), `-sys` crates (`js-sys`/`web-sys` only when no native target reaches them), a `links` key or a build script not on its reasoned allowlist; synthetic graphs pin that every rule fires | `Cargo.toml`, `crates/molt-engine/tests/embedding_c_free_guard.rs` |
 | B6 engine/MCP: the folder check off the actor (sizes first, the bytes hashed are the bytes loaded, `quantize_int8`), states `none / checking / loading / ready / failed` + reason in `read_session` `wiki_search.model`; section vectors (the lexical side's header sections) as a RAM cache, built off the actor on the first meaning read (`index_building: true` meanwhile), updated per applied patch; `mode` `semantic` (cosine, page = best section) or `hybrid` (RRF k = 60 over the top 100 of each side, ties by path); filters (tags, type, folder, props, relation) narrow both sides first, `fields`/`lang` only the word side; a meaning-only hit carries its section and `why.semantic_rank`. Refusals: `no model on this seat`, `meaning search is off: [wiki] semantic`. `wiki_models` (seat). Internal `NetWikiModel`, `NetWikiVectorsReady`. Naming `wiki_model_dir` in `patch_settings` re-checks; a chosen folder is checked at start | `crates/molt-engine/src/wiki_index/semantic.rs`, `src/wiki_meaning.rs`, `proposals.rs`, `crates/molt-mcp/src/lib.rs` |
+| B6 GUI: the bar sends `mode` `hybrid` only while the agent switch is on, the model `ready` and Meaning on (else today's command, no options); its placeholder then reads "Search the wiki by words and meaning"; a hit no word matched (`why.semantic_rank` set, `why.terms` empty) carries "by meaning - <heading path>"; a meaning read answering `index_building` is asked again (0.25 s doubling to 4 s, five times); a meaning refusal falls back to the word search | `crates/molt-ui/src/wiki_bridge.rs` (`search_command`, `hit_row`, `run_search`, `land_search`), `crates/molt-ui-window/ui/surfaces.slint` |
+| B7: Settings > MCP, below the index row: the Meaning check (enabled with the agent switch on and a ready model, or while on), the state line (§6 strings, the engine's EN reason mapped, file and hash kept as data), What is this? / Hide; expanded: the four lines, "Models that work" rendered from `wiki_models` (the first listed marked recommended; size = the largest version of each file, rounded up to MB), Copy address / Copy hash (full SHA-256), the four steps with Choose folder (a dialog: typed or pasted path, Browse optional, `patch_settings { wiki_model_dir }`), the cost line of the ready or else the first model. README "Meaning search" | `crates/molt-ui-window/ui/app.slint`, `crates/molt-ui/src/settings.rs`, `crates/molt-ui/src/actions/settings.rs`, `crates/molt-ui/src/i18n.rs`, `README.md` |
+| B8 GUI tests: the bar unchanged without switch, model or Meaning; a meaning hit marked; the bar over a real engine without a model; a chosen folder reaching the engine and its failures (missing, wrong hash, unreadable) rendering EN/DE; checking / ready from the session view (the engine's test model is a `cfg(test)` pin, out of reach of molt-ui); the explainer listing what `WikiModels` returns, copying, opening and closing in EN/DE; the typed folder path; the check's enabling | `crates/molt-ui/src/tests/gui/meaning_search.rs` |
 | B8 engine/MCP tests: older client shape (`an_older_client_without_mode_sees_today_s_shape`), read key sees no model or settings, meaning adds only `wiki_models` (seat) to the tool list, no socket during a folder check (`wiki_meaning_no_outbound.rs`; the real-model load too, ignored), the D3 test extended with a model folder and a hybrid search. Eval with the real model (ignored, `MOLT_WIKI_MODEL_DIR`): lexical 0.825 / 0.297 exactly, hybrid 0.897 / 0.588, semantic 0.888 / 0.700, int8 equal to f32, both tokenizer versions equal | `src/tests/wiki_meaning_tests.rs`, `src/tests/wiki_agent_tests.rs`, `src/wiki_index/eval.rs`, `crates/molt-mcp/src/lib.rs` |
 
 Each text is indexed in ONE language's fields, not both. The query is
@@ -474,3 +472,120 @@ Known miss: Snowball conflates `Müller` and `Müll` (both stem to `mull`).
 Spikes:
 - `charabia` 0.10 German segmentation: LEAVE. Its 31,268-word dictionary is a copy of `uschindler/german-decompounder` `dictionary-de.txt` with no licence beside it in the crate, and the crate pulls `csv`, `irg-kvariants`, `unicode-normalization` and more even without default features. Revisit only with the dictionary's licence settled.
 - Deleted documents: `update` deletes and re-adds; the stale document stays in tantivy's BM25 statistics until its segment merges, and a merge runs in the background. A seat's scores therefore follow its edit history and can shift after a merge. Accepted: results need not be identical across seats, and equal scores rank by path.
+
+## 13. The semantic gate (2026-12-12)
+
+### 13.1 The gate and the decision
+
+The lexical side the gate measures against (eval corpus,
+`crates/molt-engine/src/wiki_index/eval.rs`): nDCG@10 0.825 all, 0.297
+on the 10 cross-language queries.
+
+| result | decision |
+|---|---|
+| hybrid with blink beats lexical by ≥ 0.10 nDCG@10 on cross-language AND ≥ 0.03 overall, within budget (p95 ≤ 150 ms hybrid) | (a): build the Meaning row (B5-B8) |
+| otherwise | (c): no Meaning row; the agent tools still ship |
+
+Decided (user, 2026-12-12): (a), with three conditions:
+- the build stays free of C and C++, held by a guard test over the
+  binary's resolved graph and features (not only a crate list);
+- the model is quantised to 8 bit on load (§13.2: 126 MB instead of 314 MB,
+  metrics identical);
+- every published `tokenizer.json` of a pinned model is accepted (the
+  publisher re-issued it on 2026-11-28 with the same vocabulary), so the
+  pin is a list of hashes per file.
+
+The user decided at the gate with the numbers. B5 runs before the gate:
+the hybrid numbers need the model loaded.
+
+### 13.2 Spike B5 and the gate numbers (2026-12-12)
+
+Measured in a scratch crate outside the repo (nothing committed). The
+eval files (`eval.rs`, `search.rs`, `analysis.rs`, `front_matter.rs`,
+`graph.rs`, the fixtures) were copied unchanged: they are `pub(crate)` /
+`#[cfg(test)]`. Machine: i9-14900K, 8 vCPUs, every timing pinned to one
+core.
+
+**Posture.** `model2vec-rs` 0.6.0 (MIT), `default-features = false`.
+
+| features | builds | graph (`-e no-dev`, host) | C / network |
+|---|---|---|---|
+| `local-only` alone | NO: `tokenizers` 0.21.4 `compile_error!` "one of `onig`, `fancy-regex`" | - | - |
+| `local-only` + model2vec's `fancy-regex` | not built (`cargo tree` only) | - | `cc` via `esaxx-rs/cpp` (C++), `indicatif` |
+| `local-only` + direct dep `tokenizers = { default-features = false, features = ["fancy-regex"] }` | yes | 78 crates | none: no `cc`, `cmake`, `*-sys` (only `js-sys`, wasm target), `onig`, `ring`, `rustls`, `openssl-sys`, `zstd-sys`, `hf-hub`, `ureq`, `reqwest`, `hyper` |
+
+`esaxx-rs` stays in the graph without its `cpp` feature; enabling that
+default anywhere brings `cc`. A local folder loads without the hub.
+
+**Files** (`minishlab/blink-multilingual-64M`, revision `6107aafa`, MIT):
+
+| file | bytes | sha256 | vs §4 |
+|---|---|---|---|
+| `model.safetensors` | 256,000,088 | `e5709f744dde2ccdff6799e608308765cb55f7ca9287f33f38bfe2d4a965b3d0` | match |
+| `tokenizer.json` | 11,647,800 | `ef35c27d219591f17dede1e0c14f4c5b9ccf5240faad4b1bb24bcbf51470b97d` | MISMATCH |
+| `config.json` | 89 | `38526cfc629dd36c9eec41977ff6dcbf54f6f6da65bae8921c0acdaa4f7af6de` | not pinned |
+
+Upstream commit `be0565fc` (2026-11-28, "Set max length to 8192") changed
+`tokenizer.json`: same 220,000-token WordPiece vocabulary, only
+`truncation` added. The 2026-11-24 file (`a7198ef8`, 8,277,389 bytes)
+matches the archived hash and gives identical gate metrics.
+
+**Tokenisation.** The runtime's own WordPiece path equals the `tokenizers`
+crate's ids on every test sentence; 0 `[UNK]` in 10,975 corpus tokens and
+in all 50 queries (`Straßenreinigung` -> `straßen ##rein ##igung`).
+
+| pair | cosine |
+|---|---|
+| 4 DE/EN translations (vote/budget, street cleaning, bike key, trash) | 0.568, 0.531, 0.550, 0.418 |
+| 4 unrelated DE/EN pairs | -0.057, 0.032, 0.059, -0.054 |
+
+**Costs.**
+
+| | measured |
+|---|---|
+| binary growth, release profile + `strip --strip-unneeded` | +3.64 MB standalone (340,264 -> 3,983,000 B); +2.35 MB beside tantivy (6,375,952 -> 8,721,184 B) |
+| RAM, f32 as loaded | 314 MB steady; 575 MB peak during load (file bytes + decoded matrix) |
+| RAM, `quantize_int8()` after load | 126 MB steady; same 575 MB load peak; +0.3-0.45 s |
+| f16 | no f16 storage: f16 tensors widen to f32 on load |
+| model load (warm page cache) | 0.31-0.63 s |
+| embedding per chunk (185 chunks, mean 267 B) | p50 7-12 µs, p95 16-25 µs |
+| embedding per query | p50 0.6 µs, p95 1.2-1.5 µs |
+| vectors, 2,000 pages (6,169 chunks, f32) | 6.3 MB, built in 44 ms |
+| lexical index, 2,000 pages | built in 215-218 ms |
+
+i8 gives the same metrics as f32 to three decimals.
+
+**Metrics** (nDCG@10 / recall@10 / MRR; chunks = header sections,
+brute-force cosine, page = its best chunk, RRF k = 60 over the top 100
+of each list, ties by path). The lexical row is the repo's `evaluate`
+reproduced exactly.
+
+| | all (50) | de (20) | en (20) | x (10) |
+|---|---|---|---|---|
+| lexical | 0.825 / 0.870 / 0.955 | 0.923 / 0.958 / 0.938 | 0.990 / 1.000 / 1.000 | 0.297 / 0.433 / 0.900 |
+| semantic only | 0.888 / 0.947 / 0.924 | 0.919 / 0.883 / 0.935 | 0.951 / 0.983 / 0.950 | 0.700 / 1.000 / 0.850 |
+| hybrid | 0.897 / 0.970 / 0.953 | 0.954 / 0.983 / 0.975 | 0.994 / 1.000 / 1.000 | 0.588 / 0.883 / 0.817 |
+
+Outside the gate: RRF k = 10 and 30 give the hybrid row unchanged; k = 1
+gives x 0.595, all 0.898.
+
+| query latency | 60 pages p50 / p95 | 2,000 pages p50 / p95 |
+|---|---|---|
+| lexical (top 10) | 0.36 / 0.92 ms | 1.20 / 1.50 ms |
+| hybrid | 0.40 / 1.17 ms | 8.5 / 9.4 ms |
+
+At 2,000 pages the hybrid's lexical top 100 costs 7.3 / 8.2 ms (snippets
+for 100 hits), the semantic ranking 1.25 / 1.29 ms. The 2,000 pages are
+`eval.rs`'s scaled copies of the 60 (measured, not extrapolated); best
+of three for the builds.
+
+**Gate, as measured.**
+
+| condition | measured | met |
+|---|---|---|
+| x: hybrid - lexical ≥ 0.10 nDCG@10 | 0.588 - 0.297 = +0.291 | yes |
+| all: hybrid - lexical ≥ 0.03 nDCG@10 | 0.897 - 0.825 = +0.072 | yes |
+| p95 hybrid ≤ 150 ms | 9.4 ms at 2,000 pages, one core | yes |
+| ≤ 5 MB, no C | +3.64 MB; no C only with `tokenizers/fancy-regex` named directly | yes |
+
+The owner decided (a) (§13.1).

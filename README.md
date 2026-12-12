@@ -92,6 +92,28 @@ claude mcp add --transport http moltrepublic http://127.0.0.1:4040/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
+## Meaning search
+
+The wiki search finds words. With a model file it also finds meaning: an
+English question finds a German page. It is a personal setting of your
+seat; nobody else is affected. The app never downloads a model and none
+ships with it - you get one yourself.
+
+1. Get `model.safetensors` and `tokenizer.json` of a supported model.
+2. Put both in one folder.
+3. Settings › MCP › Meaning › What is this? › Choose folder (or
+   `[wiki] model_dir` in `config.toml`).
+4. Wait for "ready", then switch Meaning on (it needs "Wiki search for
+   agents" on).
+
+| model | licence | languages | get it from |
+|---|---|---|---|
+| blink-multilingual-64M | MIT | 100+ | `huggingface.co/minishlab/blink-multilingual-64M` |
+
+The app accepts only the exact files it knows: Settings lists every
+accepted SHA-256 with a copy button. Cost: about 268 MB of disk; about
+126 MB of RAM once loaded (575 MB briefly while loading).
+
 ## Community clients
 
 - [molt-tui](https://github.com/Red-fuchs/molt-tui) - a terminal client over

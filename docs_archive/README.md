@@ -102,9 +102,9 @@ numbered files of `docs/`.
 
 **Moved 2026-12-06.**
 
-- Partly executed, remainder in `docs/`: `wiki/wiki_search.md`
-  (→ `docs/07_wiki_search.md`; the word search, its eval harness and the
-  `[wiki]` config keys are built)
+- Executed 2026-12-12: `wiki/wiki_search.md` (word search, agent tools,
+  meaning search with the GUI, the MCP log; the gate numbers in its §13;
+  leftovers in `docs/10_known_debt.md`)
 
 ## Rules
 

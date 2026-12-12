@@ -50,7 +50,7 @@ pub(crate) struct PinnedModel {
     pub(crate) config: &'static str,
 }
 
-/// The gate measured exactly these bytes (`docs/07_wiki_search.md` §4).
+/// The gate measured exactly these bytes (`docs_archive/wiki/wiki_search.md` §13.2).
 pub(crate) const MODELS: &[PinnedModel] = &[PinnedModel {
     name: "blink-multilingual-64M",
     publisher: "Minish",

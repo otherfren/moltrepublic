@@ -646,7 +646,7 @@ dark; 5f is closed by lane 2.
 | fork prevention | REJECTED by the user on 2026-11-27 (the restore cost); the design rests in `docs_archive/chain/no_split_plan.md`. Forks below the threshold stay possible: this release heals them, makes them visible and counts them |
 | a restore attempt persisted on the device (gap 7's first fix, Q10's option B) | decided against: it breaks the ritual's ephemerality; the same link is the resume |
 | finality (rescue Q7) | not about coming back |
-| wiki search (`docs/07_wiki_search.md`), Robo-Scrum | after this release |
+| wiki search (`docs_archive/wiki/wiki_search.md`), Robo-Scrum | after this release |
 | chat history, own upload bytes, mirrored pieces, wallet key part for a restored device | by design (§A) |
 | diagnostics on request (`docs/08_diagnostics_request.md`) | design first |
 | draining a clean close (gap 20) | built and merged 2026-11-28 (`cc9febf1`) |

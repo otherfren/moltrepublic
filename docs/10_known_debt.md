@@ -340,3 +340,18 @@ keeps handles until the process ends) and every test that panics before
 its `TempDir` drops. Find the leaking suites by counting `/tmp/.tmp*`
 before and after each test binary; until then run long suites with
 `TMPDIR` on a disk.
+
+## Wiki meaning search remainder (2026-12-12)
+
+From `docs_archive/wiki/wiki_search.md`, executed.
+- No German number on a public benchmark was looked up; §13.2 has only
+  the eval corpus's 20 invented de queries.
+- The GUI's checking / loading / ready rows are tested from the session
+  view only: the engine's test model is a `cfg(test)` pin out of reach of
+  molt-ui, and no GUI test loads a real model. Fix direction: a
+  test-only pin behind a feature molt-ui's tests can enable.
+- The window build's inlining check (`scripts/check-window-inlining.py`)
+  has not run over the new Settings rows; it runs with the next release
+  build.
+- The release notes' line (better word search for everyone, agent tools
+  opt-in, no model included, §6) is for the next release.
