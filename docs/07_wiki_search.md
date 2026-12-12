@@ -46,7 +46,7 @@ core.
 | features | builds | graph (`-e no-dev`, host) | C / network |
 |---|---|---|---|
 | `local-only` alone | NO: `tokenizers` 0.21.4 `compile_error!` "one of `onig`, `fancy-regex`" | - | - |
-| `local-only` + model2vec's `fancy-regex` | yes | - | `cc` via `esaxx-rs/cpp` (C++), `indicatif` |
+| `local-only` + model2vec's `fancy-regex` | not built (`cargo tree` only) | - | `cc` via `esaxx-rs/cpp` (C++), `indicatif` |
 | `local-only` + direct dep `tokenizers = { default-features = false, features = ["fancy-regex"] }` | yes | 78 crates | none: no `cc`, `cmake`, `*-sys` (only `js-sys`, wasm target), `onig`, `ring`, `rustls`, `openssl-sys`, `zstd-sys`, `hf-hub`, `ureq`, `reqwest`, `hyper` |
 
 `esaxx-rs` stays in the graph without its `cpp` feature; enabling that
