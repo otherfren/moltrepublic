@@ -3,7 +3,7 @@
 **Status: OPEN WORK. (d), (f), (h), (i) are built in v0.1.6
 (`docs_archive/transport/delivery_guarantee.md` §17-§20,
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
-behaviour in v0.1.8 (§10, §11, §22), (g) (§13), (m) and (n)
+behaviour in v0.1.8 (§10, §11, §22; (j)'s window too), (g) (§13), (m) and (n)
 (`relay_pool.md` §5.4), (o) (§14), (p)
 (`docs_archive/files/mirroring.md` §3.2), (k) (§23), (l)'s repair
 (§24) and (e) (§25) in v0.1.11; open: the residuals below.**
@@ -52,6 +52,3 @@ a second cause.
 - **(l) log re-alignment (§24).** A shifted segment that rotated
   before the restart, and a dropped run at the end of a non-active
   segment, are still refused at open.
-- **(j) skip by default (§11).** The window is not on it yet: its seat
-  menu still offers only the re-fetch (`give_up: false`, then "Stop
-  waiting"), and its vote pills do not show `held`. A GUI pass.
