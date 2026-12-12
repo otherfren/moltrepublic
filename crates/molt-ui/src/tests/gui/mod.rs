@@ -43,6 +43,7 @@ mod log_tab;
 #[cfg(feature = "live-preview")]
 mod logo;
 mod mcp_log;
+mod meaning_search;
 #[cfg(feature = "live-preview")]
 mod majority;
 #[cfg(feature = "live-preview")]

@@ -21,7 +21,7 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, AppScreen, SurfaceTab, ViewItem, McpLogRow, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip
@@ -1761,6 +1761,11 @@ export component AppWindow inherits Window {
     callback rotate-read-token();
     // the wiki search switch for agents: acts at once (patch_settings)
     callback agent-search-toggled(bool);
+    // the meaning switch and the model folder (`wiki_search.md` §6)
+    callback wiki-semantic-toggled(bool);
+    callback wiki-models-wanted();
+    callback wiki-model-pick();
+    callback wiki-model-chosen(string);
     // Organization > MCP log: re-read the engine's log / re-render it
     callback mcp-log-refresh();
     callback mcp-log-render();
@@ -2710,6 +2715,15 @@ export component AppWindow inherits Window {
     // live, not a draft field: the session's value and its index row
     in-out property <bool> wiki-agent-search: false;
     in property <string> wiki-index-line;
+    in-out property <bool> wiki-semantic: false;
+    in property <bool> wiki-model-ready: false;
+    in property <string> wiki-model-dir;
+    in property <string> wiki-meaning-line;
+    in-out property <bool> wiki-models-open: false;
+    in property <[WikiModelLine]> wiki-model-lines;
+    in property <string> wiki-model-cost;
+    in-out property <bool> wiki-model-modal-open: false;
+    in-out property <string> wiki-model-draft;
     // the MCP endpoint is on (a seat key is set): the MCP log view is listed
     in property <bool> mcp-on: false;
     in property <[McpLogRow]> ml-rows;
@@ -10134,6 +10148,115 @@ export component AppWindow inherits Window {
                                             font-size: Theme.fs-cap;
                                         }
                                     }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        AppCheck {
+                                            horizontal-stretch: 0;
+                                            label: Strings.set-wiki-meaning;
+                                            checked <=> root.wiki-semantic;
+                                            // a nested switch: needs the agent switch and a ready model
+                                            enabled: root.wiki-semantic || (root.wiki-agent-search && root.wiki-model-ready);
+                                            toggled(on) => {
+                                                root.wiki-semantic-toggled(on);
+                                            }
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.wiki-meaning-line;
+                                            color: Theme.text;
+                                            font-size: Theme.fs-cap;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        AppButton {
+                                            pad: 10px;
+                                            label: root.wiki-models-open ? Strings.set-wiki-hide : Strings.set-wiki-what;
+                                            clicked => {
+                                                root.wiki-models-open = !root.wiki-models-open;
+                                                if (root.wiki-models-open) {
+                                                    root.wiki-models-wanted();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.wiki-models-open: VerticalLayout {
+                                        spacing: 6px;
+                                        padding-top: 4px;
+                                        for line in [Strings.set-model-line1, Strings.set-model-line2, Strings.set-model-line3, Strings.set-model-line4]: Text {
+                                            text: line;
+                                            color: Theme.text;
+                                            font-size: Theme.fs-cap;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: Strings.set-models-work;
+                                            color: Theme.text;
+                                            font-size: Theme.fs-cap;
+                                            font-weight: 600;
+                                        }
+                                        for r in root.wiki-model-lines: HorizontalLayout {
+                                            spacing: 10px;
+                                            padding-left: r.kind == 0 ? 12px : 28px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: r.kind != 0 ? r.text
+                                                    : r.text + "   " + r.mb + " MB   " + r.licence + "   " + r.languages + " "
+                                                        + Strings.set-model-langs + (r.recommended ? "   " + Strings.set-model-recommended : "");
+                                                color: r.kind == 0 ? Theme.text : Theme.dim;
+                                                font-size: Theme.fs-cap;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            if r.kind != 0: AppButton {
+                                                pad: 10px;
+                                                icon: @image-url("assets/copy.svg");
+                                                icon-set: true;
+                                                label: r.kind == 1 ? Strings.set-copy-address : Strings.set-copy-hash;
+                                                clicked => {
+                                                    root.copy-text(r.copy);
+                                                    root.show-toast(Strings.toast-copied);
+                                                }
+                                            }
+                                        }
+                                        for step in [Strings.set-model-step1, Strings.set-model-step2]: Text {
+                                            text: step;
+                                            color: Theme.text;
+                                            font-size: Theme.fs-cap;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: Strings.set-model-step3;
+                                                color: Theme.text;
+                                                font-size: Theme.fs-cap;
+                                                vertical-alignment: center;
+                                            }
+                                            AppButton {
+                                                pad: 10px;
+                                                icon: @image-url("assets/folder.svg");
+                                                icon-set: true;
+                                                label: Strings.set-choose-folder;
+                                                clicked => {
+                                                    root.wiki-model-draft = root.wiki-model-dir;
+                                                    root.wiki-model-modal-open = true;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: Strings.set-model-step4;
+                                            color: Theme.text;
+                                            font-size: Theme.fs-cap;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.wiki-model-cost != "": Text {
+                                            text: root.wiki-model-cost;
+                                            color: Theme.faint;
+                                            font-size: Theme.fs-cap;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -13016,6 +13139,47 @@ export component AppWindow inherits Window {
                 label: Strings.set-ws-dir-browse;
                 clicked => {
                     root.ws-dir-pick();
+                }
+            }
+        }
+    }
+
+    // the meaning model's folder: browse or type a path, Select patches it
+    if root.wiki-model-modal-open: wmd-dlg := ConfirmModal {
+        dialog-width: 460px;
+        child-focus: true;
+        title: Strings.set-model-dir-title;
+        body: Strings.set-model-dir-body;
+        confirm-label: Strings.rw-file-pick;
+        confirm-enabled: root.wiki-model-draft != "";
+        dismissed => {
+            root.wiki-model-modal-open = false;
+        }
+        confirmed => {
+            root.wiki-model-modal-open = false;
+            root.wiki-model-chosen(root.wiki-model-draft);
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            AppField {
+                text <=> root.wiki-model-draft;
+                placeholder: "~/models";
+                horizontal-stretch: 1;
+                init => {
+                    self.focus-input();
+                }
+                accepted => {
+                    wmd-dlg.confirm-from-field();
+                }
+            }
+            AppButton {
+                height: 38px * Theme.ui-scale;
+                pad: 10px;
+                icon: @image-url("assets/folder.svg");
+                icon-set: true;
+                label: Strings.set-ws-dir-browse;
+                clicked => {
+                    root.wiki-model-pick();
                 }
             }
         }

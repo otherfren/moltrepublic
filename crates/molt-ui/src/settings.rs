@@ -292,10 +292,108 @@ pub(crate) fn wiki_index_line(lang: i32, v: &molt_core::WikiSearchView) -> Strin
     }
 }
 
-/// The live wiki search block: the switch and the index row.
+/// The Settings meaning row: the engine's state, its EN reason in `lang`.
+pub(crate) fn wiki_meaning_line(lang: i32, m: &molt_core::WikiModelState) -> String {
+    let l = crate::i18n::Lexicon::of(lang);
+    match m.state.as_str() {
+        "checking" => l.set_meaning_checking.to_string(),
+        "loading" => l.set_meaning_loading.to_string(),
+        "ready" => l.set_meaning_ready.replace("{name}", &m.name),
+        "failed" => {
+            let r = m.reason.as_str();
+            if r == "cannot read the folder" {
+                l.set_meaning_unreadable.to_string()
+            } else if r == "cannot load the model" {
+                l.set_meaning_load_failed.to_string()
+            } else if let Some(rest) = r.strip_prefix("not a supported model: ") {
+                let (file, hash12) = rest.split_once(' ').unwrap_or((rest, ""));
+                l.set_meaning_wrong.replace("{file}", file).replace("{hash12}", hash12)
+            } else if let Some(file) = r.strip_suffix(" missing") {
+                l.set_meaning_missing.replace("{file}", file)
+            } else {
+                r.to_string()
+            }
+        }
+        _ => l.set_meaning_none.to_string(),
+    }
+}
+
+/// §5: the bar searches by meaning only with the agent switch on, a ready
+/// model and Meaning on.
+pub(crate) fn meaning_on(sv: &molt_core::SessionView) -> bool {
+    sv.settings.wiki_agent_search && sv.settings.wiki_semantic && sv.wiki_search.model.state == "ready"
+}
+
+/// The explainer's lines, in the engine's order; the first model listed
+/// is the recommended one.
+pub(crate) fn wiki_model_lines(models: &[molt_core::WikiModelInfo]) -> Vec<crate::WikiModelLine> {
+    let mut out = Vec::new();
+    for (i, m) in models.iter().enumerate() {
+        // a file listed in several versions counts at its largest
+        let mut sizes: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+        for f in &m.files {
+            let e = sizes.entry(f.name.as_str()).or_default();
+            *e = (*e).max(f.bytes);
+        }
+        out.push(crate::WikiModelLine {
+            kind: 0,
+            text: m.name.clone().into(),
+            mb: sizes.values().sum::<u64>().div_ceil(1_000_000).to_string().into(),
+            licence: m.licence.clone().into(),
+            languages: m.languages.clone().into(),
+            recommended: i == 0,
+            ..crate::WikiModelLine::default()
+        });
+        out.push(crate::WikiModelLine {
+            kind: 1,
+            text: m.source.clone().into(),
+            copy: m.source.clone().into(),
+            ..crate::WikiModelLine::default()
+        });
+        for f in &m.files {
+            let short: String = f.sha256.chars().take(16).collect();
+            out.push(crate::WikiModelLine {
+                kind: 2,
+                text: format!("{}  {short}...", f.name).into(),
+                copy: f.sha256.clone().into(),
+                ..crate::WikiModelLine::default()
+            });
+        }
+    }
+    out
+}
+
+/// The cost line: the ready model's, else the first listed.
+pub(crate) fn wiki_model_cost(lang: i32, lines: &[crate::WikiModelLine], current: &molt_core::WikiModelState) -> String {
+    let mut heads = lines.iter().filter(|l| l.kind == 0);
+    let ready = (current.state == "ready").then_some(current.name.as_str());
+    let Some(head) = heads.clone().find(|l| Some(l.text.as_str()) == ready).or_else(|| heads.next()) else {
+        return String::new();
+    };
+    crate::i18n::Lexicon::of(lang).set_model_cost.replace("{mb}", &head.mb)
+}
+
+/// The `WikiModels` reply into the explainer.
+pub(crate) fn apply_wiki_models(ui: &AppWindow, models: &[molt_core::WikiModelInfo], current: &molt_core::WikiModelState) {
+    let lines = wiki_model_lines(models);
+    ui.set_wiki_model_cost(wiki_model_cost(ui.get_lang_index(), &lines, current).into());
+    crate::models::sync_model(&ui.get_wiki_model_lines(), lines, PartialEq::eq, |m| ui.set_wiki_model_lines(m));
+}
+
+/// The live wiki search block: the switches, the index and meaning rows,
+/// and whether the bar searches by meaning.
 pub(crate) fn apply_wiki_search(ui: &AppWindow, lang: i32, sv: &molt_core::SessionView) {
+    use slint::{ComponentHandle, Model};
     ui.set_wiki_agent_search(sv.settings.wiki_agent_search);
     ui.set_wiki_index_line(wiki_index_line(lang, &sv.wiki_search).into());
+    let model = &sv.wiki_search.model;
+    ui.set_wiki_semantic(sv.settings.wiki_semantic);
+    ui.set_wiki_model_ready(model.state == "ready");
+    ui.set_wiki_model_dir(model.dir.clone().into());
+    ui.set_wiki_meaning_line(wiki_meaning_line(lang, model).into());
+    let lines: Vec<crate::WikiModelLine> = ui.get_wiki_model_lines().iter().collect();
+    ui.set_wiki_model_cost(wiki_model_cost(lang, &lines, model).into());
+    ui.global::<crate::WikiState>().set_search_meaning(meaning_on(sv));
 }
 
 /// The endpoint to acknowledge before it is used: plaintext to a clearnet

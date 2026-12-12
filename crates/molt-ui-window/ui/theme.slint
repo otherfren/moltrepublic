@@ -624,6 +624,21 @@ export struct WikiHitRow {
     path: string,
     title: string,
     snippet: string,
+    // found by meaning alone; `section` is the heading path that matched
+    meaning: bool,
+    section: string,
+}
+
+// One line of the Settings meaning explainer: 0 = a model, 1 = its
+// address, 2 = one accepted file version. `copy` is what its button copies.
+export struct WikiModelLine {
+    kind: int,
+    text: string,
+    copy: string,
+    mb: string,
+    licence: string,
+    languages: string,
+    recommended: bool,
 }
 
 // One doc of the folded engine base (the shared wiki's truth).
@@ -775,6 +790,8 @@ export global WikiState {
     in-out property <bool> search-ran;
     // the engine is still building the index - not the same as "no hit"
     in-out property <bool> search-building;
+    // the bar searches by words and meaning (`wiki_search.md` §5)
+    in property <bool> search-meaning;
     in-out property <string> raw; // the raw editor's buffer (two-way)
     in-out property <bool> editing;
     in-out property <bool> can-reveal;
@@ -1305,6 +1322,34 @@ export global Strings {
     in property <string> set-wiki-index-ready;
     in property <string> set-wiki-index-building;
     in property <string> set-wiki-index-off;
+    in property <string> set-wiki-meaning;
+    in property <string> set-wiki-what;
+    in property <string> set-wiki-hide;
+    in property <string> set-meaning-none;
+    in property <string> set-meaning-checking;
+    in property <string> set-meaning-loading;
+    in property <string> set-meaning-ready;
+    in property <string> set-meaning-wrong;
+    in property <string> set-meaning-missing;
+    in property <string> set-meaning-unreadable;
+    in property <string> set-meaning-load-failed;
+    in property <string> set-model-line1;
+    in property <string> set-model-line2;
+    in property <string> set-model-line3;
+    in property <string> set-model-line4;
+    in property <string> set-models-work;
+    in property <string> set-model-langs;
+    in property <string> set-model-recommended;
+    in property <string> set-model-step1;
+    in property <string> set-model-step2;
+    in property <string> set-model-step3;
+    in property <string> set-model-step4;
+    in property <string> set-model-cost;
+    in property <string> set-copy-address;
+    in property <string> set-copy-hash;
+    in property <string> set-choose-folder;
+    in property <string> set-model-dir-title;
+    in property <string> set-model-dir-body;
     in property <string> peek-show;
     in property <string> peek-hide;
     in property <string> field-headless;
@@ -2065,6 +2110,8 @@ export global Strings {
     in property <string> mem-search-ph;
     in property <string> mem-search-none;
     in property <string> mem-search-building;
+    in property <string> mem-search-ph-meaning;
+    in property <string> mem-search-by-meaning;
     // Memory: changeset panel + per-file revert + link markup + editor menu
     in property <string> mem-cs-title;
     in property <string> mem-cs-new;

@@ -1618,7 +1618,7 @@ export component MemoryPane inherits VerticalLayout {
                         padding-right: 6px;
                         padding-bottom: 4px;
                         AppField {
-                            placeholder: Strings.mem-search-ph;
+                            placeholder: WikiState.search-meaning ? Strings.mem-search-ph-meaning : Strings.mem-search-ph;
                             text <=> WikiState.search-query;
                             edited => {
                                 WikiState.search(self.text);
@@ -1651,6 +1651,12 @@ export component MemoryPane inherits VerticalLayout {
                                     color: Theme.text;
                                     font-size: Theme.fs-cap;
                                     font-weight: 600;
+                                    overflow: elide;
+                                }
+                                if h.meaning: Text {
+                                    text: h.section == "" ? Strings.mem-search-by-meaning : Strings.mem-search-by-meaning + " - " + h.section;
+                                    color: Theme.accent;
+                                    font-size: Theme.fs-cap;
                                     overflow: elide;
                                 }
                                 Text {

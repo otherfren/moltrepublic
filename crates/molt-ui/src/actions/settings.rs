@@ -252,6 +252,57 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     }
 
     {
+        let cx = ctx.clone();
+        ui.on_wiki_semantic_toggled(move |on| {
+            cx.issue(Command::PatchSettings { patch: serde_json::json!({ "wiki_semantic": on }) });
+        });
+    }
+
+    {
+        // naming the folder again re-checks it in the engine
+        let cx = ctx.clone();
+        ui.on_wiki_model_chosen(move |dir| {
+            cx.issue(Command::PatchSettings { patch: serde_json::json!({ "wiki_model_dir": dir.trim() }) });
+        });
+    }
+
+    {
+        let cx = ctx.clone();
+        ui.on_wiki_models_wanted(move || {
+            let wh = cx.wallet.clone();
+            let weak = cx.weak.clone();
+            cx.rt.spawn(async move {
+                let Ok(Reply::WikiModels { models, current }) = wh.execute(Command::WikiModels).await else {
+                    return;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        crate::settings::apply_wiki_models(&ui, &models, &current);
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let cx = ctx.clone();
+        ui.on_wiki_model_pick(move || {
+            let weak = cx.weak.clone();
+            let draft = weak.upgrade().map(|ui| ui.get_wiki_model_draft().to_string()).unwrap_or_default();
+            cx.rt.spawn(async move {
+                let Some(path) = pick_folder(draft).await else {
+                    return;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_wiki_model_draft(path.into());
+                    }
+                });
+            });
+        });
+    }
+
+    {
         // Revoke the read-only key: empty IS the value (read access off),
         // and the config writer drops the key rather than storing "".
         let cx = ctx.clone();

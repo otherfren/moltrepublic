@@ -2115,6 +2115,89 @@ pub(crate) fn wire_wiki_file_picker(ui: &AppWindow, ctx: &Ctx) {
     }
 }
 
+/// The bar's search; `meaning` asks for the hybrid ranking (`wiki_search.md` §5).
+pub(crate) fn search_command(text: &str, meaning: bool) -> Command {
+    Command::WikiSearch {
+        query: text.to_string(),
+        tags: Vec::new(),
+        kind: None,
+        folder: None,
+        props: Vec::new(),
+        limit: 50,
+        cursor: 0,
+        options: meaning.then(|| molt_core::WikiSearchOptions {
+            mode: Some("hybrid".to_string()),
+            ..molt_core::WikiSearchOptions::default()
+        }),
+    }
+}
+
+/// One hit as the bar shows it; a hit no word matched is marked with the
+/// section its meaning matched.
+pub(crate) fn hit_row(h: molt_core::WikiHit) -> WikiHitRow {
+    let meaning = h.why.as_ref().is_some_and(|w| w.semantic_rank.is_some() && w.terms.is_empty());
+    let section = match (&h.section, meaning) {
+        (Some(s), true) => s.heading.join(" > "),
+        _ => String::new(),
+    };
+    WikiHitRow {
+        path: h.path.into(),
+        title: h.title.unwrap_or_default().into(),
+        snippet: h.snippet.into(),
+        meaning,
+        section: section.into(),
+    }
+}
+
+// "the index is still building" is NOT "nothing matched" - rendering the
+// second for the first is the lie §4.6 warns about
+fn still_building(outcome: &Result<Reply, molt_core::MoltError>) -> bool {
+    matches!(
+        outcome,
+        Err(molt_core::MoltError::IndexBuilding { .. }) | Ok(Reply::WikiSearch { index_building: true, .. })
+    )
+}
+
+/// Run the bar's search: the rows, and whether the index is still building.
+pub(crate) async fn run_search(wh: &molt_engine::WalletHandle, text: &str, meaning: bool) -> (Vec<WikiHitRow>, bool) {
+    let mut outcome = wh.execute(search_command(text, meaning)).await;
+    if meaning {
+        // the first meaning read starts the vectors' build: ask again
+        for ms in [250u64, 500, 1000, 2000, 4000] {
+            if !still_building(&outcome) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            outcome = wh.execute(search_command(text, true)).await;
+        }
+        // the engine refused meaning since the session said ready: words
+        if matches!(outcome, Err(molt_core::MoltError::BadPayload(_) | molt_core::MoltError::AgentSearchOff)) {
+            outcome = wh.execute(search_command(text, false)).await;
+        }
+    }
+    let building = still_building(&outcome);
+    let rows = match outcome {
+        Ok(Reply::WikiSearch { hits, .. }) => hits.into_iter().map(hit_row).collect(),
+        _ => Vec::new(),
+    };
+    (rows, building)
+}
+
+/// Land a search reply in the bar, unless the field moved on since.
+pub(crate) fn land_search(ui: &AppWindow, asked: &str, rows: Vec<WikiHitRow>, building: bool) {
+    let g = ui.global::<WikiState>();
+    // typing outruns the index: a reply that belongs to an
+    // earlier needle must not describe the one in the field
+    if g.get_search_query().trim() != asked {
+        return;
+    }
+    sync_model(&g.get_search_hits(), rows, PartialEq::eq, |m| {
+        g.set_search_hits(m);
+    });
+    g.set_search_building(building);
+    g.set_search_ran(!building);
+}
+
 /// The engine-backed wiki READS (`knowledge_base_scale.md` §4.10): the
 /// open document's in-edges and the navigator's full-text search. Neither
 /// touches the local model - they only fill their own face, so a stale
@@ -2386,54 +2469,13 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                 return;
             }
             let wh = cx.wallet.clone();
-            let asked = text.clone();
+            let meaning = weak.upgrade().is_some_and(|ui| ui.global::<WikiState>().get_search_meaning());
             cx.rt.spawn(async move {
-                let outcome = wh
-                    .execute(Command::WikiSearch {
-                        query: text,
-                        tags: Vec::new(),
-                        kind: None,
-                        folder: None,
-                        props: Vec::new(),
-                        limit: 50,
-                        cursor: 0,
-                        options: None,
-                    })
-                    .await;
-                // "the index is still building" is NOT "nothing matched" -
-                // rendering the second for the first is the lie §4.6 warns
-                // about, and the field would say "no hit" about a wiki it
-                // has not read yet
-                let building = matches!(
-                    outcome,
-                    Err(molt_core::MoltError::IndexBuilding { .. })
-                        | Ok(Reply::WikiSearch { index_building: true, .. })
-                );
-                let hits = match outcome {
-                    Ok(Reply::WikiSearch { hits, .. }) => hits,
-                    _ => Vec::new(),
-                };
+                let (rows, building) = run_search(&wh, &text, meaning).await;
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
-                    let g = ui.global::<WikiState>();
-                    // typing outruns the index: a reply that belongs to an
-                    // earlier needle must not describe the one in the field
-                    if g.get_search_query().trim() != asked {
-                        return;
+                    if let Some(ui) = weak.upgrade() {
+                        land_search(&ui, &text, rows, building);
                     }
-                    let rows: Vec<WikiHitRow> = hits
-                        .into_iter()
-                        .map(|h| WikiHitRow {
-                            path: h.path.into(),
-                            title: h.title.unwrap_or_default().into(),
-                            snippet: h.snippet.into(),
-                        })
-                        .collect();
-                    sync_model(&g.get_search_hits(), rows, PartialEq::eq, |m| {
-                        g.set_search_hits(m);
-                    });
-                    g.set_search_building(building);
-                    g.set_search_ran(!building);
                 });
             });
         });
