@@ -129,13 +129,23 @@ pub(crate) fn score(ranked: &[String], grades: &BTreeMap<String, u8>) -> (f64, f
 
 /// Mean scores per query language plus `all`.
 pub(crate) fn evaluate(index: &WikiSearch, qs: &[Query]) -> BTreeMap<String, Scores> {
+    let ranked: Vec<Vec<String>> = qs
+        .iter()
+        .map(|q| {
+            let (hits, _) = index
+                .search(&q.text, &Filters::default(), K, 0)
+                .unwrap_or_else(|e| panic!("{}: {e}", q.id));
+            hits.into_iter().map(|h| h.path).collect()
+        })
+        .collect();
+    tally(qs, &ranked)
+}
+
+/// [`evaluate`] over rankings made elsewhere, one per query.
+pub(crate) fn tally(qs: &[Query], ranked: &[Vec<String>]) -> BTreeMap<String, Scores> {
     let mut out: BTreeMap<String, Scores> = BTreeMap::new();
-    for q in qs {
-        let (hits, _) = index
-            .search(&q.text, &Filters::default(), K, 0)
-            .unwrap_or_else(|e| panic!("{}: {e}", q.id));
-        let ranked: Vec<String> = hits.into_iter().map(|h| h.path).collect();
-        let (r, n, m) = score(&ranked, &q.grades);
+    for (q, ranked) in qs.iter().zip(ranked) {
+        let (r, n, m) = score(ranked, &q.grades);
         if std::env::var_os("WIKI_EVAL_VERBOSE").is_some() && n < 0.999 {
             eprintln!("{} {} ndcg={n:.2} {:?} top={:?}", q.id, q.text, q.grades, &ranked[..ranked.len().min(4)]);
         }
@@ -330,5 +340,76 @@ mod tests {
             );
         }
         assert!(bytes <= 3 * legacy_bytes, "RAM budget: {bytes} > 3 x {legacy_bytes}");
+    }
+
+    /// The meaning side of the gate (`docs/07_wiki_search.md` §4), run
+    /// through the shipping check, load, vectors and fusion.
+    mod meaning {
+        use super::*;
+        use crate::wiki_index::semantic::{self, Mode, Vectors};
+        use model2vec_rs::model::StaticModel;
+
+        fn real_model(quantise: bool) -> StaticModel {
+            let dir = std::env::var("MOLT_WIKI_MODEL_DIR").expect("MOLT_WIKI_MODEL_DIR");
+            let v = semantic::verify(Path::new(&dir), &semantic::pins()).expect("a pinned model folder");
+            if quantise {
+                semantic::load(v).expect("loads").model
+            } else {
+                semantic::load_unquantised(v).expect("loads")
+            }
+        }
+
+        fn ranked(index: &WikiSearch, model: &StaticModel, qs: &[Query], mode: Mode) -> Vec<Vec<String>> {
+            let vectors = Vectors::build(model, &corpus());
+            qs.iter()
+                .map(|q| {
+                    let lexical: Vec<String> = match mode {
+                        Mode::Hybrid => index
+                            .search(&q.text, &Filters::default(), semantic::DEPTH, 0)
+                            .expect("search")
+                            .0
+                            .into_iter()
+                            .map(|h| h.path)
+                            .collect(),
+                        Mode::Semantic => Vec::new(),
+                    };
+                    let sem = vectors.rank(&model.encode_single(&q.text), None, semantic::DEPTH);
+                    semantic::fuse(mode, &lexical, &sem).into_iter().map(|f| f.path).collect()
+                })
+                .collect()
+        }
+
+        // MOLT_WIKI_MODEL_DIR=<folder with blink's two files> cargo test -p molt-engine --lib meaning -- --ignored
+        #[test]
+        #[ignore = "needs the real model folder in MOLT_WIKI_MODEL_DIR"]
+        fn hybrid_passes_the_gate() {
+            let (pages, qs) = (corpus(), queries());
+            let index = WikiSearch::build(&pages).expect("index");
+            let lexical = evaluate(&index, &qs);
+            let model = real_model(true);
+            let semantic = tally(&qs, &ranked(&index, &model, &qs, Mode::Semantic));
+            let hybrid = tally(&qs, &ranked(&index, &model, &qs, Mode::Hybrid));
+            eprintln!("lexical\n{}semantic\n{}hybrid\n{}", report(&lexical), report(&semantic), report(&hybrid));
+            let three = |x: f64| format!("{x:.3}");
+            assert_eq!((three(lexical["all"].ndcg), three(lexical["x"].ndcg)), ("0.825".into(), "0.297".into()));
+            assert!(hybrid["all"].ndcg - lexical["all"].ndcg >= 0.03, "all: {:?}", hybrid["all"]);
+            assert!(hybrid["x"].ndcg - lexical["x"].ndcg >= 0.10, "x: {:?}", hybrid["x"]);
+        }
+
+        // MOLT_WIKI_MODEL_DIR as above
+        #[test]
+        #[ignore = "needs the real model folder in MOLT_WIKI_MODEL_DIR"]
+        fn int8_ranks_like_f32() {
+            let qs = queries();
+            let index = WikiSearch::build(&corpus()).expect("index");
+            let three = |m: &BTreeMap<String, Scores>| -> Vec<String> {
+                m.values().map(|s| format!("{:.3} {:.3} {:.3}", s.ndcg, s.recall, s.mrr)).collect()
+            };
+            for mode in [Mode::Semantic, Mode::Hybrid] {
+                let i8 = tally(&qs, &ranked(&index, &real_model(true), &qs, mode));
+                let f32 = tally(&qs, &ranked(&index, &real_model(false), &qs, mode));
+                assert_eq!(three(&i8), three(&f32), "{mode:?}");
+            }
+        }
     }
 }

@@ -190,6 +190,12 @@ pub(crate) fn load(v: Verified) -> Result<Loaded, CheckError> {
     Ok(Loaded { pin: v.pin, model: model.quantize_int8() })
 }
 
+/// [`load`] without the quantisation: the f32 reference it is measured against.
+#[cfg(test)]
+pub(crate) fn load_unquantised(v: Verified) -> Result<StaticModel, CheckError> {
+    StaticModel::from_bytes(&v.tokenizer, &v.matrix, v.pin.config.as_bytes(), None).map_err(|_| CheckError::Load)
+}
+
 /// One header section's place in its document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Chunk {
