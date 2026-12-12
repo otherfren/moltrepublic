@@ -8,7 +8,7 @@ numbers; read the archived section named in each row before starting.**
 
 | step | content (red test first) | spec in the archive | agent-h |
 |---|---|---|---|
-| GATE | measure hybrid against the lexical numbers below, user decides (a) or (c) | §8 | 2 |
+| GATE | DECIDED 2026-12-12: (a), build the Meaning row (numbers in §4) | §8 | - |
 | B5 | (a): spike `model2vec-rs` `local-only` + blink: `c_free_guard`, binary growth, RAM as loaded, re-verify hashes against the real files (spike done, see §4) | §4 | 8 |
 | B6 | (a): model folder check, states, `wiki_models`, vector cache, RRF, `mode`, GUI bar meaning search | §4, §5 | 12 |
 | B7 | (a): the Settings explainer (collapsed/expanded, copy buttons, strings EN/DE), README section | §6 | 6 |
@@ -25,7 +25,16 @@ on the 10 cross-language queries.
 | hybrid with blink beats lexical by ≥ 0.10 nDCG@10 on cross-language AND ≥ 0.03 overall, within budget (p95 ≤ 150 ms hybrid) | (a): build the Meaning row (B5-B8) |
 | otherwise | (c): no Meaning row; the agent tools still ship |
 
-The user decides at the gate with the numbers. B5 runs before the gate:
+Decided (user, 2026-12-12): (a), with three conditions:
+- the build stays free of C and C++, held by a guard test over the
+  binary's resolved graph and features (not only a crate list);
+- the model is quantised to 8 bit on load (§4: 126 MB instead of 314 MB,
+  metrics identical);
+- every published `tokenizer.json` of a pinned model is accepted (the
+  publisher re-issued it on 2026-11-28 with the same vocabulary), so the
+  pin is a list of hashes per file.
+
+The user decided at the gate with the numbers. B5 runs before the gate:
 the hybrid numbers need the model loaded.
 
 ## 3. Still open
@@ -33,7 +42,7 @@ the hybrid numbers need the model loaded.
 Not looked up:
 - a German number on a public benchmark (§4 has only the eval corpus's 20 invented de queries).
 
-## 4. Spike B5 and the gate numbers (2026-12-13)
+## 4. Spike B5 and the gate numbers (2026-12-12)
 
 Measured in a scratch crate outside the repo (nothing committed). The
 eval files (`eval.rs`, `search.rs`, `analysis.rs`, `front_matter.rs`,
