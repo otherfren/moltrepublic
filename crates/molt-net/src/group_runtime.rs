@@ -679,6 +679,93 @@ fn rewind_group_to(state: &mut TransportState, floor: u64) {
     }
 }
 
+/// A peer's last usable claim sheet about this seat, and its floor then.
+#[derive(Debug, Clone)]
+struct PeerSheet {
+    at: u64,
+    window: molt_core::AcceptedWindow,
+    floor: u64,
+}
+
+impl PeerSheet {
+    /// Only what the floor proves or the window marks; below the window is
+    /// not proof (§25).
+    fn holds(&self, seq: u64) -> bool {
+        seq <= self.floor
+            || (seq.saturating_add(molt_core::ACCEPT_WINDOW_BITS) >= self.window.high && self.window.is_accepted(seq))
+    }
+}
+
+/// The last usable sheet per peer (delivery guarantee §25), shared by the
+/// inbox that applies sheets and the outbox that re-offers. Memory only.
+#[derive(Debug, Clone, Default)]
+struct Sheets(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<MemberId, PeerSheet>>>);
+
+impl Sheets {
+    /// Keep `from`'s sheet unless a newer one is held.
+    fn note(&self, from: &MemberId, at: u64, window: &molt_core::AcceptedWindow, floor: u64) {
+        let Ok(mut map) = self.0.lock() else { return };
+        if map.get(from).is_some_and(|s| s.at > at) {
+            return;
+        }
+        map.insert(from.clone(), PeerSheet { at, window: window.for_sheet(), floor });
+    }
+
+    fn forget(&self, from: &MemberId) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(from);
+        }
+    }
+
+    /// Whether some peer of `peers` lacks `seq`; one without a sheet lacks
+    /// everything.
+    fn lacked(&self, peers: &std::collections::BTreeSet<MemberId>, seq: u64) -> bool {
+        let Ok(map) = self.0.lock() else { return true };
+        peers.iter().any(|p| map.get(p).map_or(true, |s| !s.holds(seq)))
+    }
+}
+
+/// The running re-offer round: the offered mark it began at, and whom it
+/// re-offers to (`None` = everyone, the whole walk).
+#[derive(Debug, Default)]
+struct Round {
+    from: Option<u64>,
+    peers: Option<std::collections::BTreeSet<MemberId>>,
+    sheets: Sheets,
+}
+
+impl Round {
+    fn walked(&mut self) {
+        self.from = None;
+        self.peers = None;
+    }
+
+    /// Whether the rewound walk re-offers `seq`.
+    fn re_offers(&self, seq: u64) -> bool {
+        self.peers.as_ref().map_or(true, |p| self.sheets.lacked(p, seq))
+    }
+}
+
+/// Whom a granted round re-offers to: the peers it may reach that are owed
+/// or never acked. `None` (everyone) when that is nobody.
+fn round_audience(
+    state: &TransportState,
+    cfg: &GroupNetConfig,
+    envs: &[EventEnvelope],
+    reach: &OutboxReach,
+    open: bool,
+) -> Option<std::collections::BTreeSet<MemberId>> {
+    let owed = owed_floors(state, cfg, envs);
+    let peers: std::collections::BTreeSet<MemberId> = cfg
+        .members
+        .iter()
+        .filter(|m| open || !reach.silent.contains(*m))
+        .filter(|m| owed.iter().any(|(o, _)| o == m) || state.outbound.get(*m).map_or(true, |c| !c.ack_seen))
+        .cloned()
+        .collect();
+    (!peers.is_empty()).then_some(peers)
+}
+
 /// The acked floor this node holds per peer that ever acked, and the
 /// seats pinning the floor of an unacknowledged tail.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -816,6 +903,7 @@ where
     ));
     let (busy_tx, busy) = watch::channel(false);
     let (reach, reach_rx) = watch::channel(OutboxReach { muted: cfg.muted, ..OutboxReach::default() });
+    let sheets = Sheets::default();
     let outbox = tokio::spawn(outbox_loop(
         channel.clone(),
         mls.clone(),
@@ -827,6 +915,7 @@ where
         ack_wake.clone(),
         reach_rx,
         busy_tx,
+        sheets.clone(),
         stop_rx.clone(),
         drain.clone(),
     ));
@@ -840,6 +929,7 @@ where
         sink,
         health,
         ack_wake,
+        sheets,
         stop_rx,
         cfg.resend_after,
         (cfg.retry_base, cfg.retry_cap),
@@ -1078,15 +1168,17 @@ async fn control_loop(
 /// 2. the window we receive from `from` is in OUR seq space, because it
 ///    describes OUR events. The window we SEND about `from` is in THEIRS.
 ///    The two directions are mirror images and the inversion compiles.
+///
+/// `Some(floor)` = the sheet was applied: the peer's floor after it (§25).
 async fn apply_group_ack<L: OutboxLog, S: StateStore>(
     log: &L,
     store: &S,
     me: &MemberId,
     from: &MemberId,
     ack: &crate::group_ack::GroupAck,
-) {
+) -> Option<u64> {
     let Some(window) = ack.window_for(me) else {
-        return; // silence, not a claim of zero
+        return None; // silence, not a claim of zero
     };
     let held = store.load().await.outbound.get(from).copied().unwrap_or_default();
     let old = held.acked_floor;
@@ -1096,12 +1188,12 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
         match log.read_from(window.high).await {
             Ok(tail) if tail.is_empty() => {
                 refuse_ack_ahead(log, store, from, window.high).await;
-                return;
+                return None;
             }
             Ok(_) => {}
             Err(_) => {
                 tracing::debug!(%from, window_high = window.high, "ack_unread");
-                return;
+                return None;
             }
         }
     }
@@ -1109,17 +1201,21 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
     // above it may be that same stale window, now overtaken by this log
     if held.ack_ahead && held.ahead_high != 0 && window.high >= held.ahead_high {
         tracing::debug!(%from, window_high = window.high, ahead_high = held.ahead_high, "ack_ahead_held");
-        return;
+        return None;
     }
     let Ok(envs) = log.read_from(old.saturating_add(1)).await else {
         tracing::debug!(%from, window_high = window.high, "ack_unread");
-        return;
+        return None;
     };
     // only a sheet written after the one that set the floor can contradict it
     let regressing = ack.at > held.ack_at
         && (window.high < held.ack_high || (held.ack_high == 0 && window.high < old));
-    if regressing && rewind_regressed(log, store, me, from, ack.at, window, old).await != Ok(false) {
-        return;
+    if regressing {
+        match rewind_regressed(log, store, me, from, ack.at, window, old).await {
+            Ok(None) => {}
+            Ok(Some(floor)) => return Some(floor),
+            Err(_) => return None,
+        }
     }
     let floor = crate::supervisor::advance_acked_floor(me, &envs, window, old);
     tracing::debug!(
@@ -1137,6 +1233,7 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
     // refill: live incident 2026-08-09 §2). A caught-up peer's sheet
     // proves nothing to heal, and saving is conditional — most sheets in
     // steady state change nothing worth a state write.
+    let mut now_floor = floor;
     store
         .update(|state| {
             let mut changed = false;
@@ -1171,16 +1268,18 @@ async fn apply_group_ack<L: OutboxLog, S: StateStore>(
                 cursor.ack_seen = true;
                 changed = true;
             }
+            now_floor = cursor.acked_floor;
             changed
         })
         .await;
+    Some(now_floor)
 }
 
 /// A sheet written after the one that set the floor no longer holds what
 /// that one acked (the peer's window was reset, or regressed across a hard
 /// stop): the floor falls to what this sheet proves, never below the log,
-/// and the stall rounds re-offer the rest. `false` = no contradiction; an
-/// unread log moves nothing.
+/// and the stall rounds re-offer the rest. `Some(floor)` = rewound; `None`
+/// = no contradiction; an unread log moves nothing.
 async fn rewind_regressed<L: OutboxLog, S: StateStore>(
     log: &L,
     store: &S,
@@ -1189,15 +1288,15 @@ async fn rewind_regressed<L: OutboxLog, S: StateStore>(
     at: u64,
     window: &molt_core::AcceptedWindow,
     old: u64,
-) -> Result<bool, crate::LogUnreadable> {
+) -> Result<Option<u64>, crate::LogUnreadable> {
     // below the window the sheet reads every seq as accepted
     let base = window.high.saturating_sub(molt_core::ACCEPT_WINDOW_BITS + 1);
     let envs = log.read_range(base.saturating_add(1), old).await?;
-    let Some(first) = envs.first().map(|e| e.seq) else { return Ok(false) };
+    let Some(first) = envs.first().map(|e| e.seq) else { return Ok(None) };
     let start = base.max(first.saturating_sub(1));
     let floor = crate::supervisor::advance_acked_floor(me, &envs, window, start);
     if floor >= old {
-        return Ok(false);
+        return Ok(None);
     }
     // positions the peer lacks that compaction already dropped: gone
     let within = (base + 1..first.min(window.high.saturating_add(1))).filter(|s| !window.is_accepted(*s)).count();
@@ -1227,7 +1326,7 @@ async fn rewind_regressed<L: OutboxLog, S: StateStore>(
     } else {
         tracing::debug!(%from, reported = window.high, floor = old, rewound = floor, "ack_regressed");
     }
-    Ok(true)
+    Ok(Some(floor))
 }
 
 /// A sheet acking seqs above our own log: either the peer holds a previous
@@ -1845,7 +1944,7 @@ async fn publish_pass<L, S, K>(
     held: &mut HeldFrame,
     busy: &watch::Sender<bool>,
     wakeup: &mut watch::Receiver<u64>,
-    round_from: &mut Option<u64>,
+    round: &mut Round,
     reach: &watch::Receiver<OutboxReach>,
     stop: &mut watch::Receiver<bool>,
 ) -> PassOutcome
@@ -1870,9 +1969,9 @@ where
     let outcome = if start == offered {
         let _ = busy.send_replace(first_offers(&batch, offered));
         let mut through = start;
-        let done = publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, u64::MAX, batch, &mut through, None::<&mut Fresh<'_, L>>).await;
+        let done = publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, u64::MAX, batch, &mut through, None::<&mut Fresh<'_, L>>, None).await;
         if matches!(done, PassOutcome::Done) {
-            *round_from = None;
+            round.walked();
         }
         done
     } else if batch.is_empty() {
@@ -1881,7 +1980,7 @@ where
         PassOutcome::ReadFailed
     } else {
         // what this round already offered first is not re-offered in it
-        let since = *round_from.get_or_insert(offered);
+        let since = *round.from.get_or_insert(offered);
         let (tail, above): (Vec<_>, Vec<_>) = batch.into_iter().partition(|e| e.seq <= offered);
         let reached = !above.is_empty() || tail.last().is_some_and(|e| e.seq >= offered);
         let _ = busy.send_replace(false);
@@ -1897,7 +1996,7 @@ where
             reach: reach.clone(),
         };
         let mut through = start;
-        match publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, since, tail, &mut through, Some(&mut fresh))
+        match publish_batch(channel, mls, cfg, store, sink, held, stop, start, offered, since, tail, &mut through, Some(&mut fresh), Some(&*round))
             .await
         {
             // a short read: the tail was not walked to its end
@@ -1912,9 +2011,9 @@ where
                 };
                 let _ = busy.send_replace(first_offers(&rest, from));
                 let mut through = from;
-                let done = publish_batch(channel, mls, cfg, store, sink, held, stop, from, from, u64::MAX, rest, &mut through, None::<&mut Fresh<'_, L>>).await;
+                let done = publish_batch(channel, mls, cfg, store, sink, held, stop, from, from, u64::MAX, rest, &mut through, None::<&mut Fresh<'_, L>>, None).await;
                 if matches!(done, PassOutcome::Done) {
-                    *round_from = None;
+                    round.walked();
                 }
                 done
             }
@@ -2145,6 +2244,7 @@ async fn publish_batch<L, S, K>(
     batch: Vec<EventEnvelope>,
     published_through: &mut u64,
     mut fresh: Option<&mut Fresh<'_, L>>,
+    round: Option<&Round>,
 ) -> PassOutcome
 where
     L: OutboxLog,
@@ -2165,7 +2265,11 @@ where
         // self-authored on every node, so seq 1 must ride the wire or the
         // receiver never accepts it and every later own event parks on
         // `prev_seq = 1` until the give-up timer.
-        if env.by != cfg.member || resend_skips(&env, offered) || env.seq > reoffer_through {
+        if env.by != cfg.member
+            || resend_skips(&env, offered)
+            || env.seq > reoffer_through
+            || (env.seq <= offered && round.is_some_and(|r| !r.re_offers(env.seq)))
+        {
             *published_through = env.seq;
             continue;
         }
@@ -2245,6 +2349,7 @@ async fn outbox_loop<L, S, K>(
     ack_wake: std::sync::Arc<tokio::sync::Notify>,
     reach: watch::Receiver<OutboxReach>,
     busy: watch::Sender<bool>,
+    sheets: Sheets,
     stop: watch::Receiver<bool>,
     drain: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) where
@@ -2252,7 +2357,7 @@ async fn outbox_loop<L, S, K>(
     S: StateStore,
     K: EngineSink,
 {
-    let stopped = outbox_passes(&channel, &mls, &cfg, &log, &store, &sink, wakeup, ack_wake, reach, &busy, stop).await;
+    let stopped = outbox_passes(&channel, &mls, &cfg, &log, &store, &sink, wakeup, ack_wake, reach, &busy, sheets, stop).await;
     if stopped && drain.load(std::sync::atomic::Ordering::SeqCst) {
         final_pass(&channel, &mls, &cfg, &log, &store).await;
     }
@@ -2379,6 +2484,7 @@ async fn outbox_passes<L, S, K>(
     ack_wake: std::sync::Arc<tokio::sync::Notify>,
     mut reach: watch::Receiver<OutboxReach>,
     busy: &watch::Sender<bool>,
+    sheets: Sheets,
     mut stop: watch::Receiver<bool>,
 ) -> bool
 where
@@ -2389,8 +2495,7 @@ where
     let mut stall = StallClock::with(Backoff::with(cfg.resend_after, cfg.resend_cap));
     let mut held = HeldFrame::new();
     let mut told_floors: Option<AckFloors> = None;
-    // the offered mark the running round began at
-    let mut round_from: Option<u64> = None;
+    let mut reoffer = Round { sheets, ..Round::default() };
     loop {
         // an evicted seat publishes nothing: no pass, no re-offer
         if mls.evicted() {
@@ -2412,7 +2517,7 @@ where
             }
             continue;
         }
-        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut wakeup, &mut round_from, &reach, &mut stop).await {
+        match publish_pass(channel, mls, cfg, log, store, sink, &mut held, busy, &mut wakeup, &mut reoffer, &reach, &mut stop).await {
             PassOutcome::Stopped => return !mls.evicted(),
             PassOutcome::Held => stall.disarm(),
             PassOutcome::Done => {}
@@ -2574,9 +2679,11 @@ where
         let mut owed = Vec::new();
         let now_wall = wall_secs();
         let mut walk_end = 0;
+        let mut audience = None;
         store
             .update(|state| {
                 owed = owed_now(state, cfg, &envs);
+                audience = round_audience(state, cfg, &envs, &reach_now, open);
                 walk_end = state.group.map_or(0, |g| g.log_seq.max(g.offered));
                 round = plan_round(state, cfg, &envs, &reach_now, open, now_wall);
                 matches!(round, StallRound::Granted { .. })
@@ -2624,7 +2731,8 @@ where
                 }
                 stall.granted = stall.granted.saturating_add(1);
                 stall.walked_to(walk_end, tokio::time::Instant::now());
-                round_from = None;
+                reoffer.from = None;
+                reoffer.peers = audience;
                 if heal {
                     tracing::info!(
                         floor,
@@ -2839,6 +2947,7 @@ impl SeenCiphertexts {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
     mls: &MlsChannel,
     log: &L,
@@ -2846,6 +2955,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
     sink: &K,
     me: &MemberId,
     seen: &mut SeenCiphertexts,
+    sheets: &Sheets,
     content: &str,
 ) -> Ingest {
     // an exact re-delivery of a frame this node already consumed: turn
@@ -2924,7 +3034,10 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
             if ack.chain_seq > 0 {
                 sink.peer_chain_seq(&from, ack.chain_seq).await;
             }
-            apply_group_ack(log, store, me, &from, &ack).await;
+            match (apply_group_ack(log, store, me, &from, &ack).await, ack.window_for(me)) {
+                (Some(floor), Some(window)) => sheets.note(&from, ack.at, window, floor),
+                _ => sheets.forget(&from),
+            }
             Ingest::Acked
         }
         MlsDecode::Poke(from, poke) => {
@@ -3032,6 +3145,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
 /// eviction rule, and it is what keeps the hold from growing without bound:
 /// if the frame had been from an epoch AHEAD of us, the advance we just made
 /// is exactly what would have opened it.
+#[allow(clippy::too_many_arguments)]
 async fn retry_epoch_hold<L: OutboxLog, S: StateStore, K: EngineSink>(
     mls: &MlsChannel,
     log: &L,
@@ -3039,9 +3153,10 @@ async fn retry_epoch_hold<L: OutboxLog, S: StateStore, K: EngineSink>(
     sink: &K,
     me: &MemberId,
     seen: &mut SeenCiphertexts,
+    sheets: &Sheets,
     hold: &mut Vec<(String, u64)>,
 ) -> Result<Vec<u64>, ()> {
-    let mut ingest = GroupHeldIngest { mls, log, store, sink, me, seen };
+    let mut ingest = GroupHeldIngest { mls, log, store, sink, me, seen, sheets };
     crate::epoch_hold::drain_until_no_progress(hold, &mut ingest)
         .await
         .map(|lost| lost.into_iter().map(|(_, at)| at).collect())
@@ -3056,6 +3171,7 @@ struct GroupHeldIngest<'a, L, S, K> {
     sink: &'a K,
     me: &'a MemberId,
     seen: &'a mut SeenCiphertexts,
+    sheets: &'a Sheets,
 }
 
 impl<L: OutboxLog, S: StateStore, K: EngineSink> crate::epoch_hold::HeldIngest<(String, u64)>
@@ -3063,7 +3179,7 @@ impl<L: OutboxLog, S: StateStore, K: EngineSink> crate::epoch_hold::HeldIngest<(
 {
     async fn ingest(&mut self, item: &mut (String, u64)) -> crate::epoch_hold::Held {
         use crate::epoch_hold::Held;
-        match ingest_one(self.mls, self.log, self.store, self.sink, self.me, self.seen, &item.0).await {
+        match ingest_one(self.mls, self.log, self.store, self.sink, self.me, self.seen, self.sheets, &item.0).await {
             Ingest::EngineGone | Ingest::Evicted => Held::Stop,
             Ingest::FutureEpoch => Held::Still,
             Ingest::Opaque => Held::Opaque,
@@ -3072,6 +3188,7 @@ impl<L: OutboxLog, S: StateStore, K: EngineSink> crate::epoch_hold::HeldIngest<(
             // (later in this very pass) are delivered
             Ingest::EpochAdvanced(readmitted) => {
                 for m in &readmitted {
+                    self.sheets.forget(m);
                     self.sink.rekeyed(m).await;
                 }
                 Held::Progress
@@ -3137,6 +3254,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     sink: K,
     health: watch::Sender<GroupHealth>,
     ack_wake: std::sync::Arc<tokio::sync::Notify>,
+    sheets: Sheets,
     mut stop: watch::Receiver<bool>,
     resend_after: Duration,
     retry: (Duration, Duration),
@@ -3230,7 +3348,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                 if state.deaf.take().is_some() {
                     let _ = health.send(state.clone());
                 }
-                match ingest_one(&mls, &log, &store, &sink, &me, &mut seen, &content).await {
+                match ingest_one(&mls, &log, &store, &sink, &me, &mut seen, &sheets, &content).await {
                     // nothing of this group decrypts here any more
                     Ingest::EngineGone | Ingest::Evicted => return,
                     // NOT counted yet, and not dropped. On 445 the epoch shows
@@ -3271,9 +3389,10 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         // BEFORE the hold retry: the held frames are the new
                         // incarnation's — its window must be gone first
                         for m in &readmitted {
+                            sheets.forget(m);
                             sink.rekeyed(m).await;
                         }
-                        match retry_epoch_hold(&mls, &log, &store, &sink, &me, &mut seen, &mut hold).await {
+                        match retry_epoch_hold(&mls, &log, &store, &sink, &me, &mut seen, &sheets, &mut hold).await {
                             Err(()) => return,
                             Ok(lost) if lost.is_empty() => {}
                             Ok(lost) => {
@@ -4724,7 +4843,7 @@ mod tests {
         let (_wake_tx, mut wake) = watch::channel(0u64);
         let mut held = HeldFrame::new();
         let outcome =
-            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
+            publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut Round::default(), &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
         assert_eq!(cursor(&store).await, 10);
         // what reached the relay, read back as petra
@@ -5098,10 +5217,10 @@ mod tests {
             .expect("publish the sheet");
 
         // the sheet must wake the outbox, arm the stall clock, and re-offer
-        // the span within one RESEND_AFTER_SECS round — without any append
+        // what it lacks within one RESEND_AFTER_SECS round — without any append
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_secs(RESEND_AFTER_SECS + 8);
-        while sink.0.lock().expect("sink").len() < 4 {
+        while sink.0.lock().expect("sink").len() < 3 {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "the claim sheet latched evidence but nothing woke the outbox — \
@@ -5109,6 +5228,7 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        assert_eq!(sink.0.lock().expect("sink")[2].seq, 1, "the re-offer is the seq the sheet lacks");
         walter_handle.shutdown().await;
         petra_handle.shutdown().await;
     }
@@ -7647,7 +7767,7 @@ mod tests {
         let (_wake_tx, mut wake) = watch::channel(0u64);
         let mut held = HeldFrame::new();
         let sink = SignalSink::default();
-        let outcome = publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &sink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
+        let outcome = publish_pass(&channel, &MlsChannel::new(walter), &cfg, &log, &store, &sink, &mut held, &busy, &mut wake, &mut Round::default(), &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
         assert!(held.permanent, "the refusal is reported as permanent");
         let cur = store.load().await.group.unwrap_or_default();
@@ -7693,7 +7813,7 @@ mod tests {
             log.push(walter_event(seq));
         }
         wake_tx.send_modify(|w| *w += 1);
-        let outcome = publish_pass(&channel, &mls, &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut None, &watch::channel(OutboxReach::default()).1, &mut stop).await;
+        let outcome = publish_pass(&channel, &mls, &cfg, &log, &store, &NullSink, &mut held, &busy, &mut wake, &mut Round::default(), &watch::channel(OutboxReach::default()).1, &mut stop).await;
         assert!(matches!(outcome, PassOutcome::Held), "{outcome:?}");
         let cur = store.load().await.group.unwrap_or_default();
         assert_eq!(cur.log_seq, 1, "the tail holds at the refused re-offer");
@@ -7737,12 +7857,12 @@ mod tests {
     }
 
     /// One pass of `who` over `log` from the cursor `(log_seq, offered)`,
-    /// with `round_from` as the round's first-offer mark; the cursor after.
+    /// with `round` as the running round; the cursor after.
     async fn one_pass(
         who: &str,
         log: &impl OutboxLog,
         cursor: (u64, u64),
-        round_from: &mut Option<u64>,
+        round: &mut Round,
     ) -> (PassOutcome, molt_core::GroupCursor) {
         let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
         let mut m = crate::mls::MlsMember::new(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]), who).expect("mls");
@@ -7771,7 +7891,7 @@ mod tests {
             &mut held,
             &busy,
             &mut wake,
-            round_from,
+            round,
             &watch::channel(OutboxReach::default()).1,
             &mut stop,
         )
@@ -7793,12 +7913,12 @@ mod tests {
     async fn a_failed_log_read_does_not_count_a_rewound_round_as_walked() {
         let log = FlakyLog { log: own_log("rolf", 5), ..Default::default() };
         log.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
-        let (outcome, cur) = one_pass("rolf", &log, (0, 5), &mut None).await;
+        let (outcome, cur) = one_pass("rolf", &log, (0, 5), &mut Round::default()).await;
         assert!(matches!(outcome, PassOutcome::ReadFailed), "{outcome:?}");
         assert_eq!((cur.log_seq, cur.offered), (0, 5), "the cursor jumped over an unwalked tail");
         assert_eq!(__outbox_published("rolf"), 0);
         // the next read works: the whole tail is re-offered
-        let (_, cur) = one_pass("rolf", &log, (0, 5), &mut None).await;
+        let (_, cur) = one_pass("rolf", &log, (0, 5), &mut Round::default()).await;
         assert_eq!((cur.log_seq, __outbox_published("rolf")), (5, 5));
     }
 
@@ -7807,15 +7927,14 @@ mod tests {
     #[tokio::test]
     async fn a_round_does_not_re_offer_what_it_first_offered() {
         let log = own_log("rita", 5);
-        let mut round_from = Some(2);
-        let (outcome, cur) = one_pass("rita", &log, (0, 5), &mut round_from).await;
+        let mut round = Round { from: Some(2), ..Round::default() };
+        let (outcome, cur) = one_pass("rita", &log, (0, 5), &mut round).await;
         assert!(matches!(outcome, PassOutcome::Done), "{outcome:?}");
         assert_eq!(cur.log_seq, 5);
         assert_eq!(__outbox_published("rita"), 2, "3..=5 went out in this round already");
-        assert_eq!(round_from, None, "a walked round ends its mark");
+        assert_eq!(round.from, None, "a walked round ends its mark");
         // a rewound pass opens the mark at the offered it starts from
-        let mut round_from = None;
-        let _ = one_pass("rita", &FlakyLog { log: own_log("rita", 5), ..Default::default() }, (3, 5), &mut round_from).await;
+        let _ = one_pass("rita", &FlakyLog { log: own_log("rita", 5), ..Default::default() }, (3, 5), &mut Round::default()).await;
         assert_eq!(__outbox_published("rita"), 4);
     }
 
@@ -8199,5 +8318,236 @@ mod tests {
             assert!(told[at..].contains(&(who.to_string(), "ok".to_string())), "{who}: never cleared: {told:?}");
             handle.shutdown().await;
         }
+    }
+
+    /// (e) `who` with `n` own envelopes, all offered once, and `peers`
+    /// listening on their own runtimes; `members` is whom the sender owes.
+    /// Nobody has acked, so the outbox idles until a sheet arrives.
+    struct Lagging {
+        who: String,
+        n: u64,
+        sender: GroupHandle,
+        store: crate::MemStateStore,
+        peers: Vec<(GroupHandle, Arrivals)>,
+        _keep: (nostr_relay_builder::LocalRelay, Vec<watch::Sender<u64>>),
+    }
+
+    impl Lagging {
+        async fn new(who: &str, n: u64, peers: &[&str], members: &[&str]) -> Lagging {
+            use crate::mls::MlsMember;
+            use ed25519_dalek::SigningKey;
+            let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
+            let mut sender = MlsMember::new(&key(1), who).expect("sender");
+            sender.create_group().expect("group");
+            let mut joined: Vec<MlsMember> = (0u8..)
+                .zip(peers)
+                .map(|(i, p)| MlsMember::new(&key(2 + i), p).expect("peer"))
+                .collect();
+            let kps: Vec<_> = joined.iter().map(|m| m.key_package().expect("kp")).collect();
+            let welcome = sender.add_members(&kps).expect("add").expect("welcome");
+            for m in &mut joined {
+                m.join_from_welcome(&welcome).expect("joins");
+            }
+            let (relay, url) = roomy_relay().await;
+            let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+            let log = crate::MemLog::default();
+            for seq in 1..=n {
+                log.push(molt_core::EventEnvelope { by: who.to_string(), ..walter_event(seq) });
+            }
+            let store = crate::MemStateStore::default();
+            store
+                .update(|st| {
+                    st.group = Some(molt_core::GroupCursor { log_seq: n, offered: n, ..Default::default() });
+                    true
+                })
+                .await;
+            let mut wakes = Vec::new();
+            let peers = joined
+                .into_iter()
+                .zip(peers)
+                .map(|(m, p)| {
+                    let arrivals = Arrivals::default();
+                    let (w, wake) = watch::channel(0u64);
+                    wakes.push(w);
+                    let (h, _h) = watch::channel(GroupHealth::default());
+                    let handle = spawn_group(
+                        chan(),
+                        MlsChannel::new(m),
+                        GroupNetConfig::fast((*p).into(), vec![who.into()]),
+                        crate::MemLog::default(),
+                        crate::MemStateStore::default(),
+                        arrivals.clone(),
+                        wake,
+                        h,
+                    );
+                    (handle, arrivals)
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let (w, wake) = watch::channel(0u64);
+            wakes.push(w);
+            let (h, _h) = watch::channel(GroupHealth::default());
+            let sender = spawn_group(
+                chan(),
+                MlsChannel::new(sender),
+                GroupNetConfig::fast(who.into(), members.iter().map(|m| (*m).to_string()).collect())
+                    .with_resend(Duration::from_secs(1), Duration::from_secs(600)),
+                log,
+                store.clone(),
+                NullSink,
+                wake,
+                h,
+            );
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Lagging { who: who.to_string(), n, sender, store, peers, _keep: (relay, wakes) }
+        }
+
+        /// Peer `i` (`name`) claims every own seq of the sender but `holes`.
+        fn claim(&self, i: usize, name: &str, holes: &[u64]) {
+            let mut w = molt_core::AcceptedWindow::default();
+            for s in (1..=self.n).filter(|s| !holes.contains(s)) {
+                w.accept(s);
+            }
+            let claims = std::collections::BTreeMap::from([(self.who.clone(), w)]);
+            self.peers[i].0.publish_ack(crate::group_ack::GroupAck::new(name.into(), claims));
+        }
+
+        async fn floor_is(&self, peer: &str, want: u64) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let c = self.store.load().await.outbound.get(peer).copied().unwrap_or_default();
+                if c.ack_seen && c.acked_floor == want {
+                    return;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "{peer}'s floor never reached {want}: {c:?}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        async fn shutdown(self) {
+            self.sender.shutdown().await;
+            for (p, _) in self.peers {
+                p.shutdown().await;
+            }
+        }
+    }
+
+    /// (e) **Keystone: a round re-offers only what the peer lacks.** Petra
+    /// holds 295 of 300 owed envelopes; the round publishes exactly the 5
+    /// scattered holes, and once she holds them the floor reaches the end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_round_re_offers_only_the_scattered_seqs_a_peer_lacks() {
+        let holes = [17, 90, 151, 222, 288];
+        let lag = Lagging::new("erik", 300, &["petra"], &["petra"]).await;
+        lag.claim(0, "petra", &holes);
+        lag.floor_is("petra", 16).await;
+        lag.peers[0].1.until("the holes never arrived", 30, |s| holes.iter().all(|h| s.contains(h))).await;
+        assert_eq!(__outbox_published("erik"), 5, "the round re-offered more than the holes");
+        lag.claim(0, "petra", &[]);
+        lag.floor_is("petra", 300).await;
+        let seen = lag.peers[0].1.seqs();
+        assert!(seen.iter().all(|s| holes.contains(s)), "a held envelope was re-offered: {seen:?}");
+        lag.shutdown().await;
+    }
+
+    /// (e) **Two lagging peers with different holes get the union**, one
+    /// publish each: petra lacks 40, 120, 200; zoe lacks 77, 120, 250.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_lagging_peers_get_the_union_of_what_they_lack() {
+        let union = [40, 77, 120, 200, 250];
+        let lag = Lagging::new("elsa", 300, &["petra", "zoe"], &["petra", "zoe"]).await;
+        lag.claim(0, "petra", &[40, 120, 200]);
+        lag.claim(1, "zoe", &[77, 120, 250]);
+        lag.floor_is("petra", 39).await;
+        lag.floor_is("zoe", 76).await;
+        for (i, (_, arrivals)) in lag.peers.iter().enumerate() {
+            arrivals.until("the union never arrived", 30, |s| union.iter().all(|u| s.contains(u))).await;
+            let seen = arrivals.seqs();
+            assert!(seen.iter().all(|s| union.contains(s)), "peer {i} got more than the union: {seen:?}");
+        }
+        assert_eq!(__outbox_published("elsa"), 5);
+        lag.shutdown().await;
+    }
+
+    /// (e) **A peer without a sheet gets the whole tail**: zoe never acked
+    /// (an older build) and is heard, so petra's sheet narrows nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_peer_without_a_sheet_gets_the_whole_tail() {
+        let lag = Lagging::new("emil", 300, &["petra"], &["petra", "zoe"]).await;
+        lag.claim(0, "petra", &[17, 90]);
+        lag.floor_is("petra", 16).await;
+        lag.peers[0].1.until("the whole tail never arrived", 30, |s| (17..=300).all(|q| s.contains(&q))).await;
+        let first: std::collections::BTreeSet<u64> = lag.peers[0].1.seqs()[..284].iter().copied().collect();
+        assert_eq!(first, (17..=300).collect(), "the first round was not the whole tail");
+        lag.shutdown().await;
+    }
+
+    /// (e) A sheet silent about the sender (its window was reset) leaves no
+    /// usable sheet: the next round re-offers the whole tail again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_peer_whose_window_was_reset_gets_the_whole_tail_again() {
+        let lag = Lagging::new("enno", 120, &["petra"], &["petra"]).await;
+        lag.claim(0, "petra", &[30, 60]);
+        lag.floor_is("petra", 29).await;
+        lag.peers[0].1.until("the holes never arrived", 30, |s| s.contains(&30) && s.contains(&60)).await;
+        lag.peers[0].0.publish_ack(crate::group_ack::GroupAck::new("petra".into(), std::collections::BTreeMap::new()));
+        lag.peers[0].1.until("the whole tail never came back", 30, |s| (30..=120).all(|q| s.contains(&q))).await;
+        lag.shutdown().await;
+    }
+
+    /// (e) A sheet holds what its floor proves and its window marks; below
+    /// the window, above the floor, a seq counts as lacking. The union lacks
+    /// what any peer lacks, a peer without a sheet everything.
+    #[test]
+    fn a_sheet_holds_only_what_it_marks_above_the_floor() {
+        let mut w = molt_core::AcceptedWindow::default();
+        for seq in (1_990..=2_000).filter(|s| *s != 1_995) {
+            w.accept(seq);
+        }
+        let sheet = PeerSheet { at: 1, window: w.clone(), floor: 900 };
+        assert!(sheet.holds(800), "below the floor");
+        assert!(!sheet.holds(950), "below the window, above the floor");
+        assert!(sheet.holds(1_990) && sheet.holds(2_000));
+        assert!(!sheet.holds(1_995) && !sheet.holds(2_001));
+
+        let sheets = Sheets::default();
+        let (petra, zoe) = ("petra".to_string(), "zoe".to_string());
+        sheets.note(&petra, 1, &w, 900);
+        let only_petra = std::collections::BTreeSet::from([petra.clone()]);
+        let both = std::collections::BTreeSet::from([petra.clone(), zoe.clone()]);
+        assert!(!sheets.lacked(&only_petra, 1_990));
+        assert!(sheets.lacked(&both, 1_990), "zoe has no sheet");
+        let mut wz = molt_core::AcceptedWindow::default();
+        wz.accept(1_990);
+        sheets.note(&zoe, 1, &wz, 1_000);
+        assert!(!sheets.lacked(&both, 1_990));
+        assert!(sheets.lacked(&both, 1_991), "zoe lacks it");
+        assert!(sheets.lacked(&both, 1_995), "petra lacks it");
+        let round = Round { peers: Some(both), sheets, ..Round::default() };
+        assert!(!round.re_offers(1_990) && round.re_offers(1_995));
+        assert!(Round::default().re_offers(1_990), "no audience: the whole walk");
+    }
+
+    /// (e) A sheet older than the one held is ignored; a silent sheet and
+    /// an `ack_ahead` verdict leave none to keep.
+    #[tokio::test]
+    async fn a_sheet_is_kept_only_while_it_is_the_newest_usable_one() {
+        let petra = "petra".to_string();
+        let peers = std::collections::BTreeSet::from([petra.clone()]);
+        let sheets = Sheets::default();
+        let mut w = molt_core::AcceptedWindow::default();
+        w.accept(5);
+        sheets.note(&petra, 10, &w, 0);
+        sheets.note(&petra, 9, &molt_core::AcceptedWindow::default(), 0);
+        assert!(!sheets.lacked(&peers, 5), "an older sheet replaced a newer one");
+        sheets.forget(&petra);
+        assert!(sheets.lacked(&peers, 5));
+
+        let (log, store) = acked_through_ten().await;
+        let (me, from) = ("walter".to_string(), petra.clone());
+        assert_eq!(apply_group_ack(&log, &store, &me, &from, &sheet_at(2_000, 1..=10)).await, Some(10));
+        let silent = crate::group_ack::GroupAck::new(petra.clone(), std::collections::BTreeMap::new());
+        assert_eq!(apply_group_ack(&log, &store, &me, &from, &silent).await, None);
+        assert_eq!(apply_group_ack(&log, &store, &me, &from, &sheet_at(3_000, 1..=40)).await, None, "ack_ahead");
     }
 }

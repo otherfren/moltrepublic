@@ -5,8 +5,8 @@
 `docs_archive/transport/relay_pool.md` §5.3), (j) and (l)'s runtime
 behaviour in v0.1.8 (§10, §11, §22), (g) (§13), (m) and (n)
 (`relay_pool.md` §5.4), (o) (§14), (p)
-(`docs_archive/files/mirroring.md` §3.2), (k) (§23) and (l)'s repair
-(§24) in v0.1.11; open: (e) and the residuals below.**
+(`docs_archive/files/mirroring.md` §3.2), (k) (§23), (l)'s repair
+(§24) and (e) (§25) in v0.1.11; open: the residuals below.**
 
 ## Observation (counts and shapes only)
 
@@ -20,14 +20,11 @@ window's cap deadlock, gap 25 of
 `docs_archive/rejoin/rejoin_completion_plan.md`), with the size cliff as
 a second cause.
 
-## Open items
-
-**(e) Re-offer only what is missing.** Re-offer what the lagging peer's
-last ack sheet lacks instead of the whole tail (`group_runtime.rs`,
-`publish_pass`). 10 h.
-
 ## Residuals of the built items
 
+- **(e) re-offer what is missing (§25).** Sheets live in memory: after a
+  restart, a round serves the whole walk until each audience peer sent a
+  sheet; a never-acked heard peer keeps every round whole.
 - **(d) fresh frames first (§18).** A seat on v0.1.5 or older, or one not
   heard since the open, whose floor stands more than 640 positions below
   the log end holds fresh frames behind the walk for everyone. A sender

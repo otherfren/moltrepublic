@@ -1691,8 +1691,7 @@ mark, and an older one is dropped (`newer_stance`, `proposals.rs:1569`,
 called by the approval arm `net/ingest.rs:519` and `register_decline`
 `proposals.rs:1594`); arrival order does not decide.
 
-**Residuals.** The re-offer still walks the whole tail (item (e) of
-`docs/03_delivery_hardening.md`); a seat on v0.1.5 or older, or one not
+**Residuals.** A seat on v0.1.5 or older, or one not
 heard since the open, whose floor stands more than 640 positions below
 the log end (the 18 h field seat) holds fresh frames behind the walk for
 everyone, as before this rule, minus the extra round.
@@ -1760,8 +1759,8 @@ ladder and budget, a 110-frame tail):
 | lowest seat creeps one frame per 9 s, another stands | a round every 10 s, the budget spent in 2 min | rounds at 10, 50, 130, 290, 610, 1210 s ...; the standing seat marked after 3 |
 
 The quarter-per-round peer needs 14 rounds in either rule; the ladder,
-not the budget, now paces them. Re-offering only what is missing is item
-(e) of `docs/03_delivery_hardening.md`.
+not the budget, now paces them. Since §25 a round re-offers only what its
+peers lack.
 
 Pins: `group_runtime::tests::{a_peer_acking_a_quarter_of_each_round_does_not_spend_the_hour_in_minutes,
 a_slow_steady_acker_costs_one_round_per_walk,
@@ -1993,3 +1992,62 @@ shifted; the open still refuses it). Pins: `molt-storage`
 `a_log_shifted_by_the_killed_migration_is_realigned_at_open`,
 `a_log_with_an_unplaceable_frame_is_left_as_it_was`,
 `a_realignment_killed_before_the_swap_finishes_at_the_next_open`.
+
+## 25. A round re-offers only what its peers lack (v0.1.11)
+
+Field 2026-11-29 (§14, §18): 80 rounds each re-offered the whole owed
+tail (about 2,400 positions) although the lagging seat held most of it.
+The sheet that keeps the floor down already says what is missing: its
+window (`high` plus 1,024 bits, §4.2) marks every seq the peer accepted
+in `(high - 1024, high]`, and the floor proves everything below. No wire
+or sheet change.
+
+**Rule.** A granted round serves its *audience*: the configured peers it
+may reach (heard, or all of them in the open rounds, §9) that are owed an
+own envelope or never acked. In the rewound walk `(log_seq, offered]` a
+re-offer is published only if some audience peer lacks it; skipped seqs
+move the walk's cursor like foreign ones. First offers (§18's fresh run,
+the rest above `offered`), gap answers (§10) and the close (§12) are
+unchanged. Per audience peer, judged when the envelope's turn comes, so a
+sheet landing mid-walk counts for the rest of it:
+
+| peer | lacks |
+|---|---|
+| usable sheet | a seq above its floor that the sheet neither names as `high` nor marks in its window; below the window (which the window reads as accepted) counts as lacking |
+| no usable sheet | the whole walk |
+
+A sheet is usable when this runtime applied it to the peer's floor (§4.4,
+including §11's regression rewind) and no newer one (`at`) of that peer
+arrived; an older one is ignored, as it may predate a regression. The
+runtime forgets a peer's sheet on: a sheet silent about this seat (a reset
+window, an operator resync), an `ack_ahead` verdict or a held ahead
+episode (§11), an unread log (§22), and its own merge of that peer's
+re-key. Sheets live in memory only: after a runtime start, a walk resumed
+from a persisted rewound cursor, or a peer heard of only before the start,
+gets the whole walk. A never-acked peer (an older build) or an
+`ack_ahead` peer before its give-up lacks everything, so a round reaching
+one is the whole-tail round as before. A given-up `ack_ahead` peer is not
+in the audience (§11). An empty audience serves everyone.
+
+Why the union, and why "lacking" in doubt: one publish reaches every peer;
+a re-sent frame is a duplicate its holder drops, a withheld one is a loss
+until the next round.
+
+Unchanged: every re-offer is a fresh encryption; the floor, its
+monotonicity and its meaning, the compaction gate (WP4a, F4b), the round
+budget, the ladder (§19: the round still walks to the same end) and the
+pin and give-up counts (§14). A round that publishes a subset, or
+nothing, is a round.
+
+Residuals: a window that regresses after its last sheet (a hard kill)
+gets what it lost one round later, after its next sheet - as the floor,
+which stood on the same claims. The coordinator's own re-key commit does
+not forget the restored seat's sheet; the new device's first sheet is
+silent about this seat and does.
+
+Pins: `group_runtime::tests::{a_round_re_offers_only_the_scattered_seqs_a_peer_lacks,
+two_lagging_peers_get_the_union_of_what_they_lack,
+a_peer_without_a_sheet_gets_the_whole_tail,
+a_peer_whose_window_was_reset_gets_the_whole_tail_again,
+a_sheet_holds_only_what_it_marks_above_the_floor,
+a_sheet_is_kept_only_while_it_is_the_newest_usable_one}`.
