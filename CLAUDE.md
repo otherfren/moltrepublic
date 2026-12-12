@@ -401,7 +401,17 @@ ring-flavored `tokio-rustls`; ADR-0005 (2026-07-31) decided against the pool
   `--features embedded-tor` build).
 
 - **The wiki meaning search (`model2vec-rs` + `tokenizers`) has NO exception.**
-  `crates/molt-engine/tests/embedding_c_free_guard.rs` checks the resolved graph of every feature set (closure, features, build scripts, `links`, `-sys`, network crates) and names whoever flips `esaxx-rs/cpp`, `onig` or `hf-hub` back on.
+  `crates/molt-engine/tests/embedding_c_free_guard.rs` resolves five
+  workspace feature sets (default, `embedded-tor`, `ui-testing`,
+  `live-preview`, all) plus seven host triples and pins the whole closure
+  as `(name, version, source)` with build-script, `links`, proc-macro and
+  off-host marks; every crate needs a crates.io checksum in Cargo.lock, and
+  its packaged sources are scanned for sockets, native linking, foreign
+  `extern` blocks, `asm!`, `Command::new` and shipped C/object files
+  against per-crate allowlists. It names whoever flips `esaxx-rs/cpp`,
+  `onig` or `hf-hub` back on. Updating a pinned crate (any `cargo update`
+  touching it) means reading the new version's build script, shipped
+  non-Rust files and features before changing its PIN row.
 
 Keep new code pure-Rust where you can; these are the sanctioned exceptions.
 
