@@ -1978,8 +1978,14 @@ to authenticate and the next open refused the log.
 
 When `replay_log` fails to authenticate a frame in a keyed segment,
 `open_workspace` runs `realign_shifted_log` on that segment, never on a
-log that reads fine:
+log that reads fine. A torn last append was already cut off by then
+(the normal open's torn-tail rule), so a shifted segment with a torn
+tail re-aligns like any other.
 
+- Refused before any search: a normal segment behind the damaged one
+  (`after > 0`), and a failing frame whose successor opens at its own
+  seq (damage in place, e.g. a rotten nonce the CRC does not cover, not
+  a shift).
 - Frames that open at their position stay, byte for byte.
 - Each later frame is searched upward from where the previous one ended,
   under the segment's key, at most `SEGMENT_ROTATE_BYTES / 48 + 1` seqs
@@ -1998,6 +2004,10 @@ log that reads fine:
   in place and the next open runs it again.
 - A frame it cannot place, or a normal segment behind the damaged one,
   writes nothing: the open fails as before.
+- The kept copy goes when compaction drops segment `<no>` (WP4a): part
+  of it may be sealed under the workspace key, which compaction must not
+  leave readable. An orphaned copy (a crash between key erase and unlink)
+  is swept at open like a keyless segment.
 
 Logged once: `log_realign=done|refused segment= frames= moved= unplaced=
 after=`. The dropped frames are lost; their seqs read as absent, so a
@@ -2007,7 +2017,11 @@ end of a non-active segment (a gap before the next segment, no frame
 shifted; the open still refuses it). Pins: `molt-storage`
 `a_log_shifted_by_the_killed_migration_is_realigned_at_open`,
 `a_log_with_an_unplaceable_frame_is_left_as_it_was`,
-`a_realignment_killed_before_the_swap_finishes_at_the_next_open`.
+`a_realignment_killed_before_the_swap_finishes_at_the_next_open`,
+`bit_rot_in_a_keyed_segment_is_refused_without_a_search`,
+`a_shifted_segment_with_one_behind_is_refused_before_the_search`,
+`a_shifted_log_with_a_torn_tail_is_realigned`,
+`a_kept_damaged_segment_goes_with_its_compacted_segment`.
 
 ## 25. A round re-offers only what its peers lack (v0.1.11)
 

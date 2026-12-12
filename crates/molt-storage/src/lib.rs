@@ -1563,8 +1563,10 @@ impl OpenedWorkspace {
         self.seg_keys = Some(table);
         // 2) … only then the bytes (a crash in between leaves files nobody
         //    can read, which the next run unlinks)
-        for (_, path, _) in &doomed {
+        for (no, path, _) in &doomed {
             let _ = fs::remove_file(path);
+            // part of it may be sealed under the workspace key (§24)
+            let _ = fs::remove_file(self.dir.join("log").join(realign_kept_name(*no)));
         }
         Ok(doomed.len())
     }
@@ -1581,6 +1583,16 @@ impl OpenedWorkspace {
             if table.dek(no).is_none() && fs::remove_file(&path).is_ok() {
                 tracing::info!(segment = no, "swept a log segment whose key was erased");
                 swept += 1;
+            }
+        }
+        let kept = fs::read_dir(self.dir.join("log")).into_iter().flatten().flatten().filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let no = name.strip_prefix(REALIGN_KEPT)?.strip_prefix('-')?.parse::<u64>().ok()?;
+            Some((no, e.path()))
+        });
+        for (no, path) in kept {
+            if table.dek(no).is_none() && fs::remove_file(&path).is_ok() {
+                tracing::info!(segment = no, "swept a kept damaged segment whose key was erased");
             }
         }
         swept
@@ -3072,7 +3084,7 @@ pub fn open_workspace(ws_dir: &Path) -> Result<(OpenedWorkspace, LoadedState), S
         Err(e) => {
             let (Some(no), Some(table)) = (failed_in, seg_keys.as_ref()) else { return Err(e) };
             let out = realign_shifted_log(ws_dir, &key, &id, table, no)?;
-            if out.moved == 0 {
+            if out.moved == 0 && out.unplaced == 0 && out.after == 0 {
                 return Err(e);
             }
             let outcome = if out.done { "done" } else { "refused" };
@@ -3180,10 +3192,17 @@ fn open_transport_state(
 /// Where a re-alignment keeps the damaged segment it replaced (§24).
 const REALIGN_KEPT: &str = "realign.damaged";
 
+/// The kept copy of segment `no`, under `log/`.
+fn realign_kept_name(no: u64) -> String {
+    format!("{REALIGN_KEPT}-{no:06}")
+}
+
 #[cfg(test)]
 thread_local! {
     /// Test seam: stop a re-alignment after its key table, before the swap.
     static REALIGN_STOP_AFTER_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test seam: trial decrypts a re-alignment ran.
+    static REALIGN_TRIALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// What [`realign_shifted_log`] found and did.
@@ -3239,19 +3258,35 @@ fn realign_shifted_log(
         return Ok(out);
     }
     let under = |k: &[u8; 32], seq: u64, f: &RawFrame<'_>| {
+        #[cfg(test)]
+        REALIGN_TRIALS.with(|t| t.set(t.get() + 1));
         decrypt_frame(k, id, no, seq, f.nonce, f.ciphertext).ok().filter(|p| envelope_seq(p) == Some(seq))
     };
     out.frames = u64::try_from(frames.len()).unwrap_or(u64::MAX);
+    // the moved runs take the numbers above `no`: only free behind the
+    // newest segment, or behind an earlier killed re-alignment's own
+    out.after = list_sorted(&ws_dir.join("log"), ".mlog")
+        .iter()
+        .filter(|(n, _)| *n > no && table.dek(*n).is_some() && !table.realigned(*n))
+        .count();
+    if out.after > 0 {
+        return Ok(out);
+    }
     let (mut next, mut keep_end, mut shifted) = (first, 0usize, false);
     let mut placed: Vec<(u64, Zeroizing<Vec<u8>>)> = Vec::new();
     // bounds the open: past it, a frame that does not follow on is unplaced
     let mut budget = REALIGN_REACH.saturating_mul(4);
-    for frame in &frames {
+    for (i, frame) in frames.iter().enumerate() {
         if !shifted {
             if under(&dek, next, frame).or_else(|| under(key, next, frame)).is_some() {
                 next += 1;
                 keep_end = frame.end;
                 continue;
+            }
+            // the next frame at its own seq: this one is damaged, not shifted
+            if frames.get(i + 1).is_some_and(|f| under(&dek, next + 1, f).or_else(|| under(key, next + 1, f)).is_some()) {
+                out.unplaced = 1;
+                return Ok(out);
             }
             shifted = true;
         }
@@ -3268,16 +3303,10 @@ fn realign_shifted_log(
             None => out.unplaced += 1,
         }
     }
-    // the moved runs take the numbers above `no`: only free behind the
-    // newest segment, or behind an earlier killed re-alignment's own
-    out.after = list_sorted(&ws_dir.join("log"), ".mlog")
-        .iter()
-        .filter(|(n, _)| *n > no && table.dek(*n).is_some() && !table.realigned(*n))
-        .count();
-    if out.moved == 0 || out.unplaced > 0 || out.after > 0 {
+    if out.moved == 0 || out.unplaced > 0 {
         return Ok(out);
     }
-    let kept = format!("log/{REALIGN_KEPT}-{no:06}");
+    let kept = format!("log/{}", realign_kept_name(no));
     if !ws_dir.join(&kept).exists() {
         write_atomic(ws_dir, &kept, &data, false)?;
     }
@@ -6016,6 +6045,90 @@ mod tests {
         let (_ws, loaded) = open_workspace(&dir).expect("finished at the next open");
         let seqs: Vec<u64> = loaded.tail.iter().map(|e| e.seq).collect();
         assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 9, 10, 11]);
+    }
+
+    /// §24: bit rot in a keyed segment's nonce is no shift: the frame behind
+    /// the damaged one opens at its own seq, so the open refuses without a
+    /// search.
+    #[test]
+    fn bit_rot_in_a_keyed_segment_is_refused_without_a_search() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 1, 3);
+        ws.migrate_to_segment_keys().expect("migrate");
+        for seq in 8..=10 {
+            ws.append(&chat(seq, &format!("msg {seq}"))).expect("append");
+        }
+        ws.sync().expect("sync");
+        let dir = ws.dir().to_path_buf();
+        drop(ws);
+        let path = dir.join("log").join(segment_name(2));
+        let mut data = fs::read(&path).expect("segment 2");
+        let (frames, _) = split_frames(&data);
+        // the CRC covers the ciphertext only: rot in the nonce reaches the AEAD
+        let rot = frames[1].end + FRAME_HEADER_LEN;
+        data[rot] ^= 0x01;
+        fs::write(&path, &data).expect("rot");
+        let before = dir_bytes(&dir.join("log"));
+        let table = segkeys::read_table(&dir, &workspace_key_of(&dir), &id_of(&dir)).expect("table").expect("some");
+        REALIGN_TRIALS.with(|t| t.set(0));
+        let out = realign_shifted_log(&dir, &workspace_key_of(&dir), &id_of(&dir), &table, 2).expect("plan");
+        assert!(!out.done && out.unplaced == 1 && out.moved == 0, "{out:?}");
+        assert!(REALIGN_TRIALS.with(std::cell::Cell::get) < 16, "searched: {} trial decrypts", REALIGN_TRIALS.with(std::cell::Cell::get));
+        assert!(open_workspace(&dir).is_err(), "still refused");
+        assert_eq!(dir_bytes(&dir.join("log")), before, "nothing written");
+    }
+
+    /// §24: a shifted segment with a normal segment behind it is refused
+    /// before any frame is searched.
+    #[test]
+    fn a_shifted_segment_with_one_behind_is_refused_before_the_search() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (dir, _) = shifted_log(tmp.path(), None);
+        let (key, id) = (workspace_key_of(&dir), id_of(&dir));
+        let mut table = segkeys::read_table(&dir, &key, &id).expect("table").expect("some");
+        table.put(segkeys::SegmentKey { no: 3, first_seq: 12, dek: segkeys::SegmentKeyTable::fresh_dek().expect("dek"), realigned: false });
+        fs::write(dir.join("log").join(segment_name(3)), b"").expect("segment 3");
+        REALIGN_TRIALS.with(|t| t.set(0));
+        let out = realign_shifted_log(&dir, &key, &id, &table, 2).expect("plan");
+        assert_eq!((out.after, out.done), (1, false), "{out:?}");
+        assert_eq!(REALIGN_TRIALS.with(std::cell::Cell::get), 0, "searched before refusing");
+    }
+
+    /// §24: a shifted active segment whose last append was also torn is
+    /// re-aligned: the open drops the torn fragment first, as always.
+    #[test]
+    fn a_shifted_log_with_a_torn_tail_is_realigned() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (dir, damaged) = shifted_log(tmp.path(), None);
+        let path = dir.join("log").join(segment_name(2));
+        let mut torn = damaged.clone();
+        torn.extend_from_slice(&damaged[..20]);
+        fs::write(&path, &torn).expect("tear");
+        let (_ws, loaded) = open_workspace(&dir).expect("opens");
+        let seqs: Vec<u64> = loaded.tail.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 9, 10, 11]);
+    }
+
+    /// §24 + WP4a: the kept damaged copy goes when compaction drops its
+    /// segment, and an orphaned copy is swept like a keyless segment.
+    #[test]
+    fn a_kept_damaged_segment_goes_with_its_compacted_segment() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (dir, damaged) = shifted_log(tmp.path(), None);
+        let kept = dir.join("log").join(format!("{REALIGN_KEPT}-000002"));
+        let (mut ws, _) = open_workspace(&dir).expect("realigned");
+        assert!(kept.exists());
+        ws.rotate().expect("rotate");
+        ws.append(&chat(12, "after")).expect("append");
+        assert!(ws.drop_segments_below(11).expect("drop") >= 2);
+        assert!(!dir.join("log").join(segment_name(2)).exists());
+        assert!(!kept.exists(), "the damaged copy outlived its segment");
+
+        fs::write(&kept, &damaged).expect("an orphan from a crash");
+        ws.sweep_keyless_segments();
+        assert!(!kept.exists(), "the orphaned copy was not swept");
     }
 
     fn dir_bytes(dir: &Path) -> BTreeMap<String, Vec<u8>> {
