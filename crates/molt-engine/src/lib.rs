@@ -1977,6 +1977,8 @@ pub(crate) struct State {
     /// command carries only the epoch they were built under - the
     /// `restore_staging` idiom.
     pub(crate) wiki_index_staging: std::sync::Arc<std::sync::Mutex<Option<WikiIndexes>>>,
+    /// `ontology.yaml` as the current base carries it, read once per base.
+    pub(crate) ontology: Option<wiki_index::ontology::Cache>,
     /// Meaning search: the model folder's check, the model, the section
     /// vectors (`wiki_meaning.rs`).
     pub(crate) meaning: wiki_meaning::Meaning,
@@ -2370,6 +2372,7 @@ impl State {
             wiki_search_epoch: 0,
             wiki_search_dirty: std::collections::BTreeSet::new(),
             wiki_index_building: None,
+            ontology: None,
             wiki_index_staging: std::sync::Arc::new(std::sync::Mutex::new(None)),
             meaning: wiki_meaning::Meaning::default(),
             proposals: HashMap::new(),

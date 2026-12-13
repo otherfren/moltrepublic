@@ -26,6 +26,8 @@ pub(crate) struct Required {
 /// One `types` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct TypeDef {
+    // a hint for external consumers; parsed so the format is checked
+    #[allow(dead_code)]
     pub(crate) folder: Option<String>,
     pub(crate) properties: Vec<String>,
 }
@@ -36,9 +38,14 @@ pub(crate) struct PredicateDef {
     pub(crate) from: Option<Vec<String>>,
     pub(crate) to: Option<Vec<String>>,
     pub(crate) same_type: bool,
+    // external consumers' flags (§3 flag table); parsed so the format is checked
+    #[allow(dead_code)]
     pub(crate) symmetric: bool,
+    #[allow(dead_code)]
     pub(crate) transitive: bool,
+    #[allow(dead_code)]
     pub(crate) navigation: bool,
+    #[allow(dead_code)]
     pub(crate) locator: bool,
 }
 
@@ -426,6 +433,39 @@ pub(crate) const KINDS: [&str; 6] = [
     "invalid_enum",
     "endpoint_type",
 ];
+
+/// The longest list a cache keeps per kind: the largest `limit`.
+const CACHE_CAP: usize = 500;
+
+/// The schema read off one base, and its findings once a graph checked it.
+pub(crate) struct Cache {
+    /// `(applied_epoch, wiki_rev)` it was read under.
+    pub(crate) key: (u64, u64),
+    pub(crate) parsed: Parsed,
+    pub(crate) findings: Option<Findings>,
+}
+
+/// Per kind of [`KINDS`]: the total and the first items.
+pub(crate) struct Findings {
+    pub(crate) totals: [u64; 6],
+    pub(crate) items: [Vec<(String, String)>; 6],
+}
+
+impl Findings {
+    pub(crate) fn of(found: Vec<Violation>) -> Findings {
+        let mut f = Findings { totals: [0; 6], items: Default::default() };
+        for v in found {
+            let Some(at) = KINDS.iter().position(|k| *k == v.kind) else {
+                continue;
+            };
+            f.totals[at] = f.totals[at].saturating_add(1);
+            if f.items[at].len() < CACHE_CAP {
+                f.items[at].push((v.path, v.detail));
+            }
+        }
+        f
+    }
+}
 
 /// One schema violation; `kind` is one of [`KINDS`].
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5583,7 +5583,8 @@ pub enum Command {
     },
     /// The header keys this republic actually uses, with their values -
     /// the ontology as it IS, derived from the fold. A view, never a
-    /// registry: it answers "what is usual here", it governs nothing.
+    /// registry: it answers "what is usual here", it governs nothing. The
+    /// declared schema is `ontology.yaml`, which `wiki_health` checks.
     WikiProps,
     /// The meaning models this build accepts, with the current folder's
     /// state (`docs_archive/wiki/wiki_search.md` §6). Nothing is fetched.
@@ -8223,6 +8224,9 @@ pub enum Reply {
         /// How many such groups there are.
         #[serde(default)]
         direction_outliers_total: u64,
+        /// The wiki against its declared schema, `ontology.yaml`.
+        #[serde(default)]
+        schema: WikiSchemaHealth,
         /// The base revision the GRAPH reflects.
         index_rev: u64,
         /// The base revision of the fold itself.
@@ -9132,6 +9136,50 @@ pub struct WikiRepairedLinks {
     pub to: String,
     /// The pages whose links were rewritten, path-sorted.
     pub pages: Vec<String>,
+}
+
+/// The wiki against its `ontology.yaml` ([`Reply::WikiHealth`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WikiSchemaHealth {
+    /// `ok`, `missing`, `unparsable` or `unknown_version`; empty from an
+    /// older engine.
+    #[serde(default)]
+    pub state: String,
+    /// The parse fault or the version seen, else empty.
+    #[serde(default)]
+    pub error: String,
+    /// Schema keys this engine ignored, and a `link_keys` order other than
+    /// the resolver's.
+    #[serde(default)]
+    pub notes: Vec<String>,
+    /// Violations over all kinds.
+    #[serde(default)]
+    pub violations_total: u64,
+    /// The six kinds in fixed order while `state` is `ok` and the index is
+    /// built, else empty.
+    #[serde(default)]
+    pub kinds: Vec<WikiSchemaKind>,
+}
+
+/// One kind of schema violation ([`WikiSchemaHealth`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSchemaKind {
+    /// `undeclared_type`, `undeclared_predicate`, `undeclared_key`,
+    /// `missing_required`, `invalid_enum` or `endpoint_type`.
+    pub kind: String,
+    /// How many of this kind there are.
+    pub total: u64,
+    /// Path-ordered, capped by the request's `limit`.
+    pub items: Vec<WikiSchemaItem>,
+}
+
+/// One schema violation ([`WikiSchemaKind`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiSchemaItem {
+    /// The page.
+    pub path: String,
+    /// One fact: `type person`, `key born`, `status: drafty`.
+    pub detail: String,
 }
 
 /// One `type` value with the header keys its pages carry

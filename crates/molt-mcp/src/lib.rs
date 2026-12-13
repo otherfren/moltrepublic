@@ -2204,7 +2204,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "wiki_props",
             command: "wiki_props",
             scope: Scope::Read,
-            description: "Every relation this republic's wiki actually uses - header keys and inline `[[predicate::Name]]` alike - one entry per key under `keys`, each with its values and how often each occurs. The ontology as it IS: read it before writing a header or a relation, it answers \"what is usual here\" without a schema. It governs nothing; the ontology is content.",
+            description: "Every relation this republic's wiki actually uses - header keys and inline `[[predicate::Name]]` alike - one entry per key under `keys`, each with its values and how often each occurs. Usage: read it before writing a header or a relation, it answers \"what is usual here\". The declared schema is ontology.yaml; wiki_health checks against it.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::WikiProps),
         },
@@ -2394,7 +2394,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "wiki_health",
             command: "wiki_health",
             scope: Scope::Read,
-            description: "The wiki's hygiene in one read. `dangling` = names some document links to and no document carries, each with who references them - the best \"what should I write next\" signal; `orphans` = documents nothing links to; `key_drift` = groups of front-matter keys that differ only in case or separator (`status` and `Status` are two fields to every property query). `files` = the file references that rot: `dangling` (no shared file carries the `upload:<sha256 hex, 12..64>` prefix), `temporary` (the only match is not persisted yet) and `ambiguous` (more than one file carries the prefix), each naming the `paths` that reference it. `head` and `base` name the chain height and folded base this read was measured on - a hygiene value is LOCAL truth. `limit` caps each list on its own, 1..=500 (default 100), and each carries its own total. `props_by_type` = per `type` value, how many pages carry it and how many of them carry each header key - the WRONG key `key_drift` cannot see (seven `person` pages on `year` while forty carry `notable_year`). `direction_outliers` = a predicate asserted between a type pair the wiki itself rarely uses, with the pair it usually runs between; HEURISTIC - read it as \"check these\", not as \"these are wrong\". While the index rebuilds after a large apply the reply is `index_building: true` with empty lists - ask again, it is a state, not a fault.",
+            description: "The wiki's hygiene in one read. `dangling` = names some document links to and no document carries, each with who references them - the best \"what should I write next\" signal; `orphans` = documents nothing links to; `key_drift` = groups of front-matter keys that differ only in case or separator (`status` and `Status` are two fields to every property query). `files` = the file references that rot: `dangling` (no shared file carries the `upload:<sha256 hex, 12..64>` prefix), `temporary` (the only match is not persisted yet) and `ambiguous` (more than one file carries the prefix), each naming the `paths` that reference it. `head` and `base` name the chain height and folded base this read was measured on - a hygiene value is LOCAL truth. `limit` caps each list on its own, 1..=500 (default 100), and each carries its own total. `props_by_type` = per `type` value, how many pages carry it and how many of them carry each header key - the WRONG key `key_drift` cannot see (seven `person` pages on `year` while forty carry `notable_year`). `direction_outliers` = a predicate asserted between a type pair the wiki itself rarely uses, with the pair it usually runs between; HEURISTIC - read it as \"check these\", not as \"these are wrong\". `schema` = the wiki against its ontology.yaml: `state` ok, missing, unparsable or unknown_version (refused: this build reads version 1), `error` the fault, `notes` the schema keys ignored, and `kinds` (undeclared_type, undeclared_predicate, undeclared_key, missing_required, invalid_enum, endpoint_type) each with `total` and `items` of `path` and `detail`; it governs nothing. While the index rebuilds after a large apply the reply is `index_building: true` with empty lists - ask again, it is a state, not a fault.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -5598,6 +5598,26 @@ pub(crate) mod tests {
         for word in ["final_height", "final_wait"] {
             assert!(status.contains(word), "status never explains {word}");
         }
+    }
+
+    /// The read key's `wiki_health` carries the schema finding.
+    #[tokio::test]
+    async fn the_read_key_health_carries_the_schema() {
+        let h = solo();
+        let mut text = String::new();
+        for _ in 0..200 {
+            text = match dispatch_tool(&h, "wiki_health", &json!({}), Scope::Read).await {
+                Called::Done(Ok(t)) => t,
+                Called::Done(Err(e)) => panic!("the read key's health failed: {e}"),
+                Called::Refused => panic!("the read key lost wiki_health"),
+            };
+            if !text.contains("\"index_building\":true") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let v: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(v["schema"]["state"], json!("missing"), "{text}");
     }
 
     /// The read scope is a LIST, not a guess: a new tool lands in the seat

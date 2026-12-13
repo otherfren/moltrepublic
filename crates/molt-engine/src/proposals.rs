@@ -2883,8 +2883,8 @@ impl State {
     }
 
     /// [`Command::WikiProps`]: what this republic's documents actually
-    /// say. The answer a human needs before writing a relation - and the
-    /// reason the ontology can stay content instead of becoming a schema.
+    /// say - usage. The answer a human needs before writing a relation;
+    /// the schema it is compared against is `ontology.yaml`.
     ///
     /// Inline predicates ride the graph's own inventory rather than a
     /// second pass here: the pairs are collected where the body is parsed,
@@ -3308,6 +3308,7 @@ impl State {
         self.refresh_wiki_graph();
         let cap = wiki_page_size(limit);
         let wiki_rev = self.wiki_base()?.1;
+        let schema = self.schema_health(cap)?;
         if self.wiki_graph.is_none() {
             self.spawn_wiki_index_build();
             // E4 (R7): a build in flight is a STATE, not a fault - the
@@ -3326,6 +3327,7 @@ impl State {
                 props_by_type_total: 0,
                 direction_outliers: Vec::new(),
                 direction_outliers_total: 0,
+                schema,
                 index_rev: 0,
                 wiki_rev,
                 head,
@@ -3389,12 +3391,66 @@ impl State {
                     from: o.from.into_iter().take(cap).collect(),
                 })
                 .collect(),
+            schema,
             index_rev: wiki_rev,
             wiki_rev,
             head,
             base,
             index_building: false,
         })
+    }
+
+    /// `ontology.yaml` off the current base, parsed at most once per base.
+    pub(crate) fn refresh_ontology(&mut self) -> Result<(), MoltError> {
+        let (key, parsed) = {
+            let (tree, rev) = self.wiki_base()?;
+            let key = (self.applied_epoch, rev);
+            if self.ontology.as_ref().is_some_and(|c| c.key == key) {
+                return Ok(());
+            }
+            (key, wiki_index::ontology::of_tree(&tree))
+        };
+        self.ontology = Some(wiki_index::ontology::Cache { key, parsed, findings: None });
+        Ok(())
+    }
+
+    /// The schema finding of `wiki_health`; the kinds need the held graph.
+    fn schema_health(&mut self, cap: usize) -> Result<molt_core::WikiSchemaHealth, MoltError> {
+        use wiki_index::ontology::{validate, Findings, Parsed, KINDS};
+        self.refresh_ontology()?;
+        let Some(cache) = self.ontology.as_mut() else {
+            return Ok(molt_core::WikiSchemaHealth::default());
+        };
+        let mut out = molt_core::WikiSchemaHealth {
+            state: cache.parsed.state().to_string(),
+            error: cache.parsed.error(),
+            ..molt_core::WikiSchemaHealth::default()
+        };
+        let Parsed::Ok(schema, notes) = &cache.parsed else {
+            return Ok(out);
+        };
+        out.notes = notes.clone();
+        let Some(graph) = self.wiki_graph.as_ref() else {
+            return Ok(out);
+        };
+        let findings = cache
+            .findings
+            .get_or_insert_with(|| Findings::of(validate(schema, graph, None, true)));
+        out.violations_total = findings.totals.iter().sum();
+        out.kinds = KINDS
+            .iter()
+            .zip(findings.totals.iter().zip(findings.items.iter()))
+            .map(|(kind, (total, items))| molt_core::WikiSchemaKind {
+                kind: (*kind).to_string(),
+                total: *total,
+                items: items
+                    .iter()
+                    .take(cap)
+                    .map(|(path, detail)| molt_core::WikiSchemaItem { path: path.clone(), detail: detail.clone() })
+                    .collect(),
+            })
+            .collect();
+        Ok(out)
     }
 
     /// The file references the whole base carries that rot (§3.7): the

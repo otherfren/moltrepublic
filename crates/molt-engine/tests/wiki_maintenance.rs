@@ -405,3 +405,55 @@ async fn wiki_health_flags_a_relation_asserted_backwards() {
         vec!["menschen/b0.md".to_string(), "menschen/b1.md".to_string()]
     );
 }
+
+fn schema_of(reply: &Reply) -> molt_core::WikiSchemaHealth {
+    match reply {
+        Reply::WikiHealth { schema, .. } => schema.clone(),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// Issue 21 criteria 3 and 4: `wiki_health` reads `ontology.yaml` and
+/// reports its state, its fault, the keys it ignored, and the violations
+/// per kind in the fixed order, each list capped by `limit`.
+#[tokio::test]
+async fn the_schema_finding_reports_each_state_and_counts_violations() {
+    let w = spawn_solo();
+    apply_patch(&w, &add("a.md", "---\ntype: person\n---")).await;
+    apply_patch(&w, &add("b.md", "# B")).await;
+    apply_patch(&w, &add("c.md", "# C")).await;
+    let s = schema_of(&health(&w, 0).await);
+    assert_eq!((s.state.as_str(), s.error.as_str(), s.violations_total), ("missing", "", 0));
+    assert!(s.kinds.is_empty());
+
+    let bad = "version: 1\ntypes: [";
+    apply_patch(&w, &add("ontology.yaml", bad)).await;
+    let s = schema_of(&health(&w, 0).await);
+    assert_eq!(s.state, "unparsable");
+    assert!(s.error.starts_with("yaml: "), "{}", s.error);
+    assert!(s.kinds.is_empty());
+
+    apply_patch(&w, &delete("ontology.yaml", bad)).await;
+    apply_patch(&w, &add("ontology.yaml", "version: 2")).await;
+    let s = schema_of(&health(&w, 0).await);
+    assert_eq!((s.state.as_str(), s.error.as_str()), ("unknown_version", "version 2: this build reads 1"));
+
+    apply_patch(&w, &delete("ontology.yaml", "version: 2")).await;
+    apply_patch(&w, &add("ontology.yaml", "version: 1\nrequired: [status]\nmappings: {}")).await;
+    let s = schema_of(&health(&w, 2).await);
+    assert_eq!((s.state.as_str(), s.error.as_str()), ("ok", ""));
+    assert_eq!(s.notes, vec!["ignored: mappings".to_string()]);
+    assert_eq!(s.violations_total, 4);
+    let kinds: Vec<&str> = s.kinds.iter().map(|k| k.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["undeclared_type", "undeclared_predicate", "undeclared_key", "missing_required", "invalid_enum", "endpoint_type"]
+    );
+    assert_eq!(s.kinds[0].total, 1);
+    assert_eq!(s.kinds[0].items[0].detail, "type person");
+    let missing = &s.kinds[3];
+    assert_eq!(missing.total, 3);
+    let paths: Vec<&str> = missing.items.iter().map(|i| i.path.as_str()).collect();
+    assert_eq!(paths, ["a.md", "b.md"], "capped by limit");
+    assert_eq!(missing.items[0].detail, "key status");
+}

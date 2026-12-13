@@ -214,10 +214,10 @@ pub(crate) struct WikiGraph {
     props: BTreeMap<String, Vec<(String, String)>>,
     /// Per document: its header alone (`ontology::validate`).
     pub(crate) headers: BTreeMap<String, DocHeader>,
-    /// The republic's ONTOLOGY as it actually is: every header key in use,
+    /// The republic's ONTOLOGY as it is used: every header key in use,
     /// each with its values and how often each occurs. Derived, so it
-    /// cannot rot - and a VIEW, never a registry: nothing here governs
-    /// what a document may say (decision 4, the ontology is content).
+    /// cannot rot. The declared schema is `ontology.yaml` (itself content,
+    /// voted); neither refuses a page.
     pub(crate) inventory: BTreeMap<String, BTreeMap<String, u32>>,
     /// Resolved out-edges.
     pub(crate) out: BTreeMap<String, Vec<Edge>>,
