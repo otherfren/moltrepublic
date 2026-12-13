@@ -939,7 +939,9 @@ impl State {
             Vec::new()
         };
         validate_payload_fits(surface, &payload, &self.roster(), self.lock_enabled())?;
-        let mut warnings = self.wiki_patch_check(surface, &payload)?;
+        let mut warnings: Vec<String> = coded(WARN_HEADER, self.wiki_patch_check(surface, &payload)?)
+            .map(|(c, m)| format!("{c}: {m}"))
+            .collect();
         if surface == Surface::Memory && !schema_checked {
             warnings.extend(self.schema_warnings(&payload).into_iter().map(|m| format!("{WARN_SCHEMA}: {m}")));
         }

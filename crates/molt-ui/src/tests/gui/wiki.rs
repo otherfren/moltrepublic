@@ -3373,8 +3373,9 @@ fn a_schema_warning_gets_its_own_toast_and_a_bad_header_still_wins() {
     assert_eq!(propose_toast(&w(&[])), ProposeToast::Plain);
     assert_eq!(propose_toast(&w(&["relay_cap: 90 KiB, ws://r takes 64 KiB"])), ProposeToast::Plain);
     assert_eq!(propose_toast(&w(&["schema: a.md: undeclared_type type robot", "schema: +3 more"])), ProposeToast::Schema);
-    assert_eq!(propose_toast(&w(&["a.md: header nests a mapping"])), ProposeToast::BadHeader);
-    assert_eq!(propose_toast(&w(&["schema: a.md: undeclared_key key x", "b.md: header nests a mapping"])), ProposeToast::BadHeader);
+    assert_eq!(propose_toast(&w(&["header: a.md: header nests a mapping"])), ProposeToast::BadHeader);
+    assert_eq!(propose_toast(&w(&["schema: a.md: undeclared_key key x", "header: b.md: header nests a mapping"])), ProposeToast::BadHeader);
+    assert_eq!(propose_toast(&w(&["header: schema: header nests a mapping"])), ProposeToast::BadHeader, "a page named schema");
 }
 
 fn solo_engine() -> WalletHandle {

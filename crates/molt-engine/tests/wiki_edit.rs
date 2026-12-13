@@ -801,6 +801,23 @@ async fn a_schema_violation_warns_and_never_refuses() {
     assert_eq!(schema_lines(&warnings), vec!["schema: d.md: missing_required key type".to_string()]);
 }
 
+/// The raw propose path codes its header warning too: a page at path
+/// `schema` reads as `header: schema: …`, never as a schema warning.
+#[tokio::test]
+async fn the_raw_path_codes_its_header_warning() {
+    let w = spawn_solo();
+    let raw = w
+        .execute(Command::Propose {
+            surface: Surface::Memory,
+            payload: serde_json::json!({ "op": "wiki_patch", "value": common::wiki_add("schema", "---\n- x\n---"), "summary": "+1" }),
+        })
+        .await
+        .expect("the raw path proposes");
+    let Reply::Proposed { warnings, .. } = raw else { panic!("not proposed") };
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("header: schema: "), "{warnings:?}");
+}
+
 /// No schema, no `schema` warning: health says `missing`.
 #[tokio::test]
 async fn without_a_schema_nothing_warns() {

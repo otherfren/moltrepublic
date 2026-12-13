@@ -139,7 +139,9 @@ the engine.
   `schema: ontology.yaml removed` on delete or rename, or
   `schema: N violations under the new schema`. No schema in the tree, no
   warning. `allow_warnings` naming `schema` is accepted and changes
-  nothing. A `wiki_edit` computes the schema warnings once, over an
+  nothing. The raw `propose` reply codes its header warning
+  `header: <path>: <fault>`, so a page at path `schema` never reads as a
+  schema warning. A `wiki_edit` computes the schema warnings once, over an
   overlay of the held graph (only the touched pages re-parsed).
 - **The first schema: `wiki_edit` op `{"op": "schema"}`.** It derives a
   draft from what the wiki already uses, valid against that wiki by
