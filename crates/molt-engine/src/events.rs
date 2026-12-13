@@ -1048,6 +1048,7 @@ impl State {
         self.delivery.inbound.clear();
         self.delivery.probed.clear();
         self.delivery.behind.clear();
+        self.delivery.gap_asked.clear();
         self.delivery.resend_held = None;
         self.delivery.ack_floors = molt_net::group_runtime::AckFloors::default();
         self.delivery.dups.clear();

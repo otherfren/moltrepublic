@@ -2545,6 +2545,9 @@ mod catch_up_status_tests {
         st.cmd_net_gap_wanted(&"cid".to_string(), &"bob".to_string(), vec![1], None);
         let cid = st.status().seats.into_iter().find(|s| s.member == "cid");
         assert!(cid.map_or(true, |c| c.gap_asked_at.is_none()));
+        // a same-named seat of the next workspace asked nothing yet
+        st.reset_workspace_state();
+        assert!(st.delivery.gap_asked.is_empty());
     }
 }
 
