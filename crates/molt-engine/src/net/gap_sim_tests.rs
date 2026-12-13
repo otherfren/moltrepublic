@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A seat's gap asks against a model of the answering sender's
-//! `gap_loop`: per-asker coalescing, turns of 16 frames paced by the
-//! publish, the per-window, per-minute and per-seq budgets.
+//! `gap_loop`: per-asker coalescing, turns of 16 frames published at once,
+//! the per-window, per-minute and per-seq budgets.
 
 use super::*;
 use crate::net::test_support::{T, id, presence_fixture};
@@ -27,8 +27,8 @@ struct Bob {
     minute: (u64, usize),
     listed: Option<u64>,
     busy_until: u64,
-    /// Tenths of a second per re-published frame.
-    tenths_per_frame: u64,
+    /// Tenths of a second one publish takes; a turn's frames go out at once.
+    tenths_per_publish: u64,
     resent: u64,
     full_answers: u64,
     per_seq: BTreeMap<u64, u32>,
@@ -150,7 +150,9 @@ impl Bob {
             }
         }
         let n = u64::try_from(resent.len()).expect("small");
-        self.busy_until = now + (n * self.tenths_per_frame).div_ceil(10);
+        if n > 0 {
+            self.busy_until = now + self.tenths_per_publish.div_ceil(10);
+        }
         if resent.is_empty() && gone.is_empty() {
             return;
         }
@@ -216,10 +218,10 @@ async fn run(st: &mut State, bob: &mut Bob, secs: u64, top: u64) -> Outcome {
 /// Fifty chats of bob ada holds, then `gap` own frames ada never got, 1:3
 /// with foreign log entries, behind `away` foreign ones; the newest
 /// arrives. Returns the newest seq and bob's chat count.
-fn behind(away: u64, gap: u64, tenths_per_frame: u64) -> (State, Bob, u64, usize) {
+fn behind(away: u64, gap: u64, tenths_per_publish: u64) -> (State, Bob, u64, usize) {
     let mut st = presence_fixture();
     crate::net::delivery_tests::attach_dead_group(&mut st, false);
-    let mut bob = Bob { tenths_per_frame, ..Bob::default() };
+    let mut bob = Bob { tenths_per_publish, ..Bob::default() };
     let mut prev = 0;
     for _ in 0..50 {
         prev = bob.push(true, prev);
@@ -253,14 +255,16 @@ async fn a_wake_behind_a_long_foreign_span_closes_with_one_resend() {
     assert_eq!(out.applied, chats);
 }
 
-/// A seat 1000 own frames behind, the sender publish-bound at 1.2 s a
-/// frame: every frame is re-published once, in turns of 16 about 20 s
-/// apart (the shape of issue 20's sender log), and the stream ends level.
+/// A seat 1000 own frames behind, the sender at 1.2 s a publish: every
+/// frame is re-published once, in turns of 16, and the stream ends level
+/// within five minutes (25 minutes while a turn published one frame after
+/// another).
 #[tokio::test]
 async fn a_long_refetch_republishes_each_owed_frame_once() {
     let (mut st, mut bob, top, chats) = behind(0, 1_000, 12);
     let out = run(&mut st, &mut bob, 3_600, top).await;
-    assert!(out.level_at.is_some(), "not level after an hour");
+    eprintln!("level_at={:?} resent={} full_answers={}", out.level_at, out.resent, out.full_answers);
+    assert!(out.level_at.is_some_and(|t| t <= 300), "level at {:?}", out.level_at);
     assert_eq!(out.resent, 1_000);
     assert_eq!(out.max_per_seq, 1);
     assert!(out.full_answers * 10 >= (out.resent / 16) * 8, "turns of 16: {}", out.full_answers);

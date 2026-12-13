@@ -75,6 +75,11 @@ const GAP_LIST_EVERY: Duration = Duration::from_secs(5);
 /// Re-published frames per turn before the next asker is served.
 const GAP_TURN_FRAMES: usize = 16;
 
+/// A turn's re-published frames in flight at once: all of them. The budgets
+/// above already bound a turn; publishing them one by one paid a relay
+/// round-trip and the slowest relay's grace per frame.
+const GAP_TURN_PUBLISHES: usize = GAP_TURN_FRAMES;
+
 /// Re-published gap frames per minute, all askers together.
 pub const GAP_FRAMES_PER_MIN: usize = 384;
 
@@ -1056,6 +1061,7 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
     asks: std::sync::Arc<GapAsks>,
     mut stop: watch::Receiver<bool>,
 ) {
+    use futures_util::stream::StreamExt;
     type Instant = tokio::time::Instant;
     // per asker: window start + frames in it, per-seq refusals, last listing
     let mut window: std::collections::HashMap<MemberId, (Instant, usize)> = std::collections::HashMap::new();
@@ -1123,6 +1129,8 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
         let (found, gone) = turn_lookup(&log, &me, &serve, reads).await;
         let mut resent = Vec::new();
         let mut failed = Vec::new();
+        // MLS encryption is stateful: frame in seq order, then publish
+        let mut frames = Vec::with_capacity(found.len());
         for env in &found {
             let seq = env.seq;
             let Some(frame) = mls.group_frame(env) else {
@@ -1132,13 +1140,25 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
                 failed.push(seq);
                 continue;
             };
-            refused.insert((to.clone(), seq), now);
             GAP_REPUBLISHED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             w.1 += 1;
             minute.1 += 1;
             gap_delay(&GAP_RESEND_DELAY_MS).await;
-            match channel.publish_frame(&frame.exporter, &frame.ciphertext).await {
-                Ok((_, report)) if !report.accepted.is_empty() => resent.push(seq),
+            frames.push((seq, frame));
+        }
+        let mut published = futures_util::stream::iter(frames)
+            .map(|(seq, frame)| {
+                let channel = &channel;
+                async move { (seq, channel.publish_frame(&frame.exporter, &frame.ciphertext).await) }
+            })
+            .buffer_unordered(GAP_TURN_PUBLISHES);
+        while let Some((seq, outcome)) = published.next().await {
+            match outcome {
+                Ok((_, report)) if !report.accepted.is_empty() => {
+                    // a seq no relay took stays askable
+                    refused.insert((to.clone(), seq), now);
+                    resent.push(seq);
+                }
                 Ok(_) => {
                     failed.push(seq);
                     tracing::debug!(%to, seq, "gap resend accepted by no relay");
@@ -1149,6 +1169,7 @@ async fn gap_loop<L: OutboxLog, S: StateStore>(
                 }
             }
         }
+        resent.sort_unstable();
         GapTurnReport::of(&asked, cursor, |s| refused_asked.contains(&s), &resent, &gone, &failed).log(&to);
         if resent.is_empty() && gone.is_empty() {
             continue;
@@ -7709,6 +7730,18 @@ mod tests {
 
     impl TailPair {
         async fn new(who: &str, n: u64, cursor: (u64, u64)) -> TailPair {
+            let (relay, url) = roomy_relay().await;
+            Self::over(who, n, cursor, (relay, url.clone()), vec![url]).await
+        }
+
+        /// [`Self::new`] at petra's `relay`, the sender publishing to `relays`.
+        async fn over(
+            who: &str,
+            n: u64,
+            cursor: (u64, u64),
+            (relay, url): (nostr_relay_builder::LocalRelay, String),
+            relays: Vec<String>,
+        ) -> TailPair {
             use crate::mls::MlsMember;
             use ed25519_dalek::SigningKey;
             let key = |s: u8| SigningKey::from_bytes(&[s; 32]);
@@ -7718,8 +7751,8 @@ mod tests {
             let welcome = sender.add_members(&[petra.key_package().expect("kp")]).expect("add").expect("welcome");
             let mut petra = petra;
             petra.join_from_welcome(&welcome).expect("petra joins");
-            let (relay, url) = roomy_relay().await;
             let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], [7u8; 32]);
+            let sender_chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), relays, [7u8; 32]);
             let log = crate::MemLog::default();
             for seq in 1..=n {
                 log.push(molt_core::EventEnvelope { by: who.to_string(), ..walter_event(seq) });
@@ -7750,7 +7783,7 @@ mod tests {
             let (wake, wake_rx) = watch::channel(0u64);
             let (hw, _hw) = watch::channel(GroupHealth::default());
             let sender = spawn_group(
-                chan(),
+                sender_chan,
                 MlsChannel::new(sender),
                 GroupNetConfig::fast(who.into(), vec!["petra".into()])
                     .with_resend(Duration::from_millis(50), Duration::from_secs(600)),
@@ -7829,6 +7862,142 @@ mod tests {
         assert!(pair.arrivals.seqs().iter().any(|s| *s > N), "no fresh frame went out beside the tail");
         __set_outbox_delay("stella", 0);
         let pair = std::sync::Arc::into_inner(pair).expect("the stream is gone");
+        pair.shutdown().await;
+    }
+
+    /// A TCP forward to a relay whose answers arrive `delay` late; `cut`
+    /// drops every live forward and refuses new ones until `restore`.
+    struct Pipe {
+        url: String,
+        on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        live: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    }
+
+    impl Pipe {
+        async fn run(relay_url: &str, delay: Duration) -> Pipe {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let target = relay_url.trim_start_matches("ws://").trim_end_matches('/').to_string();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let url = format!("ws://{}", listener.local_addr().expect("addr"));
+            let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let live = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (on2, live2) = (on.clone(), live.clone());
+            tokio::spawn(async move {
+                while let Ok((inbound, _)) = listener.accept().await {
+                    if !on2.load(std::sync::atomic::Ordering::SeqCst) {
+                        continue;
+                    }
+                    let target = target.clone();
+                    let forward = tokio::spawn(async move {
+                        let Ok(outbound) = tokio::net::TcpStream::connect(&target).await else { return };
+                        let (mut ir, mut iw) = inbound.into_split();
+                        let (mut or, mut ow) = outbound.into_split();
+                        let (tx, mut rx) = mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+                        let down = async move {
+                            let mut b = [0u8; 16384];
+                            while let Ok(n @ 1..) = or.read(&mut b).await {
+                                if tx.send((tokio::time::Instant::now() + delay, b[..n].to_vec())).is_err() {
+                                    break;
+                                }
+                            }
+                        };
+                        let late = async move {
+                            while let Some((at, bytes)) = rx.recv().await {
+                                tokio::time::sleep_until(at).await;
+                                if iw.write_all(&bytes).await.is_err() {
+                                    break;
+                                }
+                            }
+                        };
+                        tokio::select! {
+                            _ = tokio::io::copy(&mut ir, &mut ow) => {}
+                            () = async { tokio::join!(down, late); } => {}
+                        }
+                    });
+                    live2.lock().expect("live").push(forward);
+                }
+            });
+            Pipe { url, on, live }
+        }
+
+        fn cut(&self) {
+            self.on.store(false, std::sync::atomic::Ordering::SeqCst);
+            for f in self.live.lock().expect("live").drain(..) {
+                f.abort();
+            }
+        }
+
+        fn restore(&self) {
+            self.on.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl TailPair {
+        async fn answered(&self, n: usize, secs: u64) -> Vec<crate::gap::GapAnswer> {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+            loop {
+                let answers = self.arrivals.answers();
+                if answers.len() >= n {
+                    return answers;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "{} answers: {answers:?}", answers.len());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// A turn's 16 re-published frames go out at once: beside a relay that
+    /// answers 3 s late, each publish waits out the 2 s grace, and a turn
+    /// costs about one grace, not sixteen. The bounds hold: no answer
+    /// carries more than a turn, no seq goes twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_gap_turn_publishes_its_frames_concurrently_within_the_bounds() {
+        __hold_outbox("hanna", true);
+        let (_slow_relay, slow_url) = roomy_relay().await;
+        let slow = Pipe::run(&slow_url, Duration::from_secs(3)).await;
+        let (relay, url) = roomy_relay().await;
+        let relays = vec![url.clone(), slow.url.clone()];
+        let pair = TailPair::over("hanna", 80, (80, 80), (relay, url), relays).await;
+        let asked = tokio::time::Instant::now();
+        assert!(pair.sender.answer_gap("petra".into(), (1..=16).collect(), None));
+        let answers = pair.answered(1, 60).await;
+        let took = asked.elapsed();
+        assert_eq!(answers[0].resent, (1..=16).collect::<Vec<u64>>());
+        eprintln!("turn_of_16={took:?}");
+        assert!(took < Duration::from_secs(10), "a turn of 16 took {took:?}");
+
+        assert!(pair.sender.answer_gap("petra".into(), (17..=80).collect(), None));
+        let answers = pair.answered(5, 90).await;
+        assert!(answers.iter().all(|a| a.resent.len() <= GAP_TURN_FRAMES), "{answers:?}");
+        let resent: Vec<u64> = answers.iter().flat_map(|a| a.resent.clone()).collect();
+        let unique: std::collections::BTreeSet<u64> = resent.iter().copied().collect();
+        assert_eq!(unique.len(), resent.len(), "a seq went twice: {resent:?}");
+        assert_eq!(unique, (1..=80).collect(), "every asked seq once");
+        __hold_outbox("hanna", false);
+        pair.shutdown().await;
+        drop(slow);
+    }
+
+    /// A re-publish no relay took is not answered `resent` and stays
+    /// askable: the next ask inside the refusal window serves it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_failed_gap_publish_is_not_resent_and_stays_askable() {
+        __hold_outbox("ines", true);
+        let (relay, url) = roomy_relay().await;
+        let pipe = Pipe::run(&url, Duration::ZERO).await;
+        let pair = TailPair::over("ines", 10, (10, 10), (relay, url), vec![pipe.url.clone()]).await;
+        pipe.cut();
+        assert!(pair.sender.answer_gap("petra".into(), vec![5], None));
+        // the failed dial trips the pool's breaker for 1 s
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(pair.arrivals.answers().is_empty(), "{:?}", pair.arrivals.answers());
+        pipe.restore();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(pair.sender.answer_gap("petra".into(), vec![5], None));
+        let answers = pair.answered(1, 15).await;
+        assert_eq!(answers[0].resent, vec![5], "{answers:?}");
+        assert_eq!(pair.arrivals.seqs(), vec![5]);
+        __hold_outbox("ines", false);
         pair.shutdown().await;
     }
 

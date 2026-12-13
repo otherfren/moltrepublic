@@ -720,7 +720,8 @@ unseen owed seq loses it silently.
   Bounds per asker: each seq re-published at most once per 60 s, 64 frames
   per 10 s, one listing per 5 s, a queue of 64 named seqs (lowest
   first plus one reserved, §13); 384 re-published frames per minute in all; askers served
-  round-robin, each read bounded to the asked span.
+  round-robin, each read bounded to the asked span; a turn's frames are
+  published at once (§27).
 - **Visibility.** `inbound_held member= missing_seq= held= frontier=
   since_s=` once per episode (after 2 s); a hold stuck for minutes repeats
   `inbound_held_stuck member= held= frontier= since_s=` (WARN, first at
@@ -2142,4 +2143,39 @@ Pins: `group_runtime::tests::a_gap_turn_report_accounts_for_every_asked_seq`,
 `net::delivery::gap_sim_tests::{a_wake_behind_a_long_foreign_span_closes_with_one_resend,
 a_long_refetch_republishes_each_owed_frame_once}` drive the asker
 against a model of the sender's gap loop (one resend per owed frame,
-turns of 16 about 20 s apart at 1.2 s a publish).
+turns of 16 published at once, §27).
+
+## 27. A gap turn publishes its frames at once (v0.1.11)
+
+Field 2026-12-12 (issue 20): a seat catching up on thousands of a
+sender's own frames was served at about 50 a minute. `gap_loop`
+published the up to 16 frames of a turn one after another, each waiting
+for the first relay's OK plus up to the 2 s `PUBLISH_GRACE` for the
+others, while the budgets allow 384 a minute. Meanwhile the sender's
+new frames sat held above the asker's cap, so its chat looked lost for
+hours.
+
+A turn now frames its seqs in seq order (MLS encryption is stateful)
+and publishes them with `GAP_TURN_PUBLISHES` (= the turn's 16) in
+flight; the answer follows once all have settled. Every bound stays as
+it was: 16 per turn, 64 per asker per 10 s, 384 a minute, round-robin
+between askers; the budgets count each framed seq, landed or not. Order
+does not matter: the asker holds and orders. Only a seq a relay took is
+`resent` and refused to that asker for 60 s; one no relay took
+(`failed`) stays askable at once (before, it was refused for 60 s
+unseen).
+
+The pool still serializes per relay (one EVENT -> OK round-trip per
+slot, `PublishPool`), so a single relay's round-trip still paces a turn;
+what overlaps is the grace and the relays among each other. A burst of
+16 can meet a relay's rate limit: its transient refusal backs that relay
+off in the pool (`busy_until`), a seq no relay took is `failed`, and the
+asker names it again.
+
+Modelled (`gap_sim_tests`, 1.2 s a publish, 1,000 owed frames): level
+after 183 s instead of 1,514 s; the per-asker window (64 per 10 s) is
+now the bound.
+
+Pins: `group_runtime::tests::{a_gap_turn_publishes_its_frames_concurrently_within_the_bounds,
+a_failed_gap_publish_is_not_resent_and_stays_askable}`,
+`net::delivery::gap_sim_tests::a_long_refetch_republishes_each_owed_frame_once`.
