@@ -1206,6 +1206,9 @@ lexicon! {
     os_skip_ask_pre: "Resume ", "Soll dieser Knoten ";
     os_skip_ask_post: " at its next message? What this node lacks before it is lost.", " ab der nächsten Nachricht wieder hören? Was ihm davor fehlt, geht verloren.";
     os_held: "messages held here", "Nachrichten hier zurückgehalten";
+    // {f} of {k}: the seat's stream this node holds so far
+    os_catching_up: "catching up {f}/{k}", "holt nach {f}/{k}";
+    os_catching_up_here: "catching up on this node", "holt bei diesem Knoten nach";
     vote_held: "held here", "hier zurückgehalten";
     os_fetching: "fetching history", "Verlauf wird geholt";
     os_give_up: "Stop waiting", "Nicht länger warten";

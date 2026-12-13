@@ -451,6 +451,33 @@ pub(crate) fn mark_held(rows: &mut [SeatRowData], lang: i32, held: &[molt_core::
     }
 }
 
+/// How long a seat's ask for this node's seqs reads as a catch-up.
+const CATCHING_UP_HERE_SECS: u64 = 60;
+
+/// A catch-up as progress on its seat's row, in place of `behind`; and a
+/// seat that asked for this node's seqs within the last minute.
+pub(crate) fn mark_catch_up(
+    rows: &mut [SeatRowData],
+    lang: i32,
+    held: &[molt_core::InboundHeld],
+    seats: &[molt_core::SeatSync],
+    now: u64,
+) {
+    let lex = Lexicon::of(lang);
+    for r in rows.iter_mut().filter(|r| !r.me) {
+        let mut lines: Vec<String> = r.note.lines().map(String::from).collect();
+        if let Some(h) = held.iter().find(|h| h.member == r.member && h.owed_since > 0 && h.known > 0) {
+            lines.retain(|l| l != lex.os_behind);
+            lines.push(lex.os_catching_up.replace("{f}", &h.frontier.to_string()).replace("{k}", &h.known.to_string()));
+        }
+        let asked = seats.iter().find(|s| s.member == r.member).and_then(|s| s.gap_asked_at);
+        if asked.is_some_and(|at| now.saturating_sub(at) < CATCHING_UP_HERE_SECS) {
+            lines.push(lex.os_catching_up_here.to_string());
+        }
+        r.note = lines.join("\n");
+    }
+}
+
 /// The seat table's rows: numbers as text, "-" where nothing is known.
 /// `local` = this node's block hash by height.
 pub(crate) fn seat_rows(
@@ -1577,6 +1604,7 @@ pub(crate) async fn gather_surfaces(
     org_stats.seats = seat_rows(&seat_src.0, seat_src.1, &member, lang, unix_now(), &local_heads);
     mark_held(&mut org_stats.seats, lang, &seat_src.2);
     mark_behind(&mut org_stats.seats, lang, &seat_src.3);
+    mark_catch_up(&mut org_stats.seats, lang, &seat_src.2, &seat_src.0, unix_now());
     let flagged: Vec<String> = seat_src.0.iter().filter(|s| s.restore_unfinished).map(|s| s.member.clone()).collect();
     let shown = chat_ui
         .lock()

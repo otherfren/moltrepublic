@@ -1449,6 +1449,31 @@ fn a_seat_this_node_is_behind_on_is_marked() {
     assert_eq!(de[0].note, "liegt zurück");
 }
 
+/// A catch-up reads as progress on its seat's row, in place of `behind`;
+/// a seat asking this node for its seqs is marked for a minute.
+#[test]
+fn a_long_catch_up_reads_on_the_seat_row_both_ways() {
+    use crate::surfaces::{mark_behind, mark_catch_up, seat_rows};
+    use molt_core::{InboundHeld, SeatSync};
+    let seat = |m: &str, asked: Option<u64>| SeatSync { member: m.into(), gap_asked_at: asked, ..SeatSync::default() };
+    let seats = vec![seat("ana", None), seat("bo", None), seat("cy", Some(1_000)), seat("di", Some(900))];
+    let held = [
+        InboundHeld { member: "bo".into(), frontier: 412, known: 1000, owed_since: 50, ..InboundHeld::default() },
+        InboundHeld { member: "di".into(), frontier: 7, known: 9, ..InboundHeld::default() },
+    ];
+    let mut rows = seat_rows(&seats, 0, "ana", 0, 1_030, &HashMap::new());
+    mark_behind(&mut rows, 0, &["bo".to_string()]);
+    mark_catch_up(&mut rows, 0, &held, &seats, 1_030);
+    assert_eq!(
+        rows.iter().map(|r| r.note.as_str()).collect::<Vec<_>>(),
+        ["", "catching up 412/1000", "catching up on this node", ""],
+        "nothing owed and an ask older than a minute say nothing"
+    );
+    let mut de = seat_rows(&seats, 0, "ana", 1, 1_030, &HashMap::new());
+    mark_catch_up(&mut de, 1, &held, &seats, 1_030);
+    assert_eq!((de[1].note.as_str(), de[2].note.as_str()), ("holt nach 412/1000", "holt bei diesem Knoten nach"));
+}
+
 /// A files vote this seat can never approve: approve greys with the
 /// mark, the reason rides as the tooltip, the list knows it.
 #[test]
