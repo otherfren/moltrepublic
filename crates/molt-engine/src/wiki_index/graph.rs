@@ -190,8 +190,20 @@ pub(crate) struct DocMeta {
     pub(crate) aliases: Vec<String>,
 }
 
+/// One document's header as the schema check reads it: the keys the
+/// front matter writes, apart from inline predicates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DocHeader {
+    /// A header stands outside the subset.
+    pub(crate) unreadable: bool,
+    /// Each key with its scalars as [`scalar_strings`] renders them.
+    pub(crate) keys: Vec<(String, Vec<String>)>,
+    /// The keys whose value carries a link.
+    pub(crate) linked: BTreeSet<String>,
+}
+
 /// The whole graph.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct WikiGraph {
     /// Per document: its metadata.
     pub(crate) docs: BTreeMap<String, DocMeta>,
@@ -200,6 +212,8 @@ pub(crate) struct WikiGraph {
     /// Per document: its header's scalar `(key, value)` pairs, kept so the
     /// inventory can be rebuilt without re-parsing the tree.
     props: BTreeMap<String, Vec<(String, String)>>,
+    /// Per document: its header alone (`ontology::validate`).
+    pub(crate) headers: BTreeMap<String, DocHeader>,
     /// The republic's ONTOLOGY as it actually is: every header key in use,
     /// each with its values and how often each occurs. Derived, so it
     /// cannot rot - and a VIEW, never a registry: nothing here governs
@@ -239,16 +253,27 @@ impl WikiGraph {
             self.docs.remove(path);
             self.raw.remove(path);
             self.props.remove(path);
+            self.headers.remove(path);
             return;
         };
-        let (props, _) = front_matter::properties(content);
+        let (props, unreadable) = front_matter::properties(content);
         let props = props.unwrap_or_default();
         self.docs.insert(path.to_string(), doc_meta_of(&props, content));
         let mut edges: Vec<RawEdge> = Vec::new();
+        let mut header = DocHeader {
+            unreadable: unreadable.is_some(),
+            ..DocHeader::default()
+        };
         // the header's typed relations: the KEY is the predicate
         for (key, value) in &props {
+            let before = edges.len();
             collect_typed(key, value, &mut edges);
+            if edges.len() > before {
+                header.linked.insert(key.clone());
+            }
+            header.keys.push((key.clone(), scalar_strings(value)));
         }
+        self.headers.insert(path.to_string(), header);
         // …and the body's links, each with the predicate it declared
         let (_, body) = front_matter::split(content);
         let inline = body_links(body);
@@ -279,6 +304,17 @@ impl WikiGraph {
             }
         }
         self.props.insert(path.to_string(), pairs);
+    }
+
+    /// Every predicate a document claims, header key and inline alike,
+    /// dangling targets included.
+    pub(crate) fn claimed_predicates(&self, path: &str) -> BTreeSet<&str> {
+        self.raw
+            .get(path)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.predicate.as_deref())
+            .collect()
     }
 
     /// Which documents each name denotes - by path, basename, stem,
@@ -1436,6 +1472,36 @@ mod tests {
         assert_eq!(u.docs.keys().collect::<Vec<_>>(), vec!["a.md"]);
         assert!(!u.inventory.contains_key("version"));
         assert!(u.dangling.contains_key("ontology.yaml"), "a link naming it dangles");
+    }
+
+    /// The schema check reads the header apart from inline predicates:
+    /// keys with their scalars, which keys link, and a header outside the
+    /// subset as such. Build and update agree.
+    #[test]
+    fn the_header_is_kept_apart_from_inline_predicates() {
+        let t = tree(&[
+            ("a.md", "---\ntype: person\nyear: 2019\nknows: [\"[[b]]\", x]\n---\n[[part_of::b]]\n"),
+            ("b.md", "---\n- not a mapping\n---\n"),
+            ("c.md", "no header\n"),
+        ]);
+        let g = WikiGraph::build(&t);
+        let a = &g.headers["a.md"];
+        assert!(!a.unreadable);
+        assert_eq!(
+            a.keys,
+            vec![
+                ("knows".to_string(), vec!["b".to_string(), "x".to_string()]),
+                ("type".to_string(), vec!["person".to_string()]),
+                ("year".to_string(), vec!["2019".to_string()]),
+            ]
+        );
+        assert_eq!(a.linked.iter().collect::<Vec<_>>(), vec!["knows"]);
+        assert!(g.headers["b.md"].unreadable && g.headers["b.md"].keys.is_empty());
+        assert_eq!(g.headers["c.md"], DocHeader::default());
+        assert_eq!(g.claimed_predicates("a.md").into_iter().collect::<Vec<_>>(), vec!["knows", "part_of"]);
+        let mut u = WikiGraph::build(&tree(&[("c.md", "no header\n")]));
+        u.update(&t, &["a.md".to_string(), "b.md".to_string()].into_iter().collect());
+        assert_eq!(u.headers, g.headers);
     }
 
     /// **E3**: the per-type key histogram, and a predicate whose direction

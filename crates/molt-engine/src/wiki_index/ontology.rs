@@ -386,13 +386,10 @@ fn required(value: &Node, notes: &mut Vec<String>) -> Result<Vec<Required>, Stri
     Ok(out)
 }
 
-/// The declared header keys, `type` included.
-pub(crate) fn declared_keys(s: &Schema) -> BTreeSet<&str> {
-    let mut keys: BTreeSet<&str> = BTreeSet::from(["type"]);
-    keys.extend(s.required.iter().map(|r| r.key.as_str()));
-    keys.extend(s.properties.iter().map(String::as_str));
+/// Every header key the schema declares for some page.
+fn declared_keys(s: &Schema) -> BTreeSet<&str> {
+    let mut keys = base_keys(s);
     keys.extend(s.types.values().flat_map(|t| t.properties.iter().map(String::as_str)));
-    keys.extend(s.predicates.keys().map(String::as_str));
     keys
 }
 
@@ -420,9 +417,223 @@ fn consistent(s: &Schema) -> Result<(), String> {
     Ok(())
 }
 
+/// The six kinds `wiki_health` reports, in their fixed order.
+pub(crate) const KINDS: [&str; 6] = [
+    "undeclared_type",
+    "undeclared_predicate",
+    "undeclared_key",
+    "missing_required",
+    "invalid_enum",
+    "endpoint_type",
+];
+
+/// One schema violation; `kind` is one of [`KINDS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Violation {
+    pub(crate) kind: &'static str,
+    pub(crate) path: String,
+    pub(crate) detail: String,
+}
+
+/// The graph's pages against `s`, each fault once under the kind that
+/// names its cause. `only` narrows to those pages; `endpoints` off skips
+/// the edge check (a graph without the rest of the wiki).
+pub(crate) fn validate(
+    s: &Schema,
+    g: &super::graph::WikiGraph,
+    only: Option<&BTreeSet<String>>,
+    endpoints: bool,
+) -> Vec<Violation> {
+    let base = base_keys(s);
+    let mut out = Vec::new();
+    for (path, meta) in &g.docs {
+        if only.is_some_and(|o| !o.contains(path)) {
+            continue;
+        }
+        let mut push = |kind: &'static str, detail: String| {
+            out.push(Violation { kind, path: path.clone(), detail });
+        };
+        let empty = super::graph::DocHeader::default();
+        let header = g.headers.get(path).unwrap_or(&empty);
+        let kind = meta.kind.as_deref();
+        let def = kind.and_then(|t| s.types.get(t));
+        if let (Some(t), None) = (kind, def) {
+            push("undeclared_type", format!("type {t}"));
+        }
+        let mut flagged: BTreeSet<&str> = BTreeSet::new();
+        for p in g.claimed_predicates(path) {
+            if !s.predicates.contains_key(p) {
+                push("undeclared_predicate", format!("predicate {p}"));
+                flagged.insert(p);
+            }
+        }
+        // an undeclared type's own keys would all cascade
+        if !header.unreadable && (kind.is_none() || def.is_some()) {
+            for (key, _) in &header.keys {
+                let own = def.is_some_and(|d| d.properties.contains(key));
+                if !own && !base.contains(key.as_str()) && !flagged.contains(key.as_str()) {
+                    push("undeclared_key", format!("key {key}"));
+                }
+            }
+        }
+        if header.unreadable {
+            if !s.required.is_empty() {
+                push("missing_required", "header unreadable".to_string());
+            }
+        } else {
+            for r in &s.required {
+                let exempt = kind.is_some_and(|t| r.except.iter().any(|e| e == t));
+                if !exempt && !header.keys.iter().any(|(k, _)| *k == r.key) {
+                    push("missing_required", format!("key {}", r.key));
+                }
+            }
+        }
+        for (key, values) in &header.keys {
+            let Some(allowed) = s.enums.get(key) else {
+                continue;
+            };
+            for value in values.iter().filter(|v| !allowed.contains(v)) {
+                push("invalid_enum", format!("{key}: {value}"));
+            }
+        }
+        let Some(src) = kind.filter(|_| endpoints && def.is_some()) else {
+            continue;
+        };
+        let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for edge in g.out.get(path).into_iter().flatten() {
+            let Some((p, rule)) = edge.predicate.as_deref().and_then(|p| s.predicates.get_key_value(p)) else {
+                continue;
+            };
+            let Some(dst) = g.docs.get(&edge.to).and_then(|m| m.kind.as_deref()) else {
+                continue;
+            };
+            if !s.types.contains_key(dst) || !seen.insert((p.as_str(), edge.to.as_str())) {
+                continue;
+            }
+            let outside = |list: &Option<Vec<String>>, t: &str| list.as_ref().is_some_and(|l| !l.iter().any(|x| x == t));
+            if outside(&rule.from, src) || outside(&rule.to, dst) || (rule.same_type && src != dst) {
+                push("endpoint_type", format!("{p} -> {} ({dst})", edge.to));
+            }
+        }
+    }
+    // pages in path order, each page's faults pushed in KINDS order
+    out
+}
+
+/// The header keys every page may carry: `type`, the required keys, the
+/// global properties and the predicates.
+fn base_keys(s: &Schema) -> BTreeSet<&str> {
+    let mut keys: BTreeSet<&str> = BTreeSet::from(["type"]);
+    keys.extend(s.required.iter().map(|r| r.key.as_str()));
+    keys.extend(s.properties.iter().map(String::as_str));
+    keys.extend(s.predicates.keys().map(String::as_str));
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wiki_index::graph::WikiGraph;
+
+    fn graph(docs: &[(&str, &str)]) -> WikiGraph {
+        WikiGraph::build(&docs.iter().map(|(p, c)| ((*p).to_string(), (*c).to_string())).collect())
+    }
+
+    fn found(schema: &str, docs: &[(&str, &str)]) -> Vec<(&'static str, String, String)> {
+        let (s, _) = ok(schema);
+        validate(&s, &graph(docs), None, true)
+            .into_iter()
+            .map(|v| (v.kind, v.path, v.detail))
+            .collect()
+    }
+
+    fn v(kind: &'static str, path: &str, detail: &str) -> (&'static str, String, String) {
+        (kind, path.to_string(), detail.to_string())
+    }
+
+    const PEOPLE: &str = "version: 1
+required: [type, {key: status, except: [work]}]
+types:
+  person: {properties: [born]}
+  work: {properties: [year]}
+properties: [tags]
+enums:
+  status: [draft, final]
+predicates:
+  wrote: {from: [person], to: [work]}
+  knows: {same_type: true}
+";
+
+    #[test]
+    fn each_kind_is_found_and_named() {
+        let got = found(
+            PEOPLE,
+            &[
+                ("anna.md", "---\ntype: person\nstatus: draft\nborn: 1970\n---\n[[wrote::w.md]] [[knows::w.md]]\n"),
+                ("bob.md", "---\ntype: robot\nstatus: final\n---\n"),
+                ("cora.md", "---\ntype: person\nstatus: drafty\nyear: 1999\n---\n[[likes::w.md]]\n"),
+                ("dora.md", "---\ntype: person\n---\n"),
+                ("w.md", "---\ntype: work\nyear: 2019\n---\n[[wrote::anna.md]]\n"),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                v("endpoint_type", "anna.md", "knows -> w.md (work)"),
+                v("undeclared_type", "bob.md", "type robot"),
+                v("undeclared_predicate", "cora.md", "predicate likes"),
+                v("undeclared_key", "cora.md", "key year"),
+                v("invalid_enum", "cora.md", "status: drafty"),
+                v("missing_required", "dora.md", "key status"),
+                v("endpoint_type", "w.md", "wrote -> anna.md (person)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_fault_cascades() {
+        let got = found(
+            PEOPLE,
+            &[
+                // untyped: the global keys still apply, no edge check
+                ("u.md", "---\nstatus: draft\ntags: x\n---\n[[wrote::w.md]]\n"),
+                // an undeclared type: its own keys and its edges are not judged
+                ("r.md", "---\ntype: robot\nstatus: final\nserial: 7\n---\n[[knows::anna.md]]\n"),
+                // dangling: no type to compare
+                ("anna.md", "---\ntype: person\nstatus: final\n---\n[[wrote::ghost]]\n"),
+                // unreadable: one fault, nothing else read
+                ("bad.md", "---\n- x\n---\n"),
+                // a header key and the same inline claim are one claim
+                ("both.md", "---\ntype: person\nstatus: final\nlikes: \"[[w.md]]\"\n---\n[[likes::w.md]]\n"),
+                ("w.md", "---\ntype: work\n---\n"),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                v("missing_required", "bad.md", "header unreadable"),
+                v("undeclared_predicate", "both.md", "predicate likes"),
+                v("undeclared_type", "r.md", "type robot"),
+                v("missing_required", "u.md", "key type"),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_and_endpoints_narrow_the_check() {
+        let (s, _) = ok(PEOPLE);
+        let g = graph(&[
+            ("anna.md", "---\ntype: person\nstatus: final\n---\n[[knows::w.md]]\n"),
+            ("dora.md", "---\ntype: person\n---\n"),
+            ("w.md", "---\ntype: work\n---\n"),
+        ]);
+        assert_eq!(validate(&s, &g, None, true).len(), 2);
+        assert!(validate(&s, &g, None, false).iter().all(|v| v.kind != "endpoint_type"));
+        let only: BTreeSet<String> = ["dora.md".to_string()].into();
+        let got = validate(&s, &g, Some(&only), true);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "dora.md");
+    }
 
     /// The issue's example; its `types` list was abbreviated there, so the
     /// types `from`/`to`/`except` name are declared here.

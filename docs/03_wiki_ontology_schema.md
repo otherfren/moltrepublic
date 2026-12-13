@@ -171,8 +171,9 @@ No inference beyond this table; no RDF.
 | `violations_total` | sum over kinds |
 | `kinds` | `[{kind, total, items: [{path, detail}]}]`, the six kinds of §3 in fixed order, each list capped by `limit` |
 
-`detail` is one fact: `type person`, `key born`, `status: drafty`,
-`held_by -> work`. While `index_building`, `schema.state` is still
+`detail` is one fact: `type person`, `predicate likes`, `key born`,
+`status: drafty`, `held_by -> people/x.md (work)` (the target and its
+type; the source is the page). Items come path-ordered. While `index_building`, `schema.state` is still
 reported (the parse needs no graph), `kinds` empty.
 Read key: `wiki_health` is already `Scope::Read`; the schema holds no
 secret. No tool-list change.
