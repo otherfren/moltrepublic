@@ -619,7 +619,6 @@ export struct WikiRelation {
     on: bool,
 }
 
-// One search hit over the wiki (the engine's ranked index).
 // one row of the schema list: a kind's head, or one violation under it
 export struct WikiSchemaRow {
     head: bool,
@@ -628,6 +627,7 @@ export struct WikiSchemaRow {
     detail: string,
 }
 
+// One search hit over the wiki (the engine's ranked index).
 export struct WikiHitRow {
     path: string,
     title: string,
@@ -807,6 +807,8 @@ export global WikiState {
     in-out property <string> schema-detail;
     in-out property <[WikiSchemaRow]> schema-rows;
     in-out property <bool> schema-list-open;
+    // an open proposal writes ontology.yaml
+    in-out property <bool> schema-open;
     callback schema-propose();
     in-out property <string> raw; // the raw editor's buffer (two-way)
     in-out property <bool> editing;

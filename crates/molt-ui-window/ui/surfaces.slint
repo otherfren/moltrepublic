@@ -1626,7 +1626,7 @@ export component MemoryPane inherits VerticalLayout {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
-                            AppButton {
+                            if !WikiState.schema-open: AppButton {
                                 height: 24px * Theme.ui-scale;
                                 pad: 8px;
                                 label: Strings.mem-schema-propose;

@@ -758,7 +758,10 @@ pub(crate) fn apply_session(
         .set_fs_nav(f32::from(sv.settings.font_nav));
     ui.global::<Theme>()
         .set_fs_editor(f32::from(sv.settings.font_editor));
-    ui.set_lang_index(lang);
+    if ui.get_lang_index() != lang {
+        ui.set_lang_index(lang);
+        crate::wiki_bridge::reword_schema(ui, lang);
+    }
     ui.set_notice(sv.notice.clone().into());
     // what §10.7 file gating and the §6.5 coarse-presence hint key on
     ui.set_session_transport(sv.transport.as_str().into());
@@ -1608,6 +1611,9 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
         });
         if g.get_base_pending().as_str() != pending {
             g.set_base_pending(pending.into());
+        }
+        if g.get_schema_open() != mem.schema_open {
+            g.set_schema_open(mem.schema_open);
         }
         let rev = i32::try_from(mem.wiki_rev).unwrap_or(i32::MAX);
         let docs = i32::try_from(mem.wiki_docs).unwrap_or(i32::MAX);

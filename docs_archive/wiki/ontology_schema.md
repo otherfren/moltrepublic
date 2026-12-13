@@ -141,8 +141,8 @@ the engine.
   warning. `allow_warnings` naming `schema` is accepted and changes
   nothing. The raw `propose` reply codes its header warning
   `header: <path>: <fault>`, so a page at path `schema` never reads as a
-  schema warning. A `wiki_edit` computes the schema warnings once, over an
-  overlay of the held graph (only the touched pages re-parsed).
+  schema warning. A `wiki_edit` computes the schema warnings once, over
+  an overlay of the held graph (only the touched pages re-parsed).
 - **The first schema: `wiki_edit` op `{"op": "schema"}`.** It derives a
   draft from what the wiki already uses, valid against that wiki by
   construction: every type, key and predicate in use, `from`/`to` as
@@ -165,7 +165,9 @@ link_keys: [stem, alias, title]
 - **GUI**: a strip above the wiki search shows `missing` with the
   propose button, `unparsable`/`unknown_version` with the reason, or the
   violation count opening a list grouped by kind (capped at 50; a path
-  opens its page). A clean schema shows nothing.
+  opens its page). A clean schema shows nothing. The button hides while
+  an open proposal writes `ontology.yaml`; an `ok` schema is asked again
+  until the index is built; a language switch rewords the strip.
 
 `wiki_props` stays the descriptive view (keys as used); `ontology.yaml` is
 the declared one (keys as agreed). Whether prose contradicts the schema is

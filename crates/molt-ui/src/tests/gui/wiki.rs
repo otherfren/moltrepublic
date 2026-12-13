@@ -3378,6 +3378,38 @@ fn a_schema_warning_gets_its_own_toast_and_a_bad_header_still_wins() {
     assert_eq!(propose_toast(&w(&["header: schema: header nests a mapping"])), ProposeToast::BadHeader, "a page named schema");
 }
 
+/// A language switch rewords the strip it already shows.
+#[test]
+fn the_schema_strip_follows_a_language_switch() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    show_schema(&ui, Some(schema_health("ok", "", &[("undeclared_key", 2, &[("a.md", "key x"), ("b.md", "key x")])])));
+    let g = ui.global::<WikiState>();
+    assert_eq!(g.get_schema_line().as_str(), "2 schema violations");
+    reword_schema(&ui, 1);
+    assert_eq!(g.get_schema_line().as_str(), "2 Schemaverstöße");
+    assert_eq!(g.get_schema_rows().row_data(0).expect("head").kind.as_str(), "Schlüssel nicht deklariert (2)");
+}
+
+/// The strip waits for the index as long as it builds, at the last pace.
+#[test]
+fn the_schema_fetch_keeps_asking_while_the_index_builds() {
+    assert_eq!((0..7).map(schema_retry_ms).collect::<Vec<_>>(), [250, 500, 1000, 2000, 4000, 4000, 4000]);
+}
+
+/// Only a patch that writes `ontology.yaml` is an open schema proposal.
+#[test]
+fn an_open_schema_proposal_is_one_that_writes_the_file() {
+    let patch = |path: &str| serde_json::json!({"op": "wiki_patch", "value": format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,1 @@\n+version: 1\n")});
+    assert!(proposes_schema(&patch("ontology.yaml")));
+    assert!(!proposes_schema(&patch("sub/ontology.yaml")));
+    assert!(!proposes_schema(&patch("a.md")));
+    let mention = serde_json::json!({"op": "wiki_patch", "value": "diff --git a/a.md b/a.md\nnew file mode 100644\n--- /dev/null\n+++ b/a.md\n@@ -0,0 +1,1 @@\n+see ontology.yaml\n"});
+    assert!(!proposes_schema(&mention));
+    assert!(!proposes_schema(&serde_json::json!({"op": "set_name", "value": "ontology.yaml"})));
+}
+
 fn solo_engine() -> WalletHandle {
     molt_engine::spawn(
         GroupConfig { member: "me".to_string(), members: vec!["me".to_string()], threshold: 1, self_cosign: false },
@@ -3400,7 +3432,7 @@ fn an_empty_wiki_reads_missing_and_the_button_proposes_the_template() {
     let rt = rt();
     let _guard = rt.enter();
     let w = solo_engine();
-    let health = rt.block_on(fetch_schema(&w)).expect("health answers");
+    let health = rt.block_on(fetch_schema(&w, || true)).expect("health answers");
     assert_eq!(health.state, "missing");
     let ui = AppWindow::new().expect("headless window");
     apply_strings(&ui, 0);
@@ -3491,6 +3523,16 @@ fn the_strip_offers_a_schema_while_none_exists() {
     let button = visible(&ui, "Propose schema").expect("the button renders");
     click(&ui, &button);
     assert_eq!(*asked.borrow(), 1, "the click proposes");
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn an_open_schema_proposal_hides_the_button() {
+    let (ui, _shown, _) = schema_window(schema_face(&schema_health("missing", "", &[]), 0), &["a.md"]);
+    ui.global::<WikiState>().set_schema_open(true);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    assert!(visible(&ui, "No ontology.yaml").is_some());
+    assert!(visible(&ui, "Propose schema").is_none());
 }
 
 #[cfg(feature = "live-preview")]

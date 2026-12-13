@@ -2168,6 +2168,33 @@ pub(crate) fn schema_face(s: &molt_core::WikiSchemaHealth, lang: i32) -> SchemaF
     }
 }
 
+thread_local! {
+    /// The finding the strip shows, worded again on a language switch.
+    static SCHEMA_SHOWN: std::cell::RefCell<Option<molt_core::WikiSchemaHealth>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn show_schema(ui: &AppWindow, health: Option<molt_core::WikiSchemaHealth>) {
+    let face = health.as_ref().map(|h| schema_face(h, ui.get_lang_index())).unwrap_or_default();
+    SCHEMA_SHOWN.with(|s| *s.borrow_mut() = health);
+    land_schema(ui, face);
+}
+
+pub(crate) fn reword_schema(ui: &AppWindow, lang: i32) {
+    if let Some(face) = SCHEMA_SHOWN.with(|s| s.borrow().as_ref().map(|h| schema_face(h, lang))) {
+        land_schema(ui, face);
+    }
+}
+
+/// An open proposal writes `ontology.yaml`.
+pub(crate) fn proposes_schema(payload: &serde_json::Value) -> bool {
+    let Some(patch) = payload.get("value").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    payload.get("op").and_then(serde_json::Value::as_str) == Some("wiki_patch")
+        && patch.contains(molt_engine::ONTOLOGY_PATH)
+        && molt_core::wiki_fold::touched_paths(&molt_core::wiki_fold::parse_patch(patch)).contains(molt_engine::ONTOLOGY_PATH)
+}
+
 pub(crate) fn land_schema(ui: &AppWindow, face: SchemaFace) {
     let g = ui.global::<WikiState>();
     g.set_schema_mode(face.mode);
@@ -2181,16 +2208,28 @@ pub(crate) fn land_schema(ui: &AppWindow, face: SchemaFace) {
     }
 }
 
-/// The schema finding, asked again while the index builds (its kinds
-/// need the graph).
-pub(crate) async fn fetch_schema(wh: &molt_engine::WalletHandle) -> Option<molt_core::WikiSchemaHealth> {
+/// The pause before the schema finding is asked again while the index
+/// builds; it stays at the last step for as long as the build runs.
+pub(crate) fn schema_retry_ms(attempt: usize) -> u64 {
+    const STEPS: [u64; 5] = [250, 500, 1000, 2000, 4000];
+    STEPS[attempt.min(STEPS.len() - 1)]
+}
+
+/// The schema finding, asked again while an `ok` schema waits for the
+/// index (its kinds need the graph) and `wanted` holds.
+pub(crate) async fn fetch_schema(
+    wh: &molt_engine::WalletHandle,
+    wanted: impl Fn() -> bool,
+) -> Option<molt_core::WikiSchemaHealth> {
     let ask = || wh.execute(Command::WikiHealth { limit: SCHEMA_ROWS as u32 });
     let mut reply = ask().await;
-    for ms in [250u64, 500, 1000, 2000, 4000] {
-        if !matches!(reply, Ok(Reply::WikiHealth { index_building: true, .. })) {
-            break;
+    let mut attempt = 0;
+    while matches!(&reply, Ok(Reply::WikiHealth { index_building: true, schema, .. }) if schema.state == "ok") {
+        tokio::time::sleep(std::time::Duration::from_millis(schema_retry_ms(attempt))).await;
+        if !wanted() {
+            return None;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        attempt += 1;
         reply = ask().await;
     }
     match reply {
@@ -2345,14 +2384,13 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                 let gen = schema_gen.clone();
                 let mine = gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 cx.rt.spawn(async move {
-                    let schema = fetch_schema(&wh).await;
+                    let current = || gen.load(std::sync::atomic::Ordering::Relaxed) == mine;
+                    let schema = fetch_schema(&wh, current).await;
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = weak.upgrade() else { return };
-                        if gen.load(std::sync::atomic::Ordering::Relaxed) != mine {
-                            return;
+                        if gen.load(std::sync::atomic::Ordering::Relaxed) == mine {
+                            show_schema(&ui, schema);
                         }
-                        let face = schema.map(|s| schema_face(&s, ui.get_lang_index())).unwrap_or_default();
-                        land_schema(&ui, face);
                     });
                 });
             }

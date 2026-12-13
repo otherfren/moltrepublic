@@ -1144,7 +1144,8 @@ pub(crate) struct SurfaceData {
     pub(crate) wiki_docs: u64,
     pub(crate) wiki_rev: u64,
     /// K6: bytes held / bytes committed while the folded base is fetched.
-    pub(crate) wiki_base_pending: Option<(u64, u64)>,
+    pub(crate) wiki_base_pending: Option<(u64, u64)>,    /// Memory only: an open proposal writes `ontology.yaml`.
+    pub(crate) schema_open: bool,
 }
 #[derive(Default)]
 pub(crate) struct LogLineData {
@@ -2039,6 +2040,7 @@ pub(crate) fn surface_data(
         wiki_docs: snap.wiki_docs,
         wiki_rev: snap.wiki_rev,
         wiki_base_pending: snap.wiki_base_pending.map(|p| (p.have, p.size)),
+        schema_open: sf == Surface::Memory && snap.pending.iter().any(|p| crate::wiki_bridge::proposes_schema(&p.payload)),
     }
 }
 
