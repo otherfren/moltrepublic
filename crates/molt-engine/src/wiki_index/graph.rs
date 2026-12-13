@@ -235,7 +235,7 @@ impl WikiGraph {
 
     /// One document's metadata and raw edges; `None` deletes it.
     fn reparse(&mut self, path: &str, content: Option<&String>) {
-        let Some(content) = content else {
+        let Some(content) = content.filter(|_| path != super::ontology::PATH) else {
             self.docs.remove(path);
             self.raw.remove(path);
             self.props.remove(path);
@@ -1409,6 +1409,33 @@ mod tests {
             rewrite_link_target("nothing here\n", "standards/lexicon.md", "x.md"),
             None
         );
+    }
+
+    /// D1: `ontology.yaml` is no document - not listed, never an orphan,
+    /// its keys outside the inventory, and a link naming it dangles. Build
+    /// and update agree.
+    #[test]
+    fn the_schema_file_is_not_a_document() {
+        let schema = "---\nversion: 1\ntypes: {person: {}}\nsee: \"[[a]]\"\n...\n";
+        let t = tree(&[
+            ("a.md", "links [[ontology.yaml]]\n"),
+            ("ontology.yaml", schema),
+            ("sub/ontology.yaml", "# kept\n"),
+        ]);
+        let g = WikiGraph::build(&t);
+        assert!(!g.docs.contains_key("ontology.yaml"));
+        assert!(g.docs.contains_key("sub/ontology.yaml"), "only the root path is the schema");
+        assert!(!g.orphans().contains(&"ontology.yaml".to_string()));
+        assert!(!g.inventory.contains_key("version") && !g.inventory.contains_key("see"));
+        assert_eq!(targets(g.out.get("a.md")), vec!["sub/ontology.yaml"], "the root file binds no link");
+        assert!(!g.out.contains_key("ontology.yaml"));
+
+        let alone = tree(&[("a.md", "links [[ontology.yaml]]\n"), ("ontology.yaml", schema)]);
+        let mut u = WikiGraph::build(&tree(&[("a.md", "links [[ontology.yaml]]\n")]));
+        u.update(&alone, &["ontology.yaml".to_string()].into_iter().collect());
+        assert_eq!(u.docs.keys().collect::<Vec<_>>(), vec!["a.md"]);
+        assert!(!u.inventory.contains_key("version"));
+        assert!(u.dangling.contains_key("ontology.yaml"), "a link naming it dangles");
     }
 
     /// **E3**: the per-type key histogram, and a predicate whose direction

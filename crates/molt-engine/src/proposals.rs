@@ -1120,6 +1120,7 @@ impl State {
         }
         Ok(after
             .iter()
+            .filter(|(path, _)| path.as_str() != ONTOLOGY)
             .filter_map(|(path, content)| {
                 wiki_index::front_matter::properties(content)
                     .1
@@ -2581,8 +2582,8 @@ impl State {
             docs.push(molt_core::WikiDocMeta {
                 path: path.clone(),
                 bytes: u64::try_from(content.len()).unwrap_or(u64::MAX),
-                title: wiki_index::front_matter::title(content),
-                kind: wiki_index::front_matter::kind_of(content),
+                title: (path != ONTOLOGY).then(|| wiki_index::front_matter::title(content)).flatten(),
+                kind: (path != ONTOLOGY).then(|| wiki_index::front_matter::kind_of(content)).flatten(),
             });
         }
         Ok(Reply::WikiList {
@@ -2603,8 +2604,8 @@ impl State {
             return Err(MoltError::BadPayload(format!("no such document: {path}")));
         };
         let props = match wiki_index::front_matter::properties(content).0 {
-            Some(map) => Value::Object(map),
-            None => Value::Null,
+            Some(map) if path != ONTOLOGY => Value::Object(map),
+            _ => Value::Null,
         };
         let count = |list: Option<&Vec<wiki_index::graph::Edge>>| {
             u32::try_from(list.map_or(0, Vec::len)).unwrap_or(u32::MAX)
@@ -5409,6 +5410,8 @@ impl State {
 /// (E1). One per FAMILY: acknowledging a stale name collision must not
 /// also wave through a foreign rewrite.
 pub(crate) const WARN_HEADER: &str = "header";
+/// The schema's path, read as YAML and never as a page.
+const ONTOLOGY: &str = wiki_index::ontology::PATH;
 /// A proposal larger than a group relay takes: a warning, never a refusal
 /// (`relay_pool.md` §5.3).
 pub(crate) const WARN_RELAY_CAP: &str = "relay_cap";

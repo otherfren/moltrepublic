@@ -677,6 +677,24 @@ async fn a_vote_answers_with_the_record_and_late_approvals_are_fine() {
     assert_eq!(err.to_string(), "unknown proposal 99999");
 }
 
+/// `ontology.yaml` is YAML, not a page: a document fence around a nested
+/// mapping is no front matter and gets no `header` warning.
+#[tokio::test]
+async fn the_schema_file_gets_no_header_warning() {
+    let w = spawn_solo();
+    let reply = propose(
+        &w,
+        vec![content("ontology.yaml", "---\nversion: 1\ntypes:\n  person: {properties: [born]}\n...\n")],
+        AllowWarnings::NONE,
+    )
+    .await
+    .expect("proposes without a header warning");
+    let Reply::Proposed { warnings, .. } = reply else {
+        panic!("unexpected: {reply:?}");
+    };
+    assert!(warnings.iter().all(|w| !w.starts_with("header")), "{warnings:?}");
+}
+
 /// B1 (`mcp_agent_friction_fixes_round_2.md`): `create` is the op that
 /// cannot become a rewrite. A free path lands; an occupied one refuses,
 /// in the base and in the working copy this call built.

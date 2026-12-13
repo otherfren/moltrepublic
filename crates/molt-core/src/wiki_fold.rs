@@ -513,6 +513,23 @@ mod tests {
         }
     }
 
+    /// `ontology.yaml` (docs/03_wiki_ontology_schema.md §1) is one more
+    /// tree entry: the fold applies it and the commitment hashes it with
+    /// the bytes any page gets, written out here by hand.
+    #[test]
+    fn a_schema_file_folds_and_commits_like_any_page() {
+        let add = "diff --git a/ontology.yaml b/ontology.yaml\nnew file mode 100644\n--- /dev/null\n+++ b/ontology.yaml\n@@ -0,0 +1,2 @@\n+---\n+version: 1\n";
+        let tree = wiki_fold(&[json!({ "op": "wiki_patch", "value": add })]);
+        assert_eq!(tree.get("ontology.yaml").map(String::as_str), Some("---\nversion: 1\n"));
+        let mut want = b"molt-wiki-base-v1\0".to_vec();
+        want.extend_from_slice(&1u64.to_le_bytes());
+        want.extend_from_slice(&13u32.to_le_bytes());
+        want.extend_from_slice(b"ontology.yaml");
+        want.extend_from_slice(&15u32.to_le_bytes());
+        want.extend_from_slice(b"---\nversion: 1\n");
+        assert_eq!(wiki_base_canonical_bytes(&tree), want);
+    }
+
     /// Both sides of every file, empties dropped.
     #[test]
     fn touched_paths_name_the_old_and_the_new_side() {

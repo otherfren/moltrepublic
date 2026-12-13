@@ -342,6 +342,39 @@ async fn a_chain_governed_export_verifies_against_what_it_wrote() {
     assert!(err.contains("a.md"), "the fault names the file: {err}");
 }
 
+/// Criterion 1 of issue 21: `ontology.yaml` lands in the export beside the
+/// pages, and the proof covers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_schema_file_is_exported_and_verified() {
+    let relay = MockRelay::run().await.expect("in-process relay");
+    let url = relay.url().await.to_string();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
+    let both = format!(
+        "{ADD_A}diff --git a/ontology.yaml b/ontology.yaml\nnew file mode 100644\n--- /dev/null\n+++ b/ontology.yaml\n@@ -0,0 +1 @@\n+version: 1\n"
+    );
+    propose_wiki(&a, &both).await;
+    approve_op(&b, "wiki_patch").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while wiki_docs(&a).await < 2 {
+        assert!(tokio::time::Instant::now() < deadline, "the patch never committed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let dest = tmp.path().join("export");
+    a.execute(Command::WikiExport { dest: dest.display().to_string(), proof: true })
+        .await
+        .expect("the export starts");
+    let outcome = await_wiki_export(&a).await;
+    assert_eq!((outcome.result.as_str(), outcome.files), ("ok", 2), "{outcome:?}");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("wiki").join("ontology.yaml")).expect("exported"),
+        "version: 1\n"
+    );
+    let (bundle, tree) = molt_engine::read_wiki_export(&dest).expect("the export reads back");
+    let report = molt_engine::verify_wiki_export(&bundle, &tree).expect("the export verifies");
+    assert_eq!(report.files, 2);
+}
+
 /// A symlink planted in the target path is an ESCAPE from `<dest>`: writing
 /// through it puts wiki content into a file the user never picked. Refuse it,
 /// and leave the linked file untouched.

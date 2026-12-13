@@ -127,6 +127,36 @@ async fn a_page_is_found_by_what_its_header_declares() {
     assert!(hits(read(&w, search("", &[("status", "draft"), ("type", "note")])).await).is_empty());
 }
 
+/// D1 (`docs/03_wiki_ontology_schema.md`): `ontology.yaml` is listed as a
+/// file, but its comment line is no title, its keys are no properties and
+/// it is no orphan.
+#[tokio::test]
+async fn the_schema_file_is_listed_and_otherwise_ignored() {
+    let w = spawn_solo();
+    write_doc(&w, "a.md", "---\ntype: person\n---\n# A\n").await;
+    write_doc(&w, "ontology.yaml", "# the schema\nversion: 1\ntypes: {person: {}}\n").await;
+    let Reply::WikiList { docs, total, .. } = read(
+        &w,
+        Command::WikiList { prefix: None, cursor: None, limit: 0 },
+    )
+    .await
+    else {
+        panic!("unexpected list reply");
+    };
+    assert_eq!(total, 2);
+    let schema = docs.iter().find(|d| d.path == "ontology.yaml").expect("listed");
+    assert_eq!((schema.title.as_deref(), schema.kind.as_deref()), (None, None));
+    let Reply::WikiProps { keys, .. } = read(&w, Command::WikiProps).await else {
+        panic!("unexpected props reply");
+    };
+    let names: Vec<&str> = keys.iter().map(|k| k.key.as_str()).collect();
+    assert_eq!(names, vec!["type"], "the schema's keys are not page properties");
+    let Reply::WikiHealth { orphans, .. } = read(&w, Command::WikiHealth { limit: 0 }).await else {
+        panic!("unexpected health reply");
+    };
+    assert_eq!(orphans, vec!["a.md".to_string()]);
+}
+
 fn neighbors(path: &str, predicate: Option<&str>, direction: Option<&str>, transitive: bool) -> Command {
     Command::WikiNeighbors {
         path: path.to_string(),

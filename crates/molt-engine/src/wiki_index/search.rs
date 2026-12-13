@@ -206,6 +206,9 @@ impl WikiSearch {
     /// One document into the writer. A delete for the same path must have
     /// been issued first: tantivy has no update, only delete + add.
     fn write(&mut self, path: &str, content: &str) {
+        if path == super::ontology::PATH {
+            return;
+        }
         let (props, _) = front_matter::properties(content);
         let props = props.unwrap_or_default();
         let (_, body) = front_matter::split(content);
@@ -799,6 +802,17 @@ mod tests {
             )
             .expect("search");
         assert_eq!(hits.len(), 2, "the folder narrows to its own documents");
+    }
+
+    /// D1: the schema file is not body text, at build and at update.
+    #[test]
+    fn the_schema_file_is_not_searchable() {
+        let mut t = tree(&[("a.md", "# A\nzebra\n"), ("ontology.yaml", "version: 1\nzebra: x\n")]);
+        let mut s = WikiSearch::build(&t).expect("index");
+        assert_eq!(paths(&s.search("zebra", &Filters::default(), 10, 0).expect("q").0), vec!["a.md"]);
+        t.insert("ontology.yaml".to_string(), "version: 1\nquokka: x\n".to_string());
+        s.update(&t, &["ontology.yaml".to_string()].into_iter().collect()).expect("update");
+        assert!(s.search("quokka", &Filters::default(), 10, 0).expect("q").0.is_empty());
     }
 
     /// An edit must not leave the old text findable, and a deletion must

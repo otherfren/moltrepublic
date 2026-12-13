@@ -268,14 +268,18 @@ fn embed_page(model: &StaticModel, content: &str) -> PageVecs {
 
 impl Vectors {
     pub(crate) fn build(model: &StaticModel, tree: &BTreeMap<String, String>) -> Vectors {
-        let pages = tree.iter().map(|(p, c)| (p.clone(), embed_page(model, c))).collect();
+        let pages = tree
+            .iter()
+            .filter(|(p, _)| p.as_str() != super::ontology::PATH)
+            .map(|(p, c)| (p.clone(), embed_page(model, c)))
+            .collect();
         Vectors { dim: model.dim(), pages }
     }
 
     /// Re-embed the named paths; a path no longer in `tree` is dropped.
     pub(crate) fn update(&mut self, model: &StaticModel, tree: &BTreeMap<String, String>, dirty: &BTreeSet<String>) {
         for path in dirty {
-            match tree.get(path) {
+            match tree.get(path).filter(|_| path != super::ontology::PATH) {
                 Some(content) => {
                     self.pages.insert(path.clone(), embed_page(model, content));
                 }
@@ -564,6 +568,21 @@ mod tests {
         assert_eq!(ranked.len(), 1);
         assert!(ranked[0].path == "a.md" && ranked[0].score > 0.9, "{ranked:?}");
         assert_eq!(v.ram_bytes(), 16);
+    }
+
+    /// D1: the schema file gets no vectors, at build and at update.
+    #[test]
+    fn the_schema_file_is_not_embedded() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let pin = fixture::write(tmp.path());
+        let m = load(verify(tmp.path(), &[pin]).expect("verified")).expect("loaded").model;
+        let mut t = tree(&[("a.md", "brix\n"), ("ontology.yaml", "glim\n")]);
+        let mut v = Vectors::build(&m, &t);
+        assert!(v.rank(&m.encode_single("glim"), None, DEPTH).iter().all(|h| h.path == "a.md"));
+        t.insert("ontology.yaml".into(), "vosh\n".into());
+        v.update(&m, &t, &["ontology.yaml".to_string()].into());
+        assert!(v.rank(&m.encode_single("vosh"), None, DEPTH).iter().all(|h| h.path == "a.md"));
+        assert_eq!(v.ram_bytes(), 16, "one page: one chunk of four floats");
     }
 
     #[test]
