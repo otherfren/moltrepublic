@@ -106,6 +106,11 @@ numbered files of `docs/`.
   meaning search with the GUI, the MCP log; the gate numbers in its §13;
   leftovers in `docs/10_known_debt.md`)
 
+**Moved 2026-12-13.**
+
+- Executed: `wiki/wiki_ontology_schema_plan.md` (issue 21); its spec of
+  shipping behaviour is `wiki/ontology_schema.md`
+
 ## Rules
 
 - **Do not implement NEW work from a historical record in here.** If

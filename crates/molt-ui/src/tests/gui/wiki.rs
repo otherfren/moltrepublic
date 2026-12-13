@@ -3298,7 +3298,7 @@ fn a_wiki_code_block_does_not_wrap() {
     assert!(block.size().height < 80.0, "two lines stay two lines: {}", block.size().height);
 }
 
-// ---- the schema strip (docs/03_wiki_ontology_schema.md §5.4) ------------
+// ---- the schema strip (docs_archive/wiki/ontology_schema.md §5) ----------
 
 /// `(kind, total, [(path, detail)])`.
 type KindRows<'a> = (&'a str, u64, &'a [(&'a str, &'a str)]);

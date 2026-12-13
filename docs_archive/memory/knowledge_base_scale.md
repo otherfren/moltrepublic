@@ -864,6 +864,8 @@ per-patch provenance).
 
 BUILT 2026-09-05 (`wiki_semantic_gaps.md` §7 step 6). Two Read tools for
 the agent that MAINTAINS the wiki, and deliberately not three.
+`wiki_health` also reports the wiki against its declared schema since
+v0.1.11 (`schema`, `docs_archive/wiki/ontology_schema.md` §5).
 
 **`wiki_changes { since_rev, limit, cursor }`**: one entry per touched
 path, rev-ordered, with `total` and `next_cursor`. `since_rev >= wiki_rev`

@@ -695,7 +695,7 @@ async fn the_schema_file_gets_no_header_warning() {
     assert!(warnings.iter().all(|w| !w.starts_with("header")), "{warnings:?}");
 }
 
-/// D3/D4 (`docs/03_wiki_ontology_schema.md` §5.3): `{op: schema}` derives
+/// D3/D4 (`docs_archive/wiki/wiki_ontology_schema_plan.md` §5.3): `{op: schema}` derives
 /// `ontology.yaml` from the wiki, readable under `dry_run`, proposed as a
 /// normal vote that lands in the base; an empty wiki gets the template.
 #[tokio::test]

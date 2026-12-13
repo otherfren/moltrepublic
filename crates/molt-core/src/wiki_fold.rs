@@ -513,7 +513,7 @@ mod tests {
         }
     }
 
-    /// `ontology.yaml` (docs/03_wiki_ontology_schema.md §1) is one more
+    /// `ontology.yaml` (`docs_archive/wiki/ontology_schema.md` §1) is one more
     /// tree entry: the fold applies it and the commitment hashes it with
     /// the bytes any page gets, written out here by hand.
     #[test]

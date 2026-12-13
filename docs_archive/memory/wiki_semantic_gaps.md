@@ -3,6 +3,9 @@
 Status: EXECUTED 2026-09-05. All six steps of §7 are built and merged on
 master; the shipping spec of what they built is
 `docs_archive/memory/knowledge_base_scale.md` §4.4-§4.6 and §4.10-§4.12.
+Decision 2 ("no reserved vocabulary") is superseded for one file,
+`ontology.yaml`, by `docs_archive/wiki/ontology_schema.md` (2026-12-13);
+its other half, no republic-level enforcement, stands.
 The body stays as the historical record: every "today" claim below was
 read out of the tree on 2026-09-05 (file:line given) and describes the
 state BEFORE these steps; the comparisons to other systems carry their

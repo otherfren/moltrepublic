@@ -136,7 +136,8 @@ PROCEDURE. Work through the points in order.
    "problem" when stuck. A time conditional takes no mark.
 4. For every open proposal that is not from "<SEAT>":
    a. Read it in full with read_proposal.
-   b. Read the republic's rules in the wiki (wiki_get, for example "ontology.md").
+   b. Read the republic's rules in the wiki (wiki_get, for example "ontology.md";
+      the declared schema is "ontology.yaml").
    c. Write your assessment into the proposal's channel:
       chat_send with channel {"kind": "patch", "id": <number of the proposal>}.
       Say concretely what is good and what should change.

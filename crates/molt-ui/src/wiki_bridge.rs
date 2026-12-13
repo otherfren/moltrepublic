@@ -2113,7 +2113,7 @@ pub(crate) fn wire_wiki_file_picker(ui: &AppWindow, ctx: &Ctx) {
     }
 }
 
-/// What the schema strip shows (`03_wiki_ontology_schema.md` §5.4).
+/// What the schema strip shows (`docs_archive/wiki/ontology_schema.md` §5).
 #[derive(Debug, Default)]
 pub(crate) struct SchemaFace {
     pub(crate) mode: i32,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The wiki's declared schema, `ontology.yaml` at the root
-//! (`docs/03_wiki_ontology_schema.md`): format version 1, read by a bounded
+//! (`docs_archive/wiki/ontology_schema.md`): format version 1, read by a bounded
 //! event parser. A local read; the fold and the commitment never look at it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -583,7 +583,7 @@ link_keys: [stem, alias, title]
 ";
 
 /// A draft schema the wiki already satisfies: every type, key and
-/// predicate in use, no enums, no flags (docs/03_wiki_ontology_schema.md §6).
+/// predicate in use, no enums, no flags (`docs_archive/wiki/wiki_ontology_schema_plan.md` §6).
 pub(crate) fn derive(g: &super::graph::WikiGraph) -> String {
     let declarable = |t: &str| plain_name(t, "").is_ok() && !t.chars().any(char::is_control);
     let mut required: Option<BTreeSet<&str>> = None;

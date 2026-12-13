@@ -1,7 +1,9 @@
 # Wiki ontology schema: `ontology.yaml` (issue 21)
 
-**Status: PLAN, not built (2026-12-13). Owner decisions D1-D5 dated
-2026-12-12 (§0). Target release v0.1.11. Open questions: §11.**
+**Status: EXECUTED (2026-12-13): O1-O8 built (§9). The shipping spec is
+`docs_archive/wiki/ontology_schema.md`. Q1-Q4 (§11) built as
+recommended. Kept for the decisions D1-D5 (owner, 2026-12-12) and the
+reasoning; file:line references describe master `6fd58876`.**
 Every wiki carries a machine-readable schema at its root. `wiki_health`
 validates against it; `wiki_edit` warns, never refuses. Issue 21 defines
 format version 1; this plan maps it onto the engine as it is.

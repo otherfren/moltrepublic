@@ -127,7 +127,7 @@ async fn a_page_is_found_by_what_its_header_declares() {
     assert!(hits(read(&w, search("", &[("status", "draft"), ("type", "note")])).await).is_empty());
 }
 
-/// D1 (`docs/03_wiki_ontology_schema.md`): `ontology.yaml` is listed as a
+/// D1 (`docs_archive/wiki/wiki_ontology_schema_plan.md`): `ontology.yaml` is listed as a
 /// file, but its comment line is no title, its keys are no properties and
 /// it is no orphan.
 #[tokio::test]

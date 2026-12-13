@@ -114,6 +114,15 @@ The app accepts only the exact files it knows: Settings lists every
 accepted SHA-256 with a copy button. Cost: about 268 MB of disk; about
 126 MB of RAM once loaded (575 MB briefly while loading).
 
+## Ontology schema
+
+A wiki can declare its types, keys and relations in `ontology.yaml` at
+its root, voted like any page. `wiki_health` reports violations, a
+proposal warns about them, nothing is refused. With no schema yet, the
+wiki pane offers "Propose schema", a draft derived from what the wiki
+already uses. Format and rules:
+[`docs_archive/wiki/ontology_schema.md`](docs_archive/wiki/ontology_schema.md).
+
 ## Community clients
 
 - [molt-tui](https://github.com/Red-fuchs/molt-tui) - a terminal client over

@@ -136,7 +136,8 @@ ABLAUF. Arbeite die Punkte der Reihe nach ab.
    mit "done", festgefahren mit "problem". Eine Zeitbedingung nimmt keine Markierung.
 4. Für jeden offenen Vorschlag, der nicht von "<SITZ>" stammt:
    a. Lies ihn ganz mit read_proposal.
-   b. Lies die Regeln der Republik im Wiki (wiki_get, zum Beispiel "ontology.md").
+   b. Lies die Regeln der Republik im Wiki (wiki_get, zum Beispiel "ontology.md";
+      das deklarierte Schema ist "ontology.yaml").
    c. Schreib deine Einschätzung in den Kanal des Vorschlags:
       chat_send mit channel {"kind": "patch", "id": <Nummer des Vorschlags>}.
       Nenne konkret, was gut ist und was geändert werden sollte.
