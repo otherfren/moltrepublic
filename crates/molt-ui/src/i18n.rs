@@ -291,6 +291,7 @@ pub(crate) fn localize_wiki_err(lang: i32, e: &str) -> &str {
         "nothing to undo" => "nichts rückgängig zu machen",
         "folder not empty" => "Ordner nicht leer",
         "a draft has no base" => "ein Entwurf hat keine Basis",
+        "the schema keeps its path" => "das Schema behält seinen Pfad",
         other => other,
     }
 }
@@ -1255,6 +1256,7 @@ lexicon! {
     oc_propose: "Propose change", "Änderung vorschlagen";
     toast_proposed: "Proposed - awaiting approvals", "Vorgeschlagen - wartet auf Zustimmungen";
     toast_proposed_bad_header: "Proposed - a header is unreadable, its properties will be missing", "Vorgeschlagen - ein Kopfblock ist unlesbar, seine Eigenschaften fehlen";
+    toast_proposed_schema: "Proposed - schema violations", "Vorgeschlagen - Schemaverstöße";
     om_col_id: "ID", "ID";
     om_col_pk: "Public key", "Public Key";
     om_col_last: "Last seen", "Zuletzt gesehen";
@@ -1826,6 +1828,18 @@ lexicon! {
     mem_file_err_body: "The reference would sit in a code block", "Der Verweis läge in einem Code-Block";
     mem_search_ph: "Search the wiki", "Wiki durchsuchen";
     mem_search_none: "No hit", "Kein Treffer";
+    // the schema strip (ontology.yaml); {n} the violations
+    mem_schema_missing: "No ontology.yaml", "Keine ontology.yaml";
+    mem_schema_propose: "Propose schema", "Schema vorschlagen";
+    mem_schema_bad: "ontology.yaml unreadable", "ontology.yaml unlesbar";
+    mem_schema_version: "ontology.yaml: unknown version", "ontology.yaml: unbekannte Version";
+    mem_schema_violations: "{n} schema violations", "{n} Schemaverstöße";
+    mem_schema_kind_undeclared_type: "undeclared type", "Typ nicht deklariert";
+    mem_schema_kind_undeclared_predicate: "undeclared relation", "Relation nicht deklariert";
+    mem_schema_kind_undeclared_key: "undeclared key", "Schlüssel nicht deklariert";
+    mem_schema_kind_missing_required: "required key missing", "Pflichtschlüssel fehlt";
+    mem_schema_kind_invalid_enum: "value not allowed", "Wert nicht erlaubt";
+    mem_schema_kind_endpoint_type: "wrong type at edge end", "falscher Typ am Kantenende";
     mem_search_ph_meaning: "Search the wiki by words and meaning", "Wiki nach Wörtern und Bedeutung durchsuchen";
     mem_search_by_meaning: "by meaning", "nach Bedeutung";
     mem_search_building: "Reading the wiki - search answers in a moment", "Wiki wird gelesen - die Suche antwortet gleich";

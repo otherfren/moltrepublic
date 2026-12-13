@@ -32,6 +32,7 @@ use crate::{
     WikiFileRow,
     WikiHitRow,
     WikiNavRow,
+    WikiSchemaRow,
     WikiProp,
     WikiRelation,
     WikiSpan,
@@ -2055,18 +2056,15 @@ pub(crate) fn wire_wiki_vote(
                         ui.global::<WikiState>().invoke_cs_revert();
                         // the patch is fine either way - the fold never reads
                         // a header - but a voter should see it before signing
-                        let bad_header = matches!(
-                            &reply,
-                            molt_core::Reply::Proposed { warnings, .. }
-                                if warnings.iter().any(|w| !w.starts_with("relay_cap:"))
-                        );
+                        let toast = match &reply {
+                            molt_core::Reply::Proposed { warnings, .. } => propose_toast(warnings),
+                            _ => ProposeToast::Plain,
+                        };
                         let s = ui.global::<Strings>();
-                        if bad_header {
-                            let msg = s.get_toast_proposed_bad_header();
-                            ui.invoke_show_toast_error(msg);
-                        } else {
-                            let msg = s.get_toast_proposed();
-                            ui.invoke_show_toast(msg);
+                        match toast {
+                            ProposeToast::BadHeader => ui.invoke_show_toast_error(s.get_toast_proposed_bad_header()),
+                            ProposeToast::Schema => ui.invoke_show_toast_error(s.get_toast_proposed_schema()),
+                            ProposeToast::Plain => ui.invoke_show_toast(s.get_toast_proposed()),
                         }
                     }
                     Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
@@ -2112,6 +2110,134 @@ pub(crate) fn wire_wiki_file_picker(ui: &AppWindow, ctx: &Ctx) {
             });
             cx.refresh_surfaces();
         });
+    }
+}
+
+/// What the schema strip shows (`03_wiki_ontology_schema.md` §5.4).
+#[derive(Debug, Default)]
+pub(crate) struct SchemaFace {
+    pub(crate) mode: i32,
+    pub(crate) line: String,
+    pub(crate) detail: String,
+    pub(crate) rows: Vec<WikiSchemaRow>,
+}
+
+/// The list modal's cap; the engine caps each kind at the same number.
+const SCHEMA_ROWS: usize = 50;
+
+pub(crate) fn schema_face(s: &molt_core::WikiSchemaHealth, lang: i32) -> SchemaFace {
+    let l = Lexicon::of(lang);
+    match s.state.as_str() {
+        "missing" => SchemaFace { mode: 1, ..SchemaFace::default() },
+        "unparsable" | "unknown_version" => SchemaFace {
+            mode: 2,
+            line: if s.state == "unparsable" { l.mem_schema_bad } else { l.mem_schema_version }.to_string(),
+            detail: s.error.clone(),
+            rows: Vec::new(),
+        },
+        "ok" if s.violations_total > 0 => {
+            let mut rows = Vec::new();
+            let mut left = SCHEMA_ROWS;
+            for k in s.kinds.iter().filter(|k| k.total > 0) {
+                if left == 0 {
+                    break;
+                }
+                let label = match k.kind.as_str() {
+                    "undeclared_type" => l.mem_schema_kind_undeclared_type,
+                    "undeclared_predicate" => l.mem_schema_kind_undeclared_predicate,
+                    "undeclared_key" => l.mem_schema_kind_undeclared_key,
+                    "missing_required" => l.mem_schema_kind_missing_required,
+                    "invalid_enum" => l.mem_schema_kind_invalid_enum,
+                    "endpoint_type" => l.mem_schema_kind_endpoint_type,
+                    other => other,
+                };
+                rows.push(WikiSchemaRow { head: true, kind: format!("{label} ({})", k.total).into(), ..WikiSchemaRow::default() });
+                for i in k.items.iter().take(left) {
+                    rows.push(WikiSchemaRow { head: false, kind: "".into(), path: i.path.as_str().into(), detail: i.detail.as_str().into() });
+                    left -= 1;
+                }
+            }
+            SchemaFace {
+                mode: 3,
+                line: l.mem_schema_violations.replace("{n}", &s.violations_total.to_string()),
+                detail: String::new(),
+                rows,
+            }
+        }
+        _ => SchemaFace::default(),
+    }
+}
+
+pub(crate) fn land_schema(ui: &AppWindow, face: SchemaFace) {
+    let g = ui.global::<WikiState>();
+    g.set_schema_mode(face.mode);
+    g.set_schema_line(face.line.into());
+    g.set_schema_detail(face.detail.into());
+    sync_model(&g.get_schema_rows(), face.rows, PartialEq::eq, |m| {
+        g.set_schema_rows(m);
+    });
+    if face.mode != 3 {
+        g.set_schema_list_open(false);
+    }
+}
+
+/// The schema finding, asked again while the index builds (its kinds
+/// need the graph).
+pub(crate) async fn fetch_schema(wh: &molt_engine::WalletHandle) -> Option<molt_core::WikiSchemaHealth> {
+    let ask = || wh.execute(Command::WikiHealth { limit: SCHEMA_ROWS as u32 });
+    let mut reply = ask().await;
+    for ms in [250u64, 500, 1000, 2000, 4000] {
+        if !matches!(reply, Ok(Reply::WikiHealth { index_building: true, .. })) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        reply = ask().await;
+    }
+    match reply {
+        Ok(Reply::WikiHealth { schema, .. }) => Some(schema),
+        _ => None,
+    }
+}
+
+/// The strip's button: the `schema` op, the same call an agent makes.
+pub(crate) async fn propose_schema(wh: &molt_engine::WalletHandle) -> Result<Reply, molt_core::MoltError> {
+    let ask = || {
+        wh.execute(Command::WikiEdit {
+            edits: vec![molt_core::WikiEdit::Schema],
+            dry_run: false,
+            allow_warnings: molt_core::AllowWarnings::NONE,
+            supersedes: None,
+            repair_links: true,
+        })
+    };
+    let mut reply = ask().await;
+    for ms in [250u64, 500, 1000, 2000, 4000] {
+        if !matches!(reply, Err(molt_core::MoltError::IndexBuilding { .. })) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        reply = ask().await;
+    }
+    reply
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ProposeToast {
+    Plain,
+    Schema,
+    BadHeader,
+}
+
+/// Which toast a wiki proposal's warnings earn; an unreadable header
+/// outranks the schema.
+pub(crate) fn propose_toast(warnings: &[String]) -> ProposeToast {
+    let schema = |w: &String| w.starts_with("schema: ");
+    if warnings.iter().any(|w| !w.starts_with("relay_cap:") && !schema(w)) {
+        ProposeToast::BadHeader
+    } else if warnings.iter().any(schema) {
+        ProposeToast::Schema
+    } else {
+        ProposeToast::Plain
     }
 }
 
@@ -2206,11 +2332,30 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
     let g = ui.global::<WikiState>();
     {
         let cx = ctx.clone();
+        // a slower schema answer for an older base must not land last
+        let schema_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         // the base moved: page the METADATA in. The tree itself never
         // rides a read again (§4.10) - content follows per document.
         g.on_base_changed(move || {
             let wh = cx.wallet.clone();
             let weak = cx.weak.clone();
+            {
+                let wh = wh.clone();
+                let weak = weak.clone();
+                let gen = schema_gen.clone();
+                let mine = gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                cx.rt.spawn(async move {
+                    let schema = fetch_schema(&wh).await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        if gen.load(std::sync::atomic::Ordering::Relaxed) != mine {
+                            return;
+                        }
+                        let face = schema.map(|s| schema_face(&s, ui.get_lang_index())).unwrap_or_default();
+                        land_schema(&ui, face);
+                    });
+                });
+            }
             cx.rt.spawn(async move {
                 let mut paths: Vec<String> = Vec::new();
                 let mut cursor: Option<String> = None;
@@ -2236,7 +2381,7 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                 }
                 // …and what this republic's headers already say: the
                 // tags the + Tag modal offers, and the keys it uses as
-                // RELATIONS - the ontology is content, not a schema
+                // RELATIONS - usage, not the declared schema
                 let (vocab, relations): (Vec<String>, Vec<String>) =
                     match wh.execute(Command::WikiProps).await {
                         Ok(Reply::WikiProps { keys, .. }) => {
@@ -2295,6 +2440,23 @@ pub(crate) fn wire_wiki_index(ui: &AppWindow, ctx: &Ctx) {
                             .collect::<Vec<_>>(),
                     )));
                     g.invoke_base_arrived();
+                });
+            });
+        });
+    }
+    {
+        let cx = ctx.clone();
+        g.on_schema_propose(move || {
+            let wh = cx.wallet.clone();
+            let weak = cx.weak.clone();
+            cx.rt.spawn(async move {
+                let outcome = propose_schema(&wh).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    match outcome {
+                        Ok(_) => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
+                        Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+                    }
                 });
             });
         });

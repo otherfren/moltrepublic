@@ -3297,3 +3297,258 @@ fn a_wiki_code_block_does_not_wrap() {
     assert!(text.size().width > block.size().width, "the long line does not wrap");
     assert!(block.size().height < 80.0, "two lines stay two lines: {}", block.size().height);
 }
+
+// ---- the schema strip (docs/03_wiki_ontology_schema.md §5.4) ------------
+
+/// `(kind, total, [(path, detail)])`.
+type KindRows<'a> = (&'a str, u64, &'a [(&'a str, &'a str)]);
+
+fn schema_health(state: &str, error: &str, kinds: &[KindRows]) -> molt_core::WikiSchemaHealth {
+    molt_core::WikiSchemaHealth {
+        state: state.to_string(),
+        error: error.to_string(),
+        notes: Vec::new(),
+        violations_total: kinds.iter().map(|k| k.1).sum(),
+        kinds: kinds
+            .iter()
+            .map(|(kind, total, items)| molt_core::WikiSchemaKind {
+                kind: (*kind).to_string(),
+                total: *total,
+                items: items
+                    .iter()
+                    .map(|(path, detail)| molt_core::WikiSchemaItem { path: (*path).to_string(), detail: (*detail).to_string() })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn face_rows(f: &SchemaFace) -> Vec<(bool, String, String, String)> {
+    f.rows.iter().map(|r| (r.head, r.kind.to_string(), r.path.to_string(), r.detail.to_string())).collect()
+}
+
+#[test]
+fn the_schema_face_follows_the_state() {
+    let missing = schema_face(&schema_health("missing", "", &[]), 0);
+    assert_eq!(missing.mode, 1);
+    let bad = schema_face(&schema_health("unparsable", "duplicate key types", &[]), 0);
+    assert_eq!((bad.mode, bad.line.as_str(), bad.detail.as_str()), (2, "ontology.yaml unreadable", "duplicate key types"));
+    let v2 = schema_face(&schema_health("unknown_version", "version 2: this build reads 1", &[]), 1);
+    assert_eq!((v2.mode, v2.line.as_str()), (2, "ontology.yaml: unbekannte Version"));
+    assert_eq!(schema_face(&schema_health("ok", "", &[("undeclared_type", 0, &[])]), 0).mode, 0);
+    assert_eq!(schema_face(&schema_health("", "", &[]), 0).mode, 0, "an older engine says nothing");
+
+    let h = schema_health(
+        "ok",
+        "",
+        &[("undeclared_type", 2, &[("a.md", "type robot"), ("b.md", "type robot")]), ("undeclared_key", 0, &[]), ("endpoint_type", 1, &[("c.md", "likes -> a.md (robot)")])],
+    );
+    let f = schema_face(&h, 0);
+    assert_eq!((f.mode, f.line.as_str()), (3, "3 schema violations"));
+    assert_eq!(
+        face_rows(&f),
+        [
+            (true, "undeclared type (2)".to_string(), String::new(), String::new()),
+            (false, String::new(), "a.md".to_string(), "type robot".to_string()),
+            (false, String::new(), "b.md".to_string(), "type robot".to_string()),
+            (true, "wrong type at edge end (1)".to_string(), String::new(), String::new()),
+            (false, String::new(), "c.md".to_string(), "likes -> a.md (robot)".to_string()),
+        ]
+    );
+    assert_eq!(schema_face(&h, 1).line, "3 Schemaverstöße");
+}
+
+#[test]
+fn the_schema_list_holds_at_most_fifty_items() {
+    let paths: Vec<String> = (0..60).map(|i| format!("p{i:02}.md")).collect();
+    let items: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "key born")).collect();
+    let f = schema_face(&schema_health("ok", "", &[("undeclared_key", 60, &items)]), 0);
+    assert_eq!(f.rows.iter().filter(|r| !r.head).count(), 50);
+    assert_eq!(f.line, "60 schema violations");
+}
+
+#[test]
+fn a_schema_warning_gets_its_own_toast_and_a_bad_header_still_wins() {
+    let w = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert_eq!(propose_toast(&w(&[])), ProposeToast::Plain);
+    assert_eq!(propose_toast(&w(&["relay_cap: 90 KiB, ws://r takes 64 KiB"])), ProposeToast::Plain);
+    assert_eq!(propose_toast(&w(&["schema: a.md: undeclared_type type robot", "schema: +3 more"])), ProposeToast::Schema);
+    assert_eq!(propose_toast(&w(&["a.md: header nests a mapping"])), ProposeToast::BadHeader);
+    assert_eq!(propose_toast(&w(&["schema: a.md: undeclared_key key x", "b.md: header nests a mapping"])), ProposeToast::BadHeader);
+}
+
+fn solo_engine() -> WalletHandle {
+    molt_engine::spawn(
+        GroupConfig { member: "me".to_string(), members: vec!["me".to_string()], threshold: 1, self_cosign: false },
+        SessionView::default(),
+    )
+}
+
+async fn memory_pending(w: &WalletHandle) -> usize {
+    match w.execute(Command::ReadState { surface: Surface::Memory, channel: None, view: None }).await {
+        Ok(Reply::State(s)) => s.pending.len(),
+        other => panic!("read memory: {other:?}"),
+    }
+}
+
+/// **An empty wiki reads `missing`, and the strip's button proposes the
+/// template** through the same `wiki_edit` op an agent uses.
+#[test]
+fn an_empty_wiki_reads_missing_and_the_button_proposes_the_template() {
+    i_slint_backend_testing::init_no_event_loop();
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = solo_engine();
+    let health = rt.block_on(fetch_schema(&w)).expect("health answers");
+    assert_eq!(health.state, "missing");
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    land_schema(&ui, schema_face(&health, 0));
+    assert_eq!(ui.global::<WikiState>().get_schema_mode(), 1);
+
+    let reply = rt.block_on(propose_schema(&w)).expect("the op proposes");
+    assert!(matches!(reply, Reply::Proposed { .. }), "{reply:?}");
+    assert_eq!(rt.block_on(memory_pending(&w)), 1);
+}
+
+/// **A patch the schema does not cover reads as a schema toast**, not as
+/// the bad-header one it used to raise.
+#[test]
+fn a_patch_against_the_schema_reads_as_a_schema_toast() {
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = solo_engine();
+    let file = |path: &str, body: &str| {
+        let lines: Vec<String> = body.lines().map(|l| format!("+{l}")).collect();
+        format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{}\n",
+            lines.len(),
+            lines.join("\n")
+        )
+    };
+    let propose = |patch: String| {
+        rt.block_on(w.execute(Command::Propose {
+            surface: Surface::Memory,
+            payload: serde_json::json!({"op": "wiki_patch", "summary": "+1", "value": patch}),
+        }))
+        .expect("propose")
+    };
+    let schema = "version: 1\nrequired: []\ntypes: {}\nproperties: [title, aliases, tags]\nenums: {}\npredicates: {}\n";
+    let Reply::Proposed { id, .. } = propose(file("ontology.yaml", schema)) else { panic!("not proposed") };
+    rt.block_on(w.execute(Command::Approve { proposal: id, note: None })).expect("approve");
+
+    let Reply::Proposed { warnings, .. } = propose(file("a.md", "---\ntype: robot\n---\n# A")) else { panic!("not proposed") };
+    assert!(warnings.iter().any(|w| w.starts_with("schema: a.md:")), "{warnings:?}");
+    assert_eq!(propose_toast(&warnings), ProposeToast::Schema);
+}
+
+/// The Memory pane's navigator with `face` landed and `paths` in the base.
+#[cfg(feature = "live-preview")]
+fn schema_window(face: SchemaFace, paths: &[&str]) -> (AppWindow, Shown, Rc<RefCell<u32>>) {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().expect("headless window");
+    apply_strings(&ui, 0);
+    ui.set_screen(AppScreen::Main);
+    ui.set_selected_surface("memory".into());
+    ui.set_selected_view("brain".into());
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab {
+        key: "memory".into(),
+        ..SurfaceTab::default()
+    }])));
+    std::mem::forget(wire_wiki(&ui));
+    let g = ui.global::<WikiState>();
+    g.set_base_docs(ModelRc::new(VecModel::from(
+        paths
+            .iter()
+            .map(|p| WikiBase { path: (*p).into(), content: "# A\n".into(), loaded: true })
+            .collect::<Vec<_>>(),
+    )));
+    g.set_base_rev(1);
+    g.invoke_base_arrived();
+    let asked = Rc::new(RefCell::new(0u32));
+    {
+        let a = asked.clone();
+        g.on_schema_propose(move || *a.borrow_mut() += 1);
+    }
+    land_schema(&ui, face);
+    ui.window().set_size(slint::PhysicalSize::new(1400, 900));
+    let shown = show_headless(&ui);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    (ui, shown, asked)
+}
+
+#[cfg(feature = "live-preview")]
+fn visible(ui: &AppWindow, label: &str) -> Option<i_slint_backend_testing::ElementHandle> {
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, label).find(|e| e.size().width > 0.0)
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_strip_offers_a_schema_while_none_exists() {
+    let (ui, _shown, asked) = schema_window(schema_face(&schema_health("missing", "", &[]), 0), &["a.md"]);
+    assert!(visible(&ui, "No ontology.yaml").is_some(), "the state reads");
+    let button = visible(&ui, "Propose schema").expect("the button renders");
+    click(&ui, &button);
+    assert_eq!(*asked.borrow(), 1, "the click proposes");
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn an_unreadable_schema_names_its_fault() {
+    let (ui, _shown, _) = schema_window(schema_face(&schema_health("unparsable", "duplicate key types", &[]), 0), &["a.md"]);
+    assert!(visible(&ui, "ontology.yaml unreadable").is_some());
+    assert!(visible(&ui, "duplicate key types").is_some());
+    assert!(visible(&ui, "Propose schema").is_none());
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn a_clean_schema_shows_no_strip() {
+    let (ui, _shown, _) = schema_window(schema_face(&schema_health("ok", "", &[]), 0), &["a.md"]);
+    for gone in ["No ontology.yaml", "Propose schema", "0 schema violations"] {
+        assert!(visible(&ui, gone).is_none(), "{gone}");
+    }
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_violation_count_opens_the_list_and_a_path_opens_its_page() {
+    let face = schema_face(&schema_health("ok", "", &[("undeclared_type", 1, &[("b.md", "type robot")])]), 0);
+    let (ui, _shown, _) = schema_window(face, &["a.md", "b.md"]);
+    let g = ui.global::<WikiState>();
+    let count = visible(&ui, "1 schema violations").expect("the count renders");
+    click(&ui, &count);
+    assert!(g.get_schema_list_open(), "the click opens the list");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    assert!(visible(&ui, "undeclared type (1)").is_some(), "grouped by kind");
+    assert!(visible(&ui, "type robot").is_some());
+    let path = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::schema-path")
+        .find(|e| e.size().width > 0.0)
+        .expect("the path renders");
+    click(&ui, &path);
+    settle();
+    assert!(!g.get_schema_list_open(), "the list closes");
+    assert_eq!(g.get_doc_path().as_str(), "b.md", "the page opens");
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn the_schema_document_previews_as_one_code_block() {
+    let (ui, _shown, _) = schema_window(schema_face(&schema_health("ok", "", &[]), 0), &[]);
+    let g = ui.global::<WikiState>();
+    g.set_base_docs(ModelRc::new(VecModel::from(vec![WikiBase {
+        path: "ontology.yaml".into(),
+        content: "# comment\nversion: 1\npredicates:\n  - x\n".into(),
+        loaded: true,
+    }])));
+    g.set_base_rev(2);
+    g.invoke_base_arrived();
+    g.invoke_open_link("ontology.yaml".into());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    assert_eq!(g.get_blocks().row_count(), 1);
+    assert_eq!(
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "wiki-code").count(),
+        1,
+        "one code block"
+    );
+}

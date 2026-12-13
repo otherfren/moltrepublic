@@ -1610,6 +1610,56 @@ export component MemoryPane inherits VerticalLayout {
                             }
                         }
                     }
+                    // ontology.yaml's state; a clean schema says nothing
+                    if WikiState.schema-mode > 0: VerticalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 4px;
+                        spacing: 2px;
+                        if WikiState.schema-mode == 1: HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: Strings.mem-schema-missing;
+                                color: Theme.dim;
+                                font-size: Theme.fs-cap;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            AppButton {
+                                height: 24px * Theme.ui-scale;
+                                pad: 8px;
+                                label: Strings.mem-schema-propose;
+                                clicked => {
+                                    WikiState.schema-propose();
+                                }
+                            }
+                        }
+                        if WikiState.schema-mode == 2: Text {
+                            text: WikiState.schema-line;
+                            color: Theme.bad;
+                            font-size: Theme.fs-cap;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            preferred-width: 0;
+                        }
+                        if WikiState.schema-mode == 2 && WikiState.schema-detail != "": Text {
+                            text: WikiState.schema-detail;
+                            color: Theme.faint;
+                            font-size: Theme.fs-cap;
+                            wrap: word-wrap;
+                            preferred-width: 0;
+                        }
+                        if WikiState.schema-mode == 3: AppButton {
+                            height: 24px * Theme.ui-scale;
+                            pad: 8px;
+                            emoji: "⚠️";
+                            label: WikiState.schema-line;
+                            clicked => {
+                                WikiState.schema-list-open = true;
+                            }
+                        }
+                    }
                     // the wiki's search: a query REPLACES the tree with its
                     // ranked hits, an empty field brings the tree back. The
                     // index is the engine's — the same one an agent reads.

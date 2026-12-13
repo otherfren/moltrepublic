@@ -255,6 +255,11 @@ impl Doc {
     fn folder(&self) -> Option<&str> {
         self.path.rsplit_once('/').map(|(f, _)| f)
     }
+
+    /// `ontology.yaml`: YAML, never a page.
+    fn is_schema(&self) -> bool {
+        self.path == molt_engine::ONTOLOGY_PATH
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -404,7 +409,8 @@ pub struct Wiki {
     pub base_rev: u64,
     /// The header keys this republic already uses AS RELATIONS (their
     /// values are links). The ontology is content: what the members
-    /// already say outranks anything this program ships with.
+    /// already say outranks anything this program ships with. The declared
+    /// predicates live in `ontology.yaml`, members' content as well.
     relation_vocab: Vec<String>,
     /// The two authoring modals' drafts. Transient view state: a document
     /// learns nothing from them until the member presses OK.
@@ -1434,7 +1440,7 @@ impl Wiki {
     }
 
     pub fn rename_start(&mut self, id: DocId) {
-        if self.doc(id).is_some_and(|d| !d.deleted) {
+        if self.doc(id).is_some_and(|d| !d.deleted && !d.is_schema()) {
             self.renaming = Some(id);
             self.marked = Some(id);
         }
@@ -1561,6 +1567,9 @@ impl Wiki {
         let Some(d) = self.doc(id) else {
             return Err("unknown file".to_string());
         };
+        if d.is_schema() {
+            return Err("the schema keeps its path".to_string());
+        }
         let path = match d.folder() {
             Some(f) => format!("{f}/{name}"),
             None => name,
@@ -1592,6 +1601,9 @@ impl Wiki {
         };
         if d.deleted {
             return Err("deleted".to_string());
+        }
+        if d.is_schema() {
+            return Err("the schema keeps its path".to_string());
         }
         if let Some(f) = folder {
             if !self.folders.iter().any(|x| x.name == f) {
@@ -1819,7 +1831,8 @@ impl Wiki {
         let Some(d) = self.doc(id) else {
             return Vec::new();
         };
-        let work = parse_blocks(body_of(&d.raw));
+        let blocks = |raw: &str| if d.is_schema() { schema_blocks(raw) } else { parse_blocks(body_of(raw)) };
+        let work = blocks(&d.raw);
         let Some(base_raw) = d.base.as_ref().and_then(|b| b.raw.as_deref()) else {
             // no base at all is a local addition; a base whose bytes are
             // not fetched yet has nothing to diff against, and painting
@@ -1831,7 +1844,7 @@ impl Wiki {
             };
             return work.into_iter().map(|b| (b, st)).collect();
         };
-        let old = parse_blocks(body_of(base_raw));
+        let old = blocks(base_raw);
         let mut out = Vec::new();
         for op in capture_diff_slices(Algorithm::Myers, &old, &work) {
             match op {
@@ -1884,7 +1897,7 @@ impl Wiki {
     /// text. A header outside the subset yields no rows - the same
     /// verdict the index reaches, from the same parser.
     pub fn infobox(&self, id: DocId) -> Vec<InfoRow> {
-        let Some(d) = self.doc(id) else {
+        let Some(d) = self.doc(id).filter(|d| !d.is_schema()) else {
             return Vec::new();
         };
         let work = info_props(&d.raw);
@@ -1936,6 +1949,7 @@ impl Wiki {
         // the BODY's links: a header relation is an infobox row, not a
         // second entry here — the graph splits the same way
         self.doc(id)
+            .filter(|d| !d.is_schema())
             .map(|d| parse_links(body_of(&d.raw)))
             .unwrap_or_default()
     }
@@ -2479,6 +2493,7 @@ impl Wiki {
         self.active().is_some_and(|d| {
             d.loaded()
                 && !d.deleted
+                && !d.is_schema()
                 && match molt_engine::split_front_matter(&d.raw).0 {
                     None => true,
                     Some(_) => molt_engine::properties(&d.raw).0.is_some(),
@@ -2490,7 +2505,7 @@ impl Wiki {
     /// bytes have to be here, and that is all. An inline claim is a
     /// sentence, so a header the parser rejects does not block it.
     pub fn can_write_body(&self) -> bool {
-        self.active().is_some_and(|d| d.loaded() && !d.deleted)
+        self.active().is_some_and(|d| d.loaded() && !d.deleted && !d.is_schema())
     }
 
     /// Add one link under each relation key. A key that is already there
@@ -3234,6 +3249,15 @@ pub(crate) fn expand_tabs(code: &str) -> String {
     out
 }
 
+/// The schema's whole text as one code block: no heading, list or link.
+fn schema_blocks(raw: &str) -> Vec<Block> {
+    let mut b = Block::new(4);
+    b.text = raw.to_string();
+    let mut out = Vec::new();
+    finish_block(b, &mut out);
+    out
+}
+
 fn finish_block(mut b: Block, out: &mut Vec<Block>) {
     if b.kind == 4 {
         b.text = expand_tabs(b.text.trim_end_matches('\n'));
@@ -3858,6 +3882,38 @@ mod tests {
         let id = w.new_file();
         let d = w.doc(id).expect("created");
         assert_eq!(d.path, "decisions/untitled-1.md");
+    }
+
+    fn schema_wiki() -> (Wiki, DocId) {
+        let mut w = Wiki::empty();
+        let yaml = "# a comment\nversion: 1\ntypes:\n  - x\n---\n[[a]]\n";
+        w.set_base(&[(molt_engine::ONTOLOGY_PATH.to_string(), Some(yaml.to_string()))], 1);
+        let id = id_of(&w, molt_engine::ONTOLOGY_PATH);
+        w.open(id);
+        (w, id)
+    }
+
+    #[test]
+    fn the_schema_previews_as_one_code_block_without_header_or_links() {
+        let (w, id) = schema_wiki();
+        let blocks = w.preview(id);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert_eq!(blocks[0].0.kind, 4);
+        assert_eq!(blocks[0].0.text, "# a comment\nversion: 1\ntypes:\n  - x\n---\n[[a]]");
+        assert!(w.infobox(id).is_empty());
+        assert!(w.links(id).is_empty());
+        assert!(!w.can_write_header() && !w.can_write_body());
+    }
+
+    #[test]
+    fn the_schema_keeps_its_path() {
+        let (mut w, id) = schema_wiki();
+        w.rename_start(id);
+        assert_eq!(w.renaming(), None);
+        assert!(w.rename_commit(id, "other").is_err());
+        let f = w.new_folder();
+        assert!(w.move_to(id, Some(&f)).is_err());
+        assert_eq!(w.doc(id).expect("doc").path, molt_engine::ONTOLOGY_PATH);
     }
 
     #[test]

@@ -620,6 +620,14 @@ export struct WikiRelation {
 }
 
 // One search hit over the wiki (the engine's ranked index).
+// one row of the schema list: a kind's head, or one violation under it
+export struct WikiSchemaRow {
+    head: bool,
+    kind: string,
+    path: string,
+    detail: string,
+}
+
 export struct WikiHitRow {
     path: string,
     title: string,
@@ -792,6 +800,14 @@ export global WikiState {
     in-out property <bool> search-building;
     // the bar searches by words and meaning (`wiki_search.md` §5)
     in property <bool> search-meaning;
+    // ontology.yaml's state: 0 nothing to say, 1 missing, 2 unreadable,
+    // 3 violations; the line and the list are worded in Rust
+    in-out property <int> schema-mode;
+    in-out property <string> schema-line;
+    in-out property <string> schema-detail;
+    in-out property <[WikiSchemaRow]> schema-rows;
+    in-out property <bool> schema-list-open;
+    callback schema-propose();
     in-out property <string> raw; // the raw editor's buffer (two-way)
     in-out property <bool> editing;
     in-out property <bool> can-reveal;
@@ -1530,6 +1546,7 @@ export global Strings {
     in property <string> oc-propose;
     in property <string> toast-proposed;
     in property <string> toast-proposed-bad-header;
+    in property <string> toast-proposed-schema;
     // Organization → Members table columns
     in property <string> om-col-id;
     in property <string> om-col-pk;
@@ -2109,6 +2126,17 @@ export global Strings {
     in property <string> mem-backlinks;
     in property <string> mem-search-ph;
     in property <string> mem-search-none;
+    in property <string> mem-schema-missing;
+    in property <string> mem-schema-propose;
+    in property <string> mem-schema-bad;
+    in property <string> mem-schema-version;
+    in property <string> mem-schema-violations;
+    in property <string> mem-schema-kind-undeclared-type;
+    in property <string> mem-schema-kind-undeclared-predicate;
+    in property <string> mem-schema-kind-undeclared-key;
+    in property <string> mem-schema-kind-missing-required;
+    in property <string> mem-schema-kind-invalid-enum;
+    in property <string> mem-schema-kind-endpoint-type;
     in property <string> mem-search-building;
     in property <string> mem-search-ph-meaning;
     in property <string> mem-search-by-meaning;
