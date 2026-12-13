@@ -822,10 +822,16 @@ impl State {
     }
 
     /// The propose path behind [`State::cmd_propose`] and the vault commands.
-    pub(crate) fn propose_payload(
+    pub(crate) fn propose_payload(&mut self, surface: Surface, payload: Value) -> Result<Reply, MoltError> {
+        self.propose_checked(surface, payload, false)
+    }
+
+    /// `schema_checked`: the caller already reported the schema warnings.
+    fn propose_checked(
         &mut self,
         surface: Surface,
         mut payload: Value,
+        schema_checked: bool,
     ) -> Result<Reply, MoltError> {
         if !surface.is_gated() {
             return Err(MoltError::NotGated(surface));
@@ -934,7 +940,7 @@ impl State {
         };
         validate_payload_fits(surface, &payload, &self.roster(), self.lock_enabled())?;
         let mut warnings = self.wiki_patch_check(surface, &payload)?;
-        if surface == Surface::Memory {
+        if surface == Surface::Memory && !schema_checked {
             warnings.extend(self.schema_warnings(&payload).into_iter().map(|m| format!("{WARN_SCHEMA}: {m}")));
         }
         warnings.extend(self.relay_cap_warning(surface, &payload));
@@ -3423,6 +3429,8 @@ impl State {
     fn schema_warnings(&mut self, payload: &Value) -> Vec<String> {
         use wiki_index::ontology::{parse, validate, Parsed};
         const MAX_LINES: usize = 10;
+        #[cfg(test)]
+        SCHEMA_CHECKS.with(|n| n.set(n.get() + 1));
         let Some(files) = Self::wiki_patch_files(payload) else {
             return Vec::new();
         };
@@ -3458,20 +3466,24 @@ impl State {
             }
         };
         self.refresh_wiki_graph();
-        let held = self.wiki_graph.is_some();
-        let graph = match self.wiki_graph.as_ref() {
-            Some(g) => {
-                let mut g = g.clone();
-                g.update(&after, &touched);
-                g
-            }
-            None => wiki_index::graph::WikiGraph::build(&after),
-        };
+        let held = self.wiki_graph.as_ref();
         if edits_schema {
-            let n = if held { validate(&schema, &graph, None, true).len() } else { 0 };
+            let n = match held {
+                None => 0,
+                Some(g) if touched.iter().all(|p| p == ONTOLOGY) => validate(&schema, g, None, true).len(),
+                Some(g) => {
+                    let mut g = g.clone();
+                    g.update(&after, &touched);
+                    validate(&schema, &g, None, true).len()
+                }
+            };
             return if n > 0 { vec![format!("{n} violations under the new schema")] } else { Vec::new() };
         }
-        let found = validate(&schema, &graph, Some(&touched), held);
+        let (graph, endpoints) = match held {
+            Some(g) => (g.overlay(&after, &touched), true),
+            None => (wiki_index::graph::WikiGraph::build(&after), false),
+        };
+        let found = validate(&schema, &graph, Some(&touched), endpoints);
         let mut out: Vec<String> = found
             .iter()
             .take(MAX_LINES)
@@ -3753,7 +3765,7 @@ impl State {
         }
         // the propose path recomputes the header half only; the sources
         // this call alone knows ride the reply from here
-        match self.cmd_propose(Surface::Memory, payload)? {
+        match self.propose_checked(Surface::Memory, payload, true)? {
             Reply::Proposed { id, channel, warnings: sent, .. } => {
                 let mut warnings = warnings;
                 warnings.extend(sent.into_iter().filter(|w| w.starts_with(WARN_RELAY_CAP)));
@@ -5565,6 +5577,12 @@ pub(crate) const WARN_SCHEMA: &str = "schema";
 
 /// The schema's path, read as YAML and never as a page.
 const ONTOLOGY: &str = wiki_index::ontology::PATH;
+
+#[cfg(test)]
+thread_local! {
+    /// `schema_warnings` runs on this thread (cost tests).
+    pub(crate) static SCHEMA_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Tag one family's messages with its code.
 fn coded(code: &'static str, msgs: Vec<String>) -> impl Iterator<Item = (&'static str, String)> {

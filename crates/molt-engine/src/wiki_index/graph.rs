@@ -247,6 +247,18 @@ impl WikiGraph {
         self.resolve();
     }
 
+    /// Only the `touched` documents as `after` leaves them, resolved over
+    /// every name: enough for a check narrowed to them, without a clone of
+    /// the rest.
+    pub(crate) fn overlay(&self, after: &BTreeMap<String, String>, touched: &BTreeSet<String>) -> WikiGraph {
+        let mut g = WikiGraph { docs: self.docs.clone(), ..WikiGraph::default() };
+        for path in touched {
+            g.reparse(path, after.get(path));
+        }
+        g.resolve();
+        g
+    }
+
     /// One document's metadata and raw edges; `None` deletes it.
     fn reparse(&mut self, path: &str, content: Option<&String>) {
         let Some(content) = content.filter(|_| path != super::ontology::PATH) else {

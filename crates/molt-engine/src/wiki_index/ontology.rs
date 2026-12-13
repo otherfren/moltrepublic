@@ -902,6 +902,43 @@ link_keys: [stem, alias, title]
         derived_is_clean(&refs);
     }
 
+    /// A patch's pages checked over an overlay of the held graph find what
+    /// the whole updated graph finds for them.
+    #[test]
+    fn an_overlay_checks_touched_pages_like_the_updated_graph() {
+        let (s, _) = ok(PEOPLE);
+        let base: BTreeMap<String, String> = [
+            ("anna.md", "---\ntype: person\nstatus: final\n---\n[[wrote::w.md]]\n"),
+            ("bob.md", "---\ntype: person\nstatus: final\n---\n[[knows::anna.md]]\n"),
+            ("w.md", "---\ntype: work\n---\n"),
+            ("gone.md", "---\ntype: person\nstatus: final\n---\n"),
+        ]
+        .iter()
+        .map(|(p, c)| ((*p).to_string(), (*c).to_string()))
+        .collect();
+        let held = WikiGraph::build(&base);
+        // a new page binds by an alias another touched page brings, anna
+        // becomes a work, w turns untyped, gone is deleted
+        let after: BTreeMap<String, String> = [
+            ("anna.md", "---\ntype: work\nstatus: drafty\n---\n[[wrote::w.md]] [[knows::werk]]\n"),
+            ("new.md", "---\ntype: person\naliases: [werk]\nborn: 1\n---\n[[wrote::anna.md]] [[likes::gone.md]]\n"),
+            ("w.md", "# untyped\n[[wrote::new.md]]\n"),
+        ]
+        .iter()
+        .map(|(p, c)| ((*p).to_string(), (*c).to_string()))
+        .collect();
+        let touched: BTreeSet<String> =
+            ["anna.md", "new.md", "w.md", "gone.md"].iter().map(|p| (*p).to_string()).collect();
+        let mut tree = base.clone();
+        tree.remove("gone.md");
+        tree.extend(after.clone());
+        let mut full = held.clone();
+        full.update(&tree, &touched);
+        let want = validate(&s, &full, Some(&touched), true);
+        assert!(want.len() >= 4, "the fixture must fault: {want:?}");
+        assert_eq!(validate(&s, &held.overlay(&after, &touched), Some(&touched), true), want);
+    }
+
     #[test]
     fn only_and_endpoints_narrow_the_check() {
         let (s, _) = ok(PEOPLE);

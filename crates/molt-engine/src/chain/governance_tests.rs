@@ -2404,6 +2404,64 @@ fn a_rewrite_of_a_foreign_page_warns() {
         .expect("a free path is a create");
 }
 
+/// A walter holding a wiki with `ontology.yaml` declaring one type.
+fn schema_signer() -> crate::State {
+    let mut b = Builder::new(&["petra", "walter"], 2);
+    b.commit_wiki(7, "ontology.yaml", "version: 1\nrequired: [summary]\ntypes: {person: {}}", &["petra", "walter"]);
+    b.commit_wiki(8, "a.md", "---\ntype: person\nsummary: x\n---", &["petra", "walter"]);
+    let mut walter = chain_signer("walter", &b, vec![b.blocks[0].clone()]);
+    walter.adopt_chain(b.blocks.clone());
+    walter
+}
+
+/// A `wiki_edit` reads the schema once, over the held graph, and the
+/// fault rides the reply.
+#[test]
+fn a_wiki_edit_checks_the_schema_once() {
+    let mut walter = schema_signer();
+    walter.build_wiki_indexes_now();
+    assert!(walter.wiki_graph.is_some());
+    crate::proposals::SCHEMA_CHECKS.with(|n| n.set(0));
+    let robot = vec![molt_core::WikiEdit::Create {
+        path: "r.md".to_string(),
+        content: "---\ntype: robot\nsummary: x\n---\n[[knows::a.md]]\n".to_string(),
+    }];
+    let Reply::Proposed { warnings, .. } =
+        walter.cmd_wiki_edit(robot, false, &molt_core::AllowWarnings::NONE, None, true).expect("never refused")
+    else {
+        panic!("not proposed");
+    };
+    assert_eq!(crate::proposals::SCHEMA_CHECKS.with(std::cell::Cell::get), 1);
+    assert_eq!(
+        warnings.iter().filter(|w| w.starts_with("schema: ")).collect::<Vec<_>>(),
+        vec!["schema: r.md: undeclared_type type robot", "schema: r.md: undeclared_predicate predicate knows"]
+    );
+}
+
+/// `wiki_health` while the index builds: the schema's state, error and
+/// notes are read off the base, the kinds wait for the graph.
+#[test]
+fn the_schema_state_reads_while_the_index_builds() {
+    let mut walter = schema_signer();
+    walter.wiki_graph = None;
+    walter.wiki_index_building = Some(walter.applied_epoch);
+    let Reply::WikiHealth { schema, index_building, .. } = walter.cmd_wiki_health(10).expect("health") else {
+        panic!("not health");
+    };
+    assert!(index_building);
+    assert_eq!((schema.state.as_str(), schema.error.as_str(), schema.violations_total), ("ok", "", 0));
+    assert!(schema.kinds.is_empty(), "{schema:?}");
+
+    walter.wiki_index_building = None;
+    walter.build_wiki_indexes_now();
+    let Reply::WikiHealth { schema, index_building, .. } = walter.cmd_wiki_health(10).expect("health") else {
+        panic!("not health");
+    };
+    assert!(!index_building);
+    assert_eq!(schema.kinds.len(), 6);
+    assert_eq!(schema.violations_total, 0, "{schema:?}");
+}
+
 /// **The accepted card names WHEN it was decided.** The chain carries no
 /// time, so the stamp is the applying block's `Committed` envelope: on
 /// the SEALER that envelope is recorded *after* `after_block_applied`
