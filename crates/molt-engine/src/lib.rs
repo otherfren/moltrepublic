@@ -81,6 +81,8 @@ mod wiki_meaning;
 /// tooltip read the same edges the index does
 /// (`docs_archive/memory/knowledge_base_scale.md` §4.5).
 pub use wiki_index::graph::{body_link_targets, body_links, link_parts, BodyLink, LinkParts};
+/// The wiki's declared schema lives at this root path.
+pub use wiki_index::ontology::PATH as ONTOLOGY_PATH;
 
 /// The document header's boundaries, its properties and what counts as a
 /// link inside one (§4.4). ONE parser, like [`body_links`]: the infobox

@@ -91,7 +91,7 @@ Parse result, one of:
 | state | when | validation |
 |---|---|---|
 | `missing` | no `ontology.yaml` in the tree | none |
-| `unparsable` | over a bound, bad YAML, wrong shape, missing `version`, a name failing its rule, `from`/`to`/`except` naming an undeclared type, `enums` or `required` naming no declared key | none; `error` names the first fault |
+| `unparsable` | over a bound, bad YAML, wrong shape, missing `version`, a name failing its rule, `from`/`to`/`except` naming an undeclared type, `enums` naming no declared key (a `required` key declares itself) | none; `error` names the first fault |
 | `unknown_version` | `version` is an integer ≠ 1 | none, refused; `error` = `version 2: this build reads 1` |
 | `ok` | otherwise | runs (§3) |
 
@@ -303,7 +303,7 @@ short "Ontology schema" section linking it.
 
 | test | where | pins |
 |---|---|---|
-| parse the issue's example: every field read as written | `wiki_index/ontology.rs` mod tests | format v1 |
+| parse the issue's example: every field read as written (its `types` list is abbreviated in the issue: `topic`, `principle`, `argument`, `school` are added so `from`/`to`/`except` name declared types) | `wiki_index/ontology.rs` mod tests | format v1 |
 | bounds: > 64 KiB, alias, anchor, tag, depth 5, duplicate key, 2 documents, 1025 types, bad predicate name → `unparsable` with reason | same | input safety |
 | `version: 2` → `unknown_version`, no findings; no `version` → `unparsable` | same | criterion 7 |
 | `from` naming an undeclared type, `plain_link` = a predicate → `unparsable` | same | schema consistency |

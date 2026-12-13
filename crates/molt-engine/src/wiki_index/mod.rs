@@ -11,6 +11,9 @@ pub(crate) mod analysis;
 pub(crate) mod detail;
 pub(crate) mod front_matter;
 pub(crate) mod graph;
+// read by `wiki_health` from O4 on (docs/03_wiki_ontology_schema.md §9)
+#[allow(dead_code)]
+pub(crate) mod ontology;
 pub(crate) mod search;
 pub(crate) mod semantic;
 
