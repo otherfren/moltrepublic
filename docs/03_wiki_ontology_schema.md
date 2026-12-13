@@ -252,18 +252,23 @@ agreed"), and the draft is the bridge between them.
 | `version` | `1` | |
 | `required` | keys carried by EVERY page; no `except` | true for all pages |
 | `types` | every `type` value in use; `folder` only when all its pages share one folder; `properties` = scalar keys used only by pages of that one type | each use allowed |
-| `properties` | scalar keys used on an untyped page or by pages of more than one type | each use allowed |
+| `properties` | `title`, `aliases`, `tags` (the keys the engine reads) first, then the scalar keys used on an untyped page or by pages of more than one type, sorted | each use allowed |
 | `predicates` | every predicate in use (header link keys + inline); `from`/`to` = observed type sets when every resolved end is typed, else omitted | observed ⊆ declared |
 | `enums` | none | no guess at closed value sets |
-| `plain_link` | `links_to` | |
+| `plain_link` | `links_to`; omitted when the wiki uses `links_to` as a predicate | the file stays parsable |
 | `link_keys` | `[stem, alias, title]`, the engine's order (`graph.rs:57-72`) | |
 | flags | none (`symmetric`, `transitive`, `navigation`, `locator`, `same_type`) | no inference |
 
 A key carrying links on some pages and scalars on others is a predicate
-(declared keys include predicates, so its scalar uses validate).
+(declared keys include predicates, so its scalar uses validate). A
+required key is not repeated under `properties`. A `type` value no
+schema can name (empty, over 64 characters, a control character) is
+skipped; its pages report `undeclared_type`. Names YAML would read as
+something else (`true`, `null`, a non-key) are double-quoted.
 
 **Pinned: `validate(parse(derive(g)), g)` has zero violations** for every
-fixture, the GUI sample wiki (`wiki.rs:788-801`) and a generated tree.
+fixture, header-less linked pages shaped like the GUI sample wiki
+(`wiki.rs:788-801`, which the engine cannot import) and a generated tree.
 
 Template (empty wiki = derivation over no pages, plus the keys the engine
 itself reads):

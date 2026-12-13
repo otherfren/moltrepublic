@@ -9343,6 +9343,10 @@ pub enum WikiEdit {
         /// The document's path.
         path: String,
     },
+    /// Create `ontology.yaml` from what the wiki already uses; an empty
+    /// wiki gets the template. Refused when the file exists, and as part
+    /// of a larger edit list.
+    Schema,
 }
 
 /// One block of the persistent chain as display data — the row a

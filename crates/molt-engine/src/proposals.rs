@@ -3542,6 +3542,9 @@ impl State {
         if edits.is_empty() {
             return Err(MoltError::BadPayload("no edits".to_string()));
         }
+        if edits.len() > 1 && edits.contains(&molt_core::WikiEdit::Schema) {
+            return Err(MoltError::BadPayload("schema is a vote of its own".to_string()));
+        }
         // B4: the proposal this one replaces must be OURS and still open -
         // checked before any work, refused with the reason, nothing moves
         if let Some(old) = supersedes {
@@ -3571,10 +3574,10 @@ impl State {
                 .filter_map(|p| tree.get(p).map(|c| (p.clone(), c.clone())))
                 .collect()
         };
-        // only `add_relation` needs the graph — it resolves its target
+        // `add_relation` resolves its target, `schema` derives from usage
         if edits
             .iter()
-            .any(|e| matches!(e, molt_core::WikiEdit::AddRelation { .. }))
+            .any(|e| matches!(e, molt_core::WikiEdit::AddRelation { .. } | molt_core::WikiEdit::Schema))
         {
             self.refresh_wiki_graph();
             if self.wiki_graph.is_none() {
@@ -4116,6 +4119,13 @@ impl State {
                     return Err(missing(path));
                 }
                 renames.remove(path);
+            }
+            WikiEdit::Schema => {
+                if base.contains_key(ONTOLOGY) || after.contains_key(ONTOLOGY) {
+                    return Err(bad(format!("already exists: {ONTOLOGY}")));
+                }
+                let draft = wiki_index::ontology::derive(self.wiki_graph_held()?);
+                after.insert(ONTOLOGY.to_string(), draft);
             }
         }
         Ok(())
@@ -5517,6 +5527,7 @@ fn edit_paths(edit: &molt_core::WikiEdit) -> Vec<String> {
         | WikiEdit::AddRelation { path, .. }
         | WikiEdit::Delete { path } => vec![path.clone()],
         WikiEdit::Rename { from, to } => vec![from.clone(), to.clone()],
+        WikiEdit::Schema => vec![ONTOLOGY.to_string()],
     }
 }
 

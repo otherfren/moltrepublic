@@ -570,6 +570,149 @@ fn base_keys(s: &Schema) -> BTreeSet<&str> {
     keys
 }
 
+/// The file an empty wiki starts from: the derivation over no pages.
+#[cfg(test)]
+pub(crate) const TEMPLATE: &str = "version: 1
+required: []
+types: {}
+properties: [title, aliases, tags]
+enums: {}
+predicates: {}
+plain_link: links_to
+link_keys: [stem, alias, title]
+";
+
+/// A draft schema the wiki already satisfies: every type, key and
+/// predicate in use, no enums, no flags (docs/03_wiki_ontology_schema.md §6).
+pub(crate) fn derive(g: &super::graph::WikiGraph) -> String {
+    let declarable = |t: &str| plain_name(t, "").is_ok() && !t.chars().any(char::is_control);
+    let mut required: Option<BTreeSet<&str>> = None;
+    let mut predicates: BTreeMap<&str, Ends<'_>> = BTreeMap::new();
+    // scalar key -> the types using it, `None` for an untyped page
+    let mut scalar_use: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
+    let mut folders: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let empty = super::graph::DocHeader::default();
+    for (path, meta) in &g.docs {
+        let header = g.headers.get(path).unwrap_or(&empty);
+        let keys: BTreeSet<&str> = header.keys.iter().map(|(k, _)| k.as_str()).collect();
+        required = Some(match required {
+            None => keys.clone(),
+            Some(r) => r.intersection(&keys).copied().collect(),
+        });
+        let kind = meta.kind.as_deref().filter(|t| declarable(t));
+        if let Some(t) = kind {
+            let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
+            folders.entry(t).or_default().insert(folder);
+        }
+        for p in g.claimed_predicates(path) {
+            predicates.entry(p).or_default();
+        }
+        for key in keys.iter().filter(|k| **k != "type") {
+            scalar_use.entry(key).or_default().insert(kind);
+        }
+    }
+    // observed end types; one untyped resolved end drops that side
+    for (src, edges) in &g.out {
+        let from = g.docs.get(src).and_then(|m| m.kind.as_deref()).filter(|t| declarable(t));
+        for edge in edges {
+            let Some(p) = edge.predicate.as_deref() else {
+                continue;
+            };
+            let to = g.docs.get(&edge.to).and_then(|m| m.kind.as_deref()).filter(|t| declarable(t));
+            let Some((froms, tos)) = predicates.get_mut(p) else {
+                continue;
+            };
+            for (side, end) in [(froms, from), (tos, to)] {
+                match end {
+                    Some(t) => {
+                        side.get_or_insert_with(BTreeSet::new).insert(t);
+                    }
+                    None => *side = Some(BTreeSet::from([UNTYPED])),
+                }
+            }
+        }
+    }
+    let required = required.unwrap_or_default();
+    let mut global: Vec<&str> = ENGINE_KEYS
+        .iter()
+        .copied()
+        .filter(|k| !required.contains(k) && !predicates.contains_key(k))
+        .collect();
+    let mut own: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (key, users) in &scalar_use {
+        if required.contains(key) || predicates.contains_key(key) || ENGINE_KEYS.contains(key) {
+            continue;
+        }
+        match users.iter().collect::<Vec<_>>().as_slice() {
+            [Some(t)] => own.entry(t).or_default().push(key),
+            _ => global.push(key),
+        }
+    }
+    let mut out = String::from("version: 1\n");
+    out.push_str(&format!("required: {}\n", flow_list(required.iter().copied())));
+    if folders.is_empty() {
+        out.push_str("types: {}\n");
+    } else {
+        out.push_str("types:\n");
+        for (t, in_folders) in &folders {
+            let mut fields: Vec<String> = Vec::new();
+            if let [one] = in_folders.iter().collect::<Vec<_>>().as_slice() {
+                fields.push(format!("folder: {}", name(one)));
+            }
+            if let Some(keys) = own.get(t) {
+                fields.push(format!("properties: {}", flow_list(keys.iter().copied())));
+            }
+            out.push_str(&format!("  {}: {{{}}}\n", name(t), fields.join(", ")));
+        }
+    }
+    out.push_str(&format!("properties: {}\n", flow_list(global.iter().copied())));
+    out.push_str("enums: {}\n");
+    if predicates.is_empty() {
+        out.push_str("predicates: {}\n");
+    } else {
+        out.push_str("predicates:\n");
+        for (p, (from, to)) in &predicates {
+            let mut fields: Vec<String> = Vec::new();
+            for (side, set) in [("from", from), ("to", to)] {
+                if let Some(set) = set.as_ref().filter(|s| !s.contains(UNTYPED)) {
+                    fields.push(format!("{side}: {}", flow_list(set.iter().copied())));
+                }
+            }
+            out.push_str(&format!("  {}: {{{}}}\n", name(p), fields.join(", ")));
+        }
+    }
+    if !predicates.contains_key(PLAIN_LINK) {
+        out.push_str(&format!("plain_link: {PLAIN_LINK}\n"));
+    }
+    out.push_str(&format!("link_keys: {}\n", flow_list(ENGINE_LINK_KEYS.iter().copied())));
+    out
+}
+
+/// A predicate's observed source and target types.
+type Ends<'a> = (Option<BTreeSet<&'a str>>, Option<BTreeSet<&'a str>>);
+
+/// Header keys the engine itself reads, declared on every draft.
+const ENGINE_KEYS: [&str; 3] = ["title", "aliases", "tags"];
+/// The edge type a draft names for links without a predicate.
+const PLAIN_LINK: &str = "links_to";
+/// Marks a predicate side with an untyped end; no type name can equal it.
+const UNTYPED: &str = "";
+
+/// A name as YAML: plain where every reader reads it as this string.
+fn name(n: &str) -> String {
+    const WORDS: [&str; 11] = ["true", "false", "null", "yes", "no", "on", "off", "y", "n", "~", ""];
+    let plain = super::front_matter::key_ok(n) && !WORDS.contains(&n.to_ascii_lowercase().as_str());
+    if plain {
+        n.to_string()
+    } else {
+        super::front_matter::yaml_quote(n)
+    }
+}
+
+fn flow_list<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    format!("[{}]", items.map(name).collect::<Vec<_>>().join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +800,106 @@ predicates:
                 v("missing_required", "u.md", "key type"),
             ]
         );
+    }
+
+    fn derived_is_clean(docs: &[(&str, &str)]) -> String {
+        let g = graph(docs);
+        let text = derive(&g);
+        let (s, notes) = match parse(&text) {
+            Parsed::Ok(s, notes) => (s, notes),
+            other => panic!("the draft does not parse: {other:?}\n{text}"),
+        };
+        assert!(notes.is_empty(), "{notes:?}\n{text}");
+        let left = validate(&s, &g, None, true);
+        assert!(left.is_empty(), "{left:?}\n{text}");
+        assert_eq!(derive(&g), text, "deterministic");
+        text
+    }
+
+    #[test]
+    fn an_empty_wiki_derives_the_template() {
+        assert_eq!(derive(&graph(&[])), TEMPLATE);
+        assert!(matches!(parse(TEMPLATE), Parsed::Ok(_, ref n) if n.is_empty()));
+    }
+
+    #[test]
+    fn a_draft_declares_what_is_in_use() {
+        let text = derived_is_clean(&[
+            ("people/anna.md", "---\ntype: person\nstatus: draft\nborn: 1970\n---\n[[wrote::works/w.md]]\n"),
+            ("people/bob.md", "---\ntype: person\nstatus: final\nsee: x\n---\n"),
+            ("works/w.md", "---\ntype: work\nstatus: final\nyear: 2019\nsee: \"[[people/bob.md]]\"\n---\n"),
+            ("loose.md", "---\nstatus: draft\nnote: y\n---\n[[mentions::ghost]]\n"),
+        ]);
+        assert_eq!(
+            text,
+            "version: 1
+required: [status]
+types:
+  person: {folder: people, properties: [born]}
+  work: {folder: works, properties: [year]}
+properties: [title, aliases, tags, note]
+enums: {}
+predicates:
+  mentions: {}
+  see: {from: [work], to: [person]}
+  wrote: {from: [person], to: [work]}
+plain_link: links_to
+link_keys: [stem, alias, title]
+"
+        );
+    }
+
+    #[test]
+    fn every_fixture_derives_a_clean_draft() {
+        derived_is_clean(&[
+            ("anna.md", "---\ntype: person\nstatus: draft\nborn: 1970\n---\n[[wrote::w.md]] [[knows::w.md]]\n"),
+            ("bob.md", "---\ntype: robot\nstatus: final\n---\n"),
+            ("cora.md", "---\ntype: person\nstatus: drafty\nyear: 1999\n---\n[[likes::w.md]]\n"),
+            ("dora.md", "---\ntype: person\n---\n"),
+            ("w.md", "---\ntype: work\nyear: 2019\n---\n[[wrote::anna.md]]\n"),
+        ]);
+        derived_is_clean(&[
+            ("u.md", "---\nstatus: draft\ntags: x\n---\n[[wrote::w.md]]\n"),
+            ("r.md", "---\ntype: robot\nstatus: final\nserial: 7\n---\n[[knows::anna.md]]\n"),
+            ("anna.md", "---\ntype: person\nstatus: final\n---\n[[wrote::ghost]]\n"),
+            ("bad.md", "---\n- x\n---\n"),
+            ("both.md", "---\ntype: person\nlikes: \"[[w.md]]\"\n---\n[[likes::w.md]]\n"),
+            ("w.md", "---\ntype: work\n---\n"),
+        ]);
+        // pages without a header, linked by markdown, like the GUI's sample
+        derived_is_clean(&[
+            ("charter.md", "# Charter\n\nSee [glossary](glossary.md) and [relay](decisions/relay.md).\n"),
+            ("decisions/relay.md", "# Relay\n\nBack to [charter](charter.md).\n"),
+            ("glossary.md", "# Glossary\n\n- Seal - see [charter](charter.md).\n"),
+        ]);
+        // quoted names, a reserved word, and `links_to` used as a predicate
+        derived_is_clean(&[
+            ("a.md", "---\ntype: \"Künstler: Maler\"\nnull: 1\n---\n[[links_to::b.md]]\n"),
+            ("b.md", "---\ntype: \"true\"\n---\n"),
+        ]);
+    }
+
+    /// A generated tree: types, folders, keys and predicates spread so
+    /// every derivation rule meets mixed cases.
+    #[test]
+    fn a_generated_tree_derives_a_clean_draft() {
+        let kinds = ["person", "work", "place", ""];
+        let mut docs: Vec<(String, String)> = Vec::new();
+        for i in 0..60usize {
+            let kind = kinds[i % 4];
+            let mut header = String::new();
+            if !kind.is_empty() {
+                header.push_str(&format!("type: {kind}\n"));
+            }
+            header.push_str(&format!("k{}: v{}\n", i % 5, i % 3));
+            if i % 7 == 0 {
+                header.push_str(&format!("rel{}: \"[[d{}]]\"\n", i % 2, (i + 1) % 60));
+            }
+            let body = format!("[[p{}::d{}]] [[d{}]]\n", i % 3, (i * 7) % 61, (i * 3) % 60);
+            docs.push((format!("f{}/d{i}.md", i % 6), format!("---\n{header}---\n{body}")));
+        }
+        let refs: Vec<(&str, &str)> = docs.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        derived_is_clean(&refs);
     }
 
     #[test]

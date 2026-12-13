@@ -695,6 +695,49 @@ async fn the_schema_file_gets_no_header_warning() {
     assert!(warnings.iter().all(|w| !w.starts_with("header")), "{warnings:?}");
 }
 
+/// D3/D4 (`docs/03_wiki_ontology_schema.md` §5.3): `{op: schema}` derives
+/// `ontology.yaml` from the wiki, readable under `dry_run`, proposed as a
+/// normal vote that lands in the base; an empty wiki gets the template.
+#[tokio::test]
+async fn the_schema_op_derives_and_proposes_the_file() {
+    let empty = spawn_solo();
+    let Reply::WikiPreview { patch, .. } = settle(
+        &empty,
+        Command::WikiEdit {
+            edits: vec![WikiEdit::Schema],
+            dry_run: true,
+            allow_warnings: AllowWarnings::NONE,
+            supersedes: None,
+            repair_links: true,
+        },
+    )
+    .await
+    .expect("a dry run")
+    else {
+        panic!("not a preview");
+    };
+    assert!(patch.contains("+++ b/ontology.yaml") && patch.contains("+properties: [title, aliases, tags]"), "{patch}");
+
+    let w = spawn_solo();
+    edit(
+        &w,
+        vec![
+            content("people/anna.md", "---\ntype: person\nborn: 1970\n---\n# Anna\n"),
+            content("people/bob.md", "---\ntype: person\n---\n# Bob\n"),
+        ],
+    )
+        .await
+        .expect("two pages");
+    edit(&w, vec![WikiEdit::Schema]).await.expect("the schema op proposes and applies");
+    let schema = doc(&w, "ontology.yaml").await;
+    assert!(schema.contains("  person: {folder: people, properties: [born]}\n"), "{schema}");
+
+    let text = refusal(&w, vec![WikiEdit::Schema]).await;
+    assert!(text.contains("already exists: ontology.yaml"), "{text}");
+    let text = refusal(&w, vec![WikiEdit::Schema, content("b.md", "# B\n")]).await;
+    assert!(text.contains("schema is a vote of its own"), "{text}");
+}
+
 /// B1 (`mcp_agent_friction_fixes_round_2.md`): `create` is the op that
 /// cannot become a rewrite. A free path lands; an occupied one refuses,
 /// in the base and in the working copy this call built.
