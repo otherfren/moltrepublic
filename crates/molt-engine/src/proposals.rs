@@ -934,6 +934,9 @@ impl State {
         };
         validate_payload_fits(surface, &payload, &self.roster(), self.lock_enabled())?;
         let mut warnings = self.wiki_patch_check(surface, &payload)?;
+        if surface == Surface::Memory {
+            warnings.extend(self.schema_warnings(&payload).into_iter().map(|m| format!("{WARN_SCHEMA}: {m}")));
+        }
         warnings.extend(self.relay_cap_warning(surface, &payload));
         // R6: a pool edit that would strand a DECLARED member — sharing no
         // relay with what that seat is on record as reaching (R3b) — is the
@@ -3414,6 +3417,72 @@ impl State {
         Ok(())
     }
 
+    /// What a wiki patch does to the schema, one fact per line, capped: the
+    /// touched pages against the schema the patch leaves, or, when it edits
+    /// `ontology.yaml`, that file's fault or the whole wiki's count under it.
+    fn schema_warnings(&mut self, payload: &Value) -> Vec<String> {
+        use wiki_index::ontology::{parse, validate, Parsed};
+        const MAX_LINES: usize = 10;
+        let Some(files) = Self::wiki_patch_files(payload) else {
+            return Vec::new();
+        };
+        let touched = molt_core::wiki_fold::touched_paths(&files);
+        let (after, had_schema) = {
+            let Ok((tree, _)) = self.wiki_base() else {
+                return Vec::new();
+            };
+            let mut after: std::collections::BTreeMap<String, String> = touched
+                .iter()
+                .filter_map(|p| tree.get(p).map(|c| (p.clone(), c.clone())))
+                .collect();
+            if molt_core::wiki_fold::apply_patch(&mut after, &files).is_err() {
+                return Vec::new();
+            }
+            (after, tree.contains_key(ONTOLOGY))
+        };
+        let edits_schema = touched.contains(ONTOLOGY);
+        let schema = if edits_schema {
+            match after.get(ONTOLOGY).map(|t| parse(t)) {
+                None if had_schema => return vec![format!("{ONTOLOGY} removed")],
+                None => return Vec::new(),
+                Some(Parsed::Ok(s, _)) => s,
+                Some(other) => return vec![format!("{ONTOLOGY}: {}", other.error())],
+            }
+        } else {
+            if self.refresh_ontology().is_err() {
+                return Vec::new();
+            }
+            match self.ontology.as_ref().map(|c| &c.parsed) {
+                Some(Parsed::Ok(s, _)) => s.clone(),
+                _ => return Vec::new(),
+            }
+        };
+        self.refresh_wiki_graph();
+        let held = self.wiki_graph.is_some();
+        let graph = match self.wiki_graph.as_ref() {
+            Some(g) => {
+                let mut g = g.clone();
+                g.update(&after, &touched);
+                g
+            }
+            None => wiki_index::graph::WikiGraph::build(&after),
+        };
+        if edits_schema {
+            let n = if held { validate(&schema, &graph, None, true).len() } else { 0 };
+            return if n > 0 { vec![format!("{n} violations under the new schema")] } else { Vec::new() };
+        }
+        let found = validate(&schema, &graph, Some(&touched), held);
+        let mut out: Vec<String> = found
+            .iter()
+            .take(MAX_LINES)
+            .map(|v| format!("{}: {} {}", v.path, v.kind, v.detail))
+            .collect();
+        if found.len() > MAX_LINES {
+            out.push(format!("+{} more", found.len() - MAX_LINES));
+        }
+        out
+    }
+
     /// The schema finding of `wiki_health`; the kinds need the held graph.
     fn schema_health(&mut self, cap: usize) -> Result<molt_core::WikiSchemaHealth, MoltError> {
         use wiki_index::ontology::{validate, Findings, Parsed, KINDS};
@@ -3646,7 +3715,9 @@ impl State {
             self.foreign_rewrite_warnings(&edits, &base),
         ));
         found.extend(coded(WARN_FILE_REF, self.file_ref_warnings(&after)));
-        let warnings: Vec<String> = found.iter().map(|(c, m)| format!("{c}: {m}")).collect();
+        let mut warnings: Vec<String> = found.iter().map(|(c, m)| format!("{c}: {m}")).collect();
+        // D2: reported, never held
+        warnings.extend(self.schema_warnings(&payload).into_iter().map(|m| format!("{WARN_SCHEMA}: {m}")));
         if dry_run {
             let mut warnings = warnings;
             warnings.extend(self.relay_cap_warning(Surface::Memory, &payload));
@@ -5476,8 +5547,6 @@ impl State {
 /// (E1). One per FAMILY: acknowledging a stale name collision must not
 /// also wave through a foreign rewrite.
 pub(crate) const WARN_HEADER: &str = "header";
-/// The schema's path, read as YAML and never as a page.
-const ONTOLOGY: &str = wiki_index::ontology::PATH;
 /// A proposal larger than a group relay takes: a warning, never a refusal
 /// (`relay_pool.md` §5.3).
 pub(crate) const WARN_RELAY_CAP: &str = "relay_cap";
@@ -5491,6 +5560,11 @@ pub(crate) const WARN_NAME_COLLISION: &str = "name_collision";
 pub(crate) const WARN_FOREIGN_REWRITE: &str = "foreign_rewrite";
 /// An `upload:` reference that does not resolve to one usable file.
 pub(crate) const WARN_FILE_REF: &str = "file_ref";
+/// A schema violation the patch would leave; reported, never refused.
+pub(crate) const WARN_SCHEMA: &str = "schema";
+
+/// The schema's path, read as YAML and never as a page.
+const ONTOLOGY: &str = wiki_index::ontology::PATH;
 
 /// Tag one family's messages with its code.
 fn coded(code: &'static str, msgs: Vec<String>) -> impl Iterator<Item = (&'static str, String)> {

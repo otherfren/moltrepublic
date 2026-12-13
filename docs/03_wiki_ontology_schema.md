@@ -183,8 +183,10 @@ secret. No tool-list change.
 - New code `WARN_SCHEMA = "schema"` (`proposals.rs:5411-5424`). Computed in
   `propose_payload` beside `wiki_patch_check` (`:936-937`), so the GUI's
   `Command::Propose` path gets it too.
-- `cmd_wiki_edit` keeps it OUT of `held` (`:3598-3619`) and forwards it
-  like `relay_cap` (`:3625-3629`); `dry_run` reports it (`:3590-3594`).
+- `cmd_wiki_edit` keeps it OUT of `held` (`:3598-3619`) and reports the
+  list it computed itself (`dry_run` and the real path alike), rather than
+  filtering the propose reply by prefix: a header warning of a page named
+  `schema` would read `schema: ...` too.
   `allow_warnings` naming it is accepted and changes nothing.
 - What is checked: the schema as the edit LEAVES it (after-tree if
   `ontology.yaml` is touched, else the cached one), against the touched
@@ -196,7 +198,9 @@ secret. No tool-list change.
   `schema: N violations under the new schema` over the whole wiki (graph
   held only).
 - No schema in the tree: no `schema` warning (health says `missing`).
-- Format: one line per fault, at most 10, then `schema: +N more`.
+- Format: one line per fault, `schema: <path>: <kind> <detail>` (e.g.
+  `schema: people/b.md: undeclared_type type robot`), at most 10, then
+  `schema: +N more`.
 - Header check fix: `wiki_patch_check` skips `ontology.yaml` (§1 row 4).
 
 ### 5.3 The propose action: a `wiki_edit` op, not a new Command

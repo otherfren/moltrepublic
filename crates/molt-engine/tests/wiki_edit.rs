@@ -738,6 +738,110 @@ async fn the_schema_op_derives_and_proposes_the_file() {
     assert!(text.contains("schema is a vote of its own"), "{text}");
 }
 
+/// Wait until the graph is held, so the edge and whole-wiki checks run.
+async fn index(w: &WalletHandle) {
+    settle(w, Command::WikiHealth { limit: 0 }).await.expect("health");
+}
+
+async fn preview_warnings(w: &WalletHandle, edits: Vec<WikiEdit>) -> Vec<String> {
+    match settle(
+        w,
+        Command::WikiEdit { edits, dry_run: true, allow_warnings: AllowWarnings::NONE, supersedes: None, repair_links: true },
+    )
+    .await
+    .expect("a dry run")
+    {
+        Reply::WikiPreview { warnings, .. } => warnings,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+fn schema_lines(warnings: &[String]) -> Vec<String> {
+    warnings.iter().filter(|w| w.starts_with("schema: ")).cloned().collect()
+}
+
+const SCHEMA: &str = "version: 1\nrequired: [type]\ntypes:\n  person: {}\n  work: {}\npredicates:\n  wrote: {from: [person], to: [work]}\n";
+
+/// D2: a violation warns with code `schema` and never refuses; `dry_run`
+/// shows it, `allow_warnings` naming it changes nothing, and the raw
+/// propose path (the GUI's) carries it too.
+#[tokio::test]
+async fn a_schema_violation_warns_and_never_refuses() {
+    let w = spawn_solo();
+    edit(&w, vec![content("ontology.yaml", SCHEMA), content("a.md", "---\ntype: person\n---\n")])
+        .await
+        .expect("schema and a page");
+    index(&w).await;
+    let robot = || vec![content("b.md", "---\ntype: robot\n---\n[[wrote::a.md]]\n")];
+    let want = vec!["schema: b.md: undeclared_type type robot".to_string()];
+    assert_eq!(schema_lines(&preview_warnings(&w, robot()).await), want);
+    let Reply::Proposed { warnings, .. } = propose(&w, robot(), AllowWarnings::NONE).await.expect("never refused") else {
+        panic!("not proposed");
+    };
+    assert_eq!(schema_lines(&warnings), want);
+    let edge = vec![content("c.md", "---\ntype: work\n---\n[[wrote::a.md]]\n")];
+    let Reply::Proposed { warnings, .. } =
+        propose(&w, edge, AllowWarnings::Codes(vec!["schema".to_string()])).await.expect("acknowledged")
+    else {
+        panic!("not proposed");
+    };
+    assert_eq!(schema_lines(&warnings), vec!["schema: c.md: endpoint_type wrote -> a.md (person)".to_string()]);
+    let raw = w
+        .execute(Command::Propose {
+            surface: Surface::Memory,
+            payload: serde_json::json!({
+                "op": "wiki_patch",
+                "value": common::wiki_add("d.md", "# D"),
+                "summary": "+1",
+            }),
+        })
+        .await
+        .expect("the raw path proposes");
+    let Reply::Proposed { warnings, .. } = raw else { panic!("not proposed") };
+    assert_eq!(schema_lines(&warnings), vec!["schema: d.md: missing_required key type".to_string()]);
+}
+
+/// No schema, no `schema` warning: health says `missing`.
+#[tokio::test]
+async fn without_a_schema_nothing_warns() {
+    let w = spawn_solo();
+    let warnings = preview_warnings(&w, vec![content("b.md", "---\ntype: robot\n---\n")]).await;
+    assert!(schema_lines(&warnings).is_empty(), "{warnings:?}");
+}
+
+/// An edit of the schema itself warns about the schema it leaves.
+#[tokio::test]
+async fn a_schema_breaking_edit_warns() {
+    let w = spawn_solo();
+    edit(&w, vec![content("ontology.yaml", SCHEMA), content("a.md", "---\ntype: person\n---\n")])
+        .await
+        .expect("schema and a page");
+    edit(&w, vec![content("b.md", "---\ntype: work\n---\n")]).await.expect("a second page");
+    index(&w).await;
+    let lines = schema_lines(&preview_warnings(&w, vec![content("ontology.yaml", "version: 1\ntypes: [\n")]).await);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("schema: ontology.yaml: yaml: "), "{lines:?}");
+    let lines = schema_lines(&preview_warnings(&w, vec![WikiEdit::Delete { path: "ontology.yaml".to_string() }]).await);
+    assert_eq!(lines, vec!["schema: ontology.yaml removed".to_string()]);
+    let stricter = "version: 1\nrequired: [type, status]\ntypes: {person: {}, work: {}}\n";
+    let lines = schema_lines(&preview_warnings(&w, vec![content("ontology.yaml", stricter)]).await);
+    assert_eq!(lines, vec!["schema: 2 violations under the new schema".to_string()]);
+}
+
+/// At most ten lines, then the count of the rest.
+#[tokio::test]
+async fn a_long_tail_is_capped() {
+    let w = spawn_solo();
+    let keys: Vec<String> = (0..12).map(|i| format!("k{i:02}")).collect();
+    edit(&w, vec![content("ontology.yaml", &format!("version: 1\nrequired: [{}]\n", keys.join(", ")))])
+        .await
+        .expect("schema");
+    let lines = schema_lines(&preview_warnings(&w, vec![content("a.md", "# A\n")]).await);
+    assert_eq!(lines.len(), 11, "{lines:?}");
+    assert_eq!(lines[0], "schema: a.md: missing_required key k00");
+    assert_eq!(lines[10], "schema: +2 more");
+}
+
 /// B1 (`mcp_agent_friction_fixes_round_2.md`): `create` is the op that
 /// cannot become a rewrite. A free path lands; an occupied one refuses,
 /// in the base and in the working copy this call built.
