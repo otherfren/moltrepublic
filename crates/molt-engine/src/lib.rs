@@ -1087,6 +1087,9 @@ pub(crate) struct DeliveryState {
     pub(crate) probed: std::collections::BTreeSet<MemberId>,
     /// Senders this seat is known to be behind on (health surface).
     pub(crate) behind: Vec<MemberId>,
+    /// Per seat: when it last named our own seqs, and the lowest it named
+    /// (`status.seats[].gap_asked_at`). Runtime-only.
+    pub(crate) gap_asked: std::collections::BTreeMap<MemberId, (u64, u64)>,
     /// The own outbox's spent budget holds a tail: the owed seats, since.
     pub(crate) resend_held: Option<(Vec<MemberId>, u64)>,
     /// The own outbox's last floor report (`status.seats[].acked_floor`).

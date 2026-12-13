@@ -10131,6 +10131,14 @@ pub struct SeatSync {
     /// its own floor stood through several resend rounds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pins_floor: bool,
+    /// When the seat last named this node's own seqs to re-publish (unix
+    /// seconds): it is catching up on this node's stream. Absent = not
+    /// this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_asked_at: Option<u64>,
+    /// The lowest seq that want named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_asked_seq: Option<u64>,
 }
 
 /// Whether an own envelope stays out of the delivery guarantee and the G7
@@ -10207,6 +10215,14 @@ pub struct InboundHeld {
     /// The tool that ends the hold ("" = none needed).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub remedy: String,
+    /// The highest seq of its stream known here: seen, held, missing or
+    /// listed (`frontier` .. `known` is what is left).
+    #[serde(default)]
+    pub known: u64,
+    /// When the stream began to owe this node a seq (unix seconds; 0 =
+    /// nothing owed).
+    #[serde(default)]
+    pub owed_since: u64,
 }
 
 /// This node's chain sync state ([`StatusView::chain_sync`]).

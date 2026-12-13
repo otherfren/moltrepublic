@@ -1498,6 +1498,10 @@ impl State {
         if !self.gap_want_is_ours(from, of) {
             return;
         }
+        if let Some(&lo) = seqs.iter().min() {
+            let now = self.presence_now();
+            self.delivery.gap_asked.insert(from.clone(), (now, lo));
+        }
         if let Some(group) = self.group_net.as_ref() {
             group.handle.answer_gap(from.clone(), seqs, range);
         }
@@ -1733,7 +1737,7 @@ impl State {
             .delivery
             .inbound
             .iter()
-            .filter(|(_, h)| !h.held.is_empty() || !h.missing.is_empty() || !h.ahead.is_empty())
+            .filter(|(_, h)| !h.held.is_empty() || !h.missing.is_empty() || !h.ahead.is_empty() || h.owed_since.is_some())
             .map(|(m, h)| molt_core::InboundHeld {
                 member: m.clone(),
                 missing_seq: h.missing.keys().next().copied().unwrap_or(h.frontier + 1),
@@ -1744,6 +1748,12 @@ impl State {
                 missing: u32::try_from(h.missing.len()).unwrap_or(u32::MAX),
                 from_start: h.from_start,
                 remedy: h.remedy(now).to_string(),
+                known: self
+                    .seen_high(m)
+                    .max(h.held.keys().next_back().copied().unwrap_or(0))
+                    .max(h.missing.keys().next_back().copied().unwrap_or(0))
+                    .max(h.listing.as_ref().and_then(|l| l.own.iter().next_back().copied()).unwrap_or(0)),
+                owed_since: h.owed_since.unwrap_or(0),
             })
             .collect();
         // a reset window nothing has reached yet waits all the same
@@ -2448,6 +2458,93 @@ mod tests {
         for field in ["member=bob", "oldest=3", "owed=2", "resent=3", "held_order=1", "held_cap=0", "declined=0", "absent=2"] {
             assert!(first.contains(field), "{field} missing: {first}");
         }
+    }
+}
+
+#[cfg(test)]
+mod catch_up_status_tests {
+    use super::*;
+    use crate::net::test_support::{T, id, presence_fixture};
+
+    fn chat(seq: u64, prev: u64) -> EventEnvelope {
+        let n = usize::try_from(seq).expect("small");
+        EventEnvelope {
+            seq,
+            ts: T,
+            by: "bob".to_string(),
+            body: WorkspaceEvent::Chat(molt_core::ChatMessage::text(id(n), "bob", format!("b{seq}"), T)),
+            prev_seq: prev,
+        }
+    }
+
+    fn land(st: &mut State, env: EventEnvelope) {
+        st.cmd_net_delivered("bob".to_string(), env, None).expect("delivery");
+    }
+
+    fn tick_at(st: &mut State, secs: u64) {
+        st.presence.clock_override = Some(T + secs);
+        st.cmd_net_delivery_tick().expect("tick");
+    }
+
+    fn row(st: &State) -> Option<molt_core::InboundHeld> {
+        st.status().inbound_held.into_iter().find(|r| r.member == "bob")
+    }
+
+    fn behind(st: &State) -> bool {
+        matches!(&st.session.net_health, molt_core::NetHealth::Degraded { reason } if reason.contains("behind: bob"))
+    }
+
+    /// Issue 20: a seat this node is catching up on reads in status as
+    /// numbers - frontier, the highest seq known, held, owed since - that
+    /// move as resends land and clear when level; the health names it.
+    #[tokio::test]
+    async fn a_catch_up_reads_as_progress_in_status_and_clears_when_level() {
+        let mut st = presence_fixture();
+        land(&mut st, chat(1, 0));
+        land(&mut st, chat(2, 1));
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        tick_at(&mut st, 0);
+        land(&mut st, chat(6, 5));
+        st.cmd_net_gap_listed(&"bob".to_string(), &"ada".to_string(), 2, 10, vec![3, 4, 5, 6, 8]);
+        tick_at(&mut st, 0);
+        tick_at(&mut st, BEHIND_AFTER_SECS);
+        let r = row(&st).expect("a row");
+        assert_eq!((r.frontier, r.known, r.held, r.owed_since), (2, 8, 1, T), "{r:?}");
+        assert!(behind(&st), "{:?}", st.session.net_health);
+
+        land(&mut st, chat(3, 2));
+        let r = row(&st).expect("still catching up");
+        assert_eq!((r.frontier, r.known, r.held, r.owed_since), (3, 8, 1, T), "{r:?}");
+
+        land(&mut st, chat(4, 3));
+        land(&mut st, chat(5, 4));
+        land(&mut st, chat(8, 6));
+        tick_at(&mut st, BEHIND_AFTER_SECS + 1);
+        assert_eq!(row(&st), None, "level");
+        assert!(!behind(&st), "{:?}", st.session.net_health);
+    }
+
+    /// A seat that names our own seqs is catching up on our stream: its
+    /// status row says when it last asked and from which seq.
+    #[tokio::test]
+    async fn a_peer_catching_up_on_ours_reads_in_its_seat_row() {
+        let mut st = presence_fixture();
+        crate::net::delivery_tests::attach_dead_group(&mut st, false);
+        let seat = |st: &State| st.status().seats.into_iter().find(|s| s.member == "bob").expect("bob's row");
+        assert_eq!((seat(&st).gap_asked_at, seat(&st).gap_asked_seq), (None, None));
+        st.presence.clock_override = Some(T + 5);
+        st.cmd_net_gap_wanted(&"bob".to_string(), &"ada".to_string(), vec![9, 7], None);
+        assert_eq!((seat(&st).gap_asked_at, seat(&st).gap_asked_seq), (Some(T + 5), Some(7)));
+        st.presence.clock_override = Some(T + 20);
+        st.cmd_net_gap_wanted(&"bob".to_string(), &"ada".to_string(), vec![23], None);
+        assert_eq!((seat(&st).gap_asked_at, seat(&st).gap_asked_seq), (Some(T + 20), Some(23)), "it moves");
+        // a listing probe re-publishes nothing: no catch-up on our frames
+        st.cmd_net_gap_wanted(&"bob".to_string(), &"ada".to_string(), Vec::new(), Some((30, 40)));
+        assert_eq!(seat(&st).gap_asked_seq, Some(23));
+        // a want for someone else's stream is not ours
+        st.cmd_net_gap_wanted(&"cid".to_string(), &"bob".to_string(), vec![1], None);
+        let cid = st.status().seats.into_iter().find(|s| s.member == "cid");
+        assert!(cid.map_or(true, |c| c.gap_asked_at.is_none()));
     }
 }
 

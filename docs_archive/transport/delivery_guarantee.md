@@ -733,7 +733,8 @@ unseen owed seq loses it silently.
   since_s= via= unordered= shed= lost=`; `inbound_gap_skipped` per seq
   settled for order (WARN for the 60 s); `inbound_hold_shed` once per
   episode. `StatusView.inbound_held`: per sender `frontier`, `missing_seq`,
-  `missing`, `held`, `bytes`, `since`, `remedy` (v0.1.8: `resync_seat`
+  `missing`, `held`, `bytes`, `since`, `known` and `owed_since` (§28),
+  `remedy` (v0.1.8: `resync_seat`
   on a `from_start` row that holds frames behind a frontier that stood
   still for 1800 s, whose default call ends it; absent otherwise, so a
   re-fetch that walks is not skipped; a re-fetch that reached the
@@ -2179,3 +2180,34 @@ now the bound.
 Pins: `group_runtime::tests::{a_gap_turn_publishes_its_frames_concurrently_within_the_bounds,
 a_failed_gap_publish_is_not_resent_and_stays_askable}`,
 `net::delivery::gap_sim_tests::a_long_refetch_republishes_each_owed_frame_once`.
+
+## 28. A long catch-up reads in status, both ways (v0.1.11)
+
+Issue 20, second half: a seat hours into a catch-up looked healthy
+except for its log. Status now carries it as numbers, no prose.
+
+**This node catching up on a seat.** `status.inbound_held[]` gains
+`known` (the highest seq of that seat's stream known here: seen this
+session, held, missing or listed by the sender) and `owed_since` (unix
+seconds the current owed episode began, §26; 0 = nothing owed). With
+`frontier`, `held` and `missing` that is the progress: `frontier` rises
+toward `known` as resends land, `held` is that seat's newer traffic
+(chat among it) waiting. A row also stands while only an owed episode
+is open (listed seqs not here yet), and clears when the stream is
+level. `net_health` names such a seat as `behind: <seat>` once its gap
+is older than 10 s (`BEHIND_AFTER_SECS`), so a long catch-up never reads
+as healthy.
+
+**A seat catching up on this node.** `status.seats[]` gains
+`gap_asked_at` (unix seconds the seat last named this node's own seqs
+to re-publish; absent = not this session) and `gap_asked_seq` (the
+lowest seq that want named). A listing ask re-publishes nothing and
+leaves both alone. During a re-fetch `gap_asked_seq` rises with the
+seat's frontier, beside `acked_floor` (§26).
+
+All four are runtime-only and additive (`#[serde(default)]`); `status`
+is a seat-key tool, so the read key sees none of them.
+
+Pins: `net::delivery::catch_up_status_tests::{a_catch_up_reads_as_progress_in_status_and_clears_when_level,
+a_peer_catching_up_on_ours_reads_in_its_seat_row}`,
+`molt-mcp` `catch_up_progress_is_described_at_status_and_seat_only`.

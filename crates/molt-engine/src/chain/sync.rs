@@ -1944,6 +1944,8 @@ impl State {
                     evidence: self.seat_evidence(&member),
                     acked_floor: self.delivery.ack_floors.floors.get(&member).copied(),
                     pins_floor: self.delivery.ack_floors.pinning.contains(&member),
+                    gap_asked_at: self.delivery.gap_asked.get(&member).map(|a| a.0),
+                    gap_asked_seq: self.delivery.gap_asked.get(&member).map(|a| a.1),
                     member,
                     ..Default::default()
                 }
