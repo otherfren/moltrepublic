@@ -1065,7 +1065,7 @@ fn the_link_graph_follows_the_applied_base() {
         panic!("wrong reply");
     };
     assert_eq!(warnings.len(), 1, "one document, one warning: {warnings:?}");
-    assert!(warnings[0].starts_with("broken.md: "), "{warnings:?}");
+    assert!(warnings[0].starts_with("header: broken.md: "), "{warnings:?}");
 }
 
 /// The inline form over the REAL applied base (`wiki_semantic_gaps.md`
