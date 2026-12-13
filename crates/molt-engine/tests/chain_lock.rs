@@ -807,7 +807,8 @@ async fn a_device_without_the_mode_is_not_welcomed_and_comes_back_on_a_new_link(
     // the enabling vote seals while the card waits
     let enable = serde_json::json!({ "op": "set_features", "value": "chain-lock memory" });
     mara.execute(Command::Propose { surface: molt_core::Surface::Organization, payload: enable }).await.expect("the vote");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    // the seal waits until the dropped dora, first in the sealing line, reads as silent
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(molt_engine::SILENT_AFTER_SECS + 120);
     while !status(&mara).await.chain_sync.lock_active {
         approve_features(&walter).await;
         assert!(tokio::time::Instant::now() < deadline, "the enabling vote never sealed");
