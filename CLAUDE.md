@@ -517,7 +517,7 @@ both verified red-without/green-with).
   plan for well over 30 GiB RAM+swap free, not the older figures. 2026-12-08
   (v0.1.9, after the inlining fix): 39m25s, window rustc sampled at 13.5 GiB
   RSS nine minutes in (peak not captured). 2026-12-11 (v0.1.10): 38m49s. 2026-12-13 (v0.1.11): 44m20s, generated
-  module 61.0 MB.
+  module 61.0 MB. 2026-12-14 (v0.1.12): 40m46s.
   That cost is paid ONLY when
   a `.slint` file changes; GUI-logic edits (`molt-ui`) rebuild in ~2 s at <1 GiB.
   A SIGKILL during the window compile is the kernel OOM-killer. Three things
