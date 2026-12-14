@@ -41,7 +41,10 @@ Core idea unchanged: **compaction = snapshot pull-forward** (a pruned
 floor. No byte rewrite of individual entries, no rewrite of partially affected
 segments. Floor rules:
 
-- **R1 Snapshot coverage:** floor ≤ `at_seq` of a valid snapshot.
+- **R1 Snapshot coverage:** floor ≤ `at_seq` of a valid snapshot. "Valid"
+  means the open's own reader loads it: the round reads the snapshot back
+  through `read_snapshot` (size cap, framing, AEAD, decode) before any drop
+  (issue 22, v0.1.12).
 - **R2 Outbox coverage:** min over peer delivery cursors; a dead peer
   holds the floor only until the peer grace (F4), then redirect (C2).
 - **R3 Retention + grace:** only
@@ -178,7 +181,9 @@ have shipped silently:
 **Flow of a round** (`compaction.rs` + `compact_once` in the storage writer):
 content cutoff = `now − (1 + F2 grace) × window`; live state and snapshot
 are pruned with the SAME call (they cannot drift apart);
-then write snapshot + fsync (R1), floor = snapshot position, held back by the
+then write snapshot + fsync + read it back (R1; a snapshot the writer refuses
+as too large, or the reader would not load, ends the round with nothing
+dropped and no older snapshot pruned), floor = snapshot position, held back by the
 delivery cursor of each peer WITHIN its grace (R2/F4) and its
 ack-progress grace (F4b), then F6 migration,
 then drop (delete keys first, then unlink). The first real drop raises the

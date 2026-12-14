@@ -661,7 +661,7 @@ fn stable_prefs(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 /// does not decrypt (then its bytes count).
 fn snapshot_plaintext(rel: &str, data: &[u8], ws_key: &[u8; 32], id: &[u8; 32]) -> Option<Zeroizing<Vec<u8>>> {
     let at_seq: u64 = rel.strip_prefix("snapshots/")?.strip_suffix(".msnap")?.parse().ok()?;
-    let frame = crate::single_frame(data)?;
+    let frame = crate::single_frame_max(data, crate::SNAPSHOT_FRAME_MAX_LEN)?;
     crate::decrypt_frame(ws_key, id, crate::SNAPSHOT_SEGMENT, at_seq, frame.nonce, frame.ciphertext)
         .ok()
         .map(Zeroizing::new)
@@ -781,7 +781,7 @@ fn collect_entries(
                     let Some((_, newest)) = crate::list_sorted(&path, ".msnap").pop() else {
                         break;
                     };
-                    match crate::read_capped(&newest, crate::READ_CAP_STATE, "snapshot") {
+                    match crate::read_capped(&newest, crate::READ_CAP_SNAPSHOT, "snapshot") {
                         Ok(bytes) => {
                             let rel = format!(
                                 "snapshots/{}",

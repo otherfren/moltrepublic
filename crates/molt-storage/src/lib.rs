@@ -92,12 +92,20 @@ const FRAME_HEADER_LEN: usize = 8;
 /// hostile file becomes a typed refusal instead of an OOM.
 pub(crate) const READ_CAP_KEY: u64 = 4 * 1024; // sealed key/seed blobs, LOCK pids
 pub(crate) const READ_CAP_TOML: u64 = 64 * 1024; // manifest.toml / prefs.toml scalars
-/// Single-frame state files (chain/transport/keys.state/snapshots): the
+/// Small single-frame state files (keys.state, branch, wakes, wallet): the
 /// writer emits exactly one frame, so header + nonce + max frame is a
 /// structural ceiling it cannot exceed.
 #[allow(clippy::as_conversions)] // usize/u32 → u64 in const context is lossless
 pub(crate) const READ_CAP_STATE: u64 =
     (FRAME_HEADER_LEN as u64) + (NONCE_LEN as u64) + (FRAME_MAX_LEN as u64);
+/// The engine-state files (snapshots, `chain.state`, `transport.state`):
+/// one frame that grows with the republic (issue 22: a 72 MB snapshot).
+/// A local DoS ceiling on a damaged or planted file, not a product limit;
+/// writer and reader enforce the same number.
+pub(crate) const SNAPSHOT_FRAME_MAX_LEN: u32 = 1024 * 1024 * 1024;
+#[allow(clippy::as_conversions)] // usize/u32 → u64 in const context is lossless
+pub(crate) const READ_CAP_SNAPSHOT: u64 =
+    (FRAME_HEADER_LEN as u64) + (NONCE_LEN as u64) + (SNAPSHOT_FRAME_MAX_LEN as u64);
 /// Log segments rotate BEFORE the append at [`SEGMENT_ROTATE_BYTES`], so
 /// an honest segment is bounded by the threshold plus one max frame.
 #[allow(clippy::as_conversions)] // usize/u32 → u64 in const context is lossless
@@ -320,6 +328,16 @@ pub enum StorageError {
     /// An intact keys file is never set aside.
     #[error("wallet_keys.state is intact")]
     WalletKeysIntact,
+    /// A state file past the cap its reader enforces.
+    #[error("{what} too large: {bytes} bytes, cap {cap}")]
+    TooLarge {
+        /// Which file.
+        what: &'static str,
+        /// Its size.
+        bytes: u64,
+        /// The cap.
+        cap: u64,
+    },
 }
 
 impl StorageError {
@@ -888,11 +906,51 @@ fn decrypt_state_file(
 /// The one frame of a single-frame state file — `None` for anything else
 /// (no frame, several, or a torn tail behind the one).
 fn single_frame(data: &[u8]) -> Option<RawFrame<'_>> {
-    let (mut frames, torn) = split_frames(data);
+    single_frame_max(data, FRAME_MAX_LEN)
+}
+
+/// [`single_frame`] under a frame-length limit of its own.
+pub(crate) fn single_frame_max(data: &[u8], max_len: u32) -> Option<RawFrame<'_>> {
+    let (mut frames, torn) = split_frames_max(data, max_len);
     if frames.len() != 1 || torn.is_some() {
         return None;
     }
     frames.pop()
+}
+
+/// The frame-length limit a single-frame file cap implies.
+fn frame_max_of(file_cap: u64) -> u32 {
+    #[allow(clippy::as_conversions)] // usize → u64 is lossless
+    let overhead = (FRAME_HEADER_LEN + NONCE_LEN) as u64;
+    u32::try_from(file_cap.saturating_sub(overhead)).unwrap_or(u32::MAX)
+}
+
+/// The one size gate of the engine-state files, shared by writer and
+/// reader: `bytes` is the whole file.
+fn within_state_cap(what: &'static str, bytes: u64, cap: u64) -> Result<(), StorageError> {
+    if bytes > cap {
+        return Err(StorageError::TooLarge { what, bytes, cap });
+    }
+    Ok(())
+}
+
+/// Refuse a frame its reader would not load; warn once it passes half.
+fn writable_state_frame(what: &'static str, frame: &[u8], cap: u64) -> Result<(), StorageError> {
+    let bytes = u64::try_from(frame.len()).unwrap_or(u64::MAX);
+    if let Err(e) = within_state_cap(what, bytes, cap) {
+        tracing::error!(file = what, bytes, cap, "state_write=refused reason=too_large");
+        return Err(e);
+    }
+    if bytes > cap / 2 {
+        tracing::warn!(file = what, bytes, cap, "state_file=past_half_cap");
+    }
+    Ok(())
+}
+
+/// Read an engine-state file whole, its size gated before allocation.
+fn read_state_file(path: &Path, what: &'static str, cap: u64) -> Result<Vec<u8>, StorageError> {
+    within_state_cap(what, fs::metadata(path)?.len(), cap)?;
+    Ok(read_capped(path, cap, what)?)
 }
 
 /// One structurally valid frame inside a segment buffer.
@@ -951,6 +1009,10 @@ fn has_valid_frame_after(data: &[u8], from: usize) -> bool {
 }
 
 fn split_frames(data: &[u8]) -> (Vec<RawFrame<'_>>, Option<usize>) {
+    split_frames_max(data, FRAME_MAX_LEN)
+}
+
+fn split_frames_max(data: &[u8], max_len: u32) -> (Vec<RawFrame<'_>>, Option<usize>) {
     let mut frames = Vec::new();
     let mut pos = 0usize;
     while pos < data.len() {
@@ -961,7 +1023,7 @@ fn split_frames(data: &[u8]) -> (Vec<RawFrame<'_>>, Option<usize>) {
         let len_bytes: [u8; 4] = rest[0..4].try_into().unwrap_or([0; 4]);
         let crc_bytes: [u8; 4] = rest[4..8].try_into().unwrap_or([0; 4]);
         let len = u32::from_le_bytes(len_bytes);
-        if len == 0 || len > FRAME_MAX_LEN {
+        if len == 0 || len > max_len {
             return (frames, Some(pos));
         }
         let Ok(len_usize) = usize::try_from(len) else {
@@ -1637,12 +1699,17 @@ impl OpenedWorkspace {
     /// Write a state snapshot (atomic via `tmp/` + rename; a torn snapshot
     /// never shadows an older valid one), then prune to the newest
     /// [`SNAPSHOTS_KEPT`].
+    /// One the reader would refuse is not written (and prunes nothing).
     pub fn write_snapshot(&mut self, snap: &WorkspaceSnapshot) -> Result<(), StorageError> {
+        self.write_snapshot_capped(snap, READ_CAP_SNAPSHOT)
+    }
+
+    fn write_snapshot_capped(&mut self, snap: &WorkspaceSnapshot, cap: u64) -> Result<(), StorageError> {
         let plaintext = serde_json::to_vec(snap)
             .map_err(|e| StorageError::Corrupt(format!("encoding snapshot: {e}")))?;
         let frame = encode_frame(&self.key, &self.id, SNAPSHOT_SEGMENT, snap.at_seq, &plaintext)?;
-        let rel = format!("snapshots/{:012}.msnap", snap.at_seq);
-        write_atomic(&self.dir, &rel, &frame, false)?;
+        writable_state_frame("snapshot", &frame, cap)?;
+        write_atomic(&self.dir, &snapshot_rel(snap.at_seq), &frame, false)?;
         self.prune_snapshots();
         Ok(())
     }
@@ -1848,6 +1915,7 @@ impl OpenedWorkspace {
             0,
             &plaintext,
         )?;
+        writable_state_frame("chain.state", &frame, READ_CAP_SNAPSHOT)?;
         write_atomic(&self.dir, "chain.state", &frame, true)
     }
 
@@ -2648,7 +2716,7 @@ pub(crate) fn decode_chain_state(
     id: &[u8; 32],
     data: &[u8],
 ) -> Result<(Option<molt_core::CheckpointState>, Vec<molt_core::ChainBlock>), ChainStateFault> {
-    let frame = single_frame(data).ok_or(ChainStateFault::Framing)?;
+    let frame = single_frame_max(data, SNAPSHOT_FRAME_MAX_LEN).ok_or(ChainStateFault::Framing)?;
     let plaintext = decrypt_frame(
         &chain_state_key(ws_key, id),
         id,
@@ -2744,9 +2812,10 @@ pub(crate) fn read_chain_at(
     ws_key: &[u8; 32],
     id: &[u8; 32],
 ) -> Result<(Option<molt_core::CheckpointState>, Vec<molt_core::ChainBlock>), StorageError> {
-    let data = match read_capped(&dir.join("chain.state"), READ_CAP_STATE, "chain.state") {
+    let data = match read_state_file(&dir.join("chain.state"), "chain.state", READ_CAP_SNAPSHOT) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, Vec::new())),
+        Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, Vec::new())),
+        Err(e @ StorageError::TooLarge { .. }) => return Err(e),
         Err(e) => return Err(StorageError::Corrupt(format!("reading chain.state: {e}"))),
     };
     decode_chain_state(ws_key, id, &data).map_err(|f| match f {
@@ -2783,12 +2852,12 @@ fn read_transport_state_raw(
     ws_key: &[u8; 32],
     id: &[u8; 32],
 ) -> Result<TransportState, TransportStateFault> {
-    let data = match read_capped(&dir.join("transport.state"), READ_CAP_STATE, "transport.state") {
+    let data = match read_capped(&dir.join("transport.state"), READ_CAP_SNAPSHOT, "transport.state") {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(TransportStateFault::Absent),
         Err(e) => return Err(TransportStateFault::Read(e)),
     };
-    let frame = single_frame(&data).ok_or(TransportStateFault::Framing)?;
+    let frame = single_frame_max(&data, SNAPSHOT_FRAME_MAX_LEN).ok_or(TransportStateFault::Framing)?;
     let plaintext = decrypt_frame(
         &transport_state_key(ws_key, id),
         id,
@@ -2866,6 +2935,7 @@ fn write_transport_state_at(
         0,
         &plaintext,
     )?;
+    writable_state_frame("transport.state", &frame, READ_CAP_SNAPSHOT)?;
     write_atomic(dir, "transport.state", &frame, true)?;
     Ok(state)
 }
@@ -3517,6 +3587,7 @@ fn covering_snapshot(
     let log_starts_at = replay.log_starts_at;
     let last_seq = replay.last_seq;
     let mut snapshot: Option<WorkspaceSnapshot> = None;
+    let mut too_large: Option<StorageError> = None;
     let mut snaps = list_sorted(&ws_dir.join("snapshots"), ".msnap");
     snaps.reverse();
     for (at_seq, path) in snaps {
@@ -3542,10 +3613,18 @@ fn covering_snapshot(
                 snapshot = Some(s);
                 break;
             }
-            Err(e) => tracing::warn!(path = %path.display(), error = %e, "skipping snapshot"),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "skipping snapshot");
+                if matches!(e, StorageError::TooLarge { .. }) {
+                    too_large.get_or_insert(e);
+                }
+            }
         }
     }
     if compaction_floor > 0 && snapshot.is_none() {
+        if let Some(e) = too_large {
+            return Err(e);
+        }
         // the dropped history lived only in that snapshot; replaying the
         // surviving tail alone would present a partial state as complete
         return Err(StorageError::Corrupt(format!(
@@ -3556,14 +3635,28 @@ fn covering_snapshot(
     Ok(snapshot)
 }
 
+fn snapshot_rel(at_seq: u64) -> String {
+    format!("snapshots/{at_seq:012}.msnap")
+}
+
 fn read_snapshot(
     key: &[u8; 32],
     id: &[u8; 32],
     at_seq: u64,
     path: &Path,
 ) -> Result<WorkspaceSnapshot, StorageError> {
-    let data = read_capped(path, READ_CAP_STATE, "snapshot")?;
-    decode_snapshot(key, id, at_seq, &data)
+    read_snapshot_capped(key, id, at_seq, path, READ_CAP_SNAPSHOT)
+}
+
+fn read_snapshot_capped(
+    key: &[u8; 32],
+    id: &[u8; 32],
+    at_seq: u64,
+    path: &Path,
+    cap: u64,
+) -> Result<WorkspaceSnapshot, StorageError> {
+    let data = read_state_file(path, "snapshot", cap)?;
+    decode_snapshot_capped(key, id, at_seq, &data, cap)
 }
 
 /// [`read_snapshot`] on bytes already in memory (the import reads them out
@@ -3574,7 +3667,18 @@ pub(crate) fn decode_snapshot(
     at_seq: u64,
     data: &[u8],
 ) -> Result<WorkspaceSnapshot, StorageError> {
-    let frame = single_frame(data)
+    decode_snapshot_capped(key, id, at_seq, data, READ_CAP_SNAPSHOT)
+}
+
+fn decode_snapshot_capped(
+    key: &[u8; 32],
+    id: &[u8; 32],
+    at_seq: u64,
+    data: &[u8],
+    cap: u64,
+) -> Result<WorkspaceSnapshot, StorageError> {
+    within_state_cap("snapshot", u64::try_from(data.len()).unwrap_or(u64::MAX), cap)?;
+    let frame = single_frame_max(data, frame_max_of(cap))
         .ok_or_else(|| StorageError::Corrupt("snapshot framing".to_string()))?;
     let plaintext =
         decrypt_frame(key, id, SNAPSHOT_SEGMENT, at_seq, frame.nonce, frame.ciphertext)?;
@@ -4637,8 +4741,21 @@ fn compact_once(
     holding_peers: &[String],
     clock: AckClock,
 ) -> Result<CompactionOutcome, StorageError> {
-    ws.write_snapshot(snapshot)?;
+    compact_once_capped(ws, snapshot, holding_peers, clock, READ_CAP_SNAPSHOT)
+}
+
+fn compact_once_capped(
+    ws: &mut OpenedWorkspace,
+    snapshot: &WorkspaceSnapshot,
+    holding_peers: &[String],
+    clock: AckClock,
+    cap: u64,
+) -> Result<CompactionOutcome, StorageError> {
+    ws.write_snapshot_capped(snapshot, cap)?;
     ws.sync()?;
+    // history goes only below a snapshot the open itself loads (issue 22)
+    let path = ws.dir.join(snapshot_rel(snapshot.at_seq));
+    read_snapshot_capped(&ws.key, &ws.id, snapshot.at_seq, &path, cap)?;
     let mut ts = ws.read_transport_state();
     let mut progress = std::collections::BTreeMap::new();
     let mut floor = snapshot.at_seq;
@@ -5343,8 +5460,10 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = reply.send(bytes);
                     }
                     Ok(WriterMsg::Snapshot(snap)) => {
-                        if let Err(e) = ws.sync().and_then(|()| ws.write_snapshot(&snap)) {
-                            fail(&failed_flag, "snapshot", &e);
+                        match ws.sync().and_then(|()| ws.write_snapshot(&snap)) {
+                            // the older snapshots and the log still open it
+                            Ok(()) | Err(StorageError::TooLarge { .. }) => {}
+                            Err(e) => fail(&failed_flag, "snapshot", &e),
                         }
                         dirty = false;
                         last_sync = Instant::now();
@@ -5830,6 +5949,208 @@ mod tests {
             chain_height: None,
         };
         ws.write_snapshot(&snap).expect("snapshot");
+    }
+
+    /// Past the 64 MiB log-frame cap: the issue 22 scale.
+    const PAST_FRAME_CAP: usize = 65 * 1024 * 1024;
+
+    /// A covering snapshot whose agenda pads it to `pad` bytes and more.
+    fn padded_snapshot(at_seq: u64, pad: usize) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            version: molt_core::STORAGE_VERSION,
+            at_seq,
+            state: molt_core::EngineStateDump {
+                name: "Chess Club".to_string(),
+                member: "mithra".to_string(),
+                rule_m: 2,
+                roster: vec!["mithra".to_string(), "anahita".to_string()],
+                founded_ts: 42,
+                agenda: "x".repeat(pad),
+                ..molt_core::EngineStateDump::default()
+            },
+            chain_height: None,
+        }
+    }
+
+    /// Issue 22: two kept snapshots past the log-frame cap, the log
+    /// compacted below them. Every byte is on disk; the open must load it.
+    #[test]
+    fn a_compacted_workspace_opens_from_snapshots_past_the_log_frame_cap() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 2, 3);
+        let dir = ws.dir().to_path_buf();
+        ws.migrate_to_segment_keys().expect("migrate");
+        ws.write_snapshot(&padded_snapshot(ws.next_seq - 1, PAST_FRAME_CAP)).expect("older snapshot");
+        rotate_n(&mut ws, 1, 3);
+        let at = ws.next_seq - 1;
+        ws.write_snapshot(&padded_snapshot(at, PAST_FRAME_CAP)).expect("newer snapshot");
+        assert!(ws.drop_segments_below(at).expect("drop") > 0, "the log is compacted");
+        drop(ws);
+        let snaps = list_sorted(&dir.join("snapshots"), ".msnap");
+        assert_eq!(snaps.len(), 2, "both snapshots kept");
+        for (_, p) in &snaps {
+            assert!(fs::metadata(p).expect("meta").len() > READ_CAP_STATE, "past the old cap");
+        }
+
+        let (_ws, loaded) = open_workspace(&dir).expect("a compacted workspace with big snapshots opens");
+        let snap = loaded.snapshot.expect("the covering snapshot");
+        assert_eq!(snap.at_seq, at);
+        assert_eq!(snap.state.agenda.len(), PAST_FRAME_CAP);
+    }
+
+    /// When size is the only obstacle, the open says so - not "corrupt".
+    #[test]
+    fn an_open_stopped_only_by_snapshot_size_names_the_size() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 2, 3);
+        let dir = ws.dir().to_path_buf();
+        ws.migrate_to_segment_keys().expect("migrate");
+        cover_with_snapshot(&mut ws);
+        assert!(ws.drop_segments_below(4).expect("drop") > 0);
+        drop(ws);
+        let (_, path) = list_sorted(&dir.join("snapshots"), ".msnap").pop().expect("snapshot");
+        File::create(&path).expect("plant").set_len(READ_CAP_SNAPSHOT + 1).expect("sparse");
+
+        let err = open_workspace(&dir).err().expect("refused").to_string();
+        assert_eq!(
+            err,
+            format!("snapshot too large: {} bytes, cap {READ_CAP_SNAPSHOT}", READ_CAP_SNAPSHOT + 1)
+        );
+    }
+
+    /// `chain.state` is read at open as the trust root: past the log-frame
+    /// cap it must still read back, or the workspace is locked out.
+    #[test]
+    fn a_chain_state_past_the_log_frame_cap_reads_back() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        let block = molt_core::ChainBlock {
+            height: 1,
+            prev: String::new(),
+            change: molt_core::ChainChange::Applied {
+                proposal_id: 1,
+                surface: molt_core::Surface::Organization,
+                payload: serde_json::json!({ "op": "x", "value": "x".repeat(PAST_FRAME_CAP) }),
+            },
+            sigs: Vec::new(),
+        };
+        ws.write_chain(None, &[block]).expect("chain");
+        assert!(fs::metadata(ws.dir().join("chain.state")).expect("meta").len() > READ_CAP_STATE);
+        let (_, blocks) = ws.read_chain().expect("a big chain.state reads back");
+        assert_eq!(blocks.len(), 1);
+    }
+
+    /// `transport.state` holds the non-re-derivable `nostr_sk`: past the
+    /// log-frame cap it must read back, not fall back to fresh.
+    #[test]
+    fn a_transport_state_past_the_log_frame_cap_reads_back() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        let ts = TransportState { mls: Some(vec![7; PAST_FRAME_CAP / 2]), ..TransportState::default() };
+        ws.write_transport_state(&ts).expect("transport state");
+        assert!(fs::metadata(ws.dir().join("transport.state")).expect("meta").len() > READ_CAP_STATE);
+        let read = read_transport_state_at(ws.dir(), &ws.key, &ws.id);
+        assert_eq!(read.mls.map(|m| m.len()), Some(PAST_FRAME_CAP / 2));
+    }
+
+    /// Writer and reader share one cap: what the writer accepts the reader
+    /// loads, and one byte over is refused by both, typed and unwritten.
+    #[test]
+    fn the_snapshot_writer_accepts_exactly_what_the_reader_loads() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        let snap = padded_snapshot(ws.next_seq - 1, 4096);
+        ws.write_snapshot(&snap).expect("snapshot");
+        let path = ws.dir().join(snapshot_rel(snap.at_seq));
+        let len = fs::metadata(&path).expect("meta").len();
+
+        ws.write_snapshot_capped(&snap, len).expect("at the cap");
+        let at_cap = fs::read(&path).expect("bytes");
+        read_snapshot_capped(&ws.key, &ws.id, snap.at_seq, &path, len).expect("loads at the cap");
+
+        let over = len - 1;
+        let refused = ws.write_snapshot_capped(&snap, over).expect_err("one byte over");
+        assert!(matches!(refused, StorageError::TooLarge { bytes, cap, .. } if bytes == len && cap == over));
+        assert_eq!(refused.to_string(), format!("snapshot too large: {len} bytes, cap {over}"));
+        assert_eq!(fs::read(&path).expect("bytes"), at_cap, "a refused snapshot is not written");
+        let unread = read_snapshot_capped(&ws.key, &ws.id, snap.at_seq, &path, over).expect_err("over");
+        assert!(matches!(unread, StorageError::TooLarge { .. }), "{unread}");
+        let undecoded = decode_snapshot_capped(&ws.key, &ws.id, snap.at_seq, &at_cap, over).expect_err("over");
+        assert!(matches!(undecoded, StorageError::TooLarge { .. }), "{undecoded}");
+    }
+
+    /// A refused snapshot never pushes a loadable one out of the kept set.
+    #[test]
+    fn a_refused_snapshot_prunes_no_loadable_one() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 0, 2);
+        ws.write_snapshot(&padded_snapshot(ws.next_seq - 1, 0)).expect("first");
+        rotate_n(&mut ws, 0, 2);
+        ws.write_snapshot(&padded_snapshot(ws.next_seq - 1, 0)).expect("second");
+        let kept = list_sorted(&ws.dir().join("snapshots"), ".msnap");
+        rotate_n(&mut ws, 0, 2);
+        let refused = ws.write_snapshot_capped(&padded_snapshot(ws.next_seq - 1, 0), 64);
+        assert!(matches!(refused, Err(StorageError::TooLarge { .. })));
+        assert_eq!(list_sorted(&ws.dir().join("snapshots"), ".msnap"), kept, "both kept");
+    }
+
+    /// A compaction round whose snapshot the reader would refuse drops no
+    /// history: the log stays complete and the workspace opens.
+    #[test]
+    fn a_compaction_round_drops_nothing_below_a_refused_snapshot() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(tmp.path(), &seed, &founded(42)).expect("create");
+        rotate_n(&mut ws, 3, 3);
+        let dir = ws.dir().to_path_buf();
+        let segments = list_sorted(&dir.join("log"), ".mlog").len();
+        let at = ws.next_seq - 1;
+        let refused = compact_once_capped(&mut ws, &padded_snapshot(at, 0), &[], ack_clock(0), 64);
+        assert!(matches!(refused, Err(StorageError::TooLarge { .. })));
+        assert_eq!(ws.compaction_floor(), 0, "nothing dropped");
+        assert_eq!(list_sorted(&dir.join("log"), ".mlog").len(), segments);
+        drop(ws);
+        let (_ws, loaded) = open_workspace(&dir).expect("opens");
+        assert_eq!(loaded.compaction_floor, 0);
+        assert_eq!(loaded.tail.first().map(|e| e.seq), Some(1), "the whole log replays");
+    }
+
+    /// An export that cannot be imported is issue 22 again: a compacted
+    /// workspace with a big snapshot must survive the round trip.
+    #[test]
+    fn a_compacted_workspace_with_a_big_snapshot_exports_and_imports() {
+        const PASS: &str = "correct horse battery";
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("root");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let mut ws = create_workspace(&root, &seed, &founded(42)).expect("create");
+        let id = ws.manifest.workspace.id.clone();
+        rotate_n(&mut ws, 2, 3);
+        let dir = ws.dir().to_path_buf();
+        ws.migrate_to_segment_keys().expect("migrate");
+        let at = ws.next_seq - 1;
+        ws.write_snapshot(&padded_snapshot(at, PAST_FRAME_CAP)).expect("snapshot");
+        assert!(ws.drop_segments_below(at).expect("drop") > 0);
+        drop(ws);
+
+        let mut blob = Vec::new();
+        export::export_dir(&root, &dir, &export::ExportKey::passphrase(PASS), &mut blob).expect("export");
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).expect("dest");
+        let staging = import::import_stage(&dest, &blob, PASS).expect("stage");
+        let (sk, _pk) = derive_identity_key(&seed, &id);
+        let imported = staging.commit(&dest, false, Some(&sk)).expect("commit");
+        let (_ws, loaded) = open_workspace(&imported).expect("the import opens");
+        assert_eq!(loaded.snapshot.map(|s| s.state.agenda.len()), Some(PAST_FRAME_CAP));
     }
 
     /// A workspace dir is owner-only whatever the umask: its plaintext

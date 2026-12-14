@@ -251,6 +251,17 @@ test suite proves replay-from-zero equals snapshot-plus-tail.
 the dump: a reopen dates the snapshot's open cards by it
 (`supersede_verdict_survives_apply.md` §3).
 
+Size (issue 22, v0.1.12): a snapshot is ONE frame and grows with the
+republic (a field node reached 72 MB). Snapshots, `chain.state` and
+`transport.state` share `READ_CAP_SNAPSHOT` (1 GiB frame, a local DoS
+ceiling on a damaged or planted file, not a product limit); log-segment
+frames and the small state files keep the 64 MiB `FRAME_MAX_LEN`. Writer
+and reader enforce the same cap: a state file over it is refused before it
+is written (`snapshot too large: N bytes, cap M`, prunes nothing, not the
+fatal storage flag for a snapshot), and a WARN `state_file=past_half_cap`
+fires past half. An open stopped only by size says so instead of
+"corrupt". A file over 64 MiB is unreadable for v0.1.11 and older.
+
 Compaction (optional, later): rewrite old segments dropping events whose
 effect is fully captured by a snapshot floor — only once a retention story
 is decided; the append-only default is to keep everything (it *is* the
