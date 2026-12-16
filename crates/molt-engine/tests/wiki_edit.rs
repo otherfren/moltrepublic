@@ -762,6 +762,28 @@ fn schema_lines(warnings: &[String]) -> Vec<String> {
 
 const SCHEMA: &str = "version: 1\nrequired: [type]\ntypes:\n  person: {}\n  work: {}\npredicates:\n  wrote: {from: [person], to: [work]}\n";
 
+/// Issue 23: a draft with predicates names the flags it lacks, in the
+/// file and as a `schema` warning; the template says nothing.
+#[tokio::test]
+async fn the_schema_op_warns_about_missing_flags() {
+    let empty = spawn_solo();
+    assert!(schema_lines(&preview_warnings(&empty, vec![WikiEdit::Schema]).await).is_empty());
+
+    let w = spawn_solo();
+    edit(&w, vec![content("a.md", "[[knows::b.md]]\n"), content("b.md", "# B\n")]).await.expect("two pages");
+    index(&w).await;
+    let lines = schema_lines(&preview_warnings(&w, vec![WikiEdit::Schema]).await);
+    assert_eq!(lines, vec!["schema: ontology.yaml: no predicate flags".to_string()]);
+    edit(&w, vec![WikiEdit::Schema]).await.expect("proposes and applies");
+    let text = doc(&w, "ontology.yaml").await;
+    assert!(
+        text.contains("# flags to add per predicate: same_type, symmetric, transitive, navigation, locator, text\npredicates:\n"),
+        "{text}"
+    );
+    let flagged = text.replace("knows: {}", "knows: {symmetric: true}");
+    assert!(schema_lines(&preview_warnings(&w, vec![content("ontology.yaml", &flagged)]).await).is_empty());
+}
+
 /// D2: a violation warns with code `schema` and never refuses; `dry_run`
 /// shows it, `allow_warnings` naming it changes nothing, and the raw
 /// propose path (the GUI's) carries it too.

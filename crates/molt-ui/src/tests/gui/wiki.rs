@@ -248,6 +248,29 @@ fn the_wiki_export_toast_carries_the_real_outcome() {
     );
 }
 
+/// Issue 23: an export beside a broken schema names it, in the warning
+/// tone; a sound one stays the plain success.
+#[test]
+fn the_wiki_export_toast_names_a_broken_schema() {
+    let ex = |schema: &str, error: &str| molt_core::ExportState {
+        result: "ok".to_string(),
+        files: 2,
+        schema: schema.to_string(),
+        schema_error: error.to_string(),
+        ..molt_core::ExportState::default()
+    };
+    let toast = |lang, schema, error| super::wiki_export_toast(lang, &ex(schema, error)).expect("a verdict");
+    assert_eq!(toast(0, "missing", ""), ("⚠ wiki exported: 2 files · No ontology.yaml".to_string(), true));
+    assert_eq!(
+        toast(0, "unparsable", "yaml: bad"),
+        ("⚠ wiki exported: 2 files · ontology.yaml unreadable: yaml: bad".to_string(), true)
+    );
+    assert_eq!(toast(0, "unknown_version", "version 2: this build reads 1").0, "⚠ wiki exported: 2 files · ontology.yaml: unknown version");
+    assert_eq!(toast(0, "no_flags", ""), ("⚠ wiki exported: 2 files · ontology.yaml: no relation flags".to_string(), true));
+    assert_eq!(toast(1, "no_flags", "").0, "⚠ Wiki exportiert: 2 Dateien · ontology.yaml: keine Relations-Flags");
+    assert_eq!(toast(0, "", ""), ("wiki exported: 2 files".to_string(), false));
+}
+
 /// The same outcome must toast ONCE: `apply_session` runs on every
 /// engine change, and a settled export state stays settled.
 #[test]
@@ -3308,6 +3331,7 @@ fn schema_health(state: &str, error: &str, kinds: &[KindRows]) -> molt_core::Wik
         state: state.to_string(),
         error: error.to_string(),
         notes: Vec::new(),
+        no_flags: false,
         violations_total: kinds.iter().map(|k| k.1).sum(),
         kinds: kinds
             .iter()
@@ -3337,6 +3361,11 @@ fn the_schema_face_follows_the_state() {
     assert_eq!((v2.mode, v2.line.as_str()), (2, "ontology.yaml: unbekannte Version"));
     assert_eq!(schema_face(&schema_health("ok", "", &[("undeclared_type", 0, &[])]), 0).mode, 0);
     assert_eq!(schema_face(&schema_health("", "", &[]), 0).mode, 0, "an older engine says nothing");
+    let mut bare = schema_health("ok", "", &[("undeclared_type", 0, &[])]);
+    bare.no_flags = true;
+    let f = schema_face(&bare, 0);
+    assert_eq!((f.mode, f.line.as_str(), f.detail.as_str()), (2, "ontology.yaml: no relation flags", ""));
+    assert_eq!(schema_face(&bare, 1).line, "ontology.yaml: keine Relations-Flags");
 
     let h = schema_health(
         "ok",
@@ -3356,6 +3385,8 @@ fn the_schema_face_follows_the_state() {
         ]
     );
     assert_eq!(schema_face(&h, 1).line, "3 Schemaverstöße");
+    let h = molt_core::WikiSchemaHealth { no_flags: true, ..h };
+    assert_eq!(schema_face(&h, 0).mode, 3, "violations outrank missing flags");
 }
 
 #[test]

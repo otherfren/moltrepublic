@@ -4532,6 +4532,13 @@ pub struct ExportState {
     /// export; the others still landed).
     #[serde(default)]
     pub failed: u64,
+    /// The wiki export's schema fault beside an `ok`: `missing`,
+    /// `unparsable`, `unknown_version` or `no_flags`; empty when sound.
+    #[serde(default)]
+    pub schema: String,
+    /// The reason for `schema`, where there is one.
+    #[serde(default)]
+    pub schema_error: String,
 }
 
 /// Transport-health state surfaced on the header "chat" pill (transport
@@ -9148,10 +9155,14 @@ pub struct WikiSchemaHealth {
     /// The parse fault or the version seen, else empty.
     #[serde(default)]
     pub error: String,
-    /// Schema keys this engine ignored, and a `link_keys` order other than
-    /// the resolver's.
+    /// Schema keys this engine ignored, a `link_keys` order other than
+    /// the resolver's, and the predicates without a flag key when others
+    /// carry one.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Predicates are declared and none carries a flag key.
+    #[serde(default)]
+    pub no_flags: bool,
     /// Violations over all kinds.
     #[serde(default)]
     pub violations_total: u64,

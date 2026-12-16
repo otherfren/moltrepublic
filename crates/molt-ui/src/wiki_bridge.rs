@@ -1907,7 +1907,16 @@ pub(crate) fn wiki_export_toast(lang: i32, ex: &molt_core::ExportState) -> Optio
         } else {
             l.mem_ex_files
         };
-        return Some((format!("{} {} {unit}", l.mem_ex_done, ex.files), false));
+        let done = format!("{} {} {unit}", l.mem_ex_done, ex.files);
+        let fault = match ex.schema.as_str() {
+            "" => return Some((done, false)),
+            "missing" => l.mem_schema_missing.to_string(),
+            "unparsable" => format!("{}: {}", l.mem_schema_bad, ex.schema_error),
+            "unknown_version" => l.mem_schema_version.to_string(),
+            "no_flags" => l.mem_schema_no_flags.to_string(),
+            other => other.to_string(),
+        };
+        return Some((format!("⚠ {done} · {fault}"), true));
     }
     None
 }
@@ -2164,6 +2173,7 @@ pub(crate) fn schema_face(s: &molt_core::WikiSchemaHealth, lang: i32) -> SchemaF
                 rows,
             }
         }
+        "ok" if s.no_flags => SchemaFace { mode: 2, line: l.mem_schema_no_flags.to_string(), ..SchemaFace::default() },
         _ => SchemaFace::default(),
     }
 }

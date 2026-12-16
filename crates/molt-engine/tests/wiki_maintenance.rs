@@ -457,3 +457,24 @@ async fn the_schema_finding_reports_each_state_and_counts_violations() {
     assert_eq!(paths, ["a.md", "b.md"], "capped by limit");
     assert_eq!(missing.items[0].detail, "key status");
 }
+
+/// Issue 23: predicates without a single flag key are a finding of their
+/// own; a partly flagged schema gets one note; neither is a violation.
+#[tokio::test]
+async fn a_schema_without_flags_is_its_own_finding() {
+    let w = spawn_solo();
+    apply_patch(&w, &add("a.md", "[[knows::b.md]] [[wrote::b.md]]")).await;
+    apply_patch(&w, &add("b.md", "# B")).await;
+    let bare = "version: 1\npredicates: {knows: {}, wrote: {}}";
+    apply_patch(&w, &add("ontology.yaml", bare)).await;
+    let s = schema_of(&health(&w, 0).await);
+    assert_eq!((s.state.as_str(), s.no_flags, s.violations_total), ("ok", true, 0));
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
+
+    apply_patch(&w, &delete("ontology.yaml", bare)).await;
+    let part = "version: 1\npredicates: {knows: {symmetric: false}, wrote: {}}";
+    apply_patch(&w, &add("ontology.yaml", part)).await;
+    let s = schema_of(&health(&w, 0).await);
+    assert_eq!((s.state.as_str(), s.no_flags, s.violations_total), ("ok", false, 0));
+    assert_eq!(s.notes, vec!["no flag: wrote".to_string()]);
+}

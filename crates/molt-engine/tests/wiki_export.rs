@@ -61,6 +61,14 @@ async fn propose_wiki(w: &WalletHandle, patch: &str) -> molt_core::ProposalId {
     }
 }
 
+/// One wiki document's text, as the engine serves it.
+async fn wiki_text(w: &WalletHandle, path: &str) -> String {
+    match w.execute(Command::WikiGet { path: path.to_string() }).await {
+        Ok(Reply::WikiDocument { content, .. }) => content,
+        _ => String::new(),
+    }
+}
+
 /// Apply one wiki patch on the single-operator path (propose + the one
 /// approval the threshold needs).
 async fn apply_wiki_patch(w: &WalletHandle, patch: &str) {
@@ -262,6 +270,7 @@ async fn a_bad_target_fails_the_export_instead_of_wedging_the_slot() {
         "the unwritable target must fail the export honestly: {outcome:?}"
     );
     assert!(!outcome.running, "the slot is free again: {outcome:?}");
+    assert_eq!((outcome.schema.as_str(), outcome.schema_error.as_str()), ("", ""), "a failure is only a failure");
 
     // and the feature still works: a clean target exports right after
     let good = tmp.path().join("good");
@@ -343,16 +352,16 @@ async fn a_chain_governed_export_verifies_against_what_it_wrote() {
 }
 
 /// Criterion 1 of issue 21: `ontology.yaml` lands in the export beside the
-/// pages, and the proof covers it.
+/// pages, and the proof covers it. Issue 23: a schema without flags is
+/// named and shipped unchanged; a complete one exports without a word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_schema_file_is_exported_and_verified() {
     let relay = MockRelay::run().await.expect("in-process relay");
     let url = relay.url().await.to_string();
     let tmp = tempfile::tempdir().expect("tmp");
     let (a, b) = found_pair(&tmp.path().join("workspaces"), &url).await;
-    let both = format!(
-        "{ADD_A}diff --git a/ontology.yaml b/ontology.yaml\nnew file mode 100644\n--- /dev/null\n+++ b/ontology.yaml\n@@ -0,0 +1 @@\n+version: 1\n"
-    );
+    let bare = "version: 1\npredicates:\n  knows: {}\n";
+    let both = format!("{ADD_A}{}", common::wiki_add("ontology.yaml", bare));
     propose_wiki(&a, &both).await;
     approve_op(&b, "wiki_patch").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -365,14 +374,80 @@ async fn the_schema_file_is_exported_and_verified() {
         .await
         .expect("the export starts");
     let outcome = await_wiki_export(&a).await;
-    assert_eq!((outcome.result.as_str(), outcome.files), ("ok", 2), "{outcome:?}");
     assert_eq!(
-        std::fs::read_to_string(dest.join("wiki").join("ontology.yaml")).expect("exported"),
-        "version: 1\n"
+        (outcome.result.as_str(), outcome.files, outcome.schema.as_str()),
+        ("ok", 2, "no_flags"),
+        "{outcome:?}"
     );
+    assert_eq!(std::fs::read_to_string(dest.join("wiki").join("ontology.yaml")).expect("exported"), bare);
     let (bundle, tree) = molt_engine::read_wiki_export(&dest).expect("the export reads back");
     let report = molt_engine::verify_wiki_export(&bundle, &tree).expect("the export verifies");
     assert_eq!(report.files, 2);
+
+    let flagged = "version: 1\npredicates:\n  knows: {symmetric: true}\n";
+    let fix = "diff --git a/ontology.yaml b/ontology.yaml\n--- a/ontology.yaml\n+++ b/ontology.yaml\n@@ -1,3 +1,3 @@\n version: 1\n predicates:\n-  knows: {}\n+  knows: {symmetric: true}\n";
+    propose_wiki(&a, fix).await;
+    approve_op(&b, "wiki_patch").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while wiki_text(&a, "ontology.yaml").await != flagged {
+        assert!(tokio::time::Instant::now() < deadline, "the fix never committed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let dest = tmp.path().join("export2");
+    a.execute(Command::WikiExport { dest: dest.display().to_string(), proof: true })
+        .await
+        .expect("the export starts");
+    let outcome = await_wiki_export(&a).await;
+    assert_eq!(
+        (outcome.result.as_str(), outcome.schema.as_str(), outcome.schema_error.as_str()),
+        ("ok", "", ""),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_to_string(dest.join("wiki").join("ontology.yaml")).expect("exported"), flagged);
+    let (bundle, tree) = molt_engine::read_wiki_export(&dest).expect("the export reads back");
+    let report = molt_engine::verify_wiki_export(&bundle, &tree).expect("the export verifies");
+    assert_eq!(report.patches, 2);
+}
+
+/// Issue 23: each schema fault is named in the result, the files are
+/// still written, and `ontology.yaml` leaves exactly as voted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_export_names_the_schema_fault_and_still_writes() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let w = spawn_solo();
+    apply_wiki_patch(&w, ADD_A).await;
+    let dest = tmp.path().join("none");
+    w.execute(Command::WikiExport { dest: dest.display().to_string(), proof: false })
+        .await
+        .expect("the export starts");
+    let outcome = await_wiki_export(&w).await;
+    assert_eq!((outcome.result.as_str(), outcome.schema.as_str()), ("ok", "missing"), "{outcome:?}");
+    assert!(dest.join("wiki").join("a.md").exists());
+
+    let cases = [
+        ("version: 1\ntypes: [\n", "unparsable"),
+        ("version: 2\n", "unknown_version"),
+        ("version: 1\npredicates:\n  knows: {}\n  wrote: {}\n", "no_flags"),
+        ("version: 1\npredicates:\n  knows: {symmetric: false}\n  wrote: {}\n", ""),
+        ("version: 1\n", ""),
+    ];
+    for (i, (schema, state)) in cases.into_iter().enumerate() {
+        let w = spawn_solo();
+        apply_wiki_patch(&w, &format!("{ADD_A}{}", common::wiki_add("ontology.yaml", schema))).await;
+        let dest = tmp.path().join(format!("case{i}"));
+        w.execute(Command::WikiExport { dest: dest.display().to_string(), proof: false })
+            .await
+            .expect("the export starts");
+        let outcome = await_wiki_export(&w).await;
+        assert_eq!((outcome.result.as_str(), outcome.files, outcome.schema.as_str()), ("ok", 2, state), "{schema}");
+        let error = match state {
+            "unparsable" => outcome.schema_error.starts_with("yaml: "),
+            "unknown_version" => outcome.schema_error == "version 2: this build reads 1",
+            _ => outcome.schema_error.is_empty(),
+        };
+        assert!(error, "{outcome:?}");
+        assert_eq!(std::fs::read_to_string(dest.join("wiki").join("ontology.yaml")).expect("exported"), schema);
+    }
 }
 
 /// A symlink planted in the target path is an ESCAPE from `<dest>`: writing

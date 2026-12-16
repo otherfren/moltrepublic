@@ -32,21 +32,28 @@ pub(crate) struct TypeDef {
     pub(crate) properties: Vec<String>,
 }
 
-/// One `predicates` entry; `None` for `from`/`to` means any type.
+/// One `predicates` entry; `None` for `from`/`to` means any type, `None`
+/// for a flag means its key is absent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct PredicateDef {
     pub(crate) from: Option<Vec<String>>,
     pub(crate) to: Option<Vec<String>>,
-    pub(crate) same_type: bool,
+    pub(crate) same_type: Option<bool>,
     // external consumers' flags (§3 flag table); parsed so the format is checked
-    #[allow(dead_code)]
-    pub(crate) symmetric: bool,
-    #[allow(dead_code)]
-    pub(crate) transitive: bool,
-    #[allow(dead_code)]
-    pub(crate) navigation: bool,
-    #[allow(dead_code)]
-    pub(crate) locator: bool,
+    pub(crate) symmetric: Option<bool>,
+    pub(crate) transitive: Option<bool>,
+    pub(crate) navigation: Option<bool>,
+    pub(crate) locator: Option<bool>,
+    pub(crate) text: Option<bool>,
+}
+
+impl PredicateDef {
+    /// Carries any flag key, `false` included.
+    pub(crate) fn flagged(&self) -> bool {
+        [self.same_type, self.symmetric, self.transitive, self.navigation, self.locator, self.text]
+            .iter()
+            .any(Option::is_some)
+    }
 }
 
 /// A parsed format-1 schema.
@@ -59,6 +66,13 @@ pub(crate) struct Schema {
     pub(crate) predicates: BTreeMap<String, PredicateDef>,
     pub(crate) plain_link: Option<String>,
     pub(crate) link_keys: Vec<String>,
+}
+
+impl Schema {
+    /// Predicates declared, and none carries a flag key.
+    pub(crate) fn no_flags(&self) -> bool {
+        !self.predicates.is_empty() && !self.predicates.values().any(PredicateDef::flagged)
+    }
 }
 
 /// What reading the schema came to.
@@ -92,6 +106,16 @@ impl Parsed {
             Parsed::UnknownVersion(v) => format!("version {v}: this build reads {VERSION}"),
             Parsed::Missing | Parsed::Ok(..) => String::new(),
         }
+    }
+}
+
+/// What an export reports about the schema it ships: the state and its
+/// reason, `None` when sound.
+pub(crate) fn export_fault(p: &Parsed) -> Option<(&'static str, String)> {
+    match p {
+        Parsed::Ok(s, _) if s.no_flags() => Some(("no_flags", String::new())),
+        Parsed::Ok(..) => None,
+        other => Some((other.state(), other.error())),
     }
 }
 
@@ -339,11 +363,12 @@ fn interpret(top: &[(String, Node)]) -> Result<(Schema, Vec<String>), String> {
                         match k.as_str() {
                             "from" => def.from = Some(list(v, &here, plain_name)?),
                             "to" => def.to = Some(list(v, &here, plain_name)?),
-                            "same_type" => def.same_type = flag(v, &here)?,
-                            "symmetric" => def.symmetric = flag(v, &here)?,
-                            "transitive" => def.transitive = flag(v, &here)?,
-                            "navigation" => def.navigation = flag(v, &here)?,
-                            "locator" => def.locator = flag(v, &here)?,
+                            "same_type" => def.same_type = Some(flag(v, &here)?),
+                            "symmetric" => def.symmetric = Some(flag(v, &here)?),
+                            "transitive" => def.transitive = Some(flag(v, &here)?),
+                            "navigation" => def.navigation = Some(flag(v, &here)?),
+                            "locator" => def.locator = Some(flag(v, &here)?),
+                            "text" => def.text = Some(flag(v, &here)?),
                             other => notes.push(format!("ignored: {at}.{other}")),
                         }
                     }
@@ -358,6 +383,15 @@ fn interpret(top: &[(String, Node)]) -> Result<(Schema, Vec<String>), String> {
     consistent(&s)?;
     if !s.link_keys.is_empty() && s.link_keys.iter().map(String::as_str).ne(ENGINE_LINK_KEYS) {
         notes.push(format!("link_keys: this engine resolves {}", ENGINE_LINK_KEYS.join(", ")));
+    }
+    let unflagged: Vec<&str> = s.predicates.iter().filter(|(_, d)| !d.flagged()).map(|(p, _)| p.as_str()).collect();
+    if !unflagged.is_empty() && !s.no_flags() {
+        const SHOW: usize = 10;
+        let mut note = format!("no flag: {}", unflagged.iter().take(SHOW).copied().collect::<Vec<_>>().join(", "));
+        if unflagged.len() > SHOW {
+            note.push_str(&format!(" +{} more", unflagged.len() - SHOW));
+        }
+        notes.push(note);
     }
     Ok((s, notes))
 }
@@ -551,7 +585,7 @@ pub(crate) fn validate(
                 continue;
             }
             let outside = |list: &Option<Vec<String>>, t: &str| list.as_ref().is_some_and(|l| !l.iter().any(|x| x == t));
-            if outside(&rule.from, src) || outside(&rule.to, dst) || (rule.same_type && src != dst) {
+            if outside(&rule.from, src) || outside(&rule.to, dst) || (rule.same_type == Some(true) && src != dst) {
                 push("endpoint_type", format!("{p} -> {} ({dst})", edge.to));
             }
         }
@@ -583,7 +617,8 @@ link_keys: [stem, alias, title]
 ";
 
 /// A draft schema the wiki already satisfies: every type, key and
-/// predicate in use, no enums, no flags (`docs_archive/wiki/wiki_ontology_schema_plan.md` §6).
+/// predicate in use, no enums, no flags (`docs_archive/wiki/wiki_ontology_schema_plan.md` §6),
+/// and a comment naming the flags to add.
 pub(crate) fn derive(g: &super::graph::WikiGraph) -> String {
     let declarable = |t: &str| plain_name(t, "").is_ok() && !t.chars().any(char::is_control);
     let mut required: Option<BTreeSet<&str>> = None;
@@ -670,7 +705,8 @@ pub(crate) fn derive(g: &super::graph::WikiGraph) -> String {
     if predicates.is_empty() {
         out.push_str("predicates: {}\n");
     } else {
-        out.push_str("predicates:\n");
+        out.push_str(FLAGS_HINT);
+        out.push_str("\npredicates:\n");
         for (p, (from, to)) in &predicates {
             let mut fields: Vec<String> = Vec::new();
             for (side, set) in [("from", from), ("to", to)] {
@@ -687,6 +723,9 @@ pub(crate) fn derive(g: &super::graph::WikiGraph) -> String {
     out.push_str(&format!("link_keys: {}\n", flow_list(ENGINE_LINK_KEYS.iter().copied())));
     out
 }
+
+/// The draft's one line on what it cannot infer.
+const FLAGS_HINT: &str = "# flags to add per predicate: same_type, symmetric, transitive, navigation, locator, text";
 
 /// A predicate's observed source and target types.
 type Ends<'a> = (Option<BTreeSet<&'a str>>, Option<BTreeSet<&'a str>>);
@@ -839,6 +878,7 @@ types:
   work: {folder: works, properties: [year]}
 properties: [title, aliases, tags, note]
 enums: {}
+# flags to add per predicate: same_type, symmetric, transitive, navigation, locator, text
 predicates:
   mentions: {}
   see: {from: [work], to: [person]}
@@ -1037,7 +1077,7 @@ link_keys: [title, alias, stem]
         assert_eq!(s.predicates.len(), 7);
         assert_eq!(
             s.predicates["is_a"],
-            PredicateDef { same_type: true, transitive: true, ..PredicateDef::default() }
+            PredicateDef { same_type: Some(true), transitive: Some(true), ..PredicateDef::default() }
         );
         assert_eq!(
             s.predicates["held_by"],
@@ -1047,13 +1087,16 @@ link_keys: [title, alias, stem]
                 ..PredicateDef::default()
             }
         );
-        assert!(s.predicates["source"].locator);
-        assert!(s.predicates["startpunkt"].navigation);
-        assert!(s.predicates["contrasts_with"].symmetric);
+        assert_eq!(s.predicates["source"].locator, Some(true));
+        assert_eq!(s.predicates["startpunkt"].navigation, Some(true));
+        assert_eq!(s.predicates["contrasts_with"].symmetric, Some(true));
         assert_eq!(s.plain_link.as_deref(), Some("links_to"));
         assert_eq!(s.link_keys, strings(&["title", "alias", "stem"]));
         // Q1: the declared order differs from the resolver's, and says so once
-        assert_eq!(notes, vec!["link_keys: this engine resolves stem, alias, title".to_string()]);
+        assert_eq!(
+            notes,
+            strings(&["link_keys: this engine resolves stem, alias, title", "no flag: held_by, topic"])
+        );
     }
 
     #[test]
@@ -1118,6 +1161,62 @@ link_keys: [title, alias, stem]
             fault(&format!("version: 1\ntypes: {{{}: {{}}}}\n", "t".repeat(65))),
             "types: a name of 1 to 64 characters"
         );
+    }
+
+    /// Issue 23: `text` is a format-1 flag, strict like the others.
+    #[test]
+    fn text_is_a_strict_flag() {
+        let (s, notes) = ok("version: 1\npredicates: {author: {text: true}, cites: {text: false}}\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(s.predicates["author"].text, Some(true));
+        assert_eq!(s.predicates["cites"].text, Some(false));
+        assert_eq!(fault("version: 1\npredicates: {p: {text: yes}}\n"), "predicates.p.text: true or false");
+    }
+
+    /// Issue 23: a flag key counts as declared whatever its value; no
+    /// predicates is no fault.
+    #[test]
+    fn no_flags_means_predicates_without_any_flag_key() {
+        assert!(ok("version: 1\npredicates: {knows: {}, wrote: {to: [w]}}\ntypes: {w: {}}\n").0.no_flags());
+        assert!(!ok("version: 1\npredicates: {knows: {symmetric: false}, wrote: {}}\n").0.no_flags());
+        assert!(!ok("version: 1\n").0.no_flags());
+        for flag in ["same_type", "symmetric", "transitive", "navigation", "locator", "text"] {
+            let (s, _) = ok(&format!("version: 1\npredicates: {{p: {{{flag}: false}}}}\n"));
+            assert!(s.predicates["p"].flagged() && !s.no_flags(), "{flag}");
+        }
+    }
+
+    /// Issue 23: a partly flagged schema lists its unflagged predicates in
+    /// one note; all or none flagged adds none.
+    #[test]
+    fn a_partly_flagged_schema_notes_the_rest_once() {
+        let (_, notes) = ok("version: 1\npredicates: {a: {symmetric: true}, b: {}, c: {}}\n");
+        assert_eq!(notes, strings(&["no flag: b, c"]));
+        assert!(ok("version: 1\npredicates: {a: {}, b: {}}\n").1.is_empty());
+        let many: String = (0..12).map(|i| format!("p{i:02}: {{}}, ")).collect();
+        let (_, notes) = ok(&format!("version: 1\npredicates: {{{many}f: {{text: true}}}}\n"));
+        assert_eq!(notes, strings(&["no flag: p00, p01, p02, p03, p04, p05, p06, p07, p08, p09 +2 more"]));
+    }
+
+    /// Issue 23: what an export says about the schema it ships.
+    #[test]
+    fn the_export_names_each_schema_fault() {
+        let f = export_fault;
+        assert_eq!(f(&Parsed::Missing), Some(("missing", String::new())));
+        assert_eq!(f(&parse("version: 1\ntypes: [\n")).map(|(s, _)| s), Some("unparsable"));
+        assert_eq!(f(&parse("version: 2\n")), Some(("unknown_version", "version 2: this build reads 1".to_string())));
+        assert_eq!(f(&parse("version: 1\npredicates: {knows: {}}\n")), Some(("no_flags", String::new())));
+        assert_eq!(f(&parse("version: 1\npredicates: {knows: {symmetric: false}}\n")), None);
+        assert_eq!(f(&parse("version: 1\n")), None);
+    }
+
+    /// Issue 23: a draft with predicates names the flags to add, as a
+    /// comment, and still parses clean.
+    #[test]
+    fn a_draft_names_the_flags_to_add() {
+        let text = derived_is_clean(&[("a.md", "[[knows::b.md]]\n"), ("b.md", "# B\n")]);
+        assert!(text.contains(&format!("{FLAGS_HINT}\npredicates:\n")), "{text}");
+        assert!(!derive(&graph(&[("a.md", "# A\n")])).contains('#'));
     }
 
     #[test]

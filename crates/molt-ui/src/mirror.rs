@@ -732,7 +732,7 @@ pub(crate) fn apply_session(
         let mark = if ex.running {
             String::new()
         } else {
-            format!("{}|{}|{}|{}", ex.dest, ex.result, ex.files, ex.bytes)
+            format!("{}|{}|{}|{}|{}", ex.dest, ex.result, ex.files, ex.bytes, ex.schema)
         };
         if ui.get_wiki_export_seen() != mark.as_str() {
             ui.set_wiki_export_seen(mark.as_str().into());

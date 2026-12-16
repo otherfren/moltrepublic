@@ -2457,6 +2457,7 @@ impl State {
             files: 0,
             failed: 0,
             skipped: Vec::new(),
+            ..molt_core::ExportState::default()
         };
         self.emit_session(SessionScope::Full);
         tokio::spawn(async move {
@@ -2500,6 +2501,7 @@ impl State {
             files: 0,
             failed: 0,
             skipped,
+            ..molt_core::ExportState::default()
         };
         self.emit_session(SessionScope::Full);
         Ok(Reply::Ack)
@@ -2554,6 +2556,11 @@ impl State {
         if tree.is_empty() {
             return Err(MoltError::WikiExport("the wiki is empty"));
         }
+        let (schema, schema_error) = crate::wiki_index::ontology::export_fault(
+            &crate::wiki_index::ontology::of_tree(&tree),
+        )
+        .map(|(state, error)| (state.to_string(), error))
+        .unwrap_or_default();
         let bundle = if proof {
             if !self.is_chain_governed() {
                 return Err(MoltError::WikiExport("proof needs chain governance"));
@@ -2574,11 +2581,9 @@ impl State {
             running: true,
             workspace: self.session.active_workspace.clone(),
             dest: dest_str.clone(),
-            result: String::new(),
-            bytes: 0,
-            files: 0,
-            failed: 0,
-            skipped: Vec::new(),
+            schema,
+            schema_error,
+            ..molt_core::ExportState::default()
         };
         self.emit_session(SessionScope::Full);
         tokio::spawn(async move {
@@ -2627,6 +2632,8 @@ impl State {
         ex.result = format!("error: {error}");
         ex.files = 0;
         ex.bytes = 0;
+        ex.schema.clear();
+        ex.schema_error.clear();
         self.emit_session(SessionScope::Full);
         Ok(Reply::Ack)
     }

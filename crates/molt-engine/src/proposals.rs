@@ -3479,7 +3479,14 @@ impl State {
                     validate(&schema, &g, None, true).len()
                 }
             };
-            return if n > 0 { vec![format!("{n} violations under the new schema")] } else { Vec::new() };
+            let mut out = Vec::new();
+            if schema.no_flags() {
+                out.push(format!("{ONTOLOGY}: no predicate flags"));
+            }
+            if n > 0 {
+                out.push(format!("{n} violations under the new schema"));
+            }
+            return out;
         }
         let (graph, endpoints) = match held {
             Some(g) => (g.overlay(&after, &touched), true),
@@ -3513,6 +3520,7 @@ impl State {
             return Ok(out);
         };
         out.notes = notes.clone();
+        out.no_flags = schema.no_flags();
         let Some(graph) = self.wiki_graph.as_ref() else {
             return Ok(out);
         };

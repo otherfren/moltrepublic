@@ -1836,6 +1836,7 @@ lexicon! {
     mem_schema_propose: "Propose schema", "Schema vorschlagen";
     mem_schema_bad: "ontology.yaml unreadable", "ontology.yaml unlesbar";
     mem_schema_version: "ontology.yaml: unknown version", "ontology.yaml: unbekannte Version";
+    mem_schema_no_flags: "ontology.yaml: no relation flags", "ontology.yaml: keine Relations-Flags";
     mem_schema_violations: "{n} schema violations", "{n} Schemaverstöße";
     mem_schema_kind_undeclared_type: "undeclared type", "Typ nicht deklariert";
     mem_schema_kind_undeclared_predicate: "undeclared relation", "Relation nicht deklariert";
