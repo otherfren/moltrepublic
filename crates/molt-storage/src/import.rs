@@ -1149,6 +1149,25 @@ mod tests {
         assert!(ws.activate_vault_epoch(sid, Some(first), next).is_err());
     }
 
+    #[test]
+    fn stale_backup_cannot_replace_device_local_vault_custody() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (root, dir, seed, id) = make_ws(tmp.path());
+        let blob = blob_of(&root, &dir, &ExportKey::passphrase(PASS));
+        let (mut ws, _) = crate::open_workspace(&dir).expect("open");
+        let sid = [1; 32];
+        let epoch = [2; 32];
+        ws.stage_vault_epoch(sid, None, epoch, &[3;32]).expect("stage");
+        ws.activate_vault_epoch(sid, None, epoch).expect("activate");
+        drop(ws);
+        let (sk, _) = crate::derive_identity_key(&seed, &id);
+        let staged = import_stage(&root, &blob, PASS).expect("stage");
+        let restored = staged.commit(&root, true, Some(&sk)).expect("replace");
+        let (ws, _) = crate::open_workspace(&restored).expect("open");
+        assert!(ws.active_vault_epoch(sid, [8;32]).is_err());
+        assert_eq!(&*ws.active_vault_epoch(sid, epoch).expect("custody"), &[3;32]);
+    }
+
     /// A replace keeps every keys record the replaced dir held (design
     /// I12): a share is never trashed with the old dir, whether the blob
     /// carries no keys file, a damaged one, or other records.

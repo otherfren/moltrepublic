@@ -1672,7 +1672,7 @@ mod tests {
         ws.write_vault_payload(&sid('a'), b"one").expect("payload");
         ws.stage_vault_epoch([1; 32], None, [2; 32], &[3; 32]).expect("staged generation");
         let local = crate::vault_epoch::file_name([1; 32]);
-        assert!(ws.dir().join(&local).exists());
+        assert!(ws.epoch_dir().expect("epoch directory").join(&local).exists());
         let dir = ws.dir().to_path_buf();
         drop(ws);
         let mut blob = Vec::new();

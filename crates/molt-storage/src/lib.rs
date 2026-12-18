@@ -4114,7 +4114,7 @@ enum WriterMsg {
         secret_id: String,
         reply: tokio::sync::oneshot::Sender<Option<Vec<u8>>>,
     },
-    VaultEpoch(Box<vault_epoch::Request>),
+    VaultEpoch(vault_epoch::Request),
     Close(mpsc::SyncSender<()>),
 }
 
@@ -7248,6 +7248,62 @@ mod tests {
     }
 
     #[test]
+    fn vault_device_journal_rejects_competing_writer_and_cleans_failed_staging() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut ws = vault_ws(&tmp.path().join("workspaces"));
+        let sid = [1; 32];
+        let dir = ws.epoch_dir().expect("epoch directory");
+        let lock = acquire_lock(&dir).expect("other writer");
+        assert!(matches!(ws.write_vault_round(sid, Zeroizing::new(vec![8; 100])), Err(StorageError::Busy(_))));
+        drop(lock);
+        ws.write_vault_round(sid, Zeroizing::new(vec![8; 100])).expect("save");
+        let file = vault_epoch::file_name(sid);
+        let disk = read_capped(&dir.join(&file), 4096, "local state").expect("disk");
+        assert!(!disk.windows(32).any(|w| w == [8; 32]));
+        let tmp_file = dir.join("tmp").join(file);
+        fs::write(&tmp_file, &disk).expect("interrupted staging");
+        assert_eq!(ws.read_vault_round(sid).expect("read").expect("state").as_slice(), &[8;100]);
+        assert!(!tmp_file.exists(), "stale staging copy cleaned");
+    }
+
+    #[test]
+    fn vault_recovered_recipient_and_round_journal() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = vault_ws(&tmp.path().join("workspaces"));
+        let path = ws.dir().to_owned();
+        let id = [1;32];
+        let first = [2;32];
+        let next = [3;32];
+        let handle = start_writer(ws);
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
+        assert!(handle.read_vault_round_blocking(id).expect("missing").is_none());
+        handle.write_vault_round_blocking(id, Zeroizing::new(vec![8; 128])).expect("intent");
+        assert!(handle.stage_vault_epoch_blocking(id, Some(first), next, Zeroizing::new([7;32])).is_err());
+        handle.stage_recovered_vault_epoch_blocking(id, first, next, Zeroizing::new([7;32])).expect("recover");
+        handle.close(None);
+        let (ws, _) = open_workspace(&path).expect("reopen");
+        let handle = start_writer(ws);
+        rt.block_on(async {
+            assert_eq!(handle.read_vault_round(id).await.expect("read").expect("state").as_slice(), &[8;128]);
+            assert!(handle.stage_recovered_vault_epoch(id, [4;32], next, Zeroizing::new([7;32])).await.is_err());
+            assert!(handle.activate_vault_epoch(id, None, next).await.is_err());
+            assert!(handle.activate_vault_epoch(id, Some([4;32]), next).await.is_err());
+            handle.activate_vault_epoch_blocking(id, Some(first), next).expect("activate recovered");
+            assert_eq!(&*handle.active_vault_epoch_blocking(id,next).expect("active"), &[7;32]);
+            handle.clear_vault_round(id).await.expect("clear");
+            assert!(handle.read_vault_round_blocking(id).expect("missing").is_none());
+            handle.write_vault_round(id,Zeroizing::new(vec![9;64])).await.expect("intent");
+            handle.retire_vault_deposit(id).await.expect("retire");
+            assert!(handle.read_vault_round(id).await.expect("cleared").is_none());
+            assert!(handle.active_vault_epoch(id,next).await.is_err());
+            assert!(handle.stage_vault_epoch(id,None,first,Zeroizing::new([4;32])).await.is_err());
+            assert!(handle.write_vault_round(id,Zeroizing::new(vec![1])).await.is_err());
+            handle.retire_vault_deposit_blocking(id).expect("replay");
+        });
+        handle.close(None);
+    }
+
+    #[test]
     fn vault_epoch_writer_orders_storage_before_receipt_and_refuses_after_close() {
         let tmp = tempfile::tempdir().expect("tmp");
         let ws = vault_ws(&tmp.path().join("workspaces"));
@@ -7298,7 +7354,9 @@ mod tests {
         assert!(ws.abort_vault_epoch(sid, first).is_err());
         assert!(ws.activate_vault_epoch(sid, Some(first), next).is_err());
         assert_eq!(&*ws.active_vault_epoch(sid, first).expect("still active"), &old);
-        ws.stage_vault_epoch(sid, Some(first), next, &new).expect("retry");
+        assert!(ws.stage_vault_epoch(sid, Some(first), next, &new).is_err(), "late stage after abort");
+        let next = [11; 32];
+        ws.stage_vault_epoch(sid, Some(first), next, &new).expect("fresh attempt");
         ws.activate_vault_epoch(sid, Some(first), next).expect("switch");
         ws.activate_vault_epoch(sid, Some(first), next).expect("replay cut");
         drop(ws);
@@ -7317,10 +7375,10 @@ mod tests {
         let material = [7; 32];
         ws.stage_vault_epoch(sid, None, epoch, &material).expect("stage");
         ws.activate_vault_epoch(sid, None, epoch).expect("activate");
-        let src = ws.dir().join(vault_epoch::file_name(sid));
+        let src = ws.epoch_dir().expect("epoch directory").join(vault_epoch::file_name(sid));
         let blob = read_capped(&src, 8192, "record").expect("disk");
         assert!(!blob.windows(32).any(|w| w == material));
-        fs::copy(&src, ws.dir().join(vault_epoch::file_name([9; 32]))).expect("copy");
+        fs::copy(&src, ws.epoch_dir().expect("epoch directory").join(vault_epoch::file_name([9; 32]))).expect("copy");
         assert!(ws.active_vault_epoch([9; 32], epoch).is_err());
         fs::write(device_key_path(&root), [9; 32]).expect("different device");
         assert!(ws.stage_vault_epoch([6; 32], None, epoch, &material).is_err());

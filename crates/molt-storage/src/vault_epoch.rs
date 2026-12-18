@@ -13,6 +13,11 @@ type Material = Zeroizing<[u8; 32]>;
 const DOMAIN: &str = "molt-vault-local-epoch-v1";
 const WHAT: &str = "vault epoch";
 const SLOT: usize = 1 + 32 + 32;
+const MAX_ROUND: usize = 8 * 1024 * 1024;
+const MAX_ABORTS: usize = 4096;
+const HEADER: usize = SLOT * 2 + 1 + 1 + 32 + 4;
+const MAX_RECORD: usize = HEADER + MAX_ABORTS * 32 + MAX_ROUND + 40;
+type Round = Zeroizing<Vec<u8>>;
 
 pub(super) fn file_name(id: Digest) -> String {
     format!("vault-local-{}.state", hex::encode(id))
@@ -38,6 +43,12 @@ struct Generation {
 struct Journal {
     active: Option<Generation>,
     candidate: Option<Generation>,
+    // A replacement holder has no active local share. Its signed parent
+    // remains mandatory even though the local slot is empty.
+    recovery_parent: Option<Digest>,
+    aborted: Vec<Digest>,
+    retired: bool,
+    round: Option<Round>,
 }
 
 fn decode(slot: &[u8]) -> Result<Option<Generation>, StorageError> {
@@ -75,19 +86,92 @@ impl OpenedWorkspace {
         Ok(Zeroizing::new(hkdf32(&*input, DOMAIN, &self.id)))
     }
 
+    // Keep custody outside the directory swapped into trash during
+    // backup replacement. Only this device and workspace can open it.
+    pub(super) fn epoch_dir(&self) -> Result<std::path::PathBuf, StorageError> {
+        let root = self.dir.parent().ok_or_else(conflict)?;
+        let dir = root.join(format!(".vault-local-{}", hex::encode(self.id)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => super::restrict_dir(&dir)?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
+                    return Err(conflict());
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(dir)
+    }
+
+    // A restore can rename the workspace while this device still has
+    // pending storage requests. Serialize all read-modify-write transactions
+    // on the stable custody directory, including stale tmp cleanup.
+    fn epoch_lock(&self, id: Digest) -> Result<super::WorkspaceLock, StorageError> {
+        let dir = self.epoch_dir()?;
+        let lock = super::acquire_lock(&dir)?;
+        let tmp = dir.join("tmp");
+        match std::fs::symlink_metadata(&tmp) {
+            Ok(meta) if meta.is_dir() => {
+                let pending = tmp.join(file_name(id));
+                if pending.try_exists()? {
+                    super::remove_if_present(&pending)?;
+                    std::fs::File::open(&tmp)?.sync_all()?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+            Ok(_) => return Err(conflict()),
+        }
+        Ok(lock)
+    }
+
     fn epoch_journal(&self, id: Digest, key: &Digest) -> Result<Journal, StorageError> {
-        let file = match read_capped(&self.dir.join(file_name(id)), 256, WHAT) {
+        let file = match read_capped(
+            &self.epoch_dir()?.join(file_name(id)),
+            u64::try_from(MAX_RECORD).map_err(|_| conflict())?,
+            WHAT,
+        ) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Journal::default()),
             Err(e) => return Err(e.into()),
         };
         let plain = Zeroizing::new(unseal_blob(key, &id, &file, WHAT)?);
-        if plain.len() != 2 * SLOT {
+        if plain.len() < HEADER {
             return Err(conflict());
         }
+        let header = &plain[2 * SLOT..HEADER];
+        let retired = match header[0] {
+            0 => false,
+            1 => true,
+            _ => return Err(conflict()),
+        };
+        let recovery_parent = match header[1] {
+            0 => None,
+            1 => Some(header[2..34].try_into().map_err(|_| conflict())?),
+            _ => return Err(conflict()),
+        };
+        let count = usize::try_from(u32::from_le_bytes(
+            header[34..].try_into().map_err(|_| conflict())?,
+        ))
+        .map_err(|_| conflict())?;
+        if count > MAX_ABORTS || plain.len() < HEADER + count * 32 {
+            return Err(conflict());
+        }
+        let (history, round) = plain[HEADER..].split_at(count * 32);
+        if round.len() > MAX_ROUND {
+            return Err(conflict());
+        }
+        let aborted = history
+            .chunks_exact(32)
+            .map(|d| d.try_into().map_err(|_| conflict()))
+            .collect::<Result<_, _>>()?;
         Ok(Journal {
             active: decode(&plain[..SLOT])?,
-            candidate: decode(&plain[SLOT..])?,
+            candidate: decode(&plain[SLOT..2 * SLOT])?,
+            retired,
+            recovery_parent,
+            aborted,
+            round: (!round.is_empty()).then(|| Zeroizing::new(round.to_vec())),
         })
     }
 
@@ -97,7 +181,12 @@ impl OpenedWorkspace {
         key: &Digest,
         record: &Journal,
     ) -> Result<(), StorageError> {
-        let mut plain = Zeroizing::new([0u8; 2 * SLOT]);
+        if record.aborted.len() > MAX_ABORTS {
+            return Err(conflict());
+        }
+        let len = HEADER + record.aborted.len() * 32 + record.round.as_ref().map_or(0, |r| r.len());
+        let mut plain = Zeroizing::new(Vec::with_capacity(len));
+        plain.resize(2 * SLOT, 0);
         for (slot, generation) in plain
             .chunks_exact_mut(SLOT)
             .zip([&record.active, &record.candidate])
@@ -108,9 +197,26 @@ impl OpenedWorkspace {
                 slot[33..].copy_from_slice(&*g.share);
             }
         }
-        let blob = seal_blob(key, &id, &*plain, WHAT)?;
+        plain.push(u8::from(record.retired));
+        plain.push(u8::from(record.recovery_parent.is_some()));
+        plain.extend(record.recovery_parent.unwrap_or_default());
+        plain.extend(
+            u32::try_from(record.aborted.len())
+                .map_err(|_| conflict())?
+                .to_le_bytes(),
+        );
+        for digest in &record.aborted {
+            plain.extend(digest);
+        }
+        if let Some(round) = &record.round {
+            plain.extend_from_slice(round);
+        }
+        let blob = seal_blob(key, &id, &plain, WHAT)?;
         let name = file_name(id);
-        write_atomic(&self.dir, &name, &blob, true)?;
+        let dir = self.epoch_dir()?;
+        write_atomic(&dir, &name, &blob, true)?;
+        std::fs::File::open(dir.join("tmp"))?.sync_all()?;
+        std::fs::File::open(self.dir.parent().ok_or_else(conflict)?)?.sync_all()?;
         // Re-open with the device binding that a restart will see.
         if &self.epoch_journal(id, &*self.epoch_key()?)? != record {
             return Err(conflict());
@@ -129,16 +235,47 @@ impl OpenedWorkspace {
         next: Digest,
         share: &Digest,
     ) -> Result<(), StorageError> {
+        self.stage_local(id, parent, None, next, share)
+    }
+
+    /// Stage for a replacement device after verified re-admission.
+    ///
+    /// # Errors
+    /// Requires a missing local share and the certified previous epoch.
+    pub fn stage_recovered_vault_epoch(
+        &mut self,
+        id: Digest,
+        parent: Digest,
+        next: Digest,
+        share: &Digest,
+    ) -> Result<(), StorageError> {
+        self.stage_local(id, None, Some(parent), next, share)
+    }
+
+    fn stage_local(
+        &mut self,
+        id: Digest,
+        parent: Option<Digest>,
+        recovery: Option<Digest>,
+        next: Digest,
+        share: &Digest,
+    ) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
         let key = self.epoch_key()?;
         let mut record = self.epoch_journal(id, &key)?;
-        if parent == Some(next) || record.active.as_ref().map(|g| g.id) != parent {
+        if record.retired
+            || record.aborted.contains(&next)
+            || parent.or(recovery) == Some(next)
+            || record.active.as_ref().map(|g| g.id) != parent
+        {
             return Err(conflict());
         }
         if let Some(g) = &record.candidate {
-            if g.id != next || &*g.share != share {
+            if record.recovery_parent != recovery || g.id != next || &*g.share != share {
                 return Err(conflict());
             }
         }
+        record.recovery_parent = recovery;
         record.candidate = Some(Generation {
             id: next,
             share: Zeroizing::new(*share),
@@ -156,18 +293,23 @@ impl OpenedWorkspace {
         parent: Option<Digest>,
         next: Digest,
     ) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
         let key = self.epoch_key()?;
         let mut record = self.epoch_journal(id, &key)?;
         let current = record.active.as_ref().map(|g| g.id);
         if current == Some(next) {
             // Retry the directory barrier if a previous fsync failed.
-            std::fs::File::open(&self.dir)?.sync_all()?;
+            self.epoch_barrier()?;
             return Ok(());
         }
-        if current != parent || record.candidate.as_ref().map(|g| g.id) != Some(next) {
+        if current.or(record.recovery_parent) != parent
+            || record.candidate.as_ref().map(|g| g.id) != Some(next)
+        {
             return Err(conflict());
         }
         record.active = record.candidate.take();
+        record.recovery_parent = None;
+        record.aborted.clear();
         self.persist_epoch(id, &key, &record)
     }
 
@@ -176,6 +318,7 @@ impl OpenedWorkspace {
     /// # Errors
     /// Rejects a different candidate, an active generation or unreadable state.
     pub fn abort_vault_epoch(&mut self, id: Digest, next: Digest) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
         let key = self.epoch_key()?;
         let mut record = self.epoch_journal(id, &key)?;
         if record.active.as_ref().is_some_and(|g| g.id == next)
@@ -183,11 +326,13 @@ impl OpenedWorkspace {
         {
             return Err(conflict());
         }
-        if record.candidate.is_none() {
-            std::fs::File::open(&self.dir)?.sync_all()?;
+        if record.retired || record.aborted.contains(&next) {
+            self.epoch_barrier()?;
             return Ok(());
         }
         record.candidate = None;
+        record.recovery_parent = None;
+        record.aborted.push(next);
         self.persist_epoch(id, &key, &record)
     }
 
@@ -200,6 +345,7 @@ impl OpenedWorkspace {
         id: Digest,
         expected: Digest,
     ) -> Result<Zeroizing<[u8; 32]>, StorageError> {
+        let _lock = self.epoch_lock(id)?;
         let record = self.epoch_journal(id, &*self.epoch_key()?)?;
         record
             .active
@@ -207,58 +353,118 @@ impl OpenedWorkspace {
             .map(|g| g.share)
             .ok_or_else(conflict)
     }
+
+    fn epoch_barrier(&self) -> Result<(), StorageError> {
+        let dir = self.epoch_dir()?;
+        std::fs::File::open(&dir)?.sync_all()?;
+        let tmp = dir.join("tmp");
+        if tmp.try_exists()? {
+            std::fs::File::open(tmp)?.sync_all()?;
+        }
+        std::fs::File::open(self.dir.parent().ok_or_else(conflict)?)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Read encrypted local intent and protocol secrets.
+    ///
+    /// # Errors
+    /// Rejects unreadable state and device changes.
+    pub fn read_vault_round(&self, id: Digest) -> Result<Option<Round>, StorageError> {
+        let _lock = self.epoch_lock(id)?;
+        Ok(self.epoch_journal(id, &*self.epoch_key()?)?.round)
+    }
+
+    /// Atomically persist opaque local intent and round secrets.
+    ///
+    /// # Errors
+    /// Rejects empty or oversized state, retired deposits and storage errors.
+    pub fn write_vault_round(&mut self, id: Digest, state: Round) -> Result<(), StorageError> {
+        if state.is_empty() || state.len() > MAX_ROUND {
+            return Err(conflict());
+        }
+        let _lock = self.epoch_lock(id)?;
+        let key = self.epoch_key()?;
+        let mut record = self.epoch_journal(id, &key)?;
+        if record.retired {
+            return Err(conflict());
+        }
+        record.round = Some(state);
+        self.persist_epoch(id, &key, &record)
+    }
+
+    /// Clear the local intent while leaving share slots intact.
+    ///
+    /// # Errors
+    /// Fails on unreadable state or a storage failure.
+    pub fn clear_vault_round(&mut self, id: Digest) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
+        let key = self.epoch_key()?;
+        let mut record = self.epoch_journal(id, &key)?;
+        record.round = None;
+        self.persist_epoch(id, &key, &record)
+    }
+
+    /// Replace all material with an authenticated tombstone after a finalized replacement.
+    ///
+    /// # Errors
+    /// Propagates device binding and storage failures.
+    pub fn retire_vault_deposit(&mut self, id: Digest) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
+        let key = self.epoch_key()?;
+        self.epoch_journal(id, &key)?;
+        self.persist_epoch(
+            id,
+            &key,
+            &Journal {
+                retired: true,
+                ..Journal::default()
+            },
+        )
+    }
 }
 
 use super::{writer_gone, StorageHandle, WriterMsg};
-use tokio::sync::oneshot;
 
-type Ack<T> = oneshot::Sender<Result<T, StorageError>>;
-
-pub(super) enum Request {
-    Stage(Digest, Option<Digest>, Digest, Material, Ack<()>),
-    Activate(Digest, Option<Digest>, Digest, Ack<()>),
-    Abort(Digest, Digest, Ack<()>),
-    Read(Digest, Digest, Ack<Material>),
-}
+pub(super) struct Request(Box<dyn FnOnce(&mut OpenedWorkspace) + Send>);
 
 impl Request {
     pub(super) fn run(self, ws: &mut OpenedWorkspace) {
-        match self {
-            Self::Stage(id, parent, next, share, ack) => {
-                let _ = ack.send(ws.stage_vault_epoch(id, parent, next, &share));
-            }
-            Self::Activate(id, parent, next, ack) => {
-                let _ = ack.send(ws.activate_vault_epoch(id, parent, next));
-            }
-            Self::Abort(id, next, ack) => {
-                let _ = ack.send(ws.abort_vault_epoch(id, next));
-            }
-            Self::Read(id, epoch, reply) => {
-                let _ = reply.send(ws.active_vault_epoch(id, epoch));
-            }
-        }
+        (self.0)(ws);
     }
 }
 
 impl StorageHandle {
-    async fn epoch_request<T>(
+    async fn epoch_request<T: Send + 'static>(
         &self,
-        build: impl FnOnce(Ack<T>) -> Request,
+        f: impl FnOnce(&mut OpenedWorkspace) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<T, StorageError> {
-        let (tx, rx) = oneshot::channel();
-        if !self
-            .send_from_async(WriterMsg::VaultEpoch(Box::new(build(tx))))
-            .await
-        {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let req = Request(Box::new(move |ws| {
+            let _ = tx.send(f(ws));
+        }));
+        if !self.send_from_async(WriterMsg::VaultEpoch(req)).await {
             return Err(writer_gone());
         }
         rx.await.map_err(|_| writer_gone())?
     }
 
-    /// Wait for durable storage and readback before acknowledging a candidate.
+    fn epoch_blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut OpenedWorkspace) -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<T, StorageError> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let req = Request(Box::new(move |ws| {
+            let _ = tx.send(f(ws));
+        }));
+        self.tx
+            .send(WriterMsg::VaultEpoch(req))
+            .map_err(|_| writer_gone())?;
+        rx.recv().map_err(|_| writer_gone())?
+    }
+    /// Stage a share against the active local epoch.
     ///
     /// # Errors
-    /// Propagates writer loss, stale parent, conflict and storage failures.
+    /// Propagates writer loss, journal conflicts and storage failures.
     pub async fn stage_vault_epoch(
         &self,
         id: Digest,
@@ -266,43 +472,168 @@ impl StorageHandle {
         next: Digest,
         share: Material,
     ) -> Result<(), StorageError> {
-        self.epoch_request(|ack| Request::Stage(id, parent, next, share, ack))
+        self.epoch_request(move |ws| ws.stage_vault_epoch(id, parent, next, &share))
             .await
     }
-
-    /// Switch the local generation after the engine verifies the finalized cut.
+    /// Stage a share against the active local epoch. Waits for the writer.
     ///
     /// # Errors
-    /// Propagates writer loss, stale parent, missing candidate and storage failures.
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn stage_vault_epoch_blocking(
+        &self,
+        id: Digest,
+        parent: Option<Digest>,
+        next: Digest,
+        share: Material,
+    ) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.stage_vault_epoch(id, parent, next, &share))
+    }
+    /// Stage after device recovery against the verified chain parent.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub async fn stage_recovered_vault_epoch(
+        &self,
+        id: Digest,
+        parent: Digest,
+        next: Digest,
+        share: Material,
+    ) -> Result<(), StorageError> {
+        self.epoch_request(move |ws| ws.stage_recovered_vault_epoch(id, parent, next, &share))
+            .await
+    }
+    /// Stage after device recovery against the verified chain parent. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn stage_recovered_vault_epoch_blocking(
+        &self,
+        id: Digest,
+        parent: Digest,
+        next: Digest,
+        share: Material,
+    ) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.stage_recovered_vault_epoch(id, parent, next, &share))
+    }
+    /// Activate a staged share at the verified cut.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
     pub async fn activate_vault_epoch(
         &self,
         id: Digest,
         parent: Option<Digest>,
         next: Digest,
     ) -> Result<(), StorageError> {
-        self.epoch_request(|ack| Request::Activate(id, parent, next, ack))
+        self.epoch_request(move |ws| ws.activate_vault_epoch(id, parent, next))
             .await
     }
-
-    /// Discard the matching candidate.
+    /// Activate a staged share at the verified cut. Waits for the writer.
     ///
     /// # Errors
-    /// Propagates writer loss, mismatched candidate and storage failures.
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn activate_vault_epoch_blocking(
+        &self,
+        id: Digest,
+        parent: Option<Digest>,
+        next: Digest,
+    ) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.activate_vault_epoch(id, parent, next))
+    }
+    /// Discard an aborted generation.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
     pub async fn abort_vault_epoch(&self, id: Digest, next: Digest) -> Result<(), StorageError> {
-        self.epoch_request(|ack| Request::Abort(id, next, ack))
+        self.epoch_request(move |ws| ws.abort_vault_epoch(id, next))
             .await
     }
-
-    /// Read the currently authorized generation.
+    /// Discard an aborted generation. Waits for the writer.
     ///
     /// # Errors
-    /// Fails if the writer, matching generation or local key is unavailable.
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn abort_vault_epoch_blocking(&self, id: Digest, next: Digest) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.abort_vault_epoch(id, next))
+    }
+    /// Read the authorized share.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
     pub async fn active_vault_epoch(
         &self,
         id: Digest,
         expected: Digest,
     ) -> Result<Material, StorageError> {
-        self.epoch_request(|reply| Request::Read(id, expected, reply))
+        self.epoch_request(move |ws| ws.active_vault_epoch(id, expected))
             .await
+    }
+    /// Read the authorized share. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn active_vault_epoch_blocking(
+        &self,
+        id: Digest,
+        expected: Digest,
+    ) -> Result<Material, StorageError> {
+        self.epoch_blocking(move |ws| ws.active_vault_epoch(id, expected))
+    }
+    /// Save local protocol state.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub async fn write_vault_round(&self, id: Digest, state: Round) -> Result<(), StorageError> {
+        self.epoch_request(move |ws| ws.write_vault_round(id, state))
+            .await
+    }
+    /// Save local protocol state. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn write_vault_round_blocking(&self, id: Digest, state: Round) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.write_vault_round(id, state))
+    }
+    /// Read local protocol state.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub async fn read_vault_round(&self, id: Digest) -> Result<Option<Round>, StorageError> {
+        self.epoch_request(move |ws| ws.read_vault_round(id)).await
+    }
+    /// Read local protocol state. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn read_vault_round_blocking(&self, id: Digest) -> Result<Option<Round>, StorageError> {
+        self.epoch_blocking(move |ws| ws.read_vault_round(id))
+    }
+    /// Forget local protocol state.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub async fn clear_vault_round(&self, id: Digest) -> Result<(), StorageError> {
+        self.epoch_request(move |ws| ws.clear_vault_round(id)).await
+    }
+    /// Forget local protocol state. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn clear_vault_round_blocking(&self, id: Digest) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.clear_vault_round(id))
+    }
+    /// Retire custody after finalized replacement.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub async fn retire_vault_deposit(&self, id: Digest) -> Result<(), StorageError> {
+        self.epoch_request(move |ws| ws.retire_vault_deposit(id))
+            .await
+    }
+    /// Retire custody after finalized replacement. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, journal conflicts and storage failures.
+    pub fn retire_vault_deposit_blocking(&self, id: Digest) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.retire_vault_deposit(id))
     }
 }
