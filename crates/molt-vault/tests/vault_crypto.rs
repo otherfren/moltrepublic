@@ -793,3 +793,57 @@ fn canonical_vault_pk_rejects_uppercase_short_and_low_order() {
         Err(VaultError::Key)
     );
 }
+
+#[test]
+fn rotation_requires_every_seat_including_the_depositor_and_all_holder_receipts() {
+    use ed25519_dalek::Signer;
+    let members = seats(5);
+    let roster = ctx(&members, 3);
+    let round = RotationRound {
+        republic: RID,
+        deposit: [1; 32],
+        parent: [2; 32],
+        epoch: 8,
+        nonce: [3; 32],
+        proposal: [4; 32],
+        depositor: "a",
+    };
+    let digest = [5; 32];
+    let sign = |stage, skip| {
+        members.iter().skip(skip).map(|seat| {
+            seat.sk.sign(&round.signing_bytes(stage, &seat.name)).to_bytes()
+        }).collect::<Vec<_>>()
+    };
+    let ready = sign(RotationStage::Ready, 0);
+    let stored = sign(RotationStage::Stored(digest), 1);
+    let confirmed = sign(RotationStage::Confirmed(digest), 0);
+    let verify = |r: &RotationRound, a: &[[u8; 64]], b: &[[u8; 64]], c: &[[u8; 64]]| {
+        r.verify_participation(&roster, digest, a, b, c)
+    };
+    verify(&round, &ready, &stored, &confirmed).expect("all participants");
+    assert!(verify(&round, &ready[1..], &stored, &confirmed).is_err());
+    assert!(verify(&round, &ready, &stored[..3], &confirmed).is_err());
+    assert!(verify(&round, &ready, &stored, &confirmed[..3]).is_err());
+    assert!(verify(&round, &ready, &stored, &ready).is_err());
+    let mut duplicate_roster = roster.clone();
+    duplicate_roster.holders_in_genesis_order[4] = roster.holders_in_genesis_order[3].clone();
+    assert!(round.verify_participation(&duplicate_roster, digest, &ready, &stored, &confirmed).is_err());
+    let mut extra = stored.clone();
+    extra.push(stored[0]);
+    assert!(verify(&round, &ready, &extra, &confirmed).is_err());
+    let mut duplicate = confirmed.clone();
+    duplicate[4] = duplicate[3];
+    assert!(verify(&round, &ready, &stored, &duplicate).is_err());
+    for stale in [
+        RotationRound { parent: [9; 32], ..round },
+        RotationRound { epoch: 9, ..round },
+        RotationRound { nonce: [9; 32], ..round },
+        RotationRound { republic: "r2", ..round },
+        RotationRound { deposit: [9; 32], ..round },
+        RotationRound { proposal: [9; 32], ..round },
+        RotationRound { depositor: "b", ..round },
+    ] {
+        assert!(verify(&stale, &ready, &stored, &confirmed).is_err());
+    }
+    assert!(round.verify_participation(&roster, [9; 32], &ready, &stored, &confirmed).is_err());
+}

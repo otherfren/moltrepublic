@@ -278,6 +278,34 @@ impl crate::State {
         self.vault_base_pending_now()
     }
 
+    /// Recompute on read so a reconnect or a workspace switch cannot leave
+    /// another roster's warning behind. Never turn silence into consent.
+    fn rotation_readiness(&self, legacy_deposits: usize) -> molt_core::vault::rotation::RotationReadiness {
+        use molt_core::vault::rotation::{AbsentSeat, RotationReadiness};
+        let mut status = RotationReadiness {
+            legacy_deposits,
+            local_down: matches!(self.session.net_health, molt_core::NetHealth::Down { .. }),
+            ..RotationReadiness::default()
+        };
+        if status.local_down {
+            return status;
+        }
+        let now = self.presence_now();
+        let me = self.member();
+        for member in self.roster() {
+            if member == me {
+                continue;
+            }
+            let last_seen = self.member_last_seen(&member);
+            if last_seen == molt_core::MemberInfo::NEVER && !self.delivery.unreachable.contains(&member) {
+                status.unknown.push(member);
+            } else if self.presence_of(&member, last_seen, now) == 2 {
+                status.absent.push(AbsentSeat { member, last_seen });
+            }
+        }
+        status
+    }
+
     /// The vault surface's read model.
     pub(crate) fn vault_view(&self) -> VaultView {
         let mut view = VaultView {
@@ -297,6 +325,10 @@ impl crate::State {
         deposit::fill(self, &mut view);
         receipts::fill(self, &mut view);
         grant::fill(self, &mut view);
+        let committed = view.deposits.iter().filter(|d| d.proposal.is_none()).count();
+        if view.real && committed > 0 {
+            view.rotation = Some(self.rotation_readiness(committed));
+        }
         view
     }
 

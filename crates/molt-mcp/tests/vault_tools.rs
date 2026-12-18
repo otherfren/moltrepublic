@@ -198,6 +198,9 @@ async fn vault_tools_drive_seal_grant_read() {
     })
     .await;
     let sid = items(&v, "deposits")[0]["secret_id"].as_str().expect("secret_id").to_string();
+    assert_eq!(v["rotation"]["legacy_deposits"], 1);
+    assert!(v["rotation"]["absent"].is_array());
+    assert!(v["rotation"].get("due_at").is_none());
     assert!(!v.to_string().contains(text), "the view never carries the text");
 
     let granted = call(b, SEAT, "vault_grant", json!({ "secret_id": sid, "reader": "d" })).await.expect("grant");

@@ -564,3 +564,24 @@ fn a_changed_deposit_behind_a_secret_id_is_checked_again() {
     on_deposit(&mut st, &sid);
     assert!(!own(&st).expect("a receipt").verified, "the bad share is complained about");
 }
+
+#[test]
+fn rotation_readiness_distinguishes_absence_unknown_and_local_outage() {
+    let (b, _, _, _) = committed();
+    let mut st = seat("b", &b, b.blocks.clone());
+    st.delivery.unreachable.insert("a".into());
+    let json = serde_json::to_value(st.vault_view()).expect("vault");
+    let r = &json["rotation"];
+    assert_eq!(r["legacy_deposits"], 1);
+    assert_eq!(r["absent"][0]["member"], "a");
+    assert_eq!(r["unknown"], serde_json::json!(["c", "d"]));
+    assert!(r.get("due_at").is_none());
+    st.delivery.unreachable.clear();
+    let after = serde_json::to_value(st.vault_view()).expect("reconnected");
+    assert_eq!(after["rotation"]["absent"], serde_json::json!([]));
+    st.session.net_health = molt_core::NetHealth::Down { reason: "offline".into() };
+    st.delivery.unreachable.insert("a".into());
+    let down = serde_json::to_value(st.vault_view()).expect("local outage");
+    assert_eq!(down["rotation"]["local_down"], true);
+    assert_eq!(down["rotation"]["absent"], serde_json::json!([]));
+}

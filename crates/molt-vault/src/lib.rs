@@ -15,6 +15,7 @@ mod key;
 mod payload;
 mod read;
 mod rng;
+mod rotation;
 mod seal;
 mod share;
 
@@ -28,6 +29,7 @@ pub use key::{canonical_vault_pk, derive_vault_seed, vault_keypair, VaultSecretK
 pub use payload::{decrypt_payload, dek, encrypt_payload, open_payload, PAYLOAD_OVERHEAD};
 pub use read::{read, Opened, ReadFault, SeatShare};
 pub use rng::IkmRng;
+pub use rotation::{RotationRound, RotationStage};
 pub use seal::{open_resp, open_share, seal_resp, seal_share, SHARE_CT_LEN};
 pub use share::{combine, deal, verify_share, Dealt, SecretScalar, Share};
 

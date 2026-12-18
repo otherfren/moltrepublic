@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::MemberId;
 
+/// Key rotation schedule and participation data.
+pub mod rotation;
+
 /// D4: the plaintext cap, bytes.
 pub const VAULT_PAYLOAD_MAX: usize = 102_400;
 /// The longest deposit name, chars.
@@ -484,6 +487,9 @@ pub struct VaultView {
     pub n: u8,
     /// The folded base still arriving.
     pub base_pending: Option<VaultBaseProgress>,
+    /// Local rotation prerequisites for current deposits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<rotation::RotationReadiness>,
     /// Deposit cards.
     pub deposits: Vec<VaultDepositView>,
     /// Grant cards.
@@ -882,6 +888,7 @@ mod tests {
             real: true,
             m: 2,
             n: 4,
+            rotation: None,
             base_pending: Some(VaultBaseProgress { have: 1, size: 2 }),
             deposits: vec![VaultDepositView {
                 secret_id: "s1".to_string(),
