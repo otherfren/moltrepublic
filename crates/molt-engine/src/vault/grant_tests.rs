@@ -1101,3 +1101,168 @@ async fn the_answer_state_is_pruned_to_live_grants() {
     let disk = on_disk(&c).await;
     assert_eq!((disk.vault_answered, disk.vault_applied.len()), (Some(vec![gid]), 0));
 }
+
+#[tokio::test]
+async fn protected_share_requires_the_active_epoch_and_matches_the_local_seat() {
+    let b = Builder::vault();
+    let ctx = ctx_of(&b);
+    let text = SecretText("test".to_string());
+    let input = molt_vault::DepositInput {
+        republic_id: &b.republic_id,
+        depositor: "a",
+        name: "test",
+        kind: "text",
+        replaces: "",
+        text: &text,
+        ctx: &ctx,
+    };
+    let (dep, _, shares) =
+        molt_vault::build_protected(&input, 42, b.key("a"), &mut os_rng().expect("rng")).expect("built");
+    let id: [u8; 32] = hex::decode(secret_id(&b.republic_id, &dep))
+        .expect("hex")
+        .try_into()
+        .expect("digest");
+    for member in ["b", "c"] {
+        let (mut st, _tmp) = stored(member, &b, b.blocks.clone());
+        st.vault_seed = None;
+        let handle = st.active.as_ref().expect("workspace").handle.clone();
+        let share = shares.iter().find(|(x, _)| *x == 2).expect("b");
+        handle
+            .stage_vault_epoch_blocking(id, None, id, zeroize::Zeroizing::new(*share.1.as_bytes()))
+            .expect("stage");
+        assert!(st.vault_my_share(&dep, &ctx).is_none());
+        handle.activate_vault_epoch_blocking(id, None, id).expect("activate");
+        assert_eq!(st.vault_my_share(&dep, &ctx).is_some(), member == "b");
+    }
+}
+
+#[test]
+fn protected_reader_signs_the_exact_session_and_each_holder_is_bound() {
+    let b = Builder::vault();
+    let st = seat("d", &b, b.blocks.clone());
+    let ctx = ctx_of(&b);
+    let g = VaultGrant {
+        reader: "d".into(),
+        secret_id: "id".into(),
+        grant_id: "gid".into(),
+    };
+    let session = ReaderSession::new(&st, &g, "epoch".into(), "devices".into()).expect("session");
+    let req = &session.request;
+    assert!(req.authentic(&st, &g, &ctx));
+    let mut changed = req.clone();
+    changed.devices.push('x');
+    assert!(!changed.authentic(&st, &g, &ctx));
+    let mut changed = req.clone();
+    changed.epoch.push('x');
+    assert!(!changed.authentic(&st, &g, &ctx));
+    let mut changed = req.clone();
+    changed.nonce = "11".repeat(32);
+    assert!(!changed.authentic(&st, &g, &ctx));
+    let other = ReaderSession::new(&st, &g, "epoch".into(), "devices".into()).expect("session");
+    assert_ne!(other.request.pk, req.pk);
+    let mut changed = req.clone();
+    changed.pk.clone_from(&other.request.pk);
+    assert!(!changed.authentic(&st, &g, &ctx));
+    let share = Share::from_bytes([1; 32]);
+    let aad = req.binding(&st, &g, "b");
+    let sealed = molt_vault::seal_resp(&req.pk, &share, &aad, &mut os_rng().expect("rng")).expect("sealed");
+    assert!(molt_vault::open_resp(&session.sk, &sealed, &aad).is_ok());
+    assert!(molt_vault::open_resp(&session.sk, &sealed, &req.binding(&st, &g, "c")).is_err());
+    assert!(molt_vault::open_resp(&other.sk, &sealed, &aad).is_err());
+}
+
+#[tokio::test]
+async fn protected_grant_only_answers_the_signed_request_and_discards_on_device_change() {
+    fn body(st: &mut crate::State) -> String {
+        let q = st.vault_rx.test_queue.as_mut().expect("queue");
+        let VaultFrame::Rotation(frame) = q.sent.pop().expect("message") else {
+            panic!("legacy frame")
+        };
+        frame.body.strip_prefix('G').expect("session").to_string()
+    }
+    let names = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+    let ctx = ctx_of(&b);
+    let text = SecretText("test".to_string());
+    let input = molt_vault::DepositInput {
+        republic_id: &b.republic_id,
+        depositor: "a",
+        name: "test",
+        kind: "text",
+        replaces: "",
+        text: &text,
+        ctx: &ctx,
+    };
+    let (dep, file, shares) =
+        molt_vault::build_protected(&input, 42, b.key("a"), &mut os_rng().expect("rng")).expect("built");
+    let sid = secret_id(&b.republic_id, &dep);
+    let id: [u8; 32] = hex::decode(&sid).expect("hex").try_into().expect("digest");
+    b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+    b.commit(applied(10, op(&dep)), &names[..2]);
+    b.commit(applied(12, grant_op(&sid, "d", 12)), &names[..2]);
+    let gid = grant_id(&sid, "d", 12);
+    let (mut holder, _tmp) = stored("b", &b, b.blocks.clone());
+    let (mut reader, _tmp2) = stored("d", &b, b.blocks.clone());
+    for st in [&mut holder, &mut reader] {
+        let x = seat_x(&ctx, &st.member()).expect("seat");
+        let share = shares.iter().find(|(i, _)| *i == x).expect("share");
+        let handle = st.active.as_ref().expect("workspace").handle.clone();
+        handle
+            .stage_vault_epoch_blocking(id, None, id, zeroize::Zeroizing::new(*share.1.as_bytes()))
+            .expect("stage");
+        handle.activate_vault_epoch_blocking(id, None, id).expect("activate");
+        st.vault_rx.test_queue = Some(crate::vault::receipts::TestQueue {
+            room: 10,
+            sent: Vec::new(),
+        });
+        if st.member() == "d" {
+            settle(st);
+        }
+        assert!(super::super::rotation::eligible(st));
+    }
+    holder.cmd_net_vault_ask(&"d".to_string(), gid.clone()).expect("legacy");
+    assert!(answers_sent(&holder).is_empty());
+    assert!(!holder.grants_rt().answered.contains(&gid));
+    reader.vault_seed = None;
+    hold(&mut reader, &b, &dep, &file);
+    assert!(matches!(
+        reader.cmd_vault_read(sid.clone()),
+        Ok(Reply::VaultPending { have: 1, need: 2, .. })
+    ));
+    let ask = body(&mut reader);
+    on_session(&mut holder, "c", &sid, &ask);
+    on_session(&mut holder, "d", "wrong", &ask);
+    assert!(!holder.grants_rt().answered.contains(&gid));
+    on_session(&mut holder, "d", &sid, &ask);
+    assert!(holder.grants_rt().requests.contains_key(&gid));
+    assert!(!holder.grants_rt().answered.contains(&gid));
+    settle(&mut holder);
+    assert!(holder.grants_rt().answered.contains(&gid));
+    let answer = body(&mut holder);
+    on_session(&mut reader, "c", &sid, &answer);
+    assert_eq!(reader.vault_have(&sid), 1);
+    on_session(&mut reader, "b", &sid, &answer);
+    assert_eq!(reader.vault_have(&sid), 2);
+    assert!(molt_vault::read(&dep, &b.republic_id, &reader.vault_reader_shares(&sid), &file).is_ok());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    reader.deferred_reply = Some(tx);
+    assert!(matches!(reader.cmd_vault_read(sid.clone()), Ok(Reply::Ack)));
+    assert!(reader.grants_rt().sessions.is_empty());
+    assert!(matches!(rx.await.expect("reply"),Ok(Reply::VaultText{text,..}) if text.0 == "test"));
+    reader.vault_ask(&sid);
+    on_session(&mut reader, "b", &sid, &answer);
+    assert_eq!(reader.vault_have(&sid), 1);
+    let next = body(&mut reader);
+    holder.grants_rt().asked.clear();
+    on_session(&mut holder, "d", &sid, &next);
+    let second = body(&mut holder);
+    on_session(&mut reader, "b", &sid, &second);
+    assert_eq!(reader.vault_have(&sid), 2);
+    reader.chain.anchors.insert("b".to_string(), "55".repeat(32));
+    assert_eq!(reader.vault_have(&sid), 1);
+    sweep(&mut reader, crate::now_secs());
+    assert!(reader.grants_rt().sessions.is_empty());
+    reader.vault_ask(&sid);
+    on_session(&mut reader, "b", &sid, &answer);
+    assert_eq!(reader.vault_have(&sid), 1);
+}

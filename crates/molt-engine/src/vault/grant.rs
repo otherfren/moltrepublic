@@ -16,6 +16,11 @@ use serde_json::Value;
 
 use crate::chain::finality::AppliedAt;
 
+#[path = "grant_session.rs"]
+mod session;
+pub(super) use session::on_session;
+use session::ReaderSession;
+
 /// A reader's ask is answered at most this often per (grant, asker).
 const ASK_EVERY_SECS: u64 = 10;
 
@@ -74,6 +79,10 @@ pub(crate) struct GrantRuntime {
     queued: BTreeSet<String>,
     /// Reader side: `grant_id` -> answering seat -> answer.
     answers: BTreeMap<String, BTreeMap<MemberId, Answer>>,
+    /// Protected sessions by version. Their answers never enter the legacy cache.
+    sessions: BTreeMap<String, ReaderSession>,
+    /// Active reader requests waiting for the normal finality gate, by grant.
+    requests: BTreeMap<String, (std::time::Instant, session::Request)>,
     /// Versions `Event::VaultReadable` was emitted for.
     readable: BTreeSet<String>,
     /// Grants applied here, for the audit line if a reorg drops one.
@@ -127,7 +136,9 @@ fn founding_vault_pk<'a>(ctx: &'a VaultCtx, seat: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn commitments(dep: &VaultDeposit) -> Option<Vec<[u8; 32]>> {
-    dep.commitments
+    dep.epoch
+        .as_ref()
+        .map_or(&dep.commitments, |e| &e.commitments)
         .iter()
         .map(|c| hex::decode(c).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()))
         .collect()
@@ -276,6 +287,9 @@ impl crate::State {
             }
             Gate::Gone => return false,
         }
+        if live.deposit.protected_at.is_some() && !self.grants_rt().requests.contains_key(&gid) {
+            return false;
+        }
         if !self.vault_answer(live) {
             self.grants_rt().refused.insert(gid);
             return false;
@@ -298,7 +312,7 @@ impl crate::State {
     fn vault_unanswered(&self) -> Vec<LiveGrant> {
         #[cfg(test)]
         crate::effects::test_hooks::VAULT_PART.with(|c| c.set(c.get() + 1));
-        if self.vault_base_pending() || self.vault_seed.is_none() {
+        if self.vault_base_pending() {
             return Vec::new();
         }
         let me = self.member();
@@ -312,7 +326,11 @@ impl crate::State {
             .collect();
         ids.iter()
             .filter_map(|g| Self::live_grant_in(&vs, g))
-            .filter(|l| l.valid && l.deposit.holders.contains(&me))
+            .filter(|l| {
+                l.valid
+                    && l.deposit.holders.contains(&me)
+                    && (l.deposit.protected_at.is_some() || self.vault_seed.is_some())
+            })
             .collect()
     }
 
@@ -373,11 +391,15 @@ impl crate::State {
         self.group_net.as_ref().is_some_and(|g| g.handle.publish_control(bytes))
     }
 
-    /// This holder's share of `dep`, opened and checked; never stored.
+    /// Open only the active journal entry for a protected version.
     pub(crate) fn vault_my_share(&self, dep: &VaultDeposit, ctx: &VaultCtx) -> Option<Share> {
         let me = self.member();
         if !dep.holders.contains(&me) {
             return None;
+        }
+        if dep.protected_at.is_some() {
+            let sid = molt_core::vault::secret_id(&self.republic_id(), dep);
+            return super::initial::share(self, dep, &sid);
         }
         let seed = self.vault_seed.as_ref()?;
         let (sk, _) = molt_vault::vault_keypair(seed);
@@ -389,10 +411,11 @@ impl crate::State {
         if self.vault_base_pending() {
             return Err(self.vault_base_pending_error());
         }
-        if self.vault_seed.is_none() {
+        let vs = self.vault_state();
+        if self.vault_seed.is_none() && vs.versions.get(&secret_id).and_then(|v| v.deposit.protected_at).is_none() {
             return Err(MoltError::Vault(VaultRefusal::NoVaultKey));
         }
-        if !self.vault_state().is_current(&secret_id) {
+        if !vs.is_current(&secret_id) {
             return Err(MoltError::BadPayload("not the current version".to_string()));
         }
         if seat_x(&ctx, &reader).is_none() {
@@ -436,17 +459,17 @@ impl crate::State {
         if self.vault_base_pending() {
             return Err(self.vault_base_pending_error());
         }
-        if self.vault_seed.is_none() {
+        let vs = self.vault_state();
+        if self.vault_seed.is_none() && vs.versions.get(&g.secret_id).and_then(|v| v.deposit.protected_at).is_none() {
             return Err(MoltError::Vault(VaultRefusal::NoVaultKey));
         }
-        if !self.vault_state().is_current(&g.secret_id) {
+        if !vs.is_current(&g.secret_id) {
             return Err(MoltError::Vault(VaultRefusal::NotVerified));
         }
         Ok(())
     }
 
-    /// Seal this holder's share of a valid grant to its reader's FOUNDING
-    /// key and publish it. Returns whether an answer was produced.
+    /// Only legacy grants may target the reader's founding key.
     fn vault_answer(&mut self, live: &LiveGrant) -> bool {
         let Some(ctx) = self.vault_ctx() else {
             return false;
@@ -454,6 +477,9 @@ impl crate::State {
         let me = self.member();
         if !live.valid || live.grant.reader == me || !live.deposit.holders.contains(&me) {
             return false;
+        }
+        if live.deposit.protected_at.is_some() {
+            return session::answer(self, live, &ctx);
         }
         if self.vault_seed.is_none() {
             tracing::warn!(grant_id = %live.grant.grant_id, "vault_seed=missing");
@@ -495,7 +521,11 @@ impl crate::State {
         let (Some(ctx), Some(live)) = (self.vault_ctx(), self.live_grant(&grant_id)) else {
             return Ok(Reply::Ack);
         };
-        if live.grant.reader != me || !live.valid || !live.deposit.holders.contains(from) {
+        if live.deposit.protected_at.is_some()
+            || live.grant.reader != me
+            || !live.valid
+            || !live.deposit.holders.contains(from)
+        {
             return Ok(Reply::Ack);
         }
         let (Some(x), Some(seed)) = (seat_x(&ctx, from), self.vault_seed.as_ref()) else {
@@ -530,7 +560,7 @@ impl crate::State {
         let Some(live) = self.live_grant(&grant_id) else {
             return Ok(Reply::Ack);
         };
-        if &live.grant.reader != from || !live.valid {
+        if live.deposit.protected_at.is_some() || &live.grant.reader != from || !live.valid {
             return Ok(Reply::Ack);
         }
         let now = crate::now_secs();
@@ -570,6 +600,32 @@ impl crate::State {
         let Some(rt) = self.grants_rt_ref() else {
             return out;
         };
+        if v.deposit.protected_at.is_some() {
+            if !vs.is_current(secret_id) || !super::rotation::eligible(self) {
+                return out;
+            }
+            let Some(session) = rt.sessions.get(secret_id) else {
+                return out;
+            };
+            let Some(answers) = vs
+                .grants
+                .iter()
+                .filter(|g| !g.void && g.grant.secret_id == secret_id)
+                .find_map(|g| session.answers(self, &g.grant, &v.deposit))
+            else {
+                return out;
+            };
+            for (seat, share) in answers {
+                if let Some(x) = seat_x(&ctx, seat) {
+                    out.push(molt_vault::SeatShare {
+                        seat: seat.clone(),
+                        x,
+                        share: share.clone(),
+                    });
+                }
+            }
+            return out;
+        }
         for g in vs.grants.iter().filter(|g| g.grant.secret_id == secret_id && g.grant.reader == me) {
             for (seat, a) in rt.answers.get(&g.grant.grant_id).into_iter().flatten() {
                 let (Answer::Good(share), Some(x)) = (a, seat_x(&ctx, seat)) else {
@@ -588,8 +644,23 @@ impl crate::State {
     pub(crate) fn vault_ask(&mut self, secret_id: &str) {
         let now = crate::now_secs();
         let me = self.member();
-        let grants: Vec<String> = self
-            .vault_state()
+        let vs = self.vault_state();
+        let Some(v) = vs.versions.get(secret_id) else {
+            return;
+        };
+        if v.deposit.protected_at.is_some() {
+            if vs.is_current(secret_id) {
+                if let Some(g) = vs
+                    .grants
+                    .iter()
+                    .find(|g| !g.void && g.grant.secret_id == secret_id && g.grant.reader == me)
+                {
+                    session::ask(self, &g.grant, &v.deposit);
+                }
+            }
+            return;
+        }
+        let grants: Vec<String> = vs
             .grants
             .iter()
             .filter(|g| !g.void && g.grant.secret_id == secret_id && g.grant.reader == me)
@@ -645,6 +716,7 @@ pub(crate) fn on_base_adopted(st: &mut crate::State) {
 /// The presence beat: count the waiting this seat observed (at most
 /// [`BEAT_STEP_MAX_SECS`] per beat), then answer what is due.
 pub(crate) fn sweep(st: &mut crate::State, now: u64) {
+    session::prune(st);
     let rt = st.grants_rt();
     let step = rt.last_beat.map_or(0, |t| now.saturating_sub(t).min(BEAT_STEP_MAX_SECS));
     rt.last_beat = Some(now);
@@ -675,6 +747,7 @@ pub(crate) fn sweep(st: &mut crate::State, now: u64) {
 /// At a cut: keep the answered ids of grants still applied or audited, and
 /// the apply times of grants still applied.
 pub(crate) fn prune_answers(st: &mut crate::State) {
+    session::prune(st);
     let live: BTreeSet<String> = st.vault_state().grants.into_iter().map(|g| g.grant.grant_id).collect();
     let rt = st.grants_rt();
     let audited: BTreeSet<String> = rt.displaced.iter().map(|d| d.grant_id.clone()).collect();
@@ -729,6 +802,7 @@ pub(crate) fn on_commit(st: &mut crate::State, grant_id: &str) {
 
 /// A reorg displaced an applied grant (plan 1.4): keep the audit line.
 pub(crate) fn on_displaced(st: &mut crate::State, grant_id: &str) {
+    session::displaced(st, grant_id);
     // a displaced grant never answers; a re-apply starts a fresh clock
     let rt = st.grants_rt();
     rt.refused.remove(grant_id);

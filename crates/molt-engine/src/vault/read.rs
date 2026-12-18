@@ -36,7 +36,7 @@ impl crate::State {
         let Some(dep) = vs.versions.get(&secret_id).map(|v| v.deposit.clone()).filter(|_| granted) else {
             return Err(MoltError::Vault(VaultRefusal::NotTheReader));
         };
-        if self.vault_seed.is_none() {
+        if dep.protected_at.is_none() && self.vault_seed.is_none() {
             return Err(MoltError::Vault(VaultRefusal::NoVaultKey));
         }
         if !self.vault_payload_held(&secret_id) {
@@ -47,6 +47,9 @@ impl crate::State {
         if have < dep.m {
             self.vault_ask(&secret_id);
             return Ok(Reply::VaultPending { secret_id, have, need: dep.m });
+        }
+        if dep.protected_at.is_some() {
+            self.end_vault_session(&secret_id);
         }
         let rid = self.republic_id();
         #[cfg(test)]
