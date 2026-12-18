@@ -141,7 +141,7 @@ pub(crate) fn known_deposits(st: &crate::State) -> BTreeMap<String, VaultDeposit
 
 /// The known deposits that are current or pending: replaced versions get
 /// no more receipts or reveals.
-fn live_deposits(st: &crate::State) -> BTreeMap<String, VaultDeposit> {
+pub(super) fn live_deposits(st: &crate::State) -> BTreeMap<String, VaultDeposit> {
     let vs = st.vault_state();
     let mut known = known_deposits(st);
     known.retain(|sid, _| vs.is_current(sid) || !vs.versions.contains_key(sid));
@@ -218,12 +218,9 @@ fn sweep(st: &mut crate::State) {
     let Some(ctx) = st.vault_ctx() else {
         return;
     };
-    let Some(seed) = st.vault_seed.clone() else {
-        return;
-    };
+    let sk = st.vault_seed.as_ref().map(|seed| molt_vault::vault_keypair(seed).0);
     let me = st.member();
     let rid = st.republic_id();
-    let (sk, _) = molt_vault::vault_keypair(&seed);
     let complain = st.vault_seams.lab.complain.load(Ordering::SeqCst);
     let mut changed = false;
     for (sid, dep) in live_deposits(st) {
@@ -235,7 +232,13 @@ fn sweep(st: &mut crate::State) {
         {
             continue;
         }
-        let ok = molt_vault::check_my_share(&dep, &rid, &ctx, &me, &sk).is_ok();
+        let ok = if dep.protected_at.is_some() {
+            if super::initial::share(st, &dep, &sid).is_none() { continue; }
+            true
+        } else {
+            let Some(sk) = &sk else { continue };
+            molt_vault::check_my_share(&dep, &rid, &ctx, &me, sk).is_ok()
+        };
         st.vault_rx.checked.insert(sid.clone(), (record, ok));
         if !ok {
             tracing::warn!(secret_id = %sid, depositor = %dep.depositor, "vault: own share fails");
@@ -251,6 +254,7 @@ fn sweep(st: &mut crate::State) {
 /// A deposit (pending or committed) appeared: check, send the receipt,
 /// decide the reveals that came first.
 pub(crate) fn on_deposit(st: &mut crate::State, secret_id: &str) {
+    super::initial::on_deposit(st, secret_id);
     sweep(st);
     complaint::replay_early(st, secret_id);
 }
@@ -313,13 +317,19 @@ fn resend_one(st: &mut crate::State, known: &BTreeMap<String, VaultDeposit>, ite
         Resend::Receipt(sid) => {
             let me = st.member();
             match st.vault_rx.status.receipts.get(sid).and_then(|by| by.get(&me)).cloned() {
-                Some(r) => send_receipt(st, sid, r.verified, r.rev),
+                Some(r) => {
+                    if r.verified && known.get(sid).is_some_and(|dep| dep.protected_at.is_some()
+                        && (!st.vault_payload_held(sid) || super::initial::share(st, dep, sid).is_none())) {
+                        return true;
+                    }
+                    send_receipt(st, sid, r.verified, r.rev)
+                }
                 None => true,
             }
         }
         Resend::Reveal(sid, holder) => match known.get(sid) {
-            Some(dep) => complaint::answer(st, dep, sid, holder),
-            None => true,
+            Some(dep) if dep.protected_at.is_none() => complaint::answer(st, dep, sid, holder),
+            _ => true,
         },
     }
 }
@@ -381,6 +391,10 @@ impl crate::State {
             .filter(|v| v.deposit.depositor == me && vs.is_current(&secret_id))
             .map(|v| v.deposit.clone())
             .ok_or_else(|| MoltError::BadPayload("no such deposit".to_string()))?;
+        if dep.protected_at.is_some() {
+            super::rotation::request(self, &secret_id).map_err(MoltError::Engine)?;
+            return Ok(Reply::Ack);
+        }
         let seed = self.vault_seed.clone().ok_or(MoltError::Vault(VaultRefusal::NoVaultKey))?;
         if !self.vault_payload_held(&secret_id) {
             return Err(MoltError::Vault(VaultRefusal::PayloadNotHeld));
@@ -451,7 +465,10 @@ impl crate::State {
         slot.insert(from.clone(), VaultReceipt { verified, rev });
         persist(self);
         tracing::info!(secret_id = %secret_id, from = %from, verified, "vault: receipt landed");
-        if let Some(dep) = dep.filter(|d| !verified && d.depositor == self.member()) {
+        if verified && dep.as_ref().is_some_and(|d| d.protected_at.is_some() && d.depositor == self.member()) {
+            super::initial::on_deposit(self, &secret_id);
+        }
+        if let Some(dep) = dep.filter(|d| !verified && d.protected_at.is_none() && d.depositor == self.member()) {
             complaint::answer(self, &dep, &secret_id, from);
         }
         self.emit_session(SessionScope::Full);
@@ -487,6 +504,7 @@ pub(crate) fn fill(st: &crate::State, view: &mut VaultView) {
         return;
     };
     let rx = &st.vault_rx;
+    let me = st.member();
     let replacing: BTreeSet<String> = view
         .deposits
         .iter()
@@ -509,7 +527,10 @@ pub(crate) fn fill(st: &crate::State, view: &mut VaultView) {
         for h in &holders {
             let receipt = receipts.and_then(|r| r.get(*h));
             let outcome = reveals.and_then(|r| r.get(*h)).copied();
-            if receipt.is_some_and(|r| r.verified) {
+            // The local device can have lost custody since reporting.
+            if receipt.is_some_and(|r| r.verified)
+                && (**h != me || card.my_check == molt_core::vault::VaultMyCheck::Ok)
+            {
                 verified += 1;
             }
             let complained = receipt.is_some_and(|r| !r.verified);

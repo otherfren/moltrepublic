@@ -16,6 +16,16 @@ use crate::chain::vault_base::{base_commitment_of, commitment};
 /// fetched.
 static EMPTY: VaultBase = VaultBase { deposits: Vec::new() };
 
+/// A device-local slot identity survives replacement and multiple cuts.
+pub(super) fn custody_slot(rid: &str, dep: &molt_core::vault::VaultDeposit) -> [u8;32] {
+    use sha2::Digest as _;
+    let mut bytes=b"molt-vault-custody-slot-v1\0".to_vec();
+    for field in [rid, &dep.depositor, &dep.name] {
+        molt_core::put_bytes(&mut bytes,field.as_bytes());
+    }
+    sha2::Sha256::digest(bytes).into()
+}
+
 impl crate::State {
     /// The commitment the vault group carries after a vault cut.
     pub(crate) fn vault_base_committed(&self) -> Option<(String, u64)> {
@@ -132,32 +142,57 @@ impl crate::State {
     /// version, its payload file goes; never while base-pending. Returns
     /// whether every such file is gone.
     pub(crate) fn vault_retire_at_cut(&mut self) -> bool {
+        let Some(upto) = self.chain.checkpoint_blob.as_ref().map(|b| b.upto) else {
+            return false;
+        };
         if !self.is_vault_prepared() || self.vault_base_pending() {
+            return false;
+        }
+        let Some(base) = self.vault_base_now() else { return false };
+        let rid = self.republic_id();
+        let slots: BTreeSet<_> = base.deposits.iter().map(|d| custody_slot(&rid, &d.deposit)).collect();
+        let replaced: BTreeSet<_> = base.deposits.iter().map(|d| d.deposit.replaces.clone()).collect();
+        // An in-memory adoption can outlive a failed write. Both barriers
+        // must succeed before a local generation is irreversibly retired.
+        if self.active.is_some() && (!self.persist_vault_base(Some(base)) || !self.persist_chain_now()) {
             return false;
         }
         self.vault_sync_held();
         let named: BTreeSet<String> =
             self.vault_named_payloads().into_iter().map(|n| n.secret_id).collect();
-        let on_disk: BTreeSet<String> = self
-            .active
-            .as_ref()
-            .map(|a| molt_storage::list_vault_payloads(&a.dir).into_iter().collect())
-            .unwrap_or_default();
-        let gone: Vec<String> = self
-            .files
-            .vault
-            .held
-            .iter()
-            .chain(&on_disk)
-            .filter(|sid| !named.contains(*sid))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let mut gone = self.files.vault.held.clone();
+        let mut retire = BTreeSet::new();
+        if let Some(a) = &self.active {
+            gone.extend(molt_storage::list_vault_payloads(&a.dir));
+            let Ok(custody) = a.handle.vault_custody_blocking() else { return false };
+            for entry in custody {
+                let sid = hex::encode(entry.id);
+                // A stale local backup may know nothing of a newer deposit.
+                // Require a signed direct replacement, or a previously
+                // observed version of the same slot covered by this cut.
+                let covered = match entry.observed {
+                    Some((at, slot)) => at <= upto && slots.contains(&slot),
+                    None => replaced.contains(&sid),
+                };
+                if covered && !named.contains(&sid) {
+                    gone.insert(sid.clone());
+                    retire.insert(sid);
+                } else {
+                    gone.remove(&sid);
+                }
+            }
+        }
+        gone.retain(|sid| !named.contains(sid));
         let mut retired = 0usize;
         for sid in &gone {
             if let Some(a) = &self.active {
-                if !a.handle.persist_vault_payload_blocking(sid, None) {
+                // Keep the payload as the retry marker until custody is retired.
+                let Some(id) = hex::decode(sid).ok().and_then(|b| b.try_into().ok()) else {
+                    continue;
+                };
+                if (retire.contains(sid) && a.handle.retire_vault_deposit_blocking(id).is_err())
+                    || !a.handle.persist_vault_payload_blocking(sid, None)
+                {
                     continue;
                 }
             }

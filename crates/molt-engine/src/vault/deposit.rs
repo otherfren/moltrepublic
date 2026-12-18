@@ -38,6 +38,8 @@ pub(crate) fn check_vault_op(
                 .ok_or("deposit: unknown depositor")?;
             molt_vault::verify_deposit_sig(dep, republic_id, pk).map_err(|e| format!("deposit: {e}"))?;
         }
+        VaultOp::Rotate(cert) => molt_vault::verify_epoch(cert, republic_id, ctx).map_err(|e| format!("rotation: {e}"))?,
+        VaultOp::AbortRotation(cert) => molt_vault::verify_abort(cert, republic_id, ctx).map_err(|e| format!("abort rotation: {e}"))?,
         VaultOp::Grant(g) => check_grant(g, proposal_id, ctx)?,
         VaultOp::VaultBase(_) => return Err("vault_base outside a cut".to_string()),
     }
@@ -144,11 +146,20 @@ impl crate::State {
         text: &SecretText,
     ) -> Result<Reply, MoltError> {
         let ctx = self.require_vault()?;
-        let seed = self.vault_seed.clone().ok_or(MoltError::Vault(VaultRefusal::NoVaultKey))?;
         let sk = self.identity_sk.clone().ok_or(MoltError::Vault(VaultRefusal::NoVaultKey))?;
         let rid = self.republic_id();
         let replaces = self.vault_slot_current(depositor, name)?;
         let input = molt_vault::DepositInput { republic_id: &rid, depositor, name, kind, replaces: &replaces, text, ctx: &ctx };
+        if self.vault_rotation_enabled() {
+            let (dep, file, shares) = molt_vault::build_protected(&input, self.presence_now().max(1), &sk, &mut os_rng()?).map_err(refusal)?;
+            let sid = secret_id(&rid, &dep);
+            super::initial::prepare(self, &sid, shares)
+                .ok_or_else(|| MoltError::Storage("vault: initial delivery not stored".into()))?;
+            let result = self.vault_propose_deposit(dep, &file);
+            if result.is_err() { super::initial::clear(self, &sid); }
+            return result;
+        }
+        let seed = self.vault_seed.clone().ok_or(MoltError::Vault(VaultRefusal::NoVaultKey))?;
         let (dep, file) = molt_vault::build_deposit(&input, &seed, &sk, &mut os_rng()?).map_err(refusal)?;
         self.vault_propose_deposit(dep, &file)
     }
@@ -206,12 +217,15 @@ impl crate::State {
         if self.vault_base_pending() {
             return Err(self.vault_base_pending_error());
         }
+        if dep.protected_at.is_some() != self.vault_rotation_enabled() {
+            return Err(MoltError::Vault(VaultRefusal::NotVerified));
+        }
         if !self.vault_state().extends(&dep) {
             return Err(MoltError::Vault(VaultRefusal::Stale));
         }
         let me = self.member();
         let mine = dep.depositor == me;
-        let seed = if mine {
+        let seed = if mine || dep.protected_at.is_some() {
             None
         } else {
             Some(self.vault_seed.as_ref().ok_or(MoltError::Vault(VaultRefusal::NoVaultKey))?)
@@ -219,6 +233,9 @@ impl crate::State {
         let sid = secret_id(&rid, &dep);
         if !self.vault_payload_held(&sid) {
             return Err(MoltError::Vault(VaultRefusal::PayloadNotHeld));
+        }
+        if !mine && dep.protected_at.is_some() && super::initial::share(self, &dep, &sid).is_none() {
+            return Err(MoltError::Vault(VaultRefusal::NotVerified));
         }
         if let Some(seed) = seed {
             let (sk, _) = molt_vault::vault_keypair(seed);
@@ -241,6 +258,10 @@ impl crate::State {
         };
         let rid = self.republic_id();
         match check_vault_op(&rid, id, payload, &ctx)? {
+            VaultOp::Deposit(dep) if dep.protected_at.is_some() != self.vault_rotation_enabled() => {
+                Err("deposit: wrong vault generation".to_string())
+            }
+            VaultOp::Rotate(_) | VaultOp::AbortRotation(_) if !self.vault_rotation_enabled() => Err("rotation not enabled".to_string()),
             VaultOp::Deposit(dep) if !self.vault_base_pending() && self.vault_state().is_stale(&rid, &dep) => {
                 Err("deposit: stale".to_string())
             }
@@ -402,6 +423,13 @@ impl crate::State {
         let me = self.member();
         if dep.depositor == me || !dep.holders.contains(&me) {
             return VaultMyCheck::None;
+        }
+        if dep.protected_at.is_some() {
+            return if self.vault_payload_held(secret_id) && super::initial::share(self, dep, secret_id).is_some() {
+                VaultMyCheck::Ok
+            } else {
+                VaultMyCheck::Pending
+            };
         }
         let Some(seed) = self.vault_seed.as_ref() else {
             return VaultMyCheck::Pending;

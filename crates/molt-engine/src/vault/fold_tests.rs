@@ -672,3 +672,36 @@ fn a_pre_gate_open_counts_the_late_base_grants_as_answered() {
     assert!(c.vault_grants.answered.contains(&gid), "the base grant counts as answered");
     assert!(!c.vault_grants.sent.iter().any(|f| matches!(f, molt_net::vault_frames::VaultFrame::Resp(_))));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotation_retirement_removes_device_custody_after_a_cut() {
+    let (b, holder, vs) = two_versions_cut();
+    let mut st = seat_on("c", &b, holder.chain.checkpoint_blob.clone(), holder.chain.blocks.clone());
+    let sid = secret_id(&b.republic_id, &vs[0].0);
+    let id = hex::decode(&sid).expect("retirement fixture").try_into().expect("retirement fixture");
+    let _dir = crate::net::vault_payload::tests::attach_storage(&mut st, &[]);
+    let handle = st.active.as_ref().expect("retirement fixture").handle.clone();
+    handle.write_vault_round_blocking(id, zeroize::Zeroizing::new(vec![1])).expect("retirement fixture");
+    assert!(!st.vault_retire_at_cut());
+    assert!(handle.read_vault_round_blocking(id).expect("retirement fixture").is_some());
+    st.cmd_net_vault_base_fetched(base_bytes(&holder)).expect("base");
+    let unknown = [9; 32];
+    handle.write_vault_round_blocking(unknown, zeroize::Zeroizing::new(vec![2])).expect("newer unrelated journal");
+    let historical = [7;32];
+    let newer = [8;32];
+    let slot = super::custody_slot(&b.republic_id,&vs[0].0);
+    for (other,height) in [(historical,1),(newer,u64::MAX)] {
+        handle.write_vault_round_blocking(other, zeroize::Zeroizing::new(vec![2])).expect("version");
+        handle.note_vault_custody_blocking(other,height,slot).expect("record");
+    }
+    st.chain.lock.fail_chain_writes = true;
+    assert!(!st.vault_retire_at_cut());
+    assert!(handle.read_vault_round_blocking(id).expect("retained until durable").is_some());
+    st.chain.lock.fail_chain_writes = false;
+    assert!(st.vault_retire_at_cut());
+    assert!(handle.read_vault_round_blocking(unknown).expect("not covered").is_some());
+    assert!(handle.read_vault_round_blocking(historical).expect("older than predecessor").is_none());
+    assert!(handle.read_vault_round_blocking(newer).expect("newer than cut").is_some());
+    assert!(handle.read_vault_round_blocking(id).expect("retirement fixture").is_none());
+    assert!(handle.write_vault_round_blocking(id, zeroize::Zeroizing::new(vec![1])).is_err());
+}
