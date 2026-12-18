@@ -751,6 +751,7 @@ fn collect_entries(
             | crate::CHAIN_LOCK_FILE
             | crate::branch::BRANCH_FILE
                 if !is_dir => {}
+            local if !is_dir && crate::vault_epoch::is_local_file(local) => {}
             "keys" | "tmp" if is_dir => {}
             "log" if is_dir => {
                 for seg in fs::read_dir(&path)? {
@@ -1665,10 +1666,13 @@ mod tests {
         let root = tmp.path().join("root");
         let seed =
             crate::seed_entropy(&crate::generate_seed_phrase().expect("gen")).expect("entropy");
-        let ws = crate::create_workspace(&root, &seed, &founded()).expect("create");
+        let mut ws = crate::create_workspace(&root, &seed, &founded()).expect("create");
         ws.write_chain(None, &[]).expect("chain.state");
         ws.write_vault_base(b"the folded vault").expect("vault base");
         ws.write_vault_payload(&sid('a'), b"one").expect("payload");
+        ws.stage_vault_epoch([1; 32], None, [2; 32], &[3; 32]).expect("staged generation");
+        let local = crate::vault_epoch::file_name([1; 32]);
+        assert!(ws.dir().join(&local).exists());
         let dir = ws.dir().to_path_buf();
         drop(ws);
         let mut blob = Vec::new();
@@ -1677,6 +1681,7 @@ mod tests {
         assert!(outcome.skipped.is_empty(), "nothing unknown: {:?}", outcome.skipped);
         let a = read_export(&mut blob.as_slice(), &ExportSecret::passphrase(PASS))
             .expect("decrypt");
+        assert!(entry(&a, &local).is_none());
         let base = entry(&a, "vault_base.bin").expect("the vault base travels");
         assert_eq!(base.data, fs::read(dir.join("vault_base.bin")).expect("disk"));
         let rel = format!("vault/{}.bin", sid('a'));

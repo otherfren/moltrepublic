@@ -50,6 +50,7 @@ pub mod branch;
 pub mod export;
 pub mod import;
 mod segkeys;
+mod vault_epoch;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -4113,6 +4114,7 @@ enum WriterMsg {
         secret_id: String,
         reply: tokio::sync::oneshot::Sender<Option<Vec<u8>>>,
     },
+    VaultEpoch(Box<vault_epoch::Request>),
     Close(mpsc::SyncSender<()>),
 }
 
@@ -5452,6 +5454,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         });
                         let _ = reply.send(piece);
                     }
+                    Ok(WriterMsg::VaultEpoch(request)) => request.run(&mut ws),
                     Ok(WriterMsg::LoadVaultPayload { secret_id, reply }) => {
                         let bytes = ws.read_vault_payload(&secret_id).unwrap_or_else(|e| {
                             tracing::warn!(error = %e, "vault payload unreadable");
@@ -7242,6 +7245,87 @@ mod tests {
     fn vault_ws(root: &Path) -> OpenedWorkspace {
         let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
         create_workspace(root, &seed, &founded(42)).expect("create")
+    }
+
+    #[test]
+    fn vault_epoch_writer_orders_storage_before_receipt_and_refuses_after_close() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = vault_ws(&tmp.path().join("workspaces"));
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("rt");
+        let handle = start_writer(ws);
+        let sid = [8; 32];
+        let first = [1; 32];
+        let next = [2; 32];
+        rt.block_on(async {
+            handle.stage_vault_epoch(sid, None, first, Zeroizing::new([7; 32])).await.expect("stage");
+            assert!(handle.active_vault_epoch(sid, first).await.is_err());
+            handle.activate_vault_epoch(sid, None, first).await.expect("activate");
+            handle.stage_vault_epoch(sid, Some(first), next, Zeroizing::new([9; 32])).await.expect("prepare");
+            handle.abort_vault_epoch(sid, next).await.expect("abort");
+            assert_eq!(&*handle.active_vault_epoch(sid, first).await.expect("still active"), &[7; 32]);
+            handle.clone().close(None);
+            assert!(handle.stage_vault_epoch(sid, Some(first), next, Zeroizing::new([9; 32])).await.is_err());
+            assert!(handle.active_vault_epoch(sid, first).await.is_err());
+        });
+    }
+
+    #[test]
+    fn vault_epoch_journal_keeps_active_and_candidate_distinct_across_restart() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut ws = vault_ws(&tmp.path().join("workspaces"));
+        let sid = [1; 32];
+        let first = [2; 32];
+        let next = [3; 32];
+        let old = [4; 32];
+        let new = [5; 32];
+        ws.stage_vault_epoch(sid, None, first, &old).expect("stage");
+        assert!(ws.active_vault_epoch(sid, first).is_err());
+        ws.activate_vault_epoch(sid, None, first).expect("activate");
+        assert!(ws.stage_vault_epoch(sid, None, next, &new).is_err());
+        ws.stage_vault_epoch(sid, Some(first), next, &new).expect("stage");
+        ws.stage_vault_epoch(sid, Some(first), next, &new).expect("retry");
+        assert!(ws.stage_vault_epoch(sid, Some(first), next, &old).is_err());
+        assert!(ws.stage_vault_epoch(sid, Some(first), [6; 32], &new).is_err());
+        let path = ws.dir().to_owned();
+        drop(ws);
+        let (mut ws, _) = open_workspace(&path).expect("recover");
+        assert_eq!(&*ws.active_vault_epoch(sid, first).expect("active"), &old);
+        assert!(ws.active_vault_epoch(sid, next).is_err());
+        assert!(ws.activate_vault_epoch(sid, None, next).is_err());
+        assert!(ws.abort_vault_epoch(sid, first).is_err());
+        ws.abort_vault_epoch(sid, next).expect("abort");
+        ws.abort_vault_epoch(sid, next).expect("replay abort after restart");
+        assert!(ws.abort_vault_epoch(sid, first).is_err());
+        assert!(ws.activate_vault_epoch(sid, Some(first), next).is_err());
+        assert_eq!(&*ws.active_vault_epoch(sid, first).expect("still active"), &old);
+        ws.stage_vault_epoch(sid, Some(first), next, &new).expect("retry");
+        ws.activate_vault_epoch(sid, Some(first), next).expect("switch");
+        ws.activate_vault_epoch(sid, Some(first), next).expect("replay cut");
+        drop(ws);
+        let (ws, _) = open_workspace(&path).expect("reopen");
+        assert!(ws.active_vault_epoch(sid, first).is_err());
+        assert_eq!(&*ws.active_vault_epoch(sid, next).expect("current"), &new);
+    }
+
+    #[test]
+    fn vault_epoch_journal_is_device_and_deposit_bound() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let mut ws = vault_ws(&root);
+        let sid = [1; 32];
+        let epoch = [2; 32];
+        let material = [7; 32];
+        ws.stage_vault_epoch(sid, None, epoch, &material).expect("stage");
+        ws.activate_vault_epoch(sid, None, epoch).expect("activate");
+        let src = ws.dir().join(vault_epoch::file_name(sid));
+        let blob = read_capped(&src, 8192, "record").expect("disk");
+        assert!(!blob.windows(32).any(|w| w == material));
+        fs::copy(&src, ws.dir().join(vault_epoch::file_name([9; 32]))).expect("copy");
+        assert!(ws.active_vault_epoch([9; 32], epoch).is_err());
+        fs::write(device_key_path(&root), [9; 32]).expect("different device");
+        assert!(ws.stage_vault_epoch([6; 32], None, epoch, &material).is_err());
+        assert!(ws.active_vault_epoch(sid, epoch).is_err());
+        assert!(ws.stage_vault_epoch(sid, None, epoch, &material).is_err());
     }
 
     /// Plan S3a: a payload round-trips through `vault/<secret_id>.bin`

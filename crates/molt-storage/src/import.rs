@@ -1123,6 +1123,32 @@ mod tests {
         assert!(opened.read_wallet_scan().expect("scan").is_some(), "the rest restored");
     }
 
+    #[test]
+    fn restoring_a_vault_keeps_the_payload_but_no_local_epoch() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (root, dir, seed, id) = make_ws(tmp.path());
+        let (mut ws, _) = crate::open_workspace(&dir).expect("open");
+        let sid = [1; 32];
+        let first = [2; 32];
+        let next = [3; 32];
+        ws.write_vault_payload(&hex::encode(sid), b"payload").expect("payload");
+        ws.stage_vault_epoch(sid, None, first, &[4; 32]).expect("first");
+        ws.activate_vault_epoch(sid, None, first).expect("activate");
+        ws.stage_vault_epoch(sid, Some(first), next, &[5; 32]).expect("next");
+        drop(ws);
+        let blob = blob_of(&root, &dir, &ExportKey::passphrase(PASS));
+        let target = tmp.path().join("another-device").join("restored");
+        std::fs::create_dir_all(&target).expect("destination");
+        let staged = import_stage(&target, &blob, PASS).expect("import");
+        let (sk, _) = crate::derive_identity_key(&seed, &id);
+        let restored = staged.commit(&target, false, Some(&sk)).expect("commit");
+        assert!(!restored.join(crate::vault_epoch::file_name(sid)).exists());
+        let (mut ws, _) = crate::open_workspace(&restored).expect("open restored");
+        assert_eq!(ws.read_vault_payload(&hex::encode(sid)).expect("read").as_deref(), Some(&b"payload"[..]));
+        assert!(ws.active_vault_epoch(sid, first).is_err());
+        assert!(ws.activate_vault_epoch(sid, Some(first), next).is_err());
+    }
+
     /// A replace keeps every keys record the replaced dir held (design
     /// I12): a share is never trashed with the old dir, whether the blob
     /// carries no keys file, a damaged one, or other records.

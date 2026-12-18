@@ -123,10 +123,10 @@ residuals are listed there, not here):
 From `docs_archive/vault/vault_threshold_disclosure.md` §9.6 and §14 step
 6. [V6 rotation remainder](../docs_archive/vault/vault_key_rotation.md)
 
-- Select and independently review verifiable redistribution and device
-  storage. Confirm recovery after total device loss before enrollment.
+- Independently review the proposed redistribution protocol and
+  device-local storage. Confirm recovery after total device loss before enrollment.
 - Add protected deposits, round transport, verified transcript and device
-  bindings, all-seat participation, durable staging, replay and cut
+  bindings, all-seat participation, journal integration, replay and cut
   activation, retirement, recovery and migration. Preserve legacy reads.
 - Connect the schedule and signature verifier to authenticated rounds.
   Show actual phase, due dates and missing confirmations in UI and MCP.

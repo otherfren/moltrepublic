@@ -1,8 +1,9 @@
 # Vault V6 · Long-term key rotation
 
 Status PARTLY EXECUTED, 2026-12-19. The local readiness view ships for
-existing deposits. Schedule arithmetic and the participation verifier
-are tested library components only. No protected wire format, key
+existing deposits. Schedule arithmetic, the participation verifier
+and the device-local share journal are tested library components only.
+The engine does not yet initiate a round. No protected wire format, key
 redistribution or automatic timer is active. Open work is tracked in
 [known debt](../../docs/10_known_debt.md#vault-share-refresh-v6).
 The following sections describe the target design. It builds on the
@@ -384,3 +385,72 @@ the same 32-byte transcript digest. The caller must independently verify
 the actual proposal and transcript, the anchored roster, the current
 parent and the finalized cut. Signature verification alone never
 authorizes activation.
+
+### Device storage transaction (storage layer implemented, 2026-12-19)
+
+Use the existing storage crate's sealed blobs, HKDF, bounded reads,
+workspace lock and atomic rename with fsync. No additional keychain or
+database dependency. A local file per deposit holds at most the active
+and one staged generation. Bind the encryption to the workspace,
+device key and deposit. Derive a dedicated wrapping key with both the
+workspace key and the non-exported host key. This software protection
+cannot prevent an administrator from copying both. File replacement
+also cannot guarantee physical erasure on SSDs or snapshots.
+
+Only the storage writer may mutate this state. Stage against an expected
+active digest, read back and compare the durable candidate before issuing
+a receipt. A retry of the identical candidate is harmless. Reject a
+conflicting candidate until the matching abort. The chain verifier owns
+the authorization decision. After a finalized cut, replace the whole
+record atomically with the candidate as sole active generation. A fresh
+read needs the exact independently verified epoch digest. Never return
+a candidate as active, including after a crash. Keep this local record
+out of exports and require restoration through current peers.
+
+
+### Protocol candidate for independent review
+
+Evaluate the dealer-to-recipient redistribution used by
+[dkg-core RDKG](https://docs.rs/dkg-core/latest/src/dkg_core/primitives/resharing.rs.html#421-524)
+with an all-seat abort policy. Reuse the pinned
+[vsss-rs Feldman interface](https://docs.rs/vsss-rs/5.1.0/vsss_rs/feldman/index.html)
+for verifiable dealing over the existing Ristretto group. The reference
+implementation permits partial qualification and public justifications.
+Those transitions are excluded here. This change to the protocol requires
+its own review before coding the cryptographic round.
+
+1. Select the same ordered set of m verified sources on every device
+   from authenticated readiness declarations. Recipient coordinates
+   remain the original n - 1 non-depositor positions. A restored holder
+   with no share is eligible as a recipient only. Bind the exact sets,
+   current epoch certificate, device incarnations and ephemeral keys to
+   the proposal. Each seat signs at most one live proposal per parent.
+2. Each source privately re-shares its own current share with fresh
+   randomness at threshold m. Commit to the contribution before revealing
+   its commitment vector. Verify its constant term against the public
+   evaluation of the old commitments at that source's coordinate.
+   Require a unique signed vector per source and a common transcript
+   digest before accepting encrypted contributions.
+3. Deliver one HPKE ciphertext per source and recipient under fresh
+   round keys. Include the transcript digest and both coordinates in
+   authenticated data. Verify each contribution locally. Discard and
+   abort on any unresolved inconsistency. Reveal no disputed values.
+4. Use the same source-set interpolation at zero for each recipient's
+   contributions and for each coefficient of the public commitments.
+   Verify the unchanged secret commitment, group encodings, polynomial
+   degree and each resulting local share before staging. Keep the payload
+   byte-identical. No participant combines the original source shares.
+5. Collect all storage receipts and confirmations over one digest. Only
+   a finalized activation can switch the epoch. An abort needs fresh
+   randomness, keys and a distinct round id on retry. Carry durable
+   intent across crashes. Exclude private contributions and ephemeral
+   keys from the application log, backups, diagnostics and public proofs.
+
+The reviewer must determine the corruption bound during overlapping
+rounds, the assumptions for erasure and device recovery, whether the
+private complaint policy preserves safety, and whether transcript
+agreement survives equivocation, replay, fork choice and interrupted
+delivery. Validate the selected protocol against the minimum threshold
+and largest supported roster, including proof and frame budgets. Record
+review findings, resolutions, exact revision and restore drill results
+before changing activation or tagging a release.
