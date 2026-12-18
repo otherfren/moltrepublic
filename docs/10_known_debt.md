@@ -121,10 +121,16 @@ residuals are listed there, not here):
 ## Vault share refresh (V6)
 
 From `docs_archive/vault/vault_threshold_disclosure.md` §9.6 and §14 step
-6: shares hang off seeds that never rotate, so m phrases collected over
-the years read every earlier deposit. Fix direction: proactive refresh
-(each holder adds a share of a random zero-polynomial) under a refresh
-epoch in the deposit record; needs its own plan.
+6. [V6 rotation remainder](../docs_archive/vault/vault_key_rotation.md)
+
+- Select and independently review verifiable redistribution and device
+  storage. Confirm recovery after total device loss before enrollment.
+- Add protected deposits, round transport, verified transcript and device
+  bindings, all-seat participation, durable staging, replay and cut
+  activation, retirement, recovery and migration. Preserve legacy reads.
+- Connect the schedule and signature verifier to authenticated rounds.
+  Show actual phase, due dates and missing confirmations in UI and MCP.
+  Test interruption, rejoin, rollback, restore and erasure before opt-in.
 
 ## An unsigned card loses its `rebase` at a hard-kill reopen
 

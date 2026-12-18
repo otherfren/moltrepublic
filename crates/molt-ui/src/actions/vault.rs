@@ -148,6 +148,9 @@ pub(crate) fn seal_settled(ui: &AppWindow, ok: bool) {
 /// confirm into another republic.
 pub(crate) fn reset_vault_session(ui: &AppWindow) {
     ui.set_vault_focus("".into());
+    ui.set_vault_rotation_warning("".into());
+    ui.set_vault_rotation_details("".into());
+    ui.set_vault_rotation_expanded(false);
     sync_rows(&ui.get_vault_unsealed(), Vec::new(), |m| {
         ui.set_vault_unsealed(m)
     });

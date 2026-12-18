@@ -2008,6 +2008,11 @@ lexicon! {
     vt_read: "Read", "Lesen";
     vt_copy: "Copy", "Kopieren";
     vt_needs_vault: "needs a vault republic", "braucht eine Vault-Republik";
+    vt_rot_legacy: "Deposits without key rotation", "Einlagen ohne Schlüsselrotation";
+    vt_rot_down: "Rotation status unavailable - offline", "Rotationsstatus unbekannt - offline";
+    vt_rot_absent: "Key rotation unavailable - unreachable", "Schlüsselrotation nicht möglich - unerreichbar";
+    vt_rot_unknown: "Presence unknown", "Anwesenheit unbekannt";
+    vt_rot_seen: "Last contact", "Letzter Kontakt";
     vt_loading: "loading vault", "lade Vault";
     vt_grant_title: "Grant a reader", "Leser freigeben";
     vt_grant_body: "Permanent once it commits.", "Endgültig, sobald es eingetragen ist.";

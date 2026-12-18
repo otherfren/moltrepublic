@@ -68,6 +68,7 @@ fn fixture() -> VaultView {
         m: 2,
         n: 4,
         base_pending: None,
+        rotation: None,
         deposits: vec![
             deposit("one", "b", VaultDepositState::Committed, 1),
             deposit("two", "b", VaultDepositState::Sealed, 2),
@@ -1036,4 +1037,26 @@ fn overview_vault_flags_open_votes_and_forgets_selection_on_close() {
     assert_eq!(H::find_by_accessible_label(&ui, "Reader · d").count(), 1);
     crate::actions::vault::reset_vault_session(&ui);
     assert!(ui.get_vault_focus().is_empty());
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn rotation_readiness_is_visible_on_every_vault_tab_and_clears_on_close() {
+    use i_slint_backend_testing::ElementHandle;
+    let mut json = serde_json::to_value(fixture()).expect("view");
+    json["rotation"] = serde_json::json!({
+        "legacy_deposits": 3, "local_down": false,
+        "absent": [{"member": "b", "last_seen": 4567}], "unknown": ["d"]
+    });
+    let ui = window(Some(serde_json::from_value(json).expect("rotation")));
+    let _shown = vault_screen(&ui, "secrets");
+    for tab in ["secrets", "requests", "unsealed", "proposals"] {
+        ui.set_selected_view(tab.into());
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+        assert!(ElementHandle::find_by_accessible_label(&ui, "Key rotation unavailable - unreachable: b")
+            .next().is_some(), "{tab}");
+    }
+    apply_surfaces(&ui, &bundle(None));
+    assert!(ElementHandle::find_by_accessible_label(&ui, "Key rotation unavailable - unreachable: b")
+        .next().is_none());
 }

@@ -566,12 +566,14 @@ plaintext shares, and a recovered seat needs nothing but its phrase.
 
 ### 9.6 Later: share refresh
 
-Shares hang off seeds that never rotate. An attacker who collects m
-phrases over the years can read everything deposited before. The
-countermeasure is proactive refresh: every holder periodically adds a
-share of a random zero-polynomial, after which old shares are worthless.
-With n and m fixed for life it is unusually simple here. Not in v1 (D9);
-recorded so the record format leaves room for a refresh epoch.
+The current vault uses long-lived seeds. Historical ciphertext remains
+recoverable with enough matching key material, including the depositor's
+own seed. Refreshing shares alone cannot invalidate archived copies.
+The [V6 rotation plan](vault_key_rotation.md) requires all n seats,
+including the depositor, and a visible Vault warning while waiting for
+absent members. Existing grant and read thresholds remain unchanged.
+Today the Vault reports current fixed-key deposits and local rotation
+readiness across all tabs and MCP. No keys rotate yet.
 
 ## 10. What a cheater can and cannot do
 

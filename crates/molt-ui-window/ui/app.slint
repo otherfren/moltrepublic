@@ -2416,6 +2416,9 @@ export component AppWindow inherits Window {
     in property <int> vault-n;
     in property <bool> vault-base-pending;
     in property <string> vault-base-line;
+    in property <string> vault-rotation-warning;
+    in property <string> vault-rotation-details;
+    in-out property <bool> vault-rotation-expanded;
     in property <[VaultDepositRow]> vault-deposits;
     in property <[VaultGrantRow]> vault-grants;
     // texts read in this session: UI memory only, cleared on close
@@ -6024,6 +6027,52 @@ export component AppWindow inherits Window {
                         // tight to the edges — chat real estate over chrome
                         padding: Theme.pane-gap;
                         spacing: Theme.pane-gap;
+
+                        if s.key == "vault" && root.vault-rotation-details != "": VerticalLayout {
+                            spacing: 4px;
+                            if root.vault-rotation-warning != "": HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "⚠";
+                                    color: Theme.warn;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.vault-rotation-warning;
+                                    accessible-label: self.text;
+                                    color: Theme.warn;
+                                    font-weight: 700;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                AppButton {
+                                    label: Strings.ob-details;
+                                    clicked => { root.vault-rotation-expanded = !root.vault-rotation-expanded; }
+                                }
+                            }
+                            if root.vault-rotation-warning == "" || root.vault-rotation-expanded: Rectangle {
+                                height: min(96px * Theme.ui-scale, rot-lines.preferred-height);
+                                clip: true;
+                                rot-fl := Flickable {
+                                    viewport-width: self.width;
+                                    viewport-height: rot-lines.preferred-height;
+                                    rot-lines := Text {
+                                        width: rot-fl.width - 10px;
+                                        text: root.vault-rotation-details;
+                                        wrap: word-wrap;
+                                        color: Theme.dim;
+                                        font-size: Theme.fs-body;
+                                    }
+                                }
+                                ScrollHint {
+                                    x: parent.width - 7px;
+                                    view-h: rot-fl.height;
+                                    content-h: rot-fl.viewport-height;
+                                    scroll-y: rot-fl.viewport-y;
+                                }
+                            }
+                        }
 
                         // chat — konkinwallet-style: the members strip (who
                         // is online right now), zebra-striped messages with

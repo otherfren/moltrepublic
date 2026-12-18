@@ -2772,6 +2772,33 @@ pub(crate) fn apply_vault(ui: &crate::AppWindow, b: &SurfacesBundle) {
     ui.set_vault_m(i32::from(v.m));
     ui.set_vault_n(i32::from(v.n));
     ui.set_vault_base_pending(v.base_pending.is_some());
+    let mut warning = String::new();
+    let mut details = Vec::new();
+    if let Some(r) = v.rotation.as_ref().filter(|_| v.real) {
+        let legacy = format!("{}: {}", lex.vt_rot_legacy, r.legacy_deposits);
+        if r.local_down {
+            warning = lex.vt_rot_down.to_owned();
+        } else {
+            if !r.absent.is_empty() {
+                let names: Vec<_> = r.absent.iter().map(|s| s.member.as_str()).collect();
+                warning = format!("{}: {}", lex.vt_rot_absent, names.join(", "));
+            }
+            for seat in &r.absent {
+                let stamp = crate::labels::stamp_label(seat.last_seen);
+                let seen = if stamp.is_empty() { lex.wl_part_unknown } else { &stamp };
+                details.push(format!("{} - {}: {seen}", seat.member, lex.vt_rot_seen));
+            }
+            if !r.unknown.is_empty() {
+                details.push(format!("{}: {}", lex.vt_rot_unknown, r.unknown.join(", ")));
+            }
+        }
+        details.insert(0, legacy);
+    }
+    if warning.is_empty() {
+        ui.set_vault_rotation_expanded(false);
+    }
+    ui.set_vault_rotation_warning(warning.into());
+    ui.set_vault_rotation_details(details.join("\n").into());
     let base_line = v
         .base_pending
         .map(|p| format!("{} {}/{}", lex.vt_loading, p.have, p.size))
