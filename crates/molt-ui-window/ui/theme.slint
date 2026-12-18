@@ -283,6 +283,7 @@ export struct VaultDepositRow {
     verified: string, // "2/3 verified"
     readable: string, // "readable by 1 instead of 2" ("" = full threshold)
     reseal: bool,
+    vote-waiting: bool,
     can-grant: bool,
     can-read: bool, // a committed grant names this seat
     mine: bool,
@@ -291,6 +292,11 @@ export struct VaultDepositRow {
 
 export struct VaultGrantRow {
     grant-id: string,
+    reader: string,
+    approvals: int,
+    threshold: int,
+    answers: int,
+    need: int,
     secret-id: string,
     line: string, // "name - reader - when"
     state: int, // 0 pending · 1 committed · 2 void · 3 displaced
@@ -2200,6 +2206,9 @@ export global Strings {
     in property <string> pv-copy;
     in property <string> pv-copied;
     // Robo-Scrum
+    in property <string> bd-priority;
+    in property <string> bd-dependencies;
+    in property <string> bd-personal;
     in property <string> bd-planning;
     in property <string> bd-execution;
     in property <string> bd-finished;
@@ -2425,6 +2434,19 @@ export global Board {
     in-out property <bool> empty;
     // the graph of the selected board after the draft (canvas coordinates)
     in-out property <[BoardCard]> cards;
+    // The priority view indexes the existing cards. Only the focused task
+    // needs the long fields and the current action permissions.
+    in-out property <[int]> priority-order;
+    in-out property <string> focused-task;
+    in-out property <string> task-details;
+    in-out property <string> task-criteria;
+    in-out property <string> task-scope;
+    in-out property <string> task-preconditions;
+    in-out property <string> task-dependencies;
+    in-out property <bool> task-markable;
+    in-out property <int> task-my-mark;
+    in-out property <bool> task-has-chat;
+    callback focus-task(string);
     in-out property <[BoardJoin]> joins;
     in-out property <[BoardChip]> chips;
     in-out property <[BoardEdge]> edges;

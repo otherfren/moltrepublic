@@ -427,6 +427,12 @@ again. The plaintext is never persisted either.
 Everyone else's client shows the grant as an audit entry — name, reader,
 when — with the content locked.
 
+The desktop overview groups grants and session reads by `secret_id`.
+Selecting a deposit shows its verification, the elected or proposed reader,
+and separate progress for votes and answers. The list flags grants awaiting
+this seat's vote. Read results appear masked in place. The Grants and
+Unsealed views remain available across deposits, including earlier versions.
+
 **The answer waits for final (effect gate, v0.1.5;
 `docs_archive/chain/persistent_chain.md` §7.5).** A holder answers a
 grant only when `answer_gate` opens (`vault/grant.rs`), on every path:

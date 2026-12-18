@@ -642,8 +642,8 @@ fn the_cards_render_with_their_actions() {
     let ui = window(Some(fixture()));
     let _shown = vault_screen(&ui, "secrets");
     assert_eq!(H::find_by_element_type_name(&ui, "DepositCard").count(), 3);
-    assert_eq!(H::find_by_accessible_label(&ui, "Read").count(), 1);
-    assert_eq!(H::find_by_accessible_label(&ui, "Grant").count(), 3);
+    assert_eq!(H::find_by_accessible_label(&ui, "Read").count(), 0, "first deposit has no grant");
+    assert_eq!(H::find_by_accessible_label(&ui, "Grant").count(), 1, "actions belong to the selection");
 }
 
 #[test]
@@ -993,4 +993,47 @@ fn an_unverified_deposit_card_names_its_reason() {
     let _shown = vault_screen(&ui, "proposals");
     assert_eq!(H::find_by_accessible_label(&ui, "payload not held").count(), 1);
     assert_eq!(H::find_by_accessible_label(&ui, "not verified").count(), 1);
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn overview_vault_scopes_grants_and_session_reads_to_selection() {
+    type H = i_slint_backend_testing::ElementHandle;
+    let ui = window(Some(fixture()));
+    ui.set_vault_unsealed(ModelRc::new(VecModel::from(vec![VaultUnsealedRow {
+        secret_id: "twob".repeat(8).into(),
+        name: "two".into(),
+        ..Default::default()
+    }])));
+    let _shown = vault_screen(&ui, "secrets");
+    let select = |name: &str| {
+        let row = H::find_by_element_type_name(&ui, "DepositCard")
+            .find(|e| e.accessible_label().is_some_and(|s| s == name)).expect("selectable deposit");
+        click(&ui, &row);
+    };
+    select("two");
+    assert_eq!(H::find_by_accessible_label(&ui, "Read").count(), 1);
+    assert_eq!(H::find_by_element_type_name(&ui, "GrantCard").count(), 1);
+    assert_eq!(H::find_by_element_type_name(&ui, "UnsealedCard").count(), 1);
+    select("one");
+    assert_eq!(H::find_by_element_type_name(&ui, "GrantCard").count(), 0);
+    assert_eq!(H::find_by_element_type_name(&ui, "UnsealedCard").count(), 0);
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn overview_vault_flags_open_votes_and_forgets_selection_on_close() {
+    type H = i_slint_backend_testing::ElementHandle;
+    let mut v = fixture();
+    v.grants.push(grant("one", "d", VaultGrantState::Pending));
+    let ui = window(Some(v.clone()));
+    let _shown = vault_screen(&ui, "secrets");
+    assert_eq!(H::find_by_accessible_label(&ui, "Vote waiting").count(), 1);
+    let focus = ui.get_vault_focus();
+    v.deposits.reverse();
+    apply_surfaces(&ui, &bundle(Some(v)));
+    assert_eq!(ui.get_vault_focus(), focus);
+    assert_eq!(H::find_by_accessible_label(&ui, "Reader · d").count(), 1);
+    crate::actions::vault::reset_vault_session(&ui);
+    assert!(ui.get_vault_focus().is_empty());
 }

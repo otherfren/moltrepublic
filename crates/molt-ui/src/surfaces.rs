@@ -2641,6 +2641,7 @@ pub(crate) fn vault_deposit_row(
     lex: &Lexicon,
     v: &VaultView,
     d: &molt_core::vault::VaultDepositView,
+    grants: &[VaultGrantRow],
 ) -> VaultDepositRow {
     use molt_core::vault::{VaultComplaintStatus as C, VaultDepositState as S};
     let (state, word) = match d.state {
@@ -2678,6 +2679,7 @@ pub(crate) fn vault_deposit_row(
         verified: format!("{}/{} {}", d.verified, d.holders, lex.vt_verified_word).into(),
         readable: readable.into(),
         reseal: d.reseal,
+        vote_waiting: grants.iter().any(|g| g.can_vote && g.secret_id.as_str() == d.secret_id),
         can_grant: committed && v.base_pending.is_none(),
         can_read: v.grants.iter().any(|g| {
             g.secret_id == d.secret_id
@@ -2727,6 +2729,11 @@ pub(crate) fn vault_grant_row(
     };
     VaultGrantRow {
         grant_id: g.grant_id.as_str().into(),
+        reader: g.reader.as_str().into(),
+        approvals: vote.map_or(0, |p| p.approvals),
+        threshold: vote.map_or(0, |p| p.threshold),
+        answers: i32::from(g.answers),
+        need: i32::from(g.need),
         secret_id: g.secret_id.as_str().into(),
         line: line.into(),
         state,
@@ -2776,16 +2783,21 @@ pub(crate) fn apply_vault(ui: &crate::AppWindow, b: &SurfacesBundle) {
         .find(|s| s.key == "vault")
         .map_or(&[], |s| s.pending.as_slice());
     let (deposits, grants): (Vec<VaultDepositRow>, Vec<VaultGrantRow>) = if v.real {
-        (
-            v.deposits.iter().map(|d| vault_deposit_row(&lex, v, d)).collect(),
-            v.grants
-                .iter()
-                .map(|g| vault_grant_row(b.lang, &lex, g, pending))
-                .collect(),
-        )
+        let grants: Vec<_> = v.grants.iter()
+            .map(|g| vault_grant_row(b.lang, &lex, g, pending))
+            .collect();
+        let deposits = v.deposits.iter()
+            .map(|d| vault_deposit_row(&lex, v, d, &grants))
+            .collect();
+        (deposits, grants)
     } else {
         (Vec::new(), Vec::new())
     };
+    // Retain the selected deposit across refreshes by identity, never by name.
+    let selected = ui.get_vault_focus();
+    if !deposits.iter().any(|d| d.secret_id == selected) {
+        ui.set_vault_focus(deposits.first().map(|d| d.secret_id.clone()).unwrap_or_default());
+    }
     crate::models::sync_model(&ui.get_vault_deposits(), deposits, vault_deposit_eq, |m| {
         ui.set_vault_deposits(m);
     });

@@ -122,6 +122,14 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_problem(h.problem);
         let graph = st.graph_in(&f, &l);
         sync_rows(&g.get_cards(), graph.cards.clone(), |m| g.set_cards(m));
+        let selected = g.get_focused_task();
+        let ordered = || graph.priority.iter().filter_map(|&i| graph.cards.get(usize::try_from(i).ok()?));
+        let focus = ordered().find(|c| c.id == selected && !c.dim)
+            .or_else(|| ordered().find(|c| !c.dim))
+            .or_else(|| ordered().next());
+        g.set_focused_task(focus.map(|c| c.id.clone()).unwrap_or_default());
+        sync_rows(&g.get_priority_order(), graph.priority.clone(), |m| g.set_priority_order(m));
+        focus_details(&g, st, &f);
         let cur = g.get_joins();
         let joins: Vec<crate::BoardJoin> = graph
             .joins
@@ -271,6 +279,30 @@ fn read_form(ui: &AppWindow) -> Option<Form> {
     })
 }
 
+/// Re-evaluate the same permissions as the graph's menu on every push.
+fn focus_details(g: &Board<'_>, st: &BoardUi, f: &crate::board::Frame) {
+    use molt_core::board_view::TaskKindView;
+    let key = g.get_focused_task();
+    let task = f.shown.tasks.iter().find(|t| t.id == key.as_str());
+    let (details, criteria, scope, preconditions) = match task.map(|t| &t.kind) {
+        Some(TaskKindView::Work { details, acceptance, out_of_scope, preconditions, .. }) =>
+            (details.as_str(), acceptance.as_str(), out_of_scope.as_str(), preconditions.as_str()),
+        _ => ("", "", "", ""),
+    };
+    g.set_task_details(details.into());
+    g.set_task_criteria(criteria.into());
+    g.set_task_scope(scope.into());
+    g.set_task_preconditions(preconditions.into());
+    let dependencies = task.into_iter().flat_map(|t| &t.waits_for)
+        .filter_map(|id| f.shown.tasks.iter().find(|t| &t.id == id))
+        .map(|t| t.title.as_str()).collect::<Vec<_>>().join(" · ");
+    g.set_task_dependencies(dependencies.into());
+    let menu = st.menu_in(f, &key);
+    g.set_task_markable(menu.markable);
+    g.set_task_my_mark(menu.my_mark);
+    g.set_task_has_chat(menu.chat);
+}
+
 /// Fill the card menu for task `id`.
 fn open_menu(ui: &AppWindow, id: &str) {
     let m = with(|st| st.menu_in(&st.frame(), id));
@@ -306,6 +338,13 @@ fn card_clicked(ui: &AppWindow, id: &str) {
 /// Wire the `Board` global's UI-local callbacks.
 pub(crate) fn wire(ui: &AppWindow) {
     let g = ui.global::<Board>();
+    let weak = ui.as_weak();
+    g.on_focus_task(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let g = ui.global::<Board>();
+        g.set_focused_task(id);
+        with(|st| focus_details(&g, st, &st.frame()));
+    });
     let weak = ui.as_weak();
     g.on_select(move |id| {
         if let Some(ui) = weak.upgrade() {

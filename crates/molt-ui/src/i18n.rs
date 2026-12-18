@@ -1896,6 +1896,9 @@ lexicon! {
     pv_title: "Wiki patch", "Wiki-Patch";
     pv_copy: "Copy patch", "Patch kopieren";
     pv_copied: "Patch copied", "Patch kopiert";
+    bd_priority: "Priority", "Priorität";
+    bd_dependencies: "Dependencies", "Abhängigkeiten";
+    bd_personal: "My mark · temporary", "Meine Markierung · temporär";
     bd_planning: "Planning", "Planung";
     bd_execution: "Execution", "Ausführung";
     bd_finished: "Finished", "Abgeschlossen";

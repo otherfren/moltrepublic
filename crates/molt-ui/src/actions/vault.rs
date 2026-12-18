@@ -147,6 +147,7 @@ pub(crate) fn seal_settled(ui: &AppWindow, ok: bool) {
 /// read texts live in UI memory only, and an open dialog must not
 /// confirm into another republic.
 pub(crate) fn reset_vault_session(ui: &AppWindow) {
+    ui.set_vault_focus("".into());
     sync_rows(&ui.get_vault_unsealed(), Vec::new(), |m| {
         ui.set_vault_unsealed(m)
     });
@@ -229,9 +230,6 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     {
         let cx = ctx.clone();
         ui.on_vault_read(move |id| {
-            if let Some(ui) = cx.weak.upgrade() {
-                ui.invoke_select_view("vault".into(), "unsealed".into());
-            }
             let cx = cx.clone();
             let id = id.to_string();
             cx.rt.clone().spawn(async move {

@@ -1780,3 +1780,30 @@ fn a_mark_from_the_menu_shows_on_the_card() {
         n.card("one").is_some_and(|c| c.marks == "▶️" && c.marks_label == "▶️ a")
     });
 }
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn overview_priority_opens_task_and_marks_without_drafting() {
+    let (ui, _shown) = board_window(&view());
+    let g = ui.global::<Board>();
+    g.invoke_select(id(10).into());
+    click(&ui, &buttons(&ui, "Priority")[0]);
+    let pane = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PriorityPane")
+        .next().expect("priority pane");
+    assert!(pane.size().height > 320.0, "the hidden canvas leaves room for the list: {:?}", pane.size());
+    let titles: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PriorityRow")
+        .filter_map(|row| row.accessible_label()).collect();
+    assert_eq!(titles, ["t2", "t3", "t4"]);
+    click(&ui, &of(&ui, "PriorityRow", "t4")[0]);
+    assert_eq!(g.get_task_dependencies(), "t2");
+    assert!(g.get_task_markable(), "waiting tasks still accept marks");
+    click(&ui, &of(&ui, "PriorityRow", "t3")[0]);
+    let called = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = called.clone();
+    g.on_mark_task(move |key, mark| *out.borrow_mut() = Some((key.to_string(), mark.to_string())));
+    click(&ui, &buttons(&ui, "I am on it")[0]);
+    assert_eq!(*called.borrow(), Some((id(3), "working".to_string())));
+    assert!(!g.get_editing());
+    click(&ui, &buttons(&ui, "Dependencies")[0]);
+    assert_eq!(of(&ui, "TaskCard", "t3").len(), 1);
+}

@@ -358,12 +358,16 @@ drops such a payload before it can be proposed.
   | needs a person | violet | - | human tag | person |
 
   Red means a problem and nothing else.
-- **The board owns the area**: the selected board's tasks as a graph on
-  a canvas that scrolls and pans.
+- **Priority** lists the board's tasks in voted order. Selecting a task
+  shows its criteria, scope, dependencies and marks. The task chat and
+  personal marks use the same permissions as the graph menu. Marks are
+  temporary. A verdict still goes through the board draft and a vote.
+- **Dependencies** is the default view and the canvas for editing and
+  reviewing proposals. It scrolls and pans.
   - **Card**: one per task, small and fixed in size. Top: the title
     (elided) and one mark glyph per seat. Bottom: the priority number,
     the human tag, and the status as icon and word. The status tone
-    colours the card's stripe and tint. A time conditional is a pill
+    colours the card's stripe and status label. A time conditional is a pill
     showing its time. A closed card stays in place, dimmed.
   - **Rows from dependencies**: a task with no predecessor sits in row
     0; any other task one row below its lowest predecessor. Inside a row

@@ -117,6 +117,8 @@ component PaneHeader inherits VerticalLayout {
 // The standard content panel every pane's body sits on (chat's message list
 // idiom): a themed surface with a Flickable + scroll hint.
 component PanePanel inherits Rectangle {
+    in property <string> scroll-key;
+    changed scroll-key => { fl.viewport-y = 0px; }
     vertical-stretch: 1;
     background: Theme.panel;
     border-radius: Theme.win95 ? 0px : 8px;
@@ -2615,7 +2617,7 @@ component TaskCard inherits DragCard {
     ghost-color: root.tone;
     opacity: c.dim || c.target == 3 ? 0.3 : (c.closed ? 0.55 : 1.0);
     border-radius: c.time ? c.h / 2 : (Theme.win95 ? 0px : 8px);
-    background: Theme.panel.mix(root.tone, c.closed ? 0.95 : 0.86);
+    background: root.lit ? Theme.accent-soft : Theme.panel;
     border-width: root.lit || c.target == 4 ? 3px : (c.target == 1 || c.target == 2 || c.time ? 2px : Theme.border-w);
     border-color: root.lit || (c.target > 0 && c.target < 3) || c.target == 4 ? Theme.accent : (c.time ? root.tone : Theme.line);
     clip: true;
@@ -2630,7 +2632,7 @@ component TaskCard inherits DragCard {
     }
     if !c.time: Rectangle {
         x: 0px;
-        width: 5px * Theme.ui-scale;
+        width: 3px * Theme.ui-scale;
         height: 100%;
         background: root.tone;
     }
@@ -2979,6 +2981,164 @@ component FilterIcon inherits Path {
     stroke-width: 0px;
 }
 
+component PriorityRow inherits Rectangle {
+    in property <BoardCard> c;
+    property <bool> selected: Board.focused-task == c.id;
+    height: body.preferred-height;
+    accessible-role: button;
+    accessible-label: c.title;
+    accessible-action-default => { Board.focus-task(c.id); }
+    background: selected ? Theme.accent-soft : hit.has-hover ? Theme.raised : Theme.panel;
+    border-radius: Theme.radius;
+    border-width: selected ? 2px : Theme.border-w;
+    border-color: selected ? Theme.accent : Theme.line;
+    body := HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        Text {
+            text: "#" + root.c.rank;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.c.title;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.c.status + (root.c.time ? " · " + root.c.at : root.c.human ? " · " + Strings.bd-human : "");
+                color: root.c.tone == 3 ? Theme.bad : Theme.dim;
+                font-size: Theme.fs-cap;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Board.ink(root.c.tone);
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Board.focus-task(root.c.id); }
+    }
+}
+
+component TaskField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Theme.dim;
+        font-size: Theme.fs-cap;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+    }
+}
+
+component TaskDetails inherits VerticalLayout {
+    in property <BoardCard> c;
+    spacing: 10px;
+    Text {
+        text: root.c.title;
+        color: Theme.text;
+        font-size: Theme.fs-h2;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    if root.c.time: TaskField { label: Strings.bd-view-cond; value: root.c.at; }
+    if root.c.human: Text { text: Strings.bd-f-human; color: Theme.dim; font-size: Theme.fs-cap; }
+    if Board.task-dependencies != "": TaskField { label: Strings.bd-dependencies; value: Board.task-dependencies; }
+    if Board.task-details != "": TaskField { label: Strings.bd-f-details; value: Board.task-details; }
+    if Board.task-criteria != "": TaskField { label: Strings.bd-f-acceptance; value: Board.task-criteria; }
+    if Board.task-preconditions != "": TaskField { label: Strings.bd-f-preconditions; value: Board.task-preconditions; }
+    if Board.task-scope != "": TaskField { label: Strings.bd-f-out-of-scope; value: Board.task-scope; }
+    if root.c.marks-label != "": Text {
+        text: root.c.marks-label;
+        color: Theme.dim;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+    }
+    if Board.task-has-chat: AppButton {
+        label: Strings.bd-task-chat;
+        icon-set: true;
+        icon: @image-url("assets/chat.svg");
+        clicked => { Board.task-chat(root.c.id); }
+    }
+    if Board.task-markable: VerticalLayout {
+        spacing: 7px;
+        Rectangle { height: 1px; background: Theme.line; }
+        Text {
+            text: Strings.bd-personal;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            wrap: word-wrap;
+        }
+        AppButton {
+            label: Strings.bd-mark-working;
+            primary: Board.task-my-mark == 1;
+            clicked => { Board.mark-task(root.c.id, "working"); }
+        }
+        AppButton {
+            label: Strings.bd-mark-done;
+            primary: Board.task-my-mark == 2;
+            clicked => { Board.mark-task(root.c.id, "done"); }
+        }
+        AppButton {
+            label: Strings.bd-mark-problem;
+            primary: Board.task-my-mark == 3;
+            clicked => { Board.mark-task(root.c.id, "problem"); }
+        }
+        if Board.task-my-mark > 0: AppButton {
+            label: Strings.bd-mark-none;
+            clicked => { Board.mark-task(root.c.id, "none"); }
+        }
+    }
+}
+
+component PriorityPane inherits Rectangle {
+    property <bool> narrow: self.width < 540px * Theme.ui-scale;
+    vertical-stretch: 1;
+    ScrollBody {
+        width: root.narrow ? parent.width : parent.width * 0.51;
+        height: root.narrow ? parent.height * 0.38 : parent.height;
+        x: 0px;
+        y: 0px;
+        pad: 0px;
+        gap: 7px;
+        for i in Board.priority-order: PriorityRow {
+            c: Board.cards[i];
+            opacity: Board.cards[i].dim ? 0.45 : 1;
+        }
+    }
+    PanePanel {
+        scroll-key: Board.focused-task;
+        x: root.narrow ? 0px : parent.width * 0.51 + Theme.pane-gap;
+        y: root.narrow ? parent.height * 0.38 + Theme.pane-gap : 0px;
+        width: parent.width - self.x;
+        height: parent.height - self.y;
+        VerticalLayout {
+            for c in Board.cards: VerticalLayout {
+                if c.id == Board.focused-task: TaskDetails { c: c; }
+            }
+        }
+    }
+}
+
 export component BoardPane inherits VerticalLayout {
     spacing: Theme.pane-gap;
     // another board starts at the top
@@ -3133,7 +3293,8 @@ export component BoardPane inherits VerticalLayout {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.bd-discard;
-                emoji: "🗑️";
+                icon: @image-url("assets/trash.svg");
+                icon-set: true;
                 clicked => {
                     if (Board.drafting) {
                         Board.discard-open = true;
@@ -3146,7 +3307,6 @@ export component BoardPane inherits VerticalLayout {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.bd-propose;
-                emoji: "🗳️";
                 primary: true;
                 enabled: Board.drafting && Board.void == "" && !Board.proposing;
                 clicked => {
@@ -3293,7 +3453,6 @@ export component BoardPane inherits VerticalLayout {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Board.empty ? Strings.bd-plan-tasks : Strings.bd-edit;
-                emoji: "✏️";
                 clicked => {
                     Board.edit();
                 }
@@ -3426,16 +3585,38 @@ export component BoardPane inherits VerticalLayout {
             vertical-stretch: 1;
         }
     }
-    // unconditional: the scroll reset above needs `canvas`
+    property <bool> priority: false;
+    property <bool> browsing: Board.present && !Board.empty && !Board.managing && !Board.editing && Board.viewing == 0;
+    if root.browsing: HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        AppButton {
+            label: Strings.bd-priority;
+            primary: root.priority;
+            clicked => { root.priority = true; }
+        }
+        AppButton {
+            label: Strings.bd-dependencies;
+            primary: !root.priority;
+            clicked => { root.priority = false; }
+        }
+    }
+    // Both views share one layout slot. Keep canvas alive for scroll reset.
     Rectangle {
+        property <bool> list-mode: root.browsing && root.priority;
         vertical-stretch: 1;
         visible: Board.present && !Board.empty && !Board.managing;
-        background: Theme.panel;
+        background: list-mode ? transparent : Theme.panel;
         border-radius: Theme.win95 ? 0px : 8px;
-        border-width: Theme.border-w;
+        border-width: list-mode ? 0px : Theme.border-w;
         border-color: Theme.line;
         clip: true;
+        if list-mode: PriorityPane {
+            width: parent.width;
+            height: parent.height;
+        }
         canvas := GraphCanvas {
+            visible: !parent.list-mode;
             width: 100%;
             height: 100%;
             content-width: Board.canvas-w;
@@ -3454,7 +3635,7 @@ export component BoardPane inherits VerticalLayout {
                 property <bool> hot: (e.join >= 0 && e.join == Board.hot-join)
                     || (e.to != "" && e.to == Board.hot-card)
                     || (e.to == "" && e.join >= 0 && e.join == Board.hot-via);
-                thickness: self.hot ? 3px : 2px;
+                thickness: self.hot ? 3px : 1.5px;
                 head-size: 9px * Theme.ui-scale;
                 ink: e.ink < 0 ? (self.hot ? Theme.accent : Theme.faint)
                     : (self.hot ? Board.join-ink(e.ink) : Board.join-ink(e.ink).with-alpha(0.5));
@@ -3542,6 +3723,10 @@ export component BoardPane inherits VerticalLayout {
                             Board.mark-task(Board.menu-id, "none");
                         }
                     }
+                    if Board.menu-markable && (Board.menu-edit || Board.menu-done || Board.menu-discard || Board.menu-remove || Board.menu-moves.length > 0): Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
                     if Board.menu-edit: BoardMenuItem {
                         label: Strings.bd-act-edit;
                         clicked => {
@@ -3601,104 +3786,108 @@ component VaultStateChip inherits TagChip {
     tone: root.state >= 2 ? Theme.good : Theme.accent;
 }
 
+// A quiet one-line placeholder inside a pane panel.
+component VaultNote inherits Text {
+    color: Theme.dim;
+    font-size: Theme.fs-cap;
+    wrap: word-wrap;
+}
+
 component DepositCard inherits Rectangle {
     in property <VaultDepositRow> d;
-    callback grant(string /* secret-id */, string /* name */);
-    callback read(string /* secret-id */);
-    callback reseal(string /* secret-id */);
-    background: Theme.panel-2;
-    border-radius: Theme.win95 ? 0px : 10px;
-    border-width: Theme.border-w;
-    border-color: Theme.line;
-    HorizontalLayout {
+    in property <bool> selected;
+    callback choose();
+    accessible-role: button;
+    accessible-label: d.name;
+    accessible-action-default => { root.choose(); }
+    height: body.preferred-height;
+    background: selected ? Theme.accent-soft : hit.has-hover ? Theme.raised : Theme.panel;
+    border-color: selected ? Theme.accent : Theme.line;
+    border-width: selected ? 2px : Theme.border-w;
+    border-radius: Theme.radius;
+    body := VerticalLayout {
         padding: 12px;
-        spacing: 12px;
-        VerticalLayout {
-            spacing: 5px;
-            horizontal-stretch: 1;
-            alignment: center;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.d.name;
-                    color: Theme.text;
-                    font-size: Theme.fs-body;
-                    font-weight: 700;
-                    overflow: elide;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    TagChip {
-                        label: root.d.kind;
-                        muted: true;
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-            }
-            Text {
-                text: root.d.caption;
-                color: Theme.faint;
-                font-size: Theme.fs-cap;
-                overflow: elide;
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                VaultStateChip {
-                    state: root.d.state;
-                    label: root.d.state-word;
-                }
-                if root.d.state > 0: TagChip {
-                    label: root.d.verified;
-                    muted: true;
-                }
-            }
-            if root.d.readable != "": Text {
-                text: root.d.readable;
-                color: Theme.warn;
-                font-size: Theme.fs-cap;
-            }
-            for c in root.d.complaints: Text {
-                text: c.text;
-                color: c.bad ? Theme.bad : Theme.warn;
-                font-size: Theme.fs-cap;
-            }
+        spacing: 5px;
+        Text {
+            text: root.d.name;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: root.d.caption;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            overflow: elide;
         }
         HorizontalLayout {
+            alignment: start;
             spacing: 6px;
-            alignment: end;
-            cross-axis-alignment: center;
-            if root.d.reseal: AppButton {
-                height: 30px * Theme.ui-scale;
-                pad: 10px;
-                emoji: "🔏";
-                label: Strings.vt-reseal;
-                clicked => {
-                    root.reseal(root.d.secret-id);
-                }
-            }
-            if root.d.can-grant: AppButton {
-                height: 30px * Theme.ui-scale;
-                pad: 10px;
-                emoji: "🗳️";
-                label: Strings.vt-grant;
-                clicked => {
-                    root.grant(root.d.secret-id, root.d.name);
-                }
-            }
-            if root.d.can-read: AppButton {
-                height: 30px * Theme.ui-scale;
-                pad: 10px;
-                primary: true;
-                emoji: "🔓";
-                label: Strings.vt-read;
-                clicked => {
-                    root.read(root.d.secret-id);
-                }
+            VaultStateChip { state: root.d.state; label: root.d.state-word; }
+            if root.d.can-read: Image {
+                source: @image-url("assets/eye.svg");
+                width: 16px;
+                colorize: Theme.accent;
             }
         }
+        if root.d.vote-waiting: Text {
+            text: Strings.nt-vote;
+            color: Theme.warn;
+            font-size: Theme.fs-cap;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.d.readable != "": Text {
+            text: root.d.readable;
+            color: Theme.warn;
+            font-size: Theme.fs-cap;
+            wrap: word-wrap;
+        }
+        for c in root.d.complaints: Text {
+            text: c.text;
+            color: c.bad ? Theme.bad : Theme.warn;
+            font-size: Theme.fs-cap;
+            wrap: word-wrap;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.choose(); }
+    }
+}
+
+component DepositDetails inherits VerticalLayout {
+    in property <VaultDepositRow> d;
+    callback grant();
+    callback read();
+    callback reseal();
+    spacing: 8px;
+    Text {
+        text: root.d.name;
+        color: Theme.text;
+        font-size: Theme.fs-h2;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    VaultNote { text: root.d.kind + " · " + root.d.caption; }
+    if root.d.state > 0: VaultNote { text: root.d.verified; }
+    if root.d.can-read: AppButton {
+        label: Strings.vt-read;
+        icon-set: true;
+        icon: @image-url("assets/eye.svg");
+        primary: true;
+        clicked => { root.read(); }
+    }
+    if root.d.can-grant: AppButton {
+        label: Strings.vt-grant;
+        icon-set: true;
+        icon: @image-url("assets/key.svg");
+        clicked => { root.grant(); }
+    }
+    if root.d.reseal: AppButton {
+        label: Strings.vt-reseal;
+        clicked => { root.reseal(); }
     }
 }
 
@@ -3709,44 +3898,36 @@ component GrantCard inherits Rectangle {
     border-radius: Theme.win95 ? 0px : 10px;
     border-width: Theme.border-w;
     border-color: Theme.line;
-    opacity: root.g.dimmed ? 0.55 : 1.0;
+    // Keep the grant card shared by the audit list and the detail panel.
     VerticalLayout {
         padding: 12px;
         spacing: 6px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: root.g.line;
-                color: Theme.text;
-                font-size: Theme.fs-body;
-                font-weight: 600;
-                overflow: elide;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                TagChip {
-                    glyph: root.g.state == 1 ? "🔓" : "";
-                    label: root.g.state-word;
-                    muted: root.g.state != 1;
-                }
-            }
-            if root.g.state == 0 && root.g.proposal >= 0: AppButton {
-                height: 30px * Theme.ui-scale;
-                pad: 10px;
-                emoji: "✍️";
-                label: Strings.mv-approve;
-                enabled: root.g.can-vote;
-                clicked => {
-                    root.approve(root.g.proposal);
-                }
-            }
+        VaultNote { text: root.g.line; color: root.g.dimmed ? Theme.faint : Theme.dim; }
+        Text {
+            text: Strings.vt-f-reader + " · " + root.g.reader;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        VaultNote { text: root.g.state-word; color: root.g.dimmed ? Theme.faint : Theme.dim; }
+        if root.g.threshold > 0: ProgressBar {
+            done: root.g.approvals;
+            total: root.g.threshold;
         }
         if root.g.votes != "": Text {
             text: root.g.votes;
             color: Theme.dim;
             font-size: Theme.fs-cap;
+        }
+        if root.g.state == 0 && root.g.proposal >= 0: AppButton {
+            label: Strings.mv-approve;
+            enabled: root.g.can-vote;
+            clicked => { root.approve(root.g.proposal); }
+        }
+        if root.g.waiting != "" && root.g.mine && root.g.state == 1: ProgressBar {
+            done: root.g.answers;
+            total: root.g.need;
         }
         if root.g.waiting != "": Text {
             text: root.g.waiting;
@@ -3765,6 +3946,8 @@ component UnsealedCard inherits Rectangle {
     in property <VaultUnsealedRow> u;
     callback copy(string);
     property <bool> shown: false;
+    property <string> identity: root.u.secret-id;
+    changed identity => { root.shown = false; }
     background: Theme.panel-2;
     border-radius: Theme.win95 ? 0px : 10px;
     border-width: Theme.border-w;
@@ -3822,13 +4005,6 @@ component UnsealedCard inherits Rectangle {
     }
 }
 
-// A quiet one-line placeholder inside a pane panel.
-component VaultNote inherits Text {
-    color: Theme.faint;
-    font-size: Theme.fs-cap;
-    wrap: word-wrap;
-}
-
 export component VaultPane inherits VerticalLayout {
     in property <string> view;
     in property <bool> real;
@@ -3845,47 +4021,90 @@ export component VaultPane inherits VerticalLayout {
     callback copy(string);
     spacing: 8px;
 
+    in-out property <string> selected;
+    in property <int> threshold;
+    in property <int> members;
     if root.view == "secrets": VerticalLayout {
-        spacing: 8px;
-        PaneHeader {
-            glyph: "🔐";
-            title: Strings.vt-title-secrets;
-            hint: Strings.vt-hint-secrets;
-            mock: false;
-        }
-        if root.real && !root.base-pending: HorizontalLayout {
-            alignment: start;
-            vt-seal-btn := AppButton {
-                emoji: "🔏";
+        spacing: Theme.pane-gap;
+        HorizontalLayout {
+            spacing: 8px;
+            Image {
+                source: @image-url("assets/vault.svg");
+                colorize: Theme.accent;
+                width: 22px;
+            }
+            Text {
+                text: Strings.vt-title-secrets;
+                color: Theme.text;
+                font-size: Theme.fs-h2;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.real && !root.base-pending: vt-seal-btn := AppButton {
                 label: Strings.vt-seal-new;
                 primary: true;
-                clicked => {
-                    root.seal-clicked();
-                }
+                clicked => { root.seal-clicked(); }
             }
         }
-        PanePanel {
-            if !root.real: VaultNote {
-                text: Strings.vt-needs-vault;
+        if root.real && !root.base-pending: VaultNote {
+            text: Strings.field-threshold + " " + root.threshold + "/" + root.members + " · " + Strings.vt-hint-secrets;
+        }
+        if !root.real || root.base-pending || root.deposits.length == 0: PanePanel {
+            VaultNote {
+                text: !root.real ? Strings.vt-needs-vault : root.base-pending ? root.base-line : Strings.vt-empty-secrets;
             }
-            if root.real && root.base-pending: VaultNote {
-                text: root.base-line;
-            }
-            if root.real && !root.base-pending && root.deposits.length == 0: VaultNote {
-                text: Strings.vt-empty-secrets;
-            }
-            if root.real && !root.base-pending: VerticalLayout {
-                spacing: 10px;
+        }
+        if root.real && !root.base-pending && root.deposits.length > 0: split := Rectangle {
+            vertical-stretch: 1;
+            property <bool> narrow: self.width < 540px * Theme.ui-scale;
+            ScrollBody {
+                width: split.narrow ? parent.width : parent.width * 0.43;
+                height: split.narrow ? parent.height * 0.38 : parent.height;
+                x: 0px;
+                y: 0px;
+                pad: 0px;
+                gap: 7px;
                 for d in root.deposits: DepositCard {
                     d: d;
-                    grant(id, name) => {
-                        root.grant-clicked(id, name);
+                    selected: d.secret-id == root.selected;
+                    choose => { root.selected = d.secret-id; }
+                }
+            }
+            PanePanel {
+                scroll-key: root.selected;
+                x: split.narrow ? 0px : parent.width * 0.43 + Theme.pane-gap;
+                y: split.narrow ? parent.height * 0.38 + Theme.pane-gap : 0px;
+                width: parent.width - self.x;
+                height: parent.height - self.y;
+                VerticalLayout {
+                    for d in root.deposits: VerticalLayout {
+                        if d.secret-id == root.selected: DepositDetails {
+                            d: d;
+                            grant => { root.grant-clicked(d.secret-id, d.name); }
+                            read => { root.read-clicked(d.secret-id); }
+                            reseal => { root.reseal-clicked(d.secret-id); }
+                        }
                     }
-                    read(id) => {
-                        root.read-clicked(id);
+                }
+                VerticalLayout {
+                    for u in root.unsealed: VerticalLayout {
+                        if u.secret-id == root.selected: UnsealedCard {
+                            u: u;
+                            copy(text) => { root.copy(text); }
+                        }
                     }
-                    reseal(id) => {
-                        root.reseal-clicked(id);
+                }
+                VerticalLayout {
+                    for g in root.grants: VerticalLayout {
+                        if g.secret-id == root.selected: VerticalLayout {
+                            padding-bottom: 8px;
+                            GrantCard {
+                                g: g;
+                                approve(id) => { root.approve(id); }
+                            }
+                        }
                     }
                 }
             }

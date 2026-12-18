@@ -30,6 +30,8 @@ fn metrics(scale: f32) -> Metrics {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Graph {
     pub(crate) cards: Vec<BoardCard>,
+    /// Indices into cards in the voted order, independent of graph placement.
+    pub(crate) priority: Vec<i32>,
     pub(crate) joins: Vec<BoardJoin>,
     pub(crate) chips: Vec<BoardChip>,
     pub(crate) edges: Vec<BoardEdge>,
@@ -159,6 +161,7 @@ impl BoardUi {
             (from.clone(), connect_targets(&live, from))
         });
         let mut g = Graph { width: geo.width + 2.0 * PAD, height: geo.height + 2.0 * PAD, ..Graph::default() };
+        let mut priority = vec![None; tasks.len()];
         let chip = 14.0 * self.scale;
         for (node, placed) in lay.nodes.iter().zip(&geo.nodes) {
             let r = placed.rect;
@@ -182,7 +185,8 @@ impl BoardUi {
                     });
                 }
                 NodeId::Task(id) => {
-                    let Some(t) = tasks.iter().find(|t| &t.id == id) else { continue };
+                    let Some((pos, t)) = tasks.iter().enumerate().find(|(_, t)| &t.id == id) else { continue };
+                    priority[pos] = i32::try_from(g.cards.len()).ok();
                     let mark = f.marks.get(id).copied().unwrap_or(0);
                     let (tone, glyph, word) = status(t, l);
                     let target = match &connect {
@@ -285,6 +289,7 @@ impl BoardUi {
             let Some(c) = g.cards.iter().find(|c| c.id.as_str() == pred.as_str()) else { continue };
             g.halos.push(BoardHalo { join: -1, card: card.as_str().into(), ink, x: c.x, y: c.y, w: c.w, h: c.h, time: c.time });
         }
+        g.priority = priority.into_iter().flatten().collect();
         g.geometry = geo;
         g.removed = removed;
         g

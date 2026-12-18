@@ -2410,6 +2410,7 @@ export component AppWindow inherits Window {
     in-out property <string> recovery-link-error;
     // Vault (vault_threshold_disclosure.md): the pane's rows arrive from
     // Rust (the engine's VaultView); the seal and grant dialogs' drafts
+    in-out property <string> vault-focus;
     in property <bool> vault-real;
     in property <int> vault-m;
     in property <int> vault-n;
@@ -8638,6 +8639,9 @@ export component AppWindow inherits Window {
                             real: root.vault-real;
                             base-pending: root.vault-base-pending;
                             base-line: root.vault-base-line;
+                            selected <=> root.vault-focus;
+                            threshold: root.vault-m;
+                            members: root.vault-n;
                             deposits: root.vault-deposits;
                             grants: root.vault-grants;
                             unsealed: root.vault-unsealed;
