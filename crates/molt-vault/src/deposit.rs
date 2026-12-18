@@ -79,7 +79,9 @@ fn eph(vault_seed: &[u8; 32], secret_id: &str, seat: &str) -> Zeroizing<[u8; 32]
 }
 
 pub(crate) fn commitments_of(dep: &VaultDeposit) -> Result<Vec<[u8; 32]>, VaultError> {
-    dep.commitments
+    dep.epoch
+        .as_ref()
+        .map_or(&dep.commitments, |e| &e.commitments)
         .iter()
         .map(|c| hex_array::<32>(c).ok_or(VaultError::Shape("commitment")))
         .collect()
@@ -99,6 +101,50 @@ pub fn build_deposit(
     signing_key: &SigningKey,
     rng: &mut (impl RngCore + CryptoRng),
 ) -> Result<(VaultDeposit, Vec<u8>), VaultError> {
+    let (dep, file, _) = build(input, Mode::Legacy(vault_seed), signing_key, rng)?;
+    Ok((dep, file))
+}
+
+/// The signed record, ciphertext, and transient private deliveries by seat.
+pub type ProtectedDeposit = (VaultDeposit, Vec<u8>, Vec<(u8, Share)>);
+
+/// Create a new deposit with fresh, non-derivable dealing randomness.
+/// The caller privately delivers each share and drops all transient copies.
+///
+/// # Errors
+/// Invalid input, zero activation time or inconsistent signing identity.
+pub fn build_protected(
+    input: &DepositInput<'_>,
+    at: u64,
+    signing_key: &SigningKey,
+    rng: &mut (impl RngCore + CryptoRng),
+) -> Result<ProtectedDeposit, VaultError> {
+    if at == 0 {
+        return Err(VaultError::Shape("protected_at"));
+    }
+    let built = build(input, Mode::Protected(at), signing_key, rng)?;
+    verify_deposit_shape(&built.0, input.ctx)?;
+    let identity = input
+        .ctx
+        .holders_in_genesis_order
+        .iter()
+        .find(|(member, _, _)| member == input.depositor)
+        .ok_or(VaultError::Signature)?;
+    verify_deposit_sig(&built.0, input.republic_id, &identity.1)?;
+    Ok(built)
+}
+
+enum Mode<'a> {
+    Legacy(&'a [u8; 32]),
+    Protected(u64),
+}
+
+fn build(
+    input: &DepositInput<'_>,
+    mode: Mode<'_>,
+    signing_key: &SigningKey,
+    rng: &mut (impl RngCore + CryptoRng),
+) -> Result<ProtectedDeposit, VaultError> {
     check_vault_name(input.name).map_err(VaultError::Label)?;
     check_vault_kind(input.kind).map_err(VaultError::Label)?;
     if input.text.0.len() > VAULT_PAYLOAD_MAX {
@@ -120,7 +166,16 @@ pub fn build_deposit(
         nonce: hex::encode(nonce),
         ..VaultDeposit::default()
     };
-    let seed = deal_seed(vault_seed, input.republic_id, &dep);
+    let seed = match mode {
+        Mode::Legacy(vault_seed) => deal_seed(vault_seed, input.republic_id, &dep),
+        Mode::Protected(at) => {
+            dep.protected_at = Some(at);
+            let mut fresh = Zeroizing::new([0u8; 32]);
+            rng.try_fill_bytes(fresh.as_mut())
+                .map_err(|_| VaultError::Deal)?;
+            fresh
+        }
+    };
     let xs: Vec<u8> = holders.iter().map(|(_, x, _)| *x).collect();
     let dealt = deal(&seed, m, &xs)?;
     dep.commitments = dealt.commitments.iter().map(hex::encode).collect();
@@ -141,28 +196,31 @@ pub fn build_deposit(
         },
         size: u64::try_from(file.len()).map_err(|_| VaultError::TooLarge)?,
     };
-    let sid = secret_id(input.republic_id, &dep);
-    for ((name, _, vault_pk), (_, share)) in holders.iter().zip(&dealt.shares) {
-        let sealed = seal_share(
-            vault_pk,
-            share,
-            &share_aad(&sid, name),
-            &eph(vault_seed, &sid, name),
-        )?;
-        dep.enc_share.push(hex::encode(sealed));
+    if let Mode::Legacy(vault_seed) = mode {
+        let sid = secret_id(input.republic_id, &dep);
+        for ((name, _, vault_pk), (_, share)) in holders.iter().zip(&dealt.shares) {
+            let sealed = seal_share(
+                vault_pk,
+                share,
+                &share_aad(&sid, name),
+                &eph(vault_seed, &sid, name),
+            )?;
+            dep.enc_share.push(hex::encode(sealed));
+        }
     }
     dep.sig_depositor = hex::encode(
         signing_key
             .sign(&deposit_signing_bytes(input.republic_id, &dep))
             .to_bytes(),
     );
-    Ok((dep, file))
+    Ok((dep, file, dealt.shares))
 }
 
 /// The record's shape against the context of the chain it sits in:
 /// holders = every seat but the depositor in genesis order, `m`
-/// commitments that are points, one 80-byte share per holder, hex
-/// fields of the right length, a payload size within the cap.
+/// commitments that are points, hex fields of the right length and a
+/// bounded payload. Only legacy records carry one sealed share per holder.
+/// Folded certificates are verified separately by the base verifier.
 ///
 /// # Errors
 /// [`VaultError::Shape`] (or a label / seat error) naming the field.
@@ -185,10 +243,24 @@ pub fn verify_deposit_shape(dep: &VaultDeposit, ctx: &VaultCtx) -> Result<(), Va
     if dep.commitments.len() != usize::from(dep.m) {
         return Err(VaultError::Shape("commitments"));
     }
-    if commitments_of(dep)?.iter().any(|c| !is_point(c)) {
+    if dep.epoch.is_some() {
+        return Err(VaultError::Shape("epoch outside folded base"));
+    }
+    let commitments = commitments_of(dep)?;
+    if commitments.iter().any(|c| !is_point(c)) {
         return Err(VaultError::Shape("commitment"));
     }
-    if dep.enc_share.len() != holders.len()
+    if let Some(at) = dep.protected_at {
+        if at == 0
+            || dep.m < 2
+            || holders.len() <= usize::from(dep.m)
+            || !dep.enc_share.is_empty()
+            || commitments.first() == Some(&[0; 32])
+            || commitments.last() == Some(&[0; 32])
+        {
+            return Err(VaultError::Shape("protected deposit"));
+        }
+    } else if dep.enc_share.len() != holders.len()
         || dep.enc_share.iter().any(|e| !is_hex(e, SHARE_CT_LEN))
     {
         return Err(VaultError::Shape("enc_share"));
@@ -245,6 +317,9 @@ pub fn check_my_share(
     my_name: &str,
     vault_sk: &VaultSecretKey,
 ) -> Result<Share, ShareFault> {
+    if dep.protected_at.is_some() || dep.epoch.is_some() {
+        return Err(ShareFault::DoesNotOpen);
+    }
     let my_x = holders_of(ctx, &dep.depositor)
         .map_err(|_| ShareFault::NotAHolder)?
         .iter()
@@ -284,6 +359,9 @@ pub fn rederive_share(
     vault_seed: &[u8; 32],
     holder: &str,
 ) -> Result<(Share, Zeroizing<[u8; 32]>), VaultError> {
+    if dep.protected_at.is_some() || dep.epoch.is_some() {
+        return Err(VaultError::WrongSeed);
+    }
     let holders = holders_of(ctx, &dep.depositor)?;
     let i = holders
         .iter()
@@ -316,6 +394,9 @@ pub fn recover_secret(
     republic_id: &str,
     vault_seed: &[u8; 32],
 ) -> Result<SecretScalar, VaultError> {
+    if dep.protected_at.is_some() || dep.epoch.is_some() {
+        return Err(VaultError::WrongSeed);
+    }
     let s = secret_from_seed(&deal_seed(vault_seed, republic_id, dep));
     if dep.commitments.first() != Some(&hex::encode(s.commitment())) {
         return Err(VaultError::WrongSeed);

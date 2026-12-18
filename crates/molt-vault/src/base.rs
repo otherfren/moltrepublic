@@ -22,7 +22,23 @@ pub fn verify_base(base: &VaultBase, republic_id: &str, ctx: &VaultCtx) -> Resul
         if !slots.insert((dep.depositor.as_str(), dep.name.as_str())) {
             return Err(VaultError::Base("a slot twice".to_string()));
         }
-        verify_deposit_shape(dep, ctx)?;
+        if let Some(epoch) = &dep.epoch {
+            let at = dep.protected_at.ok_or(VaultError::Shape("legacy epoch"))?;
+            let mut original = dep.clone();
+            original.epoch = None;
+            verify_deposit_shape(&original, ctx)?;
+            if epoch.depositor != dep.depositor
+                || epoch.secret_id != secret_id(republic_id, dep)
+                || epoch.activated_at < at
+                || epoch.commitments.first() != dep.commitments.first()
+                || epoch.commitments == dep.commitments
+            {
+                return Err(VaultError::Shape("epoch binding"));
+            }
+            crate::verify_epoch(epoch, republic_id, ctx)?;
+        } else {
+            verify_deposit_shape(dep, ctx)?;
+        }
         let identity_pk = ctx
             .holders_in_genesis_order
             .iter()

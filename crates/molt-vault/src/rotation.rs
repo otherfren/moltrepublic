@@ -85,7 +85,9 @@ impl RotationRound<'_> {
         if ctx.m < 2 || n < usize::from(ctx.m) + 2 || n > usize::from(u8::MAX) {
             return Err(VaultError::Threshold);
         }
-        if ready.len() != n || confirmed.len() != n || stored.len() != n - 1
+        if ready.len() != n
+            || confirmed.len() != n
+            || stored.len() != n - 1
             || !seats.iter().any(|(name, _, _)| name == self.depositor)
         {
             return Err(VaultError::Shape("rotation participants"));
@@ -100,16 +102,89 @@ impl RotationRound<'_> {
             }
             let vk = VerifyingKey::from_bytes(&key).map_err(|_| VaultError::Key)?;
             let verify = |stage, sig| {
-                vk.verify_strict(&self.signing_bytes(stage, name), &Signature::from_bytes(sig))
-                    .map_err(|_| VaultError::Signature)
+                vk.verify_strict(
+                    &self.signing_bytes(stage, name),
+                    &Signature::from_bytes(sig),
+                )
+                .map_err(|_| VaultError::Signature)
             };
             verify(RotationStage::Ready, &ready[i])?;
             if name != self.depositor {
-                let receipt = receipts.next().ok_or(VaultError::Shape("rotation receipt"))?;
+                let receipt = receipts
+                    .next()
+                    .ok_or(VaultError::Shape("rotation receipt"))?;
                 verify(RotationStage::Stored(transcript), receipt)?;
             }
             verify(RotationStage::Confirmed(transcript), &confirmed[i])?;
         }
         Ok(())
     }
+}
+
+/// Check a compact certificate's shape and all final attestations.
+/// The engine checks its parent, devices and current deposit on replay,
+/// and recomputes the proposal and transcript before confirming.
+///
+/// # Errors
+/// Invalid roster, shape, points or seat signature.
+pub fn verify_epoch(
+    cert: &molt_core::vault::rotation::EpochCertificate,
+    rid: &str,
+    ctx: &VaultCtx,
+) -> Result<(), VaultError> {
+    let n = ctx.holders_in_genesis_order.len();
+    if ctx.m < 2 || n < usize::from(ctx.m) + 2 || n > usize::from(u8::MAX) {
+        return Err(VaultError::Threshold);
+    }
+    let field = |value: &str| hex_array::<32>(value).ok_or(VaultError::Shape("epoch digest"));
+    if cert.counter == 0
+        || cert.activated_at == 0
+        || cert.confirmations.len() != n
+        || (cert.counter == 1) != (cert.parent == cert.secret_id)
+        || cert.commitments.len() != usize::from(ctx.m)
+        || !ctx
+            .holders_in_genesis_order
+            .iter()
+            .any(|(seat, _, _)| seat == &cert.depositor)
+    {
+        return Err(VaultError::Shape("epoch"));
+    }
+    field(&cert.transcript)?;
+    field(&cert.devices)?;
+    for (i, c) in cert.commitments.iter().enumerate() {
+        let point = field(c)?;
+        if !crate::share::is_point(&point)
+            || ((i == 0 || i + 1 == cert.commitments.len()) && point == [0; 32])
+        {
+            return Err(VaultError::Shape("epoch commitment"));
+        }
+    }
+    let round = RotationRound {
+        republic: rid,
+        deposit: field(&cert.secret_id)?,
+        parent: field(&cert.parent)?,
+        epoch: cert.counter,
+        nonce: field(&cert.nonce)?,
+        proposal: field(&cert.proposal)?,
+        depositor: &cert.depositor,
+    };
+    let stage = RotationStage::Confirmed(field(&cert.digest())?);
+    let mut names = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    for ((name, identity, _), signature) in
+        ctx.holders_in_genesis_order.iter().zip(&cert.confirmations)
+    {
+        let key = hex_array(identity).ok_or(VaultError::Key)?;
+        if !names.insert(name) || !keys.insert(key) {
+            return Err(VaultError::Shape("duplicate rotation seat"));
+        }
+        let vk = VerifyingKey::from_bytes(&key).map_err(|_| VaultError::Key)?;
+        let sig = hex_array(signature).ok_or(VaultError::Signature)?;
+        vk.verify_strict(
+            &round.signing_bytes(stage, name),
+            &Signature::from_bytes(&sig),
+        )
+        .map_err(|_| VaultError::Signature)?;
+    }
+    Ok(())
 }

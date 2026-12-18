@@ -14,9 +14,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{hkdf_expand, VaultError};
 
-type Id = IdentifierPrimeField<WrappedScalar>;
+pub(crate) type Id = IdentifierPrimeField<WrappedScalar>;
 type VShare = (Id, Id);
-type Verifier = ValueGroup<WrappedRistretto>;
+pub(crate) type Verifier = ValueGroup<WrappedRistretto>;
 
 /// One Shamir share value: a scalar's 32 bytes, as dealt or as opened
 /// (possibly non-canonical when a depositor cheats). `Debug` never prints
@@ -37,7 +37,7 @@ impl Share {
         &self.0
     }
 
-    fn scalar(&self) -> Option<Scalar> {
+    pub(crate) fn scalar(&self) -> Option<Scalar> {
         Option::from(Scalar::from_canonical_bytes(self.0))
     }
 }
@@ -89,7 +89,7 @@ pub struct Dealt {
     pub commitments: Vec<[u8; 32]>,
 }
 
-fn id(x: u8) -> Id {
+pub(crate) fn id(x: u8) -> Id {
     IdentifierPrimeField(WrappedScalar::from(u64::from(x)))
 }
 
@@ -107,6 +107,20 @@ pub(crate) fn secret_from_seed(deal_seed: &[u8; 32]) -> SecretScalar {
 /// [`VaultError::Threshold`] unless `2 <= m <= xs.len()`; a zero or
 /// repeated x is [`VaultError::Deal`].
 pub fn deal(deal_seed: &[u8; 32], m: u8, xs: &[u8]) -> Result<Dealt, VaultError> {
+    split(
+        secret_from_seed(deal_seed),
+        m,
+        xs,
+        rand_chacha::ChaCha20Rng::from_seed(*deal_seed),
+    )
+}
+
+pub(crate) fn split(
+    s: SecretScalar,
+    m: u8,
+    xs: &[u8],
+    rng: impl crate::rand_core::RngCore + crate::rand_core::CryptoRng,
+) -> Result<Dealt, VaultError> {
     if m < 2 || usize::from(m) > xs.len() {
         return Err(VaultError::Threshold);
     }
@@ -114,9 +128,7 @@ pub fn deal(deal_seed: &[u8; 32], m: u8, xs: &[u8]) -> Result<Dealt, VaultError>
     if xs.iter().any(|x| *x == 0 || !seen.insert(*x)) {
         return Err(VaultError::Deal);
     }
-    let s = secret_from_seed(deal_seed);
     let ids: Vec<Id> = xs.iter().copied().map(id).collect();
-    let rng = rand_chacha::ChaCha20Rng::from_seed(*deal_seed);
     // vsss-rs's own polynomial and the rng's key state stay unwiped (plan 1.3.17)
     let mut secret = IdentifierPrimeField(WrappedScalar(s.0));
     let split = vsss_rs::feldman::split_secret_with_participant_generator::<VShare, Verifier>(

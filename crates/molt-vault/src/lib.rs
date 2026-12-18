@@ -14,6 +14,7 @@ mod deposit;
 mod key;
 mod payload;
 mod read;
+mod reshare;
 mod rng;
 mod rotation;
 mod seal;
@@ -22,14 +23,15 @@ mod share;
 pub use base::verify_base;
 pub use complaint::decide;
 pub use deposit::{
-    build_deposit, check_my_share, recover_secret, rederive_share, verify_deposit_shape,
-    verify_deposit_sig, DepositInput, ShareFault,
+    build_deposit, build_protected, check_my_share, recover_secret, rederive_share,
+    verify_deposit_shape, verify_deposit_sig, DepositInput, ProtectedDeposit, ShareFault,
 };
 pub use key::{canonical_vault_pk, derive_vault_seed, vault_keypair, VaultSecretKey};
 pub use payload::{decrypt_payload, dek, encrypt_payload, open_payload, PAYLOAD_OVERHEAD};
 pub use read::{read, Opened, ReadFault, SeatShare};
+pub use reshare::{reshare_commitments, reshare_deal, reshare_receive, Contribution};
 pub use rng::IkmRng;
-pub use rotation::{RotationRound, RotationStage};
+pub use rotation::{verify_epoch, RotationRound, RotationStage};
 pub use seal::{open_resp, open_share, seal_resp, seal_share, SHARE_CT_LEN};
 pub use share::{combine, deal, verify_share, Dealt, SecretScalar, Share};
 
