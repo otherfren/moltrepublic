@@ -7249,6 +7249,31 @@ mod tests {
     }
 
     #[test]
+    fn vault_local_pause_persists_across_restart_and_activation() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = vault_ws(&tmp.path().join("workspaces"));
+        let path = ws.dir().to_owned();
+        let handle = start_writer(ws);
+        let id = [1; 32];
+        assert!(!handle.vault_paused_blocking(id).expect("no decision"));
+        handle.set_vault_paused_blocking(id, true).expect("pause");
+        handle.stage_vault_epoch_blocking(id,None,id,Zeroizing::new([2;32])).expect("stage");
+        handle.note_vault_custody_blocking(id,3,[4;32]).expect("observed");
+        handle.clone().close(None);
+        assert!(handle.vault_paused_blocking(id).is_err());
+        let (ws, _) = open_workspace(&path).expect("reopen");
+        let handle = start_writer(ws);
+        handle.activate_vault_epoch_blocking(id,None,id).expect("activate");
+        assert!(handle.vault_paused_blocking(id).expect("still paused"));
+        handle.set_vault_paused_blocking(id,false).expect("resume");
+        assert!(!handle.vault_paused_blocking(id).expect("resumed"));
+        handle.retire_vault_deposit_blocking(id).expect("retire");
+        assert!(handle.set_vault_paused_blocking(id,false).is_err());
+        assert!(handle.vault_paused_blocking(id).is_err());
+        handle.close(None);
+    }
+
+    #[test]
     fn vault_custody_inventory_survives_recovery_over_a_stale_local_share() {
         let tmp = tempfile::tempdir().expect("tmp");
         let ws = vault_ws(&tmp.path().join("workspaces"));

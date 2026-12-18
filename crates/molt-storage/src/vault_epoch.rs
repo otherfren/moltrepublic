@@ -58,6 +58,7 @@ struct Journal {
     recovery_parent: Option<Digest>,
     aborted: Vec<Digest>,
     retired: bool,
+    paused: bool,
     round: Option<Round>,
 }
 
@@ -151,7 +152,7 @@ impl OpenedWorkspace {
         }
         let header = &plain[2 * SLOT..HEADER];
         let retired = match header[0] {
-            0 | 2 => false,
+            0 | 2 | 4 | 6 => false,
             1 => true,
             _ => return Err(conflict()),
         };
@@ -168,7 +169,7 @@ impl OpenedWorkspace {
             return Err(conflict());
         }
         let (history, rest) = plain[HEADER..].split_at(count * 32);
-        let (observed, round) = if header[0] == 2 {
+        let (observed, round) = if header[0] & 2 != 0 {
             let item = rest.get(..OBSERVATION).ok_or_else(conflict)?;
             let height = u64::from_le_bytes(item[..8].try_into().map_err(|_| conflict())?);
             let slot = item[8..].try_into().map_err(|_| conflict())?;
@@ -188,6 +189,7 @@ impl OpenedWorkspace {
             active: decode(&plain[..SLOT])?,
             candidate: decode(&plain[SLOT..2 * SLOT])?,
             retired,
+            paused: header[0] & 4 != 0,
             recovery_parent,
             aborted,
             round: (!round.is_empty()).then(|| Zeroizing::new(round.to_vec())),
@@ -219,11 +221,11 @@ impl OpenedWorkspace {
                 slot[33..].copy_from_slice(&*g.share);
             }
         }
-        plain.push(if record.observed.is_some() {
-            2
-        } else {
+        plain.push(
             u8::from(record.retired)
-        });
+                | (u8::from(record.observed.is_some()) << 1)
+                | (u8::from(record.paused) << 2),
+        );
         plain.push(u8::from(record.recovery_parent.is_some()));
         plain.extend(record.recovery_parent.unwrap_or_default());
         plain.extend(
@@ -438,6 +440,38 @@ impl OpenedWorkspace {
         self.persist_epoch(id, &key, &record)
     }
 
+    /// Store the device's immediate stop for protected grant answers.
+    /// Staging and activation retain this decision.
+    ///
+    /// # Errors
+    /// Fails on retired deposits, unreadable state or a storage failure.
+    pub fn set_vault_paused(&mut self, id: Digest, paused: bool) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
+        let key = self.epoch_key()?;
+        let mut record = self.epoch_journal(id, &key)?;
+        if record.retired {
+            return Err(conflict());
+        }
+        if record.paused == paused {
+            return self.epoch_barrier();
+        }
+        record.paused = paused;
+        self.persist_epoch(id, &key, &record)
+    }
+
+    /// Check the local grant stop before responding. An error must inhibit the answer.
+    ///
+    /// # Errors
+    /// Fails on retired deposits and unreadable state.
+    pub fn vault_paused(&self, id: Digest) -> Result<bool, StorageError> {
+        let _lock = self.epoch_lock(id)?;
+        let record = self.epoch_journal(id, &*self.epoch_key()?)?;
+        if record.retired {
+            return Err(conflict());
+        }
+        Ok(record.paused)
+    }
+
     /// Inventory active material even if the corresponding payload was lost.
     ///
     /// # Errors
@@ -465,7 +499,10 @@ impl OpenedWorkspace {
             let _lock = self.epoch_lock(id)?;
             let record = self.epoch_journal(id, &key)?;
             if !record.retired
-                && (record.active.is_some() || record.candidate.is_some() || record.round.is_some())
+                && (record.paused
+                    || record.active.is_some()
+                    || record.candidate.is_some()
+                    || record.round.is_some())
             {
                 out.push(VaultCustody {
                     id,
@@ -497,7 +534,10 @@ impl OpenedWorkspace {
             };
         }
         if record.retired
-            || (record.active.is_none() && record.candidate.is_none() && record.round.is_none())
+            || (!record.paused
+                && record.active.is_none()
+                && record.candidate.is_none()
+                && record.round.is_none())
         {
             return Ok(());
         }
@@ -562,6 +602,22 @@ impl StorageHandle {
             .map_err(|_| writer_gone())?;
         rx.recv().map_err(|_| writer_gone())?
     }
+    /// Store a local grant stop or explicit resume before returning.
+    ///
+    /// # Errors
+    /// Propagates writer loss, corruption and storage failures.
+    pub fn set_vault_paused_blocking(&self, id: Digest, paused: bool) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.set_vault_paused(id, paused))
+    }
+
+    /// Read the local stop. An error must inhibit the answer.
+    ///
+    /// # Errors
+    /// Propagates writer loss, corruption and storage failures.
+    pub fn vault_paused_blocking(&self, id: Digest) -> Result<bool, StorageError> {
+        self.epoch_blocking(move |ws| ws.vault_paused(id))
+    }
+
     /// Inventory custody after queued writes finish.
     ///
     /// # Errors
