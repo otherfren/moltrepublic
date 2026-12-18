@@ -16,7 +16,8 @@ const SLOT: usize = 1 + 32 + 32;
 const MAX_ROUND: usize = 8 * 1024 * 1024;
 const MAX_ABORTS: usize = 4096;
 const HEADER: usize = SLOT * 2 + 1 + 1 + 32 + 4;
-const MAX_RECORD: usize = HEADER + MAX_ABORTS * 32 + MAX_ROUND + 40;
+const OBSERVATION: usize = 8 + 32;
+const MAX_RECORD: usize = HEADER + OBSERVATION + MAX_ABORTS * 32 + MAX_ROUND + 40;
 type Round = Zeroizing<Vec<u8>>;
 
 pub(super) fn file_name(id: Digest) -> String {
@@ -39,8 +40,17 @@ struct Generation {
     share: Material,
 }
 
+/// Authenticated local record summary for retirement after a covering cut.
+pub struct VaultCustody {
+    /// Immutable deposit identifier.
+    pub id: [u8; 32],
+    /// Verified adopted height and slot digest. Pending proposals have none.
+    pub observed: Option<(u64, [u8; 32])>,
+}
+
 #[derive(Default, PartialEq, Eq)]
 struct Journal {
+    observed: Option<(u64, Digest)>,
     active: Option<Generation>,
     candidate: Option<Generation>,
     // A replacement holder has no active local share. Its signed parent
@@ -141,7 +151,7 @@ impl OpenedWorkspace {
         }
         let header = &plain[2 * SLOT..HEADER];
         let retired = match header[0] {
-            0 => false,
+            0 | 2 => false,
             1 => true,
             _ => return Err(conflict()),
         };
@@ -157,7 +167,15 @@ impl OpenedWorkspace {
         if count > MAX_ABORTS || plain.len() < HEADER + count * 32 {
             return Err(conflict());
         }
-        let (history, round) = plain[HEADER..].split_at(count * 32);
+        let (history, rest) = plain[HEADER..].split_at(count * 32);
+        let (observed, round) = if header[0] == 2 {
+            let item = rest.get(..OBSERVATION).ok_or_else(conflict)?;
+            let height = u64::from_le_bytes(item[..8].try_into().map_err(|_| conflict())?);
+            let slot = item[8..].try_into().map_err(|_| conflict())?;
+            (Some((height, slot)), &rest[OBSERVATION..])
+        } else {
+            (None, rest)
+        };
         if round.len() > MAX_ROUND {
             return Err(conflict());
         }
@@ -166,6 +184,7 @@ impl OpenedWorkspace {
             .map(|d| d.try_into().map_err(|_| conflict()))
             .collect::<Result<_, _>>()?;
         Ok(Journal {
+            observed,
             active: decode(&plain[..SLOT])?,
             candidate: decode(&plain[SLOT..2 * SLOT])?,
             retired,
@@ -184,7 +203,10 @@ impl OpenedWorkspace {
         if record.aborted.len() > MAX_ABORTS {
             return Err(conflict());
         }
-        let len = HEADER + record.aborted.len() * 32 + record.round.as_ref().map_or(0, |r| r.len());
+        let len = HEADER
+            + OBSERVATION
+            + record.aborted.len() * 32
+            + record.round.as_ref().map_or(0, |r| r.len());
         let mut plain = Zeroizing::new(Vec::with_capacity(len));
         plain.resize(2 * SLOT, 0);
         for (slot, generation) in plain
@@ -197,7 +219,11 @@ impl OpenedWorkspace {
                 slot[33..].copy_from_slice(&*g.share);
             }
         }
-        plain.push(u8::from(record.retired));
+        plain.push(if record.observed.is_some() {
+            2
+        } else {
+            u8::from(record.retired)
+        });
         plain.push(u8::from(record.recovery_parent.is_some()));
         plain.extend(record.recovery_parent.unwrap_or_default());
         plain.extend(
@@ -207,6 +233,10 @@ impl OpenedWorkspace {
         );
         for digest in &record.aborted {
             plain.extend(digest);
+        }
+        if let Some((height, slot)) = record.observed {
+            plain.extend(height.to_le_bytes());
+            plain.extend(slot);
         }
         if let Some(round) = &record.round {
             plain.extend_from_slice(round);
@@ -241,7 +271,8 @@ impl OpenedWorkspace {
     /// Stage for a replacement device after verified re-admission.
     ///
     /// # Errors
-    /// Requires a missing local share and the certified previous epoch.
+    /// Requires a missing or stale local share and the certified previous epoch.
+    /// The caller verifies the covering certificate before requesting recovery.
     pub fn stage_recovered_vault_epoch(
         &mut self,
         id: Digest,
@@ -263,10 +294,13 @@ impl OpenedWorkspace {
         let _lock = self.epoch_lock(id)?;
         let key = self.epoch_key()?;
         let mut record = self.epoch_journal(id, &key)?;
+        let current = record.active.as_ref().map(|g| g.id);
         if record.retired
             || record.aborted.contains(&next)
             || parent.or(recovery) == Some(next)
-            || record.active.as_ref().map(|g| g.id) != parent
+            || current == Some(next)
+            || (recovery.is_none() && current != parent)
+            || (recovery.is_some() && current == recovery)
         {
             return Err(conflict());
         }
@@ -302,7 +336,7 @@ impl OpenedWorkspace {
             self.epoch_barrier()?;
             return Ok(());
         }
-        if current.or(record.recovery_parent) != parent
+        if record.recovery_parent.or(current) != parent
             || record.candidate.as_ref().map(|g| g.id) != Some(next)
         {
             return Err(conflict());
@@ -404,6 +438,73 @@ impl OpenedWorkspace {
         self.persist_epoch(id, &key, &record)
     }
 
+    /// Inventory active material even if the corresponding payload was lost.
+    ///
+    /// # Errors
+    /// Fails closed on unreadable journals and directory errors.
+    pub fn vault_custody(&self) -> Result<Vec<VaultCustody>, StorageError> {
+        let mut out = Vec::new();
+        let key = self.epoch_key()?;
+        for entry in std::fs::read_dir(self.epoch_dir()?)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|s| is_local_file(s)) else {
+                continue;
+            };
+            if !entry.file_type()?.is_file() {
+                return Err(conflict());
+            }
+            let digest = name
+                .strip_prefix("vault-local-")
+                .and_then(|s| s.strip_suffix(".state"))
+                .ok_or_else(conflict)?;
+            let id = hex::decode(digest)
+                .map_err(|_| conflict())?
+                .try_into()
+                .map_err(|_| conflict())?;
+            let _lock = self.epoch_lock(id)?;
+            let record = self.epoch_journal(id, &key)?;
+            if !record.retired
+                && (record.active.is_some() || record.candidate.is_some() || record.round.is_some())
+            {
+                out.push(VaultCustody {
+                    id,
+                    observed: record.observed,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Associate existing custody with the first verified adopted block or base.
+    ///
+    /// # Errors
+    /// Refuses a slot change, unreadable state or a storage failure.
+    pub fn note_vault_custody(
+        &mut self,
+        id: Digest,
+        height: u64,
+        slot: Digest,
+    ) -> Result<(), StorageError> {
+        let _lock = self.epoch_lock(id)?;
+        let key = self.epoch_key()?;
+        let mut record = self.epoch_journal(id, &key)?;
+        if let Some((_, previous)) = record.observed {
+            return if previous == slot {
+                Ok(())
+            } else {
+                Err(conflict())
+            };
+        }
+        if record.retired
+            || (record.active.is_none() && record.candidate.is_none() && record.round.is_none())
+        {
+            return Ok(());
+        }
+        record.observed = Some((height, slot));
+        self.persist_epoch(id, &key, &record)
+    }
+
     /// Replace all material with an authenticated tombstone after a finalized replacement.
     ///
     /// # Errors
@@ -460,6 +561,25 @@ impl StorageHandle {
             .send(WriterMsg::VaultEpoch(req))
             .map_err(|_| writer_gone())?;
         rx.recv().map_err(|_| writer_gone())?
+    }
+    /// Inventory custody after queued writes finish.
+    ///
+    /// # Errors
+    /// Propagates writer loss, corruption and storage failures.
+    pub fn vault_custody_blocking(&self) -> Result<Vec<VaultCustody>, StorageError> {
+        self.epoch_blocking(|ws| ws.vault_custody())
+    }
+    /// Bind existing custody to its verified adopted slot and height.
+    ///
+    /// # Errors
+    /// Propagates writer loss, corruption and storage failures.
+    pub fn note_vault_custody_blocking(
+        &self,
+        id: Digest,
+        height: u64,
+        slot: Digest,
+    ) -> Result<(), StorageError> {
+        self.epoch_blocking(move |ws| ws.note_vault_custody(id, height, slot))
     }
     /// Stage a share against the active local epoch.
     ///

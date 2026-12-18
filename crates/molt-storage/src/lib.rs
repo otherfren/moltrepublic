@@ -51,6 +51,7 @@ pub mod export;
 pub mod import;
 mod segkeys;
 mod vault_epoch;
+pub use vault_epoch::VaultCustody;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -7245,6 +7246,39 @@ mod tests {
     fn vault_ws(root: &Path) -> OpenedWorkspace {
         let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
         create_workspace(root, &seed, &founded(42)).expect("create")
+    }
+
+    #[test]
+    fn vault_custody_inventory_survives_recovery_over_a_stale_local_share() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = vault_ws(&tmp.path().join("workspaces"));
+        let path = ws.dir().to_owned();
+        let handle = start_writer(ws);
+        let id = [1; 32];
+        let stale = [2; 32];
+        let certified = [3; 32];
+        let next = [4; 32];
+        let slot = [5; 32];
+        handle.stage_vault_epoch_blocking(id, None, stale, Zeroizing::new([6; 32])).expect("stage");
+        handle.activate_vault_epoch_blocking(id, None, stale).expect("active");
+        handle.note_vault_custody_blocking(id, 20, slot).expect("observed");
+        assert!(handle.note_vault_custody_blocking(id, 21, [8; 32]).is_err());
+        assert!(handle.stage_recovered_vault_epoch_blocking(id, certified, stale, Zeroizing::new([8; 32])).is_err());
+        handle.stage_recovered_vault_epoch_blocking(id, certified, next, Zeroizing::new([7; 32])).expect("catch up");
+        assert!(handle.activate_vault_epoch_blocking(id, Some(stale), next).is_err());
+        assert_eq!(&*handle.active_vault_epoch_blocking(id, stale).expect("preserved"), &[6; 32]);
+        handle.close(None);
+        let (ws, _) = open_workspace(&path).expect("reopen");
+        let handle = start_writer(ws);
+        let items = handle.vault_custody_blocking().expect("inventory");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, id);
+        assert_eq!(items[0].observed, Some((20, slot)));
+        handle.activate_vault_epoch_blocking(id, Some(certified), next).expect("adopt");
+        assert_eq!(&*handle.active_vault_epoch_blocking(id, next).expect("new active"), &[7; 32]);
+        handle.retire_vault_deposit_blocking(id).expect("retire");
+        assert!(handle.vault_custody_blocking().expect("inventory").is_empty());
+        handle.close(None);
     }
 
     #[test]
