@@ -596,7 +596,7 @@ export component BoardRow inherits Rectangle {
     in property <bool> problem;
     callback chosen();
     border-radius: Theme.win95 ? 0px : 6px;
-    background: root.selected ? Theme.raised : (ta.has-hover ? Theme.panel-2 : transparent);
+    background: root.selected ? Theme.accent-soft : (ta.has-hover ? Theme.panel-2 : transparent);
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => {
@@ -611,20 +611,14 @@ export component BoardRow inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             height: 20px * Theme.ui-scale;
-            Rectangle {
-                width: 20px;
-                height: 20px;
-                clip: true;
+            Image {
+                width: 16px * Theme.ui-scale;
+                height: 16px * Theme.ui-scale;
                 y: (parent.height - self.height) / 2;
-                Text {
-                    text: Board.icon(root.state);
-                    font-family: "Twemoji Mozilla";
-                    font-size: 13px;
-                    width: 100%;
-                    height: 100%;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+                colorize: Board.tone(root.state);
+                source: root.state == 0 ? @image-url("assets/task-edit.svg")
+                    : root.state == 1 ? @image-url("assets/task-play.svg")
+                    : @image-url("assets/task-done.svg");
             }
             if root.mark > 0: Text {
                 text: Board.mark-glyph(root.mark);
@@ -660,7 +654,7 @@ export component BoardRow inherits Rectangle {
             }
         }
         if root.waits != "": HorizontalLayout {
-            padding-left: 28px;
+            padding-left: 16px * Theme.ui-scale + 8px;
             Text {
                 text: root.waits;
                 color: Theme.faint;
@@ -669,7 +663,7 @@ export component BoardRow inherits Rectangle {
             }
         }
         HorizontalLayout {
-            padding-left: 28px;
+            padding-left: 16px * Theme.ui-scale + 8px;
             ProgressBar {
                 height: 3px;
                 done: root.done;

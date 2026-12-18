@@ -2208,6 +2208,8 @@ export global Strings {
     // Robo-Scrum
     in property <string> bd-priority;
     in property <string> bd-dependencies;
+    in property <string> bd-no-match;
+    in property <string> bd-changes;
     in property <string> bd-personal;
     in property <string> bd-planning;
     in property <string> bd-execution;
@@ -2443,6 +2445,8 @@ export global Board {
     in-out property <string> task-scope;
     in-out property <string> task-preconditions;
     in-out property <string> task-dependencies;
+    in-out property <bool> task-can-close;
+    in-out property <bool> task-can-edit;
     in-out property <bool> task-markable;
     in-out property <int> task-my-mark;
     in-out property <bool> task-has-chat;

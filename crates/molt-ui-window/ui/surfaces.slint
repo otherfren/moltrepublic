@@ -2591,9 +2591,19 @@ component BoardManageLine inherits Rectangle {
     }
 }
 
-// One task card: title and the seats' marks on top, priority and status
-// below. The status tone colours the stripe and tints the card, its icon
-// stands beside the word, so colour never stands alone.
+component TaskIcon inherits Image {
+    in property <int> tone;
+    width: 16px * Theme.ui-scale;
+    height: 16px * Theme.ui-scale;
+    colorize: Board.ink(tone);
+    source: tone == 0 ? @image-url("assets/task-wait.svg")
+        : tone == 1 ? @image-url("assets/task-play.svg")
+        : tone == 2 ? @image-url("assets/task-done.svg")
+        : tone == 3 ? @image-url("assets/task-problem.svg")
+        : @image-url("assets/trash.svg");
+}
+
+// The status icon and word share the stripe colour.
 component TaskCard inherits DragCard {
     in property <BoardCard> c;
     callback menu(string);
@@ -2696,12 +2706,11 @@ component TaskCard inherits DragCard {
                 accessible-action-default => {
                     Board.connect(c.id);
                 }
-                Text {
-                    text: "🔗";
-                    font-family: "Twemoji Mozilla";
-                    font-size: 11px * Theme.ui-scale;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                Image {
+                    source: @image-url("assets/link.svg");
+                    width: 14px * Theme.ui-scale;
+                    height: self.width;
+                    colorize: Theme.dim;
                 }
                 lta := TouchArea {
                     clicked => {
@@ -2721,12 +2730,7 @@ component TaskCard inherits DragCard {
                 accessible-role: text;
                 accessible-label: Strings.bd-human;
             }
-            Text {
-                text: c.glyph;
-                font-family: "Twemoji Mozilla";
-                font-size: Theme.fs-cap;
-                vertical-alignment: center;
-            }
+            TaskIcon { tone: c.tone; }
             Text {
                 text: c.status;
                 color: root.tone;
@@ -2981,6 +2985,42 @@ component FilterIcon inherits Path {
     stroke-width: 0px;
 }
 
+component BoardFilterBar inherits HorizontalLayout {
+    spacing: 6px;
+    horizontal-stretch: 0;
+    VerticalLayout {
+        alignment: center;
+        FilterIcon { }
+    }
+    Text {
+        horizontal-stretch: 0;
+        text: Strings.bd-filter;
+        color: Theme.dim;
+        font-size: Theme.fs-cap;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        AppDropdown {
+            width: 170px * Theme.ui-scale;
+            height: 28px * Theme.ui-scale;
+            model: [Strings.bd-show-everything, Strings.bd-show-mine, Strings.bd-show-problem, Strings.bd-show-human];
+            current-index <=> Board.filter;
+            changed(i) => {
+                Board.set-filter(i);
+            }
+        }
+    }
+    if Board.filter != 0: AppButton {
+        height: 28px * Theme.ui-scale;
+        pad: 10px;
+        label: Strings.bd-clear-filter;
+        clicked => {
+            Board.set-filter(0);
+        }
+    }
+}
+
 component PriorityRow inherits Rectangle {
     in property <BoardCard> c;
     property <bool> selected: Board.focused-task == c.id;
@@ -2996,7 +3036,8 @@ component PriorityRow inherits Rectangle {
         padding: 12px;
         spacing: 10px;
         Text {
-            text: "#" + root.c.rank;
+            text: root.c.rank == "" ? "+" : "#" + root.c.rank;
+            font-weight: 600;
             color: Theme.dim;
             font-size: Theme.fs-cap;
             vertical-alignment: center;
@@ -3005,7 +3046,7 @@ component PriorityRow inherits Rectangle {
             spacing: 4px;
             horizontal-stretch: 1;
             Text {
-                text: root.c.title;
+                text: (root.c.mark > 0 ? Board.mark-glyph(root.c.mark) + " " : "") + root.c.title;
                 color: Theme.text;
                 font-size: Theme.fs-body;
                 font-weight: 600;
@@ -3018,12 +3059,16 @@ component PriorityRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: Board.ink(root.c.tone);
+        if root.c.marks != "": Text {
+            text: root.c.marks;
+            accessible-label: root.c.marks-label;
+            font-family: "Twemoji Mozilla";
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            max-width: 60px * Theme.ui-scale;
+            overflow: elide;
         }
+        TaskIcon { tone: root.c.tone; }
     }
     hit := TouchArea {
         mouse-cursor: pointer;
@@ -3079,7 +3124,29 @@ component TaskDetails inherits VerticalLayout {
         icon: @image-url("assets/chat.svg");
         clicked => { Board.task-chat(root.c.id); }
     }
-    if Board.task-markable: VerticalLayout {
+    if Board.editing && (Board.task-can-close || Board.task-can-edit): VerticalLayout {
+        spacing: 7px;
+        Rectangle { height: 1px; background: Theme.line; }
+        Text {
+            text: Strings.bd-changes;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            wrap: word-wrap;
+        }
+        if Board.task-can-edit: AppButton {
+            label: root.c.time ? Strings.bd-edit-cond : Strings.bd-edit-task;
+            icon: @image-url("assets/task-edit.svg");
+            icon-set: true;
+            clicked => { Board.open-edit(root.c.id); }
+        }
+        if Board.task-can-close: AppButton {
+            label: Strings.bd-act-done;
+            icon: @image-url("assets/task-done.svg");
+            icon-set: true;
+            clicked => { Board.act(root.c.id, "done"); }
+        }
+    }
+    if !Board.editing && Board.task-markable: VerticalLayout {
         spacing: 7px;
         Rectangle { height: 1px; background: Theme.line; }
         Text {
@@ -3090,16 +3157,22 @@ component TaskDetails inherits VerticalLayout {
         }
         AppButton {
             label: Strings.bd-mark-working;
+            icon: @image-url("assets/task-play.svg");
+            icon-set: true;
             primary: Board.task-my-mark == 1;
             clicked => { Board.mark-task(root.c.id, "working"); }
         }
         AppButton {
             label: Strings.bd-mark-done;
+            icon: @image-url("assets/task-done.svg");
+            icon-set: true;
             primary: Board.task-my-mark == 2;
             clicked => { Board.mark-task(root.c.id, "done"); }
         }
         AppButton {
             label: Strings.bd-mark-problem;
+            icon: @image-url("assets/task-problem.svg");
+            icon-set: true;
             primary: Board.task-my-mark == 3;
             clicked => { Board.mark-task(root.c.id, "problem"); }
         }
@@ -3122,7 +3195,6 @@ component PriorityPane inherits Rectangle {
         gap: 7px;
         for i in Board.priority-order: PriorityRow {
             c: Board.cards[i];
-            opacity: Board.cards[i].dim ? 0.45 : 1;
         }
     }
     PanePanel {
@@ -3241,10 +3313,10 @@ export component BoardPane inherits VerticalLayout {
     }
     // the draft: only while editing
     if Board.editing: Rectangle {
-        background: Theme.panel;
-        border-radius: Theme.win95 ? 0px : 8px;
+        background: Theme.accent-soft;
+        border-radius: Theme.radius;
         border-width: Theme.border-w;
-        border-color: Theme.line;
+        border-color: Theme.accent;
         height: draft-row.preferred-height;
         draft-row := HorizontalLayout {
             padding: 9px;
@@ -3283,7 +3355,8 @@ export component BoardPane inherits VerticalLayout {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.bd-undo;
-                emoji: "↩️";
+                icon-set: true;
+                icon: @image-url("assets/task-undo.svg");
                 enabled: Board.drafting;
                 clicked => {
                     Board.undo();
@@ -3328,7 +3401,8 @@ export component BoardPane inherits VerticalLayout {
             height: 28px * Theme.ui-scale;
             pad: 10px;
             label: Strings.bd-new-board;
-            emoji: "➕";
+            icon-set: true;
+            icon: @image-url("assets/task-plus.svg");
             clicked => {
                 Board.open-new("board", "");
             }
@@ -3361,7 +3435,7 @@ export component BoardPane inherits VerticalLayout {
                 alignment: center;
                 badge := TagChip {
                     label: Board.state-label(Board.state) + (Board.editing && Board.steps.length > 0 ? " ▾" : "");
-                    glyph: Board.icon(Board.state);
+                    tone-ground-only: true;
                     tone: Board.tone(Board.state);
                     accessible-role: button;
                     accessible-label: Board.state-label(Board.state);
@@ -3413,46 +3487,12 @@ export component BoardPane inherits VerticalLayout {
             Rectangle {
                 horizontal-stretch: 1;
             }
-            // hidden while no option would narrow the board; a set one dims
-            if Board.filter-shown: HorizontalLayout {
-                spacing: 6px;
-                horizontal-stretch: 0;
-                VerticalLayout {
-                    alignment: center;
-                    FilterIcon { }
-                }
-                Text {
-                    horizontal-stretch: 0;
-                    text: Strings.bd-filter;
-                    color: Theme.dim;
-                    font-size: Theme.fs-cap;
-                    vertical-alignment: center;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    AppDropdown {
-                        width: 170px * Theme.ui-scale;
-                        height: 28px * Theme.ui-scale;
-                        model: [Strings.bd-show-everything, Strings.bd-show-mine, Strings.bd-show-problem, Strings.bd-show-human];
-                        current-index <=> Board.filter;
-                        changed(i) => {
-                            Board.set-filter(i);
-                        }
-                    }
-                }
-                if Board.filter != 0: AppButton {
-                    height: 28px * Theme.ui-scale;
-                    pad: 10px;
-                    label: Strings.bd-clear-filter;
-                    clicked => {
-                        Board.set-filter(0);
-                    }
-                }
-            }
             if !Board.editing && Board.viewing == 0: AppButton {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Board.empty ? Strings.bd-plan-tasks : Strings.bd-edit;
+                icon: @image-url("assets/task-edit.svg");
+                icon-set: true;
                 clicked => {
                     Board.edit();
                 }
@@ -3461,7 +3501,8 @@ export component BoardPane inherits VerticalLayout {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.bd-new-task;
-                emoji: "➕";
+                icon-set: true;
+                icon: @image-url("assets/task-plus.svg");
                 clicked => {
                     Board.open-new("task", Board.selected);
                 }
@@ -3470,7 +3511,8 @@ export component BoardPane inherits VerticalLayout {
                 height: 28px * Theme.ui-scale;
                 pad: 10px;
                 label: Strings.bd-new-cond;
-                emoji: "⏰";
+                icon-set: true;
+                icon: @image-url("assets/task-wait.svg");
                 clicked => {
                     Board.open-new("time", Board.selected);
                 }
@@ -3513,7 +3555,7 @@ export component BoardPane inherits VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
                 ProgressBar {
-                    height: 6px;
+                    height: 4px;
                     done: Board.done;
                     total: Board.total;
                     tone: Board.tone(Board.state);
@@ -3539,7 +3581,8 @@ export component BoardPane inherits VerticalLayout {
             height: 28px * Theme.ui-scale;
             pad: 10px;
             label: Strings.bd-new-task;
-            emoji: "➕";
+            icon-set: true;
+            icon: @image-url("assets/task-plus.svg");
             clicked => {
                 Board.open-new("task", Board.selected);
             }
@@ -3585,25 +3628,47 @@ export component BoardPane inherits VerticalLayout {
             vertical-stretch: 1;
         }
     }
-    property <bool> priority: false;
-    property <bool> browsing: Board.present && !Board.empty && !Board.managing && !Board.editing && Board.viewing == 0;
+    // A view choice belongs to the selected board. Use its phase until
+    // the operator picks a view. Reviewing proposals always uses the graph.
+    property <string> choice-board;
+    property <bool> list-chosen;
+    property <bool> priority: root.choice-board == Board.selected ? root.list-chosen : Board.state == 1;
+    property <bool> browsing: Board.present && !Board.empty && !Board.managing && Board.viewing == 0;
+    property <bool> inline-filter: root.browsing && root.width >= 760px * Theme.ui-scale;
     if root.browsing: HorizontalLayout {
         spacing: 6px;
-        alignment: start;
+        cross-axis-alignment: center;
         AppButton {
             label: Strings.bd-priority;
+            icon: @image-url("assets/task-priority.svg");
+            icon-set: true;
             primary: root.priority;
-            clicked => { root.priority = true; }
+            enabled: !Board.connecting;
+            clicked => {
+                root.choice-board = Board.selected;
+                root.list-chosen = true;
+            }
         }
         AppButton {
             label: Strings.bd-dependencies;
+            icon: @image-url("assets/task-dependency.svg");
+            icon-set: true;
             primary: !root.priority;
-            clicked => { root.priority = false; }
+            clicked => {
+                root.choice-board = Board.selected;
+                root.list-chosen = false;
+            }
         }
+        Rectangle { horizontal-stretch: 1; }
+        if Board.filter-shown && root.inline-filter: BoardFilterBar { }
+    }
+    if Board.present && Board.filter-shown && !root.inline-filter && !Board.managing: HorizontalLayout {
+        alignment: start;
+        BoardFilterBar { }
     }
     // Both views share one layout slot. Keep canvas alive for scroll reset.
     Rectangle {
-        property <bool> list-mode: root.browsing && root.priority;
+        property <bool> list-mode: root.browsing && root.priority && !Board.connecting;
         vertical-stretch: 1;
         visible: Board.present && !Board.empty && !Board.managing;
         background: list-mode ? transparent : Theme.panel;
@@ -3611,7 +3676,14 @@ export component BoardPane inherits VerticalLayout {
         border-width: list-mode ? 0px : Theme.border-w;
         border-color: Theme.line;
         clip: true;
-        if list-mode: PriorityPane {
+        if list-mode && Board.priority-order.length == 0: Text {
+            text: Strings.bd-no-match;
+            color: Theme.dim;
+            font-size: Theme.fs-body;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if list-mode && Board.priority-order.length > 0: PriorityPane {
             width: parent.width;
             height: parent.height;
         }

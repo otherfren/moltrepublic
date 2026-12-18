@@ -671,7 +671,7 @@ impl BoardUi {
     }
 
     /// The latest dry run is of this draft on this board.
-    fn fresh(&self) -> bool {
+    pub(crate) fn fresh(&self) -> bool {
         self.preview_for == Some((self.gen, self.view.rev))
     }
 

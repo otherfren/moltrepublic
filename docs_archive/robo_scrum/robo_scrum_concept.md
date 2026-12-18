@@ -358,12 +358,14 @@ drops such a payload before it can be proposed.
   | needs a person | violet | - | human tag | person |
 
   Red means a problem and nothing else.
-- **Priority** lists the board's tasks in voted order. Selecting a task
-  shows its criteria, scope, dependencies and marks. The task chat and
-  personal marks use the same permissions as the graph menu. Marks are
-  temporary. A verdict still goes through the board draft and a vote.
-- **Dependencies** is the default view and the canvas for editing and
-  reviewing proposals. It scrolls and pans.
+- **Priority** opens by default during execution. Tasks follow the voted
+  order. Selecting a task shows its criteria, scope, dependencies, marks
+  and task chat access. In this list, Edit replaces the temporary mark
+  controls with the actions the latest dry run offers for the task.
+  Closing as done stages a change. Propose submits the draft for a vote.
+- **Dependencies** opens by default during planning and after completion.
+  Both views support drafts. Switch to the graph for drag and drop and
+  connecting tasks. Proposals always open on the graph. It scrolls and pans.
   - **Card**: one per task, small and fixed in size. Top: the title
     (elided) and one mark glyph per seat. Bottom: the priority number,
     the human tag, and the status as icon and word. The status tone
@@ -456,8 +458,9 @@ drops such a payload before it can be proposed.
   right against the select: *show*
   (everything, my marks, problem, human). It is hidden while no option
   would narrow the board (each keeps all of its tasks or none) and no
-  filter is set. A set filter dims the cards it excludes; what the draft
-  marks stays undimmed. No state filter and no text search.
+  filter is set. A filter hides excluded rows in Priority and dims them
+  in Dependencies to preserve the graph. Draft changes remain visible in
+  both views. No state filter and no text search.
 - **Empty states**: a workspace without a board shows "No board yet."
   and the one button "New board". A board without tasks shows "No tasks
   yet." and "New task".

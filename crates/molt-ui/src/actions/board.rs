@@ -123,12 +123,20 @@ pub(crate) fn render(ui: &AppWindow) {
         let graph = st.graph_in(&f, &l);
         sync_rows(&g.get_cards(), graph.cards.clone(), |m| g.set_cards(m));
         let selected = g.get_focused_task();
-        let ordered = || graph.priority.iter().filter_map(|&i| graph.cards.get(usize::try_from(i).ok()?));
-        let focus = ordered().find(|c| c.id == selected && !c.dim)
-            .or_else(|| ordered().find(|c| !c.dim))
-            .or_else(|| ordered().next());
-        g.set_focused_task(focus.map(|c| c.id.clone()).unwrap_or_default());
-        sync_rows(&g.get_priority_order(), graph.priority.clone(), |m| g.set_priority_order(m));
+        // The list can omit filtered tasks. The graph needs their positions.
+        let mut order = Vec::new();
+        let mut focus = None;
+        for &i in &graph.priority {
+            let Some(card) = usize::try_from(i).ok().and_then(|n| graph.cards.get(n)) else { continue };
+            if !card.dim {
+                order.push(i);
+                if focus.is_none() || card.id == selected {
+                    focus = Some(card.id.clone());
+                }
+            }
+        }
+        g.set_focused_task(focus.unwrap_or_default());
+        sync_rows(&g.get_priority_order(), order, |m| g.set_priority_order(m));
         focus_details(&g, st, &f);
         let cur = g.get_joins();
         let joins: Vec<crate::BoardJoin> = graph
@@ -298,6 +306,8 @@ fn focus_details(g: &Board<'_>, st: &BoardUi, f: &crate::board::Frame) {
         .map(|t| t.title.as_str()).collect::<Vec<_>>().join(" · ");
     g.set_task_dependencies(dependencies.into());
     let menu = st.menu_in(f, &key);
+    g.set_task_can_close(st.fresh() && menu.done);
+    g.set_task_can_edit(st.fresh() && menu.edit);
     g.set_task_markable(menu.markable);
     g.set_task_my_mark(menu.my_mark);
     g.set_task_has_chat(menu.chat);

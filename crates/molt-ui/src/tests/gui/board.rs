@@ -77,6 +77,8 @@ fn editing_window() -> (AppWindow, Shown) {
     let g = ui.global::<Board>();
     g.invoke_select(id(10).into());
     g.invoke_edit();
+    #[cfg(feature = "live-preview")]
+    show_dependencies(&ui);
     land_dry_run(&ui, &view_packages());
     (ui, shown)
 }
@@ -394,6 +396,7 @@ fn crossing_view() -> BoardView {
 fn a_join_reads_all_of() {
     let (ui, _shown) = board_window(&crossing_view());
     rail_settled();
+    show_dependencies(&ui);
     assert_eq!(ui.global::<Board>().get_joins().row_count(), 1);
     assert_eq!(of(&ui, "JoinNode", "all of").len(), 1);
     assert!(shown_text(&ui, "all of") >= 1, "the text, not only the label");
@@ -410,6 +413,12 @@ fn the_filter_carries_its_icon() {
     click(&ui, &of(&ui, "BoardRow", "run")[0]);
     assert_eq!(icons(), 1);
     assert_eq!(shown_text(&ui, "Filter"), 1);
+}
+
+/// Graph interactions on an execution board start by selecting its graph.
+#[cfg(feature = "live-preview")]
+fn show_dependencies(ui: &AppWindow) {
+    click(ui, &buttons(ui, "Dependencies")[0]);
 }
 
 /// The elements of component `ty` labelled `label`.
@@ -459,6 +468,7 @@ fn selecting_a_board_shows_its_cards() {
     assert_eq!(g.get_title().as_str(), "next", "the first board");
     assert!(g.get_empty());
     click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    show_dependencies(&ui);
     assert_eq!(g.get_selected().as_str(), id(10));
     for t in ["t2", "t3", "t4"] {
         assert_eq!(of(&ui, "TaskCard", t).len(), 1, "{t}");
@@ -673,6 +683,7 @@ fn the_filter_dims_and_clears() {
     rail_settled();
     assert_eq!(shown_text(&ui, "Filter"), 0, "an empty board: no filter");
     click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    show_dependencies(&ui);
     assert_eq!(shown_text(&ui, "Filter"), 1);
     assert!(buttons(&ui, "Clear filter").is_empty());
     let g = ui.global::<Board>();
@@ -748,6 +759,7 @@ fn lit_halos(ui: &AppWindow) -> usize {
 fn hovering_a_join_lights_what_it_waits_for() {
     let (ui, _shown) = board_window(&crossing_view());
     rail_settled();
+    show_dependencies(&ui);
     let g = ui.global::<Board>();
     assert_eq!(g.get_joins().row_count(), 1);
     assert_eq!(g.get_edges().iter().filter(|e| e.join == 0).count(), 4, "two in, two out");
@@ -770,6 +782,7 @@ fn holding_a_card_lights_what_it_waits_for() {
     let chain = fold(vec![vec![board(10, "g", "execution"), task(1, 10, "a"), task(2, 10, "b"), after(3, 10, "p", &[1, 2]), after(4, 10, "z", &[3])]]);
     let (ui, _shown) = board_window(&chain);
     rail_settled();
+    show_dependencies(&ui);
     let g = ui.global::<Board>();
     assert_eq!(g.get_joins().row_count(), 0);
     assert_eq!((g.get_hot_card().as_str(), lit_halos(&ui)), ("", 0));
@@ -790,6 +803,7 @@ fn holding_a_card_behind_a_join_lights_the_join() {
     use slint::platform::{PointerEventButton, WindowEvent};
     let (ui, _shown) = board_window(&crossing_view());
     rail_settled();
+    show_dependencies(&ui);
     let g = ui.global::<Board>();
     let at = middle(&of(&ui, "TaskCard", "q")[0]);
     ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
@@ -806,6 +820,7 @@ fn holding_a_card_behind_a_join_lights_the_join() {
 fn the_hover_highlight_never_outlives_its_join() {
     let (ui, _shown) = board_window(&crossing_view());
     rail_settled();
+    show_dependencies(&ui);
     let g = ui.global::<Board>();
     let hover = || {
         let join = of(&ui, "JoinNode", "all of").into_iter().next().expect("the join");
@@ -838,6 +853,7 @@ fn a_join_lists_its_tasks_and_opens_the_whole_list() {
     acts.push(after(7, 10, "y", &[1, 2, 3, 4, 5]));
     let (ui, _shown) = board_window(&fold(vec![acts, vec![close(2, "done")]]));
     rail_settled();
+    show_dependencies(&ui);
     let g = ui.global::<Board>();
     let j = g.get_joins().row_data(0).expect("the join");
     let lines: Vec<String> = j.lines.iter().map(|l| l.to_string()).collect();
@@ -875,6 +891,7 @@ fn a_double_click_on_a_closed_task_opens_it_read_only() {
     rail_settled();
     let g = ui.global::<Board>();
     click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    show_dependencies(&ui);
     let t2 = of(&ui, "TaskCard", "t2").into_iter().next().expect("t2");
     double_click(&ui, middle(&t2));
     assert_eq!((g.get_ed_kind().as_str(), g.get_ed_title().as_str()), ("task", "t2"));
@@ -966,6 +983,7 @@ fn wide_closed_window() -> (AppWindow, Shown, slint::LogicalPosition) {
     ui.window().set_size(slint::PhysicalSize::new(2600, 800));
     rail_settled();
     click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    show_dependencies(&ui);
     let at = middle(&of(&ui, "TaskCard", "t2")[0]);
     assert!(at.x < (2600.0 - 860.0) / 2.0, "beside the dialog: {at:?}");
     (ui, shown, at)
@@ -1011,6 +1029,7 @@ fn the_menu_button_opens_the_menu_and_not_the_modal() {
     rail_settled();
     let g = ui.global::<Board>();
     click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    show_dependencies(&ui);
     let card = of(&ui, "TaskCard", "t2").into_iter().next().expect("t2");
     let button = card.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "Menu")).find_first().expect("the button");
     click(&ui, &button);
@@ -1768,6 +1787,7 @@ fn a_mark_from_the_menu_shows_on_the_card() {
     ui.set_selected_view("board".into());
     let _shown = show_headless(ui);
     rail_settled();
+    show_dependencies(ui);
     let card = of(ui, "TaskCard", "one").into_iter().next().expect("the card");
     let button = card.query_descendants().match_predicate(|e| e.accessible_label().is_some_and(|l| l == "Menu")).find_first().expect("the menu button");
     click(ui, &button);
@@ -1806,4 +1826,43 @@ fn overview_priority_opens_task_and_marks_without_drafting() {
     assert!(!g.get_editing());
     click(&ui, &buttons(&ui, "Dependencies")[0]);
     assert_eq!(of(&ui, "TaskCard", "t3").len(), 1);
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn execution_starts_in_priority_and_closure_needs_a_draft() {
+    let (ui, _shown) = board_window(&view());
+    rail_settled();
+    let g = ui.global::<Board>();
+    click(&ui, &of(&ui, "BoardRow", "run")[0]);
+    assert_eq!(of(&ui, "PriorityRow", "t2").len(), 1);
+    click(&ui, &of(&ui, "PriorityRow", "t2")[0]);
+    assert!(buttons(&ui, "Close as done").is_empty());
+    click(&ui, &buttons(&ui, "Edit")[0]);
+    assert!(buttons(&ui, "Close as done").is_empty(), "await the engine's offer");
+    land_dry_run(&ui, &view_packages());
+    assert!(buttons(&ui, "I am on it").is_empty(), "no personal actions in a draft");
+    click(&ui, &buttons(&ui, "Close as done")[0]);
+    assert_eq!(crate::actions::board::with(|st| st.draft.clone()), [close(2, "done")]);
+    assert!(g.get_drafting() && !g.get_proposing());
+    land_dry_run(&ui, &view_packages());
+    assert!(buttons(&ui, "Close as done").is_empty());
+    click(&ui, &buttons(&ui, "Undo")[0]);
+    assert!(!g.get_drafting());
+}
+
+#[cfg(feature = "live-preview")]
+#[test]
+fn priority_filter_keeps_matching_rows_and_focus() {
+    let (ui, _shown) = board_window(&view());
+    let g = ui.global::<Board>();
+    g.invoke_select(id(10).into());
+    click(&ui, &buttons(&ui, "Priority")[0]);
+    g.invoke_set_filter(3);
+    assert!(of(&ui, "PriorityRow", "t2").is_empty());
+    assert_eq!(of(&ui, "PriorityRow", "t3").len(), 1);
+    assert_eq!(g.get_focused_task(), id(3));
+    click(&ui, &buttons(&ui, "Clear filter")[0]);
+    assert_eq!(of(&ui, "PriorityRow", "t2").len(), 1);
+    assert_eq!(g.get_focused_task(), id(3));
 }

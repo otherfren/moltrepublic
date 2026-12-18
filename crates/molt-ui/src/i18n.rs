@@ -1898,6 +1898,8 @@ lexicon! {
     pv_copied: "Patch copied", "Patch kopiert";
     bd_priority: "Priority", "Priorität";
     bd_dependencies: "Dependencies", "Abhängigkeiten";
+    bd_no_match: "No matching tasks", "Keine passenden Aufgaben";
+    bd_changes: "Board changes · vote required", "Board-Änderungen · Abstimmung nötig";
     bd_personal: "My mark · temporary", "Meine Markierung · temporär";
     bd_planning: "Planning", "Planung";
     bd_execution: "Execution", "Ausführung";
