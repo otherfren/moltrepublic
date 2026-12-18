@@ -93,6 +93,16 @@ fn protected_deposit_excludes_legacy_paths_and_reads_only_the_certified_generati
     wrong = dep.clone();
     wrong.enc_share.push("ab".repeat(80));
     assert!(verify_deposit_shape(&wrong, &ctx).is_err());
+    let mut retry = dep.clone();
+    retry.attempt = 1;
+    assert!(verify_deposit_shape(&retry, &ctx).is_err());
+    let folded_retry = VaultBase {
+        deposits: vec![VaultBaseDeposit {
+            deposit: retry.clone(),
+            grants: Vec::new(),
+        }],
+    };
+    verify_base(&folded_retry, "group", &ctx).expect("abort folded before first rotation");
     let initial: Vec<_> = shares
         .iter()
         .map(|(x, s)| SeatShare {
@@ -140,6 +150,7 @@ fn protected_deposit_excludes_legacy_paths_and_reads_only_the_certified_generati
         secret_id: sid.clone(),
         parent: sid.clone(),
         counter: 1,
+        attempt: 0,
         depositor: "1".to_string(),
         nonce: "ab".repeat(32),
         proposal: "cd".repeat(32),
@@ -155,6 +166,12 @@ fn protected_deposit_excludes_legacy_paths_and_reads_only_the_certified_generati
     verify_epoch(&cert, "group", &ctx).expect("certificate");
     assert!(verify_epoch(&cert, "another", &ctx).is_err());
     let mut broken = cert.clone();
+    broken.attempt = 1;
+    assert_ne!(broken.digest(), cert.digest());
+    assert!(verify_epoch(&broken, "group", &ctx).is_err());
+    assert!(!broken.extends("group", &dep));
+    assert!(broken.extends("group", &retry));
+    broken = cert.clone();
     broken.ready.pop();
     assert!(verify_epoch(&broken, "group", &ctx).is_err());
     broken = cert.clone();

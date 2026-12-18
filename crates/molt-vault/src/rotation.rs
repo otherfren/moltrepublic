@@ -184,3 +184,44 @@ pub fn verify_epoch(
         &signatures(&cert.confirmations)?,
     )
 }
+
+/// Check an abort against every founding seat, including the depositor.
+/// The engine checks the adopted parent, attempt and device digest.
+///
+/// # Errors
+/// Invalid roster, shape, exhausted attempt counter or seat signature.
+pub fn verify_abort(
+    abort: &molt_core::vault::rotation::RotationAbort,
+    rid: &str,
+    ctx: &VaultCtx,
+) -> Result<(), VaultError> {
+    let seats = &ctx.holders_in_genesis_order;
+    let n = seats.len();
+    if ctx.m < 2 || n < usize::from(ctx.m) + 2 || n > usize::from(u8::MAX) {
+        return Err(VaultError::Threshold);
+    }
+    if abort.signatures.len() != n
+        || abort.attempt == u64::MAX
+        || [&abort.secret_id, &abort.parent, &abort.devices]
+            .iter()
+            .any(|s| hex_array::<32>(s).is_none())
+    {
+        return Err(VaultError::Shape("rotation abort"));
+    }
+    let mut names = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    for ((name, identity, _), signature) in seats.iter().zip(&abort.signatures) {
+        let key = hex_array(identity).ok_or(VaultError::Key)?;
+        if !names.insert(name) || !keys.insert(key) {
+            return Err(VaultError::Shape("duplicate rotation seat"));
+        }
+        let vk = VerifyingKey::from_bytes(&key).map_err(|_| VaultError::Key)?;
+        let sig = hex_array(signature).ok_or(VaultError::Signature)?;
+        vk.verify_strict(
+            &abort.signing_bytes(rid, name),
+            &Signature::from_bytes(&sig),
+        )
+        .map_err(|_| VaultError::Signature)?;
+    }
+    Ok(())
+}

@@ -31,7 +31,7 @@ pub use payload::{decrypt_payload, dek, encrypt_payload, open_payload, PAYLOAD_O
 pub use read::{read, Opened, ReadFault, SeatShare};
 pub use reshare::{reshare_commitments, reshare_deal, reshare_receive, Contribution};
 pub use rng::IkmRng;
-pub use rotation::{verify_epoch, RotationRound, RotationStage};
+pub use rotation::{verify_abort, verify_epoch, RotationRound, RotationStage};
 pub use seal::{open_resp, open_share, seal_resp, seal_share, SHARE_CT_LEN};
 pub use share::{combine, deal, verify_share, Dealt, SecretScalar, Share};
 
