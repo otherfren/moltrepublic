@@ -121,7 +121,7 @@ impl RotationRound<'_> {
     }
 }
 
-/// Check a compact certificate's shape and all final attestations.
+/// Check a compact certificate's shape and all three participation barriers.
 /// The engine checks its parent, devices and current deposit on replay,
 /// and recomputes the proposal and transcript before confirming.
 ///
@@ -139,6 +139,8 @@ pub fn verify_epoch(
     let field = |value: &str| hex_array::<32>(value).ok_or(VaultError::Shape("epoch digest"));
     if cert.counter == 0
         || cert.activated_at == 0
+        || cert.ready.len() != n
+        || cert.stored.len() != n - 1
         || cert.confirmations.len() != n
         || (cert.counter == 1) != (cert.parent == cert.secret_id)
         || cert.commitments.len() != usize::from(ctx.m)
@@ -168,23 +170,17 @@ pub fn verify_epoch(
         proposal: field(&cert.proposal)?,
         depositor: &cert.depositor,
     };
-    let stage = RotationStage::Confirmed(field(&cert.digest())?);
-    let mut names = BTreeSet::new();
-    let mut keys = BTreeSet::new();
-    for ((name, identity, _), signature) in
-        ctx.holders_in_genesis_order.iter().zip(&cert.confirmations)
-    {
-        let key = hex_array(identity).ok_or(VaultError::Key)?;
-        if !names.insert(name) || !keys.insert(key) {
-            return Err(VaultError::Shape("duplicate rotation seat"));
-        }
-        let vk = VerifyingKey::from_bytes(&key).map_err(|_| VaultError::Key)?;
-        let sig = hex_array(signature).ok_or(VaultError::Signature)?;
-        vk.verify_strict(
-            &round.signing_bytes(stage, name),
-            &Signature::from_bytes(&sig),
-        )
-        .map_err(|_| VaultError::Signature)?;
-    }
-    Ok(())
+    let signatures = |values: &[String]| {
+        values
+            .iter()
+            .map(|value| hex_array::<64>(value).ok_or(VaultError::Signature))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    round.verify_participation(
+        ctx,
+        field(&cert.digest())?,
+        &signatures(&cert.ready)?,
+        &signatures(&cert.stored)?,
+        &signatures(&cert.confirmations)?,
+    )
 }

@@ -20,7 +20,27 @@ fn sign(cert: &mut EpochCertificate, seats: &[(String, SigningKey)]) {
         proposal: as_hash(&cert.proposal),
         depositor: &cert.depositor,
     };
-    let stage = RotationStage::Confirmed(as_hash(&cert.digest()));
+    let digest = as_hash(&cert.digest());
+    cert.ready = seats
+        .iter()
+        .map(|(name, key)| {
+            hex::encode(
+                key.sign(&round.signing_bytes(RotationStage::Ready, name))
+                    .to_bytes(),
+            )
+        })
+        .collect();
+    cert.stored = seats
+        .iter()
+        .filter(|(name, _)| name != round.depositor)
+        .map(|(name, key)| {
+            hex::encode(
+                key.sign(&round.signing_bytes(RotationStage::Stored(digest), name))
+                    .to_bytes(),
+            )
+        })
+        .collect();
+    let stage = RotationStage::Confirmed(digest);
     cert.confirmations = seats
         .iter()
         .map(|(name, key)| hex::encode(key.sign(&round.signing_bytes(stage, name)).to_bytes()))
@@ -127,12 +147,26 @@ fn protected_deposit_excludes_legacy_paths_and_reads_only_the_certified_generati
         devices: "12".repeat(32),
         activated_at: 55,
         commitments: new.iter().map(hex::encode).collect(),
+        ready: Vec::new(),
+        stored: Vec::new(),
         confirmations: Vec::new(),
     };
     sign(&mut cert, &seats);
     verify_epoch(&cert, "group", &ctx).expect("certificate");
     assert!(verify_epoch(&cert, "another", &ctx).is_err());
     let mut broken = cert.clone();
+    broken.ready.pop();
+    assert!(verify_epoch(&broken, "group", &ctx).is_err());
+    broken = cert.clone();
+    broken.stored.pop();
+    assert!(verify_epoch(&broken, "group", &ctx).is_err());
+    broken = cert.clone();
+    broken.ready.swap(1, 2);
+    assert!(verify_epoch(&broken, "group", &ctx).is_err());
+    broken = cert.clone();
+    broken.stored[0] = broken.confirmations[1].clone();
+    assert!(verify_epoch(&broken, "group", &ctx).is_err());
+    broken = cert.clone();
     broken.confirmations.pop();
     assert!(verify_epoch(&broken, "group", &ctx).is_err());
     broken = cert.clone();
