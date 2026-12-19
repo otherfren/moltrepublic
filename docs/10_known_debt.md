@@ -118,20 +118,6 @@ residuals are listed there, not here):
   reopen within one retention window counts against the silent peer's
   ack progress (`log_compaction.md` F4b; predates the grace).
 
-## Vault share refresh (V6)
-
-From `docs_archive/vault/vault_threshold_disclosure.md` §9.6 and §14 step
-6. [V6 rotation remainder](../docs_archive/vault/vault_key_rotation.md)
-
-- Independently review the proposed redistribution protocol and
-  device-local storage. Confirm recovery after total device loss before enrollment.
-- Add protected deposits, round transport, verified transcript and device
-  bindings, all-seat participation, journal integration, replay and cut
-  activation, retirement, recovery and migration. Preserve legacy reads.
-- Connect the schedule and signature verifier to authenticated rounds.
-  Show actual phase, due dates and missing confirmations in UI and MCP.
-  Test interruption, rejoin, rollback, restore and erasure before opt-in.
-
 ## An unsigned card loses its `rebase` at a hard-kill reopen
 
 From `docs_archive/reviews/supersede_verdict_survives_apply.md` §3: the

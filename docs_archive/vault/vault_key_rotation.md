@@ -1,14 +1,35 @@
 # Vault V6 · Long-term key rotation
 
-Status PARTLY EXECUTED, 2026-12-19. The local readiness view ships for
-existing deposits. Schedule arithmetic, the participation verifier
-and the device-local share journal are tested library components only.
-The engine does not yet initiate a round. No protected wire format, key
-redistribution or automatic timer is active. Open work is tracked in
-[known debt](../../docs/10_known_debt.md#vault-share-refresh-v6).
-The following sections describe the target design. It builds on the
-[shipping specification](vault_threshold_disclosure.md). V6 names the
-roadmap stage. It is independent of roster-v6.
+Implemented for v0.1.15, 2026-12-19. This extends the
+[legacy specification](vault_threshold_disclosure.md). V6 is the
+roadmap stage. Activation raises the workspace storage version to 7.
+
+### Operator guide
+
+1. Upgrade every seat. Enable Vault and block-v2 first. Wait until all
+   seats advertise `molt-vault-rotation-v1`. The client checks the maximum
+   certificate size before enrollment.
+2. Use the charter vote for `vault-rotation`. The organization proposal
+   payload is `{"op":"set_features","value":"vault-rotation"}`. Activation
+   is irreversible. Existing deposits keep their old format and risks.
+   A depositor can replace a legacy entry by sealing new text under the
+   same name. The replacement needs its own grants.
+3. For each protected deposit, keep at least m current holder shares.
+   A lost seat must recover its identity and approved device binding.
+   Bring all n seats back online to redistribute. Below m the text can
+   be permanently lost, including after a complete restore from backups.
+   Keep the device directories private. Local encryption uses software
+   keys and cannot prevent a privileged host from copying them.
+4. Check the warning above the Vault tabs or inspect
+   `read_state(vault).vault.rotation`. The engine retries on a ten-second
+   cadence while eligible. The depositor can request an early round with
+   `vault_reseal`. A suspended or absent seat can block rotation indefinitely.
+5. For suspected exposure, propose a freeze in the Vault with
+   `{"op":"freeze","secret_id":"…","frozen":true}`. This immediately
+   pauses the proposer's responses locally and requests an early round.
+   The local pause persists even if the vote fails. A majority applies
+   the freeze across the DAO. A successful vote with `frozen` set to
+   `false` resumes responses. Rotation can proceed during a freeze.
 
 ## 1. Decision
 
@@ -89,7 +110,7 @@ the reader can still open the text while rotation waits.
 | Material | Lifecycle |
 | --- | --- |
 | Identity and founding vault seed | Preserve for identity and legacy records. Never derive new generation secrets from them. |
-| Holder encryption and device signing keys | Fresh OS randomness on each participating device per rotation round. Bind public keys to republic, seat, device incarnation and round. Retire private keys after all dependent operations finish. |
+| Round encryption keys | Fresh OS randomness on each participating device per rotation round. Bind public keys to republic, seat, device incarnation and round. Retire private keys after all dependent operations finish. |
 | Share and verification commitments | Fresh distribution per deposit and epoch. Preserve the secret and its constant commitment. |
 | Reader response key | Fresh per read session. Bind to the authorized device, grant, epoch and request. Erase after completion or cancellation. |
 | Payload key and ciphertext | Stable across redistribution. A replacement gets a new random secret, payload key, nonce, ciphertext and secret_id. |
@@ -100,7 +121,7 @@ the reader can still open the text while rotation waits.
 Schedule each protected deposit every 90 days from initial activation or
 the last completed rotation. Give notice 14 days ahead. A failed attempt,
 restart or replacement of a device never resets the clock. Start early
-after a device replacement, suspected exposure or share disclosure.
+on missing custody or a changed epoch device roster. Request an early round after suspected exposure or share disclosure.
 Coalesce requests for the same parent epoch. Local time drives display
 and scheduling only. Never expire working shares on a timer.
 
@@ -184,12 +205,9 @@ already have their old shares. That assumption excludes a restored device
 with no surviving local share. Use full redistribution for both paths
 to avoid maintaining two recovery protocols.
 
-Before implementation, select and independently review the exact protocol
-for asynchronous delivery, malicious participants, aborts, transition
-exposure and the project's threshold range. State its actual privacy and
-progress bounds. A voting majority alone does not establish Byzantine
-liveness. If a configuration misses those bounds, refuse activation for
-it. This document specifies the integration contract, not a proof.
+The availability bound assumes responsive devices. A single seat can
+block progress by withholding a message. The review assumptions below
+apply throughout staging, activation and retirement.
 
 ### State machine per deposit
 
@@ -255,8 +273,8 @@ new grants.
 
 Include the current epoch certificate, authorized devices, commitments,
 freeze state and live grants in the authenticated folded vault base.
-Anchor its digest in the checkpoint. Bound transcript sizes and fetch
-bulk proofs by authenticated hash. Reject missing or inconsistent state.
+Anchor its digest in the checkpoint. Bound transcript sizes and verify
+the entire certificate before accepting an activation. Reject missing or inconsistent state.
 A restored node must synchronize with current peers and verify the
 checkpoint before signing or answering. An old backup cannot establish
 freshness by itself.
@@ -290,20 +308,10 @@ freshness by itself.
   redistribution for maintenance or explicit replacement with new text.
   Neither operation silently grants a reader access.
 
-## 6. Delivery and acceptance gates
+## 6. Verification
 
-1. Confirm the recovery trade-off and validate the all-seat cut
-   and handover. Review the chosen
-   redistribution protocol and storage guarantees before freezing bytes.
-2. Add versioned records in `molt-core`, reviewed primitives and vectors
-   in `molt-vault`, then durable staging, checkpoint validation and
-   recovery in `molt-engine` and storage. Keep the feature disabled.
-3. Exercise mixed legacy and protected deposits in the relay lab. Show
-   epoch, last completed rotation, next due date, confirmed and reachable
-   holder counts, stalled reason and retirement status in UI and MCP.
-4. Require independent security review and restore drills before opt-in.
-
-Acceptance tests must cover the following cases.
+The regression checklist covers the protocol, storage and operator
+experience. The review record below describes the release checks.
 
 - In 3-of-5, separately remove the depositor and one holder. Verify
   that four ready seats cannot rotate, while grants and reads still
@@ -359,12 +367,11 @@ supports distinct dealers and recipients. Its complaint path includes
 bundled justifications and its phase transitions need a separate review
 against the no-disclosure and full-roster rules. Neither API can be
 plugged into the current immutable deposit and phrase-derived recovery
-path. Keep the activation gate closed until protocol selection, device
-storage and independent review are complete. Do not silently reinterpret
+path. Do not silently reinterpret
 a legacy deposit, a re-seal, a beacon or a cut as a rotation.
 
 
-### First implementation boundary
+### Readiness and authentication
 
 The existing Vault displays the count of current deposits with fixed
 keys. A local outage takes precedence over member absence. Otherwise
@@ -408,16 +415,15 @@ a candidate as active, including after a crash. Keep this local record
 out of exports and require restoration through current peers.
 
 
-### Protocol candidate for independent review
+### Redistribution protocol
 
-Evaluate the dealer-to-recipient redistribution used by
+The redistribution follows the dealer-to-recipient approach in
 [dkg-core RDKG](https://docs.rs/dkg-core/latest/src/dkg_core/primitives/resharing.rs.html#421-524)
 with an all-seat abort policy. Reuse the pinned
 [vsss-rs Feldman interface](https://docs.rs/vsss-rs/5.1.0/vsss_rs/feldman/index.html)
 for verifiable dealing over the existing Ristretto group. The reference
 implementation permits partial qualification and public justifications.
-Those transitions are excluded here. This change to the protocol requires
-its own review before coding the cryptographic round.
+Those transitions are excluded here.
 
 1. Select the same ordered set of m verified sources on every device
    from authenticated readiness declarations. Recipient coordinates
@@ -446,11 +452,51 @@ its own review before coding the cryptographic round.
    intent across crashes. Exclude private contributions and ephemeral
    keys from the application log, backups, diagnostics and public proofs.
 
-The reviewer must determine the corruption bound during overlapping
-rounds, the assumptions for erasure and device recovery, whether the
-private complaint policy preserves safety, and whether transcript
-agreement survives equivocation, replay, fork choice and interrupted
-delivery. Validate the selected protocol against the minimum threshold
-and largest supported roster, including proof and frame budgets. Record
-review findings, resolutions, exact revision and restore drill results
-before changing activation or tagging a release.
+### Accepted recovery and integration rules (2026-12-19)
+
+The owner accepted the m surviving shares requirement for protected
+deposits and independent agent reviews. Source vector hashes are committed before
+opening any vector. Every seat signs the identical ordered public transcript
+before private delivery. A seat first announces its device and possession
+status over the authenticated group. That declaration is distinct from
+signing one proposal listing all device keys and source positions.
+Count all exposed positions over the whole generation including staging,
+failed attempts, surviving copies and both sides of any overlap. Assume
+fewer than m compromised holder positions per generation, at least one
+honest source contributing fresh randomness, honest initial distribution
+and trusted authorized readers. Missing seats can halt progress indefinitely.
+
+Keep the depositor's signed initial commitments immutable. Bind the mode
+and initial time to new versioned identifier and signature domains. The
+fold carries the latest certificate separately from the initial signature.
+A candidate in the suffix cannot answer reads. The covering all-seat cut
+selects the new commitments. Responses to a protected grant are encrypted
+only to a fresh session key requested over the current authenticated MLS
+channel. Use separate wire tags and reject protected traffic before opt-in.
+
+
+### Release review and restore drill
+
+Separate agents reviewed protocol, storage and chain integration.
+These were software reviews. They provide no independent cryptographic
+proof or assurance of physical deletion.
+
+- Protocol review required the approved transport key and priority for
+  rotation traffic ahead of retirement reports under backpressure.
+- Storage review required preserving the signed activation time when
+  restoring custody. A missing journal cannot reset the 90-day clock.
+  A disputed round needs a unanimous abort and covering checkpoint.
+  Retry advances the attempt and generates fresh keys.
+- Chain review addressed stale votes after replacement or device change.
+  While a cut is due, seats finish existing votes for other deposits and
+  defer new proposals. A five-seat test covers two concurrent rotations
+  in one unanimous cut with three surviving shares. Two shares fail
+  to open the result. Three recover the original text.
+- The four-seat relay drill kept a legacy entry readable, enabled
+  rotation by vote, sealed a new entry and read it before and after a
+  requested rotation. One holder restored on a clean device. Exactly two
+  surviving shares met m = 2. All four seats reached epoch two and the
+  existing reader opened the original text again.
+
+The integrated code reviewed and tested for v0.1.15 is revision
+`51822b852bc5a771a0e82ab152374a911d390de6`. The relay drill also passed without the lab feature.

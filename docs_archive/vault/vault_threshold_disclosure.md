@@ -6,7 +6,8 @@ D17 is plan Q1, user-confirmed default) and `vault_late_enable.md`
 (executed; D11 rewritten, D14 extended). The product decisions in §2
 were ratified by the user on 2026-10-05, D11/D14 as amended on
 2026-10-06. Since v0.1.5 an answer waits for its grant's block to be
-final (§8). Open: V6 share refresh (§9.6, `docs/10_known_debt.md`).
+final (§8). V6 adds opt-in rotation (§9.6). Seed-based recovery and
+deterministic dealing below apply to legacy deposits only.
 Rev 1 (2026-08-16) is superseded: its primitives stand, its framing
 ("succession insurance" with an implied depositor protection) and its
 storage story (bundles inline in the chain) do not. §12 lists what
@@ -564,16 +565,18 @@ plaintext shares, and a recovered seat needs nothing but its phrase.
 - **Total loss** (phrase gone): that seat's shares are gone for good — the
   bound of §4.
 
-### 9.6 Later: share refresh
+### 9.6 Protected deposits and share refresh
 
-The current vault uses long-lived seeds. Historical ciphertext remains
-recoverable with enough matching key material, including the depositor's
-own seed. Refreshing shares alone cannot invalidate archived copies.
-The [V6 rotation plan](vault_key_rotation.md) requires all n seats,
-including the depositor, and a visible Vault warning while waiting for
-absent members. Existing grant and read thresholds remain unchanged.
-Today the Vault reports current fixed-key deposits and local rotation
-readiness across all tabs and MCP. No keys rotate yet.
+The irreversible [V6 upgrade](vault_key_rotation.md) applies to new
+deposits and replacements. Existing deposits retain their seed-based
+recovery and exposure to historical keys. Replace them individually.
+A protected deposit needs m surviving shares of one generation for
+recovery. Ordinary backups and phrases alone cannot recover its text.
+
+Each rotation requires all n seats, including the depositor, all n - 1
+holder receipts and a covering unanimous checkpoint. The Vault warns
+on every tab when absent members delay rotation. Grant and read
+thresholds remain unchanged. A grant survives a rotation of its version.
 
 ## 10. What a cheater can and cannot do
 
@@ -689,7 +692,7 @@ Rev 2/3 against rev 1:
 - `chacha20poly1305`, `x25519-dalek`, `hkdf`, `curve25519-dalek` — in the
   lockfile. The ring-free guard and the no-C posture hold.
 
-## 14. Build phases (executed: V1-V5 built in plan stages S0-S6, 2026-10-06; V6 open)
+## 14. Build phases (executed: V1-V5 built in plan stages S0-S6, 2026-10-06, V6 added 2026-12-19)
 
 1. **V1 spike** — dep-lock `vsss-rs`, decide the HPKE crate (ephemeral
    control), red byte-pin tests for every layout: `molt-vault-secret-v1`,
@@ -717,4 +720,4 @@ Rev 2/3 against rev 1:
    Keystones: deposit → cut → recover a seat → grant to that seat → it
    reads; every seat restored from backup after a cut → a grant still
    reads (the twin of `a_folded_wiki_survives_every_seat_restoring_from_backup`).
-6. **V6 share refresh** (§9.6), after v1 ships.
+6. **V6 share refresh** (§9.6), by explicit feature vote.
