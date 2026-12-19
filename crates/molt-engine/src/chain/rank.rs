@@ -19,7 +19,7 @@ pub(crate) enum RankClass {
 }
 
 /// A cut's state enables `key`: the founding set or a `set_features`.
-fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
+pub(super) fn blob_enables(blob: &molt_core::CheckpointState, key: &str) -> bool {
     blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key))
         || blob
             .applied
@@ -116,6 +116,10 @@ impl State {
     /// Why the key cannot be enabled now, `None` when it can: every seat
     /// announced the capability, `block-v2` is on, no cut or restore is open.
     pub(crate) fn rank_not_ready(&self) -> Option<String> {
+        self.upgrade_not_ready(molt_core::chain::RANK_CAP)
+    }
+
+    fn upgrade_not_ready(&self, cap: &str) -> Option<String> {
         if self.block_v2_from().is_none() {
             return Some("needs block-v2".to_string());
         }
@@ -129,16 +133,30 @@ impl State {
             return Some(super::RESTORE_OPEN.to_string());
         }
         #[cfg(test)]
-        if let Some(all) = self.chain.rank_caps_override {
+        if let Some(all) = self.chain.rank_caps_override.filter(|_| cap == molt_core::chain::RANK_CAP) {
             return (!all).then(|| "a seat runs an older build".to_string());
         }
         let me = self.member();
-        let cap = molt_core::chain::RANK_CAP;
         self.roster().into_iter().filter(|m| *m != me).find_map(|m| match self.seat_announced(&m, cap) {
             None => Some(format!("{m} has not announced")),
             Some(false) => Some(format!("{m} runs an older build")),
             Some(true) => None,
         })
+    }
+
+    /// Only effective on an already enabled Vault.
+    pub(crate) fn vault_rotation_enabled(&self) -> bool {
+        self.effective_features().iter().any(|f| f == molt_core::chain::VAULT_ROTATION_FEATURE)
+    }
+
+    pub(crate) fn vault_rotation_not_ready(&self) -> Option<String> {
+        if !self.is_vault_republic() {
+            return Some("needs an enabled vault".into());
+        }
+        if !crate::VAULT_ROTATION_READY {
+            return Some("vault rotation unavailable".into());
+        }
+        self.upgrade_not_ready(molt_core::chain::VAULT_ROTATION_CAP)
     }
 
     /// Why this seat neither proposes nor signs `change` now: it enables

@@ -72,7 +72,8 @@ impl State {
         let Some(height) = self.chain.head.as_ref().map(|h| h.height) else {
             return;
         };
-        if self.chain.blocks.len() < AUTO_CHECKPOINT_MIN_LEN || self.chain.cut_tried_at == Some(height) {
+        let rotation = self.vault_rotation_enabled() && self.vault_rotation_cut_due();
+        if (!rotation && self.chain.blocks.len() < AUTO_CHECKPOINT_MIN_LEN) || self.chain.cut_tried_at == Some(height) {
             return;
         }
         if !self.is_chain_governed() || self.seat_stopped() || self.furthest_peer_ahead().is_some() {
@@ -91,11 +92,12 @@ impl State {
         if self.presence_now().saturating_sub(self.chain.head_moved_at) < turn {
             return;
         }
-        self.auto_cut(AUTO_CHECKPOINT_MIN_LEN.saturating_add(rank.saturating_mul(CUT_RANK_STEP)));
+        let min_len = if rotation { 0 } else { AUTO_CHECKPOINT_MIN_LEN.saturating_add(rank.saturating_mul(CUT_RANK_STEP)) };
+        self.auto_cut(min_len);
     }
 
     fn auto_cut(&mut self, min_len: usize) {
-        if self.chain.blocks.len() < min_len {
+        if self.chain.blocks.len() < min_len && !(self.vault_rotation_enabled() && self.vault_rotation_cut_due()) {
             return;
         }
         let Some(head) = self.chain.head.as_ref() else {

@@ -506,3 +506,19 @@ fn a_restore_request_holds_the_vote_and_leaves_the_capabilities() {
     assert_eq!(coord.rank_not_ready().as_deref(), Some(super::RESTORE_OPEN));
     assert_eq!(coord.active.as_ref().expect("active").prefs.seat_caps.get("c"), Some(&all));
 }
+
+#[test]
+fn vault_rotation_requires_restore_device_support() {
+    let names = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&names, 2, &[BLOCK_V2_FEATURE, "vault"], true);
+    b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+    let mut coord = genesis_seat("a", &b, b.blocks.clone());
+    coord.recovery.tickets.insert("t".to_string(), "c".to_string());
+    let mut caps = vec![molt_core::chain::BLOCK_V2_CAP.to_string()];
+    recover_request(&mut coord, &b, caps.clone());
+    assert_eq!(coord.session.notice, "recover-refused:c:c's device runs an older build");
+    coord.session.notice.clear();
+    caps.push(molt_core::chain::VAULT_ROTATION_CAP.to_string());
+    recover_request(&mut coord, &b, caps);
+    assert!(!coord.session.notice.starts_with("recover-refused"), "{}", coord.session.notice);
+}

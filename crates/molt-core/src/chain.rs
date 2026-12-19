@@ -459,6 +459,13 @@ pub const RANK_FEATURE: &str = "height-rank";
 /// [`RANK_FEATURE`]; enabling it needs every seat's.
 pub const RANK_CAP: &str = "molt-height-rank-v1";
 
+/// Enable-only upgrade for device-bound Vault generations.
+pub const VAULT_ROTATION_FEATURE: &str = "vault-rotation";
+/// Support for epoch records, all-seat cuts and device-bound recovery.
+pub const VAULT_ROTATION_CAP: &str = "molt-vault-rotation-v1";
+/// Advertise only after protocol integration and release review.
+pub const VAULT_ROTATION_READY: bool = false;
+
 /// A lock ballot on the wire: ordered by round, then leader name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockBallot {

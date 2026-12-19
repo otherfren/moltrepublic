@@ -624,6 +624,8 @@ fn validate_org_payload(surface: Surface, payload: &Value) -> Result<(), MoltErr
             if tokens.is_empty() {
                 return Err(MoltError::BadPayload("nothing to enable".into()));
             }
+            // Rotation is an upgrade vote only, never a founding key.
+            let tokens: Vec<_> = tokens.into_iter().filter(|k| k != molt_core::chain::VAULT_ROTATION_FEATURE).collect();
             molt_core::canonical_features(&tokens)
                 .map(|_| ())
                 .map_err(MoltError::BadPayload)
@@ -849,6 +851,12 @@ impl State {
         } else {
             self.require_feature(surface)?;
         }
+        if surface == Surface::Vault {
+            self.check_rotation_transition(&payload).map_err(MoltError::BadPayload)?;
+            if matches!(payload.get("op").and_then(Value::as_str), Some("rotate" | "abort_rotation")) {
+                self.vault_approve_check(&payload)?;
+            }
+        }
         // set_relays: store the CANONICAL spelling (review 2026-08-09). The
         // parser accepts-and-rewrites ":443", a trailing "/" and uppercase;
         // recording the raw token instead would poison every later
@@ -1022,6 +1030,12 @@ impl State {
             }
             if proposed.contains(molt_core::chain::BLOCK_V2_FEATURE) {
                 if let Some(why) = self.block_v2_not_capable() {
+                    return Err(MoltError::BadPayload(why));
+                }
+            }
+            let rotation = molt_core::chain::VAULT_ROTATION_FEATURE;
+            if proposed.contains(rotation) && !current.iter().any(|c| c == rotation) {
+                if let Some(why) = self.vault_rotation_not_ready() {
                     return Err(MoltError::BadPayload(why));
                 }
             }

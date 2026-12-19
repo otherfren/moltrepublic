@@ -321,11 +321,21 @@ impl State {
         if CutKind::of(&change).is_some() && (self.vault_base_pending() || self.wiki_base_pending()) {
             return Some("base still loading".to_string());
         }
+        if let ChainChange::Applied { surface: Surface::Vault, payload, .. } = &change {
+            if let Err(why) = self.check_rotation_transition(payload) {
+                return Some(why);
+            }
+        }
         if let Some(why) = self.lock_enable_blocker(&change) {
             return Some(why);
         }
         if let Some(why) = self.block_v2_enable_blocker(&change) {
             return Some(why);
+        }
+        if sets_feature(&change, molt_core::chain::VAULT_ROTATION_FEATURE) && !self.vault_rotation_enabled() {
+            if let Some(why) = self.vault_rotation_not_ready() {
+                return Some(why);
+            }
         }
         if let Some(why) = self.rank_enable_blocker(&change) {
             return Some(why);
@@ -2086,7 +2096,7 @@ impl State {
             return false;
         }
         if surface == Surface::Vault {
-            if let Err(e) = self.vault_wire_check(id, &payload) {
+            if let Err(e) = self.vault_wire_check(id, &payload).and_then(|()| self.check_rotation_transition(&payload)) {
                 tracing::warn!(%id, %by, error = %e, "vault: refusing a proposal");
                 return false;
             }

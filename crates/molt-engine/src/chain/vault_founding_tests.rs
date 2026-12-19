@@ -208,3 +208,237 @@ fn a_keyed_genesis_without_a_feature_set_is_refused() {
     let err = verify_chain(&b.blocks).expect_err("keys without a feature set");
     assert!(err.contains("feature set"), "{err}");
 }
+
+#[test]
+fn vault_rotation_cuts_require_every_seat_in_full_and_suffix_walks() {
+    let names = ["a", "b", "c", "d", "e"];
+    let mut b = Builder::new_with_features(&names, 3, &["block-v2", "vault"], true);
+    b.commit_org(1, "set_features", "vault-rotation", &names[..3]);
+    let a = genesis_seat("a", &b, b.blocks.clone());
+    let kind = a.cut_kind(false);
+    let (blob, _) = a.own_cut_state(1, kind).expect("state");
+    let cut = kind.change(1, checkpoint_state_hash(&blob));
+    for n in [3, 4, 5] {
+        let block = b.seal(2, cut.clone(), &names[..n]);
+        let mut blocks = b.blocks.clone();
+        blocks.push(block);
+        let full = verify_chain(&blocks);
+        let suffix = verify_suffix_chain(&blob, &blocks[2..], &b.republic_id, None);
+        assert_eq!(full.is_ok(), n == 5, "full {n} {:?}", full.err());
+        assert_eq!(suffix.is_ok(), n == 5, "suffix {n} {:?}", suffix.err());
+    }
+}
+
+#[test]
+fn vault_rotation_needs_an_enabled_vault_and_block_v2() {
+    let names = ["a", "b", "c", "d", "e"];
+    for keys in ["vault", "block-v2"] {
+        let mut b = Builder::new_with_features(&names, 3, &[keys], true);
+        b.commit_org(1, "set_features", "vault-rotation", &names[..3]);
+        assert!(verify_chain(&b.blocks).is_err());
+    }
+}
+
+#[test]
+fn vault_rotation_deposits_require_the_upgrade() {
+    let names = ["a", "b", "c", "d"];
+    for enabled in [false, true] {
+        let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+        let ctx = ctx_of(&b);
+        let input = molt_vault::DepositInput {
+            republic_id: &b.republic_id,
+            depositor: "a",
+            name: "test",
+            kind: "text",
+            replaces: "",
+            text: &molt_core::vault::SecretText("test".into()),
+            ctx: &ctx,
+        };
+        let mut rng = crate::vault::deposit::os_rng().expect("rng");
+        let (dep, _, _) = molt_vault::build_protected(&input, 100, b.key("a"), &mut rng).expect("deposit");
+        if enabled {
+            b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+        }
+        b.commit(applied(2, op(&dep)), &names[..2]);
+        let result = verify_chain(&b.blocks);
+        assert_eq!(result.is_ok(), enabled, "{result:?}");
+    }
+}
+
+#[test]
+fn vault_rotation_checks_each_seat_before_a_vote() {
+    let names = ["a", "b", "c", "d"];
+    let b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+    let st = genesis_seat("a", &b, b.blocks.clone());
+    let ready = cfg!(feature = "vault-lab") || molt_core::chain::VAULT_ROTATION_READY;
+    assert_eq!(
+        crate::net::mirror::own_caps(false).iter().any(|c| c == molt_core::chain::VAULT_ROTATION_CAP),
+        ready
+    );
+    let refusal = st.vault_rotation_not_ready().expect("peers never announced");
+    assert!(if ready { refusal.contains("has not announced") } else { refusal.contains("unavailable") }, "{refusal}");
+}
+
+#[test]
+fn vault_rotation_requests_a_covering_cut_immediately() {
+    let names = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+    b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+    let mut st = genesis_seat("a", &b, b.blocks.clone());
+    st.maybe_auto_checkpoint();
+    assert!(st.chain.proposal_changes.is_empty());
+    // Exercise scheduling only. The folded hash still comes from the
+    // unmodified, verified short chain.
+    st.chain.applied.entry(Surface::Vault).or_default().push((Some(2), json!({"op":"rotate"})));
+    st.maybe_auto_checkpoint();
+    assert!(st.chain.proposal_changes.values().any(|c| matches!(c, ChainChange::CheckpointVault { .. })));
+}
+
+fn signed_epoch(
+    b: &Builder,
+    cert: &mut molt_core::vault::rotation::EpochCertificate,
+) -> serde_json::Value {
+    use molt_vault::{RotationRound, RotationStage};
+    let digest = |v: &str| hex::decode(v).expect("hex").try_into().expect("digest");
+    let round = RotationRound {
+        republic: &b.republic_id,
+        deposit: digest(&cert.secret_id),
+        parent: digest(&cert.parent),
+        epoch: cert.counter,
+        nonce: digest(&cert.nonce),
+        proposal: digest(&cert.proposal),
+        depositor: &cert.depositor,
+    };
+    let hash = digest(&cert.digest());
+    let sign = |stage, name: &str| molt_storage::identity_sign(b.key(name), &round.signing_bytes(stage, name));
+    let members = genesis_of(b).0;
+    cert.ready = members.iter().map(|m| sign(RotationStage::Ready, &m.member)).collect();
+    cert.stored = members.iter().filter(|m| m.member != cert.depositor)
+        .map(|m| sign(RotationStage::Stored(hash), &m.member)).collect();
+    cert.confirmations = members.iter().map(|m| sign(RotationStage::Confirmed(hash), &m.member)).collect();
+    serde_json::to_value(molt_core::vault::VaultOp::Rotate(Box::new(cert.clone()))).expect("epoch")
+}
+
+#[test]
+fn vault_rotation_walk_requires_current_devices_and_a_live_parent() {
+    let names = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+    b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+    let ctx = ctx_of(&b);
+    let mut rng = crate::vault::deposit::os_rng().expect("rng");
+    let make = |replaces: &str, rng: &mut rand_chacha::ChaCha20Rng| {
+        let input = molt_vault::DepositInput {
+            republic_id: &b.republic_id,
+            depositor: "a",
+            name: "test",
+            kind: "text",
+            replaces,
+            text: &molt_core::vault::SecretText("test".into()),
+            ctx: &ctx,
+        };
+        molt_vault::build_protected(&input, 100, b.key("a"), rng).expect("deposit").0
+    };
+    let dep = make("", &mut rng);
+    let sid = molt_core::vault::secret_id(&b.republic_id, &dep);
+    let replacement = make(&sid, &mut rng);
+    b.commit(applied(2, op(&dep)), &names[..2]);
+    let keys = genesis_of(&b).0.into_iter().map(|i| (i.member, i.nostr_pk)).collect();
+    let mut cert = molt_core::vault::rotation::EpochCertificate {
+        secret_id: sid.clone(),
+        depositor: "a".into(),
+        parent: sid,
+        counter: 1,
+        nonce: "ab".repeat(32),
+        proposal: "cd".repeat(32),
+        transcript: "ef".repeat(32),
+        devices: crate::vault::rotation::device_digest(&b.republic_id, keys),
+        activated_at: 150,
+        commitments: vec![dep.commitments[0].clone(), replacement.commitments[1].clone()],
+        ..Default::default()
+    };
+    let valid = signed_epoch(&b, &mut cert);
+    let mut wrong = cert.clone();
+    wrong.devices = "ab".repeat(32);
+    let mut stale = cert.clone();
+    stale.parent = "cd".repeat(32);
+    stale.counter = 2;
+    let st = genesis_seat("a", &b, b.blocks.clone());
+    st.check_rotation_transition(&valid).expect("current version");
+    let freeze = json!({"op":"freeze", "secret_id":cert.secret_id, "frozen":true});
+    st.check_rotation_transition(&freeze).expect("current protected version");
+    let mut invalid_freeze = freeze.clone();
+    invalid_freeze["secret_id"] = json!("11".repeat(32));
+    let mut frozen = b.clone();
+    frozen.commit(applied(3, freeze), &names[..2]);
+    verify_chain(&frozen.blocks).expect("freeze");
+    let mut no_version = b.clone();
+    no_version.commit(applied(3, invalid_freeze.clone()), &names[..2]);
+    assert!(st.check_rotation_transition(&invalid_freeze).is_err());
+    assert!(verify_chain(&no_version.blocks).is_err());
+    let abort = json!({
+        "op": "abort_rotation", "secret_id": cert.secret_id, "parent": cert.parent,
+        "attempt": 0, "devices": cert.devices, "signatures": [],
+    });
+    // The contextual guard is separate from the unanimous signature check.
+    st.check_rotation_transition(&abort).expect("matching abort");
+    let mut stale_abort = abort.clone();
+    stale_abort["attempt"] = json!(1);
+    assert!(st.check_rotation_transition(&stale_abort).is_err());
+    let mut a = molt_core::vault::rotation::RotationAbort {
+        secret_id: cert.secret_id.clone(), parent: cert.parent.clone(),
+        attempt: 0, devices: cert.devices.clone(), signatures: vec![],
+    };
+    a.signatures = names.iter().map(|name| {
+        molt_storage::identity_sign(b.key(name), &a.signing_bytes(&b.republic_id, name))
+    }).collect();
+    let mut aborted = b.clone();
+    let payload = serde_json::to_value(molt_core::vault::VaultOp::AbortRotation(Box::new(a))).expect("abort");
+    aborted.commit(applied(3, payload), &names[..2]);
+    verify_chain(&aborted.blocks).expect("unanimous abort");
+    let seat = genesis_seat("a", &aborted, aborted.blocks.clone());
+    let (_, folded) = seat.own_cut_state(3, seat.cut_kind(false)).expect("abort folded");
+    assert_eq!(folded.vault.expect("base").deposits[0].deposit.attempt, 1);
+    aborted.commit(applied(4, valid.clone()), &names[..2]);
+    assert!(verify_chain(&aborted.blocks).is_err(), "pending abort excludes activation");
+    let kind = st.cut_kind(false);
+    let (blob, cut) = st.own_cut_state(2, kind).expect("pruned base");
+    let held = Held { wiki: None, vault: cut.vault.as_ref() };
+    let mut pruned = b.clone();
+    pruned.commit(kind.change(2, cut.hash), &names);
+    for payload in [signed_epoch(&b, &mut wrong), signed_epoch(&b, &mut stale)] {
+        assert!(st.check_rotation_transition(&payload).is_err());
+        let mut suffix = pruned.clone();
+        suffix.commit(applied(3, payload.clone()), &names[..2]);
+        assert!(walk_suffix_chain(&blob, &suffix.blocks[3..], &b.republic_id, held).is_err());
+        let mut bad = b.clone();
+        bad.commit(applied(3, payload), &names[..2]);
+        assert!(verify_chain(&bad.blocks).is_err());
+    }
+    pruned.commit(applied(3, valid.clone()), &names[..2]);
+    walk_suffix_chain(&blob, &pruned.blocks[3..], &b.republic_id, held).expect("valid pruned epoch");
+    let mut replaced = b.clone();
+    replaced.commit(applied(3, op(&replacement)), &names[..2]);
+    replaced.commit(applied(4, valid.clone()), &names[..2]);
+    assert!(verify_chain(&replaced.blocks).is_err());
+    b.commit(applied(3, valid.clone()), &names[..2]);
+    verify_chain(&b.blocks).expect("valid epoch");
+    let mut pending = genesis_seat("a", &b, b.blocks.clone());
+    assert!(pending.check_rotation_transition(&valid).is_err());
+    assert!(pending.check_rotation_transition(&abort).is_err());
+    pending.maybe_auto_checkpoint();
+    assert!(pending.chain.proposal_changes.values().any(|c| matches!(c, ChainChange::CheckpointVault { .. })));
+    // A restore must still be possible if a holder disappears during
+    // activation. Its re-anchor invalidates just the uncut candidate.
+    let mut restored = b.clone();
+    restored.commit_restored("d", &"dd".repeat(32), &names[..2]);
+    verify_chain(&restored.blocks).expect("restore before cut");
+    let mut peer = genesis_seat("a", &restored, restored.blocks.clone());
+    assert!(!peer.vault_rotation_cut_due());
+    let (state, folded) = peer.own_cut_state(4, peer.cut_kind(false)).expect("restored cut");
+    assert!(state.consumed_ids.contains(&3));
+    assert!(folded.vault.expect("base").deposits[0].deposit.epoch.is_none());
+    peer.apply_chain_to_state();
+    assert!(!peer.vault_rotation_cut_due());
+    b.commit(applied(4, valid), &names[..2]);
+    assert!(verify_chain(&b.blocks).is_err());
+}

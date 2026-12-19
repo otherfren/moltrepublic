@@ -1779,9 +1779,12 @@ pub const STORAGE_VERSION_BLOCK_V2: u32 = 5;
 
 /// The manifest version a workspace is RAISED to when its chain on disk
 /// enables [`chain::RANK_FEATURE`]: an older binary would compare competing
-/// blocks by identity alone and split from the newer seats. The highest
-/// version this build opens.
+/// blocks by identity alone and split from the newer seats.
 pub const STORAGE_VERSION_RANK: u32 = 6;
+
+/// Vault rotation requires unanimous cuts and device-local shares.
+/// This is the highest manifest version this build opens.
+pub const STORAGE_VERSION_VAULT_ROTATION: u32 = 7;
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +

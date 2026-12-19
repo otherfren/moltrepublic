@@ -1143,6 +1143,8 @@ lexicon! {
     // the key `quests` is the frozen feature/wire key
     feat_quests: "Robo-Scrum", "Robo-Scrum";
     feat_vault: "Vault", "Vault";
+    feat_vault_rotation: "Vault key rotation", "Vault-Schlüsselrotation";
+    feat_vault_recovery: "Recovery needs m surviving shares. Backups and phrases alone cannot restore new protected deposits.", "Die Wiederherstellung erfordert m erhaltene Anteile. Backups und Seed-Phrasen allein reichen für neu geschützte Einlagen nicht aus.";
     feat_wallet: "Wallet", "Wallet";
     // suffix on an enable-able feature whose pane is still a mock (vault)
     feat_mock: " (ui mock)", " (ui mock)";

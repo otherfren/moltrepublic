@@ -44,6 +44,7 @@ mod lock_wire;
 mod membership;
 mod projection;
 mod rank;
+mod rotation;
 mod sync;
 pub(crate) mod vault_base;
 mod verify;

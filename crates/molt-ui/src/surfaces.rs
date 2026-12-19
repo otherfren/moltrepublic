@@ -2277,6 +2277,11 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
     let (notes, notes_bad) = if p.surface == Surface::Wallet && op == "wallet_init" {
         // approving the card is this seat's consent to the run (design §3.3)
         (crate::wallet::consent_notes(lang), false)
+    } else if op == "set_features"
+        && p.payload.get("value").and_then(serde_json::Value::as_str)
+            .is_some_and(|v| v.split_whitespace().any(|k| k == molt_core::chain::VAULT_ROTATION_FEATURE))
+    {
+        (lex.feat_vault_recovery.to_string(), true)
     } else if enables_block_v2(&p.payload) {
         (Lexicon::of(lang).os_bv2_card.to_string(), false)
     } else if p.sole_files > 0 {

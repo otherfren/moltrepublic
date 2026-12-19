@@ -428,6 +428,13 @@ impl State {
                 if let Some(pk) = nostr_pk.as_ref().filter(|p| !p.is_empty()) {
                     self.chain.anchors.insert(member.clone(), pk.clone());
                 }
+                if matches!(block.change, ChainChange::Membership { op: MembershipOp::Restored, .. })
+                    && self.is_vault_prepared()
+                {
+                    if let Some(group) = self.chain.applied.get_mut(&Surface::Vault) {
+                        super::rotation::remove_superseded(self.chain.blocks.iter().chain(std::iter::once(block)), group);
+                    }
+                }
                 // R3b: the relay ledger follows the same last-wins fold
                 if !relays.is_empty() {
                     self.chain.member_relays.insert(member.clone(), relays.clone());
@@ -620,6 +627,11 @@ impl State {
                     .or_default()
                     .push((Some(*proposal_id), payload.clone()));
                 sigs.insert(*proposal_id, block.sigs.clone());
+            }
+        }
+        if self.is_vault_prepared() {
+            if let Some(group) = projected.get_mut(&Surface::Vault) {
+                super::rotation::remove_superseded(self.chain.blocks.iter(), group);
             }
         }
         self.chain.applied = projected;

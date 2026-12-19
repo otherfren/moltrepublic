@@ -344,3 +344,17 @@ fn the_org_modal_votes_the_board_in() {
     let keys: Vec<&str> = got[0].1.split_whitespace().collect();
     assert_eq!(keys, vec!["quests"]);
 }
+
+#[test]
+fn vault_rotation_vote_warns_about_recovery() {
+    let (ui, _shown, got) = org_modal(ON);
+    ui.set_org_rotation_available(true);
+    settle();
+    let mut boxes = checks_in(&modal(&ui), "Vault key rotation");
+    assert_eq!(boxes.len(), 1);
+    click(&ui, &boxes.remove(0));
+    settle();
+    assert!(has_text(&modal(&ui), "Recovery needs m surviving shares. Backups and phrases alone cannot restore new protected deposits."));
+    confirm(&ui);
+    assert_eq!(got.borrow()[0].1.trim(), "vault-rotation");
+}

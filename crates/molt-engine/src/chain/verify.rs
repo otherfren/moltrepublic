@@ -365,6 +365,9 @@ fn verify_genesis(block: &ChainBlock) -> Result<ChainHead, String> {
         return Err("genesis roster size does not match n".to_string());
     }
     // roster-v6 (plan 1.3.12): one direction only, so the v5 mock verifies
+    if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::chain::VAULT_ROTATION_FEATURE)) {
+        return Err("vault rotation requires an upgrade vote".into());
+    }
     crate::vault::check_roster_keys(*rule_m, *rule_n, identities, features.as_deref())?;
     let rid = molt_storage::republic_id(name, *rule_m, *rule_n, identities);
     if &rid != republic_id {
@@ -547,7 +550,7 @@ pub(crate) fn consent_spends(
 
 /// A seat's working transport anchor in a walk's running state: its last
 /// re-anchor, else its roster anchor (the [`State::working_nostr_pk`] twin).
-fn walk_working_anchor(state: &molt_core::CheckpointState, member: &str) -> String {
+pub(super) fn walk_working_anchor(state: &molt_core::CheckpointState, member: &str) -> String {
     if let Ok(i) = state.anchors.binary_search_by(|(m, _)| m.as_str().cmp(member)) {
         return state.anchors[i].1.clone();
     }
@@ -572,6 +575,7 @@ fn verify_next(
     head: &ChainHead,
     block: &ChainBlock,
     seen_proposals: &BTreeSet<u64>,
+    unanimous_cut: bool,
 ) -> Result<(ChainHead, Option<u64>), String> {
     #[cfg(test)]
     VERIFY_STEPS.with(|c| c.set(c.get() + 1));
@@ -626,6 +630,9 @@ fn verify_next(
             signers.len(),
             head.rule_m
         ));
+    }
+    if unanimous_cut && signers.len() != head.identities.len() {
+        return Err("vault rotation requires every seat on the checkpoint".into());
     }
     let mut identities = head.identities.clone();
     if let ChainChange::Membership {
@@ -688,6 +695,8 @@ pub(crate) struct ChainWalk {
     pub(super) links: Vec<String>,
     /// The height of the last cut this walk folded or anchors on.
     pub(super) last_cut: u64,
+    /// Versions with one accepted candidate awaiting its covering cut.
+    pending_rotations: super::rotation::Pending,
     /// The rank's activation height, folded like `State::rank_from`.
     rank_from: Option<u64>,
 }
@@ -712,11 +721,14 @@ impl ChainWalk {
     /// adopted its real one, and refused the very cut it had co-signed
     /// (round 3, D9).
     pub(super) fn step(&mut self, block: &ChainBlock, held: Held<'_>) -> Result<(), String> {
-        let (head, consumed) = verify_next(&self.head, block, &self.seen)?;
+        let rotation = molt_core::chain::VAULT_ROTATION_FEATURE;
+        let unanimous = CutKind::of(&block.change).is_some() && super::rank::blob_enables(&self.running, rotation);
+        let (head, consumed) = verify_next(&self.head, block, &self.seen, unanimous)?;
         super::branch::check_on_walk(&self.links, self.last_cut, block)?;
         consent_spends(&block.change, |m| walk_working_anchor(&self.running, m))
             .map_err(|why| format!("block {}: {why}", block.height))?;
         consent_v1_refused(self.rank_from, block)?;
+        super::rotation::check_walk(&self.running, &block.change, &self.pending_rotations, held)?;
         let cut = CutKind::of(&block.change);
         if let Some((_, _, kind)) = cut {
             // one variant per republic kind (plan 1.3.6)
@@ -758,6 +770,9 @@ impl ChainWalk {
             self.last_cut = block.height;
         }
         fold_one(&mut self.running, block, self.vault.as_ref())?;
+        if self.vault.is_some() {
+            self.pending_rotations.fold(&mut self.running, &block.change);
+        }
         if let Some(id) = consumed {
             self.seen.insert(id);
         }
@@ -877,13 +892,29 @@ pub(crate) fn fold_one(
             surface,
             payload,
         } => {
+            if sets_feature(&block.change, molt_core::chain::VAULT_ROTATION_FEATURE)
+                && !((crate::VAULT_ROTATION_READY || cfg!(test))
+                    && blob_block_v2(state)
+                    && vault.is_some_and(|ctx| crate::vault::walk_enabled(state, ctx)))
+            {
+                return Err("vault rotation requires an enabled vault and block-v2".into());
+            }
             if let (Some(ctx), Surface::Vault) = (vault, surface) {
                 // E5: a prepared vault takes no block before it is enabled
                 if !crate::vault::walk_enabled(state, ctx) {
                     return Err(format!("block {}: vault not enabled", block.height));
                 }
-                crate::vault::deposit::check_vault_op(&state.republic_id, *proposal_id, payload, ctx)
+                use molt_core::vault::VaultOp;
+                let op = crate::vault::deposit::check_vault_op(&state.republic_id, *proposal_id, payload, ctx)
                     .map_err(|e| format!("block {}: vault {e}", block.height))?;
+                let rotation = super::rank::blob_enables(state, molt_core::chain::VAULT_ROTATION_FEATURE);
+                match op {
+                    VaultOp::Deposit(dep) if dep.epoch.is_some() || dep.frozen || dep.attempt != 0 || dep.protected_at.is_some() != rotation => {
+                        return Err("vault deposit does not match the enabled mode".into());
+                    }
+                    VaultOp::Freeze { .. } | VaultOp::Rotate(_) | VaultOp::AbortRotation(_) if !rotation => return Err("vault rotation is not enabled".into()),
+                    _ => {}
+                }
             }
             if !state.applied.iter().any(|(s, _)| s == surface) {
                 // a surface outside the frozen set: its group is born with
@@ -995,11 +1026,15 @@ pub(super) fn fold_state(
     upto: u64,
 ) -> Result<molt_core::CheckpointState, String> {
     let vault = crate::vault::ctx_from_founding(state.rule_m, &state.founding_identities);
+    let mut pending = super::rotation::Pending::default();
     for b in blocks {
         if b.height > upto {
             break;
         }
         fold_one(&mut state, b, vault.as_ref())?;
+        if vault.is_some() {
+            pending.fold(&mut state, &b.change);
+        }
     }
     state.consumed_ids.sort_unstable();
     state.upto = upto;
@@ -1247,6 +1282,7 @@ pub(crate) fn walk_chain(blocks: &[ChainBlock]) -> Result<ChainWalk, String> {
         vault: crate::vault::ctx_from_founding(*rule_m, identities),
         links: Vec::new(),
         last_cut: 0,
+        pending_rotations: super::rotation::Pending::default(),
         rank_from: super::rank::rank_after(None, genesis),
     };
     walk.links.push(walk.head.hash.clone());
@@ -1355,7 +1391,8 @@ pub(crate) fn verify_served(
 /// suffix then verifies exactly like any chain, with the double-apply
 /// guard seeded from the blob's consumed ids. All-or-nothing, like
 /// [`verify_chain`]. Trust model (documented, deliberate): the roster
-/// evolution below `upto` is attested by m-of-n instead of replayed —
+/// evolution below `upto` is attested by n-of-n with Vault rotation,
+/// otherwise by m-of-n, instead of replayed —
 /// the same honest-majority assumption threshold governance stands on.
 pub(crate) fn verify_suffix_chain(
     blob: &molt_core::CheckpointState,
@@ -1467,6 +1504,20 @@ pub(crate) fn walk_suffix_chain(
     let block_v2_from = blob_block_v2(blob).then_some(anchor.height);
     let bytes = signing_bytes(&blob.republic_id, anchor.height, &anchor.prev, &anchor.change, block_v2_from);
     let signers = valid_signers(&blob.founding_identities, &bytes, &anchor.sigs);
+    let rotation = molt_core::chain::VAULT_ROTATION_FEATURE;
+    if super::rank::blob_enables(blob, rotation) {
+        let context = crate::vault::ctx_from_founding(blob.rule_m, &blob.founding_identities);
+        if !(crate::VAULT_ROTATION_READY || cfg!(test))
+            || blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|key| key == rotation))
+            || block_v2_from.is_none()
+            || !context.is_some_and(|ctx| crate::vault::walk_enabled(blob, &ctx))
+            || signers.len() != blob.founding_identities.len()
+            || blob.roster.len() != blob.founding_identities.len()
+            || blob.roster.iter().map(|r| &r.member).collect::<BTreeSet<_>>().len() != blob.roster.len()
+        {
+            return Err("vault rotation requires an enabled vault, block-v2 and a unanimous checkpoint".into());
+        }
+    }
     if signers.len() < usize::from(blob.rule_m) {
         return Err(format!(
             "checkpoint anchor has {} valid approvals, threshold is {}",
@@ -1498,6 +1549,7 @@ pub(crate) fn walk_suffix_chain(
         vault: crate::vault::ctx_from_founding(blob.rule_m, &blob.founding_identities),
         links: Vec::new(),
         last_cut: anchor.height,
+        pending_rotations: super::rotation::Pending::default(),
         // the anchor is a cut, so the fold over it keeps the seed
         rank_from: super::rank::rank_seed(blob, Some(anchor.height)),
     };

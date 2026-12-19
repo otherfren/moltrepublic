@@ -66,6 +66,9 @@ mod threads;
 mod transfer;
 mod upload_refs;
 mod vault;
+
+/// The protocol may be exercised in the isolated Vault lab before rollout.
+pub const VAULT_ROTATION_READY: bool = cfg!(feature = "vault-lab") || molt_core::chain::VAULT_ROTATION_READY;
 mod wake;
 mod wallet;
 mod wallet_run;

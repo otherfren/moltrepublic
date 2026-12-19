@@ -166,7 +166,7 @@ pub fn import_stage(
             manifest.format
         )));
     }
-    if manifest.version > molt_core::STORAGE_VERSION_RANK {
+    if manifest.version > molt_core::STORAGE_VERSION_VAULT_ROTATION {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     if manifest.workspace.id != archive.header.workspace_id {

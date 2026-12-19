@@ -216,6 +216,16 @@ fn a_feature_diff_never_shows_a_removal_and_renders_labels() {
         "the addition renders with its display label: {:?}",
         row.relay_changes
     );
+
+    let upgrade = ProposalView {
+        payload: serde_json::json!({ "op": "set_features", "value": "memory vault-rotation" }),
+        proposed: "memory vault-rotation".into(),
+        ..pv
+    };
+    for (lang, warning) in [(0, "m surviving shares"), (1, "m erhaltene Anteile")] {
+        let row = proposal_row(lang, &upgrade);
+        assert!(row.notes_bad && row.notes.contains(warning), "recovery warning in the wrapping card notes");
+    }
 }
 
 #[test]

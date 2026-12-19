@@ -2680,6 +2680,8 @@ export component AppWindow inherits Window {
     in property <string> org-utc-now;
     in property <bool> org-feat-quests;
     in property <bool> org-feat-vault;
+    in property <bool> org-rotation-available;
+    in property <bool> org-rotation-on;
     // StatusView.vault_enable: 0 on, 1 offer, 2 needs a newer republic, 3 bounds
     in property <int> org-vault-enable: 2;
     in property <bool> org-feat-wallet;
@@ -2689,6 +2691,7 @@ export component AppWindow inherits Window {
     property <bool> of-memory-draft;
     property <bool> of-quests-draft;
     property <bool> of-vault-draft;
+    property <bool> of-rotation-draft;
     property <bool> of-wallet-draft;
     in-out property <bool> org-relays-modal-open: false;
     // R6 pool-edit modal: the draft as ROWS plus the space-joined payload
@@ -7073,6 +7076,7 @@ export component AppWindow inherits Window {
                                                 root.of-memory-draft = root.org-feat-memory;
                                                 root.of-quests-draft = root.org-feat-quests;
                                                 root.of-vault-draft = false;
+                                                root.of-rotation-draft = false;
                                                 root.of-wallet-draft = false;
                                                 root.org-features-modal-open = true;
                                             }
@@ -11886,6 +11890,7 @@ export component AppWindow inherits Window {
         confirm-label: Strings.oc-propose;
         confirm-enabled: (root.of-memory-draft && !root.org-feat-memory)
             || (root.of-quests-draft && !root.org-feat-quests)
+            || (root.of-rotation-draft && root.org-rotation-available)
             || (root.of-vault-draft && root.org-vault-enable == 1)
             || (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && Purse.node != "");
         dismissed => {
@@ -11905,10 +11910,12 @@ export component AppWindow inherits Window {
             // purse alone proposes no set_features
             if ((root.of-memory-draft && !root.org-feat-memory)
                 || (root.of-quests-draft && !root.org-feat-quests)
+                || (root.of-rotation-draft && root.org-rotation-available)
                 || (root.of-vault-draft && root.org-vault-enable == 1)) {
                 root.org-propose("set_features",
                     (root.of-memory-draft || root.org-feat-memory ? " memory" : "")
                     + (root.of-quests-draft || root.org-feat-quests ? " quests" : "")
+                    + (root.of-rotation-draft && root.org-rotation-available ? " vault-rotation" : "")
                     + (root.of-vault-draft && root.org-vault-enable == 1 ? " vault" : ""));
             }
         }
@@ -11947,6 +11954,17 @@ export component AppWindow inherits Window {
                     font-size: Theme.fs-cap;
                     vertical-alignment: center;
                 }
+            }
+            if root.org-rotation-on: AppCheck { label: Strings.feat-vault-rotation; checked: true; enabled: false; }
+            if root.org-rotation-available: AppCheck {
+                label: Strings.feat-vault-rotation;
+                checked <=> root.of-rotation-draft;
+            }
+            if root.org-rotation-available && root.of-rotation-draft: Text {
+                text: Strings.feat-vault-recovery;
+                color: Theme.warn;
+                font-size: Theme.fs-body;
+                wrap: word-wrap;
             }
             // the purse (W4): its own set-up vote, never a set_features key
             if root.org-wallet-on: AppCheck { label: Strings.feat-wallet + Strings.feat-wip; checked: true; enabled: false; }

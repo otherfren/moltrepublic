@@ -1797,6 +1797,14 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     ui.set_org_feat_memory(feat_on("memory"));
     ui.set_org_feat_quests(feat_on("quests"));
     ui.set_org_feat_vault(feat_on("vault"));
+    let rotation_on = feat_on(molt_core::chain::VAULT_ROTATION_FEATURE);
+    ui.set_org_rotation_on(rotation_on);
+    ui.set_org_rotation_available(
+        molt_engine::VAULT_ROTATION_READY
+            && !rotation_on
+            && feat_on(molt_core::chain::BLOCK_V2_FEATURE)
+            && b.org_stats.vault_enable == molt_core::vault::VaultEnable::On,
+    );
     ui.set_org_vault_enable(match b.org_stats.vault_enable {
         molt_core::vault::VaultEnable::On => 0,
         molt_core::vault::VaultEnable::Offer => 1,
