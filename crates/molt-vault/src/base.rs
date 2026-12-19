@@ -22,11 +22,12 @@ pub fn verify_base(base: &VaultBase, republic_id: &str, ctx: &VaultCtx) -> Resul
         if !slots.insert((dep.depositor.as_str(), dep.name.as_str())) {
             return Err(VaultError::Base("a slot twice".to_string()));
         }
-        if dep.epoch.is_some() || dep.attempt != 0 {
+        if dep.epoch.is_some() || dep.attempt != 0 || dep.frozen {
             dep.protected_at.ok_or(VaultError::Shape("legacy epoch"))?;
             let mut original = dep.clone();
             original.epoch = None;
             original.attempt = 0;
+            original.frozen = false;
             verify_deposit_shape(&original, ctx)?;
         } else {
             verify_deposit_shape(dep, ctx)?;

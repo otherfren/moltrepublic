@@ -1266,3 +1266,101 @@ async fn protected_grant_only_answers_the_signed_request_and_discards_on_device_
     on_session(&mut reader, "b", &sid, &answer);
     assert_eq!(reader.vault_have(&sid), 1);
 }
+
+#[tokio::test]
+async fn freeze_pauses_locally_before_vote_and_survives_the_cut_without_blocking_rotation() {
+    let names = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+    let ctx = ctx_of(&b);
+    let input = molt_vault::DepositInput {
+        republic_id: &b.republic_id,
+        depositor: "a",
+        name: "test",
+        kind: "text",
+        replaces: "",
+        text: &SecretText("material".into()),
+        ctx: &ctx,
+    };
+    let (dep, _, shares) =
+        molt_vault::build_protected(&input, 42, b.key("a"), &mut os_rng().expect("rng")).expect("deposit");
+    let sid = secret_id(&b.republic_id, &dep);
+    let id: [u8; 32] = hex::decode(&sid).expect("hex").try_into().expect("digest");
+    let freeze = serde_json::json!({"op":"freeze","secret_id":sid,"frozen":true});
+    let resume = serde_json::json!({"op":"freeze","secret_id":sid,"frozen":false});
+    let (legacy, _, _, legacy_sid) = granted(&[12]);
+    let mut old = seat("b", &legacy, legacy.blocks.clone());
+    assert!(old
+        .cmd_propose(
+            Surface::Vault,
+            serde_json::json!({"op":"freeze","secret_id":legacy_sid,"frozen":true})
+        )
+        .is_err());
+    b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+    b.commit(applied(10, op(&dep)), &names[..2]);
+    let grant = grant_op(&sid, "d", 12);
+    b.commit(applied(12, grant.clone()), &names[..2]);
+    let (mut h, _tmp) = stored("b", &b, b.blocks.clone());
+    let (mut reader, _tmp2) = stored("d", &b, b.blocks.clone());
+    let handle = h.active.as_ref().expect("workspace").handle.clone();
+    handle
+        .stage_vault_epoch_blocking(id, None, id, zeroize::Zeroizing::new(*shares[0].1.as_bytes()))
+        .expect("stage");
+    handle.activate_vault_epoch_blocking(id, None, id).expect("activate");
+    for st in [&mut h, &mut reader] {
+        st.vault_rx.test_queue = Some(crate::vault::receipts::TestQueue {
+            room: 10,
+            sent: Vec::new(),
+        });
+        settle(st);
+    }
+    reader.vault_ask(&sid);
+    let VaultFrame::Rotation(ask) = reader
+        .vault_rx
+        .test_queue
+        .as_mut()
+        .expect("queue")
+        .sent
+        .pop()
+        .expect("request")
+    else {
+        panic!("protected")
+    };
+    let body = ask.body.strip_prefix('G').expect("session");
+    assert!(!h.vault_paused(&sid));
+    let mut invalid = freeze.clone();
+    invalid["extra"] = true.into();
+    assert!(h.cmd_propose(Surface::Vault, invalid).is_err());
+    assert!(!h.vault_paused(&sid));
+    assert!(matches!(
+        h.cmd_propose(Surface::Vault, freeze.clone()),
+        Ok(Reply::Proposed { .. })
+    ));
+    assert!(h.vault_paused(&sid));
+    assert!(!h.vault_state().versions[&sid].deposit.frozen);
+    on_session(&mut h, "d", &sid, body);
+    assert!(!h.grants_rt().answered.contains(&grant_id(&sid, "d", 12)));
+    assert!(h.vault_my_share(&dep, &ctx).is_some());
+    b.commit(applied(20, freeze.clone()), &names[..2]);
+    reader.adopt_chain(b.blocks.clone());
+    assert!(reader.vault_state().versions[&sid].deposit.frozen);
+    refused(reader.cmd_vault_read(sid.clone()), &VaultRefusal::Frozen);
+    sweep(&mut reader, crate::now_secs());
+    assert!(reader.grants_rt().sessions.is_empty());
+    reader.vault_ask(&sid);
+    assert!(reader.grants_rt().sessions.is_empty());
+    let group = vec![(10, op(&dep)), (12, grant), (20, freeze)];
+    let (mut folded, base) = crate::chain::vault_base::summarize(&group, None, &b.republic_id).expect("fold");
+    assert!(base.deposits[0].deposit.frozen);
+    assert_eq!(base.deposits[0].grants.len(), 1);
+    molt_vault::verify_base(&base, &b.republic_id, &ctx).expect("frozen base");
+    folded.push((21, resume.clone()));
+    let (_, active) = crate::chain::vault_base::summarize(&folded, Some(&base), &b.republic_id).expect("resume");
+    assert_eq!(active.deposits[0].deposit, dep);
+    b.commit(applied(21, resume.clone()), &names[..2]);
+    h.adopt_chain(b.blocks.clone());
+    h.after_vault_applied(&resume);
+    assert!(!h.vault_paused(&sid));
+    settle(&mut h);
+    on_session(&mut h, "d", &sid, body);
+    assert!(h.grants_rt().answered.contains(&grant_id(&sid, "d", 12)));
+}

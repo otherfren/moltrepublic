@@ -40,6 +40,11 @@ pub(crate) fn check_vault_op(
         }
         VaultOp::Rotate(cert) => molt_vault::verify_epoch(cert, republic_id, ctx).map_err(|e| format!("rotation: {e}"))?,
         VaultOp::AbortRotation(cert) => molt_vault::verify_abort(cert, republic_id, ctx).map_err(|e| format!("abort rotation: {e}"))?,
+        VaultOp::Freeze { secret_id, .. } => {
+            if secret_id.len() != 64 || !secret_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err("invalid protected version".into());
+            }
+        }
         VaultOp::Grant(g) => check_grant(g, proposal_id, ctx)?,
         VaultOp::VaultBase(_) => return Err("vault_base outside a cut".to_string()),
     }
@@ -261,6 +266,7 @@ impl crate::State {
             VaultOp::Deposit(dep) if dep.protected_at.is_some() != self.vault_rotation_enabled() => {
                 Err("deposit: wrong vault generation".to_string())
             }
+            VaultOp::Freeze { .. } => self.check_rotation_transition(payload),
             VaultOp::Rotate(_) | VaultOp::AbortRotation(_) if !self.vault_rotation_enabled() => Err("rotation not enabled".to_string()),
             VaultOp::Deposit(dep) if !self.vault_base_pending() && self.vault_state().is_stale(&rid, &dep) => {
                 Err("deposit: stale".to_string())
@@ -303,6 +309,11 @@ impl crate::State {
                     }
                     st.versions.insert(sid, VaultVersion { deposit: dep, replaces });
                 }
+                Ok(VaultOp::Freeze { secret_id, frozen }) if st.is_current(&secret_id) => {
+                    if let Some(v) = st.versions.get_mut(&secret_id).filter(|v| v.deposit.protected_at.is_some()) {
+                        v.deposit.frozen = frozen;
+                    }
+                }
                 Ok(VaultOp::Grant(grant)) => {
                     let void = !st.is_current(&grant.secret_id);
                     st.grants.push(VaultAppliedGrant { grant, void });
@@ -327,7 +338,7 @@ impl crate::State {
                     super::receipts::on_deposit(self, &sid);
                 }
             }
-            Ok(VaultOp::Grant(_)) => self.supersede_stale_vault_cards(),
+            Ok(VaultOp::Grant(_) | VaultOp::Freeze { .. }) => self.supersede_stale_vault_cards(),
             _ => {}
         }
     }
@@ -347,6 +358,7 @@ impl crate::State {
                     super::receipts::on_deposit(self, &sid);
                 }
             }
+            Ok(VaultOp::Freeze { secret_id, frozen }) => self.apply_vault_freeze(&secret_id, frozen),
             Ok(VaultOp::Grant(g)) => super::grant::on_commit(self, &g.grant_id),
             _ => {}
         }
@@ -370,6 +382,7 @@ impl crate::State {
                 continue;
             }
             let replaced = match serde_json::from_value::<VaultOp>(p.payload.clone()) {
+                Ok(VaultOp::Freeze { secret_id, .. }) => st.versions.contains_key(&secret_id) && !st.is_current(&secret_id),
                 Ok(VaultOp::Grant(g)) => st.versions.contains_key(&g.secret_id) && !st.is_current(&g.secret_id),
                 Ok(VaultOp::Deposit(d)) => st.is_stale(&rid, &d),
                 _ => continue,

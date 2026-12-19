@@ -79,6 +79,8 @@ pub(crate) struct GrantRuntime {
     queued: BTreeSet<String>,
     /// Reader side: `grant_id` -> answering seat -> answer.
     answers: BTreeMap<String, BTreeMap<MemberId, Answer>>,
+    /// A failed local pause write must still stop replies in this workspace.
+    pause_failed: BTreeSet<String>,
     /// Protected sessions by version. Their answers never enter the legacy cache.
     sessions: BTreeMap<String, ReaderSession>,
     /// Active reader requests waiting for the normal finality gate, by grant.
@@ -593,6 +595,9 @@ impl crate::State {
             return Vec::new();
         };
         let me = self.member();
+        if v.deposit.protected_at.is_some() && (v.deposit.frozen || self.vault_paused(secret_id)) {
+            return Vec::new();
+        }
         let mut out: Vec<molt_vault::SeatShare> = Vec::new();
         if let (Some(share), Some(x)) = (self.vault_my_share(&v.deposit, &ctx), seat_x(&ctx, &me)) {
             out.push(molt_vault::SeatShare { seat: me.clone(), x, share });

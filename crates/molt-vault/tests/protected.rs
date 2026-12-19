@@ -103,6 +103,17 @@ fn protected_deposit_excludes_legacy_paths_and_reads_only_the_certified_generati
         }],
     };
     verify_base(&folded_retry, "group", &ctx).expect("abort folded before first rotation");
+    let mut frozen = dep.clone();
+    frozen.frozen = true;
+    assert_eq!(secret_id("group", &frozen), secret_id("group", &dep));
+    assert!(verify_deposit_shape(&frozen, &ctx).is_err());
+    let frozen_base = VaultBase {
+        deposits: vec![VaultBaseDeposit {
+            deposit: frozen,
+            grants: Vec::new(),
+        }],
+    };
+    verify_base(&frozen_base, "group", &ctx).expect("frozen state survives the cut");
     let initial: Vec<_> = shares
         .iter()
         .map(|(x, s)| SeatShare {

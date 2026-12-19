@@ -36,6 +36,10 @@ impl crate::State {
         let Some(dep) = vs.versions.get(&secret_id).map(|v| v.deposit.clone()).filter(|_| granted) else {
             return Err(MoltError::Vault(VaultRefusal::NotTheReader));
         };
+        if dep.protected_at.is_some() && (dep.frozen || self.vault_paused(&secret_id)) {
+            self.end_vault_session(&secret_id);
+            return Err(MoltError::Vault(VaultRefusal::Frozen));
+        }
         if dep.protected_at.is_none() && self.vault_seed.is_none() {
             return Err(MoltError::Vault(VaultRefusal::NoVaultKey));
         }

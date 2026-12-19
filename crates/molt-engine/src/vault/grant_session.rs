@@ -82,6 +82,8 @@ impl Request {
 
     fn matches(&self, st: &State, sid: &str, dep: &VaultDeposit) -> bool {
         dep.protected_at.is_some()
+            && !dep.frozen
+            && !st.vault_paused(sid)
             && self.epoch == epoch(dep, sid)
             && rotation::devices(st).as_ref() == Some(&self.devices)
     }
@@ -128,7 +130,7 @@ fn send(st: &mut State, sid: &str, frame: &Frame) -> bool {
 }
 
 pub(super) fn ask(st: &mut State, g: &VaultGrant, dep: &VaultDeposit) {
-    if !rotation::eligible(st) {
+    if !rotation::eligible(st) || dep.frozen || st.vault_paused(&g.secret_id) {
         return;
     }
     let sid = &g.secret_id;
@@ -315,5 +317,86 @@ pub(super) fn prune(st: &mut State) {
     }
     for gid in expired {
         st.grants_rt().requests.remove(&gid);
+    }
+}
+
+impl State {
+    /// Local custody failures prevent responses, never redistribution.
+    pub(crate) fn vault_paused(&self, sid: &str) -> bool {
+        if self.grants_rt_ref().is_some_and(|rt| rt.pause_failed.contains(sid)) {
+            return true;
+        }
+        let Some(id) = hex::decode(sid).ok().and_then(|b| b.try_into().ok()) else {
+            return true;
+        };
+        self.active
+            .as_ref()
+            .and_then(|a| a.handle.vault_paused_blocking(id).ok())
+            != Some(false)
+    }
+
+    fn set_vault_pause(&mut self, sid: &str, pause: bool) -> Result<(), molt_core::MoltError> {
+        if pause {
+            self.grants_rt().pause_failed.insert(sid.to_string());
+            prune(self);
+        }
+        let id = hex::decode(sid).ok().and_then(|b| b.try_into().ok());
+        if let Some((id, a)) = id.zip(self.active.as_ref()) {
+            if a.handle.set_vault_paused_blocking(id, pause).is_ok() {
+                self.grants_rt().pause_failed.remove(sid);
+                return Ok(());
+            }
+        }
+        Err(molt_core::MoltError::Engine(
+            "vault: could not persist local pause".into(),
+        ))
+    }
+
+    pub(in crate::vault) fn check_vault_freeze(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<(String, bool), molt_core::MoltError> {
+        use molt_core::{
+            vault::{VaultOp, VaultRefusal},
+            MoltError,
+        };
+        let ctx = self.require_vault()?;
+        let VaultOp::Freeze { secret_id, frozen } =
+            crate::vault::deposit::check_vault_op(&self.republic_id(), 0, payload, &ctx)
+                .map_err(MoltError::BadPayload)?
+        else {
+            return Err(MoltError::Vault(VaultRefusal::UnknownOp));
+        };
+        self.check_rotation_transition(payload).map_err(MoltError::BadPayload)?;
+        Ok((secret_id, frozen))
+    }
+
+    pub(crate) fn propose_vault_freeze(
+        &mut self,
+        payload: serde_json::Value,
+    ) -> Result<molt_core::Reply, molt_core::MoltError> {
+        let (sid, frozen) = self.check_vault_freeze(&payload)?;
+        if frozen {
+            // A failed vote or interrupted send leaves this device paused.
+            self.set_vault_pause(&sid, true)?;
+            let _ = rotation::request(self, &sid);
+        }
+        self.propose_payload(molt_core::Surface::Vault, payload)
+    }
+
+    pub(in crate::vault) fn apply_vault_freeze(&mut self, sid: &str, frozen: bool) {
+        let vs = self.vault_state();
+        if !vs.is_current(sid)
+            || !vs
+                .versions
+                .get(sid)
+                .is_some_and(|v| v.deposit.protected_at.is_some() && v.deposit.frozen == frozen)
+        {
+            return;
+        }
+        if !frozen && self.vault_paused(sid) && self.set_vault_pause(sid, false).is_err() {
+            tracing::warn!(secret_id=%sid, "vault: local replies still paused");
+        }
+        prune(self);
     }
 }

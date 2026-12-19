@@ -243,7 +243,7 @@ pub fn verify_deposit_shape(dep: &VaultDeposit, ctx: &VaultCtx) -> Result<(), Va
     if dep.commitments.len() != usize::from(dep.m) {
         return Err(VaultError::Shape("commitments"));
     }
-    if dep.epoch.is_some() || dep.attempt != 0 {
+    if dep.epoch.is_some() || dep.attempt != 0 || dep.frozen {
         return Err(VaultError::Shape("epoch outside folded base"));
     }
     let commitments = commitments_of(dep)?;
@@ -317,7 +317,7 @@ pub fn check_my_share(
     my_name: &str,
     vault_sk: &VaultSecretKey,
 ) -> Result<Share, ShareFault> {
-    if dep.protected_at.is_some() || dep.epoch.is_some() || dep.attempt != 0 {
+    if dep.protected_at.is_some() || dep.epoch.is_some() || dep.attempt != 0 || dep.frozen {
         return Err(ShareFault::DoesNotOpen);
     }
     let my_x = holders_of(ctx, &dep.depositor)
@@ -359,7 +359,7 @@ pub fn rederive_share(
     vault_seed: &[u8; 32],
     holder: &str,
 ) -> Result<(Share, Zeroizing<[u8; 32]>), VaultError> {
-    if dep.protected_at.is_some() || dep.epoch.is_some() || dep.attempt != 0 {
+    if dep.protected_at.is_some() || dep.epoch.is_some() || dep.attempt != 0 || dep.frozen {
         return Err(VaultError::WrongSeed);
     }
     let holders = holders_of(ctx, &dep.depositor)?;
@@ -394,7 +394,7 @@ pub fn recover_secret(
     republic_id: &str,
     vault_seed: &[u8; 32],
 ) -> Result<SecretScalar, VaultError> {
-    if dep.protected_at.is_some() || dep.epoch.is_some() || dep.attempt != 0 {
+    if dep.protected_at.is_some() || dep.epoch.is_some() || dep.attempt != 0 || dep.frozen {
         return Err(VaultError::WrongSeed);
     }
     let s = secret_from_seed(&deal_seed(vault_seed, republic_id, dep));
