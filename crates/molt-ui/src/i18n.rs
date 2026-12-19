@@ -105,6 +105,7 @@ pub(crate) fn localize_vault_refusal(lang: i32, r: &molt_core::vault::VaultRefus
         R::NotVerified => "nicht geprüft".to_string(),
         R::PayloadNotHeld => "Inhalt nicht hier".to_string(),
         R::NotTheReader => "nicht der Leser".to_string(),
+        R::Frozen => "Auskunft gesperrt".to_string(),
         R::NoVault => "kein Vault".to_string(),
         R::NoVaultKey => "kein Vault-Schlüssel".to_string(),
         R::UseVaultSeal => "vault_seal benutzen".to_string(),
@@ -2010,6 +2011,31 @@ lexicon! {
     vt_read: "Read", "Lesen";
     vt_copy: "Copy", "Kopieren";
     vt_needs_vault: "needs a vault republic", "braucht eine Vault-Republik";
+    vt_rot_waiting: "Key rotation waiting for members", "Schlüsselrotation wartet auf Mitglieder";
+    vt_rot_online: "Key rotation - confirmation pending", "Schlüsselrotation - Bestätigung ausstehend";
+    vt_rot_epoch: "Key generation", "Schlüsselgeneration";
+    vt_rot_affected: "Affected deposits", "Betroffene Einlagen";
+    vt_rot_due: "Due", "Fällig";
+    vt_rot_overdue: "Days overdue", "Tage überfällig";
+    vt_rot_critical: "Critical", "Kritisch";
+    vt_rot_degraded: "Degraded", "Beeinträchtigt";
+    vt_rot_shares: "Fewer than m shares available", "Weniger als m Anteile verfügbar";
+    vt_rot_checkpoint: "Waiting for checkpoint", "Checkpoint ausstehend";
+    vt_rot_cleanup: "Cleanup pending", "Bereinigung ausstehend";
+    vt_rot_abort: "Disputed - abort signatures", "Konflikt - Abbruchsignaturen";
+    vt_freeze: "Pause and propose freeze", "Pausieren und Sperre beantragen";
+    vt_thaw: "Propose lifting freeze", "Entsperrung beantragen";
+    vt_frozen: "Grant replies frozen", "Auskunft gesperrt";
+    vt_paused: "Replies paused locally", "Auskunft lokal pausiert";
+    vt_rot_join: "Devices registered", "Geräte angemeldet";
+    vt_rot_ready: "Ready", "Bereit";
+    vt_rot_agree: "Transcript verified", "Protokoll geprüft";
+    vt_rot_storage: "Storage receipts", "Speicherbelege";
+    vt_rot_confirm: "Confirmed", "Bestätigt";
+    vt_rot_keep: "Current keys remain active. Rotation resumes automatically.", "Bisherige Schlüssel bleiben aktiv. Die Rotation geht automatisch weiter.";
+    vt_rot_wait: "Hours waiting", "Wartezeit in Stunden";
+    vt_rot_now: "Rotate keys", "Schlüssel rotieren";
+    vt_rot_soon: "Rotation due soon", "Rotation bald fällig";
     vt_rot_legacy: "Deposits without key rotation", "Einlagen ohne Schlüsselrotation";
     vt_rot_down: "Rotation status unavailable - offline", "Rotationsstatus unbekannt - offline";
     vt_rot_absent: "Key rotation unavailable - unreachable", "Schlüsselrotation nicht möglich - unerreichbar";

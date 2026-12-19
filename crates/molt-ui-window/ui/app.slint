@@ -2452,6 +2452,7 @@ export component AppWindow inherits Window {
     callback vault-seal-confirm();
     callback vault-grant-confirm();
     callback vault-read(string /* secret-id */);
+    callback vault-freeze(string, bool);
     callback vault-reseal(string /* secret-id */);
     in-out property <bool> recover-link-open: false;
     // Closing the link dialog ACKNOWLEDGES the notice that opened it: the
@@ -8713,6 +8714,7 @@ export component AppWindow inherits Window {
                             read-clicked(id) => {
                                 root.vault-read(id);
                             }
+                            freeze-clicked(id, value) => { root.vault-freeze(id, value); }
                             reseal-clicked(id) => {
                                 root.vault-reseal(id);
                             }
@@ -11572,6 +11574,13 @@ export component AppWindow inherits Window {
         }
         VerticalLayout {
             spacing: 12px;
+            if root.org-rotation-on: Text {
+                text: Strings.feat-vault-recovery;
+                accessible-label: self.text;
+                color: Theme.warn;
+                font-size: Theme.fs-body;
+                wrap: word-wrap;
+            }
             FieldLabel {
                 label: Strings.vt-f-name;
                 AppField {

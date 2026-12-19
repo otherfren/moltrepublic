@@ -6437,6 +6437,17 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
+    /// Protected vault message from the authenticated group only.
+    NetVaultRotation {
+        /// MLS sender.
+        from: MemberId,
+        /// Immutable deposit identifier.
+        secret_id: String,
+        /// Session or rotation data.
+        body: String,
+        /// Transport incarnation.
+        generation: Option<u64>,
+    },
     /// A reader's authenticated request for answers landed
     /// (engine-internal).
     NetVaultAsk {

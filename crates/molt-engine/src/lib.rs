@@ -67,8 +67,8 @@ mod transfer;
 mod upload_refs;
 mod vault;
 
-/// The protocol may be exercised in the isolated Vault lab before rollout.
-pub const VAULT_ROTATION_READY: bool = cfg!(feature = "vault-lab") || molt_core::chain::VAULT_ROTATION_READY;
+/// Shared capability flag for the engine and charter UI.
+pub const VAULT_ROTATION_READY: bool = molt_core::chain::VAULT_ROTATION_READY;
 mod wake;
 mod wallet;
 mod wallet_run;
@@ -2010,6 +2010,8 @@ pub(crate) struct State {
     pub(crate) vault_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
     /// Vault receipts, complaints and reveals of the open workspace.
     pub(crate) vault_rx: vault::receipts::ReceiptRuntime,
+    vault_rotation_tick: Option<(String, u64)>,
+    vault_rotation_cursor: usize,
     /// The open workspace's transport discriminator, from its sealed
     /// `transport.state`. Read FIRST wherever the two shapes diverge — a
     /// Nostr republic carries no queue creds or mesh links by design, not by
@@ -2389,6 +2391,8 @@ impl State {
             identity_sk: None,
             vault_seed: None,
             vault_rx: vault::receipts::ReceiptRuntime::default(),
+            vault_rotation_tick: None,
+            vault_rotation_cursor: 0,
             transport_kind: None,
             nostr: None,
             device_pk: std::sync::Mutex::new(None),
@@ -3281,6 +3285,12 @@ impl State {
                     return Ok(Reply::Ack);
                 }
                 self.cmd_net_vault_resp(&from, grant_id, enc)
+            }
+            Command::NetVaultRotation { from, secret_id, body, generation } => {
+                if self.net_generation_current(generation) {
+                    vault::rotation::receive(self, &from, &secret_id, &body);
+                }
+                Ok(Reply::Ack)
             }
             Command::NetVaultAsk { from, grant_id, generation } => {
                 if !self.net_generation_current(generation) {

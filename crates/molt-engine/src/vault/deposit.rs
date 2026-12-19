@@ -358,7 +358,12 @@ impl crate::State {
                     super::receipts::on_deposit(self, &sid);
                 }
             }
-            Ok(VaultOp::Freeze { secret_id, frozen }) => self.apply_vault_freeze(&secret_id, frozen),
+            Ok(VaultOp::Freeze { secret_id, frozen }) => {
+                self.apply_vault_freeze(&secret_id, frozen);
+                if frozen {
+                    let _ = super::rotation::request(self, &secret_id);
+                }
+            }
             Ok(VaultOp::Grant(g)) => super::grant::on_commit(self, &g.grant_id),
             _ => {}
         }
@@ -382,6 +387,16 @@ impl crate::State {
                 continue;
             }
             let replaced = match serde_json::from_value::<VaultOp>(p.payload.clone()) {
+                Ok(VaultOp::Rotate(c)) => {
+                    Some(c.devices.clone()) != super::rotation::devices(self)
+                        || !st.is_current(&c.secret_id)
+                        || !st.versions.get(&c.secret_id).is_some_and(|v| c.extends(&rid, &v.deposit))
+                }
+                Ok(VaultOp::AbortRotation(c)) => {
+                    Some(c.devices.clone()) != super::rotation::devices(self)
+                        || !st.is_current(&c.secret_id)
+                        || !st.versions.get(&c.secret_id).is_some_and(|v| c.extends(&rid, &v.deposit))
+                }
                 Ok(VaultOp::Freeze { secret_id, .. }) => st.versions.contains_key(&secret_id) && !st.is_current(&secret_id),
                 Ok(VaultOp::Grant(g)) => st.versions.contains_key(&g.secret_id) && !st.is_current(&g.secret_id),
                 Ok(VaultOp::Deposit(d)) => st.is_stale(&rid, &d),

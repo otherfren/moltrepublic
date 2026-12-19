@@ -196,6 +196,13 @@ pub(crate) async fn run_read(
     });
 }
 
+pub(crate) fn freeze_command(sid: &str, frozen: bool) -> Command {
+    Command::Propose {
+        surface: molt_core::Surface::Vault,
+        payload: serde_json::json!({"op":"freeze", "secret_id":sid, "frozen":frozen}),
+    }
+}
+
 pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     wire_local(ui);
     {
@@ -225,6 +232,10 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
                 cx.issue(cmd);
             }
         });
+    }
+    {
+        let cx = ctx.clone();
+        ui.on_vault_freeze(move |id, frozen| cx.issue(freeze_command(&id, frozen)));
     }
     {
         let cx = ctx.clone();

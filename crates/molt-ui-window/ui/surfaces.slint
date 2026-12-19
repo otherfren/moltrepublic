@@ -3934,6 +3934,7 @@ component DepositDetails inherits VerticalLayout {
     callback grant();
     callback read();
     callback reseal();
+    callback freeze(bool);
     spacing: 8px;
     Text {
         text: root.d.name;
@@ -3957,8 +3958,15 @@ component DepositDetails inherits VerticalLayout {
         icon: @image-url("assets/key.svg");
         clicked => { root.grant(); }
     }
+    if root.d.frozen || root.d.paused: VaultNote {
+        text: root.d.frozen ? Strings.vt-frozen : Strings.vt-paused;
+    }
+    if root.d.protected-mode: AppButton {
+        label: root.d.frozen ? Strings.vt-thaw : Strings.vt-freeze;
+        clicked => { root.freeze(!root.d.frozen); }
+    }
     if root.d.reseal: AppButton {
-        label: Strings.vt-reseal;
+        label: root.d.protected-mode ? Strings.vt-rot-now : Strings.vt-reseal;
         clicked => { root.reseal(); }
     }
 }
@@ -4088,6 +4096,7 @@ export component VaultPane inherits VerticalLayout {
     callback seal-clicked();
     callback grant-clicked(string /* secret-id */, string /* name */);
     callback read-clicked(string /* secret-id */);
+    callback freeze-clicked(string, bool);
     callback reseal-clicked(string /* secret-id */);
     callback approve(int /* proposal */);
     callback copy(string);
@@ -4156,6 +4165,7 @@ export component VaultPane inherits VerticalLayout {
                             d: d;
                             grant => { root.grant-clicked(d.secret-id, d.name); }
                             read => { root.read-clicked(d.secret-id); }
+                            freeze(value) => { root.freeze-clicked(d.secret-id, value); }
                             reseal => { root.reseal-clicked(d.secret-id); }
                         }
                     }

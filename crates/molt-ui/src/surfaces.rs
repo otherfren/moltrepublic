@@ -2674,6 +2674,9 @@ pub(crate) fn vault_deposit_row(
     } else {
         String::new()
     };
+    let protection = v.rotation.as_ref().and_then(|r| r.protected.iter().find(|s| s.secret_id == d.secret_id));
+    let paused = protection.is_some_and(|s| s.paused);
+    let frozen = protection.is_some_and(|s| s.frozen);
     VaultDepositRow {
         secret_id: d.secret_id.as_str().into(),
         name: d.name.as_str().into(),
@@ -2683,10 +2686,13 @@ pub(crate) fn vault_deposit_row(
         state_word: word.into(),
         verified: format!("{}/{} {}", d.verified, d.holders, lex.vt_verified_word).into(),
         readable: readable.into(),
-        reseal: d.reseal,
+        reseal: d.reseal || (d.mine && protection.is_some_and(|s| s.phase == molt_core::vault::rotation::RotationPhase::Scheduled)),
+        protected_mode: protection.is_some(),
+        paused,
+        frozen,
         vote_waiting: grants.iter().any(|g| g.can_vote && g.secret_id.as_str() == d.secret_id),
-        can_grant: committed && v.base_pending.is_none(),
-        can_read: v.grants.iter().any(|g| {
+        can_grant: committed && !frozen && !paused && v.base_pending.is_none(),
+        can_read: !frozen && !paused && v.grants.iter().any(|g| {
             g.secret_id == d.secret_id
                 && g.mine
                 && g.state == molt_core::vault::VaultGrantState::Committed
@@ -2797,7 +2803,85 @@ pub(crate) fn apply_vault(ui: &crate::AppWindow, b: &SurfacesBundle) {
                 details.push(format!("{}: {}", lex.vt_rot_unknown, r.unknown.join(", ")));
             }
         }
-        details.insert(0, legacy);
+        if r.legacy_deposits > 0 {
+            details.insert(0, legacy);
+        }
+        if !r.protected.is_empty() {
+            use molt_core::vault::rotation::RotationPhase as Phase;
+            let mut absent = std::collections::BTreeSet::new();
+            let mut affected = 0;
+            let mut oldest_due = u64::MAX;
+            let mut insufficient = false;
+            let mut checkpoint = false;
+            let mut soon = false;
+            let mut overdue = 0;
+            for s in &r.protected {
+                let due = crate::labels::stamp_label(s.due_at);
+                let activated = crate::labels::stamp_label(s.activated_at);
+                details.push(format!("{} · {} {} ({activated}) · {} {due}", s.name, lex.vt_rot_epoch, s.epoch, lex.vt_rot_due));
+                overdue = overdue.max(s.overdue_days);
+                if s.overdue_days > 0 {
+                    details.push(format!("{} {}",lex.vt_rot_overdue, s.overdue_days));
+                }
+                if !s.cleanup_pending.is_empty() {
+                    details.push(format!("{} · {}", lex.vt_rot_cleanup, s.cleanup_pending.join(", ")));
+                }
+                let phase = match s.phase {
+                    Phase::Scheduled => {
+                        soon |= s.due_at <= crate::labels::unix_now().saturating_add(14 * 86400);
+                        continue;
+                    }
+                    Phase::Joining => lex.vt_rot_join,
+                    Phase::Aborting => lex.vt_rot_abort,
+                    Phase::Ready => lex.vt_rot_ready,
+                    Phase::Transcript => lex.vt_rot_agree,
+                    Phase::Storage => lex.vt_rot_storage,
+                    Phase::Confirm => lex.vt_rot_confirm,
+                    Phase::Checkpoint => lex.vt_rot_checkpoint,
+                    Phase::Cleanup => lex.vt_rot_cleanup,
+                };
+                affected += 1;
+                oldest_due = oldest_due.min(s.due_at);
+                checkpoint |= s.phase == Phase::Checkpoint;
+                insufficient |= s.insufficient;
+                for seat in &r.absent {
+                    if s.missing.contains(&seat.member) { absent.insert(seat.member.as_str()); }
+                }
+                details.push(format!("{phase} {}/{} · {} · {} {}", s.required.saturating_sub(s.missing.len()),
+                    s.required, s.missing.join(", "), lex.vt_rot_wait, s.wait_seconds / 3600));
+                if s.insufficient { details.push(lex.vt_rot_shares.to_owned()); }
+            }
+            let pending = affected > 0;
+            if pending {
+                details.insert(0, format!("{}: {affected} · {} {}", lex.vt_rot_affected,
+                    lex.vt_rot_due, crate::labels::stamp_label(oldest_due)));
+                details.push(lex.vt_rot_keep.to_owned());
+            }
+            if !r.local_down {
+                warning = if !absent.is_empty() {
+                    format!("{} · {}", lex.vt_rot_waiting, absent.into_iter().collect::<Vec<_>>().join(", "))
+                } else if insufficient {
+                    lex.vt_rot_shares.to_owned()
+                } else if checkpoint {
+                    lex.vt_rot_checkpoint.to_owned()
+                } else if pending {
+                    lex.vt_rot_online.to_owned()
+                } else if soon {
+                    lex.vt_rot_soon.to_owned()
+                } else {
+                    String::new()
+                };
+            }
+            if overdue > 0 {
+                let severity = match overdue {
+                    91.. => lex.vt_rot_critical,
+                    31.. => lex.vt_rot_degraded,
+                    _ => lex.vt_rot_overdue,
+                };
+                warning = format!("{severity} {overdue} · {warning}");
+            }
+        }
+
     }
     if warning.is_empty() {
         ui.set_vault_rotation_expanded(false);

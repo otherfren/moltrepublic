@@ -328,6 +328,9 @@ fn the_seal_modal_shows_both_warning_lines() {
     assert!(seen(
         "Replaces three. Old copies stay readable until the next cut and in backups."
     ));
+    ui.set_org_rotation_on(true);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    assert!(seen("Recovery needs m surviving shares. Backups and phrases alone cannot restore new protected deposits."));
 }
 
 #[test]
@@ -1059,4 +1062,46 @@ fn rotation_readiness_is_visible_on_every_vault_tab_and_clears_on_close() {
     apply_surfaces(&ui, &bundle(None));
     assert!(ElementHandle::find_by_accessible_label(&ui, "Key rotation unavailable - unreachable: b")
         .next().is_none());
+}
+
+#[test]
+fn protected_rotation_distinguishes_absence_from_online_confirmation() {
+    let mut json = serde_json::to_value(fixture()).expect("view");
+    json["rotation"] = serde_json::json!({
+        "legacy_deposits": 0, "local_down": false,
+        "absent": [{"member": "b", "last_seen": 4567}], "unknown": [],
+        "protected": [{"secret_id":"x", "name":"one","epoch":2,"activated_at":1,
+            "due_at":7776001, "overdue_days":12, "phase":"confirm","missing":["b"],
+            "required":5,"wait_seconds":123,"insufficient":false}]
+    });
+    let ui = window(Some(serde_json::from_value(json.clone()).expect("rotation")));
+    assert!(ui.get_vault_rotation_warning().contains("waiting for members"));
+    assert!(ui.get_vault_rotation_details().contains("4/5"));
+    assert!(ui.get_vault_rotation_details().contains("Affected deposits: 1"));
+    assert!(ui.get_vault_rotation_details().contains("12"));
+    json["rotation"]["absent"] = serde_json::json!([]);
+    apply_surfaces(&ui, &bundle(Some(serde_json::from_value(json).expect("rotation"))));
+    assert!(ui.get_vault_rotation_warning().contains("confirmation pending"));
+    assert!(!ui.get_vault_rotation_details().contains("without key rotation"));
+}
+
+#[test]
+fn rotation_freeze_is_a_vote_about_one_protected_version() {
+    let v = fixture();
+    let sid = v.deposits[1].secret_id.clone();
+    let mut json = serde_json::to_value(v).expect("view");
+    json["rotation"] = serde_json::json!({
+        "legacy_deposits": 2, "local_down": false, "absent": [], "unknown": [],
+        "protected": [{"secret_id":sid,"name":"two","epoch":2,"activated_at":1,
+            "due_at":7776001,"overdue_days":0,"phase":"scheduled","missing":[],
+            "required":4,"wait_seconds":0,"insufficient":false,"frozen":true,"paused":true}]
+    });
+    let ui = window(Some(serde_json::from_value(json).expect("protected")));
+    let rows = deposit_rows(&ui);
+    assert!(!rows[0].protected_mode);
+    assert!(rows[1].protected_mode && rows[1].frozen);
+    assert!(!rows[1].can_read);
+    let command = crate::actions::vault::freeze_command(&sid, false);
+    assert!(matches!(command, Command::Propose{surface:molt_core::Surface::Vault,payload}
+        if payload==serde_json::json!({"op":"freeze","secret_id":sid,"frozen":false})));
 }

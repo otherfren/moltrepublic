@@ -13,12 +13,17 @@ pub(crate) mod fold;
 pub(crate) mod grant;
 pub(crate) mod read;
 pub(crate) mod receipts;
+pub(crate) mod rotation;
+pub(crate) mod initial;
 
 /// The approve arm of a Vault op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VaultArm {
     Deposit,
     Grant,
+    Rotate,
+    AbortRotation,
+    Freeze,
     /// The v5 mock's generic ops.
     Mock,
 }
@@ -27,6 +32,9 @@ pub(crate) enum VaultArm {
 pub(crate) fn vault_arm(payload: &Value, real: bool) -> Result<VaultArm, MoltError> {
     match payload.get("op").and_then(Value::as_str) {
         Some("deposit") => Ok(VaultArm::Deposit),
+        Some("abort_rotation") if real => Ok(VaultArm::AbortRotation),
+        Some("freeze") if real => Ok(VaultArm::Freeze),
+        Some("rotate") if real => Ok(VaultArm::Rotate),
         Some("grant") => Ok(VaultArm::Grant),
         _ if real => Err(MoltError::Vault(VaultRefusal::UnknownOp)),
         _ => Ok(VaultArm::Mock),
@@ -306,6 +314,11 @@ impl crate::State {
         status
     }
 
+    /// Only suffix activations need a covering cut.
+    pub(crate) fn vault_rotation_cut_due(&self) -> bool {
+        self.applied_payloads(Surface::Vault).any(|p| matches!(p.get("op").and_then(Value::as_str), Some("rotate" | "abort_rotation")))
+    }
+
     /// The vault surface's read model.
     pub(crate) fn vault_view(&self) -> VaultView {
         let mut view = VaultView {
@@ -327,7 +340,17 @@ impl crate::State {
         grant::fill(self, &mut view);
         let committed = view.deposits.iter().filter(|d| d.proposal.is_none()).count();
         if view.real && committed > 0 {
-            view.rotation = Some(self.rotation_readiness(committed));
+            let mut health = self.rotation_readiness(committed);
+            let vs = self.vault_state();
+            for sid in vs.current.values() {
+                let Some(version) = vs.versions.get(sid) else { continue };
+                if let Some(status) = rotation::status(self, sid, &version.deposit) {
+                    health.legacy_deposits = health.legacy_deposits.saturating_sub(1);
+                    health.protected.push(status);
+                }
+            }
+            health.protected.sort_by_key(|s| s.due_at);
+            view.rotation = Some(health);
         }
         view
     }
@@ -339,6 +362,19 @@ impl crate::State {
         }
         match vault_arm(payload, self.is_vault_prepared())? {
             VaultArm::Deposit => self.approve_check_deposit(payload),
+            VaultArm::AbortRotation => {
+                let Some(molt_core::vault::VaultOp::AbortRotation(a)) = serde_json::from_value(payload.clone()).ok() else {
+                    return Err(MoltError::Vault(VaultRefusal::UnknownOp));
+                };
+                rotation::approve_abort(self, &a).map_err(MoltError::BadPayload)
+            }
+            VaultArm::Rotate => {
+                let Some(molt_core::vault::VaultOp::Rotate(cert)) = serde_json::from_value(payload.clone()).ok() else {
+                    return Err(MoltError::Vault(VaultRefusal::UnknownOp));
+                };
+                rotation::approve(self, &cert).map_err(MoltError::BadPayload)
+            }
+            VaultArm::Freeze => self.check_vault_freeze(payload).map(|_| ()),
             VaultArm::Grant => self.approve_check_grant(payload),
             VaultArm::Mock => Ok(()),
         }

@@ -699,6 +699,9 @@ impl State {
         // plan 1.3.7: deposits and grants come only from the vault commands
         if surface == Surface::Vault && self.is_vault_prepared() {
             self.require_vault()?;
+            if payload.get("op").and_then(Value::as_str) == Some("freeze") {
+                return self.propose_vault_freeze(payload);
+            }
             return Err(MoltError::Vault(molt_core::vault::VaultRefusal::UseVaultSeal));
         }
         // the purse's votes come only from its commands (W4)

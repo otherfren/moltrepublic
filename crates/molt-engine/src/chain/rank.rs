@@ -156,6 +156,9 @@ impl State {
         if !crate::VAULT_ROTATION_READY {
             return Some("vault rotation unavailable".into());
         }
+        if !self.vault_ctx().is_some_and(|ctx| crate::vault::rotation::proof_fits(&self.roster(), ctx.m)) {
+            return Some("vault rotation proof exceeds relay budget".into());
+        }
         self.upgrade_not_ready(molt_core::chain::VAULT_ROTATION_CAP)
     }
 

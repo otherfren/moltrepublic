@@ -21,8 +21,11 @@ pub const VAULT_RESP_TAG: &[u8] = b"\x00molt-vresp-v1";
 /// Tag of a reader's ask.
 pub const VAULT_ASK_TAG: &[u8] = b"\x00molt-vask-v1";
 
-/// The four tags, for the disjointness checks.
-pub const VAULT_TAGS: [&[u8]; 4] = [VAULT_RECEIPT_TAG, VAULT_REVEAL_TAG, VAULT_RESP_TAG, VAULT_ASK_TAG];
+/// Protected vault traffic, dispatched only after capability activation.
+pub const VAULT_ROTATION_TAG: &[u8] = b"\x00molt-vrot-v1";
+
+/// The five tags, for the disjointness checks.
+pub const VAULT_TAGS: [&[u8]; 5] = [VAULT_ROTATION_TAG, VAULT_RECEIPT_TAG, VAULT_REVEAL_TAG, VAULT_RESP_TAG, VAULT_ASK_TAG];
 
 /// The wire version this build writes and accepts, all four frames.
 pub const VAULT_V: u32 = 1;
@@ -141,6 +144,25 @@ pub struct VaultAskFrame {
     pub grant_id: String,
 }
 
+/// Session, initial distribution or refresh under the protected protocol.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRotationFrame {
+    /// Wire version.
+    pub v: u32,
+    /// Must match MLS credentials.
+    pub by: MemberId,
+    /// Immutable deposit identifier.
+    pub secret_id: String,
+    /// Public round data or sealed contribution.
+    pub body: String,
+}
+
+impl std::fmt::Debug for VaultRotationFrame {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.debug_struct("VaultRotationFrame").field("by",&self.by).finish_non_exhaustive()
+    }
+}
+
 /// One vault control frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultFrame {
@@ -152,6 +174,8 @@ pub enum VaultFrame {
     Resp(VaultRespFrame),
     /// A reader's ask.
     Ask(VaultAskFrame),
+    /// A protected vault message.
+    Rotation(VaultRotationFrame),
 }
 
 fn is_hex(s: &str, len: usize) -> bool {
@@ -184,6 +208,7 @@ impl VaultFrame {
             VaultFrame::Reveal(f) => &f.by,
             VaultFrame::Resp(f) => &f.by,
             VaultFrame::Ask(f) => &f.by,
+            VaultFrame::Rotation(f) => &f.by,
         }
     }
 
@@ -194,6 +219,7 @@ impl VaultFrame {
             VaultFrame::Receipt(f) => crate::framed(VAULT_RECEIPT_TAG, f),
             VaultFrame::Reveal(f) => crate::framed(VAULT_REVEAL_TAG, f),
             VaultFrame::Resp(f) => crate::framed(VAULT_RESP_TAG, f),
+            VaultFrame::Rotation(f) => crate::framed(VAULT_ROTATION_TAG,f),
             VaultFrame::Ask(f) => crate::framed(VAULT_ASK_TAG, f),
         }
     }
@@ -218,6 +244,9 @@ impl VaultFrame {
                 && is_hex(&f.share.0, HEX32)
                 && is_hex(&f.ikm.0, HEX32))
             .then_some(VaultFrame::Reveal(f))
+        } else if tag == VAULT_ROTATION_TAG {
+            let f: VaultRotationFrame = parse(body)?;
+            (name_ok(&f.by) && is_hex(&f.secret_id, HEX32) && !f.body.is_empty()).then_some(VaultFrame::Rotation(f))
         } else if tag == VAULT_RESP_TAG {
             let f: VaultRespFrame = parse(body)?;
             (name_ok(&f.by) && is_hex(&f.grant_id, HEX32) && is_hex(&f.enc.0, HEX_RESP))
@@ -315,5 +344,19 @@ mod tests {
                 assert!(!dbg.contains(&secret), "Debug leaks a secret: {dbg}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    #[test]
+    fn rotation_wire_roundtrips_and_bounds_the_body() {
+        let packet = |body: String| VaultFrame::Rotation(VaultRotationFrame {
+            by: "a".into(), v: VAULT_V, secret_id: "aa".repeat(32), body
+        });
+        let f = packet("test".into());
+        assert_eq!(VaultFrame::from_frame(&f.to_frame()).expect("wire"), f);
+        assert!(VaultFrame::from_frame(&packet("x".repeat(4097)).to_frame()).is_err());
     }
 }

@@ -270,7 +270,7 @@ fn vault_rotation_checks_each_seat_before_a_vote() {
     let names = ["a", "b", "c", "d"];
     let b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
     let st = genesis_seat("a", &b, b.blocks.clone());
-    let ready = cfg!(feature = "vault-lab") || molt_core::chain::VAULT_ROTATION_READY;
+    let ready = molt_core::chain::VAULT_ROTATION_READY;
     assert_eq!(
         crate::net::mirror::own_caps(false).iter().any(|c| c == molt_core::chain::VAULT_ROTATION_CAP),
         ready

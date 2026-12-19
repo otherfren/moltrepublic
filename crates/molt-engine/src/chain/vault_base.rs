@@ -88,6 +88,24 @@ pub(crate) fn summarize(
                     slots.insert(slot, VaultBaseDeposit { deposit: dep, grants: Vec::new() });
                 }
             }
+            Ok(VaultOp::Freeze { secret_id: sid, frozen }) => {
+                let current = slots.values_mut()
+                    .find(|d| d.deposit.protected_at.is_some() && secret_id(republic_id, &d.deposit) == sid)
+                    .ok_or_else(|| "vault freeze has no current protected version".to_string())?;
+                current.deposit.frozen = frozen;
+            }
+            Ok(VaultOp::AbortRotation(abort)) => {
+                let current = slots.values_mut().find(|d| abort.extends(republic_id, &d.deposit))
+                    .ok_or_else(|| "vault abort has no matching attempt".to_string())?;
+                current.deposit.attempt = current.deposit.attempt.checked_add(1)
+                    .ok_or_else(|| "rotation attempts exhausted".to_string())?;
+            }
+            Ok(VaultOp::Rotate(cert)) => {
+                let current = slots.values_mut().find(|d| cert.extends(republic_id, &d.deposit))
+                    .ok_or_else(|| "vault rotation has no matching parent".to_string())?;
+                current.deposit.attempt = 0;
+                current.deposit.epoch = Some(cert);
+            }
             Ok(VaultOp::Grant(grant)) => {
                 let current = slots
                     .values_mut()
@@ -203,5 +221,35 @@ mod tests {
         assert!(summarize(&[(1, json!({ "op": "seal_secret" }))], None, "r").is_err());
         let twice = vec![folded[0].clone(), folded[0].clone()];
         assert!(summarize(&twice, Some(&base), "r").is_err(), "one cut, one base");
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    use molt_core::vault::{rotation::EpochCertificate, VaultDeposit};
+
+    #[test]
+    fn rotation_fold_only_advances_the_current_parent_and_preserves_identity() {
+        let d = VaultDeposit {
+            depositor: "a".into(), name: "n".into(), protected_at: Some(5),
+            commitments: vec!["a".into(), "b".into()], ..Default::default()
+        };
+        let sid = secret_id("r", &d);
+        let epoch = EpochCertificate {
+            secret_id: sid.clone(), parent: sid.clone(), counter: 1, activated_at: 10,
+            depositor: "a".into(), commitments: vec!["a".into(), "c".into()], ..Default::default()
+        };
+        let ops = vec![
+            (1, serde_json::to_value(VaultOp::Deposit(d)).expect("deposit")),
+            (2, serde_json::to_value(VaultOp::Rotate(Box::new(epoch.clone()))).expect("epoch")),
+        ];
+        let (_, base) = summarize(&ops, None, "r").expect("fold");
+        let entry = &base.deposits[0].deposit;
+        assert_eq!(secret_id("r", entry), sid);
+        assert_eq!(entry.epoch.as_deref(), Some(&epoch));
+        let mut bad = ops;
+        bad.push(bad[1].clone());
+        assert!(summarize(&bad, None, "r").is_err());
     }
 }

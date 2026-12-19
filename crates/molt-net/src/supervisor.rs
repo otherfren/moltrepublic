@@ -414,6 +414,7 @@ const CONTROL_FRAMES: &[(&[u8], ControlParser)] = &[
     (crate::vault_frames::VAULT_RECEIPT_TAG, parse_vault),
     (crate::vault_frames::VAULT_REVEAL_TAG, parse_vault),
     (crate::vault_frames::VAULT_RESP_TAG, parse_vault),
+    (crate::vault_frames::VAULT_ROTATION_TAG, parse_vault),
     (crate::vault_frames::VAULT_ASK_TAG, parse_vault),
     // the purse (wallet plan §7.4, §7.8): ten tags, one parser
     (crate::wallet_frames::WALLET_START_TAG, parse_wallet),

@@ -1860,7 +1860,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "surface": { "type": "string", "enum": gated_enum() },
-                    "payload": { "type": "object", "description": "surface-specific transition {\"op\": ...}: organization set_name/set_charter/set_chat_retention/set_thread_retention {value}, set_image {path | bytes_b64, value?}, remove_image, set_relays {value: \"wss://a wss://b\"}, set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_b64, value?}/remove_member_image/set_member_desc {member, value} (own seat only, square picture); memory add_note {title}, wiki_patch {value: git-format patch, summary} (raw - wiki_edit is the structured way); quests task_ops {summary, base_rev, replaces?, acts} (typed: board_propose); wallet: use wallet_init; vault: use vault_seal / vault_grant; files persist {id} / unpersist {id, at} / delete {id} (id = the SHARE's chat message id from read_uploads, `at` = a unix stamp within an hour of this clock and not before the share; delete removes a temporary share for good)" }
+                    "payload": { "type": "object", "description": "surface-specific transition {\"op\": ...}: organization set_name/set_charter/set_chat_retention/set_thread_retention {value}, set_image {path | bytes_b64, value?}, remove_image, set_relays {value: \"wss://a wss://b\"}, set_features {value: \"memory quests\"}, set_member_image {member, path | bytes_b64, value?}/remove_member_image/set_member_desc {member, value} (own seat only, square picture); memory add_note {title}, wiki_patch {value: git-format patch, summary} (raw - wiki_edit is the structured way); quests task_ops {summary, base_rev, replaces?, acts} (typed: board_propose); wallet: use wallet_init; vault: propose freeze {secret_id, frozen} to pause or resume protected replies by vote. Requesting a freeze pauses local replies. Use vault_seal / vault_grant for deposits and grants; files persist {id} / unpersist {id, at} / delete {id} (id = the SHARE's chat message id from read_uploads, `at` = a unix stamp within an hour of this clock and not before the share; delete removes a temporary share for good)" }
                 },
                 "required": ["surface", "payload"]
             }),
@@ -1873,7 +1873,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "vault_seal",
             command: "vault_seal",
             scope: Scope::Seat,
-            description: "Deposit a text (at most 102400 bytes) in the vault under `name`; an own existing name is replaced. Name and kind are visible to every member, the text is not. A vote like any proposal (approve). Any m members can open it at any time - by vote for one of them, or among themselves. There is no way back. Refused while this seat holds status.open_proposals_max open proposals.",
+            description: "Deposit a text (at most 102400 bytes) in the vault under `name`; an own existing name is replaced. Name and kind are visible to every member, the text is not. A vote like any proposal (approve). Any m members can open it at any time - by vote for one of them, or among themselves. With rotation enabled, recovery requires m surviving device shares. Seed phrases alone cannot recover protected deposits. There is no way back. Refused while this seat holds status.open_proposals_max open proposals.",
             schema: || json!({
                 "type": "object",
                 "properties": {
@@ -1893,7 +1893,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "vault_reseal",
             command: "vault_reseal",
             scope: Scope::Seat,
-            description: "Re-deal an own deposit after a complaint reveal lowered its threshold: a fresh secret, the same text, a new vote. Offered when the deposit's `reseal` is true. Refused while this seat holds status.open_proposals_max open proposals.",
+            description: "Request an early unanimous rotation for your protected deposit. For legacy deposits with reseal enabled, re-deal the same text under a fresh secret by vote. Refused while this seat holds status.open_proposals_max open proposals.",
             schema: || json!({
                 "type": "object",
                 "properties": { "secret_id": { "type": "string" } },
@@ -3768,7 +3768,7 @@ pub(crate) mod tests {
         // hook; the value itself rides the settings surface as
         // `poke_wake_command` (ADR-0007), so this stays internal only
         // because it is a second door, not because it is off limits.
-        const INTERNAL: [&str; 107] = [
+        const INTERNAL: [&str; 108] = [
             // not a door of its own: chat_send/approve/decline/withdraw
             // build it from their `operator`/`agent` arguments
             "as_operator",
@@ -3873,6 +3873,7 @@ pub(crate) mod tests {
             "net_vault_reveal",
             "net_vault_resp",
             "net_vault_ask",
+            "net_vault_rotation",
             // the purse's off-actor daemon probe and scanner reporting, and
             // its control frames landing: an agent must not forge a daemon
             // height, a balance, another seat's run frame, key part status

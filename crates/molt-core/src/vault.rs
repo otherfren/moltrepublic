@@ -88,6 +88,9 @@ pub enum VaultRefusal {
     /// The payload file is not here.
     #[error("payload not held")]
     PayloadNotHeld,
+    /// The local emergency pause or a freeze vote blocks protected grants.
+    #[error("vault grant replies paused")]
+    Frozen,
     /// Only the granted reader reads.
     #[error("not the reader")]
     NotTheReader,
@@ -136,6 +139,10 @@ pub struct VaultPayloadRef {
     pub size: u64,
 }
 
+fn first_attempt(attempt: &u64) -> bool {
+    *attempt == 0
+}
+
 /// A deposit record (spec §6). Hex strings; field order = canonical order.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct VaultDeposit {
@@ -161,6 +168,18 @@ pub struct VaultDeposit {
     pub payload: VaultPayloadRef,
     /// 16 random bytes, fresh per deposit (plan 1.3.3).
     pub nonce: String,
+    /// Initial schedule origin for opt-in device-bound deposits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_at: Option<u64>,
+    /// Current protected grant freeze. Only the authenticated fold can set this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frozen: bool,
+    /// Aborts under the current parent, authenticated by the folded base.
+    #[serde(default, skip_serializing_if = "first_attempt")]
+    pub attempt: u64,
+    /// Only present inside a verified folded base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<Box<rotation::EpochCertificate>>,
     /// The depositor's identity signature over the canonical record.
     pub sig_depositor: String,
 }
@@ -180,11 +199,24 @@ pub struct VaultGrant {
 /// is legal only as the fold entry of a vault cut (plan 1.3.9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+// Keep the deposit payload inline for existing callers and wire compatibility.
+#[allow(clippy::large_enum_variant)]
 pub enum VaultOp {
     /// A deposit or replace.
     Deposit(VaultDeposit),
     /// A grant.
     Grant(VaultGrant),
+    /// A separate vote to suspend or resume protected grant responses.
+    Freeze {
+        /// Immutable protected version.
+        secret_id: String,
+        /// True pauses responses. False resumes them.
+        frozen: bool,
+    },
+    /// An all-seat activation awaiting its covering cut.
+    Rotate(Box<rotation::EpochCertificate>),
+    /// Unanimously abandon one attempt without replacing the active shares.
+    AbortRotation(Box<rotation::RotationAbort>),
     /// The folded base.
     VaultBase(VaultPayloadRef),
 }
@@ -214,6 +246,9 @@ pub enum VaultRevealOutcome {
 /// Receipts and reveal outcomes, last-wins per holder, per `secret_id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultStatusStore {
+    /// Public cleanup acknowledgements by deposit, covered digest and seat.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retirement: std::collections::BTreeMap<String, rotation::Retirement>,
     /// `secret_id` -> holder -> receipt.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub receipts: std::collections::BTreeMap<String, std::collections::BTreeMap<MemberId, VaultReceipt>>,
@@ -230,7 +265,7 @@ impl VaultStatusStore {
     /// Nothing recorded.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.receipts.is_empty() && self.reveals.is_empty() && self.valid_reveals.is_empty()
+        self.retirement.is_empty() && self.receipts.is_empty() && self.reveals.is_empty() && self.valid_reveals.is_empty()
     }
 }
 
@@ -593,7 +628,7 @@ pub fn vault_key_info(founding_nostr_pk: &str, identity_pk: &str) -> Vec<u8> {
 #[must_use]
 pub fn secret_id_bytes(republic_id: &str, dep: &VaultDeposit) -> Vec<u8> {
     let m = [dep.m];
-    layout(
+    let legacy = layout(
         TAG_SECRET,
         &[
             Field::One(republic_id.as_bytes()),
@@ -606,7 +641,11 @@ pub fn secret_id_bytes(republic_id: &str, dep: &VaultDeposit) -> Vec<u8> {
             Field::Run(strs(&dep.commitments)),
             Field::One(dep.payload.hash.as_bytes()),
         ],
-    )
+    );
+    match dep.protected_at {
+        Some(at) => layout("molt-vault-secret-v2", &[Field::One(&legacy), Field::One(&at.to_le_bytes())]),
+        None => legacy,
+    }
 }
 
 /// A deposit version's content id, lowercase hex.
@@ -620,7 +659,7 @@ pub fn secret_id(republic_id: &str, dep: &VaultDeposit) -> String {
 pub fn deposit_signing_bytes(republic_id: &str, dep: &VaultDeposit) -> Vec<u8> {
     let m = [dep.m];
     let size = dep.payload.size.to_le_bytes();
-    layout(
+    let legacy = layout(
         TAG_DEPOSIT,
         &[
             Field::One(republic_id.as_bytes()),
@@ -636,7 +675,11 @@ pub fn deposit_signing_bytes(republic_id: &str, dep: &VaultDeposit) -> Vec<u8> {
             Field::One(&size),
             Field::One(dep.nonce.as_bytes()),
         ],
-    )
+    );
+    match dep.protected_at {
+        Some(at) => layout("molt-vault-deposit-v2", &[Field::One(&legacy), Field::One(&at.to_le_bytes())]),
+        None => legacy,
+    }
 }
 
 /// The preimage of [`grant_id`].
@@ -1130,6 +1173,7 @@ mod tests {
             (VaultRefusal::NotTheReader, "not the reader"),
             (VaultRefusal::NoVault, "no vault"),
             (VaultRefusal::NoVaultKey, "no vault key"),
+            (VaultRefusal::Frozen, "vault grant replies paused"),
             (VaultRefusal::UseVaultSeal, "use vault_seal"),
             (VaultRefusal::TooLarge, "too large"),
             (VaultRefusal::UnknownOp, "unknown op"),
@@ -1204,6 +1248,7 @@ mod tests {
             payload: VaultPayloadRef { hash: "h".to_string(), size: 41 },
             nonce: "n".to_string(),
             sig_depositor: "s".to_string(),
+            ..VaultDeposit::default()
         }
     }
 

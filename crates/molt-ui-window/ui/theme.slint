@@ -283,6 +283,9 @@ export struct VaultDepositRow {
     verified: string, // "2/3 verified"
     readable: string, // "readable by 1 instead of 2" ("" = full threshold)
     reseal: bool,
+    protected-mode: bool,
+    frozen: bool,
+    paused: bool,
     vote-waiting: bool,
     can-grant: bool,
     can-read: bool, // a committed grant names this seat
@@ -2319,6 +2322,31 @@ export global Strings {
     in property <string> vt-read;
     in property <string> vt-copy;
     in property <string> vt-needs-vault;
+    in property <string> vt-rot-waiting;
+    in property <string> vt-rot-online;
+    in property <string> vt-rot-epoch;
+    in property <string> vt-rot-affected;
+    in property <string> vt-rot-due;
+    in property <string> vt-rot-overdue;
+    in property <string> vt-rot-critical;
+    in property <string> vt-rot-degraded;
+    in property <string> vt-rot-shares;
+    in property <string> vt-rot-checkpoint;
+    in property <string> vt-rot-cleanup;
+    in property <string> vt-freeze;
+    in property <string> vt-thaw;
+    in property <string> vt-frozen;
+    in property <string> vt-paused;
+    in property <string> vt-rot-join;
+    in property <string> vt-rot-abort;
+    in property <string> vt-rot-ready;
+    in property <string> vt-rot-agree;
+    in property <string> vt-rot-storage;
+    in property <string> vt-rot-confirm;
+    in property <string> vt-rot-keep;
+    in property <string> vt-rot-wait;
+    in property <string> vt-rot-now;
+    in property <string> vt-rot-soon;
     in property <string> vt-rot-legacy;
     in property <string> vt-rot-down;
     in property <string> vt-rot-absent;

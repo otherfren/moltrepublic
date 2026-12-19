@@ -424,6 +424,9 @@ impl EngineSink for CmdSink {
                 enc: f.enc.clone(),
                 generation,
             },
+            VaultFrame::Rotation(f) => Command::NetVaultRotation {
+                from, secret_id: f.secret_id.clone(), body: f.body.clone(), generation,
+            },
             VaultFrame::Ask(f) => Command::NetVaultAsk { from, grant_id: f.grant_id.clone(), generation },
         };
         let _ = self.execute(cmd).await;

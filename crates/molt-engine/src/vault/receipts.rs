@@ -351,10 +351,11 @@ pub(crate) fn prune_at_cut(st: &mut crate::State) -> bool {
     }
     let keep: BTreeSet<String> = live_deposits(st).into_keys().collect();
     let rx = &mut st.vault_rx;
-    let lens = |s: &VaultStatusStore| (s.receipts.len(), s.reveals.len(), s.valid_reveals.len());
+    let lens = |s: &VaultStatusStore| (s.receipts.len(), s.reveals.len(), s.valid_reveals.len(), s.retirement.len());
     let before = lens(&rx.status);
     rx.status.receipts.retain(|sid, _| keep.contains(sid));
     rx.status.reveals.retain(|sid, _| keep.contains(sid));
+    rx.status.retirement.retain(|sid, _| keep.contains(sid));
     rx.status.valid_reveals.retain(|sid, _| keep.contains(sid));
     rx.checked.retain(|sid, _| keep.contains(sid));
     if before != lens(&rx.status) {
