@@ -639,6 +639,61 @@ fn a_sealed_wiki_patch_supersedes_overlapping_pending_patches() {
     }
 }
 
+/// One section that both adds and deletes, onto a path the tree refuses.
+fn two_changes_in_one() -> serde_json::Value {
+    json!({ "op": "wiki_patch", "summary": "x", "value":
+        "diff --git a/b.md b/../b.md\nnew file mode 100644\ndeleted file mode 100644\n@@ -0,0 +1,1 @@\n+two\n" })
+}
+
+/// A patch no seat may vote on is refused at propose and retires on
+/// arrival, like one the base moved past.
+#[test]
+fn a_patch_stating_two_changes_gets_no_vote() {
+    let mut b = Builder::new(&["petra", "walter"], 2);
+    b.commit_wiki(1, "a.md", "one", &["petra", "walter"]);
+    let mut walter = chain_signer("walter", &b, b.blocks.clone());
+    let err = walter
+        .cmd_propose(Surface::Memory, two_changes_in_one())
+        .expect_err("refused at propose");
+    assert!(err.to_string().contains("patch does not apply"), "{err}");
+
+    walter.receive_proposed(12, Surface::Memory, two_changes_in_one(), "petra");
+    let card = walter.proposals.get(&12).cloned().expect("the card stays readable");
+    assert_eq!((card.state, card.superseded), (ProposalState::Rejected, true));
+    assert!(
+        matches!(
+            walter.cmd_approve(molt_core::ProposalId(12), None),
+            Err(molt_core::MoltError::AlreadyTerminal(_, _))
+        ),
+        "and takes no vote"
+    );
+}
+
+/// The door never judges a sealed block: such a patch folds on every seat
+/// to the tree and the commitment it always had.
+#[test]
+fn a_sealed_patch_stating_two_changes_folds_unchanged() {
+    let mut b = Builder::new(&["petra", "walter"], 2);
+    b.commit_wiki(1, "a.md", "one", &["petra", "walter"]);
+    let mut live = chain_signer("walter", &b, b.blocks.clone());
+    live.receive_proposed(2, Surface::Memory, two_changes_in_one(), "petra");
+    let block = b.commit(
+        ChainChange::Applied { proposal_id: 2, surface: Surface::Memory, payload: two_changes_in_one() },
+        &["petra", "walter"],
+    );
+    live.receive_block(block);
+    assert_eq!(live.proposals.get(&2).map(|p| p.state), Some(ProposalState::Applied));
+    let fresh = chain_signer("petra", &b, b.blocks.clone());
+    let cut = checkpoint_state(&b.blocks, 2).expect("the cut");
+    for st in [&live, &fresh] {
+        assert_eq!(st.chain.head.as_ref().map(|h| h.height), Some(2));
+        let tree = st.wiki_tree().expect("a tree");
+        assert_eq!(tree.keys().map(String::as_str).collect::<Vec<_>>(), ["../b.md", "a.md"]);
+        assert_eq!(crate::chain::wiki_base::commitment(&tree).0, "84ad5b7b522c213865b339e83c7391d36f0b38caa9f913e352ce6d8a39fb8e5f");
+    }
+    assert_eq!(checkpoint_state_hash(&cut), "703fc2ada4b4fed638c17d5ffe1e9556c270f87ef1877ae5ddfc6258aa09aba6");
+}
+
 /// `knowledge_base_scale.md` §4.3: the wiki is read PAGED — a prefix
 /// selects a folder, the cursor walks the pages without gaps or repeats,
 /// the limit is clamped, and an unknown path is an error.

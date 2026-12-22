@@ -1155,6 +1155,8 @@ impl State {
         {
             return Err(invalid_path(&f.new_path));
         }
+        let refused = |reason: molt_core::wiki_fold::VoidReason| MoltError::BadPayload(format!("patch does not apply: {reason}"));
+        molt_core::wiki_fold::votable_patch(&files).map_err(refused)?;
         let paths = molt_core::wiki_fold::touched_paths(&files);
         // base-pending: there is nothing to check against, and a fabricated
         // verdict would be worse than none
@@ -1165,11 +1167,7 @@ impl State {
             .iter()
             .filter_map(|p| tree.get(p).map(|c| (p.clone(), c.clone())))
             .collect();
-        if let Err(reason) = molt_core::wiki_fold::apply_patch(&mut after, &files) {
-            return Err(MoltError::BadPayload(format!(
-                "patch does not apply: {reason}"
-            )));
-        }
+        molt_core::wiki_fold::apply_patch(&mut after, &files).map_err(refused)?;
         Ok(after
             .iter()
             .filter(|(path, _)| path.as_str() != ONTOLOGY)
@@ -4712,11 +4710,16 @@ impl State {
 
     /// Whether a pending record's wiki patch still applies to `tree` —
     /// with THE fold's own strict apply (one function, walk == fold).
+    /// One the door refuses ([`molt_core::wiki_fold::votable_patch`]) never
+    /// does; a sealed block outranks both.
     /// Non-wiki payloads never supersede.
     fn wiki_patch_applies(
         tree: &std::collections::BTreeMap<String, String>,
         pending: &crate::PendingPatch,
     ) -> bool {
+        if molt_core::wiki_fold::votable_patch(&pending.files).is_err() {
+            return false;
+        }
         // the apply reads and writes ONLY the paths the patch names, so its
         // verdict over a tree restricted to them is the verdict over the
         // whole tree (§4.2) — and the restriction is what keeps the walk

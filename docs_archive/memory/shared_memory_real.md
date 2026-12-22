@@ -257,6 +257,11 @@ with the user, 2026-08-15):
   re-serve, recovery) lands against the CURRENT base: if already
   incompatible it registers straight as superseded — no zombie pending
   cards on rejoiners.
+- **The door** (`votable_patch`, 2026-12-22). Each file of a patch states
+  one change (add, delete or move), on one path unless it moves, and to a
+  valid path. Anything else is refused at propose and registers as
+  superseded on arrival. The fold does not ask this: a sealed patch folds
+  as it always did, on every build.
 - **The block outranks the walk** (2026-09-13,
   `docs_archive/reviews/supersede_verdict_survives_apply.md`). The walk
   over a block's moved paths runs AFTER its card settled (the patch just

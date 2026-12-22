@@ -373,6 +373,27 @@ pub fn apply_patch(
     Ok(())
 }
 
+/// Whether a patch may be put to a vote: every file states ONE change, on
+/// one path unless it moves, and to a path the tree accepts. A door check
+/// only - the fold must keep reading a sealed patch as it always did.
+///
+/// # Errors
+/// The first file that does not.
+pub fn votable_patch(files: &[PatchFile]) -> Result<(), VoidReason> {
+    for f in files {
+        if [f.added, f.deleted, f.renamed].into_iter().filter(|m| *m).count() > 1 {
+            return Err(void(format!("more than one change: {}", f.display_path())));
+        }
+        if !f.renamed && f.old_path != f.new_path {
+            return Err(void(format!("two paths: {} and {}", f.old_path, f.new_path)));
+        }
+        if !valid_path(&f.new_path) {
+            return Err(void(format!("invalid path: {}", f.new_path)));
+        }
+    }
+    Ok(())
+}
+
 /// Every path a patch names, old side and new side. Superseding needs no
 /// more of the tree than these: [`apply_patch`] reads and writes only the
 /// paths it names, so its verdict over a tree RESTRICTED to them equals
@@ -485,6 +506,40 @@ mod tests {
 
     fn patch_of(files: &str) -> Vec<PatchFile> {
         parse_patch(files)
+    }
+
+    /// One file section with the given mode lines.
+    fn section(old: &str, new: &str, modes: &[&str]) -> Vec<PatchFile> {
+        let modes: String = modes.iter().map(|m| format!("{m}\n")).collect();
+        parse_patch(&format!("diff --git a/{old} b/{new}\n{modes}"))
+    }
+
+    #[test]
+    fn a_votable_file_states_one_change_on_one_path() {
+        const NEW: &str = "new file mode 100644";
+        const DEL: &str = "deleted file mode 100644";
+        let moved = ["rename from a.md", "rename to b.md"];
+        for (old, new, modes) in [
+            ("a.md", "a.md", vec![]),
+            ("a.md", "a.md", vec![NEW]),
+            ("a.md", "a.md", vec![DEL]),
+            ("a.md", "b.md", moved.to_vec()),
+        ] {
+            assert_eq!(votable_patch(&section(old, new, &modes)), Ok(()), "{modes:?}");
+        }
+        for (old, new, modes) in [
+            ("a.md", "a.md", vec![DEL, NEW]),
+            ("a.md", "b.md", vec![DEL, moved[0], moved[1]]),
+            ("a.md", "b.md", vec![NEW, moved[0], moved[1]]),
+            ("a.md", "b.md", vec![NEW]),
+            ("a.md", "b.md", vec![DEL]),
+            ("a.md", "b.md", vec![]),
+            ("../a.md", "../a.md", vec![NEW]),
+            ("a.md", "../b.md", vec!["rename from a.md", "rename to ../b.md"]),
+            ("a.md", "", vec![DEL, NEW]),
+        ] {
+            assert!(votable_patch(&section(old, new, &modes)).is_err(), "{old} {new} {modes:?}");
+        }
     }
 
     const ADD_A: &str = "diff --git a/a.md b/a.md\nnew file mode 100644\n--- /dev/null\n+++ b/a.md\n@@ -0,0 +1,2 @@\n+hello\n+world\n";
