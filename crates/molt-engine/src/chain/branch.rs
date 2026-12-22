@@ -51,6 +51,12 @@ pub(crate) fn stopped_when_abandoned(cmd: &molt_core::Command) -> bool {
             | Command::ChooseBranch { .. }
             | Command::ApproveBranch { .. }
             | Command::ReleaseEffects
+            | Command::ConsulateKeyCreate { .. }
+            | Command::ConsulateKeyEdit { .. }
+            | Command::ConsulateKeyRenew { .. }
+            | Command::ConsulateKeyRevoke { .. }
+            | Command::ConsulateSettings { .. }
+            | Command::ConsulateMode { .. }
     )
 }
 

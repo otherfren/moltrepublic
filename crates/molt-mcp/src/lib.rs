@@ -35,6 +35,7 @@ pub use call_log::printable;
 mod http;
 mod log_throttle;
 mod board;
+mod consulate;
 mod wake;
 
 /// The protocol versions this server serves in SHAPE, both transports.
@@ -3635,6 +3636,7 @@ pub fn tools() -> Vec<ToolDef> {
         },
     ];
     all.extend(board::tools());
+    all.extend(consulate::tools());
     all.extend(wake::tools());
     all
 }
@@ -5722,7 +5724,9 @@ pub(crate) mod tests {
             "approve", "approve_branch", "backup_fetch", "read_actions", "wake_skill", "backup_now", "board_draft_load", "board_draft_save",
             "board_mark", "board_preview", "board_propose", "board_task_chat", "board_view", "branch_export",
             "branch_import", "branch_status", "cancel_download", "chat_send", "choose_branch", "clear_notice",
-            "close_workspace", "confirm_seed_backup", "create_cancel", "create_finish", "create_propose",
+            "close_workspace", "confirm_seed_backup", "consulate_key_create", "consulate_key_edit",
+            "consulate_key_renew", "consulate_key_reveal", "consulate_key_revoke", "consulate_keys",
+            "consulate_mode", "consulate_settings", "create_cancel", "create_finish", "create_propose",
             "create_start", "decline", "decrypt_workspace", "delete_chat", "delete_workspace",
             "download_file", "encrypt_workspace", "evidence_adopt", "evidence_dismiss", "evidence_offer",
             "export_workspace", "files_export", "join_cancel", "join_confirm_charter", "join_decline_charter",
@@ -5966,7 +5970,7 @@ pub(crate) mod tests {
             assert!(seen.contains(d.name), "the skill's script places `{}` nowhere", d.name);
         }
         for t in skill_list("READ_TOOLS") {
-            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_task_chat", "board_draft_load", "board_preview", "resolve_upload", "branch_status", "net_list_backups"].contains(&t), "{t} reads");
+            assert!(t.starts_with("read_") || t.starts_with("wiki_") || ["wake_skill", "status", "list_proposals", "board_view", "board_task_chat", "board_draft_load", "board_preview", "resolve_upload", "branch_status", "net_list_backups", "consulate_keys"].contains(&t), "{t} reads");
         }
         // owner decision 2026-12-05: a woken agent may what the seat may
         for text in [WAKE_SKILL, WAKE_SKILL_DE] {
@@ -6073,6 +6077,7 @@ pub(crate) mod tests {
             ("access_key", "the S3 key id; its secret is s3_secret_key / secret_key"),
             ("s3_access_key", "the S3 key id; its secret is s3_secret_key"),
             ("secret_id", "a vault deposit's version id"),
+            ("key", "an API key's id; a whole key pasted there is redacted by its form"),
             ("repair_links", "a switch"),
         ];
         let mut wrong = std::collections::BTreeSet::new();

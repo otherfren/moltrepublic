@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ext_store::ClosedKind;
+
 /// The longest key description, bytes.
 pub const DESC_MAX: usize = 512;
 /// The most earlier public keys a key record carries.
@@ -267,7 +269,7 @@ pub enum VoidReason {
     Decided,
 }
 
-/// Why this seat refuses to put up or sign an operation.
+/// Why this seat refuses a Consulate command or a signature.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConsulateRefusal {
     /// The generic `propose` on the Consulate.
@@ -279,6 +281,95 @@ pub enum ConsulateRefusal {
     /// The fold would void it now.
     #[error("{0}")]
     Void(VoidReason),
+    /// The change equals what holds now.
+    #[error("nothing to change")]
+    NoChange,
+    /// The new secret waits for its vote.
+    #[error("vote still open")]
+    VoteOpen,
+    /// No unshown secret of that key on this seat.
+    #[error("no secret here - renew the key")]
+    NoSecret,
+    /// The sealed secrets can be neither read nor written.
+    #[error("keys file unavailable")]
+    KeysFile,
+}
+
+/// An API key as the client gets it. `Debug` prints only its length; wiped
+/// on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[serde(transparent)]
+pub struct KeyText(pub String);
+
+impl std::fmt::Debug for KeyText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+/// `text` with the secret of every API key in it replaced, a cut-off one
+/// included; `None` when there is none.
+#[must_use]
+pub fn redact_keys(text: &str) -> Option<String> {
+    const PREFIX: &str = "mrk_";
+    const HEAD: usize = PREFIX.len() + 16 + 1;
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(PREFIX) {
+        let (before, key) = rest.split_at(at);
+        out.push_str(before);
+        let head = key.as_bytes().get(PREFIX.len()..HEAD);
+        let is_key = head.is_some_and(|h| h[..16].iter().all(u8::is_ascii_hexdigit) && h[16] == b'_');
+        let (kept, tail) = key.split_at(if is_key { HEAD } else { PREFIX.len() });
+        out.push_str(kept);
+        rest = tail;
+        if is_key {
+            let end = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(tail.len());
+            if end > 0 {
+                out.push_str("[redacted]");
+            }
+            rest = &tail[end..];
+        }
+    }
+    out.push_str(rest);
+    (out != text).then_some(out)
+}
+
+/// One API key as this seat sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyView {
+    /// The key id.
+    pub key: String,
+    /// What the members call it.
+    pub desc: String,
+    /// Counts every change.
+    pub rev: u32,
+    /// Counts the secrets.
+    pub gen: u32,
+    /// Its own limits.
+    pub limits: KeyLimits,
+    /// The limits that hold.
+    pub effective: Limits,
+    /// This seat approved an open revoke and no longer serves it.
+    pub stopped: bool,
+    /// Until when the secret before the renewal works here, unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_until: Option<u64>,
+    /// Its new secret waits here to be shown once.
+    pub to_reveal: bool,
+}
+
+/// The keys, settings and switch as this seat sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeysView {
+    /// The switch.
+    pub mode: Mode,
+    /// The DAO-wide settings.
+    pub settings: Settings,
+    /// Every key not revoked.
+    pub keys: Vec<KeyView>,
+    /// The ids of the revoked ones.
+    pub revoked: Vec<String>,
 }
 
 impl VoidReason {
@@ -426,6 +517,16 @@ pub fn key_of(list: &[(u64, Value)], key: &str) -> Option<KeySet> {
 #[must_use]
 pub fn is_revoked(list: &[(u64, Value)], key: &str) -> bool {
     list.iter().any(|(_, p)| text(p, "op") == "key_revoke" && text(p, "key") == key)
+}
+
+/// What the DAO's own votes closed a request with: its key was revoked, or an
+/// `off` followed the mode rev `epoch` it was accepted under.
+#[must_use]
+pub fn closed_by(list: &[(u64, Value)], key: &str, epoch: u32) -> Option<ClosedKind> {
+    if is_revoked(list, key) {
+        return Some(ClosedKind::Revoked);
+    }
+    mode_of(list).closes(epoch).then_some(ClosedKind::Off)
 }
 
 /// The decision on a request, if the group still keeps it.

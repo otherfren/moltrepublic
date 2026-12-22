@@ -1834,6 +1834,8 @@ impl State {
             "set_member_image" => "Member picture",
             "remove_member_image" => "Member picture removed",
             "set_member_desc" => "Member description",
+            "key_set" => "API key",
+            "key_revoke" => "API key revoked",
             other => other,
         };
         // the decided content, capped — a charter is long, the image ops
@@ -1850,6 +1852,9 @@ impl State {
         };
         let content = match op {
             "set_image" | "remove_image" => String::new(),
+            "key_set" | "key_revoke" => {
+                payload.get("key").and_then(Value::as_str).unwrap_or("").chars().take(4).collect()
+            }
             // the seat, never its picture bytes
             "set_member_image" | "remove_member_image" => member.to_string(),
             "set_member_desc" => format!("{member}: {}", capped(value)),

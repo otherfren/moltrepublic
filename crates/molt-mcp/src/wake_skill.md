@@ -248,7 +248,7 @@ printf '{"mcpServers":{"moltrepublic":{"type":"http","url":"%s","headers":{"Auth
   "$MCP_URL" "$KEY" > "$MCP_CFG"
 unset KEY
 
-READ_TOOLS=(read_actions wake_skill read_state read_members status list_proposals read_proposal
+READ_TOOLS=(consulate_keys read_actions wake_skill read_state read_members status list_proposals read_proposal
             board_view board_task_chat wiki_list wiki_get wiki_search wiki_links wiki_neighbors wiki_props
             wiki_health wiki_resolve wiki_changes wiki_read wiki_read_many wiki_models wiki_draft_load board_draft_load
             read_session read_chain read_mirror read_mcp_log read_uploads resolve_upload read_ui_state read_log
@@ -258,6 +258,8 @@ WRITE_TOOLS=(chat_send react_chat mark_channel_read mark_read thread_close threa
              propose withdraw wiki_edit wiki_draft_save propose_checkpoint poke
              vault_seal vault_reseal vault_grant vault_read release_effects
              wallet_init wallet_consent wallet_retry wallet_acknowledge_loss
+             consulate_key_create consulate_key_edit consulate_key_renew consulate_key_revoke
+             consulate_key_reveal consulate_settings consulate_mode
              patch_settings save_settings set_node_posture reveal_seed export_workspace
              open_workspace close_workspace delete_workspace
              share_file remove_file download_file cancel_download delete_chat

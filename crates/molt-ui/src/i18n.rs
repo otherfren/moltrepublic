@@ -52,6 +52,10 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
     match r {
         C::UseConsulate => "eigene Befehle benutzen".into(),
         C::Malformed(t) => format!("ungültig: {t}"),
+        C::NoChange => "nichts zu ändern".into(),
+        C::VoteOpen => "Abstimmung läuft noch".into(),
+        C::NoSecret => "kein Geheimnis hier - Schlüssel erneuern".into(),
+        C::KeysFile => "Schlüsseldatei nicht verfügbar".into(),
         C::Void(v) => match v {
             V::Stale => "überholt",
             V::KeyChange => "keine gültige Schlüsseländerung",

@@ -455,6 +455,7 @@ pub(crate) fn reopen_chain_signer(
     drop(st);
     let (opened, loaded) = molt_storage::open_workspace(dir).expect("reopen");
     let ts = opened.read_transport_state();
+    let consulate_keys = opened.read_ext_keys(molt_core::ext_store::Book::Consulate);
     let mut back = plain_state();
     back.replay_loaded(loaded.snapshot, &loaded.tail, &b.blocks);
     back.active = Some(crate::ActiveStorage {
@@ -464,6 +465,7 @@ pub(crate) fn reopen_chain_signer(
         handle: molt_storage::start_writer(opened),
     });
     back.load_final_reached(&ts);
+    back.consulate_keys_load(consulate_keys);
     back.adopt_chain(b.blocks.clone());
     back.reverify_all_pending();
     back.identity_sk = Some(b.key(member).clone());

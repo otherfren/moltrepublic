@@ -6536,6 +6536,62 @@ pub enum Command {
         generation: Option<u64>,
     },
 
+    // --- the Consulate (docs/11_consulate.md) ---
+    /// The API keys, the settings and the switch as this seat sees them.
+    ConsulateKeys,
+    /// Propose an API key; its secret waits on this seat until the vote
+    /// passed ([`Command::ConsulateKeyReveal`]).
+    ConsulateKeyCreate {
+        /// What the members call it.
+        desc: String,
+        /// Its own limits.
+        #[serde(default)]
+        limits: consulate::KeyLimits,
+    },
+    /// Propose another description or other limits; absent = unchanged.
+    ConsulateKeyEdit {
+        /// The key id.
+        key: String,
+        /// The new description.
+        #[serde(default)]
+        desc: Option<String>,
+        /// The new limits, all of them.
+        #[serde(default)]
+        limits: Option<consulate::KeyLimits>,
+    },
+    /// Propose a new secret for a key.
+    ConsulateKeyRenew {
+        /// The key id.
+        key: String,
+        /// How long the old secret still works; absent = a day.
+        #[serde(default)]
+        overlap_secs: Option<u32>,
+    },
+    /// Propose revoking a key; it stops here once this seat approved.
+    ConsulateKeyRevoke {
+        /// The key id.
+        key: String,
+    },
+    /// Show a key's new secret, once, on the seat that proposed it.
+    ConsulateKeyReveal {
+        /// The key id.
+        key: String,
+    },
+    /// Propose the DAO-wide settings; absent = unchanged.
+    ConsulateSettings {
+        /// The limits of a key without its own, all of them.
+        #[serde(default)]
+        limits: Option<consulate::Limits>,
+        /// How long a closed request stays.
+        #[serde(default)]
+        retention_secs: Option<u32>,
+    },
+    /// Propose switching the Consulate on, to paused, or off.
+    ConsulateMode {
+        /// The new value.
+        value: consulate::ModeValue,
+    },
+
     // --- the purse (docs_archive/chain/wallet_treasury_design.md) ---
     /// Propose the purse's init vote (W4: the only door).
     WalletInit,
@@ -8044,6 +8100,15 @@ pub enum Reply {
     Sent {
         /// The message id.
         id: MessageId,
+    },
+    /// The Consulate's keys ([`Command::ConsulateKeys`]).
+    ConsulateKeys(Box<consulate::KeysView>),
+    /// An API key's secret, erased here before this answer left.
+    ConsulateKey {
+        /// The key id.
+        key: String,
+        /// The key as the client sends it.
+        secret: consulate::KeyText,
     },
     /// A granted deposit, decrypted for its reader. Never stored.
     VaultText {

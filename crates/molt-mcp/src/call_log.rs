@@ -232,7 +232,8 @@ fn redact_answer(reply: &str, v: &mut Value, found: &mut Vec<String>) {
     }
 }
 
-/// `text` with every redacted value it echoes replaced, raw or JSON-escaped.
+/// `text` with every redacted value it echoes replaced, raw or JSON-escaped,
+/// and every Consulate API key, wherever a caller put one.
 fn scrub(mut text: String, secrets: &[String]) -> String {
     for s in secrets.iter().filter(|s| s.len() >= MIN_ECHO) {
         if text.contains(s.as_str()) {
@@ -244,7 +245,7 @@ fn scrub(mut text: String, secrets: &[String]) -> String {
             text = text.replace(escaped, REDACTED);
         }
     }
-    text
+    molt_core::consulate::redact_keys(&text).unwrap_or(text)
 }
 
 /// Control and bidi characters as visible escapes: a client's text cannot

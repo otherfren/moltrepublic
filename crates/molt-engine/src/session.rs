@@ -1815,6 +1815,7 @@ impl State {
         });
         let wallet_records = opened.read_wallet_keys();
         let wallet_scan = opened.read_wallet_scan();
+        let consulate_keys = opened.read_ext_keys(molt_core::ext_store::Book::Consulate);
         // B7: the lock's promises, loaded before the transport starts
         let chain_lock = opened.read_chain_lock().map_err(|e| e.to_string());
         let branch_state = opened.read_branch_state().map_err(|e| e.to_string());
@@ -1874,6 +1875,7 @@ impl State {
         self.adopt_wiki_base(stored_wiki_base);
         // fired time conditionals survive a restart: each fires once
         self.wake.adopt_fired(fired_waits);
+        self.consulate_keys_load(consulate_keys);
         self.board_draft = board_draft;
         self.wiki_draft = wiki_draft;
         // re-verified under the chain's own vault context (plan 1.3.16)

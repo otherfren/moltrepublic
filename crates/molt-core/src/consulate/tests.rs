@@ -640,3 +640,32 @@ fn no_json_makes_it_panic() {
         let _ = (mode_of(&l), settings_of(&l), key_of(&l, &key_id(1)));
     }
 }
+
+/// A revoke closes every request of its key, an `off` those from before it.
+#[test]
+fn a_revoke_and_an_off_close_requests() {
+    let mut l = List::new();
+    for (id, p) in [set(&new_key(1, 1)), set(&new_key(2, 2)), mode(1, "off", 1), mode(2, "on", 1)].iter().enumerate() {
+        assert_eq!(fold(&mut l, u64::try_from(id).expect("small"), p), Ok(Effect::Took));
+    }
+    let closed = |l: &List, k: u64, epoch: u32| closed_by(l, &key_id(k), epoch);
+    assert_eq!([0, 1, 2].map(|e| closed(&l, 1, e)), [Some(ClosedKind::Off), None, None]);
+    assert_eq!(fold(&mut l, 9, &val(ConsulateOp::KeyRevoke(KeyRevoke { key: key_id(1) }))), Ok(Effect::Took));
+    assert_eq!([0, 2].map(|e| closed(&l, 1, e)), [Some(ClosedKind::Revoked); 2]);
+    assert_eq!(closed(&l, 2, 2), None, "another key's requests stay");
+}
+
+/// Whole, cut off, repeated or beside text: the secret goes, the id stays.
+#[test]
+fn a_key_in_a_text_loses_its_secret() {
+    let (id, secret) = (key_id(7), format!("{}_-9x", "aB3".repeat(13)));
+    let key = format!("mrk_{id}_{secret}");
+    let gone = format!("mrk_{id}_[redacted]");
+    assert_eq!(redact_keys(&key), Some(gone.clone()));
+    assert_eq!(redact_keys(&format!("é {key}, {key}\"")), Some(format!("é {gone}, {gone}\"")));
+    assert_eq!(redact_keys(&key[..30]), Some(gone.clone()));
+    for plain in ["", "mrk_", "mrk_é", "a mrk_ in a text", &format!("mrk_{id}"), &format!("mrk_{id}_"), &gone[..21]] {
+        assert_eq!(redact_keys(plain), None, "{plain}");
+    }
+    assert_eq!(format!("{:?}", KeyText(key)), "<64 bytes>");
+}

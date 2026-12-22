@@ -4,7 +4,7 @@
 //! walk and in the live projection, the enabling gate, and the checks before
 //! this seat puts up, keeps or signs an operation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE, CONSULATE_READY};
 use molt_core::consulate::{self, ConsulateRefusal, Effect, Mode, ModeValue};
@@ -19,6 +19,8 @@ pub(crate) struct ConsulateLive {
     pub(crate) group: Vec<(u64, Value)>,
     /// What each block above the anchor did, by proposal id.
     effects: BTreeMap<u64, Effect>,
+    /// The blocks above the anchor that gave a key a new secret.
+    pub(crate) renewals: BTreeSet<u64>,
 }
 
 /// This build follows a chain that enabled the feature.
@@ -56,8 +58,16 @@ pub(super) fn check_blob(blob: &molt_core::CheckpointState) -> Result<(), String
 impl State {
     /// Folds a verified Consulate block into the live projection.
     pub(super) fn project_consulate(live: &mut ConsulateLive, id: u64, payload: &Value) {
+        let gen_of = |live: &ConsulateLive| {
+            let key = payload.get("key").and_then(Value::as_str)?;
+            consulate::key_of(&live.group, key).map(|k| k.gen)
+        };
+        let before = gen_of(live);
         match consulate::fold(&mut live.group, id, payload) {
             Ok(effect) => {
+                if before.is_some() && gen_of(live) > before {
+                    live.renewals.insert(id);
+                }
                 live.effects.insert(id, effect);
             }
             // the walk refuses such a block
@@ -80,7 +90,7 @@ impl State {
     pub(super) fn consulate_seed(&self) -> ConsulateLive {
         let blob = self.chain.checkpoint_blob.as_ref();
         let group = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Consulate));
-        ConsulateLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new() }
+        ConsulateLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), ..ConsulateLive::default() }
     }
 
     /// What the applied operation `id` did. `None`: not applied here, or
@@ -172,9 +182,10 @@ impl State {
         }
     }
 
-    /// An applied operation: a void one is logged, and a selection the
-    /// `off` just hid moves to the chat.
+    /// An applied operation: a void one is logged, a renewal starts its
+    /// overlap, and a selection the `off` just hid moves to the chat.
     pub(super) fn after_consulate_applied(&mut self, id: u64) {
+        self.note_key_renewal(id);
         if let Some(Effect::Void(why)) = self.consulate_effect(id) {
             tracing::info!(id, reason = %why, "consulate=void");
         }

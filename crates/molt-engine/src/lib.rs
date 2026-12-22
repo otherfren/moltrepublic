@@ -40,6 +40,7 @@ extern crate self as molt_engine;
 mod backup;
 mod chain;
 mod compaction;
+mod consulate;
 mod chat;
 mod configstore;
 mod events;
@@ -2207,6 +2208,8 @@ pub(crate) struct State {
     pub(crate) purse: wallet::PurseRt,
     /// The open workspace's store for content from outside.
     pub(crate) ext: ext_store::ExtRuntime,
+    /// The open workspace's `consulate/keys.state`.
+    pub(crate) consulate_keys: consulate::keys::KeysRuntime,
     /// The last REAL bucket listing's objects (None until one succeeded, and
     /// cleared with it). Kept so the orphan classification can be re-run
     /// against the CURRENT workspace list when it changes (a deleted
@@ -2577,6 +2580,7 @@ impl State {
             backup_hold: std::collections::HashMap::new(),
             purse: wallet::PurseRt::default(),
             ext: Default::default(),
+            consulate_keys: Default::default(),
             backup_listing: None,
             restore_generation: 0,
             restore_task: None,
@@ -2707,6 +2711,12 @@ impl State {
 
     /// Dispatch one command to its module.
     fn handle(&mut self, cmd: Command) -> Result<Reply, MoltError> {
+        let out = self.dispatch(cmd);
+        self.settle_consulate_keys();
+        out
+    }
+
+    fn dispatch(&mut self, cmd: Command) -> Result<Reply, MoltError> {
         if needs_the_group(&cmd) || chain::branch::stopped_when_abandoned(&cmd) {
             if let Some(e) = self.seat_stop_error() {
                 return Err(e);
@@ -3336,6 +3346,15 @@ impl State {
             Command::VaultGrant { secret_id, reader } => self.cmd_vault_grant(secret_id, reader),
             Command::VaultRead { secret_id } => self.cmd_vault_read(secret_id),
             Command::ReleaseEffects => self.cmd_release_effects(),
+            // consulate/
+            Command::ConsulateKeys => self.cmd_consulate_keys(),
+            Command::ConsulateKeyCreate { desc, limits } => self.cmd_consulate_key_create(&desc, limits),
+            Command::ConsulateKeyEdit { key, desc, limits } => self.cmd_consulate_key_edit(&key, desc, limits),
+            Command::ConsulateKeyRenew { key, overlap_secs } => self.cmd_consulate_key_renew(&key, overlap_secs),
+            Command::ConsulateKeyRevoke { key } => self.cmd_consulate_key_revoke(&key),
+            Command::ConsulateKeyReveal { key } => self.cmd_consulate_key_reveal(&key),
+            Command::ConsulateSettings { limits, retention_secs } => self.cmd_consulate_settings(limits, retention_secs),
+            Command::ConsulateMode { value } => self.cmd_consulate_mode(value),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
@@ -3650,6 +3669,12 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::VaultGrant { .. }
                 | Command::VaultRead { .. }
                 | Command::ReleaseEffects
+                | Command::ConsulateKeyCreate { .. }
+                | Command::ConsulateKeyEdit { .. }
+                | Command::ConsulateKeyRenew { .. }
+                | Command::ConsulateKeyRevoke { .. }
+                | Command::ConsulateSettings { .. }
+                | Command::ConsulateMode { .. }
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

@@ -1160,6 +1160,7 @@ impl State {
         self.chain.blob_parts = Default::default();
         self.chain.applied.clear();
         self.chain.consulate = Default::default();
+        self.consulate_keys = Default::default();
         // vault S5: the old workspace's base and its fetch
         self.set_vault_base(None);
         if let Some(h) = self.files.vault_base.fetch.take() {
