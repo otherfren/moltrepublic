@@ -371,7 +371,8 @@ shutdown paths flush it; a hard kill or an abort can lose the last ones.
 `Command::SupportDump { days, share }` (`support_dump`, the buttons
 "Support dump" and "Share dump" in Settings > Error log) writes ONE
 archive for handing to whoever diagnoses a fault: state and log together,
-local, unredacted.
+local. Unshared it is unredacted; a shared one is built from the lists of
+`molt-engine/src/shared_dump.rs` and holds the open republic only.
 
 | | |
 |---|---|
@@ -385,7 +386,16 @@ local, unredacted.
 - With `log_file` off the archive goes to the directory the log WOULD use
   (`molt_config::log_dir` of the config path, created `0700`) and holds no
   log; a node with neither refuses (`support dump: no config file`).
-- `share: true` hands the written archive to the group chat: once the
+- What a shared dump holds: of each read the listed fields - counts,
+  heights, hashes, codes, member names and keys, ratified relays; the open
+  republic is the only workspace, and there are no settings, paths,
+  payloads or descriptions. Of the log, entries of the listed engine and
+  transport modules stamped since this republic was opened, each reduced to
+  stamp, level, module, message and the listed fields; a member or relay
+  that is not the republic's is dropped, a hash is cut to 12 digits. An unlisted field or module
+  stays out, so an addition is private until someone lists it.
+  `INFO.json` carries `shared: true`. Earlier runs are only in a local dump.
+- `share: true` writes that form and hands it to the group chat: once the
   archive is on disk, the off-actor task sends the actor an ordinary
   `ShareFile { path: <that archive>, channel: Group }` and waits for its
   answer, so every gate of a share applies (evicted seat, abandoned
@@ -401,8 +411,8 @@ local, unredacted.
 - Never in it: the four write-only secrets (they do not serialize) and a
   running ritual's recovery phrase and invite links (`create.seed`,
   `join.seed`, `create.seats[].link`, `join.invite` are blanked in the
-  session copy). Everything else a seat can read is: member names,
-  relays, paths, proposal summaries.
+  session copy). Everything else a seat can read is in a local dump:
+  member names, relays, paths, proposal summaries.
 - The reads are taken on the actor through the ordinary dispatch; the
   archive is written off it (`molt-engine/src/support_dump.rs`) and answers
   through the deferred reply, like `read_log`. A log entry is cut at the

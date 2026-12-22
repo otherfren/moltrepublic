@@ -3,7 +3,7 @@
 **Status: PLAN, not started (user decision 2026-11-23: design first,
 later release).** Source: an operators' wish list from a live 2-of-3
 republic (item I2; seats A/B/C, anonymised). Nothing below is built;
-the local, unredacted `support_dump` (former step S0) is, and lives in
+the local `support_dump` (former step S0) and its reduced shared form are, and live in
 the archive. The open questions in §11 must be answered before S2.
 
 ## 1. Purpose
@@ -160,7 +160,7 @@ one (Q5).
 | S3 | GUI card + preview modal, DE/EN strings | yes | 6-8, plus one full window build |
 
 S0 (`support_dump`: state and log in one local archive; `share: true`
-hands the unredacted archive to the group chat, any operator, a woken
+hands a reduced archive to the group chat, any operator, a woken
 agent included) is built and specified in
 `docs_archive/security/mcp-security.md`, "The support dump".
 

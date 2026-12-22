@@ -61,6 +61,7 @@ fn plan(dir: &Path, log_dir: Option<&Path>, days: usize) -> Dump {
         now: NOW,
         member: "a".to_string(),
         state: vec![("status", b"{}".to_vec())],
+        shared: None,
     }
 }
 
@@ -311,24 +312,96 @@ fn a_new_dump_keeps_the_newest_five_and_nothing_else_is_touched() {
     assert_eq!(left, want);
 }
 
-/// **A shared dump carries no model folder or meaning choice** (D3): the
-/// host path and the seat's own choice stay on this seat; a local dump keeps
-/// them.
+/// Now, in the stamp format of the log file.
+fn stamp() -> String {
+    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+/// **A shared dump names the active republic only** and nothing of the
+/// host; the local dump stays complete.
 #[tokio::test]
-async fn a_shared_dump_leaves_the_meaning_model_on_this_seat() {
+async fn a_shared_dump_holds_the_active_republic_and_nothing_of_the_host() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let folder = "/invented/host/model-folder-q7";
+    let info = |id: &str, name: &str, member: &str| molt_core::WorkspaceInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        members: vec![molt_core::MemberInfo {
+            name: member.to_string(),
+            last_seen: 7,
+            state: 0,
+            sync: String::new(),
+        }],
+        ..molt_core::WorkspaceInfo::demo_set().remove(0)
+    };
     let mut session = open_session(dir.path());
-    session.settings.wiki_model_dir = folder.to_string();
-    session.settings.wiki_semantic = true;
+    session.workspaces = vec![info("w", "Active Club", "a"), info("x", "OTHER-CLUB", "OTHER-MEMBER")];
+    session.config_path = "/HOST-PATH/node.toml".to_string();
+    session.wake_last = "HOST-WAKE-LAST".to_string();
+    session.wake_test_stderr = "HOST-WAKE-STDERR".to_string();
+    let s = &mut session.settings;
+    s.workspace_dir = "/HOST-PATH/workspaces".to_string();
+    s.download_dir = "/HOST-PATH/downloads".to_string();
+    s.s3_endpoint = "https://HOST-S3.example".to_string();
+    s.s3_access_key = "HOST-KEY-ID".to_string();
+    s.s3_bucket = "HOST-BUCKET".to_string();
+    s.poke_wake_command = "HOST-WAKE-COMMAND".to_string();
+    s.wallet_daemon_url = "http://HOST-DAEMON:18081".to_string();
+    s.wiki_model_dir = "/HOST-PATH/model".to_string();
+    s.wiki_semantic = true;
+    let foreign = [
+        "OTHER-CLUB", "OTHER-MEMBER", "HOST-PATH", "HOST-WAKE", "HOST-S3", "HOST-KEY-ID", "HOST-BUCKET",
+        "HOST-DAEMON", "OTHER-RELAY", "BEFORE-OPEN", "9999",
+    ];
+    let before = stamp();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let w = molt_engine::spawn(GroupConfig::demo(), session);
-    let local = json(&unpack(&dump(&w, 2).await.0), "read_session.json");
-    assert_eq!(local["settings"]["wiki_model_dir"], folder, "{local}");
-    let (path, _, _) = shared_dump(&w).await;
-    let shared = json(&unpack(&path), "read_session.json");
-    assert!(!shared.to_string().contains(folder), "{shared}");
-    assert_eq!(shared["settings"]["wiki_semantic"], false);
-    assert_eq!(shared["wiki_search"]["semantic"], false);
-    assert_eq!(shared["wiki_search"]["model"]["name"], "");
-    assert_eq!(shared["wiki_search"]["vectors_bytes"], 0);
+    // the open is on record once a command has run
+    w.execute(Command::ReadSession).await.expect("read");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let me = GroupConfig::demo().member;
+    let now = stamp();
+    let lines = [
+        // before this republic was opened: another one's
+        format!("{before}  WARN molt_engine::chain::sync: BEFORE-OPEN height=9999"),
+        format!("{now}  WARN molt_engine::chain::sync: refused a chain block height=41 hash=\"0123456789abcdef0123\" from={me} rule=\"bad_sig\" error=open /HOST-PATH/x: denied"),
+        format!("{now}  INFO molt_engine::net::delivery: tail resent peer=OTHER-MEMBER count=3 relay=wss://OTHER-RELAY.example"),
+        format!("{now}  INFO molt_engine::backup: backup uploaded id=\"x\" object=\"molt/OTHER-CLUB\""),
+        format!("{now}  INFO moltd: loaded config path=/HOST-PATH/node.toml"),
+        format!("{now}  WARN hyper::proto: /HOST-PATH/socket"),
+        "  a continuation line with /HOST-PATH".to_string(),
+    ];
+    log(dir.path(), &day(molt_storage::now_secs()), &(lines.join("\n") + "\n"));
+
+    let local = unpack(&dump(&w, 2).await.0);
+    let all: String = local.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect();
+    for f in foreign {
+        assert!(all.contains(f), "{f} is missing from the local dump");
+    }
+
+    // a second of its own: the archive is named by it
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let shared = unpack(&shared_dump(&w).await.0);
+    for (name, bytes) in &shared {
+        let text = String::from_utf8_lossy(bytes);
+        for f in foreign {
+            assert!(!text.contains(f), "{f} is in the shared {name}: {text}");
+        }
+        assert!(!text.contains(&dir.path().display().to_string()), "a host path in {name}");
+    }
+    // what a diagnosis needs stays
+    let session = json(&shared, "read_session.json");
+    assert_eq!(session["workspaces"].as_array().map(Vec::len), Some(1), "{session}");
+    assert_eq!(session["workspaces"][0]["name"], "Active Club");
+    assert_eq!(session["settings"], serde_json::Value::Null);
+    let status = json(&shared, "status.json");
+    assert_eq!(status["member"], me.as_str());
+    assert!(status["chain_sync"]["final_height"].is_u64(), "{status}");
+    let log = shared.iter().find(|(n, _)| n.starts_with("log/")).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
+    assert_eq!(
+        log.expect("a log"),
+        format!(
+            "{now}  WARN molt_engine::chain::sync: refused a chain block height=41 hash=0123456789ab from={me} rule=bad_sig\n\
+             {now}  INFO molt_engine::net::delivery: tail resent count=3\n"
+        )
+    );
 }

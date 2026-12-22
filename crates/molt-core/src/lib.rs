@@ -6907,8 +6907,9 @@ pub enum Command {
     },
     /// State and log in one local archive for a hand-over
     /// ([`Reply::SupportDump`]): the state reads as JSON plus the raw daily
-    /// log files. No network, no redaction; a recovery phrase and the
-    /// write-only secrets stay out. SEAT scope.
+    /// log files. With `share`, only what the open republic may see of it
+    /// goes in. A recovery phrase and the write-only secrets stay out. SEAT
+    /// scope.
     SupportDump {
         /// Days of log back from today (UTC), 1..=[`SUPPORT_DUMP_MAX_DAYS`];
         /// the newest file rides along whatever its day.

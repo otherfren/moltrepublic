@@ -60,6 +60,7 @@ pub use relay_msg::known_headlines;
 pub use relay_msg::{known_log_shapes, LogShape};
 mod session;
 mod task_chat;
+mod shared_dump;
 #[doc(hidden)]
 pub mod support_dump;
 mod threads;
@@ -904,6 +905,7 @@ fn spawn_actor(
     if !state.session.settings.wiki_model_dir.trim().is_empty() {
         state.start_wiki_model_check();
     }
+    state.note_active_workspace();
     tokio::spawn(async move {
         while let Some(env) = cmd_rx.recv().await {
             // A handler that answers OFF the actor TAKES the slot and
@@ -912,6 +914,7 @@ fn spawn_actor(
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
             let res = state.handle(env.cmd);
+            state.note_active_workspace();
             state.publish_mcp_keys();
             let res = if operator { state.sync_votes(res) } else { Some(res) };
             if let (Some(res), Some(reply)) = (res, state.deferred_reply.take()) {
@@ -2077,6 +2080,9 @@ pub(crate) struct State {
     /// The MCP log ([`mcp_log`]).
     pub(crate) mcp_log: SharedMcpLog,
     pub(crate) mcp_keys: SharedMcpKeys,
+    /// The open republic and the log stamp of its opening: what a shared
+    /// support dump may take from the log.
+    pub(crate) active_since: (molt_core::WorkspaceId, String),
     /// Grant answers and asks of the open workspace (vault plan S4).
     pub(crate) vault_grants: vault::grant::GrantRuntime,
     /// The kind-445 group runtime of an open Nostr workspace (N5.2), with the
@@ -2555,6 +2561,7 @@ impl State {
             session,
             store,
             boot_settings,
+            active_since: (String::new(), String::new()),
             deferred_reply: None,
             chat_operator: None,
         }

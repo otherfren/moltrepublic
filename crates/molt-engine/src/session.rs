@@ -1092,7 +1092,6 @@ impl State {
             state.push((stem, reply_json(self.handle(cmd))));
         }
         state.push(("list_proposals", reply_json(self.every_proposal())));
-        let sharing = share.is_some();
         let session = self.handle(Command::ReadSession).map(|reply| match reply {
             // a running ritual's phrase is the seat's, never a hand-over's
             Reply::Session(mut view) => {
@@ -1104,14 +1103,6 @@ impl State {
                     seat.link.clear();
                 }
                 view.notice.clear();
-                if sharing {
-                    // the model folder is host information, the meaning switch this seat's choice (D3)
-                    view.settings.wiki_model_dir.clear();
-                    view.settings.wiki_semantic = false;
-                    view.wiki_search.semantic = false;
-                    view.wiki_search.model = molt_core::WikiModelState::default();
-                    view.wiki_search.vectors_bytes = 0;
-                }
                 Reply::Session(view)
             }
             other => other,
@@ -1124,6 +1115,7 @@ impl State {
             now: molt_storage::now_secs(),
             member: self.member().to_string(),
             state,
+            shared: share.is_some().then(|| self.shared_dump_scope()),
         };
         let Some(reply) = self.deferred_reply.take() else {
             return Err(MoltError::Engine("support dump: no reply channel".to_string()));
@@ -1156,6 +1148,26 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// What a dump shared with the open republic may carry.
+    fn shared_dump_scope(&mut self) -> crate::support_dump::Shared {
+        let mut scope = crate::support_dump::Shared {
+            active: self.session.active_workspace.clone(),
+            ..Default::default()
+        };
+        if scope.active.is_empty() {
+            return scope;
+        }
+        scope.since = Some(self.active_since.1.clone());
+        if let Ok(Reply::Status(s)) = self.handle(molt_core::Command::Status) {
+            scope.members.extend(s.members);
+            scope.relays.extend(s.relays);
+        }
+        if let Ok(Reply::Members { members }) = self.handle(molt_core::Command::ReadMembers) {
+            scope.members.extend(members.into_iter().map(|m| m.identity_pk).filter(|k| !k.is_empty()));
+        }
+        scope
+    }
+
     /// Hand the live MCP keys to the listeners, before the command that
     /// changed them is answered.
     pub(crate) fn publish_mcp_keys(&self) {
@@ -1163,6 +1175,15 @@ impl State {
         let mut keys = self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if keys.0 != s.mcp_token || keys.1 != s.mcp_read_token {
             *keys = (s.mcp_token.clone(), s.mcp_read_token.clone());
+        }
+    }
+
+    /// Stamp the log position at which another republic became the open one.
+    pub(crate) fn note_active_workspace(&mut self) {
+        if self.active_since.0 != self.session.active_workspace {
+            let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+            self.active_since =
+                (self.session.active_workspace.clone(), now.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string());
         }
     }
 

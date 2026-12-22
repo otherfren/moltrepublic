@@ -4,8 +4,10 @@
 //! holding the state reads and the raw daily log files. Blocking - never
 //! call it on the actor.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+
+pub use crate::shared_dump::Shared;
 
 /// What one dump is made from.
 #[derive(Debug)]
@@ -22,6 +24,8 @@ pub struct Dump {
     pub member: String,
     /// The state reads: file stem and JSON.
     pub state: Vec<(&'static str, Vec<u8>)>,
+    /// Set for a dump that leaves this seat: what it may carry.
+    pub shared: Option<Shared>,
 }
 
 /// A written dump.
@@ -139,7 +143,8 @@ fn pack(
     let gz = flate2::write::GzEncoder::new(io::BufWriter::new(file), flate2::Compression::default());
     let mut tar = tar::Builder::new(gz);
     let mut files = Vec::new();
-    for (stem, json) in &dump.state {
+    let cut = dump.shared.as_ref().map(|s| s.state(&dump.state));
+    for (stem, json) in cut.as_ref().unwrap_or(&dump.state) {
         let name = format!("{stem}.json");
         put(&mut tar, &format!("{root}/{name}"), dump.now, u64::try_from(json.len()).unwrap_or(0), json.as_slice())?;
         files.push(name);
@@ -148,8 +153,16 @@ fn pack(
     for (dir, name) in dump.log_dir.iter().flat_map(|d| log_files(d, since).into_iter().map(move |n| (d, n))) {
         // a file pruned since the listing is skipped
         let Ok(log) = std::fs::File::open(dir.join(&name)) else { continue };
-        let len = log.metadata()?.len();
-        put(&mut tar, &format!("{root}/log/{name}"), dump.now, len, log)?;
+        if let Some(shared) = &dump.shared {
+            let lines = shared_lines(shared, log.metadata()?.len(), log)?;
+            if lines.is_empty() {
+                continue;
+            }
+            put(&mut tar, &format!("{root}/log/{name}"), dump.now, u64::try_from(lines.len()).unwrap_or(0), lines.as_slice())?;
+        } else {
+            let len = log.metadata()?.len();
+            put(&mut tar, &format!("{root}/log/{name}"), dump.now, len, log)?;
+        }
         files.push(format!("log/{name}"));
         logs.push(name);
     }
@@ -157,6 +170,7 @@ fn pack(
     let info = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "member": dump.member,
+        "shared": dump.shared.is_some(),
         "created": now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "logs": logs,
         "files": files,
@@ -166,6 +180,20 @@ fn pack(
     let file = tar.into_inner()?.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?;
     file.sync_all()?;
     Ok(logs)
+}
+
+/// The lines of `log` that may leave, as they may leave.
+fn shared_lines(shared: &Shared, len: u64, log: std::fs::File) -> io::Result<Vec<u8>> {
+    let mut log = io::BufReader::new(log.take(len));
+    let (mut raw, mut out) = (Vec::new(), Vec::new());
+    while log.read_until(b'\n', &mut raw)? > 0 {
+        if let Some(line) = shared.line(String::from_utf8_lossy(&raw).trim_end()) {
+            out.extend_from_slice(line.as_bytes());
+            out.push(b'\n');
+        }
+        raw.clear();
+    }
+    Ok(out)
 }
 
 /// One entry of exactly `len` bytes: the live log grows under the read,
