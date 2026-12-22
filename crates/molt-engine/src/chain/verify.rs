@@ -576,6 +576,16 @@ pub(super) fn walk_working_anchor(state: &molt_core::CheckpointState, member: &s
         .unwrap_or_default()
 }
 
+/// What makes a cut of `state` count only with every seat's signature. The
+/// state decides, so a whole and a pruned chain judge a cut alike.
+fn cuts_need_every_seat(state: &molt_core::CheckpointState) -> Option<&'static str> {
+    let on = |key| super::rank::blob_enables(state, key);
+    if on(molt_core::chain::VAULT_ROTATION_FEATURE) {
+        return Some("vault rotation");
+    }
+    on(molt_core::chain::FINAL_HOLD_FEATURE).then_some("the final hold")
+}
+
 /// Verify one post-genesis block against the current head. Returns the
 /// advanced head and — for a gated change — the proposal id the caller must
 /// record as consumed, so a proposal cannot be committed twice.
@@ -589,7 +599,7 @@ fn verify_next(
     head: &ChainHead,
     block: &ChainBlock,
     seen_proposals: &BTreeSet<u64>,
-    unanimous_cut: bool,
+    every_seat_for: Option<&str>,
 ) -> Result<(ChainHead, Option<u64>), String> {
     #[cfg(test)]
     VERIFY_STEPS.with(|c| c.set(c.get() + 1));
@@ -645,8 +655,8 @@ fn verify_next(
             head.rule_m
         ));
     }
-    if unanimous_cut && signers.len() != head.identities.len() {
-        return Err("vault rotation requires every seat on the checkpoint".into());
+    if let Some(rule) = every_seat_for.filter(|_| signers.len() != head.identities.len()) {
+        return Err(format!("{rule} requires every seat on the checkpoint"));
     }
     let mut identities = head.identities.clone();
     if let ChainChange::Membership {
@@ -735,9 +745,8 @@ impl ChainWalk {
     /// adopted its real one, and refused the very cut it had co-signed
     /// (round 3, D9).
     pub(super) fn step(&mut self, block: &ChainBlock, held: Held<'_>) -> Result<(), String> {
-        let rotation = molt_core::chain::VAULT_ROTATION_FEATURE;
-        let unanimous = CutKind::of(&block.change).is_some() && super::rank::blob_enables(&self.running, rotation);
-        let (head, consumed) = verify_next(&self.head, block, &self.seen, unanimous)?;
+        let every_seat_for = CutKind::of(&block.change).and_then(|_| cuts_need_every_seat(&self.running));
+        let (head, consumed) = verify_next(&self.head, block, &self.seen, every_seat_for)?;
         super::branch::check_on_walk(&self.links, self.last_cut, block)?;
         consent_spends(&block.change, |m| walk_working_anchor(&self.running, m))
             .map_err(|why| format!("block {}: {why}", block.height))?;
@@ -1539,6 +1548,11 @@ pub(crate) fn walk_suffix_chain(
             || blob.roster.iter().map(|r| &r.member).collect::<BTreeSet<_>>().len() != blob.roster.len()
         {
             return Err("vault rotation requires an enabled vault, block-v2 and a unanimous checkpoint".into());
+        }
+    }
+    if let Some(rule) = cuts_need_every_seat(blob) {
+        if !blob.roster.iter().all(|r| signers.contains(&r.member)) {
+            return Err(format!("{rule} requires every seat on the checkpoint"));
         }
     }
     if signers.len() < usize::from(blob.rule_m) {

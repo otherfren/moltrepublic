@@ -112,6 +112,7 @@ pub(crate) fn refusal_rule(error: &str) -> &'static str {
         ("lies below the anchor", "below_cut"),
         ("branch choice", "branch"),
         ("vault", "vault"),
+        ("requires every seat on the checkpoint", "threshold"),
     ];
     RULES.iter().find(|(needle, _)| error.contains(needle)).map_or("other", |(_, rule)| rule)
 }

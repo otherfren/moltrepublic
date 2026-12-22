@@ -807,6 +807,12 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   marked for; its own request is served as ever.
 - The heal retry leaves out a seat that parted at or below F: asking again
   cannot bring it back. It stays marked until it shows this branch.
+- A cut above K is valid only with the signature of every seat
+  (`cuts_need_every_seat` in `chain/verify.rs`, refused as `threshold`),
+  as under vault rotation: a cut makes its state final here, so m seats
+  cannot do that for the others. The state below the cut decides, so a
+  whole chain and one anchored at the cut get the same verdict. Below K,
+  and without the key, m signatures stay enough.
 - `final=displaced` (§7.5) is an ERROR on a chain that enables the key.
 - Not covered yet: a served checkpoint that replaces the whole chain, and a
   way back for a seat that left a block the others hold as final.

@@ -375,3 +375,61 @@ fn a_reopen_keeps_the_hold() {
     wire(&mut back, "c", 11, WorkspaceEvent::Committed(rival));
     stands(&back, &b, "c");
 }
+
+/// Under the key a cut counts only with every seat's signature. A holder
+/// of the whole chain and one anchored at a cut reach the same verdict.
+#[test]
+fn a_cut_below_all_signatures_is_refused_under_the_hold() {
+    // (key voted, the cut's signers) -> accepted
+    let cases: [(bool, &[&str], bool); 4] =
+        [(true, &["a", "b"], false), (true, &SEATS, true), (false, &["a", "b"], true), (false, &SEATS, true)];
+    for (key, signers, accepted) in cases {
+        let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+        b.commit_applied(1, &["a", "b"]);
+        if key {
+            b.commit_org(2, "set_features", FINAL_HOLD_FEATURE, &["a", "b"]);
+        }
+        let anchored = |b: &Builder, from: u64| {
+            let blob = checkpoint_state(&b.blocks, from - 1).expect("state");
+            let suffix: Vec<ChainBlock> = b.blocks.iter().filter(|x| x.height >= from).cloned().collect();
+            walk_suffix_chain(&blob, &suffix, &b.republic_id, Held::wiki(None)).map(|_| ())
+        };
+        // the cut itself as an anchor
+        let full = next_cut(&b);
+        let mut first = b.clone();
+        first.push(b.seal(full.height, full.change.clone(), signers));
+        assert_eq!(verify_chain(&first.blocks).is_ok(), accepted, "{key} {signers:?}: whole chain");
+        assert_eq!(anchored(&first, full.height).is_ok(), accepted, "{key} {signers:?}: the anchor");
+        // a later cut, seen from an earlier one
+        let mut later = b.clone();
+        later.push(full.clone());
+        later.commit_applied(9, &["a", "b"]);
+        let cut = next_cut(&later);
+        let short = later.seal(cut.height, cut.change.clone(), signers);
+        later.push(short);
+        assert_eq!(verify_chain(&later.blocks).is_ok(), accepted, "{key} {signers:?}: whole chain, later");
+        assert_eq!(anchored(&later, full.height).is_ok(), accepted, "{key} {signers:?}: above an anchor");
+        if !accepted {
+            let mut a = seat("a", &b);
+            wire(&mut a, "b", 10, WorkspaceEvent::Committed(first.blocks.last().expect("cut").clone()));
+            assert_eq!(a.chain.head.as_ref().map(|h| h.height), Some(full.height - 1), "not applied");
+            assert!(a.chain.checkpoint_blob.is_none(), "nothing pruned");
+            assert_eq!(a.chain.refusals.back().map(|r| r.rule.as_str()), Some("threshold"));
+        }
+    }
+}
+
+/// A cut of m signatures below the enabling block stays valid: the rule
+/// starts above that block.
+#[test]
+fn a_cut_below_the_enabling_block_keeps_the_threshold() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    b.commit_applied(1, &["a", "b"]);
+    let cut = next_cut(&b);
+    let short = b.seal(cut.height, cut.change.clone(), &["a", "b"]);
+    b.push(short);
+    b.commit_org(2, "set_features", FINAL_HOLD_FEATURE, &["a", "b"]);
+    verify_chain(&b.blocks).expect("the whole chain");
+    let blob = checkpoint_state(&b.blocks, cut.height - 1).expect("state");
+    walk_suffix_chain(&blob, &b.blocks[2..], &b.republic_id, Held::wiki(None)).expect("from the cut");
+}
