@@ -95,7 +95,10 @@ impl State {
         if now {
             let anchor = self.working_nostr_pk(&self.member());
             tracing::warn!(anchor = %anchor.get(..8).unwrap_or(&anchor), "seat_restored_elsewhere");
-            self.session.notice = SEAT_RESTORED_ELSEWHERE.to_string();
+            // the eviction is final and keeps its notice
+            if !self.delivery.evicted {
+                self.session.notice = SEAT_RESTORED_ELSEWHERE.to_string();
+            }
             for d in &mut self.recovery.rekey_deliveries {
                 if let Some(task) = d.task.take() {
                     task.abort();

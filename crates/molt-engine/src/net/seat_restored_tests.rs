@@ -252,6 +252,19 @@ fn a_removed_leaf_stays_evicted_after_a_displacement() {
     assert!(matches!(st.handle(chat()), Err(MoltError::SeatEvicted)));
 }
 
+/// The final eviction keeps its notice when the restore is noticed later.
+#[test]
+fn a_restore_learned_after_the_eviction_keeps_its_notice() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    let _guard = rt.enter();
+    let (_, restored, mut st, _) = old_device_with_open_card();
+    st.enter_evicted("petra");
+    assert_eq!(st.session.notice, "seat-evicted");
+    learn_restore(&mut st, &restored);
+    assert!(st.delivery.restored_elsewhere);
+    assert_eq!(st.session.notice, "seat-evicted");
+}
+
 /// The old device seals its own restore: it stops before the block or
 /// anything else goes out.
 #[test]
