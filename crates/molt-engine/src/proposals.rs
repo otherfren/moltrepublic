@@ -1907,7 +1907,7 @@ impl State {
                     if surface == Surface::Files {
                         self.after_files_applied(&payload);
                     } else {
-                        self.after_vault_applied(&payload);
+                        self.after_vault_applied(id.0, &payload);
                     }
                 }
             }

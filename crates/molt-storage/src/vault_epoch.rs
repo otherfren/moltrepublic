@@ -383,13 +383,24 @@ impl OpenedWorkspace {
         id: Digest,
         expected: Digest,
     ) -> Result<Zeroizing<[u8; 32]>, StorageError> {
+        self.held_vault_epoch(id, expected)?.ok_or_else(conflict)
+    }
+
+    /// The same share, `None` when this device verifiably does not hold it.
+    ///
+    /// # Errors
+    /// An unreadable journal, which says nothing about the share.
+    pub fn held_vault_epoch(
+        &self,
+        id: Digest,
+        expected: Digest,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, StorageError> {
         let _lock = self.epoch_lock(id)?;
         let record = self.epoch_journal(id, &*self.epoch_key()?)?;
-        record
+        Ok(record
             .active
             .filter(|g| g.id == expected)
-            .map(|g| g.share)
-            .ok_or_else(conflict)
+            .map(|g| g.share))
     }
 
     fn epoch_barrier(&self) -> Result<(), StorageError> {
@@ -756,6 +767,17 @@ impl StorageHandle {
         expected: Digest,
     ) -> Result<Material, StorageError> {
         self.epoch_blocking(move |ws| ws.active_vault_epoch(id, expected))
+    }
+    /// The authorized share, or `None` when it is not held. Waits for the writer.
+    ///
+    /// # Errors
+    /// Propagates writer loss and storage failures.
+    pub fn held_vault_epoch_blocking(
+        &self,
+        id: Digest,
+        expected: Digest,
+    ) -> Result<Option<Material>, StorageError> {
+        self.epoch_blocking(move |ws| ws.held_vault_epoch(id, expected))
     }
     /// Save local protocol state.
     ///

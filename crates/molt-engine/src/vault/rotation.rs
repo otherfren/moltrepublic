@@ -102,6 +102,8 @@ type Slots<T> = BTreeMap<u8, T>;
 type Digest = [u8; 32];
 type Sources = Vec<(u8, Vec<Digest>)>;
 const CHUNK: usize = 24;
+/// How far a peer's clock may run ahead of this one.
+pub(super) const CLOCK_AHEAD: u64 = 300;
 
 #[derive(Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 struct Hello {
@@ -313,7 +315,7 @@ impl<'a> Context<'a> {
         if !r.hello.contains_key(&self.me) {
             let h = Hello {
                 has: self.me != self.owner
-                    && super::initial::share(self.st, self.dep, self.sid).is_some(),
+                    && super::initial::held(self.st, self.dep, self.sid)?.is_some(),
                 encryption: molt_vault::vault_keypair(&*super::seed_array(&r.key)?).1,
                 signing: molt_storage::derive_identity_key(&r.key.0, "vault-refresh-v1").1,
                 started: self.st.presence_now(),
@@ -447,9 +449,9 @@ impl Context<'_> {
             return None;
         }
         if let Message::Join(h, sig) = p.msg {
-            if h.started > self.st.presence_now().saturating_add(300)
-                || molt_vault::canonical_vault_pk(&h.encryption).ok()? != h.encryption
+            if h.started > self.st.presence_now().saturating_add(CLOCK_AHEAD)
                 || !self.verify(x, &self.binding(r, x, &h), &sig)
+                || molt_vault::canonical_vault_pk(&h.encryption).ok()? != h.encryption
             {
                 return None;
             }
@@ -464,6 +466,11 @@ impl Context<'_> {
         if let Message::Ready(sig) = p.msg {
             let c = self.proposal(r, &xs)?;
             if self.verify(x, &self.attestation(&c, x, RotationStage::Ready)?, &sig) {
+                // the transcript commits to these signatures
+                if r.ready.get(&x).is_some_and(|old| old != &sig) {
+                    r.disputed = true;
+                    return Some(());
+                }
                 return insert(&mut r.ready, x, sig);
             }
         } else if r.ready.len() == self.n() {
@@ -555,7 +562,14 @@ impl Context<'_> {
 
     fn progress(&self, r: &mut Round) -> Option<()> {
         let x = self.me;
-        let xs = r.sources(self.n(), self.ctx.m, self.owner)?;
+        let Some(xs) = r.sources(self.n(), self.ctx.m, self.owner) else {
+            // too few shares joined, and this seat's arrived since
+            r.disputed = x != self.owner
+                && r.hello.len() == self.n()
+                && r.hello.get(&x).is_some_and(|h| !h.has)
+                && super::initial::share(self.st, self.dep, self.sid).is_some();
+            return None;
+        };
         let mut cert = self.proposal(r, &xs)?;
         if let std::collections::btree_map::Entry::Vacant(slot) = r.ready.entry(x) {
             let sig = self.sign(&self.attestation(&cert, x, RotationStage::Ready)?)?;
@@ -657,7 +671,7 @@ impl Context<'_> {
             let parent = bytes(&r.parent)?;
             let share = Zeroizing::new(*share.as_bytes());
             // the first share may have arrived after this seat's hello
-            if super::initial::share(self.st, self.dep, self.sid).is_some() {
+            if super::initial::held(self.st, self.dep, self.sid)?.is_some() {
                 handle
                     .stage_vault_epoch_blocking(id, Some(parent), digest, share)
                     .ok()?;
@@ -739,13 +753,20 @@ fn advance(
     if !eligible(st) {
         return None;
     }
-    let previous = load(st, sid);
     let devices = devices(st)?;
+    if incoming.as_ref().is_some_and(|(_, p)| {
+        p.attempt != dep.attempt || p.devices != devices || p.parent != parent(sid, dep)
+    }) {
+        return None;
+    }
+    let previous = load(st, sid);
     if let Some(old) = previous
         .as_ref()
         .filter(|r| r.attempt != dep.attempt || r.devices != devices)
     {
-        if st.vault_rotation_cut_due()
+        // only the beat replaces a round, never an unchecked packet
+        if incoming.is_some()
+            || st.vault_rotation_cut_due()
             || old.parent != parent(sid, dep)
             || !st.persist_vault_base(st.vault_base_now())
             || !st.persist_chain_now()
@@ -858,13 +879,14 @@ pub(super) fn approve(st: &State, cert: &EpochCertificate) -> Result<(), String>
     let dep = current(st, &cert.secret_id).ok_or("not a current protected deposit")?;
     let ctx = st.vault_ctx().ok_or("no vault")?;
     let rid = st.republic_id();
+    // the digest leaves out the signatures: a seat has more than one valid one
     if !eligible(st)
         || !cert.extends(&rid, &dep)
         || Some(cert.devices.clone()) != devices(st)
         || load(st, &cert.secret_id)
             .and_then(|r| r.certificate())
-            .as_ref()
-            != Some(cert)
+            .map(|own| own.digest())
+            != Some(cert.digest())
     {
         return Err("unconfirmed rotation or changed device".into());
     }
@@ -878,7 +900,9 @@ pub(super) fn approve_abort(st: &State, a: &RotationAbort) -> Result<(), String>
         || !r.disputed
         || a.devices != devices(st).ok_or("no devices")?
         || !a.extends(&st.republic_id(), &d)
-        || &r.abort(&a.secret_id) != a
+        || a.parent != r.parent
+        || a.devices != r.devices
+        || a.attempt != r.attempt
     {
         return Err("unconfirmed abort".into());
     }
@@ -887,31 +911,33 @@ pub(super) fn approve_abort(st: &State, a: &RotationAbort) -> Result<(), String>
 }
 
 fn vote(st: &mut State, sid: &str, d: &VaultDeposit, r: &Round) {
+    let approved = |st: &State, op: &VaultOp| match op {
+        VaultOp::AbortRotation(a) => a.secret_id == sid && approve_abort(st, a).is_ok(),
+        VaultOp::Rotate(c) => c.secret_id == sid && approve(st, c).is_ok(),
+        _ => false,
+    };
     let op = if r.disputed {
-        let a = r.abort(sid);
-        if approve_abort(st, &a).is_err() {
-            return;
-        }
-        VaultOp::AbortRotation(Box::new(a))
+        VaultOp::AbortRotation(Box::new(r.abort(sid)))
     } else if let Some(cert) = r.certificate() {
-        if approve(st, &cert).is_err() {
-            return;
-        }
         VaultOp::Rotate(Box::new(cert))
     } else {
         return;
     };
+    if !approved(st, &op) {
+        return;
+    }
     let owner = st.member() == d.depositor;
     let Ok(payload) = serde_json::to_value(op) else {
         return;
     };
-    let pending = st.proposals.iter().find(|(_, p)| {
+    // every seat picks the same one of several equal cards
+    let pending = st.proposals.iter().filter(|(_, p)| {
         p.surface == Surface::Vault
             && !p.withdrawn
             && p.state == ProposalState::Proposed
-            && p.payload == payload
-    });
-    if let Some((&id, _)) = pending {
+            && serde_json::from_value(p.payload.clone()).is_ok_and(|op| approved(st, &op))
+    }).map(|(id, _)| *id).min();
+    if let Some(id) = pending {
         let _ = st.cmd_approve(ProposalId(id), None);
     } else if owner && !st.vault_rotation_cut_due() {
         let _ = st.propose_payload(Surface::Vault, payload);
@@ -1097,7 +1123,7 @@ pub(crate) fn tick(st: &mut State) {
                 .epoch
                 .as_ref()
                 .is_some_and(|e| Some(e.devices.clone()) != devices(st))
-            && (st.member() == d.depositor || super::initial::share(st, d, sid).is_some())
+            && (st.member() == d.depositor || !matches!(super::initial::held(st, d, sid), Some(None)))
         {
             continue;
         }

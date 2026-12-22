@@ -476,7 +476,7 @@ pub fn content_hash(bytes: &[u8]) -> String {
 /// deterministic (the phrase re-derives it after total loss), never
 /// random. Returns `(signing key, public key hex)`.
 pub fn derive_identity_key(seed: &[u8], id: &str) -> (SigningKey, String) {
-    let sk_bytes = hkdf32(seed, "molt-ws-identity", id.as_bytes());
+    let sk_bytes = Zeroizing::new(hkdf32(seed, "molt-ws-identity", id.as_bytes()));
     let sk = SigningKey::from_bytes(&sk_bytes);
     let pk = hex::encode(sk.verifying_key().to_bytes());
     (sk, pk)
@@ -3920,11 +3920,38 @@ pub fn purge_trash(root: &Path, max_age_secs: u64) {
             .and_then(|s| s.parse::<u64>().ok());
         if let Some(ts) = stamp {
             if ts <= cutoff {
+                let id = read_manifest(&path).ok().map(|m| m.workspace.id);
                 if let Err(e) = fs::remove_dir_all(&path) {
                     tracing::warn!(path = %path.display(), error = %e, "purging trash entry failed");
+                } else if let Some(id) = id {
+                    purge_custody(root, &id);
                 }
             }
         }
+    }
+}
+
+/// The device-local vault shares go with the last copy of their workspace.
+/// A copy whose manifest does not read may be that workspace.
+fn purge_custody(root: &Path, id: &str) {
+    let needed = |dir: &Path| {
+        fs::symlink_metadata(dir.join("manifest.toml")).is_ok()
+            && read_manifest(dir).map_or(true, |m| m.workspace.id == id)
+    };
+    for parent in [root.to_path_buf(), root.join(".trash")] {
+        let Ok(rd) = fs::read_dir(&parent) else { return };
+        for entry in rd {
+            if entry.map_or(true, |e| needed(&e.path())) {
+                return;
+            }
+        }
+    }
+    let custody = root.join(format!(".vault-local-{id}"));
+    if !is_secret_id(id) || !custody.is_dir() {
+        return;
+    }
+    if let Err(e) = fs::remove_dir_all(&custody) {
+        tracing::warn!(path = %custody.display(), error = %e, "purging local vault shares failed");
     }
 }
 
@@ -8250,6 +8277,52 @@ mod tests {
         drop(shared);
         assert!(matches!(acquire_lock(tmp.path()), Err(StorageError::Busy(_))), "the new holder keeps it");
         drop(again);
+    }
+
+    #[test]
+    fn a_purge_keeps_the_local_shares_a_workspace_still_needs() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let dir = make_ws(&root, 0);
+        let (mut ws, _) = open_workspace(&dir).expect("open");
+        ws.stage_vault_epoch([1; 32], None, [2; 32], &[3; 32]).expect("stage");
+        let custody = ws.epoch_dir().expect("custody");
+        drop(ws);
+        let trashed = trash_workspace(&root, &dir).expect("trash");
+        purge_trash(&root, TRASH_MAX_AGE_SECS);
+        assert!(custody.exists(), "recoverable with its workspace");
+        // a replaced copy goes, the workspace lives on
+        fs::create_dir_all(&dir).expect("live");
+        fs::copy(trashed.join("manifest.toml"), dir.join("manifest.toml")).expect("manifest");
+        let older = root.join(".trash").join("older-1");
+        fs::create_dir_all(&older).expect("older");
+        fs::copy(trashed.join("manifest.toml"), older.join("manifest.toml")).expect("manifest");
+        purge_trash(&root, TRASH_MAX_AGE_SECS);
+        assert!(!older.exists());
+        assert!(custody.exists());
+        // an unreadable manifest may be the one that needs it
+        fs::write(dir.join("manifest.toml"), "damaged").expect("damage");
+        fs::create_dir_all(&older).expect("older");
+        fs::copy(trashed.join("manifest.toml"), older.join("manifest.toml")).expect("manifest");
+        fs::remove_dir_all(&trashed).expect("only one copy left");
+        purge_trash(&root, TRASH_MAX_AGE_SECS);
+        assert!(!older.exists());
+        assert!(custody.exists());
+    }
+
+    #[test]
+    fn a_deleted_workspace_takes_its_local_shares_when_the_trash_is_emptied() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let dir = make_ws(&root, 0);
+        let (mut ws, _) = open_workspace(&dir).expect("open");
+        ws.stage_vault_epoch([1; 32], None, [2; 32], &[3; 32]).expect("stage");
+        let custody = ws.epoch_dir().expect("custody");
+        drop(ws);
+        let trashed = trash_workspace(&root, &dir).expect("trash");
+        purge_trash(&root, 0);
+        assert!(!trashed.exists());
+        assert!(!custody.exists());
     }
 
     #[test]

@@ -18,6 +18,8 @@ roadmap stage. Activation raises the workspace storage version to 7.
    A lost seat must recover its identity and approved device binding.
    Bring all n seats back online to redistribute. Below m the text can
    be permanently lost, including after a complete restore from backups.
+   A deleted workspace takes its local shares along when the trash is
+   emptied after 30 days, unless another copy of it is still there.
    Keep the device directories private. Local encryption uses software
    keys and cannot prevent a privileged host from copying them.
 4. Check the warning above the Vault tabs or inspect
@@ -29,7 +31,9 @@ roadmap stage. Activation raises the workspace storage version to 7.
    pauses the proposer's responses locally and requests an early round.
    The local pause persists even if the vote fails. A majority applies
    the freeze across the DAO. A successful vote with `frozen` set to
-   `false` resumes responses. Rotation can proceed during a freeze.
+   `false` resumes responses. The proposer's own pause ends only with a
+   resume card newer than its freeze card. Rotation can proceed during a
+   freeze.
 
 ## 1. Decision
 
@@ -122,6 +126,8 @@ Schedule each protected deposit every 90 days from initial activation or
 the last completed rotation. Give notice 14 days ahead. A failed attempt,
 restart or replacement of a device never resets the clock. Start early
 on missing custody or a changed epoch device roster. Request an early round after suspected exposure or share disclosure.
+No seat votes for a deposit dated more than five minutes ahead of its
+clock: a rotation can never be dated before its deposit.
 Coalesce requests for the same parent epoch. Local time drives display
 and scheduling only. Never expire working shares on a timer.
 
@@ -223,7 +229,9 @@ apply throughout staging, activation and retirement.
    message type. Verify contributions and the unchanged constant
    commitment. Keep candidate shares separate from active shares. Never
    publish plaintext shares, randomness or decryptable complaint evidence
-   to the group. Abort on unresolved disputes. The legacy complaint
+   to the group. Abort on unresolved disputes. Two readiness signatures
+   of one seat are a dispute, and so is a share that reached its holder
+   after it joined a round with too few shares. The legacy complaint
    reveal mechanism does not carry over.
 3. **Confirm.** Each target verifies its resulting share, persists it
    under local device protection, reads it back and signs the same

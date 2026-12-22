@@ -64,7 +64,7 @@ pub fn read(
         });
     };
     let mut bad_seats = Vec::new();
-    let mut good: Vec<(u8, Share)> = Vec::new();
+    let mut good: Vec<(u8, Share)> = Vec::with_capacity(shares.len());
     for s in shares {
         if verify_share(&commitments, s.x, &s.share) {
             if !good.iter().any(|(x, _)| *x == s.x) {

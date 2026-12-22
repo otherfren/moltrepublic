@@ -181,8 +181,13 @@ fn verified(st: &State, dep: &VaultDeposit, share: &Share) -> Option<()> {
 
 /// Require a local active share matching the exact adopted epoch.
 pub(crate) fn share(st: &State, dep: &VaultDeposit, sid: &str) -> Option<Share> {
+    held(st, dep, sid).flatten()
+}
+
+/// The same share; the outer `None` is unreadable custody, never a missing share.
+pub(super) fn held(st: &State, dep: &VaultDeposit, sid: &str) -> Option<Option<Share>> {
     if dep.protected_at.is_none() || molt_core::vault::secret_id(&st.republic_id(), dep) != sid {
-        return None;
+        return Some(None);
     }
     let key = id(sid)?;
     let epoch = match &dep.epoch {
@@ -193,11 +198,12 @@ pub(crate) fn share(st: &State, dep: &VaultDeposit, sid: &str) -> Option<Share> 
         .active
         .as_ref()?
         .handle
-        .active_vault_epoch_blocking(key, epoch)
+        .held_vault_epoch_blocking(key, epoch)
         .ok()?;
-    let share = Share::from_bytes(*raw);
-    verified(st, dep, &share)?;
-    Some(share)
+    Some(
+        raw.map(|raw| Share::from_bytes(*raw))
+            .filter(|share| verified(st, dep, share).is_some()),
+    )
 }
 
 fn send(st: &mut State, sid: &str, msg: Message) {
@@ -549,7 +555,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod integration {
+pub(super) mod integration {
     use super::*;
     use molt_core::ProposalState;
     use crate::chain::test_support::{applied, genesis_of, genesis_seat, op, Builder};
@@ -593,17 +599,17 @@ mod integration {
 
     const SEATS: [&str; 4] = ["a", "b", "c", "d"];
 
-    struct Fixture {
-        b: Builder,
-        dep: VaultDeposit,
+    pub(in crate::vault) struct Fixture {
+        pub(in crate::vault) b: Builder,
+        pub(in crate::vault) dep: VaultDeposit,
         file: Vec<u8>,
-        sid: String,
-        seats: Vec<State>,
-        _dirs: Vec<tempfile::TempDir>,
+        pub(in crate::vault) sid: String,
+        pub(in crate::vault) seats: Vec<State>,
+        pub(in crate::vault) dirs: Vec<tempfile::TempDir>,
     }
 
     /// Four seats, m = 2, one adopted deposit by `a` with nothing delivered.
-    fn undelivered() -> Fixture {
+    pub(in crate::vault) fn undelivered() -> Fixture {
         let mut f = pending();
         f.adopt();
         f
@@ -611,6 +617,11 @@ mod integration {
 
     /// The same deposit, its card still open on every seat.
     fn pending() -> Fixture {
+        pending_at(1)
+    }
+
+    /// The same card, its deposit dated `at`.
+    fn pending_at(at: u64) -> Fixture {
         let mut b = Builder::new_with_features(&SEATS, 2, &["block-v2", "vault"], true);
         b.commit_org(1, "set_features", "vault-rotation", &SEATS[..2]);
         let ctx = crate::vault::ctx_from_founding(2, &genesis_of(&b).0).expect("vault");
@@ -624,7 +635,7 @@ mod integration {
                 text: &SecretText("initial".into()),
                 ctx: &ctx,
             },
-            1,
+            at,
             b.key("a"),
             &mut super::super::deposit::os_rng().expect("rng"),
         )
@@ -641,7 +652,7 @@ mod integration {
             seats.push(st);
         }
         prepare(&seats[0], &sid, shares).expect("durable pending shares");
-        Fixture { b, dep, file, sid, seats, _dirs: dirs }
+        Fixture { b, dep, file, sid, seats, dirs }
     }
 
     impl Fixture {
@@ -654,7 +665,7 @@ mod integration {
         }
 
         /// Deliver what the seats queued to every other seat, until quiet.
-        fn pump(&mut self) {
+        pub(in crate::vault) fn pump(&mut self) {
             loop {
                 let mut sent = Vec::new();
                 for st in &mut self.seats {
@@ -679,7 +690,7 @@ mod integration {
         }
 
         /// Every seat but `by` records a verified receipt from `by`.
-        fn receipt(&mut self, by: &str) {
+        pub(in crate::vault) fn receipt(&mut self, by: &str) {
             for st in self.seats.iter_mut().filter(|st| st.member() != by) {
                 st.vault_rx
                     .status
@@ -690,7 +701,7 @@ mod integration {
             }
         }
 
-        fn share(&self, i: usize) -> Option<Share> {
+        pub(in crate::vault) fn share(&self, i: usize) -> Option<Share> {
             share(&self.seats[i], &self.dep, &self.sid)
         }
 
@@ -769,6 +780,21 @@ mod integration {
             tick(&mut f.seats[0]);
             assert!(read(&f.seats[0], &sid).expect("journal").is_some(), "b still waits for its share");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deposit_dated_ahead_of_the_clock_gets_no_vote() {
+        let mut f = pending_at(10_000);
+        for st in &mut f.seats {
+            st.presence.clock_override = Some(9_699);
+        }
+        tick(&mut f.seats[2]);
+        f.pump();
+        assert!(f.share(2).is_some());
+        let card = op(&f.dep);
+        assert!(f.seats[2].approve_check_deposit(&card).is_err());
+        f.seats[2].presence.clock_override = Some(9_700);
+        f.seats[2].approve_check_deposit(&card).expect("within the clock tolerance");
     }
 
     #[tokio::test(flavor = "multi_thread")]

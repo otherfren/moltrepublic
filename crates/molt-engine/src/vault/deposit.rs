@@ -225,6 +225,10 @@ impl crate::State {
         if dep.protected_at.is_some() != self.vault_rotation_enabled() {
             return Err(MoltError::Vault(VaultRefusal::NotVerified));
         }
+        // a rotation can only be dated after it
+        if dep.protected_at.is_some_and(|at| at > self.presence_now().saturating_add(super::rotation::CLOCK_AHEAD)) {
+            return Err(MoltError::Vault(VaultRefusal::NotVerified));
+        }
         if !self.vault_state().extends(&dep) {
             return Err(MoltError::Vault(VaultRefusal::Stale));
         }
@@ -345,7 +349,7 @@ impl crate::State {
 
     /// Side effects of an applied Vault block (idempotent, keyed by id).
     /// The projection itself is a pure function of the chain.
-    pub(crate) fn after_vault_applied(&mut self, payload: &Value) {
+    pub(crate) fn after_vault_applied(&mut self, id: u64, payload: &Value) {
         match serde_json::from_value::<VaultOp>(payload.clone()) {
             Ok(VaultOp::Deposit(dep)) => {
                 // a replace: the old version's pending grants and racing
@@ -359,7 +363,7 @@ impl crate::State {
                 }
             }
             Ok(VaultOp::Freeze { secret_id, frozen }) => {
-                self.apply_vault_freeze(&secret_id, frozen);
+                self.apply_vault_freeze(id, &secret_id, frozen);
                 if frozen {
                     let _ = super::rotation::request(self, &secret_id);
                 }

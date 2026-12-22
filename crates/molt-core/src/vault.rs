@@ -44,9 +44,35 @@ impl std::fmt::Debug for SecretHex {
 
 /// Raw secret bytes at rest (the vault seed). `Debug` prints only the
 /// length; wiped on drop.
-#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct SecretBytes(pub Vec<u8>);
+
+impl<'de> Deserialize<'de> for SecretBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Bytes;
+        impl<'de> serde::de::Visitor<'de> for Bytes {
+            type Value = SecretBytes;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of bytes")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<SecretBytes, A::Error> {
+                let mut out = SecretBytes(Vec::with_capacity(seq.size_hint().unwrap_or(0).clamp(64, 4096)));
+                while let Some(b) = seq.next_element()? {
+                    if out.0.len() == out.0.capacity() {
+                        // the outgrown buffer is wiped, not just freed
+                        let mut wider = SecretBytes(Vec::with_capacity(out.0.len() * 2));
+                        wider.0.extend_from_slice(&out.0);
+                        out = wider;
+                    }
+                    out.0.push(b);
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_seq(Bytes)
+    }
+}
 
 impl std::fmt::Debug for SecretBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1075,6 +1101,19 @@ mod tests {
         let shown = format!("{ts:?}");
         assert!(!shown.contains("171"), "{shown}");
         assert!(shown.contains("<32 bytes>"), "{shown}");
+    }
+
+    /// A buffer that grows while it is read leaves copies in freed memory.
+    #[test]
+    fn secret_bytes_are_read_into_one_sized_buffer() {
+        let raw = serde_json::to_vec(&vec![7_u8; 32]).expect("serializes");
+        let back: SecretBytes = serde_json::from_slice(&raw).expect("deserializes");
+        assert_eq!(back.0, [7; 32]);
+        assert!(back.0.capacity() >= 64, "{}", back.0.capacity());
+        let long: Vec<u8> = (0..1000_u32).map(|i| i.to_le_bytes()[0]).collect();
+        let raw = serde_json::to_vec(&long).expect("serializes");
+        assert_eq!(serde_json::from_slice::<SecretBytes>(&raw).expect("deserializes").0, long);
+        assert!(serde_json::from_str::<SecretBytes>("[1,256]").is_err());
     }
 
     /// Contract 2.1: the Applied op shapes on `Surface::Vault`, flattened.

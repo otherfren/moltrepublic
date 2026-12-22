@@ -424,3 +424,199 @@ fn a_round_written_without_a_carried_journal_still_loads_and_keeps_its_shape() {
     let back: Round = serde_json::from_slice(&raw).expect("v0.1.15 round");
     assert!(back.initial.is_none());
 }
+
+use crate::vault::initial::integration::{undelivered, Fixture};
+
+/// A second valid signature of `sk`: the same statement, another nonce.
+fn second_signature(sk: &molt_storage::SigningKey, msg: &[u8]) -> String {
+    use sha2::Digest as _;
+    fn reduce<T: Copy + From<u64> + std::ops::Add<Output = T> + std::ops::Mul<Output = T>>(_: T, wide: &[u8]) -> T {
+        wide.iter()
+            .rev()
+            .fold(T::from(0), |acc, b| acc * T::from(256) + T::from(u64::from(*b)))
+    }
+    let nonce = molt_storage::derive_identity_key(b"another nonce", "test").0;
+    let r = nonce.verifying_key().to_bytes();
+    let mut h = sha2::Sha512::new();
+    h.update(r);
+    h.update(sk.verifying_key().to_bytes());
+    h.update(msg);
+    let secret = sk.to_scalar();
+    let s = nonce.to_scalar() + reduce(secret, &h.finalize()) * secret;
+    format!("{}{}", hex::encode(r), hex::encode(s.to_bytes()))
+}
+
+/// Four seats, every share delivered, one round certified on each of them.
+fn certified() -> Fixture {
+    let mut f = undelivered();
+    let sid = f.sid.clone();
+    for i in 1..4 {
+        crate::vault::initial::tick(&mut f.seats[i]);
+        f.pump();
+    }
+    for _ in 0..20 {
+        for st in &mut f.seats {
+            request(st, &sid).expect("participation");
+        }
+        f.pump();
+    }
+    for st in &f.seats {
+        assert!(load(st, &sid).expect("round").certificate().is_some());
+    }
+    f
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_counts_with_any_valid_signatures_of_the_seats() {
+    let mut f = certified();
+    let sid = f.sid.clone();
+    let mut round = load(&f.seats[0], &sid).expect("round");
+    let cert = round.certificate().expect("certificate");
+    let c = Context::new(&f.seats[0], &sid, &f.dep).expect("context");
+    let stage = RotationStage::Confirmed(bytes(&cert.digest()).expect("digest"));
+    let msg = c.attestation(&cert, 4, stage).expect("statement");
+    let other = second_signature(f.b.key("d"), &msg);
+    assert_ne!(other, round.confirmed[&4]);
+    assert!(c.verify(4, &msg, &other));
+    round.confirmed.insert(4, other);
+    store(&f.seats[0], &sid, &round).expect("stored");
+    approve(&f.seats[0], &cert).expect("the same certified epoch");
+    let mut forged = cert.clone();
+    forged.confirmations[3] = forged.confirmations[2].clone();
+    assert!(approve(&f.seats[0], &forged).is_err());
+
+    let st = &mut f.seats[0];
+    for (id, cert) in [(6, forged), (7, cert.clone()), (8, cert.clone()), (9, cert)] {
+        let payload = serde_json::to_value(VaultOp::Rotate(Box::new(cert))).expect("op");
+        st.proposals
+            .insert(id, molt_core::ProposalRecord::new(Surface::Vault, payload, "b".into()));
+    }
+    vote(st, &sid, &f.dep, &round);
+    assert!(!st.chain.pending_sigs.contains_key(&6));
+    assert!(st.chain.pending_sigs.contains_key(&7), "the first open card gets the vote");
+    assert_eq!(st.chain.pending_sigs.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_counts_with_any_valid_signatures_of_the_seats() {
+    let f = certified();
+    let sid = &f.sid;
+    let mut round = load(&f.seats[0], sid).expect("round");
+    round.disputed = true;
+    let statement = round.abort(sid);
+    for (x, seat) in (1..).zip(["a", "b", "c", "d"]) {
+        let msg = statement.signing_bytes(&f.b.republic_id, seat);
+        round.aborts.insert(x, identity_sign(f.b.key(seat), &msg));
+    }
+    store(&f.seats[0], sid, &round).expect("stored");
+    let mut abort = round.abort(sid);
+    abort.signatures[3] =
+        second_signature(f.b.key("d"), &statement.signing_bytes(&f.b.republic_id, "d"));
+    assert_ne!(abort, round.abort(sid));
+    approve_abort(&f.seats[0], &abort).expect("the same abort");
+    abort.signatures[3] = abort.signatures[2].clone();
+    assert!(approve_abort(&f.seats[0], &abort).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_readiness_signatures_of_one_seat_dispute_the_round() {
+    let mut f = certified();
+    let sid = f.sid.clone();
+    let mut theirs = load(&f.seats[3], &sid).expect("round");
+    let cert = theirs.certificate().expect("certificate");
+    let c = Context::new(&f.seats[3], &sid, &f.dep).expect("context");
+    let msg = c.attestation(&cert, 4, RotationStage::Ready).expect("statement");
+    theirs.emit(&c, Message::Ready(second_signature(f.b.key("d"), &msg)));
+    let body = theirs.sent.last().expect("packet").clone();
+    assert!(!load(&f.seats[0], &sid).expect("round").disputed);
+    receive(&mut f.seats[0], "d", &sid, &body);
+    assert!(load(&f.seats[0], &sid).expect("round").disputed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_share_is_not_announced_as_missing() {
+    let mut f = undelivered();
+    let sid = f.sid.clone();
+    crate::vault::initial::tick(&mut f.seats[1]);
+    f.pump();
+    assert!(f.share(1).is_some());
+    let name = format!("vault-local-{sid}.state");
+    let mut pending = vec![f.dirs[1].path().to_path_buf()];
+    let mut file = None;
+    while let Some(dir) = pending.pop() {
+        for e in std::fs::read_dir(dir).expect("dir").flatten() {
+            if e.path().is_dir() {
+                pending.push(e.path());
+            } else if e.file_name().to_str() == Some(&name) {
+                file = Some(e.path());
+            }
+        }
+    }
+    let file = file.expect("custody file");
+    let good = std::fs::read(&file).expect("custody");
+    std::fs::write(&file, b"unreadable").expect("damage");
+    let c = Context::new(&f.seats[1], &sid, &f.dep).expect("context");
+    let mut round = Round::new(&sid, "devices").expect("rng");
+    assert!(c.join(&mut round).is_none());
+    assert!(round.hello.is_empty());
+    std::fs::write(&file, good).expect("repair");
+    c.join(&mut round).expect("joined");
+    assert!(round.hello[&2].has);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_received_after_a_short_join_starts_a_fresh_attempt() {
+    let mut f = undelivered();
+    let sid = f.sid.clone();
+    crate::vault::initial::tick(&mut f.seats[2]);
+    f.pump();
+    f.receipt("b");
+    f.receipt("c");
+    for st in &mut f.seats {
+        request(st, &sid).expect("join");
+    }
+    f.pump();
+    let round = load(&f.seats[0], &sid).expect("round");
+    assert_eq!(round.hello.len(), 4);
+    assert!(round.sources(4, 2, 1).is_none(), "one share is not enough");
+    assert!(!round.disputed);
+    crate::vault::initial::tick(&mut f.seats[1]);
+    f.pump();
+    assert!(f.share(1).is_some());
+    for _ in 0..3 {
+        for st in &mut f.seats {
+            request(st, &sid).expect("participation");
+        }
+        f.pump();
+    }
+    let abort = load(&f.seats[0], &sid).expect("round").abort(&sid);
+    for st in &f.seats {
+        approve_abort(st, &abort).expect("unanimous");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_packet_never_replaces_an_older_local_round() {
+    let mut f = certified();
+    let sid = f.sid.clone();
+    let id = bytes(&sid).expect("id");
+    let st = &mut f.seats[1];
+    let round = load(st, &sid).expect("round");
+    let next = bytes(&round.certificate().expect("certificate").digest()).expect("digest");
+    store(st, &sid, &round.on_devices("replaced")).expect("older table");
+    let packet = Packet {
+        parent: sid.clone(),
+        devices: devices(st).expect("devices"),
+        attempt: 0,
+        msg: Message::Confirm(String::new()),
+        signature: String::new(),
+    };
+    let body = format!("R{}", serde_json::to_string(&packet).expect("packet"));
+    receive(st, "d", &sid, &body);
+    st.active
+        .as_ref()
+        .expect("storage")
+        .handle
+        .activate_vault_epoch_blocking(id, Some(id), next)
+        .expect("the staged share is untouched");
+}

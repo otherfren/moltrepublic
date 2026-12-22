@@ -384,7 +384,21 @@ impl State {
         self.propose_payload(molt_core::Surface::Vault, payload)
     }
 
-    pub(in crate::vault) fn apply_vault_freeze(&mut self, sid: &str, frozen: bool) {
+    /// Whether this seat asked for a freeze of `sid` after card `id` was
+    /// made: a new id is above every id its seat has seen.
+    fn pause_newer_than(&self, id: u64, sid: &str) -> bool {
+        let me = self.member();
+        self.proposals.iter().any(|(card, p)| {
+            *card > id
+                && p.surface == molt_core::Surface::Vault
+                && p.by == me
+                && p.payload["op"] == "freeze"
+                && p.payload["frozen"] == true
+                && p.payload["secret_id"] == sid
+        })
+    }
+
+    pub(in crate::vault) fn apply_vault_freeze(&mut self, id: u64, sid: &str, frozen: bool) {
         let vs = self.vault_state();
         if !vs.is_current(sid)
             || !vs
@@ -394,7 +408,7 @@ impl State {
         {
             return;
         }
-        if !frozen && self.vault_paused(sid) && self.set_vault_pause(sid, false).is_err() {
+        if !frozen && self.vault_paused(sid) && !self.pause_newer_than(id, sid) && self.set_vault_pause(sid, false).is_err() {
             tracing::warn!(secret_id=%sid, "vault: local replies still paused");
         }
         prune(self);

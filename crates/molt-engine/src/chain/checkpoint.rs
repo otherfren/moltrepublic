@@ -589,7 +589,7 @@ impl State {
                             } else if *surface == Surface::Files {
                                 self.after_files_applied(payload);
                             } else if *surface == Surface::Vault {
-                                self.after_vault_applied(payload);
+                                self.after_vault_applied(*proposal_id, payload);
                             } else if *surface == Surface::Quests {
                                 boards.push(*proposal_id);
                             }

@@ -1268,6 +1268,44 @@ async fn protected_grant_only_answers_the_signed_request_and_discards_on_device_
 }
 
 #[tokio::test]
+async fn a_resume_lifts_only_a_pause_older_than_its_card() {
+    let names = ["a", "b", "c", "d"];
+    let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
+    let ctx = ctx_of(&b);
+    let input = molt_vault::DepositInput {
+        republic_id: &b.republic_id,
+        depositor: "a",
+        name: "test",
+        kind: "text",
+        replaces: "",
+        text: &SecretText("material".into()),
+        ctx: &ctx,
+    };
+    let (dep, _, _) =
+        molt_vault::build_protected(&input, 42, b.key("a"), &mut os_rng().expect("rng")).expect("deposit");
+    let sid = secret_id(&b.republic_id, &dep);
+    let freeze = serde_json::json!({"op":"freeze","secret_id":sid,"frozen":true});
+    let resume = serde_json::json!({"op":"freeze","secret_id":sid,"frozen":false});
+    b.commit_org(1, "set_features", "vault-rotation", &names[..2]);
+    b.commit(applied(10, op(&dep)), &names[..2]);
+    let (mut h, _tmp) = stored("b", &b, b.blocks.clone());
+    assert!(h.receive_proposed(20, Surface::Vault, resume.clone(), "a"));
+    let Ok(Reply::Proposed { id, .. }) = h.cmd_propose(Surface::Vault, freeze) else {
+        panic!("a freeze card")
+    };
+    assert!(id.0 > 20);
+    assert!(h.vault_paused(&sid));
+    let older = b.commit(applied(20, resume.clone()), &names[..2]);
+    wire(&mut h, "a", 1, WorkspaceEvent::Committed(older));
+    assert_eq!(h.chain.head.as_ref().map(|t| t.height), Some(3));
+    assert!(h.vault_paused(&sid), "that card is older than the pause");
+    let newer = b.commit(applied(id.0 + 100, resume), &names[..2]);
+    wire(&mut h, "a", 2, WorkspaceEvent::Committed(newer));
+    assert_eq!(h.chain.head.as_ref().map(|t| t.height), Some(4));
+    assert!(!h.vault_paused(&sid));
+}
+
+#[tokio::test]
 async fn freeze_pauses_locally_before_vote_and_survives_the_cut_without_blocking_rotation() {
     let names = ["a", "b", "c", "d"];
     let mut b = Builder::new_with_features(&names, 2, &["block-v2", "vault"], true);
@@ -1358,7 +1396,7 @@ async fn freeze_pauses_locally_before_vote_and_survives_the_cut_without_blocking
     assert_eq!(active.deposits[0].deposit, dep);
     b.commit(applied(21, resume.clone()), &names[..2]);
     h.adopt_chain(b.blocks.clone());
-    h.after_vault_applied(&resume);
+    h.after_vault_applied(u64::MAX, &resume);
     assert!(!h.vault_paused(&sid));
     settle(&mut h);
     on_session(&mut h, "d", &sid, body);
