@@ -1543,6 +1543,7 @@ impl State {
 
     /// [`Self::append_committed_block`] for a block `from` delivered.
     pub(super) fn append_block_from(&mut self, from: &str, block: ChainBlock) -> bool {
+        let height = block.height;
         // verify BEFORE appending — the block only ever touches `self.chain.blocks`
         // once it has passed, so there is nothing to roll back
         match self.extend_own(&block) {
@@ -1552,6 +1553,7 @@ impl State {
                 // an append only ADDS to the projection — no whole-chain refold
                 self.project_one(&block);
                 self.chain.blocks.push(block);
+                self.unstash_own(height);
                 self.bump_next_id_past_chain();
                 true
             }

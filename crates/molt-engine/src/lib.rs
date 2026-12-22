@@ -1605,8 +1605,8 @@ pub(crate) struct ChainProjection {
     pub(crate) rank_caps_override: Option<bool>,
     /// Test-only: a smaller fork candidate bound (a long run without
     /// thousands of blocks).
-    /// Test-only: how many stashed blocks may still be hashed or have their
-    /// signatures checked for claims.
+    /// Test-only: how often a stashed block may still be hashed or its
+    /// signatures checked, and F or the hold be read.
     #[cfg(test)]
     pub(crate) stash_work: std::cell::Cell<Option<usize>>,
     #[cfg(test)]

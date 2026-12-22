@@ -10,6 +10,9 @@ use molt_core::{HeightHash, MemberId};
 
 use super::*;
 
+/// What the claims read of one stashed block, computed at most once.
+type Ids = std::cell::OnceCell<[String; 2]>;
+
 /// Displaced blocks kept beside the fork candidates.
 const FORK_SPARES_MAX: usize = 256;
 
@@ -44,7 +47,7 @@ pub(super) struct Run {
 
 /// Every block held beside our chain, by height, each hashed once.
 struct Stash<'a> {
-    at: BTreeMap<u64, Vec<(&'a ChainBlock, std::cell::OnceCell<[String; 2]>)>>,
+    at: BTreeMap<u64, Vec<(&'a ChainBlock, Ids)>>,
 }
 
 /// The blocks from a claimed one down to the fork, or to the first gap.
@@ -241,17 +244,43 @@ impl State {
     fn forks_here(&self, block: &ChainBlock) -> bool {
         let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
         // ours names the block below it
-        block.height > anchor && self.ours_at(block.height).is_some_and(|o| o.prev == block.prev && o != block)
+        block.height > anchor
+            && self.ours_at(block.height).is_some_and(|o| o.prev == block.prev && !self.same_block(o, block))
     }
 
-    fn beside(&self) -> impl Iterator<Item = &ChainBlock> {
+    /// One identity here, however each is attested.
+    fn same_block(&self, a: &ChainBlock, b: &ChainBlock) -> bool {
+        a == b || self.block_id_of(a) == self.block_id_of(b)
+    }
+
+    /// `block` is one this chain holds.
+    pub(super) fn is_ours(&self, block: &ChainBlock) -> bool {
+        self.ours_at(block.height).is_some_and(|o| self.same_block(o, block))
+    }
+
+    /// Our own block at `height` waits beside the chain no longer.
+    pub(super) fn unstash_own(&mut self, height: u64) {
+        let waits = self.chain.fork_candidates.contains_key(&height) || self.chain.fork_spares.iter().any(|b| b.height == height);
+        let Some(ours) = self.ours_at(height).filter(|_| waits).map(|o| self.block_id_of(o)) else {
+            return;
+        };
+        let (rid, v2) = (self.republic_id(), self.block_v2_from());
+        let own = |b: &ChainBlock| b.height == height && block_id(&rid, b, v2) == ours;
+        if self.chain.fork_candidates.get(&height).is_some_and(own) {
+            self.chain.fork_candidates.remove(&height);
+        }
+        self.chain.fork_spares.retain(|b| !own(b));
+    }
+
+    pub(super) fn beside(&self) -> impl Iterator<Item = &ChainBlock> {
         let held = self.chain.fork_candidates.values().chain(self.chain.pending_blocks.values());
         held.chain(&self.chain.fork_spares)
     }
 
     /// The stashed blocks that part from our chain at a final height.
     pub(super) fn passed_forks(&self) -> Vec<ChainBlock> {
-        self.beside().filter(|b| self.holds_final(b.height) && self.forks_here(b)).cloned().collect()
+        let Some(f) = self.final_floor() else { return Vec::new() };
+        self.beside().filter(|b| b.height <= f && self.forks_here(b)).cloned().collect()
     }
 
     /// The lowest fork candidate that links into our chain and what
@@ -285,20 +314,20 @@ impl State {
     fn stash(&self) -> Stash<'_> {
         let mut at: BTreeMap<u64, Vec<_>> = BTreeMap::new();
         for b in self.beside() {
-            at.entry(b.height).or_default().push((b, std::cell::OnceCell::new()));
+            at.entry(b.height).or_default().push((b, Ids::new()));
         }
         Stash { at }
     }
 
     #[cfg(test)]
-    fn count_stash_work(&self) {
+    pub(super) fn count_stash_work(&self) {
         if let Some(left) = self.chain.stash_work.get() {
             self.chain.stash_work.set(Some(left.checked_sub(1).expect("too much work for the blocks held")));
         }
     }
 
     /// Both identities of `block`: its branch may run either layout.
-    fn both_ids(&self, block: &ChainBlock) -> [String; 2] {
+    pub(super) fn both_ids(&self, block: &ChainBlock) -> [String; 2] {
         #[cfg(test)]
         self.count_stash_work();
         let rid = self.republic_id();
@@ -385,7 +414,8 @@ impl State {
     pub(super) fn claimed_run(&self, run: Option<&Run>) -> Claimed {
         let beside: Vec<&ChainBlock> = self.beside().collect();
         let mut claims = self.unheld_claims(0, &beside);
-        claims.retain(|c| !self.holds_final(c.at.height));
+        let (floor, hold) = (self.final_floor(), self.hold_from());
+        claims.retain(|c| floor.map_or(true, |f| c.at.height > f));
         if !self.enough(claims.iter()) {
             return Claimed::No;
         }
@@ -411,12 +441,12 @@ impl State {
         for path in &paths {
             let Some(f) = path.blocks().last().map(|b| b.height) else { continue };
             let passes = |at: &HeightHash| path.blocks().any(|b| b.height == at.height) && !path.holds(at);
-            if self.holds_final(f) || lost.as_ref().is_some_and(passes) {
+            if floor.is_some_and(|at| f <= at) || lost.as_ref().is_some_and(passes) {
                 continue;
             }
             let inside = || claims.iter().filter(|c| path.holds(&c.at));
             if self.enough(inside()) {
-                let on = self.hold_from().is_some_and(|k| k < f) || path.blocks().any(|b| rank::block_enables(b, key));
+                let on = hold.is_some_and(|k| k < f) || path.blocks().any(|b| rank::block_enables(b, key));
                 if on {
                     return Claimed::Take(path.blocks.iter().rev().map(|(same, _)| self.fullest(same).clone()).collect());
                 }

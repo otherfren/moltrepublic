@@ -637,3 +637,87 @@ fn a_refused_save_is_made_later() {
     let ts = on_disk(bs, &dir);
     assert_eq!((ts.final_reached, ts.link_coordinator), (2, "ab".repeat(32)));
 }
+
+/// Another attestation of a block held here is that block, also once F
+/// reached it while the other one still waits beside the chain.
+#[test]
+fn the_own_block_attested_otherwise_is_no_rival() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    let mut seq = five_final(&mut bs, &mut b);
+    let mut run: Vec<ChainBlock> = (800..803).map(|id| b.commit(note(id), &["a", "c"])).collect();
+    let mut fuller = b.clone();
+    fuller.head_hash = id_of(&b, &run[0]);
+    let fuller = fuller.seal(run[1].height, run[1].change.clone(), &SEATS);
+    let next = b.commit(note(803), &["a", "c"]);
+    run.insert(1, fuller.clone());
+    // the gap below them closes last
+    run.rotate_left(1);
+    for block in &run {
+        wire(&mut bs, "c", seq, WorkspaceEvent::Committed(block.clone()));
+        seq += 1;
+    }
+    assert!(bs.chain.fork_spares.is_empty(), "applied: nothing of it waits");
+    for from in ["a", "c"] {
+        wire(&mut bs, from, seq, WorkspaceEvent::Committed(run[2].clone()));
+        seq += 1;
+    }
+    assert_eq!(bs.final_height(), run[2].height);
+    bs.judge_stashed_run();
+    bs.refuse_final("c", None, &fuller, fuller.height);
+    assert!(!bs.chain.final_refused.contains(&id_of(&b, &fuller)), "never refused");
+    wire(&mut bs, "c", seq, WorkspaceEvent::Committed(next.clone()));
+    assert_eq!(tip(&bs), (next.height, id_of(&b, &next)));
+}
+
+/// A refused block leaves with every attestation of it held here, however
+/// often it is refused.
+#[test]
+fn a_refused_block_leaves_no_twin() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    let below = b.clone();
+    let seq = five_final(&mut bs, &mut b);
+    let rival = below.seal(below.blocks.last().expect("tip").height + 1, note(900), &["b", "c"]);
+    let mut twin = rival.clone();
+    twin.sigs.reverse();
+    for n in 0..2 {
+        wire(&mut bs, "c", seq + n, WorkspaceEvent::Committed(rival.clone()));
+        bs.chain.fork_spares.push(twin.clone());
+        bs.chain.fork_candidates.insert(twin.height, twin.clone());
+    }
+    wire(&mut bs, "c", seq + 2, WorkspaceEvent::Committed(rival));
+    assert!(bs.chain.fork_spares.is_empty() && bs.chain.fork_candidates.is_empty());
+}
+
+/// F is read once for a frame, not once for each stashed block.
+#[test]
+fn the_final_height_is_read_once_for_all_stashed_blocks() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    five_final(&mut bs, &mut b);
+    let block = b.blocks.last().expect("tip").clone();
+    for n in 0..200 {
+        let far = ChainBlock { height: block.height + 2 + n, ..block.clone() };
+        bs.chain.fork_candidates.insert(far.height, far.clone());
+        bs.chain.fork_spares.push(far);
+    }
+    bs.chain.stash_work.set(Some(40));
+    assert!(!bs.judge_stashed_run());
+}
+
+/// What waits beside one republic's chain is gone when another is opened.
+#[test]
+fn a_switch_leaves_nothing_of_the_hold() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    five_final(&mut bs, &mut b);
+    let block = b.blocks.last().expect("tip").clone();
+    bs.chain.fork_candidates.insert(block.height, block.clone());
+    bs.chain.fork_spares.push(block);
+    bs.reset_workspace_state();
+    assert!(bs.chain.fork_candidates.is_empty() && bs.chain.fork_spares.is_empty());
+    assert!(bs.final_reached.borrow().is_none());
+}

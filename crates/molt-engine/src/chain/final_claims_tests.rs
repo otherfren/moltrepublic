@@ -553,7 +553,7 @@ fn a_run_that_enables_block_v2_is_found() {
             run.reverse();
         }
         serves(&mut bs, "a", 20, &run);
-        assert_eq!(tip(&bs), (x.blocks.len() as u64 - 1, id_of(&x, x.blocks.last().expect("tip"))), "{top_down}");
+        assert_eq!(tip(&bs), (x.blocks.last().expect("tip").height, id_of(&x, x.blocks.last().expect("tip"))), "{top_down}");
     }
 }
 

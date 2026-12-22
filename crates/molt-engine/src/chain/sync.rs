@@ -984,7 +984,7 @@ impl State {
         }
     }
 
-    pub(super) fn clear_fork_candidates(&mut self) {
+    pub(crate) fn clear_fork_candidates(&mut self) {
         self.chain.fork_candidates.clear();
         self.chain.fork_spares.clear();
     }
@@ -1002,8 +1002,9 @@ impl State {
         let ours_at = |st: &Self, h: u64| st.chain.blocks.iter().find(|b| b.height == h).cloned();
         // F may have reached a fork since its run was stashed
         let passed = self.passed_forks();
-        for b in &passed {
-            self.refuse_final(from, None, b, b.height);
+        if let Some(lowest) = passed.iter().min_by_key(|b| b.height) {
+            self.remember_refused(&passed);
+            self.refuse_final(from, None, lowest, lowest.height);
         }
         let run = self.linked_run();
         // enough seats hold a block of a branch as final: they never leave
@@ -1558,6 +1559,7 @@ impl State {
                     };
                     self.vault_displaced(std::slice::from_ref(b), &kept);
                 }
+                self.unstash_own(block.height);
                 self.after_block_applied(&block);
                 self.board_batch_end(&board_before);
                 self.persist_chain_now();

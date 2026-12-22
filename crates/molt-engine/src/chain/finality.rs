@@ -90,6 +90,8 @@ impl State {
         }
         #[cfg(test)]
         crate::effects::test_hooks::FINALITY_RUNS.with(|c| c.set(c.get() + 1));
+        #[cfg(test)]
+        self.count_stash_work();
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
         let (shown, seats) = self.shown_by_all();

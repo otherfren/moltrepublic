@@ -38,10 +38,9 @@ impl FinalRefused {
         }
     }
 
-    /// Whether `id` is new.
-    fn insert(&mut self, id: String) -> bool {
+    fn insert(&mut self, id: String) {
         if !self.ids.insert(id.clone()) {
-            return false;
+            return;
         }
         self.order.push_back(id);
         while self.order.len() > REFUSED_KEPT {
@@ -49,7 +48,6 @@ impl FinalRefused {
                 self.ids.remove(&old);
             }
         }
-        true
     }
 }
 
@@ -57,6 +55,8 @@ impl State {
     /// The height of the block that enables the hold on this chain: 0 for
     /// a founding with it, the anchor for a cut state that names it.
     pub(crate) fn hold_from(&self) -> Option<u64> {
+        #[cfg(test)]
+        self.count_stash_work();
         let key = molt_core::chain::FINAL_HOLD_FEATURE;
         if self.chain.checkpoint_blob.as_ref().is_some_and(|c| rank::blob_enables(c, key)) {
             return self.chain.blocks.first().map(|a| a.height);
@@ -115,9 +115,16 @@ impl State {
         })
     }
 
+    /// The final height while the hold is on: read it once per frame, it
+    /// walks the chain.
+    pub(super) fn final_floor(&self) -> Option<u64> {
+        let from = self.hold_from()?;
+        Some(self.final_height()).filter(|f| *f >= from)
+    }
+
     /// Whether the held block at `height` stays whatever the wire brings.
     pub(super) fn holds_final(&self, height: u64) -> bool {
-        self.hold_on() && height <= self.final_height()
+        self.final_floor().is_some_and(|f| height <= f)
     }
 
     /// Whether `peer` parted from this branch at or below the final
@@ -131,7 +138,7 @@ impl State {
     pub(super) fn refuse_final(&mut self, from: &str, seq: Option<u64>, block: &ChainBlock, since: u64) {
         let hash = self.note_refused(from, block, "final");
         tracing::warn!(rule = "final", %from, height = block.height, final_height = self.final_height(), %hash, "fork=refused");
-        self.remember_refused(block);
+        self.remember_refused(std::slice::from_ref(block));
         self.mark_parted(from, seq, block, since);
     }
 
@@ -144,7 +151,7 @@ impl State {
         }
         let hash = self.block_id_of(block);
         tracing::debug!(rule = "final", %from, height = block.height, hash = short_hash(&hash), "fork=refused_again");
-        self.remember_refused(block);
+        self.remember_refused(std::slice::from_ref(block));
         self.mark_parted(from, seq, block, block.height.min(self.final_height()));
         true
     }
@@ -200,43 +207,50 @@ impl State {
         }
     }
 
-    /// Remember `block` under both identities - its branch may run another
-    /// layout - and drop what is held of it or builds on it.
-    fn remember_refused(&mut self, block: &ChainBlock) {
-        let rid = self.republic_id();
-        let refused = &mut self.chain.final_refused;
-        let ids = |b: &ChainBlock| [Some(0), None].map(|v2| block_id(&rid, b, v2));
-        // `|`: both go in
-        if !ids(block).into_iter().fold(false, |new, id| refused.insert(id) | new) {
+    /// Remember `blocks` under both identities - their branch may run another
+    /// layout - and drop what is held of them or builds on them. The id of a
+    /// block held here is never taken in.
+    pub(super) fn remember_refused(&mut self, blocks: &[ChainBlock]) {
+        let mut refused = std::mem::take(&mut self.chain.final_refused);
+        let refuse = |refused: &mut FinalRefused, b: &ChainBlock| {
+            let ours = self.chain.blocks.iter().find(|o| o.height == b.height).map(|o| self.block_id_of(o));
+            for id in self.both_ids(b).into_iter().filter(|id| Some(id) != ours.as_ref()) {
+                refused.insert(id);
+            }
+        };
+        let mut heights = BTreeSet::new();
+        for b in blocks.iter().filter(|b| !self.is_ours(b)) {
+            refuse(&mut refused, b);
+            heights.insert(b.height);
+        }
+        let mut stashed: Vec<(usize, &ChainBlock)> = self.beside().enumerate().collect();
+        // ascending, so a run falls from its lowest block up
+        stashed.sort_by_key(|(_, b)| b.height);
+        let mut gone = BTreeSet::new();
+        for (i, b) in stashed {
+            // another attestation of one shares an id with it
+            let twin = heights.contains(&b.height) && self.both_ids(b).iter().any(|id| refused.contains(id));
+            if twin || refused.contains(&b.prev) {
+                refuse(&mut refused, b);
+                gone.insert(i);
+            }
+        }
+        self.chain.final_refused = refused;
+        if gone.is_empty() {
             return;
         }
-        self.chain.fork_spares.sort_by_key(|b| b.height);
-        self.chain.fork_spares.retain(|b| {
-            let gone = refused.contains(&b.prev) || b == block;
-            if gone {
-                for id in ids(b) {
-                    refused.insert(id);
-                }
-            }
-            !gone
-        });
-        let mut branch_of = |held: &mut BTreeMap<u64, ChainBlock>| {
-            let before = held.len();
-            // ascending, so a run falls from its lowest block up
-            held.retain(|_, b| {
-                let gone = refused.contains(&b.prev) || b == block;
-                if gone {
-                    for id in ids(b) {
-                        refused.insert(id);
-                    }
-                }
-                !gone
-            });
-            before != held.len()
+        // the order of `beside`
+        let mut at = 0;
+        let mut stays = || {
+            at += 1;
+            !gone.contains(&(at - 1))
         };
-        branch_of(&mut self.chain.fork_candidates);
-        if branch_of(&mut self.chain.pending_blocks) {
-            let held = &self.chain.pending_blocks;
+        self.chain.fork_candidates.retain(|_, _| stays());
+        let before = self.chain.pending_blocks.len();
+        self.chain.pending_blocks.retain(|_, _| stays());
+        self.chain.fork_spares.retain(|_| stays());
+        let held = &self.chain.pending_blocks;
+        if held.len() < before {
             self.chain.pending_from.retain(|h, _| held.contains_key(h));
             // the gap below it was only asked for because of it
             if held.is_empty() {
