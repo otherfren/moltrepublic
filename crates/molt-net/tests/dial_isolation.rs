@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use molt_net::dial::Dialer;
+use molt_net::dial::{Dialer, RelayGateKeeper};
+use molt_net::dip_lane::{DipLane, Partner};
 use molt_net::invite::RitualMsg;
 use molt_net::monero_rpc::{daemon_height, DaemonTransport};
 use molt_net::ritual_net::{GroupChannel, RitualNet};
@@ -114,6 +115,22 @@ async fn every_purpose_and_host_has_its_own_circuit_identity() {
         got.push((publish, 2, step(&seen, 2, chan.publish_frame(&[5u8; 32], b"frame")).await));
         let chan = GroupChannel::new(base.clone(), relays.clone(), seed);
         got.push((again, 0, step(&seen, 0, chan.subscribe()).await));
+    }
+    let keeper = RelayGateKeeper::default();
+    // the gate knows no plaintext clearnet relay; the hosts are the same
+    let secure: Vec<String> = relays.iter().map(|r| r.replace("ws://", "wss://")).collect();
+    keeper.set(&secure);
+    let lane = DipLane::new(base.clone(), keeper.gate());
+    for (hears, writes, id) in [("hears a", "writes a", "a"), ("hears b", "writes b", "b")] {
+        let partner = Partner { id: id.into(), relays: secure.clone() };
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let listener = async {
+            let _on = lane.listen(partner.clone(), Arc::new(|_, _| vec![[1; 32]]), 0, tx).expect("listener");
+            std::future::pending::<()>().await;
+        };
+        got.push((hears, 2, step(&seen, 2, listener).await));
+        let event = vec![vec![0; molt_net::dip_lane::EVENT_LEN[0]]];
+        got.push((writes, 2, step(&seen, 2, lane.send(&partner, &[1; 32], 0, &event)).await));
     }
     // the same host as relay a, so only the purpose can tell them apart
     let config = S3Config::from_settings("https://a.example.test", "AK", "SK", "bucket", "").expect("config");

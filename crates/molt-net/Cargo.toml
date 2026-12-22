@@ -109,6 +109,7 @@ md-5 = { version = "0.10", optional = true }
 
 [dev-dependencies]
 md-5 = "0.10" # the stub daemon checks the digest answer
+molt-daokey.workspace = true # tests/dip_lane.rs seals real mail
 # `test-util` (paused-clock auto-advance) drives the bounded-dial-timeout test
 # without a 30 s real wait. Dev-only: the default build graph is unchanged.
 tokio = { workspace = true, features = ["test-util"] }

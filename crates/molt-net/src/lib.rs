@@ -40,6 +40,7 @@
 pub mod block;
 pub mod chunk;
 pub mod dial;
+pub mod dip_lane;
 pub mod envelope;
 pub(crate) mod epoch_hold;
 pub mod file_plane;

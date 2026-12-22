@@ -5512,6 +5512,7 @@ dependencies = [
  "httparse",
  "md-5",
  "molt-core",
+ "molt-daokey",
  "monero-daemon-rpc",
  "nostr",
  "nostr-relay-builder",
