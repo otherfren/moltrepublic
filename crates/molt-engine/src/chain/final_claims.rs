@@ -4,19 +4,56 @@
 //! enough of them raise F here, or bring this seat back to the branch they
 //! name. A claim is unsigned and never fires an effect.
 
+use std::collections::BTreeMap;
+
 use molt_core::{HeightHash, MemberId};
 
 use super::*;
 
-/// What the claims say about a run of another branch.
+/// Displaced blocks kept beside the fork candidates.
+const FORK_SPARES_MAX: usize = 256;
+
+/// What the claims say about the stashed blocks of another branch.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Claimed {
     /// Nothing: the rule at one height decides.
     No,
-    /// The run may still reach the claimed block: no decision yet.
+    /// The path to a claimed block has a gap: no decision yet.
     Wait,
-    /// The run holds the claimed block, cut off above it: take it.
+    /// The run from the fork up to the claimed block: take it.
     Take(Vec<ChainBlock>),
+}
+
+/// The fork candidates that link into our chain at `f`, with what the
+/// catch-up buffer holds above them.
+pub(super) struct Run {
+    pub(super) f: u64,
+    pub(super) blocks: Vec<ChainBlock>,
+    ids: Vec<String>,
+    /// The leading blocks the rule at one height decides on.
+    pub(super) stashed: usize,
+}
+
+/// Every block held beside our chain, by height, each hashed once.
+struct Stash<'a> {
+    at: BTreeMap<u64, Vec<(&'a ChainBlock, std::cell::OnceCell<[String; 2]>)>>,
+}
+
+/// The blocks from a claimed one down to the fork, or to the first gap.
+struct Path<'a> {
+    /// The attestations held of each block, never none, and its identity.
+    blocks: Vec<(Vec<&'a ChainBlock>, String)>,
+    whole: bool,
+}
+
+impl<'a> Path<'a> {
+    fn blocks(&self) -> impl Iterator<Item = &'a ChainBlock> + '_ {
+        self.blocks.iter().map(|(same, _)| same[0])
+    }
+
+    fn holds(&self, at: &HeightHash) -> bool {
+        self.blocks.iter().any(|(same, id)| same[0].height == at.height && *id == at.hash)
+    }
 }
 
 /// A claim that names a block not held here.
@@ -90,7 +127,7 @@ impl State {
 
     /// The seat whose link restored this device, while its claim counts
     /// alone; `run` may hold the block that anchored its key.
-    fn coordinator(&self, run: &[ChainBlock]) -> Option<MemberId> {
+    fn coordinator(&self, run: &[&ChainBlock]) -> Option<MemberId> {
         let key = &self.delivery.link_coordinator;
         if key.is_empty() {
             return None;
@@ -144,7 +181,7 @@ impl State {
 
     /// The claims at or above `from` that name no block held here. A final
     /// block of its own this seat lost to a crash is one of them.
-    fn unheld_claims(&self, from: u64, run: &[ChainBlock]) -> Vec<Unheld> {
+    fn unheld_claims(&self, from: u64, run: &[&ChainBlock]) -> Vec<Unheld> {
         let coordinator = self.coordinator(run);
         let mut out: Vec<Unheld> = self
             .chain
@@ -153,11 +190,16 @@ impl State {
             .filter(|(_, c)| c.height >= from && !self.holds_block(c.height, &c.hash))
             .map(|(seat, c)| Unheld { at: c.clone(), alone: coordinator.as_ref() == Some(seat) })
             .collect();
-        let own = self.final_reached.borrow().clone().filter(|_| self.hold_from().is_some());
-        if let Some((height, hash)) = own.filter(|(h, id)| *h >= from && !self.holds_block(*h, id)) {
-            out.push(Unheld { at: HeightHash { height, hash }, alone: true });
+        if let Some(at) = self.lost_final().filter(|at| at.height >= from) {
+            out.push(Unheld { at, alone: true });
         }
         out
+    }
+
+    /// The final block this seat reached and does not hold (a crash).
+    fn lost_final(&self) -> Option<HeightHash> {
+        let (height, hash) = self.final_reached.borrow().clone().filter(|_| self.hold_from().is_some())?;
+        (!self.holds_block(height, &hash)).then_some(HeightHash { height, hash })
     }
 
     /// Enough claims name another block at or above `height`.
@@ -165,39 +207,200 @@ impl State {
         self.enough(self.unheld_claims(height, &[]).iter())
     }
 
-    /// Whether the claims take `run`, which leaves our chain at `f`. A
-    /// final block here outranks every claim.
-    pub(super) fn claimed_run(&self, f: u64, run: &[ChainBlock]) -> Claimed {
-        let claims = self.unheld_claims(f, run);
-        if claims.is_empty() || self.holds_final(f) || !self.enough(claims.iter()) {
+    /// Our block at `height`.
+    fn ours_at(&self, height: u64) -> Option<&ChainBlock> {
+        let first = self.chain.blocks.first()?.height;
+        let at = usize::try_from(height.checked_sub(first)?).ok()?;
+        self.chain.blocks.get(at).filter(|b| b.height == height)
+    }
+
+    /// Whether `block` stands beside ours on the same predecessor.
+    fn forks_here(&self, block: &ChainBlock) -> bool {
+        let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
+        // ours names the block below it
+        block.height > anchor && self.ours_at(block.height).is_some_and(|o| o.prev == block.prev && o != block)
+    }
+
+    fn beside(&self) -> impl Iterator<Item = &ChainBlock> {
+        let held = self.chain.fork_candidates.values().chain(self.chain.pending_blocks.values());
+        held.chain(&self.chain.fork_spares)
+    }
+
+    /// The stashed blocks that part from our chain at a final height.
+    pub(super) fn passed_forks(&self) -> Vec<ChainBlock> {
+        self.beside().filter(|b| self.holds_final(b.height) && self.forks_here(b)).cloned().collect()
+    }
+
+    /// The lowest fork candidate that links into our chain and what
+    /// follows it: the run the rule at one height decides on.
+    pub(super) fn linked_run(&self) -> Option<Run> {
+        let first = self.chain.fork_candidates.values().find(|b| self.forks_here(b))?;
+        let (rid, f) = (self.republic_id(), first.height);
+        // the run's own activation: its branch may enable it above f
+        let mut v2 = self.block_v2_from().filter(|from| *from <= f);
+        let mut run = Run { f, blocks: Vec::new(), ids: Vec::new(), stashed: 0 };
+        let mut next = Some((first, true));
+        while let Some((b, stashed)) = next {
+            let id = block_id(&rid, b, v2);
+            v2 = block_v2_after(v2, b);
+            run.stashed += usize::from(stashed && run.stashed == run.blocks.len());
+            run.blocks.push(b.clone());
+            let above = b.height.saturating_add(1);
+            let candidate = self.chain.fork_candidates.get(&above).map(|b| (b, true));
+            let buffered = self.chain.pending_blocks.get(&above).map(|b| (b, false));
+            next = [candidate, buffered].into_iter().flatten().find(|(b, _)| b.prev == id);
+            run.ids.push(id);
+        }
+        Some(run)
+    }
+
+    /// Whether `run` passes the final block this seat lost without it.
+    pub(super) fn passes_lost_final(&self, run: &Run) -> bool {
+        self.lost_final().is_some_and(|at| (run.f..).zip(&run.ids).any(|(h, id)| h == at.height && *id != at.hash))
+    }
+
+    fn stash(&self) -> Stash<'_> {
+        let mut at: BTreeMap<u64, Vec<_>> = BTreeMap::new();
+        for b in self.beside() {
+            at.entry(b.height).or_default().push((b, std::cell::OnceCell::new()));
+        }
+        Stash { at }
+    }
+
+    #[cfg(test)]
+    fn count_stash_work(&self) {
+        if let Some(left) = self.chain.stash_work.get() {
+            self.chain.stash_work.set(Some(left.checked_sub(1).expect("too much work for the blocks held")));
+        }
+    }
+
+    /// Both identities of `block`: its branch may run either layout.
+    fn both_ids(&self, block: &ChainBlock) -> [String; 2] {
+        #[cfg(test)]
+        self.count_stash_work();
+        let rid = self.republic_id();
+        [Some(0), None].map(|v2| block_id(&rid, block, v2))
+    }
+
+    /// How many seats signed `block` under the layout that binds its `prev`:
+    /// only there one identity has several attestations.
+    fn bound_signers(&self, block: &ChainBlock) -> usize {
+        #[cfg(test)]
+        self.count_stash_work();
+        let Some(head) = self.chain.head.as_ref() else { return 0 };
+        block_signers(&head.republic_id, &head.identities, block, Some(block.height)).map_or(0, |s| s.len())
+    }
+
+    /// The attestation with the most signers: a cut may need more than m.
+    fn fullest<'a>(&self, same: &[&'a ChainBlock]) -> &'a ChainBlock {
+        let one = same.len() == 1;
+        same.iter().copied().max_by_key(|b| if one { 0 } else { self.bound_signers(b) }).unwrap_or(same[0])
+    }
+
+    /// Follow `prev` from the claimed block down to our chain: one path,
+    /// however many blocks wait beside it.
+    fn claimed_path<'a>(&self, claimed: &HeightHash, stash: &Stash<'a>) -> Path<'a> {
+        let mut path = Path { blocks: Vec::new(), whole: false };
+        let (mut height, mut id) = (claimed.height, claimed.hash.clone());
+        loop {
+            let waiting = stash.at.get(&height).into_iter().flatten();
+            let same: Vec<&'a ChainBlock> =
+                waiting.filter(|(b, ids)| ids.get_or_init(|| self.both_ids(b)).contains(&id)).map(|(b, _)| *b).collect();
+            // one identity, one `prev`
+            let Some(block) = same.first().copied() else { return path };
+            path.blocks.push((same, std::mem::replace(&mut id, block.prev.clone())));
+            if self.forks_here(block) {
+                path.whole = true;
+                return path;
+            }
+            let Some(below) = height.checked_sub(1) else { return path };
+            height = below;
+        }
+    }
+
+    /// Keep `old`, which another block took the place of, where claims may
+    /// name the branch it belongs to.
+    pub(super) fn keep_spare(&mut self, old: ChainBlock) {
+        let at = [self.chain.fork_candidates.get(&old.height), self.chain.pending_blocks.get(&old.height)];
+        if at.contains(&Some(&old)) || (self.chain.final_claims.is_empty() && self.hold_from().is_none()) {
+            return;
+        }
+        // attested otherwise it is the same block: the fuller one stays
+        let signers = self.bound_signers(&old);
+        if signers >= self.threshold() {
+            let [id, _] = self.both_ids(&old);
+            let same = |b: &ChainBlock| b.height == old.height && self.both_ids(b)[0] == id;
+            if at.into_iter().flatten().any(|b| same(b) && self.bound_signers(b) >= signers) {
+                return;
+            }
+            if let Some(i) = self.chain.fork_spares.iter().position(same) {
+                if self.bound_signers(&self.chain.fork_spares[i]) < signers {
+                    self.chain.fork_spares[i] = old;
+                }
+                return;
+            }
+        }
+        self.chain.fork_spares.push(old);
+        if self.chain.fork_spares.len() > FORK_SPARES_MAX {
+            let gone = self.idle_spare();
+            self.chain.fork_spares.remove(gone);
+        }
+    }
+
+    /// The oldest spare on no path from a claimed block.
+    fn idle_spare(&self) -> usize {
+        let stash = self.stash();
+        let claims = self.unheld_claims(0, &[]);
+        let paths: Vec<Path<'_>> = claims.iter().map(|c| self.claimed_path(&c.at, &stash)).collect();
+        let used: std::collections::HashSet<*const ChainBlock> =
+            paths.iter().flat_map(|p| &p.blocks).flat_map(|(same, _)| same).map(|b| std::ptr::from_ref(*b)).collect();
+        self.chain.fork_spares.iter().position(|b| !used.contains(&std::ptr::from_ref(b))).unwrap_or(0)
+    }
+
+    /// What the claims say while `run` is the one the rule at one height
+    /// would decide on. A final block here outranks every claim.
+    pub(super) fn claimed_run(&self, run: Option<&Run>) -> Claimed {
+        let beside: Vec<&ChainBlock> = self.beside().collect();
+        let mut claims = self.unheld_claims(0, &beside);
+        claims.retain(|c| !self.holds_final(c.at.height));
+        if !self.enough(claims.iter()) {
             return Claimed::No;
         }
-        let rid = self.republic_id();
-        let mut v2 = self.block_v2_from().filter(|from| *from <= f);
-        let mut ids: Vec<(u64, String)> = Vec::new();
-        let mut out: Vec<ChainBlock> = Vec::new();
-        let mut next = f;
-        // what lies above our head waits in the catch-up buffer
-        while let Some(b) = run.get(out.len()).or_else(|| self.chain.pending_blocks.get(&next)) {
-            if ids.last().is_some_and(|(_, id)| *id != b.prev) {
-                break;
+        claims.sort_by_key(|c| std::cmp::Reverse(c.at.height));
+        let stash = self.stash();
+        let mut paths: Vec<Path<'_>> = Vec::new();
+        let mut open: Vec<&Unheld> = Vec::new();
+        for c in &claims {
+            // a higher claim's path may pass this one
+            if paths.iter().any(|p| p.holds(&c.at)) {
+                continue;
             }
-            ids.push((b.height, block_id(&rid, b, v2)));
-            v2 = block_v2_after(v2, b);
-            out.push(b.clone());
-            next = next.saturating_add(1);
+            let path = self.claimed_path(&c.at, &stash);
+            if path.whole {
+                paths.push(path);
+            } else if run.is_some_and(|r| c.at.height >= r.f) {
+                open.push(c);
+            }
         }
-        let inside = |c: &&Unheld| ids.iter().any(|(h, id)| *h == c.at.height && *id == c.at.hash);
-        if self.enough(claims.iter().filter(inside)) {
-            let top = claims.iter().filter(inside).map(|c| c.at.height).max().unwrap_or(f);
-            out.retain(|b| b.height <= top);
-            let key = molt_core::chain::FINAL_HOLD_FEATURE;
-            let on = self.hold_from().is_some_and(|k| k < f) || out.iter().any(|b| rank::block_enables(b, key));
-            return if on { Claimed::Take(out) } else { Claimed::No };
+        let lost = self.lost_final();
+        let key = molt_core::chain::FINAL_HOLD_FEATURE;
+        let mut waits = self.enough(open.iter().copied());
+        for path in &paths {
+            let Some(f) = path.blocks().last().map(|b| b.height) else { continue };
+            let passes = |at: &HeightHash| path.blocks().any(|b| b.height == at.height) && !path.holds(at);
+            if self.holds_final(f) || lost.as_ref().is_some_and(passes) {
+                continue;
+            }
+            let inside = || claims.iter().filter(|c| path.holds(&c.at));
+            if self.enough(inside()) {
+                let on = self.hold_from().is_some_and(|k| k < f) || path.blocks().any(|b| rank::block_enables(b, key));
+                if on {
+                    return Claimed::Take(path.blocks.iter().rev().map(|(same, _)| self.fullest(same).clone()).collect());
+                }
+                continue;
+            }
+            waits |= !open.is_empty() && self.enough(inside().chain(open.iter().copied()));
         }
-        if self.enough(claims.iter().filter(|c| inside(c) || c.at.height >= next)) {
-            return Claimed::Wait;
-        }
-        Claimed::No
+        if waits { Claimed::Wait } else { Claimed::No }
     }
 }

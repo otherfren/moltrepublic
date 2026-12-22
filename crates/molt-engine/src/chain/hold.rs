@@ -210,6 +210,16 @@ impl State {
         if !ids(block).into_iter().fold(false, |new, id| refused.insert(id) | new) {
             return;
         }
+        self.chain.fork_spares.sort_by_key(|b| b.height);
+        self.chain.fork_spares.retain(|b| {
+            let gone = refused.contains(&b.prev) || b == block;
+            if gone {
+                for id in ids(b) {
+                    refused.insert(id);
+                }
+            }
+            !gone
+        });
         let mut branch_of = |held: &mut BTreeMap<u64, ChainBlock>| {
             let before = held.len();
             // ascending, so a run falls from its lowest block up

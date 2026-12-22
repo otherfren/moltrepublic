@@ -319,3 +319,220 @@ fn a_final_split_does_not_block_a_restore() {
         assert!(bs.restore_unsettled("a").is_some(), "a fork is open");
     }
 }
+
+/// Two branches of a 3-of-5 from 4 on, X up to 8 and Y one block long, and
+/// a block at 2 that loses there.
+fn split_above_a_loser() -> (Builder, Builder, ChainBlock) {
+    let mut x = Builder::new_with_features(&FIVE, 3, &[BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE], false);
+    x.commit(note(1), &["a", "b", "c"]);
+    let below = x.clone();
+    x.commit(note(2), &["a", "b", "c"]);
+    let loser = card_beside(&below, &x.blocks[2], false, &["a", "b", "c"]);
+    x.commit(note(3), &["a", "b", "c"]);
+    let mut y = x.clone();
+    let first = x.commit(note(700), &["a", "d", "e"]);
+    y.push(card_beside(&y, &first, true, &["a", "b", "c"]));
+    for id in 701..705 {
+        x.commit(note(id), &["a", "d", "e"]);
+    }
+    (x, y, loser)
+}
+
+/// A block that leads nowhere, below the fork, does not hide the run the
+/// claims name.
+#[test]
+fn a_lower_rival_hides_no_claimed_run() {
+    let (x, y, loser) = split_above_a_loser();
+    let mut bs = seat("b", &y);
+    claim_x(&mut bs, &x, 10);
+    let mut seq = 20;
+    for block in &x.blocks[4..] {
+        seq = serves(&mut bs, "c", seq, [&loser]);
+        seq = serves(&mut bs, "a", seq, [block]);
+    }
+    assert_eq!(tip(&bs), (8, id_of(&x, x.blocks.last().expect("tip"))));
+    assert!(bs.chain.fork_spares.is_empty());
+}
+
+/// Nor does a third branch that takes its places as they come.
+#[test]
+fn a_rival_at_the_same_heights_displaces_no_claimed_run() {
+    for top_down in [false, true] {
+        let (x, y, _) = split_above_a_loser();
+        let mut z = y.clone();
+        z.blocks.truncate(4);
+        for id in 900..905 {
+            z.commit(note(id), &["b", "c", "d"]);
+        }
+        let mut bs = seat("b", &y);
+        claim_x(&mut bs, &x, 10);
+        let mut pairs: Vec<_> = x.blocks[4..].iter().zip(&z.blocks[4..]).collect();
+        if top_down {
+            pairs.reverse();
+        }
+        let mut seq = 20;
+        for (block, rival) in pairs {
+            seq = serves(&mut bs, "a", seq, [block]);
+            if tip(&bs).0 < 8 {
+                seq = serves(&mut bs, "c", seq, [rival]);
+            }
+        }
+        assert_eq!(tip(&bs), (8, id_of(&x, x.blocks.last().expect("tip"))), "{top_down}");
+    }
+}
+
+/// A run that passes the height of a final block this seat lost, without
+/// that block, is not taken; the lost one still is.
+#[test]
+fn a_run_without_the_lost_final_block_is_not_taken() {
+    let (x, y) = split(6);
+    let mut bs = genesis_seat("b", &x, x.blocks[..3].to_vec());
+    let top = x.blocks.last().expect("tip");
+    *bs.final_reached.borrow_mut() = Some((top.height, id_of(&x, top)));
+    let seq = serves(&mut bs, "c", 20, &y.blocks[2..]);
+    serves(&mut bs, "c", seq, [&y.blocks[2]]);
+    assert_eq!(tip(&bs), (2, id_of(&x, &x.blocks[2])));
+    assert!(bs.chain.fork_candidates.is_empty());
+    assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("final"));
+    serves(&mut bs, "a", 20, &x.blocks[3..]);
+    assert_eq!((tip(&bs), bs.final_height()), ((5, id_of(&x, top)), 5));
+}
+
+/// A 3-of-5 branch X that parts at 2 and Y, one block long there, whose first block wins at one height.
+fn split_long(features: &[&str], len: u64) -> (Builder, Builder) {
+    let mut x = Builder::new_with_features(&FIVE, 3, features, false);
+    x.commit(note(1), &["a", "b", "c"]);
+    let mut y = x.clone();
+    let first = x.commit(note(700), &["a", "d", "e"]);
+    y.push(card_beside(&y, &first, true, &["a", "b", "c"]));
+    if !features.contains(&FINAL_HOLD_FEATURE) {
+        x.commit(note(701), &["a", "d", "e"]);
+        x.commit_org(90, "set_features", &[BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE].join(" "), &["a", "d", "e"]);
+    }
+    for id in 702..700 + len {
+        x.commit(note(id), &["a", "d", "e"]);
+    }
+    (x, y)
+}
+
+const HOLD_KEYS: [&str; 3] = [BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE];
+
+/// `block` with one more attestation that counts for nobody.
+fn attested_otherwise(block: &ChainBlock, n: usize) -> ChainBlock {
+    let mut b = block.clone();
+    b.sigs.push(molt_core::RosterAttestation { member: format!("zz{n}"), sig: "00".into() });
+    b
+}
+
+/// Blocks attested in two ways form one path, not one for each choice: the
+/// work grows with the blocks held.
+#[test]
+fn blocks_attested_twice_form_one_path() {
+    for top_down in [false, true] {
+        let (x, y) = split_long(&HOLD_KEYS, 24);
+        let mut bs = seat("b", &y);
+        claim_x(&mut bs, &x, 10);
+        let mut run = x.blocks[2..].to_vec();
+        if top_down {
+            run.reverse();
+        }
+        let last = run.pop().expect("last");
+        bs.chain.stash_work.set(Some(8 * run.len() * run.len()));
+        let pairs: Vec<ChainBlock> = run.iter().flat_map(|b| [b.clone(), attested_otherwise(b, 0)]).collect();
+        let seq = serves(&mut bs, "a", 20, &pairs);
+        serves(&mut bs, "a", seq, [&last]);
+        assert_eq!(tip(&bs), (24, id_of(&x, x.blocks.last().expect("tip"))), "{top_down}");
+    }
+}
+
+/// Of two attestations of one block the fuller is taken: a cut may need
+/// more signatures than m.
+#[test]
+fn the_fuller_attestation_of_a_block_is_taken() {
+    for order in [[0, 1, 2], [1, 0, 2], [1, 2, 0]] {
+        let (x, y) = split_long(&HOLD_KEYS, 4);
+        let mut bs = seat("b", &y);
+        claim_x(&mut bs, &x, 10);
+        let mut below = x.clone();
+        below.blocks.truncate(3);
+        below.head_hash = id_of(&x, &x.blocks[2]);
+        let full = below.seal(3, x.blocks[3].change.clone(), &FIVE);
+        let rival = below.seal(3, note(900), &["b", "c", "d"]);
+        let at_three = [full.clone(), attested_otherwise(&x.blocks[3], 0), rival];
+        let seq = serves(&mut bs, "a", 20, order.iter().map(|i| &at_three[*i]).chain([&x.blocks[2]]));
+        serves(&mut bs, "a", seq, [&x.blocks[4]]);
+        assert_eq!(tip(&bs).1, id_of(&x, x.blocks.last().expect("tip")), "{order:?}");
+        assert_eq!(bs.chain.blocks[3], full, "{order:?}");
+    }
+}
+
+/// The path is found through both identities: `block-v2` and the hold are
+/// enabled inside the run.
+#[test]
+fn a_run_that_enables_block_v2_is_found() {
+    for top_down in [false, true] {
+        let (x, y) = split_long(&[], 8);
+        let mut bs = seat("b", &y);
+        claim_x(&mut bs, &x, 10);
+        let mut run = x.blocks[2..].to_vec();
+        if top_down {
+            run.reverse();
+        }
+        serves(&mut bs, "a", 20, &run);
+        assert_eq!(tip(&bs), (x.blocks.len() as u64 - 1, id_of(&x, x.blocks.last().expect("tip"))), "{top_down}");
+    }
+}
+
+/// However many attestations of the blocks arrive, the claimed run is
+/// complete once each of its blocks came once.
+#[test]
+fn more_attestations_push_no_claimed_block_out() {
+    // under block-v2 they are one block; below it the path keeps its own
+    for (features, top_down) in [(&HOLD_KEYS[..], false), (&HOLD_KEYS[..], true), (&[], true)] {
+        let (x, y) = split_long(features, 6);
+        let mut bs = seat("b", &y);
+        claim_x(&mut bs, &x, 10);
+        let mut run = x.blocks[2..].to_vec();
+        if top_down {
+            run.reverse();
+        }
+        let last = run.pop().expect("last");
+        // 300 blocks more; only below block-v2 all of them are kept
+        bs.chain.stash_work.set(Some(if features.is_empty() { 400_000 } else { 12_000 }));
+        let mut seq = serves(&mut bs, "a", 20, &run);
+        // without the keys at first: the two blocks below their enabling
+        let some = if features.is_empty() { &run[run.len() - 2..] } else { &run[..] };
+        let again: Vec<ChainBlock> = (0..300).map(|n| attested_otherwise(&some[n % some.len()], n)).collect();
+        seq = serves(&mut bs, "a", seq, &again);
+        serves(&mut bs, "a", seq, [&last]);
+        assert_eq!(tip(&bs).1, id_of(&x, x.blocks.last().expect("tip")), "{features:?} {top_down}");
+    }
+}
+
+/// Refusing a run without the lost final block keeps what is stashed of the
+/// branch that holds it.
+#[test]
+fn a_refused_run_takes_no_other_with_it() {
+    let (x, y) = split(3);
+    let mut own = x.clone();
+    own.blocks.truncate(2);
+    own.head_hash = id_of(&x, &x.blocks[1]);
+    for id in 900..905 {
+        own.commit(note(id), &["b", "c", "d"]);
+    }
+    let mut bs = seat("b", &own);
+    let top = x.blocks.last().expect("tip");
+    *bs.final_reached.borrow_mut() = Some((top.height, id_of(&x, top)));
+    let mut z = y.clone();
+    z.commit(note(804), &["a", "b", "c"]);
+    let mut seq = 20;
+    for (block, rival) in x.blocks[2..5].iter().zip(&z.blocks[2..]) {
+        seq = serves(&mut bs, "a", seq, [block]);
+        serves(&mut bs, "c", seq, [rival]);
+    }
+    serves(&mut bs, "c", 40, [&z.blocks[5]]);
+    assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("final"));
+    assert_eq!(tip(&bs).1, id_of(&own, own.blocks.last().expect("tip")));
+    serves(&mut bs, "a", 40, [top]);
+    assert_eq!((tip(&bs), bs.final_height()), ((5, id_of(&x, top)), 5));
+}

@@ -842,10 +842,16 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   is taken up to that block, whatever the rank or the identity says, if it
   parts above F here. It is verified as any other, its branch has to enable
   the key, and F rises to the claimed block, so the seat does not go back.
-  While the run is contiguous but ends below the claimed block it waits,
-  undecided, until the candidates expire (1200 s). An own F whose block a
-  crash lost counts like q claims. Order at one height: anchor cut, hold,
-  claims, then §7.4.
+  The run is found from the claimed block down along `prev`, one path for
+  each claim, so a losing rival hides none and the work grows with the blocks
+  held. While the path has a gap the seat waits, undecided, until the
+  candidates expire (1200 s). A block another one displaced at its height is
+  kept beside it (256 at most, first out is one on no such path); of one
+  `block-v2` block attested twice the fuller stays. An own F whose block a
+  crash lost counts like q claims, and a run that passes its height without
+  that block is refused. R is saved only once the chain that holds its block
+  is on disk; a save the writer had no room for is retried on the 1 s tick.
+  Order at one height: anchor cut, hold, claims, then §7.4.
 - **A restored device** has no past to hold it. The seat whose link restored
   it (`TransportState.link_coordinator`, its transport key) counts alone in
   both rules until the device's own `Restored` block is final by the reports

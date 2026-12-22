@@ -1514,6 +1514,9 @@ pub(crate) struct ChainProjection {
     /// R5): kept until they link into our chain below the fork point and
     /// the deep tie-break decides. Bounded like the catch-up buffer.
     pub(crate) fork_candidates: BTreeMap<u64, molt_core::ChainBlock>,
+    /// Blocks another one displaced from the candidates or the catch-up
+    /// buffer at their height: only claims decide by them.
+    pub(crate) fork_spares: Vec<molt_core::ChainBlock>,
     /// The exact [`molt_core::ChainChange`] each open proposal is voting on
     /// (keyed by proposal id) — so approvers sign, and the committer seals, the
     /// SAME bytes for any change kind (a gated `Applied` or a `Membership`
@@ -1602,6 +1605,10 @@ pub(crate) struct ChainProjection {
     pub(crate) rank_caps_override: Option<bool>,
     /// Test-only: a smaller fork candidate bound (a long run without
     /// thousands of blocks).
+    /// Test-only: how many stashed blocks may still be hashed or have their
+    /// signatures checked for claims.
+    #[cfg(test)]
+    pub(crate) stash_work: std::cell::Cell<Option<usize>>,
     #[cfg(test)]
     pub(crate) candidate_cap: Option<usize>,
     /// Blocks refused because they rival a final one (`chain/hold.rs`).
