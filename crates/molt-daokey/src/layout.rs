@@ -294,6 +294,12 @@ impl Package {
         &self.digest
     }
 
+    /// Whether `seat` signs with exactly this commitment.
+    #[must_use]
+    pub fn holds(&self, seat: u16, commitment: &Commitment) -> bool {
+        self.signers.get(&seat) == Some(&commitment.points)
+    }
+
     /// The signing seats, ascending.
     pub fn seats(&self) -> impl Iterator<Item = u16> + '_ {
         self.signers.keys().copied()

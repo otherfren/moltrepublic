@@ -88,6 +88,8 @@ pub struct DaoKeys {
     /// Every run held. Of a rolled-back file: what the old copy holds, which
     /// must not go on from a step before the transcript was fixed.
     pub slots: Vec<DaoSlot>,
+    /// Runs that ended here and never start again, with their generation.
+    pub ended: Vec<(Digest, u32)>,
     /// Nothing can be stored until [`OpenedWorkspace::accept_dao_key_loss`].
     pub loss: Option<DaoKeyLoss>,
     /// A loss was accepted and no key has become final since.
@@ -412,7 +414,7 @@ impl OpenedWorkspace {
                 self.write_dao_mark(mark)?;
             }
         }
-        Ok(DaoKeys { slots: l.journal.slots, loss: l.loss, lost: l.journal.lost, confirmed: l.confirmed })
+        Ok(DaoKeys { slots: l.journal.slots, ended: l.journal.ended, loss: l.loss, lost: l.journal.lost, confirmed: l.confirmed })
     }
 
     /// Stores a run's step over the one before. Durable on return: only then

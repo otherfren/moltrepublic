@@ -631,6 +631,12 @@ impl Fixed {
         &self.facts.transcript
     }
 
+    /// The round-1 frames of all seats.
+    #[must_use]
+    pub fn round1s(&self) -> &BTreeMap<u16, Round1> {
+        &self.frames
+    }
+
     /// This seat's round-1 frame, for seats that still miss it.
     #[must_use]
     pub fn round1(&self) -> Vec<u8> {
@@ -771,6 +777,12 @@ impl Held {
     #[must_use]
     pub fn group(&self) -> &GroupPublic {
         self.key.group()
+    }
+
+    /// As [`Fixed::round1s`].
+    #[must_use]
+    pub fn round1s(&self) -> &BTreeMap<u16, Round1> {
+        self.fixed.round1s()
     }
 
     /// As [`Fixed::round1`].

@@ -4,7 +4,9 @@
 (`crates/molt-core/src/diplomacy.rs`, `crates/molt-engine/src/chain/diplomacy.rs`),
 which no republic can enable until `DIPLOMACY_READY` is set, once key, contact,
 messages, agents and window work end to end; statement bytes, store records and the DAO key's crypto
-(`crates/molt-daokey`), not wired to the engine yet.**
+(`crates/molt-daokey`); how seats make the key and sign with it, as state
+machines (`crates/molt-engine/src/diplomacy/`) and their frames
+(`crates/molt-net/src/dip_frames.rs`), which the engine does not drive yet.**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
 after it.

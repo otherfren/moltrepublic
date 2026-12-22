@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One seat's side of signing with the DAO key, without I/O. A coordinator
+//! asks, seats commit, it names t of them, they send their shares, and whoever
+//! has them all has the signature.
+//!
+//! No seat signs what it is handed: an ask names a statement, the seat builds
+//! that from its own chain and store, before it commits and again before its
+//! share leaves. It signs one text per statement, ever.
+//!
+//! A nonce lives here only, for one session and at most [`SESSION_SECS`].
+//!
+//! Every session that fails puts someone at fault or last in line, so t honest
+//! seats end up in one. Fault is each seat's own view and is never sent.
+
+use std::collections::BTreeMap;
+
+use molt_core::put_bytes;
+use molt_daokey::rand_core::SeedableRng;
+use molt_daokey::{aggregate, check_share, commit, digest, Commitment, KeyShare, OnceNonce, Package, SigShare, Signature};
+use molt_net::dip_frames::{DipFrame, Hash, SignAsk, SignKind};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+/// A session and its nonce.
+const SESSION_SECS: u64 = 60;
+/// A coordinator's turn in the first round; it doubles with each round.
+const TURN_SECS: u64 = 30;
+const TURN_DOUBLINGS: u32 = 5;
+/// From the package to the last share, and from the ask to a package with
+/// seats that failed before.
+const SHARE_SECS: u64 = 20;
+/// A seat at fault is left out this long.
+const FAULT_SECS: u64 = 24 * 3_600;
+/// A seat that failed is last in line this long.
+const LATE_SECS: u64 = 600;
+const PER_STATEMENT: usize = 4;
+const PER_COORDINATOR: usize = 2;
+const SESSIONS_MAX: usize = 64;
+
+const ORDER_TAG: &[u8] = b"molt-dao-sign-order-v1";
+
+/// One statement of the DAO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Statement {
+    pub(crate) kind: SignKind,
+    pub(crate) reference: Hash,
+}
+
+/// What the machine needs from the seat.
+pub(crate) struct SignEnv<'a> {
+    pub(crate) now: u64,
+    /// The statement's bytes from this seat's chain and store, if it is due,
+    /// allowed and held here.
+    pub(crate) statement: &'a dyn Fn(&Statement) -> Option<Vec<u8>>,
+    /// The digest this seat ever signed the statement under, from its disk.
+    pub(crate) pinned: &'a dyn Fn(&Statement) -> Option<Hash>,
+    /// Seats heard lately that hold a share of this generation.
+    pub(crate) present: &'a dyn Fn(u32) -> Vec<u16>,
+    /// From the operating system; `None` when it fails.
+    pub(crate) random: &'a dyn Fn() -> Option<Zeroizing<Hash>>,
+}
+
+/// What to do next, in this order; a busy store is asked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SignOut {
+    Send(DipFrame),
+    /// Store the digest under the statement, then [`Signer::pinned`].
+    Pin { op: u64, statement: Statement, digest: Hash },
+    /// The DAO said it. Every seat with all shares gets here; `ours` where
+    /// this seat led the session.
+    Signed { statement: Statement, gen: u32, message: Vec<u8>, signature: Signature, ours: bool },
+    /// Left out for a day.
+    Fault { seat: u16, why: SignFault },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignFault {
+    BadShare,
+    TwoPackages,
+    BadPackage,
+    UnknownPackage,
+}
+
+impl std::fmt::Display for SignFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BadShare => "bad signature share",
+            Self::TwoPackages => "two packages in one session",
+            Self::BadPackage => "package does not fit the session",
+            Self::UnknownPackage => "share over an unknown package",
+        })
+    }
+}
+
+struct Job {
+    since: u64,
+    /// The last turn this seat led.
+    led: Option<u64>,
+    /// The last session failed and somebody was named: again at once.
+    again: bool,
+}
+
+struct Session {
+    coordinator: u16,
+    statement: Statement,
+    gen: u32,
+    digest: Hash,
+    opened: u64,
+    nonce: Option<OnceNonce>,
+    own: Commitment,
+    commits: BTreeMap<u16, Commitment>,
+    package: Option<(Package, u64)>,
+    /// Waits for this write before its share leaves.
+    pin: Option<u64>,
+    shares: BTreeMap<u16, SigShare>,
+}
+
+/// This seat's signing.
+pub(crate) struct Signer {
+    me: u16,
+    n: u16,
+    keys: BTreeMap<u32, KeyShare>,
+    jobs: BTreeMap<(Statement, u32), Job>,
+    sessions: BTreeMap<Hash, Session>,
+    faults: BTreeMap<u16, u64>,
+    late: BTreeMap<u16, u64>,
+    /// Digests on their way to the disk, or of a failed write.
+    pinning: BTreeMap<Statement, Hash>,
+    op: u64,
+    out: Vec<SignOut>,
+}
+
+/// A session id names its coordinator, so nobody opens one in another's name.
+fn session_id(mut random: Hash, coordinator: u16) -> Hash {
+    random[30..].copy_from_slice(&coordinator.to_le_bytes());
+    random
+}
+
+fn coordinator_of(session: &Hash) -> u16 {
+    u16::from_le_bytes([session[30], session[31]])
+}
+
+pub(super) fn rank(statement: &Statement, seat: u16) -> Hash {
+    let mut pre = Vec::new();
+    put_bytes(&mut pre, ORDER_TAG);
+    put_bytes(&mut pre, &statement.reference);
+    pre.extend_from_slice(&seat.to_le_bytes());
+    Sha256::digest(&pre).into()
+}
+
+/// The number of the turn `elapsed` seconds in, with `seats` turns a round.
+fn turn(elapsed: u64, seats: u64) -> u64 {
+    let (mut before, mut round) = (0_u64, 0_u32);
+    loop {
+        let len = TURN_SECS << round.min(TURN_DOUBLINGS);
+        let lasts = len.saturating_mul(seats);
+        let into = elapsed.saturating_sub(before);
+        if round >= TURN_DOUBLINGS || into < lasts {
+            return u64::from(round) * seats + into / len;
+        }
+        (before, round) = (before + lasts, round + 1);
+    }
+}
+
+impl Signer {
+    /// For seat `me` of `n`, by founding position from 1.
+    pub(crate) fn new(me: u16, n: u16) -> Self {
+        Self {
+            me,
+            n,
+            keys: BTreeMap::new(),
+            jobs: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            faults: BTreeMap::new(),
+            late: BTreeMap::new(),
+            pinning: BTreeMap::new(),
+            op: 0,
+            out: Vec::new(),
+        }
+    }
+
+    /// This seat's share of a generation; `None` drops it and its sessions.
+    pub(crate) fn set_key(&mut self, gen: u32, key: Option<KeyShare>) {
+        self.sessions.retain(|_, s| s.gen != gen);
+        match key.filter(|k| k.seat() == self.me) {
+            Some(key) => drop(self.keys.insert(gen, key)),
+            None => drop(self.keys.remove(&gen)),
+        }
+    }
+
+    /// The mode changed, or the republic closes: every nonce goes.
+    pub(crate) fn drop_sessions(&mut self) {
+        self.sessions.clear();
+    }
+
+    /// The DAO is to say this, with the key of `gen`.
+    pub(crate) fn want(&mut self, statement: Statement, gen: u32, env: &SignEnv<'_>) -> Vec<SignOut> {
+        self.jobs.entry((statement, gen)).or_insert(Job { since: env.now, led: None, again: false });
+        self.tick(env)
+    }
+
+    /// It is said, or no longer to be said.
+    pub(crate) fn done(&mut self, statement: Statement, gen: u32) {
+        self.jobs.remove(&(statement, gen));
+        self.sessions.retain(|_, s| (s.statement, s.gen) != (statement, gen));
+    }
+
+    /// Seats left out now.
+    pub(crate) fn at_fault(&self, now: u64) -> Vec<u16> {
+        self.faults.iter().filter(|(_, until)| now < **until).map(|(s, _)| *s).collect()
+    }
+
+    /// Open sessions.
+    #[cfg(test)]
+    pub(crate) fn open(&self) -> usize {
+        self.sessions.len()
+    }
+
+    fn faulty(&self, seat: u16, now: u64) -> bool {
+        self.faults.get(&seat).is_some_and(|until| now < *until)
+    }
+
+    fn is_late(&self, seat: u16, now: u64) -> bool {
+        self.late.get(&seat).is_some_and(|at| now < at.saturating_add(LATE_SECS))
+    }
+
+    fn fault(&mut self, seat: u16, why: SignFault, now: u64) {
+        if !self.faulty(seat, now) {
+            self.faults.insert(seat, now.saturating_add(FAULT_SECS));
+            self.out.push(SignOut::Fault { seat, why });
+        }
+    }
+
+    /// The statement as this seat would sign it.
+    fn truth(&self, statement: &Statement, env: &SignEnv<'_>) -> Option<(Vec<u8>, Hash)> {
+        let message = (env.statement)(statement)?;
+        let digest = digest(&message);
+        let other = |pin: Option<Hash>| pin.is_some_and(|p| p != digest);
+        let refused = other((env.pinned)(statement)) || other(self.pinning.get(statement).copied());
+        (!refused).then_some((message, digest))
+    }
+
+    /// Opens a session and commits in it.
+    fn enter(&mut self, ask: &SignAsk, env: &SignEnv<'_>) -> Option<()> {
+        let coordinator = coordinator_of(&ask.session);
+        let statement = Statement { kind: ask.kind, reference: ask.reference };
+        let (message, digest) = self.truth(&statement, env)?;
+        if digest != ask.digest || !self.keys.contains_key(&ask.gen) || self.sessions.contains_key(&ask.session) {
+            return None;
+        }
+        self.make_room(coordinator, &statement)?;
+        let key = self.keys.get(&ask.gen)?;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed(*(env.random)()?);
+        let (nonce, own) = commit(key, ask.session, &message, &mut rng).ok()?;
+        let session = Session {
+            coordinator,
+            statement,
+            gen: ask.gen,
+            digest,
+            opened: env.now,
+            nonce: Some(nonce),
+            commits: BTreeMap::from([(self.me, own.clone())]),
+            own,
+            package: None,
+            pin: None,
+            shares: BTreeMap::new(),
+        };
+        self.sessions.insert(ask.session, session);
+        Some(())
+    }
+
+    /// Whoever failed last gives way, or seats that ask and never finish would
+    /// hold every place.
+    fn make_room(&mut self, coordinator: u16, statement: &Statement) -> Option<()> {
+        let of = |s: &Session| s.coordinator == coordinator;
+        if self.sessions.values().filter(|s| of(s)).count() >= PER_COORDINATOR
+            || self.sessions.values().any(|s| of(s) && s.statement == *statement)
+        {
+            return None;
+        }
+        let here = self.sessions.values().filter(|s| s.statement == *statement).count();
+        if here < PER_STATEMENT && self.sessions.len() < SESSIONS_MAX {
+            return Some(());
+        }
+        let rivals = self.sessions.iter().filter(|(_, s)| {
+            s.coordinator != self.me && (here < PER_STATEMENT || s.statement == *statement)
+        });
+        let (id, failed) = rivals.map(|(id, s)| (*id, self.late.get(&s.coordinator))).max_by_key(|(_, at)| *at)?;
+        if coordinator != self.me && failed <= self.late.get(&coordinator) {
+            return None;
+        }
+        self.sessions.remove(&id);
+        Some(())
+    }
+
+    /// A frame of seat `from`, its MLS sender.
+    pub(crate) fn frame(&mut self, from: u16, frame: DipFrame, env: &SignEnv<'_>) -> Vec<SignOut> {
+        if from == self.me || !(1..=self.n).contains(&from) {
+            return Vec::new();
+        }
+        self.expire(env);
+        match frame {
+            DipFrame::Ask(ask) => self.on_ask(from, &ask, env),
+            DipFrame::Commit(bytes) => {
+                if let Ok(c) = Commitment::decode(&bytes) {
+                    let id = *c.session();
+                    if let Some(s) = self.sessions.get_mut(&id).filter(|s| s.digest == *c.digest()) {
+                        s.commits.entry(from).or_insert(c);
+                        self.pack(id, env);
+                    }
+                }
+            }
+            DipFrame::Package(bytes) => {
+                if let Ok(p) = Package::decode(&bytes) {
+                    if coordinator_of(p.session()) == from {
+                        self.on_package(p, env);
+                    }
+                }
+            }
+            DipFrame::Share(bytes) => {
+                if let Ok(share) = SigShare::decode(&bytes) {
+                    let id = *share.session();
+                    if let Some(s) = self.sessions.get_mut(&id) {
+                        s.shares.entry(from).or_insert(share);
+                        self.combine(id, env);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.lead(env);
+        std::mem::take(&mut self.out)
+    }
+
+    fn on_ask(&mut self, from: u16, ask: &SignAsk, env: &SignEnv<'_>) {
+        let own = coordinator_of(&ask.session) == from && !self.faulty(from, env.now);
+        if own && self.enter(ask, env).is_some() {
+            self.send_commit(&ask.session);
+        }
+    }
+
+    fn send_commit(&mut self, id: &Hash) {
+        if let Some(s) = self.sessions.get(id) {
+            self.out.push(SignOut::Send(DipFrame::Commit(s.own.encode())));
+        }
+    }
+
+    /// The coordinator names t signers once it has enough.
+    fn pack(&mut self, id: Hash, env: &SignEnv<'_>) {
+        let Some(s) = self.sessions.get(&id).filter(|s| s.coordinator == self.me && s.package.is_none()) else { return };
+        let Some(t) = self.keys.get(&s.gen).map(|k| usize::from(k.group().t())) else { return };
+        let mut seats: Vec<u16> = s.commits.keys().copied().filter(|seat| !self.faulty(*seat, env.now)).collect();
+        let prompt = seats.iter().filter(|seat| !self.is_late(**seat, env.now)).count();
+        if seats.len() < t || prompt < t && env.now < s.opened.saturating_add(SHARE_SECS) {
+            return;
+        }
+        seats.sort_by_key(|seat| (*seat != self.me, self.is_late(*seat, env.now), rank(&s.statement, *seat)));
+        let named = seats.iter().take(t).filter_map(|seat| Some((*seat, s.commits.get(seat)?.clone()))).collect();
+        if let Ok(package) = Package::new(&named) {
+            self.out.push(SignOut::Send(DipFrame::Package(package.encode())));
+            self.on_package(package, env);
+        }
+    }
+
+    fn on_package(&mut self, package: Package, env: &SignEnv<'_>) {
+        let id = *package.session();
+        let Some(s) = self.sessions.get_mut(&id) else { return };
+        let coordinator = s.coordinator;
+        let wrong = match &s.package {
+            Some((first, _)) if *first == package => return,
+            Some(_) => Some(SignFault::TwoPackages),
+            None => {
+                let t = self.keys.get(&s.gen).map(|k| usize::from(k.group().t()));
+                let named = package.seats().any(|seat| seat == self.me);
+                let fits = package.digest() == &s.digest
+                    && t == Some(package.seats().count())
+                    && package.seats().all(|seat| seat <= self.n)
+                    && (!named || package.holds(self.me, &s.own));
+                (!fits).then_some(SignFault::BadPackage)
+            }
+        };
+        if let Some(why) = wrong {
+            self.fault(coordinator, why, env.now);
+            self.sessions.remove(&id);
+            return;
+        }
+        let named = package.seats().any(|seat| seat == self.me);
+        s.package = Some((package, env.now));
+        if !named {
+            s.nonce = None;
+            self.combine(id, env);
+            return;
+        }
+        let (statement, digest) = (s.statement, s.digest);
+        if self.truth(&statement, env).map_or(true, |(_, d)| d != digest) {
+            self.sessions.remove(&id);
+            return;
+        }
+        if (env.pinned)(&statement) == Some(digest) {
+            self.share(id, env);
+            return;
+        }
+        self.op += 1;
+        self.pinning.insert(statement, digest);
+        self.out.push(SignOut::Pin { op: self.op, statement, digest });
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.pin = Some(self.op);
+        }
+    }
+
+    /// The digest of [`SignOut::Pin`] is durable, or the write failed.
+    pub(crate) fn pinned(&mut self, op: u64, ok: bool, env: &SignEnv<'_>) -> Vec<SignOut> {
+        self.expire(env);
+        let Some(id) = self.sessions.iter().find(|(_, s)| s.pin == Some(op)).map(|(id, _)| *id) else {
+            return std::mem::take(&mut self.out);
+        };
+        if ok {
+            self.share(id, env);
+        } else {
+            self.sessions.remove(&id);
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// The share leaves: only over a stored digest and a statement that still
+    /// holds.
+    fn share(&mut self, id: Hash, env: &SignEnv<'_>) {
+        let Some(s) = self.sessions.get(&id) else { return };
+        let (statement, digest) = (s.statement, s.digest);
+        let stands = (env.pinned)(&statement) == Some(digest);
+        let truth = self.truth(&statement, env).filter(|(_, d)| stands && *d == digest);
+        let share = truth.and_then(|(message, _)| {
+            let s = self.sessions.get_mut(&id)?;
+            s.pin = None;
+            let nonce = s.nonce.take()?;
+            nonce.sign(self.keys.get(&s.gen)?, &message, &s.package.as_ref()?.0).ok()
+        });
+        if stands {
+            self.pinning.remove(&statement);
+        }
+        let Some(share) = share else {
+            self.sessions.remove(&id);
+            return;
+        };
+        self.out.push(SignOut::Send(DipFrame::Share(share.encode())));
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.shares.insert(self.me, share);
+        }
+        self.combine(id, env);
+    }
+
+    fn combine(&mut self, id: Hash, env: &SignEnv<'_>) {
+        let Some(s) = self.sessions.get(&id) else { return };
+        let (Some((package, _)), Some(key)) = (&s.package, self.keys.get(&s.gen)) else { return };
+        let hash = package.hash();
+        let good = |seat: u16| s.shares.get(&seat).filter(|share| *share.package() == hash).cloned();
+        let shares: BTreeMap<_, _> = package.seats().filter_map(|seat| Some((seat, good(seat)?))).collect();
+        if shares.len() < package.seats().count() {
+            return;
+        }
+        let Some(message) = (env.statement)(&s.statement).filter(|m| digest(m) == s.digest) else { return };
+        match aggregate(key.group(), &message, package, &shares) {
+            Ok(signature) => {
+                let (statement, gen, ours) = (s.statement, s.gen, s.coordinator == self.me);
+                self.done(statement, gen);
+                self.out.push(SignOut::Signed { statement, gen, message, signature, ours });
+            }
+            Err(_) => self.fail(id, env),
+        }
+    }
+
+    /// The session ends without a signature: who is to blame?
+    fn fail(&mut self, id: Hash, env: &SignEnv<'_>) {
+        let Some(s) = self.sessions.remove(&id) else { return };
+        let mut faults = Vec::new();
+        let mut late = Vec::new();
+        let key = self.keys.get(&s.gen);
+        match (&s.package, key) {
+            (Some((package, _)), Some(key)) => {
+                let message = (env.statement)(&s.statement).filter(|m| digest(m) == s.digest);
+                for seat in package.seats().filter(|seat| *seat != self.me) {
+                    match s.shares.get(&seat) {
+                        None => late.push(seat),
+                        Some(share) if *share.package() != package.hash() => faults.push((seat, SignFault::UnknownPackage)),
+                        Some(share) => {
+                            let bad = |m: &Vec<u8>| check_share(key.group(), m, package, seat, share).is_err();
+                            if message.as_ref().is_some_and(bad) {
+                                faults.push((seat, SignFault::BadShare));
+                            }
+                        }
+                    }
+                }
+                late.push(s.coordinator);
+            }
+            // enough seats were willing and nothing came
+            (None, Some(key)) if s.commits.len() >= usize::from(key.group().t()) => late.push(s.coordinator),
+            _ => {}
+        }
+        let named = !faults.is_empty() || late.iter().any(|seat| *seat != self.me);
+        for (seat, why) in faults {
+            self.fault(seat, why, env.now);
+        }
+        for seat in late.into_iter().filter(|seat| *seat != self.me) {
+            self.late.insert(seat, env.now);
+        }
+        if let Some(job) = self.jobs.get_mut(&(s.statement, s.gen)).filter(|_| s.coordinator == self.me) {
+            job.again = named;
+        }
+    }
+
+    fn expire(&mut self, env: &SignEnv<'_>) {
+        let over = |s: &Session| {
+            env.now >= s.opened.saturating_add(SESSION_SECS)
+                || s.package.as_ref().is_some_and(|(_, at)| env.now >= at.saturating_add(SHARE_SECS))
+        };
+        let gone: Vec<Hash> = self.sessions.iter().filter(|(_, s)| over(s)).map(|(id, _)| *id).collect();
+        for id in gone {
+            self.fail(id, env);
+        }
+    }
+
+    /// Time passes.
+    pub(crate) fn tick(&mut self, env: &SignEnv<'_>) -> Vec<SignOut> {
+        self.expire(env);
+        let own: Vec<Hash> = self.sessions.iter().filter(|(_, s)| s.coordinator == self.me).map(|(id, _)| *id).collect();
+        for id in own {
+            self.pack(id, env);
+        }
+        self.lead(env);
+        std::mem::take(&mut self.out)
+    }
+
+    /// Opens a session for each statement whose turn is this seat's.
+    fn lead(&mut self, env: &SignEnv<'_>) {
+        // the one led longest ago first, or two could keep the rest waiting
+        let mut jobs: Vec<_> = self.jobs.iter().map(|(k, j)| (j.led, *k, j.since, j.again)).collect();
+        jobs.sort_unstable();
+        for (led, (statement, gen), since, again) in jobs {
+            if self.sessions.values().filter(|s| s.coordinator == self.me).count() >= PER_COORDINATOR {
+                return;
+            }
+            if self.sessions.values().any(|s| s.coordinator == self.me && (s.statement, s.gen) == (statement, gen)) {
+                continue;
+            }
+            let Some(t) = self.keys.get(&gen).map(|k| usize::from(k.group().t())) else { continue };
+            let mut seats = (env.present)(gen);
+            seats.push(self.me);
+            seats.retain(|seat| (1..=self.n).contains(seat) && !self.faulty(*seat, env.now));
+            seats.sort_by_key(|seat| (self.is_late(*seat, env.now), rank(&statement, *seat)));
+            seats.dedup();
+            if seats.len() < t {
+                continue;
+            }
+            let count = u64::try_from(seats.len()).unwrap_or(1);
+            let now = turn(env.now.saturating_sub(since), count);
+            let mine = seats.iter().position(|seat| *seat == self.me).and_then(|at| u64::try_from(at).ok());
+            if mine != Some(now % count) || led == Some(now) && !again {
+                continue;
+            }
+            let Some((_, digest)) = self.truth(&statement, env) else { continue };
+            let Some(random) = (env.random)() else { return };
+            let session = session_id(*random, self.me);
+            let ask = SignAsk { session, kind: statement.kind, gen, reference: statement.reference, digest };
+            if self.enter(&ask, env).is_none() {
+                continue;
+            }
+            if let Some(job) = self.jobs.get_mut(&(statement, gen)) {
+                (job.led, job.again) = (Some(now), false);
+            }
+            self.out.push(SignOut::Send(DipFrame::Ask(ask)));
+            self.send_commit(&session);
+        }
+    }
+}

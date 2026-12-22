@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Seats of one DAO sign in memory: coordinators vanish or double, seats lag,
+//! lie, or fall silent.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use molt_daokey::rand_core::{RngCore, SeedableRng};
+use molt_daokey::{commit, digest, verify, Commitment, KeyShare, Package, SigShare};
+use molt_net::dip_frames::{DipFrame, Hash, SignAsk, SignKind};
+use rand_chacha::ChaCha20Rng;
+use sha2::Digest;
+use zeroize::Zeroizing;
+
+use super::sign::*;
+
+const GEN: u32 = 1;
+
+fn copy(key: &KeyShare) -> KeyShare {
+    KeyShare::decode(&key.encode()).expect("a share")
+}
+
+fn what(i: u8) -> Statement {
+    Statement { kind: SignKind::Message, reference: [i; 32] }
+}
+
+#[derive(Default)]
+struct Node {
+    signer: Option<Signer>,
+    /// What its chain and store let the DAO say.
+    knows: BTreeMap<Statement, Vec<u8>>,
+    pins: BTreeMap<Statement, Hash>,
+    pin_fails: bool,
+    inbox: VecDeque<(u16, DipFrame)>,
+    signed: Vec<(Statement, Vec<u8>)>,
+    faults: Vec<(u16, SignFault)>,
+    sent: Vec<DipFrame>,
+    /// Sends no shares.
+    mute: bool,
+}
+
+type Turn<'a> = Box<dyn FnOnce(&mut Signer, &SignEnv<'_>) -> Vec<SignOut> + 'a>;
+
+struct World {
+    keys: Vec<KeyShare>,
+    nodes: Vec<Node>,
+    now: u64,
+    rng: ChaCha20Rng,
+    loss: u32,
+    /// A seat that is gone still counts as heard.
+    stale: bool,
+}
+
+impl World {
+    /// Everybody knows and wants statement 1.
+    fn new(t: u16, n: u16, seed: u8) -> Self {
+        let mut w = Self::idle(t, n, seed);
+        for s in 1..=usize::from(n) {
+            w.nodes[s - 1].knows.insert(what(1), b"we agree".to_vec());
+        }
+        w
+    }
+
+    fn idle(t: u16, n: u16, seed: u8) -> Self {
+        let mut rng = ChaCha20Rng::from_seed([seed; 32]);
+        let keys = super::keyrun_tests::deal(t, n, &mut rng);
+        let nodes = (1..=n)
+            .map(|s| {
+                let mut signer = Signer::new(s, n);
+                signer.set_key(GEN, Some(copy(&keys[usize::from(s) - 1])));
+                Node { signer: Some(signer), ..Node::default() }
+            })
+            .collect();
+        Self { keys, nodes, now: 1_000, rng, loss: 0, stale: false }
+    }
+
+    fn with(&mut self, seat: usize, f: impl FnOnce(&mut Signer, &SignEnv<'_>) -> Vec<SignOut>) {
+        self.with_dyn(seat, Box::new(f));
+    }
+
+    fn with_dyn(&mut self, seat: usize, f: Turn<'_>) {
+        let Some(mut signer) = self.nodes[seat - 1].signer.take() else { return };
+        let up: Vec<u16> = (1..=self.nodes.len())
+            .filter(|s| *s == seat || self.stale || self.nodes[s - 1].signer.is_some())
+            .map(|s| u16::try_from(s).expect("small"))
+            .collect();
+        let random = std::cell::RefCell::new(&mut self.rng);
+        let node = &self.nodes[seat - 1];
+        let env = SignEnv {
+            now: self.now,
+            statement: &|s| node.knows.get(s).cloned(),
+            pinned: &|s| node.pins.get(s).copied(),
+            present: &|_| up.clone(),
+            random: &|| {
+                let mut out = Zeroizing::new([0; 32]);
+                random.borrow_mut().fill_bytes(out.as_mut());
+                Some(out)
+            },
+        };
+        let outs = f(&mut signer, &env);
+        self.nodes[seat - 1].signer = Some(signer);
+        for out in outs {
+            match out {
+                SignOut::Send(frame) => self.send(seat, frame),
+                SignOut::Pin { op, statement, digest } => {
+                    let ok = !self.nodes[seat - 1].pin_fails;
+                    if ok {
+                        let old = self.nodes[seat - 1].pins.insert(statement, digest);
+                        assert!(old.is_none_or(|d| d == digest), "one text per statement");
+                    }
+                    self.with(seat, |k, env| k.pinned(op, ok, env));
+                }
+                SignOut::Signed { statement, message, signature, .. } => {
+                    assert!(verify(self.keys[0].group().key(), &message, &signature));
+                    self.nodes[seat - 1].signed.push((statement, message));
+                }
+                SignOut::Fault { seat: who, why } => self.nodes[seat - 1].faults.push((who, why)),
+            }
+        }
+    }
+
+    fn send(&mut self, seat: usize, frame: DipFrame) {
+        if matches!(frame, DipFrame::Share(_)) {
+            if self.nodes[seat - 1].mute {
+                return;
+            }
+            assert!(!self.nodes[seat - 1].pins.is_empty(), "a share left before its digest was stored");
+        }
+        self.nodes[seat - 1].sent.push(frame.clone());
+        for to in (1..=self.nodes.len()).filter(|to| *to != seat) {
+            if self.loss == 0 || self.rng.next_u32() % 100 >= self.loss {
+                self.nodes[to - 1].inbox.push_back((u16::try_from(seat).expect("small"), frame.clone()));
+            }
+        }
+    }
+
+    fn settle(&mut self) {
+        loop {
+            let waiting: Vec<usize> = (1..=self.nodes.len()).filter(|s| !self.nodes[s - 1].inbox.is_empty()).collect();
+            let Some(seat) = waiting.get(usize::try_from(self.rng.next_u32()).expect("fits") % waiting.len().max(1)) else {
+                return;
+            };
+            let (from, frame) = self.nodes[seat - 1].inbox.pop_front().expect("one");
+            self.with(*seat, |k, env| k.frame(from, frame, env));
+        }
+    }
+
+    fn want(&mut self, i: u8) {
+        for s in 1..=self.nodes.len() {
+            self.with(s, |k, env| k.want(what(i), GEN, env));
+        }
+    }
+
+    fn pass(&mut self, secs: u64) {
+        for _ in 0..secs.div_ceil(5) {
+            self.now += 5;
+            (1..=self.nodes.len()).for_each(|s| self.with(s, |k, env| k.tick(env)));
+            self.settle();
+        }
+    }
+
+    fn signed(&self) -> BTreeSet<Vec<u8>> {
+        self.nodes.iter().flat_map(|n| n.signed.iter().map(|(_, m)| m.clone())).collect()
+    }
+
+    fn leader(&self) -> usize {
+        let asked = |n: &Node| n.sent.iter().any(|f| matches!(f, DipFrame::Ask(_)));
+        1 + self.nodes.iter().position(asked).expect("somebody asked")
+    }
+
+    fn deliver(&mut self, to: usize, from: usize, frame: DipFrame) {
+        self.with(to, |k, env| k.frame(u16::try_from(from).expect("small"), frame, env));
+    }
+
+    /// Seat `of` opens a session of its own, with its nonce to use as it likes.
+    fn rogue(&mut self, of: usize) -> (Hash, molt_daokey::OnceNonce, Commitment, DipFrame) {
+        let mut session = [7; 32];
+        self.rng.fill_bytes(&mut session[..30]);
+        session[30..].copy_from_slice(&u16::try_from(of).expect("small").to_le_bytes());
+        let (nonce, own) = commit(&self.keys[of - 1], session, b"we agree", &mut self.rng).expect("commits");
+        let ask = SignAsk {
+            session,
+            kind: SignKind::Message,
+            gen: GEN,
+            reference: [1; 32],
+            digest: digest(b"we agree"),
+        };
+        (session, nonce, own, DipFrame::Ask(ask))
+    }
+
+    fn commit_of(&self, seat: usize) -> Commitment {
+        let last = self.nodes[seat - 1].sent.iter().rev().find_map(|f| match f {
+            DipFrame::Commit(b) => Some(Commitment::decode(b).expect("a commitment")),
+            _ => None,
+        });
+        last.expect("it committed")
+    }
+
+    fn shares_sent(&self, seat: usize) -> usize {
+        self.nodes[seat - 1].sent.iter().filter(|f| matches!(f, DipFrame::Share(_))).count()
+    }
+}
+
+/// All builds agree who leads.
+#[test]
+fn the_order_is_pinned() {
+    let pre = [&[22, 0, 0, 0][..], b"molt-dao-sign-order-v1", &[32, 0, 0, 0], &[5; 32], &[3, 1]].concat();
+    let want: Hash = sha2::Sha256::digest(pre).into();
+    assert_eq!(rank(&what(5), 0x103), want);
+}
+
+#[test]
+fn t_seats_sign_a_statement() {
+    for (t, n) in [(2, 2), (2, 3), (3, 5), (5, 5)] {
+        let mut w = World::new(t, n, 1);
+        w.want(1);
+        w.settle();
+        assert_eq!(w.signed(), BTreeSet::from([b"we agree".to_vec()]), "{t} of {n}, at once");
+        let asks = w.nodes.iter().flat_map(|x| &x.sent).filter(|f| matches!(f, DipFrame::Ask(_))).count();
+        assert_eq!(asks, 1, "one coordinator");
+        assert!(w.nodes.iter().all(|x| x.faults.is_empty() && x.signed.len() == 1), "every seat has it");
+        assert!(w.nodes.iter().all(|x| x.signer.as_ref().is_some_and(|k| k.open() == 0)));
+    }
+}
+
+#[test]
+fn a_vanished_coordinator_is_replaced() {
+    let mut w = World::new(3, 5, 2);
+    w.stale = true;
+    for s in 1..=5 {
+        w.with(s, |k, env| k.want(what(1), GEN, env));
+    }
+    let first = w.leader();
+    w.nodes[first - 1].signer = None;
+    w.settle();
+    assert!(w.signed().is_empty());
+    w.pass(200);
+    assert_eq!(w.signed().len(), 1);
+    assert_ne!(w.nodes.iter().filter(|n| !n.signed.is_empty()).count(), 0);
+}
+
+/// Still counted as present, the first in line never even asks.
+#[test]
+fn the_turn_passes_a_seat_that_never_asks() {
+    let mut w = World::new(3, 5, 2);
+    w.stale = true;
+    let first = (1..=5_u16).min_by_key(|s| rank(&what(1), *s)).expect("five");
+    w.nodes[usize::from(first) - 1].signer = None;
+    w.want(1);
+    w.settle();
+    assert!(w.signed().is_empty());
+    w.pass(200);
+    assert_eq!(w.signed().len(), 1);
+}
+
+#[test]
+fn two_coordinators_give_one_message() {
+    let mut w = World::new(2, 3, 3);
+    w.want(1);
+    // another seat asks at the same time
+    let other = (1..=3).find(|s| *s != w.leader()).expect("another");
+    let (_, _, own, ask) = w.rogue(other);
+    w.send(other, ask);
+    w.send(other, DipFrame::Commit(own.encode()));
+    w.settle();
+    w.pass(60);
+    assert_eq!(w.signed(), BTreeSet::from([b"we agree".to_vec()]));
+    assert!(w.nodes.iter().all(|n| n.pins.len() <= 1 && n.faults.is_empty()));
+}
+
+#[test]
+fn a_signer_refuses_what_its_chain_lacks() {
+    let mut w = World::new(3, 3, 4);
+    w.nodes[1].knows.clear();
+    w.want(1);
+    w.pass(300);
+    assert!(w.signed().is_empty());
+    assert!(!w.nodes[1].sent.iter().any(|f| matches!(f, DipFrame::Commit(_) | DipFrame::Share(_))));
+    assert!(w.nodes.iter().all(|n| n.faults.is_empty()), "to lag is no fault");
+    w.nodes[1].knows.insert(what(1), b"we agree".to_vec());
+    w.pass(1_500);
+    assert_eq!(w.signed().len(), 1, "it caught up");
+
+    // the seat knows another text under this reference
+    let mut w = World::new(2, 2, 4);
+    w.nodes[1].knows.insert(what(1), b"we disagree".to_vec());
+    w.want(1);
+    w.pass(300);
+    assert!(w.signed().is_empty());
+}
+
+/// Between its commitment and the package the statement stopped to hold.
+#[test]
+fn what_no_longer_holds_gets_no_share() {
+    let mut w = World::new(2, 2, 5);
+    let (_, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+    w.nodes[0].knows.clear();
+    w.deliver(1, 2, DipFrame::Package(Package::new(&named).expect("a package").encode()));
+    assert_eq!(w.shares_sent(1), 0);
+    assert!(w.nodes[0].pins.is_empty());
+}
+
+#[test]
+fn pause_between_the_rounds_gives_no_share() {
+    for (pause, shares) in [(59, 1), (60, 0)] {
+        let mut w = World::new(2, 2, 6);
+        let (_, _, own, ask) = w.rogue(2);
+        w.deliver(1, 2, ask);
+        let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+        w.now += pause;
+        w.deliver(1, 2, DipFrame::Package(Package::new(&named).expect("a package").encode()));
+        assert_eq!(w.shares_sent(1), shares, "after {pause} s");
+    }
+    // and none after the mode changed
+    let mut w = World::new(2, 2, 6);
+    let (_, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+    w.nodes[0].signer.as_mut().expect("up").drop_sessions();
+    w.deliver(1, 2, DipFrame::Package(Package::new(&named).expect("a package").encode()));
+    assert_eq!(w.shares_sent(1), 0);
+}
+
+/// One text per statement, over restarts too, and none whose digest could not
+/// be stored.
+#[test]
+fn a_seat_signs_one_text_per_statement() {
+    let mut w = World::new(2, 2, 7);
+    w.want(1);
+    w.settle();
+    assert_eq!(w.signed().len(), 1);
+    for s in 0..2 {
+        w.nodes[s].knows.insert(what(1), b"something else".to_vec());
+        let mut signer = Signer::new(u16::try_from(s + 1).expect("small"), 2);
+        signer.set_key(GEN, Some(copy(&w.keys[s])));
+        w.nodes[s].signer = Some(signer);
+    }
+    w.want(1);
+    w.pass(600);
+    assert_eq!(w.signed().len(), 1);
+
+    let mut w = World::new(2, 2, 7);
+    w.nodes[0].pin_fails = true;
+    w.want(1);
+    w.pass(600);
+    assert!(w.signed().is_empty() && w.shares_sent(1) == 0);
+    w.nodes[0].pin_fails = false;
+    w.pass(1_500);
+    assert_eq!(w.signed().len(), 1);
+}
+
+#[test]
+fn a_silent_signer_goes_last() {
+    for i in 1..=6 {
+        let mut w = World::idle(3, 5, 8);
+        for n in &mut w.nodes {
+            n.knows.insert(what(i), b"we agree".to_vec());
+        }
+        w.nodes[2].mute = true;
+        w.nodes[3].mute = true;
+        w.want(i);
+        w.settle();
+        w.pass(60);
+        assert_eq!(w.signed().len(), 1, "named once, then left aside: {i}");
+        assert!(w.nodes.iter().all(|n| n.faults.is_empty()), "silence is no fault");
+    }
+}
+
+/// The silent seat commits first again, and is not named again.
+#[test]
+fn a_silent_seat_is_named_only_when_no_other_is_left() {
+    let mut w = World::new(2, 3, 16);
+    w.want(1);
+    let lead = w.leader();
+    w.nodes.iter_mut().for_each(|n| n.inbox.clear());
+    let [silent, other] = [1, 2].map(|k| (lead - 1 + k) % 3 + 1);
+    let answer = |w: &mut World, seat: usize| {
+        let asked = w.nodes[lead - 1].sent.iter().rev().find_map(|f| if let DipFrame::Ask(a) = f { Some(a.session) } else { None });
+        let (_, c) = commit(&w.keys[seat - 1], asked.expect("asked"), b"we agree", &mut w.rng).expect("commits");
+        w.deliver(lead, seat, DipFrame::Commit(c.encode()));
+        let named = w.nodes[lead - 1].sent.iter().filter_map(|f| if let DipFrame::Package(b) = f { Package::decode(b).ok() } else { None });
+        named.map(|p| p.seats().any(|s| usize::from(s) == silent)).collect::<Vec<_>>()
+    };
+    assert_eq!(answer(&mut w, silent), [true]);
+    w.now += 20;
+    w.with(lead, |k, env| k.tick(env));
+    assert_eq!(answer(&mut w, silent), [true], "it waits for another");
+    assert_eq!(answer(&mut w, other), [true, false]);
+}
+
+#[test]
+fn lost_frames_only_cost_time() {
+    for seed in 0..4 {
+        let mut w = World::new(3, 5, seed);
+        w.loss = 20;
+        w.want(1);
+        w.settle();
+        w.pass(3_600);
+        assert_eq!(w.signed().len(), 1, "seed {seed}");
+    }
+}
+
+fn altered(share: &SigShare) -> SigShare {
+    let mut bytes = share.encode();
+    let at = bytes.len() - 32;
+    bytes[at] ^= 1;
+    SigShare::decode(&bytes).expect("still a scalar")
+}
+
+/// A bad share names its sender, and the others finish without it.
+#[test]
+fn a_bad_share_leaves_its_sender_out() {
+    let mut w = World::new(2, 3, 9);
+    w.nodes[1].signer = None;
+    w.nodes[2].signer = None;
+    // seat 1 leads with the lying seat 2 present
+    let lie = |w: &mut World| {
+        let ask = w.nodes[0].sent.iter().find_map(|f| if let DipFrame::Ask(a) = f { Some(a.clone()) } else { None })?;
+        let (nonce, c) = commit(&w.keys[1], ask.session, b"we agree", &mut w.rng).expect("commits");
+        w.deliver(1, 2, DipFrame::Commit(c.encode()));
+        let package = w.nodes[0].sent.iter().rev().find_map(|f| if let DipFrame::Package(b) = f { Some(b.clone()) } else { None })?;
+        let package = Package::decode(&package).expect("a package");
+        let share = nonce.sign(&w.keys[1], b"we agree", &package).expect("signs");
+        w.deliver(1, 2, DipFrame::Share(altered(&share).encode()));
+        Some(())
+    };
+    let lone = |w: &mut World| {
+        w.with_present(1, vec![1, 2], |k, env| k.want(what(1), GEN, env));
+    };
+    lone(&mut w);
+    for _ in 0..200 {
+        if lie(&mut w).is_some() {
+            break;
+        }
+        w.now += 5;
+        w.with_present(1, vec![1, 2], |k, env| k.tick(env));
+    }
+    assert_eq!(w.nodes[0].faults, [(2, SignFault::BadShare)]);
+    assert_eq!(w.nodes[0].signer.as_ref().map(|k| (k.at_fault(w.now), k.at_fault(w.now + 86_400))), Some((vec![2], vec![])));
+    assert!(w.signed().is_empty());
+    // left out: its asks and commitments count for nothing for a day
+    let (_, _, _, ask) = w.rogue(2);
+    let before = w.nodes[0].sent.len();
+    w.deliver(1, 2, ask.clone());
+    assert_eq!(w.nodes[0].sent.len(), before);
+    let mut signer = Signer::new(3, 3);
+    signer.set_key(GEN, Some(copy(&w.keys[2])));
+    w.nodes[2].signer = Some(signer);
+    w.with(3, |k, env| k.want(what(1), GEN, env));
+    w.pass(1_500);
+    assert_eq!(w.signed().len(), 1);
+}
+
+impl World {
+    fn with_present(&mut self, seat: usize, up: Vec<u16>, f: impl FnOnce(&mut Signer, &SignEnv<'_>) -> Vec<SignOut>) {
+        self.with(seat, |k, env| {
+            let env = SignEnv { present: &|_| up.clone(), ..*env };
+            f(k, &env)
+        });
+    }
+}
+
+/// A coordinator that sends two packages is at fault, not the seats whose
+/// shares then disagree.
+#[test]
+fn two_packages_are_the_coordinators_fault() {
+    let mut w = World::new(2, 3, 10);
+    let (session, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let (_, third) = commit(&w.keys[2], session, b"we agree", &mut w.rng).expect("commits");
+    let pack = |a: (u16, Commitment), b: (u16, Commitment)| {
+        DipFrame::Package(Package::new(&BTreeMap::from([a, b])).expect("a package").encode())
+    };
+    let first = pack((2, own.clone()), (3, third.clone()));
+    let mine = w.commit_of(1);
+    w.deliver(1, 2, first.clone());
+    w.deliver(1, 2, first);
+    assert!(w.nodes[0].faults.is_empty(), "twice the same is no fault");
+    w.deliver(1, 2, pack((1, mine), (2, own)));
+    assert_eq!(w.nodes[0].faults, [(2, SignFault::TwoPackages)]);
+    assert_eq!(w.shares_sent(1), 0, "no share for the second");
+}
+
+/// The package names another commitment for this seat than it sent.
+#[test]
+fn a_changed_commitment_is_the_coordinators_fault() {
+    let mut w = World::new(2, 2, 11);
+    let (session, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let (_, not_mine) = commit(&w.keys[0], session, b"we agree", &mut w.rng).expect("commits");
+    let package = Package::new(&BTreeMap::from([(1, not_mine), (2, own)])).expect("a package");
+    w.deliver(1, 2, DipFrame::Package(package.encode()));
+    assert_eq!(w.nodes[0].faults, [(2, SignFault::BadPackage)]);
+    assert_eq!(w.shares_sent(1), 0);
+}
+
+/// A share over a package the coordinator never sent puts its sender at fault
+/// once the session is over; where no package came at all, nobody.
+#[test]
+fn a_share_over_an_unknown_package_names_its_sender() {
+    for package_seen in [true, false] {
+        let mut w = World::new(2, 3, 12);
+        let (session, _, own, ask) = w.rogue(2);
+        w.deliver(1, 2, ask);
+        let (nonce, third) = commit(&w.keys[2], session, b"we agree", &mut w.rng).expect("commits");
+        let real = Package::new(&BTreeMap::from([(2, own), (3, third.clone())])).expect("a package");
+        let made_up = Package::new(&BTreeMap::from([(1, w.commit_of(1)), (3, third)])).expect("a package");
+        let share = nonce.sign(&w.keys[2], b"we agree", &made_up).expect("signs");
+        w.deliver(1, 3, DipFrame::Share(share.encode()));
+        assert!(w.nodes[0].faults.is_empty(), "the package may be on its way");
+        if package_seen {
+            w.deliver(1, 2, DipFrame::Package(real.encode()));
+        }
+        w.now += 61;
+        w.with(1, |k, env| k.tick(env));
+        let named: &[_] = if package_seen { &[(3, SignFault::UnknownPackage)] } else { &[] };
+        assert_eq!(w.nodes[0].faults, named);
+    }
+}
+
+/// A session is opened by the seat in its id alone.
+#[test]
+fn no_seat_opens_a_session_in_anothers_name() {
+    let mut w = World::new(2, 3, 13);
+    let (_, _, _, ask) = w.rogue(2);
+    w.deliver(1, 3, ask.clone());
+    assert!(w.nodes[0].sent.is_empty());
+    w.deliver(1, 2, ask);
+    assert_eq!(w.nodes[0].sent.len(), 1);
+}
+
+/// Seats that open sessions and never finish them take no place for good.
+#[test]
+fn idle_sessions_are_bounded_and_give_way() {
+    let mut w = World::new(2, 9, 14);
+    for i in 1..=40_u8 {
+        w.nodes[0].knows.insert(what(i), b"we agree".to_vec());
+    }
+    let ask_all = |w: &mut World, seats: std::ops::RangeInclusive<usize>| {
+        for of in seats {
+            for i in 1..=40 {
+                let (_, _, _, ask) = w.rogue(of);
+                let DipFrame::Ask(mut ask) = ask else { unreachable!() };
+                ask.reference = [i; 32];
+                w.deliver(1, of, DipFrame::Ask(ask));
+            }
+        }
+    };
+    ask_all(&mut w, 2..=8);
+    let open = |w: &World| w.nodes[0].signer.as_ref().map(Signer::open);
+    assert!(open(&w).is_some_and(|n| n == 14), "2 of each seat: {:?}", open(&w));
+    // others commit, so the seats that lead are the ones that fail
+    let ids: Vec<_> = w.nodes[0].sent.iter().filter_map(|f| if let DipFrame::Commit(b) = f { Commitment::decode(b).ok() } else { None }).collect();
+    for c in ids {
+        let (_, other) = commit(&w.keys[8], *c.session(), b"we agree", &mut w.rng).expect("commits");
+        w.deliver(1, 9, DipFrame::Commit(other.encode()));
+    }
+    w.now += 61;
+    w.with(1, |k, env| k.tick(env));
+    assert_eq!(open(&w), Some(0));
+    ask_all(&mut w, 2..=8);
+    let before = w.nodes[0].sent.len();
+    let (_, _, _, honest) = w.rogue(9);
+    w.deliver(1, 9, honest);
+    assert_eq!(w.nodes[0].sent.len(), before + 1, "a seat that never failed gets a place");
+}
+
+#[test]
+fn foreign_bytes_never_panic() {
+    let mut w = World::new(2, 3, 15);
+    w.want(1);
+    w.settle();
+    w.want(1);
+    let mut frames: Vec<Vec<u8>> = w
+        .nodes
+        .iter()
+        .flat_map(|n| &n.sent)
+        .filter_map(|f| match f {
+            DipFrame::Commit(b) | DipFrame::Package(b) | DipFrame::Share(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect();
+    frames.push(Vec::new());
+    for base in frames {
+        for i in 0..=base.len() {
+            let mut b = base.clone();
+            match b.get_mut(i) {
+                Some(x) => *x ^= 0x81,
+                None => b.push(0),
+            }
+            for from in [0, 1, 2, 3, 4, u16::MAX] {
+                for f in [DipFrame::Commit(b.clone()), DipFrame::Package(b.clone()), DipFrame::Share(b.clone())] {
+                    w.deliver(1, from.into(), f);
+                }
+            }
+        }
+    }
+    assert!(w.nodes[0].faults.is_empty() || w.nodes[0].signed.len() == 1);
+}

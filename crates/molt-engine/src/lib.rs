@@ -42,6 +42,7 @@ mod chain;
 mod compaction;
 mod consulate;
 mod chat;
+mod diplomacy;
 mod configstore;
 mod events;
 mod ext_store;
