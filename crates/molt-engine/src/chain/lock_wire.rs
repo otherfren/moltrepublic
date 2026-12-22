@@ -27,6 +27,8 @@ pub(crate) const LOCK_NOT_EVERYWHERE: &str = "a seat runs a build without the lo
 /// review: off, a founding ratifies no `chain-lock`, a `set_features`
 /// naming it is refused, the capability is not announced, and a chain that
 /// carries the key is not signed on. A test seam turns it on per engine.
+/// Settle first: a forced value is signed even after this seat acked a
+/// Consulate withdrawal.
 pub(crate) const CHAIN_LOCK_AVAILABLE: bool = false;
 
 /// The refusal while the lock is dark.

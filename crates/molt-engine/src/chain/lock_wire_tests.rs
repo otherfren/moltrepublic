@@ -2612,3 +2612,41 @@ fn a_decided_value_waits_for_the_lost_final_block() {
     assert_eq!(net.heights(), vec![1, 1, 1]);
     assert_eq!(applied_id(&net.seats[0], 1), Some(id));
 }
+
+/// Both places where the lock signs note the end of a request first; what
+/// the disk refuses is not signed.
+#[test]
+fn the_lock_notes_the_end_of_a_request_before_it_signs() {
+    use molt_core::chain::{BLOCK_V2_FEATURE, CONSULATE_FEATURE};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _in = rt.enter();
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
+    b.commit_org(1, "set_features", CONSULATE_FEATURE, &SEATS[..2]);
+    let request = "ab".repeat(32);
+    let payload = json!({ "op": "discard", "request": request, "key": format!("{:016x}", 7) });
+    let change = ChainChange::Applied { proposal_id: 70, surface: Surface::Consulate, payload: payload.clone() };
+    for (accepts, disk) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut st, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &SEATS);
+        st.chain.lock.enabled_override = Some(true);
+        st.lock_force(true);
+        hear(&mut st, T, &SEATS);
+        st.proposals.insert(70, molt_core::ProposalRecord::new(Surface::Consulate, payload.clone(), "dora".into()));
+        st.chain.lock.approved_forced.insert(70);
+        if !disk {
+            std::fs::remove_dir_all(dir.join("consulate")).ok();
+            std::fs::write(dir.join("consulate"), b"").expect("a file in its place");
+        }
+        let slot = st.lock_slot().expect("slot");
+        let value = st.lock_value(slot.height, &change).expect("value");
+        let ballot = Ballot { round: 5, leader: "dora".into() };
+        let signed = if accepts {
+            st.lock_acceptor_accept(&slot, &ballot, &value, 70, Some(change.clone()), Some(Vec::new()));
+            sent_kinds(&st).contains(&"accepted")
+        } else {
+            !st.lock_forced_evidence(&slot, &ballot, &value, 70, Some(&change)).is_empty()
+        };
+        assert_eq!(signed, disk, "accepts {accepts}, disk {disk}");
+        let noted = st.ext.open.as_ref().and_then(|o| o.shelf.meta.signed.get(&request).copied());
+        assert_eq!(noted.filter(|_| disk), disk.then_some(slot.height), "accepts {accepts}, disk {disk}");
+    }
+}
