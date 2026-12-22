@@ -200,11 +200,14 @@ fn paths(heads: &[(u8, String, usize)]) -> Vec<Vec<String>> {
 pub(crate) fn sections(body: &str) -> Vec<(Vec<String>, Range<usize>)> {
     let heads = heads(body);
     let paths = paths(&heads);
+    // both run in document order: one walk pairs them
+    let mut at = heads.iter().zip(paths).peekable();
     outline(body)
         .1
         .into_iter()
         .map(|r| {
-            let path = heads.iter().position(|h| h.2 == r.start).map(|i| paths[i].clone()).unwrap_or_default();
+            while at.next_if(|(h, _)| h.2 < r.start).is_some() {}
+            let path = at.next_if(|(h, _)| h.2 == r.start).map(|(_, p)| p).unwrap_or_default();
             (path, r)
         })
         .collect()
@@ -470,6 +473,16 @@ mod tests {
             Some(Lang::En)
         );
         assert_eq!(detect("Kurz."), None);
+    }
+
+    #[test]
+    fn sections_of_a_page_full_of_headings_come_in_linear_time() {
+        let body = "# a\n".repeat(100_000);
+        let t = std::time::Instant::now();
+        let got = sections(&body);
+        assert_eq!(got.len(), 100_000);
+        assert_eq!(got[99_999], (vec!["a".to_string()], 399_996..400_000));
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
     #[test]
