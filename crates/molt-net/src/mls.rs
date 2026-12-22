@@ -1098,7 +1098,8 @@ impl MlsMember {
     }
 
     /// Snapshot the CURRENT (pre-merge) state into the prior slot, so a
-    /// losing concurrent commit can be rewound (N3 §1).
+    /// losing concurrent commit can be rewound (N3 §1). One level only: the
+    /// slot before it is dropped, not nested.
     fn arm_prior_slot(
         &mut self,
         commit_bytes: &[u8],
@@ -1106,7 +1107,14 @@ impl MlsMember {
         removed: Vec<String>,
     ) -> Result<(), MlsError> {
         let epoch = self.epoch();
-        let snapshot = self.snapshot()?;
+        let before = self.prior.take();
+        let snapshot = match self.snapshot() {
+            Ok(s) => s,
+            Err(e) => {
+                self.prior = before;
+                return Err(e);
+            }
+        };
         self.prior = Some((epoch, snapshot, CommitKey::new(commit_bytes), removed, committer));
         self.slot_commit = Some(commit_bytes.to_vec());
         Ok(())
@@ -1457,7 +1465,7 @@ impl MlsMember {
             name: snap.name,
             group: Some(group),
             // v4 carries the slot; older blobs restore without one
-            prior: snap.prior,
+            prior: snap.prior.map(|p| (p.0, without_prior(p.1), p.2, p.3, p.4)),
             roster_keys: None,
             // v2 blobs carry the ring; a v1 blob restored it empty above
             exporter_ring: snap.exporter_ring,
@@ -1474,6 +1482,27 @@ impl MlsMember {
             reserve_refused: false,
         })
     }
+}
+
+/// `blob` without the prior slot an older build nested in it, everything
+/// behind the layout kept. An unreadable one is returned as it is.
+fn without_prior(blob: Vec<u8>) -> Vec<u8> {
+    fn cut<T: Serialize + serde::de::DeserializeOwned>(blob: &[u8], clear: impl Fn(&mut T) -> bool) -> Option<Vec<u8>> {
+        let mut snap: T = bincode::deserialize(blob).ok()?;
+        let head = usize::try_from(bincode::serialized_size(&snap).ok()?).ok()?;
+        if !clear(&mut snap) {
+            return None;
+        }
+        let mut out = bincode::serialize(&snap).ok()?;
+        out.extend_from_slice(blob.get(head..)?);
+        Some(out)
+    }
+    let pruned = match blob.first() {
+        Some(&SNAPSHOT_VERSION) => cut::<MlsSnapshot>(&blob, |s| s.prior.take().is_some()),
+        Some(4) => cut::<MlsSnapshotV4>(&blob, |s| s.prior.take().is_some()),
+        _ => None,
+    };
+    pruned.unwrap_or(blob)
 }
 
 /// Stage one commit with exactly `removals` and `adds` as INLINE proposals
@@ -2537,6 +2566,105 @@ mod tests {
                 group.store_pending_proposal(m.provider.storage(), *p).expect("store");
             }
             other => panic!("not a proposal: {other:?}"),
+        }
+    }
+
+    /// `m` commits a fresh leaf of its own and merges it.
+    fn self_update(m: &mut MlsMember) -> Vec<u8> {
+        let group = m.group.as_mut().expect("group");
+        let commit = group
+            .self_update(&m.provider, &m.signer, LeafNodeParameters::default())
+            .expect("update")
+            .into_messages()
+            .0
+            .to_bytes()
+            .expect("bytes");
+        group.merge_pending_commit(&m.provider).expect("merge");
+        commit
+    }
+
+    fn reopened(m: &MlsMember) -> MlsMember {
+        MlsMember::restore(&m.snapshot().expect("snapshot")).expect("restore")
+    }
+
+    /// The prior slot inside the prior slot of `m`'s own snapshot.
+    fn nested(m: &MlsMember) -> Option<PriorSlot> {
+        let blob = &m.prior.as_ref().expect("armed").1;
+        match blob[0] {
+            4 => {
+                let v4: MlsSnapshotV4 = bincode::deserialize(blob).expect("v4");
+                v4.prior.map(|(e, s, k, r)| (e, s, CommitKey { digest: k.digest }, r, String::new()))
+            }
+            _ => bincode::deserialize::<MlsSnapshot>(blob).expect("v5").prior,
+        }
+    }
+
+    /// A snapshot holds one prior state, however many commits were merged.
+    #[test]
+    fn snapshots_do_not_nest() {
+        let [mut founder, _, mut cara, _] = four_seats();
+        let mut sizes = Vec::new();
+        for _ in 0..12 {
+            founder.decrypt(&self_update(&mut cara)).expect("founder merges");
+            assert!(nested(&founder).is_none());
+            sizes.push(founder.snapshot().expect("snap").len());
+        }
+        assert!(sizes[11] < sizes[1] * 2, "snapshot grows per commit: {sizes:?}");
+    }
+
+    /// A nested blob of an older build opens with its one prior state, whose
+    /// own-send counter stays.
+    #[test]
+    fn a_restore_prunes_a_nested_prior() {
+        let [mut founder, _, mut cara, _] = four_seats();
+        founder.decrypt(&self_update(&mut cara)).expect("merge");
+        founder.encrypt(b"counted").expect("send");
+        let (own, inner) = (founder.own, founder.snapshot().expect("nesting blob"));
+        founder.decrypt(&self_update(&mut cara)).expect("merge");
+        founder.prior.as_mut().expect("armed").1 = inner.clone();
+        assert!(nested(&founder).is_some(), "the older build's shape");
+        let again = reopened(&founder);
+        assert!(nested(&again).is_none());
+        let slot = again.prior.as_ref().expect("the one level stays");
+        assert_eq!((slot.0, slot.2), founder.prior.as_ref().map(|p| (p.0, p.2)).expect("armed"));
+        let back = MlsMember::restore(&slot.1).expect("the pruned state opens");
+        assert!(back.own_known && back.own == own && back.epoch() == slot.0);
+        // the same for a prior state written as v4
+        let v5: MlsSnapshot = bincode::deserialize(&inner).expect("v5");
+        let v4 = MlsSnapshotV4 {
+            version: 4,
+            name: v5.name,
+            signer_pub: v5.signer_pub,
+            group_id: v5.group_id,
+            storage: v5.storage,
+            exporter_ring: v5.exporter_ring,
+            exporter_ring_epochs: v5.exporter_ring_epochs,
+            prior: v5.prior.map(|(e, s, k, r, _)| (e, s, CommitKeyV4 { _created_at: 1, digest: k.digest }, r)),
+        };
+        founder.prior.as_mut().expect("armed").1 = bincode::serialize(&v4).expect("v4 bytes");
+        assert!(nested(&founder).is_some());
+        let again = reopened(&founder);
+        assert!(nested(&again).is_none());
+        MlsMember::restore(&again.prior.expect("slot").1).expect("the pruned v4 state opens");
+    }
+
+    /// A seat that reopens before, between and after two crossed commits
+    /// ends where one that never closed does.
+    #[test]
+    fn a_reopen_at_any_point_keeps_the_rewind() {
+        for cuts in 0..8u8 {
+            let (mut founder, mut alice, mut bob, commit_a, commit_b, a_wins) = crossed_rekeys();
+            let cut = |m: MlsMember, at: u8| if cuts & at == 0 { m } else { reopened(&m) };
+            let (lost, won) = if a_wins { (&commit_b, &commit_a) } else { (&commit_a, &commit_b) };
+            founder = cut(founder, 1);
+            assert!(matches!(founder.decrypt(lost).expect("merge"), MlsIncoming::Commit { .. }));
+            founder = cut(founder, 2);
+            assert!(matches!(founder.decrypt(won).expect("contest"), MlsIncoming::CommitRewound { .. }));
+            founder = cut(founder, 4);
+            assert!(matches!(founder.decrypt(lost).expect("late copy"), MlsIncoming::CommitSuperseded));
+            let (winner, who) = if a_wins { (&mut alice, "alice") } else { (&mut bob, "bob") };
+            let m = winner.encrypt(b"on the winner").expect("send");
+            assert_app(founder.decrypt(&m).expect("reads"), who, b"on the winner");
         }
     }
 
