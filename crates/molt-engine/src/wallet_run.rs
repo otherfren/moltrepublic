@@ -758,7 +758,7 @@ impl State {
     /// or `wallet` ratified at this founding (§3.2) - unless a decline of the
     /// card or in a run withdrew it (W6).
     fn wallet_consents(&self, init: u64) -> bool {
-        let standing = (self.chain.own_approvals.contains(&init) && !self.wallet_declined(init, &self.member()))
+        let standing = (self.approves(init) && !self.wallet_declined(init, &self.member()))
             || self.wallet_founding_consents(init);
         self.purse.run.consented.contains(&init) || (standing && !self.purse.run.withdrawn.contains(&init))
     }
@@ -1085,7 +1085,7 @@ impl State {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            let mine = self.chain.own_approvals.contains(&id);
+            let mine = self.approves(id);
             if mine && self.own_signature_stands(id) {
                 continue;
             }

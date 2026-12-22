@@ -298,6 +298,20 @@ fn valid_signers(
     ok
 }
 
+/// Whether `member`'s own signature on `block` verifies under the layout in
+/// force at its height.
+pub(super) fn signed_by(
+    republic_id: &str,
+    identities: &[MemberIdentity],
+    block: &ChainBlock,
+    v2_from: Option<u64>,
+    member: &str,
+) -> bool {
+    let bytes = signing_bytes(republic_id, block.height, &block.prev, &block.change, v2_from);
+    let own: Vec<RosterAttestation> = block.sigs.iter().filter(|a| a.member == member).cloned().collect();
+    !valid_signers(identities, &bytes, &own).is_empty()
+}
+
 /// Evolve the roster for the blocks that *follow* a membership change.
 fn apply_membership(
     identities: &mut Vec<MemberIdentity>,

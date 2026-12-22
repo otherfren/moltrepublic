@@ -1411,12 +1411,14 @@ pub(crate) struct ChainProjection {
     /// (keyed by proposal id; never persisted, rebuilt from gossip). Once a
     /// proposal gathers m distinct signatures the committer seals a block.
     pub(crate) pending_sigs: HashMap<u64, chain::PendingApproval>,
-    /// The proposals THIS node signed (its own decisions), written only by
-    /// the own signing path. The re-base re-expresses a standing decision
+    /// The proposals THIS node approved (its own decisions, never a cut),
+    /// each with the digest of the change it was given for; read it through
+    /// [`State::approves`]. The re-base re-expresses a standing decision
     /// from here — never from `pending_sigs`, whose entries any peer fills
     /// under any roster name (review 2026-08-25: a forged own entry made
-    /// the node sign for real).
-    pub(crate) own_approvals: std::collections::BTreeSet<u64>,
+    /// the node sign for real). `None`: loaded without a digest, stands for
+    /// nothing until a signature proves it ([`State::prove_own_approval`]).
+    pub(crate) own_approvals: BTreeMap<u64, Option<String>>,
     /// When this node last served a catch-up to each requester: a
     /// `ChainRequest` is an amplifier (the whole chain + blob + open cards
     /// per frame, into the durable log), so one requester is served at

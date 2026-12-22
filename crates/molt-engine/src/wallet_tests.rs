@@ -154,7 +154,7 @@ fn a_future_birthday_is_declined_but_a_lagging_daemon_is_not() {
     card_from(&mut st, "c", 6, init(3020, "mainnet"));
     assert_eq!(st.proposals.get(&6).map(|p| p.state), Some(ProposalState::Proposed));
     st.cmd_approve(ProposalId(6), None).expect("a lagging daemon still approves");
-    assert!(st.chain.own_approvals.contains(&6));
+    assert!(st.chain.own_approvals.contains_key(&6));
 
     card_from(&mut st, "c", 7, init(3000, "stagenet"));
     assert_eq!(st.proposals.get(&7).map(|p| p.state), Some(ProposalState::Rejected), "another network");
@@ -170,10 +170,10 @@ fn a_seat_without_a_daemon_abstains() {
     refused(st.cmd_approve(ProposalId(5), None), &WalletRefusal::Held(Box::new(WalletRefusal::NoDaemon)));
     let p = st.proposals.get(&5).expect("card");
     assert_eq!(p.state, ProposalState::Proposed);
-    assert!(p.decliners.is_empty() && !st.chain.own_approvals.contains(&5));
+    assert!(p.decliners.is_empty() && !st.chain.own_approvals.contains_key(&5));
     with_daemon(&mut st, 3090);
     st.wallet_review();
-    assert!(st.chain.own_approvals.contains(&5), "the standing consent signs");
+    assert!(st.chain.own_approvals.contains_key(&5), "the standing consent signs");
 }
 
 /// Plan §10.25b: the init card is approvable while `wallet` is off, and
@@ -188,7 +188,7 @@ fn the_init_card_is_approvable_while_wallet_is_off() {
     assert!(st.feature_on(Surface::Wallet), "the open card shows the purse");
     assert!(!st.effective_features().iter().any(|f| f == "wallet"), "but enables nothing");
     st.cmd_approve(ProposalId(5), None).expect("the feature gate exempts the init");
-    assert!(st.chain.own_approvals.contains(&5));
+    assert!(st.chain.own_approvals.contains_key(&5));
 
     let mut st = genesis_seat("a", &b, b.blocks.clone());
     with_daemon(&mut st, 3000);
@@ -229,7 +229,7 @@ fn the_signing_path_runs_the_wallet_check() {
     let mut st = genesis_seat("a", &b, b.blocks.clone());
     card_from(&mut st, "b", 5, init(2990, "mainnet"));
     st.chain_sign_and_gossip_approval(5);
-    assert!(!st.chain.own_approvals.contains(&5), "no daemon, no signature");
+    assert!(!st.chain.own_approvals.contains_key(&5), "no daemon, no signature");
 }
 
 /// A re-sign refused on a stale height is made once the daemon answers.

@@ -363,7 +363,7 @@ fn no_signature_of_this_seat_without_its_override() {
     let refused = walter.cmd_approve(ProposalId(CARD), None);
     assert!(matches!(&refused, Err(MoltError::CannotSign(w)) if w == OVERRIDE_FIRST), "{refused:?}");
     assert!(!signed(&walter, CARD));
-    walter.chain.own_approvals.insert(CARD);
+    walter.approve_unsigned(CARD);
     walter.resign_standing_approvals();
     assert!(!signed(&walter, CARD), "a standing approval waits too");
     walter.cmd_override_restore_hold(ProposalId(CARD)).expect("override");

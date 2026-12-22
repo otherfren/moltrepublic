@@ -556,7 +556,7 @@ fn a_held_relay_approval_survives_a_restart() {
     };
     assert!(!walter.own_signature_stands(id), "held on a forked chain");
     let mut back = reopen_chain_signer(walter, &dir, &b, "walter", false);
-    assert!(back.chain.own_approvals.contains(&id), "the held decision survives");
+    assert!(back.chain.own_approvals.contains_key(&id), "the held decision survives");
     back.cmd_net_delivery_tick().expect("tick");
     assert!(back.own_signature_stands(id), "signed on the settled chain");
 }

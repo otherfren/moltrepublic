@@ -1281,7 +1281,7 @@ impl State {
             let approved = (displaced.sigs.iter().any(|a| a.member == me) || p.voted.contains(&me))
                 && !p.decliners.contains(&me);
             if approved {
-                self.chain.own_approvals.insert(id);
+                self.record_own_approval(id, &displaced.change);
             }
         }
         tracing::info!(%member, id, height = displaced.height, "restore=displaced");
@@ -1293,12 +1293,13 @@ impl State {
         let materialized = self.proposals.get(&proposal_id).is_some_and(|p| p.by.is_empty());
         if materialized {
             self.proposals.remove(&proposal_id);
+            self.release_id(proposal_id);
         } else if let Some(p) = self.proposals.get_mut(&proposal_id) {
             p.state = ProposalState::Proposed;
             let approved = (displaced.sigs.iter().any(|a| a.member == me) || p.voted.contains(&me))
                 && !p.decliners.contains(&me);
             if approved {
-                self.chain.own_approvals.insert(proposal_id);
+                self.record_own_approval(proposal_id, &displaced.change);
             }
         }
     }

@@ -675,8 +675,12 @@ impl State {
         let standing: Vec<u64> = self
             .chain
             .own_approvals
-            .iter()
+            .keys()
+            .chain(self.chain.lock.intent_sent.iter())
             .copied()
+            .collect::<BTreeSet<u64>>()
+            .into_iter()
+            .filter(|id| self.lock_own_intent(*id))
             .filter(|id| self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed))
             .filter(|id| !self.own_signature_stands_freely(*id, height))
             .collect();
@@ -699,7 +703,7 @@ impl State {
             .intent_sent
             .iter()
             .copied()
-            .filter(|id| self.chain.own_approvals.contains(id))
+            .filter(|id| self.lock_own_intent(*id))
             .filter(|id| self.proposals.get(id).map_or(true, |p| p.state == ProposalState::Proposed))
             .filter(|id| !self.own_signature_stands_freely(*id, height))
             .collect();
@@ -844,11 +848,21 @@ impl State {
         }
     }
 
+    /// Whether this seat's announced intent for `id` is of the change
+    /// registered here: its approval, or the open cut it co-signs.
+    fn lock_own_intent(&self, id: u64) -> bool {
+        self.approves(id)
+            || (self.chain.lock.intent_sent.contains(&id)
+                && self.chain.proposal_changes.get(&id).is_some_and(|c| CutKind::of(c).is_some()))
+    }
+
     /// This seat approves `id` at a locked height: the intent (an unsigned
     /// `Approved`, once), and the leader acts on it (§7).
     pub(crate) fn lock_intent(&mut self, id: u64) {
         let me = self.member();
-        self.chain.own_approvals.insert(id);
+        if let Some(change) = self.proposal_change(id) {
+            self.record_own_approval(id, &change);
+        }
         self.lock_note_intent(id, &me);
         if self.chain.lock.intent_sent.insert(id) {
             let height = self.chain.head.as_ref().map_or(0, |h| h.height + 1);
@@ -989,7 +1003,7 @@ impl State {
             return Some("no signing key".into());
         }
         let me = self.member();
-        if !self.chain.own_approvals.contains(&id) {
+        if !self.lock_own_intent(id) {
             return Some("no intent".into());
         }
         if self.proposals.get(&id).is_some_and(|p| p.state != ProposalState::Proposed || p.decliners.contains(&me)) {
@@ -1826,7 +1840,7 @@ impl State {
         let me = self.member();
         // F1: an approval is of the change this seat's own record holds
         // under the id - never of whatever a frame carries under it
-        let approved = (self.chain.own_approvals.contains(&id)
+        let approved = (self.lock_own_intent(id)
             || self.chain.lock.approved_forced.contains(&id)
             || self.chain.lock.intents.get(&id).is_some_and(|v| v.contains(&me)))
             && self.proposal_change(id).as_ref() == Some(change);
@@ -2010,7 +2024,7 @@ impl State {
         if self.lock_enabled() {
             let chain = &mut self.chain;
             if let Some(w) = chain.walk.as_ref() {
-                chain.own_approvals.retain(|id| !w.seen.contains(id));
+                chain.own_approvals.retain(|id, _| !w.seen.contains(id));
             }
         }
         // a completion card whose height decided without it goes
@@ -2023,6 +2037,7 @@ impl State {
         let asked = self.chain.lock.needs_approval.as_ref().map(|n| n.id);
         for id in stale.into_iter().filter(|id| Some(*id) != asked) {
             self.proposals.remove(&id);
+            self.chain.own_approvals.remove(&id);
         }
         for p in self.proposals.values_mut().filter(|p| p.pending_completion) {
             if p.state == ProposalState::Applied {

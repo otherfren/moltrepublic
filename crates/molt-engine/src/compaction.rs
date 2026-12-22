@@ -121,6 +121,7 @@ impl State {
         for id in &gone {
             self.proposals.remove(id);
             self.chain.pending_sigs.remove(id);
+            self.release_id(*id);
             self.retired.insert(*id);
         }
         gone.len()

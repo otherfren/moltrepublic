@@ -431,14 +431,14 @@ impl State {
                 // decision. Both sides must be us: since the ingest keeps a
                 // peer's vote in the own log, a re-serve carrying OUR name
                 // in the body is that peer's claim, not our decision.
-                let mine = *by == self.member() && env.by == self.member();
-                if mine {
-                    self.chain.own_approvals.insert(id.0);
-                }
+                let own = *by == self.member() && env.by == self.member();
+                // the card precedes its approval in the own log: an id that
+                // names nothing yet was a cut's
+                let mine = own && self.replay_own_approval(id.0);
                 // B7: a vote its own author recorded is a standing intent
                 if env.by == *by {
                     self.lock_note_intent(id.0, by);
-                    if mine && sig.is_empty() {
+                    if own && sig.is_empty() {
                         self.chain.lock.intent_sent.insert(id.0);
                         self.chain.lock.intent_at.entry(id.0).or_insert(*height);
                     }
@@ -769,7 +769,8 @@ impl State {
                     })
                 })
                 .collect(),
-            own_approvals: self.chain.own_approvals.iter().copied().collect(),
+            own_approvals: self.chain.own_approvals.keys().copied().collect(),
+            own_approval_digests: self.chain.own_approvals.iter().filter_map(|(id, d)| Some((*id, d.clone()?))).collect(),
             heal_loops: self.chain.heal_loops.clone(),
             retired_proposals: self.retired.iter().copied().collect(),
             anchor_first_seats: {
@@ -947,7 +948,8 @@ impl State {
         // `Approved` arm: an own signature is genuine by construction (only
         // the own decision register vouches for it), every other one waits
         // for `reverify_all_pending` after the chain adoption
-        self.chain.own_approvals.extend(dump.own_approvals.iter().copied());
+        let digests = &dump.own_approval_digests;
+        self.chain.own_approvals.extend(dump.own_approvals.iter().map(|id| (*id, digests.get(id).cloned())));
         self.restore_heal_loops(&dump.heal_loops);
         self.recovery.anchor_first_seats.extend(dump.anchor_first_seats.iter().cloned());
         self.recovery.seal_first_seats.extend(dump.seal_first_seats.iter().cloned());
@@ -1001,12 +1003,13 @@ impl State {
         self.lock_restore_intents(&dump.intents);
         let me = self.member();
         for v in dump.votes {
-            let mine = v.member == me && self.chain.own_approvals.contains(&v.id);
+            let mine = v.member == me && self.chain.own_approvals.contains_key(&v.id);
             if mine && self.chain.adoption_pending {
                 self.note_replay_held(v.id, v.height);
             }
             self.collect_sig(v.id, v.height, &v.member, &v.sig, mine);
-            if mine {
+            // an unproven one waits for `reverify_all_pending`
+            if mine && self.approves(v.id) {
                 if let Some(p) = self.chain.pending_sigs.get_mut(&v.id) {
                     p.verified.insert(v.member.clone());
                 }

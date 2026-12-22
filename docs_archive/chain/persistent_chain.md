@@ -267,7 +267,20 @@ state; a signature is only its expression at one head+1.
 - The stance register is `own_approvals` (persisted). A decline or a
   withdraw removes the card from it; nothing else does while the card is
   open, and with Strict Order Mode dark an applied card is not pruned
-  from it either (the wallet's consent reads it after the init applied). A card displaced by a tip swap or a re-base re-enters it when the
+  from it either (the wallet's consent reads it after the init applied).
+- An approval is of one change: the register keeps a height-free digest
+  of the change it was given for (`own_approval_digests`), and it stands -
+  re-signs, re-sends, counts as consent - only while the id names that
+  very change. An id that stops naming anything here (a swept cut, a
+  retired card) takes its approval along.
+- The automatic co-signature of a cut (§7.6) attests a recomputed state
+  and is no stance: it never enters the register.
+- A snapshot older than the digests lists ids only. On open such an id
+  stands again only where a signature of this seat (the kept vote, or the
+  block that sealed it) covers the change the id names; else it is
+  dropped (`own_approval=dropped`) and the member approves again. An
+  older build reads the ids and ignores the digests.
+- A card displaced by a tip swap or a re-base re-enters it when the
   displaced block carries this seat's signature or the card's stashed
   voters name it.
 - Whenever the head+1 a seat would sign at changes - append, tip swap,

@@ -116,7 +116,7 @@ fn a_restored_proposer_holds_its_card_open_with_its_own_voice_gone() {
     assert_eq!(stance("a"), Some(molt_core::VoteState::Approved));
     assert_eq!(stance("b"), Some(molt_core::VoteState::Declined));
     assert_eq!(stance("c"), Some(molt_core::VoteState::Open), "the old device's signature died with its height");
-    assert!(!f.c.chain.own_approvals.contains(&f.pid.0), "the new device never decided it");
+    assert!(!f.c.chain.own_approvals.contains_key(&f.pid.0), "the new device never decided it");
     assert!(f.c.chat_by_id(&f.share).is_err(), "the share message stayed on the old device");
 }
 

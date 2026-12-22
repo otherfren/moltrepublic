@@ -3944,6 +3944,10 @@ pub struct EngineStateDump {
     /// `Approved` frames, so a snapshot must carry it for the same reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_approvals: Vec<u64>,
+    /// The digest of the change each of `own_approvals` was given for; an
+    /// id without one (an older snapshot) must be proven by a signature.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own_approval_digests: BTreeMap<u64, String>,
     /// G3: the catch-up rounds that repeat without progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heal_loops: Vec<HealLoop>,

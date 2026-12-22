@@ -635,7 +635,7 @@ fn a_displaced_purse_keeps_every_record_until_it_is_final() {
 #[test]
 fn a_decline_withdraws_consent_for_later_runs() {
     let (_, mut s) = three(true);
-    s[2].chain.own_approvals.insert(INIT);
+    s[2].approve_unsigned(INIT);
     s[0].wallet_start(Some([7; 32])).expect("start");
     let a = sent(&s[0]);
     deliver(&mut s[2], "a", &a);
@@ -683,7 +683,7 @@ fn a_reopen_with_a_record_re_attests_and_cosigns_at_once() {
     st.wallet_on_open(Ok(vec![records[2].encode()]));
     let sig = hex::encode(records[2].attestation);
     assert!(sent(&st).iter().any(|f| matches!(f, WalletFrame::Attest(a) if a.sig == sig)), "re-attested");
-    assert!(st.chain.own_approvals.contains(&9), "co-signed");
+    assert!(st.chain.own_approvals.contains_key(&9), "co-signed");
 }
 
 /// Design §3.3: position k starts after (k-1) steps of silence; a start
@@ -946,9 +946,9 @@ fn a_declined_founding_card_is_no_consent() {
 fn founding_consent_covers_every_init_card_until_one_applies() {
     let mut c = armed_seat("c");
     land_card(&mut c, 1, INIT, 3000);
-    assert!(c.chain.own_approvals.contains(&INIT), "the founding's card is approved");
+    assert!(c.chain.own_approvals.contains_key(&INIT), "the founding's card is approved");
     land_card(&mut c, 2, 9, 3000);
-    assert!(c.chain.own_approvals.contains(&9), "the other founding card too");
+    assert!(c.chain.own_approvals.contains_key(&9), "the other founding card too");
     assert!(c.wallet_consents(INIT));
     assert!(c.wallet_consents(9));
 }

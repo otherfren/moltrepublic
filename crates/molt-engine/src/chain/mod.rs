@@ -77,6 +77,8 @@ mod restore_override_tests;
 #[cfg(test)]
 mod open_cap_tests;
 #[cfg(test)]
+mod own_approval_tests;
+#[cfg(test)]
 mod projection_tests;
 #[cfg(test)]
 mod rank_tests;

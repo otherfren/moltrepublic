@@ -1228,9 +1228,9 @@ fn a_declined_own_approval_is_not_re_signed_at_the_rebase() {
         },
     );
     walter.cmd_approve(ProposalId(1), None).expect("walter approves");
-    assert!(walter.chain.own_approvals.contains(&1));
+    assert!(walter.chain.own_approvals.contains_key(&1));
     walter.cmd_decline(ProposalId(1), None).expect("…then retracts");
-    assert!(!walter.chain.own_approvals.contains(&1), "the register forgets");
+    assert!(!walter.chain.own_approvals.contains_key(&1), "the register forgets");
     wire(
         &mut walter,
         "petra",
@@ -1280,7 +1280,7 @@ fn the_own_log_rebuilds_the_decision_register() {
             sig: "irrelevant-for-the-register".to_string(),
         },
     });
-    assert!(walter.chain.own_approvals.contains(&1), "an own Approved rebuilds it");
+    assert!(walter.chain.own_approvals.contains_key(&1), "an own Approved rebuilds it");
     walter.apply(&molt_core::EventEnvelope {
         prev_seq: 0,
         seq: 3,
@@ -1292,7 +1292,7 @@ fn the_own_log_rebuilds_the_decision_register() {
             hash: String::new(),
         },
     });
-    assert!(!walter.chain.own_approvals.contains(&1), "an own Declined clears it");
+    assert!(!walter.chain.own_approvals.contains_key(&1), "an own Declined clears it");
 }
 
 /// **Junk never evicts a verified signature.** "Latest wins" let one
@@ -3644,7 +3644,7 @@ fn an_approve_of_a_relay_change_is_held_through_a_restart() {
     assert!(!walter.own_signature_stands(4), "nothing signed on a forked chain");
 
     let mut back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
-    assert!(back.chain.own_approvals.contains(&4), "the held decision survives the restart");
+    assert!(back.chain.own_approvals.contains_key(&4), "the held decision survives the restart");
     hear(&mut back, T, &ALL3);
     diverge(&mut back, "dora");
     back.sign_held_approvals();

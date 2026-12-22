@@ -3279,7 +3279,7 @@ fn a_restore_displaced_by_a_tip_swap_returns_to_the_vote() {
     assert_ne!(walter.chain.blocks[1].change, restored.change, "the restore lost its height");
     assert_eq!(walter.proposals[&id].state, ProposalState::Proposed, "back to the vote");
     assert!(walter.chain.proposal_changes.contains_key(&id), "its change is registered again");
-    assert!(walter.chain.own_approvals.contains(&id), "walter's stance stands");
+    assert!(walter.chain.own_approvals.contains_key(&id), "walter's stance stands");
     // petra's signature at the new height seals it again
     let change = walter.proposal_change(id).expect("change");
     let bytes = walter.signing_bytes_at(2, &change);

@@ -960,7 +960,7 @@ impl State {
             if let Some(why) = self.consent_never_seals(c) {
                 dead.push((*id, why));
             } else if head >= anchor_height
-                && !self.chain.own_approvals.contains(id)
+                && !self.approves(*id)
                 && !self.proposals.get(id).is_some_and(|p| p.decliners.contains(&me))
             {
                 reachable.push(*id);
@@ -987,6 +987,7 @@ impl State {
                 }
             }
             self.forget_vote(id);
+            self.chain.own_approvals.remove(&id);
         }
         for id in reachable {
             self.auto_approve_restore(id);

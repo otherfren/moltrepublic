@@ -298,7 +298,7 @@ impl State {
                 return;
             }
             self.chain.proposal_changes.remove(&other);
-            self.chain.own_approvals.remove(&other);
+            self.release_id(other);
             moved = self.chain.pending_sigs.remove(&other);
         }
         self.chain.proposal_changes.insert(id, this);

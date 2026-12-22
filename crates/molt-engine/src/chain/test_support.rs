@@ -373,6 +373,14 @@ pub(crate) fn genesis_seat(member: &str, b: &Builder, chain: Vec<ChainBlock>) ->
     st
 }
 
+impl crate::State {
+    /// This seat's approval of `id` as registered, without a signature.
+    pub(crate) fn approve_unsigned(&mut self, id: u64) {
+        let change = self.proposal_change(id).expect("a known change");
+        self.record_own_approval(id, &change);
+    }
+}
+
 /// The restored member's consent bytes, signed with its own roster key.
 pub(crate) fn consent_for(b: &Builder, member: &str, nostr_pk: &str) -> String {
     molt_storage::identity_sign(

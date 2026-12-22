@@ -404,7 +404,7 @@ impl State {
         self.wallet_founding_claim();
         let me = self.member();
         for (id, payload) in self.wallet_init_cards() {
-            let approved = self.chain.own_approvals.contains(&id);
+            let approved = self.approves(id);
             let declined = self.proposals.get(&id).is_some_and(|p| p.decliners.contains(&me));
             let decided = approved || declined;
             let consent = self.purse.consent.contains(&id) || self.wallet_founding_consents(id);

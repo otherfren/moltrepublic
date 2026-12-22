@@ -2412,7 +2412,7 @@ fn an_applied_card_is_never_accepted_again() {
     let block = b.commit_card(&mara, x, &["dora", "walter"]);
     mara.receive_block_from("dora", block);
     assert_eq!(mara.chain.head.as_ref().map(|h| h.height), Some(1));
-    assert!(!mara.chain.own_approvals.contains(&x), "the approval went with the card");
+    assert!(!mara.chain.own_approvals.contains_key(&x), "the approval went with the card");
     let slot = mara.lock_slot().expect("slot");
     let v = mara.lock_value(2, &change).expect("value");
     let ev = |m: &str| molt_core::chain::LockEvidence { member: m.into(), sig: identity_sign(b.key(m), &approval_bytes(&b.republic_id, 2, &change)) };
@@ -2539,7 +2539,7 @@ fn an_acceptor_withholds_an_early_close_until_its_clock_passes() {
     let id = propose(&mut net.seats[2], Surface::Quests, wait_close());
     net.pump();
     net.seats[1].chain_sign_and_gossip_approval(id);
-    assert!(net.seats[1].chain.own_approvals.contains(&id), "mara's intent");
+    assert!(net.seats[1].chain.own_approvals.contains_key(&id), "mara's intent");
     hear(&mut net.seats[1], due - 60, &SEATS);
     net.pump();
     assert_eq!(net.heights(), vec![1, 1, 1], "one acceptance of two");

@@ -120,7 +120,7 @@ fn approve_is_refused_before_at_and_signs_after() {
     let why = refused(s.cmd_approve(ProposalId(7), None));
     assert_eq!(why, not_due(20, AT));
     assert!(!signed(&s, 7), "no partial signature");
-    assert!(!s.chain.own_approvals.contains(&7), "no decision recorded");
+    assert!(!s.chain.own_approvals.contains_key(&7), "no decision recorded");
     let after = s.proposals.get(&7).expect("card");
     assert_eq!((after.state, after.approvals, &after.voted), (ProposalState::Proposed, before.approvals, &before.voted));
     s.presence.clock_override = Some(secs(AT));
@@ -151,7 +151,7 @@ fn the_co_signature_call_refuses_an_early_close_on_its_own() {
     s.proposals.insert(7, ProposalRecord::new(Surface::Quests, pkg(vec![close(20)]), "b".to_string()));
     s.chain_sign_and_gossip_approval(7);
     assert!(!signed(&s, 7));
-    assert!(!s.chain.own_approvals.contains(&7));
+    assert!(!s.chain.own_approvals.contains_key(&7));
     assert_eq!(s.sign_blocker(7), Some(not_due(20, AT)));
 }
 
@@ -164,7 +164,7 @@ fn a_standing_close_is_not_re_signed_at_the_rebase_once_its_at_moved_later() {
     assert!(signed(&s, 7));
     s.receive_block(commit(&mut b, 8, pkg(vec![set_at(20, LATER)])));
     assert_eq!(s.chain.head.as_ref().expect("head").height, 2);
-    assert!(s.chain.own_approvals.contains(&7), "the decision stands");
+    assert!(s.chain.own_approvals.contains_key(&7), "the decision stands");
     assert!(!s.own_signature_stands(7), "the re-sign refuses");
     assert_eq!(s.sign_blocker(7), Some(not_due(20, LATER)));
 }

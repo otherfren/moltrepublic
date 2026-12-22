@@ -252,6 +252,90 @@ impl State {
         }
     }
 
+    /// Whether this seat approved the very change `id` names here.
+    pub(crate) fn approves(&self, id: u64) -> bool {
+        let Some(Some(given)) = self.chain.own_approvals.get(&id) else {
+            return false;
+        };
+        self.proposal_change(id).is_some_and(|c| *given == Self::approval_digest(&c))
+    }
+
+    /// Height-free: a re-base moves the position, never the decision.
+    fn approval_digest(change: &ChainChange) -> String {
+        super::lock_wire::change_digest("", 0, change)
+    }
+
+    /// Record this seat's approval of `change` under `id`; `true` when it is
+    /// new. A cut's co-signature attests a state and is no approval.
+    pub(super) fn record_own_approval(&mut self, id: u64, change: &ChainChange) -> bool {
+        if CutKind::of(change).is_some() {
+            return false;
+        }
+        let digest = Some(Self::approval_digest(change));
+        self.chain.own_approvals.insert(id, digest.clone()) != Some(digest)
+    }
+
+    /// The log's own `Approved` for `id`: `false` when nothing here carries
+    /// that id. A membership card's change is not in the log's replay, so
+    /// its approval waits to be proven.
+    pub(crate) fn replay_own_approval(&mut self, id: u64) -> bool {
+        if let Some(change) = self.proposal_change(id) {
+            self.record_own_approval(id, &change);
+            return true;
+        }
+        let card = self.proposals.contains_key(&id);
+        if card {
+            self.chain.own_approvals.entry(id).or_insert(None);
+        }
+        card
+    }
+
+    /// An approval loaded without its digest stands again only where a
+    /// signature of this seat covers the change `id` names; else it goes
+    /// and the member votes again.
+    pub(crate) fn prove_own_approval(&mut self, id: u64) {
+        if self.chain.head.is_none() || self.chain.own_approvals.get(&id) != Some(&None) {
+            return;
+        }
+        let change = self.proposal_change(id);
+        if change.is_none() && self.proposals.contains_key(&id) {
+            return; // a membership card whose change is not registered yet
+        }
+        if change.as_ref().is_some_and(|c| CutKind::of(c).is_some()) {
+            self.chain.own_approvals.remove(&id);
+            return;
+        }
+        if let Some(c) = change.filter(|c| self.own_signature_covers(id, c)) {
+            self.record_own_approval(id, &c);
+            return;
+        }
+        tracing::info!(id, "own_approval=dropped reason=unproven");
+        self.chain.own_approvals.remove(&id);
+        let me = self.member();
+        if let Some(p) = self.chain.pending_sigs.get_mut(&id) {
+            p.sigs.retain(|a| a.member != me);
+            p.verified.remove(&me);
+        }
+    }
+
+    /// A signature of this seat over `change`: the collected one, or the
+    /// one on the held block that sealed it.
+    fn own_signature_covers(&self, id: u64, change: &ChainChange) -> bool {
+        let Some(head) = self.chain.head.as_ref() else {
+            return false;
+        };
+        let me = self.member();
+        let own = |block: &ChainBlock| {
+            super::verify::signed_by(&self.republic_id(), &head.identities, block, head.block_v2_from, &me)
+        };
+        let collected = self.chain.pending_sigs.get(&id).is_some_and(|p| {
+            let at = self.chain.blocks.iter().find(|b| b.height == p.height).map(|b| b.prev.clone());
+            let prev = at.or_else(|| (p.height == head.height + 1).then(|| head.hash.clone())).unwrap_or_default();
+            own(&ChainBlock { height: p.height, prev, change: change.clone(), sigs: p.sigs.clone() })
+        });
+        collected || self.chain.blocks.iter().any(|b| b.change == *change && own(b))
+    }
+
     /// The replay guard every AUTOMATIC co-sign runs (a consented restore,
     /// a matching checkpoint cut): does this node already hold its OWN
     /// signature for `id` at the current target height? A re-received frame
@@ -410,11 +494,12 @@ impl State {
     fn standing_unsigned(&self) -> Vec<u64> {
         self.chain
             .own_approvals
-            .iter()
+            .keys()
             .copied()
             .filter(|id| {
                 self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed)
                     && !self.own_signature_stands(*id)
+                    && self.approves(*id)
             })
             .collect()
     }
@@ -449,9 +534,9 @@ impl State {
         let open: BTreeSet<u64> = self
             .chain
             .own_approvals
-            .iter()
+            .keys()
             .copied()
-            .filter(|id| self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed))
+            .filter(|id| self.proposals.get(id).is_some_and(|p| p.state == ProposalState::Proposed) && self.approves(*id))
             .collect();
         self.chain.resent_at.retain(|id, _| open.contains(id));
         let standing: Vec<u64> = open
@@ -507,7 +592,7 @@ impl State {
     /// C5: [`APPROVAL_HELD`] while this seat's decision on `id` waits for
     /// the heal.
     pub(crate) fn approval_held(&self, id: u64) -> Option<String> {
-        let waits = self.chain.own_approvals.contains(&id)
+        let waits = self.approves(id)
             && !self.own_signature_stands(id)
             && self.sign_blocker(id).as_deref() == Some(RELAYS_WAIT);
         waits.then(|| APPROVAL_HELD.to_string())
@@ -518,7 +603,9 @@ impl State {
             // B5: the decision stands, the signature waits for the heal; no
             // Approved envelope carries it, so the snapshot does
             // gap 6: so does a restore this seat holds, until the hold lifts
-            if (why == RELAYS_WAIT || why == super::membership::OVERRIDE_FIRST) && self.chain.own_approvals.insert(id) {
+            let held = why == RELAYS_WAIT || why == super::membership::OVERRIDE_FIRST;
+            let change = self.proposal_change(id).filter(|_| held);
+            if change.is_some_and(|c| self.record_own_approval(id, &c)) {
                 if let Some(active) = &self.active {
                     active.handle.snapshot(self.snapshot_now());
                 }
@@ -580,14 +667,14 @@ impl State {
         let bytes = self.signing_bytes_at(height, &change);
         let sig = molt_storage::identity_sign(sk, &bytes);
         #[cfg(feature = "measure")]
-        if self.chain.own_approvals.contains(&id) {
+        if self.approves(id) {
             if let Some(r) = RESIGNS.lock().ok().as_mut().and_then(|r| r.as_mut()) {
                 *r.entry(id).or_default() += 1;
             }
         }
         let me = self.member();
-        // the decision register: the ONLY writer (see `rebase_pending_approvals`)
-        self.chain.own_approvals.insert(id);
+        // the decision register (see `rebase_pending_approvals`)
+        self.record_own_approval(id, &change);
         // the own signature is genuine by construction (L2)
         self.collect_sig(id, height, &me, &sig, true);
         if let Some(p) = self.chain.pending_sigs.get_mut(&id) {
@@ -655,6 +742,18 @@ impl State {
         self.chain.proposal_changes.remove(&id);
         // gap 6: a displaced restore reopens under this id, unlifted
         self.recovery.overrides.remove(&id);
+        if !self.proposals.contains_key(&id) {
+            self.release_id(id);
+        }
+    }
+
+    /// `id` names nothing here any more: this seat's approval and the
+    /// intents go with it, or they would speak for the id's next change.
+    pub(crate) fn release_id(&mut self, id: u64) {
+        self.chain.own_approvals.remove(&id);
+        self.chain.lock.intents.remove(&id);
+        self.chain.lock.intent_sent.remove(&id);
+        self.chain.lock.intent_at.remove(&id);
     }
 
     /// [`State::forget_vote`] for a sealed change that carries no proposal
@@ -773,6 +872,7 @@ impl State {
     /// card (or its registered change) just landed, so sigs that outran it
     /// become displayable now.
     pub(crate) fn reverify_pending(&mut self, id: u64) {
+        self.prove_own_approval(id);
         let Some(pending) = self.chain.pending_sigs.get(&id) else {
             return;
         };
@@ -1723,6 +1823,7 @@ impl State {
         for id in swept {
             self.chain.proposal_changes.remove(&id);
             self.chain.pending_sigs.remove(&id);
+            self.release_id(id);
             // closure for the proposer/operator: this cut can never seal —
             // re-propose at the new head (the stale loop below can no
             // longer see these entries, so the emit lives HERE)

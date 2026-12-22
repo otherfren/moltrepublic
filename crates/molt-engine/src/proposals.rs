@@ -1079,7 +1079,7 @@ impl State {
             if self.config.self_cosign {
                 self.chain_sign_and_gossip_approval(id.0);
                 // a decision held unsigned (B5) has no `Approved` in the log
-                if self.chain.own_approvals.contains(&id.0) && !self.own_signature_stands(id.0) {
+                if self.approves(id.0) && !self.own_signature_stands(id.0) {
                     self.snapshot_to_disk();
                 }
             }
@@ -1906,6 +1906,10 @@ impl State {
     /// nothing was verifiable yet; called right after the adoption, this
     /// is what makes a restored vote count again.
     pub(crate) fn reverify_all_pending(&mut self) {
+        let loaded: Vec<u64> = self.chain.own_approvals.keys().copied().collect();
+        for id in loaded {
+            self.prove_own_approval(id);
+        }
         let ids: Vec<u64> = self.chain.pending_sigs.keys().copied().collect();
         for id in ids {
             self.reverify_pending(id);

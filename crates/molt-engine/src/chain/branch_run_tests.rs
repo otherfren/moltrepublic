@@ -164,7 +164,7 @@ fn a_split_is_repaired_by_two_seats_and_the_third_rejoins() {
     assert!(matches!(a.chain.blocks.last().map(|b| &b.change), Some(ChainChange::BranchChosen { .. })));
     let card = &a.proposals[&201];
     assert_eq!(card.state, ProposalState::Proposed, "back to the vote");
-    assert!(card.voted.is_empty() && !a.chain.own_approvals.contains(&201), "stances cleared");
+    assert!(card.voted.is_empty() && !a.chain.own_approvals.contains_key(&201), "stances cleared");
     // b adopts the sealed block (it holds the tip) and drops its own tail
     let block = a.chain.blocks.last().cloned().expect("the choice");
     b.receive_block_from("a", block);

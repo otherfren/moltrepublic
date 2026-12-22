@@ -358,7 +358,7 @@ fn a_held_approval_survives_its_block_being_displaced() {
     let c = note(&mut net.seats[P], "held");
     assert!(net.deliver_one(P, W), "walter holds the card");
     let walter = &mut net.seats[W];
-    walter.chain.own_approvals.insert(c);
+    walter.approve_unsigned(c);
     let payload = walter.proposals.get(&c).expect("the card").payload.clone();
     let sealed = b.seal(1, ChainChange::Applied { proposal_id: c, surface: Surface::Memory, payload }, &["dora", "petra"]);
     let rid = b.republic_id.clone();
@@ -370,7 +370,7 @@ fn a_held_approval_survives_its_block_being_displaced() {
     assert_eq!(walter.proposals.get(&c).map(|p| p.state), Some(ProposalState::Applied));
     wire(walter, "dora", 901, WorkspaceEvent::Committed(rival));
     assert_eq!(walter.proposals.get(&c).map(|p| p.state), Some(ProposalState::Proposed), "displaced");
-    assert!(walter.chain.own_approvals.contains(&c), "the stance stands");
+    assert!(walter.chain.own_approvals.contains_key(&c), "the stance stands");
     net.flush();
     assert_eq!(net.approvals_sent(W, c, 2), 1, "signed at the new head+1");
 }
