@@ -491,6 +491,9 @@ pub struct MlsMember {
     /// The raw bytes of the commit the prior slot's key names, when this
     /// session saw them; runtime-only.
     slot_commit: Option<Vec<u8>>,
+    /// Digests of the commits that lost against the prior slot's: each is
+    /// contested once, not per copy; runtime-only.
+    judged: Vec<[u8; 32]>,
     /// Contest winners not taken yet ([`Self::take_echoes`]); runtime-only.
     echoes: Vec<CommitEcho>,
     /// Own commits a contest rolled back, not taken yet; runtime-only.
@@ -508,6 +511,9 @@ pub struct MlsMember {
     /// The last reservation was refused; runtime-only.
     reserve_refused: bool,
 }
+
+/// Commits remembered as lost per contested epoch.
+const JUDGED_MAX: usize = 256;
 
 /// Untaken contest reports kept; a mesh-only caller never takes them.
 const CONTEST_REPORTS_MAX: usize = 8;
@@ -618,6 +624,7 @@ impl MlsMember {
             exporter_ring_epochs: Vec::new(),
             rekeyed: Vec::new(),
             slot_commit: None,
+            judged: Vec::new(),
             echoes: Vec::new(),
             lost_own: Vec::new(),
             rewound: Vec::new(),
@@ -937,7 +944,7 @@ impl MlsMember {
             {
                 let theirs = CommitKey::new(wire);
                 // the commit we merged, re-delivered
-                if *own_key == theirs {
+                if *own_key == theirs || self.judged.contains(&theirs.digest) {
                     return Ok(MlsIncoming::CommitSuperseded);
                 }
                 let lower = theirs < *own_key;
@@ -1171,6 +1178,7 @@ impl MlsMember {
         };
         self.prior = Some((epoch, snapshot, CommitKey::new(commit_bytes), removed, committer));
         self.slot_commit = Some(commit_bytes.to_vec());
+        self.judged.clear();
         Ok(())
     }
 
@@ -1188,6 +1196,7 @@ impl MlsMember {
             return Err(MlsError::NoGroup);
         };
         let ours_bytes = self.slot_commit.take();
+        let mut judged = std::mem::take(&mut self.judged);
         let current = self.snapshot()?;
         let ring = (self.exporter_ring.clone(), self.exporter_ring_epochs.clone());
         self.provider_swap(MlsMember::restore(&ours.1)?);
@@ -1231,6 +1240,10 @@ impl MlsMember {
         let epoch = ours.0;
         self.prior = Some(ours);
         self.slot_commit.clone_from(&ours_bytes);
+        judged.push(commit_digest(wire));
+        let over = judged.len().saturating_sub(JUDGED_MAX);
+        judged.drain(..over);
+        self.judged = judged;
         // only a real competitor that lost earns an echo, never junk
         if matches!(outcome, Ok(MlsIncoming::Commit { .. } | MlsIncoming::Evicted { .. })) {
             self.note_contest(epoch, ours_bytes, None);
@@ -1327,6 +1340,7 @@ impl MlsMember {
     /// holds and speak as that member (review 2026-08-25, HIGH).
     pub fn set_roster_keys(&mut self, keys: BTreeMap<String, Vec<u8>>) {
         self.roster_keys = Some(keys);
+        self.judged.clear();
     }
 
     /// Whether the group's leaves are exactly `roster`: one leaf per member,
@@ -1526,6 +1540,7 @@ impl MlsMember {
             exporter_ring_epochs: snap.exporter_ring_epochs,
             rekeyed: Vec::new(),
             slot_commit: None,
+            judged: Vec::new(),
             echoes: Vec::new(),
             lost_own: Vec::new(),
             rewound: Vec::new(),
@@ -2720,6 +2735,27 @@ mod tests {
             let m = winner.encrypt(b"on the winner").expect("send");
             assert_app(founder.decrypt(&m).expect("reads"), who, b"on the winner");
         }
+    }
+
+    /// A commit that lost its contest is contested once; its copies are
+    /// superseded without another rewind, until a new commit is merged.
+    #[test]
+    fn a_lost_commit_is_contested_once() {
+        let (mut founder, mut alice, mut bob, commit_a, commit_b, a_wins) = crossed_rekeys();
+        let (lost, won) = if a_wins { (&commit_b, &commit_a) } else { (&commit_a, &commit_b) };
+        founder.decrypt(won).expect("merge");
+        for round in 0..3 {
+            assert!(matches!(founder.decrypt(lost).expect("loser"), MlsIncoming::CommitSuperseded));
+            let echoed = founder.take_echoes().len();
+            assert_eq!(echoed, usize::from(round == 0), "round {round} contested");
+        }
+        // junk of that epoch is judged once too
+        let junk = garbled(lost);
+        assert!(!matches!(founder.decrypt(&junk), Ok(MlsIncoming::Commit { .. } | MlsIncoming::CommitRewound { .. })));
+        assert!(matches!(founder.decrypt(&junk), Ok(MlsIncoming::CommitSuperseded)));
+        assert_eq!(founder.judged.len(), 2);
+        founder.decrypt(&self_update(if a_wins { &mut alice } else { &mut bob })).expect("the next epoch");
+        assert!(founder.judged.is_empty());
     }
 
     /// `wire` with its last ciphertext byte flipped: the framing and the

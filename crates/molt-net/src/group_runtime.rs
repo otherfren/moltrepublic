@@ -3358,7 +3358,7 @@ async fn own_frames_unacked<S: StateStore>(store: &S) -> bool {
 /// **The winner echo** (`rekey_binding_plan.md` §4.1): a contest this seat
 /// decided re-publishes the winning commit once per session on its own
 /// relays, sealed under the contested epoch at the triggering frame's stamp
-/// (its `h` window). A copy is a no-op wherever the winner already merged,
+/// (its `h` window, see [`echo_stamp`]). A copy is a no-op wherever the winner already merged,
 /// so it only moves a winner across relays a bridging seat reaches.
 fn echo_winners(mls: &MlsChannel, channel: &GroupChannel, at: u64, echoed: &mut std::collections::HashSet<[u8; 32]>) {
     for echo in mls.take_echoes() {
@@ -3366,12 +3366,24 @@ fn echo_winners(mls: &MlsChannel, channel: &GroupChannel, at: u64, echoed: &mut 
             continue;
         }
         tracing::info!(epoch = echo.epoch, at, "commit_echo=published");
+        let at = echo_stamp(at, crate::ritual_net::now_secs());
         let channel = channel.clone();
         tokio::spawn(async move {
             if let Err(e) = channel.publish_frame_at(&echo.exporter, &echo.commit, at).await {
                 tracing::debug!(epoch = echo.epoch, error = %e, "commit_echo=unsent");
             }
         });
+    }
+}
+
+/// The stamp of an echo: the triggering frame's, which its publisher chose,
+/// only while it names the current window and is not ahead of this clock.
+fn echo_stamp(at: u64, now: u64) -> u64 {
+    let same_window = at / crate::envelope::H_WINDOW == now / crate::envelope::H_WINDOW;
+    if same_window && at <= now {
+        at
+    } else {
+        now
     }
 }
 
@@ -4142,6 +4154,18 @@ mod tests {
         let frames = vec![now - 30; EPOCH_HOLD_MAX + 3];
         let h = opaque_frames_at(now - 5, &frames, None, 3).await;
         assert_eq!((h.before_join, h.live_opaque), (h.opaque_frames, 0), "{h:?}");
+    }
+
+    /// An echo lands in the window the seats listen to, whatever stamp the
+    /// triggering frame carried.
+    #[test]
+    fn an_echo_is_stamped_inside_the_current_window() {
+        let day = crate::envelope::H_WINDOW;
+        let now = 20_000 * day + 600;
+        assert_eq!(echo_stamp(now - 60, now), now - 60, "the frame's own stamp");
+        for at in [0, now - 601, now + 1, now + day, u64::MAX] {
+            assert_eq!(echo_stamp(at, now), now, "stamp {at}");
+        }
     }
 
     /// The join time is the boundary itself; 0 dates nothing before it.
