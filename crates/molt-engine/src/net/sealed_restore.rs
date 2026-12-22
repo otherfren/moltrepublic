@@ -379,17 +379,17 @@ impl State {
             self.resend_anchor(ticket, None, super::recovery::REASK_DEBOUNCE);
             return;
         }
-        let earlier = |s: u64| run.started > 0 && s > 0 && run.started < s;
-        if self.recovery.attempts.was_seen(ticket, &attempt) || earlier(old_started) || held.is_some_and(|(_, s)| earlier(s)) {
-            self.note_attempt_seen(ticket, &attempt);
-            tracing::debug!(%member, "recover_request=superseded");
-            return;
-        }
-        self.note_attempt_seen(ticket, &attempt);
         if !self.seat_proof_holds(&member, &run.identity_pk, &run.key_package, ticket, &run.seat_proof, &run.new_nostr_pk, &run.relays) {
             tracing::debug!(%member, "recover_request=unproven");
             return;
         }
+        let earlier = |s: u64| run.started > 0 && s > 0 && run.started < s;
+        if self.recovery.attempts.was_seen(ticket, &attempt) || earlier(old_started) || held.is_some_and(|(_, s)| earlier(s)) {
+            self.note_attempt_seen(ticket, &attempt, true);
+            tracing::debug!(%member, "recover_request=superseded");
+            return;
+        }
+        self.note_attempt_seen(ticket, &attempt, true);
         let anchored = self.anchored_identity(&member).unwrap_or_default();
         let binds = hex::decode(&run.key_package)
             .ok()

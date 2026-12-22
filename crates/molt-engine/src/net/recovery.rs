@@ -223,9 +223,13 @@ impl State {
             return Ok(Reply::Ack);
         }
         // item 7: what the device runs decides at the seal whether it is
-        // welcomed (the mode may be enabled while the card is open)
-        self.note_run_started(&attempt, started);
-        self.note_rejoiner_caps(&attempt, caps);
+        // welcomed (the mode may be enabled while the card is open). Kept
+        // in bounded rings, so only for a run whose seat proof holds
+        let proven = proven();
+        if proven {
+            self.note_run_started(&attempt, started);
+            self.note_rejoiner_caps(&attempt, caps);
+        }
         // B4: the anchor first, the seal only on the rejoiner's Ready
         if anchor_first
             && self.transport_kind == Some(molt_core::TransportKind::Nostr)
@@ -240,12 +244,16 @@ impl State {
             }
             // review R3: an earlier run replayed never replaces a later one
             let older = held.as_ref().is_some_and(|(_, s)| started > 0 && *s > 0 && started < *s);
-            if self.recovery.attempts.was_seen(&ticket, &attempt) || older {
-                self.note_attempt_seen(&ticket, &attempt);
+            let seen = if proven {
+                self.recovery.attempts.was_seen(&ticket, &attempt)
+            } else {
+                self.recovery.attempts.was_unproven(&ticket, &attempt)
+            };
+            self.note_attempt_seen(&ticket, &attempt, proven);
+            if seen || older {
                 tracing::debug!(%member, "recover_request=superseded");
                 return Ok(Reply::Ack);
             }
-            self.note_attempt_seen(&ticket, &attempt);
             if let Err(e) = self.check_restore_request(
                 &member,
                 &identity_pk,
@@ -384,9 +392,9 @@ impl State {
         })
     }
 
-    pub(crate) fn note_attempt_seen(&mut self, ticket: &str, attempt: &str) {
+    pub(crate) fn note_attempt_seen(&mut self, ticket: &str, attempt: &str, proven: bool) {
         let live = self.recovery.tickets.clone();
-        self.recovery.attempts.note_seen(ticket, attempt, &live);
+        self.recovery.attempts.note_seen(ticket, attempt, proven, &live);
     }
 
     /// Propose a verified request's `Restored` card now (the seal-first

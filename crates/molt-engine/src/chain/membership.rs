@@ -128,8 +128,10 @@ pub(crate) const MINTED_TICKETS: usize = 64;
 /// this coordinator answers at all.
 #[derive(Default)]
 pub(crate) struct AttemptBook {
-    /// Per ticket, the runs seen on it.
+    /// Per ticket, the runs seen on it whose seat proof held.
     pub seen: std::collections::HashMap<String, std::collections::VecDeque<String>>,
+    /// Per ticket, the unproven requests refused: a replay stays silent.
+    pub unproven: std::collections::HashMap<String, std::collections::VecDeque<String>>,
     /// Runs that proposed (spent their ticket): a replay stays silent.
     /// Persisted.
     pub spent: std::collections::VecDeque<String>,
@@ -165,10 +167,22 @@ pub(crate) fn ticket_print(ticket: &str) -> String {
 }
 
 impl AttemptBook {
-    /// Remember a run on `ticket`, forgetting tickets no longer live.
-    pub(crate) fn note_seen(&mut self, ticket: &str, attempt: &str, live: &std::collections::HashMap<String, String>) {
-        self.seen.retain(|t, _| live.contains_key(t) || t == ticket);
-        ring_note(self.seen.entry(ticket.to_string()).or_default(), attempt, SEEN_PER_TICKET);
+    /// Remember a run on `ticket`, forgetting tickets no longer live. An
+    /// unproven one takes no place among the proven.
+    pub(crate) fn note_seen(
+        &mut self,
+        ticket: &str,
+        attempt: &str,
+        proven: bool,
+        live: &std::collections::HashMap<String, String>,
+    ) {
+        let book = if proven { &mut self.seen } else { &mut self.unproven };
+        book.retain(|t, _| live.contains_key(t) || t == ticket);
+        ring_note(book.entry(ticket.to_string()).or_default(), attempt, SEEN_PER_TICKET);
+    }
+
+    pub(crate) fn was_unproven(&self, ticket: &str, attempt: &str) -> bool {
+        self.unproven.get(ticket).is_some_and(|r| r.iter().any(|x| x == attempt))
     }
 
     pub(crate) fn was_seen(&self, ticket: &str, attempt: &str) -> bool {

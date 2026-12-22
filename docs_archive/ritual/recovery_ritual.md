@@ -224,7 +224,10 @@ of run ids ride the snapshot (v0.1.5, the last 64 each, only ids of the
 `recover_attempt_id` shape): runs that proposed stay silent after a
 restart too; runs only refused are answered again past the window (a
 refusal can be lost), logged at debug. A stopped device (N3) refuses
-without noting. A run with a new id is judged as before.
+without noting. A run with a new id is judged as before. What a request
+states about its run (id, `started`, capabilities) enters these bounded
+books only once its seat proof verified; an unproven request is
+remembered apart, only so that a relay replay of it is refused once.
 
 **Withdrawal.** `recover_cancel` (or a new run) ends `R`'s task after one
 `RecoverFailed` carrying its attempt. `S` drops the open attempt, or -

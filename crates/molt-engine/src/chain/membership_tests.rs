@@ -2748,6 +2748,26 @@ fn a_take_over_run_without_task_marks_is_refused_once_marks_are_live() {
     }
 }
 
+/// A take-over without a valid seat proof leaves the seat's books as they
+/// were: no run seen, no capabilities, no start stamp.
+#[test]
+fn an_unproven_take_over_leaves_no_trace_of_its_run() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+    let old = coord.recovery.relinkable.get("dora").expect("open to a newer run").attempt.clone();
+    let ticket = "11".repeat(16);
+    let caps = coord.recovery.rejoiner_caps.clone();
+    let mut run = take_over_run(&b, &card, "beef");
+    run.seat_proof = crate::make_seat_proof(b.key("walter"), &ticket, "beef", &b.republic_id, &run.new_nostr_pk, &[]);
+    let attempt = run.attempt.clone();
+    coord.relink_request(&ticket, run, "", (old, 0), vec!["cap".to_string()]);
+    assert!(!coord.recovery.attempts.was_seen(&ticket, &attempt));
+    assert_eq!(coord.recovery.rejoiner_caps, caps);
+    assert!(coord.recovery.run_started.iter().all(|(a, _)| *a != attempt));
+}
+
 /// Item 7: the enabling vote waits while a restore card is open - the
 /// card's device may run a build without the mode.
 #[test]

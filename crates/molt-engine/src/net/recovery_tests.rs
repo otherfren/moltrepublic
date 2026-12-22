@@ -496,3 +496,82 @@ fn a_snapshot_without_answered_runs_loads() {
     json.as_object_mut().expect("an object").insert("a_later_field".to_string(), serde_json::json!([1]));
     serde_json::from_value::<molt_core::EngineStateDump>(json).expect("an unknown field is ignored");
 }
+
+/// One anchor-first request for dora's seat on `ticket`; `key` signs its
+/// seat proof. Returns the run id.
+fn request_run(
+    st: &mut crate::State,
+    b: &crate::chain::test_support::Builder,
+    ticket: &str,
+    key: &str,
+    n: u32,
+    anchor_first: bool,
+) -> String {
+    // one device key per run: the frame is sealed by the anchor it claims
+    let mut sk = [3u8; 32];
+    sk[..4].copy_from_slice(&(n + 1).to_be_bytes());
+    let npk = molt_net::nostr_pk_for_sk(&sk).expect("npk");
+    let kp = if key == "dora" { crate::chain::test_support::kp_hex_for(b, "dora") } else { format!("{n:08x}") };
+    let proof = crate::make_seat_proof(b.key(key), ticket, &kp, &b.republic_id, &npk, &[]);
+    let consent = crate::chain::test_support::consent_v2_for(b, "dora", &npk, &[], 0, &"cc".repeat(32));
+    let attempt = molt_net::invite::recover_attempt_id(&kp);
+    st.cmd_net_recover_requested(
+        "dora".to_string(),
+        b.pk("dora"),
+        kp,
+        ticket.to_string(),
+        proof,
+        npk.clone(),
+        Vec::new(),
+        consent,
+        String::new(),
+        npk,
+        (anchor_first, u64::from(n) + 1, vec![format!("cap-{n}")]),
+        None,
+    )
+    .expect("ack");
+    attempt
+}
+
+/// What a run states about its device is kept only once its seat proof
+/// verified: unproven requests, however many, leave a proven run's
+/// capabilities and start stamp in place and claim no place of a run.
+#[test]
+fn an_unproven_request_leaves_no_trace_of_its_run() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let b = crate::chain::test_support::Builder::new(&["petra", "walter", "dora"], 2);
+    for anchor_first in [true, false] {
+        let mut coord = crate::chain::test_support::genesis_seat("petra", &b, b.blocks.clone());
+        with_recover_net(&mut coord);
+        coord.recovery.tickets.insert("t".to_string(), "dora".to_string());
+        coord.recovery.tickets.insert("u".to_string(), "dora".to_string());
+        let run = request_run(&mut coord, &b, "t", "dora", 0, true);
+        assert_eq!(coord.recovery.rejoiner_caps.len(), 1, "the proven run is kept: {}", coord.session.notice);
+        for n in 1..=70 {
+            request_run(&mut coord, &b, "u", "walter", n, anchor_first);
+        }
+        let kept: Vec<&String> = coord.recovery.rejoiner_caps.iter().map(|(a, _)| a).collect();
+        assert_eq!(kept, [&run], "anchor_first={anchor_first}: only the proven run's capabilities");
+        assert_eq!(coord.run_started(&run), 1, "anchor_first={anchor_first}: its start stamp");
+        assert!(coord.recovery.attempts.was_seen("t", &run));
+        assert!(!coord.recovery.attempts.seen.contains_key("u"), "anchor_first={anchor_first}: no unproven run counts as seen");
+        assert!(coord.recovery.anchor_first.contains_key("t"), "anchor_first={anchor_first}: the open run stands: {}", coord.session.notice);
+    }
+}
+
+/// A relay's replay of an unproven request is refused once, not per replay.
+#[test]
+fn a_replayed_unproven_request_is_refused_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let b = crate::chain::test_support::Builder::new(&["petra", "walter", "dora"], 2);
+    let mut coord = crate::chain::test_support::genesis_seat("petra", &b, b.blocks.clone());
+    with_recover_net(&mut coord);
+    coord.recovery.tickets.insert("t".to_string(), "dora".to_string());
+    request_run(&mut coord, &b, "t", "walter", 1, true);
+    assert!(coord.session.notice.starts_with("recover-refused:dora:"), "{}", coord.session.notice);
+    coord.session.notice.clear();
+    request_run(&mut coord, &b, "t", "walter", 1, true);
+    assert!(coord.session.notice.is_empty(), "{}", coord.session.notice);
+}
