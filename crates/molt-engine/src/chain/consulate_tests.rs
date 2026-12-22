@@ -550,8 +550,9 @@ fn the_generic_propose_is_refused() {
 #[test]
 fn a_dropped_decision_is_irreversible() {
     let b = enabled();
+    let message = json!({ "op": "message", "id": "11".repeat(32), "key": "0000000000000001" });
     let risk = |p: Value| super::branch_run::block_row(String::new(), &b.seal(2, change(2, p), &BOTH)).risk;
-    assert_eq!([vote("answer", 1, 1), discard(1)].map(risk), ["irreversible", "irreversible"]);
+    assert_eq!([vote("answer", 1, 1), discard(1), message].map(risk), ["irreversible"; 3]);
     let others = [key(1, 1, ""), revoke(1), mode(1, "off", 1), vote("approach", 1, 1)];
     assert_eq!(others.map(risk), ["flagged"; 4]);
 }

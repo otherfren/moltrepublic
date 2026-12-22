@@ -5,7 +5,8 @@
 until `CONSULATE_READY` is set; ids and record types, key derivation, files at
 rest, frames (`core/ext_store.rs`, `storage/consulate_key.rs`,
 `storage/ext_files.rs`, `net/ext_frames.rs`); the replicated store
-(`engine/ext_store/`), which no command feeds yet.**
+(`engine/ext_store/`), messages without a request included, which no command
+feeds yet.**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any

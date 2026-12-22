@@ -38,6 +38,7 @@ fn request() -> Request {
         key: KEY.to_string(),
         gen: 2,
         idem: x(IDEM),
+        about: None,
         salt: h("bb"),
         text: t("one"),
         json: None,
@@ -81,6 +82,37 @@ fn cancel() -> Cancel {
     }
 }
 
+fn message() -> Message {
+    let mut m = Message {
+        id: String::new(),
+        key: KEY.to_string(),
+        epoch: 3,
+        about: None,
+        salt: h("bb"),
+        text: t("one"),
+        json: None,
+        files: vec![],
+        by: "b".to_string(),
+        at: 7,
+        sig: h("ee").repeat(2),
+    };
+    m.id = m.derived_id(RID);
+    m
+}
+
+fn confirm() -> Confirm {
+    Confirm {
+        target: h("dd"),
+        version: h("11"),
+        key: KEY.to_string(),
+        gen: 2,
+        key_sig: h("ff").repeat(2),
+        via: "b".to_string(),
+        at: 7,
+        sig: h("ee").repeat(2),
+    }
+}
+
 fn mark() -> Mark {
     Mark {
         request: h("dd"),
@@ -101,6 +133,8 @@ fn all() -> Vec<ExtRecord> {
         ExtRecord::Cancel(cancel()),
         ExtRecord::Content(content()),
         ExtRecord::Mark(mark()),
+        ExtRecord::Message(message()),
+        ExtRecord::Confirm(confirm()),
     ]
 }
 
@@ -131,11 +165,100 @@ fn content_digest_bytes_are_pinned() {
 fn request_id_bytes_are_pinned() {
     let digest = content_digest(t("one").as_ref(), None, &[]);
     assert_eq!(
-        request_id_bytes(RID, KEY, IDEM, &h("bb"), &digest),
-        ls(&["molt-ext-request-v1", RID, KEY, IDEM, &h("bb"), &digest])
+        request_id_bytes(RID, KEY, IDEM, None, &h("bb"), &digest),
+        ls(&["molt-ext-request-v1", RID, KEY, IDEM, "", &h("bb"), &digest])
     );
-    assert_eq!(request().id, "a804287c9897d35e5fb8652fa434cdf36e2f64fdd7be944fa6174f2b0fe702b9");
+    assert_eq!(
+        request_id_bytes(RID, KEY, IDEM, Some(&h("dd")), &h("bb"), &digest),
+        ls(&["molt-ext-request-v1", RID, KEY, IDEM, &h("dd"), &h("bb"), &digest])
+    );
+    assert_eq!(request().id, "5eed8f84f2d92f1ecb6a461066d080f7ae2d8420cfca77bc89902ddbcae35a6a");
     assert_eq!(request_salt_bytes(RID, KEY, IDEM), ls(&[RID, KEY, IDEM]));
+}
+
+#[test]
+fn about_moves_the_request_id() {
+    let of = |about: Option<String>| {
+        let mut r = Request { about, ..request() };
+        r.id = r.derived_id(RID);
+        assert_eq!(ExtRecord::Request(r.clone()).check(RID), Ok(()));
+        r
+    };
+    assert_ne!(of(None).id, of(Some(h("dd"))).id);
+    assert_ne!(of(Some(h("dd"))).id, of(Some(h("de"))).id);
+    let text = String::from_utf8(ExtRecord::Request(of(Some(h("dd")))).to_bytes()).expect("json");
+    assert!(text.contains(&format!("\"idem\":\"order 1\",\"about\":\"{}\",\"salt\"", h("dd"))), "{text}");
+}
+
+#[test]
+fn message_bytes_are_pinned() {
+    let u = |n: u64| n.to_le_bytes().to_vec();
+    let digest = content_digest(t("one").as_ref(), None, &[]);
+    let about = h("dd");
+    for (given, bound) in [(None, ""), (Some(about.as_str()), about.as_str())] {
+        assert_eq!(
+            message_id_bytes(RID, KEY, given, &h("bb"), &digest),
+            ls(&["molt-ext-message-v1", RID, KEY, bound, &h("bb"), &digest])
+        );
+    }
+    assert_eq!(message().id, "020908c566097eb0b79d240cf6413285b5fd3406740e833a77dec23bb4419feb");
+    let m = Message { about: Some(h("dd")), json: t("1"), files: vec![file()], ..message() };
+    assert_eq!(
+        m.signed_bytes(RID),
+        [
+            ls(&["molt-ext-message-v1", RID, &m.id, KEY]),
+            u(3),
+            ls(&[&h("dd"), &h("bb"), "one", "1"]),
+            vec![1, 0, 0, 0],
+            ls(&["a.txt", "text/plain"]),
+            u(3),
+            ls(&[&h("cc"), "b"]),
+            u(7)
+        ]
+        .concat()
+    );
+    assert_eq!(
+        key_confirm_bytes(RID, KEY, &h("dd"), &h("11")),
+        ls(&["molt-ext-key-confirm-v1", RID, KEY, &h("dd"), &h("11")])
+    );
+    assert_eq!(
+        confirm().signed_bytes(RID),
+        [
+            ls(&["molt-ext-confirm-v1", RID, &h("dd"), &h("11"), KEY]),
+            u(2),
+            ls(&[&h("ff").repeat(2), "b"]),
+            u(7)
+        ]
+        .concat()
+    );
+    for (kind, name) in [(ClosedKind::Sent, "sent"), (ClosedKind::Dropped, "dropped")] {
+        let m = Mark { closed: Some(Closed { kind, at: 7 }), ..mark() };
+        let bytes = m.signed_bytes(RID);
+        assert!(bytes.windows(l(name).len()).any(|w| w == l(name)));
+        assert_eq!(serde_json::to_value(kind).expect("json"), name);
+    }
+}
+
+#[test]
+fn every_field_moves_the_message_id() {
+    let other = |f: &dyn Fn(&mut Message)| {
+        let mut m = message();
+        f(&mut m);
+        m.derived_id(RID)
+    };
+    let mut ids = vec![
+        message().derived_id(RID),
+        message().derived_id(&h("ab")),
+        other(&|m| m.key = "00000000000000ac".to_string()),
+        other(&|m| m.about = Some(h("dd"))),
+        other(&|m| m.salt = h("bc")),
+        other(&|m| m.text = t("two")),
+        other(&|m| (m.text, m.json) = (None, t("1"))),
+    ];
+    let n = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), n);
 }
 
 #[test]
@@ -275,7 +398,23 @@ fn records_read_back_and_take_no_other_field() {
             h("22"),
             h("ee").repeat(2)
         ),
+        format!(
+            "{{\"kind\":\"message\",\"id\":\"{}\",\"key\":\"{KEY}\",\"epoch\":3,\"salt\":\"{}\",\
+             \"text\":\"one\",\"files\":[],\"by\":\"b\",\"at\":7,\"sig\":\"{}\"}}",
+            message().id,
+            h("bb"),
+            h("ee").repeat(2)
+        ),
+        format!(
+            "{{\"kind\":\"confirm\",\"target\":\"{}\",\"version\":\"{}\",\"key\":\"{KEY}\",\"gen\":2,\
+             \"key_sig\":\"{}\",\"via\":\"b\",\"at\":7,\"sig\":\"{}\"}}",
+            h("dd"),
+            h("11"),
+            h("ff").repeat(2),
+            h("ee").repeat(2)
+        ),
     ];
+    assert_eq!(all().len(), want.len());
     for (r, want) in all().iter().zip(want) {
         assert_eq!(serde_json::to_string(r).expect("json"), want);
         assert_eq!(serde_json::from_str::<ExtRecord>(&want).expect("reads"), *r);
@@ -361,8 +500,31 @@ fn a_bad_record_is_refused() {
         c.version = c.derived_version(RID);
         ExtRecord::Content(c)
     };
+    let msg = |f: &dyn Fn(&mut Message)| {
+        let mut m = message();
+        f(&mut m);
+        m.id = m.derived_id(RID);
+        ExtRecord::Message(m)
+    };
     let long = usize::try_from(CONTENT_MAX).expect("fits");
     let bad = [
+        req(&|r| r.about = Some(String::new())),
+        req(&|r| r.about = Some("dd".to_string())),
+        ExtRecord::Message(Message { id: h("11"), ..message() }),
+        ExtRecord::Message(Message { about: Some(h("11")), ..message() }),
+        msg(&|m| m.about = Some(String::new())),
+        msg(&|m| m.key = "AB".to_string()),
+        msg(&|m| m.salt = h("BB")),
+        msg(&|m| m.by = String::new()),
+        msg(&|m| m.sig = String::new()),
+        msg(&|m| m.text = None),
+        msg(&|m| m.files = vec![file()]),
+        ExtRecord::Confirm(Confirm { target: String::new(), ..confirm() }),
+        ExtRecord::Confirm(Confirm { version: "11".to_string(), ..confirm() }),
+        ExtRecord::Confirm(Confirm { key: String::new(), ..confirm() }),
+        ExtRecord::Confirm(Confirm { gen: 0, ..confirm() }),
+        ExtRecord::Confirm(Confirm { key_sig: String::new(), ..confirm() }),
+        ExtRecord::Confirm(Confirm { via: String::new(), ..confirm() }),
         ExtRecord::Request(Request { id: h("11"), ..request() }),
         ExtRecord::Content(Content { version: h("11"), ..content() }),
         ExtRecord::Content(Content { role: Role::Approach, ..content() }),
@@ -407,6 +569,8 @@ fn a_bad_record_is_refused() {
         assert!(r.check(RID).is_err(), "{r:?}");
     }
     for r in [
+        msg(&|m| m.about = Some(h("dd"))),
+        ExtRecord::Confirm(Confirm { version: String::new(), ..confirm() }),
         req(&|r| r.text = t(&"a".repeat(long))),
         req(&|r| r.idem = x(&"~ ".repeat(64))),
         req(&|r| {
@@ -482,6 +646,20 @@ fn merging_does_not_depend_on_the_order() {
         }
     }
     assert!(cancels[1].beats(&c));
+    let c = confirm();
+    let confirms = [
+        c.clone(),
+        Confirm { at: 6, via: "c".to_string(), ..c.clone() },
+        Confirm { gen: 1, ..c.clone() },
+        Confirm { key_sig: h("00").repeat(2), ..c.clone() },
+        Confirm { sig: h("00").repeat(2), ..c.clone() },
+    ];
+    for a in &confirms {
+        for b in &confirms {
+            assert_eq!(a.beats(b), a != b && !b.beats(a));
+        }
+    }
+    assert!(confirms[1].beats(&c));
     let m = mark();
     let marks = [
         m.clone(),
@@ -502,7 +680,8 @@ fn merging_does_not_depend_on_the_order() {
 fn text_from_outside_stays_out_of_debug() {
     let r = Request { idem: x("sesame"), text: t("sesame"), json: t("\"sesame\""), ..request() };
     let c = Content { text: t("sesame"), json: t("\"sesame\""), ..content() };
-    assert!(!format!("{r:?}{c:?}").contains("sesame"));
+    let m = Message { text: t("sesame"), json: t("\"sesame\""), ..message() };
+    assert!(!format!("{r:?}{c:?}{m:?}").contains("sesame"));
 }
 
 #[test]

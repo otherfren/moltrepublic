@@ -150,8 +150,8 @@ fn risk_of(change: &ChainChange) -> &'static str {
     match surface {
         Surface::Vault if op == "grant" => "irreversible",
         Surface::Wallet if op == crate::wallet::WALLET_INIT => "irreversible",
-        // the answer, or that there is none, may have left
-        Surface::Consulate if matches!(op, "answer" | "discard") => "irreversible",
+        // the answer, that there is none, or the message may have left
+        Surface::Consulate if matches!(op, "answer" | "discard" | "message") => "irreversible",
         Surface::Vault | Surface::Wallet | Surface::Files | Surface::Consulate => "flagged",
         Surface::Organization if op == "set_features" => "flagged",
         _ => "",

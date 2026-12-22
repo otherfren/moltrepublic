@@ -1,6 +1,6 @@
 use super::*;
 use crate::identity_verify;
-use molt_core::ext_store::{content_digest, request_id, ExtText};
+use molt_core::ext_store::{content_digest, key_confirm_bytes, request_id, ExtText};
 
 const RID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ID: &str = "00000000000000ab";
@@ -41,13 +41,16 @@ fn derivation_is_pinned() {
     );
     assert!(identity_verify(&k.pk(), &key_request_bytes(RID, ID, &id), &k.sign_request(RID, &id)));
     assert!(!identity_verify(&k.pk(), &key_cancel_bytes(RID, ID, &id), &k.sign_request(RID, &id)));
+    let confirm = k.sign_confirm(RID, &id, "");
+    assert!(identity_verify(&k.pk(), &key_confirm_bytes(RID, ID, &id, ""), &confirm));
+    assert!(!identity_verify(&k.pk(), &key_confirm_bytes(RID, ID, &id, &id), &confirm));
 }
 
 #[test]
 fn two_instances_derive_one_id() {
     let digest = content_digest(Some(&ExtText("one".to_string())), None, &[]);
-    let at = |k: &ConsulateKey| request_id(RID, k.id(), "order 1", &k.request_salt(RID, "order 1"), &digest);
-    assert_eq!(at(&key()), "f70482af83a9dc8ffeab68cb9f531a1d3e030787691fc5c95814f670906036a5");
+    let at = |k: &ConsulateKey| request_id(RID, k.id(), "order 1", None, &k.request_salt(RID, "order 1"), &digest);
+    assert_eq!(at(&key()), "99e80fd958de761b065173ca8e8cd5b63d0fb3d42dfe53ffa17cfb48dbbad10b");
     assert_eq!(at(&key()), at(&key()));
     assert_ne!(at(&ConsulateKey::draw_for(ID).expect("draw")), at(&key()));
 }

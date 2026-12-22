@@ -20,6 +20,8 @@ pub const KEYS_MAX: usize = 32;
 pub const APPROACHES_KEPT: usize = 64;
 /// The most decisions the group keeps.
 pub const DECISIONS_KEPT: usize = 128;
+/// The most messages the group keeps, counted apart from the decisions.
+pub const MESSAGES_KEPT: usize = 128;
 /// How long a closed request stays, unless the DAO sets it, seconds.
 pub const RETENTION_DEFAULT_SECS: u32 = 259_200;
 
@@ -192,6 +194,16 @@ pub struct Discard {
     pub key: String,
 }
 
+/// Sends a message to a client that asked for nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Send {
+    /// The message id, 64 hex.
+    pub id: String,
+    /// The key it goes to.
+    pub key: String,
+}
+
 /// Every operation a Consulate block can carry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -210,6 +222,8 @@ pub enum ConsulateOp {
     Answer(VersionVote),
     /// Decides that there is none.
     Discard(Discard),
+    /// Decides that a message goes out.
+    Message(Send),
 }
 
 /// What a well-formed operation did.
@@ -248,7 +262,7 @@ pub enum VoidReason {
     /// The Consulate is off.
     #[error("switched off")]
     Off,
-    /// The request has its decision.
+    /// The request or message has its decision.
     #[error("already decided")]
     Decided,
 }
@@ -364,6 +378,10 @@ pub fn check(payload: &Value) -> Result<ConsulateOp, String> {
             hex_field("request", &d.request, 64)?;
             hex_field("key", &d.key, 16)?;
         }
+        ConsulateOp::Message(m) => {
+            hex_field("id", &m.id, 64)?;
+            hex_field("key", &m.key, 16)?;
+        }
     }
     Ok(op)
 }
@@ -414,6 +432,12 @@ pub fn is_revoked(list: &[(u64, Value)], key: &str) -> bool {
 #[must_use]
 pub fn decision_of<'a>(list: &'a [(u64, Value)], request: &str) -> Option<&'a (u64, Value)> {
     list.iter().find(|(_, p)| is_decision(p) && text(p, "request") == request)
+}
+
+/// The decision to send a message, if the group still keeps it.
+#[must_use]
+pub fn message_of<'a>(list: &'a [(u64, Value)], id: &str) -> Option<&'a (u64, Value)> {
+    list.iter().find(|(_, p)| text(p, "op") == "message" && text(p, "id") == id)
 }
 
 fn follows(rev: u32, current: u32) -> Result<(), VoidReason> {
@@ -493,6 +517,10 @@ fn admit(list: &[(u64, Value)], op: &ConsulateOp) -> Result<(), VoidReason> {
         }
         ConsulateOp::Approach(v) | ConsulateOp::Answer(v) => undecided(&v.request, &v.key),
         ConsulateOp::Discard(d) => undecided(&d.request, &d.key),
+        ConsulateOp::Message(m) => {
+            key_active(list, &m.key)?;
+            if message_of(list, &m.id).is_some() { Err(VoidReason::Decided) } else { Ok(()) }
+        }
     }
 }
 
@@ -536,11 +564,13 @@ pub fn fold(list: &mut Vec<(u64, Value)>, id: u64, payload: &Value) -> Result<Ef
         | ConsulateOp::Discard(Discard { request, .. }) => {
             text(p, "op") != "approach" || text(p, "request") != request
         }
+        ConsulateOp::Message(_) => true,
     });
     list.push((id, payload.clone()));
     match op {
         ConsulateOp::Approach(_) => keep_newest(list, APPROACHES_KEPT, |p| text(p, "op") == "approach"),
         ConsulateOp::Answer(_) | ConsulateOp::Discard(_) => keep_newest(list, DECISIONS_KEPT, is_decision),
+        ConsulateOp::Message(_) => keep_newest(list, MESSAGES_KEPT, |p| text(p, "op") == "message"),
         _ => {}
     }
     Ok(Effect::Took)

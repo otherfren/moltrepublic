@@ -106,13 +106,13 @@ fn submit(key: &ConsulateKey, idem: &str, bytes: usize) -> impl FnOnce(&mut Stat
         let rid = st.republic_id();
         let salt = key.request_salt(&rid, &idem);
         let text = Some(ExtText("q".repeat(bytes)));
-        let id = request_id(&rid, &key_id, &idem, &salt, &content_digest(text.as_ref(), None, &[]));
+        let id = request_id(&rid, &key_id, &idem, None, &salt, &content_digest(text.as_ref(), None, &[]));
         let key_sig = key.sign_request(&rid, &id);
         let mut i =
             Intake { request: id.clone(), via: st.member(), at: crate::now_secs(), epoch: 0, sig: String::new() };
         i.sig = identity_sign(st.identity_sk.as_ref().expect("a key"), &i.signed_bytes(&rid));
         let r = Request {
-            id, key: key_id, gen: 1, idem: ExtText(idem), salt, text, json: None, files: vec![], key_sig,
+            id, key: key_id, gen: 1, idem: ExtText(idem), about: None, salt, text, json: None, files: vec![], key_sig,
         };
         st.ext_put_local(vec![ExtRecord::Request(r), ExtRecord::Intake(i)])
     }

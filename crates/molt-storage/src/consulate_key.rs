@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac as _};
-use molt_core::ext_store::{key_cancel_bytes, key_request_bytes, request_salt_bytes};
+use molt_core::ext_store::{key_cancel_bytes, key_confirm_bytes, key_request_bytes, request_salt_bytes};
 use sha2::Sha256;
 use subtle::{Choice, ConstantTimeEq as _};
 use zeroize::Zeroizing;
@@ -151,6 +151,13 @@ impl ConsulateKey {
     #[must_use]
     pub fn sign_cancel(&self, rid: &str, request: &str) -> String {
         identity_sign(&self.signing_key(), &key_cancel_bytes(rid, &self.id, request))
+    }
+
+    /// `key_sig` on a confirmation of an answer's `version`, or of a message
+    /// with an empty one.
+    #[must_use]
+    pub fn sign_confirm(&self, rid: &str, target: &str, version: &str) -> String {
+        identity_sign(&self.signing_key(), &key_confirm_bytes(rid, &self.id, target, version))
     }
 }
 

@@ -20,6 +20,7 @@ fn record(n: usize) -> ExtRecord {
         key: "0".repeat(16),
         gen: 1,
         idem: ExtText("a".to_string()),
+        about: None,
         salt: "00".repeat(32),
         text: Some(ExtText("a".repeat(n))),
         json: None,

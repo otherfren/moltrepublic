@@ -59,6 +59,10 @@ fn discard(r: u64, k: u64) -> Value {
     json!({"op": "discard", "request": pk(r), "key": key_id(k)})
 }
 
+fn message(m: u64, k: u64) -> Value {
+    json!({"op": "message", "id": pk(m), "key": key_id(k)})
+}
+
 /// A void op must leave the list untouched.
 fn step(list: &mut List, id: u64, p: &Value) -> Effect {
     let before = list.clone();
@@ -106,6 +110,7 @@ fn payload_bytes_are_pinned() {
         vote("approach", 1, 2, 3),
         vote("answer", 1, 2, 3),
         discard(1, 2),
+        message(1, 2),
         revoke(2),
         mode(3, "paused", 0),
         mode(3, "on", 1),
@@ -166,6 +171,8 @@ fn a_bad_shape_is_rejected() {
         with(&vote("answer", 1, 1, 1), "/version", json!("")),
         with(&vote("approach", 1, 1, 1), "/request", json!(key_id(1))),
         with(&discard(1, 1), "/key", json!(pk(1))),
+        with(&message(1, 1), "/key", json!(pk(1))),
+        with(&message(1, 1), "/id", json!(key_id(1))),
     ];
     for p in &bad {
         let mut l = with_key();
@@ -189,6 +196,7 @@ fn every_field_is_needed_and_no_other_is_taken() {
         vote("approach", 1, 1, 1),
         vote("answer", 1, 1, 1),
         discard(1, 1),
+        message(1, 1),
     ];
     for p in &all {
         assert!(check(p).is_ok(), "{p}");
@@ -374,6 +382,48 @@ fn decisions_keep_the_newest_128() {
 }
 
 #[test]
+fn a_message_is_decided_once() {
+    let mut l = with_key();
+    assert_eq!(step(&mut l, 2, &message(5, 1)), Effect::Took);
+    assert_eq!(step(&mut l, 3, &message(5, 1)), Effect::Void(VoidReason::Decided));
+    assert_eq!(message_of(&l, &pk(5)).map(|(id, _)| *id), Some(2));
+    // a request of the same id is something else
+    assert_eq!(decision_of(&l, &pk(5)), None);
+    assert_eq!(step(&mut l, 4, &vote("answer", 5, 1, 1)), Effect::Took);
+    assert_eq!(step(&mut l, 5, &message(6, 1)), Effect::Took);
+    assert_eq!(count(&l, "message"), 2);
+}
+
+#[test]
+fn a_message_needs_an_active_key() {
+    let mut l = with_key();
+    assert_eq!(step(&mut l, 2, &message(1, 2)), Effect::Void(VoidReason::UnknownKey));
+    assert_eq!(step(&mut l, 3, &mode(1, "paused", 0)), Effect::Took);
+    assert_eq!(step(&mut l, 4, &message(1, 1)), Effect::Took, "a pause holds the release only");
+    assert_eq!(step(&mut l, 5, &mode(2, "off", 2)), Effect::Took);
+    assert_eq!(step(&mut l, 6, &message(2, 1)), Effect::Void(VoidReason::Off));
+    assert_eq!(step(&mut l, 7, &mode(3, "on", 2)), Effect::Took);
+    assert_eq!(step(&mut l, 8, &revoke(1)), Effect::Took);
+    assert_eq!(step(&mut l, 9, &message(2, 1)), Effect::Void(VoidReason::Revoked));
+}
+
+#[test]
+fn messages_do_not_push_out_decisions() {
+    let mut l = with_key();
+    assert_eq!(step(&mut l, 2, &vote("answer", 1, 1, 1)), Effect::Took);
+    let n = u64::try_from(MESSAGES_KEPT).expect("small");
+    for i in 0..n + 1 {
+        assert_eq!(step(&mut l, 10 + i, &message(1_000 + i, 1)), Effect::Took);
+    }
+    assert_eq!((count(&l, "message"), count(&l, "answer")), (MESSAGES_KEPT, 1));
+    assert!(message_of(&l, &pk(1_000)).is_none() && message_of(&l, &pk(1_001)).is_some());
+    for i in 0..u64::try_from(DECISIONS_KEPT).expect("small") {
+        assert_eq!(step(&mut l, 1_000 + i, &discard(5_000 + i, 1)), Effect::Took);
+    }
+    assert_eq!((count(&l, "message"), count(&l, "answer")), (MESSAGES_KEPT, 0));
+}
+
+#[test]
 fn approaches_keep_the_newest_64() {
     let mut l = with_key();
     for n in 1..=64 {
@@ -415,6 +465,7 @@ fn off_leaves_only_the_switch_and_a_revoke() {
         vote("approach", 7, 1, 1),
         vote("answer", 8, 1, 1),
         discard(9, 1),
+        message(9, 1),
     ];
     let mut l = with_key();
     assert_eq!(step(&mut l, 2, &mode(1, "off", 1)), Effect::Took);
@@ -481,6 +532,7 @@ fn a_full_group_stays_under_100_kb() {
     }
     l.extend((0..64).map(|r| (100 + r, vote("approach", r, 1, r))));
     l.extend((0..128).map(|r| (200 + r, vote("answer", 1_000 + r, 1, r))));
+    l.extend((0..128).map(|r| (400 + r, message(2_000 + r, 1))));
     let bytes = serde_json::to_vec(&l).expect("json").len();
     assert!(bytes < 100_000, "{bytes}");
 }
@@ -489,7 +541,7 @@ fn a_full_group_stays_under_100_kb() {
 fn some_op(r: &mut Rng, l: &List) -> Value {
     let k = 1 + r.below(40);
     let slip = r.below(5) == 0;
-    match r.below(12) {
+    match r.below(13) {
         0..=3 => match key_of(l, &key_id(k)) {
             Some(cur) if r.below(2) == 0 => {
                 set(&KeySet { rev: cur.rev + 1 + u32::from(slip), desc: "é\n".to_string(), ..cur })
@@ -510,7 +562,8 @@ fn some_op(r: &mut Rng, l: &List) -> Value {
         }
         6..=8 => vote("approach", r.below(400), k, r.below(9)),
         9..=10 => vote("answer", r.below(400), k, r.below(9)),
-        _ => discard(r.below(400), k),
+        11 => discard(r.below(400), k),
+        _ => message(r.below(400), k),
     }
 }
 

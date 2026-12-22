@@ -88,7 +88,7 @@ impl Role {
     }
 }
 
-/// What closed a request.
+/// What closed a request or a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClosedKind {
@@ -102,6 +102,10 @@ pub enum ClosedKind {
     Revoked,
     /// The surface was switched off.
     Off,
+    /// The message left.
+    Sent,
+    /// The message lost its vote.
+    Dropped,
 }
 
 impl ClosedKind {
@@ -112,6 +116,8 @@ impl ClosedKind {
             Self::Withdrawn => "withdrawn",
             Self::Revoked => "revoked",
             Self::Off => "off",
+            Self::Sent => "sent",
+            Self::Dropped => "dropped",
         }
     }
 }
@@ -138,6 +144,9 @@ pub struct Request {
     pub gen: u32,
     /// The client's idempotency key.
     pub idem: ExtText,
+    /// The message it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// Derived from the API key, 64 hex.
     pub salt: String,
     /// The text part.
@@ -216,6 +225,59 @@ pub struct Content {
     pub sig: String,
 }
 
+/// A message from the DAO to a client; immutable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    /// The message id.
+    pub id: String,
+    /// The key it goes to.
+    pub key: String,
+    /// The mode rev it was written under.
+    pub epoch: u32,
+    /// The request it follows up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// 32 random bytes, 64 hex.
+    pub salt: String,
+    /// The text part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ExtText>,
+    /// The JSON part, as [`canonical_json`] writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<ExtText>,
+    /// The files.
+    pub files: Vec<ExtFile>,
+    /// The writing seat.
+    pub by: MemberId,
+    /// Its clock, unix seconds.
+    pub at: u64,
+    /// The seat's signature.
+    pub sig: String,
+}
+
+/// The client has fetched an answer or a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirm {
+    /// The request or message id.
+    pub target: String,
+    /// The version of the answer; empty for a message.
+    pub version: String,
+    /// The key it came under.
+    pub key: String,
+    /// The key's generation.
+    pub gen: u32,
+    /// The API key's signature over [`key_confirm_bytes`].
+    pub key_sig: String,
+    /// The receiving seat.
+    pub via: MemberId,
+    /// Its clock, unix seconds.
+    pub at: u64,
+    /// The seat's signature.
+    pub sig: String,
+}
+
 /// What one seat holds, agreed to, closed and released of a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,8 +313,12 @@ pub enum ExtRecord {
     Cancel(Cancel),
     /// A version of an answer or an approach.
     Content(Content),
-    /// A seat's own state of a request.
+    /// A seat's own state of a request or message.
     Mark(Mark),
+    /// A message to a client.
+    Message(Message),
+    /// The client has fetched one.
+    Confirm(Confirm),
 }
 
 fn tagged(tag: &str) -> Vec<u8> {
@@ -323,16 +389,30 @@ pub fn record_hash_bytes(rid: &str, record: &[u8]) -> Vec<u8> {
 
 /// The preimage of [`request_id`].
 #[must_use]
-pub fn request_id_bytes(rid: &str, key: &str, idem: &str, salt: &str, digest: &str) -> Vec<u8> {
+pub fn request_id_bytes(rid: &str, key: &str, idem: &str, about: Option<&str>, salt: &str, digest: &str) -> Vec<u8> {
     let mut out = tagged("molt-ext-request-v1");
-    put_all(&mut out, &[rid, key, idem, salt, digest]);
+    put_all(&mut out, &[rid, key, idem, about.unwrap_or(""), salt, digest]);
     out
 }
 
 /// A request's id.
 #[must_use]
-pub fn request_id(rid: &str, key: &str, idem: &str, salt: &str, digest: &str) -> String {
-    sha256_hex(&request_id_bytes(rid, key, idem, salt, digest))
+pub fn request_id(rid: &str, key: &str, idem: &str, about: Option<&str>, salt: &str, digest: &str) -> String {
+    sha256_hex(&request_id_bytes(rid, key, idem, about, salt, digest))
+}
+
+/// The preimage of [`message_id`].
+#[must_use]
+pub fn message_id_bytes(rid: &str, key: &str, about: Option<&str>, salt: &str, digest: &str) -> Vec<u8> {
+    let mut out = tagged("molt-ext-message-v1");
+    put_all(&mut out, &[rid, key, about.unwrap_or(""), salt, digest]);
+    out
+}
+
+/// A message's id.
+#[must_use]
+pub fn message_id(rid: &str, key: &str, about: Option<&str>, salt: &str, digest: &str) -> String {
+    sha256_hex(&message_id_bytes(rid, key, about, salt, digest))
 }
 
 /// The preimage of [`version_id`].
@@ -365,12 +445,20 @@ pub fn key_cancel_bytes(rid: &str, key: &str, id: &str) -> Vec<u8> {
     out
 }
 
+/// What the API key signs on a confirmation.
+#[must_use]
+pub fn key_confirm_bytes(rid: &str, key: &str, target: &str, version: &str) -> Vec<u8> {
+    let mut out = tagged("molt-ext-key-confirm-v1");
+    put_all(&mut out, &[rid, key, target, version]);
+    out
+}
+
 impl Request {
     /// The id its fields give.
     #[must_use]
     pub fn derived_id(&self, rid: &str) -> String {
         let digest = content_digest(self.text.as_ref(), self.json.as_ref(), &self.files);
-        request_id(rid, &self.key, &self.idem.0, &self.salt, &digest)
+        request_id(rid, &self.key, &self.idem.0, self.about.as_deref(), &self.salt, &digest)
     }
 }
 
@@ -432,6 +520,49 @@ impl Content {
         put_bytes(&mut out, self.by.as_bytes());
         put_u64(&mut out, self.at);
         out
+    }
+}
+
+impl Message {
+    /// The id its fields give.
+    #[must_use]
+    pub fn derived_id(&self, rid: &str) -> String {
+        let digest = content_digest(self.text.as_ref(), self.json.as_ref(), &self.files);
+        message_id(rid, &self.key, self.about.as_deref(), &self.salt, &digest)
+    }
+
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-message-v1");
+        put_all(&mut out, &[rid, &self.id, &self.key]);
+        put_u64(&mut out, u64::from(self.epoch));
+        put_all(&mut out, &[self.about.as_deref().unwrap_or(""), &self.salt]);
+        put_parts(&mut out, self.text.as_ref(), self.json.as_ref(), &self.files);
+        put_bytes(&mut out, self.by.as_bytes());
+        put_u64(&mut out, self.at);
+        out
+    }
+}
+
+impl Confirm {
+    /// What the seat signs.
+    #[must_use]
+    pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
+        let mut out = tagged("molt-ext-confirm-v1");
+        put_all(&mut out, &[rid, &self.target, &self.version, &self.key]);
+        put_u64(&mut out, u64::from(self.gen));
+        put_all(&mut out, &[&self.key_sig, &self.via]);
+        put_u64(&mut out, self.at);
+        out
+    }
+
+    /// Whether it wins over `other` for the same version; see
+    /// [`Intake::beats`].
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        let rank = |c: &Self| (c.at, c.via.clone(), c.gen, c.key_sig.clone(), c.sig.clone());
+        rank(self) < rank(other)
     }
 }
 
@@ -576,6 +707,10 @@ fn seat_ok(name: &str, seat: &str, sig: &str) -> Result<(), String> {
     hex_ok("sig", sig, 128)
 }
 
+fn about_ok(about: Option<&String>) -> Result<(), String> {
+    about.map_or(Ok(()), |a| hex_ok("about", a, 64))
+}
+
 fn gen_ok(gen: u32) -> Result<(), String> {
     if gen == 0 {
         return Err("gen: from 1".to_string());
@@ -646,6 +781,7 @@ impl ExtRecord {
                 if !idem_ok(&r.idem.0) {
                     return Err(format!("idempotency key: 1 to {IDEM_MAX} printable ASCII characters"));
                 }
+                about_ok(r.about.as_ref())?;
                 hex_ok("salt", &r.salt, 64)?;
                 hex_ok("key_sig", &r.key_sig, 128)?;
                 parts_ok(r.text.as_ref(), r.json.as_ref(), &r.files)?;
@@ -672,6 +808,26 @@ impl ExtRecord {
                 if c.version != c.derived_version(rid) {
                     return Err("version: does not match the content".to_string());
                 }
+            }
+            Self::Message(m) => {
+                hex_ok("key", &m.key, 16)?;
+                about_ok(m.about.as_ref())?;
+                hex_ok("salt", &m.salt, 64)?;
+                seat_ok("by", &m.by, &m.sig)?;
+                parts_ok(m.text.as_ref(), m.json.as_ref(), &m.files)?;
+                if m.id != m.derived_id(rid) {
+                    return Err("id: does not match the content".to_string());
+                }
+            }
+            Self::Confirm(c) => {
+                hex_ok("target", &c.target, 64)?;
+                if !c.version.is_empty() {
+                    hex_ok("version", &c.version, 64)?;
+                }
+                hex_ok("key", &c.key, 16)?;
+                gen_ok(c.gen)?;
+                hex_ok("key_sig", &c.key_sig, 128)?;
+                seat_ok("via", &c.via, &c.sig)?;
             }
             Self::Mark(m) => {
                 hex_ok("request", &m.request, 64)?;

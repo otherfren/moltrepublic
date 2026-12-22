@@ -25,6 +25,8 @@ use super::*;
 use crate::chain::membership_tests::heard;
 use crate::chain::test_support::{wire, Builder};
 
+mod messages;
+
 const T0: u64 = 1_800_000_000;
 const RETENTION: u64 = 259_200;
 
@@ -175,9 +177,9 @@ impl World {
         let (rid, key) = (self.rid(), self.key.id().to_string());
         let salt = self.key.request_salt(&rid, idem);
         let text = Some(ExtText(text.to_string()));
-        let id = request_id(&rid, &key, idem, &salt, &content_digest(text.as_ref(), None, &[]));
+        let id = request_id(&rid, &key, idem, None, &salt, &content_digest(text.as_ref(), None, &[]));
         let key_sig = self.key.sign_request(&rid, &id);
-        Request { id, key, gen: 1, idem: ExtText(idem.to_string()), salt, text, json: None, files: vec![], key_sig }
+        Request { id, key, gen: 1, idem: ExtText(idem.to_string()), about: None, salt, text, json: None, files: vec![], key_sig }
     }
 
     fn intake(&self, id: &str, via: &str, at: u64, epoch: u32) -> ExtRecord {
