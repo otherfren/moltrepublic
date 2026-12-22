@@ -116,6 +116,12 @@ des Projektumfangs.
   denselben Funktionsumfang. Jede `moltd`-Instanz kann beide Schnittstellen
   unabhängig schalten. Möglich sind nur MCP, nur REST, Parallelbetrieb oder
   beide aus. Die grafische Oberfläche bleibt den DAO-Mitgliedern vorbehalten.
+- **Vollständige Bedienung über das Mitglieder-MCP.** Alle Funktionen der
+  Mitgliederansicht sind auch ohne GUI verfügbar. Dazu gehören die Verwaltung
+  von API-Keys und Limits, Queue und Statistik, Auftragsdetails, Dateien,
+  Diskussionen, Vorschläge, Abstimmungen, Vorschau und Einstellungen.
+  Für GUI und Mitglieder-MCP gelten dieselben Rechte und Konsensregeln.
+  Externe API-Keys gewähren keinen Zugriff auf das Mitglieder-MCP.
 - **Live-Aktualisierung.** Statistik, Auftragsliste, Details,
   Diskussion und Abstimmung aktualisieren sich direkt, sobald die lokale
   Instanz neue Daten erhält. Ein eigener Aktivitätsfeed entfällt.
@@ -316,6 +322,10 @@ Hinweis erklärt, warum die Zeile fehlt.
 
 ## Abnahmeszenarien
 
+- **Mitglieder-MCP.** Ein Mitglied kann ohne GUI einen Key vorschlagen,
+  einen eingegangenen Auftrag prüfen und diskutieren, eine Antwort mit
+  Anhang vorschlagen und den Beschluss verfolgen. Andere Mitglieder können
+  über GUI oder Mitglieder-MCP abstimmen. Beide Wege zeigen denselben Stand.
 - **Wechsel der Schnittstelle.** Ein Client reicht über MCP bei Instanz A
   Text, JSON und eine Datei ein. Nach der Synchronisation ruft er bei B
   per REST Status und Ergebnis ab. Der umgekehrte Weg funktioniert ebenso.
