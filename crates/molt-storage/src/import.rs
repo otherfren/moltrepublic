@@ -406,7 +406,7 @@ pub fn import_stage(
 /// (§3.2) can produce. Rejecting everything else subsumes traversal AND
 /// pins the §3.3 exclusions (`keys/`, `transport.state`) a forged blob
 /// might try to smuggle in.
-fn allowed_entry(path: &str) -> bool {
+pub(crate) fn allowed_entry(path: &str) -> bool {
     match path {
         "manifest.toml" | "prefs.toml" | "chain.state" | "wiki_base.bin" | "vault_base.bin"
         | crate::WALLET_KEYS_FILE | crate::WALLET_SCAN_FILE => true,

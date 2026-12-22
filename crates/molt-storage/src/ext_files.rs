@@ -288,7 +288,7 @@ impl Request {
 }
 
 impl StorageHandle {
-    fn ext_blocking<T: Send + 'static>(
+    pub(super) fn ext_blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&OpenedWorkspace) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<T, StorageError> {

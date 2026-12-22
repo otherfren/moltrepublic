@@ -43,4 +43,5 @@ bip39.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+molt-daokey.workspace = true # dao_key/tests.rs stores real steps
 tempfile.workspace = true

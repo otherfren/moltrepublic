@@ -48,11 +48,13 @@ pub use sealing::{is_restored, is_sealed, seal_at_rest, unseal_at_rest};
 
 pub mod branch;
 pub mod consulate_key;
+mod dao_key;
 pub mod export;
 pub mod ext_files;
 pub mod import;
 mod segkeys;
 mod vault_epoch;
+pub use dao_key::{DaoKeyLoss, DaoKeys, DaoSlot};
 pub use vault_epoch::VaultCustody;
 
 use std::collections::BTreeMap;
@@ -237,7 +239,7 @@ const WIKI_DRAFT_SEGMENT: u64 = u64::MAX - 12;
 const CHAIN_LOCK_SEGMENT: u64 = u64::MAX - 13;
 /// The lowest reserved marker — a log file numbered at or above it is
 /// ignored (see [`list_sorted`]).
-const RESERVED_SEGMENT_FLOOR: u64 = ext_files::KEYS_SEGMENT;
+const RESERVED_SEGMENT_FLOOR: u64 = dao_key::MARK_SEGMENT;
 /// Epochs whose own MLS generation mark is kept (delivery guarantee §16).
 const OWN_MARK_EPOCHS: usize = 4;
 /// B7: this seat's sealing-lock promises (`docs_archive/chain/chain_lock_design.md`
@@ -332,6 +334,10 @@ pub enum StorageError {
     /// An intact keys file is never set aside.
     #[error("wallet_keys.state is intact")]
     WalletKeysIntact,
+    /// The DAO key store is damaged, missing or an older copy
+    /// ([`DaoKeyLoss`]).
+    #[error("the DAO key share is lost")]
+    DaoKeyLost,
     /// A state file past the cap its reader enforces.
     #[error("{what} too large: {bytes} bytes, cap {cap}")]
     TooLarge {
@@ -3956,7 +3962,7 @@ pub fn purge_trash(root: &Path, max_age_secs: u64) {
     }
 }
 
-/// The device-local vault shares go with the last copy of their workspace.
+/// The device-local vault and DAO key shares go with the last copy of their workspace.
 /// A copy whose manifest does not read may be that workspace.
 fn purge_custody(root: &Path, id: &str) {
     let needed = |dir: &Path| {
@@ -3971,12 +3977,17 @@ fn purge_custody(root: &Path, id: &str) {
             }
         }
     }
-    let custody = root.join(format!(".vault-local-{id}"));
-    if !is_secret_id(id) || !custody.is_dir() {
+    if !is_secret_id(id) {
         return;
     }
-    if let Err(e) = fs::remove_dir_all(&custody) {
-        tracing::warn!(path = %custody.display(), error = %e, "purging local vault shares failed");
+    for prefix in [vault_epoch::LOCAL_PREFIX, dao_key::DIR_PREFIX] {
+        let custody = root.join(format!("{prefix}{id}"));
+        if !custody.is_dir() {
+            continue;
+        }
+        if let Err(e) = fs::remove_dir_all(&custody) {
+            tracing::warn!(path = %custody.display(), error = %e, "purging local shares failed");
+        }
     }
 }
 
@@ -7690,10 +7701,11 @@ mod tests {
     /// number is ignored, never the active segment.
     #[test]
     fn segment_floor_ignores_the_reserved_markers() {
-        assert_eq!(RESERVED_SEGMENT_FLOOR, ext_files::KEYS_SEGMENT);
+        assert_eq!(RESERVED_SEGMENT_FLOOR, dao_key::MARK_SEGMENT);
         const {
             assert!(
-                ext_files::KEYS_SEGMENT < ext_files::RECORD_SEGMENT
+                dao_key::MARK_SEGMENT < ext_files::KEYS_SEGMENT
+                    && ext_files::KEYS_SEGMENT < ext_files::RECORD_SEGMENT
                     && ext_files::RECORD_SEGMENT < ext_files::INDEX_SEGMENT
                     && ext_files::INDEX_SEGMENT < branch::BRANCH_SEGMENT
                     && branch::BRANCH_SEGMENT < CHAIN_LOCK_SEGMENT

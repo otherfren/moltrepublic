@@ -750,6 +750,7 @@ fn collect_entries(
             | crate::PREFS_SEALED_FILE
             | crate::CHAIN_LOCK_FILE
             | crate::branch::BRANCH_FILE
+            | crate::dao_key::MARK_FILE
                 if !is_dir => {}
             local if !is_dir && crate::vault_epoch::is_local_file(local) => {}
             "keys" | "tmp" if is_dir => {}

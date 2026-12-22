@@ -12,6 +12,8 @@ type Digest = [u8; 32];
 type Material = Zeroizing<[u8; 32]>;
 const DOMAIN: &str = "molt-vault-local-epoch-v1";
 const WHAT: &str = "vault epoch";
+/// Prefix of the folder beside the workspace's.
+pub(super) const LOCAL_PREFIX: &str = ".vault-local-";
 const SLOT: usize = 1 + 32 + 32;
 const MAX_ROUND: usize = 8 * 1024 * 1024;
 const MAX_ABORTS: usize = 4096;
@@ -79,6 +81,11 @@ fn decode(slot: &[u8]) -> Result<Option<Generation>, StorageError> {
 
 impl OpenedWorkspace {
     fn epoch_key(&self) -> Result<Material, StorageError> {
+        self.local_key(DOMAIN)
+    }
+
+    /// A key that needs both this device's key and the workspace key.
+    pub(super) fn local_key(&self, domain: &str) -> Result<Material, StorageError> {
         let root = self.dir.parent().ok_or_else(conflict)?;
         let device = Zeroizing::new(read_capped(&device_key_path(root), 32, "device key")?);
         // An open workspace can outlive a device-key replacement. Do not
@@ -96,14 +103,23 @@ impl OpenedWorkspace {
         let mut input = Zeroizing::new([0u8; 64]);
         input[..32].copy_from_slice(&device);
         input[32..].copy_from_slice(&*self.key);
-        Ok(Zeroizing::new(hkdf32(&*input, DOMAIN, &self.id)))
+        Ok(Zeroizing::new(hkdf32(&*input, domain, &self.id)))
     }
 
     // Keep custody outside the directory swapped into trash during
     // backup replacement. Only this device and workspace can open it.
     pub(super) fn epoch_dir(&self) -> Result<std::path::PathBuf, StorageError> {
+        self.local_dir(LOCAL_PREFIX)
+    }
+
+    pub(super) fn local_dir_path(&self, prefix: &str) -> Result<std::path::PathBuf, StorageError> {
         let root = self.dir.parent().ok_or_else(conflict)?;
-        let dir = root.join(format!(".vault-local-{}", hex::encode(self.id)));
+        Ok(root.join(format!("{prefix}{}", hex::encode(self.id))))
+    }
+
+    /// The folder, created if absent.
+    pub(super) fn local_dir(&self, prefix: &str) -> Result<std::path::PathBuf, StorageError> {
+        let dir = self.local_dir_path(prefix)?;
         match std::fs::create_dir(&dir) {
             Ok(()) => super::restrict_dir(&dir)?,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -404,8 +420,11 @@ impl OpenedWorkspace {
     }
 
     fn epoch_barrier(&self) -> Result<(), StorageError> {
-        let dir = self.epoch_dir()?;
-        std::fs::File::open(&dir)?.sync_all()?;
+        self.local_barrier(&self.epoch_dir()?)
+    }
+
+    pub(super) fn local_barrier(&self, dir: &std::path::Path) -> Result<(), StorageError> {
+        std::fs::File::open(dir)?.sync_all()?;
         let tmp = dir.join("tmp");
         if tmp.try_exists()? {
             std::fs::File::open(tmp)?.sync_all()?;
