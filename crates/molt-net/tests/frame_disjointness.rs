@@ -123,6 +123,18 @@ fn vault_frame_tags_are_disjoint() {
     }
 }
 
+/// The store's three tags are parsed and shadow nothing.
+#[test]
+fn tags_are_disjoint() {
+    let all = molt_net::supervisor::control_frame_tags();
+    for tag in molt_net::ext_frames::EXT_TAGS {
+        assert_eq!(all.iter().filter(|t| **t == tag).count(), 1);
+        for other in &all {
+            assert!(*other == tag || !other.starts_with(tag) && !tag.starts_with(other));
+        }
+    }
+}
+
 /// **The purse run's seven tags are parsed and shadow nothing** (wallet
 /// plan §7.4).
 #[test]

@@ -3147,6 +3147,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
             | MlsDecode::MirrorWho(..)
             | MlsDecode::Vault(..)
             | MlsDecode::Wallet(..)
+            | MlsDecode::Ext(..)
             | MlsDecode::Discard
             | MlsDecode::Failed(_)
     ) {
@@ -3253,6 +3254,11 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
         MlsDecode::Wallet(from, frame) => {
             sink.peer_seen(&from).await;
             sink.wallet_frame(&from, &frame).await;
+            Ingest::Nothing
+        }
+        MlsDecode::Ext(from, frame) => {
+            sink.peer_seen(&from).await;
+            sink.ext_frame(&from, *frame).await;
             Ingest::Nothing
         }
         // the two arms the mesh supervisor implements and this loop did not:
@@ -6583,7 +6589,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         #[derive(Clone, Default)]
-        struct Sink(Arc<Mutex<Vec<(MemberId, VaultFrame)>>>);
+        struct Sink(Arc<Mutex<Vec<(MemberId, VaultFrame)>>>, Arc<Mutex<Vec<(MemberId, crate::ext_frames::ExtFrame)>>>);
         impl EngineSink for Sink {
             async fn deliver(
                 &self,
@@ -6596,6 +6602,9 @@ mod tests {
             async fn send_failed(&self, _m: &MemberId, _r: &str) {}
             async fn vault_frame(&self, member: &MemberId, frame: &VaultFrame) {
                 self.0.lock().expect("sink").push((member.clone(), frame.clone()));
+            }
+            async fn ext_frame(&self, member: &MemberId, frame: crate::ext_frames::ExtFrame) {
+                self.1.lock().expect("sink").push((member.clone(), frame));
             }
         }
 
@@ -6640,8 +6649,14 @@ mod tests {
         );
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 
-        for frame in [ask("cara", 'a'), ask("alice", 'b')] {
-            let sealed = alice_mls.group_control_frame(&frame.to_frame()).expect("sealed");
+        let ext = crate::ext_frames::want_frame(
+            molt_core::ext_store::Book::Consulate,
+            &[[1; 32]].into(),
+            &std::collections::BTreeSet::new(),
+        )
+        .expect("fits");
+        for frame in [ext.clone(), ask("cara", 'a').to_frame(), ask("alice", 'b').to_frame()] {
+            let sealed = alice_mls.group_control_frame(&frame).expect("sealed");
             alice_chan
                 .publish_frame(&sealed.exporter, &sealed.ciphertext)
                 .await
@@ -6655,6 +6670,8 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let got = sink.0.lock().expect("sink").clone();
         assert_eq!(got, vec![("alice".to_string(), ask("alice", 'b'))], "only the honest frame passes");
+        let want = crate::ext_frames::ExtFrame::from_frame(&ext).expect("parses");
+        assert_eq!(*sink.1.lock().expect("sink"), vec![("alice".to_string(), want)], "a store frame arrives too");
         handle.shutdown().await;
     }
 

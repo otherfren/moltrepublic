@@ -427,6 +427,10 @@ const CONTROL_FRAMES: &[(&[u8], ControlParser)] = &[
     (crate::wallet_frames::WALLET_STATUS_TAG, parse_wallet),
     (crate::wallet_frames::WALLET_VIEW_ASK_TAG, parse_wallet),
     (crate::wallet_frames::WALLET_VIEW_RESP_TAG, parse_wallet),
+    // the store for content from outside: summary, want, record part
+    (crate::ext_frames::EXT_SUMMARY_TAG, parse_ext),
+    (crate::ext_frames::EXT_WANT_TAG, parse_ext),
+    (crate::ext_frames::EXT_RECORD_TAG, parse_ext),
 ];
 
 fn parse_gap(from: MemberId, frame: &[u8]) -> Option<MlsDecode> {
@@ -444,6 +448,16 @@ fn parse_wallet(from: MemberId, frame: &[u8]) -> Option<MlsDecode> {
         Ok(f) => Some(MlsDecode::Wallet(from, Box::new(f))),
         Err(e) => {
             tracing::debug!(error = %e, "dropping an unusable wallet frame");
+            None
+        }
+    }
+}
+
+fn parse_ext(from: MemberId, frame: &[u8]) -> Option<MlsDecode> {
+    match crate::ext_frames::ExtFrame::from_frame(frame) {
+        Ok(f) => Some(MlsDecode::Ext(from, Box::new(f))),
+        Err(e) => {
+            tracing::debug!(error = %e, "dropping an unusable store frame");
             None
         }
     }
@@ -501,6 +515,8 @@ pub(crate) enum MlsDecode {
     Vault(MemberId, Box<crate::vault_frames::VaultFrame>),
     /// A purse run frame: ephemeral, never a log event.
     Wallet(MemberId, Box<crate::wallet_frames::WalletFrame>),
+    /// A frame of the store for content from outside: never a log event.
+    Ext(MemberId, Box<crate::ext_frames::ExtFrame>),
     /// A commit merged (epoch advanced) — ack it and retry the epoch buffer.
     /// `readmitted` names the members the commit ADDED (a recovery re-key):
     /// the consumer forwards them to the engine BEFORE anything of the new
@@ -701,6 +717,16 @@ pub trait EngineSink: Send + Sync + Clone + 'static {
         &self,
         member: &MemberId,
         frame: &crate::wallet_frames::WalletFrame,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        let _ = (member, frame);
+        async {}
+    }
+    /// An authenticated frame of the store for content from outside.
+    /// Default no-op.
+    fn ext_frame(
+        &self,
+        member: &MemberId,
+        frame: crate::ext_frames::ExtFrame,
     ) -> impl std::future::Future<Output = ()> + Send {
         let _ = (member, frame);
         async {}
@@ -1583,7 +1609,8 @@ impl<K: EngineSink> crate::epoch_hold::HeldIngest<HeldMessage> for MeshHeldInges
             | MlsDecode::MirrorStatus(_, _)
             | MlsDecode::MirrorWho(_)
             | MlsDecode::Vault(_, _)
-            | MlsDecode::Wallet(_, _) => {
+            | MlsDecode::Wallet(_, _)
+            | MlsDecode::Ext(_, _) => {
                 self.sink.peer_seen(&self.peer.member).await;
                 ack_all(std::mem::take(held));
                 Held::Progress
@@ -1937,6 +1964,13 @@ where
                     sink.peer_seen(&peer.member).await;
                     if from == peer.member {
                         sink.wallet_frame(&from, &frame).await;
+                    }
+                    ack_all(acks);
+                }
+                MlsDecode::Ext(from, frame) => {
+                    sink.peer_seen(&peer.member).await;
+                    if from == peer.member {
+                        sink.ext_frame(&from, *frame).await;
                     }
                     ack_all(acks);
                 }

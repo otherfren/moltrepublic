@@ -153,6 +153,35 @@ fn the_plaintext_ceiling_really_fits_the_budget() {
     );
 }
 
+/// The store's largest frames fit an event of 64 KiB, the common relay cap,
+/// through the real pipeline.
+#[test]
+fn every_frame_fits_the_relay_budget() {
+    use molt_core::ext_store::{Book, RECORD_MAX};
+    use molt_net::ext_frames::{record_frames, summary_frames, want_frame, SUMMARY_ROWS_MAX, WANT_HELD_MAX, WANT_IDS_MAX};
+    let id = |n: usize| {
+        let mut h = [0xffu8; 32];
+        h[..8].copy_from_slice(&u64::try_from(n).expect("fits").to_be_bytes());
+        h
+    };
+    let rows = (0..SUMMARY_ROWS_MAX).map(|n| (id(n), [0xff; 16])).collect();
+    let frames = [
+        summary_frames(Book::Consulate, u64::MAX, &rows).expect("fits"),
+        record_frames(Book::Consulate, [0xff; 32], &vec![0xff; RECORD_MAX]).expect("fits"),
+        vec![want_frame(
+            Book::Consulate,
+            &(0..WANT_IDS_MAX).map(id).collect(),
+            &(0..WANT_HELD_MAX).map(id).collect(),
+        )
+        .expect("fits")],
+    ];
+    let mut mls = group_of_one();
+    for f in frames.iter().flatten() {
+        let cost = measured_frame_cost(&mut mls, f.len());
+        assert!(cost <= 64 * 1024, "{} bytes cost {cost}", f.len());
+    }
+}
+
 /// A budget smaller than the framing overhead yields zero, not an underflow
 /// panic: a relay may advertise an absurd `max_message_length`, and the
 /// honest answer is "nothing fits here", reported by the propose path.

@@ -52,6 +52,7 @@ pub mod invite;
 pub mod kinds;
 pub mod loopback;
 pub mod mesh;
+pub mod ext_frames;
 pub mod mirror_gossip;
 pub mod mls;
 pub mod monero_rpc;

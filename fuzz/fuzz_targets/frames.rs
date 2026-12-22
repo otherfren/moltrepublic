@@ -4,7 +4,10 @@
 use libfuzzer_sys::fuzz_target;
 use molt_net::*;
 
-const TAGS: [&[u8]; 20] = [
+const TAGS: [&[u8]; 23] = [
+    ext_frames::EXT_SUMMARY_TAG,
+    ext_frames::EXT_WANT_TAG,
+    ext_frames::EXT_RECORD_TAG,
     gap::GAP_WANT_TAG,
     gap::GAP_ANSWER_TAG,
     group_ack::GROUP_ACK_TAG,
@@ -31,6 +34,10 @@ fuzz_target!(|data: &[u8]| {
     let Some((pick, rest)) = data.split_first() else { return };
     let frame = [TAGS[usize::from(*pick) % TAGS.len()], rest].concat();
     let _ = gap::GapFrame::from_frame(&frame);
+    if let Ok(f) = ext_frames::ExtFrame::from_frame(&frame) {
+        let mut a = ext_frames::Assembler::new("aa");
+        let _ = a.accept(0, "a", f, |_| false);
+    }
     let _ = group_ack::GroupAck::from_frame(&frame);
     let _ = poke::Poke::from_frame(&frame);
     let _ = piece_want::PieceWanted::from_frame(&frame);

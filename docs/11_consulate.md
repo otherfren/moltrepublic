@@ -1,8 +1,9 @@
 # Consulate: requests from external clients
 
 **Status: planning draft, 2026-12-22. Built: chain payloads and fold, ids and
-record types, key derivation (`core/consulate.rs`, `core/ext_store.rs`,
-`storage/consulate_key.rs`), not wired to anything yet.**
+record types, key derivation, files at rest, frames (`core/consulate.rs`,
+`core/ext_store.rs`, `storage/consulate_key.rs`, `storage/ext_files.rs`,
+`net/ext_frames.rs`), not wired to the engine yet.**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any
