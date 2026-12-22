@@ -200,7 +200,8 @@ for="ready" member= since_s= sent= accepted=` every 60 s. The seats it
 restored anchor-first ride the engine snapshot, so a restart does not
 start re-pushing their anchor. A request without `anchor_first` (older
 rejoiner), an anchor too large for gift wraps, or an older coordinator
-(Welcome with no anchor before it) runs the seal-first order above.
+(Welcome with no anchor before it) runs the seal-first order above; there
+`R` judges each sender's anchor frames on their own, then all together.
 
 **One run, one id (review 2026-11-22).** Every run on one link derives
 the same transport key (phrase + ticket), and relays replay stored gift
@@ -223,7 +224,8 @@ run's replay stays silent. Two rings
 of run ids ride the snapshot (v0.1.5, the last 64 each, only ids of the
 `recover_attempt_id` shape): runs that proposed stay silent after a
 restart too; runs only refused are answered again past the window (a
-refusal can be lost), logged at debug. A stopped device (N3) refuses
+refusal can be lost), logged at debug, and written at most once a minute.
+A stopped device (N3) refuses
 without noting. A run with a new id is judged as before. What a request
 states about its run (id, `started`, capabilities) enters these bounded
 books only once its seat proof verified; an unproven request is

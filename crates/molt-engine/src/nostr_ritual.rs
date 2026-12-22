@@ -1742,10 +1742,8 @@ async fn seal_first_anchor(
     // usable author binding for a node that does not yet know the roster, and
     // it needs none — a chain that recomputes to this republic's id is this
     // republic's chain, whoever relayed it.
-    let mut blob: Option<molt_core::CheckpointState> = None;
-    let mut verified_run: (u64, usize) = (u64::MAX, 0);
     let mut parts = crate::chain::blob_parts::BlobAssembly::default();
-    let mut blocks: Vec<molt_core::ChainBlock> = Vec::new();
+    let mut served = ServedEvidence::default();
     let since = (molt_net::ritual_net::unix_now(), tokio::time::Instant::now());
     // a life sign every 30 s, whatever arrives: frames that cannot be read
     // must not look like silence
@@ -1776,33 +1774,21 @@ async fn seal_first_anchor(
             continue;
         };
         match env.body {
-            molt_core::WorkspaceEvent::CheckpointServed { blob: b } => {
+            molt_core::WorkspaceEvent::CheckpointServed { blob } => {
                 let _ = note("checkpoint received".to_string()).await;
-                blob = Some(b);
-                // new evidence: the same run may verify now (suffix + blob)
-                verified_run = (u64::MAX, 0);
+                served.blob(&from, blob);
             }
             molt_core::WorkspaceEvent::CheckpointServedPart { blob_hash, index, total, data } => {
                 let _ = note(format!("checkpoint part {}/{total}", index.saturating_add(1))).await;
-                if let Some(b) = parts.accept(&from, &blob_hash, index, total, &data) {
+                if let Some(blob) = parts.accept(&from, &blob_hash, index, total, &data) {
                     let _ = note("checkpoint received".to_string()).await;
-                    blob = Some(b);
-                    verified_run = (u64::MAX, 0);
+                    served.blob(&from, blob);
                 }
             }
             molt_core::WorkspaceEvent::Committed(block) => {
-                // bounded (review R7): any group member can flood distinct
-                // heights during the window — keep a window above the lowest
-                // seen and at most RECOVER_BLOCK_BUFFER of them
-                let lowest = blocks.first().map_or(block.height, |b| b.height.min(block.height));
-                if block.height > lowest.saturating_add(RECOVER_BLOCK_WINDOW) {
-                    continue;
-                }
-                if !blocks.iter().any(|b| b.height == block.height) {
-                    let _ = note(format!("block {} received", block.height)).await;
-                    blocks.push(block);
-                    blocks.sort_by_key(|b| b.height);
-                    blocks.truncate(RECOVER_BLOCK_BUFFER);
+                let height = block.height;
+                if served.block(&from, block) {
+                    let _ = note(format!("block {height} received")).await;
                 }
             }
             _ => {
@@ -1810,38 +1796,97 @@ async fn seal_first_anchor(
                 continue;
             }
         }
-        // Only a CONSECUTIVE run can verify — and the stream is not one: the
-        // coordinator's outbox also carries the head block the recovery just
-        // committed, several heights above the anchor with the middle never
-        // served.
-        let run: Vec<molt_core::ChainBlock> = blocks
-            .iter()
-            .enumerate()
-            .take_while(|(i, b)| {
-                u64::try_from(*i).is_ok_and(|i| b.height == blocks[0].height + i)
-            })
-            .map(|(_, b)| b.clone())
-            .collect();
-        // no re-walk per frame (R7) — but keyed by (start, length), not
-        // length alone: `[3]` failing and then `[0]` arriving are two
-        // different runs of length one, and the second is the anchor
-        if run.is_empty() {
-            continue;
-        }
-        let key = (run[0].height, run.len());
-        if key == verified_run {
-            continue;
-        }
-        verified_run = key;
-        match crate::chain::verify_served(blob.as_ref(), &run, Some(&h.republic_id)) {
-            Ok(_) => {
-                let _ = note(format!("chain verified up to block {}", run[run.len() - 1].height)).await;
-                return Ok((blob, run));
-            }
-            Err(e) => {
-                let _ = note(format!("blocks {}-{} do not verify yet: {e}", run[0].height, run[run.len() - 1].height)).await;
+        for tried in served.verify(&h.republic_id) {
+            match tried {
+                Ok((blob, run)) => {
+                    let _ = note(format!("chain verified up to block {}", run[run.len() - 1].height)).await;
+                    return Ok((blob, run));
+                }
+                Err(line) => {
+                    let _ = note(line).await;
+                }
             }
         }
+    }
+}
+
+/// What a verified anchor consists of.
+type Anchor = (Option<molt_core::CheckpointState>, Vec<molt_core::ChainBlock>);
+
+/// The seal-first anchor evidence as it arrives: each sender's own, so no
+/// seat's frames displace another's, and all of it together.
+#[derive(Default)]
+struct ServedEvidence {
+    by_sender: std::collections::BTreeMap<String, Evidence>,
+    pool: Evidence,
+}
+
+#[derive(Default)]
+struct Evidence {
+    blob: Option<std::sync::Arc<molt_core::CheckpointState>>,
+    blocks: Vec<molt_core::ChainBlock>,
+    /// `(start, length)` of the run last tried; `None` after a new blob.
+    tried: Option<(u64, usize)>,
+}
+
+impl ServedEvidence {
+    /// `from` is the group's authenticated sender: at most one entry a seat.
+    fn blob(&mut self, from: &str, blob: molt_core::CheckpointState) {
+        let blob = std::sync::Arc::new(blob);
+        for e in [self.by_sender.entry(from.to_string()).or_default(), &mut self.pool] {
+            e.blob = Some(blob.clone());
+            e.tried = None;
+        }
+    }
+
+    /// `true` when the height is new from this sender.
+    fn block(&mut self, from: &str, block: molt_core::ChainBlock) -> bool {
+        self.pool.block(block.clone());
+        self.by_sender.entry(from.to_string()).or_default().block(block)
+    }
+
+    /// Every sender's evidence, then the pool once two have sent.
+    fn verify(&mut self, republic_id: &str) -> Vec<Result<Anchor, String>> {
+        let pool = (self.by_sender.len() > 1).then_some(&mut self.pool);
+        self.by_sender.values_mut().chain(pool).filter_map(|e| e.verify(republic_id)).collect()
+    }
+}
+
+impl Evidence {
+    /// Bounded (review R7): a window above the lowest height seen and at
+    /// most [`RECOVER_BLOCK_BUFFER`] blocks.
+    fn block(&mut self, block: molt_core::ChainBlock) -> bool {
+        let lowest = self.blocks.first().map_or(block.height, |b| b.height.min(block.height));
+        if block.height > lowest.saturating_add(RECOVER_BLOCK_WINDOW)
+            || self.blocks.iter().any(|b| b.height == block.height)
+        {
+            return false;
+        }
+        self.blocks.push(block);
+        self.blocks.sort_by_key(|b| b.height);
+        self.blocks.truncate(RECOVER_BLOCK_BUFFER);
+        true
+    }
+
+    /// Try the leading CONSECUTIVE run, once per run and blob: the stream
+    /// also carries the head block of the recovery itself, heights above
+    /// the anchor. `Err` is the step line.
+    fn verify(&mut self, republic_id: &str) -> Option<Result<Anchor, String>> {
+        let first = self.blocks.first()?.height;
+        let run: Vec<molt_core::ChainBlock> =
+            self.blocks.iter().zip(first..).take_while(|(b, h)| b.height == *h).map(|(b, _)| b.clone()).collect();
+        // keyed by the start too: `[3]` failing and `[0]` arriving are two
+        // runs of length one
+        let key = (first, run.len());
+        if self.tried == Some(key) {
+            return None;
+        }
+        self.tried = Some(key);
+        let out = crate::chain::verify_served(self.blob.as_deref(), &run, Some(republic_id));
+        Some(match out {
+            Ok(_) => Ok((self.blob.as_deref().cloned(), run)),
+            Err(e) => Err(format!("blocks {first}-{} do not verify yet: {e}", run[run.len() - 1].height)),
+        })
     }
 }
 
@@ -2632,6 +2677,44 @@ mod admission_tests {
     use std::collections::VecDeque;
 
     const COORDINATOR: &str = "c0c0";
+
+    /// One sender's complete anchor verifies whatever another sender's
+    /// frames say, in any order; pieces of two senders still add up.
+    #[test]
+    fn a_senders_own_anchor_verifies_beside_another_senders_frames() {
+        let mut b = Builder::new(&["petra", "walter"], 2);
+        b.commit_applied(1, &["petra", "walter"]);
+        let blob = crate::chain::checkpoint_state(&b.blocks, 1).expect("state");
+        let hash = crate::chain::checkpoint_state_hash(&blob);
+        let anchor = b.seal(2, ChainChange::Checkpoint { upto: 1, state_hash: hash }, &["petra", "walter"]);
+        let mut odd_blob = blob.clone();
+        odd_blob.upto = 7;
+        let mut odd_block = anchor.clone();
+        odd_block.sigs.clear();
+        let verified = |served: &mut ServedEvidence| served.verify(&b.republic_id).into_iter().any(|r| r.is_ok());
+        for order in 0..3 {
+            let mut served = ServedEvidence::default();
+            let mut done = false;
+            for step in 0..3 {
+                if step == order {
+                    served.blob("walter", odd_blob.clone());
+                    served.block("walter", odd_block.clone());
+                    done |= verified(&mut served);
+                }
+                match step {
+                    0 => served.blob("petra", blob.clone()),
+                    1 => drop(served.block("petra", anchor.clone())),
+                    _ => {}
+                }
+                done |= verified(&mut served);
+            }
+            assert!(done, "order={order}");
+        }
+        let mut served = ServedEvidence::default();
+        served.blob("petra", blob);
+        served.block("walter", anchor);
+        assert!(verified(&mut served), "a blob and its anchor block from two seats");
+    }
 
     /// A pruned anchor whose blob (~150 KB of invented notes) needs parts:
     /// the republic id and the frames a coordinator sends.

@@ -870,9 +870,15 @@ impl State {
     }
 
     /// A run refused: answered again past the window, quietly, across a
-    /// restart too.
+    /// restart too (a crash may forget the last minute's).
     fn note_answered_run(&mut self, attempt: &str) {
-        if self.recovery.attempts.note_answered(attempt) {
+        if !self.recovery.attempts.note_answered(attempt) {
+            return;
+        }
+        let now = self.presence_now();
+        let saved = self.recovery.attempts.answered_saved_at;
+        if saved.map_or(true, |at| now.abs_diff(at) >= crate::chain::ANSWERED_SAVE_SECS) {
+            self.recovery.attempts.answered_saved_at = Some(now);
             self.snapshot_to_disk();
         }
     }

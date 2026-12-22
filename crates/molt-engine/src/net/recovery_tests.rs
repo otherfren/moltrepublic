@@ -395,6 +395,28 @@ fn a_refused_run_is_answered_again_quietly_after_a_restart() {
     }
 }
 
+/// Refusals write to disk at most once a minute: the first at once, the
+/// rest with the next write.
+#[test]
+fn a_burst_of_refusals_writes_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let sender = "ab".repeat(32);
+    for (later, on_disk) in [(0, 1), (59, 1), (60, 21)] {
+        let b = crate::chain::test_support::Builder::new(&["petra", "walter"], 2);
+        let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter"]);
+        with_recover_net(&mut walter);
+        walter.recovery.attempts.note_minted("t");
+        for n in 0..21 {
+            walter.presence.clock_override = Some(if n < 20 { 10_000 } else { 10_000 + later });
+            walter.cmd_net_recover_want("petra", "t", &[0], &run_id(n), &sender, None).expect("want");
+        }
+        assert_eq!(walter.recovery.attempts.answered.len(), 21, "each remembered");
+        let back = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", false);
+        assert_eq!(back.recovery.attempts.answered.len(), on_disk, "later={later}");
+    }
+}
+
 /// Delivery hardening (b): with no relay endpoint nothing went out, so
 /// the run is not noted as answered.
 #[test]

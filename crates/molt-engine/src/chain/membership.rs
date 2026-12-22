@@ -123,6 +123,8 @@ pub(crate) struct AnchorFirst {
 const SEEN_PER_TICKET: usize = 16;
 pub(crate) const SPENT_ATTEMPTS: usize = 64;
 pub(crate) const MINTED_TICKETS: usize = 64;
+/// Refused runs reach the disk at most this often: a frame earns no write.
+pub(crate) const ANSWERED_SAVE_SECS: u64 = 60;
 
 /// Review R1-R4: what ties a frame to one rejoin run, and which senders
 /// this coordinator answers at all.
@@ -138,6 +140,8 @@ pub(crate) struct AttemptBook {
     /// Runs only refused (`link outdated`, `rejoin needs a link`): still
     /// answered past the window, at debug. Persisted.
     pub answered: std::collections::VecDeque<String>,
+    /// When `answered` last went to disk.
+    pub answered_saved_at: Option<u64>,
     /// Fingerprints of tickets this node minted: only their Want/Ready
     /// earn a `link outdated`. Persisted.
     pub minted: std::collections::VecDeque<String>,
