@@ -11,7 +11,7 @@ use molt_core::ext_store::{
     content_digest, request_id, version_id, Cancel, Closed, ClosedKind, Content, ExtRecord, ExtText, Intake, Mark,
     Request, Role,
 };
-use molt_core::{ChainChange, HeightHash, ProposalRecord, Surface, WorkspaceEvent};
+use molt_core::{ChainChange, HeightHash, ProposalId, ProposalRecord, ProposalState, Surface, WorkspaceEvent};
 use molt_net::ext_frames::{record_frames, summary_frames, want_frame, ExtFrame, Hash, RowDigest, PART_LEN};
 use molt_storage::consulate_key::ConsulateKey;
 use molt_storage::ext_files::{ExtChange, ExtIndex};
@@ -1167,6 +1167,81 @@ fn a_seat_that_signed_does_not_ack() {
     assert!(w.mark("a", &id, "c").expect("a mark").ack);
     assert!(!w.mark("a", &id, "b").expect("a mark").ack, "its signature may still seal");
     assert_eq!(w.st("b").sign_blocker(70).as_deref(), Some("consulate: withdrawal requested"));
+}
+
+/// Taking the vote back does not take the signature back: it seals until a
+/// block at its height is final.
+#[test]
+fn a_signature_given_counts_until_its_height_is_final() {
+    for how in ["open", "taken back", "declined", "closed"] {
+        let mut w = World::new(&ABC);
+        let id = w.submit("a", "one", "t");
+        w.run(6);
+        let vote = discard(&w, &id);
+        let st = w.st("b");
+        st.proposals.insert(70, ProposalRecord::new(Surface::Consulate, vote, "a".into()));
+        st.chain_sign_and_gossip_approval(70);
+        assert!(st.own_signature_stands(70));
+        match how {
+            "taken back" => drop(st.chain.own_approvals.remove(&70)),
+            "declined" => drop(st.cmd_decline(ProposalId(70), None).expect("declined")),
+            "closed" => st.proposals.get_mut(&70).expect("the card").state = ProposalState::Rejected,
+            _ => {}
+        }
+        w.restart("b");
+        // without a, the withdrawal needs b
+        let i = w.at("a");
+        w.seats[i].up = false;
+        w.run(1);
+        let cancel = w.cancel(&id, "c");
+        w.st("c").ext_put_local(vec![cancel]).expect("kept");
+        w.run(70);
+        let ack = |w: &mut World| w.mark("b", &id, "b").expect("a mark").ack;
+        assert!(!ack(&mut w), "{how}: it may still seal");
+        w.seats[i].up = true;
+        w.beat_with(|_, _, _| false);
+        w.commit(json!({ "op": "key_revoke", "key": format!("{:016x}", 7) }));
+        w.seats[i].up = false;
+        w.run(65);
+        assert!(!ack(&mut w), "{how}: that block may still go");
+        w.finalize();
+        w.run(65);
+        assert!(ack(&mut w), "{how}: now it cannot");
+        assert_eq!(w.closed("b", &id).map(|c| c.kind), Some(ClosedKind::Withdrawn), "{how}");
+    }
+}
+
+/// The lock can make a seat sign for a request it does not hold yet.
+#[test]
+fn a_signature_given_before_the_request_came_counts_too() {
+    let mut w = World::new(&ABC);
+    let r = w.request("one", "t");
+    let id = r.id.clone();
+    let change = applied(70, discard(&w, &id));
+    let height = w.b.blocks.last().expect("a head").height + 1;
+    assert!(w.st("b").ext_note_signed(height, &change));
+    w.restart("b");
+    let (intake, cancel) = (w.intake(&id, "a", w.now, 0), w.cancel(&id, "a"));
+    w.st("a").ext_put_local(vec![ExtRecord::Request(r), intake, cancel]).expect("kept");
+    w.run(70);
+    assert!(w.mark("b", &id, "a").expect("a mark").ack);
+    assert!(!w.mark("b", &id, "b").expect("a mark").ack);
+}
+
+/// What cannot be remembered is not signed.
+#[test]
+fn no_signature_leaves_that_the_disk_forgets() {
+    let mut w = World::new(&ABC);
+    let id = w.submit("a", "one", "t");
+    w.run(6);
+    let vote = discard(&w, &id);
+    let dir = w.seats[w.at("b")].dir.join("consulate");
+    std::fs::remove_dir_all(&dir).expect("gone");
+    std::fs::write(&dir, b"").expect("a file in its place");
+    let st = w.st("b");
+    st.proposals.insert(70, ProposalRecord::new(Surface::Consulate, vote, "a".into()));
+    st.chain_sign_and_gossip_approval(70);
+    assert!(!st.own_signature_stands(70));
 }
 
 #[test]

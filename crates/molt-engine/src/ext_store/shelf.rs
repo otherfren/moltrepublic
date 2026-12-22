@@ -164,6 +164,9 @@ pub(crate) struct Meta {
     pub(crate) gen: u64,
     /// The retention the last final settings gave.
     pub(crate) retention: Option<u32>,
+    /// Roots whose end this seat signed, with the highest height it signed
+    /// at; gone once that height is final.
+    pub(crate) signed: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize)]

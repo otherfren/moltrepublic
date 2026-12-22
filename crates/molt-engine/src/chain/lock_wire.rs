@@ -1473,6 +1473,9 @@ impl State {
         if self.chain.lock.needs_approval.as_ref().is_some_and(|n| n.height == slot.height && n.id == id) {
             self.chain.lock.needs_approval = None;
         }
+        if !self.ext_note_signed(slot.height, &change) {
+            return;
+        }
         // the file keeps the whole change: a withdrawal may remove the card
         let step = self.lock_step(|a| a.accept(slot, ballot, value), Some((value.digest.clone(), id, Some(change.clone()))));
         let Some((reply, changed)) = step else { return };
@@ -1871,7 +1874,7 @@ impl State {
     /// The evidence a leader sends with forced `value`: every acceptance
     /// of it a promise reported or a `LockAccepted` showed, plus its own
     /// signature where it accepts the value itself.
-    fn lock_forced_evidence(&self, slot: &Slot, ballot: &Ballot, value: &Value, id: u64, carried: Option<&ChainChange>) -> Vec<LockEvidence> {
+    fn lock_forced_evidence(&mut self, slot: &Slot, ballot: &Ballot, value: &Value, id: u64, carried: Option<&ChainChange>) -> Vec<LockEvidence> {
         let me = self.member();
         let mut out: Vec<LockEvidence> = self.chain.lock.run.as_ref().and_then(|r| r.evidence.get(&value.digest).cloned()).unwrap_or_default();
         let seen = self
@@ -1888,14 +1891,16 @@ impl State {
             }
         }
         let change = carried.cloned().or_else(|| self.proposal_change(id));
-        if let (Some(change), Some(sk)) = (change, self.identity_sk.as_ref()) {
+        if let Some(change) = change.filter(|_| self.identity_sk.is_some()) {
             let holds = self.chain.lock.acceptor.holds(slot, value);
             // F1: only what this seat would accept itself, every check run
             let vouched = self.lock_forced_vouched(slot.height, &ballot.leader, id, &change, &out)
                 && self.lock_forced_invalid(id, &change, slot.height).is_none();
-            if holds || vouched {
-                let sig = molt_storage::identity_sign(sk, &self.signing_bytes_at(slot.height, &change));
-                out.insert(0, LockEvidence { member: me, sig });
+            if (holds || vouched) && self.ext_note_signed(slot.height, &change) {
+                if let Some(sk) = self.identity_sk.as_ref() {
+                    let sig = molt_storage::identity_sign(sk, &self.signing_bytes_at(slot.height, &change));
+                    out.insert(0, LockEvidence { member: me, sig });
+                }
             }
         }
         // two are all a seat needs; the frame stays the size of a block

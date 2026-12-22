@@ -10,7 +10,7 @@ use molt_core::ext_store::{
     key_cancel_bytes, key_confirm_bytes, key_request_bytes, Closed, ClosedKind, ExtRecord, Intake, Mark, Message,
     Request, Role, RELEASED_MAX,
 };
-use molt_core::{ProposalState, Surface};
+use molt_core::{ChainChange, Surface};
 use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
 use serde::{Deserialize, Serialize};
@@ -185,7 +185,8 @@ pub(crate) struct Facts {
     decisions: BTreeMap<String, (u64, ClosedKind)>,
     messages: BTreeMap<String, u64>,
     revoked: BTreeSet<String>,
-    /// Requests with an open answer or discard this seat approved.
+    /// Requests with an answer or discard this seat signed that can still
+    /// seal.
     signed: BTreeSet<String>,
     /// Signatures from before the store was caught up are dead.
     settled: bool,
@@ -220,13 +221,11 @@ impl State {
                 _ => {}
             }
         }
-        let signed = self
-            .proposals
-            .iter()
-            .filter(|(id, p)| p.surface == Surface::Consulate && p.state == ProposalState::Proposed && self.approves(**id))
-            .filter(|(_, p)| matches!(p.payload.get("op").and_then(Value::as_str), Some("answer" | "discard")))
-            .map(|(_, p)| text(&p.payload, "request"))
-            .collect();
+        let fire = self.fire_height();
+        if o.shelf.meta.signed.values().any(|h| *h <= fire) {
+            o.shelf.meta.signed.retain(|_, h| *h > fire);
+            o.shelf.touch();
+        }
         Facts {
             now,
             me: self.member(),
@@ -236,8 +235,8 @@ impl State {
             decisions,
             messages,
             revoked,
-            signed,
-            settled: self.fire_height() > o.shelf.meta.settle_above,
+            signed: o.shelf.meta.signed.keys().cloned().collect(),
+            settled: fire > o.shelf.meta.settle_above,
             retention: self.ext_retention(o),
         }
     }
@@ -660,6 +659,33 @@ impl State {
             life.released.push(v.to_string());
         }
         o.touched.insert(id);
+    }
+
+    /// Notes durably, before it is given, this seat's signature on what ends
+    /// a request: a vote taken back does not take it back. `false`: not
+    /// noted, so it must not be given.
+    pub(crate) fn ext_note_signed(&mut self, height: u64, change: &ChainChange) -> bool {
+        let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = change else { return true };
+        let request = match consulate::check(payload) {
+            Ok(ConsulateOp::Answer(v)) => v.request,
+            Ok(ConsulateOp::Discard(d)) => d.request,
+            _ => return true,
+        };
+        let now = self.presence_now();
+        self.ext_open_store(now);
+        let noted = self.with_ext(|st, o| {
+            let old = o.shelf.meta.signed.get(&request).copied();
+            if old.is_some_and(|h| h >= height) && !o.shelf.dirty() {
+                return true;
+            }
+            o.shelf.meta.signed.insert(request, old.map_or(height, |h| h.max(height)));
+            o.shelf.touch();
+            st.ext_write(o, now)
+        });
+        if noted != Some(true) {
+            tracing::warn!(height, "consulate=not_signed reason=store");
+        }
+        noted == Some(true)
     }
 
     fn ext_caught_up(&self) -> Option<&Store> {

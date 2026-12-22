@@ -686,6 +686,9 @@ impl State {
                 }
             }
         }
+        if !self.ext_note_signed(height, &change) {
+            return;
+        }
         let Some(sk) = self.identity_sk.as_ref() else {
             return;
         };
