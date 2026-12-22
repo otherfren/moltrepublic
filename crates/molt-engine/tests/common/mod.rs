@@ -745,7 +745,20 @@ pub async fn found_pair(
 /// A real republic of `names` (the first founds) at threshold `m`;
 /// returns the seats in order and every joiner's phrase.
 pub async fn found_seats(root: &Path, url: &str, names: &[&str], m: u8) -> (Vec<WalletHandle>, Vec<String>) {
+    found_seats_with(root, url, names, m, &["memory"]).await
+}
+
+/// [`found_seats`], ratifying `features`.
+pub async fn found_seats_with(
+    root: &Path,
+    url: &str,
+    names: &[&str],
+    m: u8,
+    features: &[&str],
+) -> (Vec<WalletHandle>, Vec<String>) {
     let a = engine(&root.join(names[0]));
+    let minority = !molt_core::majority::threshold_is_majority(m, u8::try_from(names.len()).expect("few"));
+    a.__allow_minority_threshold(minority);
     adopt_relay(&a, url).await;
     a.execute(Command::CreateStart {
         name: "Club".to_string(),
@@ -765,6 +778,7 @@ pub async fn found_seats(root: &Path, url: &str, names: &[&str], m: u8) -> (Vec<
     let mut joiners = Vec::new();
     for (name, link) in names[1..].iter().zip(links) {
         let w = engine(&root.join(name));
+        w.__allow_minority_threshold(minority);
         adopt_relay(&w, url).await;
         w.execute(Command::JoinStart { invite: link, member: (*name).to_string(), relays: Vec::new() })
             .await
@@ -776,7 +790,7 @@ pub async fn found_seats(root: &Path, url: &str, names: &[&str], m: u8) -> (Vec<
         phrases.push(wait_for(w, "a phrase", |s| !s.join.seed.is_empty()).await.join.seed.clone());
     }
     wait_for(&a, "every join", |s| s.create.can_propose).await;
-    a.execute(Command::CreatePropose { name: "Club".to_string(), agenda: String::new(), features: vec!["memory".to_string()] })
+    a.execute(Command::CreatePropose { name: "Club".to_string(), agenda: String::new(), features: features.iter().map(|f| (*f).to_string()).collect() })
         .await
         .expect("charter");
     let seed = read_session(&a).await.create.seed.clone();

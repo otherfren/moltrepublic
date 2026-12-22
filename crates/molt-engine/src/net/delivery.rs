@@ -1865,6 +1865,9 @@ impl State {
         if let Some((member, seq)) = self.drop_seam.take_regress() {
             self.regress_window(&member, seq, now);
         }
+        for (from, block) in self.drop_seam.take_blocks() {
+            self.receive_block_at(&from, None, block);
+        }
         self.save_accepted_if_due(now);
         self.persist_mls_if_due(now);
         self.flush_due_acks(now);

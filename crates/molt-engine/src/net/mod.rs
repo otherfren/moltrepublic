@@ -75,6 +75,8 @@ pub(crate) struct DropSeam {
     /// Forget a sender's accept marks above a seq, as a window saved less
     /// recently than the ack that went out.
     pub(crate) regress: Mutex<Option<(MemberId, u64)>>,
+    /// Blocks taken from the named seats on the next beat.
+    pub(crate) blocks: Mutex<Vec<(MemberId, molt_core::ChainBlock)>>,
     /// Window saves are refused, as by a full writer queue.
     pub(crate) refuse_saves: std::sync::atomic::AtomicBool,
     /// The head beacon goes out on the next beat.
@@ -126,6 +128,10 @@ impl DropSeam {
 
     pub(crate) fn take_regress(&self) -> Option<(MemberId, u64)> {
         self.regress.lock().ok().and_then(|mut r| r.take())
+    }
+
+    pub(crate) fn take_blocks(&self) -> Vec<(MemberId, molt_core::ChainBlock)> {
+        self.blocks.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default()
     }
 
     pub(crate) fn drops_listing_ask(&self) -> bool {

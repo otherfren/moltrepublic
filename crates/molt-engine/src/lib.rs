@@ -516,6 +516,15 @@ impl WalletHandle {
         self.drop_seam.beacon_now.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test seam: `block` reaches this node as `from`'s on the next beat,
+    /// partition or not. No `Command` reaches it.
+    #[doc(hidden)]
+    pub fn __receive_block(&self, from: &str, block: molt_core::ChainBlock) {
+        if let Ok(mut blocks) = self.drop_seam.blocks.lock() {
+            blocks.push((from.to_string(), block));
+        }
+    }
+
     /// Test seam: every window save is refused, as by a full writer queue.
     /// No `Command` reaches it.
     #[doc(hidden)]
