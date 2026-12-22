@@ -510,10 +510,20 @@ pub struct MlsMember {
     reserve: Option<Reservation>,
     /// The last reservation was refused; runtime-only.
     reserve_refused: bool,
+    /// Per seat, the leaf keys that left the tree, oldest first: a
+    /// KeyPackage re-keys its seat once. State of the branch, like the group.
+    used_packages: UsedPackages,
 }
 
 /// Commits remembered as lost per contested epoch.
 const JUDGED_MAX: usize = 256;
+
+/// See [`MlsMember::used_packages`]; trails the own-send counter in the
+/// snapshot (an older reader ignores it).
+type UsedPackages = BTreeMap<String, Vec<Vec<u8>>>;
+
+/// Used leaf keys kept per seat.
+const USED_PACKAGES_MAX: usize = 64;
 
 /// Untaken contest reports kept; a mesh-only caller never takes them.
 const CONTEST_REPORTS_MAX: usize = 8;
@@ -633,6 +643,7 @@ impl MlsMember {
             own_known: true,
             reserve: None,
             reserve_refused: false,
+            used_packages: UsedPackages::new(),
         })
     }
 
@@ -740,6 +751,10 @@ impl MlsMember {
                 )));
             }
         }
+        // the survivors refuse it too, see `used_packages`
+        if self.leaf_used(member, validated.leaf_node()) {
+            return Err(MlsError::Wire(format!("re-key refused: key package for {member} was used before")));
+        }
         let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
         // the leaf whose credential handle is this member (its lost identity)
         let old_leaf = group
@@ -757,10 +772,12 @@ impl MlsMember {
         let me = self.name.clone();
         self.arm_prior_slot(&commit_bytes, me, vec![member.to_string()])?;
         self.retire_exporter();
+        let leaves = self.leaf_keys();
         let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
         group
             .merge_pending_commit(&self.provider)
             .map_err(|e| MlsError::Mls(format!("merging restore commit: {e:?}")))?;
+        self.retire_leaf_keys(leaves);
         self.rekeyed.push(member.to_string());
         let welcome_bytes = welcome
             .to_bytes()
@@ -1020,6 +1037,18 @@ impl MlsMember {
                         }
                     }
                 }
+                // a re-key swaps one seat's leaf, for a package that seat
+                // never used (founding adds do not travel as commits)
+                if staged.add_proposals().count() > 1 || staged.remove_proposals().count() > 1 {
+                    return Err(MlsError::Wire("commit re-keys more than one seat".into()));
+                }
+                for add in staged.add_proposals() {
+                    let leaf = add.add_proposal().key_package().leaf_node();
+                    let name = String::from_utf8_lossy(leaf.credential().serialized_content()).into_owned();
+                    if self.leaf_used(&name, leaf) {
+                        return Err(MlsError::Wire(format!("re-key refused: key package for {name} was used before")));
+                    }
+                }
                 // a REPLACED leaf keeps its seat: openmls leaves this
                 // identity check to the application (`credentials_to_verify`)
                 {
@@ -1068,10 +1097,12 @@ impl MlsMember {
                 // node the same rule as the committers.
                 let rekeyed = removed.clone();
                 self.arm_prior_slot(wire, from.clone(), removed)?;
+                let leaves = self.leaf_keys();
                 let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
                 group
                     .merge_staged_commit(&self.provider, *staged)
                     .map_err(|e| MlsError::Mls(format!("merging commit: {e:?}")))?;
+                self.retire_leaf_keys(leaves);
                 if let Some(secret) = retiring {
                     if self.exporter_ring.first() != Some(&secret) {
                         self.exporter_ring.insert(0, secret);
@@ -1265,9 +1296,41 @@ impl MlsMember {
         self.signer = other.signer;
         self.group = other.group;
         self.own = other.own;
+        self.used_packages = other.used_packages;
         // another branch of the epoch: move up to its mark again
         if let Some(r) = self.reserve.as_mut() {
             r.aligned = None;
+        }
+    }
+
+    /// The leaf key of every seat in the tree.
+    fn leaf_keys(&self) -> BTreeMap<String, Vec<u8>> {
+        let leaf = |m: openmls::group::Member| {
+            (String::from_utf8_lossy(m.credential.serialized_content()).into_owned(), m.encryption_key)
+        };
+        self.group.as_ref().map(|g| g.members().map(leaf).collect()).unwrap_or_default()
+    }
+
+    /// Whether the package behind `leaf` holds, or held, `member`'s seat on
+    /// this branch.
+    fn leaf_used(&self, member: &str, leaf: &LeafNode) -> bool {
+        let same = |k: &Vec<u8>| *leaf.encryption_key() == k.clone().into();
+        self.leaf_keys().get(member).is_some_and(same)
+            || self.used_packages.get(member).is_some_and(|used| used.iter().any(same))
+    }
+
+    /// Keep the leaf keys a merge took out of the tree; `before` is the
+    /// tree's [`Self::leaf_keys`] ahead of it.
+    fn retire_leaf_keys(&mut self, before: BTreeMap<String, Vec<u8>>) {
+        let now = self.leaf_keys();
+        for (member, key) in before {
+            if now.get(&member) == Some(&key) {
+                continue;
+            }
+            let used = self.used_packages.entry(member).or_default();
+            used.push(key);
+            let over = used.len().saturating_sub(USED_PACKAGES_MAX);
+            used.drain(..over);
         }
     }
 
@@ -1415,6 +1478,9 @@ impl MlsMember {
         let mut blob = bincode::serialize(&snap).map_err(|e| MlsError::Snapshot(format!("encoding snapshot: {e}")))?;
         let own = bincode::serialize(&self.own).map_err(|e| MlsError::Snapshot(format!("encoding own sends: {e}")))?;
         blob.extend_from_slice(&own);
+        let used = bincode::serialize(&self.used_packages)
+            .map_err(|e| MlsError::Snapshot(format!("encoding used packages: {e}")))?;
+        blob.extend_from_slice(&used);
         Ok(blob)
     }
 
@@ -1427,6 +1493,7 @@ impl MlsMember {
     pub fn restore(blob: &[u8]) -> Result<MlsMember, MlsError> {
         let mut own = OwnSends::default();
         let mut own_known = false;
+        let mut used_packages = UsedPackages::new();
         let snap: MlsSnapshot = match blob.first() {
             Some(&SNAPSHOT_VERSION) => {
                 let snap: MlsSnapshot = bincode::deserialize(blob)
@@ -1439,6 +1506,11 @@ impl MlsMember {
                     own = bincode::deserialize(tail)
                         .map_err(|e| MlsError::Snapshot(format!("decoding own sends: {e}")))?;
                     own_known = true;
+                    let own_len = bincode::serialized_size(&own).ok().and_then(|n| usize::try_from(n).ok());
+                    if let Some(rest) = own_len.and_then(|n| tail.get(n..)).filter(|r| !r.is_empty()) {
+                        used_packages = bincode::deserialize(rest)
+                            .map_err(|e| MlsError::Snapshot(format!("decoding used packages: {e}")))?;
+                    }
                 }
                 snap
             }
@@ -1549,6 +1621,7 @@ impl MlsMember {
             own_known,
             reserve: None,
             reserve_refused: false,
+            used_packages,
         })
     }
 }
@@ -2373,8 +2446,11 @@ mod tests {
         assert!(old.prior.is_some());
         let head = bincode::serialize(&old).expect("bytes");
         assert!(blob.starts_with(&head), "v0.1.2 reads every field it knows");
-        let own: OwnSends = bincode::deserialize(&blob[head.len()..]).expect("only the own counter trails (§16)");
-        assert_eq!(bincode::serialize(&own).expect("bytes").len(), blob.len() - head.len());
+        // an older reader takes the counter and ignores what follows it
+        let own: OwnSends = bincode::deserialize(&blob[head.len()..]).expect("the own counter trails (§16)");
+        let own = bincode::serialize(&own).expect("bytes").len();
+        let used: UsedPackages = bincode::deserialize(&blob[head.len() + own..]).expect("then the used packages");
+        assert_eq!(bincode::serialize(&used).expect("bytes").len(), blob.len() - head.len() - own);
     }
 
     /// **The prior slot survives a snapshot round trip (M3).** A node that
@@ -3318,6 +3394,128 @@ mod tests {
         let commit = kick(&mut bob, "cara");
         assert!(founder.decrypt(&commit).is_err(), "a bare removal is refused");
         assert_eq!(founder.epoch(), epoch);
+    }
+
+    /// A commit by `m` that swaps the leaves of `seats` for `packages`.
+    fn swap_all(m: &mut MlsMember, seats: &[&str], packages: &[Vec<u8>]) -> Vec<u8> {
+        let adds: Vec<KeyPackage> =
+            packages.iter().map(|p| validated_key_package(&m.provider, p).expect("valid")).collect();
+        let group = m.group.as_mut().expect("group");
+        let leaves: Vec<_> = group
+            .members()
+            .filter(|x| seats.iter().any(|s| x.credential.serialized_content() == s.as_bytes()))
+            .map(|x| x.index)
+            .collect();
+        let bundle = group
+            .commit_builder()
+            .propose_removals(leaves)
+            .propose_adds(adds)
+            .load_psks(m.provider.storage())
+            .expect("psks")
+            .use_ratchet_tree_extension(true)
+            .build(m.provider.rand(), m.provider.crypto(), &m.signer, |_| true)
+            .expect("build")
+            .stage_commit(&m.provider)
+            .expect("stage");
+        let commit = bundle.into_messages().0.to_bytes().expect("bytes");
+        m.group.as_mut().expect("group").merge_pending_commit(&m.provider).expect("merge");
+        commit
+    }
+
+    fn package(k: u8, name: &str) -> Vec<u8> {
+        MlsMember::new(&key(k), name).expect("member").key_package().expect("kp")
+    }
+
+    /// founder, bob and cara in one group, and the package cara joined with.
+    fn seats_and_founding_package() -> (MlsMember, MlsMember, Vec<u8>) {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        founder.create_group().expect("create");
+        let mut bob = MlsMember::new(&key(2), "bob").expect("bob");
+        let cara = package(3, "cara");
+        let welcome =
+            founder.add_members(&[bob.key_package().expect("kp"), cara.clone()]).expect("add").expect("welcome");
+        bob.join_from_welcome(&welcome).expect("join");
+        (founder, bob, cara)
+    }
+
+    /// One commit re-keys one seat: two at once are refused, the epoch stays.
+    #[test]
+    fn a_commit_rekeys_at_most_one_seat() {
+        let (_, alice, bob, ..) = crossed_rekeys();
+        let mut alice = MlsMember::restore(&alice.prior.as_ref().expect("slot").1).expect("before her re-key");
+        let mut bob = MlsMember::restore(&bob.prior.as_ref().expect("slot").1).expect("before his re-key");
+        let epoch = alice.epoch();
+        let commit = swap_all(&mut bob, &["carol", "dave"], &[package(4, "carol"), package(5, "dave")]);
+        let refused = alice.decrypt(&commit).expect_err("two seats in one commit").to_string();
+        assert!(refused.contains("more than one seat"), "{refused}");
+        assert_eq!(alice.epoch(), epoch);
+    }
+
+    /// A KeyPackage re-keys its seat once: the one in the tree, one that was
+    /// replaced since and the one the seat was founded with are refused, by
+    /// a receiver and by the committer itself.
+    #[test]
+    fn a_used_key_package_never_rekeys_its_seat_again() {
+        let (mut founder, mut bob, founded) = seats_and_founding_package();
+        let (one, two) = (package(3, "cara"), package(3, "cara"));
+        for kp in [&one, &two] {
+            let (commit, _) = bob.restore_member("cara", kp).expect("a fresh package");
+            assert!(matches!(founder.decrypt(&commit), Ok(MlsIncoming::Commit { .. })));
+        }
+        let epoch = founder.epoch();
+        for kp in [&two, &one, &founded] {
+            assert!(bob.restore_member("cara", kp).is_err(), "the committer refuses it");
+            assert_eq!(bob.epoch(), epoch);
+            // copies: a refused frame still spends its sender's generation
+            let mut other = MlsMember::restore(&bob.snapshot().expect("snap")).expect("restore");
+            let mut reader = MlsMember::restore(&founder.snapshot().expect("snap")).expect("restore");
+            let commit = swap_all(&mut other, &["cara"], std::slice::from_ref(kp));
+            let refused = reader.decrypt(&commit).expect_err("a receiver refuses it").to_string();
+            assert!(refused.contains("was used before"), "{refused}");
+            assert_eq!(reader.epoch(), epoch);
+        }
+        let (commit, _) = bob.restore_member("cara", &package(3, "cara")).expect("a fresh one goes on");
+        assert!(matches!(founder.decrypt(&commit), Ok(MlsIncoming::Commit { .. })));
+    }
+
+    /// What a lost race used counts as unused: the package that lost may
+    /// re-key its seat on the winning branch, on every seat.
+    #[test]
+    fn a_package_of_a_lost_race_is_free_again() {
+        let (mut founder, mut alice, mut bob, commit_a, commit_b, a_wins) = crossed_rekeys();
+        let (lost, won) = if a_wins { (&commit_b, &commit_a) } else { (&commit_a, &commit_b) };
+        // the loser's commit re-keyed this seat; its package is in its tree
+        let (seat, package) = {
+            let loser = if a_wins { &bob } else { &alice };
+            let seat = if a_wins { "dave" } else { "carol" };
+            (seat, loser.leaf_keys().remove(seat).expect("leaf"))
+        };
+        founder.decrypt(lost).expect("the loser first");
+        founder.decrypt(won).expect("then the winner");
+        let (loser, winner) = if a_wins { (&mut bob, &mut alice) } else { (&mut alice, &mut bob) };
+        loser.decrypt(won).expect("the loser rewinds");
+        for m in [&founder, &*loser, &*winner] {
+            let used = m.used_packages.get(seat).is_some_and(|u| u.contains(&package));
+            assert!(!used && m.leaf_keys().get(seat) != Some(&package), "{}", m.name());
+        }
+    }
+
+    /// A state an older build wrote (nothing behind its own counter) loads,
+    /// and an older build reads ours: it ignores what follows the counter.
+    #[test]
+    fn a_snapshot_without_used_packages_loads() {
+        let (mut founder, mut bob, _) = three_seats();
+        let (commit, _) = bob.restore_member("cara", &package(3, "cara")).expect("re-key");
+        founder.decrypt(&commit).expect("merged");
+        let blob = founder.snapshot().expect("snap");
+        let snap: MlsSnapshot = bincode::deserialize(&blob).expect("the leading part");
+        let head = usize::try_from(bincode::serialized_size(&snap).expect("size")).expect("fits");
+        let own: OwnSends = bincode::deserialize(&blob[head..]).expect("an older reader's tail");
+        let old = head + usize::try_from(bincode::serialized_size(&own).expect("size")).expect("fits");
+        assert!(blob.len() > old, "the used packages follow");
+        let back = MlsMember::restore(&blob[..old]).expect("an older state loads");
+        assert!(back.used_packages.is_empty());
+        assert_eq!(MlsMember::restore(&blob).expect("ours").used_packages, founder.used_packages);
     }
 
     /// **The evicted leaf loses in EVERY arrival order** (audit #9 review).

@@ -47,6 +47,14 @@ number, silently. The convergence rule:
   it loses. A removal must re-key the seat it removes (`restore_member`'s
   shape) - a bare kick is refused, else an evicted leaf evicts its evictor
   and the race falls back to its ground digest.
+- **A commit re-keys one seat, with a KeyPackage that seat never used.**
+  Two adds or two removals in one commit are refused; so is a package whose
+  leaf key is, or was, the seat's in this tree (`used_packages`, the last
+  64 per seat). `restore_member` refuses the same before it commits. The
+  book is state of the branch: it rides the snapshot behind the own-send
+  counter and a rewind swaps it, so a package that only a lost commit used
+  is free again. A seat that joined later, or a snapshot of an older build,
+  starts with an empty book.
 - The prior-state slot is armed on EVERY merge (committers AND bystanders), so
   it always points exactly one epoch back and every node can rewind onto the
   winner. Do NOT add a traffic-based expiry: it strands any bystander that
