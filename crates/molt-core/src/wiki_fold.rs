@@ -227,6 +227,21 @@ pub fn valid_path(p: &str) -> bool {
         .all(|s| !s.is_empty() && *s != "." && *s != ".." && !s.contains('\\'))
 }
 
+/// Whether a NEW page may take this path: [`valid_path`], and every segment
+/// a plain visible file name. The fold must not ask this - chains hold
+/// pages from before the rule, and every seat folds them alike.
+pub fn nameable(p: &str) -> bool {
+    // bidi marks and zero-width characters: some file systems ignore them,
+    // so a name behind one still reads as hidden
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    // 255 bytes is the longest file name the common file systems take
+    valid_path(p) && p.split('/').all(|s| !s.starts_with('.') && s.len() <= 255 && !s.contains(unseen))
+}
+
 fn line_element(l: &HunkLine) -> String {
     if l.newline {
         format!("{}\n", l.text)
@@ -748,5 +763,21 @@ mod tests {
         assert_eq!(tree.get("a.md").map(String::as_str), Some("hello\nwelt\n"));
         // byte-pin: the fold of the same list is bit-identical
         assert_eq!(tree, wiki_fold(&applied));
+    }
+
+    /// The naming rule is for proposals and the export; the fold keeps
+    /// every path it ever took.
+    #[test]
+    fn a_new_page_takes_a_visible_name_and_the_fold_takes_old_ones() {
+        for ok in ["a.md", "d/a b.md", "Über uns/1. Was ist X?.md", "a..b.md", "ontology.yaml"] {
+            assert!(nameable(ok), "{ok}");
+        }
+        let long = format!("{}.md", "x".repeat(253));
+        let hidden = [".git/config", "d/.x", "...", "a\u{7}.md", "a\nb.md", "\u{200c}.git/config", "a\u{202e}b.md", &long];
+        for p in hidden {
+            assert!(!nameable(p), "{p:?}");
+            assert!(valid_path(p), "{p:?} still folds");
+        }
+        assert!(!nameable("../a.md"));
     }
 }

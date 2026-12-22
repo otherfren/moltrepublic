@@ -3152,8 +3152,8 @@ impl State {
             }
             Command::NetExportFailed { id, error } => self.cmd_net_export_failed(id, error),
             Command::WikiExport { dest, proof } => self.cmd_wiki_export(dest, proof),
-            Command::NetWikiExportDone { dest, files, bytes } => {
-                self.cmd_net_wiki_export_done(dest, files, bytes)
+            Command::NetWikiExportDone { dest, files, bytes, skipped } => {
+                self.cmd_net_wiki_export_done(dest, files, bytes, skipped)
             }
             Command::NetWikiExportFailed { error } => self.cmd_net_wiki_export_failed(error),
             Command::FilesExport { dest } => self.cmd_files_export(dest),

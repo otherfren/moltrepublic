@@ -1148,6 +1148,13 @@ impl State {
         let Some(files) = Self::wiki_patch_files(payload) else {
             return Ok(Vec::new());
         };
+        // a page keeps the name it has; a new or moved one needs a plain name
+        if let Some(f) = files
+            .iter()
+            .find(|f| !f.deleted && (f.added || f.new_path != f.old_path) && !molt_core::wiki_fold::nameable(&f.new_path))
+        {
+            return Err(invalid_path(&f.new_path));
+        }
         let paths = molt_core::wiki_fold::touched_paths(&files);
         // base-pending: there is nothing to check against, and a fabricated
         // verdict would be worse than none
@@ -4158,8 +4165,8 @@ impl State {
         let missing = |p: &str| MoltError::BadPayload(format!("no such document: {p}"));
         match edit {
             WikiEdit::Create { path, content } => {
-                if !molt_core::wiki_fold::valid_path(path) {
-                    return Err(bad(format!("invalid path: {path}")));
+                if !molt_core::wiki_fold::nameable(path) {
+                    return Err(invalid_path(path));
                 }
                 // B1: the base AND the working copy - a create after this
                 // call's own delete is the rewrite the op exists to refuse
@@ -4171,8 +4178,8 @@ impl State {
             WikiEdit::Content { path, content } => {
                 // creates OR overwrites; `create` is the op that refuses
                 // the second half
-                if !molt_core::wiki_fold::valid_path(path) {
-                    return Err(bad(format!("invalid path: {path}")));
+                if !after.contains_key(path) && !molt_core::wiki_fold::nameable(path) {
+                    return Err(invalid_path(path));
                 }
                 after.insert(path.clone(), content.clone());
             }
@@ -4234,8 +4241,8 @@ impl State {
                 after.insert(path.clone(), next);
             }
             WikiEdit::Rename { from, to } => {
-                if !molt_core::wiki_fold::valid_path(to) {
-                    return Err(bad(format!("invalid path: {to}")));
+                if !molt_core::wiki_fold::nameable(to) {
+                    return Err(invalid_path(to));
                 }
                 if after.contains_key(to) {
                     return Err(bad(format!("already exists: {to}")));
@@ -5728,6 +5735,10 @@ fn match_lines(doc: &str, needle: &str) -> String {
     } else {
         format!("lines {shown}")
     }
+}
+
+fn invalid_path(path: &str) -> MoltError {
+    MoltError::BadPayload(format!("invalid path: {}", path.escape_debug()))
 }
 
 fn wiki_touch_of(f: &molt_core::wiki_fold::PatchFile) -> crate::WikiTouch {

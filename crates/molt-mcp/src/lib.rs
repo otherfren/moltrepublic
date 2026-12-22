@@ -3340,7 +3340,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "wiki_export",
             command: "wiki_export",
             scope: Scope::Seat,
-            description: "Export the wiki (every applied page) as files into a directory, optionally with the verification bundle (the threshold-signed patches that prove every page). Name it with `path` (an ABSOLUTE directory; a relative one is refused) or `name` (a bare name in the node's download directory). Existing files of the same name are overwritten. Async kickoff - the outcome lands in read_session's `wiki_export` state. Beside `result: ok`, `schema` names what is wrong with the exported ontology.yaml - missing, unparsable, unknown_version or no_flags (predicates without any flag key) - and `schema_error` the reason; empty when sound. The file is exported as voted either way.",
+            description: "Export the wiki (every applied page) as files into a directory, optionally with the verification bundle (the threshold-signed patches that prove every page). Name it with `path` (an ABSOLUTE directory; a relative one is refused) or `name` (a bare name in the node's download directory). Existing files of the same name are overwritten. Async kickoff - the outcome lands in read_session's `wiki_export` state. Beside `result: ok`, `schema` names what is wrong with the exported ontology.yaml - missing, unparsable, unknown_version or no_flags (predicates without any flag key) - and `schema_error` the reason; empty when sound. The file is exported as voted either way. `skipped` lists pages left out for their name (a segment starting with a dot, control characters).",
             schema: || json!({
                 "type": "object",
                 "properties": {

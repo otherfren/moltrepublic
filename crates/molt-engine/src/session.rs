@@ -2596,6 +2596,7 @@ impl State {
                     dest: dest_str,
                     files: outcome.files,
                     bytes: outcome.bytes,
+                    skipped: outcome.skipped,
                 },
                 Ok(Err(e)) => molt_core::Command::NetWikiExportFailed { error: e },
                 Err(e) => molt_core::Command::NetWikiExportFailed {
@@ -2613,8 +2614,10 @@ impl State {
         dest: String,
         files: u64,
         bytes: u64,
+        skipped: Vec<String>,
     ) -> Result<Reply, MoltError> {
         let ex = &mut self.session.wiki_export;
+        ex.skipped = skipped;
         ex.running = false;
         ex.dest = dest;
         ex.result = "ok".to_string();

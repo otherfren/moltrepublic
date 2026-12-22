@@ -6127,6 +6127,9 @@ pub enum Command {
         files: u64,
         /// Total bytes written, the proof bundle included.
         bytes: u64,
+        /// Pages left out for their name.
+        #[serde(default)]
+        skipped: Vec<String>,
     },
     /// The wiki export task failed (engine-internal); the real reason is
     /// surfaced verbatim — never a fake success.

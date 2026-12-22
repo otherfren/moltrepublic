@@ -79,7 +79,7 @@ stay secret.
 ```
 <dest>/
   wiki/<path>          one plain file per folded WikiDoc path (paths are
-                       already validated: relative, ≤8 segments, no dot-dirs —
+                       relative, ≤8 segments; a dot name is skipped —
                        re-checked on write, never escaping <dest>)
   proof/bundle.json    only with the proof option: see below
   proof/README.md      the verification algorithm + the disclosure notice,

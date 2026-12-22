@@ -232,6 +232,27 @@ async fn an_edit_that_cannot_land_is_refused_and_proposes_nothing() {
             "invalid path: /x.md",
         ),
         (
+            vec![WikiEdit::Rename {
+                from: "a.md".to_string(),
+                to: ".hidden/a.md".to_string(),
+            }],
+            "invalid path: .hidden/a.md",
+        ),
+        (
+            vec![WikiEdit::Create {
+                path: "x\ny.md".to_string(),
+                content: "a\n".to_string(),
+            }],
+            "invalid path: x\\ny.md",
+        ),
+        (
+            vec![WikiEdit::Content {
+                path: "d/.x.md".to_string(),
+                content: "a\n".to_string(),
+            }],
+            "invalid path: d/.x.md",
+        ),
+        (
             vec![WikiEdit::SetProps {
                 path: "a.md".to_string(),
                 props: serde_json::json!({ "ok": true })

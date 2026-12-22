@@ -285,6 +285,7 @@ pub(crate) fn localize_wiki_err(lang: i32, e: &str) -> &str {
         "too deep" => "zu tief verschachtelt",
         "empty name" => "leerer Name",
         "no path separators" => "keine Pfadtrenner im Namen",
+        "name not allowed" => "Name nicht erlaubt",
         "name already taken" => "Name schon vergeben",
         "unknown file" => "unbekannte Datei",
         "deleted" => "gelöscht",
@@ -1877,6 +1878,7 @@ lexicon! {
     mem_ex_confirm: "Export", "Exportieren";
     mem_ex_proof: "Include verification bundle", "Prüfpaket beilegen";
     mem_ex_reveals: "Reveals member names, keys, transport anchors, relays, the social contract and each patch's signers.", "Zeigt Mitgliedsnamen, Schlüssel, Transport-Anker, Relays, den Gesellschaftsvertrag und die Unterzeichner jedes Patches.";
+    mem_ex_left_out: "left out (name)", "ausgelassen (Name)";
     mem_ex_drafts: "local changes stay local", "lokale Änderungen bleiben lokal";
     mem_ex_done: "wiki exported:", "Wiki exportiert:";
     mem_ex_file: "file", "Datei";

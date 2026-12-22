@@ -106,6 +106,9 @@ reaches the base only through the existing threshold vote. Invariants:
   caps as propose. Any parse failure or context mismatch → the WHOLE
   patch is VOID (skipped) — deterministic, because every node folds the
   same bytes over the same predecessor tree (§4).
+  A NEW page's name is narrower (`wiki_fold::nameable`: no segment with a
+  leading dot, control or invisible characters, or over 255 bytes): asked
+  when proposing and by the export, never by the fold.
 - Keystones (red first): fold determinism (live == replay == snapshot),
   void-on-mismatch, malformed-payload void, all-or-nothing, a byte-pin
   fixture tree.

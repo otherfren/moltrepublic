@@ -77,12 +77,14 @@ pub(crate) fn bundle_from_chain(chain: &[ChainBlock]) -> Option<WikiExportBundle
 }
 
 /// What one export actually wrote.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WikiExportOutcome {
     /// Wiki documents written.
     pub files: u64,
     /// Total bytes written, the proof files included.
     pub bytes: u64,
+    /// Pages left out for their name ([`molt_core::wiki_fold::nameable`]).
+    pub skipped: Vec<String>,
 }
 
 /// A written length as the report's `u64` (a `usize` always fits on the
@@ -169,6 +171,10 @@ pub(crate) fn write_wiki_export(
         }
     }
     for (path, content) in tree {
+        if !molt_core::wiki_fold::nameable(path) {
+            out.skipped.push(path.escape_debug().to_string());
+            continue;
+        }
         let rel = Path::new("wiki").join(safe_relative(path)?);
         let file = dest.join(&rel);
         if !file.starts_with(&wiki) {
@@ -397,6 +403,10 @@ context, and either a whole patch applies or none of it does. A patch that
 does not apply is void and is skipped - it moves nothing. Paths are relative,
 at most eight segments, without empty, `.` or `..` segments.
 
+A page whose path has a segment that starts with a dot, holds a control or
+invisible character or is longer than 255 bytes stays in the fold but is not
+written to `wiki/`. The reference verifier names it as missing.
+
 ## What this discloses
 
 The bundle necessarily reveals the republic's name, charter, feature set,
@@ -421,3 +431,27 @@ keys the verifier prints with the ones you expect.
 
 Local, unapplied drafts are never exported: what you see is the approved fold.
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pages an older build ratified under a hidden or control-character
+    /// name stay in the fold; the export leaves them out and names them.
+    #[test]
+    fn pages_with_a_hidden_name_are_left_out_and_named() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let long = format!("{}.md", "x".repeat(300));
+        let tree: std::collections::BTreeMap<String, String> =
+            ["page", ".git/config", "d/.x", "b\u{1b}[2J.md", "\u{200c}.git/config", &long]
+                .iter()
+                .map(|p| (p.to_string(), "text".to_string()))
+                .collect();
+        let out = write_wiki_export(tmp.path(), &tree, None).expect("the rest is written");
+        assert_eq!(out.files, 1);
+        assert_eq!(out.skipped.len(), 5, "{:?}", out.skipped);
+        assert!(out.skipped.iter().all(|p| !p.chars().any(char::is_control)), "{:?}", out.skipped);
+        let names: Vec<_> = std::fs::read_dir(tmp.path().join("wiki")).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["page"]);
+    }
+}

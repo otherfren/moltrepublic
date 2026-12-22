@@ -220,6 +220,12 @@ fn the_wiki_export_toast_carries_the_real_outcome() {
     let (de, _) = super::wiki_export_toast(1, &ok).expect("a verdict");
     assert_eq!(de, "Wiki exportiert: 12 Dateien");
 
+    // pages the export left out are counted
+    let mut short = ok.clone();
+    short.skipped = vec![".x.md".to_string()];
+    assert_eq!(super::wiki_export_toast(0, &short).expect("a verdict").0, "wiki exported: 12 files · 1 left out (name)");
+    assert_eq!(super::wiki_export_toast(1, &short).expect("a verdict").0, "Wiki exportiert: 12 Dateien · 1 ausgelassen (Name)");
+
     // the singular is not "1 files"
     let one = molt_core::ExportState {
         result: "ok".to_string(),
@@ -409,6 +415,7 @@ fn every_wiki_export_string_reads_in_both_languages() {
         ("mem_ex_confirm", en.mem_ex_confirm, de.mem_ex_confirm),
         ("mem_ex_proof", en.mem_ex_proof, de.mem_ex_proof),
         ("mem_ex_reveals", en.mem_ex_reveals, de.mem_ex_reveals),
+        ("mem_ex_left_out", en.mem_ex_left_out, de.mem_ex_left_out),
         ("mem_ex_drafts", en.mem_ex_drafts, de.mem_ex_drafts),
         ("mem_ex_done", en.mem_ex_done, de.mem_ex_done),
         ("mem_ex_file", en.mem_ex_file, de.mem_ex_file),

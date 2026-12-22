@@ -1168,7 +1168,7 @@ impl Wiki {
         if f.added {
             // a fresh file: only onto a free path the FOLD would accept —
             // a deeper/hostile path would re-propose straight into VOID
-            if !molt_core::wiki_fold::valid_path(&f.new_path) {
+            if !molt_core::wiki_fold::nameable(&f.new_path) {
                 return false;
             }
             if self.docs.iter().any(|d| d.path == f.new_path && !d.deleted) {
@@ -1481,6 +1481,9 @@ impl Wiki {
         if name == old {
             return Ok(());
         }
+        if !molt_core::wiki_fold::nameable(name.rsplit('/').next().unwrap_or(&name)) {
+            return Err("name not allowed".to_string());
+        }
         if !self.folders.iter().any(|f| f.name == old) {
             return Err("unknown folder".to_string());
         }
@@ -1574,6 +1577,10 @@ impl Wiki {
             Some(f) => format!("{f}/{name}"),
             None => name,
         };
+        let last = path.rsplit('/').next().unwrap_or(&path);
+        if path != d.path && !molt_core::wiki_fold::nameable(last) {
+            return Err("name not allowed".to_string());
+        }
         if self.docs.iter().any(|o| o.id != id && o.path == path) {
             return Err("name already taken".to_string());
         }
@@ -4091,6 +4098,20 @@ mod tests {
         // 13 header glyphs weigh 15, plus the padding: 17 of 39
         assert!(f[0] >= 400, "{f:?}");
         assert_eq!(f.iter().sum::<u16>(), 1000);
+    }
+
+    /// A name the engine refuses to propose is refused at the rename.
+    #[test]
+    fn a_rename_refuses_a_name_the_engine_would_not_propose() {
+        let mut w = Wiki::sample();
+        let id = id_of(&w, "glossary.md");
+        for name in [".hidden", "a\u{7}b"] {
+            assert!(w.rename_commit(id, name).is_err(), "{name:?}");
+            assert!(w.rename_folder_commit("decisions", name).is_err(), "{name:?}");
+        }
+        assert_eq!(w.doc(id).expect("doc").path, "glossary.md");
+        let add = "diff --git a/.x/a.md b/.x/a.md\nnew file mode 100644\n--- /dev/null\n+++ b/.x/a.md\n@@ -0,0 +1 @@\n+a\n";
+        assert_eq!(w.rescue_patch(add), (0, 1));
     }
 
     #[test]

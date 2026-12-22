@@ -1907,7 +1907,10 @@ pub(crate) fn wiki_export_toast(lang: i32, ex: &molt_core::ExportState) -> Optio
         } else {
             l.mem_ex_files
         };
-        let done = format!("{} {} {unit}", l.mem_ex_done, ex.files);
+        let mut done = format!("{} {} {unit}", l.mem_ex_done, ex.files);
+        if !ex.skipped.is_empty() {
+            done.push_str(&format!(" · {} {}", ex.skipped.len(), l.mem_ex_left_out));
+        }
         let fault = match ex.schema.as_str() {
             "" => return Some((done, false)),
             "missing" => l.mem_schema_missing.to_string(),

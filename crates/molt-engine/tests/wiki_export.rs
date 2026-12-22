@@ -351,6 +351,26 @@ async fn a_chain_governed_export_verifies_against_what_it_wrote() {
     assert!(err.contains("a.md"), "the fault names the file: {err}");
 }
 
+/// A raw patch may not add a page under a name the export leaves out, nor
+/// move one there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_patch_naming_a_hidden_page_is_not_proposed() {
+    let w = spawn_solo();
+    apply_wiki_patch(&w, ADD_A).await;
+    let moved = "diff --git a/a.md b/.a.md\nsimilarity index 100%\nrename from a.md\nrename to .a.md\n";
+    for patch in [common::wiki_add(".git/config", "x\n"), common::wiki_add("d/a\u{7}.md", "x\n"), moved.to_string()] {
+        let err = w
+            .execute(Command::Propose {
+                surface: Surface::Memory,
+                payload: serde_json::json!({ "op": "wiki_patch", "value": patch, "summary": "x" }),
+            })
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("invalid path: "), "{err}");
+    }
+    assert!(!wiki_text(&w, "a.md").await.is_empty());
+}
+
 /// Criterion 1 of issue 21: `ontology.yaml` lands in the export beside the
 /// pages, and the proof covers it. Issue 23: a schema without flags is
 /// named and shipped unchanged; a complete one exports without a word.
