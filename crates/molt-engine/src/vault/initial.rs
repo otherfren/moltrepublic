@@ -7,7 +7,7 @@
 use super::{grant::seat_x, receipts, rotation};
 use crate::State;
 use molt_core::vault::{VaultDeposit, VaultOp};
-use molt_core::{ChainChange, ProposalState, Surface};
+use molt_core::{ChainChange, Surface};
 use molt_vault::Share;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -51,11 +51,25 @@ pub(super) enum Journal {
     InitialDealerV1 {
         devices: String,
         deliveries: Vec<(u8, Delivery)>,
+        /// The height that must be final before an ended card's journal goes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_at: Option<u64>,
     },
     InitialHolderV1 {
         devices: String,
         seed: [u8; 32],
+        /// The height that must be final before an ended card's journal goes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_at: Option<u64>,
     },
+}
+
+impl Journal {
+    fn ends_at(&mut self) -> &mut Option<u64> {
+        match self {
+            Self::InitialDealerV1 { ends_at, .. } | Self::InitialHolderV1 { ends_at, .. } => ends_at,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,6 +156,7 @@ pub(super) fn prepare(st: &State, sid: &str, shares: Vec<(u8, Share)>) -> Option
         &Journal::InitialDealerV1 {
             devices,
             deliveries,
+            ends_at: None,
         },
     )
 }
@@ -276,25 +291,83 @@ pub(super) fn tick(st: &mut State) {
         return;
     }
     let live = receipts::live_deposits(st);
-    // Drop outstanding delivery material on an explicit abort. A conflict
-    // can still be revived by a reorg, so wait for the covering cut there.
-    for p in st.proposals.values().filter(|p| {
-        p.surface == Surface::Vault
-            && (p.withdrawn || (p.state == ProposalState::Rejected && !p.superseded))
-    }) {
-        if let Ok(VaultOp::Deposit(dep)) = serde_json::from_value(p.payload.clone()) {
-            if dep.protected_at.is_some() {
-                let sid = molt_core::vault::secret_id(&st.republic_id(), &dep);
-                if !live.contains_key(&sid) {
-                    clear(st, &sid);
-                }
-            }
-        }
-    }
+    settle_ended(st, &live);
     for (sid, dep) in live {
         drive(st, &sid, &dep);
         observe(st, &sid, &dep);
     }
+}
+
+/// A card that ended can still seal with the signatures collected for it.
+/// This seat's own names no height above its head + 1, with or without
+/// `prev` bound (block-v2), so the journal goes once the block there is
+/// final without the deposit. Read from the journals: a card may be gone.
+fn settle_ended(st: &mut State, live: &std::collections::BTreeMap<String, VaultDeposit>) -> Option<()> {
+    let custody = st.active.as_ref()?.handle.vault_custody_blocking().ok()?;
+    let next = st.chain.head.as_ref()?.height + 1;
+    let rid = st.republic_id();
+    let vault = st.vault_state();
+    let slots: std::collections::BTreeSet<_> = vault
+        .current
+        .values()
+        .filter_map(|sid| vault.versions.get(sid))
+        .map(|v| super::fold::custody_slot(&rid, &v.deposit))
+        .collect();
+    let mut ending = std::collections::BTreeMap::new();
+    for entry in custody.into_iter().filter(|e| e.round) {
+        let sid = hex::encode(entry.id);
+        let Some(Some(mut journal)) = read(st, &sid) else {
+            continue;
+        };
+        if live.contains_key(&sid) {
+            if journal.ends_at().take().is_some() {
+                write(st, &sid, &journal);
+            }
+            continue;
+        }
+        // a replaced version is the cut's (`vault_retire_at_cut`)
+        if vault.versions.contains_key(&sid) || entry.observed.is_some_and(|(_, slot)| slots.contains(&slot)) {
+            continue;
+        }
+        let at = match *journal.ends_at() {
+            Some(at) => at,
+            None => {
+                *journal.ends_at() = Some(next);
+                if write(st, &sid, &journal).is_none() {
+                    continue;
+                }
+                next
+            }
+        };
+        if st.is_final(at) {
+            clear(st, &sid);
+        } else {
+            ending.insert(sid, at);
+        }
+    }
+    st.vault_rx.ending = ending;
+    Some(())
+}
+
+/// Erasures whose block exists and is not final yet (`effects_waiting`).
+pub(crate) fn erasures_waiting(st: &State) -> Vec<(String, u64)> {
+    let head = st.chain.head.as_ref().map_or(0, |h| h.height);
+    st.vault_rx
+        .ending
+        .iter()
+        .filter(|(_, at)| **at <= head && !st.is_final(**at))
+        .map(|(sid, at)| (sid.clone(), *at))
+        .collect()
+}
+
+/// Whether m holders, or a certified epoch, hold the current version `dep`.
+pub(super) fn held_by_enough(st: &State, sid: &str, dep: &VaultDeposit) -> bool {
+    let me = st.member();
+    let receipts = st.vault_rx.status.receipts.get(sid);
+    let held = |h: &&String| {
+        receipts.and_then(|r| r.get(*h)).is_some_and(|r| r.verified) && (**h != me || share(st, dep, sid).is_some())
+    };
+    dep.protected_at.is_none() || dep.epoch.is_some() || dep.holders.iter().filter(held).count() >= usize::from(dep.m)
 }
 
 fn drive(st: &mut State, sid: &str, dep: &VaultDeposit) -> Option<()> {
@@ -338,6 +411,7 @@ fn drive(st: &mut State, sid: &str, dep: &VaultDeposit) -> Option<()> {
             let mut j = Journal::InitialHolderV1 {
                 devices: devices.clone(),
                 seed: [0; 32],
+                ends_at: None,
             };
             if let Journal::InitialHolderV1 { seed, .. } = &mut j {
                 getrandom::getrandom(seed).ok()?;
@@ -349,6 +423,7 @@ fn drive(st: &mut State, sid: &str, dep: &VaultDeposit) -> Option<()> {
     let Journal::InitialHolderV1 {
         devices: expected,
         seed,
+        ..
     } = &journal
     else {
         return None;
@@ -384,6 +459,7 @@ fn receive(st: &mut State, from: &str, sid: &str, body: &str) -> Option<()> {
             Journal::InitialDealerV1 {
                 devices: expected,
                 deliveries,
+                ..
             },
             Message::Ask { devices, pk },
         ) if me == dep.depositor
@@ -412,6 +488,7 @@ fn receive(st: &mut State, from: &str, sid: &str, body: &str) -> Option<()> {
             Journal::InitialHolderV1 {
                 devices: expected,
                 seed,
+                ..
             },
             Message::Deliver {
                 devices,
@@ -474,6 +551,7 @@ mod tests {
 #[cfg(test)]
 mod integration {
     use super::*;
+    use molt_core::ProposalState;
     use crate::chain::test_support::{applied, genesis_of, genesis_seat, op, Builder};
     use crate::vault::receipts::TestQueue;
     use molt_core::vault::{secret_id, SecretText, VaultReceipt};
@@ -498,6 +576,21 @@ mod integration {
             .into()
     }
 
+    fn ends_at(st: &State, sid: &str) -> Option<u64> {
+        *read(st, sid).expect("readable").expect("journal kept").ends_at()
+    }
+
+    /// Every other seat shows this head: it is final.
+    fn all_final(st: &mut State) {
+        let head = st.chain.head.clone().expect("head").height;
+        let block = st.chain.blocks.iter().find(|b| b.height == head).expect("held").clone();
+        let id = st.block_id_of(&block);
+        for seat in st.roster().into_iter().filter(|s| *s != st.member()).collect::<Vec<_>>() {
+            st.chain.peer_on_branch.insert(seat, (1, head, id.clone(), 0));
+        }
+        assert!(st.is_final(head));
+    }
+
     const SEATS: [&str; 4] = ["a", "b", "c", "d"];
 
     struct Fixture {
@@ -511,6 +604,13 @@ mod integration {
 
     /// Four seats, m = 2, one adopted deposit by `a` with nothing delivered.
     fn undelivered() -> Fixture {
+        let mut f = pending();
+        f.adopt();
+        f
+    }
+
+    /// The same deposit, its card still open on every seat.
+    fn pending() -> Fixture {
         let mut b = Builder::new_with_features(&SEATS, 2, &["block-v2", "vault"], true);
         b.commit_org(1, "set_features", "vault-rotation", &SEATS[..2]);
         let ctx = crate::vault::ctx_from_founding(2, &genesis_of(&b).0).expect("vault");
@@ -530,7 +630,6 @@ mod integration {
         )
         .expect("deposit");
         let sid = secret_id(&b.republic_id, &dep);
-        b.commit(applied(2, op(&dep)), &SEATS[..2]);
         let (mut seats, mut dirs) = (Vec::new(), Vec::new());
         for name in SEATS {
             let mut st = genesis_seat(name, &b, b.blocks.clone());
@@ -538,6 +637,7 @@ mod integration {
             st.vault_sync_held();
             st.files.vault.held.insert(sid.clone());
             st.vault_rx.test_queue = Some(TestQueue { room: 10_000, ..Default::default() });
+            st.proposals.insert(2, molt_core::ProposalRecord::new(Surface::Vault, op(&dep), "a".into()));
             seats.push(st);
         }
         prepare(&seats[0], &sid, shares).expect("durable pending shares");
@@ -545,6 +645,14 @@ mod integration {
     }
 
     impl Fixture {
+        /// The deposit's block, on every seat.
+        fn adopt(&mut self) {
+            self.b.commit(applied(2, op(&self.dep)), &SEATS[..2]);
+            for st in &mut self.seats {
+                st.adopt_chain(self.b.blocks.clone());
+            }
+        }
+
         /// Deliver what the seats queued to every other seat, until quiet.
         fn pump(&mut self) {
             loop {
@@ -623,6 +731,72 @@ mod integration {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_card_that_seals_after_its_end_is_delivered_from_the_kept_journals() {
+        type End = fn(&mut molt_core::ProposalRecord);
+        let ends: [End; 3] = [
+            |p| (p.state, p.withdrawn) = (ProposalState::Rejected, true),
+            |p| p.state = ProposalState::Rejected,
+            |p| {
+                (p.state, p.superseded) = (ProposalState::Rejected, true);
+                p.superseded_kind = Some(molt_core::SupersededKind::Conflict);
+            },
+        ];
+        for end in ends {
+            let mut f = pending();
+            let sid = f.sid.clone();
+            tick(&mut f.seats[2]);
+            f.pump();
+            // d's request is answered, the answer is lost
+            tick(&mut f.seats[3]);
+            let ask = f.seats[3].vault_rx.test_queue.as_mut().expect("queue").sent.remove(0);
+            let VaultFrame::Rotation(ask) = ask else { panic!("a request") };
+            rotation::receive(&mut f.seats[0], "d", &sid, &ask.body);
+            for st in &mut f.seats {
+                st.vault_rx.test_queue.as_mut().expect("queue").sent.clear();
+                end(st.proposals.get_mut(&2).expect("card"));
+                tick(st);
+            }
+            for i in [0, 3] {
+                assert_eq!(ends_at(&f.seats[i], &sid), Some(2), "{}", SEATS[i]);
+            }
+            f.adopt();
+            tick(&mut f.seats[3]);
+            f.pump();
+            assert!(f.opens_with(&[2, 3]));
+            tick(&mut f.seats[0]);
+            assert_eq!(ends_at(&f.seats[0], &sid), None, "live again");
+            all_final(&mut f.seats[0]);
+            tick(&mut f.seats[0]);
+            assert!(read(&f.seats[0], &sid).expect("journal").is_some(), "b still waits for its share");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_journal_without_a_card_goes_by_the_same_rule() {
+        let mut f = pending();
+        let sid = f.sid.clone();
+        let st = &mut f.seats[0];
+        st.proposals.clear();
+        tick(st);
+        assert_eq!(ends_at(st, &sid), Some(2));
+        st.proposals.insert(2, molt_core::ProposalRecord::new(Surface::Vault, op(&f.dep), "a".into()));
+        tick(st);
+        assert_eq!(ends_at(st, &sid), None, "an open card needs it");
+        st.proposals.clear();
+        f.b.commit_applied(90, &SEATS[..2]);
+        f.b.commit_applied(91, &SEATS[..2]);
+        st.adopt_chain(f.b.blocks.clone());
+        all_final(st);
+        tick(st);
+        assert_eq!(ends_at(st, &sid), Some(4), "marked at the head seen then");
+        f.b.commit_applied(92, &SEATS[..2]);
+        st.adopt_chain(f.b.blocks.clone());
+        all_final(st);
+        tick(st);
+        assert!(read(st, &sid).expect("journal").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_fresh_attempt_and_a_new_device_table_keep_the_undelivered_shares() {
         let mut f = undelivered();
         let sid = f.sid.clone();
@@ -674,8 +848,8 @@ mod integration {
     }
 
     #[tokio::test]
-    async fn protected_deposit_does_not_depend_on_the_seed_and_aborting_drops_pending_material() {
-        let b = Builder::vault();
+    async fn an_ended_card_keeps_its_journal_until_the_next_block_is_final() {
+        let mut b = Builder::vault();
         let mut st = genesis_seat("a", &b, b.blocks.clone());
         let _dir = crate::net::vault_payload::tests::attach_storage(&mut st, &[]);
         st.replica
@@ -694,10 +868,37 @@ mod integration {
         assert!(read(&st, &sid).expect("journal").is_some());
         let before = genesis_seat("a", &b, b.blocks.clone());
         assert!(before.vault_wire_check(2, &op(&dep)).is_err());
-        let card = st.proposals.values_mut().next().expect("proposal");
-        card.withdrawn = true;
+        let id = *st.proposals.keys().next().expect("proposal");
+        st.register_withdraw(id, "a", 1);
+        tick(&mut st);
+        assert_eq!(ends_at(&st, &sid), Some(1), "the own signature stands at height 1");
+        assert!(st.effects_waiting().is_empty(), "the block does not exist yet");
+
+        b.commit_applied(90, &["a", "b"]);
+        st.adopt_chain(b.blocks.clone());
+        st.replica
+            .as_mut()
+            .expect("replica")
+            .features
+            .as_mut()
+            .expect("features")
+            .push(molt_core::chain::VAULT_ROTATION_FEATURE.into());
+        // a reopen forgets the runtime, not the mark
+        st.vault_rx = receipts::ReceiptRuntime::default();
+        tick(&mut st);
+        assert_eq!(ends_at(&st, &sid), Some(1), "applied, not final");
+        let listed: Vec<_> = st.effects_waiting().into_iter().map(|e| (e.effect, e.id, e.height)).collect();
+        assert_eq!(listed, vec![(molt_core::GatedEffect::VaultErase, sid.clone(), 1)]);
+        assert!(matches!(
+            st.handle(molt_core::Command::ReleaseEffects),
+            Ok(molt_core::Reply::Released { count: 0 })
+        ));
+        tick(&mut st);
+        assert!(read(&st, &sid).expect("journal").is_some(), "a release never erases it");
+        all_final(&mut st);
         tick(&mut st);
         assert!(read(&st, &sid).expect("journal").is_none());
+        assert!(st.effects_waiting().is_empty());
     }
 
     #[tokio::test]

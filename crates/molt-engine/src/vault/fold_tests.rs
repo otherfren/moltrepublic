@@ -706,3 +706,63 @@ async fn rotation_retirement_removes_device_custody_after_a_cut() {
     assert!(handle.read_vault_round_blocking(id).expect("retirement fixture").is_none());
     assert!(handle.write_vault_round_blocking(id, zeroize::Zeroizing::new(vec![1])).is_err());
 }
+
+/// The replaced version's share and payload stay until m holders reported
+/// their share of the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_version_stays_until_the_new_one_is_held() {
+    let mut b = Builder::new_with_features(&SEATS, 2, &["block-v2", "vault"], true);
+    b.commit_org(1, "set_features", "vault-rotation", &["a", "b"]);
+    let ctx = crate::chain::test_support::ctx_of(&b);
+    let mut sids: Vec<String> = Vec::new();
+    let mut files = Vec::new();
+    let mut old_share = None;
+    for (id, text) in [(10, "one"), (12, "two")] {
+        let (dep, file, shares) = molt_vault::build_protected(
+            &molt_vault::DepositInput {
+                republic_id: &b.republic_id,
+                depositor: "a",
+                name: "x",
+                kind: "text",
+                replaces: sids.last().map_or("", String::as_str),
+                text: &molt_core::vault::SecretText(text.into()),
+                ctx: &ctx,
+            },
+            1,
+            b.key("a"),
+            &mut crate::vault::deposit::os_rng().expect("rng"),
+        )
+        .expect("deposit");
+        sids.push(secret_id(&b.republic_id, &dep));
+        files.push(file);
+        old_share.get_or_insert_with(|| zeroize::Zeroizing::new(*shares[1].1.as_bytes()));
+        b.commit(applied(id, op(&dep)), &["a", "b"]);
+    }
+    let mut st = seat("c", &b);
+    let _dir = crate::net::vault_payload::tests::attach_storage(&mut st, &[(&sids[0], &files[0]), (&sids[1], &files[1])]);
+    let key: [u8; 32] = hex::decode(&sids[0]).expect("hex").try_into().expect("digest");
+    let handle = st.active.as_ref().expect("active").handle.clone();
+    handle.stage_vault_epoch_blocking(key, None, key, old_share.expect("share")).expect("stage");
+    handle.activate_vault_epoch_blocking(key, None, key).expect("activate");
+    let kind = st.cut_kind(false);
+    let (blob, fold) = st.own_cut_state(3, kind).expect("cut");
+    let anchor = b.commit(kind.change(3, fold.hash), &SEATS);
+    st.set_checkpoint_blob(Some(blob));
+    st.adopt_chain(vec![anchor]);
+    let base = fold.vault.expect("base");
+    assert!(st.adopt_vault_base(Some(vault_base_canonical_bytes(&base))));
+    st.vault_payload_tick();
+    let held = |st: &crate::State| {
+        (
+            handle.active_vault_epoch_blocking(key, key).is_ok(),
+            molt_storage::list_vault_payloads(&st.active.as_ref().expect("active").dir).contains(&sids[0]),
+        )
+    };
+    assert_eq!(held(&st), (true, true), "nobody reported a share of the new version");
+    for (n, seat) in ["b", "d"].iter().enumerate() {
+        st.cmd_net_vault_receipt(&(*seat).to_string(), sids[1].clone(), "verified".into(), 1).expect("receipt");
+        st.vault_payload_tick();
+        let keeps = n == 0;
+        assert_eq!(held(&st), (keeps, keeps), "after {seat}");
+    }
+}

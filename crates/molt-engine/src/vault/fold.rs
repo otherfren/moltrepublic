@@ -152,6 +152,16 @@ impl crate::State {
         let rid = self.republic_id();
         let slots: BTreeSet<_> = base.deposits.iter().map(|d| custody_slot(&rid, &d.deposit)).collect();
         let replaced: BTreeSet<_> = base.deposits.iter().map(|d| d.deposit.replaces.clone()).collect();
+        // the new version is not held by m seats yet: its forerunner stays,
+        // and the next receipt asks again (`cmd_net_vault_receipt`)
+        let unheld: Vec<_> = base
+            .deposits
+            .iter()
+            .map(|d| &d.deposit)
+            .filter(|d| !super::initial::held_by_enough(self, &molt_core::vault::secret_id(&rid, d), d))
+            .collect();
+        let kept_slots: BTreeSet<_> = unheld.iter().map(|d| custody_slot(&rid, d)).collect();
+        let mut kept: BTreeSet<String> = unheld.iter().map(|d| d.replaces.clone()).collect();
         // An in-memory adoption can outlive a failed write. Both barriers
         // must succeed before a local generation is irreversibly retired.
         if self.active.is_some() && (!self.persist_vault_base(Some(base)) || !self.persist_chain_now()) {
@@ -167,6 +177,9 @@ impl crate::State {
             let Ok(custody) = a.handle.vault_custody_blocking() else { return false };
             for entry in custody {
                 let sid = hex::encode(entry.id);
+                if entry.observed.is_some_and(|(_, slot)| kept_slots.contains(&slot)) {
+                    kept.insert(sid.clone());
+                }
                 // A stale local backup may know nothing of a newer deposit.
                 // Require a signed direct replacement, or a previously
                 // observed version of the same slot covered by this cut.
@@ -182,7 +195,7 @@ impl crate::State {
                 }
             }
         }
-        gone.retain(|sid| !named.contains(sid));
+        gone.retain(|sid| !named.contains(sid) && !kept.contains(sid));
         let mut retired = 0usize;
         for sid in &gone {
             if let Some(a) = &self.active {

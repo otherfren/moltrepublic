@@ -389,7 +389,8 @@ private-key-sized `ikm` from the caller's RNG in `encap`, so a one-shot
 RNG yielding `ikmE` gives the deterministic ephemeral (plan §1.2, pinned
 by a test). Complaints are therefore decided; never a hand-rolled HPKE.
 
-A denied proposal discards everything; holders who opened their shares to
+A denied proposal discards the undelivered shares once the block after
+its end is final (`vault_key_rotation.md` §5); holders who opened their shares to
 verify learned one share each of a secret that never entered the vault.
 
 ## 8. Grant and read
@@ -540,7 +541,8 @@ So the cut **folds**, with every K6 rule carried over
   deposit and recompute every `grant_id` under the base's own context; a
   failing base is deleted and refetched.
 - **Retirement waits for the cut.** A replaced version's payload file is
-  removed only once the replacing deposit falls below the anchor;
+  removed only once the replacing deposit falls below the anchor (a
+  protected one also waits for m receipts, `vault_key_rotation.md` §5);
   mandatory holding covers every payload named by a deposit block above
   the anchor plus every current one.
 

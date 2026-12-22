@@ -424,6 +424,27 @@ its share is active, both once a covering epoch replaced the first one. A
 receipt only reports: it decides when a seat may join, never what is
 erased. A holder stages by the share it holds then, not by its hello.
 
+**An ended card keeps the journal until it can no longer seal
+(2026-12-22, owner decision).** Withdrawn, declined, superseded or gone, a
+card can still seal with the signatures collected for it. This seat's own
+signature names no height above its head + 1: below `block-v2` it covers
+that height and not `prev`, so only a final block there ends it; from
+`block-v2` on it covers `prev` too, but a reorg can bring that `prev`
+back, so the same height decides. Dealer and holder note head + 1 in the
+journal (`ends_at`, survives a reopen) when the 30 s beat first sees the
+end, and erase once that height is final (`persistent_chain.md` §7.5) and
+the deposit is not on the chain. A quiet republic therefore keeps the
+journal until its next block. If the card seals or reopens, the mark goes
+and delivery continues. Residual: a lagging seat may re-sign at a later
+height until the end reaches it; m such signatures without this seat's
+can still seal, and each honest one comes from a seat holding its share.
+
+**A cut keeps a replaced version until the new one is held.** Its share
+and payload retire once m holders reported their share of the new version
+or a certified epoch covers it; each verified receipt asks again. Grants
+on the old version still end when the replacement applies (§8 of the
+legacy specification): the material is kept, not served.
+
 
 ### Redistribution protocol
 

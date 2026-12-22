@@ -46,6 +46,8 @@ pub struct VaultCustody {
     pub id: [u8; 32],
     /// Verified adopted height and slot digest. Pending proposals have none.
     pub observed: Option<(u64, [u8; 32])>,
+    /// Whether the local intent slot is in use.
+    pub round: bool,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -507,6 +509,7 @@ impl OpenedWorkspace {
                 out.push(VaultCustody {
                     id,
                     observed: record.observed,
+                    round: record.round.is_some(),
                 });
             }
         }

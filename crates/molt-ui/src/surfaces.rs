@@ -305,10 +305,10 @@ pub(crate) struct OrgStats {
     pub(crate) cut_line: String,
 }
 
-/// Whether a release would fire anything: a retention is never released,
-/// and an evicted seat, an abandoned branch or an open fork refuses it.
+/// Whether a release would fire anything ([`molt_core::GatedEffect::releasable`]);
+/// an evicted seat, an abandoned branch or an open fork refuses it.
 pub(crate) fn effects_releasable(waiting: &[molt_core::EffectWaiting], refused: bool) -> bool {
-    !refused && waiting.iter().any(|e| e.effect != molt_core::GatedEffect::Retention)
+    !refused && waiting.iter().any(|e| e.effect.releasable())
 }
 
 /// Whether the engine would refuse `release_effects` (`cmd_release_effects`).

@@ -630,7 +630,10 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   a waited-for seat there). `status.effects_waiting`: this seat's gated
   effects whose block is above F, `{effect, id, height}`, lowest height
   first; `effect` is `vault_answer`, `purse`, `file_forget`,
-  `mirror_drop` or `retention`. Derived from the chain and R. The
+  `mirror_drop`, `retention` or `vault_erase` (the undelivered shares of a
+  deposit whose card ended, id = its `secret_id`; listed once the block at
+  the noted height exists). Derived from the chain and R, `vault_erase`
+  from the vault journals. The
   read-only MCP key never sees a `purse` row.
 - **The waiting line** (`read_session.effects_wait`, GUI Organization
   status): `3 effects wait for c`, `1 effect waits for b, c`; with waited
@@ -643,14 +646,15 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   (announces the address), `file_forget` and `mirror_drop`; answers
   `released {count}`, logs `effects=released count= by=`. It fires only
   what is listed: never a displaced decision, never an orphaned mirror
-  job, nothing twice. It never releases a `retention`. Refused while
+  job, nothing twice. It never releases a `retention` or a `vault_erase`. Refused while
   `fork_open` (`a fork is open`), on an abandoned branch, and on an
-  evicted seat. The GUI hides the button when only a retention waits or
+  evicted seat. The GUI hides the button when only those wait or
   a release would be refused.
 - **Not gated**: the restore re-key and Welcome, the wallet key ceremony's
   start, agent wakes.
 - **Gated effects, specified where they live**: the vault answer
-  (`docs_archive/vault/vault_threshold_disclosure.md` §8), the path
+  (`docs_archive/vault/vault_threshold_disclosure.md` §8), the vault
+  erasure (`docs_archive/vault/vault_key_rotation.md` §5), the path
   forget and mirror drop (`docs_archive/files/delete_upload.md` D1,
   `docs_archive/files/mirroring.md` §3.3), chat retention
   (`docs_archive/chain/log_compaction.md` A.2), the purse address

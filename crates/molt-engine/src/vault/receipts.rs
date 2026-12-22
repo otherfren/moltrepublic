@@ -86,6 +86,9 @@ pub(crate) struct ReceiptRuntime {
     resend_cursor: Option<Resend>,
     /// The anchor height the store was last pruned at.
     pub(crate) pruned_at: Option<u64>,
+    /// Ended deposits whose journal is still held, with the height that
+    /// must be final before it goes (`initial::settle_ended`).
+    pub(crate) ending: BTreeMap<String, u64>,
     /// Reveals for a deposit not seen here yet.
     pub(crate) early: complaint::EarlyReveals,
     /// The seam's bad shares, by `(secret_id, holder)`.
@@ -207,6 +210,9 @@ fn record_own(st: &mut crate::State, sid: &str, verified: bool) -> bool {
         None => now.max(1),
     };
     slot.insert(me, VaultReceipt { verified, rev });
+    if verified {
+        st.files.vault.retired_at = None;
+    }
     send_receipt(st, sid, verified, rev);
     tracing::info!(secret_id = %sid, verified, "vault: receipt");
     true
@@ -466,6 +472,10 @@ impl crate::State {
         slot.insert(from.clone(), VaultReceipt { verified, rev });
         persist(self);
         tracing::info!(secret_id = %secret_id, from = %from, verified, "vault: receipt landed");
+        if verified {
+            // a replaced version may have waited for this one
+            self.files.vault.retired_at = None;
+        }
         if verified && dep.as_ref().is_some_and(|d| d.protected_at.is_some() && d.depositor == self.member()) {
             super::initial::on_deposit(self, &secret_id);
         }

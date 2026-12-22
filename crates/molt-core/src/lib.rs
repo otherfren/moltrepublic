@@ -4931,6 +4931,17 @@ pub enum GatedEffect {
     MirrorDrop,
     /// E-R: a shorter retention window; never released.
     Retention,
+    /// The undelivered shares of a deposit whose card ended; never released.
+    VaultErase,
+}
+
+impl GatedEffect {
+    /// Whether `release_effects` fires it: not one that would drop what a
+    /// block may still need.
+    #[must_use]
+    pub fn releasable(self) -> bool {
+        !matches!(self, GatedEffect::Retention | GatedEffect::VaultErase)
+    }
 }
 
 /// One effect of this seat waiting for final ([`StatusView::effects_waiting`]).
@@ -4938,9 +4949,10 @@ pub enum GatedEffect {
 pub struct EffectWaiting {
     /// Its kind.
     pub effect: GatedEffect,
-    /// The grant id, the share id, or the purse's or retention's proposal id.
+    /// The grant id, the share id, the deposit's `secret_id`, or the
+    /// purse's or retention's proposal id.
     pub id: String,
-    /// The height of the block that applied it.
+    /// The height that must be final.
     pub height: u64,
 }
 

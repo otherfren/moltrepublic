@@ -1935,7 +1935,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "release_effects",
             command: "release_effects",
             scope: Scope::Seat,
-            description: "Fire now every effect of this seat that waits for its block to be final (status.effects_waiting: vault answers, the purse address, file forgets, mirror drops; never a retention, which would drop chat a fork may still want), at this seat's risk: a block a fork later drops may already have acted. Refused while a fork is open (status.chain_sync.fork_open). Answers `released` {count}.",
+            description: "Fire now every effect of this seat that waits for its block to be final (status.effects_waiting: vault answers, the purse address, file forgets, mirror drops; never a retention or a vault erasure, which would drop what a block may still need), at this seat's risk: a block a fork later drops may already have acted. Refused while a fork is open (status.chain_sync.fork_open). Answers `released` {count}.",
             schema: || json!({ "type": "object", "properties": {} }),
             build: |_| Ok(Command::ReleaseEffects),
         },

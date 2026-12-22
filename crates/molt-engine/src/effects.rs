@@ -2,8 +2,8 @@
 
 //! What the effect gate holds back (`docs_archive/chain/effect_gate_plan.md` §3,
 //! §5: derived, never stored) and the operator release (OD3): every effect
-//! of this seat waiting for final fires now. A retention waits but is never
-//! released: it would drop chat a fork may still want.
+//! of this seat waiting for final fires now. A retention and a vault erasure
+//! wait but are never released: a block may still need what they drop.
 
 use molt_core::{EffectWaiting, EffectsWait, GatedEffect, MemberId, MoltError, Reply};
 
@@ -41,6 +41,7 @@ impl crate::State {
         let row = |effect, id: String, height| EffectWaiting { effect, id, height };
         let mut out: Vec<EffectWaiting> = Vec::new();
         out.extend(self.vault_answers_waiting().into_iter().map(|(id, h)| row(GatedEffect::VaultAnswer, id, h)));
+        out.extend(crate::vault::initial::erasures_waiting(self).into_iter().map(|(id, h)| row(GatedEffect::VaultErase, id, h)));
         out.extend(self.wallet_purse_waiting().map(|(id, h)| row(GatedEffect::Purse, id.to_string(), h)));
         let (forgets, drops) = self.files_effects_waiting();
         out.extend(forgets.into_iter().map(|(id, h)| row(GatedEffect::FileForget, id.to_string(), h)));
