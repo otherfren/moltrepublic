@@ -24,6 +24,14 @@ pub(super) enum Claimed {
     Take(Vec<ChainBlock>),
 }
 
+/// Another seat's claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FinalClaim {
+    pub(crate) at: HeightHash,
+    /// It rests on the word of the seat whose link restored the claimant.
+    by_link: bool,
+}
+
 /// The fork candidates that link into our chain at `f`, with what the
 /// catch-up buffer holds above them.
 pub(super) struct Run {
@@ -61,6 +69,7 @@ struct Unheld {
     at: HeightHash,
     /// It counts by itself: the link's coordinator, or this seat's own.
     alone: bool,
+    by_link: bool,
 }
 
 impl State {
@@ -70,15 +79,24 @@ impl State {
         self.threshold().min(self.roster().len().saturating_sub(1)).max(1)
     }
 
+    /// Claims by a link's word count only once every other seat claims: then
+    /// no seat is left to disagree.
     fn enough<'a>(&self, claims: impl Iterator<Item = &'a Unheld>) -> bool {
-        let mut seats = 0;
+        let (mut seats, mut own) = (0, 0);
+        let others = self.roster().len().saturating_sub(1).max(1);
         for c in claims {
             seats += 1;
-            if c.alone || seats >= self.claims_needed() {
+            own += usize::from(!c.by_link);
+            if c.alone || own >= self.claims_needed() || seats >= others {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether this seat's own claims rest on its link's word.
+    pub(super) fn final_by_link(&self) -> bool {
+        !self.delivery.link_coordinator.is_empty()
     }
 
     /// The claim this seat's own requests carry while the hold is on.
@@ -93,15 +111,15 @@ impl State {
 
     /// `from`'s newest request (the caller checked it is) carries `claim`;
     /// one without a claim takes the older one back.
-    pub(crate) fn note_final_claim(&mut self, from: &str, claim: Option<HeightHash>) {
+    pub(crate) fn note_final_claim(&mut self, from: &str, claim: Option<HeightHash>, by_link: bool) {
         if from == self.member() || !self.roster().iter().any(|m| m == from) {
             return;
         }
-        let Some(claim) = claim else {
+        let Some(at) = claim else {
             self.chain.final_claims.remove(from);
             return;
         };
-        self.chain.final_claims.insert(from.to_string(), claim);
+        self.chain.final_claims.insert(from.to_string(), FinalClaim { at, by_link });
         self.record_final();
         self.end_coordinator_word();
         self.judge_stashed_run();
@@ -110,9 +128,11 @@ impl State {
     /// The highest held block enough other seats claim.
     fn claimed_by_seats(&self) -> Option<u64> {
         let claims = self.chain.final_claims.values();
-        let mut held: Vec<u64> = claims.filter(|c| self.holds_block(c.height, &c.hash)).map(|c| c.height).collect();
+        let mut held: Vec<(u64, bool)> =
+            claims.filter(|c| self.holds_block(c.at.height, &c.at.hash)).map(|c| (c.at.height, c.by_link)).collect();
         held.sort_unstable_by(|a, b| b.cmp(a));
-        held.get(self.claims_needed() - 1).copied()
+        let by_all = held.last().filter(|_| held.len() + 1 >= self.roster().len()).map(|(h, _)| *h);
+        by_all.max(held.iter().filter(|(_, by_link)| !by_link).nth(self.claims_needed() - 1).map(|(h, _)| *h))
     }
 
     /// The highest held block the claims show as final.
@@ -120,8 +140,8 @@ impl State {
         let coordinator = self
             .coordinator(&[])
             .and_then(|m| self.chain.final_claims.get(&m))
-            .filter(|c| self.holds_block(c.height, &c.hash))
-            .map(|c| c.height);
+            .filter(|c| self.holds_block(c.at.height, &c.at.hash))
+            .map(|c| c.at.height);
         self.claimed_by_seats().max(coordinator)
     }
 
@@ -180,18 +200,21 @@ impl State {
     }
 
     /// The claims at or above `from` that name no block held here. A final
-    /// block of its own this seat lost to a crash is one of them.
+    /// block of its own this seat lost to a crash is one of them. One seat's
+    /// word counts alone only on a branch that enables the hold.
     fn unheld_claims(&self, from: u64, run: &[&ChainBlock]) -> Vec<Unheld> {
-        let coordinator = self.coordinator(run);
+        let key = molt_core::chain::FINAL_HOLD_FEATURE;
+        let enabled = self.hold_from().is_some() || run.iter().any(|b| rank::block_enables(b, key));
+        let coordinator = self.coordinator(run).filter(|_| enabled);
         let mut out: Vec<Unheld> = self
             .chain
             .final_claims
             .iter()
-            .filter(|(_, c)| c.height >= from && !self.holds_block(c.height, &c.hash))
-            .map(|(seat, c)| Unheld { at: c.clone(), alone: coordinator.as_ref() == Some(seat) })
+            .filter(|(_, c)| c.at.height >= from && !self.holds_block(c.at.height, &c.at.hash))
+            .map(|(seat, c)| Unheld { at: c.at.clone(), alone: coordinator.as_ref() == Some(seat), by_link: c.by_link })
             .collect();
         if let Some(at) = self.lost_final().filter(|at| at.height >= from) {
-            out.push(Unheld { at, alone: true });
+            out.push(Unheld { at, alone: true, by_link: false });
         }
         out
     }

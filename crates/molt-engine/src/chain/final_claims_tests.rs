@@ -15,6 +15,11 @@ const FIVE: [&str; 5] = ["a", "b", "c", "d", "e"];
 
 /// `from`'s head statement at `b`'s tip, claiming `held` as final.
 fn states(st: &mut crate::State, from: &str, seq: u64, b: &Builder, held: Option<&ChainBlock>) {
+    states_by(st, from, seq, b, held, false);
+}
+
+/// [`states`], the claim by its link's word or its own.
+fn states_by(st: &mut crate::State, from: &str, seq: u64, b: &Builder, held: Option<&ChainBlock>, final_by_link: bool) {
     let top = b.blocks.last().expect("tip");
     let at = |x: &ChainBlock| HeightHash { height: x.height, hash: id_of(b, x) };
     let body = WorkspaceEvent::ChainRequest {
@@ -22,6 +27,7 @@ fn states(st: &mut crate::State, from: &str, seq: u64, b: &Builder, held: Option
         known: vec![at(top)],
         turn: None,
         held_final: held.map(at),
+        final_by_link,
     };
     wire(st, from, seq, body);
 }
@@ -282,10 +288,10 @@ fn the_coordinators_word_ends_at_the_own_restore_block() {
     serves(&mut bs, "a", 10, &x.blocks[1..]);
     states(&mut bs, "a", 20, &x, Some(&x.blocks[3]));
     assert_eq!(bs.final_height(), 3);
-    assert!(!bs.delivery.link_coordinator.is_empty());
+    assert!(bs.final_by_link(), "its own claim says so");
     shows(&mut bs, "c", 10, &x);
     assert_eq!(bs.final_height(), 4);
-    assert_eq!(bs.delivery.link_coordinator, "", "ended");
+    assert_eq!((bs.delivery.link_coordinator.as_str(), bs.final_by_link()), ("", false), "ended");
     let above = x.commit(note(702), &["a", "b"]);
     serves(&mut bs, "a", 21, [&above]);
     states(&mut bs, "a", 22, &x, Some(&above));
@@ -381,6 +387,38 @@ fn a_rival_at_the_same_heights_displaces_no_claimed_run() {
     }
 }
 
+/// A claim by a link's word is no second voice; it counts once every other
+/// seat claims the block.
+#[test]
+fn a_claim_by_a_links_word_is_no_voice_of_its_own() {
+    let seats = ["a", "b", "c", "d"];
+    let mut x = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE], false);
+    x.commit(note(1), &["a", "b"]);
+    let mut y = x.clone();
+    let first = x.commit(note(700), &["a", "d"]);
+    y.push(card_beside(&y, &first, true, &["b", "c"]));
+    x.commit(note(701), &["a", "d"]);
+    let cases: [(&[(&str, bool)], bool); 5] = [
+        (&[("a", false), ("d", true)], false),
+        (&[("a", true), ("d", true)], false),
+        (&[("a", false), ("d", false)], true),
+        (&[("a", false), ("c", false), ("d", true)], true),
+        (&[("a", false), ("c", true), ("d", true)], true),
+    ];
+    for (claims, counts) in cases {
+        let mut away = seat("b", &y);
+        let mut here = seat("b", &x);
+        for (from, by_link) in claims {
+            states_by(&mut away, from, 10, &x, x.blocks.last(), *by_link);
+            states_by(&mut here, from, 10, &x, x.blocks.last(), *by_link);
+        }
+        serves(&mut away, "a", 20, &x.blocks[2..]);
+        let on = if counts { &x } else { &y };
+        assert_eq!(tip(&away).1, id_of(on, on.blocks.last().expect("tip")), "{claims:?}");
+        assert_eq!(here.final_height(), if counts { 3 } else { 0 }, "{claims:?}");
+    }
+}
+
 /// A run that passes the height of a final block this seat lost, without
 /// that block, is not taken; the lost one still is.
 #[test]
@@ -396,6 +434,42 @@ fn a_run_without_the_lost_final_block_is_not_taken() {
     assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("final"));
     serves(&mut bs, "a", 20, &x.blocks[3..]);
     assert_eq!((tip(&bs), bs.final_height()), ((5, id_of(&x, top)), 5));
+}
+
+/// Without the key nobody's word stops the rule at one height.
+#[test]
+fn a_coordinators_claim_counts_only_with_the_key() {
+    let mut x = Builder::new_with_features(&["a", "b", "c"], 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], true);
+    x.commit(note(1), &["a", "b"]);
+    let mut y = x.clone();
+    let first = x.commit(note(700), &["a", "b"]);
+    y.push(card_beside(&y, &first, true, &["b", "c"]));
+    let (sk, _) = molt_net::nostr_identity(&[2; 32], "new device");
+    let mut bs = new_device(&x, &sk, 0);
+    serves(&mut bs, "a", 10, &x.blocks[1..]);
+    let far = Some(HeightHash { height: 9_999, hash: "ff".repeat(32) });
+    let known = vec![HeightHash { height: 2, hash: id_of(&x, &first) }];
+    let body = WorkspaceEvent::ChainRequest { from_height: 4, known, turn: None, held_final: far, final_by_link: false };
+    wire(&mut bs, "a", 20, body);
+    serves(&mut bs, "c", 10, &y.blocks[2..]);
+    assert_eq!(tip(&bs), (2, id_of(&y, &y.blocks[2])));
+}
+
+/// Enough claims do: the block that enables the key may still be on its way.
+#[test]
+fn a_run_waits_for_its_enabling_block() {
+    let mut x = Builder::new_with_features(&FIVE, 3, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
+    x.commit(note(1), &["a", "b", "c"]);
+    let mut y = x.clone();
+    let first = x.commit(note(700), &["a", "d", "e"]);
+    y.push(card_beside(&y, &first, true, &["a", "b", "c"]));
+    x.commit_org(90, "set_features", FINAL_HOLD_FEATURE, &["a", "d", "e"]);
+    let mut bs = seat("b", &y);
+    claim_x(&mut bs, &x, 10);
+    serves(&mut bs, "a", 20, [&x.blocks[2]]);
+    assert_eq!((tip(&bs).1, bs.chain.fork_candidates.len()), (id_of(&y, &y.blocks[2]), 1), "waits");
+    serves(&mut bs, "a", 21, [&x.blocks[3]]);
+    assert_eq!(tip(&bs), (3, id_of(&x, &x.blocks[3])));
 }
 
 /// A 3-of-5 branch X that parts at 2 and Y, one block long there, whose first block wins at one height.

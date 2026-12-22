@@ -2908,6 +2908,7 @@ fn turn_answer(known: Vec<molt_core::HeightHash>, asker: &str, ask: u64, height:
         known,
         turn: Some(molt_core::TurnFrame::Answer { asker: asker.to_string(), seq: ask, height, sealing }),
         held_final: None,
+        final_by_link: false,
     }
 }
 
@@ -3117,7 +3118,7 @@ fn turn_answers(st: &crate::State) -> Vec<(String, u64, u64, bool)> {
 
 fn turn_ask(known: Vec<molt_core::HeightHash>, height: u64) -> WorkspaceEvent {
     let top = known.first().map_or(0, |k| k.height);
-    WorkspaceEvent::ChainRequest { from_height: top, known, turn: Some(molt_core::TurnFrame::Ask { height }), held_final: None }
+    WorkspaceEvent::ChainRequest { from_height: top, known, turn: Some(molt_core::TurnFrame::Ask { height }), held_final: None, final_by_link: false }
 }
 
 /// D1: a newer beacon of petra arrived first; her ask is still answered,

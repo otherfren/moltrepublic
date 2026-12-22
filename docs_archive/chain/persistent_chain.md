@@ -835,7 +835,10 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   `held_final`, the height and id of F here: additive, unsigned, never
   proof. Each roster seat's newest request counts; one without the field
   takes the older claim back. q = max(1, min(m, n-1)) other seats that
-  claim a held block, or one above it on this branch, raise F to it. With
+  claim a held block, or one above it on this branch, raise F to it. A claim
+  that rests on a link's word (`final_by_link`, see the restored device below)
+  is no voice of its own: it counts only once every other seat claims, for
+  then no seat is left to disagree. With
   fewer than m hostile seats one of the q is honest and never leaves its
   final block. A claim fires no effect: that reads the reports alone (§7.5).
 - **The way back.** A run of another branch that holds a block q seats claim
@@ -855,7 +858,9 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
 - **A restored device** has no past to hold it. The seat whose link restored
   it (`TransportState.link_coordinator`, its transport key) counts alone in
   both rules until the device's own `Restored` block is final by the reports
-  or by q claims.
+  or by q claims, and only on a branch that enables the key. Until then the
+  device's own requests carry `final_by_link`, so one seat is not counted
+  twice.
 - **What waits while a seat that parted at or below F is heard.**
 
   | what | waits | until |

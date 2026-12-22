@@ -39,6 +39,7 @@ mod final_claims;
 pub(crate) mod finality;
 mod governance;
 mod hold;
+pub(crate) use final_claims::FinalClaim;
 pub(crate) use hold::FinalRefused;
 mod lock;
 #[cfg(test)]

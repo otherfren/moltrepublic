@@ -709,7 +709,7 @@ impl State {
             }
             // the sender keepalive (delivery guarantee §14): accepted, nothing more
             WorkspaceEvent::ChainRequest { from_height: u64::MAX, ref known, .. } if known.is_empty() => {}
-            WorkspaceEvent::ChainRequest { from_height, known, turn, held_final } if self.is_chain_governed() => {
+            WorkspaceEvent::ChainRequest { from_height, known, turn, held_final, final_by_link } if self.is_chain_governed() => {
                 // D1: before the fresh gate - an answer carries the current state
                 let turn_asked = match turn {
                     Some(molt_core::TurnFrame::Ask { height }) => self.answer_turn_ask(&from, envelope.seq, height),
@@ -740,7 +740,7 @@ impl State {
                     }
                 }
                 if speaks {
-                    self.note_final_claim(&from, held_final);
+                    self.note_final_claim(&from, held_final, final_by_link);
                 }
                 // R5: a requester on another branch names what it holds; serve
                 // from the fork point it lets us find, not from its estimate

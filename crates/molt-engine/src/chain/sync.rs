@@ -484,7 +484,8 @@ impl State {
             tracing::info!(from, dense, known = known.len(), first = %first, last = %last, repeated, "chain_catchup=requested");
         }
         let held_final = self.held_final();
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known, turn, held_final });
+        let final_by_link = held_final.is_some() && self.final_by_link();
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known, turn, held_final, final_by_link });
         let seq = env.seq;
         self.record(env);
         self.note_head_stated();
@@ -672,8 +673,9 @@ impl State {
         let Some(top) = known.first().map(|k| k.height) else { return false };
         let me = self.member();
         let held_final = self.held_final();
+        let final_by_link = held_final.is_some() && self.final_by_link();
         let from_height = top.saturating_add(2);
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height, known, turn, held_final });
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height, known, turn, held_final, final_by_link });
         self.record(env);
         self.note_head_stated();
         self.chain.answer_due = 0;
