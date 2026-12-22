@@ -995,3 +995,26 @@ fn a_late_node_answer_stays_out_of_the_next_republic() {
     node_stored(&ui, "other", Ok(molt_core::Reply::Ack));
     assert_eq!(p.get_node_draft(), "");
 }
+
+/// The first answer is out: neither failed nor scanning, on both pages.
+#[test]
+fn a_pending_first_answer_reads_connecting() {
+    let waiting = WalletView { connected: false, connecting: true, scan_current: false, ..ready() };
+    for view in ["balance", "history"] {
+        for (lang, line, offline) in [
+            (0, "Connecting ...", "Node not reachable"),
+            (1, "Verbindung wird hergestellt ...", "Node nicht erreichbar"),
+        ] {
+            let (ui, _shown) = wallet_screen(view, &waiting);
+            ui.global::<Purse>().set_node("http://node.onion".into());
+            crate::wallet::apply_wallet(&ui, lang, "w", Some(&waiting));
+            settle();
+            assert!(shown(&ui, line), "{view} {lang}");
+            assert!(!shown(&ui, offline) && !ui.global::<Purse>().get_node_action());
+            let failed = WalletView { connecting: false, ..waiting.clone() };
+            crate::wallet::apply_wallet(&ui, lang, "w", Some(&failed));
+            settle();
+            assert!(shown(&ui, offline) && !shown(&ui, line), "{view} {lang}");
+        }
+    }
+}

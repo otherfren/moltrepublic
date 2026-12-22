@@ -138,6 +138,9 @@ pub struct WalletView {
     pub daemon_height: u64,
     /// The daemon answers.
     pub connected: bool,
+    /// The scanner has yet to end its first round with this daemon:
+    /// `connected` says nothing yet.
+    pub connecting: bool,
     /// Why scanning stopped: `update needed` (the fork) or `daemon fault`.
     pub scan_paused: Option<String>,
     /// At least one block has been scanned for this purse, including a saved scan.
@@ -277,6 +280,7 @@ mod tests {
             scan_current: false,
             daemon_height: 8,
             connected: true,
+            connecting: true,
             scan_paused: Some("update needed".to_string()),
             threshold: 2,
             participants: 3,
@@ -323,6 +327,7 @@ mod tests {
             "scan_current": false,
             "daemon_height": 8,
             "connected": true,
+            "connecting": true,
             "scan_paused": "update needed",
             "threshold": 2,
             "participants": 3,
@@ -391,7 +396,7 @@ mod tests {
         let back: WalletView = serde_json::from_value(json!({})).expect("deserializes");
         assert_eq!(back, WalletView::default());
         let old: WalletView = serde_json::from_value(json!({"connected": true, "history": [{"confirmations": 20}]})).expect("older view");
-        assert!(!old.scan_current && !old.scan_has_data);
+        assert!(!old.scan_current && !old.scan_has_data && !old.connecting);
         assert_eq!(old.history[0].pending_amount, None);
         let run: WalletRunView = serde_json::from_value(json!({"stage": "round2"})).expect("deserializes");
         assert_eq!(run.stage, RunStage::Round2);

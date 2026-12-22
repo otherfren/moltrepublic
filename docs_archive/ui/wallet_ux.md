@@ -85,7 +85,9 @@ and the existing setup surfaces.
   withhold the figure. With partial or stale data keep known receipts and
   label the amount “Last known balance”. Put the reason above the list.
 - [x] Prioritize a paused scan over connectivity. Distinguish “Update
-  needed”, “Choose a node”, “Node not reachable” and “Catching up”.
+  needed”, “Choose a node”, “Connecting ...”, “Node not reachable” and
+  “Catching up”. “Connecting ...” stands until the node's first answer,
+  “Node not reachable” only after a failed round.
   Link to Node only where choosing or changing it can help. Reserve
   “Nothing received yet” and an unqualified zero for a completed scan
   with no corresponding data. Keep heights under details.

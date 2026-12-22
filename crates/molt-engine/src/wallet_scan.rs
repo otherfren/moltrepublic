@@ -45,6 +45,9 @@ pub(crate) struct ScanRt {
     save_due: bool,
     daemon_height: Option<u64>,
     connected: bool,
+    /// This daemon's first round ended, or could not start. `error` cannot
+    /// say so: it outlives a stop.
+    tried: bool,
     paused: Option<String>,
     error: String,
 }
@@ -80,6 +83,7 @@ pub(crate) struct ScanShown {
     pub(crate) scan_height: u64,
     pub(crate) daemon_height: Option<u64>,
     pub(crate) connected: Option<bool>,
+    pub(crate) connecting: bool,
     pub(crate) paused: Option<String>,
     pub(crate) history: Vec<WalletTxView>,
 }
@@ -94,6 +98,7 @@ impl ScanRt {
         self.generation += 1;
         self.daemon_height = None;
         self.connected = false;
+        self.tried = false;
         self.paused = None;
     }
 
@@ -108,8 +113,9 @@ impl ScanRt {
     }
 
     /// What the view shows apart from the state's content.
-    fn mark(&self) -> (bool, Option<u64>, bool, bool, bool, Option<String>) {
-        (self.state.is_some(), self.daemon_height, self.connected, self.current(), self.task.is_some(), self.paused.clone())
+    fn mark(&self) -> (bool, Option<u64>, [bool; 4], Option<String>) {
+        let flags = [self.connected, self.tried, self.current(), self.task.is_some()];
+        (self.state.is_some(), self.daemon_height, flags, self.paused.clone())
     }
 
     /// A workspace closed: nothing of its scan stays.
@@ -185,6 +191,7 @@ impl State {
                     tracing::info!(error = %e, "wallet_scan=no_daemon");
                     self.purse.scan.error = e;
                 }
+                self.purse.scan.tried = true;
                 // no key: the dial settings are asked again on the next beat
                 return;
             }
@@ -197,6 +204,7 @@ impl State {
             Err(e) => {
                 tracing::error!(error = %e, "wallet_scan=no_scanner");
                 self.purse.scan.key = key;
+                self.purse.scan.tried = true;
                 return;
             }
         };
@@ -296,6 +304,7 @@ impl State {
             }
         }
         scan.connected = r.connected;
+        scan.tried = true;
         scan.error = r.error;
         if let Some(h) = r.daemon_height.filter(|_| r.connected) {
             scan.daemon_height = Some(h);
@@ -318,6 +327,8 @@ impl State {
     /// chain height, or the scan's own while none answered.
     pub(crate) fn wallet_scan_shown(&self) -> ScanShown {
         let scan = &self.purse.scan;
+        // due counts too: the scanner starts a beat after the daemon moved
+        let connecting = !scan.tried && !self.session.settings.wallet_daemon_url.is_empty();
         let Some(state) = scan.state.as_ref() else {
             return ScanShown {
                 has_data: false,
@@ -327,6 +338,7 @@ impl State {
                 scan_height: 0,
                 daemon_height: scan.daemon_height,
                 connected: scan.task.as_ref().map(|_| scan.connected),
+                connecting,
                 paused: scan.paused.clone(),
                 history: Vec::new(),
             };
@@ -365,6 +377,7 @@ impl State {
             scan_height,
             daemon_height: scan.daemon_height,
             connected: scan.task.as_ref().map(|_| scan.connected),
+            connecting,
             paused: scan.paused.clone(),
             history,
         }
@@ -780,6 +793,85 @@ mod tests {
         let again = report(None);
         st.cmd_net_wallet_scan(again).expect("ack");
         assert_eq!(st.purse.scan.daemon_height, Some(c.birthday + 50));
+    }
+
+    /// A key part's seat, its node switched away from one that had failed;
+    /// the new scanner runs and has reported nothing.
+    fn switched_from_a_failed_node() -> (State, ScanReport) {
+        let b = with_init();
+        let (_, records) = purse_run(&b, 11, 3000, Network::Mainnet);
+        let (mut st, c) = seat_with_purse("a", &records[..1]);
+        let report = |st: &State| ScanReport {
+            scan_height: c.birthday,
+            daemon_height: None,
+            paused: None,
+            error: "daemon: down".to_string(),
+            connected: false,
+            state: Vec::new(),
+            generation: Some(st.purse.scan.generation),
+        };
+        st.session.settings.wallet_daemon_url = "http://127.0.0.1:18081".to_string();
+        st.purse.scan.task = Some(tokio::spawn(std::future::pending()));
+        let old = report(&st);
+        st.cmd_net_wallet_scan(old).expect("ack");
+        let v = st.wallet_view();
+        assert!(!v.connected && !v.connecting, "the old node failed");
+        st.wallet_daemon_changed();
+        assert!(st.wallet_view().connecting, "due, not failed");
+        st.purse.scan.task = Some(tokio::spawn(std::future::pending()));
+        let v = st.wallet_view();
+        assert!(!v.connected && v.connecting, "the first answer is out");
+        let first = report(&st);
+        (st, first)
+    }
+
+    fn session_pushed(events: &mut tokio::sync::broadcast::Receiver<Event>) -> bool {
+        std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, Event::SessionChanged { .. }))
+    }
+
+    /// A first round that fails moves nothing but `connecting`: the frontends
+    /// still hear of it, once.
+    #[tokio::test]
+    async fn a_failed_first_round_ends_connecting_and_is_pushed() {
+        let (mut st, first) = switched_from_a_failed_node();
+        let again = ScanReport { error: first.error.clone(), state: Vec::new(), paused: None, ..first };
+        let mut events = st.subscribe_events();
+        st.cmd_net_wallet_scan(first).expect("ack");
+        let v = st.wallet_view();
+        assert!(!v.connected && !v.connecting);
+        assert!(session_pushed(&mut events), "the first failure");
+        st.cmd_net_wallet_scan(again).expect("ack");
+        assert!(!session_pushed(&mut events), "the second says nothing new");
+    }
+
+    #[tokio::test]
+    async fn an_answered_first_round_ends_connecting_and_is_pushed() {
+        let (mut st, first) = switched_from_a_failed_node();
+        let mut events = st.subscribe_events();
+        st.cmd_net_wallet_scan(ScanReport { connected: true, error: String::new(), daemon_height: Some(3000), ..first })
+            .expect("ack");
+        let v = st.wallet_view();
+        assert!(v.connected && !v.connecting);
+        assert!(session_pushed(&mut events));
+    }
+
+    /// A node this seat may not dial is a failed attempt, pushed once.
+    #[test]
+    fn a_node_that_cannot_be_dialed_is_not_connecting() {
+        let b = with_init();
+        let (_, records) = purse_run(&b, 11, 3000, Network::Mainnet);
+        let (mut st, _) = seat_with_purse("a", &records[..1]);
+        let (mut stored, _tmp, _) = crate::tests::support::stored_chain_signer(&b, "a", &["a", "b", "c"]);
+        st.active = stored.active.take();
+        assert!(!st.wallet_view().connecting, "no node set");
+        st.session.settings.wallet_daemon_url = "http://127.0.0.1:18081".to_string();
+        assert!(st.wallet_view().connecting);
+        let mut events = st.subscribe_events();
+        st.wallet_scan_tick();
+        assert!(!st.wallet_view().connecting, "unconfirmed: never dialed");
+        assert!(session_pushed(&mut events));
+        st.wallet_scan_tick();
+        assert!(!session_pushed(&mut events), "every beat asks again, silently");
     }
 
     /// A syncing daemon answers: connected, not paused; a fault is not the fork.

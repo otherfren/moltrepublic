@@ -2086,6 +2086,7 @@ lexicon! {
     wl_last: "Last known balance", "Letzter bekannter Kassenstand";
     wl_current: "Caught up with node", "Mit Node abgeglichen";
     wl_scanning: "Catching up", "Abgleich läuft";
+    wl_connecting: "Connecting ...", "Verbindung wird hergestellt ...";
     wl_hidden_history: "History not visible yet", "Verlauf noch nicht sichtbar";
     wl_view_history: "View history", "Verlauf anzeigen";
     wl_vote: "Review vote", "Abstimmung prüfen";

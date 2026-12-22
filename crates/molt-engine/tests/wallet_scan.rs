@@ -209,8 +209,22 @@ async fn the_fork_pauses_and_a_bad_daemon_is_a_fault() {
     })
     .await
     .expect("daemon moved");
-    let v = wait_wallet(a, "disconnected", |v| !v.connected).await;
+    let v = wait_wallet(a, "disconnected", |v| !v.connected && !v.connecting).await;
     assert_eq!(v.pending, AMOUNT, "funds kept");
+
+    // the next node takes the call and stays silent, then hangs up
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", silent.local_addr().expect("addr"));
+    a.execute(Command::PatchSettings {
+        patch: serde_json::json!({ "wallet_daemon_url": url, "wallet_daemon_confirmed": true }),
+    })
+    .await
+    .expect("daemon moved");
+    let (call, _) = tokio::time::timeout(Duration::from_secs(30), silent.accept()).await.expect("called").expect("accept");
+    let v = wallet(a).await;
+    assert!(v.connecting && !v.connected, "no answer yet: {v:?}");
+    drop((call, silent));
+    wait_wallet(a, "the first round failed", |v| !v.connecting && !v.connected).await;
 }
 
 /// Design §6: a damaged scan file costs a rescan from the birthday, an

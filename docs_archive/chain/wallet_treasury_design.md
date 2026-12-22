@@ -497,7 +497,9 @@ requires the last scan to have succeeded and reached its node's tip.
 A saved scan can show a last known balance while offline. Before the
 first scan the figure stays blank. Only a current scan can report an
 empty history. The GUI treats older snapshots without these fields as
-unknown.
+unknown. `connecting` is true until the first round with the set node
+ends or could not start: until then `connected = false` is no failure.
+A snapshot without it reads as before.
 
 `WalletTxView.pending_amount` counts the pending portion of each payment
 using the balance rules. It is absent for old snapshots and dust.

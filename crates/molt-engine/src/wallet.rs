@@ -304,6 +304,7 @@ impl State {
             shareholders,
             daemon_height: scan.daemon_height.or(self.purse.height.map(|(h, _)| h)).unwrap_or(0),
             connected: scan.connected.unwrap_or(self.purse.height.is_some()),
+            connecting: watch && scan.connecting,
             threshold: u32::from(m),
             participants: u32::from(n),
             phase,

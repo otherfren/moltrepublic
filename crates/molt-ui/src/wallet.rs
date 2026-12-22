@@ -242,7 +242,7 @@ pub(crate) fn apply_wallet(ui: &AppWindow, lang: i32, ws: &str, view: Option<&Wa
     let fault = match v.scan_paused.as_deref() {
         Some("update needed") => l.wl_paused_update,
         Some(_) => l.wl_node_fault,
-        None if v.phase == WalletPhase::Ready && v.can_watch && !v.connected => l.wl_node_offline,
+        None if v.phase == WalletPhase::Ready && v.can_watch && !v.connected && !v.connecting => l.wl_node_offline,
         None => "",
     };
     p.set_fault_line(fault.into());
@@ -250,6 +250,8 @@ pub(crate) fn apply_wallet(ui: &AppWindow, lang: i32, ws: &str, view: Option<&Wa
     p.set_scan_current(current);
     p.set_scan_line(if !fault.is_empty() {
         fault
+    } else if v.connecting {
+        l.wl_connecting
     } else if current {
         l.wl_current
     } else {
