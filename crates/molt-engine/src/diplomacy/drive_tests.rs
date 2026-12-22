@@ -154,8 +154,11 @@ fn a_key_follows_final_blocks_only() {
     assert_eq!((d.held(), d.waiting()), (vec![1; 3], vec![]));
     assert_eq!(d.slots(), vec![vec![(1, true)]; 3]);
 
-    // a restart while a fork is open: the key this seat holds was final
+    // final no more while a fork is open: the key this seat holds stays, over
+    // a restart too
     d.all(|st| st.chain.peer_on_branch.clear());
+    d.pass(1);
+    assert_eq!(d.held(), [1; 3]);
     d.reopen();
     d.pass(1);
     d.pass(400);
