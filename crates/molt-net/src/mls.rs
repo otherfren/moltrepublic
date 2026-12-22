@@ -641,9 +641,7 @@ impl MlsMember {
         // hits a hole nobody can strip
         self.retire_exporter();
         let group = self.group.as_mut().ok_or(MlsError::NoGroup)?;
-        let (_commit, welcome, _group_info) = group
-            .add_members(&self.provider, &self.signer, &parsed)
-            .map_err(|e| MlsError::Mls(format!("adding members: {e:?}")))?;
+        let (_commit, welcome) = stage_own_commit(group, &self.provider, &self.signer, &[], &parsed)?;
         group
             .merge_pending_commit(&self.provider)
             .map_err(|e| MlsError::Mls(format!("merging add commit: {e:?}")))?;
@@ -686,27 +684,7 @@ impl MlsMember {
             .find(|m| m.credential.serialized_content() == member.as_bytes())
             .map(|m| m.index)
             .ok_or_else(|| MlsError::Mls(format!("no leaf anchors {member}")))?;
-        // remove + add as INLINE proposals in ONE commit (the commit-builder
-        // inlines them, so a recipient needs no prior proposal distribution)
-        let bundle = group
-            .commit_builder()
-            .propose_removals([old_leaf])
-            .propose_adds([validated])
-            .load_psks(self.provider.storage())
-            .map_err(|e| MlsError::Mls(format!("loading psks: {e:?}")))?
-            // ship the ratchet tree in the Welcome so the rejoiner needs nothing
-            // else (the group's join config may not carry the create-time flag)
-            .use_ratchet_tree_extension(true)
-            .build(
-                self.provider.rand(),
-                self.provider.crypto(),
-                &self.signer,
-                |_| true,
-            )
-            .map_err(|e| MlsError::Mls(format!("building restore commit: {e:?}")))?
-            .stage_commit(&self.provider)
-            .map_err(|e| MlsError::Mls(format!("staging restore commit: {e:?}")))?;
-        let (commit, welcome, _group_info) = bundle.into_messages();
+        let (commit, welcome) = stage_own_commit(group, &self.provider, &self.signer, &[old_leaf], &[validated])?;
         let commit_bytes = commit
             .to_bytes()
             .map_err(|e| MlsError::Wire(format!("serializing restore commit: {e}")))?;
@@ -722,7 +700,6 @@ impl MlsMember {
             .map_err(|e| MlsError::Mls(format!("merging restore commit: {e:?}")))?;
         self.rekeyed.push(member.to_string());
         let welcome_bytes = welcome
-            .ok_or_else(|| MlsError::Mls("restore produced no welcome".into()))?
             .to_bytes()
             .map_err(|e| MlsError::Wire(format!("serializing restore welcome: {e}")))?;
         Ok((commit_bytes, welcome_bytes))
@@ -1497,6 +1474,53 @@ impl MlsMember {
             reserve_refused: false,
         })
     }
+}
+
+/// Stage one commit with exactly `removals` and `adds` as INLINE proposals
+/// (a recipient needs no prior distribution) and return `(commit, welcome)`.
+/// The group's proposal store takes no part in it.
+fn stage_own_commit(
+    group: &mut MlsGroup,
+    provider: &OpenMlsRustCrypto,
+    signer: &SignatureKeyPair,
+    removals: &[LeafNodeIndex],
+    adds: &[KeyPackage],
+) -> Result<(MlsMessageOut, MlsMessageOut), MlsError> {
+    let bundle = group
+        .commit_builder()
+        .consume_proposal_store(false)
+        .force_self_update(true)
+        .propose_removals(removals.iter().copied())
+        .propose_adds(adds.iter().cloned())
+        .load_psks(provider.storage())
+        .map_err(|e| MlsError::Mls(format!("loading psks: {e:?}")))?
+        // ship the ratchet tree in the Welcome so a joiner needs nothing
+        // else (the group's join config may not carry the create-time flag)
+        .use_ratchet_tree_extension(true)
+        .build(provider.rand(), provider.crypto(), signer, |_| true)
+        .map_err(|e| MlsError::Mls(format!("building commit: {e:?}")))?
+        .stage_commit(provider)
+        .map_err(|e| MlsError::Mls(format!("staging commit: {e:?}")))?;
+    if !group.pending_commit().is_some_and(|staged| commits_exactly(staged, removals, adds)) {
+        group
+            .clear_pending_commit(provider.storage())
+            .map_err(|e| MlsError::Mls(format!("clearing commit: {e:?}")))?;
+        return Err(MlsError::Mls("own commit holds other proposals".into()));
+    }
+    let (commit, welcome, _group_info) = bundle.into_messages();
+    let welcome = welcome.ok_or_else(|| MlsError::Mls("commit produced no welcome".into()))?;
+    Ok((commit, welcome))
+}
+
+/// Whether `staged` holds these removals and adds and no other proposal.
+fn commits_exactly(staged: &StagedCommit, removals: &[LeafNodeIndex], adds: &[KeyPackage]) -> bool {
+    let removed: Vec<_> = staged.remove_proposals().map(|r| r.remove_proposal().removed()).collect();
+    let added: Vec<_> = staged.add_proposals().map(|a| a.add_proposal().key_package().clone()).collect();
+    staged.queued_proposals().count() == removals.len() + adds.len()
+        && removed.len() == removals.len()
+        && added.len() == adds.len()
+        && removals.iter().all(|r| removed.contains(r))
+        && adds.iter().all(|a| added.contains(a))
 }
 
 /// Parse and validate one wire KeyPackage (untrusted input).
@@ -2543,6 +2567,87 @@ mod tests {
         let id = again.group.as_ref().expect("group").group_id().clone();
         let group = MlsGroup::load(again.provider.storage(), &id).expect("load").expect("group");
         assert!(!group.has_pending_proposals());
+    }
+
+    /// `m`'s bare proposal to remove `name`.
+    fn bare_removal(m: &mut MlsMember, name: &str) -> Vec<u8> {
+        let group = m.group.as_mut().expect("group");
+        let leaf = group.members().find(|l| l.credential.serialized_content() == name.as_bytes()).expect("leaf").index;
+        let (p, _) = group.propose_remove_member(&m.provider, &m.signer, leaf).expect("propose");
+        p.to_bytes().expect("bytes")
+    }
+
+    fn names(m: &MlsMember) -> std::collections::BTreeSet<String> {
+        let group = m.group.as_ref().expect("group");
+        group.members().map(|l| String::from_utf8_lossy(l.credential.serialized_content()).into_owned()).collect()
+    }
+
+    /// A re-key commits its own seat's swap and nothing from the store: the
+    /// other seats merge it and all of them read each other.
+    #[test]
+    fn a_rekey_takes_nothing_from_the_proposal_store() {
+        let [mut founder, _, mut cara, mut dave] = four_seats();
+        let p = bare_removal(&mut cara, "dave");
+        store_bare(&mut founder, &p);
+        let mut bob = MlsMember::new(&key(2), "bob").expect("bob");
+        let (rekey, welcome) = founder.restore_member("bob", &bob.key_package().expect("kp")).expect("re-key");
+        assert!(matches!(dave.decrypt(&rekey), Ok(MlsIncoming::Commit { .. })), "dave follows");
+        assert!(matches!(cara.decrypt(&rekey), Ok(MlsIncoming::Commit { .. })), "cara follows");
+        bob.join_from_welcome(&welcome).expect("bob joins");
+        let m = founder.encrypt(b"all here").expect("the store is empty after the merge");
+        for seat in [&mut bob, &mut cara, &mut dave] {
+            assert_app(seat.decrypt(&m).expect("reads"), "founder", b"all here");
+        }
+    }
+
+    /// The founder's add commits the named seats and nothing from the store.
+    #[test]
+    fn an_add_takes_nothing_from_the_proposal_store() {
+        let [mut founder, _, mut cara, _] = four_seats();
+        let p = bare_removal(&mut cara, "dave");
+        store_bare(&mut founder, &p);
+        let eve = MlsMember::new(&key(5), "eve").expect("eve");
+        founder.add_members(&[eve.key_package().expect("kp")]).expect("add");
+        assert_eq!(names(&founder), ["bob", "cara", "dave", "eve", "founder"].map(String::from).into());
+    }
+
+    /// The check before our own merge: the intended set passes, one
+    /// proposal more, fewer or other does not.
+    #[test]
+    fn an_own_commit_holds_exactly_what_was_asked() {
+        let [mut founder, _, mut cara, _] = four_seats();
+        let p = bare_update(&mut cara);
+        store_bare(&mut founder, &p);
+        let kp = |k: u8, name: &str| {
+            let m = MlsMember::new(&key(k), name).expect("member");
+            let bytes = m.key_package().expect("kp");
+            validated_key_package(&m.provider, &bytes).expect("valid")
+        };
+        let (bob, eve) = ([kp(2, "bob")], [kp(5, "eve")]);
+        let group = founder.group.as_mut().expect("group");
+        let leaf = |g: &MlsGroup, name: &str| {
+            g.members().find(|l| l.credential.serialized_content() == name.as_bytes()).expect("leaf").index
+        };
+        let (old_bob, dave) = (leaf(group, "bob"), leaf(group, "dave"));
+        stage_own_commit(group, &founder.provider, &founder.signer, &[old_bob], &bob).expect("staged");
+        let staged = group.pending_commit().expect("staged");
+        assert!(commits_exactly(staged, &[old_bob], &bob));
+        assert!(!commits_exactly(staged, &[], &bob));
+        assert!(!commits_exactly(staged, &[dave], &bob));
+        assert!(!commits_exactly(staged, &[old_bob], &eve));
+        group.clear_pending_commit(founder.provider.storage()).expect("clear");
+        // one that takes the stored update along
+        group
+            .commit_builder()
+            .propose_removals([old_bob])
+            .propose_adds(bob.clone())
+            .load_psks(founder.provider.storage())
+            .expect("psks")
+            .build(founder.provider.rand(), founder.provider.crypto(), &founder.signer, |_| true)
+            .expect("build")
+            .stage_commit(&founder.provider)
+            .expect("stage");
+        assert!(!commits_exactly(group.pending_commit().expect("staged"), &[old_bob], &bob));
     }
 
     fn honest_roster() -> BTreeMap<String, Vec<u8>> {
