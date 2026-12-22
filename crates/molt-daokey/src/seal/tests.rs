@@ -221,19 +221,47 @@ fn parts_come_in_any_order_twice_and_from_two_sendings() {
 #[test]
 fn a_flood_of_first_parts_stays_bounded_and_the_newest_survives() {
     let mut a = Assembly::default();
-    let mut most = 0;
-    for i in 0..50u8 {
-        let mut e = bytes(MAX_ENVELOPE);
-        e[0] = i;
-        let first = Part { hash: envelope_hash(&e), index: 0, total: 8, bytes: e[..PART_MAX].to_vec() };
-        assert_eq!(a.add(first, NOW), Ok(None));
-        most = most.max(a.held());
+    // envelopes that lack only their last part, then ones of one last byte
+    for i in 0..30u8 {
+        for index in 0..7 {
+            let part = Part { hash: [i; 32], index, total: 8, bytes: vec![1; PART_MAX] };
+            assert_eq!(a.add(part, NOW), Ok(None));
+            assert!(a.held() <= MAX_HELD);
+        }
     }
-    assert!(most <= MAX_OPEN * PART_MAX, "{most}");
+    assert!(a.held() > MAX_HELD - MAX_ENVELOPE);
+    for i in 100..200u8 {
+        assert_eq!(a.add(Part { hash: [i; 32], index: 7, total: 8, bytes: vec![1] }, NOW), Ok(None));
+        assert!(a.open.len() <= MAX_OPEN);
+    }
+    assert_eq!(a.held(), MAX_OPEN);
     let honest = bytes(PART_MAX * 2);
     let p = parts(&honest);
     assert_eq!(a.add(p[0].clone(), NOW), Ok(None));
     assert_eq!(a.add(p[1].clone(), NOW), Ok(Some(honest)));
+}
+
+#[test]
+fn interleaved_envelopes_all_complete() {
+    for (count, size) in [(5u8, PART_MAX * 2), (16, MAX_ENVELOPE), (64, PART_MAX + 1)] {
+        let mut a = Assembly::default();
+        let all: Vec<_> = (0..count)
+            .map(|i| {
+                let mut e = bytes(size);
+                e[0] = i;
+                e
+            })
+            .collect();
+        let sent: Vec<_> = all.iter().map(|e| parts(e)).collect();
+        let mut done = Vec::new();
+        for i in 0..sent[0].len() {
+            for p in &sent {
+                done.extend(a.add(p[i].clone(), NOW).expect("part"));
+            }
+        }
+        assert!(done == all, "{} of {count}", done.len());
+        assert_eq!(a.held(), 0);
+    }
 }
 
 #[test]

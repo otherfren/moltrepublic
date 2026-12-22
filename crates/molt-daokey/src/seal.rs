@@ -64,8 +64,11 @@ pub const EXPIRY_SECS: u64 = 14 * DAY;
 pub const SKEW_SECS: u64 = 3_600;
 
 const DAY: u64 = 86_400;
-/// Unfinished envelopes kept per mailbox.
-const MAX_OPEN: usize = 4;
+/// Unfinished envelopes kept per mailbox: the partner's burst of 128 events
+/// may be 64 envelopes, all first parts first.
+const MAX_OPEN: usize = 64;
+/// Bytes kept for them, enough for 16 of the longest.
+const MAX_HELD: usize = 16 * MAX_ENVELOPE;
 /// A sender's longest retry interval is 6 h; its parts add up across retries.
 const OPEN_SECS: u64 = DAY;
 
@@ -459,7 +462,13 @@ struct Open {
     parts: Vec<Option<Vec<u8>>>,
 }
 
-/// One mailbox's unfinished envelopes: a few at a time, each bounded, in RAM.
+impl Open {
+    fn held(&self) -> usize {
+        self.parts.iter().flatten().map(Vec::len).sum()
+    }
+}
+
+/// One mailbox's unfinished envelopes: bounded in number and bytes, in RAM.
 /// A stranger who fills it pushes out only this mailbox's.
 #[derive(Default)]
 pub struct Assembly {
@@ -483,7 +492,8 @@ impl Assembly {
         slot.get_or_insert(part.bytes);
         if entry.parts.iter().any(Option::is_none) {
             // the last touched is last: the first is the one to give up
-            if self.open.len() >= MAX_OPEN {
+            let len = entry.held();
+            while self.open.len() >= MAX_OPEN || (!self.open.is_empty() && self.held() + len > MAX_HELD) {
                 self.open.remove(0);
             }
             self.open.push(entry);
@@ -500,7 +510,7 @@ impl Assembly {
     /// Bytes held for unfinished envelopes.
     #[must_use]
     pub fn held(&self) -> usize {
-        self.open.iter().flat_map(|o| &o.parts).flatten().map(Vec::len).sum()
+        self.open.iter().map(Open::held).sum()
     }
 }
 
