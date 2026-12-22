@@ -406,6 +406,116 @@ fn no_run_starts_at_or_below_a_final_generation() {
     w.ws.put_dao_step(R[1], 3, b"next").expect("the next generation");
 }
 
+fn pin(reference: u8, generation: u32, digest: u8) -> DaoPin {
+    DaoPin { reference: [reference; 32], generation, digest: [digest; 32] }
+}
+
+/// A store with the final keys of `gens`, the runs in the order of [`R`].
+fn with_keys(gens: &[u32]) -> Ws {
+    let w = make();
+    for (run, generation) in R.iter().zip(gens) {
+        w.ws.put_dao_step(*run, *generation, b"step").expect("step");
+        w.ws.finish_dao_key(*run, b"share").expect("final");
+    }
+    w
+}
+
+#[test]
+fn one_text_per_reference() {
+    let w = with_keys(&[1]);
+    w.ws.pin_dao_statement(&pin(7, 1, 1)).expect("the first text");
+    w.ws.pin_dao_statement(&pin(7, 1, 1)).expect("the same again");
+    let ws = &w.ws;
+    assert!(ws.pin_dao_statement(&pin(7, 1, 2)).is_err());
+    assert!(ws.pin_dao_statement(&pin(7, 2, 2)).is_err(), "nor for a newer key");
+    ws.pin_dao_statement(&pin(8, 1, 2)).expect("another reference");
+    assert_eq!(keys(ws).pins, [pin(7, 1, 1), pin(8, 1, 2)]);
+}
+
+/// It is on the disk when the call returns, as a step is.
+#[test]
+fn a_pin_needs_a_share_and_is_marked() {
+    let w = make();
+    assert!(w.ws.pin_dao_statement(&pin(7, 1, 1)).is_err(), "no key");
+    w.ws.put_dao_step(R[0], 1, b"step").expect("step");
+    assert!(w.ws.pin_dao_statement(&pin(7, 1, 1)).is_err(), "not final");
+    w.ws.finish_dao_key(R[0], b"share").expect("final");
+    assert!(w.ws.pin_dao_statement(&pin(7, 2, 1)).is_err(), "no such key yet");
+    let copy = fs::read(file(&w.ws)).expect("copy");
+    w.ws.pin_dao_statement(&pin(7, 1, 1)).expect("pin");
+    assert_eq!(held(&w.ws).len(), 1);
+    fs::write(file(&w.ws), copy).expect("roll back");
+    assert_eq!(keys(&w.ws).loss, Some(DaoKeyLoss::RolledBack), "a lost pin is a loss");
+    assert!(matches!(w.ws.pin_dao_statement(&pin(7, 1, 2)), Err(StorageError::DaoKeyLost)));
+}
+
+/// While any share could sign it. A handover counts as the new key's.
+#[test]
+fn a_pin_goes_with_the_last_share_that_could_sign_it() {
+    let w = with_keys(&[1, 2]);
+    for p in [pin(1, 1, 1), pin(2, 2, 1)] {
+        w.ws.pin_dao_statement(&p).expect("pin");
+    }
+    w.ws.end_dao_run(R[0], false).expect("handed over");
+    assert_eq!(keys(&w.ws).pins, [pin(2, 2, 1)]);
+    assert!(w.ws.pin_dao_statement(&pin(1, 1, 2)).is_err(), "and no other text after it");
+    w.ws.put_dao_step(R[2], 3, b"step").expect("step");
+    assert_eq!(keys(&w.ws).pins.len(), 1, "a new run changes nothing");
+    w.ws.end_dao_run(R[1], true).expect("compromised");
+    assert!(keys(&w.ws).pins.is_empty());
+    w.ws.finish_dao_key(R[2], b"share").expect("final");
+    for p in [pin(1, 1, 2), pin(2, 2, 2)] {
+        assert!(w.ws.pin_dao_statement(&p).is_err(), "a key this seat has dropped");
+    }
+}
+
+/// The old copy may lack what was signed since.
+#[test]
+fn a_share_from_an_older_file_signs_nothing_new() {
+    let w = with_keys(&[1, 2]);
+    w.ws.put_dao_step(R[2], 3, b"held").expect("step");
+    w.ws.pin_dao_statement(&pin(1, 1, 1)).expect("pin");
+    let copy = fs::read(file(&w.ws)).expect("copy");
+    w.ws.pin_dao_statement(&pin(2, 2, 1)).expect("forgotten");
+    fs::write(file(&w.ws), copy).expect("roll back");
+    w.ws.accept_dao_key_loss(&[R[0], R[1], R[2]]).expect("accept");
+    assert_eq!(keys(&w.ws).silent, 2);
+    w.ws.pin_dao_statement(&pin(1, 1, 1)).expect("what it names");
+    for p in [pin(1, 1, 2), pin(2, 2, 2), pin(2, 2, 1), pin(3, 1, 1)] {
+        assert!(w.ws.pin_dao_statement(&p).is_err(), "{p:?}");
+    }
+    w.ws.finish_dao_key(R[2], b"share").expect("final");
+    w.ws.pin_dao_statement(&pin(4, 3, 1)).expect("a key that was not final then");
+}
+
+/// The run went final after the copy was made, and its share signed.
+#[test]
+fn a_kept_run_that_had_been_final_stays_silent() {
+    let w = make();
+    w.ws.put_dao_step(R[0], 1, b"held").expect("step");
+    let copy = fs::read(file(&w.ws)).expect("copy");
+    w.ws.finish_dao_key(R[0], b"share").expect("final");
+    w.ws.pin_dao_statement(&pin(1, 1, 1)).expect("pin");
+    fs::write(file(&w.ws), copy).expect("roll back");
+    w.ws.accept_dao_key_loss(&[R[0]]).expect("accept");
+    w.ws.finish_dao_key(R[0], b"share").expect("final again");
+    assert!(w.ws.pin_dao_statement(&pin(1, 1, 2)).is_err());
+}
+
+#[test]
+fn no_pin_is_forgotten_for_a_new_one() {
+    let w = with_keys(&[1]);
+    let mut j = w.ws.load_dao().expect("load").journal;
+    j.pins = (0..PINS_MAX - 1).map(|n| (Sha256::digest(n.to_le_bytes()).into(), (1, R[0]))).collect();
+    let first = *j.pins.keys().next().expect("one");
+    let count = j.count;
+    w.ws.save_dao(j, count).expect("save");
+    w.ws.pin_dao_statement(&pin(7, 1, 1)).expect("the last one");
+    assert!(w.ws.pin_dao_statement(&pin(8, 1, 1)).is_err());
+    w.ws.pin_dao_statement(&pin(7, 1, 1)).expect("known");
+    w.ws.pin_dao_statement(&DaoPin { reference: first, generation: 1, digest: R[0] }).expect("known");
+}
+
 #[test]
 fn an_ended_run_that_could_start_again_is_never_forgotten() {
     let w = make();
@@ -536,7 +646,10 @@ fn the_largest_file_reads_back() {
             bytes: Zeroizing::new(vec![7; SLOT_MAX]),
         })
         .collect();
-    let journal = Journal { count: 0, lost: false, floor: 0, ended: vec![([8; 32], 1); ENDED_MAX], slots };
+    let name = |n: usize| -> Digest { Sha256::digest(n.to_le_bytes()).into() };
+    let pins = (0..PINS_MAX).map(|n| (name(n), (1, R[0]))).collect();
+    let ended = vec![([8; 32], 1); ENDED_MAX];
+    let journal = Journal { ended, pins, slots, ..Journal::default() };
     w.ws.save_dao(journal, 0).expect("save");
     assert_eq!(held(&w.ws).len(), SLOTS_MAX);
 }
@@ -544,12 +657,26 @@ fn the_largest_file_reads_back() {
 #[test]
 fn bytes_are_pinned_and_strict() {
     let slot = |run, is_final| DaoSlot { run, generation: 5, is_final, bytes: Zeroizing::new(b"abc".to_vec()) };
-    let j = Journal { count: 3, lost: true, floor: 4, ended: vec![(R[3], 6)], slots: vec![slot(R[0], false), slot(R[1], true)] };
+    let j = Journal {
+        count: 3,
+        lost: true,
+        floor: 4,
+        silent: 2,
+        ended: vec![(R[3], 6)],
+        pins: [(R[0], (7, R[2])), (R[1], (8, R[3]))].into(),
+        slots: vec![slot(R[0], false), slot(R[1], true)],
+    };
     let mut want = vec![21, 0, 0, 0];
     want.extend_from_slice(b"molt-dao-key-slots-v1");
-    want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 1, 0, 0, 0]);
+    want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]);
     want.extend_from_slice(&R[3]);
     want.extend_from_slice(&[6, 0, 0, 0]);
+    want.extend_from_slice(&[2, 0, 0, 0]);
+    for (reference, generation, digest) in [(R[0], 7, R[2]), (R[1], 8, R[3])] {
+        want.extend_from_slice(&reference);
+        want.extend_from_slice(&[generation, 0, 0, 0]);
+        want.extend_from_slice(&digest);
+    }
     want.extend_from_slice(&[2, 0, 0, 0]);
     for (run, is_final) in [(R[0], 0), (R[1], 1)] {
         want.extend_from_slice(&run);
@@ -562,7 +689,7 @@ fn bytes_are_pinned_and_strict() {
         assert!(Journal::decode(&want[..cut]).is_none(), "{cut}");
     }
     assert!(Journal::decode(&[want.as_slice(), &[0]].concat()).is_none());
-    for (at, v) in [(33, 2), (41, 0xff), (78, 9), (81, 0xff), (118, 2)] {
+    for (at, v) in [(33, 2), (45, 0xff), (84, 0xff), (86, 9), (154, 0), (222, 9), (225, 0xff), (262, 2)] {
         let mut b = want.clone();
         b[at] = v;
         assert!(Journal::decode(&b).is_none(), "{at}");
@@ -700,7 +827,9 @@ fn the_writer_thread_serves_the_store() {
     let secret = |b: &[u8]| Zeroizing::new(b.to_vec());
     s.put_dao_step_blocking(R[0], 1, secret(b"step")).expect("step");
     s.finish_dao_key_blocking(R[0], secret(b"share")).expect("final");
-    assert_eq!(s.load_dao_keys_blocking().expect("load").slots.len(), 1);
+    s.pin_dao_statement_blocking(pin(7, 1, 1)).expect("pin");
+    let k = s.load_dao_keys_blocking().expect("load");
+    assert_eq!((k.slots.len(), k.pins), (1, vec![pin(7, 1, 1)]));
     assert!(s.end_dao_run_blocking(R[0], false).is_err());
     assert!(s.accept_dao_key_loss_blocking(vec![]).is_err());
     let after = s.clone();

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use molt_core::diplomacy::Said;
 use molt_daokey::rand_core::{RngCore, SeedableRng};
 use molt_daokey::{commit, digest, verify, Commitment, KeyShare, Package, SigShare};
 use molt_net::dip_frames::{DipFrame, Hash, SignAsk, SignKind};
@@ -30,7 +31,13 @@ struct Node {
     /// What its chain and store let the DAO say.
     knows: BTreeMap<Statement, Vec<u8>>,
     pins: BTreeMap<Statement, Hash>,
+    /// The generation of each.
+    newest: BTreeMap<Statement, u32>,
+    /// Its store was lost.
+    silent: bool,
     pin_fails: bool,
+    /// Its statements need no pin.
+    unpinned: bool,
     inbox: VecDeque<(u16, DipFrame)>,
     signed: Vec<(Statement, Vec<u8>)>,
     faults: Vec<(u16, SignFault)>,
@@ -89,7 +96,11 @@ impl World {
         let env = SignEnv {
             now: self.now,
             statement: &|s| node.knows.get(s).cloned(),
-            pinned: &|s| node.pins.get(s).copied(),
+            pinned: &|s, _| match node.pins.get(s) {
+                Some(d) => Pinned::To(*d),
+                None if node.silent => Pinned::Unknown,
+                None => Pinned::Nothing,
+            },
             present: &|_| up.clone(),
             random: &|| {
                 let mut out = Zeroizing::new([0; 32]);
@@ -102,7 +113,8 @@ impl World {
         for out in outs {
             match out {
                 SignOut::Send(frame) => self.send(seat, frame),
-                SignOut::Pin { op, statement, digest } => {
+                SignOut::Pin { op, statement, newest, digest } => {
+                    self.nodes[seat - 1].newest.insert(statement, newest);
                     let ok = !self.nodes[seat - 1].pin_fails;
                     if ok {
                         let old = self.nodes[seat - 1].pins.insert(statement, digest);
@@ -124,7 +136,7 @@ impl World {
             if self.nodes[seat - 1].mute {
                 return;
             }
-            assert!(!self.nodes[seat - 1].pins.is_empty(), "a share left before its digest was stored");
+            assert!(self.nodes[seat - 1].unpinned || !self.nodes[seat - 1].pins.is_empty(), "a share left before its digest was stored");
         }
         self.nodes[seat - 1].sent.push(frame.clone());
         for to in (1..=self.nodes.len()).filter(|to| *to != seat) {
@@ -349,6 +361,102 @@ fn a_seat_signs_one_text_per_statement() {
     w.nodes[0].pin_fails = false;
     w.pass(1_500);
     assert_eq!(w.signed().len(), 1);
+}
+
+fn said(said: Said) -> (Statement, Vec<u8>) {
+    let kind = match said {
+        Said::Rekey { .. } => SignKind::Rekey,
+        Said::Receipt { .. } => SignKind::Receipt,
+        _ => SignKind::Separate,
+    };
+    let (from, to) = ("aa".repeat(32), "bb".repeat(32));
+    let s = molt_core::diplomacy::Statement::new(&from, Some(&to), Some(&"cc".repeat(32)), said).expect("a statement");
+    let reference = hex::decode(s.reference()).expect("hex").try_into().expect("32 bytes");
+    (Statement { kind, reference }, s.to_bytes())
+}
+
+/// After a loss the seat may have signed anything, so it does not even commit.
+#[test]
+fn a_seat_that_lost_its_pins_signs_nothing_new() {
+    let mut w = World::new(2, 3, 17);
+    w.nodes[1].silent = true;
+    w.want(1);
+    w.pass(300);
+    assert_eq!(w.signed().len(), 1, "the others do");
+    assert!(!w.nodes[1].sent.iter().any(|f| matches!(f, DipFrame::Ask(_) | DipFrame::Commit(_) | DipFrame::Share(_))));
+
+    // what it still knows it repeats
+    let mut w = World::new(2, 2, 17);
+    w.nodes[1].silent = true;
+    w.nodes[1].pins.insert(what(1), digest(b"we agree"));
+    w.want(1);
+    w.pass(300);
+    assert_eq!(w.signed().len(), 1);
+}
+
+/// A receipt's reference hashes all of it: partners cannot fill the store.
+#[test]
+fn a_reference_that_fixes_the_text_needs_no_pin() {
+    let (receipt, bytes) = said(Said::Receipt { digest: "dd".repeat(32) });
+    let mut w = World::idle(2, 2, 18);
+    for n in &mut w.nodes {
+        (n.silent, n.unpinned) = (true, true);
+        n.knows.insert(receipt, bytes.clone());
+    }
+    for s in 1..=2 {
+        w.with(s, |k, env| k.want(receipt, GEN, env));
+    }
+    w.pass(60);
+    assert_eq!(w.signed(), BTreeSet::from([bytes]));
+    assert!(w.nodes.iter().all(|n| n.pins.is_empty()));
+
+    // but only under its own reference
+    let (_, other) = said(Said::Receipt { digest: "ee".repeat(32) });
+    let mut w = World::idle(2, 2, 18);
+    for n in &mut w.nodes {
+        n.unpinned = true;
+        n.knows.insert(receipt, other.clone());
+    }
+    for s in 1..=2 {
+        w.with(s, |k, env| k.want(receipt, GEN, env));
+    }
+    w.pass(300);
+    assert!(w.signed().is_empty() && w.nodes.iter().all(|n| n.sent.is_empty()));
+}
+
+/// The new key signs the handover too, so its pin stays with that key.
+#[test]
+fn a_handover_is_pinned_under_the_new_key() {
+    let (rekey, bytes) = said(Said::Rekey { gen: GEN + 1, key: "dd".repeat(32) });
+    let mut w = World::idle(2, 2, 19);
+    for n in &mut w.nodes {
+        n.knows.insert(rekey, bytes.clone());
+    }
+    for s in 1..=2 {
+        w.with(s, |k, env| k.want(rekey, GEN, env));
+    }
+    w.pass(60);
+    assert_eq!(w.signed().len(), 1);
+    assert!(w.nodes.iter().all(|n| n.newest[&rekey] == GEN + 1));
+}
+
+#[test]
+fn the_pins_of_a_loaded_store() {
+    let keys = |silent| molt_storage::DaoKeys {
+        slots: Vec::new(),
+        ended: Vec::new(),
+        pins: vec![molt_storage::DaoPin { reference: [1; 32], generation: 1, digest: [9; 32] }],
+        silent,
+        loss: None,
+        lost: false,
+        confirmed: true,
+    };
+    let mut pins = Pins::new(&keys(1));
+    assert_eq!(pins.look(&what(1), 1), Pinned::To([9; 32]));
+    assert_eq!((pins.look(&what(2), 1), pins.look(&what(2), 2)), (Pinned::Unknown, Pinned::Nothing));
+    pins.add(&what(2), [8; 32]);
+    assert_eq!(pins.look(&what(2), 2), Pinned::To([8; 32]));
+    assert_eq!(Pins::new(&keys(0)).look(&what(2), 1), Pinned::Nothing);
 }
 
 #[test]

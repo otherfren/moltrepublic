@@ -6,7 +6,8 @@
 //!
 //! No seat signs what it is handed: an ask names a statement, the seat builds
 //! that from its own chain and store, before it commits and again before its
-//! share leaves. It signs one text per statement, ever.
+//! share leaves. It signs one text per statement, ever: the digest is on its disk
+//! before its share leaves, unless the reference itself fixes the text.
 //!
 //! A nonce lives here only, for one session and at most [`SESSION_SECS`].
 //!
@@ -15,10 +16,12 @@
 
 use std::collections::BTreeMap;
 
+use molt_core::diplomacy::{self as dip, Said};
 use molt_core::put_bytes;
 use molt_daokey::rand_core::SeedableRng;
 use molt_daokey::{aggregate, check_share, commit, digest, Commitment, KeyShare, OnceNonce, Package, SigShare, Signature};
 use molt_net::dip_frames::{DipFrame, Hash, SignAsk, SignKind};
+use molt_storage::DaoKeys;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -47,14 +50,76 @@ pub(crate) struct Statement {
     pub(crate) reference: Hash,
 }
 
+/// What this seat ever signed under a reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pinned {
+    Nothing,
+    To(Hash),
+    /// Its store was lost since, so perhaps something.
+    Unknown,
+}
+
+/// The store's pins, kept in memory beside it.
+#[derive(Debug, Default)]
+pub(crate) struct Pins {
+    digests: BTreeMap<Hash, Hash>,
+    silent: u32,
+}
+
+impl Pins {
+    pub(crate) fn new(keys: &DaoKeys) -> Self {
+        Self { digests: keys.pins.iter().map(|p| (p.reference, p.digest)).collect(), silent: keys.silent }
+    }
+
+    /// `newest`: as [`SignOut::Pin`] has it.
+    pub(crate) fn look(&self, statement: &Statement, newest: u32) -> Pinned {
+        match self.digests.get(&statement.reference) {
+            Some(digest) => Pinned::To(*digest),
+            None if newest <= self.silent => Pinned::Unknown,
+            None => Pinned::Nothing,
+        }
+    }
+
+    /// The store has it.
+    pub(crate) fn add(&mut self, statement: &Statement, digest: Hash) {
+        self.digests.insert(statement.reference, digest);
+    }
+}
+
+/// What keeps a second text from being signed under a reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    /// It hashes all of the text.
+    Reference,
+    /// The store, while a share of this generation or an older one is held.
+    Pin(u32),
+}
+
+/// `None`: the text does not belong to the statement.
+fn guard(statement: &Statement, gen: u32, message: &[u8]) -> Option<Guard> {
+    let read = || {
+        let said = dip::Statement::from_bytes(message).ok()?;
+        (said.reference() == hex::encode(statement.reference)).then_some(said)
+    };
+    match statement.kind {
+        SignKind::Card | SignKind::Message | SignKind::Limit => Some(Guard::Pin(gen)),
+        // the old key and the new one both sign it
+        SignKind::Rekey => match read()?.said() {
+            Said::Rekey { gen, .. } => Some(Guard::Pin(*gen)),
+            _ => None,
+        },
+        SignKind::Confirm | SignKind::Separate | SignKind::Receipt => read().map(|_| Guard::Reference),
+    }
+}
+
 /// What the machine needs from the seat.
 pub(crate) struct SignEnv<'a> {
     pub(crate) now: u64,
     /// The statement's bytes from this seat's chain and store, if it is due,
     /// allowed and held here.
     pub(crate) statement: &'a dyn Fn(&Statement) -> Option<Vec<u8>>,
-    /// The digest this seat ever signed the statement under, from its disk.
-    pub(crate) pinned: &'a dyn Fn(&Statement) -> Option<Hash>,
+    /// [`Pins::look`].
+    pub(crate) pinned: &'a dyn Fn(&Statement, u32) -> Pinned,
     /// Seats heard lately that hold a share of this generation.
     pub(crate) present: &'a dyn Fn(u32) -> Vec<u16>,
     /// From the operating system; `None` when it fails.
@@ -65,8 +130,9 @@ pub(crate) struct SignEnv<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignOut {
     Send(DipFrame),
-    /// Store the digest under the statement, then [`Signer::pinned`].
-    Pin { op: u64, statement: Statement, digest: Hash },
+    /// `pin_dao_statement`, then [`Signer::pinned`]. `newest` is the newest
+    /// generation that can sign the statement.
+    Pin { op: u64, statement: Statement, newest: u32, digest: Hash },
     /// The DAO said it. Every seat with all shares gets here; `ours` where
     /// this seat led the session.
     Signed { statement: Statement, gen: u32, message: Vec<u8>, signature: Signature, ours: bool },
@@ -91,6 +157,15 @@ impl std::fmt::Display for SignFault {
             Self::UnknownPackage => "share over an unknown package",
         })
     }
+}
+
+struct Truth {
+    message: Vec<u8>,
+    digest: Hash,
+    /// The generation to store the digest under first.
+    pin: Option<u32>,
+    /// A share may leave.
+    stands: bool,
 }
 
 struct Job {
@@ -233,19 +308,26 @@ impl Signer {
     }
 
     /// The statement as this seat would sign it.
-    fn truth(&self, statement: &Statement, env: &SignEnv<'_>) -> Option<(Vec<u8>, Hash)> {
+    fn truth(&self, statement: &Statement, gen: u32, env: &SignEnv<'_>) -> Option<Truth> {
         let message = (env.statement)(statement)?;
         let digest = digest(&message);
-        let other = |pin: Option<Hash>| pin.is_some_and(|p| p != digest);
-        let refused = other((env.pinned)(statement)) || other(self.pinning.get(statement).copied());
-        (!refused).then_some((message, digest))
+        let (pin, stands) = match guard(statement, gen, &message)? {
+            Guard::Reference => (None, true),
+            Guard::Pin(newest) => match (env.pinned)(statement, newest) {
+                Pinned::To(d) if d == digest => (None, true),
+                Pinned::Nothing => (Some(newest), false),
+                Pinned::To(_) | Pinned::Unknown => return None,
+            },
+        };
+        let writing = self.pinning.get(statement).is_some_and(|d| *d != digest);
+        (!writing).then_some(Truth { message, digest, pin, stands })
     }
 
     /// Opens a session and commits in it.
     fn enter(&mut self, ask: &SignAsk, env: &SignEnv<'_>) -> Option<()> {
         let coordinator = coordinator_of(&ask.session);
         let statement = Statement { kind: ask.kind, reference: ask.reference };
-        let (message, digest) = self.truth(&statement, env)?;
+        let Truth { message, digest, .. } = self.truth(&statement, ask.gen, env)?;
         if digest != ask.digest || !self.keys.contains_key(&ask.gen) || self.sessions.contains_key(&ask.session) {
             return None;
         }
@@ -392,18 +474,18 @@ impl Signer {
             self.combine(id, env);
             return;
         }
-        let (statement, digest) = (s.statement, s.digest);
-        if self.truth(&statement, env).map_or(true, |(_, d)| d != digest) {
+        let (statement, digest, gen) = (s.statement, s.digest, s.gen);
+        let Some(truth) = self.truth(&statement, gen, env).filter(|t| t.digest == digest) else {
             self.sessions.remove(&id);
             return;
-        }
-        if (env.pinned)(&statement) == Some(digest) {
+        };
+        let Some(newest) = truth.pin else {
             self.share(id, env);
             return;
-        }
+        };
         self.op += 1;
         self.pinning.insert(statement, digest);
-        self.out.push(SignOut::Pin { op: self.op, statement, digest });
+        self.out.push(SignOut::Pin { op: self.op, statement, newest, digest });
         if let Some(s) = self.sessions.get_mut(&id) {
             s.pin = Some(self.op);
         }
@@ -427,10 +509,10 @@ impl Signer {
     /// holds.
     fn share(&mut self, id: Hash, env: &SignEnv<'_>) {
         let Some(s) = self.sessions.get(&id) else { return };
-        let (statement, digest) = (s.statement, s.digest);
-        let stands = (env.pinned)(&statement) == Some(digest);
-        let truth = self.truth(&statement, env).filter(|(_, d)| stands && *d == digest);
-        let share = truth.and_then(|(message, _)| {
+        let (statement, digest, gen) = (s.statement, s.digest, s.gen);
+        let truth = self.truth(&statement, gen, env).filter(|t| t.stands && t.digest == digest);
+        let stands = truth.is_some();
+        let share = truth.and_then(|Truth { message, .. }| {
             let s = self.sessions.get_mut(&id)?;
             s.pin = None;
             let nonce = s.nonce.take()?;
@@ -558,7 +640,7 @@ impl Signer {
             if mine != Some(now % count) || led == Some(now) && !again {
                 continue;
             }
-            let Some((_, digest)) = self.truth(&statement, env) else { continue };
+            let Some(Truth { digest, .. }) = self.truth(&statement, gen, env) else { continue };
             let Some(random) = (env.random)() else { return };
             let session = session_id(*random, self.me);
             let ask = SignAsk { session, kind: statement.kind, gen, reference: statement.reference, digest };

@@ -79,6 +79,8 @@ impl Disk {
         DaoKeys {
             slots: self.slots.values().cloned().collect(),
             ended: self.ended.clone(),
+            pins: Vec::new(),
+            silent: 0,
             loss: None,
             lost: self.lost,
             confirmed: !self.unconfirmed,

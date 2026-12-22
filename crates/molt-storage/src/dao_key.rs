@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! This seat's shares of the DAO key and its unfinished key generations
-//! (`molt_daokey::dkg`), opaque here. Nothing uses it yet.
+//! This seat's shares of the DAO key, its unfinished key generations
+//! (`molt_daokey::dkg`), opaque here, and what it signed with them: one digest
+//! per reference, for as long as a share could sign a second one.
 //!
 //! The file lies beside the workspace folder, not in it: no export, backup or
 //! trash copy can take it along, and a restore over the folder leaves it. Its
@@ -11,7 +12,12 @@
 //! A small mark in the workspace folder repeats the file's counter and its
 //! newest final generation. It tells an older copy of the file, and a missing
 //! one, from the right state. An older copy of both is not noticed.
+//!
+//! What was signed lies in the file of the shares, so it is never lost alone. A
+//! share that came back with an older file signs only what that file names: the
+//! rest it may have signed before, with another text.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -50,7 +56,10 @@ pub const SLOT_MAX: usize = 8 * 1024 * 1024;
 pub const SLOTS_MAX: usize = 8;
 /// Ended runs remembered. Over it no new run starts, none is forgotten.
 const ENDED_MAX: usize = 1024;
-const FILE_CAP: usize = SLOTS_MAX * (SLOT_MAX + 64) + ENDED_MAX * 36 + 1024;
+/// References remembered. Over it nothing new is signed, none is forgotten.
+pub const PINS_MAX: usize = 65_536;
+const PIN_LEN: usize = 68;
+const FILE_CAP: usize = SLOTS_MAX * (SLOT_MAX + 64) + ENDED_MAX * 36 + PINS_MAX * PIN_LEN + 1024;
 
 /// What is held of one run.
 #[derive(Clone, PartialEq, Eq)]
@@ -69,6 +78,18 @@ impl std::fmt::Debug for DaoSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "DaoSlot(gen {}, final {})", self.generation, self.is_final)
     }
+}
+
+/// What this seat signed under a reference; it signs nothing else there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DaoPin {
+    /// The statement's reference.
+    pub reference: Digest,
+    /// The newest key generation that can sign it: a handover's is the new
+    /// key's.
+    pub generation: u32,
+    /// The digest of the one text.
+    pub digest: Digest,
 }
 
 /// Why the store cannot be trusted.
@@ -90,6 +111,10 @@ pub struct DaoKeys {
     pub slots: Vec<DaoSlot>,
     /// Runs that ended here and never start again, with their generation.
     pub ended: Vec<(Digest, u32)>,
+    /// What was signed, by reference.
+    pub pins: Vec<DaoPin>,
+    /// Up to this generation nothing is signed that `pins` does not name.
+    pub silent: u32,
     /// Nothing can be stored until [`OpenedWorkspace::accept_dao_key_loss`].
     pub loss: Option<DaoKeyLoss>,
     /// A loss was accepted and no key has become final since.
@@ -105,8 +130,12 @@ struct Journal {
     lost: bool,
     /// The newest final generation: no run starts at or below it.
     floor: u32,
+    /// The floor at the last loss.
+    silent: u32,
     /// Ended runs above the floor, with their generation.
     ended: Vec<(Digest, u32)>,
+    /// By reference: the generation and the digest.
+    pins: BTreeMap<Digest, (u32, Digest)>,
     slots: Vec<DaoSlot>,
 }
 
@@ -148,16 +177,23 @@ fn take_tag(rest: &mut &[u8], tag: &[u8]) -> Option<()> {
 impl Journal {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         // full size at once: growing would leave copies of the secrets
-        let len = self.slots.iter().map(|s| s.bytes.len() + 64).sum::<usize>() + self.ended.len() * 36 + 128;
+        let len = self.slots.iter().map(|s| s.bytes.len() + 64).sum::<usize>() + self.ended.len() * 36 + self.pins.len() * PIN_LEN + 128;
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         put_bytes(&mut out, FILE_TAG);
         out.extend_from_slice(&self.count.to_le_bytes());
         out.push(u8::from(self.lost));
         out.extend_from_slice(&self.floor.to_le_bytes());
+        out.extend_from_slice(&self.silent.to_le_bytes());
         put_count(&mut out, self.ended.len());
         for (run, generation) in &self.ended {
             out.extend_from_slice(run);
             out.extend_from_slice(&generation.to_le_bytes());
+        }
+        put_count(&mut out, self.pins.len());
+        for (reference, (generation, digest)) in &self.pins {
+            out.extend_from_slice(reference);
+            out.extend_from_slice(&generation.to_le_bytes());
+            out.extend_from_slice(digest);
         }
         put_count(&mut out, self.slots.len());
         for s in &self.slots {
@@ -175,8 +211,18 @@ impl Journal {
         let count = u64::from_le_bytes(take_n(&mut r)?);
         let lost = take_flag(&mut r)?;
         let floor = take_u32(&mut r)?;
+        let silent = take_u32(&mut r)?;
         let n = take_len(&mut r).filter(|n| *n <= ENDED_MAX)?;
         let ended = (0..n).map(|_| Some((take_n(&mut r)?, take_u32(&mut r)?))).collect::<Option<Vec<_>>>()?;
+        let n = take_len(&mut r).filter(|n| *n <= PINS_MAX)?;
+        let mut pins = BTreeMap::new();
+        for _ in 0..n {
+            let reference: Digest = take_n(&mut r)?;
+            if pins.last_key_value().is_some_and(|(last, _)| *last >= reference) {
+                return None;
+            }
+            pins.insert(reference, (take_u32(&mut r)?, take_n(&mut r)?));
+        }
         let n = take_len(&mut r).filter(|n| *n <= SLOTS_MAX)?;
         let mut slots: Vec<DaoSlot> = Vec::with_capacity(n);
         for _ in 0..n {
@@ -190,7 +236,7 @@ impl Journal {
             }
             slots.push(DaoSlot { run, generation, is_final, bytes });
         }
-        r.is_empty().then_some(Self { count, lost, floor, ended, slots })
+        r.is_empty().then_some(Self { count, lost, floor, silent, ended, pins, slots })
     }
 
     fn end(&mut self, gone: impl Fn(&DaoSlot) -> bool) {
@@ -198,6 +244,32 @@ impl Journal {
         self.slots.retain(|s| !gone(s));
         // the floor refuses these by itself
         self.ended.retain(|(_, generation)| *generation > self.floor);
+        // no share that could sign them is left, and none can come: they are at
+        // or below the floor
+        let oldest = self.slots.iter().map(|s| s.generation).min();
+        self.pins.retain(|_, (generation, _)| oldest.is_some_and(|o| o <= *generation));
+    }
+
+    fn pin(&mut self, new: &DaoPin) -> Result<(), StorageError> {
+        if let Some((generation, digest)) = self.pins.get_mut(&new.reference) {
+            if *digest != new.digest {
+                return Err(bad("signed with another text"));
+            }
+            *generation = new.generation.max(*generation);
+            return Ok(());
+        }
+        if new.generation <= self.silent {
+            return Err(bad("may have been signed before the loss"));
+        }
+        let share = self.slots.iter().any(|s| s.is_final && s.generation <= new.generation);
+        if new.generation > self.floor || !share {
+            return Err(bad("no share of this key"));
+        }
+        if self.pins.len() >= PINS_MAX {
+            return Err(bad("too many signed statements"));
+        }
+        self.pins.insert(new.reference, (new.generation, new.digest));
+        Ok(())
     }
 
     /// A run may start only if its end can be remembered.
@@ -414,7 +486,17 @@ impl OpenedWorkspace {
                 self.write_dao_mark(mark)?;
             }
         }
-        Ok(DaoKeys { slots: l.journal.slots, ended: l.journal.ended, loss: l.loss, lost: l.journal.lost, confirmed: l.confirmed })
+        let j = l.journal;
+        let pin = |(reference, (generation, digest))| DaoPin { reference, generation, digest };
+        Ok(DaoKeys {
+            slots: j.slots,
+            ended: j.ended,
+            pins: j.pins.into_iter().map(pin).collect(),
+            silent: j.silent,
+            loss: l.loss,
+            lost: j.lost,
+            confirmed: l.confirmed,
+        })
     }
 
     /// Stores a run's step over the one before. Durable on return: only then
@@ -483,11 +565,24 @@ impl OpenedWorkspace {
         })
     }
 
+    /// Stores what this seat is about to sign. Durable on return: only then may
+    /// its signature share leave. The entry goes once no share of its
+    /// generation or an older one is held; none can come back then.
+    ///
+    /// # Errors
+    /// As [`Self::put_dao_step`]; another text is signed under the reference;
+    /// one may have been before a loss; no share of that key is held; or over
+    /// [`PINS_MAX`].
+    pub fn pin_dao_statement(&self, pin: &DaoPin) -> Result<(), StorageError> {
+        self.change_dao(|j| j.pin(pin))
+    }
+
     /// Accepts a loss so that a new run can be stored. `keep` names runs of a
     /// rolled-back file whose share still fits the chain; every other one
     /// ends. The first damaged file is set aside until the next key is final:
     /// one damaged after it holds no final share. A kept run goes on even at
-    /// the floor, since its key may be the one that set it.
+    /// the floor, since its key may be the one that set it, but no key that was
+    /// final before the loss signs anything new.
     ///
     /// # Errors
     /// There is no loss, `keep` is not held, or the write failed.
@@ -500,6 +595,7 @@ impl OpenedWorkspace {
         }
         journal.end(|s| !keep.contains(&s.run));
         journal.lost = true;
+        journal.silent = journal.floor;
         if loss == DaoKeyLoss::Damaged {
             let dir = self.dao_dir()?;
             let (lost, part) = (dir.join(LOST_FILE), dir.join(LOST_PART));
@@ -570,6 +666,14 @@ impl StorageHandle {
     /// As there, or the writer is gone.
     pub fn end_dao_run_blocking(&self, run: Digest, compromised: bool) -> Result<(), StorageError> {
         self.ext_blocking(move |ws| ws.end_dao_run(run, compromised))
+    }
+
+    /// [`OpenedWorkspace::pin_dao_statement`].
+    ///
+    /// # Errors
+    /// As there, or the writer is gone.
+    pub fn pin_dao_statement_blocking(&self, pin: DaoPin) -> Result<(), StorageError> {
+        self.ext_blocking(move |ws| ws.pin_dao_statement(&pin))
     }
 
     /// [`OpenedWorkspace::accept_dao_key_loss`].
