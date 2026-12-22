@@ -75,6 +75,12 @@ ChainBlock {
 gated mutation appends a variant, and a reader that meets an unknown variant must
 refuse to extend the chain rather than apply a partial history.
 
+A payload carries **whole numbers only**: signatures cover its JSON text,
+so a value must read back from disk to the same bytes. A number that is no
+64-bit integer (`0.5`, `1e3`) is refused when proposing, dropped from a peer
+and never signed. `verify_chain` does not judge it: a chain that already
+holds one stays valid.
+
 ## 4. The genesis is block 0
 
 The founding ritual already produces `roster_canonical_bytes` signed by all *n*

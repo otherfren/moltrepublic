@@ -399,6 +399,9 @@ impl State {
         let Some(change) = self.proposal_change(id) else {
             return Some("change unknown here".to_string());
         };
+        if matches!(&change, ChainChange::Applied { payload, .. } if !crate::proposals::whole_numbers(payload)) {
+            return Some(crate::proposals::WHOLE_NUMBERS.to_string());
+        }
         if let Some(why) = self.restore_sign_hold(id, &change) {
             return Some(why.to_string());
         }
@@ -2186,6 +2189,10 @@ impl State {
         // a decided card that aged out: a late re-serve must not reopen it
         if self.retired.contains(&id) {
             tracing::debug!(%id, "refusing a retired proposal");
+            return false;
+        }
+        if !crate::proposals::whole_numbers(&payload) {
+            tracing::warn!(%id, %by, "refusing a proposal with a non-integer number");
             return false;
         }
         if is_base_entry_op(&payload) {

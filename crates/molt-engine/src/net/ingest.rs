@@ -307,6 +307,10 @@ impl State {
                 // Gap 26: logged at first sight only - the announce line sits
                 // below, with `receive_proposed`; a duplicate reaches DEBUG
                 let op = payload.get("op").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                if !crate::proposals::whole_numbers(&payload) {
+                    tracing::warn!(from = %from, id = id.0, "dropping a proposal with a non-integer number");
+                    return Ok(Reply::Ack);
+                }
                 // defense in depth: the same two gates the local propose path
                 // applies — dropped, never recorded (convergence before
                 // enforcement, like every wire guard). Both verdicts are

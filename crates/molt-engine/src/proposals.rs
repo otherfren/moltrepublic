@@ -298,6 +298,20 @@ fn meaning_snippet(section: &str) -> String {
     section.chars().take(160).collect()
 }
 
+/// Why a payload with a non-integer number is refused.
+pub(crate) const WHOLE_NUMBERS: &str = "whole numbers only";
+
+/// Whether every number in `v` is an integer: only those are certain to
+/// read back from disk to the bytes that were signed.
+pub(crate) fn whole_numbers(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => !n.is_f64(),
+        Value::Array(a) => a.iter().all(whole_numbers),
+        Value::Object(o) => o.values().all(whole_numbers),
+        _ => true,
+    }
+}
+
 /// RRF and cosine scores are small; a ranking, never a percentage.
 #[allow(clippy::as_conversions)] // f64 -> f32 has no From; the order is what counts
 fn meaning_score(s: f64) -> f32 {
@@ -840,6 +854,9 @@ impl State {
     ) -> Result<Reply, MoltError> {
         if !surface.is_gated() {
             return Err(MoltError::NotGated(surface));
+        }
+        if !whole_numbers(&payload) {
+            return Err(MoltError::BadPayload(WHOLE_NUMBERS.into()));
         }
         // D7: no governance on a surface the charter has not enabled
         // (Organization itself always passes — set_features rides it);
