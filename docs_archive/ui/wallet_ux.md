@@ -113,7 +113,8 @@ give distinct, consistent answers on both pages.
   Keep “Enter republic” available throughout the founding stage.
 - [x] Label a prefilled node “Suggested by a member” until edited.
   Explain once that the configured node applies across republics.
-  Discard an unaccepted suggestion on workspace change. Keep the saved
+  Discard an unaccepted suggestion and an open node confirmation on
+  workspace change. Keep the saved
   setting and all exposure confirmations. Never treat a saved URL as a
   successful connection.
 - [x] Use “Not ready” for missing readiness and name a decline only when

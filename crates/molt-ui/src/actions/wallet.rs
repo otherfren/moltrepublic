@@ -84,6 +84,7 @@ fn use_node(cx: &Ctx, url: &str, outside_tor: bool) {
     let w = cx.wallet.clone();
     let weak = cx.weak.clone();
     let cmds = node_commands(url, outside_tor);
+    let Some(workspace) = weak.upgrade().map(|ui| ui.global::<Purse>().get_workspace()) else { return };
     cx.rt.spawn(async move {
         let mut res = Ok(molt_core::Reply::Ack);
         for cmd in cmds {
@@ -94,15 +95,24 @@ fn use_node(cx: &Ctx, url: &str, outside_tor: bool) {
         }
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let p = ui.global::<Purse>();
-            match res {
-                Ok(_) => {
-                    p.set_suggested(false);
-                    p.set_node_draft("".into());
-                    p.set_node_error("".into());
-                }
-                Err(e) => p.set_node_error(crate::i18n::localize_error(ui.get_lang_index(), &e).into()),
-            }
+            node_stored(&ui, &workspace, res);
         });
     });
+}
+
+/// The engine's word on a node chosen in `workspace`; another republic's
+/// draft and error line are not its own.
+pub(crate) fn node_stored(ui: &AppWindow, workspace: &str, res: Result<molt_core::Reply, molt_core::MoltError>) {
+    let p = ui.global::<Purse>();
+    if p.get_workspace() != workspace {
+        return;
+    }
+    match res {
+        Ok(_) => {
+            p.set_suggested(false);
+            p.set_node_draft("".into());
+            p.set_node_error("".into());
+        }
+        Err(e) => p.set_node_error(crate::i18n::localize_error(ui.get_lang_index(), &e).into()),
+    }
 }

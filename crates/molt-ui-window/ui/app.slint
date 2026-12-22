@@ -2793,7 +2793,7 @@ export component AppWindow inherits Window {
     property <bool> relay-clearnet-local: false;
     property <bool> relay-clearnet-ack: false;
     // the node's twin of the acknowledgement, unchecked on every open
-    property <bool> wl-node-ack: false;
+    in-out property <bool> wl-node-ack: false;
     function wallet-view(key: string) {
         if (key == "status" && Purse.vote-page-delta != 0) {
             root.page-list("wallet", "pending", Purse.vote-page-delta);

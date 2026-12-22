@@ -938,3 +938,60 @@ fn the_receipt_menu_copies_what_it_was_opened_on() {
         assert_eq!(*copied.borrow(), ["aa"], "{ws}");
     }
 }
+
+/// A node waiting for its acknowledgement belongs to the republic it was
+/// asked in; so does the answer to one just stored.
+#[test]
+fn a_republic_switch_drops_the_open_node_confirmation() {
+    let (ui, _shown) = wallet_screen("settings", &ready());
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let sink = saved.clone();
+    let p = ui.global::<Purse>();
+    p.on_node_confirmed(move |url| sink.borrow_mut().push(url.to_string()));
+    let ask = |url: &str| {
+        p.set_confirm_url(url.into());
+        p.set_confirm_kind(1);
+        settle();
+    };
+    let s = ui.global::<Strings>();
+    let (title, confirm, ack) = (s.get_wl_cn_title(), s.get_wl_cn_confirm(), s.get_wl_cn_ack());
+    let tick = || {
+        let check = Handle::find_by_element_type_name(&ui, "AppCheck").find(|c| has_text(c, &ack)).expect("the acknowledgement");
+        click(&ui, &check);
+        settle();
+    };
+    ask("https://a.example.org:18089");
+    tick();
+    p.set_node_error("bad".into());
+    crate::wallet::apply_wallet(&ui, 0, "other", Some(&ready()));
+    settle();
+    assert!(!shown(&ui, &title), "closed");
+    assert_eq!((p.get_confirm_url().as_str(), p.get_node_error().as_str()), ("", ""));
+    assert!(saved.borrow().is_empty());
+    ask("https://b.example.org:18089");
+    click(&ui, &one(&ui, &confirm));
+    settle();
+    assert!(saved.borrow().is_empty(), "the next one starts unticked");
+    tick();
+    crate::wallet::apply_wallet(&ui, 0, "other", Some(&ready()));
+    click(&ui, &one(&ui, &confirm));
+    assert_eq!(*saved.borrow(), ["https://b.example.org:18089"], "a refresh of the same republic keeps it");
+}
+
+#[test]
+fn a_late_node_answer_stays_out_of_the_next_republic() {
+    use crate::actions::wallet::node_stored;
+    let (ui, _shown) = wallet_screen("settings", &ready());
+    let p = ui.global::<Purse>();
+    let refused = || Err(molt_core::MoltError::Settings("bad".into()));
+    node_stored(&ui, "w", refused());
+    assert_ne!(p.get_node_error(), "", "its own republic hears it");
+    crate::wallet::apply_wallet(&ui, 0, "other", Some(&ready()));
+    p.set_node_draft("http://draft.onion".into());
+    node_stored(&ui, "w", refused());
+    assert_eq!(p.get_node_error(), "");
+    node_stored(&ui, "w", Ok(molt_core::Reply::Ack));
+    assert_eq!(p.get_node_draft(), "http://draft.onion");
+    node_stored(&ui, "other", Ok(molt_core::Reply::Ack));
+    assert_eq!(p.get_node_draft(), "");
+}

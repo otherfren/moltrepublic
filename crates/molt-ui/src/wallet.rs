@@ -272,6 +272,11 @@ fn apply_run(ui: &AppWindow, lang: i32, ws: &str, v: &WalletView) {
             p.set_node_draft("".into());
             p.set_suggested(false);
         }
+        // the node counts for every republic: one asked for there is not confirmed here
+        p.set_confirm_kind(0);
+        p.set_confirm_url("".into());
+        p.set_node_error("".into());
+        ui.set_wl_node_ack(false);
         p.set_run_active(false);
         p.set_run_aborted(false);
         p.set_needs_consent(false);
