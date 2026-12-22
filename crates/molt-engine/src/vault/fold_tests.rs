@@ -445,7 +445,8 @@ fn a_replaced_payload_retires_after_a_catch_up_onto_the_cut() {
     let mut lag = seat("c", &b);
     let (s1, s2) = hold_both(&mut lag, &b, &vs);
     let anchor = holder.chain.blocks[0].clone();
-    lag.chain.pending_served_blob = holder.chain.checkpoint_blob.clone();
+    let blob = holder.chain.checkpoint_blob.clone().expect("a pruned holder");
+    lag.chain.served_blobs.insert("a".to_string(), std::sync::Arc::new(blob));
     lag.chain.pending_blocks.insert(anchor.height, anchor.clone());
     lag.try_adopt_from_blob();
     assert_eq!(lag.chain.head.as_ref().expect("head").height, anchor.height, "the suffix adopted");

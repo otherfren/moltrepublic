@@ -859,13 +859,13 @@ impl State {
             // stash it; the adopt happens hard-verified once the anchor
             // block (and its suffix) arrive as Committed frames
             WorkspaceEvent::CheckpointServed { blob } if self.is_chain_governed() => {
-                self.receive_checkpoint_blob(blob);
+                self.receive_checkpoint_blob(&from, blob);
             }
             WorkspaceEvent::CheckpointServedPart { blob_hash, index, total, data }
                 if self.is_chain_governed() =>
             {
-                if let Some(blob) = self.chain.blob_parts.accept(&blob_hash, index, total, &data) {
-                    self.receive_checkpoint_blob(blob);
+                if let Some(blob) = self.chain.blob_parts.accept(&from, &blob_hash, index, total, &data) {
+                    self.receive_checkpoint_blob(&from, blob);
                 }
             }
             // B7 (`docs_archive/chain/chain_lock_design.md` §7): the sealing lock;

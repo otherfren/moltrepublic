@@ -297,7 +297,7 @@ fn a_re_anchor_on_a_served_cut_refolds_the_board() {
     let mut bot = genesis_seat("bot", &b, b.blocks[..1].to_vec());
     bot.session.active_workspace = "ws".to_string();
     bot.presence.clock_override = Some(NOON);
-    bot.receive_checkpoint_blob(blob);
+    bot.receive_checkpoint_blob("mara", blob);
     bot.receive_block(block);
     bot.receive_block(anchor);
     assert_eq!(bot.chain.head.as_ref().expect("head").height, 3, "re-anchored");
@@ -563,7 +563,7 @@ fn a_re_anchor_on_a_served_cut_wakes_like_the_live_path() {
         bot.presence.clock_override = Some(NOON);
         bot.session.settings.poke_wake_command = "true".to_string();
         bot.session.settings.wake_min_interval_secs = 0;
-        bot.receive_checkpoint_blob(blob.clone());
+        bot.receive_checkpoint_blob("mara", blob.clone());
         for block in suffix.iter().rev() {
             bot.receive_block(block.clone());
         }

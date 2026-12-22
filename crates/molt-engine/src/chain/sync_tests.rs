@@ -565,7 +565,7 @@ fn an_oversized_checkpoint_blob_is_served_in_parts() {
         let WorkspaceEvent::CheckpointServedPart { blob_hash, index, total, data } = ev else {
             panic!("only parts: {ev:?}");
         };
-        got = asm.accept(blob_hash, *index, *total, data).or(got);
+        got = asm.accept("petra", blob_hash, *index, *total, data).or(got);
     }
     assert_eq!(got, Some(fat), "the parts rebuild the blob");
 }
@@ -591,15 +591,15 @@ fn blob_parts_check_their_hash() {
     // two blobs interleaved: each completes on its own
     let mut asm = super::blob_parts::BlobAssembly::default();
     for (h, i, t, d) in &parts[1..] {
-        assert!(asm.accept(&format!("{h}0"), *i, *t, d).is_none());
-        assert!(asm.accept(h, *i, *t, d).is_none());
+        assert!(asm.accept("petra", &format!("{h}0"), *i, *t, d).is_none());
+        assert!(asm.accept("petra", h, *i, *t, d).is_none());
     }
     let (h, i, t, d) = &parts[0];
-    assert!(asm.accept(h, *i, *t, d).is_some(), "an interleaved blob still completes");
+    assert!(asm.accept("petra", h, *i, *t, d).is_some(), "an interleaved blob still completes");
     let mut asm = super::blob_parts::BlobAssembly::default();
     let wrong = format!("{:0>64}", "1");
     for (_, i, t, d) in &parts {
-        assert!(asm.accept(&wrong, *i, *t, d).is_none(), "bytes that miss the hash are refused");
+        assert!(asm.accept("petra", &wrong, *i, *t, d).is_none(), "bytes that miss the hash are refused");
     }
 }
 

@@ -1151,7 +1151,8 @@ impl State {
         self.chain.adoption_pending = false;
         self.chain.replay_held_at.clear();
         self.set_checkpoint_blob(None);
-        self.chain.pending_served_blob = None;
+        self.chain.served_blobs.clear();
+        self.chain.blob_parts = Default::default();
         self.chain.applied.clear();
         // vault S5: the old workspace's base and its fetch
         self.set_vault_base(None);

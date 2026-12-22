@@ -374,11 +374,13 @@ and verified against `state_hash`) — blocks stay small.
 - `serve_chain_from(from)`: **decided + built (4b):** its own
   additive event `WorkspaceEvent::CheckpointServed { blob }`, served
   BEFORE the Committed re-serves, only if the requester is truly below the
-  anchor (`from < anchor`). Receiver: first-stash-wins +
-  invalidation; adopt only after full suffix verification. Known
-  v1 limit: ONE malicious seat can delay the re-anchoring of a
-  latecomer via a stash race (liveness, never safety) — per-peer stashes
-  would be the fuller fix. A full holder behind the cut is pruned on
+  anchor (`from < anchor`). Receiver: one blob per sending roster
+  member, its newest (`served_blobs`, since 2026-12-22; equal bytes are
+  held once), and parts are assembled per sender; adopt only after full
+  suffix verification. Every blob whose anchor block is buffered is tried,
+  the newest cut first, and one that fails is dropped alone. A blob
+  arrives before its anchor, so its `upto` is not judged on arrival: it
+  only counts once the signed anchor bears it out. A full holder behind the cut is pruned on
   re-anchor (the mesh no longer holds the gap blocks) —
   under B-F2 (auto-drop everywhere) this is consistent: archive holders
   deliberately do not exist in this design, recovery no longer depends on them
@@ -597,7 +599,7 @@ Keystone: `a_compaction_keeps_the_working_anchor_of_a_recovered_seat`.
    Organization status (co-equal to the MCP tool). Deliberately left open:
    no ListProposals entry for pending cuts (collides with the
    id-collision guard from stage 3; the events give the proposer
-   closure), latecomer buffer, per-peer blob stashes.
+   closure), latecomer buffer. (Per-peer blob stashes: built 2026-12-22, §B.6.)
 
 6. ✅ **DONE 2026-08-03 — the summary rule (§B.6a).** Item 5 carried the
    complete applied history; it now carries the CURRENT state.

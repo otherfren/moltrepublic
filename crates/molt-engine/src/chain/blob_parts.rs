@@ -55,39 +55,60 @@ pub(crate) fn blob_events(blob: &CheckpointState, cap: usize) -> Option<Vec<Work
     )
 }
 
-/// How many blobs are reassembled side by side (two servers on different
-/// cuts must not reset each other).
-const MAX_ASSEMBLIES: usize = 4;
+/// How many blobs of one sender are reassembled side by side (parts of an
+/// older cut may arrive late).
+const MAX_PER_SENDER: usize = 2;
 
-/// The blobs being reassembled, by hash; the oldest goes when a fifth starts.
+/// One blob being reassembled.
+#[derive(Debug)]
+struct Slot {
+    from: String,
+    hash: String,
+    total: u32,
+    parts: BTreeMap<u32, Vec<u8>>,
+}
+
+/// The blobs being reassembled, by sender and hash; a sender's oldest goes
+/// when it starts one too many. The caller names authenticated senders.
 #[derive(Debug, Default)]
 pub(crate) struct BlobAssembly {
-    slots: Vec<(String, u32, BTreeMap<u32, Vec<u8>>)>,
+    slots: Vec<Slot>,
 }
 
 impl BlobAssembly {
     /// Take one part; the whole blob once the last part makes it complete
     /// and its bytes match `blob_hash`.
-    pub(crate) fn accept(&mut self, blob_hash: &str, index: u32, total: u32, data: &str) -> Option<CheckpointState> {
+    pub(crate) fn accept(
+        &mut self,
+        from: &str,
+        blob_hash: &str,
+        index: u32,
+        total: u32,
+        data: &str,
+    ) -> Option<CheckpointState> {
         if total == 0 || total > MAX_BLOB_PARTS || index >= total {
             return None;
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
-        let slot = match self.slots.iter().position(|(h, t, _)| h == blob_hash && *t == total) {
+        let held = |s: &Slot| s.from == from && s.hash == blob_hash && s.total == total;
+        let slot = match self.slots.iter().position(held) {
             Some(i) => i,
             None => {
-                if self.slots.len() >= MAX_ASSEMBLIES {
-                    self.slots.remove(0);
+                if self.slots.iter().filter(|s| s.from == from).count() >= MAX_PER_SENDER {
+                    if let Some(oldest) = self.slots.iter().position(|s| s.from == from) {
+                        self.slots.remove(oldest);
+                    }
                 }
-                self.slots.push((blob_hash.to_string(), total, BTreeMap::new()));
+                let (from, hash) = (from.to_string(), blob_hash.to_string());
+                self.slots.push(Slot { from, hash, total, parts: BTreeMap::new() });
                 self.slots.len() - 1
             }
         };
-        self.slots[slot].2.insert(index, bytes);
-        if self.slots[slot].2.len() < usize::try_from(total).unwrap_or(usize::MAX) {
+        self.slots[slot].parts.insert(index, bytes);
+        if self.slots[slot].parts.len() < usize::try_from(total).unwrap_or(usize::MAX) {
             return None;
         }
-        let (hash, _, parts) = self.slots.remove(slot);
+        let Slot { hash, parts, .. } = self.slots.remove(slot);
         let whole: Vec<u8> = parts.into_values().flatten().collect();
         if molt_storage::content_hash(&whole) != hash {
             tracing::warn!(blob_hash, "checkpoint_blob=hash_mismatch");

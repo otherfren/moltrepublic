@@ -1348,9 +1348,10 @@ pub(crate) struct ChainProjection {
     /// blindly — [`chain::ChainWalk::describes`] must still match the chain,
     /// and [`State::set_checkpoint_blob`] clears it.
     pub(crate) walk: Option<chain::ChainWalk>,
-    /// WP4b: a SERVED blob awaiting its anchor block (runtime-only, never
-    /// persisted — re-served on the next catch-up if lost).
-    pub(crate) pending_served_blob: Option<molt_core::CheckpointState>,
+    /// WP4b: per sender, the SERVED blob awaiting its anchor block
+    /// (runtime-only, never persisted — re-served on the next catch-up if
+    /// lost); equal ones share their bytes.
+    pub(crate) served_blobs: BTreeMap<MemberId, std::sync::Arc<molt_core::CheckpointState>>,
     /// WP4b: the checkpoint blob a PRUNED holder anchors on — `Some` once
     /// history below a sealed checkpoint was dropped locally; [`ChainProjection::blocks`]
     /// then starts with the checkpoint block instead of the genesis.

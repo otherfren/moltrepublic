@@ -420,7 +420,7 @@ fn a_re_anchor_onto_the_purse_announces_it() {
     let hash = crate::chain::checkpoint_state_hash(&blob);
     let anchor = b.seal(3, ChainChange::Checkpoint { upto: 2, state_hash: hash }, &ABC);
     let mut rx = lag.ev_tx.subscribe();
-    lag.chain.pending_served_blob = Some(blob);
+    lag.chain.served_blobs.insert("a".to_string(), std::sync::Arc::new(blob));
     lag.chain.pending_blocks.insert(3, anchor);
     lag.try_adopt_from_blob();
     assert_eq!(lag.wallet_purse().map(|p| p.created.address), Some(c.address.clone()), "re-anchored");

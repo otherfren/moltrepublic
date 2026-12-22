@@ -239,9 +239,9 @@ impl State {
             // the buffer is capped — when full the HIGHEST height is shed
             // (furthest from applicable; a re-served suffix re-earns it).
             let anchor_ok = self
-                .chain.pending_served_blob
-                .as_ref()
-                .is_some_and(|blob| {
+                .chain.served_blobs
+                .values()
+                .any(|blob| {
                     block.height > blob.upto
                         && block.height <= blob.upto.saturating_add(CATCHUP_BUFFER_WINDOW)
                 });

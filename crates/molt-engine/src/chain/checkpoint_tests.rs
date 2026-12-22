@@ -542,10 +542,10 @@ fn a_lagging_holder_re_anchors_on_a_served_blob() {
     // a forged blob (wrong founding) dies at the rid check
     let mut forged = blob.clone();
     forged.founding_name = "Fake".to_string();
-    lag.receive_checkpoint_blob(forged);
-    assert!(lag.chain.pending_served_blob.is_none());
+    lag.receive_checkpoint_blob("petra", forged);
+    assert!(lag.chain.served_blobs.is_empty());
     // the served pieces arrive in any order: blob, tail, anchor
-    lag.receive_checkpoint_blob(blob.clone());
+    lag.receive_checkpoint_blob("petra", blob.clone());
     lag.receive_block(suffix_tail);
     assert_eq!(lag.chain.head.as_ref().expect("head").height, 0, "waits for the anchor");
     lag.receive_block(anchor);
@@ -594,7 +594,7 @@ fn a_re_anchor_applies_a_delete_block_to_the_sharers_share_path() {
 
     let mut lag = chain_peer("walter", &b, b.blocks[..1].to_vec());
     lag.files.share_paths.insert(id, std::path::PathBuf::from("/tmp/a.txt"));
-    lag.receive_checkpoint_blob(blob);
+    lag.receive_checkpoint_blob("petra", blob);
     lag.receive_block(delete.clone());
     lag.receive_block(anchor);
     assert_eq!(lag.chain.head.as_ref().expect("head").height, 3, "re-anchored");

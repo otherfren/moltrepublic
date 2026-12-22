@@ -476,7 +476,9 @@ impl State {
     /// WP4b: a served blob arrives ahead of its anchor. Stash it (runtime
     /// only) after the cheap forgery check — the REAL verification happens
     /// in [`State::try_adopt_from_blob`] once the anchor block is here.
-    pub(crate) fn receive_checkpoint_blob(&mut self, blob: molt_core::CheckpointState) {
+    /// One blob per roster member, its newest: nobody's blob stands in the
+    /// way of another's.
+    pub(crate) fn receive_checkpoint_blob(&mut self, from: &str, blob: molt_core::CheckpointState) {
         // only useful when we are strictly BEHIND the served cut (head ==
         // upto means only the anchor is missing — the normal apply path
         // covers that without the full-state blob)
@@ -484,14 +486,8 @@ impl State {
             None => true,
             Some(head) => head.height < blob.upto,
         };
-        if !behind {
-            return;
-        }
-        // first stash wins until it is consumed or invalidated — an
-        // overwritable slot would let one insider race garbage over a
-        // legitimate blob forever (griefing; per-peer stashes are the
-        // fuller fix, doc §B.6)
-        if self.chain.pending_served_blob.is_some() {
+        // no block can anchor past the last height
+        if !behind || blob.upto == u64::MAX || !self.roster().iter().any(|m| m == from) {
             return;
         }
         let rid = molt_storage::republic_id(
@@ -504,7 +500,9 @@ impl State {
             tracing::warn!("dropping a served checkpoint blob that does not recompute to this republic");
             return;
         }
-        self.chain.pending_served_blob = Some(blob);
+        // honest seats serve the same bytes: hold them once
+        let same = self.chain.served_blobs.values().find(|held| ***held == blob).cloned();
+        self.chain.served_blobs.insert(from.to_string(), same.unwrap_or_else(|| std::sync::Arc::new(blob)));
         self.try_adopt_from_blob();
     }
 
@@ -512,29 +510,33 @@ impl State {
     /// longest consecutive candidate from the buffer and run the FULL
     /// suffix verification — all-or-nothing, nothing is trusted from the
     /// stash until it passes.
+    /// Every blob whose anchor is buffered is tried, the newest cut first;
+    /// one that fails is dropped alone.
     pub(crate) fn try_adopt_from_blob(&mut self) {
-        let Some(blob) = self.chain.pending_served_blob.clone() else {
-            return;
-        };
-        // the chain advanced past the cut through the normal apply path —
-        // the stash is dead weight now
-        if self
-            .chain.head
-            .as_ref()
-            .is_some_and(|h| h.height > blob.upto)
-        {
-            self.chain.pending_served_blob = None;
-            return;
+        // the chain advanced past a cut through the normal apply path — its
+        // blob is dead weight now; one no block can anchor never adopts
+        let head = self.chain.head.as_ref().map(|h| h.height);
+        self.chain.served_blobs.retain(|_, b| b.upto != u64::MAX && head.map_or(true, |h| h <= b.upto));
+        let pending = &self.chain.pending_blocks;
+        let mut ready: Vec<_> = self
+            .chain
+            .served_blobs
+            .values()
+            .filter(|b| pending.contains_key(&b.upto.saturating_add(1)))
+            .cloned()
+            .collect();
+        ready.sort_by_key(|b| std::cmp::Reverse(b.upto));
+        ready.dedup_by(|a, b| std::sync::Arc::ptr_eq(a, b));
+        for blob in ready {
+            if self.adopt_from_blob(blob) {
+                return;
+            }
         }
-        // an attacker-served blob.upto could be u64::MAX; a saturating add
-        // makes the lookup miss rather than overflow (overflow-checks abort)
-        let Some(anchor_height) = blob.upto.checked_add(1) else {
-            self.chain.pending_served_blob = None;
-            return;
-        };
-        if !self.chain.pending_blocks.contains_key(&anchor_height) {
-            return;
-        }
+    }
+
+    /// `true` = the chain is re-anchored on `blob`.
+    fn adopt_from_blob(&mut self, blob: std::sync::Arc<molt_core::CheckpointState>) -> bool {
+        let anchor_height = blob.upto.saturating_add(1);
         let mut candidate = Vec::new();
         let mut h = anchor_height;
         while let Some(b) = self.chain.pending_blocks.get(&h) {
@@ -545,11 +547,11 @@ impl State {
         match walk_suffix_chain(&blob, &candidate, &self.republic_id(), self.held_bases()).map(|w| w.head) {
             Ok(head) => {
                 let new_height = head.height;
-                self.set_checkpoint_blob(Some(blob));
+                self.chain.served_blobs.clear();
+                self.set_checkpoint_blob(Some(std::sync::Arc::unwrap_or_clone(blob)));
                 self.chain.blocks = candidate.clone();
                 self.chain.fresh_memo.take();
                 self.chain.head = Some(head);
-                self.chain.pending_served_blob = None;
                 self.chain.pending_blocks.retain(|h, _| *h > new_height);
                 self.drop_unsigned_pending();
                 // another branch's fold order: its stamps are not this one's
@@ -620,12 +622,13 @@ impl State {
                     self.chain.catchup_from = None;
                 }
                 tracing::info!(height = new_height, "re-anchored on a served checkpoint");
+                true
             }
             Err(e) => {
-                // drop THIS stash so a later honest re-serve can land — a
-                // failed pairing must not wedge the slot forever
-                self.chain.pending_served_blob = None;
-                tracing::warn!(error = %e, "served checkpoint blob + suffix do not verify - stash cleared");
+                // drop THIS blob; its sender's next serve takes the slot
+                self.chain.served_blobs.retain(|_, b| !std::sync::Arc::ptr_eq(b, &blob));
+                tracing::warn!(error = %e, "served checkpoint blob + suffix do not verify - blob dropped");
+                false
             }
         }
     }

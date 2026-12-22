@@ -418,7 +418,7 @@ fn a_seat_caught_up_through_a_served_checkpoint_names_the_same_slot() {
     for block in &b.blocks[3..] {
         late.chain.pending_blocks.insert(block.height, block.clone());
     }
-    late.receive_checkpoint_blob(state);
+    late.receive_checkpoint_blob("mara", state);
     assert_eq!(late.chain.head.as_ref().expect("head").height, 4, "re-anchored on the served cut");
     assert_eq!(late.chain.blocks.len(), 2, "no history below the cut");
     assert_eq!(late.lock_slot(), full.lock_slot(), "one slot for the full and the caught-up holder");
@@ -800,7 +800,7 @@ fn the_chain_decides_where_the_lock_runs() {
     let mut late = genesis_seat("walter", &old, old.blocks[..1].to_vec());
     late.lock_force(true);
     late.chain.pending_blocks.insert(3, old.blocks[3].clone());
-    late.receive_checkpoint_blob(state);
+    late.receive_checkpoint_blob("mara", state);
     assert_eq!(late.chain.head.as_ref().expect("head").height, 3, "anchored on the cut");
     assert_eq!(late.lock_mode(4), LockMode::Lock, "a pruned holder reads the same chain state");
     full.receive_block_from("dora", old.blocks[3].clone());

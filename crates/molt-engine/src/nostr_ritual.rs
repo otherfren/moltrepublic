@@ -1100,10 +1100,11 @@ type Withdrawal = Arc<Mutex<Option<(RitualNet, String, RitualMsg)>>>;
 /// coordinator's ordinary outbox, so it arrives as an `EventEnvelope` rather
 /// than a `RitualMsg` — the two shapes are provably disjoint
 /// (`molt-net/tests/frame_disjointness.rs`), so trying one is not ambiguous.
+/// With it the frame's MLS-authenticated sender.
 fn open_group_envelope(
     group: &Arc<Mutex<molt_net::MlsMember>>,
     content: &str,
-) -> Option<molt_core::EventEnvelope> {
+) -> Option<(String, molt_core::EventEnvelope)> {
     let mut g = group.lock().ok()?;
     let mut secrets = Vec::with_capacity(1 + molt_net::mls::EXPORTER_RING_K);
     if let Ok(current) = g.exporter_secret() {
@@ -1112,8 +1113,8 @@ fn open_group_envelope(
     secrets.extend_from_slice(g.exporter_ring());
     let wire = molt_net::envelope::open_outer(&secrets, content).ok()?;
     match g.decrypt(&wire) {
-        Ok(molt_net::MlsIncoming::Application { plaintext, .. }) => {
-            serde_json::from_slice(&plaintext).ok()
+        Ok(molt_net::MlsIncoming::Application { from, plaintext }) => {
+            Some((from, serde_json::from_slice(&plaintext).ok()?))
         }
         _ => None,
     }
@@ -1260,7 +1261,7 @@ impl AnchorCollect {
         self.got.insert(index);
         match serde_json::from_str::<molt_core::WorkspaceEvent>(event).ok()? {
             molt_core::WorkspaceEvent::CheckpointServedPart { blob_hash, index, total, data } => {
-                if let Some(b) = self.parts.accept(&blob_hash, index, total, &data) {
+                if let Some(b) = self.parts.accept("", &blob_hash, index, total, &data) {
                     self.blob = Some(b);
                     self.tried = false;
                 }
@@ -1765,12 +1766,12 @@ async fn seal_first_anchor(
         let opened = open_group_envelope(group, &content);
         // the first frames one by one: size, stamp and what they are
         if frames <= FRAMES_LOGGED {
-            let what = opened.as_ref().map_or("unreadable", |e| event_kind(&e.body));
+            let what = opened.as_ref().map_or("unreadable", |(_, e)| event_kind(&e.body));
             let line = format!("frame {frames}: {} B at {} {what}", content.len(), hms(created_at));
             tracing::info!(frame = frames, bytes = content.len(), created_at, what, "rejoin_frame");
             let _ = note(line).await;
         }
-        let Some(env) = opened else {
+        let Some((from, env)) = opened else {
             unreadable += 1;
             continue;
         };
@@ -1783,7 +1784,7 @@ async fn seal_first_anchor(
             }
             molt_core::WorkspaceEvent::CheckpointServedPart { blob_hash, index, total, data } => {
                 let _ = note(format!("checkpoint part {}/{total}", index.saturating_add(1))).await;
-                if let Some(b) = parts.accept(&blob_hash, index, total, &data) {
+                if let Some(b) = parts.accept(&from, &blob_hash, index, total, &data) {
                     let _ = note("checkpoint received".to_string()).await;
                     blob = Some(b);
                     verified_run = (u64::MAX, 0);
@@ -3029,7 +3030,7 @@ mod admission_tests {
             assert!(f.len() <= crate::chain::RECOVER_PART_MAX, "{}", f.len());
             bytes += f.len();
             if let Ok(WorkspaceEvent::CheckpointServedPart { blob_hash, index, total, data }) = serde_json::from_str(f) {
-                whole = asm.accept(&blob_hash, index, total, &data).or(whole);
+                whole = asm.accept("", &blob_hash, index, total, &data).or(whole);
             }
         }
         assert!(bytes > 150_000, "{bytes}");

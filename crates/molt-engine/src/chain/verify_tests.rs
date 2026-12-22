@@ -134,9 +134,9 @@ fn malicious_checkpoint_heights_are_refused_not_panics() {
     let mut peer = chain_peer("walter", &b, b.blocks.clone());
     let mut bomb = blob.clone();
     bomb.upto = u64::MAX;
-    peer.chain.pending_served_blob = Some(bomb);
+    peer.chain.served_blobs.insert("petra".to_string(), std::sync::Arc::new(bomb));
     peer.try_adopt_from_blob(); // must not panic
-    assert!(peer.chain.pending_served_blob.is_none(), "the overflow blob is dropped");
+    assert!(peer.chain.served_blobs.is_empty(), "the overflow blob is dropped");
 }
 
 /// Review findings, pinned: (1) the anchor must not be circularly
