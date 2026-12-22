@@ -7956,14 +7956,16 @@ mod tests {
         __set_outbox_delay("frida", 20);
         let pair = TailPair::new("frida", N, (N, N)).await;
         pair.arrivals.until("the round never started", 30, |s| s.len() >= 30).await;
-        let before = pair.arrivals.seqs().len();
         let fresh = pair.record();
+        // the sender's own count: petra's arrivals lag behind it under load
+        let before = usize::try_from(__outbox_published("frida")).expect("count");
         pair.arrivals.until("the fresh frame never arrived", 60, |s| s.contains(&fresh)).await;
         let at = pair.arrivals.seqs().iter().position(|s| *s == fresh).expect("arrived");
         __set_outbox_delay("frida", 0);
         pair.arrivals.until("the tail never completed", 60, |s| (1..=N).all(|q| s.contains(&q))).await;
-        eprintln!("fresh_after_reoffers={} tail={N}", at - before);
-        assert!(at - before <= 3, "the fresh frame waited for {} re-offers", at - before);
+        let waited = at.saturating_sub(before);
+        eprintln!("fresh_after_reoffers={waited} tail={N}");
+        assert!(waited <= 1, "the fresh frame waited for {waited} re-offers");
         pair.shutdown().await;
     }
 
