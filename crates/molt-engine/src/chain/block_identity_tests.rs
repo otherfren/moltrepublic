@@ -23,7 +23,7 @@ pub(super) fn enabled(len: usize) -> Builder {
 }
 
 /// The same chain without the enabling block.
-fn plain(len: usize) -> Builder {
+pub(super) fn plain(len: usize) -> Builder {
     let mut b = Builder::new(&SEATS3, 2);
     while b.blocks.len() < len {
         let id = u64::try_from(b.blocks.len()).expect("small") + 10;

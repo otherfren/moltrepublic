@@ -43,11 +43,12 @@ fn the_hold_vote_waits_for_every_seat() {
     let (mut a, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &SEATS);
     let older = vec![BLOCK_V2_CAP.to_string(), RANK_CAP.to_string()];
     let newer = [older.clone(), vec![FINAL_HOLD_CAP.to_string()]].concat();
-    let mut announce = |st: &mut crate::State, seat: &str, caps: &[String]| {
+    let announce = |st: &mut crate::State, seat: &str, caps: &[String]| {
         st.active.as_mut().expect("active").prefs.seat_caps.insert(seat.to_string(), caps.to_vec());
     };
     announce(&mut a, "b", &newer);
-    let payload = json!({ "op": "set_features", "value": FINAL_HOLD_FEATURE });
+    let value = [a.effective_features(), vec![FINAL_HOLD_FEATURE.to_string()]].concat().join(" ");
+    let payload = json!({ "op": "set_features", "value": value });
     assert_eq!(a.hold_not_ready().as_deref(), Some("c has not announced"));
     announce(&mut a, "c", &older);
     assert_eq!(a.hold_not_ready().as_deref(), Some("c runs an older build"));
@@ -56,7 +57,7 @@ fn the_hold_vote_waits_for_every_seat() {
     assert_eq!(a.sign_blocker(41).as_deref(), Some("c runs an older build"), "not signed");
     announce(&mut a, "c", &newer);
     assert_eq!(a.sign_blocker(41), None, "every seat can follow");
-    assert!(a.cmd_propose(Surface::Organization, payload).is_ok());
+    a.cmd_propose(Surface::Organization, payload).expect("put up");
 }
 
 /// The vote switches the hold on only once every seat showed its block; a
@@ -271,6 +272,30 @@ fn a_refused_branch_is_not_asked_for_again() {
     assert_eq!(bs.chain.requests_sent, asked, "no retry");
 }
 
+/// A branch from below the `block-v2` activation names its blocks by the
+/// other identity; it is known as one branch all the same.
+#[test]
+fn a_refused_branch_of_the_other_layout_is_known_too() {
+    let mut b = super::block_identity_tests::enabled(5);
+    b.commit_org(90, "set_features", FINAL_HOLD_FEATURE, &["petra", "walter"]);
+    let other = super::block_identity_tests::plain(20);
+    assert_eq!(other.republic_id, b.republic_id);
+    for top_down in [false, true] {
+        let mut st = chain_peer_3("walter", &b);
+        shows(&mut st, "petra", 10, &b);
+        shows(&mut st, "dora", 10, &b);
+        assert!(st.hold_on());
+        let mut rival = other.blocks[1..].to_vec();
+        if top_down {
+            rival.reverse();
+        }
+        for (i, block) in rival.into_iter().enumerate() {
+            wire(&mut st, "dora", 11 + u64::try_from(i).expect("small"), WorkspaceEvent::Committed(block));
+        }
+        stands(&st, &b, "dora");
+    }
+}
+
 /// The same branch from its top down: the parts wait until its lowest
 /// block names it, then all go.
 #[test]
@@ -278,10 +303,9 @@ fn a_refused_branch_is_dropped_in_any_order() {
     let mut b = ranked_hold();
     let rival = long_rival(&b);
     let mut bs = seat("b", &b);
-    let mut seq = five_final(&mut bs, &mut b);
-    for block in rival.iter().rev() {
+    let first = five_final(&mut bs, &mut b);
+    for (seq, block) in (first..).zip(rival.iter().rev()) {
         wire(&mut bs, "c", seq, WorkspaceEvent::Committed(block.clone()));
-        seq += 1;
     }
     stands(&bs, &b, "c");
 }

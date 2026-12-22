@@ -964,6 +964,8 @@ impl State {
             st.chain.parked_approvals.extend(parked);
             st.chain.future_approvals.extend(future);
             st.chain.fork_candidates.clear();
+            // a human choice outranks the final hold; `adopt_chain` lowered F
+            st.chain.final_refused = Default::default();
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
         });

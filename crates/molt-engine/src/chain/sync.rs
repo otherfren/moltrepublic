@@ -1415,7 +1415,7 @@ impl State {
         let anchor_holds = shared_prev && self.anchor_cut_holds(&block);
         // a final block stays before rank, identity and attestations are
         // compared; the anchor cut below a head is kept and served as ever
-        if signed && !(anchor_holds && !is_tip) && self.holds_final(block.height) {
+        if counts && (is_tip || !anchor_holds) && self.holds_final(block.height) {
             let since = if shared_prev { block.height } else { block.height.saturating_sub(1) };
             self.refuse_final(from, seq, &block, since);
             return;
@@ -1529,7 +1529,8 @@ impl State {
         if first <= head {
             if first < head {
                 for b in &run[1..] {
-                    if self.carries_threshold(b) {
+                    // a branch refused before is not kept again
+                    if self.carries_threshold(b) && !self.chain.final_refused.contains(&self.block_id_of(b)) {
                         self.stash_fork_candidate(b.clone());
                     }
                 }
