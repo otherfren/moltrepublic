@@ -33,15 +33,12 @@ use frost_ed25519::keys::{dkg, PublicKeyPackage, SecretShare, SigningShare, Veri
 use frost_ed25519::rand_core::{CryptoRng, Error as RngError, RngCore};
 use frost_ed25519::{Ed25519Group, Group, Identifier};
 use hkdf::Hkdf;
-use hpke::aead::ChaCha20Poly1305;
-use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
-use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use molt_core::{diplomacy_tag, put_bytes};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::layout::{check_threshold, point, Reader, FIELD};
+use crate::seal::{box_key, box_pair, open_raw, seal_raw, PrivateKey};
 use crate::sign::{secret, Secret};
 use crate::{DaoKeyError, GroupPublic, KeyShare};
 
@@ -61,10 +58,6 @@ const HELD_TAG: &[u8] = diplomacy_tag!("dao-held-v1").as_bytes();
 const DEAL: &[u8] = diplomacy_tag!("dao-dkg-deal-v1").as_bytes();
 const BOX: &[u8] = diplomacy_tag!("dao-dkg-box-v1").as_bytes();
 const SEAL: &[u8] = diplomacy_tag!("dao-dkg-seal-v1").as_bytes();
-
-type PrivateKey = <X25519HkdfSha256 as Kem>::PrivateKey;
-type PublicKey = <X25519HkdfSha256 as Kem>::PublicKey;
-type EncappedKey = <X25519HkdfSha256 as Kem>::EncappedKey;
 
 /// Encapsulated key (32) + share (32) + tag (16).
 const SEALED: usize = 80;
@@ -229,23 +222,6 @@ impl RngCore for Draws {
 
 impl CryptoRng for Draws {}
 
-// hpke is on the next rand_core
-impl hpke::rand_core::RngCore for Draws {
-    fn next_u32(&mut self) -> u32 {
-        u32::from_le_bytes(self.word())
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        u64::from_le_bytes(self.word())
-    }
-
-    fn fill_bytes(&mut self, dst: &mut [u8]) {
-        self.fill(dst);
-    }
-}
-
-impl hpke::rand_core::CryptoRng for Draws {}
-
 /// A seat's checked round-1 frame. Two different ones of one seat in one run
 /// prove that it equivocated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,56 +301,6 @@ impl Round1 {
     }
 }
 
-/// A canonical X25519 key of no low order.
-fn box_key(b: [u8; 32]) -> Result<[u8; 32], DaoKeyError> {
-    const P: [u8; 32] = {
-        let mut p = [0xff; 32];
-        p[0] = 0xed;
-        p[31] = 0x7f;
-        p
-    };
-    if b.iter().rev().cmp(P.iter().rev()) != std::cmp::Ordering::Less {
-        return Err(DaoKeyError::Layout("box key"));
-    }
-    // HPKE refuses the all-zero shared secret of a low-order key
-    let mut fixed = Draws::new(&Box::default(), BOX, &PROBE, 0, b"probe", 32);
-    seal(&b, &[0; 32], b"", &mut fixed).map_err(|_| DaoKeyError::Layout("box key"))?;
-    Ok(b)
-}
-
-/// Stands in for a run where a seal is only tried.
-const PROBE: Run = Run { republic: [0; 32], init: 0, generation: 0, nonce: [0; 32], t: 2, n: 2, table: [0; 32] };
-
-fn seal(to: &[u8; 32], share: &[u8; 32], aad: &[u8], rng: &mut Draws) -> Result<[u8; SEALED], DaoKeyError> {
-    let to = PublicKey::from_bytes(to).map_err(|_| DaoKeyError::Layout("box key"))?;
-    let (enc, ct) = hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256, _>(
-        &OpModeS::Base,
-        &to,
-        b"",
-        share,
-        aad,
-        rng,
-    )
-    .map_err(|e| DaoKeyError::Library(e.to_string()))?;
-    rng.took(1)?;
-    [enc.to_bytes().as_slice(), &ct].concat().try_into().map_err(|_| DaoKeyError::Layout("sealed"))
-}
-
-fn open(key: &PrivateKey, sealed: &[u8; SEALED], aad: &[u8]) -> Option<Secret> {
-    let (enc, ct) = sealed.split_at(32);
-    let enc = EncappedKey::from_bytes(enc).ok()?;
-    let plain = hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
-        &OpModeR::Base,
-        key,
-        &enc,
-        b"",
-        ct,
-        aad,
-    )
-    .ok()?;
-    secret(&Zeroizing::new(plain)).ok()
-}
-
 /// A step whose bytes are not on disk yet.
 #[must_use]
 pub struct Unstored<S> {
@@ -418,13 +344,17 @@ impl Seat {
         Draws::new(&self.seed, purpose, &self.run, self.seat, extra, size)
     }
 
-    fn box_pair(&self) -> Result<(PrivateKey, [u8; 32]), DaoKeyError> {
-        let mut draws = self.draws(BOX, b"", 32);
-        let mut ikm = Zeroizing::new([0u8; 32]);
-        draws.fill(ikm.as_mut());
+    /// One 32-byte draw of this purpose.
+    fn draw(&self, purpose: &[u8], extra: &[u8]) -> Result<Zeroizing<[u8; 32]>, DaoKeyError> {
+        let mut draws = self.draws(purpose, extra, 32);
+        let mut out = Zeroizing::new([0; 32]);
+        draws.fill(out.as_mut());
         draws.took(1)?;
-        let (private, public) = X25519HkdfSha256::derive_keypair(ikm.as_slice());
-        Ok((private, public.to_bytes().into()))
+        Ok(out)
+    }
+
+    fn box_pair(&self) -> Result<(PrivateKey, [u8; 32]), DaoKeyError> {
+        Ok(box_pair(&*self.draw(BOX, b"")?))
     }
 
     /// This seat's polynomial and its round-1 frame, still unsigned.
@@ -716,8 +646,8 @@ impl Fixed {
             let share = secret(&Zeroizing::new(package.signing_share().serialize()))?;
             let key = &self.frames.get(&to).ok_or(DaoKeyError::MissingFrame(to))?.box_key;
             let extra = [self.facts.transcript.as_slice(), &to.to_le_bytes()].concat();
-            let mut draws = self.me.draws(SEAL, &extra, 32);
-            let sealed = seal(key, &share, &round2_aad(&self.facts.transcript, self.me.seat, to), &mut draws)?;
+            let aad = round2_aad(&self.facts.transcript, self.me.seat, to);
+            let sealed = seal_raw(key, b"", &aad, share.as_slice(), &self.me.draw(SEAL, &extra)?)?;
             let mut frame = Vec::new();
             put_bytes(&mut frame, R2_TAG);
             put_bytes(&mut frame, &self.me.run.hash());
@@ -760,8 +690,8 @@ impl Fixed {
             return Err(DaoKeyError::OtherTranscript);
         }
         let aad = round2_aad(&self.facts.transcript, from, self.me.seat);
-        let plain = open(key, &frame.sealed, &aad).ok_or_else(bad)?;
-        let mut share = SigningShare::deserialize(plain.as_slice()).map_err(|_| bad())?;
+        let plain = open_raw(key, b"", &aad, &frame.sealed).ok_or_else(bad)?;
+        let mut share = SigningShare::deserialize(&plain).map_err(|_| bad())?;
         let fits = SecretShare::new(Identifier::try_from(self.me.seat)?, share, sender.vss()?).verify();
         let package = dkg::round2::Package::new(share);
         share.zeroize();

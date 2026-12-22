@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Key generation and threshold signing for the DAO key: FROST(Ed25519,
-//! SHA-512), RFC 9591, over `frost-ed25519`. The engine only checks key
-//! records with it so far; no run and no signature is reachable yet.
+//! SHA-512), RFC 9591, over `frost-ed25519`; and the sealed mail between DAOs.
+//! The engine only checks key records with it so far; no run, signature or
+//! mail is reachable yet.
 //!
 //! Pure functions, no I/O; randomness comes from the caller. Every byte
 //! layout is tagged and length-prefixed, and a decoder accepts exactly the
@@ -14,6 +15,7 @@
 
 pub mod dkg;
 mod layout;
+pub mod seal;
 mod sign;
 #[cfg(test)]
 mod tests;
@@ -91,6 +93,9 @@ pub enum DaoKeyError {
     /// The seed gives other frames than this seat sent.
     #[error("stored run does not recompute")]
     Recomputed,
+    /// No inbox secret held here opens the event under its tag.
+    #[error("does not open")]
+    Unopened,
     /// The library refused.
     #[error("frost: {0}")]
     Library(String),

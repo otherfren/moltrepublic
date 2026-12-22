@@ -163,6 +163,12 @@ fn the_draws_are_pinned() {
 }
 
 #[test]
+fn the_seals_are_pinned() {
+    let frame = fixed(&run(2, 2, 1), 1)[0].round2().expect("round 2")[&2].clone();
+    assert_eq!(hex::encode(Sha256::digest(&frame)), "415dd3491c5821aed8652eff4a891ede8800e9d20005101a4f8d6f305a535d13");
+}
+
+#[test]
 fn no_two_inputs_share_a_draw() {
     let base = |f: &dyn Fn(&mut Run)| {
         let mut r = run(2, 4, 1);
@@ -284,8 +290,8 @@ fn equivocation_breaks_the_transcript() {
 fn dealt(from: &Fixed, to: u16, share: [u8; 32]) -> Vec<u8> {
     let mut frame = from.round2().expect("round 2")[&to].clone();
     let aad = round2_aad(from.transcript(), from.seat(), to);
-    let mut draws = from.me.draws(SEAL, b"bad", 32);
-    let sealed = seal(&from.frames[&to].box_key, &share, &aad, &mut draws).expect("seal");
+    let ikm = from.me.draw(SEAL, b"bad").expect("draw");
+    let sealed = seal_raw(&from.frames[&to].box_key, b"", &aad, &share, &ikm).expect("seal");
     let at = frame.len() - SEALED;
     frame[at..].copy_from_slice(&sealed);
     frame
