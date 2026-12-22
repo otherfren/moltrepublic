@@ -10,12 +10,19 @@
 //! info     = L("molt-dip-hpke-v1") L(inbox key) le32(epoch)      aad = the day's tag
 //! seed     = HKDF(mailbox nonce, L("molt-dip-mbox-v1"))
 //! tag      = SHA-256(L("molt-dip-tag-v1") L(seed) le64(day))
+//! mac key  = HKDF(seed, L("molt-dip-mac-v1"))
+//! proof    = HMAC-SHA256(mac key, L(tag) L(author key) L(event))
 //! ```
+//!
+//! The proof travels behind the event and says only that its author knows the
+//! mailbox's nonce. The relay event's author key is in it, so captured bytes
+//! prove nothing under another one.
 //!
 //! HPKE base mode names no sender: whoever knows the inbox key can seal. Only
 //! the signature inside the envelope says who speaks; the caller checks it.
 
 use frost_ed25519::rand_core::{CryptoRng, RngCore};
+use hkdf::hmac::{Hmac, Mac};
 use hkdf::Hkdf;
 use hpke::aead::ChaCha20Poly1305;
 use hpke::kdf::HkdfSha256;
@@ -32,6 +39,7 @@ const ENVELOPE_TAG: &[u8] = b"molt-dip-env-v1";
 const INFO_TAG: &[u8] = b"molt-dip-hpke-v1";
 const MAILBOX_TAG: &[u8] = b"molt-dip-mbox-v1";
 const DAY_TAG: &[u8] = b"molt-dip-tag-v1";
+const MAC_TAG: &[u8] = b"molt-dip-mac-v1";
 
 const VERSION: u8 = 1;
 /// Hash, index, total, length.
@@ -367,26 +375,62 @@ pub fn open(held: &[InboxSecret], tag: &[u8; 32], event: &[u8]) -> Result<Part, 
 }
 
 /// Where one side of a contact listens. The partner derives the same tags
-/// from the nonce this side gave it; each direction has its own.
-pub struct Mailbox(Zeroizing<[u8; 32]>);
+/// from the nonce this side gave it; each direction has its own. Neither
+/// secret is stored: both come back from the nonce.
+pub struct Mailbox {
+    seed: Zeroizing<[u8; 32]>,
+    mac: Zeroizing<[u8; 32]>,
+}
+
+fn derive(secret: &[u8; 32], label: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut info = Vec::new();
+    put_bytes(&mut info, label);
+    let mut out = Zeroizing::new([0; 32]);
+    // 32 bytes are always a valid HKDF-SHA256 length
+    let filled = Hkdf::<Sha256>::new(None, secret).expand(&info, out.as_mut());
+    debug_assert!(filled.is_ok());
+    out
+}
 
 impl Mailbox {
     /// From the contact's nonce, or the link's token before there is one.
     #[must_use]
     pub fn new(nonce: &[u8; 32]) -> Self {
-        let mut info = Vec::new();
-        put_bytes(&mut info, MAILBOX_TAG);
-        let mut seed = Zeroizing::new([0; 32]);
-        // 32 bytes are always a valid HKDF-SHA256 length
-        let filled = Hkdf::<Sha256>::new(None, nonce).expand(&info, seed.as_mut());
-        debug_assert!(filled.is_ok());
-        Self(seed)
+        let seed = derive(nonce, MAILBOX_TAG);
+        let mac = derive(&seed, MAC_TAG);
+        Self { seed, mac }
+    }
+
+    fn hmac(&self, tag: &[u8; 32], author: &[u8; 32], event: &[u8]) -> Option<Hmac<Sha256>> {
+        // an HMAC key may have any length
+        let mut h = <Hmac<Sha256> as Mac>::new_from_slice(self.mac.as_slice()).ok()?;
+        for field in [tag.as_slice(), author, event] {
+            h.update(&u32::try_from(field.len()).ok()?.to_le_bytes());
+            h.update(field);
+        }
+        Some(h)
+    }
+
+    /// Proves to the mailbox's owner that whoever signs the relay event with
+    /// `author` knows its nonce. `event` is one of [`seal`]'s.
+    pub fn prove(&self, tag: &[u8; 32], author: &[u8; 32], event: &[u8]) -> Result<[u8; 32], DaoKeyError> {
+        if !EVENT_LEN.contains(&event.len()) {
+            return Err(DaoKeyError::Layout("event size"));
+        }
+        let h = self.hmac(tag, author, event).ok_or(DaoKeyError::Layout("event size"))?;
+        Ok(h.finalize().into_bytes().into())
+    }
+
+    /// Whether `proof` is the one of [`Self::prove`].
+    #[must_use]
+    pub fn proves(&self, tag: &[u8; 32], author: &[u8; 32], event: &[u8], proof: &[u8; 32]) -> bool {
+        self.hmac(tag, author, event).is_some_and(|h| h.verify_slice(proof).is_ok())
     }
 
     fn day(&self, day: u64) -> [u8; 32] {
         let mut pre = Zeroizing::new(Vec::with_capacity(4 + DAY_TAG.len() + 4 + 32 + 8));
         put_bytes(&mut pre, DAY_TAG);
-        put_bytes(&mut pre, self.0.as_slice());
+        put_bytes(&mut pre, self.seed.as_slice());
         pre.extend_from_slice(&day.to_le_bytes());
         Sha256::digest(&pre).into()
     }

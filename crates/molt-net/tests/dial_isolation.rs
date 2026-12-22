@@ -125,12 +125,12 @@ async fn every_purpose_and_host_has_its_own_circuit_identity() {
         let partner = Partner { id: id.into(), relays: secure.clone() };
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let listener = async {
-            let _on = lane.listen(partner.clone(), Arc::new(|_, _| vec![[1; 32]]), 0, tx).expect("listener");
+            let _on = lane.listen(partner.clone(), Arc::new(|_, _| vec![[1; 32]]), Arc::new(|_, _, _, _| true), 0, tx).expect("listener");
             std::future::pending::<()>().await;
         };
         got.push((hears, 2, step(&seen, 2, listener).await));
         let event = vec![vec![0; molt_net::dip_lane::EVENT_LEN[0]]];
-        got.push((writes, 2, step(&seen, 2, lane.send(&partner, &[1; 32], 0, &event)).await));
+        got.push((writes, 2, step(&seen, 2, lane.send(&partner, &[1; 32], 0, &event, &|_, _, _| Some([0; 32]))).await));
     }
     // the same host as relay a, so only the purpose can tell them apart
     let config = S3Config::from_settings("https://a.example.test", "AK", "SK", "bucket", "").expect("config");

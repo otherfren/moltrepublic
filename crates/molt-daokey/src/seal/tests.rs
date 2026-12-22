@@ -299,3 +299,30 @@ fn mailboxes_and_days_share_no_tag() {
         [[1; 32], [2; 32]].iter().flat_map(|n| (0..20).map(|d| Mailbox::new(n).tag(NOW + d * DAY))).collect();
     assert_eq!(tags.len(), 40);
 }
+
+#[test]
+fn only_the_nonce_proves_and_only_for_one_author_tag_and_event() {
+    let m = Mailbox::new(&[3; 32]);
+    let event = sealed(b"hello").remove(0);
+    let author = [5; 32];
+    let proof = m.prove(&TAG, &author, &event).expect("proof");
+    // computed apart from this code
+    let pinned = m.prove(&TAG, &author, &vec![1; EVENT_LEN[0]]).expect("proof");
+    assert_eq!(hex::encode(pinned), "771c5307780898d706faee54793bc2728c24b5c096fb7a722fe29f211c32eed0");
+    assert!(m.proves(&TAG, &author, &event, &proof));
+    assert!(Mailbox::new(&[3; 32]).proves(&TAG, &author, &event, &proof), "the partner derives the same");
+    assert!(!Mailbox::new(&[4; 32]).proves(&TAG, &author, &event, &proof), "another nonce");
+    assert!(!m.proves(&TAG, &[6; 32], &event, &proof), "another author");
+    assert!(!m.proves(&[8; 32], &author, &event, &proof), "another day");
+    for at in [0, 1, event.len() - 1] {
+        let mut b = event.clone();
+        b[at] ^= 1;
+        assert!(!m.proves(&TAG, &author, &b, &proof), "{at}");
+    }
+    for at in 0..32 {
+        let mut p = proof;
+        p[at] ^= 1;
+        assert!(!m.proves(&TAG, &author, &event, &p), "{at}");
+    }
+    assert!(m.prove(&TAG, &author, &event[1..]).is_err());
+}
