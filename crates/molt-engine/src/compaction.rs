@@ -25,6 +25,7 @@
 
 use molt_core::{EngineStateDump, MemberId, WorkspaceSnapshot};
 
+use crate::consulate::thread::{hold, Hold};
 use crate::State;
 
 /// One compaction round per day and per open workspace (F8). Compaction is
@@ -108,13 +109,14 @@ impl State {
     /// Returns how many went.
     pub(crate) fn retire_decided_cards(&mut self, cutoff: u64, now: u64) -> usize {
         let mut gone = Vec::new();
+        let tied = self.cards_tied_to_requests();
         for (id, p) in &mut self.proposals {
             if p.state != molt_core::ProposalState::Rejected {
                 continue;
             }
             if p.declined_at == 0 {
                 p.declined_at = now;
-            } else if p.declined_at < cutoff {
+            } else if p.declined_at < cutoff && !tied.contains(id) {
                 gone.push(*id);
             }
         }
@@ -148,7 +150,8 @@ impl State {
     /// the thread rules drop content (`docs_archive/chat/chat_threads_lifecycle.md` §7):
     /// a thread this seat forgot at once (its own choice, no grace), an
     /// ended thread - or an ended incarnation of one - a further thread
-    /// window after its end, the same grace F2 gives the age cutoff.
+    /// window after its end, the same grace F2 gives the age cutoff. A
+    /// request's chat lives and goes with the request instead.
     pub(crate) fn compact_chat_at(&mut self, cutoff: u64, now: u64) -> Option<(EngineStateDump, usize)> {
         let mut dump = self.dump();
         let grace = self.compaction_windows().1.saturating_mul(86_400);
@@ -166,7 +169,14 @@ impl State {
             })
             .map(|m| m.id)
             .collect();
+        let requests = self.request_chats();
         let dropped = dump.prune_chat_where(|m| {
+            // a request's chat has no grace: retention was its time
+            match hold(requests.as_ref(), &m.channel) {
+                Hold::Keep => return false,
+                Hold::Gone => return true,
+                Hold::Ordinary => {}
+            }
             if m.ts != 0 && m.ts < cutoff {
                 return true;
             }

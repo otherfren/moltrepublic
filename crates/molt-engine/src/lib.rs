@@ -3357,6 +3357,7 @@ impl State {
             Command::ConsulateMode { value } => self.cmd_consulate_mode(value),
             Command::ConsulateList { query } => self.cmd_consulate_list(&query),
             Command::ConsulateRead { id } => self.cmd_consulate_read(&id),
+            Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
             Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
             Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),
             Command::ConsulateSend { key, about, text, json } => self.cmd_consulate_send(key, about, text, json),

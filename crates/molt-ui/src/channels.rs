@@ -79,10 +79,11 @@ pub(crate) fn derive_channels(
         .map(|(name, info)| {
             let key = format!("topic:{name}");
             let task = info.task.is_some();
+            let titled = task || molt_core::board_view::request_of_topic(name).is_some();
             ChannelRowData {
                 unread: unread_of(&key),
                 key,
-                label: if task && !info.title.is_empty() { info.title.clone() } else { name.to_string() },
+                label: if titled && !info.title.is_empty() { info.title.clone() } else { name.to_string() },
                 // a task chat keeps its mark when closed; the compose row says closed
                 icon: if task { "📋" } else if info.closed { "🔒" } else { "🏷️" }.to_string(),
                 note: thread_ends_label(lang, info.expires_at, now),

@@ -428,6 +428,7 @@ impl State {
                 }
                 // announce only a genuinely NEW proposal: a WP2 re-serve or
                 // an id-collision refusal must not (re-)ring frontends
+                let external = molt_core::wake::is_external_vote(surface, &payload);
                 let fresh = self.receive_proposed(id.0, surface, payload, &from);
                 if fresh {
                     tracing::info!(
@@ -439,9 +440,13 @@ impl State {
                     );
                     // wake a sleeping agent harness if this seat's vote is
                     // now awaited (debounced; no-op without a wake command)
-                    self.maybe_wake_pending(&from);
+                    if !external {
+                        self.maybe_wake_pending(&from);
+                    } else if self.external_vote_waits(id.0) {
+                        self.wake_trigger(molt_core::wake::EXTERNAL_REASON, "");
+                    }
                     let by = self.proposals.get(&id.0).map_or_else(|| from.clone(), |p| p.by.clone());
-                    self.emit(molt_core::Event::Proposed { id, surface, by });
+                    self.emit(molt_core::Event::Proposed { id, surface, external, by });
                     // the parked voices this card is about to make real —
                     // read BEFORE the drain empties the park, so each can be
                     // kept in the log under its own seat below

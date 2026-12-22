@@ -8,8 +8,9 @@ derivation, files at rest, frames (`core/ext_store.rs`,
 `storage/consulate_key.rs`, `storage/ext_files.rs`, `net/ext_frames.rs`); the
 replicated store (`engine/ext_store/`); the life of requests and messages from
 the client's call to the released result, with the members' commands and tools
-(`engine/consulate/`). Missing: threads and wake reason, the external listener,
-the pane.**
+(`engine/consulate/`); threads that live and go with their request
+(`engine/consulate/thread.rs`) and the wake reason `external`
+(`engine/wake/external.rs`). Missing: the external listener, the pane.**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any
@@ -248,7 +249,7 @@ tool catalogue with their own connection pool.
 ### Wakes
 
 - The new reason is called `external` and stays out of the default list: an
-  absent `wake_on` means every reason (`crates/molt-core/src/lib.rs:480`).
+  absent `wake_on` means the four older reasons (`default_wake_on`).
 - `vote_pending` (`maybe_wake_pending`, `crates/molt-engine/src/chat.rs:1115`)
   must skip external items for seats without `external`.
 

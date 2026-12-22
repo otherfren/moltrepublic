@@ -24,9 +24,7 @@ pub(crate) struct NoticeUi {
 thread_local! {
     static NOTICES: RefCell<NoticeUi> = RefCell::new(NoticeUi::default());
     // the APPLIED `wake_on`, never the settings draft
-    static WAKE_ON: RefCell<Vec<String>> = RefCell::new(
-        molt_core::wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect(),
-    );
+    static WAKE_ON: RefCell<Vec<String>> = RefCell::new(molt_core::default_wake_on());
     static NOTICE_TIMER: slint::Timer = slint::Timer::default();
 }
 

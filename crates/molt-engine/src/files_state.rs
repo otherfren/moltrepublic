@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use molt_core::{ChainChange, MessageId, MoltError, ProposalState, Surface};
 use serde_json::Value;
 
+use crate::consulate::thread::{hold, Hold};
 use crate::State;
 
 /// How far an `unpersist` stamp may sit from a seat's clock.
@@ -409,6 +410,11 @@ impl State {
             Some(FileState::Deleted(_)) => Some(1),
             None => {
                 let msg = self.chat_by_id(id).ok().map(|(_, m)| m);
+                match msg.map(|m| hold(self.request_chats().as_ref(), &m.channel)) {
+                    Some(Hold::Keep) => return None,
+                    Some(Hold::Gone) => return Some(1),
+                    _ => {}
+                }
                 let ts = msg.map(|m| m.ts).unwrap_or(0);
                 // a share in an ENDED thread ends with it
                 // (`docs_archive/chat/chat_threads_lifecycle.md`): the thread's end, if

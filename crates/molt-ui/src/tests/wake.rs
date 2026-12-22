@@ -23,9 +23,15 @@ fn notices_coalesce_and_follow_wake_on() {
 #[test]
 fn engine_events_map_to_notice_reasons() {
     use molt_core::{Event, ProposalId, Surface};
-    let proposed = |by: &str| Event::Proposed { id: ProposalId(1), surface: Surface::Memory, by: by.into() };
+    let proposed = |by: &str| Event::Proposed { id: ProposalId(1), surface: Surface::Memory, external: false, by: by.into() };
     assert_eq!(notice_reason(&proposed("walter"), "mara"), Some(("vote_pending", String::new())));
     assert_eq!(notice_reason(&proposed("mara"), "mara"), None, "an own proposal");
+    let outside = Event::Proposed { id: ProposalId(1), surface: Surface::Consulate, external: true, by: "walter".into() };
+    assert_eq!(notice_reason(&outside, "mara"), Some(("external", String::new())));
+    let mut n = Notices::default();
+    assert!(!n.note("external", &molt_core::default_wake_on()), "off by default");
+    assert!(n.note("external", &["external".to_string()]));
+    assert_eq!(n.take(&crate::i18n::Lexicon::en(), "x").as_deref(), Some("Vote waiting"));
     let applied = |surface| Event::Applied { id: ProposalId(1), surface };
     assert_eq!(notice_reason(&applied(Surface::Quests), "mara"), Some(("board", String::new())));
     assert_eq!(notice_reason(&applied(Surface::Memory), "mara"), None);

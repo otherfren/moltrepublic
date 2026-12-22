@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The wake reason `external` (`docs/11_consulate.md`): what comes from
+//! outside the republic wakes a seat only where its member asked for it,
+//! under an interval and a daily budget of its own.
+
+use std::collections::BTreeSet;
+
+use molt_core::wake::{is_external_vote, WakeAction, EXTERNAL_REASON};
+use molt_core::ProposalState;
+use molt_net::ext_frames::Hash;
+use serde_json::Value;
+
+use crate::State;
+
+/// The key that carries the budget among the fired ones.
+const KEY: &str = "external:";
+const DAY: u64 = 86_400;
+
+/// What `external` has used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Budget {
+    /// The last wake (unix seconds; 0 = none).
+    last: u64,
+    /// Wakes on that UTC day.
+    count: u64,
+}
+
+impl Budget {
+    /// Takes the budget out of the saved keys.
+    pub(super) fn take_from(keys: &mut BTreeSet<String>) -> Self {
+        let read = |k: &String| {
+            let (last, count) = k.strip_prefix(KEY)?.split_once(':')?;
+            Some(Self { last: last.parse().ok()?, count: count.parse().ok()? })
+        };
+        let found = keys.iter().filter_map(read).max_by_key(|b| (b.last, b.count)).unwrap_or_default();
+        keys.retain(|k| !k.starts_with(KEY));
+        found
+    }
+
+    pub(crate) fn key(self) -> Option<String> {
+        (self.last > 0).then(|| format!("{KEY}{}:{}", self.last, self.count))
+    }
+
+    fn used(self, now: u64) -> u64 {
+        if self.last / DAY == now / DAY { self.count } else { 0 }
+    }
+
+    fn admits(self, now: u64, rest: u64, max: u64) -> bool {
+        // a clock set back does not hold the wake for longer than the day
+        let rested = self.last == 0 || self.last > now || now - self.last >= rest;
+        rested && self.used(now) < max
+    }
+
+    fn spend(self, now: u64) -> Self {
+        Self { last: now, count: self.used(now) + 1 }
+    }
+}
+
+impl State {
+    /// Whether this seat's member wants to be woken by, and told of, what
+    /// comes from outside.
+    fn wants_external(&self) -> bool {
+        self.session.settings.wake_on.iter().any(|r| r == EXTERNAL_REASON)
+    }
+
+    /// Whether card `id` is a vote from outside this seat can cast now.
+    pub(crate) fn external_vote_waits(&self, id: u64) -> bool {
+        self.proposals.get(&id).is_some_and(|p| {
+            is_external_vote(p.surface, &p.payload)
+                && self.waits_on(id, p, &self.member())
+                && p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r))
+        })
+    }
+
+    /// The `read_actions` entries for requests; none unless asked for.
+    pub(super) fn external_requests(&self) -> Vec<WakeAction> {
+        if !self.wants_external() {
+            return Vec::new();
+        }
+        let voted: BTreeSet<&str> = self
+            .proposals
+            .values()
+            .filter(|p| p.state == ProposalState::Proposed && is_external_vote(p.surface, &p.payload))
+            .filter_map(|p| p.payload.get("request").and_then(Value::as_str))
+            .collect();
+        let mut open = self.ext_requests_open();
+        open.retain(|r| r.cancel || !voted.contains(r.id.as_str()));
+        open.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
+        open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect()
+    }
+
+    /// Whether a vote is listed: one from outside only when asked for.
+    pub(super) fn lists_vote(&self, id: u64, external: bool) -> bool {
+        !external || (self.wants_external() && self.external_vote_waits(id))
+    }
+
+    /// The store has new requests or withdrawals: wake if one is still open.
+    pub(crate) fn external_news(&mut self, news: &BTreeSet<Hash>) {
+        let open = self.ext_requests_open();
+        if open.iter().any(|r| news.iter().any(|h| hex::encode(h) == r.id)) {
+            // no member is behind it: `MOLT_WAKE_BY` stays as it is
+            self.wake_trigger(EXTERNAL_REASON, "");
+        }
+    }
+
+    /// Whether a pending `external` may fire now; one with nothing left to
+    /// act on is dropped.
+    pub(super) fn external_due(&mut self, now: u64) -> bool {
+        let s = &self.session.settings;
+        let (rest, max) = (s.wake_external_min_interval_secs, s.wake_external_daily_max);
+        if !self.wake.pending.contains(EXTERNAL_REASON) || !self.wake.budget.admits(now, rest, max) {
+            return false;
+        }
+        let ids: Vec<u64> = self.proposals.keys().copied().collect();
+        let left = self.wants_external()
+            && (ids.into_iter().any(|id| self.external_vote_waits(id)) || !self.external_requests().is_empty());
+        if !left {
+            self.wake.pending.remove(EXTERNAL_REASON);
+        }
+        left
+    }
+
+    /// Counts one `external` wake, saved before it runs.
+    pub(super) fn external_spend(&mut self, now: u64) {
+        self.wake.budget = self.wake.budget.spend(now);
+        self.save_fired();
+    }
+}

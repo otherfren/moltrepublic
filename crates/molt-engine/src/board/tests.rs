@@ -346,7 +346,7 @@ fn read_actions_lists_votes_tasks_in_progress_and_pokes() {
     assert_eq!(
         s.read_actions(),
         [
-            WakeAction::Vote { proposal: pid, surface: Surface::Quests, since: 5 },
+            WakeAction::Vote { proposal: pid, surface: Surface::Quests, since: 5, external: false },
             task_one.clone(),
             WakeAction::Poke { by: "a".to_string(), since: 10 },
         ],

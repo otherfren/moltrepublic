@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Waking this node's own seat (`docs_archive/robo_scrum/robo_scrum_plan.md` §4.4):
-//! the triggers (`poked`, `vote_pending`, `board`, `wait_due`, `test`)
-//! mark a reason pending; ONE wake runs at a time and fires once the
+//! the triggers (`poked`, `vote_pending`, `board`, `wait_due`,
+//! `external`, `test`) mark a reason pending; ONE wake runs at a time and fires once the
 //! running one ended and `wake_min_interval_secs` passed, with every
 //! pending reason. No wake crosses the wire. The `read_actions` list says
 //! what is due; the reasons are hints.
@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use molt_core::board_fold::BoardsState;
-use molt_core::wake::{board_wakes, live_wait_keys, WakeAction, CHAIN_STUCK_REASON, TEST_REASON, WAKE_ENV};
+use molt_core::wake::{
+    board_wakes, is_external_vote, live_wait_keys, WakeAction, CHAIN_STUCK_REASON, EXTERNAL_REASON, TEST_REASON, WAKE_ENV,
+};
 use molt_core::{ChatKind, ChatMessage, MoltError, Reply, SessionScope};
 
 use crate::State;
@@ -75,6 +77,8 @@ pub(crate) struct WakeState {
     board_batch: u32,
     /// Fired `wait_due` keys (`board_wakes.json`, [`molt_core::wake::wait_key`]).
     pub(crate) fired: BTreeSet<String>,
+    /// What `external` used up; saved beside `fired`.
+    pub(crate) budget: external::Budget,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
     pub(crate) log: Vec<String>,
@@ -91,12 +95,14 @@ impl WakeState {
         self.proposed_at.clear();
         self.pokes.clear();
         self.fired.clear();
+        self.budget = external::Budget::default();
         self.lines.clear();
     }
 
     /// The fired keys read at open.
     pub(crate) fn adopt_fired(&mut self, keys: Vec<String>) {
         self.fired = keys.into_iter().collect();
+        self.budget = external::Budget::take_from(&mut self.fired);
     }
 
     #[cfg(test)]
@@ -151,7 +157,19 @@ impl State {
         if resting {
             return;
         }
-        let reasons: Vec<String> = std::mem::take(&mut self.wake.pending).into_iter().collect();
+        // held back alone: the other reasons fire
+        let external = self.external_due(now);
+        let mut pending = std::mem::take(&mut self.wake.pending);
+        if !external && pending.remove(EXTERNAL_REASON) {
+            self.wake.pending.insert(EXTERNAL_REASON.to_string());
+        }
+        if pending.is_empty() {
+            return;
+        }
+        if external {
+            self.external_spend(now);
+        }
+        let reasons: Vec<String> = pending.into_iter().collect();
         let by = std::mem::take(&mut self.wake.pending_by);
         self.wake.last_at = Some(now);
         self.spawn_wake(&reasons, &by, None);
@@ -279,7 +297,7 @@ impl State {
         if let Some(active) = self.active.as_ref() {
             active
                 .handle
-                .save_board_wakes(self.wake.fired.iter().cloned().collect());
+                .save_board_wakes(self.wake.fired.iter().cloned().chain(self.wake.budget.key()).collect());
         }
     }
 
@@ -322,17 +340,21 @@ impl State {
     }
 
     /// `read_actions`: what this seat can act on now, derived on demand -
-    /// votes, time conditionals due, tasks in progress, unread pokes.
+    /// votes, requests from outside, time conditionals due, tasks in
+    /// progress, unread pokes.
     pub(crate) fn read_actions(&mut self) -> Vec<WakeAction> {
         let me = self.member();
         let mut out: Vec<WakeAction> = self
             .proposals
             .iter()
             .filter(|(id, p)| self.waits_on(**id, p, &me))
-            .map(|(id, p)| WakeAction::Vote {
+            .map(|(id, p)| (id, p, is_external_vote(p.surface, &p.payload)))
+            .filter(|(id, _, external)| self.lists_vote(**id, *external))
+            .map(|(id, p, external)| WakeAction::Vote {
                 proposal: *id,
                 surface: p.surface,
                 since: self.wake.proposed_at.get(id).copied().unwrap_or(0),
+                external,
             })
             .collect();
         // the proposals map is a HashMap: its order is no order
@@ -340,6 +362,7 @@ impl State {
             WakeAction::Vote { proposal, since, .. } => (*since, *proposal),
             _ => (0, 0),
         });
+        out.extend(self.external_requests());
         self.refresh_board_cache();
         out.extend(self.task_actions(self.presence_now()));
         out.extend(self.wake.pokes.iter().map(|(by, since)| WakeAction::Poke {
@@ -547,5 +570,6 @@ pub(crate) fn await_idle(s: &State) {
 }
 
 mod check;
+pub(crate) mod external;
 #[cfg(test)]
 pub(crate) mod tests;

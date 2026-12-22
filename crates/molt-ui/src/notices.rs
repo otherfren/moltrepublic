@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use molt_core::wake::EXTERNAL_REASON;
 use molt_core::{Event, Surface};
 
 use crate::i18n::Lexicon;
@@ -13,6 +14,7 @@ use crate::i18n::Lexicon;
 /// `wake_on` reason and, for a poke, who poked.
 pub(crate) fn notice_reason(ev: &Event, me: &str) -> Option<(&'static str, String)> {
     match ev {
+        Event::Proposed { by, external: true, .. } if by != me => Some((EXTERNAL_REASON, String::new())),
         Event::Proposed { by, .. } if by != me => Some(("vote_pending", String::new())),
         // the engine's `board` wake (C§8) fires no event: any applied package stands in
         Event::Applied { surface: Surface::Quests, .. } => Some(("board", String::new())),
@@ -58,10 +60,11 @@ impl Notices {
         if reasons.contains("poked") && !pokers.is_empty() {
             parts.push(format!("{} {poked}", pokers.join(", ")));
         }
-        for (r, text) in [("vote_pending", l.nt_vote), ("board", l.nt_board)] {
-            if reasons.contains(r) {
-                parts.push(text.to_string());
-            }
+        if reasons.contains("vote_pending") || reasons.contains(EXTERNAL_REASON) {
+            parts.push(l.nt_vote.to_string());
+        }
+        if reasons.contains("board") {
+            parts.push(l.nt_board.to_string());
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }

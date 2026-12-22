@@ -78,6 +78,9 @@ impl State {
         let ChannelRef::Topic { name } = channel else {
             return Ok(());
         };
+        if self.is_request_thread(channel) {
+            return Ok(());
+        }
         let closed = self
             .thread_lives()
             .get(name)
@@ -92,6 +95,7 @@ impl State {
     /// when the thread is already in that state.
     pub(crate) fn cmd_thread_op(&mut self, name: String, op: ThreadOp) -> Result<Reply, MoltError> {
         self.ensure_demo_net();
+        self.refuse_request_thread_op(&name)?;
         let (name, life) = self.visible_thread(name)?;
         if life.closed_by.is_some() == (op == ThreadOp::Close) {
             return Ok(Reply::Ack);
@@ -123,6 +127,7 @@ impl State {
     /// message in this seat's log - a later one brings it back. Persisted
     /// in `prefs.toml`.
     pub(crate) fn cmd_thread_forget(&mut self, name: String) -> Result<Reply, MoltError> {
+        self.refuse_request_thread_op(&name)?;
         let (name, _) = self.visible_thread(name)?;
         let newest = self
             .chat

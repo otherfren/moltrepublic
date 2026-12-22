@@ -495,9 +495,16 @@ pub struct SessionSettings {
     /// Minimum seconds between two wakes, every reason alike (0..=86400).
     #[serde(default = "default_wake_min_interval_secs")]
     pub wake_min_interval_secs: u64,
-    /// The triggers that wake ([`wake::WAKE_REASONS`]); absent = all.
+    /// The triggers that wake ([`wake::WAKE_REASONS`]); absent =
+    /// [`default_wake_on`].
     #[serde(default = "default_wake_on")]
     pub wake_on: Vec<String>,
+    /// Minimum seconds between two `external` wakes (0..=86400).
+    #[serde(default = "default_wake_external_min_interval_secs")]
+    pub wake_external_min_interval_secs: u64,
+    /// `external` wakes per UTC day (0..=1440).
+    #[serde(default = "default_wake_external_daily_max")]
+    pub wake_external_daily_max: u64,
     /// Seconds a wake may run before its script is killed (1..=86400).
     #[serde(default = "default_wake_timeout_secs")]
     pub wake_timeout_secs: u64,
@@ -595,10 +602,23 @@ pub fn default_wake_min_interval_secs() -> u64 {
     300
 }
 
-/// Default wake triggers: every reason.
+/// Default wake triggers: every reason from inside the republic.
 pub fn default_wake_on() -> Vec<String> {
-    wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect()
+    ["poked", "vote_pending", "board", "wait_due"].map(str::to_string).to_vec()
 }
+
+/// Default minimum rest between two `external` wakes.
+pub fn default_wake_external_min_interval_secs() -> u64 {
+    900
+}
+
+/// Default number of `external` wakes per UTC day.
+pub fn default_wake_external_daily_max() -> u64 {
+    24
+}
+
+/// Upper bound of `wake_external_daily_max`.
+pub const WAKE_EXTERNAL_DAILY_MAX: u64 = 1_440;
 
 /// Default wake timeout: ten minutes.
 pub fn default_wake_timeout_secs() -> u64 {
@@ -688,6 +708,8 @@ impl Default for SessionSettings {
             poke_wake_command: String::new(),
             wake_min_interval_secs: default_wake_min_interval_secs(),
             wake_on: default_wake_on(),
+            wake_external_min_interval_secs: default_wake_external_min_interval_secs(),
+            wake_external_daily_max: default_wake_external_daily_max(),
             wake_timeout_secs: default_wake_timeout_secs(),
             wake_chat_lines: true,
             log_file: true,
@@ -6604,6 +6626,12 @@ pub enum Command {
         /// Its id.
         id: String,
     },
+    /// The discussion of a request or message (`Reply::TaskChat`). The first
+    /// `Chat` to it creates it.
+    ConsulateThread {
+        /// Its id.
+        request: String,
+    },
     /// Store a version of an answer or an approach and propose it.
     ConsulateAnswer {
         /// The request.
@@ -8302,7 +8330,8 @@ pub enum Reply {
         #[serde(default)]
         offers: board_fold::Offers,
     },
-    /// A task's chat channel ([`Command::BoardTaskChat`]); `count` 0
+    /// A task's chat channel ([`Command::BoardTaskChat`]) or a request's
+    /// ([`Command::ConsulateThread`]); `count` 0
     /// while no thread of it is visible.
     TaskChat {
         /// The channel, as the chat read enumerates it.
@@ -8850,9 +8879,14 @@ pub struct ChannelInfo {
     /// The task whose chat this topic is (`docs_archive/robo_scrum/board_graph.md` §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// A task topic's display title: the task's, else its short id.
+    /// A task topic's display title: the task's, else its short id. A
+    /// request topic's: the short ids of request and key.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// A request topic on a seat that joined later: older messages may be
+    /// missing before this (unix seconds; 0 = none are).
+    #[serde(default, skip_serializing_if = "u64_is_zero")]
+    pub complete_since: u64,
 }
 
 /// **What the GUI window is showing right now** (`docs_archive/ui/gui_over_mcp.md`).
@@ -10883,6 +10917,9 @@ pub enum Event {
         id: ProposalId,
         /// The surface.
         surface: Surface,
+        /// A vote on a request from outside ([`wake::is_external_vote`]).
+        #[serde(default)]
+        external: bool,
         /// Who this node first learned the proposal from: the local member
         /// on an own proposal, the authenticated wire sender on a peer's
         /// (normally the proposer; on a WP2 catch-up re-serve, the serving

@@ -67,7 +67,7 @@ fn notices_follow_the_applied_wake_on() {
     crate::actions::wake::notice_event(&ui, &applied);
     let take = || with_notices(|st| st.notices.take(&crate::i18n::Lexicon::en(), "poked"));
     assert_eq!(take(), None, "board is switched off");
-    let proposed = molt_core::Event::Proposed { id: molt_core::ProposalId(2), surface: Surface::Quests, by: "b".into() };
+    let proposed = molt_core::Event::Proposed { id: molt_core::ProposalId(2), surface: Surface::Quests, external: false, by: "b".into() };
     crate::actions::wake::notice_event(&ui, &proposed);
     assert_eq!(take().as_deref(), Some("Vote waiting"));
     let all = molt_core::wake::WAKE_REASONS.iter().map(|r| (*r).to_string()).collect();
@@ -117,7 +117,16 @@ fn the_wake_group_reads_into_the_settings_draft() {
     let stored = SessionSettings::default();
     apply_settings_fields(&ui, &stored);
     assert!(ui.get_cfg_wake_on_board() && ui.get_cfg_wake_on_wait());
-    assert_eq!(read_settings_draft(&ui, &stored).wake_on, molt_core::wake::WAKE_REASONS, "a save keeps all four");
+    assert_eq!(read_settings_draft(&ui, &stored).wake_on, molt_core::default_wake_on(), "a save keeps all four");
+    let outside = SessionSettings {
+        wake_on: molt_core::wake::WAKE_REASONS.map(str::to_string).to_vec(),
+        wake_external_min_interval_secs: 60,
+        wake_external_daily_max: 3,
+        ..SessionSettings::default()
+    };
+    let d = read_settings_draft(&ui, &outside);
+    assert_eq!(d.wake_on, outside.wake_on, "no checkbox, so it stays as stored");
+    assert_eq!((d.wake_external_min_interval_secs, d.wake_external_daily_max), (60, 3));
     assert_eq!(ui.get_cfg_wake_rest().as_str(), "300");
     ui.set_cfg_wake_on_board(false);
     ui.set_cfg_wake_rest("90".into());

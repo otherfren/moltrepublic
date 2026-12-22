@@ -3139,6 +3139,12 @@ fn validate_wake_settings(s: &SessionSettings) -> Result<(), MoltError> {
     if s.wake_min_interval_secs > molt_core::WAKE_MIN_INTERVAL_MAX {
         return Err(MoltError::Settings("wake_min_interval_secs: 0..86400".to_string()));
     }
+    if s.wake_external_min_interval_secs > molt_core::WAKE_MIN_INTERVAL_MAX {
+        return Err(MoltError::Settings("wake_external_min_interval_secs: 0..86400".to_string()));
+    }
+    if s.wake_external_daily_max > molt_core::WAKE_EXTERNAL_DAILY_MAX {
+        return Err(MoltError::Settings("wake_external_daily_max: 0..1440".to_string()));
+    }
     if !(1..=molt_core::WAKE_TIMEOUT_MAX).contains(&s.wake_timeout_secs) {
         return Err(MoltError::Settings("wake_timeout_secs: 1..86400".to_string()));
     }
@@ -3467,7 +3473,9 @@ two" }),
         w.execute(Command::PatchSettings {
             patch: serde_json::json!({
                 "wake_min_interval_secs": 0,
-                "wake_on": ["board", "wait_due"],
+                "wake_on": ["board", "wait_due", "external"],
+                "wake_external_min_interval_secs": 60,
+                "wake_external_daily_max": 2,
                 "wake_timeout_secs": 30,
                 "wake_chat_lines": false,
             }),
@@ -3476,13 +3484,16 @@ two" }),
         .expect("patch the wake keys");
         let s = settings(&w).await;
         assert_eq!(s.wake_min_interval_secs, 0);
-        assert_eq!(s.wake_on, ["board", "wait_due"]);
+        assert_eq!(s.wake_on, ["board", "wait_due", "external"]);
+        assert_eq!((s.wake_external_min_interval_secs, s.wake_external_daily_max), (60, 2));
         assert_eq!((s.wake_timeout_secs, s.wake_chat_lines), (30, false));
         for key in ["wake_min_interval_secs", "wake_on"] {
             assert!(molt_core::NODE_POSTURE_KEYS.contains(&key), "{key}");
         }
         for patch in [
             serde_json::json!({ "wake_min_interval_secs": 86_401 }),
+            serde_json::json!({ "wake_external_min_interval_secs": 86_401 }),
+            serde_json::json!({ "wake_external_daily_max": 1_441 }),
             serde_json::json!({ "wake_timeout_secs": 0 }),
             serde_json::json!({ "wake_timeout_secs": 86_401 }),
             serde_json::json!({ "wake_on": ["bogus"] }),

@@ -153,6 +153,10 @@ pub(crate) struct Open {
     pub(crate) calls: Calls,
     /// The frontends show something else now.
     pub(crate) changed: bool,
+    /// Requests and withdrawals new to this seat once caught up.
+    news: BTreeSet<Hash>,
+    /// A root was deleted.
+    pub(crate) gone: bool,
 }
 
 impl Open {
@@ -180,6 +184,8 @@ impl Open {
             release: Release::default(),
             calls: Calls::default(),
             changed: false,
+            news: BTreeSet::new(),
+            gone: false,
         }
     }
 
@@ -295,7 +301,7 @@ impl State {
             return;
         }
         self.ext_open_store(now);
-        self.with_ext(|st, o| {
+        let seen = self.with_ext(|st, o| {
             o.frames.expire(now);
             o.sync.prune();
             o.waiting.list.retain(|w| now.saturating_sub(w.at) < Waiting::SECS);
@@ -306,10 +312,21 @@ impl State {
             st.ext_write_if_due(o, now);
             st.ext_plan_summary(o, now);
             st.ext_send(o, now);
+            // what closed a request may still come with the chain
+            let news = if st.chain_behind() { BTreeSet::new() } else { std::mem::take(&mut o.news) };
+            (news, std::mem::take(&mut o.gone))
         });
+        let (news, gone) = seen.unwrap_or_default();
+        if gone {
+            // its thread leaves the views now and the disk on the next round
+            self.compacted_at = 0;
+        }
         let cards = self.settle_request_cards();
         if self.ext.open.as_mut().is_some_and(|o| std::mem::take(&mut o.changed)) || cards {
             self.emit_session(crate::SessionScope::Full);
+        }
+        if !news.is_empty() {
+            self.external_news(&news);
         }
     }
 
@@ -622,11 +639,15 @@ impl State {
             return Verdict::No("disk");
         }
         let opens = o.shelf.root(&w.root).is_none();
+        let news = opens || (matches!(w.rec, ExtRecord::Cancel(_)) && !o.shelf.root(&w.root).is_some_and(self::consulate::has_cancel));
         let verdict = self.ext_place(o, &w.rec, now, local);
         match verdict {
             Verdict::Took => {
                 o.sync.took(now);
                 o.changed = true;
+                if news && o.shelf.meta.synced {
+                    o.news.insert(w.root);
+                }
                 if opens {
                     for next in o.waiting.take(Some(&w.root)) {
                         self.ext_take(o, next, now, local);

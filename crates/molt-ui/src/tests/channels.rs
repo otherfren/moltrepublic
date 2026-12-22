@@ -555,6 +555,13 @@ fn a_task_topic_lists_under_its_title_with_a_task_mark() {
         count: 1,
         ..ChannelInfo::default()
     };
+    let request = ChannelInfo {
+        channel: ChannelRef::Topic { name: molt_core::board_view::request_topic(&hex) },
+        title: "#abababab".to_string(),
+        ..ChannelInfo::default()
+    };
+    let rows = derive_channels(0, &[request], &HashMap::new(), &HashMap::new(), 0);
+    assert_eq!(rows[0].label, "#abababab");
     let rows = derive_channels(0, &[task, plain], &HashMap::new(), &HashMap::new(), 0);
     let got: Vec<(String, String, String)> =
         rows.iter().map(|r| (r.key.clone(), r.label.clone(), r.icon.clone())).collect();

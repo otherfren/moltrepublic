@@ -1277,3 +1277,5 @@ fn a_shorter_retention_waits_until_it_is_final() {
     w.run(65);
     assert!(w.life("a", &id).is_none());
 }
+
+mod life_and_wake;

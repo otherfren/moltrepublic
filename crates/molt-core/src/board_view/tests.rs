@@ -347,3 +347,16 @@ fn a_task_is_markable_while_open_and_a_work_task() {
     assert!(!task_of(&v, 4).markable, "a done task takes no mark");
     assert!(!task_of(&v, 5).markable, "a time conditional takes no mark");
 }
+
+#[test]
+fn a_request_topic_names_half_the_id() {
+    let id = "0123456789abcdef".repeat(4);
+    let name = request_topic(&id);
+    assert_eq!(name, format!("request:{}", &id[..32]));
+    assert_eq!(request_of_topic(&name), Some(&id[..32]));
+    for odd in [name.to_uppercase(), format!("request:{id}"), "request:".to_string(), format!("Request:{}", &id[..32])] {
+        assert_eq!(request_of_topic(&odd), None, "{odd}");
+        assert!(is_request_topic(&odd) && !is_reserved_topic(&odd), "{odd}");
+    }
+    assert!(!is_request_topic("requests"));
+}

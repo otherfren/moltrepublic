@@ -246,3 +246,24 @@ fn a_share_tells_the_relays_its_own_deadline() {
     let unknown = share_in(&mut st, 4, 0, "peer-1", ChannelRef::Group);
     assert_eq!(st.share_relay_deadline(unknown), None, "unknown age is kept");
 }
+
+/// Without the Consulate `request:<id>` is a topic like any other.
+#[test]
+fn a_request_name_is_ordinary_without_the_consulate() {
+    let mut st = plain_state();
+    let now = now_secs();
+    let name = format!("request:{}", "ab".repeat(16));
+    let aged = topic(&format!("request:{}", "cd".repeat(16)));
+    land(&mut st, 1, now - 100 * 86_400, aged.clone(), None);
+    land(&mut st, 2, now - 5, topic(&name), None);
+    let infos = st.chat_channels();
+    assert!(!infos.iter().any(|i| i.channel == aged), "it ages");
+    let i = channel_of(&infos, &name).expect("listed");
+    assert!(i.title.is_empty() && i.expires_at > 0);
+    st.refuse_reserved_topic(&topic("request:x")).expect("a free name");
+    st.cmd_thread_op(name.clone(), ThreadOp::Close).expect("closes");
+    assert!(channel_of(&st.chat_channels(), &name).expect("listed").closed);
+    assert!(st.refuse_closed_thread(&topic(&name)).is_err());
+    st.cmd_thread_forget(name.clone()).expect("forgotten");
+    assert!(channel_of(&st.chat_channels(), &name).is_none());
+}

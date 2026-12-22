@@ -1111,13 +1111,14 @@ impl State {
         self.wake_trigger("poked", from);
     }
 
-    /// The `vote_pending` trigger: open work awaits THIS seat's vote.
+    /// The `vote_pending` trigger: open work awaits THIS seat's vote. A
+    /// vote on a request from outside is `external`'s.
     pub(crate) fn maybe_wake_pending(&mut self, by: &str) {
         let me = self.member();
         let waiting = self
             .proposals
             .iter()
-            .any(|(id, p)| self.waits_on(*id, p, &me));
+            .any(|(id, p)| self.waits_on(*id, p, &me) && !molt_core::wake::is_external_vote(p.surface, &p.payload));
         if waiting {
             self.wake_trigger("vote_pending", by);
         }

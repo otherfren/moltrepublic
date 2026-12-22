@@ -168,9 +168,15 @@ pub struct NodeConfig {
     /// Minimum seconds between two wakes (0..=86400; out of range = default).
     #[serde(default = "molt_core::default_wake_min_interval_secs")]
     pub wake_min_interval_secs: u64,
-    /// The triggers that wake; absent = every reason.
+    /// The triggers that wake; absent = every reason but `external`.
     #[serde(default = "molt_core::default_wake_on")]
     pub wake_on: Vec<String>,
+    /// Minimum seconds between two `external` wakes (0..=86400; out of range = default).
+    #[serde(default = "molt_core::default_wake_external_min_interval_secs")]
+    pub wake_external_min_interval_secs: u64,
+    /// `external` wakes per UTC day (0..=1440; out of range = default).
+    #[serde(default = "molt_core::default_wake_external_daily_max")]
+    pub wake_external_daily_max: u64,
     /// Retired with the Kanban: an older file still carries it, so it is
     /// accepted and ignored (and dropped on the next save).
     #[serde(default, rename = "task_wake_lead_min")]
@@ -198,6 +204,8 @@ impl Default for NodeConfig {
             poke_wake_command: String::new(),
             wake_min_interval_secs: molt_core::default_wake_min_interval_secs(),
             wake_on: molt_core::default_wake_on(),
+            wake_external_min_interval_secs: molt_core::default_wake_external_min_interval_secs(),
+            wake_external_daily_max: molt_core::default_wake_external_daily_max(),
             _task_wake_lead_min: None,
             wake_timeout_secs: molt_core::default_wake_timeout_secs(),
             wake_chat_lines: true,
@@ -213,6 +221,24 @@ fn wake_interval_or_default(v: u64) -> u64 {
         v
     } else {
         molt_core::default_wake_min_interval_secs()
+    }
+}
+
+/// `wake_external_min_interval_secs` in range, else the default.
+fn external_interval_or_default(v: u64) -> u64 {
+    if v <= molt_core::WAKE_MIN_INTERVAL_MAX {
+        v
+    } else {
+        molt_core::default_wake_external_min_interval_secs()
+    }
+}
+
+/// `wake_external_daily_max` in range, else the default.
+fn external_daily_or_default(v: u64) -> u64 {
+    if v <= molt_core::WAKE_EXTERNAL_DAILY_MAX {
+        v
+    } else {
+        molt_core::default_wake_external_daily_max()
     }
 }
 
@@ -806,6 +832,10 @@ pub struct Settings {
     pub wake_min_interval_secs: u64,
     /// The triggers that wake.
     pub wake_on: Vec<String>,
+    /// Minimum seconds between two `external` wakes.
+    pub wake_external_min_interval_secs: u64,
+    /// `external` wakes per UTC day.
+    pub wake_external_daily_max: u64,
     /// Seconds a wake may run before its script is killed.
     pub wake_timeout_secs: u64,
     /// Show the poke and test wake lines in the group chat.
@@ -905,6 +935,8 @@ impl Default for Settings {
             poke_wake_command: String::new(),
             wake_min_interval_secs: molt_core::default_wake_min_interval_secs(),
             wake_on: molt_core::default_wake_on(),
+            wake_external_min_interval_secs: molt_core::default_wake_external_min_interval_secs(),
+            wake_external_daily_max: molt_core::default_wake_external_daily_max(),
             wake_timeout_secs: molt_core::default_wake_timeout_secs(),
             wake_chat_lines: true,
             log_file: true,
@@ -984,6 +1016,8 @@ impl From<&Config> for Settings {
             poke_wake_command: c.node.poke_wake_command.clone(),
             wake_min_interval_secs: wake_interval_or_default(c.node.wake_min_interval_secs),
             wake_on: known_wake_reasons(c.node.wake_on.iter().map(String::as_str)),
+            wake_external_min_interval_secs: external_interval_or_default(c.node.wake_external_min_interval_secs),
+            wake_external_daily_max: external_daily_or_default(c.node.wake_external_daily_max),
             wake_timeout_secs: wake_timeout_or_default(c.node.wake_timeout_secs),
             wake_chat_lines: c.node.wake_chat_lines,
             log_file: c.node.log_file,
@@ -1058,8 +1092,12 @@ poke_enabled = {poke_enabled}
 poke_wake_command = {poke_wake_command}
 # Minimum seconds between two wakes, 0..86400.
 {wake_interval_line}
-# Triggers that wake: "poked", "vote_pending", "board", "wait_due".
+# Triggers that wake: "poked", "vote_pending", "board", "wait_due"; and
+# "external" (a request from outside or a vote on one), off unless listed.
 {wake_on_line}
+# Minimum seconds between two "external" wakes, 0..86400, and how many a UTC day.
+{wake_external_interval_line}
+{wake_external_daily_line}
 # Seconds a wake may run before its script is killed, 1..86400.
 {wake_timeout_line}
 # Show the poke and test wake lines in the group chat.
@@ -1187,6 +1225,16 @@ renderer = {renderer}
             "wake_on",
             &toml_str_array(&settings.wake_on),
             &toml_str_array(&molt_core::default_wake_on()),
+        ),
+        wake_external_interval_line = off_default_line(
+            "wake_external_min_interval_secs",
+            &settings.wake_external_min_interval_secs.to_string(),
+            &molt_core::default_wake_external_min_interval_secs().to_string(),
+        ),
+        wake_external_daily_line = off_default_line(
+            "wake_external_daily_max",
+            &settings.wake_external_daily_max.to_string(),
+            &molt_core::default_wake_external_daily_max().to_string(),
         ),
         wake_timeout_line = off_default_line(
             "wake_timeout_secs",
@@ -1330,6 +1378,12 @@ pub fn salvage(text: &str) -> Settings {
         }
         if let Some(v) = node.get("wake_on").and_then(toml::Value::as_array) {
             s.wake_on = known_wake_reasons(v.iter().filter_map(toml::Value::as_str));
+        }
+        if let Some(v) = int_at::<u64>(node, "wake_external_min_interval_secs") {
+            s.wake_external_min_interval_secs = external_interval_or_default(v);
+        }
+        if let Some(v) = int_at::<u64>(node, "wake_external_daily_max") {
+            s.wake_external_daily_max = external_daily_or_default(v);
         }
         if let Some(v) = int_at::<u64>(node, "wake_timeout_secs") {
             s.wake_timeout_secs = wake_timeout_or_default(v);
@@ -1667,6 +1721,9 @@ pub fn apply(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
             set_item(node, "wake_on", toml_edit::value(arr));
         }
     }
+    let (rest, daily) = (settings.wake_external_min_interval_secs, settings.wake_external_daily_max);
+    set_u64_off_default(node, "wake_external_min_interval_secs", rest, molt_core::default_wake_external_min_interval_secs());
+    set_u64_off_default(node, "wake_external_daily_max", daily, molt_core::default_wake_external_daily_max());
     node.remove("task_wake_lead_min");
     set_u64_off_default(node, "wake_timeout_secs", settings.wake_timeout_secs, molt_core::default_wake_timeout_secs());
     if settings.wake_chat_lines {
@@ -2060,12 +2117,15 @@ mod tests {
     /// settings hold.
     #[test]
     fn a_written_config_stays_readable_by_v0_1_1() {
-        // `[wiki]` postdates v0.1.1: written only once the operator sets it
+        // `[wiki]` and the `external` limits postdate v0.1.1: written only
+        // once the operator sets them
         let s = Settings {
             discussion_groups_open: vec!["memory".to_string()],
             wiki_agent_search: false,
             wiki_semantic: false,
             wiki_model_dir: String::new(),
+            wake_external_min_interval_secs: molt_core::default_wake_external_min_interval_secs(),
+            wake_external_daily_max: molt_core::default_wake_external_daily_max(),
             ..non_default_settings()
         };
         let rendered = render(&s);
@@ -2242,15 +2302,17 @@ mod tests {
         assert_eq!(bare.transport.nostr.publish_timeout_secs, 30);
     }
 
-    const WAKE_KEYS: [&str; 4] = [
+    const WAKE_KEYS: [&str; 6] = [
         "wake_min_interval_secs",
         "wake_on",
+        "wake_external_min_interval_secs",
+        "wake_external_daily_max",
         "wake_timeout_secs",
         "wake_chat_lines",
     ];
 
     /// §6.2: the wake keys are off-default only, so a generated config
-    /// still opens on a build that predates them; absent = every reason.
+    /// still opens on a build that predates them.
     #[test]
     fn the_wake_keys_default_when_absent_and_are_written_off_default_only() {
         let old = "[node]\npoke_wake_command = \"true\"\n";
@@ -2289,6 +2351,42 @@ mod tests {
         assert_eq!((salvaged.wake_timeout_secs, salvaged.wake_chat_lines), (30, false));
         let reset = update(&saved, &s).expect("update");
         assert_eq!(reset, base, "back at the defaults the keys leave the file");
+    }
+
+    #[test]
+    fn an_absent_wake_on_leaves_external_off() {
+        for text in ["", "[node]\n", "[node]\npoke_wake_command = \"true\"\n"] {
+            let s = Settings::from(&parse(text).expect("parses"));
+            assert_eq!(s.wake_on, ["poked", "vote_pending", "board", "wait_due"], "{text}");
+            assert!(!salvage(text).wake_on.iter().any(|r| r == "external"), "{text}");
+        }
+        assert_eq!(Settings::default().wake_on, molt_core::default_wake_on());
+    }
+
+    /// The four names written out stay what they are, and `external` beside
+    /// them survives a save, a repair and the way back.
+    #[test]
+    fn external_is_kept_once_named() {
+        let four = "[node]\nwake_on = [\"poked\", \"vote_pending\", \"board\", \"wait_due\"]\n";
+        let s = Settings::from(&parse(four).expect("parses"));
+        assert_eq!(s.wake_on, molt_core::default_wake_on());
+
+        let on = Settings {
+            wake_on: molt_core::wake::WAKE_REASONS.map(str::to_string).to_vec(),
+            wake_external_min_interval_secs: 60,
+            wake_external_daily_max: 0,
+            ..Settings::default()
+        };
+        let saved = update("[node]\n", &on).expect("update");
+        assert!(saved.contains("\"external\""), "{saved}");
+        for back in [Settings::from(&parse(&saved).expect("parses")), salvage(&render(&on))] {
+            assert_eq!(back.wake_on, on.wake_on);
+            assert_eq!((back.wake_external_min_interval_secs, back.wake_external_daily_max), (60, 0));
+        }
+        let wild = "[node]\nwake_external_min_interval_secs = 86401\nwake_external_daily_max = 1441\n";
+        for back in [Settings::from(&parse(wild).expect("parses")), salvage(wild)] {
+            assert_eq!((back.wake_external_min_interval_secs, back.wake_external_daily_max), (900, 24));
+        }
     }
 
     /// `[node] log_file`: on when absent, written off-default only, and a
@@ -2490,6 +2588,8 @@ mod tests {
             poke_wake_command: "claude -p 'check your seat'".to_string(),
             wake_min_interval_secs: 0,
             wake_on: vec!["poked".to_string(), "board".to_string()],
+            wake_external_min_interval_secs: 60,
+            wake_external_daily_max: 3,
             wake_timeout_secs: 45,
             wake_chat_lines: false,
             log_file: false,

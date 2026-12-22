@@ -175,6 +175,21 @@ pub(crate) struct Life {
     pub(crate) waited: Option<Waited>,
 }
 
+impl Life {
+    /// Open, and not waiting to be closed for having come so.
+    fn is_open(&self, now: u64) -> bool {
+        self.closed.is_none() && (self.late != Some(true) || now >= self.since.saturating_add(LATE_SECS))
+    }
+}
+
+/// An open request as the wake sees it.
+pub(crate) struct OpenRequest {
+    pub(crate) id: String,
+    pub(crate) since: u64,
+    /// Its sender wants it withdrawn.
+    pub(crate) cancel: bool,
+}
+
 pub(crate) type Entry = RootEntry<ExtRecord, Life>;
 
 pub(crate) fn request_of(e: &Entry) -> Option<&Request> {
@@ -697,6 +712,7 @@ impl State {
             };
             o.shelf.bury(id, tomb);
             o.changed = true;
+            o.gone = true;
             return;
         }
         if e.at(&CANCEL).is_some() && o.shelf.meta.synced && life.closed.is_none() {
@@ -807,6 +823,20 @@ impl State {
 
     pub(crate) fn ext_caught_up(&self) -> Option<&Store> {
         self.ext.open.as_ref().map(|o| &o.shelf).filter(|s| s.meta.synced)
+    }
+
+    /// The requests held here and open; none until the store has caught up.
+    pub(crate) fn ext_requests_open(&self) -> Vec<OpenRequest> {
+        let Some(o) = self.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return Vec::new() };
+        let now = self.presence_now();
+        let open = o.shelf.roots().filter(|(_, e)| request_of(e).is_some() && e.life.is_open(now));
+        open.map(|(id, e)| OpenRequest { id: hex::encode(id), since: e.life.since, cancel: has_cancel(e) }).collect()
+    }
+
+    pub(crate) fn ext_request_open(&self, request: &str) -> bool {
+        self.ext.open.as_ref().filter(|o| o.shelf.meta.synced).is_some_and(|o| {
+            o.shelf.root(&hash_of(request)).is_some_and(|e| e.life.is_open(self.presence_now()))
+        })
     }
 
     fn ext_message_blocker(&self, id: &str, key: &str) -> Option<ConsulateRefusal> {

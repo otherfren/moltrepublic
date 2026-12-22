@@ -90,6 +90,18 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             build: |args| Ok(Command::ConsulateRead { id: str_arg(args, "id")? }),
         },
         ToolDef {
+            name: "consulate_thread",
+            command: "consulate_thread",
+            scope: Scope::Seat,
+            description: "The members' discussion of a request or message: a topic channel to read with read_state and post to with chat_send. The client never sees it. It lives and goes with the request.",
+            schema: || json!({
+                "type": "object",
+                "properties": { "request": { "type": "string", "description": "a request or message id, 64 hex (consulate_list)" } },
+                "required": ["request"]
+            }),
+            build: |args| Ok(Command::ConsulateThread { request: str_arg(args, "request")? }),
+        },
+        ToolDef {
             name: "consulate_answer",
             command: "consulate_answer",
             scope: Scope::Seat,

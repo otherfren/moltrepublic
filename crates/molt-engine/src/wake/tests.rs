@@ -379,7 +379,7 @@ fn arm(s: &mut crate::State) {
 
 /// Close `s`, then the real open of its workspace on a fresh node whose
 /// wake was armed before the open.
-fn reopened(s: crate::State, tmp: &tempfile::TempDir, dir: &std::path::Path, at: u64) -> crate::State {
+pub(crate) fn reopened(s: crate::State, tmp: &tempfile::TempDir, dir: &std::path::Path, at: u64) -> crate::State {
     if let Some(active) = s.active.as_ref() {
         active.handle.clone().close(None);
     }

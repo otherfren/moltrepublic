@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use molt_core::board_view::request_topic;
 use molt_core::consulate::view::{
     CardView, Direction, External, ItemRow, ItemState, ItemView, ListQuery, ListView, SeatView, SortBy, Tile, Tiles,
     VersionView, PAGE_DEFAULT, PAGE_MAX,
@@ -29,11 +30,6 @@ use crate::ext_store::Open;
 use crate::State;
 
 type Cards<'a> = BTreeMap<Hash, Vec<(u64, &'a ProposalRecord)>>;
-
-/// The thread of a request or message.
-fn topic_of(id: &str) -> String {
-    format!("request:{}", id.get(..32).unwrap_or(id))
-}
 
 fn salt() -> Result<String, MoltError> {
     let mut b = [0u8; 32];
@@ -111,7 +107,7 @@ impl<'a> Look<'a> {
 
     fn row(&self, id: &Hash, e: &Entry) -> ItemRow {
         let name = hex::encode(id);
-        let (count, last) = self.threads.get(topic_of(&name).as_str()).copied().unwrap_or_default();
+        let (count, last) = self.threads.get(request_topic(&name).as_str()).copied().unwrap_or_default();
         let state = self.state(id, e, count);
         let refuses = e.life.closed.is_some_and(|c| c.kind == ClosedKind::Discard);
         let tile = match state {
@@ -154,16 +150,6 @@ impl<'a> Look<'a> {
             }),
             id: name,
         }
-    }
-}
-
-/// The request or message a card is about.
-pub(crate) fn root_of(payload: &Value) -> Option<&str> {
-    let field = |f: &str| payload.get(f).and_then(Value::as_str);
-    match field("op")? {
-        "approach" | "answer" | "discard" => field("request"),
-        "message" => field("id"),
-        _ => None,
     }
 }
 

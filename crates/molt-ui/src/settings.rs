@@ -112,13 +112,15 @@ pub(crate) fn number_field(text: &str, stored: u64) -> u64 {
     text.trim().parse().unwrap_or(stored)
 }
 
-/// The four `wake_on` checkboxes, in `WAKE_REASONS` order.
-fn wake_on_draft(ui: &AppWindow) -> Vec<String> {
+/// The `wake_on` checkboxes, in `WAKE_REASONS` order. `external` has none
+/// yet: it stays as stored.
+fn wake_on_draft(ui: &AppWindow, stored: &SessionSettings) -> Vec<String> {
     let on = [
         ui.get_cfg_wake_on_poked(),
         ui.get_cfg_wake_on_vote(),
         ui.get_cfg_wake_on_board(),
         ui.get_cfg_wake_on_wait(),
+        stored.wake_on.iter().any(|r| r == molt_core::wake::EXTERNAL_REASON),
     ];
     molt_core::wake::WAKE_REASONS
         .iter()
@@ -159,7 +161,9 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         poke_wake_command: ui.get_cfg_poke_wake().to_string(),
         wake_min_interval_secs: number_field(&ui.get_cfg_wake_rest(), stored.wake_min_interval_secs)
             .min(molt_core::WAKE_MIN_INTERVAL_MAX),
-        wake_on: wake_on_draft(ui),
+        wake_on: wake_on_draft(ui, stored),
+        wake_external_min_interval_secs: stored.wake_external_min_interval_secs,
+        wake_external_daily_max: stored.wake_external_daily_max,
         wake_timeout_secs: number_field(&ui.get_cfg_wake_timeout(), stored.wake_timeout_secs)
             .clamp(1, molt_core::WAKE_TIMEOUT_MAX),
         wake_chat_lines: ui.get_cfg_wake_chat_lines(),

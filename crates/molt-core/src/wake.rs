@@ -9,7 +9,19 @@ use crate::datetime::fmt_datetime;
 use crate::{MemberId, Surface};
 
 /// Every reason a trigger may wake a seat, in `[node] wake_on` spelling.
-pub const WAKE_REASONS: [&str; 4] = ["poked", "vote_pending", "board", "wait_due"];
+pub const WAKE_REASONS: [&str; 5] = ["poked", "vote_pending", "board", "wait_due", EXTERNAL_REASON];
+
+/// Something from outside the republic waits: a request, its withdrawal, or
+/// a vote on one. Off unless named in `wake_on`.
+pub const EXTERNAL_REASON: &str = "external";
+
+/// Whether a card is a vote on a request from outside. A key, the settings,
+/// the switch and a message of the republic's own are ordinary votes.
+#[must_use]
+pub fn is_external_vote(surface: Surface, payload: &serde_json::Value) -> bool {
+    surface == Surface::Consulate
+        && matches!(payload.get("op").and_then(serde_json::Value::as_str), Some("approach" | "answer" | "discard"))
+}
 
 /// The current name of a `wake_on` reason; a Kanban-era name maps on (D6).
 #[must_use]
@@ -49,6 +61,17 @@ pub enum WakeAction {
         /// Its surface.
         surface: Surface,
         /// When it was proposed (unix seconds; 0 = unknown).
+        since: u64,
+        /// It is about a request from outside.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        external: bool,
+    },
+    /// A request from outside that no open vote covers, or one its sender
+    /// wants withdrawn.
+    Request {
+        /// The request.
+        request: String,
+        /// When it came here (unix seconds).
         since: u64,
     },
     /// A time conditional whose time has come: close it by a vote.
@@ -200,7 +223,9 @@ mod tests {
     fn the_list_entries_serialize_by_kind() {
         let v = serde_json::to_value(vec![
             WakeAction::Task { task: id(7), board: id(1), title: "a".into() },
-            WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5 },
+            WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5, external: false },
+            WakeAction::Vote { proposal: 4, surface: Surface::Consulate, since: 5, external: true },
+            WakeAction::Request { request: id(9), since: 7 },
             WakeAction::WaitDue { task: id(8), board: id(1), title: "w".into(), at: "2026-10-12T14:00".into() },
             WakeAction::Poke { by: "b".into(), since: 6 },
         ])
@@ -210,6 +235,8 @@ mod tests {
             json!([
                 {"kind": "task", "task": id(7), "board": id(1), "title": "a"},
                 {"kind": "vote", "proposal": 3, "surface": "quests", "since": 5},
+                {"kind": "vote", "proposal": 4, "surface": "consulate", "since": 5, "external": true},
+                {"kind": "request", "request": id(9), "since": 7},
                 {"kind": "wait_due", "task": id(8), "board": id(1), "title": "w", "at": "2026-10-12T14:00"},
                 {"kind": "poke", "by": "b", "since": 6}
             ])
@@ -335,6 +362,24 @@ mod tests {
         let moved = json!({"act": "task_set", "id": id(11), "fields": {"at": "2026-10-13T09:00"}});
         let (_, st) = wakes(&st, vec![close, moved]);
         assert_eq!(live_wait_keys(&st).into_iter().collect::<Vec<_>>(), [wait_key(&id(11), "2026-10-13T09:00")]);
+    }
+
+    #[test]
+    fn only_votes_on_a_request_are_external() {
+        let is = |surface, op: &str| is_external_vote(surface, &json!({ "op": op }));
+        for op in ["approach", "answer", "discard"] {
+            assert!(is(Surface::Consulate, op), "{op}");
+            assert!(!is(Surface::Memory, op), "{op} elsewhere");
+        }
+        for op in ["key_set", "key_revoke", "settings", "mode", "message", ""] {
+            assert!(!is(Surface::Consulate, op), "{op}");
+        }
+    }
+
+    #[test]
+    fn external_is_off_by_default() {
+        assert_eq!(crate::default_wake_on(), ["poked", "vote_pending", "board", "wait_due"]);
+        assert!(WAKE_REASONS.contains(&EXTERNAL_REASON));
     }
 
     #[test]

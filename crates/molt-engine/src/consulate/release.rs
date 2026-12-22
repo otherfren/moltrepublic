@@ -205,7 +205,7 @@ impl State {
             if p.state != ProposalState::Proposed && !superseded {
                 continue;
             }
-            let Some(root) = super::members::root_of(&p.payload).map(hash_of) else { continue };
+            let Some(root) = super::root_of(&p.payload).map(hash_of) else { continue };
             open += usize::from(p.state == ProposalState::Proposed);
             let ended = shelf.tomb(&root).is_some()
                 || shelf.root(&root).is_some_and(|e| e.life.closed.is_some())

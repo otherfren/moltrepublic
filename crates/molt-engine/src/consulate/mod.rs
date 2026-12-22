@@ -13,6 +13,17 @@ pub(crate) mod client;
 pub(crate) mod keys;
 pub(crate) mod members;
 pub(crate) mod release;
+pub(crate) mod thread;
+
+/// The request or message a card is about.
+pub(crate) fn root_of(payload: &Value) -> Option<&str> {
+    let field = |f: &str| payload.get(f).and_then(Value::as_str);
+    match field("op")? {
+        "approach" | "answer" | "discard" => field("request"),
+        "message" => field("id"),
+        _ => None,
+    }
+}
 
 fn refused(r: ConsulateRefusal) -> MoltError {
     MoltError::Consulate(r)

@@ -116,14 +116,37 @@ pub fn task_of_topic(name: &str) -> Option<Id> {
         .map(str::to_string)
 }
 
+/// The prefix a request's discussion is named with.
+pub const REQUEST_TOPIC_PREFIX: &str = "request:";
+
+/// The topic name of the discussion of request `id` (64 lowercase hex).
+#[must_use]
+pub fn request_topic(id: &str) -> String {
+    format!("{REQUEST_TOPIC_PREFIX}{}", id.get(..32).unwrap_or(id))
+}
+
+/// The first half of the request id a topic name reserves: the exact prefix
+/// and 32 lowercase hex.
+#[must_use]
+pub fn request_of_topic(name: &str) -> Option<&str> {
+    name.strip_prefix(REQUEST_TOPIC_PREFIX).filter(|id| is_hex32(id))
+}
+
+/// Whether a free topic name falls under the request prefix (any case).
+#[must_use]
+pub fn is_request_topic(name: &str) -> bool {
+    has_prefix(name.trim(), REQUEST_TOPIC_PREFIX)
+}
+
+fn has_prefix(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 /// Whether a free topic name falls under a reserved prefix (any case).
 #[must_use]
 pub fn is_reserved_topic(name: &str) -> bool {
     let name = name.trim();
-    [TASK_TOPIC_PREFIX, STORY_TOPIC_PREFIX].iter().any(|p| {
-        name.get(..p.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(p))
-    })
+    [TASK_TOPIC_PREFIX, STORY_TOPIC_PREFIX].iter().any(|p| has_prefix(name, p))
 }
 
 /// A task's kind and the fields only that kind has.

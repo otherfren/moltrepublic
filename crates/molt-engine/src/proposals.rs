@@ -21,6 +21,7 @@ use molt_core::{
 };
 use serde_json::Value;
 
+use crate::consulate::thread::{hold, Hold};
 use crate::wiki_index;
 use crate::State;
 
@@ -1100,6 +1101,7 @@ impl State {
         self.open_cap_gate()?;
         let me = self.member();
         let id = ProposalId(self.mint_proposal_id());
+        let external = molt_core::wake::is_external_vote(surface, &payload);
         let env = self.make_env(
             me.clone(),
             WorkspaceEvent::Proposed {
@@ -1109,7 +1111,7 @@ impl State {
             },
         );
         self.record(env);
-        self.emit(Event::Proposed { id, surface, by: me.clone() });
+        self.emit(Event::Proposed { id, surface, external, by: me.clone() });
         if self.is_chain_governed() {
             // real threshold: the proposer co-signs their own proposal; the
             // other members' signatures arrive over the mesh
@@ -2586,10 +2588,14 @@ impl State {
         let days = eff.retention_days;
         let lives = self.thread_lives_with(eff.thread_retention_days);
         let unread = view == Some("unread");
+        let requests = self.request_chats();
         self.chat
             .iter()
-            .filter(move |m| chat_view_admits(m.ts, now, days))
-            .filter(move |m| !self.thread_hides(&lives, m, now))
+            .filter(move |m| match hold(requests.as_ref(), &m.channel) {
+                Hold::Keep => true,
+                Hold::Gone => false,
+                Hold::Ordinary => chat_view_admits(m.ts, now, days) && !self.thread_hides(&lives, m, now),
+            })
             .filter(move |m| !unread || self.chat_msg_unread(m))
     }
 
@@ -5059,6 +5065,7 @@ impl State {
             }
         }
         self.annotate_task_channels(&mut infos);
+        self.annotate_request_channels(&mut infos);
         infos
     }
 

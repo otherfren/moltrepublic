@@ -67,8 +67,9 @@ impl State {
     }
 
     /// The creation door of a topic (`chat_send`, `share_file`): a reserved
-    /// name opens a new thread only as a live task's chat.
+    /// name opens a new thread only as a live task's chat or on a held request.
     pub(crate) fn refuse_reserved_topic(&mut self, channel: &ChannelRef) -> Result<(), MoltError> {
+        self.refuse_request_channel(channel, |name| self.topic_alive(name))?;
         let ChannelRef::Topic { name } = channel else {
             return Ok(());
         };
