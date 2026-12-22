@@ -71,6 +71,16 @@ pub async fn read_chat(w: &WalletHandle) -> Vec<serde_json::Value> {
     }
 }
 
+/// Wait until `w` took a chat `body`. The restore gate reads delivered
+/// frames right after an open; `last_seen` moves before the delivery.
+pub async fn wait_for_chat(w: &WalletHandle, body: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !read_chat(w).await.iter().any(|m| m["body"] == body) {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for the chat {body:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// A `new file` git patch for `path` holding `content`.
 pub fn wiki_add(path: &str, content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();

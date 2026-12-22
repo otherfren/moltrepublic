@@ -1774,10 +1774,7 @@ async fn a_link_for_a_seat_heard_seconds_ago_is_refused() {
     b.execute(Command::Chat { body: "still here".to_string(), quote: None, channel: molt_core::ChannelRef::Group })
         .await
         .expect("petra speaks");
-    wait_for(&a, "walter to hear petra", |s| {
-        s.workspaces.iter().any(|w| w.members.iter().any(|m| m.name == "petra" && m.last_seen > 0))
-    })
-    .await;
+    common::wait_for_chat(&a, "still here").await;
     // D3: the command itself answers the refusal; the notice stays
     let refused = a.execute(Command::RecoverInviteStart { member: "petra".to_string(), override_hold: false }).await;
     assert!(
@@ -2578,10 +2575,7 @@ async fn a_cancel_after_ready_withdraws_the_unsealed_card() {
     b.execute(Command::Chat { body: "still here".to_string(), quote: None, channel: molt_core::ChannelRef::Group })
         .await
         .expect("petra speaks");
-    wait_for(&v, "vera to hear petra", |s| {
-        s.workspaces.iter().any(|w| w.members.iter().any(|m| m.name == "petra" && m.last_seen > 0))
-    })
-    .await;
+    common::wait_for_chat(&v, "still here").await;
     drop(b);
     let link = mint_for_petra(&a).await;
 
@@ -2803,10 +2797,7 @@ async fn a_restore_sealed_after_its_withdrawal_is_reported_and_a_new_link_heals_
     b.execute(Command::Chat { body: "still here".to_string(), quote: None, channel: molt_core::ChannelRef::Group })
         .await
         .expect("petra speaks");
-    wait_for(&v, "vera to hear petra", |s| {
-        s.workspaces.iter().any(|w| w.members.iter().any(|m| m.name == "petra" && m.last_seen > 0))
-    })
-    .await;
+    common::wait_for_chat(&v, "still here").await;
     drop(b);
     let link = mint_for_petra(&a).await;
     let epoch = status_of(&a).await.mls_epoch;
@@ -3840,10 +3831,7 @@ async fn a_heard_seat_restores_on_m_minus_one_overrides(names: &[&str], m: u8) {
         .await
         .expect("the old device speaks");
     for w in survivors {
-        wait_for(w, "the old device to be heard", |s| {
-            s.workspaces.iter().any(|ws| ws.members.iter().any(|x| x.name == lost && x.last_seen > 0))
-        })
-        .await;
+        common::wait_for_chat(w, "still running").await;
     }
     let a = &survivors[0];
     let mint = |override_hold| Command::RecoverInviteStart { member: lost.to_string(), override_hold };
@@ -3912,8 +3900,9 @@ async fn a_heard_seat_restores_on_m_minus_one_overrides(names: &[&str], m: u8) {
     .await;
     let st = status_of(old).await;
     assert!(st.evicted || st.restored_elsewhere, "the running device was removed");
+    // a survivor that did not seal takes the block off the wire
     for w in survivors {
-        assert!(restore_card(w, lost).await.is_none(), "the card closed everywhere");
+        common::eventually("the card closed everywhere", 60, || async { restore_card(w, lost).await.is_none() }).await;
     }
 }
 
