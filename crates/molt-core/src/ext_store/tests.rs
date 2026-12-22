@@ -198,10 +198,10 @@ fn message_bytes_are_pinned() {
     for (given, bound) in [(None, ""), (Some(about.as_str()), about.as_str())] {
         assert_eq!(
             message_id_bytes(RID, KEY, given, &h("bb"), &digest),
-            ls(&["molt-ext-message-v1", RID, KEY, bound, &h("bb"), &digest])
+            ls(&["molt-ext-message-id-v1", RID, KEY, bound, &h("bb"), &digest])
         );
     }
-    assert_eq!(message().id, "020908c566097eb0b79d240cf6413285b5fd3406740e833a77dec23bb4419feb");
+    assert_eq!(message().id, "018aea6bc2ca45e4b65e7bb7300525d273b682c168b8a6786d306bafac8a9048");
     let m = Message { about: Some(h("dd")), json: t("1"), files: vec![file()], ..message() };
     assert_eq!(
         m.signed_bytes(RID),

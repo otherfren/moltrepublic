@@ -404,7 +404,7 @@ pub fn request_id(rid: &str, key: &str, idem: &str, about: Option<&str>, salt: &
 /// The preimage of [`message_id`].
 #[must_use]
 pub fn message_id_bytes(rid: &str, key: &str, about: Option<&str>, salt: &str, digest: &str) -> Vec<u8> {
-    let mut out = tagged("molt-ext-message-v1");
+    let mut out = tagged("molt-ext-message-id-v1");
     put_all(&mut out, &[rid, key, about.unwrap_or(""), salt, digest]);
     out
 }
