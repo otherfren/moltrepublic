@@ -135,9 +135,8 @@ pub async fn serve_listener(
     allow_all: bool,
     allowlist: Vec<IpAddr>,
     token: String,
-    read_token: String,
 ) -> std::io::Result<()> {
-    serve_listener_with(handle, listener, allow_all, allowlist, token, read_token, PRE_AUTH).await
+    serve_listener_with(handle, listener, allow_all, allowlist, token, PRE_AUTH).await
 }
 
 /// How long a TCP connection may stay unauthenticated before it is closed:
@@ -150,14 +149,12 @@ async fn serve_listener_with(
     allow_all: bool,
     allowlist: Vec<IpAddr>,
     token: String,
-    read_token: String,
     pre_auth: std::time::Duration,
 ) -> std::io::Result<()> {
     if let Some(why) = tcp_refusal(&token) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
     }
-    let boot = Credentials { seat: token, read: read_token };
-    let mut acceptor = Acceptor::new(handle, listener, allow_all, allowlist, boot, pre_auth);
+    let mut acceptor = Acceptor::new(handle, listener, allow_all, allowlist, pre_auth);
     loop {
         acceptor.accept_one().await;
     }
@@ -231,7 +228,6 @@ async fn serve_tcp_live_with(
                         listener,
                         allow_all,
                         allowlist.clone(),
-                        creds.clone(),
                         pre_auth,
                     ));
                 }
@@ -268,9 +264,6 @@ async fn serve_tcp_live_with(
                 may_bind = true;
                 if let Some(live) = live_tokens(&handle).await {
                     creds = live;
-                    if let Some(a) = acceptor.as_mut() {
-                        a.fallback = creds.clone();
-                    }
                 }
             }
             Woke::Accepted | Woke::Other => {}
@@ -285,12 +278,9 @@ struct Acceptor {
     listener: TcpListener,
     allow_all: bool,
     allowlist: Vec<IpAddr>,
-    /// The keys a connection falls back to when the engine cannot be read.
-    fallback: Credentials,
     pre_auth: std::time::Duration,
-    // bounded (review F7): every accepted socket holds a buffer and costs
-    // the actor a session read before it authenticates — a flood must not
-    // exhaust either, and one accept error must not end the endpoint
+    // bounded (review F7): every accepted socket holds a buffer — a flood
+    // must not exhaust them, and one accept error must not end the endpoint
     slots: std::sync::Arc<tokio::sync::Semaphore>,
     http_face: http::Http,
     conns: tokio::task::JoinSet<()>,
@@ -304,7 +294,6 @@ impl Acceptor {
         listener: TcpListener,
         allow_all: bool,
         allowlist: Vec<IpAddr>,
-        fallback: Credentials,
         pre_auth: std::time::Duration,
     ) -> Acceptor {
         let loopback_only = !allow_all && allowlist.iter().all(|ip| ip.is_loopback());
@@ -316,7 +305,6 @@ impl Acceptor {
             listener,
             allow_all,
             allowlist,
-            fallback,
             pre_auth,
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
             http_face,
@@ -365,16 +353,9 @@ impl Acceptor {
         let throttle = self.throttle.clone();
         let h = self.handle.clone();
         let http_face = self.http_face.clone();
-        let fallback = self.fallback.clone();
         let deadline = tokio::time::Instant::now() + self.pre_auth;
         self.conns.spawn(async move {
             let _permit = permit; // released with the connection
-            // the LIVE token, per connection. `mcp-security.md` promises a
-            // rotation "takes effect immediately"; a copy captured at startup
-            // kept the leaked value working until the next restart and refused
-            // the new one. A failed read falls back to the last known keys —
-            // never to none.
-            let creds = live_tokens(&h).await.unwrap_or(fallback);
             // one port, two protocols: an HTTP request opens with its
             // method, a JSON-RPC line with `{`
             let mut first = [0u8; 1];
@@ -389,10 +370,10 @@ impl Acceptor {
                 log_throttle::emit(via, d, None);
             }
             let outcome = if is_http {
-                http_face.serve(sock, creds, peer, deadline).await
+                http_face.serve(sock, peer, deadline).await
             } else {
                 let (r, w) = sock.into_split();
-                serve_conn(h, BufReader::new(r), w, Some((creds, deadline))).await
+                serve_conn(h, BufReader::new(r), w, Some(deadline)).await
             };
             if let Err(e) = outcome {
                 tracing::warn!(%peer, error = %e, "MCP connection ended");
@@ -424,7 +405,15 @@ struct Credentials {
     read: String,
 }
 
-/// The MCP tokens as the RUNNING session holds them.
+/// The keys in force now, for one request. Read off the handle and not from
+/// the actor: whoever asks has shown no key yet.
+fn current_keys(handle: &WalletHandle) -> Credentials {
+    let (seat, read) = handle.mcp_keys();
+    Credentials { seat, read }
+}
+
+/// The MCP tokens as the RUNNING session holds them, read in command order:
+/// a settings event is out before [`current_keys`] shows its change.
 ///
 /// `None` only when the engine cannot be reached; the caller then keeps the
 /// values it booted with, because the alternative (an empty seat token)
@@ -494,22 +483,18 @@ async fn serve_conn<R, W>(
     handle: WalletHandle,
     reader: R,
     writer: W,
-    auth: Option<(Credentials, tokio::time::Instant)>,
+    auth: Option<tokio::time::Instant>,
 ) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let (auth, deadline) = match auth {
-        Some((creds, deadline)) => (Some(creds), Some(deadline)),
-        None => (None, None),
-    };
     // stdio (auth == None) is trusted from the start; TCP starts unauthenticated.
     let mut authed = if auth.is_none() { LineSession::stdio() } else { LineSession::default() };
     let mut io = (reader, writer);
     loop {
-        let pending = deadline.filter(|_| authed.scope.is_none());
-        let step = serve_line(&handle, &mut io, auth.as_ref(), &mut authed);
+        let pending = auth.filter(|_| authed.scope.is_none());
+        let step = serve_line(&handle, &mut io, auth.is_some(), &mut authed);
         let more = match pending {
             Some(d) => match tokio::time::timeout_at(d, step).await {
                 Ok(more) => more?,
@@ -530,7 +515,7 @@ where
 async fn serve_line<R, W>(
     handle: &WalletHandle,
     (reader, writer): &mut (R, W),
-    auth: Option<&Credentials>,
+    gated: bool,
     authed: &mut LineSession,
 ) -> std::io::Result<bool>
 where
@@ -575,18 +560,11 @@ where
             continue;
         }
         let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(req) => match auth {
-                // per request, like HTTP: a revoked key must not keep a
-                // session; a pre-auth refusal needs no keys, so costs no read
-                Some(boot)
-                    if authed.scope.is_some()
-                        || req.get("method").and_then(Value::as_str) == Some("initialize") =>
-                {
-                    let live = live_tokens(handle).await;
-                    handle_rpc(handle, req, Some(live.as_ref().unwrap_or(boot)), authed).await
-                }
-                _ => handle_rpc(handle, req, auth, authed).await,
-            },
+            Ok(req) => {
+                // per request, like HTTP: a revoked key must not keep a session
+                let keys = gated.then(|| current_keys(handle));
+                handle_rpc(handle, req, keys.as_ref(), authed).await
+            }
             Err(e) => Some(error_response(
                 Value::Null,
                 -32700,
@@ -3696,7 +3674,7 @@ pub(crate) mod tests {
     async fn an_idle_accept_loop_flushes_a_held_count() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let allow = vec!["127.0.0.1".parse().expect("ip")];
-        let mut a = Acceptor::new(wallet(), listener, false, allow, seat_only("t"), std::time::Duration::from_secs(10));
+        let mut a = Acceptor::new(wallet(), listener, false, allow, std::time::Duration::from_secs(10));
         a.throttle = std::sync::Arc::new(log_throttle::LogThrottle::with_window(std::time::Duration::from_millis(100)));
         let ip = "10.0.0.1".parse().ok();
         assert!(a.throttle.hit("refused_bearer", ip).is_some(), "the first speaks");
@@ -5162,6 +5140,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// A peer without a key is refused while the engine answers nobody: the
+    /// refusal costs the engine no command.
+    #[test]
+    fn a_request_without_a_key_never_reaches_the_engine() {
+        // the engine's own runtime, not driven after the setup
+        let engine = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let h = engine.block_on(async {
+            let h = wallet();
+            h.execute(Command::PatchSettings { patch: json!({ "mcp_token": "live" }) }).await.expect("a key");
+            h
+        });
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let allow = vec!["127.0.0.1".parse().expect("ip")];
+            tokio::spawn(serve_listener(h, listener, false, allow, "boot".to_string()));
+            let line = format!("{}\n", init_req("nope"));
+            let http = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            for (ask, want) in [(line.as_str(), "unauthorized"), (http, "401")] {
+                let sock = tokio::net::TcpStream::connect(addr).await.expect("connect");
+                let (r, mut w) = sock.into_split();
+                w.write_all(ask.as_bytes()).await.expect("write");
+                let mut answer = String::new();
+                tokio::time::timeout(std::time::Duration::from_secs(5), BufReader::new(r).read_line(&mut answer))
+                    .await
+                    .expect("refused without the engine")
+                    .expect("read");
+                assert!(answer.contains(want), "{answer}");
+            }
+        });
+    }
+
     #[tokio::test]
     async fn tcp_requires_matching_token() {
         let h = wallet();
@@ -5212,7 +5223,7 @@ pub(crate) mod tests {
         // no newline, comfortably past the bound
         let flood = vec![b'x'; MAX_RPC_LINE + 4096];
         let mut out: Vec<u8> = Vec::new();
-        serve_conn(h, BufReader::new(&flood[..]), &mut out, Some((seat_only("secret"), far())))
+        serve_conn(h, BufReader::new(&flood[..]), &mut out, Some(far()))
             .await
             .expect("the server ends the connection, it does not error out");
         let answer = String::from_utf8_lossy(&out);
@@ -6664,7 +6675,6 @@ pub(crate) mod tests {
                 false,
                 vec!["127.0.0.1".parse().expect("ip")],
                 seat,
-                String::new(),
                 PRE_AUTH_TEST,
             )
             .await;
@@ -6801,7 +6811,6 @@ pub(crate) mod tests {
             false,
             vec!["127.0.0.1".parse().expect("ip")],
             String::new(),
-            "readonly".to_string(),
         );
         let err = tokio::time::timeout(std::time::Duration::from_secs(5), served)
             .await

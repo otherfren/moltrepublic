@@ -33,7 +33,7 @@ use tower_service::Service;
 
 use crate::log_throttle::LogThrottle;
 use crate::{
-    dispatch_tool, live_tokens, supported_versions, tool_defs, Called, Credentials, Scope, READ_ONLY_REFUSAL,
+    current_keys, dispatch_tool, supported_versions, tool_defs, Called, Credentials, Scope, READ_ONLY_REFUSAL,
     INSTRUCTIONS, MAX_RPC_LINE,
 };
 
@@ -71,24 +71,19 @@ impl Http {
     pub(crate) async fn serve(
         self,
         sock: TcpStream,
-        creds: Credentials,
         peer: SocketAddr,
         deadline: tokio::time::Instant,
     ) -> std::io::Result<()> {
-        let creds = Arc::new(creds);
         let authed = Arc::new(AtomicBool::new(false));
         let seen = authed.clone();
         let svc = service_fn(move |req: Request<Incoming>| {
             let mut inner = self.svc.clone();
             let handle = self.handle.clone();
-            let creds = creds.clone();
             let seen = seen.clone();
             let throttle = self.throttle.clone();
             async move {
                 // per request: a kept-alive connection must not outlive a revoked key
-                let live = live_tokens(&handle).await;
-                let creds = live.as_ref().unwrap_or(&creds);
-                Ok::<_, Infallible>(gate(creds, &seen, peer, req, &mut inner, &throttle).await)
+                Ok::<_, Infallible>(gate(&current_keys(&handle), &seen, peer, req, &mut inner, &throttle).await)
             }
         });
         let conn = hyper::server::conn::http1::Builder::new()
@@ -238,7 +233,7 @@ mod tests {
     async fn spawn(allowlist: Vec<IpAddr>, seat: &str, read: &str) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let (seat, read) = (seat.to_string(), read.to_string());
+        let seat = seat.to_string();
         // the listener reads the LIVE keys from the session, not its args
         let handle = wallet();
         handle
@@ -248,7 +243,7 @@ mod tests {
             .await
             .expect("seed the live keys");
         tokio::spawn(async move {
-            let _ = serve_listener(handle, listener, false, allowlist, seat, read).await;
+            let _ = serve_listener(handle, listener, false, allowlist, seat).await;
         });
         addr
     }
@@ -358,7 +353,7 @@ mod tests {
         let handle = wallet();
         tokio::spawn(async move {
             let allow = vec!["127.0.0.1".parse().expect("ip")];
-            let _ = serve_listener(handle, listener, false, allow, SEAT.into(), String::new()).await;
+            let _ = serve_listener(handle, listener, false, allow, SEAT.into()).await;
         });
         let (status, _, _) = http(addr, "POST", &[], &initialize("2025-06-18").to_string()).await;
         assert_eq!(status, 401);
@@ -548,7 +543,7 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let served = handle.clone();
         tokio::spawn(async move {
-            let _ = serve_listener(served, listener, false, vec!["127.0.0.1".parse().expect("ip")], SEAT.into(), READ.into()).await;
+            let _ = serve_listener(served, listener, false, vec!["127.0.0.1".parse().expect("ip")], SEAT.into()).await;
         });
         let mut s = TcpStream::connect(addr).await.expect("connect");
         let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });

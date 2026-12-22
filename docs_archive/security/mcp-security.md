@@ -91,7 +91,8 @@ refusal on both, auth failures come back as JSON-RPC error `-32001`:
   After that it lives only in `config.toml`.
 * **Rotate it** anytime from the GUI: *Settings → MCP → Rotieren*. That mints a new
   token, writes it to the config, and takes effect immediately. Every request,
-  HTTP or line, is checked against the running session's keys: an HTTP request
+  HTTP or line, is checked against the running session's keys, without a
+  command to the engine: an HTTP request
   with the old bearer gets `401`, a line session holding the old key gets
   `unauthorized: key revoked` and is closed. No restart is involved.
 * **No token, no port** - at start and while it runs. With an empty or

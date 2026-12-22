@@ -1156,6 +1156,16 @@ impl State {
         Ok(Reply::Ack)
     }
 
+    /// Hand the live MCP keys to the listeners, before the command that
+    /// changed them is answered.
+    pub(crate) fn publish_mcp_keys(&self) {
+        let s = &self.session.settings;
+        let mut keys = self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if keys.0 != s.mcp_token || keys.1 != s.mcp_read_token {
+            *keys = (s.mcp_token.clone(), s.mcp_read_token.clone());
+        }
+    }
+
     /// The `list_proposals` read with every page folded into one.
     fn every_proposal(&mut self) -> Result<Reply, MoltError> {
         let (mut all, mut cursor) = (Vec::new(), None);

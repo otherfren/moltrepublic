@@ -76,7 +76,7 @@ async fn a_polling_client_is_one_info_line_and_a_refusal_burst_one_warn() {
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         let allow = vec!["127.0.0.1".parse().expect("ip")];
-        let _ = molt_mcp::serve_listener(handle, listener, false, allow, "seat-secret".into(), String::new()).await;
+        let _ = molt_mcp::serve_listener(handle, listener, false, allow, "seat-secret".into()).await;
     });
     for _ in 0..20 {
         assert_eq!(post(addr, "seat-secret").await, 200);

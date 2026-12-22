@@ -50,7 +50,7 @@ exist; only the HTTP frame around them is missing.
    (Alternative, see Q1: a second `[mcp].http_port`.)
 2. **Bearer gate outside rmcp.** A small hyper service wraps rmcp: it reads
    `Authorization: Bearer <token>`, compares with `secret_eq` against the
-   LIVE tokens (`live_tokens`, same as TCP - rotation applies at once), and
+   LIVE tokens (`current_keys`, same as TCP - rotation applies at once), and
    inserts the resulting `Scope` into the request extensions. Missing or
    wrong token → `401` with `WWW-Authenticate: Bearer realm="moltrepublic"`,
    empty body. The port is bound only while the live seat token is

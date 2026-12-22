@@ -227,7 +227,12 @@ pub struct WalletHandle {
     lock_seams: std::sync::Arc<chain::LockSeams>,
     farewells: Farewells,
     mcp_log: SharedMcpLog,
+    mcp_keys: SharedMcpKeys,
 }
+
+/// The two MCP keys, seat then read-only, as the last command left them: a
+/// listener checks a credential without asking the actor.
+pub(crate) type SharedMcpKeys = std::sync::Arc<std::sync::Mutex<(String, String)>>;
 
 /// The MCP log, shared by the handle (which records) and the actor (which
 /// answers [`Command::ReadMcpLog`]).
@@ -260,6 +265,12 @@ impl WalletHandle {
         if let Ok(mut log) = self.mcp_log.lock() {
             log.record(entry);
         }
+    }
+
+    /// The live MCP keys, seat then read-only. No [`Command`]: checking a
+    /// credential must not cost the engine a turn.
+    pub fn mcp_keys(&self) -> (String, String) {
+        self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Execute one command and await its reply.
@@ -874,6 +885,8 @@ fn spawn_actor(
     let minority_seam = state.minority_seam.clone();
     let lock_seams = state.lock_seams.clone();
     let mcp_log = state.mcp_log.clone();
+    let mcp_keys = state.mcp_keys.clone();
+    state.publish_mcp_keys();
     if vault::receipts::lab_complain_at_spawn() {
         tracing::warn!("vault_lab=complain");
         vault_seams.lab.complain.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -899,6 +912,7 @@ fn spawn_actor(
             let operator = answers_an_operator(&env.cmd);
             state.vote_unsynced = false;
             let res = state.handle(env.cmd);
+            state.publish_mcp_keys();
             let res = if operator { state.sync_votes(res) } else { Some(res) };
             if let (Some(res), Some(reply)) = (res, state.deferred_reply.take()) {
                 // The operator may have gone away before the reply; fine.
@@ -921,6 +935,7 @@ fn spawn_actor(
         lock_seams,
         farewells,
         mcp_log,
+        mcp_keys,
     }
 }
 
@@ -2061,6 +2076,7 @@ pub(crate) struct State {
     pub(crate) lock_seams: std::sync::Arc<chain::LockSeams>,
     /// The MCP log ([`mcp_log`]).
     pub(crate) mcp_log: SharedMcpLog,
+    pub(crate) mcp_keys: SharedMcpKeys,
     /// Grant answers and asks of the open workspace (vault plan S4).
     pub(crate) vault_grants: vault::grant::GrantRuntime,
     /// The kind-445 group runtime of an open Nostr workspace (N5.2), with the
@@ -2420,6 +2436,7 @@ impl State {
             minority_seam: std::sync::Arc::default(),
             lock_seams: std::sync::Arc::default(),
             mcp_log: std::sync::Arc::default(),
+            mcp_keys: SharedMcpKeys::default(),
             vault_grants: vault::grant::GrantRuntime::default(),
             group_net: None,
             wire_sizes: proposals::WireSizes::default(),
