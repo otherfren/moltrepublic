@@ -121,11 +121,11 @@ async fn an_unreachable_relay_logs_the_reason_not_silence() {
 /// (one fixed text each, unlike a cut socket's reset-or-EOF race). The
 /// subscription's first session is aborted, so the redial streak starts.
 async fn redial_streak(switch_at: u32) -> (String, molt_net::relay_runtime::Subscription, nostr_relay_builder::MockRelay) {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
     let target = relay.url().await.to_string().trim_start_matches("ws://").trim_end_matches('/').to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("ws://127.0.0.1:{}", listener.local_addr().expect("addr").port());
+    let url = format!("ws://127.0.0.1:{}/streak", listener.local_addr().expect("addr").port());
     let session: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::default();
     let held = session.clone();
     tokio::spawn(async move {
@@ -139,6 +139,18 @@ async fn redial_streak(switch_at: u32) -> (String, molt_net::relay_runtime::Subs
                     }
                 });
                 *held.lock().expect("session") = Some(forward);
+                continue;
+            }
+            // only this test's own dials count: another test may redial a
+            // port it gave up, which this listener now holds
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                match inbound.read_u8().await {
+                    Ok(b) => head.push(b),
+                    Err(_) => break,
+                }
+            }
+            if !head.starts_with(b"GET /streak ") {
                 continue;
             }
             redial += 1;
