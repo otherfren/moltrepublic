@@ -22,3 +22,7 @@ config4.toml.tmp-*
 config5.toml
 config5.toml.lock
 config5.toml.tmp-*
+config1.toml
+config1.toml.lock
+config1.toml.tmp-*
+/logs/
