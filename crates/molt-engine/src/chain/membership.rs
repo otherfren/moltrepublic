@@ -307,6 +307,23 @@ pub(crate) const HELD_BY_THE_LOCK: &str = "held by Strict Order Mode";
 /// Gap 6: this seat holds the card and has not lifted it.
 pub(crate) const OVERRIDE_FIRST: &str = "held: seat still active - override first";
 
+/// Refused consents kept per seat.
+const REFUSED_CONSENTS_PER_SEAT: usize = 64;
+
+fn consent_is_v2(consent: &str) -> bool {
+    matches!(molt_core::chain::parse_restore_consent(consent), Some(molt_core::chain::RestoreConsent::V2 { .. }))
+}
+
+/// Whether a v2 consent may still seal at `next` or later (§7e, rule 2).
+fn consent_window_open(consent: &str, next: u64) -> bool {
+    match molt_core::chain::parse_restore_consent(consent) {
+        Some(molt_core::chain::RestoreConsent::V2 { anchor_height, .. }) => {
+            next.saturating_sub(anchor_height) <= molt_core::chain::RESTORE_CONSENT_WINDOW
+        }
+        _ => false,
+    }
+}
+
 impl State {
     /// Propose a membership change (re-admit a returning member, or add a seat)
     /// and co-sign it — the producer for `Membership` blocks (recovery step ❹).
@@ -954,6 +971,7 @@ impl State {
         let Some(head) = self.chain.head.as_ref().map(|h| h.height) else {
             return;
         };
+        self.recovery.refused_restores.retain(|(_, c)| consent_window_open(c, head.saturating_add(1)));
         let me = self.member();
         let mut dead = Vec::new();
         let mut reachable = Vec::new();
@@ -1006,6 +1024,71 @@ impl State {
         for id in reachable {
             self.auto_approve_restore(id);
         }
+    }
+
+    /// An open restore card's v2 consent, kept with the card: a later
+    /// withdrawal or decline names the card only.
+    pub(crate) fn note_restore_consent(&mut self, id: u64, member: &str, consent: &str) {
+        let proposals = &self.proposals;
+        self.recovery
+            .restore_cards
+            .retain(|i, _| proposals.get(i).is_some_and(|p| p.state == ProposalState::Proposed));
+        if consent_is_v2(consent) && proposals.get(&id).is_some_and(|p| p.state == ProposalState::Proposed) {
+            self.recovery.restore_cards.insert(id, (member.to_string(), consent.to_string()));
+        }
+    }
+
+    /// Card `id` was withdrawn or declined: its consent is never signed
+    /// automatically again, on this card or another. An open twin loses the
+    /// approval this seat gave it.
+    pub(crate) fn refuse_restore_consent(&mut self, id: u64) {
+        let known = self.recovery.restore_cards.remove(&id).or_else(|| match self.chain.proposal_changes.get(&id) {
+            Some(ChainChange::Membership { member, consent: Some(c), .. }) if consent_is_v2(c) => {
+                Some((member.clone(), c.clone()))
+            }
+            _ => None,
+        });
+        let Some((member, consent)) = known else {
+            return;
+        };
+        let me = self.member();
+        let twins: Vec<u64> = self
+            .chain
+            .proposal_changes
+            .iter()
+            .filter(|(i, c)| {
+                **i != id && matches!(c, ChainChange::Membership { consent: Some(c), .. } if *c == consent)
+            })
+            .map(|(i, _)| *i)
+            .collect();
+        for twin in twins {
+            self.chain.own_approvals.remove(&twin);
+            self.chain.lock.intent_sent.remove(&twin);
+            if let Some(i) = self.chain.lock.intents.get_mut(&twin) {
+                i.remove(&me);
+            }
+            if let Some(p) = self.chain.pending_sigs.get_mut(&twin) {
+                p.sigs.retain(|a| a.member != me);
+                p.verified.remove(&me);
+            }
+        }
+        let refused = &mut self.recovery.refused_restores;
+        if refused.iter().any(|(_, c)| *c == consent) {
+            return;
+        }
+        tracing::info!(%id, %member, "restore_consent=refused");
+        refused.push((member.clone(), consent));
+        // only the seat itself signs consents, so a full list drops its own
+        while refused.iter().filter(|(m, _)| *m == member).count() > REFUSED_CONSENTS_PER_SEAT {
+            let Some(oldest) = refused.iter().position(|(m, _)| *m == member) else { break };
+            refused.remove(oldest);
+        }
+    }
+
+    /// Whether this restore's consent was withdrawn or declined here before.
+    fn restore_refused_before(&self, change: &ChainChange) -> bool {
+        matches!(change, ChainChange::Membership { consent: Some(consent), .. }
+            if self.recovery.refused_restores.iter().any(|(_, c)| c == consent))
     }
 
     /// Auto-approve a `Membership{Restored}` proposal whose consent THIS node
@@ -1086,6 +1169,11 @@ impl State {
                 tracing::warn!(%id, %member, reason = why, "restore consent refused - not auto-signing");
                 return;
             }
+        }
+        if self.restore_refused_before(&change) {
+            self.recovery.held_approvals.remove(&id);
+            tracing::info!(%id, %member, reason = "refused_before", "restore left to the human vote");
+            return;
         }
         // B3: never co-sign the restore of a live seat or on a fork
         if let Some(why) = self.restore_gate_here(id, &change, &member) {

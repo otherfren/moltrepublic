@@ -396,9 +396,12 @@ or seal for it, and never registers that id again: a re-served card, a
 late signature, a retry tick or a card that aged out (`retired`) reopen
 nothing. A withdrawal that outran its card is parked, kept in the own
 log and in the snapshot (`parked_withdrawals`), so the card arrives
-withdrawn after a restart too. Stickiness is by id, not by anchor: every
-run on one link derives the same anchor and consent, so the retry on the
-link proposes the same change under a new id.
+withdrawn after a restart too. The id is never reopened; the same change
+may return under a new id, because every run on one link derives the same
+anchor and consent. It then returns as a card a person approves: a seat
+that saw the consent withdrawn or declined no longer signs it by itself
+(`recovery_auto_approval.md` §3b). `S` still co-signs the retry it
+verified itself. A new link brings a fresh consent and stays automatic.
 
 **Sealed after the withdrawal.** The withdrawal is ordinary gossip, and
 one survivor's signature plus the consent can seal: a seat that signed

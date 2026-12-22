@@ -1496,6 +1496,7 @@ impl State {
         p.state = ProposalState::Rejected;
         p.withdrawn = true;
         p.declined_at = ts; // retention + the "when" label; declined_by stays empty
+        self.refuse_restore_consent(id);
         // G17: freeze the voters BEFORE the collection is dropped
         self.stash_voted(id);
         self.chain.pending_sigs.remove(&id);
@@ -1755,6 +1756,9 @@ impl State {
             // G17: freeze the voters as they stood at the decision — the
             // next re-base sweeps the collected signatures away
             self.stash_voted(id);
+        }
+        if is_own || matches!(outcome, DeclineOutcome::Rejected) {
+            self.refuse_restore_consent(id);
         }
         outcome
     }

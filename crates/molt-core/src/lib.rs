@@ -4046,6 +4046,13 @@ pub struct EngineStateDump {
     /// capability is no longer welcomed back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marks_live: bool,
+    /// `(card, seat, consent)` of the open restore cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_cards: Vec<(u64, MemberId, String)>,
+    /// `(seat, consent)` of the restores withdrawn or declined here: one
+    /// that returns under another card waits for a person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_restores: Vec<(MemberId, String)>,
 }
 
 /// One sealed restore a coordinator still finishes

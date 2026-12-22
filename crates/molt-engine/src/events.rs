@@ -527,7 +527,7 @@ impl State {
                 // presence is runtime state owned by the transport; the
                 // variant exists so checkpoints have a schema slot
             }
-            WorkspaceEvent::MembershipProposed { id, op, member, .. } => {
+            WorkspaceEvent::MembershipProposed { id, op, member, consent, .. } => {
                 // the approval surface (recovery approval design, 2026-08-08):
                 // the gossip that makes every member sign the SAME change also
                 // creates the HUMAN-facing record — one applier for the
@@ -548,6 +548,9 @@ impl State {
                 // hostile replay) must not poison the counter on rebuild
                 if self.plausible_wire_id(id.0) {
                     self.next_id = self.next_id.max(id.0.saturating_add(1));
+                }
+                if let Some(consent) = consent {
+                    self.note_restore_consent(id.0, member, consent);
                 }
                 let _ = self.register_parked_declines(id.0);
                 let _ = self.register_parked_withdrawal(id.0);
@@ -781,6 +784,13 @@ impl State {
             minted_tickets: self.recovery.attempts.minted.iter().cloned().collect(),
             spent_attempts: self.recovery.attempts.spent.iter().cloned().collect(),
             answered_attempts: self.recovery.attempts.answered.iter().cloned().collect(),
+            restore_cards: self
+                .recovery
+                .restore_cards
+                .iter()
+                .map(|(id, (seat, consent))| (*id, seat.clone(), consent.clone()))
+                .collect(),
+            refused_restores: self.recovery.refused_restores.clone(),
             restore_unfinished: books.0.iter().cloned().collect(),
             rekey_ahead: books.1.iter().cloned().collect(),
             rekey_ahead_for: books.2.iter().map(|((m, a), h)| (m.clone(), a.clone(), *h)).collect(),
@@ -989,6 +999,10 @@ impl State {
         for (id, by, ts) in dump.parked_withdrawals.iter().take(crate::proposals::PARKED_DECLINE_IDS_MAX) {
             self.chain.pending_withdrawals.insert(*id, (by.clone(), *ts));
         }
+        for (id, seat, consent) in &dump.restore_cards {
+            self.recovery.restore_cards.insert(*id, (seat.clone(), consent.clone()));
+        }
+        self.recovery.refused_restores.extend(dump.refused_restores.iter().cloned());
         self.recovery.attempts.minted = dump
             .minted_tickets
             .iter()
@@ -1266,6 +1280,9 @@ impl State {
         self.recovery.rekey_waits.clear();
         self.recovery.spoke_since_proof.clear();
         self.recovery.run_started.clear();
+        self.recovery.rejoiner_caps.clear();
+        self.recovery.restore_cards.clear();
+        self.recovery.refused_restores.clear();
         self.recovery.withdrawn.clear();
         self.recovery.links.clear();
         self.recovery.attempts = crate::chain::AttemptBook::default();

@@ -98,6 +98,26 @@ E2E keystone (`tests/nostr_recovery.rs`): 3-of-3 republic, all survivors
 online, petra recovers — completes with **no** `Command::Approve` anywhere.
 Red today (hangs), green with WP1.
 
+## 3b. A refused consent waits for a person (2026-12-22)
+
+A seat remembers the v2 consent of a restore card that was withdrawn, that
+it declined itself, or that the vote rejected. A card with that consent -
+whatever its id, whoever sends it - is registered and open to a vote, but
+never signed automatically (`restore left to the human vote
+reason=refused_before`). An open twin of the refused card loses the
+approval this seat gave it.
+
+- Unchanged: the same card served again, the same consent under another id
+  while nobody refused it, a re-base, and a fresh consent.
+- The coordinator co-signs the restore it verified itself, as before: that
+  request carried a fresh seat proof. So a retry on the SAME link after a
+  withdrawal needs the other approvals by hand; a new link needs none.
+- Kept in the snapshot (`refused_restores`, and `restore_cards` for the
+  open cards), rebuilt from the log after a hard kill, at most 64 per
+  seat, dropped once the consent's window has passed (§7e).
+- A local rule: the verifier is unchanged, so m-1 seats that do sign still
+  seal such a card with its consent. An older build signs it by itself.
+
 ## 3a. The `seat still active` override (gap 6, built 2026-11-29)
 
 The B3 hold (`docs_archive/ritual/recovery_ritual.md` §6) holds a restore

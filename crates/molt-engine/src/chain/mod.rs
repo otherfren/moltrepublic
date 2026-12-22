@@ -75,6 +75,8 @@ mod membership_tests;
 #[cfg(test)]
 mod restore_override_tests;
 #[cfg(test)]
+mod refused_restore_tests;
+#[cfg(test)]
 mod open_cap_tests;
 #[cfg(test)]
 mod own_approval_tests;

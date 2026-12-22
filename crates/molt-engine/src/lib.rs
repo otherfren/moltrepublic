@@ -1717,6 +1717,11 @@ pub(crate) struct RecoveryState {
     /// D1: cards this node withdrew for a cancelled run, newest last
     /// (bounded). One that seals anyway is reported, never re-keyed.
     pub(crate) withdrawn: std::collections::VecDeque<(Vec<u64>, chain::PendingRecovery)>,
+    /// Open restore card -> `(seat, consent)`. Persisted.
+    pub(crate) restore_cards: BTreeMap<u64, (String, String)>,
+    /// `(seat, consent)` of the restores withdrawn or declined here, never
+    /// signed automatically again (bounded per seat). Persisted.
+    pub(crate) refused_restores: Vec<(String, String)>,
     /// F2: `(seat, attempt, anchor, re-keyed at)` of the runs this node
     /// re-keyed for, newest last (bounded); memory only.
     pub(crate) rekeyed: std::collections::VecDeque<(String, String, String, u64)>,
@@ -2456,6 +2461,8 @@ impl State {
                 rekey_waits: HashMap::new(),
                 spoke_since_proof: std::collections::BTreeSet::new(),
                 run_started: std::collections::VecDeque::new(),
+                restore_cards: BTreeMap::new(),
+                refused_restores: Vec::new(),
                 links: std::collections::VecDeque::new(),
                 attempts: chain::AttemptBook::default(),
                 quit: None,
