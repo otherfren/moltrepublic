@@ -27,6 +27,7 @@ pub mod board_review;
 pub mod board_view;
 pub mod branch;
 pub mod chain;
+pub mod consulate;
 pub mod datetime;
 pub mod log_tail;
 pub mod majority;

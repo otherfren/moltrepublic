@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Consulate's chain operations (`docs/11_consulate.md`): the payload
+//! types, their pure shape check, and the fold every seat runs over them.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The longest key description, bytes.
+pub const DESC_MAX: usize = 512;
+/// The most earlier public keys a key record carries.
+pub const PAST_MAX: usize = 8;
+/// The longest overlap after a renewal, seconds.
+pub const OVERLAP_MAX_SECS: u32 = 604_800;
+/// The overlap a renewal proposes unless told otherwise, seconds.
+pub const OVERLAP_DEFAULT_SECS: u32 = 86_400;
+/// The most keys that are not revoked.
+pub const KEYS_MAX: usize = 32;
+/// The most approaches the group keeps.
+pub const APPROACHES_KEPT: usize = 64;
+/// The most decisions the group keeps.
+pub const DECISIONS_KEPT: usize = 128;
+/// How long a closed request stays, unless the DAO sets it, seconds.
+pub const RETENTION_DEFAULT_SECS: u32 = 259_200;
+
+const RETENTION_SECS: std::ops::RangeInclusive<u32> = 3_600..=7_776_000;
+const OPEN: std::ops::RangeInclusive<u32> = 1..=100;
+const BYTES: std::ops::RangeInclusive<u32> = 1_024..=50_000_000;
+const SUBMITS: std::ops::RangeInclusive<u32> = 1..=1_000;
+const POLLS: std::ops::RangeInclusive<u32> = 1..=6_000;
+
+/// The DAO's limits per key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Open requests.
+    pub open: u32,
+    /// Bytes per request.
+    pub bytes: u32,
+    /// New requests per 60 seconds.
+    pub per_min: u32,
+    /// New requests per 60 minutes.
+    pub per_hour: u32,
+    /// Status and result polls per 60 seconds.
+    pub polls_per_min: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { open: 5, bytes: 5_000_000, per_min: 5, per_hour: 20, polls_per_min: 60 }
+    }
+}
+
+/// One key's own limits; `None` is the DAO's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyLimits {
+    /// Open requests.
+    pub open: Option<u32>,
+    /// Bytes per request.
+    pub bytes: Option<u32>,
+    /// New requests per 60 seconds.
+    pub per_min: Option<u32>,
+    /// New requests per 60 minutes.
+    pub per_hour: Option<u32>,
+    /// Status and result polls per 60 seconds.
+    pub polls_per_min: Option<u32>,
+}
+
+impl KeyLimits {
+    /// The limits that hold for this key under the DAO's.
+    #[must_use]
+    pub fn over(&self, dao: &Limits) -> Limits {
+        Limits {
+            open: self.open.unwrap_or(dao.open),
+            bytes: self.bytes.unwrap_or(dao.bytes),
+            per_min: self.per_min.unwrap_or(dao.per_min),
+            per_hour: self.per_hour.unwrap_or(dao.per_hour),
+            polls_per_min: self.polls_per_min.unwrap_or(dao.polls_per_min),
+        }
+    }
+}
+
+/// An API key's record: complete, never a delta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeySet {
+    /// The key id, 16 hex.
+    pub key: String,
+    /// Counts every change of this record, from 1.
+    pub rev: u32,
+    /// Counts the secrets, from 1.
+    pub gen: u32,
+    /// The Ed25519 public key derived from the secret, 64 hex.
+    pub pk: String,
+    /// Earlier public keys, newest first.
+    pub past: Vec<String>,
+    /// How long `past[0]` still works after the renewal.
+    pub overlap_secs: u32,
+    /// What the members call it.
+    pub desc: String,
+    /// Its own limits.
+    pub limits: KeyLimits,
+}
+
+/// Revokes a key for good.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyRevoke {
+    /// The key id.
+    pub key: String,
+}
+
+/// The DAO-wide settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Counts the changes, from 1; 0 only in the default.
+    pub rev: u32,
+    /// The limits of a key without its own.
+    pub limits: Limits,
+    /// How long a closed request stays.
+    pub retention_secs: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { rev: 0, limits: Limits::default(), retention_secs: RETENTION_DEFAULT_SECS }
+    }
+}
+
+/// Whether the Consulate takes and releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeValue {
+    /// Open.
+    #[default]
+    On,
+    /// No new requests, no release.
+    Paused,
+    /// Closed; every open request is discarded.
+    Off,
+}
+
+/// The switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mode {
+    /// Counts the changes, from 1; 0 only in the default.
+    pub rev: u32,
+    /// The new value.
+    pub value: ModeValue,
+    /// The `rev` of the latest `off`, 0 for never.
+    pub off_rev: u32,
+}
+
+impl Mode {
+    /// Whether a request accepted under mode rev `epoch` was closed by a
+    /// later `off`.
+    #[must_use]
+    pub fn closes(&self, epoch: u32) -> bool {
+        epoch < self.off_rev
+    }
+
+    /// Whether a decided answer may leave.
+    #[must_use]
+    pub fn releases(&self) -> bool {
+        self.value == ModeValue::On
+    }
+}
+
+/// A vote on one version of an approach or an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionVote {
+    /// The request id, 64 hex.
+    pub request: String,
+    /// The key it came under.
+    pub key: String,
+    /// The version id, 64 hex.
+    pub version: String,
+}
+
+/// Closes a request without an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Discard {
+    /// The request id, 64 hex.
+    pub request: String,
+    /// The key it came under.
+    pub key: String,
+}
+
+/// Every operation a Consulate block can carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ConsulateOp {
+    /// Creates, edits or renews a key.
+    KeySet(KeySet),
+    /// Revokes a key.
+    KeyRevoke(KeyRevoke),
+    /// Sets the DAO-wide settings.
+    Settings(Settings),
+    /// Switches on, to paused, or off.
+    Mode(Mode),
+    /// The optional earlier vote; closes nothing.
+    Approach(VersionVote),
+    /// Decides the answer.
+    Answer(VersionVote),
+    /// Decides that there is none.
+    Discard(Discard),
+}
+
+/// What a well-formed operation did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// It holds.
+    Took,
+    /// It changed nothing.
+    Void(VoidReason),
+}
+
+/// Why an operation is void.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum VoidReason {
+    /// Drafted against an older record.
+    #[error("superseded")]
+    Stale,
+    /// Neither an edit nor a renewal of the current record.
+    #[error("not a valid key change")]
+    KeyChange,
+    /// The public key was used before.
+    #[error("key material reused")]
+    KeyReused,
+    /// [`KEYS_MAX`] keys are active.
+    #[error("too many keys")]
+    TooManyKeys,
+    /// No such key.
+    #[error("unknown key")]
+    UnknownKey,
+    /// The key is revoked.
+    #[error("key revoked")]
+    Revoked,
+    /// `off_rev` does not follow from the mode before.
+    #[error("not a valid mode change")]
+    ModeChange,
+    /// The request has its decision.
+    #[error("already decided")]
+    Decided,
+}
+
+/// Whether `s` is exactly `len` lowercase hex digits.
+pub(crate) fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn range(name: &str, v: u32, r: &std::ops::RangeInclusive<u32>) -> Result<(), String> {
+    if r.contains(&v) {
+        return Ok(());
+    }
+    Err(format!("{name}: {} to {}", r.start(), r.end()))
+}
+
+fn hex_field(name: &str, v: &str, len: usize) -> Result<(), String> {
+    if is_lower_hex(v, len) {
+        return Ok(());
+    }
+    Err(format!("{name}: {len} lowercase hex digits"))
+}
+
+fn check_limits(l: &KeyLimits) -> Result<(), String> {
+    for (name, v, r) in [
+        ("open", l.open, &OPEN),
+        ("bytes", l.bytes, &BYTES),
+        ("per_min", l.per_min, &SUBMITS),
+        ("per_hour", l.per_hour, &SUBMITS),
+        ("polls_per_min", l.polls_per_min, &POLLS),
+    ] {
+        v.map_or(Ok(()), |v| range(name, v, r))?;
+    }
+    Ok(())
+}
+
+fn check_key_set(k: &KeySet) -> Result<(), String> {
+    hex_field("key", &k.key, 16)?;
+    range("rev", k.rev, &(1..=u32::MAX))?;
+    range("gen", k.gen, &(1..=u32::MAX))?;
+    hex_field("pk", &k.pk, 64)?;
+    if k.past.len() > PAST_MAX {
+        return Err(format!("past: at most {PAST_MAX}"));
+    }
+    for (i, p) in k.past.iter().enumerate() {
+        hex_field("past", p, 64)?;
+        if *p == k.pk || k.past[..i].contains(p) {
+            return Err("past: a key twice".to_string());
+        }
+    }
+    range("overlap_secs", k.overlap_secs, &(0..=OVERLAP_MAX_SECS))?;
+    if k.desc.len() > DESC_MAX {
+        return Err(format!("desc: at most {DESC_MAX} bytes"));
+    }
+    check_limits(&k.limits)
+}
+
+/// The shape check: a pure function of the payload, so every seat rejects
+/// the same ones.
+///
+/// # Errors
+/// The first fault, one line.
+pub fn check(payload: &Value) -> Result<ConsulateOp, String> {
+    let op = ConsulateOp::deserialize(payload).map_err(|_| "not a consulate op".to_string())?;
+    // serde fills in a missing optional field
+    if serde_json::to_value(&op).ok().as_ref() != Some(payload) {
+        return Err("not canonical".to_string());
+    }
+    match &op {
+        ConsulateOp::KeySet(k) => check_key_set(k)?,
+        ConsulateOp::KeyRevoke(r) => hex_field("key", &r.key, 16)?,
+        ConsulateOp::Settings(s) => {
+            range("rev", s.rev, &(1..=u32::MAX))?;
+            let l = &s.limits;
+            check_limits(&KeyLimits {
+                open: Some(l.open),
+                bytes: Some(l.bytes),
+                per_min: Some(l.per_min),
+                per_hour: Some(l.per_hour),
+                polls_per_min: Some(l.polls_per_min),
+            })?;
+            range("retention_secs", s.retention_secs, &RETENTION_SECS)?;
+        }
+        ConsulateOp::Mode(m) => range("rev", m.rev, &(1..=u32::MAX))?,
+        ConsulateOp::Approach(v) | ConsulateOp::Answer(v) => {
+            hex_field("request", &v.request, 64)?;
+            hex_field("key", &v.key, 16)?;
+            hex_field("version", &v.version, 64)?;
+        }
+        ConsulateOp::Discard(d) => {
+            hex_field("request", &d.request, 64)?;
+            hex_field("key", &d.key, 16)?;
+        }
+    }
+    Ok(op)
+}
+
+fn text<'a>(p: &'a Value, field: &str) -> &'a str {
+    p.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn is_decision(p: &Value) -> bool {
+    matches!(text(p, "op"), "answer" | "discard")
+}
+
+/// The current mode.
+#[must_use]
+pub fn mode_of(list: &[(u64, Value)]) -> Mode {
+    match list.iter().rev().find(|(_, p)| text(p, "op") == "mode").map(|(_, p)| ConsulateOp::deserialize(p)) {
+        Some(Ok(ConsulateOp::Mode(m))) => m,
+        _ => Mode::default(),
+    }
+}
+
+/// The current DAO-wide settings.
+#[must_use]
+pub fn settings_of(list: &[(u64, Value)]) -> Settings {
+    match list.iter().rev().find(|(_, p)| text(p, "op") == "settings").map(|(_, p)| ConsulateOp::deserialize(p)) {
+        Some(Ok(ConsulateOp::Settings(s))) => s,
+        _ => Settings::default(),
+    }
+}
+
+/// The current record of a key that is not revoked.
+#[must_use]
+pub fn key_of(list: &[(u64, Value)], key: &str) -> Option<KeySet> {
+    let (_, p) = list.iter().find(|(_, p)| text(p, "op") == "key_set" && text(p, "key") == key)?;
+    match ConsulateOp::deserialize(p) {
+        Ok(ConsulateOp::KeySet(k)) => Some(k),
+        _ => None,
+    }
+}
+
+/// Whether the key was revoked.
+#[must_use]
+pub fn is_revoked(list: &[(u64, Value)], key: &str) -> bool {
+    list.iter().any(|(_, p)| text(p, "op") == "key_revoke" && text(p, "key") == key)
+}
+
+/// The decision on a request, if the group still keeps it.
+#[must_use]
+pub fn decision_of<'a>(list: &'a [(u64, Value)], request: &str) -> Option<&'a (u64, Value)> {
+    list.iter().find(|(_, p)| is_decision(p) && text(p, "request") == request)
+}
+
+fn follows(rev: u32, current: u32) -> Result<(), VoidReason> {
+    if current.checked_add(1) == Some(rev) {
+        return Ok(());
+    }
+    Err(VoidReason::Stale)
+}
+
+fn key_active(list: &[(u64, Value)], key: &str) -> Result<(), VoidReason> {
+    if is_revoked(list, key) {
+        return Err(VoidReason::Revoked);
+    }
+    key_of(list, key).map(|_| ()).ok_or(VoidReason::UnknownKey)
+}
+
+fn key_material_used(list: &[(u64, Value)], pk: &str) -> bool {
+    list.iter().filter(|(_, p)| text(p, "op") == "key_set").any(|(_, p)| {
+        text(p, "pk") == pk
+            || p.get("past").and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(pk)))
+    })
+}
+
+fn admit_key_set(list: &[(u64, Value)], k: &KeySet) -> Result<(), VoidReason> {
+    if is_revoked(list, &k.key) {
+        return Err(VoidReason::Revoked);
+    }
+    match key_of(list, &k.key) {
+        None => {
+            if k.rev != 1 || k.gen != 1 || !k.past.is_empty() {
+                return Err(VoidReason::KeyChange);
+            }
+            if list.iter().filter(|(_, p)| text(p, "op") == "key_set").count() >= KEYS_MAX {
+                return Err(VoidReason::TooManyKeys);
+            }
+        }
+        Some(cur) => {
+            follows(k.rev, cur.rev)?;
+            if k.gen == cur.gen {
+                // a longer overlap would revive an expired secret
+                let same = k.pk == cur.pk && k.past == cur.past && k.overlap_secs <= cur.overlap_secs;
+                return if same { Ok(()) } else { Err(VoidReason::KeyChange) };
+            }
+            let history = std::iter::once(&cur.pk).chain(&cur.past).take(PAST_MAX);
+            if cur.gen.checked_add(1) != Some(k.gen) || !k.past.iter().eq(history) {
+                return Err(VoidReason::KeyChange);
+            }
+        }
+    }
+    if key_material_used(list, &k.pk) {
+        return Err(VoidReason::KeyReused);
+    }
+    Ok(())
+}
+
+fn admit(list: &[(u64, Value)], op: &ConsulateOp) -> Result<(), VoidReason> {
+    let undecided = |request: &str, key: &str| {
+        key_active(list, key)?;
+        if decision_of(list, request).is_some() {
+            return Err(VoidReason::Decided);
+        }
+        Ok(())
+    };
+    match op {
+        ConsulateOp::KeySet(k) => admit_key_set(list, k),
+        ConsulateOp::KeyRevoke(r) => key_active(list, &r.key),
+        ConsulateOp::Settings(s) => follows(s.rev, settings_of(list).rev),
+        ConsulateOp::Mode(m) => {
+            let cur = mode_of(list);
+            follows(m.rev, cur.rev)?;
+            let off_rev = if m.value == ModeValue::Off { m.rev } else { cur.off_rev };
+            if m.off_rev == off_rev { Ok(()) } else { Err(VoidReason::ModeChange) }
+        }
+        ConsulateOp::Approach(v) | ConsulateOp::Answer(v) => undecided(&v.request, &v.key),
+        ConsulateOp::Discard(d) => undecided(&d.request, &d.key),
+    }
+}
+
+/// Drops the oldest entries of a kind until `keep` are left.
+fn keep_newest(list: &mut Vec<(u64, Value)>, keep: usize, kind: fn(&Value) -> bool) {
+    let mut over = list.iter().filter(|(_, p)| kind(p)).count().saturating_sub(keep);
+    list.retain(|(_, p)| {
+        let drop = over > 0 && kind(p);
+        over -= usize::from(drop);
+        !drop
+    });
+}
+
+/// Folds one operation into the group's `(proposal id, payload)` list. A
+/// void one leaves the list as it was.
+///
+/// # Errors
+/// A payload that fails [`check`]: the chain is rejected.
+pub fn fold(list: &mut Vec<(u64, Value)>, id: u64, payload: &Value) -> Result<Effect, String> {
+    let op = check(payload)?;
+    if let Err(why) = admit(list, &op) {
+        return Ok(Effect::Void(why));
+    }
+    list.retain(|(_, p)| match &op {
+        ConsulateOp::KeySet(KeySet { key, .. }) | ConsulateOp::KeyRevoke(KeyRevoke { key }) => {
+            text(p, "op") != "key_set" || text(p, "key") != key
+        }
+        ConsulateOp::Settings(_) => text(p, "op") != "settings",
+        ConsulateOp::Mode(_) => text(p, "op") != "mode",
+        ConsulateOp::Approach(VersionVote { request, .. })
+        | ConsulateOp::Answer(VersionVote { request, .. })
+        | ConsulateOp::Discard(Discard { request, .. }) => {
+            text(p, "op") != "approach" || text(p, "request") != request
+        }
+    });
+    list.push((id, payload.clone()));
+    match op {
+        ConsulateOp::Approach(_) => keep_newest(list, APPROACHES_KEPT, |p| text(p, "op") == "approach"),
+        ConsulateOp::Answer(_) | ConsulateOp::Discard(_) => keep_newest(list, DECISIONS_KEPT, is_decision),
+        _ => {}
+    }
+    Ok(Effect::Took)
+}
+
+#[cfg(test)]
+mod tests;
