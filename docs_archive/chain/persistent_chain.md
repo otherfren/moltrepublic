@@ -818,7 +818,8 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
 - A cut above K is valid only with the signature of every seat
   (`cuts_need_every_seat` in `chain/verify.rs`, refused as `threshold`),
   as under vault rotation: a cut makes its state final here, so m seats
-  cannot do that for the others. The state below the cut decides, so a
+  cannot do that for the others. At the tip it is refused before it is
+  swapped in. The state below the cut decides, so a
   whole chain and one anchored at the cut get the same verdict. Below K,
   and without the key, m signatures stay enough.
 - `final=displaced` (§7.5) is an ERROR on a chain that enables the key.

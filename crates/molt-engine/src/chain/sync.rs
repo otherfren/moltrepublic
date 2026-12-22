@@ -1522,7 +1522,7 @@ impl State {
             self.resend_standing_approvals();
             return;
         }
-        if is_tip && wins && !signed {
+        if is_tip && wins && (!signed || self.cut_lacks_a_seat(&block)) {
             let hash = self.note_refused(from, &block, "threshold");
             tracing::warn!(height = block.height, %hash, %from, rule = "threshold", "tie-break contender without a valid threshold - dropped");
             return;

@@ -530,3 +530,20 @@ fn status_names_the_kept_block_until_the_seat_is_back() {
     assert_eq!(bs.chain_sync().final_kept, None, "c is back");
     assert_eq!(seat("a", &ranked()).chain_sync().hold_since, 0, "off without the key");
 }
+
+/// A cut that lacks a signature the hold asks for is refused before it
+/// takes the tip.
+#[test]
+fn a_cut_below_all_signatures_never_takes_the_tip() {
+    let mut b = ranked_hold();
+    let ChainBlock { height, change, .. } = next_cut(&b);
+    let cut = b.seal(height, change, &["a", "c"]);
+    let card = card_beside(&b, &cut, false, &["a", "b"]);
+    b.push(card);
+    let mut bs = seat("b", &b);
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(cut));
+    let top = b.blocks.last().expect("tip");
+    assert_eq!(tip(&bs), (top.height, id_of(&b, top)));
+    assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("threshold"));
+    assert_eq!(bs.chain.fork_decisions, 0, "nothing was swapped");
+}

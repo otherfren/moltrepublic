@@ -87,6 +87,18 @@ impl State {
         }
     }
 
+    /// `block` is a cut that needs the signature of every seat and lacks
+    /// one: the walk refuses it (`cuts_need_every_seat`).
+    pub(super) fn cut_lacks_a_seat(&self, block: &ChainBlock) -> bool {
+        let enabled = |key: &str| {
+            self.chain.checkpoint_blob.as_ref().is_some_and(|c| blob_enables(c, key))
+                || self.chain.blocks.iter().take_while(|b| b.height < block.height).any(|b| block_enables(b, key))
+        };
+        CutKind::of(&block.change).is_some()
+            && !self.signed_by_every_seat(block)
+            && [molt_core::chain::FINAL_HOLD_FEATURE, molt_core::chain::VAULT_ROTATION_FEATURE].into_iter().any(enabled)
+    }
+
     fn signed_by_every_seat(&self, block: &ChainBlock) -> bool {
         self.chain.head.as_ref().is_some_and(|h| {
             block_signers(&self.republic_id(), &h.identities, block, h.block_v2_from)
