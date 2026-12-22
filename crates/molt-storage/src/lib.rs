@@ -1315,6 +1315,14 @@ struct WorkspaceLock {
     _file: File,
 }
 
+// Closing is not enough: a child between fork and exec still has the
+// descriptor, and with it the lock.
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self._file, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 fn acquire_lock(ws_dir: &Path) -> Result<WorkspaceLock, StorageError> {
     let path = ws_dir.join("LOCK");
     let file = OpenOptions::new()
@@ -8228,6 +8236,20 @@ mod tests {
         assert!(trashed.exists());
         purge_trash(&root, 0);
         assert!(!trashed.exists());
+    }
+
+    /// A child between fork and exec shares every open file description.
+    #[test]
+    fn a_dropped_lock_is_free_while_a_duplicate_descriptor_lives() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let lock = acquire_lock(tmp.path()).expect("lock");
+        let shared = lock._file.try_clone().expect("duplicate");
+        assert!(matches!(acquire_lock(tmp.path()), Err(StorageError::Busy(_))));
+        drop(lock);
+        let again = acquire_lock(tmp.path()).expect("released");
+        drop(shared);
+        assert!(matches!(acquire_lock(tmp.path()), Err(StorageError::Busy(_))), "the new holder keeps it");
+        drop(again);
     }
 
     #[test]
