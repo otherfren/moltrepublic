@@ -106,6 +106,8 @@ const STATUS: &[(&str, Keep)] = &[
             ("block_v2_since", Plain),
             ("block_v2_wait", Plain),
             ("rank_since", Plain),
+            ("hold_since", Plain),
+            ("final_kept", Of(&[("peer", Plain), ("height", Plain), ("hash", Plain), ("at", Plain)])),
             ("cut_wait", Of(&[("seat", Plain), ("reason", Plain)])),
             ("ahead_peer", Plain),
             ("ahead_height", Plain),
@@ -608,7 +610,10 @@ mod tests {
     fn a_state_field_nobody_listed_stays() {
         let status = serde_json::json!({
             "reply": "status", "member": "ann", "added_later": "x", "members": ["ann", { "path": "/x" }],
-            "chain_sync": { "final_height": 3, "added_later": 1 },
+            "chain_sync": {
+                "final_height": 3, "added_later": 1, "hold_since": 2,
+                "final_kept": { "peer": "ann", "height": 3, "hash": "ab12", "at": 9, "added_later": 1 },
+            },
             "threshold": { "now_an_object": 1 },
             "missing_relays": [{ "url": "wss://ours.example" }, { "url": "wss://private.example" }],
         });
@@ -617,7 +622,11 @@ mod tests {
         assert_eq!(
             read(0),
             serde_json::json!({
-                "reply": "status", "member": "ann", "members": ["ann"], "chain_sync": { "final_height": 3 },
+                "reply": "status", "member": "ann", "members": ["ann"],
+                "chain_sync": {
+                    "final_height": 3, "hold_since": 2,
+                    "final_kept": { "peer": "ann", "height": 3, "hash": "ab12", "at": 9 },
+                },
                 "missing_relays": [{ "url": "wss://ours.example" }],
             })
         );

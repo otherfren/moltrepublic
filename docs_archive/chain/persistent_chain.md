@@ -513,6 +513,9 @@ class first, then by the lower identity as before
   first-cut residual of the earlier H = c + 1 design is closed). A race at
   the enabling block's own height keeps today's rule.
 - A displaced card or restore returns to the vote and re-seals above.
+- Under the final hold (§7.8) the rank decides only above F: a final block
+  stays, and a branch enough seats claim as final is taken, whatever the
+  rank says.
 - Status: `chain_sync.rank_since` = H (0 = not enabled; a pruned holder
   whose cut state enables the key by a vote reports its anchor).
 - Downgrade wall: a chain that enables the key raises the manifest to
@@ -563,7 +566,9 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     every seat showed h" does not hold for a seat that is behind: a
     restored device catching up stands at g-1 below R and may hold
     signatures of a race lost at g (block-v2 binds them to prev(g-1),
-    valid on this branch). So R never fires anything, and a seat that is
+    valid on this branch). Under the final hold such a late block no longer
+    replaces the one R names here, but the seat that sealed it is on another
+    branch until §7.8 brings it back. So R never fires anything, and a seat that is
     behind never seals (below). The premise that remains: an honest seat
     that is level seals only at its own head+1, which every other seat
     has passed once it reported a higher head.
@@ -575,7 +580,9 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     adopted (no write before the load), and counts only while that block
     is held. It falls only when this seat itself displaces a block at or
     below it (`adopt_chain`, the tip swap): to the held block just below
-    the first changed height, logged `final=displaced` at WARN. Field run
+    the first changed height, logged `final=displaced` at WARN, at ERROR on
+    a chain that enables the final hold: there only a human branch choice
+    lowers R (§7.8). Field run
     v0.1.6: without R, a restore by link dropped status F from 14 to 0 on
     both survivors and listed a long-final retention again.
   - Keystones whose meaning changed with R: status F no longer falls on a
@@ -597,8 +604,8 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   target and is dropped by `rebase_pending_approvals`, so nothing stale
   seals. Cost: after an open or a re-base this seat seals up to 20 s
   later; the sealing line's fallback covers the republic meanwhile.
-- **The automatic cut** reads the reports alone (`shown_by_all_at`): R
-  does not stand in for a seat's signature.
+- **The automatic cut** reads the reports alone (`shown_by_all_at`): neither
+  R nor a claim (§7.8) stands in for a seat's signature.
 - **On-branch height** of a seat: the height and block id it last showed
   in a frame (`peer_on_branch`), counted only while this seat still holds
   that block and the seat is not marked diverged; otherwise the anchor.
@@ -817,7 +824,10 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
 - `final=displaced` (§7.5) is an ERROR on a chain that enables the key.
 - A served cut replaces the held chain only if its state carries every
   decision final here, each with the payload it was made with; else it is
-  refused as `final` and the stash is freed.
+  refused as `final` and the stash is freed. A `Restored` block a cut state
+  does not carry needs no check: a branch without the enabling block fails on
+  that missing decision, and above it the cut needs every signature, this
+  seat's included.
 - **Claims.** While the hold is on every `ChainRequest` carries
   `held_final`, the height and id of F here: additive, unsigned, never
   proof. Each roster seat's newest request counts; one without the field
@@ -837,13 +847,34 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   it (`TransportState.link_coordinator`, its transport key) counts alone in
   both rules until the device's own `Restored` block is final by the reports
   or by q claims.
-- **What waits while a seat that parted at or below F is heard.** A restore
-  of another seat, its held re-key and the end of a withdrawn one do not:
-  that branch cannot move a block here (`heal_open_besides`). Effects, cuts
-  and held relay approvals do, as before: the first two need every seat, and
-  a relay change could cut off the seat that has yet to come back. They end
-  once the seat shows this branch, is restored by a link, or (approvals only)
-  falls silent.
+- **What waits while a seat that parted at or below F is heard.**
+
+  | what | waits | until |
+  |---|---|---|
+  | cards, and a restore of another seat with its re-key | no: that branch cannot move a block here (`heal_open_besides`) | - |
+  | effects, `release_effects` included | yes: they fire on every seat's report | the seat shows this branch, or is restored |
+  | cuts | yes: they need every seat's signature | the same |
+  | held relay approvals | yes: a relay change could cut off the seat that has yet to come back | the same, or it falls silent |
+
+- **How a split ends.** By itself when q seats hold the final block: the
+  seat that left takes their branch once it hears them. In a 2-of-3 q is 2,
+  so one seat alone cannot bring the others back: one of them is restored by
+  a link from the seat that kept the block, and the third follows when it
+  hears both. A seat alone with its final block among q others that went on
+  needs a link from one of them.
+- **What remains.**
+  - Until every seat has shown a block it is not final and can still be
+    replaced; one silent seat keeps history open.
+  - The hold turns a rewrite into a split: the seats stay apart until a link
+    or the claims end it, and what a seat has fired stays fired.
+  - While a seat stays on another branch nothing new fires and no cut is
+    made; decisions still seal with m. No rule removes a seat.
+  - Claims are not signed: they rest on the group's sender check and on
+    fewer than m dishonest seats.
+  - A restored device follows the seat whose link it took. Which seat to ask
+    for the link is a human choice.
+  - A run longer than the buffer (4096 blocks) cannot reach its claimed
+    block: it expires after 1200 s and is asked for again.
 - A human branch choice (§7.3) outranks the hold: it lowers F and forgets
   the claims and the refused ids.
 - Status: `chain_sync.hold_since` (0 = off) and `final_kept` (peer, height,
