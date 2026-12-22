@@ -1591,6 +1591,8 @@ pub(crate) struct ChainProjection {
     /// thousands of blocks).
     #[cfg(test)]
     pub(crate) candidate_cap: Option<usize>,
+    /// Blocks refused because they rival a final one (`chain/hold.rs`).
+    pub(crate) final_refused: chain::FinalRefused,
     /// The latest fork decision (S1 diagnostics).
     pub(crate) last_fork: Option<molt_core::ForkDecision>,
     /// WP2: the head+1 at which each own standing signature was last

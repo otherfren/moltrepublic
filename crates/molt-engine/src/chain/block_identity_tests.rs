@@ -12,7 +12,7 @@ const SEATS3: [&str; 3] = ["petra", "walter", "dora"];
 
 /// A 2-of-3 chain whose block 1 enables v2 (active from height 2), grown
 /// to `len` blocks, every block sealed by petra and walter.
-fn enabled(len: usize) -> Builder {
+pub(super) fn enabled(len: usize) -> Builder {
     let mut b = Builder::new(&SEATS3, 2);
     b.commit_org(1, "set_features", &format!("memory {BLOCK_V2_FEATURE}"), &["petra", "walter"]);
     while b.blocks.len() < len {

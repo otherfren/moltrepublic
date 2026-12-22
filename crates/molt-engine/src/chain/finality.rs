@@ -214,7 +214,11 @@ impl State {
         let reached = self.final_reached.borrow().clone();
         if let Some((height, hash)) = reached.filter(|(h, _)| *h >= fork) {
             // the effect gate's premise broke: a block at or below F displaced
-            tracing::warn!(final_height = height, fork, "final=displaced");
+            if self.hold_from().is_some_and(|k| k <= height) {
+                tracing::error!(final_height = height, fork, "final=displaced");
+            } else {
+                tracing::warn!(final_height = height, fork, "final=displaced");
+            }
             let capped = below.clone().filter(|_| old.get(&height) == Some(&hash));
             self.store_final_reached(capped);
         }

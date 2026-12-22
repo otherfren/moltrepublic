@@ -2,7 +2,8 @@
 
 //! The final hold: when it is on, and what it keeps.
 
-use super::rank_tests::{card_beside, id_of, next_cut, note, pruned_and_extended, ranked, recover_request, seat, SEATS};
+use super::membership_tests::heard;
+use super::rank_tests::{card_beside, id_of, next_cut, note, pruned_and_extended, ranked, recover_request, seat, tip, SEATS};
 use super::test_support::*;
 use super::*;
 use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, FINAL_HOLD_CAP, FINAL_HOLD_FEATURE, RANK_CAP, RANK_FEATURE};
@@ -121,4 +122,256 @@ fn a_report_alone_records_the_reached_f() {
     wire(&mut bs, "c", 20, WorkspaceEvent::Committed(rival));
     assert!(bs.chain.diverged.contains_key("c"));
     assert_eq!(reached(&bs), Some((top.height, id_of(&b, top))), "still names the block");
+}
+
+/// Five more blocks on `b`, each shown to `st` by both other seats; the
+/// next free wire seq.
+fn five_final(st: &mut crate::State, b: &mut Builder) -> u64 {
+    let mut seq = 10;
+    for id in 700..705u64 {
+        let block = b.commit(note(id), &["a", "b"]);
+        for from in ["a", "c"] {
+            wire(st, from, seq, WorkspaceEvent::Committed(block.clone()));
+            seq += 1;
+        }
+    }
+    seq
+}
+
+/// `rival` replaced nothing on `st`: the tip and F stand, the refusal is
+/// named, its sender marked, nothing of it kept or asked for.
+fn stands(st: &crate::State, b: &Builder, from: &str) {
+    let top = b.blocks.last().expect("tip");
+    assert_eq!(tip(st), (top.height, id_of(b, top)), "the tip stands");
+    assert_eq!(st.final_height(), top.height, "F stands");
+    assert_eq!(st.chain.blocks.len(), usize::try_from(top.height - st.chain.blocks[0].height + 1).expect("small"));
+    assert_eq!(st.chain.refusals.back().map(|r| r.rule.as_str()), Some("final"));
+    assert!(st.chain.diverged.contains_key(from), "marked");
+    assert!(st.chain.fork_candidates.is_empty() && st.chain.pending_blocks.is_empty(), "nothing kept");
+    assert_eq!(st.chain.catchup_from, None, "nothing asked for");
+}
+
+/// A cut that arrives below F replaces nothing, whether or not F was read
+/// before it came.
+#[test]
+fn a_late_cut_replaces_no_final_block() {
+    for read in [false, true] {
+        let mut b = ranked_hold();
+        let cut = next_cut(&b);
+        let mut bs = seat("b", &b);
+        let seq = five_final(&mut bs, &mut b);
+        if read {
+            assert_eq!(bs.final_height(), 8);
+        }
+        wire(&mut bs, "c", seq, WorkspaceEvent::Committed(cut));
+        stands(&bs, &b, "c");
+    }
+}
+
+/// Nor does a card of lower identity.
+#[test]
+fn a_lower_card_replaces_no_final_block() {
+    for read in [false, true] {
+        let mut b = ranked_hold();
+        let first = b.seal(4, note(700), &["a", "b"]);
+        let rival = card_beside(&b, &first, true, &["b", "c"]);
+        let mut bs = seat("b", &b);
+        let seq = five_final(&mut bs, &mut b);
+        if read {
+            assert_eq!(bs.final_height(), 8);
+        }
+        wire(&mut bs, "c", seq, WorkspaceEvent::Committed(rival));
+        stands(&bs, &b, "c");
+    }
+}
+
+/// F at the head itself: the tip swap is held too.
+#[test]
+fn a_final_tip_is_not_swapped() {
+    let mut b = ranked_hold();
+    let first = b.seal(4, note(700), &["a", "b"]);
+    let rival = card_beside(&b, &first, true, &["b", "c"]);
+    let mut bs = seat("b", &b);
+    b.push(first.clone());
+    wire(&mut bs, "a", 10, WorkspaceEvent::Committed(first.clone()));
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(first));
+    wire(&mut bs, "c", 11, WorkspaceEvent::Committed(rival));
+    stands(&bs, &b, "c");
+}
+
+/// Below `block-v2` a block has variants by who attested it: once the
+/// hold is on, the held one stays.
+#[test]
+fn an_attestation_variant_replaces_no_final_block() {
+    let mut b = super::block_identity_tests::enabled(5);
+    b.commit_org(90, "set_features", FINAL_HOLD_FEATURE, &["petra", "walter"]);
+    let mut st = chain_peer_3("walter", &b);
+    shows(&mut st, "petra", 10, &b);
+    shows(&mut st, "dora", 10, &b);
+    assert!(st.hold_on());
+    let honest = b.blocks[1].clone();
+    let variant = (0u32..64)
+        .map(|i| {
+            let mut v = honest.clone();
+            v.sigs.push(molt_core::RosterAttestation { member: "zz".into(), sig: format!("{i:064x}") });
+            v
+        })
+        .find(|v| st.block_id_of(v) < st.block_id_of(&honest))
+        .expect("a lower variant");
+    wire(&mut st, "dora", 11, WorkspaceEvent::Committed(variant));
+    stands(&st, &b, "dora");
+    assert_eq!(st.chain.blocks[1], honest);
+}
+
+/// A branch from 4 on, 50 blocks long, that loses only to the hold.
+fn long_rival(b: &Builder) -> Vec<ChainBlock> {
+    let first = b.seal(4, note(700), &["a", "b"]);
+    let mut other = b.clone();
+    other.push(card_beside(b, &first, true, &["b", "c"]));
+    for id in 1000..1049u64 {
+        other.commit(note(id), &["b", "c"]);
+    }
+    other.blocks[4..].to_vec()
+}
+
+/// A refused branch is known by its ids: however often and in whatever
+/// order it is served, nothing of it is kept, asked for or refused anew.
+#[test]
+fn a_refused_branch_is_not_asked_for_again() {
+    let mut b = ranked_hold();
+    let rival = long_rival(&b);
+    assert_eq!(rival.len(), 50);
+    let mut bs = seat("b", &b);
+    let mut seq = five_final(&mut bs, &mut b);
+    heard(&mut bs, "c", 9_990, 10_000);
+    let (asked, own) = (bs.chain.requests_sent, bs.next_seq);
+    for _ in 0..3 {
+        for block in &rival {
+            wire(&mut bs, "c", seq, WorkspaceEvent::Committed(block.clone()));
+            seq += 1;
+        }
+    }
+    stands(&bs, &b, "c");
+    assert_eq!(bs.chain.refusals.iter().filter(|r| r.rule == "final").count(), 1, "refused once");
+    // a second seat on it is marked and told once, too
+    for block in &rival {
+        wire(&mut bs, "a", seq, WorkspaceEvent::Committed(block.clone()));
+        seq += 1;
+    }
+    assert!(bs.chain.diverged.contains_key("a"));
+    assert_eq!(bs.chain.requests_sent, asked, "nothing asked");
+    assert_eq!(bs.next_seq, own + 2, "one head statement for each seat");
+    // no retry: what parted at or below F comes back only by itself
+    assert!(bs.chain_unsettled(), "c is heard on another branch");
+    bs.chain.beacon_at = u64::MAX;
+    for i in 1..20u64 {
+        heard(&mut bs, "c", 10_000 + i * 60, 10_000 + i * 60);
+        bs.chain_heal_tick();
+    }
+    assert_eq!(bs.chain.requests_sent, asked, "no retry");
+}
+
+/// The same branch from its top down: the parts wait until its lowest
+/// block names it, then all go.
+#[test]
+fn a_refused_branch_is_dropped_in_any_order() {
+    let mut b = ranked_hold();
+    let rival = long_rival(&b);
+    let mut bs = seat("b", &b);
+    let mut seq = five_final(&mut bs, &mut b);
+    for block in rival.iter().rev() {
+        wire(&mut bs, "c", seq, WorkspaceEvent::Committed(block.clone()));
+        seq += 1;
+    }
+    stands(&bs, &b, "c");
+}
+
+/// F can pass a height while a run at it is already stashed: the run is
+/// judged by F at the decision, not at its arrival.
+#[test]
+fn a_stashed_run_is_judged_by_the_final_height_of_now() {
+    let mut b = ranked_hold();
+    let rival = long_rival(&b);
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    bs.chain.fork_candidates.insert(4, rival[0].clone());
+    let foreign = b.seal_on(9, &"ab".repeat(32), note(999), &["b", "c"]);
+    wire(&mut bs, "c", seq, WorkspaceEvent::Committed(foreign));
+    assert!(!bs.chain.fork_candidates.contains_key(&4));
+    assert_eq!((tip(&bs).0, bs.final_height()), (8, 8), "the tip stands");
+    assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("final"));
+}
+
+/// Evidence taken from another seat by hand is held to the same rule.
+#[test]
+fn adopted_evidence_replaces_no_final_block() {
+    let mut b = ranked_hold();
+    let rival = long_rival(&b);
+    let mut bs = seat("b", &b);
+    five_final(&mut bs, &mut b);
+    for _ in 0..2 {
+        assert_eq!(bs.adopt_branch("c", rival.clone()), ("dropped:final".to_string(), 4));
+        stands(&bs, &b, "c");
+    }
+}
+
+/// Above F the rule at one height decides as ever.
+#[test]
+fn a_rival_above_f_still_wins() {
+    let mut b = ranked_hold();
+    let first = b.seal(4, note(700), &["a", "b"]);
+    let rival = card_beside(&b, &first, true, &["b", "c"]);
+    let mut bs = seat("b", &b);
+    shows(&mut bs, "a", 10, &b);
+    shows(&mut bs, "c", 10, &b);
+    b.push(first.clone());
+    wire(&mut bs, "a", 11, WorkspaceEvent::Committed(first));
+    b.commit(note(701), &["a", "b"]);
+    shows(&mut bs, "a", 12, &b);
+    assert_eq!((tip(&bs).0, bs.final_height(), bs.hold_on()), (5, 3, true));
+    wire(&mut bs, "c", 11, WorkspaceEvent::Committed(rival.clone()));
+    assert_eq!(tip(&bs), (4, id_of(&b, &rival)), "re-based onto it");
+    assert_eq!(bs.final_height(), 3);
+}
+
+/// Without the key, or before its block is final, the old rule stands.
+#[test]
+fn without_the_key_the_old_rule_stands() {
+    let mut b = ranked();
+    let cut = next_cut(&b);
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    assert_eq!(bs.final_height(), 8);
+    wire(&mut bs, "c", seq, WorkspaceEvent::Committed(cut.clone()));
+    assert_eq!(tip(&bs), (cut.height, id_of(&b, &cut)));
+
+    let mut b = voted();
+    let other = b.clone();
+    let mut bs = seat("b", &b);
+    let first = b.commit(note(700), &["a", "b"]);
+    wire(&mut bs, "a", 10, WorkspaceEvent::Committed(first.clone()));
+    let rival = card_beside(&other, &first, true, &["b", "c"]);
+    assert!(!bs.hold_on(), "c has not shown the enabling block");
+    wire(&mut bs, "c", 10, WorkspaceEvent::Committed(rival.clone()));
+    assert_eq!(tip(&bs), (rival.height, id_of(&b, &rival)));
+}
+
+/// A reopened seat holds what it reached before any report comes in.
+#[test]
+fn a_reopen_keeps_the_hold() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = voted();
+    let first = b.seal(3, note(700), &["a", "b"]);
+    let rival = card_beside(&b, &first, true, &["b", "c"]);
+    b.push(first);
+    let (mut bs, _tmp, dir) = crate::tests::stored_chain_signer(&b, "b", &SEATS);
+    shows(&mut bs, "a", 10, &b);
+    shows(&mut bs, "c", 10, &b);
+    assert!(bs.hold_on());
+    let mut back = crate::tests::reopen_chain_signer(bs, &dir, &b, "b", true);
+    assert!(back.chain.peer_on_branch.is_empty(), "no report yet");
+    assert!(back.hold_on());
+    wire(&mut back, "c", 11, WorkspaceEvent::Committed(rival));
+    stands(&back, &b, "c");
 }

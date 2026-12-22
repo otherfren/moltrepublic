@@ -475,6 +475,15 @@ impl State {
         self.chain.diverged.keys().any(|p| Some(p.as_str()) != seat && !silent.contains(p))
     }
 
+    /// [`Self::chain_unsettled`] as far as asking again can settle it.
+    pub(crate) fn heal_open(&self) -> bool {
+        if !self.chain_unsettled() || !self.chain.fork_candidates.is_empty() {
+            return self.chain_unsettled();
+        }
+        let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
+        self.chain.diverged.keys().any(|p| !silent.contains(p) && !self.parted_below_final(p))
+    }
+
     /// B5: sign the held relay approvals once the chain has healed; the
     /// head-move twin is [`Self::rebase_pending_approvals`].
     pub(crate) fn sign_held_approvals(&mut self) {

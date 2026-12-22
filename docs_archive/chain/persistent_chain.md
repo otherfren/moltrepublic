@@ -360,7 +360,7 @@ state; a signature is only its expression at one head+1.
   `consent_stale`, `consent_v1`, `consent_invalid`, `consent_malformed`, `consent_twice`,
   `consent_misplaced`, `unknown_member`, `restore_key`, `joined`, `vault`,
   `branch`, `below_cut` (a branch choice, `docs_archive/chain/chain_rescue_plan.md`),
-  `far_future`, `other`.
+  `far_future`, `final` (§7.8), `other`.
 - A catch-up round that moves nothing is a heal round: on the server, the
   same peer asking from the same height with the same top sample; on the
   asker, the same refused (or unlinkable) block from the same peer. Three
@@ -793,6 +793,23 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
 - The hold is on once the enabling block K is itself final here (F >= K,
   §7.5), that is once every seat showed it. A founding with the key holds
   at once (K = 0); a holder whose cut state names it does from its anchor.
+- The rule: a held block at or below F stays, whatever a wire block, a
+  buffered run or adopted evidence brings. It is judged before the rank,
+  the identity and an attestation variant, on arrival and again when a
+  buffered run is decided. One exception runs before it: a rival of this
+  seat's anchor cut below the head is refused as in §7.4, and our branch
+  is served. Above F everything decides as before.
+- A refused rival is `final` in `chain_sync.refused` and one WARN
+  (`fork=refused rule=final`). Its id and the ids of what builds on it are
+  remembered (the last 4096, runtime only): such a block is dropped with a
+  debug line, never buffered, counted as a heal round or asked for. Its
+  sender is marked diverged and gets one head statement per block it was
+  marked for; its own request is served as ever.
+- The heal retry leaves out a seat that parted at or below F: asking again
+  cannot bring it back. It stays marked until it shows this branch.
+- `final=displaced` (§7.5) is an ERROR on a chain that enables the key.
+- Not covered yet: a served checkpoint that replaces the whole chain, and a
+  way back for a seat that left a block the others hold as final.
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_FINAL_HOLD = 8`; a restore request, its re-request
   after the seal and the welcome all refuse a device without the capability.

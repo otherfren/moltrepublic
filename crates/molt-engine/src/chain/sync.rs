@@ -43,7 +43,7 @@ pub(crate) enum PeerClaim {
 }
 
 /// The first 12 hex characters of a hash, for logs and status.
-fn short_hash(hash: &str) -> &str {
+pub(super) fn short_hash(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
 }
 
@@ -159,6 +159,9 @@ impl State {
         // (F1 decides that); it only no longer clears its sender
         let current = seq.map_or(true, |s| self.current_chain_frame(from, s));
         if self.branch_intercepts(from, &block) {
+            return;
+        }
+        if counts && self.rivals_final(from, seq, &block) {
             return;
         }
         let Some(head) = self.chain.head.clone() else {
@@ -556,7 +559,7 @@ impl State {
             self.request_catchup(head.saturating_add(1));
         }
         // a peer gone silent cannot heal; it is not this node's trouble
-        if self.chain_unsettled() {
+        if self.heal_open() {
             if self.chain.heal_since == 0 {
                 self.chain.heal_since = now;
                 self.chain.heal_backoff = CATCHUP_RETRY_SECS;
@@ -585,7 +588,9 @@ impl State {
                 self.escalate_unhealed(now);
             }
         } else if self.chain.heal_since != 0 {
-            tracing::info!(secs = now.saturating_sub(self.chain.heal_since), "chain_healed");
+            if !self.chain_unsettled() {
+                tracing::info!(secs = now.saturating_sub(self.chain.heal_since), "chain_healed");
+            }
             self.chain.heal_since = 0;
             self.chain.heal_escalated = false;
         }
@@ -639,7 +644,7 @@ impl State {
 
     /// A head report asking from two past its top sample: no peer answers
     /// it with a report; a peer ahead still serves what it lacks.
-    fn send_head_statement(&mut self) {
+    pub(super) fn send_head_statement(&mut self) {
         self.record_head_statement(None);
     }
 
@@ -1027,6 +1032,11 @@ impl State {
         };
         let (mine, theirs) = (self.block_id_of(&ours_f), self.block_id_of(&suffix[0]));
         let ids = (applied_id(&ours_f), applied_id(&suffix[0]));
+        // F may have reached f since the run was stashed
+        if self.holds_final(f) {
+            self.refuse_final(from, None, &suffix[0], f);
+            return;
+        }
         // a branch choice above the fork outranks the hash (rescue plan §9);
         // an attestation variant of the same decisions still relinks
         let chosen = self.chain.blocks.iter().any(|b| b.height >= f && matches!(b.change, ChainChange::BranchChosen { .. }))
@@ -1401,6 +1411,14 @@ impl State {
             block_signers(&rid, &h.identities, &block, h.block_v2_from)
                 .is_ok_and(|signers| signers.len() >= usize::from(h.rule_m))
         });
+        let anchor_holds = shared_prev && self.anchor_cut_holds(&block);
+        // a final block stays before rank, identity and attestations are
+        // compared; the anchor cut below a head is kept and served as ever
+        if signed && !(anchor_holds && !is_tip) && self.holds_final(block.height) {
+            let since = if shared_prev { block.height } else { block.height.saturating_sub(1) };
+            self.refuse_final(from, seq, &block, since);
+            return;
+        }
         if shared_prev && existing.change == block.change {
             // the same decision under another attestation list: not a fork
             if incoming < current && signed {
@@ -1410,7 +1428,6 @@ impl State {
             return;
         }
         // §C.4c: from H the class decides before the identity (Less = ours)
-        let anchor_holds = shared_prev && self.anchor_cut_holds(&block);
         let ranked = self
             .rank_decides(block.height, existing, &block)
             .or(anchor_holds.then_some(std::cmp::Ordering::Less));
@@ -1506,6 +1523,7 @@ impl State {
         };
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         let decisions = self.chain.fork_decisions;
+        let refused_before = self.chain.final_refused.contains(&self.block_id_of(&run[0]));
         let last_refusal = self.chain.refusals.back().cloned();
         if first <= head {
             if first < head {
@@ -1535,6 +1553,7 @@ impl State {
         let outcome = match decided.as_deref() {
             // the rule notes the refusal right before the decision
             Some("dropped") => rule(self).unwrap_or_else(|| "dropped:".to_string()),
+            None if refused_before => "dropped:final".to_string(),
             Some(o) => o.to_string(),
             None if first > head && self.chain.head.as_ref().is_some_and(|h| h.height >= first) => "extended".to_string(),
             None if self.chain.refusals.back() != last_refusal.as_ref() => rule(self).unwrap_or_default(),
@@ -1563,7 +1582,7 @@ impl State {
     /// keeps its lower value). A NEW entry goes loud: warn + session notice
     /// `chain-diverged:<peer>:<height>` - the one fact a partitioned seat
     /// could not see for itself (F00).
-    fn note_divergence(&mut self, from: &str, since_height: u64, block: &ChainBlock) {
+    pub(super) fn note_divergence(&mut self, from: &str, since_height: u64, block: &ChainBlock) {
         tracing::warn!(%from, height = block.height, since_height, "a block from another branch");
         if from.is_empty() {
             return;
@@ -1852,7 +1871,7 @@ impl State {
     /// at or above `block_height`, and we still hold what it named - the
     /// block is from a branch `from` has left, not a divergence. Evidence
     /// below it is a shared prefix and proves nothing (review R4).
-    fn left_that_branch(&self, from: &str, seq: Option<u64>, block_height: u64) -> bool {
+    pub(super) fn left_that_branch(&self, from: &str, seq: Option<u64>, block_height: u64) -> bool {
         let (Some(seq), Some((at, height, hash, _))) = (seq, self.chain.peer_on_branch.get(from)) else {
             return false;
         };

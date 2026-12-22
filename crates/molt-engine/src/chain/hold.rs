@@ -4,7 +4,43 @@
 //! replaces a block that is final here. On once the enabling block itself
 //! is final, i.e. every seat showed it.
 
+use std::collections::{BTreeSet, VecDeque};
+
+use super::sync::short_hash;
 use super::*;
+
+/// Ids remembered before the oldest is shed.
+const REFUSED_KEPT: usize = 4096;
+
+/// The ids of blocks that rival a final one, each with m valid
+/// signatures: what builds on them is refused without a question back.
+/// Runtime only.
+#[derive(Default)]
+pub(crate) struct FinalRefused {
+    ids: BTreeSet<String>,
+    order: VecDeque<String>,
+    /// Who was told our heads over which id.
+    told: BTreeSet<(MemberId, String)>,
+}
+
+impl FinalRefused {
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    fn insert(&mut self, id: String) {
+        if !self.ids.insert(id.clone()) {
+            return;
+        }
+        self.order.push_back(id);
+        while self.order.len() > REFUSED_KEPT {
+            if let Some(old) = self.order.pop_front() {
+                self.ids.remove(&old);
+                self.told.retain(|(_, id)| *id != old);
+            }
+        }
+    }
+}
 
 impl State {
     /// The height of the block that enables the hold on this chain: 0 for
@@ -18,7 +54,6 @@ impl State {
     }
 
     /// The hold protects every block at or below the final height.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the fork rule reads it next"))]
     pub(crate) fn hold_on(&self) -> bool {
         self.hold_from().is_some_and(|k| self.final_height() >= k)
     }
@@ -40,5 +75,79 @@ impl State {
             return None;
         }
         self.hold_not_ready()
+    }
+    /// Whether the held block at `height` stays whatever the wire brings.
+    pub(super) fn holds_final(&self, height: u64) -> bool {
+        self.hold_on() && height <= self.final_height()
+    }
+
+    /// Whether `peer` parted from this branch at or below the final
+    /// height: no exchange heals that, it comes back only by itself.
+    pub(super) fn parted_below_final(&self, peer: &str) -> bool {
+        self.chain.diverged.get(peer).is_some_and(|d| self.holds_final(d.since_height))
+    }
+
+    /// Refuse `block`, a rival of the final block at its height; `since` is
+    /// the lowest height `from` is known to differ at.
+    pub(super) fn refuse_final(&mut self, from: &str, seq: Option<u64>, block: &ChainBlock, since: u64) {
+        let hash = self.note_refused(from, block, "final");
+        tracing::warn!(rule = "final", %from, height = block.height, final_height = self.final_height(), %hash, "fork=refused");
+        let id = self.block_id_of(block);
+        self.remember_refused(id.clone());
+        self.mark_parted(from, seq, block, id, since);
+    }
+
+    /// `block` was refused as a rival of a final one before, or builds on
+    /// one that was: nothing is kept, counted or asked for.
+    pub(super) fn rivals_final(&mut self, from: &str, seq: Option<u64>, block: &ChainBlock) -> bool {
+        let id = self.block_id_of(block);
+        let refused = &self.chain.final_refused;
+        if !refused.contains(&id) && !refused.contains(&block.prev) {
+            return false;
+        }
+        tracing::debug!(rule = "final", %from, height = block.height, hash = short_hash(&id), "fork=refused_again");
+        self.remember_refused(id.clone());
+        self.mark_parted(from, seq, block, id, block.height.min(self.final_height()));
+        true
+    }
+
+    /// Mark `from` as parted at `since` and state our heads to it, once per
+    /// block `id`; a request it answers with is served as ever.
+    fn mark_parted(&mut self, from: &str, seq: Option<u64>, block: &ChainBlock, id: String, since: u64) {
+        let known = self.chain.diverged.get(from).is_some_and(|d| d.since_height <= since);
+        if from.is_empty() || known || self.left_that_branch(from, seq, block.height) {
+            return;
+        }
+        self.note_divergence(from, since, block);
+        if self.chain.final_refused.told.insert((from.to_string(), id)) {
+            self.send_head_statement();
+        }
+    }
+
+    /// Remember `id` and drop every held block of its branch.
+    fn remember_refused(&mut self, id: String) {
+        self.chain.final_refused.insert(id);
+        for buffered in [false, true] {
+            let map = if buffered { &self.chain.pending_blocks } else { &self.chain.fork_candidates };
+            // ascending, so a run falls from its lowest block up
+            let blocks: Vec<(u64, String, String)> =
+                map.iter().map(|(h, b)| (*h, self.block_id_of(b), b.prev.clone())).collect();
+            for (h, id, prev) in blocks {
+                if !self.chain.final_refused.contains(&id) && !self.chain.final_refused.contains(&prev) {
+                    continue;
+                }
+                self.chain.final_refused.insert(id);
+                if buffered {
+                    self.chain.pending_blocks.remove(&h);
+                    self.chain.pending_from.remove(&h);
+                    // the gap below it was only asked for because of it
+                    if self.chain.pending_blocks.is_empty() {
+                        self.chain.catchup_from = None;
+                    }
+                } else {
+                    self.chain.fork_candidates.remove(&h);
+                }
+            }
+        }
     }
 }

@@ -38,6 +38,7 @@ mod checkpoint;
 pub(crate) mod finality;
 mod governance;
 mod hold;
+pub(crate) use hold::FinalRefused;
 mod lock;
 #[cfg(test)]
 mod lock_explore_tests;
