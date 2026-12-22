@@ -753,6 +753,8 @@ fn collect_entries(
                 if !is_dir => {}
             local if !is_dir && crate::vault_epoch::is_local_file(local) => {}
             "keys" | "tmp" if is_dir => {}
+            // content with a retention: a backup would keep it past that
+            dir if is_dir && crate::ext_files::is_store_dir(dir) => {}
             "log" if is_dir => {
                 for seg in fs::read_dir(&path)? {
                     let seg = seg?;
@@ -1266,6 +1268,30 @@ mod tests {
         for f in ["wiki_draft.json", "board_draft.json", "board_wakes.json", "kanban_draft.json", "kanban_wakes.json", crate::CHAIN_LOCK_FILE, crate::branch::BRANCH_FILE] {
             assert!(entry(&a, f).is_none(), "{f} travelled");
         }
+    }
+
+    /// The store has a retention a backup would outlive.
+    #[test]
+    fn the_store_is_not_exported() {
+        use crate::ext_files::{ExtChange, ExtIndex};
+        use molt_core::ext_store::Book;
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (root, dir, _seed) = make_ws(tmp.path());
+        let (ws, _) = crate::open_workspace(&dir).expect("open");
+        let hash = "ab".repeat(32);
+        let change = ExtChange {
+            put: vec![(hash.clone(), b"one".to_vec())],
+            index: ExtIndex { records: [hash.clone()].into(), body: Vec::new() },
+            drop: Vec::new(),
+        };
+        ws.apply_ext(Book::Consulate, &change).expect("apply");
+        ws.write_ext_keys(Book::Consulate, b"k").expect("keys");
+        drop(ws);
+        let mut blob = Vec::new();
+        let outcome = export_dir(&root, &dir, &ExportKey::passphrase(PASS), &mut blob).expect("export");
+        assert_eq!(outcome.skipped, vec!["notes.txt".to_string()], "and no surprise");
+        let a = read_export(&mut blob.as_slice(), &ExportSecret::passphrase(PASS)).expect("decrypt");
+        assert!(a.entries.iter().all(|e| !e.path.contains("consulate")));
     }
 
     /// A backup export of `dir` skipping when its content matches `unless`;

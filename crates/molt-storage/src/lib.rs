@@ -49,6 +49,7 @@ pub use sealing::{is_restored, is_sealed, seal_at_rest, unseal_at_rest};
 pub mod branch;
 pub mod consulate_key;
 pub mod export;
+pub mod ext_files;
 pub mod import;
 mod segkeys;
 mod vault_epoch;
@@ -236,7 +237,7 @@ const WIKI_DRAFT_SEGMENT: u64 = u64::MAX - 12;
 const CHAIN_LOCK_SEGMENT: u64 = u64::MAX - 13;
 /// The lowest reserved marker — a log file numbered at or above it is
 /// ignored (see [`list_sorted`]).
-const RESERVED_SEGMENT_FLOOR: u64 = branch::BRANCH_SEGMENT;
+const RESERVED_SEGMENT_FLOOR: u64 = ext_files::KEYS_SEGMENT;
 /// Epochs whose own MLS generation mark is kept (delivery guarantee §16).
 const OWN_MARK_EPOCHS: usize = 4;
 /// B7: this seat's sealing-lock promises (`docs_archive/chain/chain_lock_design.md`
@@ -4175,6 +4176,7 @@ enum WriterMsg {
         reply: tokio::sync::oneshot::Sender<Option<Vec<u8>>>,
     },
     VaultEpoch(vault_epoch::Request),
+    ExtFiles(ext_files::Request),
     Close(mpsc::SyncSender<()>),
 }
 
@@ -5533,6 +5535,7 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                         let _ = reply.send(piece);
                     }
                     Ok(WriterMsg::VaultEpoch(request)) => request.run(&mut ws),
+                    Ok(WriterMsg::ExtFiles(request)) => request.run(&mut ws),
                     Ok(WriterMsg::LoadVaultPayload { secret_id, reply }) => {
                         let bytes = ws.read_vault_payload(&secret_id).unwrap_or_else(|e| {
                             tracing::warn!(error = %e, "vault payload unreadable");
@@ -7683,10 +7686,13 @@ mod tests {
     /// number is ignored, never the active segment.
     #[test]
     fn segment_floor_ignores_the_reserved_markers() {
-        assert_eq!(RESERVED_SEGMENT_FLOOR, branch::BRANCH_SEGMENT);
+        assert_eq!(RESERVED_SEGMENT_FLOOR, ext_files::KEYS_SEGMENT);
         const {
             assert!(
-                branch::BRANCH_SEGMENT < CHAIN_LOCK_SEGMENT
+                ext_files::KEYS_SEGMENT < ext_files::RECORD_SEGMENT
+                    && ext_files::RECORD_SEGMENT < ext_files::INDEX_SEGMENT
+                    && ext_files::INDEX_SEGMENT < branch::BRANCH_SEGMENT
+                    && branch::BRANCH_SEGMENT < CHAIN_LOCK_SEGMENT
                     && CHAIN_LOCK_SEGMENT < WIKI_DRAFT_SEGMENT
                     && WIKI_DRAFT_SEGMENT < PREFS_SEALED_SEGMENT
                     && PREFS_SEALED_SEGMENT < WALLET_SCAN_SEGMENT

@@ -1330,6 +1330,9 @@ mod tests {
         assert!(allowed_entry(&format!("vault/{hex}.bin")));
         for evil in [
             "vault/".to_string(),
+            "consulate/index.state".to_string(),
+            "consulate/keys.state".to_string(),
+            format!("consulate/{hex}.bin"),
             "vault/x.bin".to_string(),
             format!("vault/{}.bin", hex.to_uppercase()),
             format!("vault/{}.bin", &hex[1..]),
