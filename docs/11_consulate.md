@@ -1,346 +1,356 @@
-# Konsulat – externe Aufträge an die DAO
+# Consulate: requests from external clients
 
-Planungsstand vom 22.12.2026 · Keine Implementierung
+**Status: planning draft, 2026-12-22. Nothing built.**
 
-Das Konsulat nimmt externe Aufträge über MCP und REST entgegen. Die Mitglieder
-diskutieren und entscheiden gemeinsam. Der einreichende Client ruft Status und
-Ergebnis mit seinem API-Key an einer beliebigen teilnehmenden Instanz ab.
+External clients send requests to a DAO over MCP or REST. Members discuss and
+decide. The client reads status and result with its API key at any
+participating instance.
 
-**Geltungsbereich.** Das Konsulat bearbeitet ausschließlich eingehende Aufträge.
-DAO-zu-DAO-Kommunikation und das Beauftragen anderer DAOs liegen außerhalb
-des Projektumfangs.
+**Scope:** incoming requests only. Messages between DAOs are
+[Diplomacy](12_dao_chat.md); commissioning other DAOs is out of scope. The
+Consulate is built first.
 
-## Festgelegte Produktentscheidungen
+## Decided
 
-### Zugang und Verteilung
+### Access and distribution
 
-- **Zugang per API-Key.** Externe Clients benötigen einen von der DAO
-  ausgestellten API-Key.
-- **Allgemeine Key-Verwaltung per Konsens.** Die DAO verwaltet mehrere
-  API-Keys. Jeder Key hat ein eigenes mehrzeiliges Freitextfeld für die
-  interne Beschreibung. Die DAO bestimmt selbst, wofür ein Key steht.
-  Es gibt kein festes Kunden- oder Dienstmodell. Anlegen, Ändern der
-  Beschreibung, Erneuern und Sperren erfolgen per DAO-Beschluss.
-- **Dezentraler Eingang.** Jede `moltd`-Instanz kann externe
-  Endpunkte für MCP und REST öffnen. Die empfangende Instanz verteilt eingehende
-  Anfragen an die gesamte DAO.
-- Die Anfragen landen in einer Warteschlange. Die Mitglieder einigen sich per
-  Konsens auf das Vorgehen und beantworten die Anfrage.
-- **Dezentraler Abruf.** Die DAO verteilt Status und freigegebenes
-  Ergebnis an alle Instanzen. Clients können mit ihrem API-Key an jedem
-  aktiven MCP- oder REST-Endpunkt der DAO den Status eigener Aufträge pollen
-  und das Ergebnis abrufen, unabhängig vom Eingangsknoten.
-- Ein eigenes Surface macht Warteschlange, Diskussionen und Abstimmungen nachvollziehbar.
-- **Optionales Charter-Feature.** Die DAO aktiviert das Konsulat per
-  Charter-Konsens. Danach entscheidet jede Instanz lokal, welche
-  externen Schnittstellen sie aktiviert.
+- **API key.** Clients need a key issued by the DAO. A plain key is enough; no
+  client signatures. The operator of the instance receiving a request sees the
+  key and could act as that client. Every request shows the seat it came in
+  through. *(revised 2026-12-22)*
+- **Keys by consensus.** The DAO holds several keys, each with a multi-line
+  internal description. No fixed customer or service model. Creating, editing
+  the description, renewing and revoking are DAO decisions.
+- **Entry at any instance.** A `moltd` instance may open MCP and REST for
+  clients; it distributes incoming requests to the whole DAO.
+- **Localhost only.** The client listener is separate from the member MCP port,
+  off by default and bound to localhost. No built-in TLS, public bind or onion
+  service: reaching it from elsewhere is the operator's own proxy or onion
+  service, outside `moltd`. *(revised 2026-12-22)*
+- **Retrieval at any instance.** Status and released result are distributed;
+  a client may poll any active endpoint of the DAO, whichever it submitted to.
+- **Own surface** for queue, discussions and votes.
+- **Optional charter feature**, enabled by charter consensus. Each instance then
+  decides locally which external interfaces it opens.
+- **Pause and switch off.** A vote can pause the surface or switch it off again.
+  This departs from the enable-only rule in
+  [charter features](../docs_archive/ritual/charter_features.md), for the
+  Consulate and Diplomacy only. *(revised 2026-12-22)*
 
-### Aufträge und Konsens
+### Requests and consensus
 
-- **Freie Auftragswahl.** Nutzer bestimmen die Art des Auftrags frei.
-  Fragen, Analysen, Arbeitsergebnisse und Aktionen mit Außenwirkung sind
-  Beispiele. Das Surface gibt keine abschließende Liste vor. Die DAO
-  entscheidet per Konsens über das Vorgehen.
-- **Freie Anfragen.** Für die erste Version ist kein Servicekatalog
-  vorgesehen. Die DAO soll perspektivisch unterschiedliche Dienste anbieten
-  können.
-- **Zahlungen** liegen außerhalb des Konsulatsprotokolls.
-- **Freie Formate.** Anfragen und Ergebnisse können Text, beliebig
-  strukturiertes JSON und Dateien einzeln oder kombiniert enthalten.
-- **Freier Ablauf je Auftrag.** Die DAO entscheidet für jeden Auftrag,
-  ob sie Annahme, Vorgehen und Ergebnis getrennt oder gemeinsam beschließt.
-  Bei einer einfachen Frage kann ein einziger Beschluss über die Antwort genügen.
-- **Konsensschwelle.** Für alle Beschlüsse im Konsulat gilt
-  die bestehende m-von-n-Schwelle der DAO. Der frei wählbare Ablauf je
-  Auftrag ändert diese Schwelle nicht.
-- **Antwortvorschläge.** Jedes DAO-Mitglied kann eine Antwort zu einem
-  Auftrag vorschlagen. Über den konkreten Vorschlag stimmen die Mitglieder
-  wie gewohnt mit der bestehenden DAO-Schwelle ab.
-- **Offene Aufträge und Verwerfen.** Ohne Konsens oder Rückzug bleibt der Auftrag
-  für neue Vorschläge offen. Es gibt keinen automatischen Fristablauf.
-  Die DAO kann den Auftrag mit einem eigenen Beschluss verwerfen.
-  Der Status „Verworfen“ schließt den Auftrag ab.
-- **Eigenständiges Surface.** Das Konsulat bleibt unabhängig von
-  Robo-Scrum. Eine Verknüpfung mit Boards oder Teilaufgaben ist nicht vorgesehen.
-- **Wake-Trigger.** Jedes Mitglied kann für sich einstellen, ob
-  neue Anfragen seinen Agenten automatisch wecken. Das gilt auch für
-  Anfragen, die über eine andere Instanz eingehen.
+- **Any kind of request:** questions, analyses, work products, actions with
+  outside effect. No closed list and no service catalogue in v1; the DAO may
+  offer different services later.
+- **Payments** are outside the protocol.
+- **Formats:** text, arbitrary JSON and files, alone or combined.
+- **Flow per request.** The DAO decides whether acceptance, approach and result
+  are voted separately or together. One decision on the answer can suffice.
+- **Threshold:** the DAO's m-of-n for every decision here.
+- **Nothing leaves without consensus:** every answer needs the m-of-n decision.
+- **Release:** once the block is final, or about 10 minutes after the releasing
+  seat applied it, so one offline seat holds nothing back. Accepted risk: the
+  block can rarely still be displaced after release. *(decided 2026-12-22)*
+- **Proposals.** Any member may propose an answer.
+- **Open requests never expire.** Without consensus or withdrawal a request
+  stays open for new proposals. The DAO can discard it by its own decision.
+- **Independent of Robo-Scrum;** no link to boards or tasks.
+- **Wakes.** A member's setting for external wakes is always respected, also for
+  votes on external content: they do not wake a seat with external wakes off.
+  External content is its own wake reason, off by default, with its own interval
+  and budget. *(revised 2026-12-22)*
 
-### Rechte externer Clients
+### External clients
 
-- **Externe Sicht.** Externe Clients sehen bei ihren eigenen Aufträgen
-  ausschließlich Status und freigegebenes Ergebnis. Stimmenstand, Einzelstimmen,
-  Begründungen, Diskussionen und Entwürfe bleiben intern.
-- **Rückzug.** Externe Clients können eigene offene Aufträge direkt
-  ohne DAO-Abstimmung zurückziehen. Die DAO verteilt den Status „Zurückgezogen“
-  an alle Instanzen. Damit ist der Auftrag abgeschlossen.
-- **Unveränderliche Anfrage.** Nach dem Einreichen können Clients
-  weder Text, JSON noch Dateien ändern oder ergänzen. Für Korrekturen können
-  sie einen offenen Auftrag zurückziehen und einen neuen einreichen.
+- **What they see:** status and released result of their own requests. Never
+  tallies, votes, reasons, discussion or drafts.
+- **Withdrawal** of an own open request needs no DAO vote.
+- **Immutable requests.** To correct one, withdraw it and submit again.
+- **No rework** on an answered request; submit a new one.
 
-### Queue, Limits und Aufbewahrung
+### Queue, limits, retention
 
-- **Freie Auswahl.** Mitglieder wählen selbst, welche offenen Aufträge
-  sie bearbeiten. Die Sortierung der Queue gibt keine Reihenfolge vor.
-- **Limit pro API-Key.** Die DAO legt in der Key-Verwaltung per
-  Konsens für jeden Key fest, wie viele Aufträge gleichzeitig offen sein
-  dürfen. Das Limit gilt über alle Eingangsinstanzen hinweg. Beantwortete,
-  verworfene und zurückgezogene Aufträge zählen nicht mehr mit.
-- **Anfragegröße und Standardwerte.** Die maximale Gesamtgröße von
-  Text, JSON und allen Dateien einer Anfrage ist pro API-Key einstellbar.
-  Die DAO kann in der Key-Verwaltung per Konsens die Standardwerte für
-  Anfragegröße und Anzahl offener Aufträge ändern. Voreingestellt sind
-  **5 offene Aufträge pro Key** und **5 MB pro Anfrage** inklusive Dateien.
-- **Spam-Schutz.** Die DAO konfiguriert die Rate-Limits per Konsens
-  in der Key-Verwaltung. Jedes Limit hat einen konfigurierbaren DAO-Standard
-  und kann pro API-Key einzeln überschrieben werden.
-- **Aufbewahrung.** Die DAO konfiguriert eine gemeinsame Frist für
-  abgeschlossene Aufträge und Ergebnisse. Sie gilt für alle API-Keys.
-- **Standardfrist.** Voreingestellt sind **3 Tage** ab Beantwortung,
-  Verwerfung oder Rückzug. Offene Aufträge bleiben davon unberührt.
-- **Interne Sichtbarkeit.** Diskussionen und Abstimmungen bleiben
-  im Konsulat bis zum Ende der Aufbewahrungsfrist des zugehörigen
-  Auftrags sichtbar. Sie laufen gemeinsam mit ihm ab.
-- **Nachbesserung.** Beantwortete Aufträge bleiben abgeschlossen.
-  Für eine Nachbesserung reichen Clients eine neue Anfrage ein.
+- **Free choice:** members pick what they work on; sorting implies no order.
+- **Open requests per key**, set by the DAO, counted across all instances.
+  Answered, discarded and withdrawn ones do not count. The limit may be exceeded
+  briefly while instances are out of contact and then shows as "6 of 5".
+  *(revised 2026-12-22)*
+- **Request size** (text, JSON, files) is set per key. The DAO changes the
+  defaults by consensus: **5 open requests per key**, **5 MB per request**.
+- **Rate limits** are configured by consensus: a DAO default, overridable per key.
+- **Retention:** one DAO-wide period for closed requests and results, default
+  **3 days** from answer, discard or withdrawal. Open requests are unaffected.
+- Discussion and votes stay visible as long as their request and expire with it.
 
-### Oberfläche und Schnittstellen
+### Interfaces
 
-- **Mitgliederansicht.** Oberhalb der zweigeteilten Ansicht zeigt eine
-  Statistikleiste die Anzahl der Aufträge in der Warteschlange, in Diskussion
-  oder Abstimmung, fertig und abgelehnt. Oben steht die sortierbare,
-  filterbare Auftragsliste mit Seitenwechsel. Unten stehen Anfrage und
-  Antwort für den ausgewählten Auftrag. Diskussion und Abstimmung sind
-  direkt erreichbar, ebenso der Rücksprung zur Liste.
-- **Externer Zugriff ausschließlich headless.** MCP und REST bieten
-  denselben Funktionsumfang. Jede `moltd`-Instanz kann beide Schnittstellen
-  unabhängig schalten. Möglich sind nur MCP, nur REST, Parallelbetrieb oder
-  beide aus. Die grafische Oberfläche bleibt den DAO-Mitgliedern vorbehalten.
-- **Vollständige Bedienung über das Mitglieder-MCP.** Alle Funktionen der
-  Mitgliederansicht sind auch ohne GUI verfügbar. Dazu gehören die Verwaltung
-  von API-Keys und Limits, Queue und Statistik, Auftragsdetails, Dateien,
-  Diskussionen, Vorschläge, Abstimmungen, Vorschau und Einstellungen.
-  Für GUI und Mitglieder-MCP gelten dieselben Rechte und Konsensregeln.
-  Externe API-Keys gewähren keinen Zugriff auf das Mitglieder-MCP.
-- **Live-Aktualisierung.** Statistik, Auftragsliste, Details,
-  Diskussion und Abstimmung aktualisieren sich direkt, sobald die lokale
-  Instanz neue Daten erhält. Ein eigener Aktivitätsfeed entfällt.
+- **Member view:** a statistics bar (waiting, in discussion or vote, done,
+  discarded) above a sortable, filterable, paged request list, with request and
+  answer of the selected entry below. Discussion and vote are one click away,
+  and so is the way back.
+- **External access is headless.** MCP and REST offer the same functions; each
+  instance switches them independently. The GUI is for members only.
+- **Everything over the member MCP:** keys, limits, queue, statistics, details,
+  files, discussion, proposals, votes, preview, settings, with the same rights
+  and consensus rules as the GUI. External keys give no access to it.
+- **Live updates** as soon as the local instance has new data. No activity feed.
 
-## Designentwurf
+## Defaults set by us (not owner decisions)
 
-Die folgenden Abschnitte konkretisieren die Produktentscheidungen. Die
-technischen Details und die Startwerte der Rate-Limits sind Vorschläge.
+- The block holds only a salted hash and ids; content lives in a deletable,
+  replicated store with its own catch-up.
+- Text and JSON first, files later (5 MB takes about 29 minutes per hop at the
+  default pace).
+- External status words: `open`, `cancel_requested`, `answered`, `discarded`,
+  `withdrawn`.
+- Competing answers close when one is approved.
 
-### Ablauf
+## Proposed design
 
-Die folgenden Schritte sind ein Beispiel. Die DAO kann die Abstimmungen je
-Auftrag kombinieren.
+Technical proposals for review. The starting values of the rate limits are
+proposals too.
 
-1. **Einreichen.** Der Client authentifiziert sich mit dem API-Key und sendet
-   die frei kombinierten Inhalte und eine Kennung für Wiederholungsversuche.
-   Er erhält eine Eingangsbestätigung mit Auftrags-ID. Eine Wiederholung mit
-   derselben Key-ID und Kennung liefert dieselbe Auftrags-ID.
-2. **Eingang.** Die empfangende Instanz speichert den Auftrag lokal und
-   verteilt ihn mit derselben ID an die DAO. Offline-Mitglieder holen ihn
-   beim nächsten Abgleich nach. Die gemeinsame Queue zeigt jede Anfrage
-   einmal. Eine Eingangsbestätigung lässt die Annahme durch die DAO offen.
-3. **Beraten.** Mitglieder diskutieren im Auftragsthread und schlagen ein
-   Vorgehen vor. Bei einfachen Fragen kann ein konkreter Antwortentwurf
-   zugleich der Vorschlag sein.
-4. **Bearbeiten.** Die Mitglieder erarbeiten die Antwort.
-   Für Aktionen mit Außenwirkung ist vorab zu klären,
-   welcher Beschluss sie autorisiert und wer sie ausführt.
-5. **Entscheiden.** Die Abstimmung bezieht sich auf eine feste Fassung.
-   Die Fassung umfasst auch JSON und Dateien. Änderungen erzeugen eine neue
-   Fassung mit eigener Abstimmung. Ein abgelehnter Antwortvorschlag
-   lässt den Auftrag offen. Zum Verwerfen des Auftrags stimmen die
-   Mitglieder über einen eigenen Vorschlag ab.
-6. **Abrufen.** Alle Instanzen erhalten die freigegebene Antwort mit derselben
-   Auftrags-ID. Clients können beim Polling den Endpunkt wechseln. Noch nicht
-   synchronisierte Instanzen melden den ausstehenden Abgleich. Bis zum Ende der
-   DAO-weiten Aufbewahrungsfrist ist der Abruf wiederholbar.
+### State
 
-### API-Keys
+A block is permanent: an applied entry outside a last-write slot survives every
+checkpoint (`applied_lww_slot`, `crates/molt-core/src/chain.rs:702`). Gossip is
+not backfilled to a rejoiner, and a chat thread expires on its own inactivity.
+Requests therefore need a third class of state, shared with Diplomacy.
 
-Im Bereich **API-Keys** sehen Mitglieder pro Key eine kurze Kennung, den
-Status, die Beschreibung und die Auslastung, etwa „3 von 5 offen“. Über
-die Auslastung gelangen sie zu den offenen Aufträgen des Keys.
+| Data | Where |
+|---|---|
+| Key records, limits, retention period, pause | block |
+| Answer or discard decision | block: request id, salted content hash |
+| Request, answer content, withdrawal | consulate store (deletable, own catch-up) |
+| Files (later) | file plane, holding mandatory |
+| Discussion | chat, expiry tied to the request |
+| Usage counters | local |
 
-Beim Anlegen und Bearbeiten eines Keys steht ein mehrzeiliges Freitextfeld
-für die interne Beschreibung zur Verfügung. Die DAO kann dort etwa einen
-Auftraggeber, ein Projekt, einen Dienst oder Vereinbarungen festhalten.
-Der Freitext hat keine Wirkung auf Zugriffsrechte.
+- The hash is salted because a short answer such as "yes" can be guessed from a
+  plain one.
+- **What deletion means:** after the period, content leaves the seats' stores
+  and views. Hash and ids stay in the chain; backups and members' own copies
+  are not reached. Tell clients so.
+- The chain has no clock: each seat persists its own close time, so expiry is
+  not simultaneous.
+- Key descriptions in blocks stay readable until superseded and cut.
+- Dropping closed entries at a checkpoint needs a new versioned fold rule,
+  designed with the core because it changes signed bytes.
+- The first block of a new surface strands older builds: require every seat's
+  capability before enabling.
+- Requests get a short id derived from content, not a running number, which
+  would need a coordinator.
 
-Die ersten beiden Werte sind festgelegt. Die Rate-Limits sind Vorschläge für den Start.
+### Flow
 
-| Einstellung | DAO-Standard |
+The DAO may combine the votes.
+
+1. **Submit** with key, content and idempotency key. The request id derives from
+   key id and idempotency key, so two instances produce the same one. A repeat
+   returns it; a different body returns a conflict.
+2. **Intake.** The instance stores and distributes the request. The
+   acknowledgement means "stored here", not accepted by the DAO; "replicated"
+   once another seat holds everything.
+3. **Discuss** in the request thread and propose an approach or an answer.
+4. **Work** on the answer.
+5. **Decide** on a fixed version including JSON and files; a change makes a new
+   version. A rejected proposal leaves the request open. The first terminal
+   block per request wins, later ones are void. Votes and releases require the
+   complete content.
+6. **Retrieve.** Instances converge on the released answer. One that has not
+   synchronised says so. Repeatable until the retention period ends.
+
+### API keys
+
+- The proposer's instance draws 256 random bits. The proposal carries key id,
+  SHA-256, limits and description. No slow password hash at that entropy.
+- The key is shown once, on that instance, after the block applies; until then
+  it is sealed locally. If lost, renew.
+- Proposer and client hold it; every endpoint the client uses sees it. Other
+  instances store the hash.
+- Renewal keeps the key id, with an optional overlap of about 24 h. Revocation
+  has none and applies at once, without waiting for finality.
+- An instance serves a key only if it recently matched heads with n-m other
+  seats, otherwise `not_synced`. With itself that set overlaps the m signers of
+  a revocation. An isolated instance therefore serves nobody.
+- The **API keys** view lists short id, status, description and load ("3 of 5
+  open"), linking to the key's open requests. The secret never appears in queue
+  or vote history.
+
+### Limits
+
+| Setting | DAO default |
 |---|---:|
-| Maximal offene Aufträge pro Key | 5 |
-| Maximale Anfragegröße inklusive Dateien | 5 MB |
-| Neue Aufträge in 60 Sekunden | 5 |
-| Neue Aufträge in 60 Minuten | 20 |
-| Status- und Ergebnisabrufe zusammen in 60 Sekunden | 60 |
+| Open requests per key | 5 |
+| Request size including files | 5 MB |
+| New requests per 60 seconds | 5 |
+| New requests per 60 minutes | 20 |
+| Status and result polls per 60 seconds | 60 |
 
-Jedes Feld zeigt den wirksamen Wert und bietet die Wahl zwischen
-„DAO-Standard“ und „Eigener Wert“. Änderungen des Standards gelten für
-Keys, die ihn verwenden. Individuelle Werte bleiben erhalten. Die Prüfung
-erfolgt beim Eingang vor der Verteilung und vor dem Wecken der Agenten.
+- Each field shows the effective value: "DAO default" or "own value".
+- An exact global limit cannot hold in a partition: two isolated instances
+  cannot both accept and never exceed it together. Each checks its local view;
+  rate limits are per instance with best-effort sharing.
+- Both submission windows are sliding. Closing a request frees a queue slot but
+  does not reset the windows. An identical retry uses no slot and wakes nobody.
+- Over the poll limit: `rate_limited` with `retry_after_seconds`. Withdrawal
+  stays possible.
+- Limits are checked at intake, before distribution and wakes. Each instance
+  also bounds invalid, repeated and oversized calls locally.
+- Open requests can fill a key's quota, but not permanently: the client can
+  withdraw them and the DAO can discard them.
 
-Jeder Auftrag verweist auf eine stabile Key-ID. Die Queue zeigt die kurze
-Kennung. Die Detailansicht zeigt die Beschreibung direkt über dem Auftrag.
-Beim Erneuern bleibt die Key-ID erhalten. Ein separat angelegter Key erhält
-eine eigene ID, auch bei identischer Beschreibung.
+### Withdrawal
 
-Der vollständige API-Key wird bei der Ausgabe einmal angezeigt. Der geheime
-Wert erscheint weder in der Queue noch im Abstimmungsverlauf. Die Beschreibung
-bleibt intern.
+A withdrawal can race a decision, so it cannot close a request at once. A sealed
+answer wins. On receiving a withdrawal, honest seats stop signing; the client
+sees `cancel_requested`, then `withdrawn` once n-m+1 seats that have not signed
+an answer confirm it. With fewer seats online it stays pending.
 
-### Spam-Schutz
+### MCP and REST
 
-Beide Einreichungslimits gelten gleichzeitig in gleitenden Zeitfenstern.
-So kann ein Key sofort fünf Aufträge einstellen. Abschließen oder Zurückziehen
-gibt einen Platz in der Queue frei, setzt aber die Zeitfenster nicht zurück.
-Ein identischer Wiederholungsversuch mit derselben Kennung erzeugt keinen
-neuen Auftrag, verbraucht keinen zusätzlichen Platz und weckt niemanden erneut.
+Both adapters call the same engine operations, on their own listener, router and
+tool catalogue with their own connection pool.
 
-Das separate Abruflimit erlaubt bei fünf offenen Aufträgen das Polling
-jedes Auftrags alle zehn Sekunden mit Reserve für Ergebnisabrufe. Bei
-Überschreitung meldet der Endpunkt `rate_limited` mit `retry_after_seconds`.
-Rückzüge bleiben auch bei ausgeschöpftem Einreichungs- oder Abruflimit möglich.
-
-Die Limits gelten pro Key über alle Instanzen hinweg. Wie sich die Instanzen
-bei parallelen Anfragen und Verbindungsabbrüchen koordinieren, ist noch offen.
-Jede Instanz sollte zusätzlich lokal die Last durch ungültige, wiederholte
-und übergroße Aufrufe begrenzen, bevor diese die DAO erreichen.
-
-### Externe Schnittstellen · MCP und REST
-
-Die beiden Adapter verwenden dieselben Operationen der Engine. Vorschlag
-für die Zuordnung der Tools und Routen
-
-| MCP-Tool | REST | Rückgabe |
+| MCP tool | REST | Returns |
 |---|---|---|
-| `request_submit` | `POST /requests` | ID, Eingangsstatus, empfohlenes Abfrageintervall |
-| `request_cancel` | `POST /requests/{id}/cancel` | Status „Zurückgezogen“ bei erfolgreichem Rückzug |
-| `request_status` | `GET /requests/{id}/status` | Aktueller Auftragsstatus |
-| `request_result` | `GET /requests/{id}/result` | Freigegebenes Ergebnis, andernfalls aktueller Status einschließlich „Verworfen“ oder „Zurückgezogen“ |
+| `request_submit` | `POST /v1/requests` | id, intake status, suggested poll interval |
+| `request_cancel` | `POST /v1/requests/{id}/cancel` | `cancel_requested` or `withdrawn` |
+| `request_status` | `GET /v1/requests/{id}/status` | status |
+| `request_result` | `GET /v1/requests/{id}/result` | released result, else status |
 
-Beide Schnittstellen unterstützen Text, JSON und Dateien. Sie teilen
-API-Keys, Auftrags-IDs, Wiederholungskennungen, Status, Fehler und Limits.
-Ein über MCP eingereichter Auftrag kann per REST abgefragt oder zurückgezogen
-werden und umgekehrt. Ein Wechsel der Schnittstelle setzt keine Zähler zurück.
+- One set of keys, ids, idempotency keys, statuses, errors and counters.
+- Errors: `invalid_key`, `not_synced`, `limit_open`, `rate_limited`,
+  `too_large`, `conflict`, `not_found`. A foreign id reads `not_found`.
+- The id alone grants no access: withdrawal, status and result need the matching
+  key.
+- REST: multipart upload, separate file download, `Retry-After`.
+- MCP: files as base64 in the call; point large files to REST.
+- The member port is not reused: it operates the machine
+  ([ADR-0007](../docs_archive/adr/0007-agent-operates-the-machine.md)), and its
+  request line is capped at 1 MiB (`crates/molt-mcp/src/lib.rs:610`), while 5 MB
+  in base64 is about 6.7 MB. The body cap follows the key's limit and applies
+  after authentication.
+- Libraries: reuse `rmcp`, `hyper`, `subtle`. `axum` and `governor` would be new
+  and need the ring and C-code checks.
 
-Die lokalen Schalter für externes MCP und REST gelten unabhängig vom
-Mitglieder-MCP. Dieser erlaubt die Bedienung der Maschine
-([ADR-0007](../docs_archive/adr/0007-agent-operates-the-machine.md)).
-Beide externen Schnittstellen bieten ausschließlich die Auftragsfunktionen an.
-Jeder Endpunkt prüft den von der DAO beschlossenen Key-Status. Für Rückzug,
-Status und Ergebnis muss die Key-ID zum Auftrag passen. Die Auftrags-ID allein
-gewährt keinen Zugriff.
-Offen bleibt, wie eine Instanz bei unterbrochener Synchronisation mit
-möglicherweise veralteten Schlüsselrechten umgeht.
+### Wakes
 
-### Mitgliederansicht
+- The new reason is called `external` and stays out of the default list: an
+  absent `wake_on` means every reason (`crates/molt-core/src/lib.rs:480`).
+- `vote_pending` (`maybe_wake_pending`, `crates/molt-engine/src/chat.rs:1115`)
+  must skip external items for seats without `external`.
 
-Skizze mit Beispieldaten
+### External content
+
+- Request content reaches agents marked as untrusted external data, never in
+  wake environment variables. The wake instructions say so for both surfaces.
+- Request text grants no rights to act.
+- Voters see the full answer and its files; unopened attachments are flagged.
+- Files: SVG is never decoded, images are bounded, other types show name, size
+  and hash. No automatic fetching or opening.
+
+### Member view
+
+Sample data:
 
 ```text
-  12 Wartend     5 Diskussion / Abstimmung     28 Fertig     3 Abgelehnt
- ──────────────────────────────────────────────────────────────────────────
-  [Suche …]      [Status ▾]    [API-Key ▾]    [Meine Stimme fehlt □]
-  Eingang ↓   Auftrag                   Key     Status         Aktivität
-  10:42       #53  Datenauswertung      7F2A    Wartend             —
-▸ 10:35       #52  Bericht prüfen       8E14    Abstimmung      6 💬  2/3
-  10:27       #51  Quellenvergleich     7F2A    Diskussion      4 💬
-                                             1–3 von 48     ‹  1 / 16  ›
- ══════════════════════════════════════════════════════════════════════════
-  #52  Bericht prüfen                [Diskussion · 6]  [Abstimmung · 2/3]
-  8E14 · Interne Beschreibung des Keys
+  12 Waiting    5 Discussion / vote     28 Done     3 Discarded
+ --------------------------------------------------------------------------
+  [Search …]     [Status ▾]   [API key ▾]   [My vote missing □]
+  Received ↓   Request                   Key     Status         Activity
+  10:42        #c41e Data analysis       7F2A    Waiting             -
+▸ 10:35        #9b07 Check report        8E14    Vote           6 💬  2/3
+  10:27        #5da2 Compare sources     7F2A    Discussion     4 💬
+                                             1-3 of 48      ‹  1 / 16  ›
+ ==========================================================================
+  #9b07  Check report               [Discussion · 6]  [Vote · 2 of 3 needed]
+  8E14 · internal description of the key        came in through: seat B
 
-  Anfrage                              Antwortentwurf · v2
-  Bitte prüft den Bericht …            Wir haben drei Punkte gefunden …
-  [Bericht.pdf]                        [Versionen]  [Externe Vorschau]
+  Request                              Draft answer · v2
+  Please check the report …            We found three points …
+  [report.pdf]                         [Versions]  [External preview]
 ```
 
-**Statistikleiste.** Vier anklickbare Kacheln zeigen große Zahlen mit
-Symbol und Text. Ein Klick filtert die Liste, ein zweiter hebt den Filter
-auf. Die Werte beziehen sich auf alle Seiten innerhalb der Aufbewahrungsfrist.
-Suche und Key-Filter wirken auf die Zahlen. Der Statusfilter wirkt nur auf
-die Liste, damit die übrigen Kategorien sichtbar bleiben.
+- **Statistics.** Four clickable tiles filter the list; a second click clears.
+  Counts cover all pages within retention. Search and key filter affect them,
+  the status filter does not. A request counts once. "Discarded" counts only
+  discard decisions; withdrawn ones are filterable and in no tile.
+- **List.** Header click sorts. Filter, search and sort apply before paging. The
+  splitter moves; list and details scroll separately.
+- **Live updates** keep the selection by request id and move neither focus nor
+  scroll position. A new proposal does not replace the version being voted on.
+- **Details** show request and answer with text, JSON and files, drafts clearly
+  apart from released answers. Open requests without one offer "Propose answer".
+  The external preview shows only status and the released or proposed version.
+- **Discussion and vote** show the exact proposal, votes with reasons and the
+  threshold. "Back to list" and Esc restore filter, sort, page, scroll,
+  selection and focus; if the request left the filter, a short note says why.
+- **States to show:** not synchronised (voting paused), threshold unreachable,
+  files pending, file not available, expired, paused.
 
-Jeder Auftrag zählt höchstens einmal. Diskussion und Abstimmung teilen
-sich eine Kachel. In der Liste ist die aktuelle Phase erkennbar. „Abgelehnt“
-zählt ausschließlich per DAO-Beschluss verworfene Aufträge. Eine abgelehnte
-Antwort lässt den Auftrag offen. Zurückgezogene Aufträge bleiben separat
-filterbar und zählen in keiner der vier Kacheln.
+## Acceptance scenarios
 
-**Live-Aktualisierung.** Änderungen erhalten die Auswahl anhand der
-Auftrags-ID. Neue Einträge verschieben weder den Lesefokus noch die
-Scrollposition. Bei einer offenen Abstimmung bleibt die angezeigte Fassung
-eindeutig erkennbar. Ein neuer Vorschlag ersetzt sie nicht automatisch.
+- **Member MCP.** Without a GUI a member proposes a key, checks and discusses a
+  request, proposes an answer (with an attachment once files exist) and follows
+  the decision. Others vote in GUI or MCP and see the same state.
+- **Interface switch.** Submit over MCP at A; after synchronisation (and, for
+  files, replication) read status and result over REST at B, and the reverse.
+- **Confidentiality.** At an honest instance another key can neither read nor
+  withdraw the request. No key shows discussion, votes, drafts or descriptions.
+- **Consensus.** A rejected proposal keeps the request open. A decided answer, a
+  discard or a confirmed withdrawal closes it. After synchronisation all
+  instances show the same closure, also when withdrawal and decision raced.
+- **Limits.** With 4 open and a limit of 5, a synchronised instance accepts one
+  more. Two instances out of contact may each accept one; after synchronisation
+  the key shows "6 of 5" and takes nothing more. An identical retry causes no
+  second wake.
+- **Wakes.** A seat with `external` off is woken neither by a request nor by a
+  vote on it.
+- **View.** After a vote on page three and a live update, going back lands at
+  the same place in the filtered list.
+- **Retention.** Each seat drops request, result, discussion and votes from view
+  and store together, 3 days after its recorded close time. Hash and ids remain.
+  An equally old open request stays.
 
-**Oben · Auftragsliste.** Spaltenköpfe wechseln die Sortierrichtung. Filter,
-Suche und Sortierung gelten vor der Seiteneinteilung. Die ausgewählte Zeile
-bleibt hervorgehoben. Die Trennlinie lässt sich verschieben, Liste und Details
-scrollen unabhängig.
+## Build order
 
-**Unten · Details.** Ein Zeilenklick zeigt Originalanfrage und Antwort mit
-Text, JSON und Dateien. Entwürfe sind klar von freigegebenen Antworten
-unterschieden. Fehlt eine Antwort, erscheint bei offenen Aufträgen die
-Aktion „Antwort vorschlagen“. Die externe Vorschau zeigt nur Status und
-freigegebenes Ergebnis beziehungsweise die zur Freigabe vorgesehene Fassung.
+1. State and wire specification, including the release rule.
+2. Core (large): surface, pause, key records, store with catch-up,
+   first-terminal-wins, checkpoint rule, `external` wake reason.
+3. First usable version: text and JSON up to about 64 KiB, REST, member MCP,
+   soft limits, release rule.
+4. External MCP adapter.
+5. Files.
+6. GUI; statistics and live polish last.
+7. Later: answer proofs a client can check.
 
-**Diskussion und Abstimmung.** Ein Klick auf die Aktivität in der Zeile
-oder die entsprechende Schaltfläche im Detailkopf öffnet den Auftragsthread
-oder die Abstimmung. Dort sehen Mitglieder den genauen Vorschlag, die
-Stimmen mit Begründungen und die erreichte Schwelle. Sie können direkt
-zustimmen oder ablehnen. „Zurück zur Liste“ und Esc stellen Filter, Sortierung,
-Seite, Scrollposition, Auswahl und Tastaturfokus wieder her. Ist der Auftrag
-inzwischen aus dem Filter gefallen, bleibt der Filter erhalten und ein kurzer
-Hinweis erklärt, warum die Zeile fehlt.
+## Release rule
 
-## Offene technische Fragen
+An answer leaves when its block is final, or after a bounded wait of about 10
+minutes, counted only while the seat runs and no fork is open. Also governs
+[Diplomacy](12_dao_chat.md). If the block is displaced after that, the decision
+returns to the vote and the client may hold an answer the chain no longer
+carries. The vault bounds a comparable wait at 24 h
+(`crates/molt-engine/src/vault/grant.rs:29`).
 
-- Wenn zwei Instanzen gleichzeitig den letzten freien Platz eines Keys
-  vergeben wollen, muss die DAO die Einhaltung des Limits koordinieren.
-- Für einen gleichzeitigen Rückzug und DAO-Beschluss ist festzulegen,
-  welcher Abschluss gilt und wann der Client die Bestätigung erhält.
-- Der heutige Chat verteilt Nachrichten an alle Mitglieder. Ein Threadname
-  ist keine Zugriffskontrolle. Eine externe Ansicht braucht eine explizite
-  Auswahl der sichtbaren Inhalte.
-- Auch authentifizierte Clients können die Queue füllen oder Agenten zu Aktionen
-  verleiten. Vor Replikation und automatischem Wecken sind Größenlimits,
-  Kapazität und Verhalten bei Überlast festzulegen. Auftragstext allein
-  erteilt keine Ausführungsrechte.
-- Eine abgestimmte Antwort kann früher vorliegen als die Finalität des
-  zugehörigen Blocks. Der Freigabezeitpunkt muss für alle Zugänge eindeutig
-  sein, damit Clients keine widersprüchlichen Endergebnisse erhalten.
-- Wie bleiben Dateien an allen Endpunkten abrufbar, auch wenn der
-  Eingangsknoten ausfällt? Wie werden Auftragsdaten nach Fristablauf aus
-  der Anzeige und dem Speicher entfernt, während die Beschlüsse der DAO
-  überprüfbar bleiben?
+## Open technical questions
 
-## Abnahmeszenarien
-
-- **Mitglieder-MCP.** Ein Mitglied kann ohne GUI einen Key vorschlagen,
-  einen eingegangenen Auftrag prüfen und diskutieren, eine Antwort mit
-  Anhang vorschlagen und den Beschluss verfolgen. Andere Mitglieder können
-  über GUI oder Mitglieder-MCP abstimmen. Beide Wege zeigen denselben Stand.
-- **Wechsel der Schnittstelle.** Ein Client reicht über MCP bei Instanz A
-  Text, JSON und eine Datei ein. Nach der Synchronisation ruft er bei B
-  per REST Status und Ergebnis ab. Der umgekehrte Weg funktioniert ebenso.
-- **Vertraulichkeit.** Ein anderer Key kann den Auftrag weder abrufen noch
-  zurückziehen. Auch der einreichende Key sieht keine internen Diskussionen,
-  Stimmen, Entwürfe oder Key-Beschreibungen.
-- **Konsens.** Ein abgelehnter Antwortvorschlag hält den Auftrag offen.
-  Erst eine beschlossene Antwort, ein Beschluss zum Verwerfen oder ein
-  Rückzug schließt ihn ab. Alle Instanzen zeigen denselben Abschluss.
-- **Limits.** Bei vier offenen Aufträgen und dem Standardlimit fünf bleibt
-  auch nach zwei gleichzeitigen Einreichungen an verschiedenen Instanzen
-  höchstens ein weiterer Auftrag offen. Eine identische Wiederholung löst
-  keinen weiteren Wake-Trigger aus.
-- **Ansicht.** Nach dem Öffnen einer Abstimmung auf Seite drei und einem
-  Live-Update führt der Rücksprung zur gefilterten Liste am bisherigen Ort.
-- **Frist.** Mit den Standardwerten endet die Sichtbarkeit von Auftrag,
-  Ergebnis, Diskussion und Abstimmung gemeinsam drei Tage nach Abschluss.
-  Ein gleich alter offener Auftrag bleibt verfügbar.
+- What a client is shown when a released answer is displaced and another one is
+  decided.
+- Who executes an action with outside effect, and which decision authorises it?
+  Suggested: v1 delivers answers only, later a decision names one seat. Any
+  agent acting risks duplicates.
+- One identical reply for unknown, foreign and not-synchronised ids, or a
+  separate `not_synced`?
+- The `not_synced` rule narrows when limits can be exceeded: is n-m the right
+  bound?
+- Should results be signed so a client can check them (the Diplomacy DAO key
+  would fit)?
+- What happens to open requests of a revoked key, and to its results?
+- How does a client learn the endpoint URLs? A list also exposes which seats
+  serve.
+- What does pause or switch-off do to open requests and unreleased answers, and
+  how is it encoded?
+- How does a rejoined seat get an open request's discussion, given that chat is
+  not backfilled?

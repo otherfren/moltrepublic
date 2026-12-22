@@ -1,298 +1,388 @@
-# Diplomatie – Kommunikation zwischen DAOs
+# Diplomacy: communication between DAOs
 
-Planungsentwurf · 22.12.2026
+**Status: planning draft, 2026-12-22. Nothing built.**
 
-## Festgelegt
+A surface of its own, separate from the [Consulate](11_consulate.md) and built
+after it.
 
-Das neue Surface ermöglicht die Kommunikation zwischen Kollektiven. Es ist
-eigenständig und liegt außerhalb des [Konsulats](11_consulate.md).
+## Decided
 
-### 1.1 Ausschließlich 1:1-Kommunikation
+### 1.1 One to one only
 
-Jedes Gespräch verbindet genau zwei DAOs. Jede Nachricht hat genau eine
-sendende DAO und eine bestätigte Partner-DAO als Empfängerin. Öffentliche
-Beiträge, Gruppenchats und Broadcasts sind ausgeschlossen.
+A conversation connects exactly two DAOs. Each message has one sending DAO and
+one confirmed partner DAO as recipient. No public posts, group chats or
+broadcasts.
 
-Jede DAO führt ein eigenes Adressbuch und ein Postfach.
+Each DAO keeps its own address book and mailbox:
 
-- **Adressbuch.** Die DAO wählt für ein Gespräch genau einen bestätigten Kontakt.
-- **Eingangsqueue.** Hier gehen Nachrichten der jeweiligen Partner-DAO ein.
-- **Ausgangsqueue.** Jede beschlossene Nachricht wartet hier auf die
-  Zustellung an die im Beschluss benannte Partner-DAO.
+- **Address book:** a conversation picks exactly one confirmed contact.
+- **Inbox:** messages from partner DAOs arrive here.
+- **Outbox:** each decided message waits here for delivery to the partner named
+  in the decision.
 
-### 1.2 Gegenseitige Bestätigung
+### 1.2 Mutual confirmation
 
-Erst wenn beide DAOs die Verbindung bestätigt haben, können sie Nachrichten
-miteinander austauschen.
+Messages flow only after both DAOs have confirmed the connection.
 
-### 1.3 Bestätigung per Konsens
+### 1.3 Confirmation by consensus
 
-Jede DAO bestätigt die Verbindung durch einen eigenen Beschluss mit ihrer
-bestehenden Konsensschwelle. Beide Beschlüsse sind für die Aktivierung nötig.
+Each DAO confirms by its own decision with its existing threshold. Both are
+needed.
 
-### 1.4 Jede Nachricht per Konsens
+### 1.4 Every message by consensus (revised 2026-12-22)
 
-Die Kollektive sprechen miteinander. Absender ist die DAO. Für jede Nachricht
-einschließlich jeder Antwort beschließt die sendende DAO den Inhalt und die
-einzelne Empfängerin mit ihrer bestehenden Konsensschwelle. Erst danach
-darf die Ausgangsqueue die Nachricht versenden.
+The collectives speak; the sender is the DAO. For every message and reply the
+sending DAO decides content and recipient with its threshold. Only then may the
+outbox send it. Nothing leaves the DAO without this decision.
 
-### 1.5 Ein fortlaufender Chat pro Partner-DAO
+Release (decided 2026-12-22): once the block is final, or about 10 minutes after
+the sending seat applied it, so one offline seat holds nothing back.
 
-Alle ein- und ausgehenden Nachrichten zwischen zwei DAOs erscheinen in
-einem gemeinsamen chronologischen Verlauf. Antworten bleiben im selben
-Chat. Es gibt keine separaten Themen- oder Antwortthreads.
+### 1.5 One chat per partner
 
-### 1.6 Einladungslinks und Kontaktkarten
+All messages with one partner form one chronological history. No topic or reply
+threads.
 
-Eine DAO kann einen Einladungslink erstellen, den die andere DAO importiert.
-Alternativ tauschen beide DAOs ihre Kontaktkarten aus und importieren sie.
-Beide Wege erfordern anschließend die Bestätigung beider DAOs per Konsens.
+### 1.6 Invitation links and contact cards (revised 2026-12-22)
 
-### 1.7 Sichtbares DAO-Profil
+One DAO creates an invitation link the other imports, or both exchange contact
+cards. Either way both DAOs then confirm by consensus. Before that vote the
+fingerprint is compared over a second channel (our default).
 
-Die Partner-DAO sieht den Namen, die eindeutige ID, das Logo und die
-Beschreibung des Kollektivs.
+### 1.7 Visible profile
 
-### 1.8 Logo und externe Beschreibung
+The partner sees the collective's name, unique id, logo and description.
 
-Das Profil übernimmt das bestehende DAO-Logo. Die DAO beschließt eine
-separate Beschreibung für ihre Partner per Konsens. Der Chartertext bleibt
-intern.
+### 1.8 Logo and external description
 
-### 1.9 Einseitige Beendigung per Konsens
+The profile uses the existing DAO logo. A separate description for partners is
+decided by consensus. The charter text stays internal.
 
-Jede DAO kann die Verbindung durch einen eigenen Konsensbeschluss beenden.
-Die Zustimmung der Partner-DAO ist dafür nicht erforderlich.
+### 1.9 One-sided termination
 
-### 1.10 Chatverlauf nach der Trennung
+Either DAO can end the connection by its own decision, without the partner's
+consent.
 
-Jede DAO entscheidet unabhängig, ob sie den bisherigen Chatverlauf auf
-ihrer Seite behält oder löscht. Ihre Entscheidung hat keine Auswirkung
-auf die Kopie der anderen DAO.
+### 1.10 History after separation
 
-### 1.11 Versandstopp bei Beendigung der Kommunikationsbeziehung
+Each DAO decides for itself whether to keep or delete its copy.
 
-Sobald eine Instanz von der beschlossenen Trennung erfährt, stoppt sie den
-Versand an die bisherige Partner-DAO. Die Ausgangsqueue markiert noch nicht
-versandte Nachrichten als storniert, auch wenn sie bereits beschlossen waren.
-Weitere Zustellversuche entfallen. Eine vorübergehende Netzwerkunterbrechung
-löst diesen Versandstopp nicht aus.
+### 1.11 Sending stops on termination (revised 2026-12-22)
 
-### 1.12 Nachrichtenformate
+An instance that learns of a decided separation stops sending to that partner.
+Unsent messages, decided ones included, are marked cancelled; no more retries. A
+network outage does not trigger this. The partner gets a signed notice of the
+separation, so its retries end too.
 
-Nachrichten unterstützen Text, Dateien und strukturiertes JSON.
-Der Beschluss über eine Nachricht umfasst alle enthaltenen Bestandteile.
+### 1.12 Formats
 
-### 1.13 Aufbewahrungsfrist
+Text, files and JSON. A message decision covers all parts. Text and JSON come
+first, files later (our default).
 
-Für die eigene Kopie des Gesprächs gilt die Aufbewahrungsfrist des internen
-Chats der jeweiligen DAO. Die beiden Partner können daher unterschiedliche
-Fristen haben.
+### 1.13 Retention
 
-### 1.14 Zustellung bei vorübergehender Nichterreichbarkeit
+A DAO's own copy follows its internal chat retention, so partners may differ.
 
-Die Ausgangsqueue wiederholt Zustellversuche bis zur Zustellung oder
-zur Trennung gemäß 1.11. Auch nach Ablauf der Aufbewahrungsfrist des
-Chatverlaufs bleiben die für die Zustellung benötigten Inhalte einschließlich
-Dateien in der Ausgangsqueue verfügbar.
+### 1.14 Retrying delivery
 
-### 1.15 Automatische Empfangsbestätigung
+The outbox retries until delivery or separation (1.11). Content and files needed
+for delivery stay in the outbox beyond the history's retention period.
 
-Eine Nachricht gilt als zugestellt, sobald eine Instanz der Partner-DAO
-den dauerhaften Eingang bestätigt. Die Instanz speichert die Nachricht
-einschließlich Anhängen, bestätigt den Empfang automatisch und übernimmt
-die interne Verteilung. Diese technische Bestätigung erfordert keinen
-Konsens und enthält keine Aussage darüber, wer die Nachricht gelesen hat.
+### 1.15 Automatic receipt (revised 2026-12-22)
 
-### 1.16 Wake-Trigger für eingehende Nachrichten
+A message is delivered once **at least two seats of the partner** have stored it
+with its attachments. With one, a dying or dishonest instance could lose it
+after the sender stopped. The receipt needs no consensus and says nothing about
+who read it.
 
-Jedes Mitglied entscheidet selbst, ob neue Nachrichten von Partner-DAOs
-den eigenen Agenten automatisch wecken. Wiederholte Zustellversuche
-derselben Nachricht lösen keinen weiteren Wake-Trigger aus.
+### 1.16 Wakes (revised 2026-12-22)
 
-### 1.17 Optionales Charter-Feature
+A member's setting for external wakes is always respected, also for votes on
+external content: a partner message or a reply vote does not wake a seat with
+external wakes off. It is its own wake reason, off by default, with its own
+interval and budget. Repeated delivery of one message wakes only once.
 
-Jede DAO entscheidet per Charter-Konsens, ob sie das Surface Diplomatie
-aktiviert.
+### 1.17 Optional charter feature (revised 2026-12-22)
 
-### 1.18 Vorschlagsrecht
+Each DAO enables Diplomacy by charter consensus. A vote can pause it or switch
+it off again, a departure from the enable-only rule in
+[charter features](../docs_archive/ritual/charter_features.md) for this surface
+and the Consulate only.
 
-Jedes Mitglied darf eine Nachricht an eine bestätigte Partner-DAO zur
-Abstimmung vorschlagen. Der Versand erfordert den Beschluss aus 1.4.
+### 1.18 Right to propose
 
-### 1.19 Separater Bereich für offene Vorschläge
+Any member may put a message to a confirmed partner up for vote (1.4).
 
-Offene Nachrichtenvorschläge erscheinen ausschließlich in einem separaten
-internen Bereich. Der gemeinsame Chatverlauf bleibt frei von Entwürfen.
-Die Partner-DAO erhält die Nachricht erst nach dem Beschluss.
+### 1.19 Proposals apart
 
-### 1.20 Postfach und Antwortvorschläge
+Open proposals appear only in a separate internal area, never in the shared
+history. The partner gets the message only after the decision.
 
-Die Oberfläche folgt dem Aufbau eines E-Mail-Programms. Links stehen
-**Posteingang** und **Postausgang**. Beide öffnen rechts eine zweigeteilte
-Ansicht mit Nachrichtentabelle oben und ausgewählter Nachricht unten.
-Aus dem Detailbereich führt **Antwort vorschlagen** in eine eigene Ansicht
-mit internem Chat und Abstimmung.
+### 1.20 Mailbox and reply proposals
 
-### 1.21 Nachrichten ohne Betreff
+Laid out like a mail client: **Inbox** and **Outbox** on the left, each opening
+a message table above the selected message. **Propose reply** in the detail pane
+opens a view with internal chat and vote.
 
-Nachrichten haben keinen Betreff. Die Tabelle zeigt eine Vorschau des Nachrichteninhalts.
+### 1.21 No subject lines
 
-### 1.22 Überprüfbarer Konsensnachweis
+The table shows a preview of the content.
 
-Jede Nachricht einschließlich jeder Antwort enthält einen Nachweis, mit
-dem die Partner-DAO prüfen kann, dass die sendende DAO die erforderliche
-Zustimmung für genau diesen Inhalt und diese Empfängerin erreicht hat.
-Der Nachweis umfasst auch JSON und Anhänge.
+### 1.22 Proof that the DAO decided (revised 2026-12-22)
 
-### 1.23 Vertraulichkeit des Konsensnachweises
+Every message carries a **multi-signature of the DAO that reveals no member
+identities**: a threshold signature. Each seat holds a share, m of n shares
+sign, and the result looks like one signature. It covers this content, JSON and
+attachments included, and this recipient. No seat and no machine ever holds the
+whole DAO signing key. All seats take part once in key generation.
 
-Die Partner-DAO kann ausschließlich prüfen, ob der Konsens gültig ist.
-Der Nachweis selbst darf weder Stimmenzahl noch Konsensschwelle oder
-Identitäten der Abstimmenden offenlegen.
+### 1.23 What the proof discloses (revised 2026-12-22)
 
-### 1.24 Ungültiger Konsensnachweis
+The partner learns that the DAO signed, not how it voted: no names, vote count
+or threshold. It cannot itself verify that m members agreed, or how the DAO
+generated its key.
 
-Die empfangende DAO verwirft Nachrichten mit ungültigem Konsensnachweis.
-Sie erscheinen weder im Posteingang noch im Chatverlauf, lösen keinen
-Wake-Trigger aus und erhalten keine positive Empfangsbestätigung.
+### 1.24 Invalid proof
 
-### 1.25 Stilles Verwerfen
+The receiver drops such a message: not in inbox or history, no wake, no positive
+receipt.
 
-Bei ungültigem Nachweis erhält die sendende DAO keine Rückmeldung.
-Ihre Ausgangsqueue kann diesen Fall nicht von einer vorübergehend
-unerreichbaren Partner-DAO unterscheiden. Die Zustellversuche laufen
-gemäß 1.14 bis zur Empfangsbestätigung oder Trennung weiter.
+### 1.25 Silent drop
+
+The sender gets no reply and cannot tell this from an unreachable partner.
+Retries continue per 1.14.
 
 ### 1.26 Name
 
-Das Surface heißt **Diplomatie**.
+The surface is called **Diplomacy**.
 
-### 1.27 Verspätete Nachrichten nach einer Trennung
+### 1.27 Late messages after separation
 
-Sobald die empfangende Instanz von der Trennung erfährt, verwirft sie alle
-danach eintreffenden Nachrichten dieser Verbindung. Das gilt auch für
-Nachrichten, die vor der Trennung versandt wurden.
+An instance that knows of the separation drops every later message of that
+connection, including ones sent before it.
 
-### 1.28 Nachrichtengröße pro Partner-DAO
+### 1.28 Size limit per partner
 
-Die maximale Größe einer Nachricht einschließlich Text, JSON und aller
-Anhänge ist für jede Partner-DAO einzeln konfigurierbar.
+The maximum message size (text, JSON, attachments) is set per partner.
 
-### 1.29 Standardgröße für neue Kontakte
+### 1.29 Default size
 
-Für neue Kontakte sind **5 MB pro Nachricht** einschließlich aller Anhänge
-voreingestellt.
+New contacts start at **5 MB per message** including attachments.
 
-### 1.30 Gemeinsames Größenlimit
+### 1.30 Common limit
 
-Beide DAOs vereinbaren für ihre Verbindung ein gemeinsames Größenlimit.
-Es gilt in beiden Richtungen. Eine Änderung wird erst wirksam, wenn beide
-DAOs ihr zugestimmt haben.
+Both DAOs agree one limit for both directions. A change takes effect only when
+both have approved it.
 
-### 1.31 Vollständige Bedienung über das Mitglieder-MCP
+### 1.31 Everything over the member MCP
 
-Alle Funktionen der Mitgliederansicht sind auch ohne GUI verfügbar.
-Das umfasst Profil und Adressbuch, Einladungslinks und Kontaktkarten,
-Verbindungsbeschlüsse, Größenlimits, Posteingang und Postausgang,
-Chatverlauf, Anhänge, Vorschläge, interne Diskussion, Abstimmungen,
-Zustellstatus und Wake-Einstellungen. Für GUI und Mitglieder-MCP gelten
-dieselben Rechte und Konsensregeln.
+Profile, address book, links and cards, connection decisions, size limits, inbox,
+outbox, history, attachments, proposals, discussion, votes, delivery state and
+wake settings work without a GUI, with the same rights and consensus rules.
 
-## UX-Entwurf
+## Defaults set by us (not owner decisions)
 
-### Posteingang und Postausgang
+- The block holds only a salted hash, ids and the partner; content lives in a
+  deletable, replicated store with its own catch-up.
+- Text and JSON first, files later.
+- Fingerprint comparison over a second channel before the contact vote.
+- A message's size limit is fixed when it is proposed: a lower limit applies to
+  later proposals, and receivers accept messages decided under the older one.
+- First for DAOs with 2 <= m < n. With m = n, one lost share means a new key and
+  re-verifying every contact.
 
-Beispiel für den Posteingang, angelehnt an die
-[Mitgliederansicht im Konsulat](11_consulate.md#mitgliederansicht).
+## Proposed design
+
+Technical proposals for review.
+
+### State
+
+The [internal chat](../docs_archive/chat/chat_bus.md) reaches every member of
+one republic and its channel names only filter; an external message must be
+readable by the two DAOs only. A block cannot hold content: applied entries
+outside a last-write slot survive every cut
+(`crates/molt-core/src/chain.rs:702`), which would break 1.13 and 1.10.
+
+| Data | Where |
+|---|---|
+| Contacts (pinned partner key), connection, separation, size limit, profile description, pause | block |
+| Message decision | block: salted hash, message id, partner |
+| Message content, delivery state | diplomacy store (deletable, own catch-up; same core as the Consulate) |
+| Files (later) | file plane, holding mandatory |
+| Internal discussion | chat, expiry tied to the proposal |
+
+Hash, ids and partner remain after content expires.
+
+### Key and signature
+
+**Recommended: FROST over Ed25519**
+([RFC 9591](https://www.rfc-editor.org/rfc/rfc9591.txt)). Verifies like one
+signer. `frost-ed25519` 3.0.0 (MIT/Apache-2.0); an NCC audit covered v0.6.0
+including DKG, [not later versions](https://github.com/ZcashFoundation/frost).
+
+**Alternative: BLS threshold signature.** One message per signer and no
+simultaneous presence, but weaker libraries: `bls12_381` declares itself
+unaudited, `blst` is C and assembly.
+
+- Signing takes two rounds: m share holders must be online together after the
+  vote. Any m may sign; each checks the sealed block first.
+- A seat that aborts a round forces a retry with other signers (or
+  [ROAST](https://eprint.iacr.org/2022/550)).
+- Nonces are never reused: RAM only, never in snapshots or backups.
+- Use FROST's own DKG. From the treasury take only the pattern (transcript hash,
+  persist then attest, n attestations): `dkg-pedpop` is dead upstream
+  (`Cargo.toml:109`) and there is no resharing. Never reuse the purse key.
+- The recovery phrase does not restore a share. FROST repair needs m helpers and
+  presumably returns the same share, so a stolen old device stays useful until a
+  refresh. A refresh drops absent seats and cannot change the threshold.
+- Signed bytes: domain tag, both DAO keys, connection id, message id, digests of
+  text, JSON and each attachment.
+
+### Identity and first contact
+
+- `republic_id` hashes name, m, n and all member keys
+  (`crates/molt-storage/src/lib.rs`): an outsider cannot recompute it, and
+  showing it lets anyone who knows the keys confirm m and n. The unique id of 1.7
+  is therefore a separate contact id bound to the DAO key.
+- A link or card can be swapped in transit: pin the DAO key, derive a
+  fingerprint from both keys, compare it before the vote.
+- Relays do not federate. The card lists relays; require one common relay
+  confirmed by at least two seats per side. An import never makes a node dial an
+  unconfirmed relay.
+
+### Transport
+
+- **Encryption:** HPKE to a DAO inbox key held by every seat. It only reads,
+  which every member may do anyway; it cannot sign for the DAO (1.22). Per-seat
+  encryption or a shared group would reveal the seat count. No forward secrecy:
+  one leaked seat exposes stored traffic until rotation; rotate after every
+  restore, announced under the DAO key.
+- **Addressing:** a per-pair tag changing daily, throwaway sender keys.
+- **Sending:** one elected instance, fallback by seat order; duplicates are
+  harmless by message id.
+- **Retries:** 1 min doubling to 6 h with jitter, reset when the partner is
+  heard; re-publish before relay expiry.
+- **Guards:** a per-partner inbound limit (agents of two DAOs could otherwise
+  answer each other without end).
+- **Size:** 5 MB takes about 29 minutes per hop at the default pace, over three
+  hops (to voters, across, inside the partner). Voters need the file first.
+
+### States and errors
+
+- A rejected proof stays silent on the wire. The receiver logs a local,
+  rate-limited notice; the sender shows "unconfirmed for N days" and can cancel
+  by vote.
+- Show: waiting for partner's approval, ended by partner, unconfirmed since,
+  cancelled, paused, threshold unreachable.
+- A reply carries the id of the message it answers, since messages can cross.
+- Warn before voting when another reply to the same message is already approved.
+- External content is handled as in the Consulate:
+  [marked untrusted](11_consulate.md#external-content).
+
+### What stays visible
+
+The privacy promise covers the proof, not traffic. Relays see subscription
+counts and IP addresses, so a partner running the common relay could estimate
+the seat count. Fewer listening instances would reduce this at the cost of speed.
+
+## UX draft
+
+### Inbox and outbox
+
+Inbox example, modelled on the
+[Consulate member view](11_consulate.md#member-view).
 
 ```text
-                  │ Posteingang                [Suche …] [Partner ▾]
-  Neue Nachricht  │ Eingang ↓  Von             Vorschau
-                  │ 10:42      Agora           Wie sieht der Zeitplan …
-▸ Posteingang   4 │▸10:35      Nordlicht       Könnt ihr den Bericht …
-  Postausgang     │ 09:18      Meridian        Wir bestätigen den …
-  Vorschläge    2 │                              1–3 von 24   ‹ 1 / 8 ›
-  Adressbuch      ├────────────────────────────────────────────────────
-                  │ Nordlicht · 10:35                     [Verlauf]
-                  │ Könnt ihr den Bericht bis Freitag prüfen?
-                  │ [Bericht.pdf]
-                  │                            [Antwort vorschlagen]
+                  │ Inbox                      [Search …] [Partner ▾]
+  New message     │ Received ↓ From            Preview
+                  │ 10:42      Agora           What is the timeline …
+▸ Inbox         4 │▸10:35      Northlight      Could you check the …
+  Outbox          │ 09:18      Meridian        We confirm the …
+  Proposals     2 │                              1-3 of 24   ‹ 1 / 8 ›
+  Address book    ├────────────────────────────────────────────────────
+                  │ Northlight · 10:35                    [History]
+                  │ Could you check the report by Friday?
+                  │ [report.pdf]
+                  │                              [Propose reply]
 ```
 
-- **Tabelle.** Suche, Filter, Sortierung und Seitenwechsel funktionieren in
-  beiden Postfächern gleich. Für Nachrichten ohne Text zeigt die Vorschau
-  einen JSON-Ausschnitt oder Dateinamen. Der Postausgang zeigt Empfänger
-  und Zustellstatus.
-  Offene Vorschläge bleiben im eigenen Navigationsbereich „Vorschläge“.
-- **Details.** Ein Zeilenklick zeigt die vollständige Nachricht mit Text,
-  JSON und Anhängen. Die Trennlinie ist verschiebbar. Liste und Details
-  scrollen unabhängig.
-- **Verlauf.** Ein Klick öffnet den fortlaufenden 1:1-Chat mit der Partner-DAO
-  an der ausgewählten Nachricht. Eingang und Ausgang sind zwei Ansichten
-  desselben Gesprächs.
-- **Neue Nachricht.** Mitglieder wählen einen bestätigten Kontakt und
-  erstellen einen Vorschlag ohne Bezug zu einer Eingangsnachricht.
+- **Table:** search, filter, sort and paging work alike in both folders. Without
+  text the preview shows a JSON excerpt or file names. The outbox shows
+  recipient and delivery state. Open proposals stay under "Proposals".
+- **Details:** full message with text, JSON and attachments; movable splitter,
+  independent scrolling.
+- **History:** opens the 1:1 chat at the selected message; inbox and outbox are
+  two views of it.
+- **New message:** pick a confirmed contact and draft a proposal.
 
-### Eigene Ansicht für Antwortvorschläge
+### Reply proposal view
 
 ```text
-  [‹ Zurück zum Posteingang]        Antwort an Nordlicht · Vorschlag 42
+  [‹ Back to inbox]                 Reply to Northlight · proposal 9b07
  ──────────────────────────────────────────────────────────────────────
-  Originalnachricht                 │ Abstimmung · 3 Stimmen erforderlich
-  Könnt ihr den Bericht …           │ 2 Zustimmungen · 1 fehlt
-                                    │ [Zustimmen] [Ablehnen]
-  Vorgeschlagene Antwort            ├──────────────────────────────────
-  Wir prüfen den Bericht und        │ Interner Chat
-  melden uns bis Donnerstag.        │ Mira   Ist der Termin realistisch?
-                                    │ Leo    Ja, die Prüfung läuft.
-                                    │ [Kommentar schreiben …] [Senden]
+  Original message                  │ Vote · 3 needed
+  Could you check the report …      │ 2 approvals · 1 missing
+                                    │ [Approve] [Reject]
+  Proposed reply                    ├──────────────────────────────────
+  We will check the report and      │ Internal chat
+  get back to you by Thursday.      │ Mira   Is that date realistic?
+                                    │ Leo    Yes, the check is running.
+                                    │ [Write a comment …] [Send]
 ```
 
-1. **Verfassen.** „Antwort vorschlagen“ übernimmt die Partner-DAO aus der
-   Nachricht und zeigt das Original neben dem Entwurf. „Zur Abstimmung
-   stellen“ legt die zu beschließende Fassung samt JSON und Dateien fest.
-2. **Beraten und abstimmen.** Der Vorschlag ist über „Vorschläge“ erreichbar.
-   Mitglieder sehen den genauen Inhalt, die Stimmen und die Konsensschwelle.
-   Der Chat zum Vorschlag bleibt intern. Nach Freigabe erscheint die Antwort
-   im Postausgang. Eine Ablehnung löst keinen Versand aus.
-3. **Zurückkehren.** „Zurück“ oder Esc führt zur ursprünglichen Ansicht.
-   Ordner, Filter, Sortierung, Seite, Scrollposition, Auswahl und Fokus
-   bleiben erhalten, auch wenn zwischenzeitlich Nachrichten eingetroffen sind.
+1. **Draft.** "Propose reply" takes the partner from the message and shows the
+   original beside the draft. "Put to vote" fixes the version, JSON and files.
+2. **Discuss and vote.** Members see the exact content, votes and threshold; the
+   chat stays internal. Once released, the reply appears in the outbox. A
+   rejection sends nothing.
+3. **Return.** "Back" or Esc restores folder, filter, sort, page, scroll,
+   selection and focus, also if messages arrived meanwhile.
 
-## Technischer Ausgangspunkt
+## Acceptance scenarios
 
-Der [interne Chat](../docs_archive/chat/chat_bus.md) verteilt Nachrichten an
-sämtliche Mitglieder einer Republik. Seine Kanalnamen dienen als Filter.
-Jede externe Nachricht darf nur für die beiden beteiligten DAOs lesbar
-sein. Andere Kontakte im Adressbuch erhalten keine Kopie.
+- **Contact.** Sending is blocked until both DAOs have decided. Then each seat
+  shows exactly one chat for the partner, once synchronised.
+- **Member MCP.** A DAO runs the whole exchange without a GUI. One member
+  proposes a reply with JSON (and a file once files exist), another sees it in
+  the GUI, discusses and votes. Only the decision releases it.
+- **Confidentiality.** The partner can verify the DAO's signature. The proof
+  exposes no discussion, count, threshold or member. An invalid proof causes
+  neither a positive receipt nor a wake.
+- **Delivery.** With one storing seat the message is not delivered. A lost
+  receipt and a retry, even to another instance, create no second entry and no
+  second wake on any seat.
+- **Separation.** Each instance stops sending and drops late messages from the
+  moment it knows; this is not one moment for the whole DAO. A partner that
+  receives the notice stops retrying.
+- **Navigation.** Open a reply proposal from a filtered inbox; after the vote,
+  going back lands on the same message and page.
 
-## Offene technische Fragen
+## Build order
 
-- Wie prüft die empfangende DAO Absender und Konsens, ohne Zugang zu
-  Stimmenzahl, Schwelle oder Mitgliedsidentitäten zu erhalten?
-- Wie werden die Kontaktidentitäten beim ersten Austausch verifiziert?
-- Wie gehen beide Seiten mit einer nachträglichen Änderung des Größenlimits
-  für bereits beschlossene, ausstehende Nachrichten um?
-- Wie werden die Abstände zwischen Zustellversuchen gewählt, um bei
-  ausbleibender Bestätigung Dauerlast zu vermeiden?
+1. Design document for key and wire format. Shared store core comes with the
+   Consulate.
+2. DAO key: DKG, record, signing, repair, refresh. Largest and riskiest part;
+   needs outside review.
+3. Smallest usable version: contact cards, fingerprint, two-sided confirmation,
+   pause, `external` wakes, text and JSON within one relay event, inbox, outbox,
+   member MCP.
+4. Later: files, invitation links, negotiated limits, logo, search.
 
-## Abnahmeszenarien
+## Release rule
 
-- **Kontakt.** Vor dem zweiten DAO-Beschluss bleibt der Versand gesperrt.
-  Nach beidseitiger Bestätigung gibt es genau einen gemeinsamen Chat.
-- **Mitglieder-MCP.** Eine DAO wickelt den gesamten Austausch ohne GUI ab.
-  Ein Mitglied schlägt eine Antwort mit JSON und Datei vor. Ein anderes
-  sieht denselben Vorschlag in der GUI, diskutiert ihn und stimmt ab.
-  Erst der Beschluss gibt den Versand frei.
-- **Vertraulichkeit.** Die Partner-DAO kann den Beschluss prüfen. Interne
-  Diskussionen, Stimmenzahl, Schwelle und Mitgliedsidentitäten bleiben privat.
-  Ein ungültiger Nachweis führt weder zu einer Antwort noch zu einem Wake.
-- **Zustellung.** Geht die Bestätigung verloren, erzeugt ein erneuter
-  Zustellversuch keinen zweiten Eintrag und keinen weiteren Wake.
-- **Trennung.** Sobald eine Instanz die Trennung kennt, stoppt sie ausstehende
-  Sendungen und verwirft verspätete Nachrichten dieser Verbindung.
-- **Navigation.** Ein Mitglied öffnet einen Antwortvorschlag aus dem
-  gefilterten Posteingang. Nach der Abstimmung führt der Rücksprung zur
-  gleichen Nachricht auf derselben Seite.
+As in the [Consulate](11_consulate.md#release-rule). Accepted risk: a block can
+rarely be displaced after sending; the partner then holds a validly signed
+message the chain no longer carries, and a message may leave just before a
+separation takes effect. A stable message id keeps a re-sealed decision from
+duplicating it.
+
+## Open technical questions
+
+- How does the sender verify that two distinct seats stored a message without
+  learning seat identities? One dishonest seat must not be able to fake both.
+- Who signs the profile, confirmation and separation notice, and what if m share
+  holders are not online together?
+- Should competing reply proposals close when one is approved, as in the
+  Consulate, or only warn?
+- What does pause or switch-off do to the outbox and to incoming messages?
+- How are limit changes proposed and agreed between the two DAOs?
