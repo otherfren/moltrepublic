@@ -4509,18 +4509,31 @@ export component WalletDetails inherits VerticalLayout {
 
 component WalletReceipt inherits Rectangle {
     in property <WalletTxRow> tx;
+    // rows are patched by index: focus and menu hold the txid they were
+    // made on, not whatever the row shows by now
+    property <string> picked;
+    property <string> menu-txid;
+    property <bool> selected: keys.has-focus && root.picked == root.tx.txid;
     accessible-role: list-item;
     accessible-label: tx.dust ? tx.amount : tx.amount + " · " + tx.date + " · " + tx.conf;
-    background: keys.has-focus ? Theme.accent-soft : Theme.panel-2;
+    background: root.selected ? Theme.accent-soft : Theme.panel-2;
     border-radius: Theme.radius;
-    border-width: keys.has-focus ? 2px : Theme.border-w;
-    border-color: keys.has-focus ? Theme.accent : Theme.line;
+    border-width: root.selected ? 2px : Theme.border-w;
+    border-color: root.selected ? Theme.accent : Theme.line;
     height: body.preferred-height;
     keys := FocusScope {
         enabled: !root.tx.dust;
+        focus-gained(reason) => {
+            // the window or a popup handing the focus back is no new choice
+            if (reason != FocusReason.window-activation && reason != FocusReason.popup-activation) {
+                root.picked = root.tx.txid;
+            }
+        }
         key-pressed(ev) => {
             if (ev.text == Key.Return || ev.text == " ") {
-                Purse.copy(root.tx.txid);
+                if (root.selected) {
+                    Purse.copy(root.picked);
+                }
                 return accept;
             }
             reject
@@ -4529,9 +4542,14 @@ component WalletReceipt inherits Rectangle {
     hit := TouchArea {
         enabled: !root.tx.dust;
         mouse-cursor: pointer;
-        clicked => { keys.focus(); }
+        clicked => {
+            // a row that already has the focus gains none
+            root.picked = root.tx.txid;
+            keys.focus();
+        }
         pointer-event(ev) => {
             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                root.menu-txid = root.tx.txid;
                 txmenu.show({ x: self.mouse-x, y: self.mouse-y });
             }
         }
@@ -4543,7 +4561,7 @@ component WalletReceipt inherits Rectangle {
         Menu {
             MenuItem {
                 title: Strings.wl-copy-txid;
-                activated => { Purse.copy(root.tx.txid); }
+                activated => { Purse.copy(root.menu-txid); }
             }
         }
     }
@@ -4563,11 +4581,11 @@ component WalletReceipt inherits Rectangle {
                 (root.tx.date == "" ? "" : root.tx.date + " · ") + root.tx.conf;
             color: root.tx.dust ? Theme.dim : root.tx.confirmed ? Theme.good : Theme.warn;
         }
-        if !root.tx.dust && keys.has-focus: HorizontalLayout {
+        if !root.tx.dust && root.selected: HorizontalLayout {
             alignment: start;
             AppButton {
                 label: Strings.wl-copy-txid;
-                clicked => { Purse.copy(root.tx.txid); }
+                clicked => { Purse.copy(root.picked); }
             }
         }
     }

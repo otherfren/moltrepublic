@@ -141,7 +141,9 @@ and retry an aborted run without proposing another vote.
   on a mixed row. Never infer unlock from the count.
   Keep dust separate, marked “Excluded from balance”, with no copy action.
 - [x] Offer a visible keyboard-accessible “Copy transaction ID” action on
-  row selection. Keep the context menu. Let the date and state wrap below
+  row selection. The selection and the open context menu belong to the
+  transaction they were made on: a row that comes to show another one is
+  no longer selected. Keep the context menu. Let the date and state wrap below
   the amount when space is tight.
 
 **Pass when** someone can explain why a receipt is pending and copy its

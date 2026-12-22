@@ -853,3 +853,88 @@ fn wallet_view_only_is_independent_of_scanning_and_votes_survive_a_long_roster()
     assert!(shown(&ui, "member-49"), "the last seat scrolls into view");
     assert!(pending.absolute_position().y < 900.);
 }
+
+fn receipt(txid: &str, xmr: u64) -> molt_core::wallet::WalletTxView {
+    molt_core::wallet::WalletTxView {
+        txid: txid.to_string(),
+        incoming: true,
+        amount: xmr * 1_000_000_000_000,
+        confirmations: 23,
+        pending_amount: Some(0),
+        ..Default::default()
+    }
+}
+
+fn received(txs: &[(&str, u64)]) -> WalletView {
+    WalletView { history: txs.iter().map(|(id, n)| receipt(id, *n)).collect(), ..ready() }
+}
+
+/// History with receipt `aa` (1 XMR) alone, and what a copy hands over.
+fn history_of_aa() -> (AppWindow, Shown, Rc<RefCell<Vec<String>>>) {
+    let (ui, shown) = wallet_screen("history", &received(&[("aa", 1)]));
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let sink = copied.clone();
+    ui.global::<Purse>().on_copy(move |id| sink.borrow_mut().push(id.to_string()));
+    (ui, shown, copied)
+}
+
+const COPY: &str = "Copy transaction ID";
+
+/// The rows are patched by index: a newer receipt in the selected row ends
+/// the selection, and neither key nor button copies the newcomer.
+#[test]
+fn a_selected_receipt_lapses_when_its_row_shows_another() {
+    let (ui, _shown, copied) = history_of_aa();
+    click(&ui, &one(&ui, "+ 1 XMR"));
+    settle();
+    assert!(shown(&ui, COPY), "selected");
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&received(&[("bb", 2), ("aa", 1)])));
+    press(&ui, slint::platform::Key::Return);
+    settle();
+    press(&ui, slint::platform::Key::Space);
+    assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
+    assert!(!shown(&ui, COPY), "the button went with the selection");
+    // back from another window the row takes the focus again, not the receipt
+    for active in [false, true] {
+        ui.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
+    }
+    settle();
+    press(&ui, slint::platform::Key::Return);
+    assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
+    // a new choice in the same row counts
+    click(&ui, &one(&ui, "+ 2 XMR"));
+    settle();
+    assert!(shown(&ui, COPY));
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(*copied.borrow(), ["bb"]);
+}
+
+#[test]
+fn a_selected_receipt_lapses_on_a_republic_switch() {
+    let (ui, _shown, copied) = history_of_aa();
+    click(&ui, &one(&ui, "+ 1 XMR"));
+    settle();
+    crate::wallet::apply_wallet(&ui, 0, "other", Some(&received(&[("cc", 3)])));
+    settle();
+    assert!(!shown(&ui, COPY));
+    press(&ui, slint::platform::Key::Return);
+    assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
+}
+
+/// The open menu keeps the receipt it was opened on.
+#[test]
+fn the_receipt_menu_copies_what_it_was_opened_on() {
+    for (ws, next) in [("w", received(&[("bb", 2), ("aa", 1)])), ("other", received(&[("cc", 3)]))] {
+        let (ui, _shown, copied) = history_of_aa();
+        assert!(!shown(&ui, COPY), "no menu yet");
+        right_click(&ui, &one(&ui, "+ 1 XMR"), 0.5);
+        settle();
+        assert!(shown(&ui, COPY), "the menu is open");
+        crate::wallet::apply_wallet(&ui, 0, ws, Some(&next));
+        settle();
+        press(&ui, slint::platform::Key::DownArrow);
+        press(&ui, slint::platform::Key::Return);
+        settle();
+        assert_eq!(*copied.borrow(), ["aa"], "{ws}");
+    }
+}

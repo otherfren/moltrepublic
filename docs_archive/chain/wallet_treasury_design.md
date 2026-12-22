@@ -504,7 +504,8 @@ using the balance rules. It is absent for old snapshots and dust.
 History distinguishes waiting for confirmations from waiting for unlock
 and gives the pending portion of a partially locked payment. Selecting a
 payment exposes Copy transaction ID. Return copies the focused payment's
-ID. The context menu remains available.
+ID. The context menu remains available. Both copy the payment they were
+opened on, never one that has moved into its row.
 
 ## 8. Stage 2 — spending (gated, not designed here)
 
