@@ -833,6 +833,17 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   undecided, until the candidates expire (1200 s). An own F whose block a
   crash lost counts like q claims. Order at one height: anchor cut, hold,
   claims, then §7.4.
+- **A restored device** has no past to hold it. The seat whose link restored
+  it (`TransportState.link_coordinator`, its transport key) counts alone in
+  both rules until the device's own `Restored` block is final by the reports
+  or by q claims.
+- **What waits while a seat that parted at or below F is heard.** A restore
+  of another seat, its held re-key and the end of a withdrawn one do not:
+  that branch cannot move a block here (`heal_open_besides`). Effects, cuts
+  and held relay approvals do, as before: the first two need every seat, and
+  a relay change could cut off the seat that has yet to come back. They end
+  once the seat shows this branch, is restored by a link, or (approvals only)
+  falls silent.
 - A human branch choice (§7.3) outranks the hold: it lowers F and forgets
   the claims and the refused ids.
 - Downgrade wall: a chain that enables the key raises the manifest to

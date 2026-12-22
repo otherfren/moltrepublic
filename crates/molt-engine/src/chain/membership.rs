@@ -677,7 +677,8 @@ impl State {
     /// may go ahead. A seat heard within the window is running somewhere,
     /// so a restore would only evict it ("heard" = an MLS-authenticated
     /// frame of its current leaf; an evicted old device sends none). A
-    /// diverged coordinator would restore onto a branch the others lack.
+    /// diverged coordinator would restore onto a branch the others lack; a
+    /// final branch is no such branch.
     pub(crate) fn restore_gate(&self, member: &str) -> Option<&'static str> {
         let window = match self.seat_active.load(std::sync::atomic::Ordering::SeqCst) {
             u64::MAX => super::sync::SILENT_AFTER_SECS,
@@ -704,7 +705,7 @@ impl State {
         let unsettled = if self.seat_left_by_choice(member) {
             self.unsettled_besides_left(member)
         } else {
-            self.chain_unsettled_besides(Some(member))
+            self.heal_open_besides(Some(member))
         };
         unsettled.then_some(CHAIN_DIVERGED)
     }

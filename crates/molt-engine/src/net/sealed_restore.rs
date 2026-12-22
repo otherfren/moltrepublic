@@ -107,8 +107,7 @@ impl State {
     fn chain_level(&self) -> bool {
         self.furthest_peer_ahead().is_none()
             && self.chain.pending_blocks.is_empty()
-            && self.chain.fork_candidates.is_empty()
-            && !self.chain_unsettled()
+            && !self.heal_open()
     }
 
     /// End a kept restore whose block no longer stands, recording nothing.

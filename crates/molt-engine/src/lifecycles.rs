@@ -2117,6 +2117,8 @@ impl State {
         self.recovery.generation += 1;
         self.recovery.ctx = None;
         self.end_rejoin_run();
+        // which branch this device joins is the choice of whoever took the link
+        self.set_link_coordinator(inv.handover.as_ref().map(|h| h.npub.clone()).unwrap_or_default());
         // recovery is NOT a full-roster live seal (unlike founding/join): only
         // the returning seat itself and the peers the re-established mesh
         // actually reached (`net_seed.1`, each an MLS-authenticated announce —

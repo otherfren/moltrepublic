@@ -1177,6 +1177,8 @@ pub(crate) struct DeliveryState {
     pub(crate) anchor_final: String,
     /// N3: the height whose finality lifts a displaced stop (persisted).
     pub(crate) stop_held_at: u64,
+    /// Whose claim of a final block counts alone (persisted).
+    pub(crate) link_coordinator: String,
     /// B3: the self-heal signature was reported this session.
     pub(crate) locked_out_noted: bool,
     /// The runtime last reported `mls_behind` (gap 12); mirrored into status.

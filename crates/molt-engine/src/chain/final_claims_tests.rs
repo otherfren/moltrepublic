@@ -4,6 +4,7 @@
 //! hold, and what a claim never does.
 
 use super::hold_tests::{five_final, ranked_hold, shows, stands};
+use super::membership_tests::heard;
 use super::rank_tests::{card_beside, id_of, note, ranked, seat, tip};
 use super::test_support::*;
 use super::*;
@@ -209,4 +210,112 @@ fn a_request_names_the_final_block() {
     let mut bs = seat("b", &b);
     five_final(&mut bs, &mut b);
     assert_eq!((bs.final_height(), bs.held_final()), (8, None));
+}
+
+/// 2-of-3, keyed. X: b's new device is restored at 4, above the split at
+/// 2; Y wins at one height. `(X, Y, the new device's transport secret)`.
+fn split_with_restore() -> (Builder, Builder, Vec<u8>) {
+    let seats = ["a", "b", "c"];
+    let mut x = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE], true);
+    x.commit(note(1), &["a", "b"]);
+    let mut y = x.clone();
+    let first = x.seal(2, note(700), &["a", "b"]);
+    y.push(card_beside(&x, &first, true, &["b", "c"]));
+    x.push(first);
+    x.commit(note(701), &["a", "b"]);
+    let (sk, pk) = molt_net::nostr_identity(&[2; 32], "new device");
+    x.commit_restored("b", &pk, &["a", "c"]);
+    y.commit(note(801), &["b", "c"]);
+    y.commit(note(802), &["b", "c"]);
+    (x, y, sk.to_vec())
+}
+
+/// b's new device as the link of `coordinator` leaves it: the anchor only.
+fn new_device(b: &Builder, sk: &[u8], coordinator: usize) -> crate::State {
+    let mut st = genesis_seat("b", b, b.blocks[..1].to_vec());
+    st.nostr = Some(crate::NostrTransport {
+        sk: zeroize::Zeroizing::new(sk.to_vec()),
+        relays: Vec::new(),
+        rotation_seed: [0; 32],
+    });
+    st.set_link_coordinator(Builder::seat_keys(coordinator).1);
+    st
+}
+
+/// Whoever serves first: the new device ends on the branch of the seat
+/// whose link restored it.
+#[test]
+fn a_new_device_follows_its_coordinator() {
+    let (x, y, sk) = split_with_restore();
+    let mut bs = new_device(&x, &sk, 0);
+    serves(&mut bs, "c", 10, &y.blocks[1..]);
+    states(&mut bs, "c", 20, &y, y.blocks.last());
+    assert_eq!(tip(&bs).1, id_of(&y, y.blocks.last().expect("tip")), "c served first");
+    states(&mut bs, "a", 10, &x, Some(&x.blocks[3]));
+    serves(&mut bs, "a", 11, &x.blocks[2..]);
+    assert_eq!(tip(&bs).1, id_of(&x, x.blocks.last().expect("tip")));
+    assert_eq!(bs.final_height(), 3, "as far as a claimed it");
+    assert!(!bs.delivery.link_coordinator.is_empty(), "the restore block is not final by the reports");
+    serves(&mut bs, "c", 30, &y.blocks[2..]);
+    assert_eq!(tip(&bs).1, id_of(&x, x.blocks.last().expect("tip")), "and stays there");
+}
+
+/// The seat that did not mint the link counts like any other.
+#[test]
+fn another_seats_claim_does_not_count_alone() {
+    let (x, y, sk) = split_with_restore();
+    let mut bs = new_device(&x, &sk, 2);
+    serves(&mut bs, "c", 10, &y.blocks[1..]);
+    states(&mut bs, "a", 10, &x, Some(&x.blocks[3]));
+    serves(&mut bs, "a", 11, &x.blocks[2..]);
+    assert_eq!((tip(&bs).1, bs.final_height()), (id_of(&y, y.blocks.last().expect("tip")), 0));
+    states(&mut bs, "c", 20, &y, y.blocks.last());
+    assert_eq!(bs.final_height(), 4, "its own coordinator's counts");
+}
+
+/// Once every seat showed the block that restored this device, the word of
+/// one seat is one word again.
+#[test]
+fn the_coordinators_word_ends_at_the_own_restore_block() {
+    let (mut x, _, sk) = split_with_restore();
+    let mut bs = new_device(&x, &sk, 0);
+    serves(&mut bs, "a", 10, &x.blocks[1..]);
+    states(&mut bs, "a", 20, &x, Some(&x.blocks[3]));
+    assert_eq!(bs.final_height(), 3);
+    assert!(!bs.delivery.link_coordinator.is_empty());
+    shows(&mut bs, "c", 10, &x);
+    assert_eq!(bs.final_height(), 4);
+    assert_eq!(bs.delivery.link_coordinator, "", "ended");
+    let above = x.commit(note(702), &["a", "b"]);
+    serves(&mut bs, "a", 21, [&above]);
+    states(&mut bs, "a", 22, &x, Some(&above));
+    assert_eq!((tip(&bs).0, bs.final_height()), (5, 4), "one claim of two");
+}
+
+/// A seat that parted at or below F cannot move a block here, so a restore
+/// does not wait for it; an undecided fork still holds one back.
+#[test]
+fn a_final_split_does_not_block_a_restore() {
+    for key in [true, false] {
+        let mut b = if key { ranked_hold() } else { ranked() };
+        let first = b.seal(4, note(700), &["a", "b"]);
+        let rival = card_beside(&b, &first, !key, &["b", "c"]);
+        let mut other = b.clone();
+        other.push(rival);
+        other.commit(note(900), &["b", "c"]);
+        let mut bs = seat("b", &b);
+        let seq = five_final(&mut bs, &mut b);
+        serves(&mut bs, "c", seq, [&other.blocks[5]]);
+        if key {
+            serves(&mut bs, "c", seq + 1, [&other.blocks[4]]);
+        } else {
+            bs.chain.fork_candidates.clear();
+        }
+        heard(&mut bs, "c", 9_990, 10_000);
+        assert!(bs.chain_unsettled(), "c is heard on another branch");
+        assert_eq!(bs.restore_unsettled("a").is_none(), key);
+        let run = other.commit(note(901), &["b", "c"]);
+        bs.chain.fork_candidates.insert(run.height, run);
+        assert!(bs.restore_unsettled("a").is_some(), "a fork is open");
+    }
 }

@@ -967,6 +967,7 @@ impl State {
             // a human choice outranks the final hold; `adopt_chain` lowered F
             st.chain.final_refused = Default::default();
             st.chain.final_claims.clear();
+            st.set_link_coordinator(String::new());
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
         });
@@ -1102,14 +1103,14 @@ impl State {
         !back && !seen
     }
 
-    /// [`State::chain_unsettled_besides`] that also ignores every seat the
+    /// [`State::heal_open_besides`] that also ignores every seat the
     /// last choice left behind.
     pub(crate) fn unsettled_besides_left(&self, member: &str) -> bool {
         if !self.chain.fork_candidates.is_empty() {
             return true;
         }
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
-        self.chain.diverged.keys().any(|p| p != member && !silent.contains(p) && !self.seat_left_by_choice(p))
+        self.chain.diverged.keys().any(|p| p != member && !silent.contains(p) && !self.seat_left_by_choice(p) && !self.parted_below_final(p))
     }
 
     /// The open cards and their signatures, re-served with the open

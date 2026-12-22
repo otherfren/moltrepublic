@@ -645,7 +645,7 @@ impl State {
         let overdue = now.saturating_sub(self.chain.head_report_since) >= HEAD_REPORT_MAX_SECS;
         // a catch-up asks by itself; an early ask would re-serve its suffix
         let catching_up =
-            self.chain.catchup_from.is_some() || !self.chain.pending_blocks.is_empty() || self.chain_unsettled();
+            self.chain.catchup_from.is_some() || !self.chain.pending_blocks.is_empty() || self.heal_open();
         if (quiet || overdue) && !catching_up {
             tracing::debug!(height = head.0, quiet, "chain_head=reported");
             self.send_head_statement();
@@ -1128,6 +1128,7 @@ impl State {
             self.forget_refused(&suffix);
         }
         self.record_final();
+        self.end_coordinator_word();
         self.board_batch_end(&board_before);
         self.judge_parked_approvals();
         self.persist_chain_now();
@@ -1925,6 +1926,7 @@ impl State {
         let now = self.presence_now();
         self.chain.peer_on_branch.insert(from.to_string(), (seq, height, hash, now));
         self.record_final();
+        self.end_coordinator_word();
         self.judge_stashed_run();
     }
 

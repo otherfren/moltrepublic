@@ -1087,6 +1087,7 @@ impl State {
         self.delivery.restored_elsewhere = false;
         self.delivery.anchor_final.clear();
         self.delivery.stop_held_at = 0;
+        self.delivery.link_coordinator.clear();
         self.delivery.locked_out_noted = false;
         self.final_reached.borrow_mut().take();
         self.final_loaded.set(false);

@@ -4032,6 +4032,8 @@ enum WriterMsg {
     SaveSeatStop(String, u64),
     /// The reached final height and its block id (effect gate).
     SaveFinalReached(u64, String),
+    /// `TransportState::link_coordinator`, engine-owned.
+    SaveLinkCoordinator(String),
     /// The engine's vault receipts and reveal outcomes, its own message for
     /// the reason of `SaveAccepted`.
     SaveVaultStatus(Box<molt_core::vault::VaultStatusStore>),
@@ -4413,6 +4415,11 @@ impl StorageHandle {
     /// Persist N3's latched device key and hold height, touching nothing else.
     pub fn save_seat_stop(&self, anchor_final: String, held_at: u64) {
         let _ = self.try_queue(WriterMsg::SaveSeatStop(anchor_final, held_at), "seat stop save");
+    }
+
+    /// Persist whose link restored this device ("" = its word ended).
+    pub fn save_link_coordinator(&self, key: String) {
+        let _ = self.try_queue(WriterMsg::SaveLinkCoordinator(key), "link coordinator save");
     }
 
     /// Persist the vault receipts into `transport.state`, touching nothing
@@ -5181,6 +5188,17 @@ pub fn start_writer(mut ws: OpenedWorkspace) -> StorageHandle {
                             ts.final_reached_id = id;
                             if let Err(e) = ws.write_transport_state(&ts) {
                                 fail(&failed_flag, "final reached write", &e);
+                            }
+                        }
+                    }
+                    Ok(WriterMsg::SaveLinkCoordinator(key)) => {
+                        if crypto_sealed {
+                            tracing::debug!("ignoring a post-merge link coordinator save");
+                        } else {
+                            let mut ts = ws.read_transport_state();
+                            ts.link_coordinator = key;
+                            if let Err(e) = ws.write_transport_state(&ts) {
+                                fail(&failed_flag, "link coordinator write", &e);
                             }
                         }
                     }
@@ -8498,6 +8516,23 @@ mod tests {
         assert_eq!((ts.final_reached, ts.final_reached_id), (14, "cd".repeat(32)));
         let back = serde_json::to_value(TransportState::default()).expect("encode");
         assert!(back.get("final_reached").is_none() && back.get("final_reached_id").is_none(), "no key written");
+    }
+
+    #[test]
+    fn a_stale_transport_save_keeps_the_link_coordinator() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let created = create_workspace(&root, &seed, &founded(1)).expect("create");
+        let dir = created.dir().to_path_buf();
+        let handle = start_writer(created);
+        handle.save_link_coordinator("ab".repeat(32));
+        handle.save_transport_state(TransportState::default());
+        handle.close(None);
+        let (ws, _loaded) = open_workspace(&dir).expect("reopen");
+        assert_eq!(ws.read_transport_state().link_coordinator, "ab".repeat(32));
+        let back = serde_json::to_value(TransportState::default()).expect("encode");
+        assert!(back.get("link_coordinator").is_none(), "no key written");
     }
 
     #[test]

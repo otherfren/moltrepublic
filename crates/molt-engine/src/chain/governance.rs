@@ -460,11 +460,6 @@ impl State {
     /// A diverged seat gone silent does not count either: only it could
     /// clear its entry.
     pub(crate) fn chain_unsettled(&self) -> bool {
-        self.chain_unsettled_besides(None)
-    }
-
-    /// [`Self::chain_unsettled`], ignoring `seat`'s own entry as well.
-    pub(crate) fn chain_unsettled_besides(&self, seat: Option<&str>) -> bool {
         if !self.chain.fork_candidates.is_empty() {
             return true;
         }
@@ -472,16 +467,25 @@ impl State {
             return false;
         }
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
-        self.chain.diverged.keys().any(|p| Some(p.as_str()) != seat && !silent.contains(p))
+        self.chain.diverged.keys().any(|p| !silent.contains(p))
     }
 
-    /// [`Self::chain_unsettled`] as far as asking again can settle it.
+    /// [`Self::chain_unsettled`] as far as it can still move a block here:
+    /// a seat that parted at or below the final height cannot.
     pub(crate) fn heal_open(&self) -> bool {
-        if !self.chain_unsettled() || !self.chain.fork_candidates.is_empty() {
-            return self.chain_unsettled();
+        self.heal_open_besides(None)
+    }
+
+    /// [`Self::heal_open`], ignoring `seat`'s own entry as well.
+    pub(crate) fn heal_open_besides(&self, seat: Option<&str>) -> bool {
+        if !self.chain.fork_candidates.is_empty() {
+            return true;
+        }
+        if self.chain.diverged.is_empty() {
+            return false;
         }
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();
-        self.chain.diverged.keys().any(|p| !silent.contains(p) && !self.parted_below_final(p))
+        self.chain.diverged.keys().any(|p| Some(p.as_str()) != seat && !silent.contains(p) && !self.parted_below_final(p))
     }
 
     /// B5: sign the held relay approvals once the chain has healed; the

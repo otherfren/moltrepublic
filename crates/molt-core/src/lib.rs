@@ -2527,6 +2527,11 @@ pub struct TransportState {
     /// The block id at [`Self::final_reached`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub final_reached_id: String,
+    /// The transport key of the seat whose link restored this device: its
+    /// claim of a final block counts alone until this device's own restore
+    /// block is final (`persistent_chain.md` §7.8). Engine-owned; "" = none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link_coordinator: String,
     /// Per peer: when its compaction hold last moved
     /// (`docs_archive/chain/log_compaction.md` F4b). Written only by the
     /// compaction round.
