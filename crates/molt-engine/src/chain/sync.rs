@@ -1026,7 +1026,12 @@ impl State {
             (Claimed::Take(blocks), _) => Some((blocks[0].height, blocks)),
             (Claimed::Wait, Some(run)) => {
                 tracing::debug!(%from, fork = run.f, run = run.blocks.len(), "fork=waits_for_claimed");
-                self.request_catchup(run.f);
+                // whatever draws this frame by frame: the heal tick asks too
+                let now = self.presence_now();
+                if self.chain.wait_asked_at == 0 || now.saturating_sub(self.chain.wait_asked_at) >= CATCHUP_RETRY_SECS {
+                    self.chain.wait_asked_at = now.max(1);
+                    self.request_catchup(run.f);
+                }
                 return;
             }
             (_, Some(run)) => Some((run.f, run.blocks.into_iter().take(run.stashed).collect::<Vec<_>>())),

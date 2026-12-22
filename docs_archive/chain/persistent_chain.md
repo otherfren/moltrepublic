@@ -848,7 +848,7 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   The run is found from the claimed block down along `prev`, one path for
   each claim, so a losing rival hides none and the work grows with the
   blocks held. While the path has a gap the seat waits, undecided, until the
-  candidates expire (1200 s). A block another
+  candidates expire (1200 s), and asks at most once in 60 s. A block another
   one displaced at its height is kept beside it (256 at most, first out is
   one on no such path); of one `block-v2` block attested twice the fuller
   stays. An own F whose block a crash lost counts like q claims, and a run

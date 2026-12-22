@@ -1620,6 +1620,9 @@ pub(crate) struct ChainProjection {
     /// Since when (presence clock) a final block this seat lost holds another
     /// one back; 0 = none does.
     pub(crate) lost_final_since: u64,
+    /// When (presence clock) a run waiting for a claimed block last asked for
+    /// it; 0 = never.
+    pub(crate) wait_asked_at: u64,
     /// The last chain write failed: `R` may name a block not on disk.
     pub(crate) unsaved: bool,
     /// The latest fork decision (S1 diagnostics).

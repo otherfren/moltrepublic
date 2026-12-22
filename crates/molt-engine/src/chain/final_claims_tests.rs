@@ -727,3 +727,25 @@ fn an_unsigned_rival_gives_no_lost_block_up() {
     serves(&mut bs, "a", 10, [&top]);
     assert_eq!(tip(&bs), (5, id_of(&x, &top)));
 }
+
+/// However many attestations of held blocks arrive, a waiting run asks once
+/// in a retry interval.
+#[test]
+fn a_waiting_run_asks_once_in_a_while() {
+    let (x, y) = split_long(&[], 8);
+    let mut bs = seat("b", &y);
+    bs.presence.clock_override = Some(1_000);
+    claim_x(&mut bs, &x, 10);
+    let mut seq = 20;
+    let asked = bs.chain.requests_sent;
+    for n in 0..20 {
+        seq = serves(&mut bs, "c", seq, [&attested_otherwise(&x.blocks[1], n), &x.blocks[6]]);
+    }
+    let first = bs.chain.requests_sent - asked;
+    assert!((1..=3).contains(&first), "{first}");
+    bs.presence.clock_override = Some(1_060);
+    seq = serves(&mut bs, "c", seq, [&attested_otherwise(&x.blocks[1], 20)]);
+    assert_eq!(bs.chain.requests_sent - asked, first + 1, "and again later");
+    serves(&mut bs, "a", seq, &x.blocks[1..]);
+    assert_eq!(tip(&bs).1, id_of(&x, x.blocks.last().expect("tip")));
+}
