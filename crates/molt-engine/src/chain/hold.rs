@@ -89,26 +89,30 @@ impl State {
         self.hold_not_ready()
     }
 
-    /// A decision final here that the served cut state `blob` does not carry.
-    pub(super) fn final_missing_in(&self, blob: &molt_core::CheckpointState) -> Option<u64> {
+    /// Whether the served cut state `blob` leaves out what is final here: a
+    /// decision, or the hold itself.
+    pub(super) fn cut_lacks_final(&self, blob: &molt_core::CheckpointState) -> bool {
         if !self.hold_on() {
-            return None;
+            return false;
+        }
+        if !rank::blob_enables(blob, molt_core::chain::FINAL_HOLD_FEATURE) {
+            return true;
         }
         let consumed: BTreeSet<u64> = blob.consumed_ids.iter().copied().collect();
-        let below = self.chain.checkpoint_blob.iter().flat_map(|own| own.consumed_ids.iter().copied());
-        if let Some(id) = below.into_iter().find(|id| !consumed.contains(id)) {
-            return Some(id);
+        let mut below = self.chain.checkpoint_blob.iter().flat_map(|own| own.consumed_ids.iter());
+        if below.any(|id| !consumed.contains(id)) {
+            return true;
         }
         let listed: BTreeMap<u64, (Surface, &serde_json::Value)> =
             blob.applied.iter().flat_map(|(s, list)| list.iter().map(|(id, p)| (*id, (*s, p)))).collect();
         let f = self.final_height();
-        self.chain.blocks.iter().take_while(|b| b.height <= f).find_map(|b| match &b.change {
+        self.chain.blocks.iter().take_while(|b| b.height <= f).any(|b| match &b.change {
             ChainChange::Applied { proposal_id, surface, payload } => {
                 let same = consumed.contains(proposal_id)
                     && listed.get(proposal_id).map_or(true, |(s, p)| s == surface && *p == payload);
-                (!same).then_some(*proposal_id)
+                !same
             }
-            _ => None,
+            _ => false,
         })
     }
 

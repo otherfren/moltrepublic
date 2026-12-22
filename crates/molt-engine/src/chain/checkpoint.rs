@@ -545,7 +545,7 @@ impl State {
             h = next;
         }
         match walk_suffix_chain(&blob, &candidate, &self.republic_id(), self.held_bases()).map(|w| w.head) {
-            Ok(_) if self.final_missing_in(&blob).is_some() => {
+            Ok(_) if self.cut_lacks_final(&blob) => {
                 self.chain.served_blobs.retain(|_, b| !std::sync::Arc::ptr_eq(b, &blob));
                 let from = self.chain.pending_from.get(&anchor_height).cloned().unwrap_or_default();
                 let since = self.final_height();

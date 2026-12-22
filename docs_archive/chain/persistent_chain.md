@@ -824,7 +824,8 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   and without the key, m signatures stay enough.
 - `final=displaced` (§7.5) is an ERROR on a chain that enables the key.
 - A served cut replaces the held chain only if its state carries every
-  decision final here, each with the payload it was made with; else it is
+  decision final here, each with the payload it was made with, and enables
+  the hold; else it is
   refused as `final` and the stash is freed. A `Restored` block a cut state
   does not carry needs no check: a branch without the enabling block fails on
   that missing decision, and above it the cut needs every signature, this

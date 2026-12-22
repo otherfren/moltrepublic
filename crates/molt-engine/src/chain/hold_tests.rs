@@ -547,3 +547,22 @@ fn a_cut_below_all_signatures_never_takes_the_tip() {
     assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("threshold"));
     assert_eq!(bs.chain.fork_decisions, 0, "nothing was swapped");
 }
+
+/// A cut state with every final decision that does not enable the hold is
+/// not this branch's.
+#[test]
+fn a_served_cut_without_the_hold_is_refused() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    let mut other = ranked();
+    assert_eq!(other.republic_id, b.republic_id);
+    for id in 700..705u64 {
+        other.commit(note(id), &["b", "c"]);
+    }
+    let (blob, cut) = served_cut(&mut other, 12);
+    wire(&mut bs, "c", seq, WorkspaceEvent::CheckpointServed { blob });
+    wire(&mut bs, "c", seq + 1, WorkspaceEvent::Committed(cut));
+    stands(&bs, &b, "c");
+    assert!(bs.chain.served_blobs.is_empty());
+}
