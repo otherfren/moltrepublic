@@ -12,7 +12,7 @@
 //! this module stays slint-free so the whole state machine tests headless.
 
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use similar::{capture_diff_slices, Algorithm, DiffOp};
+use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
 
 pub type DocId = u32;
 
@@ -1853,7 +1853,9 @@ impl Wiki {
         };
         let old = blocks(base_raw);
         let mut out = Vec::new();
-        for op in capture_diff_slices(Algorithm::Myers, &old, &work) {
+        // past the deadline the diff is coarser, never wrong
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        for op in capture_diff_slices_deadline(Algorithm::Myers, &old, &work, Some(deadline)) {
             match op {
                 DiffOp::Equal { new_index, len, .. } => {
                     for b in &work[new_index..new_index + len] {
@@ -3004,7 +3006,8 @@ pub fn parse_blocks(raw: &str) -> Vec<Block> {
     let mut img: Option<(String, String)> = None;
     // the open table; a cell collects in `cur` like a paragraph would
     let mut table: Option<TableBuild> = None;
-    for ev in Parser::new_ext(raw, Options::ENABLE_TABLES) {
+    let mut cells_left = MAX_TABLE_CELLS;
+    for (ev, range) in Parser::new_ext(raw, Options::ENABLE_TABLES).into_offset_iter() {
         match ev {
             Event::Start(Tag::Table(aligns)) => {
                 if let Some(b) = cur.take() {
@@ -3014,6 +3017,7 @@ pub fn parse_blocks(raw: &str) -> Vec<Block> {
                     aligns,
                     rows: Vec::new(),
                     cells: Vec::new(),
+                    count: 0,
                 });
             }
             Event::Start(Tag::TableHead | Tag::TableRow) => {}
@@ -3022,6 +3026,13 @@ pub fn parse_blocks(raw: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::TableCell) => {
                 if let (Some(t), Some(mut b)) = (&mut table, cur.take()) {
+                    // the parser pads short rows: a few bytes can be many cells
+                    t.count += 1;
+                    if t.count > cells_left {
+                        t.rows = Vec::new();
+                        t.cells = Vec::new();
+                        continue;
+                    }
                     expand_wiki_links(&mut b);
                     t.cells.push(Cell {
                         text: b.text,
@@ -3031,7 +3042,7 @@ pub fn parse_blocks(raw: &str) -> Vec<Block> {
                 }
             }
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
-                if let Some(t) = &mut table {
+                if let Some(t) = table.as_mut().filter(|t| t.count <= cells_left) {
                     t.rows.push(Row {
                         head: matches!(ev, Event::End(TagEnd::TableHead)),
                         cells: std::mem::take(&mut t.cells),
@@ -3040,7 +3051,14 @@ pub fn parse_blocks(raw: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::Table) => {
                 if let Some(t) = table.take() {
-                    out.push(t.block());
+                    if t.count > cells_left {
+                        let mut b = Block::new(4);
+                        b.text = raw[range].to_string();
+                        finish_block(b, &mut out);
+                    } else {
+                        cells_left -= t.count;
+                        out.push(t.block());
+                    }
                 }
             }
             Event::Start(Tag::Heading { level, .. }) => {
@@ -3146,7 +3164,12 @@ struct TableBuild {
     aligns: Vec<Alignment>,
     rows: Vec<Row>,
     cells: Vec<Cell>,
+    /// Cells seen, the parser's padding included.
+    count: usize,
 }
+
+/// Table cells one document lays out: each one is a set of live elements.
+const MAX_TABLE_CELLS: usize = 4_000;
 
 /// A column narrower than this many characters gets this much room, one
 /// wider than [`COL_MAX`] no more: a lone long cell must not crush the
@@ -4098,6 +4121,59 @@ mod tests {
         // 13 header glyphs weigh 15, plus the padding: 17 of 39
         assert!(f[0] >= 400, "{f:?}");
         assert_eq!(f.iter().sum::<u16>(), 1000);
+    }
+
+    /// A document lays out at most [`MAX_TABLE_CELLS`] cells; a table past
+    /// that shows its source text.
+    #[test]
+    fn a_table_past_the_cell_budget_shows_as_plain_text() {
+        let cols = 500;
+        let wide = format!("|{}\n|{}\n{}", "a|".repeat(cols), "-|".repeat(cols), "|b|\n".repeat(500));
+        assert!(wide.len() < 5_000, "a small source");
+        let blocks = parse_blocks(&format!("Intro.\n\n{wide}\nAfter.\n"));
+        let kinds: Vec<u8> = blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, vec![2, 4, 2]);
+        assert_eq!(blocks[1].text, wide.trim_end());
+        assert!(blocks[1].rows.is_empty());
+    }
+
+    /// The budget is the document's, not one table's; a later table that
+    /// still fits stays a grid.
+    #[test]
+    fn the_cell_budget_covers_the_whole_document() {
+        let table = format!("| A | B |\n|---|---|\n{}\n", "| 1 | 2 |\n".repeat(999));
+        let doc = format!("{}| A |\n|---|\n| 1 |\n", table.repeat(3));
+        let blocks = parse_blocks(&doc);
+        let kinds: Vec<u8> = blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, vec![6, 6, 4, 4], "2000 cells each, then the budget is spent");
+        let cells: usize = blocks.iter().flat_map(|b| &b.rows).map(|r| r.cells.len()).sum();
+        assert_eq!(cells, MAX_TABLE_CELLS);
+    }
+
+    /// No block kind yields more blocks than its source has lines.
+    #[test]
+    fn blocks_grow_with_the_source_only() {
+        for line in ["# a\n", "- a\n", "> a\n\n", "- - - - a\n", "1. a\n", "[a]: b.md\n", "a\n\n"] {
+            let doc = line.repeat(2_000);
+            let blocks = parse_blocks(&doc);
+            assert!(blocks.len() <= doc.lines().count(), "{line:?}: {}", blocks.len());
+            let spans: usize = blocks.iter().map(|b| b.spans.len()).sum();
+            assert!(spans <= doc.len(), "{line:?}: {spans}");
+        }
+    }
+
+    /// A document rewritten from top to bottom still previews at once.
+    #[test]
+    fn a_whole_rewrite_previews_in_bounded_time() {
+        let lines = |tag: &str| (0..20_000).map(|i| format!("# {tag}{i}\n")).collect::<String>();
+        let mut w = Wiki::sample();
+        let id = id_of(&w, "glossary.md");
+        let d = w.doc_mut(id).expect("doc");
+        d.base.as_mut().expect("base").raw = Some(lines("a"));
+        d.raw = lines("b");
+        let t = std::time::Instant::now();
+        assert_eq!(w.preview(id).len(), 20_000);
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
     /// A name the engine refuses to propose is refused at the rename.
