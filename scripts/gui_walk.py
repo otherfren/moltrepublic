@@ -145,7 +145,7 @@ def spawn_moltd(tag, tmp, port, relay_url):
     ws = os.path.join(tmp, f"ws-{tag}")
     # the dev relay is pre-confirmed in the config - the shortest path;
     # relay_confirm {accept_clearnet: true} does the same over MCP
-    with open(cfg, "w", encoding="utf-8") as f:
+    with open(os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
         f.write(
             f'[node]\nheadless = false\n[storage]\nworkspace_dir = "{ws}"\n'
             f'[mcp]\nport = {port}\nallow = "127.0.0.1"\ntoken = "{TOKEN}"\n'
