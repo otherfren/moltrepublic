@@ -150,7 +150,8 @@ async fn found_republic(
 /// carries the v2 consent anchor (`recovery_auto_approval.md` §7e).
 async fn every_seat_announced(nodes: &[&WalletHandle]) {
     for w in nodes {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        // a status published during a paged replay is read after its last page
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
         loop {
             let Reply::Mirror(v) = w.execute(Command::ReadMirror).await.expect("read mirror") else {
                 panic!("read mirror");
