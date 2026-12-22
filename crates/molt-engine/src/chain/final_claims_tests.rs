@@ -610,3 +610,42 @@ fn a_refused_run_takes_no_other_with_it() {
     serves(&mut bs, "a", 40, [top]);
     assert_eq!((tip(&bs), bs.final_height()), ((5, id_of(&x, top)), 5));
 }
+
+/// A seat that lost its final block stops below it: another block at that
+/// height does not extend the chain, the lost one does.
+#[test]
+fn a_rival_of_the_lost_final_block_extends_nothing() {
+    for served in [true, false] {
+        let (x, _) = split(1);
+        let top = x.blocks.last().expect("tip");
+        let mut z = x.clone();
+        z.blocks.pop();
+        z.head_hash = top.prev.clone();
+        let mut bs = seat("b", &z);
+        bs.presence.clock_override = Some(1_000);
+        *bs.final_reached.borrow_mut() = Some((top.height, id_of(&x, top)));
+        let below = tip(&bs);
+        z.commit(note(900), &["a", "c", "d"]);
+        z.commit(note(901), &["a", "c", "d"]);
+        // drained behind the gap or as the next block
+        serves(&mut bs, "c", 10, z.blocks[5..].iter().rev());
+        serves(&mut bs, "c", 12, &z.blocks[5..]);
+        assert_eq!(tip(&bs), below, "{served}");
+        assert_eq!(bs.chain.refusals.back().map(|r| r.rule.as_str()), Some("final"));
+        assert_eq!(bs.chain.catchup_from, Some(top.height), "asks for the lost one");
+        if served {
+            serves(&mut bs, "a", 10, [top]);
+            assert_eq!((tip(&bs), bs.final_height()), ((5, id_of(&x, top)), 5));
+            continue;
+        }
+        bs.presence.clock_override = Some(1_000 + 1_199);
+        bs.chain_heal_tick();
+        serves(&mut bs, "c", 14, &z.blocks[5..]);
+        assert_eq!(tip(&bs), below, "still held");
+        // nobody holds it any more
+        bs.presence.clock_override = Some(1_000 + 1_200);
+        bs.chain_heal_tick();
+        serves(&mut bs, "c", 16, &z.blocks[5..]);
+        assert_eq!(tip(&bs), (6, id_of(&z, z.blocks.last().expect("tip"))));
+    }
+}

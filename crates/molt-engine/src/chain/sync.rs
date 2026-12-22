@@ -544,6 +544,7 @@ impl State {
         }
         // candidates that never linked in a while are a branch nobody holds
         // any more; a catch-up mark at or below the head is stale
+        self.expire_lost_final(CANDIDATE_TTL_SECS);
         if self.chain.fork_candidates.is_empty() && self.chain.fork_spares.is_empty() {
             self.chain.candidates_since = 0;
         } else if self.chain.candidates_since == 0 {
@@ -1014,6 +1015,7 @@ impl State {
         if let (false, Some(run)) = (yields, run.as_ref().filter(|r| self.passes_lost_final(r))) {
             let hash = self.note_refused(from, &run.blocks[0], "final");
             tracing::warn!(rule = "final", %from, height = run.f, %hash, "fork=refused_beside_lost_final");
+            self.await_lost_final();
             // what waits beside it may still be the branch that holds it
             for b in run.blocks.iter().take(run.stashed) {
                 self.chain.fork_candidates.remove(&b.height);

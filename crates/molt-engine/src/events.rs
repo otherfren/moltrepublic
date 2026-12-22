@@ -1220,6 +1220,7 @@ impl State {
         self.files.base_fetch_logged = None;
         self.chain.pending_blocks.clear();
         self.clear_fork_candidates();
+        self.chain.lost_final_since = 0;
         self.chain.catchup_from = None;
         self.chain.catchup_since = 0;
         self.chain.catchup_unheld = 0;

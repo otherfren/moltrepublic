@@ -1543,6 +1543,9 @@ impl State {
 
     /// [`Self::append_committed_block`] for a block `from` delivered.
     pub(super) fn append_block_from(&mut self, from: &str, block: ChainBlock) -> bool {
+        if self.refuses_beside_lost_final(from, &block) {
+            return false;
+        }
         let height = block.height;
         // verify BEFORE appending — the block only ever touches `self.chain.blocks`
         // once it has passed, so there is nothing to roll back

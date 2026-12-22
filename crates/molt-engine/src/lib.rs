@@ -1617,6 +1617,9 @@ pub(crate) struct ChainProjection {
     pub(crate) final_kept: BTreeMap<MemberId, molt_core::FinalKept>,
     /// Each other seat's newest claim of a final block (`chain/final_claims.rs`).
     pub(crate) final_claims: BTreeMap<MemberId, chain::FinalClaim>,
+    /// Since when (presence clock) a final block this seat lost holds another
+    /// one back; 0 = none does.
+    pub(crate) lost_final_since: u64,
     /// The last chain write failed: `R` may name a block not on disk.
     pub(crate) unsaved: bool,
     /// The latest fork decision (S1 diagnostics).

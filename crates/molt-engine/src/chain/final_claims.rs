@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use molt_core::{HeightHash, MemberId};
 
+use super::sync::short_hash;
 use super::*;
 
 /// What the claims read of one stashed block, computed at most once.
@@ -309,6 +310,48 @@ impl State {
     /// Whether `run` passes the final block this seat lost without it.
     pub(super) fn passes_lost_final(&self, run: &Run) -> bool {
         self.lost_final().is_some_and(|at| (run.f..).zip(&run.ids).any(|(h, id)| h == at.height && *id != at.hash))
+    }
+
+    /// Whether `block` would extend this chain past the final block this seat
+    /// lost, without it: asks for the lost one instead.
+    pub(super) fn refuses_beside_lost_final(&mut self, from: &str, block: &ChainBlock) -> bool {
+        let id = self.block_id_of(block);
+        if !self.lost_final().is_some_and(|at| at.height == block.height && at.hash != id) {
+            return false;
+        }
+        let hash = self.note_refused(from, block, "final");
+        tracing::warn!(rule = "final", %from, height = block.height, %hash, "block=refused_beside_lost_final");
+        self.await_lost_final();
+        self.request_catchup(block.height);
+        true
+    }
+
+    /// The lost final block is missed from now on.
+    pub(super) fn await_lost_final(&mut self) {
+        if self.chain.lost_final_since == 0 {
+            self.chain.lost_final_since = self.presence_now().max(1);
+        }
+    }
+
+    /// Give the lost final block up once nobody served it for `ttl` seconds
+    /// after it first held another one back.
+    pub(super) fn expire_lost_final(&mut self, ttl: u64) {
+        let since = self.chain.lost_final_since;
+        if since == 0 {
+            return;
+        }
+        let lost = self.lost_final();
+        if lost.is_some() && self.presence_now().saturating_sub(since) < ttl {
+            return;
+        }
+        self.chain.lost_final_since = 0;
+        if let Some(at) = lost {
+            tracing::warn!(height = at.height, hash = short_hash(&at.hash), "lost_final=given_up");
+            self.forget_final_reached();
+            let next = self.chain.head.as_ref().map_or(0, |h| h.height).saturating_add(1);
+            self.chain.catchup_from = None;
+            self.request_catchup(next);
+        }
     }
 
     fn stash(&self) -> Stash<'_> {

@@ -163,6 +163,11 @@ impl State {
         shown
     }
 
+    /// The reached `F` names a block nobody holds any more.
+    pub(super) fn forget_final_reached(&self) {
+        self.store_final_reached(None);
+    }
+
     fn store_final_reached(&self, reached: Option<(u64, String)>) {
         if *self.final_reached.borrow() == reached {
             return;
