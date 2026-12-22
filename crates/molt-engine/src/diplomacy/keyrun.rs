@@ -100,7 +100,7 @@ pub(crate) enum Out {
     /// Put this record up, once `diplomacy_refusal` has nothing against it.
     Propose(DaoKeySet),
     /// This seat's share of a final key.
-    Key { gen: u32, share: Box<KeyShare> },
+    Key { gen: u32, run: Hash, share: Box<KeyShare> },
     Note(Note),
 }
 
@@ -653,16 +653,19 @@ impl KeyRuns {
     }
 
     /// The run this seat is in.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
     pub(crate) fn current(&self) -> Option<Hash> {
         self.current
     }
 
     /// Its start.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
     pub(crate) fn start(&self) -> Option<KeyStart> {
         self.part(self.current?).map(|p| p.start.clone())
     }
 
     /// The seats a step of the current run still waits for.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
     pub(crate) fn missing(&self) -> Vec<u16> {
         let Some(p) = self.current.and_then(|c| self.part(c)) else { return Vec::new() };
         let here = |s: &u16| match &p.step {
@@ -743,7 +746,7 @@ impl KeyRuns {
         if slot.is_final {
             match KeyShare::decode(&slot.bytes) {
                 Ok(share) if share.seat() == self.me => {
-                    self.out.push(Out::Key { gen: slot.generation, share: Box::new(share) });
+                    self.out.push(Out::Key { gen: slot.generation, run, share: Box::new(share) });
                 }
                 _ => self.note(run, Why::Unreadable, Vec::new()),
             }
@@ -887,7 +890,7 @@ impl KeyRuns {
             Write::Key(key) => {
                 let part = self.parts.remove(at);
                 self.challenge = None;
-                self.out.push(Out::Key { gen: part.vote.gen, share: Box::new(key.stored()) });
+                self.out.push(Out::Key { gen: part.vote.gen, run, share: Box::new(key.stored()) });
                 return self.flush(env);
             }
             Write::Dealing(next) => part.step = Step::Dealing(next.stored()),
@@ -1060,6 +1063,7 @@ impl KeyRuns {
     }
 
     /// A member wants a new run.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
     pub(crate) fn start_over(&mut self, env: &Env<'_>) -> Vec<Out> {
         if let Some(run) = self.current {
             self.close(run, env);

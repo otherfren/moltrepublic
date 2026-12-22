@@ -3892,6 +3892,7 @@ pub(crate) mod tests {
             "net_wallet_view_answer",
             // the store's frames landing: an agent must not speak as a peer
             "net_ext_frame",
+            "net_dip_frame",
             "net_delivered",
             "net_peer_seen",
             // D2: a seat's sheet naming its newest chain frame - forged, it

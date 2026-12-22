@@ -3171,6 +3171,7 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
             | MlsDecode::Vault(..)
             | MlsDecode::Wallet(..)
             | MlsDecode::Ext(..)
+            | MlsDecode::Dip(..)
             | MlsDecode::Discard
             | MlsDecode::Failed(_)
     ) {
@@ -3282,6 +3283,11 @@ async fn ingest_one<L: OutboxLog, S: StateStore, K: EngineSink>(
         MlsDecode::Ext(from, frame) => {
             sink.peer_seen(&from).await;
             sink.ext_frame(&from, *frame).await;
+            Ingest::Nothing
+        }
+        MlsDecode::Dip(from, frame) => {
+            sink.peer_seen(&from).await;
+            sink.dip_frame(&from, *frame).await;
             Ingest::Nothing
         }
         // the two arms the mesh supervisor implements and this loop did not:
@@ -6612,7 +6618,11 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         #[derive(Clone, Default)]
-        struct Sink(Arc<Mutex<Vec<(MemberId, VaultFrame)>>>, Arc<Mutex<Vec<(MemberId, crate::ext_frames::ExtFrame)>>>);
+        struct Sink(
+            Arc<Mutex<Vec<(MemberId, VaultFrame)>>>,
+            Arc<Mutex<Vec<(MemberId, crate::ext_frames::ExtFrame)>>>,
+            Arc<Mutex<Vec<(MemberId, crate::dip_frames::DipFrame)>>>,
+        );
         impl EngineSink for Sink {
             async fn deliver(
                 &self,
@@ -6628,6 +6638,9 @@ mod tests {
             }
             async fn ext_frame(&self, member: &MemberId, frame: crate::ext_frames::ExtFrame) {
                 self.1.lock().expect("sink").push((member.clone(), frame));
+            }
+            async fn dip_frame(&self, member: &MemberId, frame: crate::dip_frames::DipFrame) {
+                self.2.lock().expect("sink").push((member.clone(), frame));
             }
         }
 
@@ -6678,7 +6691,9 @@ mod tests {
             &std::collections::BTreeSet::new(),
         )
         .expect("fits");
-        for frame in [ext.clone(), ask("cara", 'a').to_frame(), ask("alice", 'b').to_frame()] {
+        let round1 = crate::dip_frames::DipFrame::Round1([1; 32], vec![2; 9]);
+        let dip = round1.to_frame().expect("fits");
+        for frame in [ext.clone(), dip, ask("cara", 'a').to_frame(), ask("alice", 'b').to_frame()] {
             let sealed = alice_mls.group_control_frame(&frame).expect("sealed");
             alice_chan
                 .publish_frame(&sealed.exporter, &sealed.ciphertext)
@@ -6695,6 +6710,7 @@ mod tests {
         assert_eq!(got, vec![("alice".to_string(), ask("alice", 'b'))], "only the honest frame passes");
         let want = crate::ext_frames::ExtFrame::from_frame(&ext).expect("parses");
         assert_eq!(*sink.1.lock().expect("sink"), vec![("alice".to_string(), want)], "a store frame arrives too");
+        assert_eq!(*sink.2.lock().expect("sink"), vec![("alice".to_string(), round1)], "and one of the DAO key");
         handle.shutdown().await;
     }
 

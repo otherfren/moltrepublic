@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::{State, WalletHandle};
 
 #[path = "../../tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 type Job = Box<dyn FnOnce(&mut State) + Send>;
 
@@ -38,7 +38,7 @@ pub(super) fn run_jobs(st: &mut State) {
     }
 }
 
-async fn on<T: Send + 'static>(seat: &str, f: impl FnOnce(&mut State) -> T + Send + 'static) -> T {
+pub(crate) async fn on<T: Send + 'static>(seat: &str, f: impl FnOnce(&mut State) -> T + Send + 'static) -> T {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let job: Job = Box::new(move |st| {
         let _ = tx.send(f(st));
@@ -55,18 +55,19 @@ async fn on_relay(db: &MemoryDatabase) -> (usize, usize) {
 }
 
 /// No build announces the capability yet.
-async fn trust(seat: &str) {
-    on(seat, |st| {
-        let seats = st.roster();
-        let caps = &mut st.active.as_mut().expect("active").prefs.seat_caps;
-        for m in seats {
-            let of = caps.entry(m).or_default();
-            if !of.iter().any(|c| c == CONSULATE_CAP) {
-                of.push(CONSULATE_CAP.to_string());
-            }
+pub(crate) async fn trust(seat: &str, cap: &'static str) {
+    on(seat, move |st| trusted(st, cap)).await;
+}
+
+pub(crate) fn trusted(st: &mut State, cap: &str) {
+    let seats = st.roster();
+    let caps = &mut st.active.as_mut().expect("active").prefs.seat_caps;
+    for m in seats {
+        let of = caps.entry(m).or_default();
+        if !of.iter().any(|c| c == cap) {
+            of.push(cap.to_string());
         }
-    })
-    .await;
+    }
 }
 
 /// Where each seat stands, for a run that got stuck.
@@ -89,6 +90,12 @@ async fn shapes(seats: &[&str]) {
             Err(_) => println!("{s}: closed"),
         }
     }
+}
+
+pub(crate) async fn vote(a: &WalletHandle, b: &WalletHandle, surface: Surface, payload: serde_json::Value) {
+    let op = payload["op"].as_str().expect("op").to_string();
+    a.execute(Command::Propose { surface, payload }).await.expect("propose");
+    common::approve_op(b, &op).await;
 }
 
 fn less(a: (usize, usize), b: (usize, usize)) -> (usize, usize) {
@@ -145,12 +152,12 @@ async fn consulate(root: &std::path::Path, url: &str, names: &[&'static str; 3])
     let set = json!({ "op": "set_features", "value": value });
     // a seat's own report may take the trust back at any moment
     common::eventually("put up", 60, || async {
-        trust(names[0]).await;
+        trust(names[0], CONSULATE_CAP).await;
         a.execute(Command::Propose { surface: Surface::Organization, payload: set.clone() }).await.is_ok()
     })
     .await;
     common::eventually("voted", 60, || async {
-        trust(names[1]).await;
+        trust(names[1], CONSULATE_CAP).await;
         let open = match b.execute(Command::LIST_ALL_PROPOSALS).await.expect("list") {
             molt_core::Reply::Proposals { proposals, .. } => proposals,
             other => panic!("unexpected: {other:?}"),
@@ -163,7 +170,7 @@ async fn consulate(root: &std::path::Path, url: &str, names: &[&'static str; 3])
     common::eventually("the consulate everywhere", 120, || async {
         let mut all = true;
         for &s in names {
-            trust(s).await;
+            trust(s, CONSULATE_CAP).await;
             all &= on(s, |st| st.consulate_enabled()).await;
         }
         all

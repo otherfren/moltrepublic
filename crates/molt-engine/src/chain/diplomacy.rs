@@ -191,7 +191,6 @@ impl State {
 
     /// The run of generation `gen`, voted by proposal `init`, as every seat
     /// and every checker of its record names it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the key run is not wired yet"))]
     pub(crate) fn diplomacy_run(&self, init: u64, gen: u32, nonce: [u8; 32]) -> Option<dkg::Run> {
         self.founding()?.run(init, gen, nonce)
     }

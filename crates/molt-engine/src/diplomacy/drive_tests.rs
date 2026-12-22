@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Real engines make a DAO key over a relay.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use molt_core::diplomacy::{key_of, DIPLOMACY_CAP, DIPLOMACY_FEATURE};
+use molt_core::{Command, Surface};
+use molt_daokey::{aggregate, commit, verify, Package};
+use molt_net::dip_frames::DipFrame;
+use rand_chacha::rand_core::SeedableRng;
+use serde_json::{json, Value};
+
+use super::drive::DaoRt;
+use super::keyrun::stage_of;
+use crate::chain::test_support::Builder;
+use crate::ext_store::relay_tests::{common, on, trust, vote};
+use crate::wallet_run::tests::finalize;
+use crate::{State, WalletHandle};
+
+const SEATS: [&str; 3] = ["dip-ada", "dip-ben", "dip-cyd"];
+
+fn find_store(root: &Path) -> Option<PathBuf> {
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).expect("dir").flatten().filter(|e| e.path().is_dir()) {
+            if e.file_name().to_string_lossy().starts_with(".dao-key-") {
+                return Some(e.path());
+            }
+            dirs.push(e.path());
+        }
+    }
+    None
+}
+
+fn store_dir(root: &Path) -> PathBuf {
+    find_store(root).expect("a share store")
+}
+
+/// Three seats with their own disks, and frames carried by hand.
+struct Desk {
+    b: Builder,
+    seats: Vec<(State, tempfile::TempDir)>,
+    now: u64,
+}
+
+const ABC: [&str; 3] = ["a", "b", "c"];
+
+impl Desk {
+    fn new(features: &[&str]) -> Self {
+        let mut b = Builder::new_with_features(&ABC, 2, &["block-v2"], false);
+        for f in features {
+            b.commit_org(1, "set_features", f, &["a", "b"]);
+        }
+        let seats = ABC
+            .iter()
+            .map(|s| {
+                let (mut st, tmp, _) = crate::tests::stored_chain_signer(&b, s, &ABC);
+                st.dao.sent = Some(Vec::new());
+                (st, tmp)
+            })
+            .collect();
+        let mut d = Self { b, seats, now: 1_800_000_000 };
+        d.pass(1);
+        d
+    }
+
+    fn all(&mut self, f: impl Fn(&mut State)) {
+        self.seats.iter_mut().for_each(|(st, _)| f(st));
+    }
+
+    fn commit(&mut self, id: u64, payload: Value) {
+        let change = molt_core::ChainChange::Applied { proposal_id: id, surface: Surface::Diplomacy, payload };
+        let block = self.b.commit(change, &["a", "b"]);
+        self.all(|st| {
+            st.receive_block(block.clone());
+        });
+    }
+
+    /// Every seat beats once per `secs`, and all frames arrive.
+    fn pass(&mut self, secs: u64) {
+        self.now += secs;
+        for _ in 0..12 {
+            let now = self.now;
+            self.all(|st| {
+                st.presence.clock_override = Some(now);
+                st.dao_tick(now);
+            });
+            for (from, name) in ABC.iter().enumerate() {
+                let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
+                for frame in frames {
+                    for to in (0..self.seats.len()).filter(|to| *to != from) {
+                        self.seats[to].0.cmd_net_dip_frame(name, &frame).expect("ack");
+                    }
+                }
+            }
+        }
+    }
+
+    fn reopen(&mut self) {
+        self.all(|st| {
+            st.dao = DaoRt::default();
+            st.dao.sent = Some(Vec::new());
+        });
+    }
+
+    fn held(&self) -> Vec<usize> {
+        self.seats.iter().map(|(st, _)| st.dao_shares().len()).collect()
+    }
+
+    fn slots(&self) -> Vec<Vec<(u32, bool)>> {
+        let of = |st: &State| st.active.as_ref().expect("open").handle.load_dao_keys_blocking().expect("store").slots;
+        self.seats.iter().map(|(st, _)| of(st).iter().map(|s| (s.generation, s.is_final)).collect()).collect()
+    }
+
+    fn waiting(&self) -> Vec<String> {
+        let e = self.seats[0].0.effects_waiting();
+        e.into_iter().filter(|e| e.effect == molt_core::GatedEffect::DaoKey).map(|e| e.id).collect()
+    }
+
+    /// The record the first seat put up.
+    fn record(&self) -> (u64, Value) {
+        let (id, p) = self.seats[0].0.proposals.iter().find(|(_, p)| p.payload["op"] == "key_set").expect("put up");
+        (*id, p.payload.clone())
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
+}
+
+/// Only final blocks move a key: the vote opens the run, the record leaves the
+/// share alone, and giving the key up erases it.
+#[test]
+fn a_key_follows_final_blocks_only() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.pass(400);
+    assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (0, 0)), "not final, no run");
+    d.all(finalize);
+    d.pass(1);
+    assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (1, 0)));
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.pass(1);
+    assert_eq!((d.held(), d.waiting()), (vec![0; 3], vec![id.to_string()]), "applied, not final");
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!((d.held(), d.waiting()), (vec![1; 3], vec![]));
+    assert_eq!(d.slots(), vec![vec![(1, true)]; 3]);
+
+    // a restart while a fork is open: the key this seat holds was final
+    d.all(|st| st.chain.peer_on_branch.clear());
+    d.reopen();
+    d.pass(1);
+    d.pass(400);
+    assert_eq!(d.held(), [1; 3]);
+    assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (0, 0)), "and no second run for it");
+
+    let next = d.b.blocks.last().expect("tip").height + 100;
+    d.commit(next, json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    d.pass(1);
+    assert_eq!((d.held(), d.waiting()), (vec![1; 3], vec![next.to_string()]), "not yet");
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.held(), [0; 3]);
+    assert!(d.slots().iter().flatten().all(|(gen, fin)| (*gen, *fin) == (2, false)), "the old share is erased");
+    assert!(d.waiting().is_empty());
+}
+
+/// Lost on one seat after the key was final: it says so and holds no share.
+#[test]
+fn a_damaged_store_is_a_loss_and_not_a_stop() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    std::fs::write(store_dir(d.seats[2].1.path()).join("shares.state"), b"junk").expect("damage");
+    d.reopen();
+    d.pass(1);
+    assert_eq!(d.held(), [1, 1, 0]);
+    let keys = d.seats[2].0.active.as_ref().expect("open").handle.load_dao_keys_blocking().expect("store");
+    assert_eq!((keys.loss, keys.lost, keys.silent), (None, true, 1));
+}
+
+/// Off: no store, no answer, no error.
+#[test]
+fn frames_are_dropped_while_diplomacy_is_off() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[]);
+    let frame = DipFrame::Round1([1; 32], vec![1; 40]).to_frame().expect("fits");
+    d.seats[0].0.cmd_net_dip_frame("b", &frame).expect("ack");
+    d.pass(400);
+    assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (0, 0) && st.dao.sent == Some(Vec::new())));
+    assert!(d.seats.iter().all(|(_, tmp)| find_store(tmp.path()).is_none()));
+}
+
+/// Three seats with Diplomacy on.
+async fn found(root: &Path) -> Vec<WalletHandle> {
+    let (relay, url) = common::relay().await;
+    // it serves until the process ends
+    std::mem::forget(relay);
+    let (seats, _) = common::found_seats_with(root, &url, &SEATS, 2, &["memory", "block-v2"]).await;
+    for s in SEATS {
+        on(s, |st| st.chain.diplomacy_ready_override = Some(true)).await;
+        trust(s, DIPLOMACY_CAP).await;
+    }
+    let features = on(SEATS[0], |st| st.effective_features()).await;
+    let value = [features, vec![DIPLOMACY_FEATURE.to_string()]].concat().join(" ");
+    vote(&seats[0], &seats[1], Surface::Organization, json!({ "op": "set_features", "value": value })).await;
+    common::eventually("diplomacy everywhere", 120, || async {
+        let mut all = true;
+        for s in SEATS {
+            trust(s, DIPLOMACY_CAP).await;
+            all &= on(s, |st| st.diplomacy_enabled()).await;
+        }
+        all
+    })
+    .await;
+    seats
+}
+
+/// The vote, the runs, the record and its final block, with one seat closed
+/// in between and one whose store is busy: each ends with its share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vote_gives_every_seat_its_share() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let seats = found(tmp.path()).await;
+    let (a, b, c) = (&seats[0], &seats[1], &seats[2]);
+    // up long enough to join a run it did not start
+    for s in SEATS {
+        on(s, |st| st.dao.ahead = 400).await;
+    }
+    let init = json!({ "op": "key_init", "gen": 1, "reason": "first" });
+    on(SEATS[0], move |st| st.propose_payload(Surface::Diplomacy, init).map(drop)).await.expect("put up");
+    common::approve_op(b, "key_init").await;
+    common::eventually("every seat deals", 120, || async {
+        let mut all = true;
+        for s in SEATS {
+            all &= on(s, |st| st.dao_shape() == (1, 0)).await;
+        }
+        all
+    })
+    .await;
+    let id = common::read_session(c).await.active_workspace.clone();
+    c.execute(Command::CloseWorkspace).await.expect("close");
+
+    // the second seat's store is held by somebody else
+    let lock = std::fs::File::options().write(true).open(store_dir(&tmp.path().join(SEATS[1])).join("LOCK")).expect("lock file");
+    let busy = |on: bool| {
+        let op = if on { rustix::fs::FlockOperation::NonBlockingLockExclusive } else { rustix::fs::FlockOperation::Unlock };
+        rustix::fs::flock(&lock, op).is_ok()
+    };
+    common::eventually("the lock is free", 10, || async { busy(true) }).await;
+    c.execute(Command::OpenWorkspace { id }).await.expect("open");
+    common::eventually("a step waits for the store", 200, || async { on(SEATS[1], |st| st.dao_shape().1 > 0).await }).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(on(SEATS[1], |st| st.dao_shape().1).await > 0, "asked again, not given up");
+    assert!(busy(false));
+
+    common::eventually("the record", 400, || async {
+        on(SEATS[1], |st| st.proposals.values().any(|p| p.payload["op"] == "key_set")).await
+    })
+    .await;
+    assert!(on(SEATS[1], |st| st.dao_shares().is_empty()).await, "no share before the block is final");
+    common::approve_op(b, "key_set").await;
+    common::eventually("a share at every seat", 200, || async {
+        let mut all = true;
+        for s in SEATS {
+            all &= on(s, |st| st.dao_shares().len() == 1).await;
+        }
+        all
+    })
+    .await;
+
+    let key = on(SEATS[0], |st| key_of(&st.chain.diplomacy.group).expect("a key")).await;
+    let mut shares = Vec::new();
+    for s in SEATS {
+        let share = on(s, |st| st.dao_shares().remove(0)).await;
+        assert_eq!(hex::encode(share.group().key()), key.key());
+        shares.push(share);
+        let slots = on(s, |st| {
+            let keys = st.active.as_ref().expect("open").handle.load_dao_keys_blocking().expect("store");
+            assert_eq!((keys.loss, keys.lost), (None, false));
+            keys.slots.iter().map(|s| (s.is_final, stage_of(&s.bytes).is_none())).collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(slots, [(true, true)], "{s}: the share alone, the seed is gone");
+    }
+    // any two of them sign
+    for pair in [[0, 1], [0, 2], [1, 2]] {
+        let mut rng = rand_chacha::ChaCha20Rng::from_entropy();
+        let mut nonces = BTreeMap::new();
+        let mut commits = BTreeMap::new();
+        for i in pair {
+            let (nonce, own) = commit(&shares[i], [3; 32], b"text", &mut rng).expect("commits");
+            nonces.insert(i, nonce);
+            commits.insert(shares[i].seat(), own);
+        }
+        let package = Package::new(&commits).expect("package");
+        let signed = nonces.into_iter().map(|(i, n)| (shares[i].seat(), n.sign(&shares[i], b"text", &package).expect("share")));
+        let signature = aggregate(shares[0].group(), b"text", &package, &signed.collect()).expect("signature");
+        assert!(verify(shares[0].group().key(), b"text", &signature));
+    }
+
+    // a restart keeps it
+    let id = common::read_session(a).await.active_workspace.clone();
+    a.execute(Command::CloseWorkspace).await.expect("close");
+    a.execute(Command::OpenWorkspace { id }).await.expect("open");
+    common::eventually("the share again", 60, || async { on(SEATS[0], |st| st.dao_shares().len() == 1).await }).await;
+}

@@ -5037,15 +5037,18 @@ pub enum GatedEffect {
     VaultErase,
     /// A decision the Consulate's clients can read; never released by hand.
     ConsulateRelease,
+    /// The DAO key's block: its share takes the seed's place, or a stolen key's
+    /// share goes; never released.
+    DaoKey,
 }
 
 impl GatedEffect {
     /// Whether `release_effects` fires it: not one that would drop what a
-    /// block may still need, nor a Consulate decision, whose wait is the
-    /// DAO's rule.
+    /// block may still need, nor what the DAO says to others, whose wait is
+    /// its rule.
     #[must_use]
     pub fn releasable(self) -> bool {
-        !matches!(self, GatedEffect::Retention | GatedEffect::VaultErase | GatedEffect::ConsulateRelease)
+        !matches!(self, Self::Retention | Self::VaultErase | Self::ConsulateRelease | Self::DaoKey)
     }
 }
 
@@ -6737,6 +6740,17 @@ pub enum Command {
     /// A frame of the store for content from outside landed
     /// (engine-internal). The seat is the MLS sender, never a frame field.
     NetExtFrame {
+        /// The MLS-authenticated sender.
+        from: MemberId,
+        /// The frame, its tag included.
+        body: vault::SecretBytes,
+        /// Transport incarnation (stale commands are dropped).
+        #[serde(default)]
+        generation: Option<u64>,
+    },
+    /// A frame of the DAO key landed (engine-internal). The seat is the MLS
+    /// sender, never a frame field.
+    NetDipFrame {
         /// The MLS-authenticated sender.
         from: MemberId,
         /// The frame, its tag included.

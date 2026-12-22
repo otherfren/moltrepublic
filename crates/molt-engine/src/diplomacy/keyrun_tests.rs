@@ -228,7 +228,7 @@ impl World {
                     node.records.push(record);
                     continue;
                 }
-                Out::Key { gen, share } => {
+                Out::Key { gen, share, .. } => {
                     node.shares.insert(gen, *share);
                     continue;
                 }

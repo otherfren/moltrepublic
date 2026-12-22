@@ -431,6 +431,15 @@ const CONTROL_FRAMES: &[(&[u8], ControlParser)] = &[
     (crate::ext_frames::EXT_SUMMARY_TAG, parse_ext),
     (crate::ext_frames::EXT_WANT_TAG, parse_ext),
     (crate::ext_frames::EXT_RECORD_TAG, parse_ext),
+    // the DAO key: making it, then signing with it
+    (crate::dip_frames::KEY_BEAT_TAG, parse_dip),
+    (crate::dip_frames::KEY_ROUND1_TAG, parse_dip),
+    (crate::dip_frames::KEY_ROUND2_TAG, parse_dip),
+    (crate::dip_frames::KEY_ATTEST_TAG, parse_dip),
+    (crate::dip_frames::SIGN_ASK_TAG, parse_dip),
+    (crate::dip_frames::SIGN_COMMIT_TAG, parse_dip),
+    (crate::dip_frames::SIGN_PACKAGE_TAG, parse_dip),
+    (crate::dip_frames::SIGN_SHARE_TAG, parse_dip),
 ];
 
 fn parse_gap(from: MemberId, frame: &[u8]) -> Option<MlsDecode> {
@@ -458,6 +467,16 @@ fn parse_ext(from: MemberId, frame: &[u8]) -> Option<MlsDecode> {
         Ok(f) => Some(MlsDecode::Ext(from, Box::new(f))),
         Err(e) => {
             tracing::debug!(error = %e, "dropping an unusable store frame");
+            None
+        }
+    }
+}
+
+fn parse_dip(from: MemberId, frame: &[u8]) -> Option<MlsDecode> {
+    match crate::dip_frames::DipFrame::from_frame(frame) {
+        Ok(f) => Some(MlsDecode::Dip(from, Box::new(f))),
+        Err(e) => {
+            tracing::debug!(error = %e, "dropping an unusable DAO key frame");
             None
         }
     }
@@ -517,6 +536,8 @@ pub(crate) enum MlsDecode {
     Wallet(MemberId, Box<crate::wallet_frames::WalletFrame>),
     /// A frame of the store for content from outside: never a log event.
     Ext(MemberId, Box<crate::ext_frames::ExtFrame>),
+    /// A frame of the DAO key: never a log event.
+    Dip(MemberId, Box<crate::dip_frames::DipFrame>),
     /// A commit merged (epoch advanced) — ack it and retry the epoch buffer.
     /// `readmitted` names the members the commit ADDED (a recovery re-key):
     /// the consumer forwards them to the engine BEFORE anything of the new
@@ -727,6 +748,15 @@ pub trait EngineSink: Send + Sync + Clone + 'static {
         &self,
         member: &MemberId,
         frame: crate::ext_frames::ExtFrame,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        let _ = (member, frame);
+        async {}
+    }
+    /// An authenticated frame of the DAO key. Default no-op.
+    fn dip_frame(
+        &self,
+        member: &MemberId,
+        frame: crate::dip_frames::DipFrame,
     ) -> impl std::future::Future<Output = ()> + Send {
         let _ = (member, frame);
         async {}
@@ -1610,7 +1640,8 @@ impl<K: EngineSink> crate::epoch_hold::HeldIngest<HeldMessage> for MeshHeldInges
             | MlsDecode::MirrorWho(_)
             | MlsDecode::Vault(_, _)
             | MlsDecode::Wallet(_, _)
-            | MlsDecode::Ext(_, _) => {
+            | MlsDecode::Ext(_, _)
+            | MlsDecode::Dip(_, _) => {
                 self.sink.peer_seen(&self.peer.member).await;
                 ack_all(std::mem::take(held));
                 Held::Progress
@@ -1971,6 +2002,13 @@ where
                     sink.peer_seen(&peer.member).await;
                     if from == peer.member {
                         sink.ext_frame(&from, *frame).await;
+                    }
+                    ack_all(acks);
+                }
+                MlsDecode::Dip(from, frame) => {
+                    sink.peer_seen(&peer.member).await;
+                    if from == peer.member {
+                        sink.dip_frame(&from, *frame).await;
                     }
                     ack_all(acks);
                 }

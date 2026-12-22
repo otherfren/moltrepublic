@@ -1109,6 +1109,7 @@ impl State {
         self.vault_seed = None;
         self.vault_rx = crate::vault::receipts::ReceiptRuntime::default();
         self.ext = Default::default();
+        self.dao = Default::default();
         // consents and a waiting init name the OLD workspace; the daemon height is the node's
         self.purse.consent.clear();
         self.purse.run = crate::wallet_run::RunRt::default();

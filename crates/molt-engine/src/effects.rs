@@ -2,9 +2,9 @@
 
 //! What the effect gate holds back (`docs_archive/chain/effect_gate_plan.md` §3,
 //! §5: derived, never stored) and the operator release (OD3): every effect
-//! of this seat waiting for final fires now. A retention and a vault erasure
-//! wait but are never released: a block may still need what they drop. Nor is
-//! a Consulate decision: the DAO waits for final or ten minutes.
+//! of this seat waiting for final fires now. A retention, a vault erasure and a
+//! DAO key wait but are never released: a block may still need what they drop.
+//! Nor is a Consulate decision: the DAO waits for final or ten minutes.
 
 use molt_core::{EffectWaiting, EffectsWait, GatedEffect, MemberId, MoltError, Reply};
 
@@ -47,6 +47,7 @@ impl crate::State {
         let (forgets, drops) = self.files_effects_waiting();
         out.extend(forgets.into_iter().map(|(id, h)| row(GatedEffect::FileForget, id.to_string(), h)));
         out.extend(drops.into_iter().map(|(id, h)| row(GatedEffect::MirrorDrop, id.to_string(), h)));
+        out.extend(self.dao_key_waiting().into_iter().map(|(id, h)| row(GatedEffect::DaoKey, id.to_string(), h)));
         out.extend(self.retention_waiting().into_iter().map(|(id, h)| row(GatedEffect::Retention, id.to_string(), h)));
         out.extend(self.consulate_waiting().into_iter().map(|(id, h)| row(GatedEffect::ConsulateRelease, id, h)));
         out.sort_by(|a, b| a.height.cmp(&b.height).then(a.effect.cmp(&b.effect)).then(a.id.cmp(&b.id)));

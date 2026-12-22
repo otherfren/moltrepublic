@@ -2227,6 +2227,8 @@ pub(crate) struct State {
     pub(crate) purse: wallet::PurseRt,
     /// The open workspace's store for content from outside.
     pub(crate) ext: ext_store::ExtRuntime,
+    /// This seat's part in the open workspace's DAO key.
+    pub(crate) dao: diplomacy::DaoRt,
     /// The open workspace's `consulate/keys.state`.
     pub(crate) consulate_keys: consulate::keys::KeysRuntime,
     /// The last REAL bucket listing's objects (None until one succeeded, and
@@ -2600,6 +2602,7 @@ impl State {
             backup_hold: std::collections::HashMap::new(),
             purse: wallet::PurseRt::default(),
             ext: Default::default(),
+            dao: Default::default(),
             consulate_keys: Default::default(),
             backup_listing: None,
             restore_generation: 0,
@@ -3461,6 +3464,12 @@ impl State {
                     return Ok(Reply::Ack);
                 }
                 self.cmd_net_ext_frame(&from, &body.0)
+            }
+            Command::NetDipFrame { from, body, generation } => {
+                if !self.net_generation_current(generation) {
+                    return Ok(Reply::Ack);
+                }
+                self.cmd_net_dip_frame(&from, &body.0)
             }
             Command::NetWalletStatus { from, status, init, generation } => {
                 if !self.net_generation_current(generation) {

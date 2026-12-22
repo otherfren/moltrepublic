@@ -123,11 +123,11 @@ fn vault_frame_tags_are_disjoint() {
     }
 }
 
-/// The store's three tags are parsed and shadow nothing.
+/// The store's tags and the DAO key's are parsed and shadow nothing.
 #[test]
 fn tags_are_disjoint() {
     let all = molt_net::supervisor::control_frame_tags();
-    for tag in molt_net::ext_frames::EXT_TAGS {
+    for tag in molt_net::ext_frames::EXT_TAGS.iter().chain(&molt_net::dip_frames::DIP_TAGS).copied() {
         assert_eq!(all.iter().filter(|t| **t == tag).count(), 1);
         for other in &all {
             assert!(*other == tag || !other.starts_with(tag) && !tag.starts_with(other));

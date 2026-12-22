@@ -987,7 +987,7 @@ impl State {
 }
 
 #[cfg(test)]
-mod relay_tests;
+pub(crate) mod relay_tests;
 #[cfg(test)]
 const BOOK: Book = Book::Consulate;
 #[cfg(test)]
