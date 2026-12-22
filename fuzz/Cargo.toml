@@ -1,0 +1,48 @@
+# Own workspace, nightly only. `cp Cargo.lock fuzz/` first, so the shipped versions are fuzzed:
+# cargo +nightly fuzz run <target> -- -rss_limit_mb=2048 -max_total_time=1800
+[package]
+name = "molt-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = { version = "1", features = ["raw_value"] }
+molt-core = { path = "../crates/molt-core" }
+molt-net = { path = "../crates/molt-net" }
+molt-storage = { path = "../crates/molt-storage" }
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "events"
+path = "fuzz_targets/events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wiki"
+path = "fuzz_targets/wiki.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mls"
+path = "fuzz_targets/mls.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

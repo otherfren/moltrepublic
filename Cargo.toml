@@ -42,6 +42,7 @@ members = [
     "crates/molt-ui",
     "crates/molt-app",
 ]
+exclude = ["fuzz"]
 # The GUI is standard: `cargo build` builds the whole workspace, Slint included.
 # Headless is a runtime choice (`[node].headless` in config.toml, or automatic
 # when no display is available), not a separate build.
