@@ -1593,6 +1593,8 @@ pub(crate) struct ChainProjection {
     pub(crate) candidate_cap: Option<usize>,
     /// Blocks refused because they rival a final one (`chain/hold.rs`).
     pub(crate) final_refused: chain::FinalRefused,
+    /// Each other seat's newest claim of a final block (`chain/final_claims.rs`).
+    pub(crate) final_claims: BTreeMap<MemberId, molt_core::HeightHash>,
     /// The latest fork decision (S1 diagnostics).
     pub(crate) last_fork: Option<molt_core::ForkDecision>,
     /// WP2: the head+1 at which each own standing signature was last

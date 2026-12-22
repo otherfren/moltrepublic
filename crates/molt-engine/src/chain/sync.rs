@@ -7,6 +7,7 @@
 //! pruned holder serves its blob first), and the smallest standalone
 //! prefix a coordinator hands a rejoiner (`anchor_bootstrap`).
 
+use super::final_claims::Claimed;
 use super::*;
 
 /// L3: how far past the head a buffered future block may claim to be, and
@@ -265,7 +266,10 @@ impl State {
             if self.chain.final_refused.contains(&id) {
                 return;
             }
-            self.request_catchup(head.height + 1);
+            // a run taken just now asked for what lies above it
+            if !self.judge_stashed_run() {
+                self.request_catchup(head.height + 1);
+            }
         }
     }
 
@@ -475,7 +479,8 @@ impl State {
         if let Some(repeated) = self.log_gate("requested", &line) {
             tracing::info!(from, dense, known = known.len(), first = %first, last = %last, repeated, "chain_catchup=requested");
         }
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known, turn });
+        let held_final = self.held_final();
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: from, known, turn, held_final });
         let seq = env.seq;
         self.record(env);
         self.note_head_stated();
@@ -662,7 +667,9 @@ impl State {
         let known = self.known_heads();
         let Some(top) = known.first().map(|k| k.height) else { return false };
         let me = self.member();
-        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height: top.saturating_add(2), known, turn });
+        let held_final = self.held_final();
+        let from_height = top.saturating_add(2);
+        let env = self.make_env(me, WorkspaceEvent::ChainRequest { from_height, known, turn, held_final });
         self.record(env);
         self.note_head_stated();
         self.chain.answer_due = 0;
@@ -979,20 +986,7 @@ impl State {
             return;
         };
         let ours_at = |st: &Self, h: u64| st.chain.blocks.iter().find(|b| b.height == h).cloned();
-        // the lowest candidate that links into OUR chain
-        let mut fork = None;
-        for (h, cand) in &self.chain.fork_candidates {
-            if *h <= anchor {
-                continue;
-            }
-            if let Some(below) = ours_at(self, h - 1) {
-                if self.block_id_of(&below) == cand.prev {
-                    fork = Some(*h);
-                    break;
-                }
-            }
-        }
-        let Some(f) = fork else {
+        let Some((f, mut suffix)) = self.linked_run() else {
             // nothing links yet: ask for the run below the lowest candidate
             if let Some((lowest, cand)) = self.chain.fork_candidates.iter().next().map(|(h, c)| (*h, c.clone())) {
                 if lowest > anchor.saturating_add(1) {
@@ -1017,21 +1011,6 @@ impl State {
             }
             return;
         };
-        // the contiguous run of candidates from f upward
-        let mut suffix: Vec<ChainBlock> = Vec::new();
-        let mut h = f;
-        // the candidates' own activation: their branch may enable it above f
-        let mut v2 = self.block_v2_from().filter(|from| *from <= f);
-        while let Some(c) = self.chain.fork_candidates.get(&h) {
-            if let Some(prev) = suffix.last() {
-                if c.prev != block_id(&self.republic_id(), prev, v2) {
-                    break;
-                }
-                v2 = block_v2_after(v2, prev);
-            }
-            suffix.push(c.clone());
-            h = h.saturating_add(1);
-        }
         let Some(ours_f) = ours_at(self, f) else {
             return;
         };
@@ -1042,6 +1021,20 @@ impl State {
             self.refuse_final(from, None, &suffix[0], f);
             return;
         }
+        // enough seats hold a block of that run as final: they never leave
+        // it, so this seat does, whatever the rule at one height says
+        let yields = match self.claimed_run(f, &suffix) {
+            Claimed::No => false,
+            Claimed::Wait => {
+                tracing::debug!(%from, fork = f, run = suffix.len(), "fork=waits_for_claimed");
+                self.request_catchup(f);
+                return;
+            }
+            Claimed::Take(run) => {
+                suffix = run;
+                true
+            }
+        };
         // a branch choice above the fork outranks the hash (rescue plan §9);
         // an attestation variant of the same decisions still relinks
         let chosen = self.chain.blocks.iter().any(|b| b.height >= f && matches!(b.change, ChainChange::BranchChosen { .. }))
@@ -1049,7 +1042,7 @@ impl State {
         // §C.4c: from H the class decides first, the chosen guard within a class
         let ranked = self.rank_decides(f, &ours_f, &suffix[0]);
         let chosen = chosen && ranked.is_none();
-        if ranked.map_or(mine <= theirs || chosen, std::cmp::Ordering::is_lt) {
+        if !yields && ranked.map_or(mine <= theirs || chosen, std::cmp::Ordering::is_lt) {
             // ours wins at the fork (R1): the peer re-bases, not this node
             self.note_fork(from, f, if chosen { "chosen" } else { "kept" }, &mine, &theirs, ids);
             self.chain.fork_candidates.clear();
@@ -1088,7 +1081,7 @@ impl State {
                 _ => None,
             })
             .collect();
-        tracing::warn!(%from, fork = f, dropped = dropped.len(), adopted = suffix.len(), "re-basing onto the other branch");
+        tracing::warn!(%from, fork = f, dropped = dropped.len(), adopted = suffix.len(), yields, "re-basing onto the other branch");
         self.note_fork(from, f, "rebased", &mine, &theirs, ids);
         // the dropped suffix's fold order stamped cards; the other branch
         // folds them differently
@@ -1127,7 +1120,14 @@ impl State {
             st.chain.fork_candidates.clear();
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
+            if yields {
+                st.drain_buffered_blocks();
+            }
         });
+        if yields {
+            self.forget_refused(&suffix);
+        }
+        self.record_final();
         self.board_batch_end(&board_before);
         self.judge_parked_approvals();
         self.persist_chain_now();
@@ -1137,6 +1137,49 @@ impl State {
             self.chain.catchup_from = None;
             self.request_catchup(head.saturating_add(1));
         }
+    }
+
+    /// The lowest fork candidate that links into our chain and the
+    /// contiguous run from it upward.
+    fn linked_run(&self) -> Option<(u64, Vec<ChainBlock>)> {
+        let anchor = self.chain.blocks.first()?.height;
+        let links = |h: u64, cand: &ChainBlock| {
+            let below = self.chain.blocks.iter().find(|b| b.height.saturating_add(1) == h);
+            h > anchor && below.is_some_and(|b| self.block_id_of(b) == cand.prev)
+        };
+        let f = self.chain.fork_candidates.iter().find(|(h, c)| links(**h, c)).map(|(h, _)| *h)?;
+        let mut run: Vec<ChainBlock> = Vec::new();
+        let mut h = f;
+        // the candidates' own activation: their branch may enable it above f
+        let mut v2 = self.block_v2_from().filter(|from| *from <= f);
+        while let Some(c) = self.chain.fork_candidates.get(&h) {
+            if let Some(prev) = run.last() {
+                if c.prev != block_id(&self.republic_id(), prev, v2) {
+                    break;
+                }
+                v2 = block_v2_after(v2, prev);
+            }
+            run.push(c.clone());
+            h = h.saturating_add(1);
+        }
+        Some((f, run))
+    }
+
+    /// F rose, a claim or a buffered block came: a stashed run may be
+    /// decided now. No peer sent it just now, so none is blamed. Whether
+    /// the claims took it.
+    pub(super) fn judge_stashed_run(&mut self) -> bool {
+        if self.chain.fork_candidates.is_empty() || (self.chain.final_claims.is_empty() && self.hold_from().is_none()) {
+            return false;
+        }
+        let Some((f, run)) = self.linked_run() else {
+            return false;
+        };
+        let taken = matches!(self.claimed_run(f, &run), Claimed::Take(_));
+        if taken || self.holds_final(f) {
+            self.try_reorg("");
+        }
+        taken
     }
 
     /// The other branch differs from ours only in WHO attested (the link
@@ -1432,6 +1475,16 @@ impl State {
             }
             return;
         }
+        // a tip that wins here may still be the one this seat has to leave
+        if counts && shared_prev && is_tip && !anchor_holds && self.claims_another(block.height) {
+            if self.left_that_branch(from, seq, block.height) {
+                return;
+            }
+            self.note_divergence(from, block.height, &block);
+            self.stash_fork_candidate(block);
+            self.try_reorg(from);
+            return;
+        }
         // §C.4c: from H the class decides before the identity (Less = ours)
         let ranked = self
             .rank_decides(block.height, existing, &block)
@@ -1659,6 +1712,7 @@ impl State {
         self.chain.request_seq.remove(member);
         self.chain.tombstones_served.remove(member);
         self.chain.governance_claim.remove(member);
+        self.chain.final_claims.remove(member);
         self.chain.heard_since.remove(member);
         self.chain.heal_loops.retain(|l| l.peer != member);
         // D3: a new device's declarations carry its own clock
@@ -1871,6 +1925,7 @@ impl State {
         let now = self.presence_now();
         self.chain.peer_on_branch.insert(from.to_string(), (seq, height, hash, now));
         self.record_final();
+        self.judge_stashed_run();
     }
 
     /// F1: a newer frame of `from` than this one showed it on our branch

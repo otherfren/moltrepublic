@@ -1225,6 +1225,7 @@ impl State {
         self.chain.refusals.clear();
         self.chain.heal_loops.clear();
         self.chain.final_refused = Default::default();
+        self.chain.final_claims.clear();
         self.chain.peer_on_branch.clear();
         self.chain.peer_on_branch_floor.clear();
         self.chain.pending_from.clear();

@@ -966,6 +966,7 @@ impl State {
             st.chain.fork_candidates.clear();
             // a human choice outranks the final hold; `adopt_chain` lowered F
             st.chain.final_refused = Default::default();
+            st.chain.final_claims.clear();
             st.chain.diverged.clear();
             st.chain.resent_at.clear();
         });

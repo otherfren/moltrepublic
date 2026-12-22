@@ -30,6 +30,14 @@ impl FinalRefused {
         self.ids.contains(id)
     }
 
+    /// This seat took the branch after all.
+    pub(super) fn forget(&mut self, id: &str) {
+        if self.ids.remove(id) {
+            self.order.retain(|o| o != id);
+            self.told.retain(|(_, o)| o != id);
+        }
+    }
+
     /// Whether `id` is new.
     fn insert(&mut self, id: String) -> bool {
         if !self.ids.insert(id.clone()) {
@@ -148,6 +156,16 @@ impl State {
         self.note_divergence(from, since, block);
         if self.chain.final_refused.told.insert((from.to_string(), self.block_id_of(block))) {
             self.send_head_statement();
+        }
+    }
+
+    /// The claims took `run`: what this seat once refused of it is its own now.
+    pub(super) fn forget_refused(&mut self, run: &[ChainBlock]) {
+        let rid = self.republic_id();
+        for b in run {
+            for v2 in [Some(0), None] {
+                self.chain.final_refused.forget(&block_id(&rid, b, v2));
+            }
         }
     }
 

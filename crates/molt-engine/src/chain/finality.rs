@@ -131,13 +131,18 @@ impl State {
         self.shown_by_all().0 >= height
     }
 
-    /// Raise the reached `F` as a report arrives, on a chain that enabled
-    /// the hold: the next frame may mark its sender diverged, and a
-    /// diverged seat shows nothing.
+    /// Raise the reached `F` as a report or a claim arrives, on a chain that
+    /// enabled the hold: the next frame may mark its sender diverged, and a
+    /// diverged seat shows nothing. A claim never moves [`Self::fire_height`].
     pub(crate) fn record_final(&self) {
         if self.hold_from().is_some() {
-            self.ratchet_final(self.shown_by_all().0);
+            self.ratchet_final(self.reported_final().max(self.claimed_final().unwrap_or(0)));
         }
+    }
+
+    /// What the reports alone show as final.
+    pub(super) fn reported_final(&self) -> u64 {
+        self.shown_by_all().0
     }
 
     /// Raise the reached `F` to `shown` and return it; a reached block no
@@ -212,7 +217,11 @@ impl State {
         let below = fork.checked_sub(1).and_then(|h| self.chain.blocks.iter().find(|b| b.height == h));
         let below = below.map(|b| (b.height, self.block_id_of(b)));
         let reached = self.final_reached.borrow().clone();
-        if let Some((height, hash)) = reached.filter(|(h, _)| *h >= fork) {
+        // a reached block a crash lost is no displaced one once it is back
+        let regained = |h: u64, id: &str| self.hold_from().is_some() && self.holds_block(h, id);
+        if let Some((height, hash)) = reached.filter(|(h, id)| *h >= fork && !regained(*h, id)) {
+            // refused only because F stood there
+            self.chain.final_refused = Default::default();
             // the effect gate's premise broke: a block at or below F displaced
             if self.hold_from().is_some_and(|k| k <= height) {
                 tracing::error!(final_height = height, fork, "final=displaced");

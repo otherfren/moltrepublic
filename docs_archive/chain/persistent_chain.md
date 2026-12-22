@@ -568,7 +568,8 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     that is level seals only at its own head+1, which every other seat
     has passed once it reported a higher head.
   - R is `(height, block id)`, raised whenever F is computed - on a chain
-    that enables the final hold (§7.8) as soon as a report arrives - persisted
+    that enables the final hold (§7.8) as soon as a report or a claim arrives -
+    persisted
     in `transport.state` (`final_reached`, `final_reached_id`) by the
     engine's own `SaveFinalReached`, loaded at open before the chain is
     adopted (no write before the load), and counts only while that block
@@ -817,8 +818,23 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
 - A served cut replaces the held chain only if its state carries every
   decision final here, each with the payload it was made with; else it is
   refused as `final` and the stash is freed.
-- Not covered yet: a way back for a seat that left a block the others hold
-  as final.
+- **Claims.** While the hold is on every `ChainRequest` carries
+  `held_final`, the height and id of F here: additive, unsigned, never
+  proof. Each roster seat's newest request counts; one without the field
+  takes the older claim back. q = max(1, min(m, n-1)) other seats that
+  claim a held block, or one above it on this branch, raise F to it. With
+  fewer than m hostile seats one of the q is honest and never leaves its
+  final block. A claim fires no effect: that reads the reports alone (§7.5).
+- **The way back.** A run of another branch that holds a block q seats claim
+  is taken up to that block, whatever the rank or the identity says, if it
+  parts above F here. It is verified as any other, its branch has to enable
+  the key, and F rises to the claimed block, so the seat does not go back.
+  While the run is contiguous but ends below the claimed block it waits,
+  undecided, until the candidates expire (1200 s). An own F whose block a
+  crash lost counts like q claims. Order at one height: anchor cut, hold,
+  claims, then §7.4.
+- A human branch choice (§7.3) outranks the hold: it lowers F and forgets
+  the claims and the refused ids.
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_FINAL_HOLD = 8`; a restore request, its re-request
   after the seal and the welcome all refuse a device without the capability.

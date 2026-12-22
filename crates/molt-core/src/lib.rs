@@ -3422,6 +3422,11 @@ pub enum WorkspaceEvent {
         /// other request; an older reader ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<TurnFrame>,
+        /// The highest block the requester holds as final, while the final
+        /// hold is on there (`docs_archive/chain/persistent_chain.md` §7.8).
+        /// Unsigned: a claim, never a proof; an older reader ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_final: Option<HeightHash>,
     },
     /// A branch choice was put forward (`docs_archive/chain/chain_rescue_plan.md`
     /// §8). Transport-only; unowed on the wire.
@@ -9471,10 +9476,10 @@ pub enum TurnFrame {
 }
 
 impl WorkspaceEvent {
-    /// A `ChainRequest` without a turn frame (the pre-D1 shape).
+    /// A `ChainRequest` without a turn frame or a claim (the pre-D1 shape).
     #[must_use]
     pub fn chain_request(from_height: u64, known: Vec<HeightHash>) -> Self {
-        Self::ChainRequest { from_height, known, turn: None }
+        Self::ChainRequest { from_height, known, turn: None, held_final: None }
     }
 }
 
@@ -12091,10 +12096,21 @@ mod tests {
             serde_json::to_string(&keepalive).expect("json"),
             r#"{"type":"chain_request","from_height":18446744073709551615,"known":[]}"#
         );
-        let ask = WorkspaceEvent::ChainRequest { from_height: 3, known: Vec::new(), turn: Some(TurnFrame::Ask { height: 4 }) };
+        let ask = WorkspaceEvent::ChainRequest { from_height: 3, known: Vec::new(), turn: Some(TurnFrame::Ask { height: 4 }), held_final: None };
         let back: WorkspaceEvent = serde_json::from_str(&serde_json::to_string(&ask).expect("json")).expect("decodes");
         assert_eq!(back, ask);
         assert!(!unowed_on_the_wire(&ask), "a turn frame rides the delivery guarantee");
+    }
+
+    /// A claim is one more field; without it the bytes stay
+    /// (`a_chain_request_without_a_turn_keeps_its_legacy_bytes`).
+    #[test]
+    fn a_chain_request_with_a_claim_round_trips() {
+        let claim = HeightHash { height: 2, hash: "cd".into() };
+        let ev = WorkspaceEvent::ChainRequest { from_height: 3, known: Vec::new(), turn: None, held_final: Some(claim) };
+        let want = r#"{"type":"chain_request","from_height":3,"known":[],"held_final":{"height":2,"hash":"cd"}}"#;
+        assert_eq!(serde_json::to_string(&ev).expect("json"), want);
+        assert_eq!(serde_json::from_str::<WorkspaceEvent>(want).expect("decodes"), ev);
     }
 
     /// D1: a reader ignores a request field it does not know (an older

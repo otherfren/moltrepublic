@@ -35,6 +35,7 @@ pub(crate) mod branch;
 mod branch_run;
 mod evidence;
 mod checkpoint;
+mod final_claims;
 pub(crate) mod finality;
 mod governance;
 mod hold;
@@ -96,6 +97,8 @@ mod projection_tests;
 mod rank_tests;
 #[cfg(test)]
 mod hold_tests;
+#[cfg(test)]
+mod final_claims_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

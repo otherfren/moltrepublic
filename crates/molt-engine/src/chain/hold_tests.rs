@@ -19,7 +19,7 @@ fn voted() -> Builder {
 }
 
 /// [`ranked`], founded with the hold too: a cut at 2, a card at 3.
-fn ranked_hold() -> Builder {
+pub(super) fn ranked_hold() -> Builder {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE], false);
     b.commit_applied(1, &["a", "b"]);
     let cut = next_cut(&b);
@@ -29,7 +29,7 @@ fn ranked_hold() -> Builder {
 }
 
 /// `from` shows it holds `b`'s tip.
-fn shows(st: &mut crate::State, from: &str, seq: u64, b: &Builder) {
+pub(super) fn shows(st: &mut crate::State, from: &str, seq: u64, b: &Builder) {
     wire(st, from, seq, WorkspaceEvent::Committed(b.blocks.last().expect("tip").clone()));
 }
 
@@ -127,7 +127,7 @@ fn a_report_alone_records_the_reached_f() {
 
 /// Five more blocks on `b`, each shown to `st` by both other seats; the
 /// next free wire seq.
-fn five_final(st: &mut crate::State, b: &mut Builder) -> u64 {
+pub(super) fn five_final(st: &mut crate::State, b: &mut Builder) -> u64 {
     let mut seq = 10;
     for id in 700..705u64 {
         let block = b.commit(note(id), &["a", "b"]);
@@ -141,7 +141,7 @@ fn five_final(st: &mut crate::State, b: &mut Builder) -> u64 {
 
 /// `rival` replaced nothing on `st`: the tip and F stand, the refusal is
 /// named, its sender marked, nothing of it kept or asked for.
-fn stands(st: &crate::State, b: &Builder, from: &str) {
+pub(super) fn stands(st: &crate::State, b: &Builder, from: &str) {
     let top = b.blocks.last().expect("tip");
     assert_eq!(tip(st), (top.height, id_of(b, top)), "the tip stands");
     assert_eq!(st.final_height(), top.height, "F stands");
