@@ -519,7 +519,7 @@ pub fn check(payload: &Value) -> Result<ConsulateOp, String> {
     Ok(op)
 }
 
-fn text<'a>(p: &'a Value, field: &str) -> &'a str {
+pub(crate) fn text<'a>(p: &'a Value, field: &str) -> &'a str {
     p.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -668,7 +668,7 @@ fn admit(list: &[(u64, Value)], op: &ConsulateOp) -> Result<(), VoidReason> {
 }
 
 /// Drops the oldest entries of a kind until `keep` are left.
-fn keep_newest(list: &mut Vec<(u64, Value)>, keep: usize, kind: fn(&Value) -> bool) {
+pub(crate) fn keep_newest(list: &mut Vec<(u64, Value)>, keep: usize, kind: fn(&Value) -> bool) {
     let mut over = list.iter().filter(|(_, p)| kind(p)).count().saturating_sub(keep);
     list.retain(|(_, p)| {
         let drop = over > 0 && kind(p);

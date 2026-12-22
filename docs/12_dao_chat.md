@@ -1,6 +1,7 @@
 # Diplomacy: communication between DAOs
 
-**Status: planning draft, 2026-12-22. Nothing built.**
+**Status: planning draft, 2026-12-22. Built, not wired in: chain payloads, fold,
+statement bytes and store records (`crates/molt-core/src/diplomacy.rs`).**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
 after it.

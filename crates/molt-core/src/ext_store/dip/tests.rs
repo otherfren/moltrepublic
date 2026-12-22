@@ -1,0 +1,354 @@
+use serde_json::{json, Value};
+
+use super::super::ExtRecord;
+use super::*;
+use crate::diplomacy::connection;
+
+const RID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PEER: &str = "00000000000000ab";
+
+fn h(c: &str) -> String {
+    c.repeat(32)
+}
+
+fn sig(c: &str) -> String {
+    c.repeat(64)
+}
+
+fn t(s: &str) -> Option<ExtText> {
+    Some(ExtText(s.to_string()))
+}
+
+fn b() -> MemberId {
+    "b".to_string()
+}
+
+fn l(s: &str) -> Vec<u8> {
+    let mut v = u32::try_from(s.len()).expect("short").to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v
+}
+
+fn ls(fields: &[&str]) -> Vec<u8> {
+    fields.iter().flat_map(|f| l(f)).collect()
+}
+
+fn u(n: u64) -> Vec<u8> {
+    n.to_le_bytes().to_vec()
+}
+
+fn content() -> DipContent {
+    DipContent {
+        id: h("dd"),
+        peer: PEER.to_string(),
+        reply_to: None,
+        salt: h("bb"),
+        text: t("one"),
+        json: None,
+        files: vec![],
+        by: b(),
+        at: 7,
+        sig: sig("ee"),
+    }
+}
+
+fn said(s: Said) -> Statement {
+    let conn = connection(&h("01"), &h("02"));
+    Statement::new(&h("0a"), Some(&h("0b")), Some(&conn), s).expect("good")
+}
+
+fn told() -> Statement {
+    said(Said::Message { id: h("dd"), reply_to: None, content: content_digest(t("one").as_ref(), None, &[]) })
+}
+
+fn rekey() -> Statement {
+    said(Said::Rekey { gen: 2, key: h("0c") })
+}
+
+fn stmt_hex(s: &Statement) -> String {
+    hex::encode(s.to_bytes())
+}
+
+fn statement() -> DipStatement {
+    DipStatement { stmt: stmt_hex(&told()), key: h("0a"), sig: sig("ee") }
+}
+
+fn inbound() -> Inbound {
+    Inbound { stmt: stmt_hex(&told()), sig: sig("ee"), new_sig: None, text: t("one"), json: None }
+}
+
+fn arrival() -> Arrival {
+    Arrival { digest: told().digest(), via: b(), at: 7, sig: sig("ee") }
+}
+
+fn receipt() -> Receipt {
+    Receipt { digest: told().digest(), side: Side::Theirs, sig: sig("ee") }
+}
+
+fn inbox_key() -> InboxKey {
+    InboxKey { epoch: 3, secret: MemberSecret(h("5e")), by: b(), sig: sig("ee") }
+}
+
+fn invite() -> Invite {
+    Invite { token: MemberSecret(h("5e")), by: b(), at: 7, sig: sig("ee") }
+}
+
+fn mark() -> DipMark {
+    DipMark {
+        root: h("dd"),
+        by: b(),
+        n: 9,
+        stored: true,
+        sent: Some(Sent { k: 2, at: 7 }),
+        released: false,
+        held_gen: 4,
+        sig: sig("ee"),
+    }
+}
+
+fn all() -> Vec<DipRecord> {
+    vec![
+        DipRecord::Content(content()),
+        DipRecord::Statement(statement()),
+        DipRecord::Inbound(inbound()),
+        DipRecord::Arrival(arrival()),
+        DipRecord::Receipt(receipt()),
+        DipRecord::InboxKey(inbox_key()),
+        DipRecord::Invite(invite()),
+        DipRecord::Mark(mark()),
+    ]
+}
+
+/// The Consulate's records as they were before this file existed.
+#[test]
+fn consulate_record_bytes_do_not_move() {
+    let (d, e, z) = (h("dd"), sig("ee"), h("bb"));
+    let id = "a804287c9897d35e5fb8652fa434cdf36e2f64fdd7be944fa6174f2b0fe702b9";
+    let version = "ca599c135c98e8eadccc18ecc6d193a3baa342ef468b4db43c49cebe9364bb38";
+    let old = [
+        format!(
+            "{{\"kind\":\"request\",\"id\":\"{id}\",\"key\":\"{PEER}\",\"gen\":2,\"idem\":\"order 1\",\
+             \"salt\":\"{z}\",\"text\":\"one\",\"files\":[],\"key_sig\":\"{e}\"}}"
+        ),
+        format!("{{\"kind\":\"intake\",\"request\":\"{d}\",\"via\":\"b\",\"at\":7,\"epoch\":3,\"sig\":\"{e}\"}}"),
+        format!(
+            "{{\"kind\":\"cancel\",\"request\":\"{d}\",\"key\":\"{PEER}\",\"gen\":2,\"key_sig\":\"{e}\",\
+             \"via\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"
+        ),
+        format!(
+            "{{\"kind\":\"content\",\"version\":\"{version}\",\"request\":\"{d}\",\"role\":\"answer\",\
+             \"salt\":\"{z}\",\"text\":\"one\",\"files\":[],\"by\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"
+        ),
+        format!(
+            "{{\"kind\":\"mark\",\"request\":\"{d}\",\"by\":\"b\",\"n\":9,\"stored\":true,\"ack\":false,\
+             \"released\":[],\"sig\":\"{e}\"}}"
+        ),
+    ];
+    for text in &old {
+        let r = ExtRecord::from_bytes(text.as_bytes()).expect("a record");
+        assert_eq!(r.check(RID), Ok(()));
+        assert_eq!(r.to_bytes(), text.as_bytes());
+        assert!(DipRecord::from_bytes(text.as_bytes()).is_err(), "{text}");
+    }
+    let intake = ExtRecord::from_bytes(old[1].as_bytes()).expect("a record");
+    assert_eq!(intake.hash(RID), "dd939a19b1916324067add3a1491cfcc93aaf0eed95e59fba2a36422b9f160f1");
+    for r in all() {
+        assert!(ExtRecord::from_bytes(&r.to_bytes()).is_err(), "{r:?}");
+    }
+}
+
+#[test]
+fn diplomacy_record_bytes_are_pinned() {
+    let (d, e, s, dig, secret) = (h("dd"), sig("ee"), stmt_hex(&told()), told().digest(), h("5e"));
+    let want = [
+        format!(
+            "{{\"kind\":\"content\",\"id\":\"{d}\",\"peer\":\"{PEER}\",\"salt\":\"{}\",\"text\":\"one\",\
+             \"files\":[],\"by\":\"b\",\"at\":7,\"sig\":\"{e}\"}}",
+            h("bb")
+        ),
+        format!("{{\"kind\":\"statement\",\"stmt\":\"{s}\",\"key\":\"{}\",\"sig\":\"{e}\"}}", h("0a")),
+        format!("{{\"kind\":\"inbound\",\"stmt\":\"{s}\",\"sig\":\"{e}\",\"text\":\"one\"}}"),
+        format!("{{\"kind\":\"arrival\",\"digest\":\"{dig}\",\"via\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"),
+        format!("{{\"kind\":\"receipt\",\"digest\":\"{dig}\",\"side\":\"theirs\",\"sig\":\"{e}\"}}"),
+        format!("{{\"kind\":\"inbox_key\",\"epoch\":3,\"secret\":\"{secret}\",\"by\":\"b\",\"sig\":\"{e}\"}}"),
+        format!("{{\"kind\":\"invite\",\"token\":\"{secret}\",\"by\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"),
+        format!(
+            "{{\"kind\":\"mark\",\"root\":\"{d}\",\"by\":\"b\",\"n\":9,\"stored\":true,\"sent\":{{\"k\":2,\"at\":7}},\
+             \"released\":false,\"held_gen\":4,\"sig\":\"{e}\"}}"
+        ),
+    ];
+    for (r, want) in all().iter().zip(want) {
+        assert_eq!(String::from_utf8(r.to_bytes()).expect("json"), want);
+        assert_eq!(DipRecord::from_bytes(want.as_bytes()).as_ref(), Ok(r));
+        assert_eq!(r.check(), Ok(()));
+        let mut v: Value = serde_json::from_str(&want).expect("json");
+        v["x"] = json!(1);
+        assert!(serde_json::from_value::<DipRecord>(v).is_err(), "{want}");
+        assert!(DipRecord::from_bytes(format!(" {want}").as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn diplomacy_signed_bytes_are_pinned() {
+    let c = DipContent { reply_to: Some(h("cc")), json: t("1"), ..content() };
+    assert_eq!(
+        c.signed_bytes(RID),
+        [
+            ls(&["molt-dip-rec-content-v1", RID, &h("dd"), PEER, &h("cc"), &h("bb"), "one", "1"]),
+            vec![0; 4],
+            l("b"),
+            u(7)
+        ]
+        .concat()
+    );
+    assert_eq!(
+        arrival().signed_bytes(RID),
+        [ls(&["molt-dip-rec-arrival-v1", RID, &told().digest(), "b"]), u(7)].concat()
+    );
+    assert_eq!(
+        inbox_key().signed_bytes(RID),
+        [ls(&["molt-dip-rec-inbox-key-v1", RID]), u(3), ls(&[&h("5e"), "b"])].concat()
+    );
+    assert_eq!(
+        invite().signed_bytes(RID),
+        [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), "b"]), u(7)].concat()
+    );
+    let head = |n: u8| [ls(&["molt-dip-rec-mark-v1", RID, &h("dd"), "b"]), u(9), vec![1], vec![n, 0, 0, 0]].concat();
+    assert_eq!(mark().signed_bytes(RID), [head(1), u(2), u(7), vec![0], u(4)].concat());
+    let unsent = DipMark { sent: None, ..mark() };
+    assert_eq!(unsent.signed_bytes(RID), [head(0), vec![0], u(4)].concat());
+    let digest = content_digest(t("one").as_ref(), None, &[]);
+    assert_eq!(
+        message_version_bytes(RID, PEER, &h("dd"), None, &h("bb"), &digest),
+        ls(&["molt-dip-version-v1", RID, PEER, &h("dd"), "", &h("bb"), &digest])
+    );
+    assert_eq!(content().derived_version(RID), message_version(RID, PEER, &h("dd"), None, &h("bb"), &digest));
+}
+
+#[test]
+fn every_record_has_a_32_byte_root() {
+    let want = [
+        h("dd"),
+        told().reference(),
+        told().digest(),
+        told().digest(),
+        told().digest(),
+        inbox_root(3),
+        invite_root(&MemberSecret(h("5e"))),
+        h("dd"),
+    ];
+    for (r, want) in all().iter().zip(&want) {
+        assert_eq!(r.root().as_ref(), Ok(want));
+        assert_eq!(hex::decode(want).map(|b| b.len()), Ok(32));
+    }
+    assert_ne!(inbox_root(3), inbox_root(4));
+}
+
+#[test]
+fn a_bad_diplomacy_record_is_refused() {
+    let s = |f: &dyn Fn(&mut DipStatement)| {
+        let mut x = statement();
+        f(&mut x);
+        DipRecord::Statement(x)
+    };
+    let i = |f: &dyn Fn(&mut Inbound)| {
+        let mut x = inbound();
+        f(&mut x);
+        DipRecord::Inbound(x)
+    };
+    let plain = |f: &dyn Fn(&mut Inbound)| {
+        i(&|x| {
+            x.stmt = stmt_hex(&said(Said::Separate));
+            x.text = None;
+            f(x);
+        })
+    };
+    let bad = [
+        DipRecord::Content(DipContent { id: String::new(), ..content() }),
+        DipRecord::Content(DipContent { peer: h("ab"), ..content() }),
+        DipRecord::Content(DipContent { reply_to: Some(h("dd")), ..content() }),
+        DipRecord::Content(DipContent { salt: String::new(), ..content() }),
+        DipRecord::Content(DipContent { text: None, ..content() }),
+        DipRecord::Content(DipContent { json: t("{ }"), ..content() }),
+        DipRecord::Content(DipContent { by: String::new(), ..content() }),
+        s(&|x| x.stmt = "00".to_string()),
+        s(&|x| x.stmt = x.stmt.to_uppercase()),
+        s(&|x| x.key = h("0b")),
+        s(&|x| x.sig = String::new()),
+        i(&|x| x.text = t("two")),
+        i(&|x| x.text = None),
+        i(&|x| x.new_sig = Some(sig("ee"))),
+        i(&|x| x.stmt = stmt_hex(&told().receipt().expect("one"))),
+        plain(&|x| x.text = t("one")),
+        plain(&|x| x.stmt = stmt_hex(&rekey())),
+        DipRecord::Arrival(Arrival { digest: String::new(), ..arrival() }),
+        DipRecord::Arrival(Arrival { via: String::new(), ..arrival() }),
+        DipRecord::Receipt(Receipt { sig: String::new(), ..receipt() }),
+        DipRecord::InboxKey(InboxKey { secret: MemberSecret(String::new()), ..inbox_key() }),
+        DipRecord::Invite(Invite { token: MemberSecret(h("5E")), ..invite() }),
+        DipRecord::Mark(DipMark { root: String::new(), ..mark() }),
+    ];
+    for r in &bad {
+        assert!(r.check().is_err(), "{r:?}");
+    }
+    for r in [
+        plain(&|_| {}),
+        plain(&|x| {
+            x.stmt = stmt_hex(&rekey());
+            x.new_sig = Some(sig("ee"));
+        }),
+        s(&|x| {
+            x.stmt = stmt_hex(&rekey());
+            x.key = h("0c");
+        }),
+    ] {
+        assert_eq!(r.check(), Ok(()), "{r:?}");
+    }
+}
+
+fn one_wins<T: PartialEq>(all: &[T], beats: impl Fn(&T, &T) -> bool) {
+    for a in all {
+        for b in all {
+            assert_eq!(beats(a, b), a != b && !beats(b, a));
+        }
+    }
+}
+
+#[test]
+fn diplomacy_merging_does_not_depend_on_the_order() {
+    let low = || sig("00");
+    one_wins(&[statement(), DipStatement { sig: low(), ..statement() }], DipStatement::beats);
+    let r = Inbound { new_sig: Some(sig("ee")), ..inbound() };
+    one_wins(&[r.clone(), Inbound { sig: low(), ..r.clone() }, Inbound { new_sig: Some(low()), ..r }], Inbound::beats);
+    let a = [
+        arrival(),
+        Arrival { at: 6, via: "c".to_string(), ..arrival() },
+        Arrival { via: "a".to_string(), ..arrival() },
+        Arrival { sig: low(), ..arrival() },
+    ];
+    one_wins(&a, Arrival::beats);
+    assert!(a[1].beats(&a[0]) && a[2].beats(&a[0]));
+    one_wins(&[receipt(), Receipt { sig: low(), ..receipt() }], Receipt::beats);
+    let k = [
+        inbox_key(),
+        InboxKey { by: "a".to_string(), secret: MemberSecret(h("ff")), ..inbox_key() },
+        InboxKey { secret: MemberSecret(h("00")), ..inbox_key() },
+        InboxKey { sig: low(), ..inbox_key() },
+    ];
+    one_wins(&k, InboxKey::beats);
+    assert!(k[1].beats(&k[0]) && k[1].beats(&k[2]));
+    let m = [
+        mark(),
+        DipMark { n: 10, sent: None, ..mark() },
+        DipMark { released: true, ..mark() },
+        DipMark { sig: low(), ..mark() },
+    ];
+    one_wins(&m, DipMark::beats);
+    assert!(m[1].beats(&m[0]) && m[1].beats(&m[2]));
+}
+
+#[test]
+fn secrets_and_outside_text_stay_out_of_debug() {
+    let shown = format!("{:?}{:?}{:?}", inbox_key(), invite(), Inbound { text: t("sesame"), ..inbound() });
+    assert!(!shown.contains("5e5e") && !shown.contains("sesame"));
+}

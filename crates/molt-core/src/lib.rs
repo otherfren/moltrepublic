@@ -29,6 +29,7 @@ pub mod branch;
 pub mod chain;
 pub mod consulate;
 pub mod datetime;
+pub mod diplomacy;
 pub mod ext_store;
 pub mod log_tail;
 pub mod majority;

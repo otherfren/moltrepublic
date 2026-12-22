@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 use crate::consulate::is_lower_hex;
 use crate::{put_bytes, put_count, MemberId};
 
+mod dip;
+pub use dip::*;
+
 /// Text and JSON of one request or answer together, bytes.
 pub const CONTENT_MAX: u32 = 65_536;
 /// Files per record: none until the file plane carries them.
@@ -321,13 +324,13 @@ pub enum ExtRecord {
     Confirm(Confirm),
 }
 
-fn tagged(tag: &str) -> Vec<u8> {
+pub(crate) fn tagged(tag: &str) -> Vec<u8> {
     let mut out = Vec::new();
     put_bytes(&mut out, tag.as_bytes());
     out
 }
 
-fn put_all(out: &mut Vec<u8>, fields: &[&str]) {
+pub(crate) fn put_all(out: &mut Vec<u8>, fields: &[&str]) {
     for f in fields {
         put_bytes(out, f.as_bytes());
     }
@@ -337,7 +340,7 @@ fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
