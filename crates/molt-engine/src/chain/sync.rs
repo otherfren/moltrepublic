@@ -226,11 +226,12 @@ impl State {
                 ok
             });
             if applied {
+                // before the report raises R over it
+                self.persist_chain_now();
                 if current {
                     self.note_on_branch(from, seq, height, hash);
                     self.clear_divergence(from);
                 }
-                self.persist_chain_now();
             }
         } else if block.height <= head.height {
             self.tie_break(from, seq, block, current, counts);
@@ -1127,11 +1128,11 @@ impl State {
         if yields {
             self.forget_refused(&suffix);
         }
-        self.record_final();
-        self.end_coordinator_word();
         self.board_batch_end(&board_before);
         self.judge_parked_approvals();
         self.persist_chain_now();
+        self.record_final();
+        self.end_coordinator_word();
         self.emit_session(crate::SessionScope::Full);
         // whatever the peer holds above what we adopted
         if let Some(head) = self.chain.head.as_ref().map(|h| h.height) {
@@ -1222,8 +1223,8 @@ impl State {
             }
         });
         self.board_batch_end(&board_before);
-        self.clear_divergence(from);
         self.persist_chain_now();
+        self.clear_divergence(from);
         if !fresh.is_empty() {
             self.emit_session(crate::SessionScope::Full);
         }

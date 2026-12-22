@@ -1869,6 +1869,8 @@ impl State {
             self.receive_block_at(&from, None, block);
         }
         self.save_accepted_if_due(now);
+        self.save_final_if_owed();
+        self.save_link_coordinator_if_owed();
         self.persist_mls_if_due(now);
         self.flush_due_acks(now);
         // N3: the final height moves without a block

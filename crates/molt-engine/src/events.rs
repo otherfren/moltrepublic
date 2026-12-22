@@ -1088,9 +1088,11 @@ impl State {
         self.delivery.anchor_final.clear();
         self.delivery.stop_held_at = 0;
         self.delivery.link_coordinator.clear();
+        self.delivery.link_coordinator_unsaved = false;
         self.delivery.locked_out_noted = false;
         self.final_reached.borrow_mut().take();
         self.final_loaded.set(false);
+        self.final_unsaved.set(false);
         self.recovery.held_approvals.clear();
         self.recovery.held_seals.clear();
         self.recovery.overrides.clear();
@@ -1227,6 +1229,7 @@ impl State {
         self.chain.heal_loops.clear();
         self.chain.final_refused = Default::default();
         self.chain.final_claims.clear();
+        self.chain.unsaved = false;
         self.chain.final_kept.clear();
         self.chain.peer_on_branch.clear();
         self.chain.peer_on_branch_floor.clear();

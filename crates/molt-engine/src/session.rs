@@ -2200,6 +2200,8 @@ impl State {
         // runs BEFORE the close so its trimmed snapshot is the one the
         // closing write persists.
         self.compact_now(self.drop_seam.compaction_clock(crate::now_secs()), true);
+        self.save_final_if_owed();
+        self.save_link_coordinator_if_owed();
         if let Some(active) = self.active.take() {
             let snap = self.snapshot_now();
             // close is synchronous (acked by the writer thread), so the

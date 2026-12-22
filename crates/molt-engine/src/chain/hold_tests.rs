@@ -587,3 +587,53 @@ fn variants_of_one_block_draw_one_head_statement() {
     }
     assert_eq!(st.next_seq, own + 1);
 }
+
+/// What `st` left in `transport.state`, closed without another save.
+fn on_disk(st: crate::State, dir: &std::path::Path) -> molt_core::TransportState {
+    let snap = st.snapshot_now();
+    st.active.as_ref().expect("stored").handle.clone().close(Some(snap));
+    drop(st);
+    molt_storage::open_workspace(dir).expect("open").0.read_transport_state()
+}
+
+/// The reached F never names a block that is not on disk.
+#[test]
+fn the_reached_f_is_saved_after_its_block() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let seats = ["a", "b"];
+    for recovers in [false, true] {
+        let mut b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE, FINAL_HOLD_FEATURE], false);
+        let (mut bs, _tmp, dir) = crate::tests::stored_chain_signer(&b, "b", &seats);
+        bs.chain.lock.fail_chain_writes = true;
+        b.commit(note(700), &seats);
+        shows(&mut bs, "a", 10, &b);
+        assert_eq!(bs.final_height(), 1, "extends and reports in one frame");
+        bs.cmd_net_delivery_tick().expect("tick");
+        if recovers {
+            bs.chain.lock.fail_chain_writes = false;
+            assert!(bs.persist_chain_now());
+            bs.cmd_net_delivery_tick().expect("tick");
+        }
+        assert_eq!(on_disk(bs, &dir).final_reached, u64::from(recovers));
+    }
+}
+
+/// A save the writer had no room for goes out on a later beat.
+#[test]
+fn a_refused_save_is_made_later() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let b = voted();
+    let (mut bs, _tmp, dir) = crate::tests::stored_chain_signer(&b, "b", &SEATS);
+    bs.drop_seam.refuse_saves.store(true, SeqCst);
+    bs.set_link_coordinator("ab".repeat(32));
+    shows(&mut bs, "a", 10, &b);
+    shows(&mut bs, "c", 10, &b);
+    assert_eq!(bs.final_height(), 2);
+    bs.drop_seam.refuse_saves.store(false, SeqCst);
+    bs.cmd_net_delivery_tick().expect("tick");
+    let ts = on_disk(bs, &dir);
+    assert_eq!((ts.final_reached, ts.link_coordinator), (2, "ab".repeat(32)));
+}

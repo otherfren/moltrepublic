@@ -4408,8 +4408,9 @@ impl StorageHandle {
     }
 
     /// Persist the reached final height, touching nothing else.
-    pub fn save_final_reached(&self, height: u64, id: String) {
-        let _ = self.try_queue(WriterMsg::SaveFinalReached(height, id), "final reached save");
+    /// Whether it was queued.
+    pub fn save_final_reached(&self, height: u64, id: String) -> bool {
+        self.try_queue(WriterMsg::SaveFinalReached(height, id), "final reached save")
     }
 
     /// Persist N3's latched device key and hold height, touching nothing else.
@@ -4418,8 +4419,9 @@ impl StorageHandle {
     }
 
     /// Persist whose link restored this device ("" = its word ended).
-    pub fn save_link_coordinator(&self, key: String) {
-        let _ = self.try_queue(WriterMsg::SaveLinkCoordinator(key), "link coordinator save");
+    /// Whether it was queued.
+    pub fn save_link_coordinator(&self, key: String) -> bool {
+        self.try_queue(WriterMsg::SaveLinkCoordinator(key), "link coordinator save")
     }
 
     /// Persist the vault receipts into `transport.state`, touching nothing
@@ -8508,7 +8510,7 @@ mod tests {
         let created = create_workspace(&root, &seed, &founded(1)).expect("create");
         let dir = created.dir().to_path_buf();
         let handle = start_writer(created);
-        handle.save_final_reached(14, "cd".repeat(32));
+        assert!(handle.save_final_reached(14, "cd".repeat(32)));
         handle.save_transport_state(TransportState::default());
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");
@@ -8526,7 +8528,7 @@ mod tests {
         let created = create_workspace(&root, &seed, &founded(1)).expect("create");
         let dir = created.dir().to_path_buf();
         let handle = start_writer(created);
-        handle.save_link_coordinator("ab".repeat(32));
+        assert!(handle.save_link_coordinator("ab".repeat(32)));
         handle.save_transport_state(TransportState::default());
         handle.close(None);
         let (ws, _loaded) = open_workspace(&dir).expect("reopen");

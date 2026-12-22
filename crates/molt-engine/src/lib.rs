@@ -1188,6 +1188,8 @@ pub(crate) struct DeliveryState {
     pub(crate) stop_held_at: u64,
     /// Whose claim of a final block counts alone (persisted).
     pub(crate) link_coordinator: String,
+    /// The writer has not taken it yet; retried on the delivery tick.
+    pub(crate) link_coordinator_unsaved: bool,
     /// B3: the self-heal signature was reported this session.
     pub(crate) locked_out_noted: bool,
     /// The runtime last reported `mls_behind` (gap 12); mirrored into status.
@@ -1608,6 +1610,8 @@ pub(crate) struct ChainProjection {
     pub(crate) final_kept: BTreeMap<MemberId, molt_core::FinalKept>,
     /// Each other seat's newest claim of a final block (`chain/final_claims.rs`).
     pub(crate) final_claims: BTreeMap<MemberId, molt_core::HeightHash>,
+    /// The last chain write failed: `R` may name a block not on disk.
+    pub(crate) unsaved: bool,
     /// The latest fork decision (S1 diagnostics).
     pub(crate) last_fork: Option<molt_core::ForkDecision>,
     /// WP2: the head+1 at which each own standing signature was last
@@ -1962,6 +1966,8 @@ pub(crate) struct State {
     pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
     /// Whether the stored reached `F` is loaded: no write before.
     pub(crate) final_loaded: std::cell::Cell<bool>,
+    /// The writer has not taken it yet; retried on the delivery tick.
+    final_unsaved: std::cell::Cell<bool>,
     /// Per sender, how many of its chat messages compaction dropped — the
     /// carry-forward that keeps synthesized legacy ids stable across a prune
     /// ([`molt_core::EngineStateDump::chat_pruned_counts`]).
@@ -2367,6 +2373,7 @@ impl State {
             vote_unsynced: false,
             final_reached: std::cell::RefCell::new(None),
             final_loaded: std::cell::Cell::new(false),
+            final_unsaved: std::cell::Cell::new(false),
             parked: chat::ParkedRefs::new(),
             decision_lines: net::DecisionLines::default(),
             seat_reports: net::SeatReports::default(),

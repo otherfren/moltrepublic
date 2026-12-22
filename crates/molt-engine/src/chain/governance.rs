@@ -1506,6 +1506,7 @@ impl State {
         CHAIN_PERSISTS.with(|c| c.set(c.get() + 1));
         #[cfg(test)]
         if self.chain.lock.fail_chain_writes {
+            self.chain.unsaved = true;
             return false;
         }
         let Some(active) = &self.active else {
@@ -1515,6 +1516,7 @@ impl State {
         let durable = active
             .handle
             .persist_chain_blocking(self.chain.checkpoint_blob.clone(), self.chain.blocks.clone());
+        self.chain.unsaved = !durable;
         if durable {
             // B-F1: the lock may now forget what this chain covers
             self.chain.lock.durable_head = self.chain.head.as_ref().map_or(0, |h| h.height);

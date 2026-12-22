@@ -128,10 +128,18 @@ impl State {
         if self.delivery.link_coordinator == key {
             return;
         }
-        if let Some(active) = self.active.as_ref() {
-            active.handle.save_link_coordinator(key.clone());
-        }
         self.delivery.link_coordinator = key;
+        self.delivery.link_coordinator_unsaved = self.active.is_some();
+        self.save_link_coordinator_if_owed();
+    }
+
+    pub(crate) fn save_link_coordinator_if_owed(&mut self) {
+        if !self.delivery.link_coordinator_unsaved || self.drop_seam.refuses_window_saves() {
+            return;
+        }
+        let Some(active) = self.active.as_ref() else { return };
+        let queued = active.handle.save_link_coordinator(self.delivery.link_coordinator.clone());
+        self.delivery.link_coordinator_unsaved = !queued;
     }
 
     /// The claims at or above `from` that name no block held here. A final

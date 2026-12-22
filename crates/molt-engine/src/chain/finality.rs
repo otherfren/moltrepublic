@@ -166,11 +166,20 @@ impl State {
             return;
         }
         // before the stored one is loaded, a write would overwrite it
-        if let Some(active) = self.active.as_ref().filter(|_| self.final_loaded.get()) {
-            let (h, id) = reached.clone().unwrap_or_default();
-            active.handle.save_final_reached(h, id);
-        }
+        self.final_unsaved.set(self.active.is_some() && self.final_loaded.get());
         *self.final_reached.borrow_mut() = reached;
+        self.save_final_if_owed();
+    }
+
+    /// Hand `R` to the writer unless it took it already: never before the
+    /// block it names is on disk.
+    pub(crate) fn save_final_if_owed(&self) {
+        if !self.final_unsaved.get() || self.chain.unsaved || self.drop_seam.refuses_window_saves() {
+            return;
+        }
+        let Some(active) = self.active.as_ref() else { return };
+        let (h, id) = self.final_reached.borrow().clone().unwrap_or_default();
+        self.final_unsaved.set(!active.handle.save_final_reached(h, id));
     }
 
     /// The reached `F` a reopen keeps; a new workspace loads the default.
