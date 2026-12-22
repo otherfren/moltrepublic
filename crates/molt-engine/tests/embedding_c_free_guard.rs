@@ -173,7 +173,7 @@ const PIN: &[Pin] = &[
     ("futures-task", "0.3.32", IO, N, Tor, ""),
     ("futures-util", "0.3.32", IO, N, Tor, ""),
     ("js-sys", "0.3.103", IO, N, Tor, ""),
-    ("pin-project-lite", "0.2.17", IO, N, Tor, ""),
+    ("pin-project-lite", "0.2.19", IO, N, Tor, ""),
     ("slab", "0.4.12", IO, N, Tor, ""),
     ("wasm-bindgen", "0.2.126", IO, B | N, Tor, "wasm link args"),
     ("wasm-bindgen-macro", "0.2.126", IO, P | N, Tor, "attribute macro"),

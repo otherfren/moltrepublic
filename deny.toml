@@ -1,0 +1,27 @@
+# Read by scripts/check-advisories.sh. An ignored id carries the reason it does
+# not apply; one that no longer matches the lockfile fails the check.
+[graph]
+all-features = true
+
+[advisories]
+unmaintained = "none"
+unsound = "all"
+yanked = "deny"
+unused-ignored-advisory = "deny"
+ignore = [
+  { id = "RUSTSEC-2023-0071", reason = "rsa: no RSA private key is ever loaded, only public-key verification" },
+  { id = "RUSTSEC-2026-0207", reason = "libcrux-sha3: incremental squeeze is not called; the ML-KEM suites are not used" },
+  { id = "RUSTSEC-2026-0208", reason = "libcrux-sha3: x4 shake256 is not called; the ML-KEM suites are not used" },
+  { id = "RUSTSEC-2026-0212", reason = "libcrux-secrets: aarch64 select/swap only, no caller in the graph" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint: reached with public values only (hash-to-point, certificate verification)" },
+  { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys: bundled feature off, the system library is linked; only arti's own cache uses it" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: AVX-512 backend needs nightly, releases build on stable" },
+  { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.102: algorithm ids only, no certificate is verified with it" },
+  { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.102: algorithm ids only, no certificate is verified with it" },
+  { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.102: algorithm ids only, no certificate is verified with it" },
+  { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.102: algorithm ids only, no certificate is verified with it" },
+  { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102: algorithm ids only, no certificate is verified with it" },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml: build time only (wayland-scanner), reads vendored protocol files" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml: build time only (wayland-scanner), reads vendored protocol files" },
+  { id = "RUSTSEC-2026-0253", reason = "lru: tantivy keys by usize, whose drop cannot panic" },
+]

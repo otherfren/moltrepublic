@@ -62,9 +62,8 @@ These inputs determine the artifact bytes:
   added (15.9 + 18 GiB; swap use peaked above 14 GiB), 35 min end to end.**
   The stripped `moltd` is 90.2 MiB, the tarball 21.9 MiB (22.9 MiB at
   v0.0.4). That pulls arti's
-  `tor-dirmgr → rusqlite → libsqlite3-sys`, i.e. a bundled C SQLite compiled
-  by `cc` at build time - the C compiler and its flags therefore join the
-  envelope (see below).
+  `tor-dirmgr → rusqlite → libsqlite3-sys`, which links the host's SQLite:
+  the build needs its development package, the binary `libsqlite3.so.0`.
 - **Deterministic compile flags** from `[profile.release]`
   (`codegen-units = 1`, `lto = "thin"`, `panic = "abort"`,
   `overflow-checks = true`) and `--remap-path-prefix` (set by the script), so no
@@ -79,10 +78,10 @@ These inputs determine the artifact bytes:
 These vary across machines and can cause hash mismatches at the same commit.
 None affect the *correctness* of the binary, only its byte representation.
 
-- **The C compiler behind `libsqlite3-sys`** (since the embedded-Tor release):
-  `cc`'s version and default flags shape the bundled SQLite object code. Two
-  hosts with different `cc` versions can differ here even with an identical
-  Rust toolchain; record `cc --version` beside the other versions in an issue.
+- **The C compiler behind `secp256k1-sys`**: `cc`'s version and default flags
+  shape its object code. Two hosts with different `cc` versions can differ
+  here even with an identical Rust toolchain; record `cc --version` beside the
+  other versions in an issue.
 
 - **Host glibc version.** The binary dynamically links the host's glibc; build
   on the same Ubuntu LTS the official build used (named in the release notes). A
@@ -98,6 +97,12 @@ None affect the *correctness* of the binary, only its byte representation.
 - **CPU microarchitecture.** `-C target-cpu=native` is intentionally absent, so
   the artifact is portable across x86_64 CPUs and microarchitecture differences
   do not affect the bytes.
+
+## Before a release
+
+`scripts/check-advisories.sh` checks `Cargo.lock` against the RustSec database
+(cargo-deny, downloads the database). Exit 0 = nothing open. A new id is fixed
+by an update, or listed in `deny.toml` with the reason it does not apply.
 
 ## Non-Linux hosts
 
