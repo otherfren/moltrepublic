@@ -20,8 +20,6 @@ vault-lab = []
 # Dev only, like vault-lab: the prev-binding measurement seams
 # (`tests/chain_prev_binding.rs`).
 measure = []
-# Dev only: see molt-core's.
-diplomacy-lab = ["molt-core/diplomacy-lab"]
 
 [dependencies]
 molt-core.workspace = true

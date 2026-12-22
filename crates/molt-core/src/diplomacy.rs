@@ -4,9 +4,8 @@
 //! (`docs/12_dao_chat.md`): payload types, their pure shape check, the fold
 //! every seat runs over them, and the bytes the DAO key signs.
 //!
-//! **Off until reviewed:** no republic can enable it while
-//! [`DIPLOMACY_READY`] is false; `diplomacy-lab` builds have it on, under tags
-//! of their own ([`diplomacy_tag!`](crate::diplomacy_tag)).
+//! **Off until complete:** no republic can enable it while
+//! [`DIPLOMACY_READY`] is false.
 //!
 //! ```text
 //! statement  = L(tag) L(from key) L(to key or "") L(connection or "") L(body)
@@ -36,33 +35,15 @@ pub use crate::consulate::{Mode, ModeValue};
 use crate::ext_store::{put_all, sha256_hex, tagged};
 use crate::put_bytes;
 
-/// A tag of Diplomacy, `molt-<name>`; a lab build signs under `molt-lab-<name>`
-/// and so makes nothing a release accepts.
-#[cfg(not(feature = "diplomacy-lab"))]
-#[macro_export]
-macro_rules! diplomacy_tag {
-    ($name:literal) => {
-        concat!("molt-", $name)
-    };
-}
-/// A tag of Diplomacy in a lab build.
-#[cfg(feature = "diplomacy-lab")]
-#[macro_export]
-macro_rules! diplomacy_tag {
-    ($name:literal) => {
-        concat!("molt-lab-", $name)
-    };
-}
-
 /// The feature key, its surface's name.
 pub const DIPLOMACY_FEATURE: &str = "diplomacy";
 /// The capability a seat announces when its build folds Diplomacy's blocks;
 /// enabling it needs every seat's.
-pub const DIPLOMACY_CAP: &str = diplomacy_tag!("diplomacy-v1");
+pub const DIPLOMACY_CAP: &str = "molt-diplomacy-v1";
 /// Until set, no seat announces the capability, proposes or signs the
-/// enabling vote, or follows a chain that holds it. Set only after the
-/// outside review, in a commit that names it.
-pub const DIPLOMACY_READY: bool = cfg!(feature = "diplomacy-lab");
+/// enabling vote, or follows a chain that holds it. Set once key, contact,
+/// messages, agents and window work end to end, in a commit of its own.
+pub const DIPLOMACY_READY: bool = false;
 
 /// The longest DAO name, bytes.
 pub const NAME_MAX: usize = 64;
@@ -863,7 +844,7 @@ pub fn keys_proven(list: &[Entry], rule: &KeyRule<'_>) -> bool {
 /// a seat's device key, so that is no part of it.
 #[must_use]
 pub fn founding_table_hash(table: &[crate::MemberIdentity]) -> [u8; 32] {
-    let mut out = tagged(diplomacy_tag!("dip-table-v1"));
+    let mut out = tagged("molt-dip-table-v1");
     crate::put_count(&mut out, table.len());
     for seat in table {
         put_all(&mut out, &[&seat.member, &seat.identity_pk]);
@@ -874,7 +855,7 @@ pub fn founding_table_hash(table: &[crate::MemberIdentity]) -> [u8; 32] {
 /// The id of the connection two nonces make, the same from either side.
 #[must_use]
 pub fn connection(a: &str, b: &str) -> String {
-    let mut out = tagged(diplomacy_tag!("dip-conn-v1"));
+    let mut out = tagged("molt-dip-conn-v1");
     put_all(&mut out, &[a.min(b), a.max(b)]);
     sha256_hex(&out)
 }
@@ -947,13 +928,13 @@ pub enum Said {
 }
 
 const TAGS: [&str; 7] = [
-    diplomacy_tag!("dip-card-v1"),
-    diplomacy_tag!("dip-confirm-v1"),
-    diplomacy_tag!("dip-message-v1"),
-    diplomacy_tag!("dip-limit-v1"),
-    diplomacy_tag!("dip-separate-v1"),
-    diplomacy_tag!("dip-rekey-v1"),
-    diplomacy_tag!("dip-receipt-v1"),
+    "molt-dip-card-v1",
+    "molt-dip-confirm-v1",
+    "molt-dip-message-v1",
+    "molt-dip-limit-v1",
+    "molt-dip-separate-v1",
+    "molt-dip-rekey-v1",
+    "molt-dip-receipt-v1",
 ];
 
 impl Said {
@@ -1154,7 +1135,7 @@ impl Statement {
     /// receipts, confirms and the store.
     #[must_use]
     pub fn digest(&self) -> String {
-        let mut out = tagged(diplomacy_tag!("dip-digest-v1"));
+        let mut out = tagged("molt-dip-digest-v1");
         put_bytes(&mut out, &self.to_bytes());
         sha256_hex(&out)
     }
@@ -1182,7 +1163,7 @@ impl Statement {
             // these may be said again with another content
             Said::Confirm { .. } | Said::Separate | Said::Receipt { .. } => self.body(),
         };
-        let mut out = tagged(diplomacy_tag!("dip-ref-v1"));
+        let mut out = tagged("molt-dip-ref-v1");
         put_all(&mut out, &[self.said.tag(), &self.from]);
         put_opt(&mut out, self.to());
         put_opt(&mut out, self.conn());

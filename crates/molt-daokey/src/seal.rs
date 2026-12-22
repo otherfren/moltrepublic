@@ -28,18 +28,18 @@ use hpke::aead::ChaCha20Poly1305;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
-use molt_core::{diplomacy_tag, put_bytes};
+use molt_core::put_bytes;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::layout::Reader;
 use crate::DaoKeyError;
 
-const ENVELOPE_TAG: &[u8] = diplomacy_tag!("dip-env-v1").as_bytes();
-const INFO_TAG: &[u8] = diplomacy_tag!("dip-hpke-v1").as_bytes();
-const MAILBOX_TAG: &[u8] = diplomacy_tag!("dip-mbox-v1").as_bytes();
-const DAY_TAG: &[u8] = diplomacy_tag!("dip-tag-v1").as_bytes();
-const MAC_TAG: &[u8] = diplomacy_tag!("dip-mac-v1").as_bytes();
+const ENVELOPE_TAG: &[u8] = b"molt-dip-env-v1";
+const INFO_TAG: &[u8] = b"molt-dip-hpke-v1";
+const MAILBOX_TAG: &[u8] = b"molt-dip-mbox-v1";
+const DAY_TAG: &[u8] = b"molt-dip-tag-v1";
+const MAC_TAG: &[u8] = b"molt-dip-mac-v1";
 
 const VERSION: u8 = 1;
 /// Hash, index, total, length.

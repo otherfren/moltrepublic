@@ -19,11 +19,6 @@ fn h(n: u64) -> String {
     hex_of(n, 64)
 }
 
-/// A tag as this flavour of the build must write it.
-fn tag(name: &str) -> String {
-    format!("molt-{}{name}", if cfg!(feature = "diplomacy-lab") { "lab-" } else { "" })
-}
-
 fn val(op: DiplomacyOp) -> Value {
     serde_json::to_value(op).expect("payload")
 }
@@ -898,26 +893,26 @@ fn statement_bytes_are_pinned() {
         .concat()
     };
     let want = [
-        framed(&tag("dip-card-v1"), "", "", card_body("two", &h(4))),
-        framed(&tag("dip-card-v1"), "", "", card_body("", "")),
-        framed(&tag("dip-confirm-v1"), &to, "", ls(&[&h(1), "", &h(8)])),
-        framed(&tag("dip-confirm-v1"), &to, &c, ls(&[&h(1), &h(2), &h(8)])),
-        framed(&tag("dip-message-v1"), &to, &c, ls(&[&h(1), "", &h(3)])),
-        framed(&tag("dip-message-v1"), &to, &c, ls(&[&h(1), &h(2), &h(3)])),
-        framed(&tag("dip-limit-v1"), &to, &c, [le(1), le(5_000_000)].concat()),
-        framed(&tag("dip-separate-v1"), &to, &c, vec![]),
-        framed(&tag("dip-rekey-v1"), &to, &c, [le(2), l(&h(0xc))].concat()),
-        framed(&tag("dip-receipt-v1"), &to, &c, l(&h(9))),
+        framed("molt-dip-card-v1", "", "", card_body("two", &h(4))),
+        framed("molt-dip-card-v1", "", "", card_body("", "")),
+        framed("molt-dip-confirm-v1", &to, "", ls(&[&h(1), "", &h(8)])),
+        framed("molt-dip-confirm-v1", &to, &c, ls(&[&h(1), &h(2), &h(8)])),
+        framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), "", &h(3)])),
+        framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), &h(2), &h(3)])),
+        framed("molt-dip-limit-v1", &to, &c, [le(1), le(5_000_000)].concat()),
+        framed("molt-dip-separate-v1", &to, &c, vec![]),
+        framed("molt-dip-rekey-v1", &to, &c, [le(2), l(&h(0xc))].concat()),
+        framed("molt-dip-receipt-v1", &to, &c, l(&h(9))),
     ];
     for (s, want) in all_statements().iter().zip(&want) {
         assert_eq!(s.to_bytes(), *want, "{s:?}");
     }
     let sha = |b: &[u8]| hex::encode(Sha256::digest(b));
-    assert_eq!(conn(), sha(&ls(&[&tag("dip-conn-v1"), &h(1), &h(2)])));
+    assert_eq!(conn(), sha(&ls(&["molt-dip-conn-v1", &h(1), &h(2)])));
     assert_eq!(conn(), connection(&h(2), &h(1)));
-    let digest_pre = [l(&tag("dip-digest-v1")), le(u32::try_from(want[4].len()).expect("short")), want[4].clone()].concat();
+    let digest_pre = [l("molt-dip-digest-v1"), le(u32::try_from(want[4].len()).expect("short")), want[4].clone()].concat();
     assert_eq!(all_statements()[4].digest(), sha(&digest_pre));
-    assert_eq!(all_statements()[4].reference(), sha(&ls(&[&tag("dip-ref-v1"), &tag("dip-message-v1"), &h(FROM), &to, &c, &h(1)])));
+    assert_eq!(all_statements()[4].reference(), sha(&ls(&["molt-dip-ref-v1", "molt-dip-message-v1", &h(FROM), &to, &c, &h(1)])));
 }
 
 #[test]
@@ -925,8 +920,8 @@ fn every_kind_has_its_own_tag() {
     let tags: BTreeSet<&str> = TAGS.into_iter().collect();
     assert_eq!(tags.len(), TAGS.len());
     // no tag of the other hashes either, so no statement reads as their preimage
-    for t in ["dip-conn-v1", "dip-digest-v1", "dip-ref-v1", "dip-version-v1", "dip-table-v1"] {
-        assert!(!tags.contains(tag(t).as_str()));
+    for t in ["molt-dip-conn-v1", "molt-dip-digest-v1", "molt-dip-ref-v1", "molt-dip-version-v1", "molt-dip-table-v1"] {
+        assert!(!tags.contains(t));
     }
 }
 
@@ -1068,7 +1063,7 @@ fn the_founding_table_hash_is_pinned() {
         vault_pk: String::new(),
     };
     let table = [seat("one", 1, 8), seat("two", 2, 9)];
-    let pre = [l(&tag("dip-table-v1")), le(2), ls(&["one", &h(1), "two", &h(2)])].concat();
+    let pre = [l("molt-dip-table-v1"), le(2), ls(&["one", &h(1), "two", &h(2)])].concat();
     let want: [u8; 32] = Sha256::digest(&pre).into();
     assert_eq!(founding_table_hash(&table), want);
     assert_eq!(founding_table_hash(&[seat("one", 1, 7), seat("two", 2, 7)]), want, "a device key is no part of it");

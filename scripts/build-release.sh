@@ -23,14 +23,6 @@ export RUSTFLAGS="${RUSTFLAGS:-} \
 export LC_ALL=C
 export TZ=UTC
 
-# Diplomacy without its outside review stays out of a release. Read whole
-# before the match: under pipefail an early `grep -q` hit would read as clean.
-resolved="$(cargo tree -p molt-app --features embedded-tor -e no-dev --locked --prefix none -f '{p} {f}')"
-if [[ "$resolved" == *diplomacy-lab* ]]; then
-  echo "diplomacy-lab is on: no release build" >&2
-  exit 1
-fi
-
 # --locked refuses to build if Cargo.lock and Cargo.toml have drifted.
 # The release carries the embedded Tor client (arti, opt-in feature) - the
 # one binary must run without a system Tor. Only the node binary is built

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use frost_ed25519::keys::{KeyPackage, PublicKeyPackage, SigningShare, VerifyingShare};
 use frost_ed25519::rand_core::{CryptoRng, RngCore};
 use frost_ed25519::{round1, round2, CheaterDetection, Ed25519Sha512, Identifier, SigningPackage, VerifyingKey};
-use molt_core::{diplomacy_tag, put_bytes};
+use molt_core::put_bytes;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -16,8 +16,8 @@ use crate::{Commitment, DaoKeyError, GroupPublic, Package, SigShare, Signature};
 type Nonce = frost_core::round1::Nonce<Ed25519Sha512>;
 type NonceCommitment = round1::NonceCommitment;
 
-const KEY_SHARE_TAG: &[u8] = diplomacy_tag!("dao-keyshare-v1").as_bytes();
-const DIGEST_TAG: &[u8] = diplomacy_tag!("dao-digest-v1").as_bytes();
+const KEY_SHARE_TAG: &[u8] = b"molt-dao-keyshare-v1";
+const DIGEST_TAG: &[u8] = b"molt-dao-digest-v1";
 
 /// `SHA-256(L(tag) ‖ L(message))`: what a session names its message by.
 #[must_use]

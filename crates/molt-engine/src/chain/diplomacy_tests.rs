@@ -8,7 +8,7 @@ use molt_core::chain::{
     VAULT_ROTATION_FEATURE,
 };
 use molt_core::diplomacy::{
-    founding_table_hash, key_of, Effect, ModeValue, Said, Statement, VoidReason, DIPLOMACY_CAP, DIPLOMACY_FEATURE,
+    founding_table_hash, key_of, Effect, ModeValue, VoidReason, DIPLOMACY_CAP, DIPLOMACY_FEATURE,
     DIPLOMACY_READY,
 };
 use molt_core::{MoltError, ProposalId, ProposalRecord, ProposalState, Surface, WorkspaceEvent};
@@ -183,8 +183,7 @@ fn not_ready_means_no_vote() {
     let (mut a, _tmp, _dir) = crate::tests::stored_chain_signer(&b, "a", &SEATS);
     let older = vec![BLOCK_V2_CAP.to_string(), CONSULATE_CAP.to_string()];
     let newer = vec![BLOCK_V2_CAP.to_string(), DIPLOMACY_CAP.to_string()];
-    let other_flavour = if DIPLOMACY_CAP.contains("lab") { "molt-diplomacy-v1" } else { "molt-lab-diplomacy-v1" };
-    let foreign = vec![BLOCK_V2_CAP.to_string(), other_flavour.to_string()];
+    let foreign = vec![BLOCK_V2_CAP.to_string(), "molt-diplomacy-v0".to_string()];
     let announce = |st: &mut crate::State, seat: &str, caps: &[String]| {
         st.active.as_mut().expect("active").prefs.seat_caps.insert(seat.to_string(), caps.to_vec());
     };
@@ -333,42 +332,6 @@ fn an_old_chain_with_m_1_gets_a_threshold_of_2() {
     let state = checkpoint_state(&b.blocks, 4).expect("state");
     assert_eq!(group(&state), live.chain.diplomacy.group);
     assert_eq!(key_of(&group(&state)).map(|k| json!(k.dao)), Some(shared["dao"].clone()));
-}
-
-/// `L(tag)` of each name as the other flavour of the build writes it.
-fn in_the_other_flavour(mut bytes: Vec<u8>, names: &[&str]) -> Vec<u8> {
-    let framed = |lab: bool, name: &str| {
-        let tag = format!("molt-{}{name}", if lab { "lab-" } else { "" });
-        [&u32::try_from(tag.len()).expect("short").to_le_bytes()[..], tag.as_bytes()].concat()
-    };
-    let lab = cfg!(feature = "diplomacy-lab");
-    for name in names {
-        let (from, to) = (framed(lab, name), framed(!lab, name));
-        let at = bytes.windows(from.len()).position(|w| w == from).expect("the tag is in the signed bytes");
-        bytes.splice(at..at + from.len(), to);
-    }
-    bytes
-}
-
-/// A key made, or a statement signed, under the lab's tags counts nowhere in
-/// a release, and the other way round.
-#[test]
-fn lab_signatures_fail_in_a_release() {
-    let mut b = enabled();
-    push(&mut b, init(1, "first"));
-    for names in [&["dao-key-v1", "dao-dkg-v1"][..], &["dao-key-v1"], &["dao-dkg-v1"]] {
-        let foreign = record_over(&b, 1, 2, 2, &|m| in_the_other_flavour(m, names));
-        push(&mut b, foreign);
-    }
-    let own = record(&b, 1, 2);
-    push(&mut b, own);
-    let void = Some(Effect::Void(VoidReason::KeyProof));
-    assert_eq!(shown(&seat("a", &b), 3..=6).1, [void, void, void, Some(TOOK)]);
-
-    let (us, them, conn) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
-    let said = Statement::new(&us, Some(&them), Some(&conn), Said::Separate).expect("a statement").to_bytes();
-    assert!(Statement::from_bytes(&said).is_ok());
-    assert!(Statement::from_bytes(&in_the_other_flavour(said, &["dip-separate-v1"])).is_err());
 }
 
 /// The record a real run among the seats leaves, under their roster keys.

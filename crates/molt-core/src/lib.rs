@@ -11839,8 +11839,8 @@ mod tests {
     /// gated, but a client can tell them apart.
     #[test]
     fn only_the_built_surfaces_read_as_implemented() {
-        let lab = |s: &Surface| *s == Surface::Diplomacy && diplomacy::DIPLOMACY_READY;
-        let real: Vec<Surface> = Surface::ALL.into_iter().filter(|s| s.is_implemented() && !lab(s)).collect();
+        let open = |s: &Surface| *s == Surface::Diplomacy && diplomacy::DIPLOMACY_READY;
+        let real: Vec<Surface> = Surface::ALL.into_iter().filter(|s| s.is_implemented() && !open(s)).collect();
         assert_eq!(
             real,
             vec![
@@ -12055,8 +12055,7 @@ mod tests {
         let d = Surface::Diplomacy;
         assert_eq!((Surface::ALL.last(), d.as_str(), Surface::parse("diplomacy")), (Some(&d), "diplomacy", Some(d)));
         assert_eq!(DIPLOMACY_FEATURE, d.as_str());
-        let lab = cfg!(feature = "diplomacy-lab");
-        assert_eq!((DIPLOMACY_READY, DIPLOMACY_CAP), (lab, if lab { "molt-lab-diplomacy-v1" } else { "molt-diplomacy-v1" }));
+        assert_eq!(DIPLOMACY_CAP, "molt-diplomacy-v1");
         assert!(d.is_gated() && d.is_charter_feature() && !d.is_founding_feature());
         assert_eq!(d.is_implemented(), DIPLOMACY_READY);
         assert_eq!(d.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["inbox", "outbox", "proposals", "contacts"]);

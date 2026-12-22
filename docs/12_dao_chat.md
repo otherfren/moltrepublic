@@ -2,8 +2,8 @@
 
 **Status: planning draft, 2026-12-22. Built: the surface on the chain
 (`crates/molt-core/src/diplomacy.rs`, `crates/molt-engine/src/chain/diplomacy.rs`),
-which no republic can enable until `DIPLOMACY_READY` is set after the outside
-review; statement bytes, store records and the DAO key's crypto
+which no republic can enable until `DIPLOMACY_READY` is set, once key, contact,
+messages, agents and window work end to end; statement bytes, store records and the DAO key's crypto
 (`crates/molt-daokey`), not wired to the engine yet.**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
@@ -373,7 +373,7 @@ Inbox example, modelled on the
 1. Design document for key and wire format. Shared store core comes with the
    Consulate.
 2. DAO key: DKG, record, signing, renewal. Largest and riskiest part;
-   needs outside review.
+   outside review recommended, no condition for shipping.
 3. Smallest usable version: contact cards, fingerprint, two-sided confirmation,
    pause, `external` wakes, text and JSON within one relay event, inbox, outbox,
    member MCP.

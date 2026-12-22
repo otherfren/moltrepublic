@@ -15,17 +15,17 @@ use std::collections::BTreeMap;
 
 use frost_ed25519::keys::VerifyingShare;
 use frost_ed25519::round2::SignatureShare;
-use molt_core::{diplomacy_tag, put_bytes, put_count};
+use molt_core::{put_bytes, put_count};
 use sha2::{Digest, Sha256};
 
 use crate::DaoKeyError;
 
-const PUBLIC_TAG: &[u8] = diplomacy_tag!("dao-public-v1").as_bytes();
-const COMMIT_TAG: &[u8] = diplomacy_tag!("dao-commit-v1").as_bytes();
-const PACKAGE_TAG: &[u8] = diplomacy_tag!("dao-package-v1").as_bytes();
-const PACKAGE_HASH_TAG: &[u8] = diplomacy_tag!("dao-package-hash-v1").as_bytes();
-const SHARE_TAG: &[u8] = diplomacy_tag!("dao-share-v1").as_bytes();
-const SIG_TAG: &[u8] = diplomacy_tag!("dao-sig-v1").as_bytes();
+const PUBLIC_TAG: &[u8] = b"molt-dao-public-v1";
+const COMMIT_TAG: &[u8] = b"molt-dao-commit-v1";
+const PACKAGE_TAG: &[u8] = b"molt-dao-package-v1";
+const PACKAGE_HASH_TAG: &[u8] = b"molt-dao-package-hash-v1";
+const SHARE_TAG: &[u8] = b"molt-dao-share-v1";
+const SIG_TAG: &[u8] = b"molt-dao-sig-v1";
 
 /// The most seats a group has (`rule_n` is a `u8`).
 pub const MAX_SEATS: u16 = 255;

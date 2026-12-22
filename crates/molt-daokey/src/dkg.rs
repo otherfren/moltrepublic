@@ -33,7 +33,7 @@ use frost_ed25519::keys::{dkg, PublicKeyPackage, SecretShare, SigningShare, Veri
 use frost_ed25519::rand_core::{CryptoRng, Error as RngError, RngCore};
 use frost_ed25519::{Ed25519Group, Group, Identifier};
 use hkdf::Hkdf;
-use molt_core::{diplomacy_tag, put_bytes};
+use molt_core::put_bytes;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -42,22 +42,22 @@ use crate::seal::{box_key, box_pair, open_raw, seal_raw, PrivateKey};
 use crate::sign::{secret, Secret};
 use crate::{DaoKeyError, GroupPublic, KeyShare};
 
-const CTX_TAG: &[u8] = diplomacy_tag!("dao-dkg-v1").as_bytes();
-const RUN_TAG: &[u8] = diplomacy_tag!("dao-dkg-run-v1").as_bytes();
-const R1_TAG: &[u8] = diplomacy_tag!("dao-round1-v1").as_bytes();
-const R1_SIG_TAG: &[u8] = diplomacy_tag!("dao-dkg-r1-v1").as_bytes();
-const TRANSCRIPT_TAG: &[u8] = diplomacy_tag!("dao-dkg-tr-v1").as_bytes();
-const R2_TAG: &[u8] = diplomacy_tag!("dao-round2-v1").as_bytes();
-const R2_AAD_TAG: &[u8] = diplomacy_tag!("dao-dkg-r2-v1").as_bytes();
-const ATTEST_TAG: &[u8] = diplomacy_tag!("dao-attest-v1").as_bytes();
-const KEY_TAG: &[u8] = diplomacy_tag!("dao-key-v1").as_bytes();
-const DEALING_TAG: &[u8] = diplomacy_tag!("dao-dealing-v1").as_bytes();
-const FIXED_TAG: &[u8] = diplomacy_tag!("dao-fixed-v1").as_bytes();
-const HELD_TAG: &[u8] = diplomacy_tag!("dao-held-v1").as_bytes();
+const CTX_TAG: &[u8] = b"molt-dao-dkg-v1";
+const RUN_TAG: &[u8] = b"molt-dao-dkg-run-v1";
+const R1_TAG: &[u8] = b"molt-dao-round1-v1";
+const R1_SIG_TAG: &[u8] = b"molt-dao-dkg-r1-v1";
+const TRANSCRIPT_TAG: &[u8] = b"molt-dao-dkg-tr-v1";
+const R2_TAG: &[u8] = b"molt-dao-round2-v1";
+const R2_AAD_TAG: &[u8] = b"molt-dao-dkg-r2-v1";
+const ATTEST_TAG: &[u8] = b"molt-dao-attest-v1";
+const KEY_TAG: &[u8] = b"molt-dao-key-v1";
+const DEALING_TAG: &[u8] = b"molt-dao-dealing-v1";
+const FIXED_TAG: &[u8] = b"molt-dao-fixed-v1";
+const HELD_TAG: &[u8] = b"molt-dao-held-v1";
 
-const DEAL: &[u8] = diplomacy_tag!("dao-dkg-deal-v1").as_bytes();
-const BOX: &[u8] = diplomacy_tag!("dao-dkg-box-v1").as_bytes();
-const SEAL: &[u8] = diplomacy_tag!("dao-dkg-seal-v1").as_bytes();
+const DEAL: &[u8] = b"molt-dao-dkg-deal-v1";
+const BOX: &[u8] = b"molt-dao-dkg-box-v1";
+const SEAL: &[u8] = b"molt-dao-dkg-seal-v1";
 
 /// Encapsulated key (32) + share (32) + tag (16).
 const SEALED: usize = 80;
