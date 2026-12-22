@@ -196,8 +196,8 @@ fn an_old_share_stays_until_a_newer_key_is_final_on_both_branches() {
     w.ws.end_dao_run(R[3], false).expect("a better start came");
     w.ws.end_dao_run(R[3], false).expect("again");
     assert_eq!(held(&w.ws), []);
-    for run in R {
-        assert!(w.ws.put_dao_step(run, 4, b"again").is_err(), "an ended run never starts anew");
+    for (run, generation) in R.into_iter().zip([1, 2, 2, 3]) {
+        assert!(w.ws.put_dao_step(run, generation, b"again").is_err(), "an ended run never starts anew");
         assert!(w.ws.finish_dao_key(run, b"again").is_err());
     }
 }
@@ -244,6 +244,7 @@ fn a_crash_between_file_and_mark_loses_nothing() {
     fs::write(mark(&w.ws), old).expect("crash");
     assert_eq!(held(&w.ws), [slot(0, false, b"two")]);
     // a mark further behind came with an older workspace folder
+    w.ws.put_dao_step(R[0], 1, b"two and a half").expect("step");
     fs::write(mark(&w.ws), first).expect("restore");
     let k = keys(&w.ws);
     assert_eq!((k.loss, k.confirmed), (None, false));
@@ -323,6 +324,182 @@ fn a_damaged_or_missing_file_is_a_loss_and_never_a_fresh_start() {
 }
 
 #[test]
+fn a_missing_file_is_a_loss_whatever_the_mark_reads() {
+    for junk in [Vec::new(), b"junk".to_vec(), vec![0; 2_000]] {
+        let w = make();
+        w.ws.put_dao_step(R[0], 1, b"step").expect("step");
+        fs::remove_file(file(&w.ws)).expect("gone");
+        fs::write(mark(&w.ws), junk).expect("damage");
+        let k = keys(&w.ws);
+        assert_eq!((k.loss, k.confirmed), (Some(DaoKeyLoss::Missing), false));
+        assert!(matches!(w.ws.put_dao_step(R[0], 1, b"again"), Err(StorageError::DaoKeyLost)));
+        w.ws.accept_dao_key_loss(&[]).expect("accept");
+        assert_eq!(held(&w.ws), []);
+    }
+}
+
+#[test]
+fn a_load_settles_a_file_ahead_of_its_mark() {
+    let w = make();
+    w.ws.put_dao_step(R[0], 1, b"one").expect("step");
+    let first = fs::read(mark(&w.ws)).expect("mark");
+    w.ws.put_dao_step(R[0], 1, b"two").expect("step");
+    let old = fs::read(mark(&w.ws)).expect("mark");
+    w.ws.put_dao_step(R[0], 1, b"three").expect("step");
+    let steps = fs::read(file(&w.ws)).expect("file");
+    // a crash before the mark; then a mark that cannot be written
+    fs::write(mark(&w.ws), &old).expect("crash");
+    let mode = |m| {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(w.ws.dir().join("tmp"), fs::Permissions::from_mode(m)).expect("mode");
+    };
+    mode(0o500);
+    let r = w.ws.load_dao_keys();
+    mode(0o700);
+    assert!(r.is_err(), "a step that may not be durable was handed out");
+    assert_eq!(held(&w.ws), [slot(0, false, b"three")]);
+    assert_ne!(fs::read(mark(&w.ws)).expect("mark"), old, "the mark caught up");
+    // an unchanged step is durable on return too
+    fs::write(mark(&w.ws), &old).expect("crash");
+    w.ws.put_dao_step(R[0], 1, b"three").expect("again");
+    assert_ne!(fs::read(mark(&w.ws)).expect("mark"), old);
+    // a restored folder is reported once
+    for restored in [Some(&first), None] {
+        match restored {
+            Some(m) => fs::write(mark(&w.ws), m).expect("restore"),
+            None => fs::remove_file(mark(&w.ws)).expect("restore"),
+        }
+        let k = keys(&w.ws);
+        assert_eq!((k.loss, k.confirmed), (None, false));
+        assert_eq!(held(&w.ws), [slot(0, false, b"three")]);
+    }
+    // the file itself was not rewritten since, so an older one shows
+    fs::write(file(&w.ws), steps).expect("roll back");
+    assert_eq!(keys(&w.ws).loss, Some(DaoKeyLoss::RolledBack));
+}
+
+#[test]
+fn no_run_starts_at_or_below_a_final_generation() {
+    let w = make();
+    w.ws.put_dao_step(R[0], 2, b"step").expect("step");
+    w.ws.put_dao_step(R[3], 3, b"later").expect("step");
+    w.ws.finish_dao_key(R[0], b"share").expect("final");
+    let refused = |when: &str| {
+        for generation in [1, 2] {
+            assert!(w.ws.put_dao_step(R[1], generation, b"late").is_err(), "{when}: {generation}");
+        }
+    };
+    refused("held");
+    w.ws.end_dao_run(R[0], true).expect("compromised");
+    refused("ended");
+    let copy = fs::read(file(&w.ws)).expect("copy");
+    w.ws.end_dao_run(R[3], false).expect("end");
+    fs::write(file(&w.ws), copy).expect("roll back");
+    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    refused("rolled back");
+    fs::write(file(&w.ws), b"junk").expect("damage");
+    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    refused("damaged");
+    fs::remove_file(file(&w.ws)).expect("gone");
+    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    refused("missing");
+    w.ws.put_dao_step(R[1], 3, b"next").expect("the next generation");
+}
+
+#[test]
+fn an_ended_run_that_could_start_again_is_never_forgotten() {
+    let w = make();
+    let mut ended: Vec<(Digest, u32)> = (0..ENDED_MAX).map(|n| (Sha256::digest(n.to_le_bytes()).into(), 2)).collect();
+    ended[0].0 = R[0];
+    let open = ended.pop().expect("one").0;
+    w.ws.save_dao(Journal { ended, ..Journal::default() }, 0).expect("save");
+    w.ws.put_dao_step(open, 2, b"step").expect("the last one");
+    assert!(w.ws.put_dao_step(R[1], 2, b"step").is_err(), "a new run would push one out");
+    assert!(w.ws.put_dao_step(R[0], 2, b"step").is_err());
+    w.ws.end_dao_run(open, false).expect("an end always fits");
+    assert!(w.ws.put_dao_step(R[1], 3, b"step").is_err());
+    assert!(w.ws.put_dao_step(open, 2, b"step").is_err());
+}
+
+#[test]
+fn a_final_key_makes_room_again() {
+    let w = make();
+    let ended = (1..ENDED_MAX).map(|n| (Sha256::digest(n.to_le_bytes()).into(), 2)).collect();
+    w.ws.save_dao(Journal { ended, ..Journal::default() }, 0).expect("save");
+    w.ws.put_dao_step(R[0], 2, b"step").expect("step");
+    w.ws.finish_dao_key(R[0], b"share").expect("final");
+    assert!(w.ws.load_dao().expect("load").journal.ended.is_empty());
+    w.ws.put_dao_step(R[1], 3, b"step").expect("the next generation");
+}
+
+#[test]
+fn a_kept_run_of_the_final_generation_goes_on() {
+    let w = make();
+    w.ws.put_dao_step(R[0], 1, b"fixed").expect("step");
+    let copy = fs::read(file(&w.ws)).expect("copy");
+    w.ws.put_dao_step(R[0], 1, b"held").expect("step");
+    w.ws.finish_dao_key(R[0], b"share").expect("final");
+    fs::write(file(&w.ws), copy).expect("roll back");
+    w.ws.accept_dao_key_loss(&[R[0]]).expect("accept");
+    w.ws.put_dao_step(R[0], 1, b"held").expect("step");
+    w.ws.finish_dao_key(R[0], b"share").expect("final");
+    assert_eq!(held(&w.ws), [slot(0, true, b"share")]);
+}
+
+#[test]
+fn the_first_lost_file_stays_until_a_key_is_final() {
+    let w = make();
+    w.ws.put_dao_step(R[0], 1, b"step").expect("step");
+    let lost = w.ws.dao_dir().expect("dir").join(LOST_FILE);
+    for junk in [b"the share", b"a retry 1"] {
+        fs::write(file(&w.ws), junk).expect("damage");
+        w.ws.accept_dao_key_loss(&[]).expect("accept");
+        assert_eq!(fs::read(&lost).expect("aside"), b"the share");
+        w.ws.put_dao_step([junk[0]; 32], 2, b"new").expect("step");
+    }
+    w.ws.finish_dao_key([b'a'; 32], b"share").expect("final");
+    assert!(!lost.exists());
+    // left by a crash after the key was stored: it must not keep a later one out
+    fs::write(&lost, b"stale").expect("crash");
+    w.ws.put_dao_step(R[2], 3, b"step").expect("step");
+    assert!(!lost.exists());
+}
+
+#[test]
+fn a_busy_finish_has_stored_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let w = make();
+    let dir = w.ws.local_dir(DIR_PREFIX).expect("dir");
+    let (on, over) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(Ordering::SeqCst) {
+                if on.load(Ordering::SeqCst) {
+                    drop(crate::acquire_lock(&dir));
+                }
+                std::thread::yield_now();
+            }
+        });
+        let mut wrong = Vec::new();
+        for n in 1..=40u8 {
+            let generation = u32::from(n);
+            w.ws.put_dao_step([n; 32], generation, b"step").expect("step");
+            on.store(true, Ordering::SeqCst);
+            let r = w.ws.finish_dao_key([n; 32], b"share");
+            on.store(false, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let last = held(&w.ws).last().expect("slot").1;
+            if r.is_err() && last {
+                wrong.push(n);
+            }
+            while w.ws.end_dao_run([n; 32], true).is_err() {}
+        }
+        over.store(true, Ordering::SeqCst);
+        assert!(wrong.is_empty(), "{wrong:?}: an error after the share was stored");
+    });
+}
+
+#[test]
 fn a_file_over_its_bound_or_of_a_newer_build() {
     let w = make();
     w.ws.put_dao_step(R[0], 1, b"step").expect("step");
@@ -359,7 +536,7 @@ fn the_largest_file_reads_back() {
             bytes: Zeroizing::new(vec![7; SLOT_MAX]),
         })
         .collect();
-    let journal = Journal { count: 0, lost: false, ended: vec![[8; 32]; ENDED_MAX], slots };
+    let journal = Journal { count: 0, lost: false, floor: 0, ended: vec![([8; 32], 1); ENDED_MAX], slots };
     w.ws.save_dao(journal, 0).expect("save");
     assert_eq!(held(&w.ws).len(), SLOTS_MAX);
 }
@@ -367,11 +544,12 @@ fn the_largest_file_reads_back() {
 #[test]
 fn bytes_are_pinned_and_strict() {
     let slot = |run, is_final| DaoSlot { run, generation: 5, is_final, bytes: Zeroizing::new(b"abc".to_vec()) };
-    let j = Journal { count: 3, lost: true, ended: vec![R[3]], slots: vec![slot(R[0], false), slot(R[1], true)] };
+    let j = Journal { count: 3, lost: true, floor: 4, ended: vec![(R[3], 6)], slots: vec![slot(R[0], false), slot(R[1], true)] };
     let mut want = vec![21, 0, 0, 0];
     want.extend_from_slice(b"molt-dao-key-slots-v1");
-    want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0]);
+    want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 1, 0, 0, 0]);
     want.extend_from_slice(&R[3]);
+    want.extend_from_slice(&[6, 0, 0, 0]);
     want.extend_from_slice(&[2, 0, 0, 0]);
     for (run, is_final) in [(R[0], 0), (R[1], 1)] {
         want.extend_from_slice(&run);
@@ -384,7 +562,7 @@ fn bytes_are_pinned_and_strict() {
         assert!(Journal::decode(&want[..cut]).is_none(), "{cut}");
     }
     assert!(Journal::decode(&[want.as_slice(), &[0]].concat()).is_none());
-    for (at, v) in [(33, 2), (37, 0xff), (70, 9), (73, 0xff), (110, 2)] {
+    for (at, v) in [(33, 2), (41, 0xff), (78, 9), (81, 0xff), (118, 2)] {
         let mut b = want.clone();
         b[at] = v;
         assert!(Journal::decode(&b).is_none(), "{at}");
@@ -392,11 +570,12 @@ fn bytes_are_pinned_and_strict() {
     let twice = Journal { slots: vec![slot(R[0], false), slot(R[0], true)], ..j };
     assert!(Journal::decode(&twice.encode()).is_none());
 
-    let m = Mark { count: 3, hash: R[0] };
+    let m = Mark { count: 3, hash: R[0], floor: 4 };
     let mut want = vec![20, 0, 0, 0];
     want.extend_from_slice(b"molt-dao-key-mark-v1");
     want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);
     want.extend_from_slice(&R[0]);
+    want.extend_from_slice(&[4, 0, 0, 0]);
     assert_eq!(m.encode(), want);
     assert!(Mark::decode(&want) == Some(m));
     assert!((0..want.len()).all(|cut| Mark::decode(&want[..cut]).is_none()));

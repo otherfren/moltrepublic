@@ -8,9 +8,9 @@
 //! key needs this device's key and the workspace key, so a workspace sealed
 //! by its phrase seals it too. It goes with the last copy of its workspace.
 //!
-//! A small mark in the workspace folder repeats the file's counter. It tells
-//! an older copy of the file, and a missing one, from the right state. An
-//! older copy of both is not noticed.
+//! A small mark in the workspace folder repeats the file's counter and its
+//! newest final generation. It tells an older copy of the file, and a missing
+//! one, from the right state. An older copy of both is not noticed.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
@@ -38,6 +38,7 @@ pub(crate) const DIR_PREFIX: &str = ".dao-key-";
 const FILE: &str = "shares.state";
 /// The damaged file of an acknowledged loss, until the next key is final.
 const LOST_FILE: &str = "shares.lost";
+const LOST_PART: &str = "shares.lost.part";
 const DOMAIN: &str = "molt-dao-key-store-v1";
 const WHAT: &str = "DAO key store";
 const FILE_TAG: &[u8] = b"molt-dao-key-slots-v1";
@@ -47,9 +48,9 @@ const MARK_TAG: &[u8] = b"molt-dao-key-mark-v1";
 pub const SLOT_MAX: usize = 8 * 1024 * 1024;
 /// The most runs held at once.
 pub const SLOTS_MAX: usize = 8;
-/// Ended runs remembered; the oldest go.
+/// Ended runs remembered. Over it no new run starts, none is forgotten.
 const ENDED_MAX: usize = 1024;
-const FILE_CAP: usize = SLOTS_MAX * (SLOT_MAX + 64) + ENDED_MAX * 32 + 1024;
+const FILE_CAP: usize = SLOTS_MAX * (SLOT_MAX + 64) + ENDED_MAX * 36 + 1024;
 
 /// What is held of one run.
 #[derive(Clone, PartialEq, Eq)]
@@ -92,7 +93,7 @@ pub struct DaoKeys {
     /// A loss was accepted and no key has become final since.
     pub lost: bool,
     /// The mark confirms the file. `false` after a restore over the
-    /// workspace folder or a damaged mark: an older file would pass.
+    /// workspace folder or a damaged mark: an older file would pass. Said once.
     pub confirmed: bool,
 }
 
@@ -100,7 +101,10 @@ pub struct DaoKeys {
 struct Journal {
     count: u64,
     lost: bool,
-    ended: Vec<Digest>,
+    /// The newest final generation: no run starts at or below it.
+    floor: u32,
+    /// Ended runs above the floor, with their generation.
+    ended: Vec<(Digest, u32)>,
     slots: Vec<DaoSlot>,
 }
 
@@ -118,8 +122,12 @@ fn take_n<const N: usize>(rest: &mut &[u8]) -> Option<[u8; N]> {
     take(rest, N)?.try_into().ok()
 }
 
+fn take_u32(rest: &mut &[u8]) -> Option<u32> {
+    take_n(rest).map(u32::from_le_bytes)
+}
+
 fn take_len(rest: &mut &[u8]) -> Option<usize> {
-    usize::try_from(u32::from_le_bytes(take_n(rest)?)).ok()
+    usize::try_from(take_u32(rest)?).ok()
 }
 
 fn take_flag(rest: &mut &[u8]) -> Option<bool> {
@@ -138,14 +146,16 @@ fn take_tag(rest: &mut &[u8], tag: &[u8]) -> Option<()> {
 impl Journal {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         // full size at once: growing would leave copies of the secrets
-        let len = self.slots.iter().map(|s| s.bytes.len() + 64).sum::<usize>() + self.ended.len() * 32 + 128;
+        let len = self.slots.iter().map(|s| s.bytes.len() + 64).sum::<usize>() + self.ended.len() * 36 + 128;
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         put_bytes(&mut out, FILE_TAG);
         out.extend_from_slice(&self.count.to_le_bytes());
         out.push(u8::from(self.lost));
+        out.extend_from_slice(&self.floor.to_le_bytes());
         put_count(&mut out, self.ended.len());
-        for run in &self.ended {
+        for (run, generation) in &self.ended {
             out.extend_from_slice(run);
+            out.extend_from_slice(&generation.to_le_bytes());
         }
         put_count(&mut out, self.slots.len());
         for s in &self.slots {
@@ -162,13 +172,14 @@ impl Journal {
         take_tag(&mut r, FILE_TAG)?;
         let count = u64::from_le_bytes(take_n(&mut r)?);
         let lost = take_flag(&mut r)?;
+        let floor = take_u32(&mut r)?;
         let n = take_len(&mut r).filter(|n| *n <= ENDED_MAX)?;
-        let ended = (0..n).map(|_| take_n(&mut r)).collect::<Option<Vec<_>>>()?;
+        let ended = (0..n).map(|_| Some((take_n(&mut r)?, take_u32(&mut r)?))).collect::<Option<Vec<_>>>()?;
         let n = take_len(&mut r).filter(|n| *n <= SLOTS_MAX)?;
         let mut slots: Vec<DaoSlot> = Vec::with_capacity(n);
         for _ in 0..n {
             let run = take_n(&mut r)?;
-            let generation = u32::from_le_bytes(take_n(&mut r)?);
+            let generation = take_u32(&mut r)?;
             let is_final = take_flag(&mut r)?;
             let len = take_len(&mut r)?;
             let bytes = Zeroizing::new(take(&mut r, len)?.to_vec());
@@ -177,22 +188,44 @@ impl Journal {
             }
             slots.push(DaoSlot { run, generation, is_final, bytes });
         }
-        r.is_empty().then_some(Self { count, lost, ended, slots })
+        r.is_empty().then_some(Self { count, lost, floor, ended, slots })
     }
 
     fn end(&mut self, gone: impl Fn(&DaoSlot) -> bool) {
-        self.ended.extend(self.slots.iter().filter(|s| gone(s)).map(|s| s.run));
+        self.ended.extend(self.slots.iter().filter(|s| gone(s)).map(|s| (s.run, s.generation)));
         self.slots.retain(|s| !gone(s));
-        let over = self.ended.len().saturating_sub(ENDED_MAX);
-        self.ended.drain(..over);
+        // the floor refuses these by itself
+        self.ended.retain(|(_, generation)| *generation > self.floor);
+    }
+
+    /// A run may start only if its end can be remembered.
+    fn may_start(&self, run: &Digest, generation: u32) -> Result<(), StorageError> {
+        if generation <= self.floor {
+            return Err(bad("a key of this generation is final"));
+        }
+        if self.ended.iter().any(|(r, _)| r == run) {
+            return Err(bad("the run has ended here"));
+        }
+        let open = self.slots.iter().filter(|s| !s.is_final).count();
+        if self.slots.len() >= SLOTS_MAX || self.ended.len() + open >= ENDED_MAX {
+            return Err(bad("too many runs"));
+        }
+        Ok(())
     }
 }
 
-/// The file's counter and the hash of its sealed bytes.
+/// The file's counter, the hash of its sealed bytes and its floor.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Mark {
     count: u64,
     hash: Digest,
+    floor: u32,
+}
+
+enum MarkRead {
+    Absent,
+    Damaged,
+    Good(Mark),
 }
 
 impl Mark {
@@ -201,13 +234,15 @@ impl Mark {
         put_bytes(&mut out, MARK_TAG);
         out.extend_from_slice(&self.count.to_le_bytes());
         out.extend_from_slice(&self.hash);
+        out.extend_from_slice(&self.floor.to_le_bytes());
         out
     }
 
     fn decode(plain: &[u8]) -> Option<Self> {
         let mut r = plain;
         take_tag(&mut r, MARK_TAG)?;
-        let mark = Self { count: u64::from_le_bytes(take_n(&mut r)?), hash: take_n(&mut r)? };
+        let count = u64::from_le_bytes(take_n(&mut r)?);
+        let mark = Self { count, hash: take_n(&mut r)?, floor: take_u32(&mut r)? };
         r.is_empty().then_some(mark)
     }
 }
@@ -218,6 +253,9 @@ struct Loaded {
     confirmed: bool,
     /// The highest counter seen in file or mark.
     count: u64,
+    /// The mark the file should have, while it has another: the file may not
+    /// be durable yet.
+    behind: Option<Mark>,
 }
 
 impl OpenedWorkspace {
@@ -229,33 +267,50 @@ impl OpenedWorkspace {
         Zeroizing::new(hkdf32(&*self.key, "molt-dao-key-mark", &self.id))
     }
 
-    /// `None`: absent or damaged.
-    fn read_dao_mark(&self) -> Result<Option<Mark>, StorageError> {
+    fn read_dao_mark(&self) -> Result<MarkRead, StorageError> {
         let data = match read_capped(&self.dir.join(MARK_FILE), 1024, MARK_FILE) {
             Ok(d) => d,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(MarkRead::Absent),
             Err(e) if e.kind() == ErrorKind::InvalidData => Vec::new(),
             Err(e) => return Err(e.into()),
         };
         let mark = decrypt_state_file(&self.dao_mark_key(), &self.id, MARK_SEGMENT, &data).ok();
-        let mark = mark.and_then(|plain| Mark::decode(&plain));
-        if mark.is_none() {
-            tracing::warn!("dao_key_mark=damaged");
-        }
-        Ok(mark)
+        Ok(mark.and_then(|plain| Mark::decode(&plain)).map_or_else(
+            || {
+                tracing::warn!("dao_key_mark=damaged");
+                MarkRead::Damaged
+            },
+            MarkRead::Good,
+        ))
     }
 
+    fn write_dao_mark(&self, mark: &Mark) -> Result<(), StorageError> {
+        let frame = encode_frame(&self.dao_mark_key(), &self.id, MARK_SEGMENT, 0, &mark.encode())?;
+        write_atomic(&self.dir, MARK_FILE, &frame, true)
+    }
+
+    /// Reads only.
     fn load_dao(&self) -> Result<Loaded, StorageError> {
         // first, so a missing device key is an error and never a loss
         let key = self.local_key(DOMAIN)?;
-        let mark = self.read_dao_mark()?;
-        let marked = mark.map_or(0, |m| m.count);
-        let gone = |loss| Loaded { journal: Journal::default(), loss, confirmed: loss.is_none(), count: marked };
+        let (mark, unused) = match self.read_dao_mark()? {
+            MarkRead::Absent => (None, true),
+            MarkRead::Damaged => (None, false),
+            MarkRead::Good(m) => (Some(m), false),
+        };
+        let (marked, floor) = mark.map_or((0, 0), |m| (m.count, m.floor));
+        let gone = |loss: Option<DaoKeyLoss>| Loaded {
+            journal: Journal { floor, ..Journal::default() },
+            loss,
+            confirmed: loss.is_none(),
+            count: marked,
+            behind: None,
+        };
         let cap = u64::try_from(FILE_CAP).unwrap_or(u64::MAX);
         let blob = match read_capped(&self.dao_dir()?.join(FILE), cap, FILE) {
             Ok(b) => b,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Ok(gone(mark.is_some().then_some(DaoKeyLoss::Missing)));
+                return Ok(gone((!unused).then_some(DaoKeyLoss::Missing)));
             }
             Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(gone(Some(DaoKeyLoss::Damaged))),
             Err(e) => return Err(e.into()),
@@ -264,8 +319,10 @@ impl OpenedWorkspace {
             return Ok(gone(Some(DaoKeyLoss::Damaged)));
         };
         // authentic but unknown: a newer build wrote it, nothing is lost
-        let journal = Journal::decode(&plain).ok_or_else(|| bad("layout unknown to this build"))?;
+        let mut journal = Journal::decode(&plain).ok_or_else(|| bad("layout unknown to this build"))?;
         let hash: Digest = Sha256::digest(&blob).into();
+        journal.floor = journal.floor.max(floor);
+        let own = Mark { count: journal.count, hash, floor: journal.floor };
         let (loss, confirmed) = match mark {
             Some(m) if journal.count < m.count || (journal.count == m.count && hash != m.hash) => {
                 (Some(DaoKeyLoss::RolledBack), false)
@@ -274,7 +331,8 @@ impl OpenedWorkspace {
             Some(m) => (None, journal.count - m.count <= 1),
             None => (None, false),
         };
-        Ok(Loaded { count: journal.count.max(marked), journal, loss, confirmed })
+        let behind = (loss.is_none() && mark != Some(own)).then_some(own);
+        Ok(Loaded { count: journal.count.max(marked), journal, loss, confirmed, behind })
     }
 
     /// File, then mark; both durable and read back on return.
@@ -287,11 +345,9 @@ impl OpenedWorkspace {
         let old = OpenOptions::new().write(true).custom_flags(nofollow).open(dir.join(FILE)).ok();
         write_atomic(&dir, FILE, &blob, true)?;
         self.local_barrier(&dir)?;
-        let mark = Mark { count: journal.count, hash: Sha256::digest(&blob).into() };
-        let frame = encode_frame(&self.dao_mark_key(), &self.id, MARK_SEGMENT, 0, &mark.encode())?;
-        write_atomic(&self.dir, MARK_FILE, &frame, true)?;
+        self.write_dao_mark(&Mark { count: journal.count, hash: Sha256::digest(&blob).into(), floor: journal.floor })?;
         let back = self.load_dao()?;
-        if back.journal != journal || back.loss.is_some() || !back.confirmed {
+        if back.journal != journal || back.loss.is_some() || back.behind.is_some() {
             return Err(bad("read back differs"));
         }
         if let Some(old) = old {
@@ -306,50 +362,78 @@ impl OpenedWorkspace {
 
     fn change_dao(&self, f: impl FnOnce(&mut Journal) -> Result<(), StorageError>) -> Result<(), StorageError> {
         let _lock = self.lock_dao()?;
-        let Loaded { mut journal, loss, count, confirmed } = self.load_dao()?;
+        let Loaded { mut journal, loss, count, behind, .. } = self.load_dao()?;
         if loss.is_some() {
             return Err(StorageError::DaoKeyLost);
         }
         let before = journal.clone();
         f(&mut journal)?;
-        if journal == before && confirmed {
-            return Ok(());
+        let lost = journal.lost;
+        if journal != before || behind.is_some() {
+            self.save_dao(journal, count)?;
         }
-        self.save_dao(journal, count)
+        if !lost {
+            self.drop_lost();
+        }
+        Ok(())
     }
 
-    /// Everything held. A loss is a state here, not an error.
+    /// Not an error: the change before it is stored, and the next one tries
+    /// again.
+    fn drop_lost(&self) {
+        let drop = || {
+            let lost = self.dao_dir()?.join(LOST_FILE);
+            if let Ok(f) = OpenOptions::new().write(true).open(&lost) {
+                wipe(f);
+            }
+            remove_if_present(&lost)
+        };
+        if let Err(e) = drop() {
+            tracing::warn!(error = %e, "dao_key_lost_file=not_removed");
+        }
+    }
+
+    /// Everything held, durable on return: after a crash or a restore this
+    /// syncs the file and rewrites the mark first. A loss is a state here,
+    /// not an error.
     ///
     /// # Errors
-    /// The device key or a file cannot be read, or a newer build wrote it.
+    /// The device key or a file cannot be read, a newer build wrote it, or it
+    /// cannot be made durable.
     pub fn load_dao_keys(&self) -> Result<DaoKeys, StorageError> {
-        let l = self.load_dao()?;
+        let mut l = self.load_dao()?;
+        if l.behind.is_some() {
+            let _lock = self.lock_dao()?;
+            l = self.load_dao()?;
+            if let Some(mark) = &l.behind {
+                let dir = self.dao_dir()?;
+                File::open(dir.join(FILE))?.sync_all()?;
+                self.local_barrier(&dir)?;
+                self.write_dao_mark(mark)?;
+            }
+        }
         Ok(DaoKeys { slots: l.journal.slots, loss: l.loss, lost: l.journal.lost, confirmed: l.confirmed })
     }
 
     /// Stores a run's step over the one before. Durable on return: only then
-    /// may the caller take the step (`Unstored::stored`).
+    /// may the caller take the step (`Unstored::stored`). No run starts at or
+    /// below a final generation.
     ///
     /// # Errors
-    /// [`StorageError::DaoKeyLost`]; the run is final or has ended; over a
-    /// bound; or the write failed and the old step or the new one stands.
+    /// [`StorageError::DaoKeyLost`]; the run is final, has ended or comes too
+    /// late; over a bound; or the write failed and the old step or the new
+    /// one stands.
     pub fn put_dao_step(&self, run: Digest, generation: u32, step: &[u8]) -> Result<(), StorageError> {
         within(step)?;
         self.change_dao(|j| {
-            if j.ended.contains(&run) {
-                return Err(bad("the run has ended here"));
-            }
-            let full = j.slots.len() >= SLOTS_MAX;
+            let bytes = Zeroizing::new(step.to_vec());
             match j.slots.iter_mut().find(|s| s.run == run) {
                 Some(s) if s.is_final || s.generation != generation => return Err(bad("not a step of this run")),
-                Some(s) => s.bytes = Zeroizing::new(step.to_vec()),
-                None if full => return Err(bad("too many runs")),
-                None => j.slots.push(DaoSlot {
-                    run,
-                    generation,
-                    is_final: false,
-                    bytes: Zeroizing::new(step.to_vec()),
-                }),
+                Some(s) => s.bytes = bytes,
+                None => {
+                    j.may_start(&run, generation)?;
+                    j.slots.push(DaoSlot { run, generation, is_final: false, bytes });
+                }
             }
             Ok(())
         })
@@ -372,16 +456,11 @@ impl OpenedWorkspace {
             slot.bytes = Zeroizing::new(share.to_vec());
             slot.is_final = true;
             let generation = slot.generation;
+            j.floor = j.floor.max(generation);
             j.end(|s| !s.is_final && s.generation <= generation);
             j.lost = false;
             Ok(())
-        })?;
-        let _lock = self.lock_dao()?;
-        let lost = self.dao_dir()?.join(LOST_FILE);
-        if let Ok(f) = OpenOptions::new().write(true).open(&lost) {
-            wipe(f);
-        }
-        remove_if_present(&lost)
+        })
     }
 
     /// Removes one run and all it holds; the run never starts again here. The
@@ -404,7 +483,9 @@ impl OpenedWorkspace {
 
     /// Accepts a loss so that a new run can be stored. `keep` names runs of a
     /// rolled-back file whose share still fits the chain; every other one
-    /// ends. A damaged file is set aside until the next key is final.
+    /// ends. The first damaged file is set aside until the next key is final:
+    /// one damaged after it holds no final share. A kept run goes on even at
+    /// the floor, since its key may be the one that set it.
     ///
     /// # Errors
     /// There is no loss, `keep` is not held, or the write failed.
@@ -419,9 +500,14 @@ impl OpenedWorkspace {
         journal.lost = true;
         if loss == DaoKeyLoss::Damaged {
             let dir = self.dao_dir()?;
-            // a copy, so a crash leaves the loss standing
-            fs::copy(dir.join(FILE), dir.join(LOST_FILE))?;
-            File::open(dir.join(LOST_FILE))?.sync_all()?;
+            let (lost, part) = (dir.join(LOST_FILE), dir.join(LOST_PART));
+            if !lost.try_exists()? {
+                // a copy, so a crash leaves the loss standing
+                fs::copy(dir.join(FILE), &part)?;
+                File::open(&part)?.sync_all()?;
+                fs::rename(&part, &lost)?;
+                File::open(&dir)?.sync_all()?;
+            }
         }
         self.save_dao(journal, count)
     }
