@@ -1016,7 +1016,7 @@ impl State {
     /// and consent, the cut's hash) a leader never proposes past (W2); with
     /// `local` also this seat's own vault/wallet checks, which only stop
     /// its acceptance - another seat may still accept the card.
-    fn lock_gate(&self, id: u64, change: &ChainChange, height: u64, local: bool) -> Option<String> {
+    pub(super) fn lock_gate(&self, id: u64, change: &ChainChange, height: u64, local: bool) -> Option<String> {
         if let Some(why) = self.sign_blocker(id) {
             return Some(why);
         }
@@ -1306,14 +1306,14 @@ impl State {
     /// approved (M4): the change it signs is the one carried, bound to the
     /// digest by the caller; here the checks without which the block would
     /// not verify or apply, the same an incoming card meets
-    /// (`receive_proposed`): no reserved op, the vault and wallet wire
-    /// shapes, the feature-set refusals, no other change under the id; a
+    /// (`receive_proposed`): no reserved op, the vault, wallet and Consulate
+    /// wire shapes, the feature-set refusals, no other change under the id; a
     /// valid restore consent at the height; a cut of this height with this
     /// seat's state hash; any other membership change only as registered
     /// here. The withdrawal, the settle, the seat-still-active gate and
     /// the local vault/wallet checks do not hold; nor the clock gate of a
     /// time conditional (decided 2026-12-05: one slow clock must not stall the chain).
-    fn lock_forced_invalid(&self, id: u64, change: &ChainChange, height: u64) -> Option<String> {
+    pub(super) fn lock_forced_invalid(&self, id: u64, change: &ChainChange, height: u64) -> Option<String> {
         if self.identity_sk.is_none() {
             return Some("no signing key".into());
         }
@@ -1332,6 +1332,7 @@ impl State {
                     || self.wallet_feature_refusal(*surface, payload).is_some()
                     || (*surface == Surface::Vault && self.vault_wire_check(id, payload).is_err())
                     || (*surface == Surface::Wallet && !crate::wallet::purse_op_ok(payload))
+                    || self.consulate_unsealable(change)
                 {
                     return Some("invalid change".into());
                 }

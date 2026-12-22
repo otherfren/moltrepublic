@@ -1412,6 +1412,9 @@ pub(crate) struct ChainProjection {
     /// `(proposal id, payload)` shape as [`State::applied`]; the id is always
     /// present here (every `Applied` block names its proposal).
     pub(crate) applied: HashMap<Surface, Vec<(Option<u64>, Value)>>,
+    /// The Consulate's group and what each block did: written with
+    /// [`ChainProjection::applied`], which carries the group once more.
+    pub(crate) consulate: chain::ConsulateLive,
     /// The sealing signatures per Applied proposal id — a chain PROJECTION
     /// like [`ChainProjection::applied`], maintained by the same two writers
     /// (full re-fold + append). `ProposalView` building reads voters from
@@ -1603,6 +1606,9 @@ pub(crate) struct ChainProjection {
     /// Test-only: every seat announced the rank capability (or not).
     #[cfg(test)]
     pub(crate) rank_caps_override: Option<bool>,
+    /// Test-only: the build's Consulate switch.
+    #[cfg(test)]
+    pub(crate) consulate_ready_override: Option<bool>,
     /// Test-only: a smaller fork candidate bound (a long run without
     /// thousands of blocks).
     /// Test-only: how often a stashed block may still be hashed or its

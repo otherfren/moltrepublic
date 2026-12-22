@@ -1528,7 +1528,7 @@ fn gated_enum() -> Value {
 }
 
 fn feature_enum() -> Value {
-    surface_keys(|s| s.is_charter_feature())
+    surface_keys(|s| s.is_founding_feature())
 }
 
 /// The `edits` list, one element at a time, so a refusal names the edit
@@ -2757,7 +2757,7 @@ pub fn tools() -> Vec<ToolDef> {
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["organization", "memory", "quests", "vault", "wallet", "files"] },
+                    "kind": { "type": "string", "enum": ["organization", "memory", "quests", "vault", "wallet", "files", "consulate"] },
                     "open": { "type": "boolean" }
                 },
                 "required": ["kind", "open"]

@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Consulate on the chain (`docs/11_consulate.md`): its blocks in the
+//! walk and in the live projection, the enabling gate, and the checks before
+//! this seat puts up, keeps or signs an operation.
+
+use std::collections::BTreeMap;
+
+use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE, CONSULATE_READY};
+use molt_core::consulate::{self, ConsulateRefusal, Effect, Mode, ModeValue};
+use serde_json::Value;
+
+use super::*;
+
+/// The live twin of the group a walk carries.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct ConsulateLive {
+    /// The group, as `core/consulate.rs` reads it.
+    pub(crate) group: Vec<(u64, Value)>,
+    /// What each block above the anchor did, by proposal id.
+    effects: BTreeMap<u64, Effect>,
+}
+
+/// This build follows a chain that enabled the feature.
+fn followed() -> bool {
+    CONSULATE_READY || cfg!(test)
+}
+
+/// Checks a block of a walk before anything folds: the enabling vote needs
+/// `block-v2`, an operation the enabled feature and a well-formed payload.
+pub(super) fn check_walk(state: &molt_core::CheckpointState, change: &ChainChange) -> Result<(), String> {
+    if sets_feature(change, CONSULATE_FEATURE) && !(followed() && blob_block_v2(state)) {
+        return Err("the consulate requires block-v2".into());
+    }
+    let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = change else {
+        return Ok(());
+    };
+    if !rank::blob_enables(state, CONSULATE_FEATURE) {
+        return Err("consulate not enabled".into());
+    }
+    consulate::check(payload).map(|_| ()).map_err(|e| format!("consulate {e}"))
+}
+
+/// Checks a served cut state: a founding never ratifies the feature, and a
+/// group needs it enabled.
+pub(super) fn check_blob(blob: &molt_core::CheckpointState) -> Result<(), String> {
+    let founded = blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == CONSULATE_FEATURE));
+    let on = rank::blob_enables(blob, CONSULATE_FEATURE);
+    let group = blob.applied.iter().any(|(s, _)| *s == Surface::Consulate);
+    if founded || (on && !(followed() && blob_block_v2(blob))) || (group && !on) {
+        return Err("the consulate requires an enabling vote and block-v2".into());
+    }
+    Ok(())
+}
+
+impl State {
+    /// Folds a verified Consulate block into the live projection.
+    pub(super) fn project_consulate(live: &mut ConsulateLive, id: u64, payload: &Value) {
+        match consulate::fold(&mut live.group, id, payload) {
+            Ok(effect) => {
+                live.effects.insert(id, effect);
+            }
+            // the walk refuses such a block
+            Err(e) => tracing::error!(id, error = %e, "consulate=unfolded"),
+        }
+    }
+
+    /// The generic readers see the group beside the other surfaces'.
+    pub(super) fn set_consulate(&mut self, live: ConsulateLive) {
+        let entries: Vec<_> = live.group.iter().map(|(id, p)| (Some(*id), p.clone())).collect();
+        if entries.is_empty() {
+            self.chain.applied.remove(&Surface::Consulate);
+        } else {
+            self.chain.applied.insert(Surface::Consulate, entries);
+        }
+        self.chain.consulate = live;
+    }
+
+    /// The live projection of a cut's state, before the blocks above it.
+    pub(super) fn consulate_seed(&self) -> ConsulateLive {
+        let blob = self.chain.checkpoint_blob.as_ref();
+        let group = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Consulate));
+        ConsulateLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new() }
+    }
+
+    /// What the applied operation `id` did. `None`: not applied here, or
+    /// folded below the cut without an entry left, which no holder can tell.
+    pub(crate) fn consulate_effect(&self, id: u64) -> Option<Effect> {
+        let live = &self.chain.consulate;
+        let kept = || live.group.iter().any(|(i, _)| *i == id).then_some(Effect::Took);
+        live.effects.get(&id).copied().or_else(kept)
+    }
+
+    /// The charter enables the Consulate, whatever its mode.
+    pub(crate) fn consulate_enabled(&self) -> bool {
+        self.effective_features().iter().any(|f| f == CONSULATE_FEATURE)
+    }
+
+    /// The switch as it stands.
+    pub(crate) fn consulate_mode(&self) -> Mode {
+        consulate::mode_of(&self.chain.consulate.group)
+    }
+
+    /// Why the key cannot be enabled now: this build's own switch, then the
+    /// rank's gates.
+    pub(crate) fn consulate_not_ready(&self) -> Option<String> {
+        #[cfg(test)]
+        let ready = self.chain.consulate_ready_override.unwrap_or(CONSULATE_READY);
+        #[cfg(not(test))]
+        let ready = CONSULATE_READY;
+        if !ready {
+            return Some("consulate unavailable".to_string());
+        }
+        self.upgrade_not_ready(CONSULATE_CAP)
+    }
+
+    /// Why this seat does not sign `change` now: it enables the Consulate
+    /// while a gate is shut.
+    pub(super) fn consulate_enable_blocker(&self, change: &ChainChange) -> Option<String> {
+        if !sets_feature(change, CONSULATE_FEATURE) || self.consulate_enabled() {
+            return None;
+        }
+        self.consulate_not_ready()
+    }
+
+    /// [`State::require_feature`] for one operation: the switch and a revoke
+    /// pass while the Consulate is off.
+    pub(crate) fn require_op(&self, surface: Surface, payload: &Value) -> Result<(), molt_core::MoltError> {
+        let op = payload.get("op").and_then(Value::as_str);
+        if surface == Surface::Consulate && matches!(op, Some("mode" | "key_revoke")) && self.consulate_enabled() {
+            return Ok(());
+        }
+        self.require_feature(surface)
+    }
+
+    /// Why the fold would not take `payload` on this head.
+    pub(crate) fn consulate_refusal(&self, payload: &Value) -> Option<ConsulateRefusal> {
+        match consulate::verdict(&self.chain.consulate.group, payload) {
+            Err(e) => Some(ConsulateRefusal::Malformed(e)),
+            Ok(Effect::Void(why)) => Some(ConsulateRefusal::Void(why)),
+            Ok(Effect::Took) => None,
+        }
+    }
+
+    /// Why this seat does not sign the Consulate operation `payload` now.
+    pub(super) fn consulate_sign_blocker(&self, payload: &Value) -> Option<String> {
+        if !self.consulate_enabled() {
+            return Some(molt_core::MoltError::FeatureDisabled(CONSULATE_FEATURE).to_string());
+        }
+        self.consulate_refusal(payload).map(|r| molt_core::MoltError::Consulate(r).to_string())
+    }
+
+    /// The walk would refuse `change` on this head: sealing it pins the
+    /// height. A void operation still seals.
+    pub(super) fn consulate_unsealable(&self, change: &ChainChange) -> bool {
+        if sets_feature(change, CONSULATE_FEATURE) && !self.consulate_enabled() {
+            return !followed() || self.block_v2_from().is_none();
+        }
+        let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = change else {
+            return false;
+        };
+        !self.consulate_enabled() || consulate::check(payload).is_err()
+    }
+
+    /// Why no later block makes the open card `payload` take effect.
+    pub(crate) fn consulate_moot(&self, payload: &Value) -> Option<String> {
+        match self.consulate_refusal(payload)? {
+            ConsulateRefusal::Void(why) if !why.is_lasting() || self.chain_behind() => None,
+            r => Some(r.to_string()),
+        }
+    }
+
+    /// An applied operation: a void one is logged, and a selection the
+    /// `off` just hid moves to the chat.
+    pub(super) fn after_consulate_applied(&mut self, id: u64) {
+        if let Some(Effect::Void(why)) = self.consulate_effect(id) {
+            tracing::info!(id, reason = %why, "consulate=void");
+        }
+        if self.session.surface == Surface::Consulate && self.consulate_mode().value == ModeValue::Off {
+            self.session.surface = Surface::Chat;
+            self.session.view = Surface::Chat.default_view().to_string();
+            self.emit_session(crate::SessionScope::Full);
+        }
+    }
+}

@@ -253,6 +253,28 @@ pub enum VoidReason {
     Decided,
 }
 
+/// Why this seat refuses to put up or sign an operation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConsulateRefusal {
+    /// The generic `propose` on the Consulate.
+    #[error("use the consulate commands")]
+    UseConsulate,
+    /// The payload fails [`check`].
+    #[error("{0}")]
+    Malformed(String),
+    /// The fold would void it now.
+    #[error("{0}")]
+    Void(VoidReason),
+}
+
+impl VoidReason {
+    /// On the newest head: no later block makes the operation take effect.
+    #[must_use]
+    pub fn is_lasting(self) -> bool {
+        !matches!(self, Self::Off | Self::TooManyKeys | Self::UnknownKey)
+    }
+}
+
 /// Whether `s` is exactly `len` lowercase hex digits.
 pub(crate) fn is_lower_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -482,6 +504,15 @@ fn keep_newest(list: &mut Vec<(u64, Value)>, keep: usize, kind: fn(&Value) -> bo
         over -= usize::from(drop);
         !drop
     });
+}
+
+/// What [`fold`] would do with `payload` now.
+///
+/// # Errors
+/// A payload that fails [`check`].
+pub fn verdict(list: &[(u64, Value)], payload: &Value) -> Result<Effect, String> {
+    let op = check(payload)?;
+    Ok(admit(list, &op).map_or_else(Effect::Void, |()| Effect::Took))
 }
 
 /// Folds one operation into the group's `(proposal id, payload)` list. A

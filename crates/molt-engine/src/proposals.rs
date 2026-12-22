@@ -638,8 +638,9 @@ fn validate_org_payload(surface: Surface, payload: &Value) -> Result<(), MoltErr
             if tokens.is_empty() {
                 return Err(MoltError::BadPayload("nothing to enable".into()));
             }
-            // Rotation is an upgrade vote only, never a founding key.
-            let tokens: Vec<_> = tokens.into_iter().filter(|k| k != molt_core::chain::VAULT_ROTATION_FEATURE).collect();
+            // upgrade votes only, never founding keys
+            let upgrades = [molt_core::chain::VAULT_ROTATION_FEATURE, molt_core::chain::CONSULATE_FEATURE];
+            let tokens: Vec<_> = tokens.into_iter().filter(|k| !upgrades.contains(&k.as_str())).collect();
             molt_core::canonical_features(&tokens)
                 .map(|_| ())
                 .map_err(MoltError::BadPayload)
@@ -721,6 +722,10 @@ impl State {
         // the purse's votes come only from its commands (W4)
         if surface == Surface::Wallet {
             return Err(MoltError::Wallet(molt_core::wallet::WalletRefusal::UseInit));
+        }
+        if surface == Surface::Consulate {
+            self.require_op(surface, &payload)?;
+            return Err(MoltError::Consulate(molt_core::consulate::ConsulateRefusal::UseConsulate));
         }
         if let Some(deferred) = self.prepare_image_proposal(surface, &mut payload)? {
             return Ok(deferred);
@@ -869,7 +874,12 @@ impl State {
                 self.require_feature(surface)?;
             }
         } else {
-            self.require_feature(surface)?;
+            self.require_op(surface, &payload)?;
+        }
+        if surface == Surface::Consulate {
+            if let Some(r) = self.consulate_refusal(&payload) {
+                return Err(MoltError::Consulate(r));
+            }
         }
         if surface == Surface::Vault {
             self.check_rotation_transition(&payload).map_err(MoltError::BadPayload)?;
@@ -1070,6 +1080,11 @@ impl State {
                     return Err(MoltError::BadPayload(why));
                 }
             }
+            if proposed.contains(molt_core::chain::CONSULATE_FEATURE) && !self.consulate_enabled() {
+                if let Some(why) = self.consulate_not_ready() {
+                    return Err(MoltError::BadPayload(why));
+                }
+            }
         }
         // the proposer co-signs below: a seat that cannot sign must not put
         // up a card that reads as its own vote while counting as nobody's
@@ -1246,7 +1261,7 @@ impl State {
                 // (The nav hides such a surface, so a GUI member could not even
                 // SEE the card it would be co-signing.)
                 if !(p.surface == Surface::Wallet && crate::wallet::is_init(&p.payload)) {
-                    self.require_feature(p.surface)?;
+                    self.require_op(p.surface, &p.payload)?;
                 }
                 if let Some(r) = self.vault_enable_refusal(p.surface, &p.payload) {
                     return Err(MoltError::Vault(r));
@@ -2221,9 +2236,14 @@ impl State {
             withdrawn: p.withdrawn,
             pending_completion: p.pending_completion,
             sealing: self.chain.seal_held.contains(&id) && !self.chain_behind(),
-            void: (p.surface == Surface::Quests && p.state == ProposalState::Applied)
-                .then(|| self.board_void(id))
-                .flatten(),
+            void: match (p.surface, p.state) {
+                (Surface::Quests, ProposalState::Applied) => self.board_void(id),
+                (Surface::Consulate, ProposalState::Applied) => match self.consulate_effect(id) {
+                    Some(molt_core::consulate::Effect::Void(why)) => Some(why.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            },
             advisories: if p.surface == Surface::Quests && p.state == ProposalState::Proposed {
                 self.board_advisories(&p.payload)
             } else {
@@ -2237,8 +2257,7 @@ impl State {
             },
             moot: (p.state == ProposalState::Proposed)
                 .then(|| self.vote_moot(p.surface, &p.payload))
-                .flatten()
-                .map(str::to_string),
+                .flatten(),
             hold: (p.state == ProposalState::Proposed).then(|| self.restore_hold(id)).flatten().map(str::to_string),
             hold_overridden: self.restore_overridden(id),
             hold_heard_secs: (p.state == ProposalState::Proposed).then(|| self.restore_hold_heard_secs(id)).flatten(),
@@ -2252,10 +2271,11 @@ impl State {
     /// Why THIS seat can never approve an open card: the lasting refusals
     /// of the approve door. A card that cannot take effect at all is
     /// superseded instead (wiki, vault, wallet).
-    fn vote_moot(&self, surface: Surface, payload: &Value) -> Option<&'static str> {
+    fn vote_moot(&self, surface: Surface, payload: &Value) -> Option<String> {
         match surface {
-            Surface::Files => self.files_vote_moot(payload),
-            Surface::Organization => self.vault_enable_refusal(surface, payload).map(|_| "no_vault"),
+            Surface::Files => self.files_vote_moot(payload).map(str::to_string),
+            Surface::Organization => self.vault_enable_refusal(surface, payload).map(|_| "no_vault".to_string()),
+            Surface::Consulate => self.consulate_moot(payload),
             _ => None,
         }
     }
@@ -5592,6 +5612,7 @@ impl State {
                 f
             },
             vault_enable: self.vault_enable(),
+            consulate_mode: self.consulate_enabled().then(|| self.consulate_mode().value),
             // the honest downscale target a frontend fits a picture to
             // before proposing — this republic's own derived headroom
             image_budget: u64::try_from(member_image_budget(&me, &self.roster())).unwrap_or(0),

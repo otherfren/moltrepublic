@@ -2783,7 +2783,9 @@ pub(crate) fn chain_runs_rank(checkpoint: Option<&molt_core::CheckpointState>, b
 
 /// The manifest version `chain` on disk needs, at least.
 pub(crate) fn chain_wall(checkpoint: Option<&molt_core::CheckpointState>, blocks: &[molt_core::ChainBlock]) -> Option<u32> {
-    if chain_enables(checkpoint, blocks, molt_core::chain::FINAL_HOLD_FEATURE) {
+    if chain_enables(checkpoint, blocks, molt_core::chain::CONSULATE_FEATURE) {
+        Some(molt_core::STORAGE_VERSION_CONSULATE)
+    } else if chain_enables(checkpoint, blocks, molt_core::chain::FINAL_HOLD_FEATURE) {
         Some(molt_core::STORAGE_VERSION_FINAL_HOLD)
     } else if chain_enables(checkpoint, blocks, molt_core::chain::VAULT_ROTATION_FEATURE) {
         Some(molt_core::STORAGE_VERSION_VAULT_ROTATION)
@@ -3133,7 +3135,7 @@ pub fn create_workspace(
 /// accident, and the typed [`StorageError::Sealed`] routes every frontend
 /// to the decrypt flow).
 fn openable_gate(manifest: &WorkspaceManifest) -> Result<(), StorageError> {
-    if manifest.version > molt_core::STORAGE_VERSION_FINAL_HOLD {
+    if manifest.version > molt_core::STORAGE_VERSION_NEWEST {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     // both sealed shapes route to the decrypt flow: S6 (unseal) and the S7
@@ -7765,7 +7767,7 @@ mod tests {
         let mut m = read_manifest(&dir).expect("manifest");
         // one past everything this build understands (S6 raised the ceiling
         // to STORAGE_VERSION_SEALED)
-        m.version = molt_core::STORAGE_VERSION_FINAL_HOLD + 1;
+        m.version = molt_core::STORAGE_VERSION_NEWEST + 1;
         {
             let text = toml::to_string_pretty(&m).expect("render");
             fs::write(dir.join("manifest.toml"), text).expect("write");
@@ -7866,6 +7868,61 @@ mod tests {
         }
         assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_FINAL_HOLD);
         open_workspace(&dir).expect("this build opens it");
+    }
+
+    /// The Consulate's wall lies above every other one, from the block that
+    /// enables it: in memory order, in a cut's state, with or without the
+    /// other features.
+    #[test]
+    fn the_wall_rises_with_the_feature() {
+        let block = |h: u64, value: &str| molt_core::ChainBlock {
+            height: h,
+            prev: String::new(),
+            change: molt_core::ChainChange::Applied {
+                proposal_id: h,
+                surface: molt_core::Surface::Organization,
+                payload: serde_json::json!({ "op": "set_features", "value": value }),
+            },
+            sigs: Vec::new(),
+        };
+        let tmp = tempfile::tempdir().expect("tmp");
+        let seed = seed_entropy(&generate_seed_phrase().expect("gen")).expect("entropy");
+        let ws = create_workspace(tmp.path(), &seed, &founded(46)).expect("create");
+        let dir = ws.dir().to_path_buf();
+        let handle = start_writer(ws);
+        let lower = block(1, "block-v2 height-rank vault-rotation final-hold");
+        assert!(handle.persist_chain_blocking(None, vec![lower.clone()]), "durable");
+        assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_FINAL_HOLD);
+        let on = block(2, molt_core::chain::CONSULATE_FEATURE);
+        assert!(handle.persist_chain_blocking(None, vec![lower, on.clone()]), "durable");
+        handle.close(None);
+        const {
+            assert!(molt_core::STORAGE_VERSION_CONSULATE == molt_core::STORAGE_VERSION_FINAL_HOLD + 1);
+            assert!(molt_core::STORAGE_VERSION_NEWEST == molt_core::STORAGE_VERSION_CONSULATE);
+        }
+        assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_CONSULATE);
+        open_workspace(&dir).expect("this build opens it");
+
+        let wall = Some(molt_core::STORAGE_VERSION_CONSULATE);
+        assert_eq!(chain_wall(None, &[block(1, "block-v2 consulate")]), wall, "without the hold");
+        let molt_core::ChainChange::Applied { payload, .. } = on.change else { panic!("a vote") };
+        let cut = molt_core::CheckpointState {
+            founding_name: String::new(),
+            rule_m: 1,
+            rule_n: 1,
+            founding_identities: Vec::new(),
+            agenda: String::new(),
+            republic_id: String::new(),
+            relays: Vec::new(),
+            founding_features: None,
+            roster: Vec::new(),
+            applied: vec![(molt_core::Surface::Organization, vec![(2, payload)])],
+            consumed_ids: vec![2],
+            anchors: Vec::new(),
+            member_relays: Vec::new(),
+            upto: 2,
+        };
+        assert_eq!(chain_wall(Some(&cut), &[]), wall, "in a cut's state");
     }
 
     #[test]

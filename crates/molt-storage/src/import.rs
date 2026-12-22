@@ -166,7 +166,7 @@ pub fn import_stage(
             manifest.format
         )));
     }
-    if manifest.version > molt_core::STORAGE_VERSION_FINAL_HOLD {
+    if manifest.version > molt_core::STORAGE_VERSION_NEWEST {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     if manifest.workspace.id != archive.header.workspace_id {
@@ -811,10 +811,15 @@ mod tests {
         assert_eq!(crate::read_prefs(&dir).backup_mark, None);
     }
 
-    /// The v2 identity's wall at the import: an export taken before the
-    /// raise (manifest < 5) of a chain that enables it lands at 5.
+    /// A chain's wall at the import: an export taken before the raise of a
+    /// chain that enables the feature lands behind its wall.
     #[test]
-    fn an_import_of_a_block_v2_chain_raises_the_manifest() {
+    fn an_import_raises_the_manifest_to_the_chains_wall() {
+        import_lands_at(molt_core::chain::BLOCK_V2_FEATURE, molt_core::STORAGE_VERSION_BLOCK_V2);
+        import_lands_at(molt_core::chain::CONSULATE_FEATURE, molt_core::STORAGE_VERSION_CONSULATE);
+    }
+
+    fn import_lands_at(feature: &str, wall: u32) {
         let tmp = tempfile::tempdir().expect("tmp");
         let (src_root, src_dir, _seed, _id) = make_ws(tmp.path());
         let (mut ws, _) = crate::open_workspace(&src_dir).expect("open");
@@ -824,7 +829,7 @@ mod tests {
             change: molt_core::ChainChange::Applied {
                 proposal_id: 1,
                 surface: molt_core::Surface::Organization,
-                payload: serde_json::json!({ "op": "set_features", "value": molt_core::chain::BLOCK_V2_FEATURE }),
+                payload: serde_json::json!({ "op": "set_features", "value": feature }),
             },
             sigs: Vec::new(),
         };
@@ -838,7 +843,7 @@ mod tests {
         std::fs::create_dir_all(&dest_root).expect("dest root");
         let staging = import_stage(&dest_root, &blob, PASS).expect("stage");
         let dir = staging.commit(&dest_root, false, None).expect("commit");
-        assert_eq!(crate::read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_BLOCK_V2);
+        assert_eq!(crate::read_manifest(&dir).expect("manifest").version, wall);
     }
 
     /// The same wall at materialization: `write_chain_walled` raises it

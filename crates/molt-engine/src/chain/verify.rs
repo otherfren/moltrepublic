@@ -152,7 +152,7 @@ pub(crate) fn block_id(republic_id: &str, block: &ChainBlock, v2_from: Option<u6
 
 /// The v2 identity is on at a cut: the enabling block lies at or below
 /// `upto`, so its activation is at or below the anchor.
-fn blob_block_v2(blob: &molt_core::CheckpointState) -> bool {
+pub(super) fn blob_block_v2(blob: &molt_core::CheckpointState) -> bool {
     let key = molt_core::chain::BLOCK_V2_FEATURE;
     block_v2_known()
         && (blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == key))
@@ -381,6 +381,9 @@ fn verify_genesis(block: &ChainBlock) -> Result<ChainHead, String> {
     // roster-v6 (plan 1.3.12): one direction only, so the v5 mock verifies
     if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::chain::VAULT_ROTATION_FEATURE)) {
         return Err("vault rotation requires an upgrade vote".into());
+    }
+    if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::chain::CONSULATE_FEATURE)) {
+        return Err("the consulate requires an upgrade vote".into());
     }
     crate::vault::check_roster_keys(*rule_m, *rule_n, identities, features.as_deref())?;
     let rid = molt_storage::republic_id(name, *rule_m, *rule_n, identities);
@@ -897,6 +900,18 @@ fn genesis_base(
     }
 }
 
+/// The index of `surface`'s group. One outside the frozen set is born here,
+/// at its [`Surface::ALL`] position, for the entry the caller adds.
+fn group_at(state: &mut molt_core::CheckpointState, surface: Surface) -> usize {
+    if let Some(at) = state.applied.iter().position(|(s, _)| *s == surface) {
+        return at;
+    }
+    let rank = |s: &Surface| Surface::ALL.iter().position(|x| x == s);
+    let at = state.applied.iter().position(|(s, _)| rank(s) > rank(&surface)).unwrap_or(state.applied.len());
+    state.applied.insert(at, (surface, Vec::new()));
+    at
+}
+
 /// Fold ONE verified block into a running walk state (4d: the walkers
 /// carry the projection incrementally instead of refolding from the base
 /// at every checkpoint — O(n) instead of O(n·checkpoints)). Checkpoint and
@@ -922,6 +937,7 @@ pub(crate) fn fold_one(
             {
                 return Err("vault rotation requires an enabled vault and block-v2".into());
             }
+            super::consulate::check_walk(state, &block.change).map_err(|e| format!("block {}: {e}", block.height))?;
             if let (Some(ctx), Surface::Vault) = (vault, surface) {
                 // E5: a prepared vault takes no block before it is enabled
                 if !crate::vault::walk_enabled(state, ctx) {
@@ -939,18 +955,16 @@ pub(crate) fn fold_one(
                     _ => {}
                 }
             }
-            if !state.applied.iter().any(|(s, _)| s == surface) {
-                // a surface outside the frozen set: its group is born with
-                // its first entry, at its Surface::ALL position
-                let rank = |s: &Surface| Surface::ALL.iter().position(|x| x == s);
-                let at = state
-                    .applied
-                    .iter()
-                    .position(|(s, _)| rank(s) > rank(surface))
-                    .unwrap_or(state.applied.len());
-                state.applied.insert(at, (*surface, Vec::new()));
-            }
-            if let Some((_, list)) = state.applied.iter_mut().find(|(s, _)| s == surface) {
+            let at = group_at(state, *surface);
+            let (_, list) = &mut state.applied[at];
+            if *surface == Surface::Consulate {
+                molt_core::consulate::fold(list, *proposal_id, payload)
+                    .map_err(|e| format!("block {}: consulate {e}", block.height))?;
+                // a void first operation leaves no group behind
+                if list.is_empty() {
+                    state.applied.remove(at);
+                }
+            } else {
                 // §B.6a (v4): a checkpoint SUMMARIZES. A last-write-wins slot
                 // keeps only its latest entry — the answer `org_effective`
                 // computes anyway — while a distinct object accumulates.
@@ -1550,6 +1564,7 @@ pub(crate) fn walk_suffix_chain(
             return Err("vault rotation requires an enabled vault, block-v2 and a unanimous checkpoint".into());
         }
     }
+    super::consulate::check_blob(blob)?;
     if let Some(rule) = cuts_need_every_seat(blob) {
         if !blob.roster.iter().all(|r| signers.contains(&r.member)) {
             return Err(format!("{rule} requires every seat on the checkpoint"));

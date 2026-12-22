@@ -331,6 +331,7 @@ pub(crate) fn view_icon(key: &str) -> &'static str {
         "board" => "📋",
         "secrets" => "🔐",
         "requests" => "📤",
+        "keys" => "🔑",
         "unsealed" => "🔓",
         "balance" => "💰",
         "history" => "📜",
@@ -468,6 +469,7 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Vault => "Vault",
             Surface::Wallet => "Wallet",
             Surface::Files => "Shared Files",
+            Surface::Consulate => "Konsulat",
         }
     } else {
         match sf {
@@ -478,6 +480,7 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Vault => "Vault",
             Surface::Wallet => "Wallet",
             Surface::Files => "Shared Files",
+            Surface::Consulate => "Consulate",
         }
     }
 }
@@ -586,6 +589,7 @@ pub(crate) fn view_label(lang: i32, key: &str, en: &str) -> String {
         "accepted" => "Angenommen",
         "denied" => "Abgelehnt",
         "secrets" => "Geheimnisse",
+        "keys" => "Schlüssel",
         "requests" => "Anträge",
         "unsealed" => "Entsiegelt",
         "balance" => "Kassenstand",
@@ -601,11 +605,11 @@ pub(crate) fn view_label(lang: i32, key: &str, en: &str) -> String {
 
 /// The default transition op the GUI uses when proposing on a surface;
 /// `None` where only dedicated commands propose (the vault, the board
-/// packages, the purse).
+/// packages, the purse, the Consulate).
 pub(crate) fn default_op(sf: Surface) -> Option<&'static str> {
     Some(match sf {
         Surface::Memory => "add_note",
-        Surface::Quests | Surface::Vault | Surface::Wallet => return None,
+        Surface::Quests | Surface::Vault | Surface::Wallet | Surface::Consulate => return None,
         // organization changes come from the dedicated edit modals
         // (org-propose carries the specific op); chat and files are ungated
         Surface::Chat | Surface::Files | Surface::Organization => "note",

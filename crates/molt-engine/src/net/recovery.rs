@@ -216,6 +216,7 @@ impl State {
             || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP))
             || (self.hold_enabled() && !caps.iter().any(|c| c == molt_core::chain::FINAL_HOLD_CAP))
             || (self.vault_rotation_enabled() && !caps.iter().any(|c| c == molt_core::chain::VAULT_ROTATION_CAP))
+            || (self.consulate_enabled() && !caps.iter().any(|c| c == molt_core::chain::CONSULATE_CAP))
             || (self.restore_needs_marks(&member) && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP));
         if older {
             if !self.recovery.attempts.is_spent(&attempt) && proven() {
@@ -496,9 +497,9 @@ impl State {
     /// an unknown ticket stays a silent drop; the ticket is NOT spent (the
     /// same link with the right phrase still works).
     /// Item 7: a restore sealed for a device without Strict Order Mode,
-    /// `block-v2`, the rank, the hold or task marks where they run is not welcomed. Both
-    /// sides are told; the seat needs a new link once the device runs a
-    /// newer build. `true` = withheld; else the device's gate capabilities
+    /// `block-v2`, the rank, the hold, the Consulate or task marks where they
+    /// run is not welcomed. Both sides are told; the seat needs a new link
+    /// once the device runs a newer build. `true` = withheld; else the device's gate capabilities
     /// become the seat's.
     pub(crate) fn restore_unwelcomed(&mut self, member: &str, pending: &crate::chain::PendingRecovery) -> bool {
         use molt_core::chain::{BLOCK_V2_CAP, CHAIN_LOCK_CAP, RANK_CAP};
@@ -511,6 +512,7 @@ impl State {
             || (self.rank_enabled() && lacks(RANK_CAP))
             || (self.hold_enabled() && lacks(molt_core::chain::FINAL_HOLD_CAP))
             || (self.vault_rotation_enabled() && lacks(molt_core::chain::VAULT_ROTATION_CAP))
+            || (self.consulate_enabled() && lacks(molt_core::chain::CONSULATE_CAP))
             || (self.restore_needs_marks(member) && lacks(molt_core::board_marks::TASK_MARKS_CAP))
         {
             crate::chain::older_device(member)

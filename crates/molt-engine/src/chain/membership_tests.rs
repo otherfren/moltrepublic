@@ -2748,6 +2748,31 @@ fn a_take_over_run_without_task_marks_is_refused_once_marks_are_live() {
     }
 }
 
+/// And without the Consulate once the republic enabled it.
+#[test]
+fn a_take_over_run_without_the_consulate_is_refused_once_enabled() {
+    use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE};
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    for capable in [false, true] {
+        let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+        let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
+        let vote = serde_json::json!({ "op": "set_features", "value": CONSULATE_FEATURE });
+        coord.chain.applied.entry(molt_core::Surface::Organization).or_default().push((Some(99), vote));
+        assert!(coord.consulate_enabled());
+        coord.session.notice.clear();
+        let old = coord.recovery.relinkable.get("dora").expect("open to a newer run").attempt.clone();
+        let fresh = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora");
+        let kp = hex::encode(fresh.key_package().expect("kp"));
+        let ticket = "11".repeat(16);
+        let mut run = take_over_run(&b, &card, &kp);
+        run.seat_proof = crate::make_seat_proof(b.key("dora"), &ticket, &kp, &b.republic_id, &run.new_nostr_pk, &[]);
+        let caps = if capable { vec![CONSULATE_CAP.to_string()] } else { Vec::new() };
+        coord.relink_request(&ticket, run, "", (old, 0), caps);
+        assert_eq!(coord.session.notice.starts_with("recover-refused:dora:"), !capable, "{}", coord.session.notice);
+    }
+}
+
 /// A take-over without a valid seat proof leaves the seat's books as they
 /// were: no run seen, no capabilities, no start stamp.
 #[test]
@@ -2842,17 +2867,19 @@ fn an_orphaned_restore_change_holds_no_vote() {
 #[test]
 fn a_restore_does_not_welcome_a_device_behind_the_chain() {
     use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, RANK_CAP, RANK_FEATURE, RESTORE_CONSENT_V2_CAP};
-    use molt_core::chain::{FINAL_HOLD_CAP, FINAL_HOLD_FEATURE};
+    use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE, FINAL_HOLD_CAP, FINAL_HOLD_FEATURE};
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let _guard = rt.enter();
     let seats = ["petra", "walter", "dora"];
-    let cases: [(Option<&str>, &[&str], bool); 6] = [
+    let cases: [(Option<&str>, &[&str], bool); 8] = [
         (None, &[], false),
         (None, &[BLOCK_V2_CAP], true),
         (Some(RANK_FEATURE), &[BLOCK_V2_CAP], false),
         (Some(RANK_FEATURE), &[BLOCK_V2_CAP, RANK_CAP], true),
         (Some(FINAL_HOLD_FEATURE), &[BLOCK_V2_CAP, RANK_CAP], false),
         (Some(FINAL_HOLD_FEATURE), &[BLOCK_V2_CAP, FINAL_HOLD_CAP], true),
+        (Some(CONSULATE_FEATURE), &[BLOCK_V2_CAP, FINAL_HOLD_CAP], false),
+        (Some(CONSULATE_FEATURE), &[BLOCK_V2_CAP, CONSULATE_CAP], true),
     ];
     for (voted, caps, welcomed) in cases {
         let mut b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE], false);
@@ -2901,7 +2928,9 @@ fn a_restore_does_not_welcome_a_device_behind_the_chain() {
         let held = coord.active.as_ref().expect("active").prefs.seat_caps.get("dora").cloned();
         let mut want = vec![RESTORE_CONSENT_V2_CAP.to_string()];
         if welcomed {
-            want.extend(caps.iter().cloned());
+            // the prefs keep only what this build announces itself
+            let ours = crate::net::mirror::own_caps(true);
+            want.extend(caps.iter().filter(|c| ours.contains(c)).cloned());
         }
         want.sort();
         assert_eq!(held, Some(want), "{features:?} {caps:?}");

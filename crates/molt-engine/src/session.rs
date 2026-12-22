@@ -1188,7 +1188,7 @@ impl State {
     }
 
     /// The `list_proposals` read with every page folded into one.
-    fn every_proposal(&mut self) -> Result<Reply, MoltError> {
+    pub(crate) fn every_proposal(&mut self) -> Result<Reply, MoltError> {
         let (mut all, mut cursor) = (Vec::new(), None);
         loop {
             let page = self.handle(molt_core::Command::ListProposals {

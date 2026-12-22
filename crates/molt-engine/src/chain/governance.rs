@@ -424,8 +424,17 @@ impl State {
                 return Some(why);
             }
         }
-        if let Some(why) = self.rank_enable_blocker(&change).or_else(|| self.hold_enable_blocker(&change)) {
+        if let Some(why) = self
+            .rank_enable_blocker(&change)
+            .or_else(|| self.hold_enable_blocker(&change))
+            .or_else(|| self.consulate_enable_blocker(&change))
+        {
             return Some(why);
+        }
+        if let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = &change {
+            if let Some(why) = self.consulate_sign_blocker(payload) {
+                return Some(why);
+            }
         }
         if let ChainChange::Applied { surface: Surface::Quests, payload, .. } = &change {
             if let Some(why) = self.wait_not_due(payload) {
@@ -1654,6 +1663,8 @@ impl State {
                     self.after_vault_applied(*proposal_id, payload);
                 } else if *surface == Surface::Wallet {
                     self.after_wallet_applied(*proposal_id, payload);
+                } else if *surface == Surface::Consulate {
+                    self.after_consulate_applied(*proposal_id);
                 }
             }
             // a re-admission committed: on EVERY node, a threshold-approved
@@ -2237,6 +2248,12 @@ impl State {
         if surface == Surface::Wallet && !crate::wallet::purse_op_ok(&payload) {
             tracing::warn!(%id, %by, "wallet: refusing a malformed op");
             return false;
+        }
+        if surface == Surface::Consulate {
+            if let Err(e) = molt_core::consulate::check(&payload) {
+                tracing::warn!(%id, %by, error = %e, "consulate: refusing a malformed op");
+                return false;
+            }
         }
         if let Some(e) = self.wallet_feature_refusal(surface, &payload) {
             tracing::warn!(%id, %by, error = %e, "refusing a set_features adding the wallet");

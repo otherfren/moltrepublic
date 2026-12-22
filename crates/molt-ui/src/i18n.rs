@@ -46,6 +46,27 @@ pub(crate) fn localize_headline(lang: i32, phrase: &str) -> String {
     .to_string()
 }
 
+/// One Consulate refusal in German; a malformed payload keeps its field name.
+fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
+    use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
+    match r {
+        C::UseConsulate => "eigene Befehle benutzen".into(),
+        C::Malformed(t) => format!("ungültig: {t}"),
+        C::Void(v) => match v {
+            V::Stale => "überholt",
+            V::KeyChange => "keine gültige Schlüsseländerung",
+            V::KeyReused => "Schlüssel schon benutzt",
+            V::TooManyKeys => "zu viele Schlüssel",
+            V::UnknownKey => "unbekannter Schlüssel",
+            V::Revoked => "Schlüssel widerrufen",
+            V::ModeChange => "keine gültige Umschaltung",
+            V::Off => "ausgeschaltet",
+            V::Decided => "schon entschieden",
+        }
+        .into(),
+    }
+}
+
 /// One purse refusal in the active language; English keeps the MCP text
 /// except the daemon and op words (U1).
 fn localize_wallet_refusal(lang: i32, r: &molt_core::wallet::WalletRefusal) -> String {
@@ -181,6 +202,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
         }
         E::Vault(r) => format!("Vault: {}", localize_vault_refusal(lang, r)),
         E::Wallet(r) => format!("Kasse: {}", localize_wallet_refusal(lang, r)),
+        E::Consulate(r) => format!("Konsulat: {}", consulate_refusal_de(r)),
         E::FeatureDisabled(k) => format!("{k}: nicht aktiviert"),
         E::AgentSearchOff => "Agenten-Suche ist aus: [wiki] agent_search".to_string(),
         E::AlreadyTerminal(id, st) => format!("Vorschlag #{} ist bereits {st:?}", id.0),

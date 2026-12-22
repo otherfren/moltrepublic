@@ -244,6 +244,12 @@ impl Builder {
         );
     }
 
+    /// [`Self::commit_org`], handing the block back.
+    pub(crate) fn commit_org_block(&mut self, id: u64, op: &str, value: &str, signers: &[&str]) -> ChainBlock {
+        self.commit_org(id, op, value, signers);
+        self.blocks.last().expect("just pushed").clone()
+    }
+
     /// Commit a `Restored` membership block — the seat keeps its anchored
     /// identity key and re-anchors its transport key.
     pub(crate) fn commit_restored(&mut self, member: &str, nostr_pk: &str, signers: &[&str]) {

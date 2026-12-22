@@ -68,6 +68,7 @@ const STATUS: &[(&str, Keep)] = &[
     ("chain_diverged", Of(DIVERGED)),
     ("features", Plain),
     ("vault_enable", Plain),
+    ("consulate_mode", Plain),
     ("image_budget", Plain),
     ("chain_lag", Of(&[("peers_ahead", Plain), ("silent", Of(&[("member", Plain), ("secs", Plain)]))])),
     (

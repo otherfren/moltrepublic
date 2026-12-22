@@ -294,6 +294,10 @@ impl State {
         if surface == Surface::Wallet && self.wallet_init_pending() {
             return true;
         }
+        // `off` hides it; the key stays (`State::require_op`)
+        if surface == Surface::Consulate && self.consulate_mode().value == molt_core::consulate::ModeValue::Off {
+            return false;
+        }
         self.effective_features().iter().any(|f| f == surface.as_str())
     }
 
@@ -402,10 +406,16 @@ impl State {
                 let pool_edit =
                     payload.get("op").and_then(serde_json::Value::as_str) == Some("set_relays");
                 let before = if pool_edit { self.effective_relays() } else { Vec::new() };
-                self.chain.applied
-                    .entry(*surface)
-                    .or_default()
-                    .push((Some(*proposal_id), payload.clone()));
+                if *surface == Surface::Consulate {
+                    let mut live = std::mem::take(&mut self.chain.consulate);
+                    Self::project_consulate(&mut live, *proposal_id, payload);
+                    self.set_consulate(live);
+                } else {
+                    self.chain.applied
+                        .entry(*surface)
+                        .or_default()
+                        .push((Some(*proposal_id), payload.clone()));
+                }
                 self.chain.applied_sigs
                     .insert(*proposal_id, block.sigs.clone());
                 // R6: a committed pool edit reaches the live transport
@@ -615,6 +625,7 @@ impl State {
         }
         let mut sigs: std::collections::HashMap<u64, Vec<molt_core::RosterAttestation>> =
             std::collections::HashMap::new();
+        let mut consulate = self.consulate_seed();
         for block in &self.chain.blocks {
             if let ChainChange::Applied {
                 proposal_id,
@@ -622,10 +633,14 @@ impl State {
                 payload,
             } = &block.change
             {
-                projected
-                    .entry(*surface)
-                    .or_default()
-                    .push((Some(*proposal_id), payload.clone()));
+                if *surface == Surface::Consulate {
+                    Self::project_consulate(&mut consulate, *proposal_id, payload);
+                } else {
+                    projected
+                        .entry(*surface)
+                        .or_default()
+                        .push((Some(*proposal_id), payload.clone()));
+                }
                 sigs.insert(*proposal_id, block.sigs.clone());
             }
         }
@@ -635,6 +650,7 @@ impl State {
             }
         }
         self.chain.applied = projected;
+        self.set_consulate(consulate);
         self.chain.applied_sigs = sigs;
         // a wholesale re-projection can also REMOVE entries (a re-base, a
         // prune): the fold cache cannot be extended across it (§4.1)

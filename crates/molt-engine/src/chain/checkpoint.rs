@@ -599,6 +599,8 @@ impl State {
                                 self.after_vault_applied(*proposal_id, payload);
                             } else if *surface == Surface::Quests {
                                 boards.push(*proposal_id);
+                            } else if *surface == Surface::Consulate {
+                                self.after_consulate_applied(*proposal_id);
                             }
                         }
                         ChainChange::Membership {

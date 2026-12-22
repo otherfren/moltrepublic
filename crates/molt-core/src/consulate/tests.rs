@@ -469,6 +469,22 @@ impl Rng {
     }
 }
 
+/// The most the group can add to a cut's state, revoked keys aside.
+#[test]
+fn a_full_group_stays_under_100_kb() {
+    let mut l = List::new();
+    for k in 0..32 {
+        let mut full = new_key(k, k * 16 + 1);
+        full.desc = "x".repeat(DESC_MAX);
+        full.past = (2..10).map(|i| pk(k * 16 + i)).collect();
+        l.push((k, set(&full)));
+    }
+    l.extend((0..64).map(|r| (100 + r, vote("approach", r, 1, r))));
+    l.extend((0..128).map(|r| (200 + r, vote("answer", 1_000 + r, 1, r))));
+    let bytes = serde_json::to_vec(&l).expect("json").len();
+    assert!(bytes < 100_000, "{bytes}");
+}
+
 /// An op that often fits the state and often does not.
 fn some_op(r: &mut Rng, l: &List) -> Value {
     let k = 1 + r.below(40);
@@ -507,7 +523,9 @@ fn folding_in_two_halves_over_disk_is_folding_at_once() {
         let mut marks = Vec::new();
         for id in 0..600 {
             let p = some_op(&mut r, &whole);
+            let said = verdict(&whole, &p);
             marks.push(fold(&mut whole, id, &p));
+            assert_eq!(marks.last(), Some(&said), "the verdict is what the fold does");
             ops.push(p);
         }
         let took = marks.iter().filter(|m| **m == Ok(Effect::Took)).count();

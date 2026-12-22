@@ -35,6 +35,8 @@ pub(crate) mod branch;
 mod branch_run;
 mod evidence;
 mod checkpoint;
+mod consulate;
+pub(crate) use consulate::ConsulateLive;
 mod final_claims;
 pub(crate) mod finality;
 mod governance;
@@ -72,6 +74,8 @@ mod finality_tests;
 mod fallback_fork_tests;
 #[cfg(test)]
 mod checkpoint_tests;
+#[cfg(test)]
+mod consulate_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]

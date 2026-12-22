@@ -474,6 +474,15 @@ pub const VAULT_ROTATION_CAP: &str = "molt-vault-rotation-v1";
 /// Capability advertisement only. Activation requires a separate charter vote.
 pub const VAULT_ROTATION_READY: bool = true;
 
+/// The feature key of the Consulate, its surface's name.
+pub const CONSULATE_FEATURE: &str = "consulate";
+/// The capability a seat announces when its build folds the Consulate's
+/// blocks; enabling it needs every seat's.
+pub const CONSULATE_CAP: &str = "molt-consulate-v1";
+/// Until set, no seat announces the capability, proposes or signs the
+/// enabling vote, or follows a chain that holds it.
+pub const CONSULATE_READY: bool = false;
+
 /// A lock ballot on the wire: ordered by round, then leader name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockBallot {
@@ -1902,6 +1911,60 @@ mod tests {
     // -----------------------------------------------------------------
     // checkpoint-v10 and CheckpointVault (vault plan S5, 1.3.6)
     // -----------------------------------------------------------------
+
+    /// The Consulate's group on the unchanged v8 and v10 layouts: the tail
+    /// is written out byte by byte, everything before it is the state
+    /// without the group, its count of seven aside.
+    #[test]
+    fn consulate_group_bytes_are_pinned() {
+        let put = |out: &mut Vec<u8>, b: &[u8]| {
+            out.extend_from_slice(&u32::try_from(b.len()).expect("short").to_le_bytes());
+            out.extend_from_slice(b);
+        };
+        let mode = json!({ "op": "mode", "rev": 2, "value": "paused", "off_rev": 0 });
+        let revoke = json!({ "op": "key_revoke", "key": "00000000000000aa" });
+        let mut group = Vec::new();
+        put(&mut group, b"consulate");
+        group.extend_from_slice(&2u64.to_le_bytes());
+        group.extend_from_slice(&11u64.to_le_bytes());
+        put(&mut group, br#"{"key":"00000000000000aa","op":"key_revoke"}"#);
+        group.extend_from_slice(&12u64.to_le_bytes());
+        put(&mut group, br#"{"off_rev":0,"op":"mode","rev":2,"value":"paused"}"#);
+
+        let mut plain = pinned_state();
+        plain.founding_features = Some(vec!["block-v2".to_string()]);
+        plain.applied = Surface::CHECKPOINT_V7_SURFACES.into_iter().map(|sf| (sf, Vec::new())).collect();
+        for (s, tag) in [(plain, "v8"), (v10_state(), "v10")] {
+            let without = checkpoint_canonical_bytes(&s);
+            let mut with = s.clone();
+            with.applied.push((Surface::Consulate, vec![(11, revoke.clone()), (12, mode.clone())]));
+            let got = checkpoint_canonical_bytes(&with);
+            assert!(got.starts_with(format!("molt-chain-checkpoint-{tag}\0").as_bytes()), "{tag}");
+            // everything after the groups: the consumed ids, anchors, ledger
+            let tail = {
+                let mut t = Vec::new();
+                t.extend_from_slice(&u64::try_from(s.consumed_ids.len()).expect("few").to_le_bytes());
+                for id in &s.consumed_ids {
+                    t.extend_from_slice(&id.to_le_bytes());
+                }
+                without.windows(t.len()).rposition(|w| w == t.as_slice()).map(|at| without[at..].to_vec()).expect("a tail")
+            };
+            let mut want_end = group.clone();
+            want_end.extend_from_slice(&tail);
+            assert!(got.ends_with(&want_end), "{tag}: the group, then the unchanged tail");
+            if tag == "v10" {
+                let head = &without[..without.len() - tail.len()];
+                let mut want = head.to_vec();
+                // the count before the first group key
+                let first = want.windows(16).position(|w| w == b"\x0c\0\0\0organization").expect("groups");
+                want[first - 8..first].copy_from_slice(&7u64.to_le_bytes());
+                want.extend_from_slice(&want_end);
+                assert_eq!(got, want);
+            } else {
+                assert!(without.starts_with(b"molt-chain-checkpoint-v7\0"), "no group: the old layout");
+            }
+        }
+    }
 
     fn keyed(name: &str, pk: &str, vault: &str) -> MemberIdentity {
         MemberIdentity { vault_pk: vault.to_string(), ..ident(name, pk) }

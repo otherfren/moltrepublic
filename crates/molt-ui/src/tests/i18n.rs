@@ -245,6 +245,30 @@ fn vault_refusals_render_in_german() {
     assert!(de.contains(": b"), "{de}");
 }
 
+/// Every Consulate refusal has a German arm; English stays the MCP text.
+#[test]
+fn consulate_refusals_render_in_german() {
+    use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
+    let voids = [
+        V::Stale,
+        V::KeyChange,
+        V::KeyReused,
+        V::TooManyKeys,
+        V::UnknownKey,
+        V::Revoked,
+        V::ModeChange,
+        V::Off,
+        V::Decided,
+    ];
+    for r in voids.into_iter().map(C::Void).chain([C::UseConsulate]) {
+        let english = r.to_string();
+        let e = molt_core::MoltError::Consulate(r);
+        assert_eq!(super::localize_error(0, &e), format!("consulate: {english}"));
+        let de = super::localize_error(1, &e);
+        assert!(de.starts_with("Konsulat: ") && !de.contains(&english), "untranslated: {de}");
+    }
+}
+
 /// Every purse refusal has a German arm; English stays the MCP text but
 /// for the daemon and op words (U1).
 #[test]

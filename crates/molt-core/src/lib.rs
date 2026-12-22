@@ -89,13 +89,16 @@ pub enum Surface {
     /// Core (never a feature key), gated: the persist/unpersist ops. Added
     /// after checkpoint-v7 — never in [`Surface::CHECKPOINT_V7_SURFACES`].
     Files,
+    /// Requests from outside by API key, answered by vote
+    /// ([`consulate`]). Gated; enabled by a later vote, never at founding.
+    Consulate,
 }
 
 impl Surface {
     /// Every surface, in display (= navigation) order. May grow: a surface
     /// added here reaches a checkpoint with its first applied entry (v8),
     /// never through [`Surface::CHECKPOINT_V7_SURFACES`].
-    pub const ALL: [Surface; 7] = [
+    pub const ALL: [Surface; 8] = [
         Surface::Organization,
         Surface::Chat,
         Surface::Memory,
@@ -103,6 +106,7 @@ impl Surface {
         Surface::Vault,
         Surface::Wallet,
         Surface::Files,
+        Surface::Consulate,
     ];
 
     /// The surfaces whose applied group EVERY checkpoint carries, empty or
@@ -128,6 +132,7 @@ impl Surface {
             Surface::Vault => "vault",
             Surface::Wallet => "wallet",
             Surface::Files => "files",
+            Surface::Consulate => "consulate",
         }
     }
 
@@ -151,7 +156,7 @@ impl Surface {
                 | Surface::Vault
                 | Surface::Wallet
                 | Surface::Files
-        )
+        ) || (self == Surface::Consulate && chain::CONSULATE_READY)
     }
 
     /// Parse a surface from its lowercase name.
@@ -165,6 +170,12 @@ impl Surface {
     /// are core — always on, never in a feature set.
     pub fn is_charter_feature(self) -> bool {
         !matches!(self, Surface::Organization | Surface::Chat | Surface::Files)
+    }
+
+    /// Whether a founding may ratify this surface; the rest need a vote
+    /// once every seat announced the capability.
+    pub fn is_founding_feature(self) -> bool {
+        self.is_charter_feature() && self != Surface::Consulate
     }
 
     /// The D6 legacy baseline: what a republic founded before roster-v5
@@ -185,7 +196,8 @@ impl Surface {
             return Ok(());
         }
         match Surface::parse(key) {
-            Some(sf) if sf.is_charter_feature() => Ok(()),
+            Some(sf) if sf.is_founding_feature() => Ok(()),
+            Some(sf) if sf.is_charter_feature() => Err(format!("{key}: enable it by a later vote")),
             Some(_) => Err(format!("{key} is always on")),
             None => Err(format!("unknown feature: {key}")),
         }
@@ -260,6 +272,7 @@ impl Surface {
                 ("accepted", "Accepted"),
                 ("declined", "Declined"),
             ],
+            Surface::Consulate => &[("requests", "Requests"), ("keys", "Keys"), ("proposals", "Proposals")],
         }
     }
 
@@ -1798,8 +1811,16 @@ pub const STORAGE_VERSION_VAULT_ROTATION: u32 = 7;
 
 /// The manifest version a workspace is RAISED to when its chain on disk
 /// enables [`chain::FINAL_HOLD_FEATURE`]: an older binary would leave a
-/// block the other seats hold. The highest version this build opens.
+/// block the other seats hold.
 pub const STORAGE_VERSION_FINAL_HOLD: u32 = 8;
+
+/// The manifest version a workspace is RAISED to when its chain on disk
+/// enables [`chain::CONSULATE_FEATURE`]: an older binary cannot parse the
+/// blocks that follow.
+pub const STORAGE_VERSION_CONSULATE: u32 = 9;
+
+/// The highest manifest version this build opens.
+pub const STORAGE_VERSION_NEWEST: u32 = STORAGE_VERSION_CONSULATE;
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +
@@ -8616,8 +8637,9 @@ pub struct ProposalView {
     /// holds no such seal. Additive with a default.
     #[serde(default)]
     pub sealing: bool,
-    /// An applied `task_ops` package the fold voided: the reason. The block
-    /// stays applied; this is the Accepted row's marker. Display only.
+    /// An applied `task_ops` package or Consulate op the fold voided: the
+    /// reason. The block stays applied; this is the Accepted row's marker.
+    /// Display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub void: Option<String>,
     /// Advisory lines on a pending `task_ops` package against this
@@ -8630,8 +8652,8 @@ pub struct ProposalView {
     pub rendered: Vec<String>,
     /// An open card THIS seat can never approve, and why: a files vote's
     /// `gone`, `expired`, `deleted` or `persistent`, a vault enable's
-    /// `no_vault`. Reader-relative and display only - nothing closes it
-    /// but a decline or a withdraw.
+    /// `no_vault`, a Consulate op's `superseded`. Reader-relative and
+    /// display only - nothing closes it but a decline or a withdraw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moot: Option<String>,
     /// An open `Restored` card THIS seat holds, and why (`seat still
@@ -9980,6 +10002,9 @@ pub struct StatusView {
     /// (vault spec §3).
     #[serde(default)]
     pub vault_enable: crate::vault::VaultEnable,
+    /// The Consulate's switch; absent while the charter has not enabled it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consulate_mode: Option<consulate::ModeValue>,
     /// Decoded image bytes a `set_member_image` proposal can still carry in
     /// THIS republic (the derived transport headroom, which shrinks as the
     /// roster grows). The honest downscale target for a frontend fitting a
@@ -10969,6 +10994,9 @@ pub enum MoltError {
     /// A wallet command was refused; one compact reason.
     #[error("purse: {0}")]
     Wallet(wallet::WalletRefusal),
+    /// A Consulate operation was refused; one compact reason.
+    #[error("consulate: {0}")]
+    Consulate(consulate::ConsulateRefusal),
     /// The wiki index is still being built off the actor
     /// (`docs_archive/memory/knowledge_base_scale.md` §4.5/§4.6): "come back in a
     /// moment", not a fault - an empty result would be a lie.
@@ -11792,13 +11820,33 @@ mod tests {
             .starts_with(b"molt-roster-v4\0"));
     }
 
+    /// The Consulate is the last surface: a charter feature no founding
+    /// ratifies, read as implemented once the build switches it on.
+    #[test]
+    fn the_consulate_is_enabled_by_a_vote_only() {
+        let c = Surface::Consulate;
+        assert_eq!((Surface::ALL.last(), c.as_str(), Surface::parse("consulate")), (Some(&c), "consulate", Some(c)));
+        assert_eq!(crate::chain::CONSULATE_FEATURE, c.as_str());
+        assert!(c.is_gated() && c.is_charter_feature() && !c.is_founding_feature());
+        assert_eq!(c.is_implemented(), crate::chain::CONSULATE_READY);
+        assert_eq!(c.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["requests", "keys", "proposals"]);
+        assert!(!Surface::CHECKPOINT_V7_SURFACES.contains(&c) && !Surface::LEGACY_FEATURES.contains(&c.as_str()));
+        let keys = ["consulate".to_string()];
+        let refused = Err("consulate: enable it by a later vote".to_string());
+        assert_eq!(canonical_features(&keys), refused.clone());
+        assert_eq!(verify_canonical_features(&keys), refused.map(|_: Vec<String>| ()));
+        for s in Surface::ALL.into_iter().filter(|s| *s != c) {
+            assert_eq!(s.is_founding_feature(), s.is_charter_feature(), "{s:?}");
+        }
+    }
+
     /// Shared Files is the seventh surface and a CORE one: never a feature
     /// key, gated (persist/unpersist are votes), its temporary and
     /// persistent tables plus the three outcome views — and the uploads
     /// table that used to live under Organization.
     #[test]
     fn shared_files_is_a_core_gated_surface_with_the_two_upload_views() {
-        assert_eq!(Surface::ALL.last(), Some(&Surface::Files));
+        assert_eq!(Surface::ALL.get(6), Some(&Surface::Files));
         assert_eq!(Surface::Files.as_str(), "files");
         assert_eq!(Surface::parse("files"), Some(Surface::Files));
         assert!(!Surface::Files.is_charter_feature());

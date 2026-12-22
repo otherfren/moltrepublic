@@ -79,7 +79,7 @@ pub fn seal_at_rest(ws_dir: &Path, phrase: &str) -> Result<(), StorageError> {
     // be stale (a concurrently-closing engine's rename or version bump)
     // and writing it back below would silently revert those updates
     let manifest = crate::read_manifest(ws_dir)?;
-    if manifest.version > molt_core::STORAGE_VERSION_FINAL_HOLD {
+    if manifest.version > molt_core::STORAGE_VERSION_NEWEST {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     let id = crate::id_bytes(&manifest.workspace.id)?;
@@ -165,7 +165,7 @@ fn seal_trash_copies(
         }
         let _lock = crate::acquire_lock(&dir)?;
         let manifest = crate::read_manifest(&dir)?;
-        if manifest.version <= molt_core::STORAGE_VERSION_FINAL_HOLD && verify_phrase_key(&dir, id, key).is_ok() {
+        if manifest.version <= molt_core::STORAGE_VERSION_NEWEST && verify_phrase_key(&dir, id, key).is_ok() {
             seal_dir(&dir, manifest, id, key)?;
         } else {
             strip_key_material(&dir, &manifest)?;
@@ -354,7 +354,7 @@ pub fn unseal_at_rest(root: &Path, ws_dir: &Path, phrase: &str) -> Result<(), St
     // (re)read under the lock — the pre-lock copy could be stale and its
     // write-back below would revert concurrent manifest updates
     let mut manifest = crate::read_manifest(ws_dir)?;
-    if manifest.version > molt_core::STORAGE_VERSION_FINAL_HOLD {
+    if manifest.version > molt_core::STORAGE_VERSION_NEWEST {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     let id = crate::id_bytes(&manifest.workspace.id)?;
@@ -719,6 +719,34 @@ mod tests {
         }
     }
 
+    /// Sealing keeps the Consulate's wall, unsealing returns to it.
+    #[test]
+    fn seal_and_unseal_keep_the_consulates_wall() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let (dir, phrase, _id) = make_ws(&root);
+        {
+            let (mut ws, _) = open_workspace(&dir).expect("open");
+            let block = molt_core::ChainBlock {
+                height: 1,
+                prev: String::new(),
+                change: molt_core::ChainChange::Applied {
+                    proposal_id: 1,
+                    surface: molt_core::Surface::Organization,
+                    payload: serde_json::json!({ "op": "set_features", "value": "consulate" }),
+                },
+                sigs: Vec::new(),
+            };
+            ws.write_chain_walled(None, &[block], false).expect("chain");
+        }
+        let version = || read_manifest(&dir).expect("manifest").version;
+        seal_at_rest(&dir, &phrase).expect("seal");
+        assert_eq!(version(), molt_core::STORAGE_VERSION_CONSULATE);
+        unseal_at_rest(&root, &dir, &phrase).expect("unseal");
+        assert_eq!(version(), molt_core::STORAGE_VERSION_CONSULATE);
+        open_workspace(&dir).expect("this build opens it");
+    }
+
     /// B-F3: a lock file whose version raise never reached the disk is
     /// healed at the next open.
     #[test]
@@ -1004,11 +1032,11 @@ mod tests {
         }
         // simulate a manifest one capability ahead of THIS build
         let mut m = read_manifest(&dir).expect("m");
-        m.version = molt_core::STORAGE_VERSION_FINAL_HOLD + 1;
+        m.version = molt_core::STORAGE_VERSION_NEWEST + 1;
         let text = toml::to_string_pretty(&m).expect("render");
         fs::write(dir.join("manifest.toml"), text).expect("write");
         match open_workspace(&dir) {
-            Err(StorageError::NewerVersion(v)) => assert_eq!(v, molt_core::STORAGE_VERSION_FINAL_HOLD + 1),
+            Err(StorageError::NewerVersion(v)) => assert_eq!(v, molt_core::STORAGE_VERSION_NEWEST + 1),
             other => panic!("expected NewerVersion, got {:?}", other.map(|_| ())),
         }
         match seal_at_rest(&dir, &phrase) {
