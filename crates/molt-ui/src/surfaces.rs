@@ -303,6 +303,9 @@ pub(crate) struct OrgStats {
     /// The seats the open cut waits for (`chain_sync.cut_wait`) and the line.
     pub(crate) cut_wait: Vec<molt_core::CutWait>,
     pub(crate) cut_line: String,
+    /// The final block kept against a seat on another branch, and the line.
+    pub(crate) final_kept: Option<molt_core::FinalKept>,
+    pub(crate) final_kept_line: String,
 }
 
 /// Whether a release would fire anything ([`molt_core::GatedEffect::releasable`]);
@@ -331,6 +334,11 @@ pub(crate) fn effects_line(lang: i32, count: usize, seats: &[String], other: &[S
         n if n == seats.len() => format!("{line} - {}", l.os_other_branch),
         _ => format!("{line} - {}: {}", l.os_other_branch, other.join(", ")),
     }
+}
+
+/// The final block at `height` stays although `seat` is on another branch.
+pub(crate) fn final_kept_line(lang: i32, seat: &str, height: &str) -> String {
+    Lexicon::of(lang).os_final_kept.replace("{h}", height).replace("{s}", seat)
 }
 
 /// The open cut's waiting line: `Checkpoint waits for b (base loading),
@@ -1380,6 +1388,8 @@ pub(crate) async fn gather_surfaces(
                 effects_line: String::new(),
                 cut_wait: s.chain_sync.cut_wait.clone(),
                 cut_line: String::new(),
+                final_kept: s.chain_sync.final_kept.clone(),
+                final_kept_line: String::new(),
             },
             (s.seats, s.persistent_files, s.inbound_held, s.behind),
         ),
@@ -1624,6 +1634,8 @@ pub(crate) async fn gather_surfaces(
     org_stats.effects_line =
         effects_line(lang, org_stats.effects, &org_stats.effects_wait, &org_stats.effects_other_branch);
     org_stats.cut_line = cut_line(lang, &member, &org_stats.cut_wait);
+    org_stats.final_kept_line =
+        org_stats.final_kept.as_ref().map(|k| final_kept_line(lang, &k.peer, &k.height.to_string())).unwrap_or_default();
     org_stats.builds_note = builds_note(
         lang,
         org_stats.builds_mixed,

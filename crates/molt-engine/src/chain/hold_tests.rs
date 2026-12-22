@@ -506,3 +506,27 @@ fn a_served_cut_with_every_final_decision_is_taken() {
     assert_eq!(tip(&bs), (cut.height, id_of(&b, &cut)));
     assert_eq!((bs.final_height(), bs.hold_on()), (cut.height, true));
 }
+
+/// Status names the kept block until the seat is back.
+#[test]
+fn status_names_the_kept_block_until_the_seat_is_back() {
+    let mut b = ranked_hold();
+    let rival = long_rival(&b);
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    let sync = bs.chain_sync();
+    assert_eq!((sync.hold_since, sync.final_kept), (1, None));
+    bs.presence.clock_override = Some(77);
+    wire(&mut bs, "c", seq, WorkspaceEvent::Committed(rival[0].clone()));
+    let hash = id_of(&b, &b.blocks[4])[..12].to_string();
+    let kept = molt_core::FinalKept { peer: "c".to_string(), height: 4, hash, at: 77 };
+    assert_eq!(bs.chain_sync().final_kept, Some(kept.clone()));
+    assert_eq!(bs.session.notice, "final-kept:c:4");
+    bs.session.notice.clear();
+    bs.presence.clock_override = Some(99);
+    wire(&mut bs, "c", seq + 1, WorkspaceEvent::Committed(rival[1].clone()));
+    assert_eq!((bs.chain_sync().final_kept, bs.session.notice.as_str()), (Some(kept), ""), "said once");
+    shows(&mut bs, "c", seq + 2, &b);
+    assert_eq!(bs.chain_sync().final_kept, None, "c is back");
+    assert_eq!(seat("a", &ranked()).chain_sync().hold_since, 0, "off without the key");
+}

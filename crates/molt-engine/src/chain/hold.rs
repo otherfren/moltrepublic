@@ -149,14 +149,41 @@ impl State {
     /// Mark `from` as parted at `since` and state our heads to it, once per
     /// block; a request it answers with is served as ever.
     fn mark_parted(&mut self, from: &str, seq: Option<u64>, block: &ChainBlock, since: u64) {
-        let known = self.chain.diverged.get(from).is_some_and(|d| d.since_height <= since);
-        if from.is_empty() || known || self.left_that_branch(from, seq, block.height) {
+        if from.is_empty() || self.left_that_branch(from, seq, block.height) {
             return;
         }
-        self.note_divergence(from, since, block);
+        let before = self.chain.diverged.get(from).map(|d| d.since_height);
+        let known = before.is_some_and(|at| at <= since);
+        if !known {
+            self.note_divergence(from, since, block);
+        }
+        if before.is_none() || !self.chain.final_kept.contains_key(from) {
+            self.note_final_kept(from, block.height);
+        }
+        if known {
+            return;
+        }
         if self.chain.final_refused.told.insert((from.to_string(), self.block_id_of(block))) {
             self.send_head_statement();
         }
+    }
+
+    /// Tell the operator once that our final block at `height` stays although
+    /// `from` is on another branch.
+    fn note_final_kept(&mut self, from: &str, height: u64) {
+        let height = height.min(self.final_height());
+        let ours = self.chain.blocks.iter().find(|b| b.height == height).map(|b| self.block_id_of(b));
+        let hash = short_hash(&ours.unwrap_or_default()).to_string();
+        let kept = molt_core::FinalKept { peer: from.to_string(), height, hash, at: self.presence_now() };
+        self.chain.final_kept.insert(from.to_string(), kept);
+        self.session.notice = format!("final-kept:{from}:{height}");
+        self.emit_session(crate::SessionScope::Full);
+    }
+
+    /// The lowest final block kept against a seat still on another branch.
+    pub(super) fn final_kept(&self) -> Option<molt_core::FinalKept> {
+        let parted = self.chain.final_kept.values().filter(|k| self.parted_below_final(&k.peer));
+        parted.min_by_key(|k| k.height).cloned()
     }
 
     /// The claims took `run`: what this seat once refused of it is its own now.

@@ -1226,6 +1226,7 @@ lexicon! {
     os_effect_waits_for: "{n} effect waits for {c}", "{n} Aktion wartet auf {c}";
     os_release: "Release now", "Jetzt freigeben";
     // the open cut's waiting line: {c} the seats, each with its reason
+    os_final_kept: "Final block {h} kept - {s} is on another branch", "Finaler Block {h} bleibt - {s} ist auf einem anderen Zweig";
     os_cut_waits_for: "Checkpoint waits for {c}", "Checkpoint wartet auf {c}";
     os_cut_base_loading: "base loading", "Basis lädt";
     os_cut_offline: "offline", "offline";

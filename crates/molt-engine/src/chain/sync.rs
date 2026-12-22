@@ -1761,6 +1761,8 @@ impl State {
             block_v2_since,
             block_v2_wait,
             rank_since: self.rank_from().unwrap_or(0),
+            hold_since: if self.hold_on() { self.hold_from().unwrap_or(0).max(1) } else { 0 },
+            final_kept: self.final_kept(),
             ahead_peer,
             ahead_height,
             lock_active,
@@ -2100,6 +2102,7 @@ impl State {
     pub(crate) fn clear_divergence(&mut self, from: &str) {
         if self.chain.diverged.remove(from).is_some() {
             tracing::info!(%from, "peer is back on this branch");
+            self.chain.final_kept.remove(from);
             // what it claimed above our head was on the branch it left
             let head = self.chain.head.as_ref().map_or(0, |h| h.height);
             if let Some(h) = self.chain.peer_heights.get_mut(from) {

@@ -26,6 +26,13 @@ fn the_effects_line_reads_for_one_and_several_seats() {
     }
 }
 
+#[test]
+fn the_final_kept_line_names_the_block_and_the_seat() {
+    use crate::surfaces::final_kept_line;
+    assert_eq!(final_kept_line(0, "c", "8"), "Final block 8 kept - c is on another branch");
+    assert_eq!(final_kept_line(1, "c", "8"), "Finaler Block 8 bleibt - c ist auf einem anderen Zweig");
+}
+
 /// 5c: the open cut's waiting line names each seat that has a reason;
 /// a seat without one is a signature still on its way (every cut has
 /// those for a round trip), and the own seat reads as this seat.

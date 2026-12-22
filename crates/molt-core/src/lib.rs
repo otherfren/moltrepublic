@@ -10373,6 +10373,13 @@ pub struct ChainSync {
     /// enabled).
     #[serde(default)]
     pub rank_since: u64,
+    /// The first height the final hold applies at (0 = off).
+    #[serde(default)]
+    pub hold_since: u64,
+    /// The lowest final block this node kept against a seat that is still
+    /// on another branch (none = no such seat).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_kept: Option<FinalKept>,
     /// The seats an open cut still waits for, and why if known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut_wait: Vec<CutWait>,
@@ -10396,6 +10403,19 @@ pub struct ChainSync {
     /// still waits for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seal_waits_on: Vec<MemberId>,
+}
+
+/// A final block kept against a rival ([`ChainSync::final_kept`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinalKept {
+    /// The seat on another branch.
+    pub peer: MemberId,
+    /// The kept block's height.
+    pub height: u64,
+    /// The kept block's hash (12 hex).
+    pub hash: String,
+    /// When the rival came (unix seconds).
+    pub at: u64,
 }
 
 /// One seat an open cut waits for ([`ChainSync::cut_wait`]).

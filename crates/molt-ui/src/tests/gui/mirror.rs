@@ -125,6 +125,26 @@ fn the_effects_line_clears_when_nothing_waits() {
     assert!(!ui.get_org_effects_releasable(), "the button goes");
 }
 
+/// The kept final block's line follows the bundle both ways.
+#[test]
+fn the_final_kept_line_clears_when_the_seat_is_back() {
+    i_slint_backend_testing::init_no_event_loop();
+    let tmp = tempfile::tempdir().expect("tmp");
+    let rt = rt();
+    let _guard = rt.enter();
+    let w = founded(&rt, tmp.path());
+    let ui = AppWindow::new().expect("headless window");
+    let chat_ui: Arc<Mutex<ChatUiState>> = Arc::new(Mutex::new(ChatUiState::default()));
+    let mut b = rt.block_on(gather_surfaces(&w, &chat_ui)).expect("surfaces").1;
+    assert_eq!(b.org_stats.final_kept_line, "", "nothing on a fresh republic");
+    b.org_stats.final_kept_line = crate::surfaces::final_kept_line(0, "c", "8");
+    apply_surfaces(&ui, &b);
+    assert_eq!(ui.get_org_final_kept_line(), "Final block 8 kept - c is on another branch");
+    b.org_stats.final_kept_line = String::new();
+    apply_surfaces(&ui, &b);
+    assert_eq!(ui.get_org_final_kept_line(), "", "the line clears");
+}
+
 /// 5c: the cut's waiting line follows the bundle both ways.
 #[test]
 fn the_cut_line_clears_when_no_cut_waits() {

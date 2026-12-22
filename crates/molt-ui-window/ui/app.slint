@@ -1743,6 +1743,8 @@ export component AppWindow inherits Window {
     in property <string> org-effects-line;
     // the seats an open checkpoint cut waits for ("" = none)
     in property <string> org-cut-line;
+    // a final block kept against a seat on another branch ("" = none)
+    in property <string> org-final-kept-line;
     in property <bool> org-effects-releasable;
     in-out property <bool> org-release-open;
     callback release-effects();
@@ -6971,6 +6973,12 @@ export component AppWindow inherits Window {
                                     text: "⚠ \{Strings.os-below-majority}";
                                     color: Theme.warn;
                                     font-size: Theme.fs-cap;
+                                    wrap: word-wrap;
+                                }
+                                if root.org-final-kept-line != "": Text {
+                                    text: root.org-final-kept-line;
+                                    color: Theme.warn;
+                                    font-size: Theme.fs-body;
                                     wrap: word-wrap;
                                 }
                                 if root.org-cut-line != "": Text {

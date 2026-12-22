@@ -465,6 +465,17 @@ fn the_cut_line_shows_while_a_cut_waits() {
     assert!(visible(&ui, LINE).is_empty(), "the line leaves");
 }
 
+#[test]
+fn the_final_kept_line_shows_while_a_seat_is_elsewhere() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = status_window();
+    const LINE: &str = "Final block 8 kept - dora is on another branch";
+    ui.set_org_final_kept_line(LINE.into());
+    assert_eq!(visible(&ui, LINE).len(), 1, "one line");
+    ui.set_org_final_kept_line("".into());
+    assert!(visible(&ui, LINE).is_empty(), "the line leaves");
+}
+
 /// A line of only a retention offers no release: nothing would fire.
 #[test]
 fn a_line_with_nothing_releasable_offers_no_button() {

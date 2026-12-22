@@ -932,6 +932,8 @@ pub(crate) fn apply_session(
         } else if let Some(rest) = sv.notice.strip_prefix("chain-diverged:") {
             // A2.1: Rust-side copy like genesis-undelivered - no window rebuild
             ui.invoke_show_toast_error(chain_diverged_copy(lang, rest).into());
+        } else if let Some((seat, height)) = sv.notice.strip_prefix("final-kept:").and_then(|r| r.rsplit_once(':')) {
+            ui.invoke_show_toast_error(crate::surfaces::final_kept_line(lang, seat, height).into());
         } else if let Some(rest) = sv.notice.strip_prefix("proposal-dropped:") {
             ui.invoke_show_toast_error(crate::labels::proposal_dropped_copy(lang, rest).into());
         } else if let Some(err) = sv.notice.strip_prefix("genesis-undelivered:") {
@@ -1804,6 +1806,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     ui.set_org_below_majority(b.org_stats.below_majority);
     ui.set_org_effects_line(b.org_stats.effects_line.as_str().into());
     ui.set_org_cut_line(b.org_stats.cut_line.as_str().into());
+    ui.set_org_final_kept_line(b.org_stats.final_kept_line.as_str().into());
     ui.set_org_effects_releasable(b.org_stats.effects_releasable);
     let feat_on = |key: &str| b.org_stats.features.iter().any(|f| f == key);
     ui.set_org_feat_memory(feat_on("memory"));

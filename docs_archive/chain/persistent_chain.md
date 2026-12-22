@@ -846,6 +846,8 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   falls silent.
 - A human branch choice (§7.3) outranks the hold: it lowers F and forgets
   the claims and the refused ids.
+- Status: `chain_sync.hold_since` (0 = off) and `final_kept` (peer, height,
+  hash, at) while a seat that parted at or below F is still elsewhere.
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_FINAL_HOLD = 8`; a restore request, its re-request
   after the seal and the welcome all refuse a device without the capability.
