@@ -2211,3 +2211,59 @@ is a seat-key tool, so the read key sees none of them.
 Pins: `net::delivery::catch_up_status_tests::{a_catch_up_reads_as_progress_in_status_and_clears_when_level,
 a_peer_catching_up_on_ours_reads_in_its_seat_row}`,
 `molt-mcp` `catch_up_progress_is_described_at_status_and_seat_only`.
+
+## 29. What a peer or a relay may make a seat keep (v0.1.16)
+
+**Positions.** A stream position is refused above 2^40
+(`STREAM_POS_MAX`), and position 0 names nothing. The bound holds for an
+envelope's `seq` and `prev_seq`, a gap listing's reach and a sheet's
+`chain_seq`; a frame past it is acked and dropped
+(`delivery=refused_position`). 2^40 is out of reach for a log that grows
+by one per event. Position arithmetic saturates, so a window an older
+build stored near the top opens; `resync_seat` resets it.
+
+**Ratchets.** openmls 0.8.1 moves the named sender's receive ratchet and
+drops the keys it passed before it checks the content, and stores that
+before it checks the signature. `mls::process_or_roll_back` undoes both,
+in memory and in the storage, for a frame that does not authenticate. A
+replay, a generation outside the window and an own echo are refused
+before anything moves and cost no reload. Order (5 000 back, 100 000
+forward) and replay protection are unchanged.
+Measured in a release build (2026-12-22): undoing costs under 0.1 ms on a
+fresh epoch and about 1.1 ms with one full 5 000-key window. The forward
+jump costs about 1 us per generation, 0.1 s for 90 000, the same for a
+refused frame and an honest one.
+
+**Prior state.** The snapshot carries the state before the last commit so
+a race can be rewound - one level. An older build nested them, one more
+per commit; a restore prunes that, and the next persist writes it out.
+
+**Buffers.** The frames held for a missing commit are bounded by 512 and
+by 64 MiB (`EPOCH_HOLD_BYTES_MAX`), oldest out first. An evicted one was
+never accepted, so the sender's floor stays below it and the resend
+brings it back. A subscription's queue is bounded by 64 MiB as well
+(`FAN_IN_BYTES_MAX`); past it the relay readers wait for the consumer,
+nothing is dropped. An event that does not match the subscription's own
+filter (kind, `h`) is dropped before its signature is checked.
+
+**Contests.** A commit that lost against the merged one is remembered by
+digest until the next merge: a copy is superseded without another
+rewind. A winner echo carries the triggering frame's stamp only while
+that lies in the current `h` window and not ahead of the clock, else the
+current time.
+
+Open: each DIFFERENT commit of the prior epoch still costs one contest
+(two restores and one processing), and a refused frame costs its forward
+jump. Both need a current group key.
+
+Pins: `net::delivery_tests` (positions), `mls::tests::{
+a_frame_that_does_not_open_moves_no_ratchet,
+a_frame_under_another_seats_signature_moves_no_ratchet,
+a_refused_frame_leaves_order_and_replay_as_they_were,
+snapshots_do_not_nest, a_restore_prunes_a_nested_prior,
+a_reopen_at_any_point_keeps_the_rewind, a_lost_commit_is_contested_once}`,
+`group_runtime::tests::{the_epoch_hold_evicts_its_oldest_frames_by_count_and_by_bytes,
+a_frame_evicted_from_the_hold_comes_back_with_the_resend,
+an_echo_is_stamped_inside_the_current_window}`,
+`relay_flood_bound.rs::{events_outside_the_filter_are_not_queued,
+a_replay_past_the_byte_budget_waits_for_the_consumer}`.

@@ -1068,6 +1068,13 @@ was off by ~2×; treat any sizing before N0.5 lands as provisional.
 - **The exporter ring is a security knob** (§6/§10.4): too deep widens the
   leaked-secret window; too shallow shortens catch-up. Bound it and test both
   edges.
+- **A commit can exclude receivers (accepted residual risk):** a commit
+  carries one encrypted path secret per subtree, and a receiver can check
+  only its own. A member can therefore commit so that some seats merge it
+  and others cannot; those stay at the old epoch. This is inherent in MLS
+  (RFC 9420 has no public proof of a well-formed path). It needs a current
+  member, forges no content and leaves the chain untouched. The excluded
+  seat shows as `mls_behind` or unreadable frames, and a restore re-keys it.
 - **Availability floods:** the outer key is group-shared, so any member (incl.
   a seized post-eviction device, for its last epoch) can mint outer-valid
   `h`-tagged spam. Require NIP-42 AUTH on self-hosted relays; treat public
