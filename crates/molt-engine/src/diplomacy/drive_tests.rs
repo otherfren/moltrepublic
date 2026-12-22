@@ -159,6 +159,7 @@ fn a_key_follows_final_blocks_only() {
     d.reopen();
     d.pass(1);
     d.pass(400);
+    assert!(d.seats.iter().all(|(st, _)| !st.is_final(st.chain.blocks.last().expect("tip").height)));
     assert_eq!(d.held(), [1; 3]);
     assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (0, 0)), "and no second run for it");
 

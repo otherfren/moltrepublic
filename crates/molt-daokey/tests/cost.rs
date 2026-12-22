@@ -16,7 +16,8 @@ use rand_chacha::ChaCha20Rng;
 fn timed<T>(what: &str, line: &mut String, f: impl FnOnce() -> T) -> T {
     let from = Instant::now();
     let out = f();
-    line.push_str(&format!(" {what} {:.1}", from.elapsed().as_secs_f64() * 1e3));
+    let us = from.elapsed().as_micros();
+    line.push_str(&format!(" {what} {}.{}", us / 1000, us % 1000 / 100));
     out
 }
 
