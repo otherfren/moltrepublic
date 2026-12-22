@@ -256,8 +256,12 @@ finding, the same as a bug.
 - **`TransportState` has more than one owner.** `SaveTransport` merges only
   the supervisor's allow-list (the cursors); a field the ENGINE owns gets its
   own writer message (`SaveAccepted`, `SaveVaultAnswers`,
-  `SaveWalletAnnounced`, the owed Welcomes via `SetRekeyWelcomes`) and never
+  `SaveWalletAnnounced`, `SaveLinkCoordinator`, the owed Welcomes via
+  `SetRekeyWelcomes`) and never
   rides the allow-list, or a stale supervisor clone writes it back.
+- **A final block is never replaced where `final-hold` is on**
+  (`persistent_chain.md` §7.8): every door that swaps held blocks asks
+  `holds_final` first; only a human branch choice outranks it.
 - **A new irreversible effect on apply goes through the effect gate**: it
   fires only once `applied_at`/`is_final` say its block is final, and it is
   listed in `effects_waiting` (`docs_archive/chain/persistent_chain.md`
@@ -606,6 +610,8 @@ both verified red-without/green-with).
   Pinned by `crates/molt-app/tests/service.rs`. The log goes to stderr
   and to `<config dir>/logs/<config stem>/` (daily, 7 kept, `[node]
   log_file`); `read_log` and Settings › Error log read it back.
+- Before a release: `scripts/check-advisories.sh` (known advisories and why
+  each does not apply: `deny.toml`). Fuzz targets: `fuzz/README.md`.
 - Tests that need a real network are `#[ignore]`d — the Nostr real-relay PoC
   twin (`crates/molt-net/tests/nostr_relay_poc.rs`), the live-S3 probe, and the
   embedded-tor bootstrap; the founding+join+MLS flow is proven fast over
