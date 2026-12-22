@@ -649,3 +649,81 @@ fn a_rival_of_the_lost_final_block_extends_nothing() {
         assert_eq!(tip(&bs), (6, id_of(&z, z.blocks.last().expect("tip"))));
     }
 }
+
+/// X without its tip, the final block `b` lost, and that block.
+fn lost_tip(x: &Builder) -> (Builder, ChainBlock, crate::State) {
+    let top = x.blocks.last().expect("tip").clone();
+    let mut z = x.clone();
+    z.blocks.pop();
+    z.head_hash = top.prev.clone();
+    let mut bs = seat("b", &z);
+    bs.presence.clock_override = Some(1_000);
+    *bs.final_reached.borrow_mut() = Some((top.height, id_of(x, &top)));
+    (z, top, bs)
+}
+
+/// What every seat showed below the lost block stays final, while it is
+/// missed and once it is given up.
+#[test]
+fn what_was_final_below_a_lost_block_stays() {
+    let (x, _) = split(1);
+    let (mut z, top, mut bs) = lost_tip(&x);
+    for from in ["a", "c", "d", "e"] {
+        shows(&mut bs, from, 10, &z);
+    }
+    assert_eq!(bs.final_height(), 4);
+    let mut other = z.clone();
+    other.blocks.pop();
+    other.head_hash = z.blocks[4].prev.clone();
+    let rival = card_beside(&other, &z.blocks[4], true, &["a", "c", "d"]);
+    let next = z.commit(note(900), &["a", "c", "d"]);
+    for given_up in [false, true] {
+        // the reports show less now
+        bs.chain.peer_on_branch.clear();
+        serves(&mut bs, "c", if given_up { 30 } else { 20 }, [&rival, &next]);
+        assert_eq!(bs.final_height(), 4, "{given_up}");
+        assert_eq!(id_of(&z, &bs.chain.blocks[4]), id_of(&z, &z.blocks[4]), "{given_up}");
+        assert_eq!(tip(&bs).0, if given_up { 5 } else { 4 });
+        bs.presence.clock_override = Some(2_200);
+        bs.chain_heal_tick();
+        assert_ne!(bs.final_reached.borrow().as_ref().map(|r| r.0), Some(top.height));
+    }
+}
+
+/// The block this seat stood on when it lost its final one may be of the
+/// branch it had left: it is not final, and the claimed branch is taken.
+#[test]
+fn a_given_up_block_pins_no_other_branch() {
+    let (x, y) = split(3);
+    let mut bs = seat("b", &y);
+    bs.presence.clock_override = Some(1_000);
+    let top = x.blocks.last().expect("tip");
+    *bs.final_reached.borrow_mut() = Some((top.height, id_of(&x, top)));
+    let mut y = y;
+    let next = y.commit(note(900), &["a", "b", "c"]);
+    serves(&mut bs, "c", 10, [&next]);
+    bs.presence.clock_override = Some(2_200);
+    bs.chain_heal_tick();
+    assert_eq!((tip(&bs).0, bs.final_height()), (4, 0));
+    claim_x(&mut bs, &x, 20);
+    serves(&mut bs, "a", 30, &x.blocks[2..]);
+    assert_eq!(tip(&bs), (5, id_of(&x, top)));
+}
+
+/// A block below the threshold starts no clock.
+#[test]
+fn an_unsigned_rival_gives_no_lost_block_up() {
+    let (x, _) = split(1);
+    let (mut z, top, mut bs) = lost_tip(&x);
+    let next = z.commit(note(900), &["a", "c", "d"]);
+    let mut unsigned = next.clone();
+    unsigned.sigs.truncate(2);
+    serves(&mut bs, "c", 10, [&unsigned]);
+    assert_eq!((tip(&bs).0, bs.chain.lost_final_since), (4, 0), "refused");
+    bs.presence.clock_override = Some(2_200);
+    bs.chain_heal_tick();
+    serves(&mut bs, "c", 11, [&next]);
+    assert_eq!((tip(&bs).0, bs.chain.lost_final_since), (4, 2_200), "from now on");
+    serves(&mut bs, "a", 10, [&top]);
+    assert_eq!(tip(&bs), (5, id_of(&x, &top)));
+}

@@ -1974,6 +1974,8 @@ pub(crate) struct State {
     /// The highest `F` this seat reached on its branch and that block's
     /// id: `F` never reads below it while the block is held (§7.5).
     pub(crate) final_reached: std::cell::RefCell<Option<(u64, String)>>,
+    /// While that block is lost: the highest held block shown as final.
+    pub(crate) final_below: std::cell::RefCell<Option<(u64, String)>>,
     /// Whether the stored reached `F` is loaded: no write before.
     pub(crate) final_loaded: std::cell::Cell<bool>,
     /// The writer has not taken it yet; retried on the delivery tick.
@@ -2382,6 +2384,7 @@ impl State {
             finality_memo: std::cell::RefCell::new(None),
             vote_unsynced: false,
             final_reached: std::cell::RefCell::new(None),
+            final_below: std::cell::RefCell::new(None),
             final_loaded: std::cell::Cell::new(false),
             final_unsaved: std::cell::Cell::new(false),
             parked: chat::ParkedRefs::new(),

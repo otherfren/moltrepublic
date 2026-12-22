@@ -151,7 +151,11 @@ impl State {
     /// longer held counts as nothing.
     fn ratchet_final(&self, shown: u64) -> u64 {
         let stored = self.final_reached.borrow().clone();
-        let held = stored.as_ref().filter(|(h, id)| self.holds_block(*h, id)).map_or(0, |(h, _)| *h);
+        let held = match &stored {
+            Some((h, id)) if self.holds_block(*h, id) => *h,
+            Some((h, _)) if shown < *h => return self.final_below_lost(shown),
+            _ => 0,
+        };
         // one not held waits for its cap on the replace, never overwritten lower
         if stored.is_some_and(|(h, _)| h >= shown) {
             return held;
@@ -163,9 +167,23 @@ impl State {
         shown
     }
 
-    /// The reached `F` names a block nobody holds any more.
-    pub(super) fn forget_final_reached(&self) {
-        self.store_final_reached(None);
+    /// `F` while the reached block is lost: the highest held block shown as
+    /// final since, `shown` or an earlier one.
+    fn final_below_lost(&self, shown: u64) -> u64 {
+        let before = self.final_below.borrow().clone().filter(|(h, id)| self.holds_block(*h, id));
+        if let Some((h, _)) = before.filter(|(h, _)| *h >= shown) {
+            return h;
+        }
+        let block = self.chain.blocks.iter().find(|b| b.height == shown);
+        *self.final_below.borrow_mut() = block.map(|b| (b.height, self.block_id_of(b)));
+        shown
+    }
+
+    /// Nobody holds the reached block any more: what was shown as final
+    /// below it takes its place.
+    pub(super) fn lower_final_reached(&self) {
+        let below = self.final_below.borrow().clone().filter(|(h, id)| self.holds_block(*h, id));
+        self.store_final_reached(below);
     }
 
     fn store_final_reached(&self, reached: Option<(u64, String)>) {
@@ -175,6 +193,7 @@ impl State {
         // before the stored one is loaded, a write would overwrite it
         self.final_unsaved.set(self.active.is_some() && self.final_loaded.get());
         *self.final_reached.borrow_mut() = reached;
+        self.final_below.borrow_mut().take();
         self.save_final_if_owed();
     }
 
@@ -194,6 +213,7 @@ impl State {
         let reached = (ts.final_reached > 0 && !ts.final_reached_id.is_empty())
             .then(|| (ts.final_reached, ts.final_reached_id.clone()));
         *self.final_reached.borrow_mut() = reached;
+        self.final_below.borrow_mut().take();
         self.final_loaded.set(true);
     }
 

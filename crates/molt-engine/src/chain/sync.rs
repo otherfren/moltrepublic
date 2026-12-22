@@ -942,7 +942,7 @@ impl State {
 
     /// Whether `block` carries m valid signatures of current seats, under
     /// this chain's signed layout or either one its own branch may run.
-    fn carries_threshold(&self, block: &ChainBlock) -> bool {
+    pub(super) fn carries_threshold(&self, block: &ChainBlock) -> bool {
         let Some(head) = self.chain.head.as_ref() else {
             return false;
         };

@@ -315,13 +315,26 @@ impl State {
     /// Whether `block` would extend this chain past the final block this seat
     /// lost, without it: asks for the lost one instead.
     pub(super) fn refuses_beside_lost_final(&mut self, from: &str, block: &ChainBlock) -> bool {
-        let id = self.block_id_of(block);
-        if !self.lost_final().is_some_and(|at| at.height == block.height && at.hash != id) {
+        if !self.waits_for_lost_final(block) {
             return false;
         }
         let hash = self.note_refused(from, block, "final");
         tracing::warn!(rule = "final", %from, height = block.height, %hash, "block=refused_beside_lost_final");
-        self.await_lost_final();
+        true
+    }
+
+    /// `block` has the height of the final block this seat lost and is not
+    /// that one: it waits, and the lost one is asked for.
+    pub(super) fn waits_for_lost_final(&mut self, block: &ChainBlock) -> bool {
+        let Some(at) = self.lost_final().filter(|at| at.height == block.height) else {
+            return false;
+        };
+        if at.hash == self.block_id_of(block) {
+            return false;
+        }
+        if self.carries_threshold(block) {
+            self.await_lost_final();
+        }
         self.request_catchup(block.height);
         true
     }
@@ -334,7 +347,8 @@ impl State {
     }
 
     /// Give the lost final block up once nobody served it for `ttl` seconds
-    /// after it first held another one back.
+    /// after it first held another one back. What was shown as final below it
+    /// stays; the rest may be of a branch this seat left for the lost one.
     pub(super) fn expire_lost_final(&mut self, ttl: u64) {
         let since = self.chain.lost_final_since;
         if since == 0 {
@@ -347,7 +361,7 @@ impl State {
         self.chain.lost_final_since = 0;
         if let Some(at) = lost {
             tracing::warn!(height = at.height, hash = short_hash(&at.hash), "lost_final=given_up");
-            self.forget_final_reached();
+            self.lower_final_reached();
             let next = self.chain.head.as_ref().map_or(0, |h| h.height).saturating_add(1);
             self.chain.catchup_from = None;
             self.request_catchup(next);

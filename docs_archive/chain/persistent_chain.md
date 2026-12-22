@@ -846,15 +846,19 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   parts above F here. It is verified as any other, its branch has to enable
   the key, and F rises to the claimed block, so the seat does not go back.
   The run is found from the claimed block down along `prev`, one path for
-  each claim, so a losing rival hides none and the work grows with the blocks
-  held. While the path has a gap the seat waits, undecided, until the
-  candidates expire (1200 s). A block another one displaced at its height is
-  kept beside it (256 at most, first out is one on no such path); of one
-  `block-v2` block attested twice the fuller stays. An own F whose block a
-  crash lost counts like q claims, and a run or a next block that passes its
-  height without that block is refused and the lost one asked for. If nobody
-  serves it within 1200 s of the first such refusal it is given up, and §7.4
-  and the claims decide again; claims alone do not shorten that wait. R is
+  each claim, so a losing rival hides none and the work grows with the
+  blocks held. While the path has a gap the seat waits, undecided, until the
+  candidates expire (1200 s). A block another
+  one displaced at its height is kept beside it (256 at most, first out is
+  one on no such path); of one `block-v2` block attested twice the fuller
+  stays. An own F whose block a crash lost counts like q claims, and a run
+  or a next block that passes its height without that block is refused and
+  the lost one asked for. An own seal, or a value the lock decided, waits
+  there as well. If nobody serves the lost block within 1200 s of the first
+  such block that carried the threshold, it is given up, and §7.4 and the
+  claims decide again; claims alone do not shorten that wait. Meanwhile and
+  after it F stays at the highest held block shown as final, not at the
+  head: that may be of a branch this seat had left for the lost block. R is
   saved only once the chain that holds its block is on disk; a save the
   writer had no room for is retried on the 1 s tick. Order at one height:
   anchor cut, hold, claims, then §7.4.

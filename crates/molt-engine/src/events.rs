@@ -1091,6 +1091,7 @@ impl State {
         self.delivery.link_coordinator_unsaved = false;
         self.delivery.locked_out_noted = false;
         self.final_reached.borrow_mut().take();
+        self.final_below.borrow_mut().take();
         self.final_loaded.set(false);
         self.final_unsaved.set(false);
         self.recovery.held_approvals.clear();

@@ -3991,3 +3991,26 @@ fn an_open_vote_of_a_held_seat_says_held() {
     walter.cmd_net_delivered("petra".to_string(), chat(2, 1), None).expect("fills");
     assert_eq!(held(&walter, "petra"), (open, false), "nothing of petra's waits");
 }
+
+/// A card ready to seal at the height of the final block this seat lost
+/// waits quietly, and seals once that block is given up.
+#[test]
+fn a_ready_card_waits_for_the_lost_final_block() {
+    let b = Builder::new_with_features(&["petra", "walter", "dora"], 2, &["memory", molt_core::chain::FINAL_HOLD_FEATURE], false);
+    let mut walter = genesis_seat("walter", &b, b.blocks.clone());
+    walter.presence.clock_override = Some(1_000);
+    *walter.final_reached.borrow_mut() = Some((1, "ff".repeat(32)));
+    let id = propose(&mut walter, Surface::Memory, json!({ "op": "add_note", "title": "one" }));
+    petra_signs(&mut walter, &b, 1, id, 1);
+    for _ in 0..3 {
+        walter.cmd_net_delivery_tick().expect("tick");
+        assert_eq!(walter.chain.blocks.len(), 1);
+        assert!(walter.chain.seal_held.contains(&id) && walter.chain.refusals.is_empty());
+    }
+    walter.presence.clock_override = Some(2_200);
+    walter.chain_heal_tick();
+    walter.chain.catchup_from = None;
+    walter.cmd_net_delivery_tick().expect("tick");
+    assert_eq!(walter.chain.blocks.len(), 2, "sealed");
+    assert_eq!(walter.proposals[&id].state, ProposalState::Applied);
+}

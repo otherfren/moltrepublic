@@ -1563,9 +1563,17 @@ impl State {
         if sigs.len() < s.value.need {
             return false;
         }
-        tracing::info!(height = slot.height, ballot = %fmt_ballot(&s.ballot), id, signers = sigs.len(), "lock=sealed");
-        self.chain.lock.learned = None;
         let block = ChainBlock { height: slot.height, prev: head.hash.clone(), change, sigs };
+        // decided, not sealed here: the tick tries it again
+        if self.waits_for_lost_final(&block) {
+            if self.chain.lock.learned.as_ref().map_or(true, |l| l.slot != *slot) {
+                let (slot, sealable, since) = (slot.clone(), s.clone(), self.lock_now());
+                self.chain.lock.learned = Some(Learned { slot, sealable, since, id, change: block.change });
+            }
+            return false;
+        }
+        tracing::info!(height = slot.height, ballot = %fmt_ballot(&s.ballot), id, signers = block.sigs.len(), "lock=sealed");
+        self.chain.lock.learned = None;
         self.adopt_committed_block(block, id);
         true
     }

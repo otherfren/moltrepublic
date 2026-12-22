@@ -1040,13 +1040,18 @@ impl State {
         if self.sealed_a_smaller_id(id, target) {
             return;
         }
-        self.chain.seal_held.remove(&id);
         let block = ChainBlock {
             height: target,
             prev: head.hash.clone(),
             change,
             sigs: valid,
         };
+        // tried again on the tick, until the lost block is back or given up
+        if self.waits_for_lost_final(&block) {
+            self.chain.seal_held.insert(id);
+            return;
+        }
+        self.chain.seal_held.remove(&id);
         self.adopt_committed_block(block, id);
     }
 

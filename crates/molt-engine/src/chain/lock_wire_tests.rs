@@ -2577,3 +2577,38 @@ fn a_leader_skips_an_early_close_for_the_next_ready_card() {
     hear(&mut dora, due, &SEATS);
     assert_eq!(dora.lock_choose(&slot, None).map(|(id, _, _)| id), Some(1));
 }
+
+/// A value the lock decided at the height of a lost final block is neither
+/// sealed nor refused over and over; it seals once that block is given up.
+#[test]
+fn a_decided_value_waits_for_the_lost_final_block() {
+    let b = Builder::new_with_features(&SEATS, 2, &["memory", molt_core::chain::FINAL_HOLD_FEATURE], false);
+    let mut net = Net::new(&b);
+    for s in &mut net.seats {
+        *s.final_reached.borrow_mut() = Some((1, "ff".repeat(32)));
+    }
+    let id = note(&mut net.seats[0], "decided");
+    net.pump();
+    net.seats[1].chain_sign_and_gossip_approval(id);
+    net.pump();
+    for n in 1..20 {
+        net.tick(T + n * 10);
+    }
+    assert_eq!(net.heights(), vec![0, 0, 0]);
+    assert!(net.seats.iter().any(|s| s.chain.lock.learned.is_some()), "decided");
+    assert!(net.seats.iter().all(|s| s.chain.refusals.is_empty()), "no round of refusals");
+    let since = net.seats.iter().map(|s| s.chain.lost_final_since).max().expect("seats");
+    assert!(since > 0);
+    net.at(since + 1_200);
+    for s in &mut net.seats {
+        s.chain_heal_tick();
+    }
+    for n in 1..40 {
+        net.tick(since + 1_200 + n * 10);
+        for s in &mut net.seats {
+            s.chain_heal_tick();
+        }
+    }
+    assert_eq!(net.heights(), vec![1, 1, 1]);
+    assert_eq!(applied_id(&net.seats[0], 1), Some(id));
+}
