@@ -1,5 +1,4 @@
-# Own workspace, nightly only. `cp Cargo.lock fuzz/` first, so the shipped versions are fuzzed:
-# cargo +nightly fuzz run <target> -- -rss_limit_mb=2048 -max_total_time=1800
+# Own workspace, nightly only - see README.md.
 [package]
 name = "molt-fuzz"
 version = "0.0.0"
@@ -46,3 +45,11 @@ doc = false
 bench = false
 
 [workspace]
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+# as in the main workspace: openmls asserts that a received frame decrypts
+[profile.release.package.openmls]
+debug-assertions = false
