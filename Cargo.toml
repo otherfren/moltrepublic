@@ -15,7 +15,7 @@
 #   molt-net     the transport: MLS-protected payloads over Nostr relays (production) or the loopback hub (tests); Tor dialer, S3
 #   molt-vault   the vault's crypto: Shamir/Feldman, HPKE shares, payload AEAD - pure functions, no I/O, depends on core only
 #   molt-treasury the purse's crypto: PedPoP DKG, view key, standard address, attestations - pure functions, no I/O, core + the Monero stack only
-#   molt-daokey  threshold signing with the DAO key: FROST(Ed25519) - pure functions, no I/O, core only
+#   molt-daokey  key generation and threshold signing for the DAO key: FROST(Ed25519) - pure functions, no I/O, core only
 #   molt-engine  the wallet-core actor: single owning task, WalletHandle
 #   molt-mcp     MCP frontend (the headless operator; stdio or tcp)
 #   molt-ui-window  the Slint-compiled window (own crate: the ~400k-line

@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Threshold signing with the DAO key: FROST(Ed25519, SHA-512), RFC 9591,
-//! over `frost-ed25519`. Nothing here is reachable from the product yet.
+//! Key generation and threshold signing for the DAO key: FROST(Ed25519,
+//! SHA-512), RFC 9591, over `frost-ed25519`. Nothing here is reachable from
+//! the product yet.
 //!
 //! Pure functions, no I/O; randomness comes from the caller. Every byte
 //! layout is tagged and length-prefixed, and a decoder accepts exactly the
 //! bytes its encoder writes.
 //!
-//! **What is wiped:** the signing share in [`KeyShare`] and the nonces in
-//! [`OnceNonce`]. The library makes copies of both while it computes (stack,
-//! heap buffers) and does not wipe them reliably; they may stay in process
-//! memory until reused.
+//! **What is wiped:** the signing share in [`KeyShare`], the nonces in
+//! [`OnceNonce`], and a run's seed and stored bytes in [`dkg`]. The libraries
+//! copy secrets while they compute (stack, heap buffers) and do not wipe them
+//! reliably; they may stay in process memory until reused.
 
+pub mod dkg;
 mod layout;
 mod sign;
 #[cfg(test)]
@@ -28,7 +30,7 @@ pub enum DaoKeyError {
     /// The bytes are not the one valid encoding.
     #[error("bad layout: {0}")]
     Layout(&'static str),
-    /// Not `2 <= t <= n - 1`, or over [`MAX_SEATS`].
+    /// Not `2 <= t <= n`, or over [`MAX_SEATS`].
     #[error("bad threshold")]
     Threshold,
     /// The group key is the identity, of mixed order or not canonical.
@@ -68,6 +70,27 @@ pub enum DaoKeyError {
     /// The result is no strictly valid Ed25519 signature.
     #[error("bad signature")]
     Signature,
+    /// The frame is of another run. Blames nobody.
+    #[error("other run")]
+    OtherRun,
+    /// The frame follows from other round-1 frames. Blames nobody.
+    #[error("other transcript")]
+    OtherTranscript,
+    /// No frame from this seat yet.
+    #[error("no frame from seat {0}")]
+    MissingFrame(u16),
+    /// The seat's round-1 frame has a bad signature or proof.
+    #[error("bad round 1 from seat {0}")]
+    BadRound1(u16),
+    /// The key shares these seats dealt us are bad.
+    #[error("bad key share from seats {0:?}")]
+    BadDeals(Vec<u16>),
+    /// The seat's attestation is not over this key.
+    #[error("bad attestation from seat {0}")]
+    BadAttestation(u16),
+    /// The seed gives other frames than this seat sent.
+    #[error("stored run does not recompute")]
+    Recomputed,
     /// The library refused.
     #[error("frost: {0}")]
     Library(String),

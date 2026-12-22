@@ -5421,6 +5421,8 @@ dependencies = [
  "frost-core",
  "frost-ed25519",
  "hex",
+ "hkdf",
+ "hpke",
  "molt-core",
  "rand_chacha 0.3.1",
  "serde_json",

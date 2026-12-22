@@ -10,12 +10,13 @@ use molt_core::put_bytes;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::layout::Points;
+use crate::layout::{Points, Reader, FIELD};
 use crate::{Commitment, DaoKeyError, GroupPublic, Package, SigShare, Signature};
 
 type Nonce = frost_core::round1::Nonce<Ed25519Sha512>;
 type NonceCommitment = round1::NonceCommitment;
 
+const KEY_SHARE_TAG: &[u8] = b"molt-dao-keyshare-v1";
 const DIGEST_TAG: &[u8] = b"molt-dao-digest-v1";
 
 /// `SHA-256(L(tag) ‖ L(message))`: what a session names its message by.
@@ -40,9 +41,9 @@ pub(crate) fn strict(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bo
 }
 
 // boxed: moving the owner must not leave a copy of the bytes behind
-type Secret = Box<Zeroizing<[u8; 32]>>;
+pub(crate) type Secret = Box<Zeroizing<[u8; 32]>>;
 
-fn secret(bytes: &[u8]) -> Result<Secret, DaoKeyError> {
+pub(crate) fn secret(bytes: &[u8]) -> Result<Secret, DaoKeyError> {
     let mut out: Secret = Box::default();
     if bytes.len() != out.len() {
         return Err(DaoKeyError::Share);
@@ -81,6 +82,33 @@ impl KeyShare {
     #[must_use]
     pub fn seat(&self) -> u16 {
         self.seat
+    }
+
+    pub(crate) fn secret(&self) -> &Secret {
+        &self.secret
+    }
+
+    /// `L(tag) L(public) le16(seat) L(share)`: for this device's own store.
+    #[must_use]
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut head = Vec::new();
+        put_bytes(&mut head, KEY_SHARE_TAG);
+        put_bytes(&mut head, &self.group.encode());
+        head.extend_from_slice(&self.seat.to_le_bytes());
+        // full size at once: growing would leave a copy of the share
+        let mut out = Zeroizing::new(Vec::with_capacity(head.len() + FIELD));
+        out.extend_from_slice(&head);
+        put_bytes(&mut out, self.secret.as_slice());
+        out
+    }
+
+    /// The strict inverse of [`Self::encode`].
+    pub fn decode(bytes: &[u8]) -> Result<Self, DaoKeyError> {
+        let mut r = Reader::new(bytes, KEY_SHARE_TAG)?;
+        let group = GroupPublic::decode(r.any()?)?;
+        let seat = r.u16()?;
+        r.left(FIELD)?;
+        Self::new(group, seat, &*secret(r.any()?)?)
     }
 
     fn library(&self) -> Result<KeyPackage, DaoKeyError> {

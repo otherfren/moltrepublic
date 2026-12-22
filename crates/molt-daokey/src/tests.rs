@@ -183,8 +183,8 @@ fn verification_is_strict() {
 
 #[test]
 fn every_signer_subset_signs_and_every_smaller_one_is_refused() {
-    for n in 3..=5u16 {
-        for t in 2..n {
+    for n in 2..=5u16 {
+        for t in 2..=n {
             let keys = dealt(t, n);
             let group = keys[0].group();
             for mask in 1u16..(1 << n) {
@@ -207,6 +207,23 @@ fn every_signer_subset_signs_and_every_smaller_one_is_refused() {
                 assert!(verify(group.key(), MSG, &sig));
             }
         }
+    }
+}
+
+#[test]
+fn all_of_six_and_seven_sign_only_together() {
+    for n in [6, 7] {
+        let keys = dealt(n, n);
+        let all: Vec<u16> = (1..=n).collect();
+        let r = round1(&keys, &all, S1, MSG, 3);
+        let package = Package::new(&r.commitments).expect("package");
+        let s = shares(&keys, r.nonces, &package, MSG);
+        let group = keys[0].group();
+        assert!(verify(group.key(), MSG, &aggregate(group, MSG, &package, &s).expect("signature")));
+
+        let mut r = round1(&keys, &all[1..], S1, MSG, 4);
+        let package = Package::new(&r.commitments).expect("package");
+        assert_eq!(r.nonces.remove(&2).expect("nonce").sign(&keys[1], MSG, &package), Err(DaoKeyError::TooFew));
     }
 }
 
@@ -390,10 +407,10 @@ fn thresholds_are_checked() {
     let g = dealt(2, 3)[0].group().clone();
     let s = *g.share(1).expect("1");
     let new = |t: u16, n: usize| GroupPublic::new(t, *g.key(), vec![s; n]).err();
-    for (t, n) in [(2, 3), (2, 255), (254, 255)] {
+    for (t, n) in [(2, 2), (2, 3), (3, 3), (2, 255), (255, 255)] {
         assert_eq!(new(t, n), None, "{t} of {n}");
     }
-    for (t, n) in [(0, 3), (1, 3), (3, 3), (4, 3), (2, 2), (2, 0), (2, 256), (2, 65536), (2, 65539)] {
+    for (t, n) in [(0, 3), (1, 1), (1, 3), (4, 3), (3, 2), (2, 1), (2, 0), (2, 256), (2, 65536), (2, 65539)] {
         assert_eq!(new(t, n), Some(DaoKeyError::Threshold), "{t} of {n}");
     }
 }
@@ -589,7 +606,7 @@ mod layouts {
             b[at..at + 4].copy_from_slice(&count.to_le_bytes());
             assert!(Package::decode(&b).is_err(), "{count}");
         }
-        for t_n in [[2, 0, 0xff, 0], [2, 0, 0xff, 0xff], [1, 0, 5, 0], [5, 0, 5, 0]] {
+        for t_n in [[2, 0, 0xff, 0], [2, 0, 0xff, 0xff], [1, 0, 5, 0], [6, 0, 5, 0]] {
             let b = [head("molt-dao-public-v1"), t_n.to_vec(), vec![32, 0, 0, 0], vec![0; 32]].concat();
             assert!(GroupPublic::decode(&b).is_err(), "{t_n:?}");
         }

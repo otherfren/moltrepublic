@@ -31,18 +31,29 @@ const SIG_TAG: &[u8] = b"molt-dao-sig-v1";
 pub const MAX_SEATS: u16 = 255;
 
 /// `L(32 bytes)`.
-const FIELD: usize = 4 + 32;
+pub(crate) const FIELD: usize = 4 + 32;
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8], tag: &[u8]) -> Result<Self, DaoKeyError> {
+    pub(crate) fn new(bytes: &'a [u8], tag: &[u8]) -> Result<Self, DaoKeyError> {
         let mut r = Self(bytes);
-        let len = r.u32()?;
-        if usize::try_from(len).ok() != Some(tag.len()) || r.take(tag.len())? != tag {
-            return Err(DaoKeyError::Layout("tag"));
-        }
+        r.tag(tag)?;
         Ok(r)
+    }
+
+    pub(crate) fn tag(&mut self, tag: &[u8]) -> Result<(), DaoKeyError> {
+        if self.any()? == tag {
+            Ok(())
+        } else {
+            Err(DaoKeyError::Layout("tag"))
+        }
+    }
+
+    /// `L(any length)`.
+    pub(crate) fn any(&mut self) -> Result<&'a [u8], DaoKeyError> {
+        let len = usize::try_from(self.u32()?).map_err(|_| DaoKeyError::Layout("length"))?;
+        self.take(len)
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], DaoKeyError> {
@@ -54,20 +65,20 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], DaoKeyError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], DaoKeyError> {
         self.take(N)?.try_into().map_err(|_| DaoKeyError::Layout("length"))
     }
 
-    fn u16(&mut self) -> Result<u16, DaoKeyError> {
+    pub(crate) fn u16(&mut self) -> Result<u16, DaoKeyError> {
         Ok(u16::from_le_bytes(self.array()?))
     }
 
-    fn u32(&mut self) -> Result<u32, DaoKeyError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, DaoKeyError> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
     /// `L(N bytes)`.
-    fn field<const N: usize>(&mut self) -> Result<[u8; N], DaoKeyError> {
+    pub(crate) fn field<const N: usize>(&mut self) -> Result<[u8; N], DaoKeyError> {
         if usize::try_from(self.u32()?).ok() != Some(N) {
             return Err(DaoKeyError::Layout("length"));
         }
@@ -75,7 +86,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Exactly `n` bytes are left.
-    fn left(&self, n: usize) -> Result<(), DaoKeyError> {
+    pub(crate) fn left(&self, n: usize) -> Result<(), DaoKeyError> {
         if self.0.len() == n {
             Ok(())
         } else {
@@ -85,7 +96,7 @@ impl<'a> Reader<'a> {
 }
 
 /// A canonical point of prime order, not the identity.
-fn point(b: [u8; 32]) -> Result<[u8; 32], DaoKeyError> {
+pub(crate) fn point(b: [u8; 32]) -> Result<[u8; 32], DaoKeyError> {
     match VerifyingShare::deserialize(&b).and_then(|p| p.serialize()) {
         Ok(back) if back == b => Ok(b),
         _ => Err(DaoKeyError::Layout("point")),
@@ -101,8 +112,8 @@ fn scalar(b: [u8; 32]) -> Result<[u8; 32], DaoKeyError> {
 }
 
 /// A group's public side: threshold, group key, one public share per seat
-/// (seats count from 1). That the shares belong to one polynomial under the
-/// group key is the key generation's to ensure.
+/// (seats count from 1). [`Self::of_commitment`] gives shares of one polynomial
+/// under the group key; [`Self::new`] and [`Self::decode`] do not check that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupPublic {
     t: u16,
@@ -173,8 +184,8 @@ impl GroupPublic {
     }
 }
 
-fn check_threshold(t: u16, n: u16) -> Result<(), DaoKeyError> {
-    if t >= 2 && t < n && n <= MAX_SEATS {
+pub(crate) fn check_threshold(t: u16, n: u16) -> Result<(), DaoKeyError> {
+    if t >= 2 && t <= n && n <= MAX_SEATS {
         Ok(())
     } else {
         Err(DaoKeyError::Threshold)
