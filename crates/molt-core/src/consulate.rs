@@ -245,6 +245,9 @@ pub enum VoidReason {
     /// `off_rev` does not follow from the mode before.
     #[error("not a valid mode change")]
     ModeChange,
+    /// The Consulate is off.
+    #[error("switched off")]
+    Off,
     /// The request has its decision.
     #[error("already decided")]
     Decided,
@@ -452,6 +455,10 @@ fn admit(list: &[(u64, Value)], op: &ConsulateOp) -> Result<(), VoidReason> {
         }
         Ok(())
     };
+    let stays_open = matches!(op, ConsulateOp::Mode(_) | ConsulateOp::KeyRevoke(_));
+    if !stays_open && mode_of(list).value == ModeValue::Off {
+        return Err(VoidReason::Off);
+    }
     match op {
         ConsulateOp::KeySet(k) => admit_key_set(list, k),
         ConsulateOp::KeyRevoke(r) => key_active(list, &r.key),

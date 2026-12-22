@@ -407,6 +407,32 @@ fn off_moves_the_epoch() {
 }
 
 #[test]
+fn off_leaves_only_the_switch_and_a_revoke() {
+    let ops = [
+        set(&new_key(2, 2)),
+        set(&KeySet { rev: 2, ..new_key(1, 1) }),
+        val(ConsulateOp::Settings(Settings { rev: 1, ..Settings::default() })),
+        vote("approach", 7, 1, 1),
+        vote("answer", 8, 1, 1),
+        discard(9, 1),
+    ];
+    let mut l = with_key();
+    assert_eq!(step(&mut l, 2, &mode(1, "off", 1)), Effect::Took);
+    for p in &ops {
+        assert_eq!(step(&mut l, 3, p), Effect::Void(VoidReason::Off), "{p}");
+    }
+    let mut revoked = l.clone();
+    assert_eq!(step(&mut revoked, 4, &revoke(1)), Effect::Took);
+    for (rev, value) in [(2, "paused"), (3, "on")] {
+        assert_eq!(step(&mut l, 5, &mode(rev, value, 1)), Effect::Took);
+        let mut open = l.clone();
+        for p in ops.iter().chain([&revoke(1)]) {
+            assert_eq!(step(&mut open, 6, p), Effect::Took, "{value}: {p}");
+        }
+    }
+}
+
+#[test]
 fn settings_follow_their_rev() {
     let mut l = with_key();
     assert_eq!(settings_of(&l), Settings::default());
