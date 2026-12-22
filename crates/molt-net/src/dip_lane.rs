@@ -240,8 +240,9 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Everything a relay had until then was handed out: `since` for the next
-    /// listener, once the caller has stored it.
+    /// Everything the partner's relays had until then was handed out: `since`
+    /// for the next listener, once the caller has stored it. It stands still
+    /// while one of them is out of reach.
     #[must_use]
     pub fn read_to(&self) -> u64 {
         self.read_to.load(Ordering::SeqCst)
@@ -336,7 +337,7 @@ async fn run(
                 retry = (retry * 2).min(RETRY_LAST);
             }
             None => {
-                if sub.replayed() && !sub.replaying() && sub.deaf().await.is_none() {
+                if sub.read_whole() {
                     read_to.fetch_max(now, Ordering::SeqCst);
                 }
             }

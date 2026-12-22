@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::proxy::Counting;
+use common::proxy::{Counting, Cuttable};
+use futures_util::{SinkExt as _, StreamExt as _};
 use molt_daokey::rand_core::{CryptoRng, Error, RngCore};
 use molt_daokey::seal::{self, Assembly, InboxSecret, Mailbox};
 use molt_net::dial::{Dialer, RelayGateKeeper};
@@ -23,7 +24,9 @@ use molt_net::NetError;
 use nostr::{Filter, Kind};
 use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
 use nostr_relay_builder::LocalRelay;
-use tokio::sync::mpsc;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::{accept_async, client_async};
 
 const BOUND: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(500);
@@ -433,4 +436,112 @@ async fn mail_from_before_the_start_is_read_and_the_reading_point_moves() {
     })
     .await
     .expect("read to the end");
+}
+
+async fn read_past(listener: &Listener, at: u64) {
+    tokio::time::timeout(BOUND, async {
+        while listener.read_to() < at {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the reading point moves");
+}
+
+/// In front of `relay`, keeps back every end of stored events until released.
+async fn without_end(relay: String) -> (String, watch::Sender<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("ws://{}", listener.local_addr().expect("addr"));
+    let (release, released) = watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (relay, mut released) = (relay.clone(), released.clone());
+            tokio::spawn(async move {
+                let up = TcpStream::connect(relay.trim_start_matches("ws://").trim_end_matches('/')).await.expect("relay");
+                let (mut up, _) = client_async(relay, up).await.expect("relay");
+                let mut down = accept_async(tcp).await.expect("client");
+                let mut end = None;
+                loop {
+                    tokio::select! {
+                        Some(Ok(m)) = down.next() => up.send(m).await.expect("up"),
+                        Some(Ok(m)) = up.next() => {
+                            if m.to_text().is_ok_and(|t| t.starts_with("[\"EOSE\"")) {
+                                end = Some(m);
+                            } else if down.send(m).await.is_err() {
+                                return;
+                            }
+                        }
+                        true = async { released.wait_for(|r| *r).await.is_ok() }, if end.is_some() => {
+                            down.send(end.take().expect("held")).await.expect("down");
+                        }
+                        else => return,
+                    }
+                }
+            });
+        }
+    });
+    (url, release)
+}
+
+#[tokio::test]
+async fn the_reading_point_waits_for_the_end_of_the_stored_mail() {
+    let (relay, _proxy) = relay().await;
+    let (url, release) = without_end(relay.url().await.to_string()).await;
+    let keeper = RelayGateKeeper::default();
+    keeper.set(std::slice::from_ref(&url));
+    let (lane, p, m) = (lane(&keeper), Partner { id: "a".into(), relays: vec![url] }, mailbox(1));
+    let (at, since) = (now(), now() - 3 * 86_400);
+    let (tx, mut rx) = mpsc::channel(1);
+    let listener = lane.listen(p.clone(), tags(&m), proves(&m), since, tx).expect("listener");
+    send(&lane, &p, &m, &m.tag(at), &[junk(1)]).await.expect("send");
+    assert_eq!(next(&mut rx).await.event, junk(1));
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(listener.read_to(), since);
+    release.send_replace(true);
+    read_past(&listener, at).await;
+}
+
+#[tokio::test]
+async fn the_reading_point_waits_for_every_relay_of_the_partner() {
+    let (_near, proxy) = relay().await;
+    let (far, _) = relay().await;
+    let far = far.url().await.to_string();
+    let cut = Cuttable::run(far.trim_start_matches("ws://").trim_end_matches('/').to_string()).await;
+    let through = format!("ws://127.0.0.1:{}", cut.port);
+    let keeper = RelayGateKeeper::default();
+    keeper.set(&[proxy.url(), through.clone(), far.clone()]);
+    let (lane, m) = (lane(&keeper), mailbox(1));
+    let p = Partner { id: "a".into(), relays: vec![proxy.url(), through] };
+    let only_far = Partner { id: "a".into(), relays: vec![far] };
+    let (at, since) = (now(), now() - 3 * 86_400);
+    let old = m.tag(since);
+
+    // the far relay is down and has mail nobody else has
+    cut.cut().await;
+    send(&lane, &only_far, &m, &old, &[junk(2)]).await.expect("send");
+    let (tx, mut rx) = mpsc::channel(4);
+    let start = |since| lane.listen(p.clone(), tags(&m), proves(&m), since, tx.clone()).expect("listener");
+    let listener = start(since);
+    send(&lane, &partner("a", &proxy), &m, &m.tag(at), &[junk(1)]).await.expect("send");
+    assert_eq!(next(&mut rx).await.event, junk(1));
+    tokio::time::sleep(QUIET).await;
+    let read_to = listener.read_to();
+    drop(listener);
+
+    // the next start finds it
+    cut.restore();
+    let listener = start(read_to);
+    let mut got = vec![next(&mut rx).await.event, next(&mut rx).await.event];
+    got.sort();
+    assert_eq!(got, [junk(1), junk(2)]);
+    read_past(&listener, at).await;
+
+    // a relay lost later stops it again, until it is back
+    cut.cut().await;
+    tokio::time::sleep(QUIET).await;
+    let stopped = listener.read_to();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(listener.read_to(), stopped);
+    cut.restore();
+    read_past(&listener, stopped + 2).await;
 }

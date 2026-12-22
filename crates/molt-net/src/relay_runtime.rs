@@ -535,6 +535,13 @@ impl Subscription {
         *self.eose.borrow() > 0
     }
 
+    /// Whether every relay is connected, has ended its stored replay, and the
+    /// consumer has read all of it: nothing older is still to come.
+    pub fn read_whole(&self) -> bool {
+        let every = self.replay.ended.lock().is_ok_and(|e| self.urls.iter().all(|u| e.contains(u)));
+        every && !self.replaying()
+    }
+
     /// The next deduplicated event, or `None` if nothing arrived within
     /// `timeout` (also `None` once every reader has ended and the buffer is
     /// drained).
@@ -1165,7 +1172,10 @@ async fn supervise(
             SessionEnd::ConsumerGone => return, // nothing left to supervise
             // a dead relay replays again on its reconnect; meanwhile it
             // holds nothing up
-            SessionEnd::Died => shared.replay.end(&url),
+            SessionEnd::Died => {
+                shared.replay.lost(&url);
+                shared.replay.end(&url);
+            }
             SessionEnd::Paged => {
                 if !record_walk(&shared, &url, &replay).await {
                     return;
@@ -1254,6 +1264,8 @@ fn count_answer(shared: &SubShared, answer: &mut Answer) {
 #[derive(Debug, Default)]
 struct ReplayGauge {
     open: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The relays connected now that ended their replay themselves.
+    ended: std::sync::Mutex<std::collections::HashSet<String>>,
     sent: std::sync::atomic::AtomicU64,
     drained: std::sync::atomic::AtomicU64,
 }
@@ -1268,8 +1280,23 @@ impl ReplayGauge {
     }
 
     fn begin(&self, url: &str) {
+        self.lost(url);
         if let Ok(mut o) = self.open.lock() {
             o.insert(url.to_string());
+        }
+    }
+
+    /// `url` sent its end of stored events; after [`Self::end`], so whoever
+    /// sees it sees the queue position too.
+    fn ended(&self, url: &str) {
+        if let Ok(mut e) = self.ended.lock() {
+            e.insert(url.to_string());
+        }
+    }
+
+    fn lost(&self, url: &str) {
+        if let Ok(mut e) = self.ended.lock() {
+            e.remove(url);
         }
     }
 
@@ -1438,6 +1465,7 @@ async fn read_session(
                 }
                 if !paged {
                     shared.replay.end(url);
+                    shared.replay.ended(url);
                 }
                 if paged {
                     // the pages carried an `until`, so no live event can
