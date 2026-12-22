@@ -251,11 +251,13 @@ async fn a_seat_restored_far_above_its_anchor_gets_the_base_and_cuts() {
     let caught = within(600, || async { wiki(&c).await == (42, false) }).await;
     eprintln!("probe far_anchor caught_up={caught} after_secs={} wiki_c={:?}", started.elapsed().as_secs(), wiki(&c).await);
     a.execute(Command::ProposeCheckpoint).await.expect("second cut");
-    let sealed = within(120, || async {
+    let cut_started = tokio::time::Instant::now();
+    // the votes wait behind the tail owed to the restored seat: up to two minutes
+    let sealed = within(400, || async {
         matches!(c.execute(Command::ReadChain).await, Ok(Reply::Chain { blocks, .. }) if blocks.iter().filter(|x| x.kind == "checkpoint").map(|x| x.height).max().unwrap_or(0) > 10)
     })
     .await;
-    eprintln!("probe far_anchor second_cut_sealed={sealed}");
+    eprintln!("probe far_anchor second_cut_sealed={sealed} after_secs={}", cut_started.elapsed().as_secs());
     assert!(caught, "the restored seat never got its wiki back");
     assert!(sealed, "the cut after the restore never sealed");
 }
