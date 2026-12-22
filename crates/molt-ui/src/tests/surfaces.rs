@@ -1569,6 +1569,8 @@ fn the_block_format_vote_reads_as_what_it_does() {
         crate::labels::feature_name(1, molt_core::chain::RANK_FEATURE),
         "Checkpoints und Wiederherstellungen gewinnen Gleichstände"
     );
+    assert_eq!(crate::labels::feature_name(0, molt_core::chain::FINAL_HOLD_FEATURE), "Final blocks stay");
+    assert_eq!(crate::labels::feature_name(1, molt_core::chain::FINAL_HOLD_FEATURE), "Finale Blöcke bleiben");
 }
 
 /// The branch diagnostics: one line per fork, ours named, the tables

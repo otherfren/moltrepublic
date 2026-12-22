@@ -214,6 +214,7 @@ impl State {
         // nor the rank: it would compare blocks by identity alone
         let older = (self.block_v2_from().is_some() && !caps.iter().any(|c| c == molt_core::chain::BLOCK_V2_CAP))
             || (self.rank_enabled() && !caps.iter().any(|c| c == molt_core::chain::RANK_CAP))
+            || (self.hold_enabled() && !caps.iter().any(|c| c == molt_core::chain::FINAL_HOLD_CAP))
             || (self.vault_rotation_enabled() && !caps.iter().any(|c| c == molt_core::chain::VAULT_ROTATION_CAP))
             || (self.restore_needs_marks(&member) && !caps.iter().any(|c| c == molt_core::board_marks::TASK_MARKS_CAP));
         if older {
@@ -495,7 +496,7 @@ impl State {
     /// an unknown ticket stays a silent drop; the ticket is NOT spent (the
     /// same link with the right phrase still works).
     /// Item 7: a restore sealed for a device without Strict Order Mode,
-    /// `block-v2`, the rank or task marks where they run is not welcomed. Both
+    /// `block-v2`, the rank, the hold or task marks where they run is not welcomed. Both
     /// sides are told; the seat needs a new link once the device runs a
     /// newer build. `true` = withheld; else the device's gate capabilities
     /// become the seat's.
@@ -508,6 +509,7 @@ impl State {
             crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string()
         } else if (self.block_v2_from().is_some() && lacks(BLOCK_V2_CAP))
             || (self.rank_enabled() && lacks(RANK_CAP))
+            || (self.hold_enabled() && lacks(molt_core::chain::FINAL_HOLD_CAP))
             || (self.vault_rotation_enabled() && lacks(molt_core::chain::VAULT_ROTATION_CAP))
             || (self.restore_needs_marks(member) && lacks(molt_core::board_marks::TASK_MARKS_CAP))
         {

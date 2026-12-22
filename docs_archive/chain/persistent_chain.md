@@ -781,6 +781,21 @@ every seat ahead of it is clear. No clock seals it (owner decision
   target= top= sealing=` (debug), `sealer=answered from= ask= target=
   sealing=` (debug), `sealer=clear target= rank=`.
 
+### 7.8 The final hold
+
+A seat never replaces a block that is final here (`chain/hold.rs`).
+
+- Activation: the feature key `final-hold`, enabled by a `set_features`
+  vote under the gates of the rank (§7.4): put up and signed only when
+  every seat announced `molt-final-hold-v1`, `block-v2` is on and no cut or
+  restore is open. The rank itself is not required.
+- The hold is on once the enabling block K is itself final here (F >= K,
+  §7.5), that is once every seat showed it. A founding with the key holds
+  at once (K = 0); a holder whose cut state names it does from its anchor.
+- Downgrade wall: a chain that enables the key raises the manifest to
+  `STORAGE_VERSION_FINAL_HOLD = 8`; a restore request, its re-request
+  after the seal and the welcome all refuse a device without the capability.
+
 ## 8. Threshold and recovery fall out of the chain
 
 - **Real threshold, no FROST.** A gated change is authorized iff its block

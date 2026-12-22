@@ -1065,6 +1065,11 @@ impl State {
                     return Err(MoltError::BadPayload(why));
                 }
             }
+            if proposed.contains(molt_core::chain::FINAL_HOLD_FEATURE) && !self.hold_enabled() {
+                if let Some(why) = self.hold_not_ready() {
+                    return Err(MoltError::BadPayload(why));
+                }
+            }
         }
         // the proposer co-signs below: a seat that cannot sign must not put
         // up a card that reads as its own vote while counting as nobody's

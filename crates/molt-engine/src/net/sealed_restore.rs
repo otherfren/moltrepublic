@@ -402,6 +402,7 @@ impl State {
             Some(crate::chain::LOCK_CHAIN_UNSUPPORTED.to_string())
         } else if (self.block_v2_from().is_some() && !has(molt_core::chain::BLOCK_V2_CAP))
             || (self.rank_enabled() && !has(molt_core::chain::RANK_CAP))
+            || (self.hold_enabled() && !has(molt_core::chain::FINAL_HOLD_CAP))
             || (self.vault_rotation_enabled() && !has(molt_core::chain::VAULT_ROTATION_CAP))
             || (self.restore_needs_marks(&member) && !has(molt_core::board_marks::TASK_MARKS_CAP))
         {

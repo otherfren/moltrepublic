@@ -459,6 +459,14 @@ pub const RANK_FEATURE: &str = "height-rank";
 /// [`RANK_FEATURE`]; enabling it needs every seat's.
 pub const RANK_CAP: &str = "molt-height-rank-v1";
 
+/// The feature key of the final hold: a seat never replaces a block that is
+/// final here. On once the enabling block is final. Not a surface key.
+pub const FINAL_HOLD_FEATURE: &str = "final-hold";
+
+/// The capability a seat announces when its build holds final blocks by
+/// [`FINAL_HOLD_FEATURE`]; enabling it needs every seat's.
+pub const FINAL_HOLD_CAP: &str = "molt-final-hold-v1";
+
 /// Enable-only upgrade for device-bound Vault generations.
 pub const VAULT_ROTATION_FEATURE: &str = "vault-rotation";
 /// Support for epoch records, all-seat cuts and device-bound recovery.

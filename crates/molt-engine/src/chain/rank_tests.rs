@@ -11,11 +11,11 @@ use molt_core::chain::{BLOCK_V2_FEATURE, RANK_FEATURE};
 use molt_core::{ChainChange, MembershipOp, ProposalId, ProposalState, Surface, WorkspaceEvent};
 use serde_json::json;
 
-const SEATS: [&str; 3] = ["a", "b", "c"];
+pub(super) const SEATS: [&str; 3] = ["a", "b", "c"];
 
 /// 2-of-3 on `a`, `b`, `c`, founded with the key (active from 1); a cut
 /// at 2, one more card at 3.
-fn ranked() -> Builder {
+pub(super) fn ranked() -> Builder {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE], false);
     b.commit_applied(1, &["a", "b"]);
     let cut = next_cut(&b);
@@ -25,23 +25,23 @@ fn ranked() -> Builder {
 }
 
 /// An n-of-n cut over everything `b` holds, at the next height.
-fn next_cut(b: &Builder) -> ChainBlock {
+pub(super) fn next_cut(b: &Builder) -> ChainBlock {
     let upto = b.blocks.last().expect("blocks").height;
     let state = checkpoint_state(&b.blocks, upto).expect("state");
     b.seal(upto + 1, ChainChange::Checkpoint { upto, state_hash: checkpoint_state_hash(&state) }, &SEATS)
 }
 
-fn id_of(b: &Builder, block: &ChainBlock) -> String {
+pub(super) fn id_of(b: &Builder, block: &ChainBlock) -> String {
     block_id(&b.republic_id, block, b.v2_from)
 }
 
-fn note(id: u64) -> ChainChange {
+pub(super) fn note(id: u64) -> ChainChange {
     ChainChange::Applied { proposal_id: id, surface: Surface::Memory, payload: json!({ "op": "add_note", "id": id }) }
 }
 
 /// A card at the next height signed by `signers`, on the wanted side of
 /// `than` (`lower`: a smaller identity).
-fn card_beside(b: &Builder, than: &ChainBlock, lower: bool, signers: &[&str]) -> ChainBlock {
+pub(super) fn card_beside(b: &Builder, than: &ChainBlock, lower: bool, signers: &[&str]) -> ChainBlock {
     let h = b.blocks.last().expect("blocks").height + 1;
     (0..64u64)
         .map(|i| b.seal(h, note(500 + i), signers))
@@ -63,11 +63,11 @@ fn restore_of_c(b: &Builder, npk: &str) -> ChainBlock {
     b.seal(h, change, &["a", "b"])
 }
 
-fn tip(st: &crate::State) -> (u64, String) {
+pub(super) fn tip(st: &crate::State) -> (u64, String) {
     st.chain.head.as_ref().map(|h| (h.height, h.hash.clone())).expect("head")
 }
 
-fn seat(name: &str, b: &Builder) -> crate::State {
+pub(super) fn seat(name: &str, b: &Builder) -> crate::State {
     genesis_seat(name, b, b.blocks.clone())
 }
 
@@ -328,7 +328,7 @@ fn the_enabling_card_waits_for_block_v2_and_an_open_cut() {
     assert!(a.cmd_propose(Surface::Organization, payload).is_err(), "waits for the open cut");
 }
 
-fn recover_request(coord: &mut crate::State, b: &Builder, caps: Vec<String>) {
+pub(super) fn recover_request(coord: &mut crate::State, b: &Builder, caps: Vec<String>) {
     let kp_hex = kp_hex_for(b, "c");
     let proof = crate::make_seat_proof(b.key("c"), "t", &kp_hex, &b.republic_id, "", &[]);
     coord
@@ -366,7 +366,7 @@ fn a_device_without_the_rank_is_refused_a_restore() {
 
 /// `name` holding `b`'s blocks below `cut`, then the cut (it prunes) and
 /// one more block on it; returns the seat and the builder on the cut.
-fn pruned_and_extended(name: &str, b: &Builder, cut: &ChainBlock) -> (crate::State, Builder) {
+pub(super) fn pruned_and_extended(name: &str, b: &Builder, cut: &ChainBlock) -> (crate::State, Builder) {
     let mut st = seat(name, b);
     wire(&mut st, "b", 10, WorkspaceEvent::Committed(cut.clone()));
     assert!(st.chain.checkpoint_blob.is_some(), "pruned to the cut");

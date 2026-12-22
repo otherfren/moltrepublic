@@ -424,7 +424,7 @@ impl State {
                 return Some(why);
             }
         }
-        if let Some(why) = self.rank_enable_blocker(&change) {
+        if let Some(why) = self.rank_enable_blocker(&change).or_else(|| self.hold_enable_blocker(&change)) {
             return Some(why);
         }
         if let ChainChange::Applied { surface: Surface::Quests, payload, .. } = &change {

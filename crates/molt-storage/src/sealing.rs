@@ -79,7 +79,7 @@ pub fn seal_at_rest(ws_dir: &Path, phrase: &str) -> Result<(), StorageError> {
     // be stale (a concurrently-closing engine's rename or version bump)
     // and writing it back below would silently revert those updates
     let manifest = crate::read_manifest(ws_dir)?;
-    if manifest.version > molt_core::STORAGE_VERSION_VAULT_ROTATION {
+    if manifest.version > molt_core::STORAGE_VERSION_FINAL_HOLD {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     let id = crate::id_bytes(&manifest.workspace.id)?;
@@ -165,7 +165,7 @@ fn seal_trash_copies(
         }
         let _lock = crate::acquire_lock(&dir)?;
         let manifest = crate::read_manifest(&dir)?;
-        if manifest.version <= molt_core::STORAGE_VERSION_VAULT_ROTATION && verify_phrase_key(&dir, id, key).is_ok() {
+        if manifest.version <= molt_core::STORAGE_VERSION_FINAL_HOLD && verify_phrase_key(&dir, id, key).is_ok() {
             seal_dir(&dir, manifest, id, key)?;
         } else {
             strip_key_material(&dir, &manifest)?;
@@ -354,7 +354,7 @@ pub fn unseal_at_rest(root: &Path, ws_dir: &Path, phrase: &str) -> Result<(), St
     // (re)read under the lock — the pre-lock copy could be stale and its
     // write-back below would revert concurrent manifest updates
     let mut manifest = crate::read_manifest(ws_dir)?;
-    if manifest.version > molt_core::STORAGE_VERSION_VAULT_ROTATION {
+    if manifest.version > molt_core::STORAGE_VERSION_FINAL_HOLD {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     let id = crate::id_bytes(&manifest.workspace.id)?;
@@ -1004,11 +1004,11 @@ mod tests {
         }
         // simulate a manifest one capability ahead of THIS build
         let mut m = read_manifest(&dir).expect("m");
-        m.version = molt_core::STORAGE_VERSION_VAULT_ROTATION + 1;
+        m.version = molt_core::STORAGE_VERSION_FINAL_HOLD + 1;
         let text = toml::to_string_pretty(&m).expect("render");
         fs::write(dir.join("manifest.toml"), text).expect("write");
         match open_workspace(&dir) {
-            Err(StorageError::NewerVersion(v)) => assert_eq!(v, molt_core::STORAGE_VERSION_VAULT_ROTATION + 1),
+            Err(StorageError::NewerVersion(v)) => assert_eq!(v, molt_core::STORAGE_VERSION_FINAL_HOLD + 1),
             other => panic!("expected NewerVersion, got {:?}", other.map(|_| ())),
         }
         match seal_at_rest(&dir, &phrase) {

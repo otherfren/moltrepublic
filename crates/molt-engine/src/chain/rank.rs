@@ -49,12 +49,15 @@ pub(crate) fn rank_after(from: Option<u64>, block: &ChainBlock) -> Option<u64> {
     if from.is_some() {
         return from;
     }
-    let key = molt_core::chain::RANK_FEATURE;
-    let enables = match &block.change {
+    block_enables(block, molt_core::chain::RANK_FEATURE).then(|| block.height.saturating_add(1))
+}
+
+/// `block` enables `key`: a founding with it or a `set_features`.
+pub(super) fn block_enables(block: &ChainBlock, key: &str) -> bool {
+    match &block.change {
         ChainChange::Genesis { features, .. } => features.as_ref().is_some_and(|f| f.iter().any(|k| k == key)),
         change => sets_feature(change, key),
-    };
-    enables.then(|| block.height.saturating_add(1))
+    }
 }
 
 impl State {
@@ -119,7 +122,7 @@ impl State {
         self.upgrade_not_ready(molt_core::chain::RANK_CAP)
     }
 
-    fn upgrade_not_ready(&self, cap: &str) -> Option<String> {
+    pub(super) fn upgrade_not_ready(&self, cap: &str) -> Option<String> {
         if self.block_v2_from().is_none() {
             return Some("needs block-v2".to_string());
         }

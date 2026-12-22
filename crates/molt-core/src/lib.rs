@@ -175,7 +175,11 @@ impl Surface {
     /// diagnosis (it is not "unknown", it is not optional), anything the
     /// vocabulary does not name is refused.
     fn check_feature_key(key: &str) -> Result<(), String> {
-        if key == crate::chain::CHAIN_LOCK_FEATURE || key == crate::chain::BLOCK_V2_FEATURE || key == crate::chain::RANK_FEATURE {
+        if key == crate::chain::CHAIN_LOCK_FEATURE
+            || key == crate::chain::BLOCK_V2_FEATURE
+            || key == crate::chain::RANK_FEATURE
+            || key == crate::chain::FINAL_HOLD_FEATURE
+        {
             return Ok(());
         }
         match Surface::parse(key) {
@@ -1783,8 +1787,12 @@ pub const STORAGE_VERSION_BLOCK_V2: u32 = 5;
 pub const STORAGE_VERSION_RANK: u32 = 6;
 
 /// Vault rotation requires unanimous cuts and device-local shares.
-/// This is the highest manifest version this build opens.
 pub const STORAGE_VERSION_VAULT_ROTATION: u32 = 7;
+
+/// The manifest version a workspace is RAISED to when its chain on disk
+/// enables [`chain::FINAL_HOLD_FEATURE`]: an older binary would leave a
+/// block the other seats hold. The highest version this build opens.
+pub const STORAGE_VERSION_FINAL_HOLD: u32 = 8;
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +

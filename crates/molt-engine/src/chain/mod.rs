@@ -37,6 +37,7 @@ mod evidence;
 mod checkpoint;
 pub(crate) mod finality;
 mod governance;
+mod hold;
 mod lock;
 #[cfg(test)]
 mod lock_explore_tests;
@@ -92,6 +93,8 @@ mod displaced_vote_tests;
 mod projection_tests;
 #[cfg(test)]
 mod rank_tests;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
