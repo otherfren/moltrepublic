@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Threshold signing with the DAO key: FROST(Ed25519, SHA-512), RFC 9591,
+//! over `frost-ed25519`. Nothing here is reachable from the product yet.
+//!
+//! Pure functions, no I/O; randomness comes from the caller. Every byte
+//! layout is tagged and length-prefixed, and a decoder accepts exactly the
+//! bytes its encoder writes.
+//!
+//! **What is wiped:** the signing share in [`KeyShare`] and the nonces in
+//! [`OnceNonce`]. The library makes copies of both while it computes (stack,
+//! heap buffers) and does not wipe them reliably; they may stay in process
+//! memory until reused.
+
+mod layout;
+mod sign;
+#[cfg(test)]
+mod tests;
+
+pub use layout::{Commitment, GroupPublic, Package, SigShare, Signature, MAX_SEATS};
+pub use sign::{aggregate, check_share, commit, digest, verify, KeyShare, OnceNonce};
+
+/// Re-exported so callers pass the same `rand_core` (0.6) the library uses.
+pub use frost_ed25519::rand_core;
+
+/// Why a signing primitive refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DaoKeyError {
+    /// The bytes are not the one valid encoding.
+    #[error("bad layout: {0}")]
+    Layout(&'static str),
+    /// Not `2 <= t <= n - 1`, or over [`MAX_SEATS`].
+    #[error("bad threshold")]
+    Threshold,
+    /// The group key is the identity, of mixed order or not canonical.
+    #[error("bad group key")]
+    GroupKey,
+    /// Not a seat of this group.
+    #[error("not a seat: {0}")]
+    Seat(u16),
+    /// The signing share does not fit the seat's public share.
+    #[error("share does not fit")]
+    Share,
+    /// The nonce was drawn for another key or seat.
+    #[error("other key")]
+    Key,
+    /// Another session.
+    #[error("other session")]
+    Session,
+    /// Another message.
+    #[error("other message")]
+    Digest,
+    /// The package does not hold exactly this seat's commitment.
+    #[error("own commitment missing or changed")]
+    Commitment,
+    /// The share was made over another package. No seat's fault by itself:
+    /// the coordinator may have sent two.
+    #[error("other package")]
+    OtherPackage,
+    /// Fewer signers than the threshold.
+    #[error("too few signers")]
+    TooFew,
+    /// A signer of the package sent no share.
+    #[error("no share from seat {0}")]
+    MissingShare(u16),
+    /// The shares of these seats are bad.
+    #[error("bad share from seats {0:?}")]
+    BadShares(Vec<u16>),
+    /// The result is no strictly valid Ed25519 signature.
+    #[error("bad signature")]
+    Signature,
+    /// The library refused.
+    #[error("frost: {0}")]
+    Library(String),
+}
+
+impl From<frost_ed25519::Error> for DaoKeyError {
+    fn from(e: frost_ed25519::Error) -> Self {
+        Self::Library(e.to_string())
+    }
+}

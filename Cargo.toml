@@ -15,6 +15,7 @@
 #   molt-net     the transport: MLS-protected payloads over Nostr relays (production) or the loopback hub (tests); Tor dialer, S3
 #   molt-vault   the vault's crypto: Shamir/Feldman, HPKE shares, payload AEAD - pure functions, no I/O, depends on core only
 #   molt-treasury the purse's crypto: PedPoP DKG, view key, standard address, attestations - pure functions, no I/O, core + the Monero stack only
+#   molt-daokey  threshold signing with the DAO key: FROST(Ed25519) - pure functions, no I/O, core only
 #   molt-engine  the wallet-core actor: single owning task, WalletHandle
 #   molt-mcp     MCP frontend (the headless operator; stdio or tcp)
 #   molt-ui-window  the Slint-compiled window (own crate: the ~400k-line
@@ -36,6 +37,7 @@ members = [
     "crates/molt-net",
     "crates/molt-vault",
     "crates/molt-treasury",
+    "crates/molt-daokey",
     "crates/molt-engine",
     "crates/molt-mcp",
     "crates/molt-ui-window",
@@ -55,6 +57,7 @@ molt-storage = { path = "crates/molt-storage" }
 molt-net     = { path = "crates/molt-net" }
 molt-vault   = { path = "crates/molt-vault" }
 molt-treasury = { path = "crates/molt-treasury" }
+molt-daokey  = { path = "crates/molt-daokey" }
 molt-engine  = { path = "crates/molt-engine" }
 molt-mcp     = { path = "crates/molt-mcp" }
 molt-ui-window = { path = "crates/molt-ui-window" }
@@ -114,6 +117,11 @@ monero-wallet      = { version = "0.2", default-features = false, features = ["s
 monero-daemon-rpc  = { version = "0.2", default-features = false, features = ["std"] }
 schnorr-signatures = { version = "=0.5.2", default-features = false } # 0.5.3 admits multiexp 0.5 beside 0.4: two BatchVerifier types break dkg-pedpop
 http-auth          = { version = "0.1", default-features = false, features = ["digest-scheme"] } # the daemon login (design §12)
+
+# the DAO key (molt-daokey). No `serialization`: it pulls postcard and heapless and
+# writes nonces out. frost-core is named to pin it too: frost-ed25519 takes any 3.x.
+frost-ed25519      = { version = "=3.0.0", default-features = false }
+frost-core         = { version = "=3.0.0", default-features = false }
 
 # TLS + dialing (molt-net). Pure-Rust: rustls with the RustCrypto provider
 # keeps the no-C-toolchain / reproducible posture (rustls-rustcrypto instead

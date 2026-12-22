@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "molt-daokey"
+description = "The DAO key's crypto: FROST(Ed25519) threshold signing and its byte layouts - pure functions, no I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version = "1.81" # frost 3.0.0
+
+[lints]
+workspace = true
+
+[dependencies]
+molt-core.workspace = true
+frost-ed25519.workspace = true
+frost-core.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rand_chacha.workspace = true
+hex.workspace = true
+serde_json.workspace = true
