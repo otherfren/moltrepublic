@@ -77,6 +77,8 @@ Consulate is built first.
   without a request before it. *(decided 2026-12-22)*
 - Same rules as an answer: any member proposes, m-of-n decides, same release
   rule, pause and switch-off, same formats and retention.
+- An entry nobody fetched is deleted after the DAO's retention period, 3 days
+  unless changed by vote. *(decided 2026-12-22)*
 - One queue per API key holds released answers and messages. The client polls it
   at any instance; nothing is pushed.
 
@@ -119,8 +121,7 @@ Consulate is built first.
 - A message goes to one API key. It may refer to an earlier request; a client
   replies with a new request that names the message.
 - A client may confirm an entry of its queue. It then leaves the queue, stays
-  readable until the retention period ends, and members see it as fetched. An
-  unconfirmed one is deleted after the same period.
+  readable until the retention period ends, and members see it as fetched.
 
 ## Proposed design
 
