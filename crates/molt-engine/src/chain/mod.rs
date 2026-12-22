@@ -97,6 +97,8 @@ mod projection_tests;
 #[cfg(test)]
 mod rank_tests;
 #[cfg(test)]
+mod hold_random_tests;
+#[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
 mod final_claims_tests;

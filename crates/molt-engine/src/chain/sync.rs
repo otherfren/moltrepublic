@@ -1088,7 +1088,7 @@ impl State {
         // a relink rewrites `prev`, which a v3 signature covers: re-base instead
         let top = suffix.last().map_or(f, |b| b.height);
         let rebinds = self.chain.blocks.iter().any(|b| b.height > top && prev_bound(self.block_v2_from(), b.height));
-        if same_decisions && !rebinds {
+        if same_decisions && !rebinds && !yields {
             self.relink_onto_variant(from, f, candidate, (&mine, &theirs, ids));
             return;
         }
@@ -1470,7 +1470,8 @@ impl State {
         }
         if shared_prev && existing.change == block.change {
             // the same decision under another attestation list: not a fork
-            if incoming < current && signed {
+            // nor one to drop while enough claims stand on a branch above it
+            if (incoming < current && signed) || (counts && self.claims_another(block.height)) {
                 self.stash_fork_candidate(block);
                 self.try_reorg(from);
             }
