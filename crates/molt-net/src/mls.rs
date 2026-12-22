@@ -144,6 +144,62 @@ fn classify_process_error<E: std::fmt::Debug>(e: ProcessMessageError<E>) -> MlsE
     }
 }
 
+/// Whether openmls refused the frame before it moved a ratchet
+/// (`DecryptionRatchet::secret_for_decryption`, 0.8.1).
+fn ratchet_unmoved<E>(e: &ProcessMessageError<E>) -> bool {
+    use SecretTreeError as Tree;
+    match e {
+        ProcessMessageError::IncompatibleWireFormat | ProcessMessageError::GroupStateError(_) => true,
+        ProcessMessageError::ValidationError(e) => matches!(
+            e,
+            ValidationError::WrongEpoch
+                | ValidationError::WrongGroupId
+                | ValidationError::CannotDecryptOwnMessage
+                | ValidationError::UnableToDecrypt(MessageDecryptionError::SecretTreeError(
+                    Tree::SecretReuseError
+                        | Tree::TooDistantInThePast
+                        | Tree::TooDistantInTheFuture
+                        | Tree::IndexOutOfBounds
+                        | Tree::RatchetTypeError
+                ))
+        ),
+        _ => false,
+    }
+}
+
+/// `process_message`, undone when the frame does not authenticate: openmls
+/// moves the named sender's ratchet and drops its keys before it checks the
+/// content, and stores that before it checks the signature.
+fn process_or_roll_back(
+    group: &mut MlsGroup,
+    provider: &OpenMlsRustCrypto,
+    protocol: ProtocolMessage,
+) -> Result<ProcessedMessage, MlsError> {
+    let poisoned = |_| MlsError::Mls("storage lock poisoned".into());
+    let id = group.group_id().clone();
+    // the memory storage's key: label, JSON group id, version
+    let mut key = b"MessageSecrets".to_vec();
+    key.extend(serde_json::to_vec(&id).map_err(|e| MlsError::Mls(format!("encoding group id: {e}")))?);
+    key.extend(openmls_traits::storage::CURRENT_VERSION.to_be_bytes());
+    // moved out, not copied: a processed private message writes its own
+    let before = provider.storage().values.write().map_err(poisoned)?.remove(&key);
+    let outcome = group.process_message(provider, protocol);
+    if let Some(before) = before {
+        let mut values = provider.storage().values.write().map_err(poisoned)?;
+        if outcome.is_err() {
+            values.insert(key, before);
+        } else {
+            values.entry(key).or_insert(before);
+        }
+    }
+    if outcome.as_ref().is_err_and(|e| !ratchet_unmoved(e)) {
+        *group = MlsGroup::load(provider.storage(), &id)
+            .map_err(|e| MlsError::Mls(format!("reloading group: {e:?}")))?
+            .ok_or_else(|| MlsError::Mls("group missing from storage".into()))?;
+    }
+    outcome.map_err(classify_process_error)
+}
+
 /// A leaf that replaces leaf `idx` (an update path or an Update proposal)
 /// must keep that leaf's name and, once the roster is armed, carry the
 /// name's anchored key.
@@ -888,9 +944,7 @@ impl MlsMember {
                 return self.contest(wire, lower);
             }
         }
-        let processed = group
-            .process_message(&self.provider, protocol)
-            .map_err(classify_process_error)?;
+        let processed = process_or_roll_back(group, &self.provider, protocol)?;
         let from = String::from_utf8_lossy(processed.credential().serialized_content()).into_owned();
         // a credential name is a claim; the leaf's signature key is the
         // proof - a second leaf under a roster name must not speak as it
@@ -2665,6 +2719,132 @@ mod tests {
             let (winner, who) = if a_wins { (&mut alice, "alice") } else { (&mut bob, "bob") };
             let m = winner.encrypt(b"on the winner").expect("send");
             assert_app(founder.decrypt(&m).expect("reads"), who, b"on the winner");
+        }
+    }
+
+    /// `wire` with its last ciphertext byte flipped: the framing and the
+    /// sender data still open, the content does not authenticate.
+    fn garbled(wire: &[u8]) -> Vec<u8> {
+        let mut out = wire.to_vec();
+        *out.last_mut().expect("a frame") ^= 1;
+        out
+    }
+
+    /// `m` with its state moved onto `name`'s leaf: its frames carry that
+    /// leaf's keys and generations under `m`'s own signature.
+    fn on_leaf_of(m: &MlsMember, name: &str) -> MlsMember {
+        fn moved(v: &mut serde_json::Value, leaf: u32) {
+            match v {
+                serde_json::Value::Object(o) => {
+                    for (k, v) in o.iter_mut() {
+                        if k == "own_index" {
+                            *v = leaf.into();
+                        } else {
+                            moved(v, leaf);
+                        }
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(|v| moved(v, leaf)),
+                _ => {}
+            }
+        }
+        let group = m.group.as_ref().expect("group");
+        let leaf =
+            group.members().find(|l| l.credential.serialized_content() == name.as_bytes()).expect("leaf").index.u32();
+        let mut out = reopened(m);
+        for (k, v) in out.provider.storage().values.write().expect("storage").iter_mut() {
+            if k.starts_with(b"OwnLeafNodeIndex") {
+                *v = serde_json::to_vec(&leaf).expect("leaf");
+            } else if k.starts_with(b"MessageSecrets") {
+                let mut secrets = serde_json::from_slice(v).expect("secrets");
+                moved(&mut secrets, leaf);
+                *v = serde_json::to_vec(&secrets).expect("secrets");
+            }
+        }
+        out.group = MlsGroup::load(out.provider.storage(), group.group_id()).expect("load");
+        out
+    }
+
+    /// The last of `n` messages `m` sends.
+    fn nth_send(m: &mut MlsMember, n: usize) -> Vec<u8> {
+        let mut last = Vec::new();
+        for _ in 0..n {
+            last = m.encrypt(b"far ahead").expect("send");
+        }
+        last
+    }
+
+    /// A frame whose content does not open moves no ratchet: neither the
+    /// sender's earlier frames nor the real frame of that generation are lost.
+    #[test]
+    fn a_frame_that_does_not_open_moves_no_ratchet() {
+        let [mut founder, mut bob, _, _] = four_seats();
+        let early = bob.encrypt(b"early").expect("send");
+        let late = nth_send(&mut bob, 5_100);
+        assert!(matches!(founder.decrypt(&garbled(&late)), Err(MlsError::Wire(_))));
+        assert_app(founder.decrypt(&early).expect("still in the window"), "bob", b"early");
+        assert_app(founder.decrypt(&late).expect("its key is still there"), "bob", b"far ahead");
+    }
+
+    /// A frame signed by another seat than its leaf names moves no ratchet,
+    /// neither in memory nor in the next snapshot.
+    #[test]
+    fn a_frame_under_another_seats_signature_moves_no_ratchet() {
+        let [mut founder, mut bob, _, dave] = four_seats();
+        let early = bob.encrypt(b"early").expect("send");
+        let foreign = nth_send(&mut on_leaf_of(&dave, "bob"), 5_100);
+        assert!(matches!(founder.decrypt(&foreign), Err(MlsError::Wire(_))));
+        let mut again = reopened(&founder);
+        assert_app(again.decrypt(&early).expect("stored state unmoved"), "bob", b"early");
+        assert_app(founder.decrypt(&early).expect("live state unmoved"), "bob", b"early");
+    }
+
+    /// Around refused frames, late frames still open and spent ones stay spent.
+    #[test]
+    fn a_refused_frame_leaves_order_and_replay_as_they_were() {
+        let [mut founder, mut bob, _, _] = four_seats();
+        let sent: Vec<_> = (0..6u8).map(|i| bob.encrypt(&[i]).expect("send")).collect();
+        for i in [3u8, 0, 5, 1] {
+            let wire = &sent[usize::from(i)];
+            assert!(matches!(founder.decrypt(&garbled(wire)), Err(MlsError::Wire(_))));
+            assert_app(founder.decrypt(wire).expect("opens"), "bob", &[i]);
+            for w in [wire, &garbled(wire)] {
+                assert!(matches!(founder.decrypt(w), Err(MlsError::Stale(_))), "spent stays spent");
+            }
+        }
+        let mut again = reopened(&founder);
+        for m in [&mut founder, &mut again] {
+            assert!(matches!(m.decrypt(&sent[3]), Err(MlsError::Stale(_))));
+            assert_app(m.decrypt(&sent[2]).expect("a late one"), "bob", &[2]);
+            assert_app(m.decrypt(&sent[4]).expect("a late one"), "bob", &[4]);
+        }
+        let reply = founder.encrypt(b"and sends").expect("send");
+        assert_app(bob.decrypt(&reply).expect("opens"), "founder", b"and sends");
+    }
+
+    /// What a refused frame costs, by jump and window (run by hand).
+    #[test]
+    #[ignore = "measurement"]
+    fn cost_of_a_refused_frame() {
+        let time = |f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            f();
+            t.elapsed().as_micros()
+        };
+        for window in [0usize, 5_000] {
+            let [mut founder, mut bob, _, _] = four_seats();
+            if window > 0 {
+                founder.decrypt(&nth_send(&mut bob, window)).expect("fill the window");
+            }
+            for jump in [1usize, 1_000, 10_000, 90_000] {
+                let mut far = reopened(&bob);
+                let wire = nth_send(&mut far, jump);
+                let bad = garbled(&wire);
+                let bad_us = time(&mut || assert!(founder.decrypt(&bad).is_err()));
+                let mut honest = reopened(&founder);
+                let good_us = time(&mut || assert!(honest.decrypt(&wire).is_ok()));
+                eprintln!("window={window} jump={jump} refused_us={bad_us} honest_us={good_us}");
+            }
         }
     }
 

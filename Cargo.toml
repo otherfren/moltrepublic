@@ -253,6 +253,11 @@ incremental = false
 # give, so it stays off; the real headroom question is in CLAUDE.md.
 debug = 0
 
+# openmls asserts that a received frame decrypts: a dev node would panic on a
+# bad one where a release node answers an error.
+[profile.dev.package.openmls]
+debug-assertions = false
+
 [profile.release]
 overflow-checks = true       # mirror monero-oxide security posture
 panic           = "abort"    # no stack unwinding that could surface secrets
