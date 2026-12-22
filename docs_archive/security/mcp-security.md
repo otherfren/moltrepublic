@@ -360,6 +360,8 @@ stderr. `Command::ReadLog` (`read_log`, Settings > Error log) reads the
 newest entries back - at most 500, from at most the last 8 MiB, WARN and
 ERROR only unless asked for everything; the read runs off the actor
 (`molt-engine/src/log_read.rs`, the parsing in `molt-core/src/log_tail.rs`).
+One event is one line: control characters, line separators and
+bidirectional marks in a value are written escaped.
 The writer is non-blocking: a line reaches the file within moments, and the
 shutdown paths flush it; a hard kill or an abort can lose the last ones.
 

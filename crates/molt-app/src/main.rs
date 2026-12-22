@@ -970,29 +970,48 @@ fn subscriber(
     let file = file.map(|writer| {
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .fmt_fields(PlainFields::default())
+            .fmt_fields(OneLine::<1>::default())
             .with_writer(writer)
     });
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .fmt_fields(OneLine::<0>::default())
+                .with_writer(std::io::stderr),
+        )
         .with(file)
 }
 
-/// The default field format under a type of its own: two fmt layers that
-/// share a field formatter TYPE share each span's formatted fields, and the
-/// file would inherit stderr's colour codes.
+/// The default field format, one line per event whatever a value holds:
+/// values carry other members' text. `SINK` keeps the layers' types apart -
+/// fmt layers that share a field formatter TYPE share each span's fields.
 #[derive(Default)]
-struct PlainFields(tracing_subscriber::fmt::format::DefaultFields);
+struct OneLine<const SINK: u8>(tracing_subscriber::fmt::format::DefaultFields);
 
-impl<'writer> tracing_subscriber::fmt::FormatFields<'writer> for PlainFields {
+impl<'writer, const SINK: u8> tracing_subscriber::fmt::FormatFields<'writer> for OneLine<SINK> {
     fn format_fields<R: tracing_subscriber::field::RecordFields>(
         &self,
-        writer: tracing_subscriber::fmt::format::Writer<'writer>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'writer>,
         fields: R,
     ) -> std::fmt::Result {
-        self.0.format_fields(writer, fields)
+        let mut text = String::new();
+        self.0.format_fields(tracing_subscriber::fmt::format::Writer::new(&mut text), fields)?;
+        for c in text.chars() {
+            if breaks_a_line(c) {
+                write!(writer, "{}", c.escape_default())?;
+            } else {
+                writer.write_char(c)?;
+            }
+        }
+        Ok(())
     }
+}
+
+/// Control characters, line separators and the marks that reorder text.
+fn breaks_a_line(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The filter to install: the default, or `RUST_LOG` with `openmls=off`
@@ -1096,6 +1115,26 @@ mod tests {
             let mode = std::fs::metadata(&dir).expect("dir").permissions().mode();
             assert_eq!(mode & 0o077, 0, "{mode:o}");
         }
+    }
+
+    /// One event is one line, whatever text its values and spans carry.
+    #[test]
+    fn a_logged_value_cannot_start_a_line() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (writer, guard) = file_sink(tmp.path()).expect("a sink");
+        let filter = EnvFilter::try_new("info").expect("a filter");
+        let text = "a\n2026-01-01T00:00:00.000000Z ERROR molt_engine: b\r\u{1b}[2K\u{2028}\u{202e}c";
+        tracing::subscriber::with_default(subscriber(filter, Some(writer)), || {
+            let span = tracing::info_span!("from", peer = %text);
+            let _in = span.enter();
+            tracing::warn!(name = %text, quoted = text, debug = ?text, "{text}");
+            tracing::info!("next");
+        });
+        drop(guard);
+        let log = std::fs::read_to_string(&daily_files(tmp.path())[0]).expect("readable");
+        assert_eq!(log.lines().count(), 2, "{log:?}");
+        assert!(!log.contains(['\r', '\u{1b}', '\u{2028}', '\u{202e}']), "{log:?}");
+        assert!(log.contains(r"name=a\n2026-01-01"), "the text stays readable: {log}");
     }
 
     #[test]
