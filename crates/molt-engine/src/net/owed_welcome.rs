@@ -125,7 +125,7 @@ impl State {
         reported >= need
             && self.furthest_peer_ahead().is_none()
             && self.chain.pending_blocks.is_empty()
-            && !self.fork_open()
+            && self.chain.fork_candidates.is_empty()
             && !self.chain_unsettled()
     }
 

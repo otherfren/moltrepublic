@@ -200,10 +200,12 @@ impl State {
                     tracing::debug!(%from, height = block.height, "fork=stale_block");
                     return;
                 }
-                // the sender built on a block we do not hold: another branch
-                if counts {
-                    self.note_divergence(from, head.height, &block);
+                if !counts {
+                    self.refuse_unsigned(from, &block);
+                    return;
                 }
+                // the sender built on a block we do not hold: another branch
+                self.note_divergence(from, head.height, &block);
                 self.stash_fork_candidate(block);
                 self.try_reorg(from);
                 return;
@@ -533,13 +535,13 @@ impl State {
             self.chain.fork_candidates.clear();
             self.chain.candidates_since = 0;
         }
-        if !self.fork_open() && self.chain.catchup_from.is_some_and(|f| f <= head) {
+        if self.chain.fork_candidates.is_empty() && self.chain.catchup_from.is_some_and(|f| f <= head) {
             self.chain.catchup_from = None;
         }
         if self.chain.catchup_unheld != 0 && self.chain.catchup_unheld <= head {
             self.chain.catchup_unheld = 0;
         }
-        if let Some(f) = (!self.fork_open()).then(|| self.catchup_nobody_holds(head)).flatten() {
+        if let Some(f) = self.chain.fork_candidates.is_empty().then(|| self.catchup_nobody_holds(head)).flatten() {
             tracing::info!(from = f, head, reason = "nobody_holds", "chain_catchup=retired");
             self.chain.catchup_from = None;
             self.chain.catchup_unheld = f;
@@ -565,7 +567,9 @@ impl State {
             if now >= self.chain.heal_next_at {
                 let anchor = self.chain.blocks.first().map_or(0, |b| b.height);
                 let from = self
-                    .signed_candidates()
+                    .chain
+                    .fork_candidates
+                    .keys()
                     .next()
                     .map_or(head.saturating_add(1), |l| l.saturating_sub(1).max(anchor.saturating_add(1)));
                 // a mark at head+1 would mute a later real gap there
@@ -748,7 +752,7 @@ impl State {
             target,
             rate: u32::try_from(self.chain.applied_at.len()).unwrap_or(u32::MAX),
             asking: self.chain.catchup_from.is_some(),
-            fork_candidates: u32::try_from(self.signed_candidates().count()).unwrap_or(u32::MAX),
+            fork_candidates: u32::try_from(self.chain.fork_candidates.len()).unwrap_or(u32::MAX),
         };
         let syncs: Vec<(String, String)> = self.roster().into_iter().map(|m| {
             let s = self.seat_sync_label(&m, head);
@@ -824,7 +828,7 @@ impl State {
             .values()
             .min_by_key(|d| d.since_height)
             .map(|d| (d.peer.clone(), d.since_height))
-            .unwrap_or_else(|| (String::new(), self.signed_candidates().next().unwrap_or(0)));
+            .unwrap_or_else(|| (String::new(), self.chain.fork_candidates.keys().next().copied().unwrap_or(0)));
         let secs = now.saturating_sub(self.chain.heal_since);
         self.announce_heal_stuck(&peer, since, secs);
     }
@@ -912,16 +916,6 @@ impl State {
             .unwrap_or(from_height)
     }
 
-    /// The candidate heights that are evidence of another branch.
-    pub(crate) fn signed_candidates(&self) -> impl Iterator<Item = u64> + '_ {
-        self.chain.fork_candidates.keys().copied().filter(|h| !self.chain.unsigned_candidates.contains(h))
-    }
-
-    /// Whether a block of another branch with m valid signatures is held.
-    pub(crate) fn fork_open(&self) -> bool {
-        self.signed_candidates().next().is_some()
-    }
-
     /// Whether `block` carries m valid signatures of current seats, under
     /// this chain's signed layout or either one its own branch may run.
     fn carries_threshold(&self, block: &ChainBlock) -> bool {
@@ -951,28 +945,16 @@ impl State {
     }
 
     /// Keep a block of another branch for the deep tie-break (R5); bounded
-    /// like the catch-up buffer, shedding the highest when full, unsigned
-    /// first. One below the threshold still makes its run fail the verifier,
-    /// but opens no fork and never replaces a signed one.
+    /// like the catch-up buffer, shedding the highest when full. Callers
+    /// pass only blocks that carry the threshold.
     fn stash_fork_candidate(&mut self, block: ChainBlock) {
-        if self.carries_threshold(&block) {
-            self.chain.unsigned_candidates.remove(&block.height);
-        } else if self.signed_candidates().any(|h| h == block.height) {
-            return;
-        } else {
-            self.chain.unsigned_candidates.insert(block.height);
-        }
         self.chain.fork_candidates.insert(block.height, block);
-        let cap = usize::try_from(CATCHUP_BUFFER_WINDOW).unwrap_or(usize::MAX);
+        shed_highest(&mut self.chain.fork_candidates);
         #[cfg(test)]
-        let cap = self.chain.candidate_cap.unwrap_or(cap);
-        while self.chain.fork_candidates.len() > cap {
-            let held = &self.chain.fork_candidates;
-            let unsigned = self.chain.unsigned_candidates.iter().rev().copied().find(|h| held.contains_key(h));
-            let Some(shed) = unsigned.or_else(|| held.keys().next_back().copied()) else {
-                break;
-            };
-            self.chain.fork_candidates.remove(&shed);
+        if let Some(cap) = self.chain.candidate_cap {
+            while self.chain.fork_candidates.len() > cap {
+                self.chain.fork_candidates.pop_last();
+            }
         }
     }
 
@@ -1001,9 +983,6 @@ impl State {
             }
         }
         let Some(f) = fork else {
-            if !self.fork_open() {
-                return;
-            }
             // nothing links yet: ask for the run below the lowest candidate
             if let Some((lowest, cand)) = self.chain.fork_candidates.iter().next().map(|(h, c)| (*h, c.clone())) {
                 if lowest > anchor.saturating_add(1) {
@@ -1435,11 +1414,11 @@ impl State {
         let ranked = self
             .rank_decides(block.height, existing, &block)
             .or(anchor_holds.then_some(std::cmp::Ordering::Less));
+        if !counts && (!shared_prev || !is_tip) {
+            self.refuse_unsigned(from, &block);
+            return;
+        }
         if anchor_holds && !is_tip {
-            if !counts {
-                self.refuse_unsigned(from, &block);
-                return;
-            }
             // the anchor never moves (R2); the sender stays marked until
             // it re-bases
             self.note_divergence(from, block.height, &block);
@@ -1452,9 +1431,7 @@ impl State {
                 return;
             }
             let since = if shared_prev { block.height } else { block.height.saturating_sub(1) };
-            if counts {
-                self.note_divergence(from, since, &block);
-            }
+            self.note_divergence(from, since, &block);
             self.stash_fork_candidate(block);
             self.try_reorg(from);
             return;
@@ -1533,7 +1510,9 @@ impl State {
         if first <= head {
             if first < head {
                 for b in &run[1..] {
-                    self.stash_fork_candidate(b.clone());
+                    if self.carries_threshold(b) {
+                        self.stash_fork_candidate(b.clone());
+                    }
                 }
             }
             self.receive_block_at(member, None, run[0].clone());
@@ -1716,9 +1695,9 @@ impl State {
             fork_open: self.effects_fork_open(&final_wait),
             final_height,
             final_wait,
-            fork_candidates: u32::try_from(self.signed_candidates().count()).unwrap_or(u32::MAX),
-            fork_lowest: self.signed_candidates().next().unwrap_or(0),
-            fork_highest: self.signed_candidates().last().unwrap_or(0),
+            fork_candidates: u32::try_from(self.chain.fork_candidates.len()).unwrap_or(u32::MAX),
+            fork_lowest: self.chain.fork_candidates.keys().next().copied().unwrap_or(0),
+            fork_highest: self.chain.fork_candidates.keys().next_back().copied().unwrap_or(0),
             fork_decisions: self.chain.fork_decisions,
             last_fork: self.chain.last_fork.clone(),
             blob_bytes,

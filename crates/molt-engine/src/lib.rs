@@ -1501,10 +1501,6 @@ pub(crate) struct ChainProjection {
     /// R5): kept until they link into our chain below the fork point and
     /// the deep tie-break decides. Bounded like the catch-up buffer.
     pub(crate) fork_candidates: BTreeMap<u64, molt_core::ChainBlock>,
-    /// The candidate heights whose block lacks m valid signatures: the
-    /// tie-break judges its run with them, nothing else reads them as a
-    /// fork ([`State::fork_open`]).
-    pub(crate) unsigned_candidates: std::collections::BTreeSet<u64>,
     /// The exact [`molt_core::ChainChange`] each open proposal is voting on
     /// (keyed by proposal id) — so approvers sign, and the committer seals, the
     /// SAME bytes for any change kind (a gated `Applied` or a `Membership`

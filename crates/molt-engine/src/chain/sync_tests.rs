@@ -761,10 +761,10 @@ fn a_reorg_never_crosses_the_cut() {
     assert!(pruned.chain.checkpoint_blob.is_some());
 }
 
-/// R3: a winning branch with one block below the threshold is not a branch
-/// at all - the candidate is verified as a whole before anything moves.
+/// R3: a run ends before a block below the threshold, as if that block had
+/// not arrived; the signed one at its height continues it.
 #[test]
-fn an_unverifiable_candidate_is_dropped() {
+fn a_run_ends_before_a_block_below_the_threshold() {
     let base = Builder::new(&["petra", "walter"], 2);
     let rid = &base.republic_id;
     let mut a = base.clone();
@@ -792,14 +792,30 @@ fn an_unverifiable_candidate_is_dropped() {
         },
         &["petra"],
     );
+    let mut signed = w.clone();
+    signed.commit_applied(12, &["petra", "walter"]);
+    signed.commit_applied(13, &["petra", "walter"]);
     w.push(forged);
     w.commit_applied(13, &["petra", "walter"]);
+    let mut alone = chain_peer("walter", &a, a.blocks.clone());
+    alone.receive_block_from("petra", w.blocks[1].clone());
     let mut loser = chain_peer("walter", &a, a.blocks.clone());
     for blk in [&w.blocks[3], &w.blocks[2], &w.blocks[1]] {
         loser.receive_block_from("petra", blk.clone());
     }
-    assert_eq!(loser.chain.blocks, a.blocks, "an unverifiable branch never adopts");
-    assert!(loser.chain.fork_candidates.is_empty(), "and is dropped, not kept");
+    assert_eq!(loser.chain.blocks, w.blocks[..2], "the run ends before the forged block");
+    assert_eq!(loser.chain.blocks, alone.chain.blocks, "as if only block 1 had arrived");
+    assert!(loser.chain.fork_candidates.is_empty());
+    for blk in &signed.blocks[2..] {
+        loser.receive_block_from("petra", blk.clone());
+    }
+    assert_eq!(loser.chain.blocks, signed.blocks, "the signed block continues the run");
+    // the signed one before the fork block: the whole run at once
+    let mut waits = chain_peer("walter", &a, a.blocks.clone());
+    for blk in [&w.blocks[2], &signed.blocks[3], &signed.blocks[2], &w.blocks[2], &w.blocks[1]] {
+        waits.receive_block_from("petra", blk.clone());
+    }
+    assert_eq!(waits.chain.blocks, signed.blocks);
 }
 
 /// R5: a fork-aware request names what the requester holds; the server

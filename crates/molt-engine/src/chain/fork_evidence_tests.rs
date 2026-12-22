@@ -24,7 +24,7 @@ fn grown(features: &[&str]) -> Builder {
 
 fn quiet(st: &crate::State) -> bool {
     let c = &st.chain;
-    !st.fork_open() && c.diverged.is_empty() && c.pending_blocks.is_empty() && c.catchup_from.is_none()
+    c.fork_candidates.is_empty() && c.diverged.is_empty() && c.pending_blocks.is_empty() && c.catchup_from.is_none()
         && !c.peer_heights.contains_key("c") && !st.chain_unsettled()
 }
 
@@ -43,9 +43,6 @@ fn a_block_below_the_threshold_marks_nothing() {
                 assert!(quiet(&bs), "height {height}, signers {signers:?}");
                 assert_eq!(bs.chain.head.as_ref().expect("head").height, 3);
                 assert!(!bs.effects_fork_open(&[]), "effects do not wait");
-                if height <= 4 {
-                    continue;
-                }
                 assert_eq!(bs.chain_sync().refused.last().map(|r| r.rule.clone()).as_deref(), Some("threshold"));
             }
         }
@@ -78,7 +75,7 @@ fn a_branch_that_enabled_block_v2_is_still_evidence() {
     ours.commit_applied(60, &["a", "b"]);
     let mut bs = genesis_seat("b", &ours, ours.blocks.clone());
     wire(&mut bs, "c", 10, WorkspaceEvent::Committed(bound));
-    assert!(bs.chain.diverged.contains_key("c") && bs.fork_open());
+    assert!(bs.chain.diverged.contains_key("c") && !bs.chain.fork_candidates.is_empty());
 }
 
 /// Catch-up in any order still converges.
@@ -117,9 +114,9 @@ fn an_unsigned_block_hides_no_open_fork() {
     let b = grown(&[]);
     let mut bs = genesis_seat("b", &b, b.blocks.clone());
     wire(&mut bs, "c", 10, WorkspaceEvent::Committed(b.seal_on(4, &"ab".repeat(32), note(999), &["a", "c"])));
-    assert!(bs.fork_open());
+    assert!(!bs.chain.fork_candidates.is_empty());
     wire(&mut bs, "c", 11, WorkspaceEvent::Committed(b.seal_on(4, &"cd".repeat(32), note(998), &["c"])));
-    assert!(bs.fork_open());
+    assert!(!bs.chain.fork_candidates.is_empty());
 }
 
 /// Unsigned blocks between the deliveries of a winning branch displace none
@@ -151,18 +148,4 @@ fn an_unsigned_block_replaces_no_signed_candidate() {
     }
     wire(&mut bs, "c", 30, WorkspaceEvent::Committed(theirs.blocks[1].clone()));
     assert_eq!(bs.chain.blocks, theirs.blocks, "healed onto the winning branch");
-}
-
-/// A full buffer sheds unsigned blocks before signed ones.
-#[test]
-fn a_full_buffer_sheds_the_unsigned_first() {
-    let b = grown(&[]);
-    let mut bs = genesis_seat("b", &b, b.blocks.clone());
-    bs.chain.candidate_cap = Some(2);
-    let foreign = |h, signers: &[&str]| WorkspaceEvent::Committed(b.seal_on(h, &"ab".repeat(32), note(900 + h), signers));
-    for (seq, h, signers) in [(10, 4, &["a", "c"][..]), (11, 2, &["c"][..]), (12, 1, &["c"][..]), (13, 3, &["a", "c"][..])] {
-        wire(&mut bs, "c", seq, foreign(h, signers));
-        assert!(bs.chain.fork_candidates.contains_key(&4), "after height {h}");
-    }
-    assert_eq!(bs.chain.fork_candidates.keys().copied().collect::<Vec<_>>(), [3, 4]);
 }
