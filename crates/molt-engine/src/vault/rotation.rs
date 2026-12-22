@@ -134,7 +134,7 @@ struct Packet {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Round {
+pub(super) struct Round {
     parent: String,
     devices: String,
     attempt: u64,
@@ -153,6 +153,10 @@ struct Round {
     confirmed: Slots<String>,
     candidate: Option<EpochCertificate>,
     sent: Vec<String>,
+    /// The first distribution, unfinished: it outlives every attempt and
+    /// goes only once delivered or once a covering epoch replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) initial: Option<super::initial::Journal>,
 }
 
 fn bytes(s: &str) -> Option<Digest> {
@@ -189,7 +193,7 @@ impl Round {
             .collect();
         (xs.len() == usize::from(m)).then_some(xs)
     }
-    fn certificate(&self) -> Option<EpochCertificate> {
+    pub(super) fn certificate(&self) -> Option<EpochCertificate> {
         if self.disputed {
             return None;
         }
@@ -652,7 +656,8 @@ impl Context<'_> {
             let id = bytes(self.sid)?;
             let parent = bytes(&r.parent)?;
             let share = Zeroizing::new(*share.as_bytes());
-            if r.hello.get(&x)?.has {
+            // the first share may have arrived after this seat's hello
+            if super::initial::share(self.st, self.dep, self.sid).is_some() {
                 handle
                     .stage_vault_epoch_blocking(id, Some(parent), digest, share)
                     .ok()?;
@@ -675,7 +680,7 @@ impl Context<'_> {
     }
 }
 
-fn load(st: &State, sid: &str) -> Option<Round> {
+pub(super) fn load(st: &State, sid: &str) -> Option<Round> {
     let raw = st
         .active
         .as_ref()?
@@ -684,6 +689,31 @@ fn load(st: &State, sid: &str) -> Option<Round> {
         .ok()??;
     serde_json::from_slice(&raw).ok()
 }
+
+/// Write the one local journal slot of `sid`. Sized first: a growing
+/// buffer would leave key material in freed memory.
+pub(super) fn store(st: &State, sid: &str, journal: &impl Serialize) -> Option<()> {
+    struct Len(usize);
+    impl std::io::Write for Len {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut len = Len(0);
+    serde_json::to_writer(&mut len, journal).ok()?;
+    let mut raw = Zeroizing::new(Vec::with_capacity(len.0));
+    serde_json::to_writer(&mut *raw, journal).ok()?;
+    st.active
+        .as_ref()?
+        .handle
+        .write_vault_round_blocking(bytes(sid)?, raw)
+        .ok()
+}
+
 fn current(st: &State, sid: &str) -> Option<VaultDeposit> {
     let mut v = st.vault_state();
     if !v.is_current(sid) {
@@ -732,14 +762,13 @@ fn advance(
     }
     let c = Context::new(st, sid, dep)?;
     let parent = parent(sid, dep);
-    let handle = &st.active.as_ref()?.handle;
-    let id = bytes(sid)?;
     let mut r = match previous {
         Some(old) if old.parent != parent => return None,
         Some(old) if old.devices == devices && old.attempt == dep.attempt => old,
         None if !super::initial::can_rotate(st, sid) => return None,
         _ => Round {
             attempt: dep.attempt,
+            initial: super::initial::read(st, sid)?,
             ..Round::new(&parent, &devices)?
         },
     };
@@ -757,9 +786,7 @@ fn advance(
         r.emit(&c, Message::Abort(sig));
     }
     if before != r.sent.len() || !retry {
-        handle
-            .write_vault_round_blocking(id, Zeroizing::new(encode(&r)))
-            .ok()?;
+        store(st, sid, &r)?;
         st.emit_session(molt_core::SessionScope::Full);
     }
     if r.disputed {
@@ -768,11 +795,7 @@ fn advance(
         let start = r.cursor;
         r.resend(|packet| publish(st, sid, packet.to_owned()));
         if r.cursor != start {
-            st.active
-                .as_ref()?
-                .handle
-                .write_vault_round_blocking(id, Zeroizing::new(encode(&r)))
-                .ok()?;
+            store(st, sid, &r)?;
         }
     } else {
         for packet in &r.sent[before..] {
@@ -782,6 +805,22 @@ fn advance(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+impl Round {
+    pub(super) fn attempt(&self) -> u64 {
+        self.attempt
+    }
+    pub(super) fn on_devices(mut self, devices: &str) -> Self {
+        self.devices = devices.into();
+        self
+    }
+}
+
+#[cfg(test)]
+pub(super) fn retry_for_test(st: &mut State, sid: &str, dep: &VaultDeposit) -> Option<()> {
+    advance(st, sid, dep, None, true)
 }
 
 pub(crate) fn receive(st: &mut State, from: &str, sid: &str, body: &str) {

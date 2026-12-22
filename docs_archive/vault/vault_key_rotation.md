@@ -414,6 +414,16 @@ read needs the exact independently verified epoch digest. Never return
 a candidate as active, including after a crash. Keep this local record
 out of exports and require restoration through current peers.
 
+**The first distribution outlives a round (2026-12-22).** Its journal (the
+dealer's undelivered shares, a holder's delivery key) shares the local slot
+with the round, so a round that starts over it carries it along (`Round`
+field `initial`, optional and additive) in the same atomic write, across
+every new attempt and device table. Delivery continues beside the round.
+The dealer drops the journal once all n - 1 receipts are in, a holder once
+its share is active, both once a covering epoch replaced the first one. A
+receipt only reports: it decides when a seat may join, never what is
+erased. A holder stages by the share it holds then, not by its hello.
+
 
 ### Redistribution protocol
 

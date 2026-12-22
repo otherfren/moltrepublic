@@ -12,8 +12,8 @@ use molt_vault::Share;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-enum Delivery {
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(super) enum Delivery {
     Pending([u8; 32]),
     Sent { pk: String, sealed: Vec<u8> },
 }
@@ -46,8 +46,8 @@ impl Delivery {
 
 // Externally tagged so a different kind of journal is never interpreted
 // as empty, including an in-flight rotation after a restart.
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-enum Journal {
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(super) enum Journal {
     InitialDealerV1 {
         devices: String,
         deliveries: Vec<(u8, Delivery)>,
@@ -84,40 +84,46 @@ fn id(sid: &str) -> Option<[u8; 32]> {
     hex::decode(sid).ok()?.try_into().ok()
 }
 
-fn read(st: &State, sid: &str) -> Option<Option<Journal>> {
+/// The journal in the slot, alone or carried by a running round. The outer
+/// `None` is an unreadable slot, never an empty one.
+pub(super) fn read(st: &State, sid: &str) -> Option<Option<Journal>> {
     let raw = st
         .active
         .as_ref()?
         .handle
         .read_vault_round_blocking(id(sid)?)
         .ok()?;
-    raw.map(|bytes| serde_json::from_slice(&bytes))
-        .transpose()
-        .ok()
+    let Some(raw) = raw else { return Some(None) };
+    if let Ok(journal) = serde_json::from_slice(&raw) {
+        return Some(Some(journal));
+    }
+    rotation::load(st, sid).map(|r| r.initial)
 }
 
 fn write(st: &State, sid: &str, journal: &Journal) -> Option<()> {
-    // Reserve once so serializing pending shares does not leave discarded
-    // allocations containing part of the journal. A sealed entry is at
-    // most 80 decimal bytes plus the encoded key and field names.
-    let capacity = match journal {
-        Journal::InitialDealerV1 { deliveries, .. } => 512 * (deliveries.len() + 1),
-        Journal::InitialHolderV1 { .. } => 512,
-    };
-    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
-    serde_json::to_writer(&mut *bytes, journal).ok()?;
-    st.active
-        .as_ref()?
-        .handle
-        .write_vault_round_blocking(id(sid)?, bytes)
-        .ok()
+    match rotation::load(st, sid) {
+        Some(mut round) => {
+            round.initial = Some(journal.clone());
+            rotation::store(st, sid, &round)
+        }
+        None => rotation::store(st, sid, journal),
+    }
 }
 
+/// Drop the journal; a round carrying it stays.
 pub(super) fn clear(st: &State, sid: &str) {
-    if let (Some(Some(_)), Some(active), Some(key)) = (read(st, sid), st.active.as_ref(), id(sid)) {
-        if active.handle.clear_vault_round_blocking(key).is_err() {
-            tracing::warn!(secret_id=%sid,"vault: initial delivery cleanup pending");
+    let (Some(Some(_)), Some(active), Some(key)) = (read(st, sid), st.active.as_ref(), id(sid)) else {
+        return;
+    };
+    let done = match rotation::load(st, sid) {
+        Some(mut round) => {
+            round.initial = None;
+            rotation::store(st, sid, &round).is_some()
         }
+        None => active.handle.clear_vault_round_blocking(key).is_ok(),
+    };
+    if !done {
+        tracing::warn!(secret_id=%sid,"vault: initial delivery cleanup pending");
     }
 }
 
@@ -470,7 +476,7 @@ mod integration {
     use super::*;
     use crate::chain::test_support::{applied, genesis_of, genesis_seat, op, Builder};
     use crate::vault::receipts::TestQueue;
-    use molt_core::vault::{secret_id, SecretText};
+    use molt_core::vault::{secret_id, SecretText, VaultReceipt};
     use molt_net::vault_frames::VaultFrame;
 
     fn last_message(st: &mut State) -> String {
@@ -490,6 +496,181 @@ mod integration {
             .strip_prefix('I')
             .expect("initial protocol")
             .into()
+    }
+
+    const SEATS: [&str; 4] = ["a", "b", "c", "d"];
+
+    struct Fixture {
+        b: Builder,
+        dep: VaultDeposit,
+        file: Vec<u8>,
+        sid: String,
+        seats: Vec<State>,
+        _dirs: Vec<tempfile::TempDir>,
+    }
+
+    /// Four seats, m = 2, one adopted deposit by `a` with nothing delivered.
+    fn undelivered() -> Fixture {
+        let mut b = Builder::new_with_features(&SEATS, 2, &["block-v2", "vault"], true);
+        b.commit_org(1, "set_features", "vault-rotation", &SEATS[..2]);
+        let ctx = crate::vault::ctx_from_founding(2, &genesis_of(&b).0).expect("vault");
+        let (dep, file, shares) = molt_vault::build_protected(
+            &molt_vault::DepositInput {
+                republic_id: &b.republic_id,
+                depositor: "a",
+                name: "test",
+                kind: "text",
+                replaces: "",
+                text: &SecretText("initial".into()),
+                ctx: &ctx,
+            },
+            1,
+            b.key("a"),
+            &mut super::super::deposit::os_rng().expect("rng"),
+        )
+        .expect("deposit");
+        let sid = secret_id(&b.republic_id, &dep);
+        b.commit(applied(2, op(&dep)), &SEATS[..2]);
+        let (mut seats, mut dirs) = (Vec::new(), Vec::new());
+        for name in SEATS {
+            let mut st = genesis_seat(name, &b, b.blocks.clone());
+            dirs.push(crate::net::vault_payload::tests::attach_storage(&mut st, &[(&sid, &file)]));
+            st.vault_sync_held();
+            st.files.vault.held.insert(sid.clone());
+            st.vault_rx.test_queue = Some(TestQueue { room: 10_000, ..Default::default() });
+            seats.push(st);
+        }
+        prepare(&seats[0], &sid, shares).expect("durable pending shares");
+        Fixture { b, dep, file, sid, seats, _dirs: dirs }
+    }
+
+    impl Fixture {
+        /// Deliver what the seats queued to every other seat, until quiet.
+        fn pump(&mut self) {
+            loop {
+                let mut sent = Vec::new();
+                for st in &mut self.seats {
+                    sent.append(&mut st.vault_rx.test_queue.as_mut().expect("queue").sent);
+                }
+                if sent.is_empty() {
+                    return;
+                }
+                for frame in sent {
+                    for st in self.seats.iter_mut().filter(|st| st.member() != *frame.by()) {
+                        match &frame {
+                            VaultFrame::Rotation(f) => rotation::receive(st, &f.by, &f.secret_id, &f.body),
+                            VaultFrame::Receipt(f) => {
+                                st.cmd_net_vault_receipt(&f.by, f.secret_id.clone(), f.verdict.as_str().into(), f.rev)
+                                    .expect("receipt");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Every seat but `by` records a verified receipt from `by`.
+        fn receipt(&mut self, by: &str) {
+            for st in self.seats.iter_mut().filter(|st| st.member() != by) {
+                st.vault_rx
+                    .status
+                    .receipts
+                    .entry(self.sid.clone())
+                    .or_default()
+                    .insert(by.into(), VaultReceipt { verified: true, rev: 1 });
+            }
+        }
+
+        fn share(&self, i: usize) -> Option<Share> {
+            share(&self.seats[i], &self.dep, &self.sid)
+        }
+
+        fn opens_with(&self, holders: &[usize]) -> bool {
+            let shares: Vec<_> = holders
+                .iter()
+                .filter_map(|&i| {
+                    let x = u8::try_from(i + 1).ok()?;
+                    Some(molt_vault::SeatShare { seat: SEATS[i].into(), x, share: self.share(i)? })
+                })
+                .collect();
+            molt_vault::read(&self.dep, &self.b.republic_id, &shares, &self.file)
+                .is_ok_and(|r| r.text.0 == "initial")
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_round_keeps_the_undelivered_shares_until_their_holders_have_them() {
+        let mut f = undelivered();
+        let sid = f.sid.clone();
+        tick(&mut f.seats[2]);
+        f.pump();
+        assert!(f.share(2).is_some());
+        // d asked for its share but the answer is still out
+        tick(&mut f.seats[3]);
+        f.seats[3].vault_rx.test_queue.as_mut().expect("queue").sent.clear();
+        // the receipt of b counts although b holds nothing
+        f.receipt("b");
+        rotation::request(&mut f.seats[1], &sid).expect("join");
+        f.pump();
+        for i in [0, 3] {
+            assert!(rotation::load(&f.seats[i], &sid).is_some(), "{} joined", SEATS[i]);
+        }
+        tick(&mut f.seats[3]);
+        f.pump();
+        assert!(f.share(3).is_some(), "delivery continues beside the round");
+        assert!(f.opens_with(&[2, 3]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fresh_attempt_and_a_new_device_table_keep_the_undelivered_shares() {
+        let mut f = undelivered();
+        let sid = f.sid.clone();
+        f.receipt("b");
+        f.receipt("c");
+        rotation::request(&mut f.seats[0], &sid).expect("join");
+        let held = |st: &State| {
+            let round = rotation::load(st, &sid).expect("round");
+            assert!(matches!(round.initial, Some(Journal::InitialDealerV1 { .. })));
+            round.attempt()
+        };
+        assert_eq!(held(&f.seats[0]), 0);
+        let mut next = f.dep.clone();
+        next.attempt = 1;
+        rotation::retry_for_test(&mut f.seats[0], &sid, &next).expect("fresh attempt");
+        assert_eq!(held(&f.seats[0]), 1);
+        let round = rotation::load(&f.seats[0], &sid).expect("round");
+        rotation::store(&f.seats[0], &sid, &round.on_devices("replaced")).expect("older table");
+        rotation::retry_for_test(&mut f.seats[0], &sid, &next).expect("current table");
+        assert_eq!(held(&f.seats[0]), 1);
+        clear(&f.seats[0], &sid);
+        assert!(rotation::load(&f.seats[0], &sid).is_some_and(|r| r.initial.is_none()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_share_delivered_during_a_round_does_not_stall_it() {
+        let mut f = undelivered();
+        let sid = f.sid.clone();
+        for i in [1, 2] {
+            tick(&mut f.seats[i]);
+            f.pump();
+        }
+        rotation::request(&mut f.seats[3], &sid).expect("join without a share");
+        f.seats[3].vault_rx.test_queue.as_mut().expect("queue").sent.clear();
+        tick(&mut f.seats[3]);
+        f.pump();
+        assert!(f.share(3).is_some());
+        for _ in 0..20 {
+            for st in &mut f.seats {
+                rotation::request(st, &sid).expect("participation");
+            }
+            f.pump();
+        }
+        for st in &f.seats {
+            let round = rotation::load(st, &sid).expect("round");
+            assert!(round.certificate().is_some(), "{}", st.member());
+        }
+        assert!(read(&f.seats[0], &sid).expect("journal").is_none(), "all delivered");
     }
 
     #[tokio::test]

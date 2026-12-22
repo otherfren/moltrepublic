@@ -414,3 +414,13 @@ async fn rotation_never_runs_on_an_unapproved_device_key() {
         "a never-anchored replacement cannot participate"
     );
 }
+
+#[test]
+fn a_round_written_without_a_carried_journal_still_loads_and_keeps_its_shape() {
+    let round = Round::new("parent", "devices").expect("rng");
+    let raw = encode(&round);
+    let shape: serde_json::Value = serde_json::from_slice(&raw).expect("json");
+    assert!(shape.get("initial").is_none());
+    let back: Round = serde_json::from_slice(&raw).expect("v0.1.15 round");
+    assert!(back.initial.is_none());
+}
