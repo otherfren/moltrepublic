@@ -1845,6 +1845,7 @@ impl State {
         self.chain.peer_on_branch_floor.insert(from.to_string(), seq);
         let now = self.presence_now();
         self.chain.peer_on_branch.insert(from.to_string(), (seq, height, hash, now));
+        self.record_final();
     }
 
     /// F1: a newer frame of `from` than this one showed it on our branch
@@ -2022,6 +2023,7 @@ impl State {
             if let Some(h) = self.chain.peer_heights.get_mut(from) {
                 *h = (*h).min(head);
             }
+            self.record_final();
             self.chain.resent_at.clear();
             self.sign_held_approvals();
             self.resend_standing_approvals();

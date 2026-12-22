@@ -567,7 +567,8 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
     behind never seals (below). The premise that remains: an honest seat
     that is level seals only at its own head+1, which every other seat
     has passed once it reported a higher head.
-  - R is `(height, block id)`, raised whenever F is computed, persisted
+  - R is `(height, block id)`, raised whenever F is computed - on a chain
+    that enables the final hold (§7.8) as soon as a report arrives - persisted
     in `transport.state` (`final_reached`, `final_reached_id`) by the
     engine's own `SaveFinalReached`, loaded at open before the chain is
     adopted (no write before the load), and counts only while that block

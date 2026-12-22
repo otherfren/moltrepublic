@@ -2,10 +2,10 @@
 
 //! The final hold: when it is on, and what it keeps.
 
-use super::rank_tests::{pruned_and_extended, next_cut, ranked, recover_request, seat, SEATS};
+use super::rank_tests::{card_beside, id_of, next_cut, note, pruned_and_extended, ranked, recover_request, seat, SEATS};
 use super::test_support::*;
 use super::*;
-use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, FINAL_HOLD_CAP, FINAL_HOLD_FEATURE, RANK_CAP};
+use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, FINAL_HOLD_CAP, FINAL_HOLD_FEATURE, RANK_CAP, RANK_FEATURE};
 use molt_core::{ProposalId, Surface, WorkspaceEvent};
 use serde_json::json;
 
@@ -14,6 +14,16 @@ fn voted() -> Builder {
     let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE], false);
     b.commit_applied(1, &["a", "b"]);
     b.commit_org(2, "set_features", FINAL_HOLD_FEATURE, &["a", "b"]);
+    b
+}
+
+/// [`ranked`], founded with the hold too: a cut at 2, a card at 3.
+fn ranked_hold() -> Builder {
+    let mut b = Builder::new_with_features(&SEATS, 2, &[BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE], false);
+    b.commit_applied(1, &["a", "b"]);
+    let cut = next_cut(&b);
+    b.push(cut);
+    b.commit_applied(3, &["a", "b"]);
     b
 }
 
@@ -86,4 +96,29 @@ fn a_restore_without_the_hold_capability_is_refused() {
     caps.push(FINAL_HOLD_CAP.to_string());
     recover_request(&mut a, &b, caps);
     assert!(!a.session.notice.starts_with("recover-refused"), "{}", a.session.notice);
+}
+
+/// A report raises the reached `F` when it arrives, not when somebody
+/// reads it: the reporter's next frame may mark it diverged, and a
+/// diverged seat shows nothing.
+#[test]
+fn a_report_alone_records_the_reached_f() {
+    let mut b = ranked_hold();
+    let first = b.seal(4, note(700), &["a", "b"]);
+    let rival = card_beside(&b, &first, true, &["b", "c"]);
+    let mut bs = seat("b", &b);
+    b.push(first.clone());
+    b.commit(note(701), &["a", "b"]);
+    for (i, block) in b.blocks[4..].iter().enumerate() {
+        let seq = 10 + u64::try_from(i).expect("small");
+        wire(&mut bs, "a", seq, WorkspaceEvent::Committed(block.clone()));
+        wire(&mut bs, "c", seq, WorkspaceEvent::Committed(block.clone()));
+    }
+    let top = b.blocks.last().expect("tip");
+    // read raw: a read of F would raise it
+    let reached = |st: &crate::State| st.final_reached.borrow().clone();
+    assert_eq!(reached(&bs), Some((top.height, id_of(&b, top))));
+    wire(&mut bs, "c", 20, WorkspaceEvent::Committed(rival));
+    assert!(bs.chain.diverged.contains_key("c"));
+    assert_eq!(reached(&bs), Some((top.height, id_of(&b, top))), "still names the block");
 }

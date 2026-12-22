@@ -131,6 +131,15 @@ impl State {
         self.shown_by_all().0 >= height
     }
 
+    /// Raise the reached `F` as a report arrives, on a chain that enabled
+    /// the hold: the next frame may mark its sender diverged, and a
+    /// diverged seat shows nothing.
+    pub(crate) fn record_final(&self) {
+        if self.hold_from().is_some() {
+            self.ratchet_final(self.shown_by_all().0);
+        }
+    }
+
     /// Raise the reached `F` to `shown` and return it; a reached block no
     /// longer held counts as nothing.
     fn ratchet_final(&self, shown: u64) -> u64 {
