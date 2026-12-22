@@ -154,7 +154,8 @@ async fn a_folded_cut_survives_a_lost_base_over_the_relay() {
     let dir = std::fs::read_dir(root.join("member"))
         .expect("workspace root")
         .filter_map(|e| Some(e.ok()?.path()))
-        .find(|p| p.is_dir())
+        // the root holds dot-directories of its own beside the workspace
+        .find(|p| p.join("manifest.toml").is_file())
         .expect("the joined workspace");
     let base = dir.join("wiki_base.bin");
     if !base.exists() {
