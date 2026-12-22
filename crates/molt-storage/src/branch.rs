@@ -115,6 +115,21 @@ pub fn open_bundle(data: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>, 
     Ok(Zeroizing::new(pt))
 }
 
+/// Create `path` owner-only and write it; an existing file is an error.
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 /// Write a sealed bundle to `dest` (atomic replace).
 ///
 /// # Errors
@@ -124,9 +139,14 @@ pub fn write_bundle_file(dest: &std::path::Path, plain: &[u8], passphrase: &str)
     if let Some(dir) = dest.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = dest.with_extension("tmp");
-    std::fs::write(&tmp, &sealed)?;
-    std::fs::rename(&tmp, dest)?;
+    // a fresh file under an unguessable name, never one that is there
+    let tag: [u8; 8] = crate::os_random()?;
+    let tmp = dest.with_file_name(format!(".molt-bundle-{:016x}.part", u64::from_le_bytes(tag)));
+    let staged = write_new(&tmp, &sealed).and_then(|()| std::fs::rename(&tmp, dest));
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(u64::try_from(sealed.len()).unwrap_or(u64::MAX))
 }
 
@@ -157,6 +177,26 @@ mod tests {
         params[BUNDLE_MAGIC.len() + SALT_LEN + 4] ^= 1;
         assert!(open_bundle(&params, "correct horse battery").is_err(), "the parameters are bound");
         assert!(seal_bundle(b"x", "short").is_err(), "the export's passphrase policy");
+    }
+
+    /// The bundle is staged in a fresh owner-only file: whatever already
+    /// sits beside `dest` stays as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_is_staged_in_a_file_of_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dest = tmp.path().join("split.bundle");
+        let other = tmp.path().join("other");
+        std::fs::write(&other, b"keep").expect("other");
+        std::os::unix::fs::symlink(&other, tmp.path().join("split.tmp")).expect("link");
+        write_bundle_file(&dest, b"{}", "correct horse battery").expect("write");
+        assert_eq!(std::fs::read(&other).expect("other"), b"keep");
+        assert_eq!(&*read_bundle_file(&dest, "correct horse battery").expect("open"), b"{}");
+        let meta = std::fs::symlink_metadata(&dest).expect("meta");
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(tmp.path()).expect("dir").count(), 3, "no staging file stays");
     }
 
     #[test]
