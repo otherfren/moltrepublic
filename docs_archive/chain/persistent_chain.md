@@ -814,8 +814,11 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   whole chain and one anchored at the cut get the same verdict. Below K,
   and without the key, m signatures stay enough.
 - `final=displaced` (§7.5) is an ERROR on a chain that enables the key.
-- Not covered yet: a served checkpoint that replaces the whole chain, and a
-  way back for a seat that left a block the others hold as final.
+- A served cut replaces the held chain only if its state carries every
+  decision final here, each with the payload it was made with; else it is
+  refused as `final` and the stash is freed.
+- Not covered yet: a way back for a seat that left a block the others hold
+  as final.
 - Downgrade wall: a chain that enables the key raises the manifest to
   `STORAGE_VERSION_FINAL_HOLD = 8`; a restore request, its re-request
   after the seal and the welcome all refuse a device without the capability.

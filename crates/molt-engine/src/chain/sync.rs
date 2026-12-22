@@ -258,9 +258,13 @@ impl State {
             }
             self.chain.pending_blocks.retain(|h, _| *h > head.height);
             self.chain.pending_from.insert(block.height, from.to_string());
+            let id = self.block_id_of(&block);
             self.chain.pending_blocks.insert(block.height, block);
             shed_highest(&mut self.chain.pending_blocks);
             self.try_adopt_from_blob();
+            if self.chain.final_refused.contains(&id) {
+                return;
+            }
             self.request_catchup(head.height + 1);
         }
     }

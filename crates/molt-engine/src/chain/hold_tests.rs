@@ -457,3 +457,52 @@ fn a_cut_below_the_enabling_block_keeps_the_threshold() {
     let blob = checkpoint_state(&b.blocks, cut.height - 1).expect("state");
     walk_suffix_chain(&blob, &b.blocks[2..], &b.republic_id, Held::wiki(None)).expect("from the cut");
 }
+
+/// `other` grown to `upto` by b and c, its cut state there and the cut.
+fn served_cut(other: &mut Builder, upto: u64) -> (molt_core::CheckpointState, ChainBlock) {
+    let mut id = 1000;
+    while other.blocks.last().expect("tip").height < upto {
+        other.commit(note(id), &["b", "c"]);
+        id += 1;
+    }
+    (checkpoint_state(&other.blocks, upto).expect("state"), next_cut(other))
+}
+
+/// A cut state stands in for the blocks below it, so under the hold it has
+/// to carry every decision final here, each as it was made.
+#[test]
+fn a_served_cut_without_a_final_decision_is_refused() {
+    let mut b = ranked_hold();
+    let base = b.clone();
+    let mut bs = seat("b", &b);
+    let mut seq = five_final(&mut bs, &mut b);
+    // one lacks the final cards, one names another payload for a final id
+    let mut lacking = base.clone();
+    let mut altered = base;
+    for id in 700..705u64 {
+        let payload = json!({ "op": "add_note", "id": id, "other": id == 702 });
+        altered.commit(ChainChange::Applied { proposal_id: id, surface: Surface::Memory, payload }, &["b", "c"]);
+    }
+    for other in [&mut lacking, &mut altered] {
+        let (blob, cut) = served_cut(other, 12);
+        for body in [WorkspaceEvent::CheckpointServed { blob }, WorkspaceEvent::Committed(cut)] {
+            wire(&mut bs, "c", seq, body);
+            seq += 1;
+        }
+        stands(&bs, &b, "c");
+        assert!(bs.chain.served_blobs.is_empty(), "the stash is free again");
+    }
+}
+
+/// The honest cut of this branch still brings a seat forward.
+#[test]
+fn a_served_cut_with_every_final_decision_is_taken() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    let (blob, cut) = served_cut(&mut b, 12);
+    wire(&mut bs, "c", seq, WorkspaceEvent::CheckpointServed { blob });
+    wire(&mut bs, "c", seq + 1, WorkspaceEvent::Committed(cut.clone()));
+    assert_eq!(tip(&bs), (cut.height, id_of(&b, &cut)));
+    assert_eq!((bs.final_height(), bs.hold_on()), (cut.height, true));
+}
