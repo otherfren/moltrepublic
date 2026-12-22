@@ -1109,6 +1109,9 @@ pub struct WikiExportReport {
     pub patches: usize,
     /// Files in the verified tree.
     pub files: usize,
+    /// Approved pages the export leaves out for their name
+    /// ([`molt_core::wiki_fold::nameable`]), escaped.
+    pub skipped: Vec<String>,
 }
 
 /// **Verify a wiki export against the tree it shipped** (`docs/memory/
@@ -1128,7 +1131,8 @@ pub struct WikiExportReport {
 /// 3. every wiki patch carries ≥ m distinct valid signatures against the
 ///    roster valid at ITS height, heights ascend, no proposal applies twice,
 /// 4. [`molt_core::wiki_fold::wiki_fold`] over the patch payloads equals
-///    `tree` exactly.
+///    `tree` exactly, but for pages the export writes under no name
+///    ([`WikiExportReport::skipped`]).
 ///
 /// **What it does NOT prove: completeness.** An exporter can omit trailing
 /// patches and ship an older, still genuinely approved state. Freshness needs
@@ -1230,17 +1234,21 @@ pub fn verify_wiki_export(
 
     // 4. the fold IS the tree — same function the republic runs on its own state
     let folded = molt_core::wiki_fold::wiki_fold(&payloads);
+    let mut skipped = Vec::new();
     for (path, content) in &folded {
         match tree.get(path) {
+            // the export writes no such name; shipped by an older one, it is
+            // compared like any other
+            None if !molt_core::wiki_fold::nameable(path) => skipped.push(path.escape_debug().to_string()),
             None => return Err(format!("tree: {path} is missing from the export")),
             Some(shipped) if shipped != content => {
-                return Err(format!("tree: {path} differs from the folded patches"))
+                return Err(format!("tree: {} differs from the folded patches", path.escape_debug()))
             }
             Some(_) => {}
         }
     }
     if let Some(extra) = tree.keys().find(|p| !folded.contains_key(*p)) {
-        return Err(format!("tree: {extra} is not in the folded patches"));
+        return Err(format!("tree: {} is not in the folded patches", extra.escape_debug()));
     }
 
     Ok(WikiExportReport {
@@ -1252,6 +1260,7 @@ pub fn verify_wiki_export(
         membership_blocks,
         patches: payloads.len(),
         files: tree.len(),
+        skipped,
     })
 }
 

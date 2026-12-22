@@ -173,6 +173,8 @@ so the verifier can never drift from the writer. A thin new example binary
 `crates/molt-engine/examples/verify_wiki_export.rs` (first example in the
 crate) does the I/O: `cargo run -p molt-engine --example verify_wiki_export
 -- <dir>` prints per-step verdicts and exits non-zero on any failure.
+A page the export leaves out for its name (`wiki_fold::nameable`) is listed
+as `skipped`, not a failure; any other missing page is one.
 `verify_sealed_roster`-adjacent helpers stay `pub(crate)`; the new function
 lives beside `verify_chain`, which is already public.
 

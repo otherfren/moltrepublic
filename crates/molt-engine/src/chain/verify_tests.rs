@@ -1025,6 +1025,38 @@ fn a_wiki_export_bundle_verifies_against_its_tree() {
     );
 }
 
+/// A page the export leaves out for its name is reported, not a fault; any
+/// other difference still is one, for such a page too.
+#[test]
+fn a_page_left_out_for_its_name_is_reported_and_the_rest_still_verifies() {
+    let add = |path: &str| {
+        format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,1 @@\n+x\n")
+    };
+    let mut b = wiki_fixture();
+    commit_wiki(&mut b, 4, &add("notes/.c.md"), &["petra", "walter"]);
+    commit_wiki(&mut b, 5, &add("d\u{202e}.md"), &["petra", "walter"]);
+    let json = bundle_json(&b.blocks);
+
+    let mut tree = wiki_fixture_tree();
+    let report = verify_wiki_export(&json, &tree).expect("only the named pages are left out");
+    assert_eq!(report.skipped, ["d\\u{202e}.md", "notes/.c.md"]);
+    assert_eq!(report.files, 2);
+
+    // an older export shipped the page: its content counts
+    tree.insert("notes/.c.md".to_string(), "x\n".to_string());
+    assert_eq!(verify_wiki_export(&json, &tree).expect("shipped as approved").skipped, ["d\\u{202e}.md"]);
+    tree.insert("notes/.c.md".to_string(), "y\n".to_string());
+    assert!(verify_wiki_export(&json, &tree).is_err(), "shipped and altered");
+
+    let mut tree = wiki_fixture_tree();
+    tree.insert(".extra.md".to_string(), "x\n".to_string());
+    assert!(verify_wiki_export(&json, &tree).is_err(), "never approved");
+    let mut tree = wiki_fixture_tree();
+    tree.remove("notes/b.md");
+    let err = verify_wiki_export(&json, &tree).expect_err("a plain name must be there");
+    assert!(err.contains("notes/b.md is missing"), "{err}");
+}
+
 #[test]
 fn a_tampered_file_in_the_tree_fails_verification() {
     let b = wiki_fixture();

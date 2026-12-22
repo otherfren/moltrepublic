@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Checks that `<dir>/wiki` is exactly the fold of the patches in
-//! `<dir>/proof/bundle.json`, and that each of those patches carries the
+//! `<dir>/proof/bundle.json` (pages left out for their name are listed), and that each of those patches carries the
 //! threshold signatures of the republic's sealed roster. Needs no republic
 //! membership and no key. Exits non-zero on any failure.
 //!
@@ -44,6 +44,9 @@ fn main() -> ExitCode {
     );
     println!("patches  ok  verified={}", report.patches);
     println!("tree     ok  files={}", report.files);
+    for path in &report.skipped {
+        println!("skipped  --  left out for its name: {path}");
+    }
     println!("note     authenticity and m-of-n approval, not completeness");
     ExitCode::SUCCESS
 }

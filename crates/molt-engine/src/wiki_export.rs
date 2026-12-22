@@ -331,7 +331,8 @@ of any signature and is not checked here.
    proposal id that appears twice.
 4. **Fold.** Apply the patches in height order (below) and compare the result
    with `wiki/` byte for byte, in both directions: a missing file, an extra
-   file and a changed byte all fail.
+   file and a changed byte all fail. The one exception is a missing file whose
+   name the export does not write (below): report it as left out.
 
 ## Byte layouts
 
@@ -403,9 +404,11 @@ context, and either a whole patch applies or none of it does. A patch that
 does not apply is void and is skipped - it moves nothing. Paths are relative,
 at most eight segments, without empty, `.` or `..` segments.
 
-A page whose path has a segment that starts with a dot, holds a control or
-invisible character or is longer than 255 bytes stays in the fold but is not
-written to `wiki/`. The reference verifier names it as missing.
+The export does not write a page whose path has a segment that starts with a
+dot, is longer than 255 bytes, or holds a control character (U+0000-001F,
+U+007F-009F) or one of U+00AD, U+061C, U+180E, U+200B-200F, U+2028-202E,
+U+2060-206F, U+FEFF. Such a page stays in the fold; the reference verifier
+lists it as `skipped`, and the export still verifies.
 
 ## What this discloses
 
