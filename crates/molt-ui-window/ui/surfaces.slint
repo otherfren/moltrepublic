@@ -22,7 +22,7 @@
 // panes stay independently editable under scripts/dev-ui.sh hot-reload.
 
 import { Theme, Strings, HintTip, Board, BoardNavRow, BoardCard, BoardJoin, BoardHalo, BoardPick, WikiState, WikiNavRow, WikiTabRow, WikiBlock, WikiSpan, WikiProp, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
-import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar } from "components.slint";
+import { AppButton, AppField, AppArea, AppDropdown, ScrollHint, DotLabel, InsetWell, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
 import { GraphCanvas, DragCard, GraphEdge } from "graph.slint";
 
 // ---------------------------------------------------------------------------
@@ -4301,6 +4301,10 @@ export component NodeChooser inherits VerticalLayout {
             placeholder: "http://….onion:18081";
             text <=> Purse.node-draft;
             invalid: Purse.node-error != "";
+            edited => {
+                Purse.suggested = false;
+                Purse.node-error = "";
+            }
             accepted => {
                 Purse.use-node(Purse.node-draft);
             }
@@ -4314,6 +4318,11 @@ export component NodeChooser inherits VerticalLayout {
             }
         }
     }
+    if Purse.suggested: VaultNote {
+        text: Strings.wl-suggested;
+        color: Theme.text;
+    }
+    VaultNote { text: Strings.wl-scope; }
     if Purse.node-error != "": Text {
         text: Purse.node-error;
         color: Theme.bad;
@@ -4321,67 +4330,54 @@ export component NodeChooser inherits VerticalLayout {
     }
 }
 
-// The deposit address with the W11 warning directly above it - never
-// dismissable while spending is unbuilt (design §7) - the QR and Copy.
-export component PurseAddress inherits HorizontalLayout {
-    spacing: 16px;
-    // a QR needs light ground on every theme
-    Rectangle {
-        width: 168px;
-        height: 168px;
-        background: #ffffff;
-        border-radius: Theme.win95 ? 0px : 8px;
-        border-width: Theme.border-w;
-        border-color: Theme.line;
-        Image {
-            x: 8px;
-            y: 8px;
-            width: parent.width - 16px;
-            height: parent.height - 16px;
-            source: Purse.qr;
-            image-rendering: pixelated;
-            accessible-role: image;
-            accessible-label: "QR";
-        }
+// The host keeps the loss warning pinned above its scrolling body.
+component PurseQr inherits Rectangle {
+    width: 168px;
+    height: 168px;
+    background: #ffffff;
+    border-radius: Theme.radius;
+    Image {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        source: Purse.qr;
+        image-rendering: pixelated;
+        accessible-role: image;
+        accessible-label: Strings.wl-qr;
     }
-    VerticalLayout {
-        spacing: 8px;
-        alignment: start;
-        horizontal-stretch: 1;
-        wl-warning := Text {
-            text: Strings.wl-warning;
-            color: Theme.bad;
-            font-size: Theme.fs-h2;
-            font-weight: 800;
-            wrap: word-wrap;
-            preferred-width: 0;
-        }
-        Rectangle {
-            background: Theme.bg;
-            border-radius: Theme.win95 ? 0px : 6px;
-            border-width: Theme.border-w;
-            border-color: Theme.line;
-            VerticalLayout {
-                padding: 10px;
-                wl-address := Text {
-                    text: Purse.address;
-                    color: Theme.text;
-                    font-size: Theme.fs-cap;
-                    font-family: "DejaVu Sans Mono";
-                    wrap: char-wrap;
-                    preferred-width: 0;
-                }
-            }
-        }
-        HorizontalLayout {
+}
+
+component PurseAddress inherits Rectangle {
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: contents.preferred-height;
+    in property <bool> narrow: true;
+    contents := HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 12px;
             alignment: start;
-            AppButton {
-                label: Strings.wl-copy;
-                clicked => {
-                    Purse.copy(Purse.address);
+            horizontal-stretch: 1;
+            Text {
+                text: Purse.address;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-family: "DejaVu Sans Mono";
+                wrap: char-wrap;
+                preferred-width: 0;
+            }
+            HorizontalLayout {
+                alignment: start;
+                AppButton {
+                    label: Strings.wl-copy;
+                    clicked => { Purse.copy(Purse.address); }
                 }
             }
+            if root.narrow: PurseQr { }
         }
+        if !root.narrow: PurseQr { }
     }
 }
 
@@ -4396,15 +4392,12 @@ export component PurseNotes inherits VerticalLayout {
     }
 }
 
-// The purse stage (U2, U4): the node first if none is set, then the one
-// bar, then the address. The founding wizard's last step and the panel
-// over the main window (`later`) are this one component.
+// The wizard, dialog and Balance keep progress visible during node selection.
 export component PurseStage inherits VerticalLayout {
     in property <bool> later: false;
     spacing: 10px;
     if Purse.phase == 4 && Purse.address != "": PurseAddress { }
-    if Purse.phase != 4 && Purse.node == "": NodeChooser { }
-    if Purse.phase != 4 && Purse.node != "": VerticalLayout {
+    if Purse.phase != 4: VerticalLayout {
         spacing: 8px;
         Text {
             text: Purse.run-line;
@@ -4431,12 +4424,13 @@ export component PurseStage inherits VerticalLayout {
             font-size: Theme.fs-cap;
             wrap: word-wrap;
         }
-        if root.later && !Purse.run-aborted: Text {
+        if root.later && !Purse.run-aborted && !Purse.address-pending: Text {
             text: Strings.wl-online;
             color: Theme.dim;
             font-size: Theme.fs-cap;
         }
-        if Purse.run-aborted || Purse.can-start: HorizontalLayout {
+        if Purse.node == "" && !Purse.address-pending: NodeChooser { }
+        if (Purse.run-aborted || Purse.can-start) && Purse.node != "": HorizontalLayout {
             alignment: start;
             AppButton {
                 label: Strings.wl-try-again;
@@ -4471,198 +4465,19 @@ export component PurseStage inherits VerticalLayout {
     }
 }
 
-export component WalletPane inherits VerticalLayout {
-    in property <string> view;
-    spacing: 8px;
-
-    if root.view != "history" && root.view != "send" && root.view != "receive"
-        && root.view != "settings" && root.view != "status": VerticalLayout {
-        spacing: 8px;
-        PaneHeader {
-            glyph: "💰";
-            title: Strings.wl-title-balance;
-            mock: false;
-        }
-        PanePanel {
-            if Purse.phase == 4 && Purse.can-watch: VerticalLayout {
-                spacing: 6px;
-                padding: 8px;
-                wl-balance := Text {
-                    text: Purse.balance;
-                    color: Theme.text;
-                    font-size: Theme.fs-h1 + 10px;
-                    font-weight: 800;
-                }
-                if Purse.pending != "": Text {
-                    text: Purse.pending;
-                    color: Theme.dim;
-                    font-size: Theme.fs-body;
-                }
-            }
-            if Purse.phase == 4 && !Purse.can-watch: VaultNote {
-                text: Strings.wl-not-visible;
-            }
-            if Purse.phase == 4 && Purse.fault-line != "": Text {
-                text: Purse.fault-line;
-                color: Theme.warn;
-                font-size: Theme.fs-cap;
-            }
-            if Purse.phase == 3: PurseStage { }
-            if Purse.phase == 2 && Purse.node == "": NodeChooser { }
-            if Purse.phase == 2 && !Purse.run-active: HorizontalLayout {
-                alignment: start;
-                wl-setup-btn := AppButton {
-                    label: Strings.wl-set-up;
-                    primary: true;
-                    enabled: Purse.node != "";
-                    clicked => {
-                        Purse.set-up();
-                    }
-                }
-            }
-            if Purse.phase == 1: VaultNote {
-                text: Strings.wl-bounds;
-            }
-            if Purse.phase == 0: VaultNote {
-                text: Strings.wl-not-chain;
-            }
+// Details follow the votes and scroll separately even for a long roster.
+export component WalletDetails inherits VerticalLayout {
+    property <bool> expanded;
+    spacing: 6px;
+    HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: (root.expanded ? "− " : "+ ") + Strings.wl-details;
+            clicked => { root.expanded = !root.expanded; }
         }
     }
-
-    if root.view == "receive": VerticalLayout {
-        spacing: 8px;
-        PaneHeader {
-            glyph: "📥";
-            title: Strings.wl-title-receive;
-            mock: false;
-        }
-        PanePanel {
-            if Purse.address != "": PurseAddress { }
-            if Purse.address == "": VaultNote {
-                text: Purse.address-pending ? Strings.wl-address-pending : Strings.wl-no-address;
-            }
-        }
-    }
-
-    if root.view == "history": VerticalLayout {
-        spacing: 8px;
-        PaneHeader {
-            glyph: "📜";
-            title: Strings.wl-title-history;
-            mock: false;
-        }
-        PanePanel {
-            if Purse.history.length == 0: VaultNote {
-                text: Strings.wl-empty-history;
-            }
-            for t in Purse.history: Rectangle {
-                background: Theme.panel-2;
-                border-radius: Theme.win95 ? 0px : 8px;
-                border-width: Theme.border-w;
-                border-color: Theme.line;
-                height: max(44px, Theme.fs-body * 1.4 + 20px, txrow.preferred-height);
-                accessible-role: list-item;
-                accessible-label: t.amount;
-                txrow := HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-top: t.dust ? 10px : 0px;
-                    padding-bottom: t.dust ? 10px : 0px;
-                    spacing: 10px;
-                    Rectangle {
-                        width: 20px;
-                        clip: true;
-                        Text {
-                            text: t.dust ? "🧹" : t.incoming ? "📥" : "📤";
-                            font-family: "Twemoji Mozilla";
-                            font-size: 14px;
-                            width: 100%;
-                            height: 100%;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                    // a layout of its own: the dust sentence wraps to the row's width
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        Text {
-                            text: t.amount;
-                            color: t.dust ? Theme.faint : t.incoming ? Theme.good : Theme.text;
-                            font-size: Theme.fs-body;
-                            font-weight: t.dust ? 400 : 700;
-                            wrap: t.dust ? word-wrap : no-wrap;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Text {
-                        text: t.date;
-                        color: Theme.faint;
-                        font-size: Theme.fs-cap;
-                        vertical-alignment: center;
-                    }
-                    // the tone says "confirmed"; a Twemoji check, never a
-                    // thin text glyph
-                    if !t.confirmed && !t.dust: Text {
-                        text: t.conf;
-                        color: Theme.warn;
-                        font-size: Theme.fs-cap;
-                        vertical-alignment: center;
-                    }
-                    if t.confirmed: Text {
-                        text: "✅";
-                        font-family: "Twemoji Mozilla";
-                        font-size: 14px;
-                        vertical-alignment: center;
-                    }
-                }
-                TouchArea {
-                    pointer-event(ev) => {
-                        if (!t.dust && ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
-                            txmenu.show({ x: self.mouse-x, y: self.mouse-y });
-                        }
-                    }
-                }
-                txmenu := ContextMenuArea {
-                    width: 0px;
-                    height: 0px;
-                    enabled: false;
-                    Menu {
-                        MenuItem {
-                            title: Strings.wl-copy-txid;
-                            activated => {
-                                Purse.copy(t.txid);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if root.view == "send": VerticalLayout {
-        spacing: 8px;
-        PaneHeader {
-            glyph: "📤";
-            title: Strings.wl-title-send;
-            mock: false;
-        }
-        PanePanel {
-            VaultNote {
-                text: Strings.wl-send-locked;
-            }
-        }
-    }
-
-    // Details (U6): the technique, and only here. The wallet's votes list
-    // below it in the same view (app.slint).
-    if root.view == "status": VerticalLayout {
-        spacing: 8px;
-        PaneHeader {
-            glyph: "🔎";
-            title: Strings.wl-title-details;
-            mock: false;
-        }
+    if root.expanded: PanePanel {
+        height: 160px * Theme.ui-scale;
         SettingRow {
             label: Strings.wl-node;
             value: Purse.node-line;
@@ -4689,6 +4504,243 @@ export component WalletPane inherits VerticalLayout {
             color: Theme.warn;
             font-size: Theme.fs-cap;
         }
+    }
+}
+
+component WalletReceipt inherits Rectangle {
+    in property <WalletTxRow> tx;
+    accessible-role: list-item;
+    accessible-label: tx.dust ? tx.amount : tx.amount + " · " + tx.date + " · " + tx.conf;
+    background: keys.has-focus ? Theme.accent-soft : Theme.panel-2;
+    border-radius: Theme.radius;
+    border-width: keys.has-focus ? 2px : Theme.border-w;
+    border-color: keys.has-focus ? Theme.accent : Theme.line;
+    height: body.preferred-height;
+    keys := FocusScope {
+        enabled: !root.tx.dust;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                Purse.copy(root.tx.txid);
+                return accept;
+            }
+            reject
+        }
+    }
+    hit := TouchArea {
+        enabled: !root.tx.dust;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                txmenu.show({ x: self.mouse-x, y: self.mouse-y });
+            }
+        }
+    }
+    txmenu := ContextMenuArea {
+        width: 0px;
+        height: 0px;
+        enabled: false;
+        Menu {
+            MenuItem {
+                title: Strings.wl-copy-txid;
+                activated => { Purse.copy(root.tx.txid); }
+            }
+        }
+    }
+    body := VerticalLayout {
+        padding: 12px;
+        spacing: 5px;
+        Text {
+            text: root.tx.amount;
+            color: root.tx.dust ? Theme.dim : Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: root.tx.dust ? 400 : 700;
+            wrap: root.tx.dust ? word-wrap : char-wrap;
+            preferred-width: 0;
+        }
+        VaultNote {
+            text: root.tx.dust ? Strings.wl-excluded :
+                (root.tx.date == "" ? "" : root.tx.date + " · ") + root.tx.conf;
+            color: root.tx.dust ? Theme.dim : root.tx.confirmed ? Theme.good : Theme.warn;
+        }
+        if !root.tx.dust && keys.has-focus: HorizontalLayout {
+            alignment: start;
+            AppButton {
+                label: Strings.wl-copy-txid;
+                clicked => { Purse.copy(root.tx.txid); }
+            }
+        }
+    }
+}
+
+// Balance and History share the same local visibility and scan status.
+component WalletStatus inherits VerticalLayout {
+    in property <bool> history;
+    callback node();
+    spacing: 6px;
+    Text {
+        text: Strings.wl-watch;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if Purse.local-view: VaultNote { text: Strings.wl-local-view; }
+    if !Purse.can-watch: VaultNote {
+        text: root.history ? Strings.wl-hidden-history : Strings.wl-not-visible;
+    }
+    if Purse.can-watch: VaultNote {
+        text: Purse.node == "" && !Purse.update-needed
+            ? Strings.wl-choose-node : Purse.scan-line;
+        color: Purse.scan-current ? Theme.dim : Theme.warn;
+    }
+    if Purse.can-watch && Purse.node-action: HorizontalLayout {
+        alignment: start;
+        AppButton {
+            label: Strings.wl-title-settings;
+            clicked => { root.node(); }
+        }
+    }
+}
+
+export component WalletPane inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <string> view;
+    callback navigate(string);
+    spacing: 8px;
+
+    if root.view == "balance" || root.view == "": VerticalLayout {
+        spacing: 8px;
+        PaneHeader {
+            glyph: "💰";
+            title: Purse.phase == 2 || Purse.phase == 3 ? Strings.wl-stage-title : Strings.wl-title-balance;
+            mock: false;
+        }
+        PanePanel {
+            if Purse.phase == 4: VerticalLayout {
+                spacing: 10px;
+                padding: 6px;
+                WalletStatus { node => { root.navigate("settings"); } }
+                if Purse.balance != "" && !Purse.scan-current: VaultNote { text: Strings.wl-last; }
+                if Purse.balance != "": Text {
+                    text: Purse.balance;
+                    color: Theme.text;
+                    font-size: Theme.fs-h1 + 8px;
+                    font-weight: 800;
+                    wrap: char-wrap;
+                    preferred-width: 0;
+                }
+                if Purse.pending != "": VaultNote {
+                    text: Purse.pending;
+                    font-size: Theme.fs-body;
+                }
+                if Purse.can-watch: HorizontalLayout {
+                    alignment: start;
+                    AppButton {
+                        label: Strings.wl-view-history;
+                        clicked => { root.navigate("history"); }
+                    }
+                }
+            }
+            if Purse.phase == 3: PurseStage { later: true; }
+            if Purse.open-vote: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: Purse.vote-count;
+                    font-size: Theme.fs-h2;
+                    font-weight: 700;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if Purse.voted: VaultNote { text: Strings.wl-votes-wait; }
+                VaultNote { text: Purse.online-line; }
+                HorizontalLayout {
+                    alignment: start;
+                    AppButton {
+                        label: Purse.voted ? Strings.wl-voted : Strings.wl-vote;
+                        primary: !Purse.voted;
+                        clicked => { root.navigate("status"); }
+                    }
+                }
+                if Purse.node == "": NodeChooser { }
+            }
+            if Purse.phase == 2 && !Purse.open-vote && !Purse.run-active: VerticalLayout {
+                spacing: 10px;
+                PurseNotes { }
+                VaultNote { text: Purse.online-line; }
+                if Purse.node == "": NodeChooser { }
+                HorizontalLayout {
+                    alignment: start;
+                    AppButton {
+                        label: Purse.submitting ? Strings.wl-submitting : Strings.wl-set-up;
+                        primary: true;
+                        enabled: Purse.node != "" && !Purse.submitting;
+                        clicked => { Purse.set-up(); }
+                    }
+                }
+            }
+            if Purse.phase <= 1: VaultNote {
+                text: Purse.phase == 1 ? Strings.wl-bounds : Strings.wl-not-chain;
+            }
+        }
+    }
+
+    if root.view == "receive" || root.view == "history": VerticalLayout {
+        spacing: 8px;
+        PaneHeader {
+            glyph: root.view == "receive" ? "📥" : "📜";
+            title: root.view == "receive" ? Strings.wl-title-receive : Strings.wl-title-history;
+            mock: false;
+        }
+        if root.view == "receive" && Purse.address != "": FixedWarning { text: Strings.wl-warning; }
+        PanePanel {
+            scroll-key: root.view;
+            if root.view == "receive" && Purse.address != "": PurseAddress { narrow: root.narrow; }
+            if root.view == "history" && Purse.phase == 4: VerticalLayout {
+                spacing: 10px;
+                WalletStatus {
+                    history: true;
+                    node => { root.navigate("settings"); }
+                }
+                if Purse.history.length == 0 && Purse.scan-current: VaultNote {
+                    text: Strings.wl-empty-history;
+                }
+                for t in Purse.history: WalletReceipt { tx: t; }
+            }
+            if Purse.phase != 4 || (root.view == "receive" && Purse.address == ""): VerticalLayout {
+                spacing: 8px;
+                VaultNote {
+                    text: Purse.address-pending ? Strings.wl-address-pending :
+                        Purse.phase == 3 ? Purse.run-line :
+                        Purse.open-vote ? Purse.vote-count : Strings.wl-no-address;
+                }
+                if Purse.phase != 4: HorizontalLayout {
+                    alignment: start;
+                    AppButton {
+                        label: Purse.open-vote ? (Purse.voted ? Strings.wl-voted : Strings.wl-vote) : Strings.wl-open-setup;
+                        clicked => { root.navigate(Purse.open-vote ? "status" : "balance"); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.view == "send": VerticalLayout {
+        spacing: 8px;
+        PaneHeader {
+            glyph: "📤";
+            title: Strings.wl-title-send;
+            mock: false;
+        }
+        PanePanel {
+            VaultNote { text: Strings.wl-send-locked; }
+        }
+    }
+
+    if root.view == "status": PaneHeader {
+        glyph: "🔎";
+        title: Strings.wl-title-details;
+        mock: false;
     }
 
     if root.view == "settings": VerticalLayout {

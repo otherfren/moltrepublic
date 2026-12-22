@@ -62,6 +62,8 @@ fn ready() -> WalletView {
         participants: 3,
         phase: WalletPhase::Ready,
         can_watch: true,
+        scan_has_data: true,
+        scan_current: true,
         connected: true,
         ..WalletView::default()
     }
@@ -152,7 +154,7 @@ fn the_dust_row_wraps_inside_its_row() {
     use molt_core::wallet::WalletTxView;
     let mut v = ready();
     v.history = vec![
-        WalletTxView { txid: "aa".to_string(), incoming: true, amount: 1_000_000_000_000, height: 9, at: Some(0), confirmations: 30, dust: 0 },
+        WalletTxView { txid: "aa".to_string(), incoming: true, amount: 1_000_000_000_000, height: 9, at: Some(0), confirmations: 30, pending_amount: Some(0), dust: 0 },
         WalletTxView { incoming: true, amount: 300_000_000, dust: 1204, ..WalletTxView::default() },
     ];
     let (ui, _shown) = wallet_screen("history", &v);
@@ -680,4 +682,174 @@ fn the_node_flow_reaches_the_engine() {
         wait(&|s| s.settings.wallet_daemon_url == plain && s.settings.wallet_daemon_confirmed),
         "the plaintext node, confirmed"
     );
+}
+
+#[test]
+fn wallet_visibility_and_sync_are_distinct_from_empty_history() {
+    let v = WalletView { can_watch: false, ..ready() };
+    let (ui, _shown) = wallet_screen("history", &v);
+    assert!(shown(&ui, "History not visible yet"));
+    assert!(!shown(&ui, "Nothing received yet"));
+    ui.global::<Purse>().set_node("http://node.onion".into());
+    let mut v = ready();
+    v.balance = 0;
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&v));
+    settle();
+    assert!(shown(&ui, "Receive and watch only"));
+    assert!(shown(&ui, "Nothing received yet"));
+    v.scan_paused = Some("update needed".into());
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&v));
+    settle();
+    assert!(shown(&ui, "Scanning paused: update needed"));
+    assert!(!shown(&ui, "Nothing received yet"));
+    assert!(!ui.global::<Purse>().get_node_action());
+    ui.set_selected_view("balance".into());
+    settle();
+    assert!(shown(&ui, "Last known balance"));
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&WalletView { phase: WalletPhase::Ready, can_watch: true, ..Default::default() }));
+    settle();
+    assert!(!shown(&ui, "0 XMR"));
+}
+
+#[test]
+fn wallet_setup_is_visible_without_node_and_suggestion_is_local_to_run() {
+    let mut r = readiness(true);
+    r.daemon_hint = "http://suggestion.onion".into();
+    let v = WalletView { phase: WalletPhase::Init, run: Some(r), ..Default::default() };
+    let (ui, _shown) = wallet_screen("balance", &v);
+    let p = ui.global::<Purse>();
+    p.set_panel_dismissed(true);
+    settle();
+    assert!(shown(&ui, "Waiting for members 1/3"));
+    assert!(shown(&ui, "Suggested by a member"));
+    crate::wallet::apply_wallet(&ui, 0, "other", Some(&ready()));
+    assert_eq!(p.get_node_draft(), "");
+}
+
+#[test]
+fn wallet_vote_precedes_another_setup_and_send_is_last() {
+    use crate::surfaces::{surface_data, SurfacesBundle};
+    use std::collections::HashMap;
+    let v = WalletView { phase: WalletPhase::NoPurse, participants: 3, ..Default::default() };
+    let (ui, _shown) = wallet_screen("balance", &v);
+    let snap = serde_json::from_value(serde_json::json!({
+        "surface": "wallet", "gated": true, "applied": [],
+        "pending": [{"id": 7, "surface": "wallet", "state": "proposed", "approvals": 1,
+                     "threshold": 2, "payload": {"op": "wallet_init"}}]
+    })).expect("snapshot");
+    let mut tab = surface_data(0, molt_core::Surface::Wallet, &snap, "a", None, &HashMap::new(), &HashMap::new());
+    let vote = tab.pending.pop().expect("setup vote");
+    tab.pending.resize_with(LIST_PAGE_SIZE, ProposalRowData::default);
+    tab.pending.push(vote);
+    let mut bundle = SurfacesBundle {
+        member: "a".into(), wallet: Some(v), surfaces: vec![tab], ..Default::default()
+    };
+    crate::mirror::apply_surfaces(&ui, &bundle);
+    settle();
+    let views = ui.get_surfaces().row_data(0).expect("wallet").views;
+    let keys: Vec<_> = views.iter().map(|row| row.key.to_string()).collect();
+    assert_eq!(keys, ["balance", "history", "receive", "status", "settings", "send"]);
+    assert!(shown(&ui, "1 of 2 approvals"));
+    assert!(!shown(&ui, "Propose setup"));
+    let route = Rc::new(RefCell::new(String::new()));
+    let sink = route.clone();
+    ui.on_select_view(move |surface, key| *sink.borrow_mut() = format!("{surface}/{key}"));
+    let page = Rc::new(std::cell::Cell::new(0));
+    let delta = page.clone();
+    ui.on_page_list(move |_, _, n| delta.set(n));
+    click(&ui, &one(&ui, "Review vote"));
+    assert_eq!(page.get(), 1);
+    bundle.surfaces[0].pending[LIST_PAGE_SIZE].my_vote = 1;
+    crate::mirror::apply_surfaces(&ui, &bundle);
+    settle();
+    assert!(shown(&ui, "View vote"));
+    assert!(shown(&ui, "Waiting for approvals"));
+    assert_eq!(route.borrow().as_str(), "wallet/status");
+}
+
+#[test]
+fn wallet_locked_receipt_has_an_accessible_copy_action() {
+    let tx = serde_json::from_value(serde_json::json!({
+        "txid": "aa", "incoming": true, "amount": 1000000000000u64, "pending_amount": 500000000000u64, "confirmations": 23
+    })).expect("receipt");
+    let (ui, _shown) = wallet_screen("history", &WalletView { history: vec![tx], ..ready() });
+    let copied = Rc::new(RefCell::new(String::new()));
+    let sink = copied.clone();
+    ui.global::<Purse>().on_copy(move |id| *sink.borrow_mut() = id.to_string());
+    assert!(any_text(&ui, |label| label.contains("Waiting for unlock") && label.contains("0.5 XMR")));
+    click(&ui, &one(&ui, "+ 1 XMR"));
+    settle();
+    assert!(shown(&ui, "Copy transaction ID"));
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(copied.borrow().as_str(), "aa");
+}
+
+#[test]
+fn wallet_receive_reflows_and_the_warning_precedes_both_targets() {
+    let (ui, _shown) = wallet_screen("receive", &ready());
+    for (width, font, lang, theme, net) in [
+        (1200, 14., 0, 0, "mainnet"),
+        (700, 18., 1, 1, "stagenet"),
+        (700, 14., 0, 2, "testnet"),
+    ] {
+        apply_strings(&ui, lang);
+        ui.global::<Theme>().set_theme_index(theme);
+        ui.global::<Theme>().set_fs_app(font);
+        ui.window().set_size(slint::PhysicalSize::new(width, 900));
+        let v = WalletView { network: net.to_string(), ..ready() };
+        crate::wallet::apply_wallet(&ui, lang, "w", Some(&v));
+        settle();
+        let s = ui.global::<Strings>();
+        let warning = one(&ui, &s.get_wl_warning());
+        let addr = one(&ui, ADDRESS);
+        let qr = one(&ui, &s.get_wl_qr());
+        let copy = one(&ui, &s.get_wl_copy());
+        for item in [&addr, &qr, &copy] {
+            let at = item.absolute_position();
+            assert!(at.y >= warning.absolute_position().y + warning.size().height - 0.5);
+            assert!(item.size().width > 0. && at.x + item.size().width <= f32::from(u16::try_from(width).expect("fixture width")) + 0.5, "{net} {at:?} {:?}", item.size());
+        }
+        assert!(qr.size().width >= 150.);
+        if width == 700 {
+            assert!(qr.absolute_position().y > copy.absolute_position().y);
+        }
+    }
+}
+
+#[test]
+fn wallet_view_only_is_independent_of_scanning_and_votes_survive_a_long_roster() {
+    let (ui, _shown) = wallet_screen("balance", &ready());
+    ui.set_node_member("a".into());
+    let mut v = ready();
+    v.balance = u64::MAX;
+    v.shareholders = vec![("a".into(), molt_core::wallet::ShareStatus::WatchOnly)];
+    for i in 0..50 {
+        v.shareholders.push((format!("member-{i}"), molt_core::wallet::ShareStatus::Unknown));
+    }
+    v.scan_current = false;
+    ui.global::<Purse>().set_node("http://node.onion".into());
+    crate::wallet::apply_wallet(&ui, 0, "w", Some(&v));
+    settle();
+    assert!(shown(&ui, "This device has no key part"));
+    assert!(shown(&ui, "Catching up"));
+    assert!(shown(&ui, &crate::wallet::xmr(0, v.balance)));
+    ui.set_selected_view("status".into());
+    settle();
+    assert!(!shown(&ui, "member-49"));
+    let pending = one(&ui, &ui.global::<Strings>().get_mv_pending());
+    let toggle = one(&ui, "+ Technical details");
+    assert!(toggle.absolute_position().y > pending.absolute_position().y);
+    click(&ui, &toggle);
+    settle();
+    let first = one(&ui, "Height").absolute_position();
+    for _ in 0..50 {
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(first.x + 5., first.y + 5.),
+            delta_x: 0.,
+            delta_y: -60.,
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
+    }
+    assert!(shown(&ui, "member-49"), "the last seat scrolls into view");
+    assert!(pending.absolute_position().y < 900.);
 }

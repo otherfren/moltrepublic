@@ -777,11 +777,21 @@ export component CodeBlock inherits Rectangle {
     }
 }
 
+// A warning above the scroll viewport stays visible at every scroll position.
+export component FixedWarning inherits Text {
+    color: Theme.bad;
+    font-size: Theme.fs-h2;
+    font-weight: 800;
+    wrap: word-wrap;
+    preferred-width: 0;
+}
+
 // The one confirm-dialog skeleton every modal shares: dimmed scrim (click
 // dismisses), a centred dialog with title + body, an optional extra-content
 // slot (`@children`) and the Cancel/Confirm row. Escape handling stays with
 // the window's handle-escape(), which closes modals first.
 export component ConfirmModal inherits Rectangle {
+    in property <string> fixed-warning;
     in property <string> title;
     in property <string> body;
     in property <string> confirm-label;
@@ -879,6 +889,9 @@ export component ConfirmModal inherits Rectangle {
             }
             Rectangle {
                 height: cm-content.preferred-height > 0 ? 12px : 0px;
+            }
+            if root.fixed-warning != "": FixedWarning {
+                text: root.fixed-warning;
             }
             // not interactive: a flick would steal a drag inside (a grip, a
             // text selection); the wheel still scrolls

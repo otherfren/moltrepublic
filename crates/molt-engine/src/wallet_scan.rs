@@ -73,6 +73,8 @@ pub(crate) struct ScanReport {
 
 /// What the purse view shows of the scan.
 pub(crate) struct ScanShown {
+    pub(crate) has_data: bool,
+    pub(crate) current: bool,
     pub(crate) balance: u64,
     pub(crate) pending: u64,
     pub(crate) scan_height: u64,
@@ -95,9 +97,19 @@ impl ScanRt {
         self.paused = None;
     }
 
+    /// A probe or a retained height during a failed or syncing round
+    /// cannot vouch for the current balance.
+    fn current(&self) -> bool {
+        self.connected && self.paused.is_none() && self.error.is_empty()
+            && self.state.as_ref().is_some_and(|state| {
+                state.next_height() > state.birthday()
+                    && self.daemon_height == state.next_height().checked_sub(1)
+            })
+    }
+
     /// What the view shows apart from the state's content.
-    fn mark(&self) -> (bool, Option<u64>, bool, bool, Option<String>) {
-        (self.state.is_some(), self.daemon_height, self.connected, self.task.is_some(), self.paused.clone())
+    fn mark(&self) -> (bool, Option<u64>, bool, bool, bool, Option<String>) {
+        (self.state.is_some(), self.daemon_height, self.connected, self.current(), self.task.is_some(), self.paused.clone())
     }
 
     /// A workspace closed: nothing of its scan stays.
@@ -308,6 +320,8 @@ impl State {
         let scan = &self.purse.scan;
         let Some(state) = scan.state.as_ref() else {
             return ScanShown {
+                has_data: false,
+                current: false,
                 balance: 0,
                 pending: 0,
                 scan_height: 0,
@@ -323,18 +337,20 @@ impl State {
         let chain = scan.daemon_height.map_or(state.next_height(), |h| h.saturating_add(1).min(state.next_height()));
         let (balance, pending) = state.balance(chain);
         let mut txs: std::collections::BTreeMap<(u64, [u8; 32]), WalletTxView> = std::collections::BTreeMap::new();
-        for o in state.outputs() {
-            txs.entry((o.height, o.tx))
-                .and_modify(|t| t.amount = t.amount.saturating_add(o.amount))
-                .or_insert_with(|| WalletTxView {
-                    txid: hex::encode(o.tx),
-                    incoming: true,
-                    amount: o.amount,
-                    height: o.height,
-                    at: Some(o.at),
-                    confirmations: chain.saturating_sub(o.height),
-                    dust: 0,
-                });
+        for (o, confirmed) in state.classified_outputs(chain) {
+            let tx = txs.entry((o.height, o.tx)).or_insert_with(|| WalletTxView {
+                txid: hex::encode(o.tx),
+                incoming: true,
+                height: o.height,
+                at: Some(o.at),
+                confirmations: chain.saturating_sub(o.height),
+                pending_amount: Some(0),
+                ..WalletTxView::default()
+            });
+            tx.amount = tx.amount.saturating_add(o.amount);
+            if !confirmed {
+                tx.pending_amount = tx.pending_amount.map(|n| n.saturating_add(o.amount));
+            }
         }
         let mut history: Vec<WalletTxView> = txs.into_values().rev().collect();
         let dust = state.dust();
@@ -342,6 +358,8 @@ impl State {
             history.push(WalletTxView { incoming: true, amount: dust.total, dust: dust.count, ..WalletTxView::default() });
         }
         ScanShown {
+            has_data: state.next_height() > state.birthday(),
+            current: scan.current(),
             balance,
             pending,
             scan_height,
@@ -610,6 +628,29 @@ mod tests {
         assert_eq!((shown.balance, shown.pending, shown.scan_height), (11 * D, 4 * D, 119));
         assert!(shown.history.iter().all(|t| t.incoming));
         assert_eq!(shown.connected, None, "no scanner: the probe speaks");
+    }
+
+    #[test]
+    fn wallet_history_knows_locked_amounts_and_scan_progress() {
+        let (mut st, c) = seat_with_purse("a", &[]);
+        let mut state = ScanState::new(&c.address, c.birthday);
+        let h = c.birthday;
+        let mut locked = out(2, 7, h, 2 * D);
+        locked.lock = Lock::Block(h + 60);
+        state.apply(h, [1; 32], [0; 32], 0, vec![out(1, 7, h, D), locked]);
+        st.purse.scan.state = Some(scanned_to(state, h + 19));
+        let shown = st.wallet_scan_shown();
+        assert_eq!((shown.balance, shown.pending), (D, 2 * D));
+        assert_eq!(shown.history[0].pending_amount, Some(2 * D));
+        assert!(shown.has_data && !shown.current);
+        st.purse.scan.daemon_height = Some(h + 19);
+        st.purse.scan.connected = true;
+        assert!(st.wallet_scan_shown().current);
+        st.purse.scan.error = "syncing".into();
+        assert!(!st.wallet_scan_shown().current);
+        st.purse.scan.error.clear();
+        st.wallet_daemon_changed();
+        assert!(!st.wallet_scan_shown().current);
     }
 
     /// Dust is one row, last: count and total, no txid; never balance.

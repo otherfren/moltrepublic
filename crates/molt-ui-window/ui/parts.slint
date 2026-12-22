@@ -5,7 +5,7 @@
 // (app.slint) composes these into the actual screens.
 
 import { Theme, Strings, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
-import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar } from "components.slint";
+import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
 // title is split into its hotkey letter (rendered underlined; the window
@@ -3048,6 +3048,7 @@ export component RitualLog inherits Rectangle {
 // no matter how far the content scrolls. Footer order: [back] left, then
 // [log · alt · primary] right — an empty label hides its button.
 export component WizardFrame inherits VerticalLayout {
+    in property <string> fixed-warning;
     in property <string> title;
     // 0-based current step; the bar fills (step+1)/steps
     in property <int> step;
@@ -3131,6 +3132,12 @@ export component WizardFrame inherits VerticalLayout {
                 }
             }
         }
+    }
+
+    if root.fixed-warning != "": HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        FixedWarning { text: root.fixed-warning; }
     }
 
     // content column: the only part that scrolls

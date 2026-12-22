@@ -2110,9 +2110,7 @@ export global Strings {
     in property <string> quit-body;
     in property <string> quit-confirm;
 
-    // surface design mocks (surfaces.slint): the Memory / Vault /
-    // Wallet panes are badged UX drafts — sample data lives .slint-side
-    // only, labels come through the lexicon like every other string
+    // Badges for preview controls in surfaces.slint.
     in property <string> mock-badge;
     in property <string> mock-tip;
     // Memory (Multisig-Wiki)
@@ -2390,6 +2388,29 @@ export global Strings {
     in property <string> wl-note-lost;
     in property <string> wl-note-spend;
     in property <string> wl-warning;
+    in property <string> wl-watch;
+    in property <string> wl-local-view;
+    in property <string> wl-last;
+    in property <string> wl-current;
+    in property <string> wl-scanning;
+    in property <string> wl-hidden-history;
+    in property <string> wl-view-history;
+    in property <string> wl-vote;
+    in property <string> wl-voted;
+    in property <string> wl-votes-wait;
+    in property <string> wl-votes;
+    in property <string> wl-all;
+    in property <string> wl-submitting;
+    in property <string> wl-suggested;
+    in property <string> wl-scope;
+    in property <string> wl-open-setup;
+    in property <string> wl-details;
+    in property <string> wl-qr;
+    in property <string> wl-confirming-tx;
+    in property <string> wl-confirmed-tx;
+    in property <string> wl-locked-tx;
+    in property <string> wl-unknown-tx;
+    in property <string> wl-excluded;
     in property <string> wl-title-balance;
     in property <string> wl-pending;
     in property <string> wl-set-up;
@@ -2650,7 +2671,7 @@ export struct WalletTxRow {
     incoming: bool,
     amount: string, // "+ 1.25 XMR"
     date: string,
-    conf: string, // "3/20" until confirmed
+    conf: string, // localized receipt state
     confirmed: bool,
     txid: string,
     dust: bool, // the one dust row: `amount` is its whole sentence
@@ -2676,6 +2697,18 @@ export global Purse {
     in property <string> balance; // "1.25 XMR"
     in property <string> pending; // "0.5 XMR pending" ("" = none)
     in property <bool> can-watch;
+    in property <bool> local-view;
+    in property <bool> scan-current;
+    in property <string> scan-line;
+    in property <bool> update-needed;
+    out property <bool> node-action: !self.update-needed && (self.node == "" || self.fault-line != "");
+    in property <string> vote-count;
+    in property <bool> voted;
+    in property <int> vote-page-delta;
+    in property <string> online-line;
+    in-out property <bool> submitting;
+    in-out property <bool> suggested;
+    out property <bool> open-vote: self.phase == 2 && self.vote-count != "";
     in property <string> address;
     in property <bool> address-pending; // committed, not final here
     in property <image> qr; // the monero: URI

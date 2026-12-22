@@ -31,7 +31,7 @@ import {
 } from "parts.slint";
 // the staged surfaces' panes: Memory is a badged design mock, the board,
 // vault and wallet panes are real
-import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
+import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, WalletDetails, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
 import { GraphDrag } from "graph.slint";
 
 export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Purse, GraphDrag }
@@ -2794,6 +2794,12 @@ export component AppWindow inherits Window {
     property <bool> relay-clearnet-ack: false;
     // the node's twin of the acknowledgement, unchecked on every open
     property <bool> wl-node-ack: false;
+    function wallet-view(key: string) {
+        if (key == "status" && Purse.vote-page-delta != 0) {
+            root.page-list("wallet", "pending", Purse.vote-page-delta);
+        }
+        root.select-view("wallet", key);
+    }
     function open-clearnet-warning(url: string, kind: int) {
         root.open-clearnet-warnings([url], kind == 1, kind == 2);
     }
@@ -3527,8 +3533,8 @@ export component AppWindow inherits Window {
                                                 pending: v.key == "proposals" || v.key == "pending"
                                                     || (s.key == "wallet" && v.key == "status") ? s.pending-count
                                                     : (s.key == "chat" && v.key == "today" ? root.group-unread : 0);
-                                                alert: v.key == "pending" ? s.pending-my-vote-count : 0;
-                                                alert-total: v.key == "pending" ? s.pending-count : 0;
+                                                alert: v.key == "pending" || (s.key == "wallet" && v.key == "status") ? s.pending-my-vote-count : 0;
+                                                alert-total: v.key == "pending" || (s.key == "wallet" && v.key == "status") ? s.pending-count : 0;
                                                 chosen => {
                                                     root.mv-draft = "";
                                                     root.select-view(s.key, v.key);
@@ -3940,6 +3946,7 @@ export component AppWindow inherits Window {
                 property <int> cur: root.cw-step == 0 ? 0
                     : (root.cw-outcome == 1 ? (Purse.founding ? 4 : 3)
                     : ((root.cw-can-propose || root.cw-proposed) && root.cw-outcome == 0 ? 2 : 1));
+                fixed-warning: root.cw-outcome == 1 && Purse.founding && Purse.address != "" ? Strings.wl-warning : "";
                 title: Strings.cw-title;
                 // the purse stage is the last step where the charter has it (W9)
                 steps: Purse.founding || root.cw-prop-wallet ? 5 : 4;
@@ -5156,6 +5163,7 @@ export component AppWindow inherits Window {
                 // proof) · enter — so both sides' headers read the same
                 property <int> cur: root.jw-sealed ? (Purse.founding ? 4 : 3)
                     : (root.jw-proposed-name != "" ? 2 : 1);
+                fixed-warning: root.jw-sealed && Purse.founding && Purse.address != "" ? Strings.wl-warning : "";
                 title: Strings.jw-title;
                 steps: Purse.founding || root.jw-feat-wallet ? 5 : 4;
                 step: self.cur;
@@ -8727,8 +8735,10 @@ export component AppWindow inherits Window {
                             }
                         }
                         if s.key == "wallet": WalletPane {
+                            narrow: root.width < 940px * Theme.ui-scale;
                             vertical-stretch: root.selected-view == "status" ? 0 : 1;
                             view: root.selected-view;
+                            navigate(key) => { root.wallet-view(key); }
                         }
 
                         // …and their REAL threshold governance (gated: memory
@@ -8843,6 +8853,7 @@ export component AppWindow inherits Window {
                                     root.page-list(s.key, "pending", delta);
                                 }
                             }
+                            if s.key == "wallet": WalletDetails { }
                             // the applied log: memory shows it under its own
                             // Accepted sub-view, the other surfaces under
                             // Proposals (resp. wallet Status) - one
@@ -10821,6 +10832,7 @@ export component AppWindow inherits Window {
     if root.screen == AppScreen.main && (Purse.run-active || Purse.run-finished)
         && !Purse.panel-dismissed && Purse.confirm-kind == 0: ConfirmModal {
         dialog-width: 560px;
+        fixed-warning: Purse.phase == 4 && Purse.address != "" ? Strings.wl-warning : "";
         title: Strings.wl-stage-title;
         body: "";
         cancel-label: "";
@@ -11901,13 +11913,13 @@ export component AppWindow inherits Window {
             || (root.of-quests-draft && !root.org-feat-quests)
             || (root.of-rotation-draft && root.org-rotation-available)
             || (root.of-vault-draft && root.org-vault-enable == 1)
-            || (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && Purse.node != "");
+            || (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && !Purse.submitting && Purse.node != "");
         dismissed => {
             root.org-features-modal-open = false;
         }
         confirmed => {
             root.org-features-modal-open = false;
-            if (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && Purse.node != "") {
+            if (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && !Purse.submitting && Purse.node != "") {
                 Purse.set-up();
             }
             // OR-in the LIVE flags: a peer's enable can commit while the
@@ -11977,14 +11989,22 @@ export component AppWindow inherits Window {
             }
             // the purse (W4): its own set-up vote, never a set_features key
             if root.org-wallet-on: AppCheck { label: Strings.feat-wallet + Strings.feat-wip; checked: true; enabled: false; }
-            if !root.org-wallet-on && Purse.phase == 2: AppCheck {
+            if Purse.open-vote: AppButton {
+                label: Strings.feat-wallet + " · " + (Purse.voted ? Strings.wl-voted : Strings.wl-vote);
+                clicked => {
+                    root.org-features-modal-open = false;
+                    root.wallet-view("status");
+                }
+            }
+            if !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote: AppCheck {
+                enabled: !Purse.submitting;
                 label: Strings.feat-wallet + Strings.feat-wip;
                 checked <=> root.of-wallet-draft;
             }
             // ticking it is consenting to these (design §3.3); the set-up
             // needs this seat's node first (U4)
-            if !root.org-wallet-on && Purse.phase == 2 && root.of-wallet-draft: PurseNotes { }
-            if !root.org-wallet-on && Purse.phase == 2 && root.of-wallet-draft && Purse.node == "": NodeChooser { }
+            if !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && root.of-wallet-draft: PurseNotes { }
+            if !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && root.of-wallet-draft && Purse.node == "": NodeChooser { }
             if !root.org-wallet-on && Purse.phase != 2: HorizontalLayout {
                 height: 28px * Theme.ui-scale;
                 spacing: 10px;

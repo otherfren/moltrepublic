@@ -290,6 +290,8 @@ impl State {
                 .unwrap_or_default(),
             balance: if watch { scan.balance } else { 0 },
             pending: if watch { scan.pending } else { 0 },
+            scan_has_data: watch && scan.has_data,
+            scan_current: watch && scan.current,
             scan_height: scan.scan_height,
             scan_paused: scan.paused,
             history: if watch { scan.history } else { Vec::new() },
@@ -444,6 +446,8 @@ impl State {
 
     /// The daemon settings moved: forget the old height, ask the new one.
     pub(crate) fn wallet_daemon_changed(&mut self) {
+        // Keep saved receipts, but the old node no longer establishes freshness.
+        self.purse.scan.stop();
         self.cancel_wallet_init();
         self.purse.probe_gen += 1;
         self.purse.probing = false;

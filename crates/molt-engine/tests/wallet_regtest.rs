@@ -128,6 +128,8 @@ async fn a_regtest_daemon_mines_into_the_purse() {
         let v = wait_wallet(w, "the mined outputs", |v| v.history.len() == usize::try_from(TO_PURSE).expect("n") && v.scan_height >= paid_to).await;
         assert_eq!(v.balance, 0, "coinbase is locked");
         assert!(v.pending > 0);
+        assert!(v.scan_current && v.scan_has_data);
+        assert!(v.history.iter().all(|tx| tx.pending_amount == Some(tx.amount)));
         mined = v.pending;
     }
     eprintln!("regtest: {TO_PURSE} blocks to the purse, pending {mined} on every seat after {:?}", started.elapsed());
@@ -136,6 +138,7 @@ async fn a_regtest_daemon_mines_into_the_purse() {
     for w in &all {
         let v = wait_wallet(w, "the unlocked balance", |v| v.scan_height >= top && v.balance == mined).await;
         assert_eq!(v.pending, 0);
+        assert!(v.history.iter().all(|tx| tx.pending_amount == Some(0)));
         assert!(v.connected);
     }
     eprintln!("regtest: {UNLOCK} more blocks, balance {mined} on every seat after {:?}", started.elapsed());

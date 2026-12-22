@@ -138,7 +138,7 @@ feature. A `set_features` vote may carry `wallet` only as the enable-only
 ride-along of an already effective feature; adding it is refused with one
 line pointing at the purse. A legacy `wallet` feature (old wizard default,
 MCP founding, earlier vote) is therefore just a feature: its republic gets
-the same "Set up the purse" action and nothing happens without it.
+the same "Propose setup" action and nothing happens without it.
 
 **Birthday.** The proposer probes its daemon and proposes its height minus
 a small margin. Every approver compares the birthday to its own daemon: it
@@ -159,7 +159,10 @@ consent, not the card.
 **The card is reachable while the feature is off.** `wallet_init` is exempt
 from the feature gate at propose, approve and re-sign, and the wallet
 entry appears in the navigation as soon as an init is pending or applied.
-On a later enable the purse panel shows the card itself.
+Balance and Organization link to an open setup vote in Votes & details.
+The pending cards appear above the collapsible node and key details.
+The approval count refers to the vote. Everyone still has to participate
+in the following setup.
 
 The projection takes the **first** applied `wallet_init` and ignores any
 later one; the closed op set (§3.6) keeps a second from being proposed.
@@ -182,9 +185,9 @@ later one; the closed op set (§3.6) keeps a second from being proposed.
   leaving it moves the bar to the purse panel. Without `wallet` in the
   charter the wizard ends at the seal as today. The founding itself never
   waits for the purse: the republic is sealed before the stage begins, and
-  an aborted stage leaves it founded with the "Set up the purse" action.
+  an aborted run leaves it founded. Members can retry the run.
 - **Later (W10).** The organization dialog's wallet checkbox, and the
-  wallet view's "Set up the purse" in a republic without a purse, both
+  wallet view's "Propose setup" in a republic without a purse, both
   propose the init. When it is applied, the run starts as below and every
   seat gets the purse stage as a panel over the main window, with the same
   progress bar. All n must be online at once; the stage says so in one
@@ -483,10 +486,25 @@ Two files, because one secret must never be lost and the rest is cheap:
   default** (W11); every seat's must match the init's, and the purse
   records it.
 
-**Usability.** The purse looks and reads like the official Monero GUI in
-simple mode: balance, receive, history; the multi-party machinery stays
-invisible (no DKG, round, share or view-key words in the UI). The rules
-are in the plan, §11.
+**Usability (2026-12-22).** Balance and History state that the purse can
+only receive and watch. A separate local notice identifies a device without
+a key part. Send remains locked. The address, QR and copy action sit under a
+fixed loss warning on Receive, in both wizards and in the setup dialog.
+
+The local scanner supplies two facts in `WalletView`. `scan_has_data` means
+at least one block has been scanned for this purse. `scan_current` also
+requires the last scan to have succeeded and reached its node's tip.
+A saved scan can show a last known balance while offline. Before the
+first scan the figure stays blank. Only a current scan can report an
+empty history. The GUI treats older snapshots without these fields as
+unknown.
+
+`WalletTxView.pending_amount` counts the pending portion of each payment
+using the balance rules. It is absent for old snapshots and dust.
+History distinguishes waiting for confirmations from waiting for unlock
+and gives the pending portion of a partially locked payment. Selecting a
+payment exposes Copy transaction ID. Return copies the focused payment's
+ID. The context menu remains available.
 
 ## 8. Stage 2 — spending (gated, not designed here)
 

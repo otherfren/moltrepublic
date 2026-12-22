@@ -109,6 +109,8 @@ pub struct WalletTxView {
     pub at: Option<u64>,
     /// Confirmations so far.
     pub confirmations: u64,
+    /// Portion still pending under the balance rules. Absent on older rows and dust.
+    pub pending_amount: Option<u64>,
     /// The dust row: payments below 0.0001 XMR summed in `amount`, never
     /// in the balance; no txid, height or time. 0 = one transfer.
     pub dust: u64,
@@ -138,6 +140,10 @@ pub struct WalletView {
     pub connected: bool,
     /// Why scanning stopped: `update needed` (the fork) or `daemon fault`.
     pub scan_paused: Option<String>,
+    /// At least one block has been scanned for this purse, including a saved scan.
+    pub scan_has_data: bool,
+    /// The scanner matched its node on the latest successful round.
+    pub scan_current: bool,
     /// `rule_m`.
     pub threshold: u32,
     /// `rule_n`.
@@ -267,6 +273,8 @@ mod tests {
             balance: 5,
             pending: 6,
             scan_height: 7,
+            scan_has_data: true,
+            scan_current: false,
             daemon_height: 8,
             connected: true,
             scan_paused: Some("update needed".to_string()),
@@ -291,6 +299,7 @@ mod tests {
                 height: 10,
                 at: Some(11),
                 confirmations: 3,
+                pending_amount: Some(9),
                 dust: 0,
             }, WalletTxView {
                 incoming: true,
@@ -310,6 +319,8 @@ mod tests {
             "balance": 5,
             "pending": 6,
             "scan_height": 7,
+            "scan_has_data": true,
+            "scan_current": false,
             "daemon_height": 8,
             "connected": true,
             "scan_paused": "update needed",
@@ -334,6 +345,7 @@ mod tests {
                 "height": 10,
                 "at": 11,
                 "confirmations": 3,
+                "pending_amount": 9,
                 "dust": 0
             }, {
                 "txid": "",
@@ -342,6 +354,7 @@ mod tests {
                 "height": 0,
                 "at": null,
                 "confirmations": 0,
+                "pending_amount": null,
                 "dust": 1204
             }],
             "can_spend": false,
@@ -377,6 +390,9 @@ mod tests {
     fn an_empty_wallet_view_decodes() {
         let back: WalletView = serde_json::from_value(json!({})).expect("deserializes");
         assert_eq!(back, WalletView::default());
+        let old: WalletView = serde_json::from_value(json!({"connected": true, "history": [{"confirmations": 20}]})).expect("older view");
+        assert!(!old.scan_current && !old.scan_has_data);
+        assert_eq!(old.history[0].pending_amount, None);
         let run: WalletRunView = serde_json::from_value(json!({"stage": "round2"})).expect("deserializes");
         assert_eq!(run.stage, RunStage::Round2);
     }

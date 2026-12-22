@@ -1554,14 +1554,26 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
             // molt-core vocabulary (same list select_view validates against)
             let views: Vec<ViewItem> = Surface::parse(&s.key)
                 .map(|sf| {
-                    sf.views()
-                        .iter()
+                    let mut views: Vec<_> = sf.views().iter()
                         .map(|(key, label)| ViewItem {
                             key: (*key).into(),
                             name: view_label(b.lang, key, label).into(),
                             icon: view_icon(key).into(),
                         })
-                        .collect()
+                        .collect();
+                    if sf == Surface::Wallet {
+                        let l = crate::i18n::Lexicon::of(b.lang);
+                        views.sort_by_key(|row| row.key == "send");
+                        for row in &mut views {
+                            row.name = match row.key.as_str() {
+                                "status" => l.wl_title_details.into(),
+                                "settings" => l.wl_title_settings.into(),
+                                "send" => l.wl_title_send.into(),
+                                _ => continue,
+                            };
+                        }
+                    }
+                    views
                 })
                 .unwrap_or_default();
             SurfaceTab {
@@ -1913,6 +1925,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     ui.set_mp_img_budget(i32::try_from(b.org_stats.image_budget).unwrap_or(i32::MAX));
     crate::surfaces::apply_vault(ui, b);
     crate::wallet::apply_wallet(ui, b.lang, &b.workspace, b.wallet.as_ref());
+    crate::wallet::apply_vote(ui, b);
     crate::actions::wake::adopt(&b.workspace, b.lang);
     crate::actions::board::apply(ui, b);
 }

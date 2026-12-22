@@ -13,7 +13,30 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
     let p = ui.global::<Purse>();
     {
         let cx = ctx.clone();
-        p.on_set_up(move || cx.issue(PurseAct::SetUp.command()));
+        p.on_set_up(move || {
+            let Some(ui) = cx.weak.upgrade() else { return };
+            let purse = ui.global::<Purse>();
+            if purse.get_submitting() || purse.get_open_vote() {
+                return;
+            }
+            purse.set_submitting(true);
+            let workspace = purse.get_workspace();
+            let weak = cx.weak.clone();
+            let wallet = cx.wallet.clone();
+            cx.rt.spawn(async move {
+                let result = wallet.execute(PurseAct::SetUp.command()).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let purse = ui.global::<Purse>();
+                    if purse.get_workspace() == workspace {
+                        purse.set_submitting(false);
+                        if let Err(e) = result {
+                            ui.invoke_show_toast_error(crate::i18n::error_toast(&ui, &e));
+                        }
+                    }
+                });
+            });
+        });
     }
     {
         let cx = ctx.clone();
@@ -74,6 +97,7 @@ fn use_node(cx: &Ctx, url: &str, outside_tor: bool) {
             let p = ui.global::<Purse>();
             match res {
                 Ok(_) => {
+                    p.set_suggested(false);
                     p.set_node_draft("".into());
                     p.set_node_error("".into());
                 }

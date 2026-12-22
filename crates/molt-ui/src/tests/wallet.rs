@@ -68,8 +68,8 @@ fn an_abort_reads_as_one_reason() {
     assert!(line.aborted);
     assert_eq!(line.text, "bob declined");
     assert_eq!(line.missing, "");
-    assert_eq!(stage_line(0, &abort("not ready", &["bob"])).text, "bob is offline");
-    assert_eq!(stage_line(0, &abort("timeout", &["bob", "carol"])).text, "bob, carol are offline");
+    assert_eq!(stage_line(0, &abort("not ready", &["bob"])).text, "bob is not ready");
+    assert_eq!(stage_line(0, &abort("timeout", &["bob", "carol"])).text, "bob, carol are not ready");
     assert_eq!(stage_line(1, &abort("declined", &["bob"])).text, "bob hat abgelehnt");
     for reason in ["restart", "invalid", "equivocation", "transcript", "storage", "aborted", "something new"] {
         let text = stage_line(0, &abort(reason, &[])).text;
@@ -99,6 +99,8 @@ fn purse() -> WalletView {
         pending: 500_000_000_000,
         scan_height: 90,
         daemon_height: 100,
+        scan_has_data: true,
+        scan_current: true,
         connected: true,
         threshold: 2,
         participants: 3,
@@ -109,8 +111,8 @@ fn purse() -> WalletView {
             ("c".to_string(), ShareStatus::Unknown),
         ],
         history: vec![
-            WalletTxView { txid: "aa".to_string(), incoming: true, amount: XMR, height: 98, at: Some(0), confirmations: 3, dust: 0 },
-            WalletTxView { txid: "bb".to_string(), incoming: true, amount: XMR / 4, height: 10, at: Some(0), confirmations: 91, dust: 0 },
+            WalletTxView { txid: "aa".to_string(), incoming: true, amount: XMR, height: 98, at: Some(0), confirmations: 3, pending_amount: Some(XMR), dust: 0 },
+            WalletTxView { txid: "bb".to_string(), incoming: true, amount: XMR / 4, height: 10, at: Some(0), confirmations: 91, pending_amount: Some(0), dust: 0 },
         ],
         can_watch: true,
         ..WalletView::default()
@@ -155,7 +157,7 @@ fn the_purse_renders_its_rows() {
     assert_eq!(p.get_phase(), 4);
     let rows: Vec<WalletTxRow> = p.get_history().iter().collect();
     assert_eq!(rows.len(), 2);
-    assert_eq!((rows[0].amount.as_str(), rows[0].conf.as_str(), rows[0].confirmed), ("+ 1 XMR", "3/20", false));
+    assert_eq!((rows[0].amount.as_str(), rows[0].conf.as_str(), rows[0].confirmed), ("+ 1 XMR", "Pending 3/20", false));
     assert_eq!((rows[1].amount.as_str(), rows[1].confirmed), ("+ 0.25 XMR", true));
     assert_eq!(rows[1].txid, "bb");
     let seats: Vec<(String, String)> = p.get_seats().iter().map(|s| (s.name.to_string(), s.part.to_string())).collect();

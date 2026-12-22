@@ -316,15 +316,23 @@ impl ScanState {
         Step::Applied(new)
     }
 
+    /// Each receipt paired with whether it counts towards the balance.
+    /// Both the transaction list and the total use the same chain time.
+    pub fn classified_outputs(&self, chain_height: u64) -> impl Iterator<Item = (&Received, bool)> {
+        let chain_time = self.recent.last_key_value().map_or(0, |(_, b)| b.at);
+        self.outputs.iter().map(move |r| {
+            let confirmed = chain_height.saturating_sub(r.height) >= CONFIRMATIONS
+                && r.lock.open_at(chain_height, chain_time);
+            (r, confirmed)
+        })
+    }
+
     /// `(balance, pending)` in piconero with `chain_height` blocks in the
     /// chain (the daemon's `get_height`); pending until confirmed and
     /// unlocked, a time lock against the newest scanned block's time.
     pub fn balance(&self, chain_height: u64) -> (u64, u64) {
-        let chain_time = self.recent.last_key_value().map_or(0, |(_, b)| b.at);
-        self.outputs.iter().fold((0, 0), |(ok, wait), r| {
-            if chain_height.saturating_sub(r.height) >= CONFIRMATIONS
-                && r.lock.open_at(chain_height, chain_time)
-            {
+        self.classified_outputs(chain_height).fold((0, 0), |(ok, wait), (r, confirmed)| {
+            if confirmed {
                 (ok.saturating_add(r.amount), wait)
             } else {
                 (ok, wait.saturating_add(r.amount))

@@ -79,7 +79,11 @@ From `docs_archive/robo_scrum/board_graph.md`.
 
 - **Manual three-instance walk** (plan §16) not run: founding with the
   purse stage, same address, warning, mining, close/reopen, export/import,
-  phrase recovery watch-only, a later enable via the panel.
+  phrase recovery watch-only, a later enable via the panel. Use isolated
+  test data. Ask members what can be spent before opening Receive, whose
+  action is needed and how an offline purse differs from an empty one.
+  Record where the wording or layout confused them
+  ([Wallet UX](../docs_archive/ui/wallet_ux.md)).
 - **Retention pin**: while a `.lost` keys file exists, copies older than
   it are kept for good; only a restore or removing the file releases
   them. The dialog offers no restore. Decide on a restore-from-S3 action.

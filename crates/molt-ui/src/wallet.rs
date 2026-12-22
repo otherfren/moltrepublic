@@ -6,7 +6,7 @@
 use molt_core::relay::RelayKind;
 use molt_core::wallet::{RunStage, ShareStatus, WalletPhase, WalletRunView, WalletView};
 use molt_core::Command;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 
 use crate::i18n::Lexicon;
 use crate::{AppWindow, Purse, WalletSeatRow, WalletTxRow};
@@ -176,32 +176,50 @@ pub(crate) fn apply_wallet(ui: &AppWindow, lang: i32, ws: &str, view: Option<&Wa
     p.set_founding(v.founding);
     p.set_address_pending(v.address_pending);
     p.set_can_watch(v.can_watch);
-    p.set_balance(xmr(lang, v.balance).into());
-    p.set_pending(if v.pending > 0 { format!("{} {}", xmr(lang, v.pending), l.wl_pending) } else { String::new() }.into());
-    if p.get_address() != v.address.as_str() {
-        p.set_qr(if v.address.is_empty() { slint::Image::default() } else { qr_image(&v.address) });
-        p.set_address(v.address.as_str().into());
+    let visible = v.can_watch && v.scan_has_data && v.phase == WalletPhase::Ready && !v.address_pending;
+    p.set_local_view(v.shareholders.iter().any(|(name, status)| {
+        ui.get_node_member() == name.as_str() && *status == ShareStatus::WatchOnly
+    }));
+    p.set_balance(if visible { xmr(lang, v.balance) } else { String::new() }.into());
+    p.set_online_line(if v.participants > 0 {
+        l.wl_all.replace("{n}", &v.participants.to_string())
+    } else {
+        l.wl_online.to_string()
+    }.into());
+    p.set_pending(if visible && v.pending > 0 { format!("{} {}", xmr(lang, v.pending), l.wl_pending) } else { String::new() }.into());
+    let address = if v.address_pending { "" } else { v.address.as_str() };
+    if p.get_address() != address {
+        p.set_qr(if address.is_empty() { slint::Image::default() } else { qr_image(address) });
+        p.set_address(address.into());
     }
     let history: Vec<WalletTxRow> = v
         .history
         .iter()
+        .filter(|_| visible)
         .map(|t| {
             if t.dust > 0 {
                 let line = if t.dust == 1 { l.wl_dust_one } else { l.wl_dust }.replace("{n}", &grouped(lang, t.dust)).replace("{xmr}", &xmr(lang, t.amount));
                 return WalletTxRow { incoming: true, amount: line.into(), dust: true, ..WalletTxRow::default() };
             }
+            let state = match t.pending_amount {
+                _ if t.confirmations < CONFIRMATIONS => format!("{} {}/{CONFIRMATIONS}", l.wl_confirming_tx, t.confirmations),
+                Some(0) => l.wl_confirmed_tx.to_string(),
+                Some(n) if n < t.amount => format!("{} · {}", l.wl_locked_tx, xmr(lang, n)),
+                Some(_) => l.wl_locked_tx.to_string(),
+                None => l.wl_unknown_tx.to_string(),
+            };
             WalletTxRow {
                 incoming: t.incoming,
                 amount: format!("{} {}", if t.incoming { "+" } else { "-" }, xmr(lang, t.amount)).into(),
                 date: t.at.map(crate::labels::file_date_label).unwrap_or_default().into(),
-                conf: format!("{}/{CONFIRMATIONS}", t.confirmations.min(CONFIRMATIONS)).into(),
-                confirmed: t.confirmations >= CONFIRMATIONS,
+                conf: state.into(),
+                confirmed: t.confirmations >= CONFIRMATIONS && t.pending_amount == Some(0),
                 txid: t.txid.as_str().into(),
                 dust: false,
             }
         })
         .collect();
-    p.set_history(ModelRc::new(VecModel::from(history)));
+    crate::models::sync_rows(&p.get_history(), history, |m| p.set_history(m));
     let seats: Vec<WalletSeatRow> = v
         .shareholders
         .iter()
@@ -218,16 +236,26 @@ pub(crate) fn apply_wallet(ui: &AppWindow, lang: i32, ws: &str, view: Option<&Wa
         .collect();
     let held = v.shareholders.iter().filter(|(_, s)| *s == ShareStatus::Held).count();
     p.set_parts_line(format!("{held}/{}", v.participants).into());
-    p.set_seats(ModelRc::new(VecModel::from(seats)));
+    crate::models::sync_rows(&p.get_seats(), seats, |m| p.set_seats(m));
     p.set_network(v.network.as_str().into());
     p.set_height_line(format!("{} / {}", v.scan_height, v.daemon_height).into());
     let fault = match v.scan_paused.as_deref() {
         Some("update needed") => l.wl_paused_update,
         Some(_) => l.wl_node_fault,
-        None if v.phase == WalletPhase::Ready && !v.connected => l.wl_node_offline,
+        None if v.phase == WalletPhase::Ready && v.can_watch && !v.connected => l.wl_node_offline,
         None => "",
     };
     p.set_fault_line(fault.into());
+    let current = visible && v.scan_current && fault.is_empty();
+    p.set_scan_current(current);
+    p.set_scan_line(if !fault.is_empty() {
+        fault
+    } else if current {
+        l.wl_current
+    } else {
+        l.wl_scanning
+    }.into());
+    p.set_update_needed(v.scan_paused.as_deref() == Some("update needed"));
     apply_run(ui, lang, ws, v);
 }
 
@@ -238,6 +266,12 @@ fn apply_run(ui: &AppWindow, lang: i32, ws: &str, v: &WalletView) {
     // the edges below compare against this republic's last state, never another's
     if p.get_workspace() != ws {
         p.set_workspace(ws.into());
+        p.set_submitting(false);
+        p.set_vote_count("".into());
+        if p.get_suggested() {
+            p.set_node_draft("".into());
+            p.set_suggested(false);
+        }
         p.set_run_active(false);
         p.set_run_aborted(false);
         p.set_needs_consent(false);
@@ -268,9 +302,36 @@ fn apply_run(ui: &AppWindow, lang: i32, ws: &str, v: &WalletView) {
     p.set_can_start(can_start);
     p.set_needs_consent(asking);
     let hint = run.map(|r| r.daemon_hint.as_str()).unwrap_or_default();
+    if p.get_suggested() && (hint != p.get_node_draft().as_str() || !p.get_node().is_empty()) {
+        p.set_node_draft("".into());
+        p.set_suggested(false);
+    }
     if !hint.is_empty() && p.get_node().is_empty() && p.get_node_draft().is_empty() {
         p.set_node_draft(hint.into());
+        p.set_suggested(true);
     }
+}
+
+/// Use all open cards, even when the relevant vote is off the current page.
+pub(crate) fn apply_vote(ui: &AppWindow, b: &crate::surfaces::SurfacesBundle) {
+    use crate::surfaces::{page_of, LIST_PAGE_SIZE};
+    let p = ui.global::<Purse>();
+    let vote = b.surfaces.iter().find(|s| s.key == "wallet").and_then(|s| {
+        s.pending.iter().enumerate().filter(|(_, row)| row.wallet_init).min_by_key(|(_, row)| row.my_vote != 0)
+    });
+    let Some((index, row)) = vote else {
+        p.set_vote_count("".into());
+        p.set_vote_page_delta(0);
+        return;
+    };
+    let count = Lexicon::of(b.lang).wl_votes
+        .replace("{n}", &row.approvals.to_string())
+        .replace("{m}", &row.threshold.to_string());
+    p.set_vote_count(count.into());
+    p.set_voted(row.my_vote != 0);
+    let from = page_of(&b.list_pages, "wallet", "pending");
+    let to = index / LIST_PAGE_SIZE;
+    p.set_vote_page_delta(i32::try_from(to).unwrap_or_default() - i32::try_from(from).unwrap_or_default());
 }
 
 /// The configured node, mirrored live from the settings.

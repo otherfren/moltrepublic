@@ -1246,6 +1246,7 @@ pub(crate) struct ProposalRowData {
     pub(crate) patch_op: bool,
     /// A pending `task_ops` package: the card opens it on the board.
     pub(crate) board_op: bool,
+    pub(crate) wallet_init: bool,
     /// set_relays: the vote card renders the pool DIFF instead of the
     /// generic Ist/Soll pair — one row per union member, marked
     /// kept/added/removed (`RELAY_ROW_*`). Empty = not a relay op.
@@ -2326,6 +2327,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         charter_op: op == "set_charter",
         patch_op: op == "wiki_patch",
         board_op: op == molt_core::board_fold::OP,
+        wallet_init: p.surface == Surface::Wallet && op == "wallet_init",
         relay_changes: match op {
             "set_relays" => relay_pool_diff(&p.current, &p.proposed),
             // the feature vote reuses the set-diff rows; keys render as
