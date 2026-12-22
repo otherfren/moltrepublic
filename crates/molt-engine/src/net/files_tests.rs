@@ -84,3 +84,20 @@ fn a_silent_elected_holder_does_not_starve_a_repeated_piece_want() {
     );
     assert!(st.piece_source_if_elected(&id, &ident).is_none(), "one fallback answer per window");
 }
+
+/// A seat's repeated want rests; another seat, another series and the other
+/// kind of want do not wait for it.
+#[test]
+fn a_seats_want_for_one_series_rests_between_answers() {
+    let mut st = crate::tests::plain_state();
+    let (ada, bob) = ("ada".to_string(), "bob".to_string());
+    let (a, b) = (molt_core::MessageId([1u8; 16]), molt_core::MessageId([2u8; 16]));
+    assert!(st.want_heard(&ada, a, true));
+    assert!(!st.want_heard(&ada, a, true), "asked again at once");
+    assert!(st.want_heard(&bob, a, true) && st.want_heard(&ada, b, true) && st.want_heard(&ada, a, false));
+    for at in st.files.wants_heard.values_mut() {
+        *at -= 60;
+    }
+    assert!(st.want_heard(&ada, a, true), "the earliest honest repeat is taken up");
+    assert_eq!(st.files.wants_heard.len(), 1, "what rested is forgotten");
+}

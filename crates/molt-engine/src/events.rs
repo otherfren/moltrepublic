@@ -1167,6 +1167,7 @@ impl State {
         self.files.pending.clear();
         self.files.serving.clear();
         self.files.announced.clear();
+        self.files.wants_heard.clear();
         self.files.mirror = molt_core::MirrorState::default();
         self.files.mirror_decl_sent = 0;
         self.files.mirror_status_sent = 0;

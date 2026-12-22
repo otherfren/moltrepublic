@@ -156,6 +156,9 @@ never restarts). Fed by two sources:
    holder election is M4. A range job merges into a queued range job; a
    whole-series job absorbs it.
 
+Either want of one seat for one series is taken up at most once per 30 s
+(`WANT_REST_SECS`, v0.1.16); an asker's own repeat comes later than that.
+
 Pace (`molt_net::trickle`): one kind-447 event per
 `mirror_publish_interval_secs` (default 15, at least 1), and only while
 the group outbox is idle (`GroupHandle::outbox_busy`, raised for a pass

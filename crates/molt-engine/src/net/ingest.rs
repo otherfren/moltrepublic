@@ -926,7 +926,9 @@ impl State {
             // sharer's announcement names the series' publish stamp. Both
             // ride the encrypted group log — the link is the authenticator.
             WorkspaceEvent::FileWanted { id } if self.nostr.is_some() => {
-                self.serve_file_wanted(id);
+                if self.want_heard(&from, id, false) {
+                    self.serve_file_wanted(id);
+                }
             }
             WorkspaceEvent::FileServed { id, at } if self.nostr.is_some() => {
                 // trust gates (review 2026-08-10): only the SHARER's own

@@ -61,6 +61,10 @@ fn want_repeat() -> std::time::Duration {
     std::time::Duration::from_millis(WANT_REPEAT_MS.load(std::sync::atomic::Ordering::SeqCst))
 }
 
+/// A seat's want for a series is taken up at most this often (askers repeat
+/// after a minute at the earliest).
+const WANT_REST_SECS: u64 = 30;
+
 /// The job of one v2 share's piece fetch; `started_at` 0 is a stampless
 /// park.
 fn fetch_job(
@@ -626,6 +630,18 @@ impl State {
         });
     }
 
+    /// Whether `from`'s want for `id` is taken up now, and noted if so.
+    pub(crate) fn want_heard(&mut self, from: &MemberId, id: MessageId, pieces: bool) -> bool {
+        let now = crate::now_secs();
+        let rest = WANT_REST_SECS.min(want_repeat().as_secs() / 2);
+        self.files.wants_heard.retain(|_, at| now.saturating_sub(*at) < rest);
+        if self.files.wants_heard.contains_key(&(from.clone(), id, pieces)) {
+            return false;
+        }
+        self.files.wants_heard.insert((from.clone(), id, pieces), now);
+        true
+    }
+
     /// A `PieceWanted` landed: the lowest-named ONLINE holder answers -
     /// the sharer from its file, a complete mirror from its store - with
     /// exactly the ranges asked, bounded to the series' layout.
@@ -641,7 +657,14 @@ impl State {
         }
         // vault S3a: a payload every seat must hold, past the share,
         // mirror and cap gates below
-        if self.serve_vault_pieces(from, id, &ranges) || self.serve_vault_base_pieces(from, id, &ranges) {
+        if self.serve_vault_pieces(from, id, &ranges) {
+            return Ok(Reply::Ack);
+        }
+        if !self.want_heard(from, id, true) {
+            tracing::debug!(%from, %id, "piece_want=rested");
+            return Ok(Reply::Ack);
+        }
+        if self.serve_vault_base_pieces(from, id, &ranges) {
             return Ok(Reply::Ack);
         }
         // K6: the folded wiki base is a series without a share behind it
