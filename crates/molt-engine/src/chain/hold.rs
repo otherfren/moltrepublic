@@ -21,8 +21,9 @@ const REFUSED_KEPT: usize = 8192;
 pub(crate) struct FinalRefused {
     ids: BTreeSet<String>,
     order: VecDeque<String>,
-    /// Who was told our heads over which id.
-    told: BTreeSet<(MemberId, String)>,
+    /// Who was told our heads over which height: a block below `block-v2`
+    /// has any number of ids.
+    told: BTreeSet<(MemberId, u64)>,
 }
 
 impl FinalRefused {
@@ -34,7 +35,6 @@ impl FinalRefused {
     pub(super) fn forget(&mut self, id: &str) {
         if self.ids.remove(id) {
             self.order.retain(|o| o != id);
-            self.told.retain(|(_, o)| o != id);
         }
     }
 
@@ -47,7 +47,6 @@ impl FinalRefused {
         while self.order.len() > REFUSED_KEPT {
             if let Some(old) = self.order.pop_front() {
                 self.ids.remove(&old);
-                self.told.retain(|(_, id)| *id != old);
             }
         }
         true
@@ -151,7 +150,7 @@ impl State {
     }
 
     /// Mark `from` as parted at `since` and state our heads to it, once per
-    /// block; a request it answers with is served as ever.
+    /// height; a request it answers with is served as ever.
     fn mark_parted(&mut self, from: &str, seq: Option<u64>, block: &ChainBlock, since: u64) {
         if from.is_empty() || self.left_that_branch(from, seq, block.height) {
             return;
@@ -167,7 +166,7 @@ impl State {
         if known {
             return;
         }
-        if self.chain.final_refused.told.insert((from.to_string(), self.block_id_of(block))) {
+        if self.chain.final_refused.told.insert((from.to_string(), block.height)) {
             self.send_head_statement();
         }
     }
@@ -197,6 +196,7 @@ impl State {
             for v2 in [Some(0), None] {
                 self.chain.final_refused.forget(&block_id(&rid, b, v2));
             }
+            self.chain.final_refused.told.retain(|(_, h)| *h != b.height);
         }
     }
 

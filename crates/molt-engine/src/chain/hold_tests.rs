@@ -566,3 +566,24 @@ fn a_served_cut_without_the_hold_is_refused() {
     stands(&bs, &b, "c");
     assert!(bs.chain.served_blobs.is_empty());
 }
+
+/// Below `block-v2` one decision has any number of ids: they draw one head
+/// statement, not one each.
+#[test]
+fn variants_of_one_block_draw_one_head_statement() {
+    let mut b = super::block_identity_tests::enabled(5);
+    b.commit_org(90, "set_features", FINAL_HOLD_FEATURE, &["petra", "walter"]);
+    let mut st = chain_peer_3("walter", &b);
+    shows(&mut st, "petra", 10, &b);
+    shows(&mut st, "dora", 10, &b);
+    let own = st.next_seq;
+    for i in 0..10u64 {
+        let mut variant = b.blocks[1].clone();
+        variant.sigs.push(molt_core::RosterAttestation { member: "zz".into(), sig: format!("{i:064x}") });
+        wire(&mut st, "dora", 11 + 2 * i, WorkspaceEvent::Committed(variant));
+        assert!(st.chain.diverged.contains_key("dora"));
+        shows(&mut st, "dora", 12 + 2 * i, &b);
+        assert!(!st.chain.diverged.contains_key("dora"));
+    }
+    assert_eq!(st.next_seq, own + 1);
+}

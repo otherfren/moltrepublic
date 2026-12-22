@@ -811,8 +811,9 @@ A seat never replaces a block that is final here (`chain/hold.rs`).
   (`fork=refused rule=final`). Its id and the ids of what builds on it are
   remembered (the last 4096, runtime only): such a block is dropped with a
   debug line, never buffered, counted as a heal round or asked for. Its
-  sender is marked diverged and gets one head statement per block it was
-  marked for; its own request is served as ever.
+  sender is marked diverged and gets one head statement per height it was
+  marked for (below `block-v2` one decision has any number of ids); its own
+  request is served as ever.
 - The heal retry leaves out a seat that parted at or below F: asking again
   cannot bring it back. It stays marked until it shows this branch.
 - A cut above K is valid only with the signature of every seat
