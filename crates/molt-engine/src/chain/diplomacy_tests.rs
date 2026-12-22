@@ -75,21 +75,29 @@ fn bytes32(hex_text: &str) -> [u8; 32] {
 
 /// The run of a vote, from block 0 as a reader of the design would take it.
 fn run_of(b: &Builder, gen: u32, init: u64, t: u16) -> dkg::Run {
+    run_at(b, gen, init, t, [9; 32])
+}
+
+fn run_at(b: &Builder, gen: u32, init: u64, t: u16, nonce: [u8; 32]) -> dkg::Run {
     let ChainChange::Genesis { identities, .. } = &b.blocks[0].change else { panic!("a genesis") };
     let n = u16::try_from(identities.len()).expect("few");
-    dkg::Run::new(bytes32(&b.republic_id), init, gen, [9; 32], t, n, founding_table_hash(identities)).expect("a run")
+    dkg::Run::new(bytes32(&b.republic_id), init, gen, nonce, t, n, founding_table_hash(identities)).expect("a run")
 }
 
 /// A record whose attestations sign `altered(message)`. Its key is `t` real
 /// points, not a dealt one: the record cannot tell.
 fn record_over(b: &Builder, gen: u32, init: u64, t: u16, altered: &dyn Fn(Vec<u8>) -> Vec<u8>) -> Value {
+    record_at(b, gen, init, t, [9; 32], altered)
+}
+
+fn record_at(b: &Builder, gen: u32, init: u64, t: u16, nonce: [u8; 32], altered: &dyn Fn(Vec<u8>) -> Vec<u8>) -> Value {
     let points: Vec<String> = (0..t)
         .map(|i| molt_storage::derive_identity_key(&[u8::try_from(i).expect("few"); 32], &format!("{gen}/{init}")).1)
         .collect();
     let commitment: Vec<[u8; 32]> = points.iter().map(|p| bytes32(p)).collect();
-    let said = altered(dkg::attestation_message(&run_of(b, gen, init, t.max(2)), &[5; 32], &commitment));
+    let said = altered(dkg::attestation_message(&run_at(b, gen, init, t.max(2), nonce), &[5; 32], &commitment));
     let attest: Vec<String> = b.keys.iter().map(|(_, sk)| molt_storage::identity_sign(sk, &said)).collect();
-    json!({ "op": "key_set", "gen": gen, "init": init, "run": "09".repeat(32), "transcript": "05".repeat(32),
+    json!({ "op": "key_set", "gen": gen, "init": init, "run": hex::encode(nonce), "transcript": "05".repeat(32),
             "dao": points, "attest": attest })
 }
 
@@ -627,6 +635,29 @@ fn an_unproven_key_is_not_signed() {
         wire(&mut a, "b", id, WorkspaceEvent::Proposed { id: ProposalId(id), surface: Surface::Diplomacy, payload });
         assert_eq!(a.sign_blocker(id).as_deref(), why);
     }
+}
+
+/// However often a card is looked at, its proof is checked once; another
+/// record, a changed one and one of another run are each checked for themselves.
+#[test]
+fn a_proof_is_checked_once() {
+    let runs = || super::diplomacy::PROOFS_RUN.with(std::cell::Cell::take);
+    let mut b = enabled();
+    push(&mut b, init(1, "first"));
+    let a = seat("a", &b);
+    // a run no other test looks at
+    let good = record_at(&b, 1, 2, 2, [0x51; 32], &|m| m);
+    let mut forged = good.clone();
+    forged["attest"][0] = good["attest"][1].clone();
+    let mut moved = good.clone();
+    moved["run"] = json!("0a".repeat(32));
+    runs();
+    for (payload, taken) in [(&good, true), (&forged, false), (&moved, false), (&good, true), (&forged, false)] {
+        for _ in 0..3 {
+            assert_eq!(a.diplomacy_refusal(payload).is_none(), taken);
+        }
+    }
+    assert_eq!(runs(), 3);
 }
 
 /// An approval given while the operation would take is not repeated once

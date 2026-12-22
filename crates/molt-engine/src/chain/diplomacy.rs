@@ -3,7 +3,8 @@
 //! Diplomacy on the chain (`docs/12_dao_chat.md`), as `consulate.rs` has it
 //! for the Consulate, and the one check of a DAO key's record.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use molt_core::diplomacy::{
     self, founding_table_hash, DiplomacyRefusal, Effect, KeyProof, KeyRule, Mode, ModeValue, DIPLOMACY_CAP,
@@ -12,6 +13,7 @@ use molt_core::diplomacy::{
 use molt_core::{CheckpointState, MemberIdentity};
 use molt_daokey::dkg;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::*;
 
@@ -23,6 +25,54 @@ pub(crate) struct DiplomacyLive {
     /// What each block above the anchor did, by proposal id.
     effects: BTreeMap<u64, Effect>,
 }
+
+/// Verdicts kept. A check costs milliseconds and every look at a card asks.
+const PROVEN_MAX: usize = 1024;
+
+/// The verdict depends on the key's preimage alone, so all states share it.
+#[derive(Default)]
+struct Proven {
+    verdicts: HashMap<[u8; 32], bool>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl Proven {
+    fn get(&self, key: &[u8; 32]) -> Option<bool> {
+        self.verdicts.get(key).copied()
+    }
+
+    fn put(&mut self, key: [u8; 32], verdict: bool) {
+        if self.verdicts.insert(key, verdict).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > PROVEN_MAX {
+            if let Some(old) = self.order.pop_front() {
+                self.verdicts.remove(&old);
+            }
+        }
+    }
+}
+
+fn proven() -> std::sync::MutexGuard<'static, Proven> {
+    static PROVEN: LazyLock<Mutex<Proven>> = LazyLock::new(Mutex::default);
+    PROVEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Over all that `checks` reads: the run's hash binds the republic, the rule
+/// and the founding table with its keys.
+fn proof_key(run: &dkg::Run, p: &KeyProof) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(run.hash());
+    h.update(p.transcript);
+    // both lists have fixed-size entries; the first one's length parts them
+    h.update(p.commitment.len().to_le_bytes());
+    p.commitment.iter().for_each(|c| h.update(c));
+    p.attestations.iter().for_each(|a| h.update(a));
+    h.finalize().into()
+}
+
+#[cfg(test)]
+thread_local!(pub(super) static PROOFS_RUN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
 
 /// This build follows a chain that enabled the feature.
 fn followed() -> bool {
@@ -66,11 +116,23 @@ impl<'a> Founding<'a> {
         let Some(run) = self.run(p.init, p.gen, p.run) else {
             return false;
         };
+        let key = proof_key(&run, p);
+        if let Some(known) = proven().get(&key) {
+            return known;
+        }
+        let verdict = self.checks(&run, p);
+        proven().put(key, verdict);
+        verdict
+    }
+
+    fn checks(&self, run: &dkg::Run, p: &KeyProof) -> bool {
+        #[cfg(test)]
+        PROOFS_RUN.with(|c| c.set(c.get() + 1));
         let signed = |seat: u16, message: &[u8], sig: &[u8; 64]| {
             let row = usize::from(seat).checked_sub(1).and_then(|i| self.table.get(i));
             row.is_some_and(|r| molt_storage::identity_verify(&r.identity_pk, message, &hex::encode(sig)))
         };
-        dkg::check_key_set(&run, &p.transcript, &p.commitment, &p.attestations, &signed).is_ok()
+        dkg::check_key_set(run, &p.transcript, &p.commitment, &p.attestations, &signed).is_ok()
     }
 
     /// The walk, the live projection and the vote check all come through here.
@@ -128,8 +190,8 @@ impl State {
     }
 
     /// The run of generation `gen`, voted by proposal `init`, as every seat
-    /// and every checker of its record names it. The key run will need it.
-    #[cfg(test)]
+    /// and every checker of its record names it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the key run is not wired yet"))]
     pub(crate) fn diplomacy_run(&self, init: u64, gen: u32, nonce: [u8; 32]) -> Option<dkg::Run> {
         self.founding()?.run(init, gen, nonce)
     }
@@ -264,5 +326,26 @@ impl State {
             self.session.view = Surface::Chat.default_view().to_string();
             self.emit_session(crate::SessionScope::Full);
         }
+    }
+}
+
+#[cfg(test)]
+mod proven_tests {
+    use super::*;
+
+    #[test]
+    fn the_kept_verdicts_are_bounded() {
+        let mut p = Proven::default();
+        let key = |i: usize| {
+            let mut k = [0; 32];
+            k[..8].copy_from_slice(&i.to_le_bytes());
+            k
+        };
+        for i in 0..PROVEN_MAX + 10 {
+            p.put(key(i), i % 2 == 0);
+            p.put(key(i), i % 2 == 0);
+        }
+        assert_eq!((p.verdicts.len(), p.order.len()), (PROVEN_MAX, PROVEN_MAX));
+        assert_eq!((p.get(&key(9)), p.get(&key(10)), p.get(&key(11))), (None, Some(true), Some(false)));
     }
 }
