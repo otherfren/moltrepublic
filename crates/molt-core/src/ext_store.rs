@@ -22,6 +22,28 @@ pub const IDEM_MAX: usize = 128;
 /// The most released versions one mark names.
 pub const RELEASED_MAX: usize = 64;
 
+/// The longest serialised record, bytes: what eight frames carry.
+pub const RECORD_MAX: usize = 262_144;
+
+/// Which store a file or a frame belongs to. A build drops the frames of a
+/// book it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Book {
+    /// Requests from external clients.
+    Consulate,
+}
+
+impl Book {
+    /// Its name: on the wire, as a folder, and in the key derivation.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Consulate => "consulate",
+        }
+    }
+}
+
 /// Text from outside. `Debug` prints only its length: it never enters a log.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -290,6 +312,15 @@ pub fn request_salt_bytes(rid: &str, key: &str, idem: &str) -> Vec<u8> {
     out
 }
 
+/// The preimage of a record's hash, over [`ExtRecord::to_bytes`].
+#[must_use]
+pub fn record_hash_bytes(rid: &str, record: &[u8]) -> Vec<u8> {
+    let mut out = tagged("molt-ext-record-v1");
+    put_bytes(&mut out, rid.as_bytes());
+    put_bytes(&mut out, record);
+    out
+}
+
 /// The preimage of [`request_id`].
 #[must_use]
 pub fn request_id_bytes(rid: &str, key: &str, idem: &str, salt: &str, digest: &str) -> Vec<u8> {
@@ -522,6 +553,33 @@ fn parts_ok(text: Option<&ExtText>, json: Option<&ExtText>, files: &[ExtFile]) -
 }
 
 impl ExtRecord {
+    /// The one byte form a record is stored, sent and hashed in.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("a record is plain JSON")
+    }
+
+    /// Reads [`Self::to_bytes`] and nothing else, so one record has one hash.
+    ///
+    /// # Errors
+    /// Too long, not a record, or another spelling of one.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > RECORD_MAX {
+            return Err(format!("record: at most {RECORD_MAX} bytes"));
+        }
+        let r: Self = serde_json::from_slice(bytes).map_err(|_| "not a record".to_string())?;
+        if r.to_bytes() != bytes {
+            return Err("record: not canonical".to_string());
+        }
+        Ok(r)
+    }
+
+    /// The record's hash, 64 hex: its name in summaries, wants and files.
+    #[must_use]
+    pub fn hash(&self, rid: &str) -> String {
+        sha256_hex(&record_hash_bytes(rid, &self.to_bytes()))
+    }
+
     /// The shape, the sizes and the ids. Signatures are the caller's.
     ///
     /// # Errors
@@ -574,6 +632,9 @@ impl ExtRecord {
                     }
                 }
             }
+        }
+        if self.to_bytes().len() > RECORD_MAX {
+            return Err(format!("record: at most {RECORD_MAX} bytes"));
         }
         Ok(())
     }

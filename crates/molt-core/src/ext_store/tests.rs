@@ -287,6 +287,67 @@ fn records_read_back_and_take_no_other_field() {
 }
 
 #[test]
+fn record_hash_is_pinned() {
+    let r = ExtRecord::Intake(intake());
+    let json = format!(
+        "{{\"kind\":\"intake\",\"request\":\"{}\",\"via\":\"b\",\"at\":7,\"epoch\":3,\"sig\":\"{}\"}}",
+        h("dd"),
+        h("ee").repeat(2)
+    );
+    assert_eq!(r.to_bytes(), json.as_bytes());
+    assert_eq!(record_hash_bytes(RID, json.as_bytes()), ls(&["molt-ext-record-v1", RID, &json]));
+    assert_eq!(r.hash(RID), "dd939a19b1916324067add3a1491cfcc93aaf0eed95e59fba2a36422b9f160f1");
+    let mut hashes: Vec<String> = all().iter().map(|r| r.hash(RID)).collect();
+    hashes.push(r.hash(&h("ab")));
+    hashes.push(ExtRecord::Intake(Intake { sig: h("00").repeat(2), ..intake() }).hash(RID));
+    let n = hashes.len();
+    hashes.sort();
+    hashes.dedup();
+    assert_eq!(hashes.len(), n);
+}
+
+#[test]
+fn a_record_has_one_byte_form() {
+    for r in all() {
+        let bytes = r.to_bytes();
+        assert_eq!(ExtRecord::from_bytes(&bytes), Ok(r));
+        let text = String::from_utf8(bytes).expect("json");
+        for other in [
+            format!(" {text}"),
+            format!("{text}\n"),
+            text.replacen(':', ": ", 1),
+            text.replacen("\"kind\"", "\"\\u006bind\"", 1),
+            text.replacen('{', "{\"x\":1,", 1),
+            text[..text.len() - 1].to_string(),
+        ] {
+            assert!(ExtRecord::from_bytes(other.as_bytes()).is_err(), "{other}");
+        }
+    }
+    let null = String::from_utf8(ExtRecord::Request(request()).to_bytes())
+        .expect("json")
+        .replacen("\"files\"", "\"json\":null,\"files\"", 1);
+    assert!(ExtRecord::from_bytes(null.as_bytes()).is_err(), "an absent part is left out");
+    let swapped = "{\"request\":\"\",\"kind\":\"intake\",\"via\":\"b\",\"at\":7,\"epoch\":3,\"sig\":\"\"}";
+    assert!(ExtRecord::from_bytes(swapped.as_bytes()).is_err());
+    assert!(ExtRecord::from_bytes(&[0xff, 0xfe]).is_err());
+    assert!(ExtRecord::from_bytes(&vec![b' '; RECORD_MAX + 1]).is_err());
+}
+
+/// Control characters grow sixfold in JSON: within [`CONTENT_MAX`], over
+/// what the frames carry.
+#[test]
+fn a_record_too_long_to_send_is_refused() {
+    let make = |n: usize| {
+        let mut r = Request { text: t(&"\u{1}".repeat(n)), ..request() };
+        r.id = r.derived_id(RID);
+        ExtRecord::Request(r)
+    };
+    assert!(make(65_000).check(RID).is_err());
+    assert_eq!(make(43_000).check(RID), Ok(()));
+    assert!(make(43_000).to_bytes().len() <= RECORD_MAX);
+}
+
+#[test]
 fn a_bad_record_is_refused() {
     let req = |f: &dyn Fn(&mut Request)| {
         let mut r = request();
