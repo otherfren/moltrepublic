@@ -280,9 +280,11 @@ state; a signature is only its expression at one head+1.
   block that sealed it) covers the change the id names; else it is
   dropped (`own_approval=dropped`) and the member approves again. An
   older build reads the ids and ignores the digests.
-- A card displaced by a tip swap or a re-base re-enters it when the
-  displaced block carries this seat's signature or the card's stashed
-  voters name it.
+- A card displaced by a tip swap or a re-base re-enters it
+  only when this seat's own signature on the displaced block verifies
+  (height, `prev`, change, the layout of that branch) and the open card
+  holds the same change; a name in the block or among the voters is not
+  enough.
 - Whenever the head+1 a seat would sign at changes - append, tip swap,
   re-base, relink - the seat signs every standing approval whose own
   signature does not stand at the new head+1. A signed one stands, so

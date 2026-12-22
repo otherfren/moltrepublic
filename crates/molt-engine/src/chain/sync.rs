@@ -1035,6 +1035,7 @@ impl State {
         // folds them differently
         self.forget_wiki_stamps();
         let board_before = self.board_batch_begin();
+        let v2_from = self.block_v2_from();
         self.adopt_chain(candidate);
         // R4: what our dropped suffix decided and theirs does not is a vote again
         // top-down: the newest restore of a seat finds its card first
@@ -1043,9 +1044,9 @@ impl State {
                 if kept.contains(proposal_id) {
                     continue;
                 }
-                self.return_displaced_card(*proposal_id, b);
+                self.return_displaced_card(*proposal_id, b, v2_from);
             } else if !suffix.iter().any(|s| s.change == b.change) {
-                self.return_displaced_restore(b);
+                self.return_displaced_restore(b, v2_from);
             }
         }
         self.vault_displaced(&dropped, &kept);
@@ -1239,15 +1240,16 @@ impl State {
     /// re-serve restores the real card while the vote is open.
     ///
     /// WP2: the seal consumed this seat's signature and the head move
-    /// pruned its stance; the displaced block or the stashed voters prove
-    /// it, so the approval stands again and re-signs at the new head.
+    /// pruned its stance; its verified signature on the displaced block
+    /// proves it, so the approval stands again and re-signs at the new head.
     /// A displaced `Restored` block goes back to the vote like an applied
     /// card: its card reopens (the newest one this seat settled for the
     /// seat) with the block's change registered again, consent included,
-    /// and this seat's stance stands where its signature or vote shows it.
+    /// and this seat's stance stands where its own signature verifies.
     /// The consent is height- and prev-free; a v2 one is re-judged at the
     /// new height. The coordinator's re-key already ran and is not repeated.
-    fn return_displaced_restore(&mut self, displaced: &ChainBlock) {
+    /// `v2_from`: the block-v2 activation of the branch the block was on.
+    fn return_displaced_restore(&mut self, displaced: &ChainBlock, v2_from: Option<u64>) {
         let ChainChange::Membership { op: MembershipOp::Restored, member, .. } = &displaced.change else {
             return;
         };
@@ -1274,33 +1276,37 @@ impl State {
         if recorded.is_none() {
             self.chain.sealed_restores.push_back((id, displaced.change.clone()));
         }
-        let me = self.member();
         self.chain.proposal_changes.insert(id, displaced.change.clone());
         if let Some(p) = self.proposals.get_mut(&id) {
             p.state = ProposalState::Proposed;
-            let approved = (displaced.sigs.iter().any(|a| a.member == me) || p.voted.contains(&me))
-                && !p.decliners.contains(&me);
-            if approved {
-                self.record_own_approval(id, &displaced.change);
-            }
         }
+        self.return_own_vote(id, displaced, v2_from);
         tracing::info!(%member, id, height = displaced.height, "restore=displaced");
         self.snapshot_to_disk();
     }
 
-    fn return_displaced_card(&mut self, proposal_id: u64, displaced: &ChainBlock) {
+    /// A displaced block is this seat's approval of `id` only where its own
+    /// signature on it verifies and the open card holds the same change.
+    fn return_own_vote(&mut self, id: u64, displaced: &ChainBlock, v2_from: Option<u64>) {
         let me = self.member();
+        let Some(head) = self.chain.head.as_ref() else {
+            return;
+        };
+        let signed = signed_by(&self.republic_id(), &head.identities, displaced, v2_from, &me);
+        let declined = self.proposals.get(&id).map_or(true, |p| p.decliners.contains(&me));
+        if signed && !declined && self.proposal_change(id).as_ref() == Some(&displaced.change) {
+            self.record_own_approval(id, &displaced.change);
+        }
+    }
+
+    fn return_displaced_card(&mut self, proposal_id: u64, displaced: &ChainBlock, v2_from: Option<u64>) {
         let materialized = self.proposals.get(&proposal_id).is_some_and(|p| p.by.is_empty());
         if materialized {
             self.proposals.remove(&proposal_id);
             self.release_id(proposal_id);
         } else if let Some(p) = self.proposals.get_mut(&proposal_id) {
             p.state = ProposalState::Proposed;
-            let approved = (displaced.sigs.iter().any(|a| a.member == me) || p.voted.contains(&me))
-                && !p.decliners.contains(&me);
-            if approved {
-                self.record_own_approval(proposal_id, &displaced.change);
-            }
+            self.return_own_vote(proposal_id, displaced, v2_from);
         }
     }
 
@@ -1402,6 +1408,7 @@ impl State {
             // the incoming block wins the tip; swap it in and re-verify
             let old: std::collections::BTreeMap<u64, String> =
                 self.chain.blocks.last().map(|b| (b.height, self.block_id_of(b))).into_iter().collect();
+            let v2_from = self.block_v2_from();
             let displaced = self.chain.blocks.pop();
             self.chain.blocks.push(block.clone());
             // the walk too: a kept stale walk still holds the displaced id
@@ -1415,12 +1422,12 @@ impl State {
                 if let Some((ChainChange::Applied { proposal_id, .. }, b)) =
                     displaced.as_ref().map(|b| (&b.change, b))
                 {
-                    self.return_displaced_card(*proposal_id, b);
+                    self.return_displaced_card(*proposal_id, b, v2_from);
                     // the displaced block was folded: the stamps above its
                     // height belong to the fold that just changed
                     self.forget_wiki_stamps();
                 } else if let Some(b) = displaced.as_ref().filter(|b| b.change != block.change) {
-                    self.return_displaced_restore(b);
+                    self.return_displaced_restore(b, v2_from);
                 }
                 if let Some(b) = displaced.as_ref() {
                     let kept: BTreeSet<u64> = match &block.change {
