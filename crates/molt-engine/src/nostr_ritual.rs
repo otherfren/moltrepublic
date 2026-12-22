@@ -1232,6 +1232,10 @@ pub(crate) enum Admission {
     },
 }
 
+/// The most pieces an anchor has (`recover_anchor_frames`): a full blob's
+/// parts and the anchor block.
+const ANCHOR_PIECES_MAX: u32 = crate::chain::blob_parts::MAX_BLOB_PARTS + 1;
+
 /// The anchor pieces of an anchor-first coordinator, as they arrive.
 #[derive(Default)]
 struct AnchorCollect {
@@ -1246,7 +1250,7 @@ struct AnchorCollect {
 impl AnchorCollect {
     /// Take one piece; the step line it is worth.
     fn accept(&mut self, index: u32, total: u32, event: &str) -> Option<String> {
-        if total == 0 || index >= total {
+        if total == 0 || total > ANCHOR_PIECES_MAX || index >= total {
             return None;
         }
         if total != self.total {
@@ -2662,6 +2666,23 @@ mod admission_tests {
 
     fn welcome() -> molt_net::welcome::WelcomePayload {
         molt_net::welcome::WelcomePayload { welcome: vec![1, 2, 3], rotation_seed: [7; 32], relays: Vec::new(), founded_ts: 0, block_v2: false }
+    }
+
+    /// A piece count no coordinator sends is refused; the largest one it can
+    /// send - a full blob and the anchor block - is collected.
+    #[test]
+    fn an_anchor_piece_count_is_bounded() {
+        let most = crate::chain::blob_parts::MAX_BLOB_PARTS + 1;
+        let mut c = AnchorCollect::default();
+        for total in [u32::MAX, most + 1] {
+            assert_eq!(c.accept(0, total, "{}"), None);
+            assert_eq!(c.total, 0, "refused");
+        }
+        c.accept(0, most, "{}");
+        assert_eq!((c.total, c.missing().len()), (most, 128));
+        // a refused count does not reset what was collected
+        c.accept(1, u32::MAX, "{}");
+        assert_eq!((c.total, c.got.len()), (most, 1));
     }
 
     /// An anchor-first coordinator: the anchor after `after`, one piece
