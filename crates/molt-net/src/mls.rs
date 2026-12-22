@@ -214,7 +214,7 @@ pub enum MlsIncoming {
         /// The committer's member handle.
         by: String,
     },
-    /// A bare proposal was stored, awaiting its commit.
+    /// A bare proposal, dropped: the protocol sends none.
     Proposal,
     /// The message claims an epoch **ahead** of this group's — its re-key
     /// commit is still in flight. The message was NOT consumed: buffer it and
@@ -864,7 +864,7 @@ impl MlsMember {
 
     /// Decrypt one inbound MLS message. Application messages return the
     /// authenticated sender handle and plaintext; membership commits are merged
-    /// (epoch advances); proposals are stored. Mutates state — the caller must
+    /// (epoch advances); bare proposals are dropped. Mutates state — the caller must
     /// persist [`snapshot`](MlsMember::snapshot) before an application plaintext
     /// reaches the engine (write-ahead, concept §6). Untrusted input: parse and
     /// verification failures are `Err`, never panics.
@@ -1048,13 +1048,12 @@ impl MlsMember {
                 self.rekeyed.extend(rekeyed);
                 Ok(MlsIncoming::Commit { readmitted })
             }
-            ProcessedMessageContent::ProposalMessage(p) => {
-                group
-                    .store_pending_proposal(self.provider.storage(), *p)
-                    .map_err(|e| MlsError::Mls(format!("storing proposal: {e:?}")))?;
+            // never stored: our commits carry their proposals inline, and
+            // openmls refuses to encrypt while one is pending
+            ProcessedMessageContent::ProposalMessage(_) | ProcessedMessageContent::ExternalJoinProposalMessage(_) => {
+                tracing::debug!(%from, "bare_proposal=dropped");
                 Ok(MlsIncoming::Proposal)
             }
-            ProcessedMessageContent::ExternalJoinProposalMessage(_) => Ok(MlsIncoming::Proposal),
         }
     }
 
@@ -1468,9 +1467,13 @@ impl MlsMember {
             SignatureKeyPair::read(provider.storage(), &snap.signer_pub, SignatureScheme::ED25519)
                 .ok_or_else(|| MlsError::Snapshot("signer missing from restored storage".into()))?;
         let group_id = GroupId::from_slice(&snap.group_id);
-        let group = MlsGroup::load(provider.storage(), &group_id)
+        let mut group = MlsGroup::load(provider.storage(), &group_id)
             .map_err(|e| MlsError::Snapshot(format!("loading group: {e:?}")))?
             .ok_or_else(|| MlsError::Snapshot("group missing from restored storage".into()))?;
+        // an older build stored bare proposals, and a pending one mutes the seat
+        group
+            .clear_pending_proposals(provider.storage())
+            .map_err(|e| MlsError::Snapshot(format!("clearing proposals: {e:?}")))?;
         Ok(MlsMember {
             provider,
             signer,
@@ -2472,6 +2475,76 @@ mod tests {
         (founder, bob, cara)
     }
 
+    /// founder, bob, cara and dave in one group
+    fn four_seats() -> [MlsMember; 4] {
+        let mut founder = MlsMember::new(&key(1), "founder").expect("founder");
+        founder.create_group().expect("create");
+        let mut bob = MlsMember::new(&key(2), "bob").expect("bob");
+        let mut cara = MlsMember::new(&key(3), "cara").expect("cara");
+        let mut dave = MlsMember::new(&key(4), "dave").expect("dave");
+        let welcome = founder
+            .add_members(&[bob.key_package().expect("kp"), cara.key_package().expect("kp"), dave.key_package().expect("kp")])
+            .expect("add")
+            .expect("welcome");
+        for m in [&mut bob, &mut cara, &mut dave] {
+            m.join_from_welcome(&welcome).expect("join");
+        }
+        [founder, bob, cara, dave]
+    }
+
+    /// `m`'s bare proposal to update its own leaf.
+    fn bare_update(m: &mut MlsMember) -> Vec<u8> {
+        let group = m.group.as_mut().expect("group");
+        let (p, _) = group
+            .propose_self_update(&m.provider, &m.signer, LeafNodeParameters::default())
+            .expect("propose");
+        p.to_bytes().expect("bytes")
+    }
+
+    /// Put a bare proposal into `m`'s store, as older builds did.
+    fn store_bare(m: &mut MlsMember, wire: &[u8]) {
+        let protocol: ProtocolMessage = match MlsMessageIn::tls_deserialize_exact(wire).expect("parse").extract() {
+            MlsMessageBodyIn::PrivateMessage(msg) => msg.into(),
+            other => panic!("not a private message: {other:?}"),
+        };
+        let group = m.group.as_mut().expect("group");
+        match group.process_message(&m.provider, protocol).expect("process").into_content() {
+            ProcessedMessageContent::ProposalMessage(p) => {
+                group.store_pending_proposal(m.provider.storage(), *p).expect("store");
+            }
+            other => panic!("not a proposal: {other:?}"),
+        }
+    }
+
+    /// A member's bare proposal is dropped: its receivers go on sending.
+    #[test]
+    fn a_bare_proposal_is_not_stored() {
+        let [mut founder, mut bob, mut cara, _] = four_seats();
+        let p = bare_update(&mut cara);
+        assert!(matches!(bob.decrypt(&p), Ok(MlsIncoming::Proposal)));
+        let m = bob.encrypt(b"still here").expect("bob can still send");
+        assert_app(founder.decrypt(&m).expect("reads"), "bob", b"still here");
+    }
+
+    /// A state saved with a stored proposal opens with an empty store and
+    /// keeps its place in the group.
+    #[test]
+    fn a_restore_clears_stored_proposals() {
+        let [mut founder, mut bob, mut cara, _] = four_seats();
+        let p = bare_update(&mut cara);
+        store_bare(&mut bob, &p);
+        assert!(bob.encrypt(b"muted").is_err(), "a stored proposal blocks sending");
+        let mut again = MlsMember::restore(&bob.snapshot().expect("snap")).expect("restore");
+        let m = again.encrypt(b"back").expect("sends again");
+        assert_app(founder.decrypt(&m).expect("reads"), "bob", b"back");
+        let m = founder.encrypt(b"hello").expect("encrypt");
+        assert_app(again.decrypt(&m).expect("reads"), "founder", b"hello");
+        // gone from the storage as well, not only from the loaded group
+        let id = again.group.as_ref().expect("group").group_id().clone();
+        let group = MlsGroup::load(again.provider.storage(), &id).expect("load").expect("group");
+        assert!(!group.has_pending_proposals());
+    }
+
     fn honest_roster() -> BTreeMap<String, Vec<u8>> {
         [(1u8, "founder"), (2, "bob"), (3, "cara")]
             .into_iter()
@@ -2561,8 +2634,9 @@ mod tests {
             )
             .expect("cara can propose it");
         let proposal = proposal.to_bytes().expect("bytes");
-        assert!(matches!(founder.decrypt(&proposal), Ok(MlsIncoming::Proposal)));
-        assert!(matches!(bob.decrypt(&proposal), Ok(MlsIncoming::Proposal)));
+        // stored by hand: `decrypt` keeps no bare proposal
+        store_bare(&mut founder, &proposal);
+        store_bare(&mut bob, &proposal);
         let group = founder.group.as_mut().expect("group");
         let (commit, _, _) = group
             .commit_to_pending_proposals(&founder.provider, &founder.signer)
