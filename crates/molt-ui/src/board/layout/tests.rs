@@ -685,3 +685,27 @@ fn board_layout_the_bucketed_total_counts_as_the_pairwise_one() {
         }
     }
 }
+
+/// `n` tasks, the lower half waiting for `k` spread ones of the upper half.
+fn dense(n: usize, k: usize) -> Vec<TaskIn> {
+    let h = n / 2;
+    (0..n)
+        .map(|i| {
+            let waits = if i < h { Vec::new() } else { (0..k).map(|j| format!("t{}", (i * 7 + j * (i % 5 + 3)) % h)).collect() };
+            TaskIn { id: format!("t{i}"), waits_for: waits, conditional: false, closed: false }
+        })
+        .collect()
+}
+
+/// The join search has a budget; past it the edges stay direct, so no
+/// board holds up the window.
+#[test]
+fn board_layout_a_very_dense_board_stops_looking_for_joins() {
+    let tasks = dense(240, 60);
+    COMPARED.with(|c| c.set(0));
+    let l = layout(&tasks, 8);
+    let compared = COMPARED.with(std::cell::Cell::get);
+    assert!((1..=JOIN_WORK).contains(&compared), "{compared} pairs");
+    assert_eq!(l.nodes.iter().filter(|n| matches!(n.id, NodeId::Task(_))).count(), 240, "every task is drawn");
+    assert_eq!(layout(&blocks(40), 8).joins.len(), 40, "160 tasks, ordinary links: all joined");
+}

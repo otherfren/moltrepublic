@@ -9,6 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// The predecessor lines a join box shows; past it the last reads "...".
 pub(crate) const JOIN_LINES: usize = 4;
 
+/// What the search for joins may cost, in compared pairs of edges: past it
+/// the rest stays direct, so no card's graph holds up the window.
+const JOIN_WORK: usize = 100_000_000;
+
 /// One task of the board, in priority order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TaskIn {
@@ -387,6 +391,8 @@ impl Plan {
 thread_local! {
     /// Layouts computed on this thread (cost tests).
     pub(crate) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Pairs compared for joins on this thread.
+    pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A decision record: a group joined, its own contacts direct and joined.
@@ -446,6 +452,11 @@ fn groups(preds: &[Vec<usize>]) -> Groups<'_> {
 /// at a time its own contacts direct and joined.
 fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan, Vec<(usize, usize)>) {
     let direct = Plan::new(preds, topo, gr, &vec![false; gr.sets.len()]);
+    let mut work = JOIN_WORK;
+    // reading the direct plan compares every pair once
+    if direct.edges.len().saturating_mul(direct.edges.len()) > work {
+        return (vec![false; gr.sets.len()], direct, Vec::new());
+    }
     let tangled: Vec<usize> = (0..gr.sets.len()).filter(|&g| direct.tangled(gr, g)).collect();
     let mut joined = vec![false; gr.sets.len()];
     for &g in &tangled {
@@ -460,17 +471,18 @@ fn decide(preds: &[Vec<usize>], topo: &[usize], gr: &Groups) -> (Vec<bool>, Plan
         _ => {
             joined.fill(false);
             let mut plan = (direct, direct_total);
-            one_by_one(preds, topo, gr, &tangled, &mut joined, &mut plan, &mut record);
+            one_by_one(preds, topo, gr, &tangled, &mut joined, &mut plan, &mut record, &mut work);
             plan
         }
     };
     let rest: Vec<usize> = (0..gr.sets.len()).filter(|g| !tangled.contains(g)).collect();
-    one_by_one(preds, topo, gr, &rest, &mut joined, &mut plan, &mut record);
+    one_by_one(preds, topo, gr, &rest, &mut joined, &mut plan, &mut record, &mut work);
     (joined, plan.0, record)
 }
 
 /// Joins each of `groups` in turn where that strictly lowers its own
 /// contacts and does not raise the board's; passes until none changes.
+#[allow(clippy::too_many_arguments)] // one search's state
 fn one_by_one(
     preds: &[Vec<usize>],
     topo: &[usize],
@@ -479,6 +491,7 @@ fn one_by_one(
     joined: &mut [bool],
     plan: &mut (Plan, usize),
     record: &mut Vec<(usize, usize)>,
+    work: &mut usize,
 ) {
     loop {
         let mut again = false;
@@ -490,6 +503,11 @@ fn one_by_one(
             if direct == 0 {
                 continue;
             }
+            let edges = plan.0.edges.len();
+            let Some(left) = work.checked_sub(edges.saturating_mul(edges)) else { return };
+            *work = left;
+            #[cfg(test)]
+            COMPARED.with(|c| c.set(c.get() + edges * edges));
             joined[g] = true;
             let trial = Plan::new(preds, topo, gr, joined);
             let with = trial.contacts(&trial.own(gr, g));

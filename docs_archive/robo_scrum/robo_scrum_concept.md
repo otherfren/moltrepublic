@@ -400,7 +400,8 @@ drops such a payload before it can be proposed.
     fewer contacts than its direct edges and the board's total does not
     rise. One at a time goes in priority order of the best dependent,
     passes repeat until none changes, and a join once taken stays, so
-    the decision terminates.
+    the decision terminates. The search has a fixed budget; past it what
+    is not joined stays direct (a very densely linked board).
   - **Joins** (§2.6) are boxes: "all of" in a colour from a fixed
     palette of four that avoids the meaning colours (with its round
     number once the palette runs out), then one elided line per
