@@ -177,7 +177,7 @@ fn seal_trash_copies(
 /// The content-bearing fields of [`crate::WorkspacePrefs`]: member handles,
 /// topic names, local paths and hashes. A phrase-sealed dir keeps them in
 /// [`crate::PREFS_SEALED_FILE`] only.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct SealedPrefs {
     #[serde(default)]
     shared_files: std::collections::BTreeMap<String, String>,
@@ -185,6 +185,8 @@ struct SealedPrefs {
     shared_file_mtimes: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     read_cursors: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    forgotten_threads: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     local_copies: std::collections::BTreeMap<String, String>,
     #[serde(default)]
@@ -198,42 +200,90 @@ struct SealedPrefs {
 impl SealedPrefs {
     /// Move the content out of `p` (its entries win); whether `p` changed.
     fn absorb(&mut self, p: &mut crate::WorkspacePrefs) -> bool {
-        let changed = !(p.shared_files.is_empty()
-            && p.shared_file_mtimes.is_empty()
-            && p.read_cursors.is_empty()
-            && p.local_copies.is_empty()
-            && p.mirror_dir.is_empty()
-            && p.last_seen.is_empty()
-            && p.seat_caps.is_empty());
-        self.shared_files.append(&mut p.shared_files);
-        self.shared_file_mtimes.append(&mut p.shared_file_mtimes);
-        self.read_cursors.append(&mut p.read_cursors);
-        self.local_copies.append(&mut p.local_copies);
-        self.last_seen.append(&mut p.last_seen);
-        self.seat_caps.append(&mut p.seat_caps);
-        if !p.mirror_dir.is_empty() {
-            self.mirror_dir = std::mem::take(&mut p.mirror_dir);
-        }
+        let mut taken = SealedPrefs::default();
+        taken.swap(p);
+        let changed = !taken.is_empty();
+        self.fill(taken);
         changed
     }
 
     /// Put the content back into `p`; entries `p` already holds win.
     fn restore(mut self, p: &mut crate::WorkspacePrefs) {
-        self.shared_files.append(&mut p.shared_files);
-        self.shared_file_mtimes.append(&mut p.shared_file_mtimes);
-        self.read_cursors.append(&mut p.read_cursors);
-        self.local_copies.append(&mut p.local_copies);
-        self.last_seen.append(&mut p.last_seen);
-        self.seat_caps.append(&mut p.seat_caps);
-        p.shared_files = self.shared_files;
-        p.shared_file_mtimes = self.shared_file_mtimes;
-        p.read_cursors = self.read_cursors;
-        p.local_copies = self.local_copies;
-        p.last_seen = self.last_seen;
-        p.seat_caps = self.seat_caps;
-        if p.mirror_dir.is_empty() {
-            p.mirror_dir = self.mirror_dir;
+        let mut newer = SealedPrefs::default();
+        newer.swap(p);
+        self.fill(newer);
+        self.swap(p);
+    }
+
+    /// Exchange the content fields with `p`'s. No `..` here or below: a new
+    /// pref does not compile until it is sorted into content or switch.
+    fn swap(&mut self, p: &mut crate::WorkspacePrefs) {
+        let SealedPrefs {
+            shared_files,
+            shared_file_mtimes,
+            read_cursors,
+            forgotten_threads,
+            local_copies,
+            mirror_dir,
+            last_seen,
+            seat_caps,
+        } = self;
+        let crate::WorkspacePrefs {
+            format: _,
+            version: _,
+            s3_backup: _,
+            last_backup: _,
+            backup_mark: _,
+            simulated_members: _,
+            shared_files: p_shared_files,
+            shared_file_mtimes: p_shared_file_mtimes,
+            read_cursors: p_read_cursors,
+            forgotten_threads: p_forgotten_threads,
+            local_copies: p_local_copies,
+            mirror_dir: p_mirror_dir,
+            last_seen: p_last_seen,
+            seat_caps: p_seat_caps,
+            chain_lock: _,
+            lock_unknown: _,
+            branch_unknown: _,
+            joined_at: _,
+        } = p;
+        std::mem::swap(shared_files, p_shared_files);
+        std::mem::swap(shared_file_mtimes, p_shared_file_mtimes);
+        std::mem::swap(read_cursors, p_read_cursors);
+        std::mem::swap(forgotten_threads, p_forgotten_threads);
+        std::mem::swap(local_copies, p_local_copies);
+        std::mem::swap(mirror_dir, p_mirror_dir);
+        std::mem::swap(last_seen, p_last_seen);
+        std::mem::swap(seat_caps, p_seat_caps);
+    }
+
+    /// Add `other`'s entries; they win.
+    fn fill(&mut self, other: SealedPrefs) {
+        let SealedPrefs {
+            mut shared_files,
+            mut shared_file_mtimes,
+            mut read_cursors,
+            mut forgotten_threads,
+            mut local_copies,
+            mirror_dir,
+            mut last_seen,
+            mut seat_caps,
+        } = other;
+        self.shared_files.append(&mut shared_files);
+        self.shared_file_mtimes.append(&mut shared_file_mtimes);
+        self.read_cursors.append(&mut read_cursors);
+        self.forgotten_threads.append(&mut forgotten_threads);
+        self.local_copies.append(&mut local_copies);
+        self.last_seen.append(&mut last_seen);
+        self.seat_caps.append(&mut seat_caps);
+        if !mirror_dir.is_empty() {
+            self.mirror_dir = mirror_dir;
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == SealedPrefs::default()
     }
 }
 
@@ -1039,6 +1089,7 @@ mod tests {
         p.last_seen.insert("juno".to_string(), 1_700_000_000);
         p.seat_caps.insert("kepler".to_string(), vec!["molt-restore-consent-v2".to_string()]);
         p.read_cursors.insert("topic:secret-plans".to_string(), "00".repeat(16));
+        p.forgotten_threads.insert("old-quarrel".to_string(), "11".repeat(16));
         p.shared_files.insert("ab".repeat(16), "/home/petra/plans.pdf".to_string());
         p.shared_file_mtimes.insert("ab".repeat(16), 7);
         p.local_copies.insert("cd".repeat(32), "/home/petra/dl/x.pdf".to_string());
@@ -1062,13 +1113,35 @@ mod tests {
             plain.extend(fs::read(&entry).unwrap_or_default());
         }
         let plain = String::from_utf8_lossy(&plain);
-        for needle in ["juno", "kepler", "secret-plans", "/home/petra", "/srv/mirror-petra", &"cd".repeat(32)] {
+        for needle in ["juno", "kepler", "secret-plans", "old-quarrel", "/home/petra", "/srv/mirror-petra", &"cd".repeat(32)] {
             assert!(!plain.contains(needle), "{needle} readable in a sealed dir");
         }
         assert!(crate::read_prefs(&dir).s3_backup, "local switches stay plaintext");
         unseal_at_rest(&root, &dir, &phrase).expect("unseal");
         assert_eq!(crate::read_prefs(&dir), before, "unseal restores the prefs");
         assert!(!dir.join(crate::PREFS_SEALED_FILE).exists());
+    }
+
+    /// A dir an earlier build sealed holds `forgotten_threads` beside a
+    /// `prefs.sealed` without that field: sealing again moves it in.
+    #[test]
+    fn sealing_again_moves_a_left_out_field_into_the_sealed_prefs() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let (dir, phrase, _id) = make_ws(&root);
+        let before = content_prefs(&dir);
+        let mut held_back = before.clone();
+        held_back.forgotten_threads.clear();
+        crate::write_prefs(&dir, &held_back).expect("prefs");
+        seal_at_rest(&dir, &phrase).expect("seal");
+        let mut old = crate::read_prefs(&dir);
+        old.forgotten_threads = before.forgotten_threads.clone();
+        crate::write_prefs(&dir, &old).expect("prefs");
+
+        seal_at_rest(&dir, &phrase).expect("seal again");
+        assert!(crate::read_prefs(&dir).forgotten_threads.is_empty());
+        unseal_at_rest(&root, &dir, &phrase).expect("unseal");
+        assert_eq!(crate::read_prefs(&dir), before);
     }
 
     /// Every regular file under `dir`.
