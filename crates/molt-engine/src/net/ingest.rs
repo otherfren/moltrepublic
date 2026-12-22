@@ -776,7 +776,7 @@ impl State {
                 // our head whose claim moved; never from a seat still catching up
                 let claim = known.iter().max_by_key(|k| k.height).cloned();
                 let head_h = self.chain.head.as_ref().map_or(0, |h| h.height);
-                let current = self.chain.fork_candidates.is_empty()
+                let current = !self.fork_open()
                     && self.chain.pending_blocks.is_empty()
                     && self.chain.catchup_from.map_or(true, |f| f > head_h);
                 let due = current

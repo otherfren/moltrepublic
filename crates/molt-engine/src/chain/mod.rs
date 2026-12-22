@@ -79,6 +79,8 @@ mod open_cap_tests;
 #[cfg(test)]
 mod own_approval_tests;
 #[cfg(test)]
+mod fork_evidence_tests;
+#[cfg(test)]
 mod payload_number_tests;
 #[cfg(test)]
 mod displaced_vote_tests;

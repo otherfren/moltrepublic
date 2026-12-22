@@ -551,6 +551,7 @@ impl State {
                 self.chain.head = Some(head);
                 self.chain.pending_served_blob = None;
                 self.chain.pending_blocks.retain(|h, _| *h > new_height);
+                self.drop_unsigned_pending();
                 // another branch's fold order: its stamps are not this one's
                 self.forget_wiki_stamps();
                 self.apply_chain_to_state();

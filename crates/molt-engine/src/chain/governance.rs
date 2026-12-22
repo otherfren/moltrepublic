@@ -465,7 +465,7 @@ impl State {
 
     /// [`Self::chain_unsettled`], ignoring `seat`'s own entry as well.
     pub(crate) fn chain_unsettled_besides(&self, seat: Option<&str>) -> bool {
-        if !self.chain.fork_candidates.is_empty() {
+        if self.fork_open() {
             return true;
         }
         if self.chain.diverged.is_empty() {

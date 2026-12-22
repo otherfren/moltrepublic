@@ -345,6 +345,15 @@ state; a signature is only its expression at one head+1.
   it. Likewise a duplicate clears a mark only at or above its fork height. A late first
   delivery of a block from a branch the peer has since left is dropped
   (`fork=stale_block`, debug): it is neither marked nor stashed.
+- A delivered block is evidence only with m valid signatures of current
+  seats (a restore's consent counts), under this chain's signed layout or
+  either one its own branch may run (§5.1). One without them marks no
+  peer, opens no fork (nothing waits on it), is not buffered past a gap
+  (refused, `threshold`), asks for no catch-up and raises no height claim.
+  Below or beside the head it is still held for the tie-break, whose run
+  it fails, but it never replaces a signed candidate at its height and is
+  the first to go from a full buffer. A seat
+  without a head still buffers; it judges the rest once it has a roster.
 - A refused delivered block is logged as `refused a chain block height=
   hash=<12 hex> from= rule= error=` and kept (the last 8) in
   `status.chain_sync.refused`. The `rule` codes are stable: `height`,

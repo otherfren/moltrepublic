@@ -1102,7 +1102,7 @@ impl State {
     /// [`State::chain_unsettled_besides`] that also ignores every seat the
     /// last choice left behind.
     pub(crate) fn unsettled_besides_left(&self, member: &str) -> bool {
-        if !self.chain.fork_candidates.is_empty() {
+        if self.fork_open() {
             return true;
         }
         let silent: Vec<String> = self.chain_lag().silent.into_iter().map(|s| s.member).collect();

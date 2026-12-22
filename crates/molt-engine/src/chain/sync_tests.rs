@@ -406,6 +406,8 @@ fn a_far_future_block_is_refused_not_buffered() {
         "a block far past the head never buffers"
     );
     walter.receive_block(junk(3));
+    assert!(walter.chain.pending_blocks.is_empty(), "nor does a near one below the threshold");
+    walter.receive_block(b.seal(3, junk(3).change, &["petra", "walter"]));
     assert_eq!(walter.chain.pending_blocks.len(), 1, "a near gap buffers for the drain");
 }
 
