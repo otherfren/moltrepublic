@@ -6571,6 +6571,17 @@ pub enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
+    /// A frame of the store for content from outside landed
+    /// (engine-internal). The seat is the MLS sender, never a frame field.
+    NetExtFrame {
+        /// The MLS-authenticated sender.
+        from: MemberId,
+        /// The frame, its tag included.
+        body: vault::SecretBytes,
+        /// Transport incarnation (stale commands are dropped).
+        #[serde(default)]
+        generation: Option<u64>,
+    },
     /// The scanner reporting progress (engine-internal).
     NetWalletScan {
         /// Scanned up to here.

@@ -147,7 +147,9 @@ impl State {
         if !self.consulate_enabled() {
             return Some(molt_core::MoltError::FeatureDisabled(CONSULATE_FEATURE).to_string());
         }
-        self.consulate_refusal(payload).map(|r| molt_core::MoltError::Consulate(r).to_string())
+        self.consulate_refusal(payload)
+            .map(|r| molt_core::MoltError::Consulate(r).to_string())
+            .or_else(|| self.ext_sign_blocker(payload).map(|why| format!("consulate: {why}")))
     }
 
     /// The walk would refuse `change` on this head: sealing it pins the

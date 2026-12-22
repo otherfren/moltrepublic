@@ -1,0 +1,595 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Consulate's rules for the store: what may come in, when a request
+//! closes and goes, and what this seat's own mark says.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use molt_core::consulate::{self, ConsulateOp, Mode, DECISIONS_KEPT};
+use molt_core::ext_store::{
+    key_cancel_bytes, key_request_bytes, Closed, ClosedKind, ExtRecord, Intake, Mark, Request, RELEASED_MAX,
+};
+use molt_core::{ProposalState, Surface};
+use molt_net::ext_frames::Hash;
+use molt_storage::{identity_sign, identity_verify};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::shelf::{hash_of, RootEntry, Slot, StoreRecord, Tomb};
+use super::{Open, Store, Verdict};
+use crate::chain::finality::AppliedAt;
+use crate::State;
+
+/// Versions one seat may put to one request.
+const CONTENTS_PER_SEAT: usize = 8;
+/// A request that arrives closed waits this long for the others' marks.
+const LATE_SECS: u64 = 60;
+
+const REQUEST: Slot = Slot(0, String::new());
+const CANCEL: Slot = Slot(2, String::new());
+const INTAKE_KIND: u8 = 1;
+const CONTENT_KIND: u8 = 3;
+const MARK_KIND: u8 = 4;
+
+impl StoreRecord for ExtRecord {
+    fn read(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_bytes(bytes)
+    }
+
+    fn write(&self) -> Vec<u8> {
+        self.to_bytes()
+    }
+
+    fn root(&self) -> Hash {
+        hash_of(match self {
+            Self::Request(r) => &r.id,
+            Self::Intake(i) => &i.request,
+            Self::Cancel(c) => &c.request,
+            Self::Content(c) => &c.request,
+            Self::Mark(m) => &m.request,
+        })
+    }
+
+    fn slot(&self) -> Slot {
+        match self {
+            Self::Request(_) => REQUEST,
+            // one per seat: were the earliest the only one, any seat could
+            // take a request over with a false time and an old epoch
+            Self::Intake(i) => Slot(INTAKE_KIND, i.via.clone()),
+            Self::Cancel(_) => CANCEL,
+            Self::Content(c) => Slot(CONTENT_KIND, format!("{} {}", c.version, c.by)),
+            Self::Mark(m) => Slot(MARK_KIND, m.by.clone()),
+        }
+    }
+
+    fn beats(&self, other: &Self) -> bool {
+        match (self, other) {
+            // the same request signed again after a renewal
+            (Self::Request(a), Self::Request(b)) => (a.gen, &a.key_sig) < (b.gen, &b.key_sig),
+            (Self::Intake(a), Self::Intake(b)) => a.beats(b),
+            (Self::Cancel(a), Self::Cancel(b)) => a.beats(b),
+            (Self::Content(a), Self::Content(b)) => (a.at, &a.sig) < (b.at, &b.sig),
+            (Self::Mark(a), Self::Mark(b)) => a.beats(b),
+            _ => false,
+        }
+    }
+
+    fn stub(&self) -> Option<Self> {
+        let mut stub = self.clone();
+        match &mut stub {
+            Self::Request(r) => (r.text, r.json) = (None, None),
+            Self::Content(c) => (c.text, c.json) = (None, None),
+            _ => return None,
+        }
+        Some(stub)
+    }
+
+    fn payer(&self) -> Option<&str> {
+        match self {
+            Self::Request(_) => None,
+            Self::Intake(i) => Some(&i.via),
+            Self::Cancel(c) => Some(&c.via),
+            Self::Content(c) => Some(&c.by),
+            Self::Mark(m) => Some(&m.by),
+        }
+    }
+}
+
+/// What this seat knows of a request beside its records.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct Life {
+    /// When it came, this seat's clock.
+    pub(crate) since: u64,
+    /// It came while the store was not caught up: this seat may have signed
+    /// on it and forgotten.
+    pub(crate) caught: bool,
+    /// Whether it was closed when it came; `None` = not judged yet.
+    late: Option<bool>,
+    /// Closed here.
+    pub(crate) closed: Option<Closed>,
+    /// The deciding proposal; `None` on a decision known by marks alone.
+    decided: Option<u64>,
+    /// This seat agreed to the withdrawal; never taken back.
+    acked: bool,
+    /// The versions it released.
+    released: Vec<String>,
+    /// The decision left through the release gate.
+    pub(crate) let_out: bool,
+}
+
+type Entry = RootEntry<ExtRecord, Life>;
+
+pub(super) fn request_of(e: &Entry) -> Option<&Request> {
+    match &e.at(&REQUEST)?.rec {
+        ExtRecord::Request(r) => Some(r),
+        _ => None,
+    }
+}
+
+fn intakes(e: &Entry) -> impl Iterator<Item = &Intake> {
+    e.records().filter_map(|h| if let ExtRecord::Intake(i) = &h.rec { Some(i) } else { None })
+}
+
+fn marks(e: &Entry) -> impl Iterator<Item = &Mark> {
+    e.records().filter_map(|h| if let ExtRecord::Mark(m) = &h.rec { Some(m) } else { None })
+}
+
+fn is_decision(kind: ClosedKind) -> bool {
+    matches!(kind, ClosedKind::Answer | ClosedKind::Discard)
+}
+
+/// Every seat that took the request in did so before the latest `off`.
+fn closed_by_off(mode: &Mode, e: &Entry) -> bool {
+    intakes(e).map(|i| i.epoch).max().is_some_and(|epoch| mode.closes(epoch))
+}
+
+/// No honest seat takes a request in while the Consulate is off.
+fn while_off(mode: &Mode, epoch: u32) -> bool {
+    mode.off_rev > 0 && epoch == mode.off_rev
+}
+
+/// The chain and the roster as one sweep needs them.
+pub(crate) struct Facts {
+    now: u64,
+    me: String,
+    seats: BTreeSet<String>,
+    m: usize,
+    mode: Mode,
+    decisions: BTreeMap<String, (u64, ClosedKind)>,
+    revoked: BTreeSet<String>,
+    /// Requests with an open answer or discard this seat approved.
+    signed: BTreeSet<String>,
+    /// Signatures from before the store was caught up are dead.
+    settled: bool,
+    retention: u64,
+}
+
+impl Facts {
+    /// Seats that settle a question no block settles.
+    fn quorum(&self) -> usize {
+        (self.seats.len() + 1).saturating_sub(self.m).max(1)
+    }
+
+    /// So many others include an honest one, or are all there are.
+    fn vouchers(&self) -> usize {
+        self.m.min(self.seats.len().saturating_sub(1)).max(1)
+    }
+}
+
+impl State {
+    pub(super) fn ext_facts(&self, o: &mut Open, now: u64) -> Facts {
+        let group = &self.chain.consulate.group;
+        let text = |p: &Value, f: &str| p.get(f).and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut decisions = BTreeMap::new();
+        let mut revoked = BTreeSet::new();
+        for (id, p) in group {
+            match p.get("op").and_then(Value::as_str) {
+                Some("answer") => drop(decisions.insert(text(p, "request"), (*id, ClosedKind::Answer))),
+                Some("discard") => drop(decisions.insert(text(p, "request"), (*id, ClosedKind::Discard))),
+                Some("key_revoke") => drop(revoked.insert(text(p, "key"))),
+                _ => {}
+            }
+        }
+        let signed = self
+            .proposals
+            .iter()
+            .filter(|(id, p)| p.surface == Surface::Consulate && p.state == ProposalState::Proposed && self.approves(**id))
+            .filter(|(_, p)| matches!(p.payload.get("op").and_then(Value::as_str), Some("answer" | "discard")))
+            .map(|(_, p)| text(&p.payload, "request"))
+            .collect();
+        Facts {
+            now,
+            me: self.member(),
+            seats: self.roster().into_iter().collect(),
+            m: self.threshold(),
+            mode: self.consulate_mode(),
+            decisions,
+            revoked,
+            signed,
+            settled: self.fire_height() > o.shelf.meta.settle_above,
+            retention: self.ext_retention(o),
+        }
+    }
+
+    /// A shorter retention holds once its block is final.
+    fn ext_retention(&self, o: &mut Open) -> u64 {
+        let group = &self.chain.consulate.group;
+        let new = consulate::settings_of(group).retention_secs;
+        let id = group.iter().rev().find(|(_, p)| p.get("op").and_then(Value::as_str) == Some("settings")).map(|(id, _)| *id);
+        let is_final = id.map_or(true, |id| match self.applied_at(id) {
+            AppliedAt::Held(h) => self.is_final(h),
+            AppliedAt::BelowAnchor => true,
+            AppliedAt::Absent => false,
+        });
+        let last = o.shelf.meta.retention;
+        if is_final && last != Some(new) {
+            o.shelf.meta.retention = Some(new);
+            o.shelf.touch();
+        }
+        u64::from(if is_final { new } else { last.unwrap_or(new).max(new) })
+    }
+
+    fn seat_signed(&self, seat: &str, bytes: &[u8], sig: &str) -> bool {
+        self.anchored_identity(seat).is_some_and(|pk| identity_verify(&pk, bytes, sig))
+    }
+
+    /// The public key that signed under generation `gen`.
+    fn key_at(&self, key: &str, gen: u32) -> Result<String, Verdict> {
+        let group = &self.chain.consulate.group;
+        if consulate::is_revoked(group, key) {
+            return Err(Verdict::Never("key revoked"));
+        }
+        let Some(k) = consulate::key_of(group, key) else { return Err(Verdict::Wait) };
+        let Some(back) = k.gen.checked_sub(gen) else { return Err(Verdict::Wait) };
+        let at = usize::try_from(back).unwrap_or(usize::MAX);
+        std::iter::once(k.pk).chain(k.past).nth(at).ok_or(Verdict::No("key too old"))
+    }
+
+    /// Shape, ids and signatures, in the order of design 3.3.
+    fn ext_verify(&self, rec: &ExtRecord, rid: &str) -> Result<(), Verdict> {
+        rec.check(rid).map_err(|_| Verdict::No("shape"))?;
+        let seat = |who: &str, bytes: Vec<u8>, sig: &str| {
+            if self.seat_signed(who, &bytes, sig) { Ok(()) } else { Err(Verdict::No("seat signature")) }
+        };
+        let client = |key: &str, gen: u32, bytes: Vec<u8>, sig: &str| {
+            let pk = self.key_at(key, gen)?;
+            if identity_verify(&pk, &bytes, sig) { Ok(()) } else { Err(Verdict::No("key signature")) }
+        };
+        match rec {
+            ExtRecord::Request(r) => client(&r.key, r.gen, key_request_bytes(rid, &r.key, &r.id), &r.key_sig),
+            ExtRecord::Intake(i) => seat(&i.via, i.signed_bytes(rid), &i.sig),
+            ExtRecord::Cancel(c) => {
+                seat(&c.via, c.signed_bytes(rid), &c.sig)?;
+                // only a request's id proves its key: a cancel naming another
+                // must not get the request refused
+                client(&c.key, c.gen, key_cancel_bytes(rid, &c.key, &c.request), &c.key_sig).map_err(|v| match v {
+                    Verdict::Never(why) => Verdict::No(why),
+                    v => v,
+                })
+            }
+            ExtRecord::Content(c) => seat(&c.by, c.signed_bytes(rid), &c.sig),
+            ExtRecord::Mark(m) => seat(&m.by, m.signed_bytes(rid), &m.sig),
+        }
+    }
+
+    /// Judges one record and stores it if it may stay.
+    pub(super) fn ext_place(&self, o: &mut Open, rec: &ExtRecord, now: u64, local: bool) -> Verdict {
+        let id = rec.root();
+        if o.shelf.tomb(&id).is_some() {
+            return Verdict::Never("deleted");
+        }
+        if let Err(v) = self.ext_verify(rec, &self.republic_id()) {
+            return v;
+        }
+        if o.shelf.root(&id).is_none() {
+            return match rec {
+                ExtRecord::Request(r) => {
+                    let found = o.waiting.of(&id).filter_map(|w| if let ExtRecord::Intake(i) = w { Some(i.clone()) } else { None });
+                    let found: Vec<Intake> = found.collect();
+                    self.ext_open(o, r, found, now, local)
+                }
+                ExtRecord::Intake(i) => {
+                    let found = o.waiting.of(&id).find_map(|w| if let ExtRecord::Request(r) = w { Some(r.clone()) } else { None });
+                    let Some(r) = found else { return Verdict::Wait };
+                    self.ext_open(o, &r, vec![i.clone()], now, local)
+                }
+                _ => Verdict::Wait,
+            };
+        }
+        self.ext_add(o, rec, local)
+    }
+
+    /// Opens a request a seat vouches for having received.
+    fn ext_open(&self, o: &mut Open, r: &Request, mut found: Vec<Intake>, now: u64, local: bool) -> Verdict {
+        let mode = self.consulate_mode();
+        found.retain(|i| i.epoch <= mode.rev && !while_off(&mode, i.epoch));
+        found.sort_by(|a, b| if a.beats(b) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater });
+        let group = &self.chain.consulate.group;
+        let Some(key) = consulate::key_of(group, &r.key) else { return Verdict::Wait };
+        let limit = usize::try_from(key.limits.over(&consulate::settings_of(group).limits).open).unwrap_or(usize::MAX);
+        let mut verdict = Verdict::Wait;
+        for i in &found {
+            let open = o.shelf.roots().filter(|(_, e)| e.group == r.key && e.life.closed.is_none());
+            if open.filter(|(_, e)| intakes(e).any(|x| x.via == i.via)).count() >= limit.saturating_mul(2) {
+                verdict = Verdict::Full("open requests");
+                continue;
+            }
+            match o.shelf.open_root(ExtRecord::Request(r.clone()), &i.via, &r.key, self.roster().len(), local) {
+                Err(why) => verdict = Verdict::Full(why),
+                Ok(id) => {
+                    let caught = !o.shelf.meta.synced;
+                    if let Some(life) = o.shelf.life_mut(&id) {
+                        (life.since, life.caught) = (now, caught);
+                    }
+                    for i in &found {
+                        if let Err(why) = o.shelf.put(ExtRecord::Intake(i.clone()), local) {
+                            tracing::debug!(why, "ext_intake=refused");
+                        }
+                    }
+                    o.touched.insert(id);
+                    return Verdict::Took;
+                }
+            }
+        }
+        verdict
+    }
+
+    /// Adds a record to a request that is here.
+    fn ext_add(&self, o: &mut Open, rec: &ExtRecord, local: bool) -> Verdict {
+        let id = rec.root();
+        let Some(e) = o.shelf.root(&id) else { return Verdict::Wait };
+        let mode = self.consulate_mode();
+        let decided = self.chain.consulate.group.iter().any(|(_, p)| match rec {
+            ExtRecord::Content(c) => p.get("version").and_then(Value::as_str) == Some(c.version.as_str()),
+            _ => false,
+        });
+        match rec {
+            ExtRecord::Cancel(c) if request_of(e).map_or(true, |r| r.key != c.key) => return Verdict::No("key"),
+            ExtRecord::Intake(i) if i.epoch > mode.rev => return Verdict::Wait,
+            ExtRecord::Intake(i) if while_off(&mode, i.epoch) => return Verdict::No("switched off"),
+            ExtRecord::Mark(m) if m.by == self.member() && !local => {
+                return self.ext_own_mark_back(o, m);
+            }
+            _ => {}
+        }
+        let old = e.at(&rec.slot());
+        if old.is_some_and(|h| h.hash == o.shelf.name(rec) || !rec.beats(&h.rec)) {
+            return Verdict::Known;
+        }
+        if old.is_none() {
+            match rec {
+                // a later intake would reopen what an off had closed
+                ExtRecord::Intake(_) if e.life.closed.is_some() || closed_by_off(&mode, e) => return Verdict::No("closed"),
+                ExtRecord::Content(_) if e.life.closed.is_some() && !decided => return Verdict::No("closed"),
+                ExtRecord::Content(c) => {
+                    let of_seat = e.records().filter(|h| matches!(&h.rec, ExtRecord::Content(x) if x.by == c.by)).count();
+                    if of_seat >= CONTENTS_PER_SEAT && !decided {
+                        return Verdict::No("versions");
+                    }
+                }
+                _ => {}
+            }
+        }
+        match o.shelf.put(rec.clone(), local) {
+            Ok(()) => {
+                o.touched.insert(id);
+                Verdict::Took
+            }
+            Err(why) => Verdict::Full(why),
+        }
+    }
+
+    /// An own mark a peer still had: what it promised holds, and the next
+    /// one counts on from it.
+    fn ext_own_mark_back(&self, o: &mut Open, m: &Mark) -> Verdict {
+        let id = hash_of(&m.request);
+        let slot = Slot(MARK_KIND, m.by.clone());
+        let Some(e) = o.shelf.root(&id) else { return Verdict::Wait };
+        let old = e.at(&slot).map(|h| h.rec.clone());
+        let rec = ExtRecord::Mark(m.clone());
+        let newer = old.as_ref().map_or(true, |old| rec.beats(old));
+        let says_more = m.ack && !e.life.acked || m.released.iter().any(|v| !e.life.released.contains(v));
+        if !newer && !says_more {
+            return Verdict::Known;
+        }
+        if let Some(life) = o.shelf.life_mut(&id) {
+            life.acked |= m.ack;
+            for v in &m.released {
+                if !life.released.contains(v) && life.released.len() < RELEASED_MAX {
+                    life.released.push(v.clone());
+                }
+            }
+        }
+        if newer {
+            if let Err(why) = o.shelf.put(rec, false) {
+                tracing::warn!(why, "ext_own_mark=refused");
+            }
+        }
+        o.touched.insert(id);
+        Verdict::Took
+    }
+
+    /// Why the request is closed by what is known now.
+    fn ext_reason(f: &Facts, e: &Entry, id: &str) -> Option<(ClosedKind, Option<u64>)> {
+        if let Some((pid, kind)) = f.decisions.get(id) {
+            return Some((*kind, Some(*pid)));
+        }
+        if closed_by_off(&f.mode, e) {
+            return Some((ClosedKind::Off, None));
+        }
+        if f.revoked.contains(&e.group) {
+            return Some((ClosedKind::Revoked, None));
+        }
+        let others = |want: fn(&Mark) -> bool| marks(e).filter(|m| f.seats.contains(&m.by) && want(m)).count();
+        if e.at(&CANCEL).is_some() && others(|m| m.ack) >= f.quorum() {
+            return Some((ClosedKind::Withdrawn, None));
+        }
+        // the group may have dropped the decision: the others know
+        let closed = |m: &Mark| m.closed.filter(|c| is_decision(c.kind));
+        let known = marks(e).filter(|m| m.by != f.me && f.seats.contains(&m.by)).filter_map(closed);
+        let known: Vec<Closed> = known.collect();
+        if f.decisions.len() >= DECISIONS_KEPT && known.len() >= f.quorum().max(f.vouchers()) {
+            return known.iter().max_by_key(|c| c.at).map(|c| (c.kind, None));
+        }
+        None
+    }
+
+    /// Whether what closed the request still holds.
+    fn ext_stands(&self, f: &Facts, e: &Entry, c: Closed) -> bool {
+        match c.kind {
+            ClosedKind::Answer | ClosedKind::Discard => {
+                e.life.decided.map_or(true, |pid| self.applied_at(pid) != AppliedAt::Absent)
+            }
+            ClosedKind::Off => closed_by_off(&f.mode, e),
+            ClosedKind::Revoked => f.revoked.contains(&e.group),
+            ClosedKind::Withdrawn => true,
+        }
+    }
+
+    /// Closes, reopens or deletes one request, then brings this seat's mark
+    /// up to date.
+    pub(super) fn ext_judge(&self, o: &mut Open, f: &Facts, id: &Hash) {
+        let Some(e) = o.shelf.root(id) else { return };
+        let name = hex::encode(id);
+        let reason = Self::ext_reason(f, e, &name);
+        let mut life = e.life.clone();
+        let late = *life.late.get_or_insert(reason.is_some());
+        let stands = life.closed.is_some_and(|c| self.ext_stands(f, e, c));
+        if life.closed.is_some() && !stands {
+            (life.closed, life.decided, life.let_out) = (None, None, false);
+        }
+        if let Some((kind, pid)) = reason {
+            let over = life.closed.is_some_and(|c| is_decision(kind) && !is_decision(c.kind));
+            let waits = late && f.now < life.since.saturating_add(LATE_SECS);
+            if (life.closed.is_none() || over) && !waits {
+                let at = if late && !over { Self::ext_closed_at(f, e) } else { f.now };
+                life.closed = Some(Closed { kind, at });
+            }
+            if life.closed.is_some_and(|c| c.kind == kind) && pid.is_some() {
+                life.decided = pid;
+            }
+        }
+        let gone = life.closed.filter(|c| {
+            let held_back = is_decision(c.kind)
+                && life.decided.is_some()
+                && !life.let_out
+                && f.mode.value != consulate::ModeValue::Off
+                && !f.revoked.contains(&e.group);
+            f.now >= c.at.saturating_add(f.retention) && !held_back
+        });
+        if let Some(c) = gone {
+            let retry = request_of(e).map(|r| retry_hash(&r.key, &r.idem.0)).unwrap_or_default();
+            let tomb =
+                Tomb { id: name, owner: e.owner.clone(), retry, kind: c.kind, closed_at: c.at, deleted_at: f.now };
+            o.shelf.bury(id, tomb);
+            return;
+        }
+        if e.at(&CANCEL).is_some() && o.shelf.meta.synced && life.closed.is_none() {
+            let forgotten = life.caught && !f.settled;
+            life.acked |= !forgotten && !f.signed.contains(&name);
+        }
+        if life != e.life {
+            if let Some(l) = o.shelf.life_mut(id) {
+                *l = life;
+            }
+        }
+        self.ext_mark(o, f, id);
+    }
+
+    /// The latest the others name, so one false mark never hastens the
+    /// deletion.
+    fn ext_closed_at(f: &Facts, e: &Entry) -> u64 {
+        let others = marks(e).filter(|m| m.by != f.me && f.seats.contains(&m.by));
+        let at: Vec<u64> = others.filter_map(|m| m.closed.map(|c| c.at)).collect();
+        if at.len() < f.vouchers() {
+            return f.now;
+        }
+        at.into_iter().max().unwrap_or(f.now).min(f.now)
+    }
+
+    /// Signs this seat's mark anew when it says something else than before.
+    fn ext_mark(&self, o: &mut Open, f: &Facts, id: &Hash) {
+        let (Some(e), Some(sk)) = (o.shelf.root(id), self.identity_sk.as_ref()) else { return };
+        if !o.shelf.meta.synced {
+            return;
+        }
+        let old = match e.at(&Slot(MARK_KIND, f.me.clone())).map(|h| &h.rec) {
+            Some(ExtRecord::Mark(m)) => Some(m),
+            _ => None,
+        };
+        let mut mark = Mark {
+            request: hex::encode(id),
+            by: f.me.clone(),
+            n: old.map_or(0, |m| m.n),
+            stored: true,
+            ack: e.life.acked,
+            closed: e.life.closed,
+            released: e.life.released.clone(),
+            sig: old.map(|m| m.sig.clone()).unwrap_or_default(),
+        };
+        if old == Some(&mark) {
+            return;
+        }
+        mark.n = mark.n.saturating_add(1);
+        mark.sig = identity_sign(sk, &mark.signed_bytes(&self.republic_id()));
+        let rec = ExtRecord::Mark(mark);
+        let hash = o.shelf.name(&rec);
+        match o.shelf.put(rec, false) {
+            Ok(()) => o.broadcast(hash),
+            Err(why) => tracing::debug!(why, "ext_mark=refused"),
+        }
+    }
+
+    /// Notes that the decision on `request` left through the release gate,
+    /// with the released version of an answer.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn ext_note_released(&mut self, request: &str, version: Option<&str>) {
+        let Some(o) = self.ext.open.as_mut() else { return };
+        let id = hash_of(request);
+        let Some(life) = o.shelf.life_mut(&id) else { return };
+        life.let_out = true;
+        if let Some(v) = version.filter(|v| !life.released.iter().any(|r| r == v)) {
+            if life.released.len() >= RELEASED_MAX {
+                life.released.remove(0);
+            }
+            life.released.push(v.to_string());
+        }
+        o.touched.insert(id);
+    }
+
+    /// Why this seat signs no approach, answer or discard now, going by its
+    /// store.
+    pub(crate) fn ext_sign_blocker(&self, payload: &Value) -> Option<&'static str> {
+        let (request, version) = match consulate::check(payload) {
+            Ok(ConsulateOp::Approach(v) | ConsulateOp::Answer(v)) => (v.request, Some(v.version)),
+            Ok(ConsulateOp::Discard(d)) => (d.request, None),
+            _ => return None,
+        };
+        let shelf: &Store = match self.ext.open.as_ref() {
+            Some(o) if o.shelf.meta.synced => &o.shelf,
+            _ => return Some("store not caught up"),
+        };
+        let Some(e) = shelf.root(&hash_of(&request)) else { return Some("request not held") };
+        if e.at(&CANCEL).is_some() {
+            return Some("withdrawal requested");
+        }
+        if e.life.closed.is_some() || closed_by_off(&self.consulate_mode(), e) {
+            return Some("request closed");
+        }
+        let held = |v: &String| e.records().any(|h| matches!(&h.rec, ExtRecord::Content(c) if c.version == *v));
+        if version.is_some_and(|v| !held(&v)) {
+            return Some("version not held");
+        }
+        None
+    }
+}
+
+/// What a tombstone is found by when the client retries.
+pub(crate) fn retry_hash(key: &str, idem: &str) -> String {
+    let mut out = Vec::new();
+    for part in [key, idem] {
+        molt_core::put_bytes(&mut out, part.as_bytes());
+    }
+    hex::encode(Sha256::digest(&out))
+}

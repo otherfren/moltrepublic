@@ -545,6 +545,8 @@ pub struct GroupHandle {
     /// Bounded and dropped-when-full, because each is worth exactly one
     /// best-effort attempt.
     controls: mpsc::Sender<Vec<u8>>,
+    /// Control frames no relay took.
+    controls_failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Gap wants addressed at this node, awaiting their answer.
     gaps: std::sync::Arc<GapAsks>,
     /// The engine's latest verdict on who can be reached: state, so a watch.
@@ -668,6 +670,22 @@ impl GroupHandle {
             tracing::debug!("the control queue is full or closed - frame dropped");
         }
         queued
+    }
+
+    /// How many control frames the queue still takes; 0 when muted.
+    #[must_use]
+    pub fn control_room(&self) -> usize {
+        if self.muted() {
+            return 0;
+        }
+        self.controls.capacity()
+    }
+
+    /// How many control frames no relay has taken so far: a sender of many
+    /// slows down when it grows.
+    #[must_use]
+    pub fn controls_failed(&self) -> u64 {
+        self.controls_failed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Hand the outbox the engine's reach verdict; `true` when it changed.
@@ -979,10 +997,12 @@ where
     // not queue behind the outbox's retry chain, and the outbox must not
     // wait for a nudge
     let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
+    let controls_failed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let poke = tokio::spawn(control_loop(
         channel.clone(),
         mls.clone(),
         controls_rx,
+        controls_failed.clone(),
         stop_rx.clone(),
     ));
     // a FIFTH: a targeted resend answers in seconds, never behind the
@@ -1035,6 +1055,7 @@ where
         drain,
         acks,
         controls,
+        controls_failed,
         gaps,
         reach,
         busy,
@@ -1248,6 +1269,7 @@ async fn control_loop(
     channel: GroupChannel,
     mls: MlsChannel,
     mut rx: mpsc::Receiver<Vec<u8>>,
+    failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     mut stop: watch::Receiver<bool>,
 ) {
     loop {
@@ -1269,6 +1291,7 @@ async fn control_loop(
             continue;
         };
         if let Err(e) = channel.publish_frame(&frame.exporter, &frame.ciphertext).await {
+            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tracing::warn!(error = %e, "publishing a control frame failed");
         }
     }
@@ -7555,6 +7578,7 @@ mod tests {
         _keep.3.push(walter_event(3));
         let _ = _keep.1.send(3);
         assert!(!walter.publish_control(b"x".to_vec()), "a control frame is dropped");
+        assert_eq!(walter.control_room(), 0);
         assert!(!walter.answer_gap("petra".into(), vec![1], None), "a gap answer is dropped");
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(count(&sink), before, "nothing went out while muted");

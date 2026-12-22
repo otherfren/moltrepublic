@@ -495,13 +495,67 @@ fn rounds_a_whole_number(raw: &str) -> bool {
     false
 }
 
+/// JSON in which no object names a key twice: serde keeps the last one, so
+/// the members would vote on less than the client sent.
+struct UniqueKeys;
+
+impl<'de> serde::de::Visitor<'de> for UniqueKeys {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut keys = std::collections::BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(serde::de::Error::custom("a key twice"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(Self)
+    }
+}
+
 /// The one form JSON is hashed in: sorted keys, no spaces. The caller
 /// bounds the length first.
 ///
 /// # Errors
-/// Not JSON, or a whole number that would be rounded.
+/// Not JSON, an object with a key twice, or a whole number that would be
+/// rounded.
 pub fn canonical_json(raw: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(raw).map_err(|_| "not valid JSON".to_string())?;
+    if serde_json::from_str::<UniqueKeys>(raw).is_err() {
+        return Err("a key twice in one object".to_string());
+    }
     if rounds_a_whole_number(raw) {
         return Err("a whole number beyond 64 bits".to_string());
     }

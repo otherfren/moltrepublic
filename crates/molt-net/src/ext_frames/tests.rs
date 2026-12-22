@@ -1,5 +1,5 @@
 use super::*;
-use molt_core::ext_store::{ExtText, Intake, Request};
+use molt_core::ext_store::{ExtRecord, ExtText, Intake, Request};
 
 const B: Book = Book::Consulate;
 const RID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -91,7 +91,7 @@ fn frames_read_back() {
             assert_eq!(last, Accepted::Nothing);
             last = take(&mut a, 0, "a", parse(f));
         }
-        assert_eq!(last, Accepted::Summary { book: B, rows: rows(n) });
+        assert_eq!(last, Accepted::Summary { book: B, gen: 1, rows: rows(n) });
         assert_eq!(a.bytes(), 0);
     }
     assert_eq!(summary_frames(B, 1, &rows(SUMMARY_ROWS_MAX + 1)), Err(ExtFrameError::TooMuch));
@@ -110,7 +110,7 @@ fn frames_read_back() {
 #[test]
 fn parts_reassemble_and_a_wrong_hash_drops() {
     let r = record(70_000);
-    let whole = Accepted::Record { book: B, hash: hash_of(&r), record: Box::new(r.clone()) };
+    let whole = Accepted::Record { book: B, hash: hash_of(&r), bytes: r.to_bytes() };
     let mut a = Assembler::new(RID);
     let mut p = parts(&r);
     assert_eq!(p.len(), 3);
@@ -137,7 +137,8 @@ fn parts_reassemble_and_a_wrong_hash_drops() {
     let junk = b"{\"kind\":\"intake\" }";
     let hash = Sha256::digest(record_hash_bytes(RID, junk)).into();
     let f = parse(&record_frames(B, hash, junk).expect("fits")[0]);
-    assert_eq!(take(&mut a, 0, "a", f), Accepted::Bad("record form"));
+    let whole = Accepted::Record { book: B, hash, bytes: junk.to_vec() };
+    assert_eq!(take(&mut a, 0, "a", f), whole, "the form is the book's to judge");
 }
 
 #[test]
@@ -329,6 +330,7 @@ fn no_input_makes_it_panic() {
             _ => {}
         }
         if let Ok(f) = ExtFrame::from_frame(&f) {
+            assert_eq!(ExtFrame::from_frame(&f.to_frame()).as_ref(), Ok(&f));
             parsed += 1;
             let from = ["a", "b", "c"][r.below(3)];
             let _ = a.accept(u64::try_from(n / 50).expect("fits"), from, f, |h| h[0] == 1);

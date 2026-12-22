@@ -1887,6 +1887,7 @@ impl State {
         self.wiki_base_tick();
         self.vault_payload_tick();
         self.vault_base_tick();
+        self.ext_tick(now);
         self.retry_settled_restore_approvals();
         // A2.2: held seals land once their round has passed
         self.drain_held_seals();

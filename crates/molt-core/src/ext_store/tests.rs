@@ -504,3 +504,12 @@ fn text_from_outside_stays_out_of_debug() {
     let c = Content { text: t("sesame"), json: t("\"sesame\""), ..content() };
     assert!(!format!("{r:?}{c:?}").contains("sesame"));
 }
+
+#[test]
+fn a_key_twice_is_refused_at_any_depth() {
+    for raw in [r#"{"a":1,"a":2}"#, r#"[{"b":{"a":1,"\u0061":2}}]"#, r#"{"a":[{"x":null,"x":null}]}"#] {
+        assert_eq!(canonical_json(raw), Err("a key twice in one object".to_string()), "{raw}");
+    }
+    let nested = r#"{"a":{"a":[true,-1,1.5,"s",{"a":null}]},"b":{"a":18446744073709551615}}"#;
+    assert_eq!(canonical_json(nested).as_deref(), Ok(nested));
+}

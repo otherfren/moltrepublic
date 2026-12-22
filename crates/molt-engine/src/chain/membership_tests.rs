@@ -1711,7 +1711,7 @@ fn an_unfinished_restore_is_recognized_by_its_anchor() {
 
 /// B3 fixture: `st`'s presence clock reads `now`, and it heard `member` at
 /// `at` (an active workspace entry carrying the roster's pills).
-pub(super) fn heard(st: &mut crate::State, member: &str, at: u64, now: u64) {
+pub(crate) fn heard(st: &mut crate::State, member: &str, at: u64, now: u64) {
     st.presence.clock_override = Some(now);
     let id = "w-gate".to_string();
     if st.session.workspaces.iter().all(|w| w.id != id) {

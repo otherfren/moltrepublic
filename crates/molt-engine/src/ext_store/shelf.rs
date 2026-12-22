@@ -1,0 +1,597 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What one book's store holds: records by root (the request), who pays for
+//! their room, the tombstones, and the disk step owed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use molt_core::ext_store::record_hash_bytes;
+use molt_net::ext_frames::{row_digest, Hash, RowDigest, SUMMARY_ROWS_MAX};
+use molt_storage::ext_files::{ExtChange, ExtIndex};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Roots a store takes from peers.
+pub(crate) const ROOTS_MAX: u64 = 12_000;
+/// Bytes of record files.
+pub(crate) const DISK_MAX: u64 = 512 * 1024 * 1024;
+/// Bytes of record files per group (an API key).
+pub(crate) const GROUP_MAX: u64 = 128 * 1024 * 1024;
+/// Bytes of the index, well under [`molt_storage::ext_files::INDEX_CAP`].
+pub(crate) const INDEX_MAX: u64 = 24 * 1024 * 1024;
+/// Tombstones kept.
+pub(crate) const TOMBS_MAX: usize = 10_000;
+/// How long a tombstone stays.
+pub(crate) const TOMB_SECS: u64 = 400 * 86_400;
+/// Room kept per seat of the roster for its mark, paid by the root.
+const MARK_COST: u64 = 480;
+/// What an index entry costs beside its record.
+const ENTRY_COST: u64 = 96;
+
+// a full store still fits one summary
+#[allow(clippy::as_conversions)]
+const _: () = assert!(ROOTS_MAX < SUMMARY_ROWS_MAX as u64);
+
+/// A record type a store can hold. Arrival rules and the closing rule are
+/// the book's driver's.
+pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
+    /// The canonical bytes and nothing else.
+    fn read(bytes: &[u8]) -> Result<Self, String>;
+    /// The canonical bytes.
+    fn write(&self) -> Vec<u8>;
+    /// The root it belongs to; its ids are checked by then.
+    fn root(&self) -> Hash;
+    /// Its place under the root; at most one record holds it. Records are
+    /// served in this order.
+    fn slot(&self) -> Slot;
+    /// Whether it replaces `other` in the same slot: a total order.
+    fn beats(&self, other: &Self) -> bool;
+    /// What stays in memory when the record itself goes to its own file.
+    fn stub(&self) -> Option<Self>;
+    /// The seat that pays for it; `None`: the root's owner.
+    fn payer(&self) -> Option<&str>;
+}
+
+/// A record's place under its root.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Slot(pub(crate) u8, pub(crate) String);
+
+/// Hex to a hash; the callers have checked the shape.
+pub(crate) fn hash_of(hex64: &str) -> Hash {
+    let mut h = [0u8; 32];
+    let _ = hex::decode_to_slice(hex64, &mut h);
+    h
+}
+
+fn len64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+fn json_len<T: Serialize>(v: &T) -> u64 {
+    serde_json::to_vec(v).map_or(u64::MAX / 4, |b| len64(b.len()))
+}
+
+/// One record as held.
+#[derive(Clone)]
+pub(crate) struct Held<R> {
+    /// The record, or its stub when `file`.
+    pub(crate) rec: R,
+    /// Its hash.
+    pub(crate) hash: Hash,
+    /// The bytes are in a file.
+    file: bool,
+    cost: Load,
+}
+
+/// What a seat uses of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Load {
+    pub(crate) roots: u64,
+    pub(crate) disk: u64,
+    pub(crate) index: u64,
+}
+
+impl Load {
+    fn plus(self, o: Self) -> Self {
+        Self { roots: self.roots + o.roots, disk: self.disk + o.disk, index: self.index + o.index }
+    }
+
+    fn minus(self, o: Self) -> Self {
+        Self {
+            roots: self.roots.saturating_sub(o.roots),
+            disk: self.disk.saturating_sub(o.disk),
+            index: self.index.saturating_sub(o.index),
+        }
+    }
+}
+
+/// One root and all that belongs to it.
+pub(crate) struct RootEntry<R, X> {
+    /// The seat that brought it in and pays for it.
+    pub(crate) owner: String,
+    /// What its bytes count against beside the store (the API key).
+    pub(crate) group: String,
+    /// The book's own state of it.
+    pub(crate) life: X,
+    slots: BTreeMap<Slot, Held<R>>,
+    digest: RowDigest,
+    /// Paid by the owner for the root itself.
+    base: Load,
+}
+
+impl<R, X> RootEntry<R, X> {
+    /// Its records in serving order.
+    pub(crate) fn records(&self) -> impl Iterator<Item = &Held<R>> {
+        self.slots.values()
+    }
+
+    /// The record in `slot`.
+    pub(crate) fn at(&self, slot: &Slot) -> Option<&Held<R>> {
+        self.slots.get(slot)
+    }
+
+    /// The digest a summary lists.
+    pub(crate) fn digest(&self) -> RowDigest {
+        self.digest
+    }
+
+    fn redigest(&mut self) {
+        self.digest = row_digest(&self.slots.values().map(|h| h.hash).collect());
+    }
+}
+
+/// What stays of a deleted root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Tomb<K> {
+    pub(crate) id: String,
+    pub(crate) owner: String,
+    /// What a late retry is found by.
+    pub(crate) retry: String,
+    pub(crate) kind: K,
+    pub(crate) closed_at: u64,
+    pub(crate) deleted_at: u64,
+}
+
+/// What the store remembers beside its roots.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct Meta {
+    /// It holds what the others listed (design 3.8).
+    pub(crate) synced: bool,
+    /// The head when it became so; earlier signatures die above it.
+    pub(crate) settle_above: u64,
+    /// The last summary's number.
+    pub(crate) gen: u64,
+    /// The retention the last final settings gave.
+    pub(crate) retention: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedRecord<R> {
+    hash: String,
+    file: Option<u64>,
+    rec: R,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(bound = "R: Serialize + DeserializeOwned, X: Serialize + DeserializeOwned")]
+struct SavedRoot<R, X> {
+    id: String,
+    owner: String,
+    group: String,
+    reserve: u64,
+    life: X,
+    records: Vec<SavedRecord<R>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(bound = "R: Serialize + DeserializeOwned, X: Serialize + DeserializeOwned, K: Serialize + DeserializeOwned")]
+struct SavedBody<R, X, K> {
+    v: u32,
+    meta: Meta,
+    roots: Vec<SavedRoot<R, X>>,
+    tombs: Vec<Tomb<K>>,
+}
+
+const BODY_V: u32 = 1;
+
+/// The contents. `X` is the book's state of a root, `K` why one closed.
+pub(crate) struct Shelf<R, X, K> {
+    rid: String,
+    pub(crate) meta: Meta,
+    roots: BTreeMap<Hash, RootEntry<R, X>>,
+    tombs: BTreeMap<Hash, Tomb<K>>,
+    /// Every record hash held, and its root.
+    names: BTreeMap<Hash, Hash>,
+    by_seat: BTreeMap<String, Load>,
+    by_group: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Record files owed to the disk.
+    put: BTreeMap<Hash, Vec<u8>>,
+    gone: BTreeSet<Hash>,
+    dirty: bool,
+}
+
+/// Why a record finds no room.
+pub(crate) type Full = &'static str;
+
+impl<R, X, K> Shelf<R, X, K>
+where
+    R: StoreRecord,
+    X: Default + Clone + Serialize + DeserializeOwned,
+    K: Clone + Serialize + DeserializeOwned,
+{
+    /// An empty store, not caught up.
+    pub(crate) fn new(rid: &str) -> Self {
+        Self {
+            rid: rid.to_string(),
+            meta: Meta::default(),
+            roots: BTreeMap::new(),
+            tombs: BTreeMap::new(),
+            names: BTreeMap::new(),
+            by_seat: BTreeMap::new(),
+            by_group: BTreeMap::new(),
+            put: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            dirty: false,
+        }
+    }
+
+    /// The store an index body describes. A root whose file is `missing` is
+    /// left out, and the store counts as not caught up.
+    ///
+    /// # Errors
+    /// Not a body this build wrote.
+    pub(crate) fn load(rid: &str, index: &ExtIndex, missing: &[String]) -> Result<Self, String> {
+        let body: SavedBody<R, X, K> = serde_json::from_slice(&index.body).map_err(|e| e.to_string())?;
+        if body.v != BODY_V {
+            return Err(format!("body version {}", body.v));
+        }
+        let mut s = Self::new(rid);
+        s.meta = body.meta;
+        s.tombs = body.tombs.into_iter().map(|t| (hash_of(&t.id), t)).collect();
+        for root in body.roots {
+            let lost = |r: &SavedRecord<R>| r.file.is_some() && (missing.contains(&r.hash) || !index.records.contains(&r.hash));
+            if root.records.iter().any(lost) {
+                tracing::warn!(root = %root.id, "ext_root=lost");
+                s.meta.synced = false;
+                s.gone.extend(root.records.iter().filter(|r| r.file.is_some()).map(|r| hash_of(&r.hash)));
+                s.dirty = true;
+                continue;
+            }
+            let id = hash_of(&root.id);
+            let base = Load { roots: 1, disk: 0, index: root.reserve };
+            s.pay(&root.owner, &root.group, base);
+            s.roots.insert(id, RootEntry {
+                owner: root.owner,
+                group: root.group,
+                life: root.life,
+                slots: BTreeMap::new(),
+                digest: row_digest(&BTreeSet::new()),
+                base,
+            });
+            for r in root.records {
+                let cost = Self::cost(&r.rec, r.file);
+                s.place(id, Held { hash: hash_of(&r.hash), file: r.file.is_some(), rec: r.rec, cost });
+            }
+        }
+        Ok(s)
+    }
+
+    /// The hash `rec` is held and named under.
+    pub(crate) fn name(&self, rec: &R) -> Hash {
+        Sha256::digest(record_hash_bytes(&self.rid, &rec.write())).into()
+    }
+
+    pub(crate) fn root(&self, id: &Hash) -> Option<&RootEntry<R, X>> {
+        self.roots.get(id)
+    }
+
+    /// The book's state of a root; the change is owed to the disk.
+    pub(crate) fn life_mut(&mut self, id: &Hash) -> Option<&mut X> {
+        let root = self.roots.get_mut(id)?;
+        self.dirty = true;
+        Some(&mut root.life)
+    }
+
+    pub(crate) fn roots(&self) -> impl Iterator<Item = (&Hash, &RootEntry<R, X>)> {
+        self.roots.iter()
+    }
+
+    pub(crate) fn tomb(&self, id: &Hash) -> Option<&Tomb<K>> {
+        self.tombs.get(id)
+    }
+
+    /// Whether a record of this hash is here.
+    pub(crate) fn holds(&self, hash: &Hash) -> bool {
+        self.names.contains_key(hash)
+    }
+
+    /// What everything costs together.
+    pub(crate) fn total(&self) -> Load {
+        self.by_seat.values().fold(Load::default(), |a, b| a.plus(*b))
+    }
+
+    /// What `seat` pays for.
+    #[cfg(test)]
+    pub(crate) fn load_of(&self, seat: &str) -> Load {
+        self.by_seat.get(seat).copied().unwrap_or_default()
+    }
+
+    /// The rows of a summary.
+    pub(crate) fn rows(&self) -> BTreeMap<Hash, RowDigest> {
+        self.roots.iter().map(|(id, r)| (*id, r.digest)).collect()
+    }
+
+    fn cost(rec: &R, file: Option<u64>) -> Load {
+        let index = json_len(rec) + ENTRY_COST;
+        // the root has paid for a mark's worth of every seat
+        let index = if file.is_none() { index.saturating_sub(MARK_COST) } else { index };
+        Load { roots: 0, disk: file.unwrap_or(0), index }
+    }
+
+    fn cost_of(rec: &R) -> Load {
+        match rec.stub() {
+            Some(stub) => Self::cost(&stub, Some(len64(rec.write().len()))),
+            None => Self::cost(rec, None),
+        }
+    }
+
+    fn pay(&mut self, seat: &str, group: &str, add: Load) {
+        if add == Load::default() {
+            return;
+        }
+        let l = self.by_seat.entry(seat.to_string()).or_default();
+        *l = l.plus(add);
+        if add.disk > 0 {
+            *self.by_group.entry(group.to_string()).or_default().entry(seat.to_string()).or_default() += add.disk;
+        }
+    }
+
+    fn refund(&mut self, seat: &str, group: &str, less: Load) {
+        if let Some(l) = self.by_seat.get_mut(seat) {
+            *l = l.minus(less);
+            if *l == Load::default() {
+                self.by_seat.remove(seat);
+            }
+        }
+        if let Some(g) = self.by_group.get_mut(group) {
+            if let Some(d) = g.get_mut(seat) {
+                *d = d.saturating_sub(less.disk);
+                if *d == 0 {
+                    g.remove(seat);
+                }
+            }
+            if g.is_empty() {
+                self.by_group.remove(group);
+            }
+        }
+    }
+
+    /// Whether `seat` may add `add`. A seat never holds more than what stays
+    /// free, so k flooding seats leave 1/(k+1) of every bound to the rest.
+    /// `local` keeps a tenth back: what this seat takes from a client, its
+    /// peers must have room for.
+    fn fits(&self, seat: &str, group: &str, add: Load, local: bool) -> Result<(), Full> {
+        let own = self.by_seat.get(seat).copied().unwrap_or_default();
+        let all = self.total();
+        let of_group = self.by_group.get(group);
+        let group_own = of_group.and_then(|g| g.get(seat)).copied().unwrap_or(0);
+        let group_all = of_group.map_or(0, |g| g.values().sum());
+        for (what, cap, own, all, add) in [
+            ("requests", ROOTS_MAX, own.roots, all.roots, add.roots),
+            ("disk", DISK_MAX, own.disk, all.disk, add.disk),
+            ("index", INDEX_MAX, own.index, all.index, add.index),
+            ("key", GROUP_MAX, group_own, group_all, add.disk),
+        ] {
+            let cap = if local { cap - cap / 10 } else { cap };
+            if add > 0 && own + add > cap.saturating_sub(all + add) {
+                return Err(what);
+            }
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, id: Hash, held: Held<R>) {
+        let Some(root) = self.roots.get_mut(&id) else { return };
+        let slot = held.rec.slot();
+        let payer = held.rec.payer().unwrap_or(&root.owner).to_string();
+        let group = root.group.clone();
+        self.names.insert(held.hash, id);
+        let cost = held.cost;
+        let old = root.slots.insert(slot, held);
+        root.redigest();
+        self.pay(&payer, &group, cost);
+        if let Some(old) = old {
+            self.forget(&old, &id);
+        }
+        self.dirty = true;
+    }
+
+    /// Gives a record's room back; its slot is taken already.
+    fn forget(&mut self, old: &Held<R>, id: &Hash) {
+        let Some(root) = self.roots.get(id) else { return };
+        let (payer, group) = (old.rec.payer().unwrap_or(&root.owner).to_string(), root.group.clone());
+        self.names.remove(&old.hash);
+        self.refund(&payer, &group, old.cost);
+        if old.file && self.put.remove(&old.hash).is_none() {
+            self.gone.insert(old.hash);
+        }
+    }
+
+    /// Opens a root for `owner` with its first record.
+    ///
+    /// # Errors
+    /// No room for it.
+    pub(crate) fn open_root(&mut self, rec: R, owner: &str, group: &str, seats: usize, local: bool) -> Result<Hash, Full> {
+        let id = rec.root();
+        let base = Load { roots: 1, disk: 0, index: ENTRY_COST * 2 + MARK_COST * len64(seats) };
+        self.fits(owner, group, base.plus(Self::cost_of(&rec)), local)?;
+        self.pay(owner, group, base);
+        self.roots.insert(id, RootEntry {
+            owner: owner.to_string(),
+            group: group.to_string(),
+            life: X::default(),
+            slots: BTreeMap::new(),
+            digest: row_digest(&BTreeSet::new()),
+            base,
+        });
+        self.hold(rec);
+        Ok(id)
+    }
+
+    /// Puts a record in its slot of a root that is here, replacing what it
+    /// beats; the caller has compared them.
+    ///
+    /// # Errors
+    /// No room for it.
+    pub(crate) fn put(&mut self, rec: R, local: bool) -> Result<(), Full> {
+        let id = rec.root();
+        let Some(root) = self.roots.get(&id) else { return Err("root") };
+        let payer = rec.payer().unwrap_or(&root.owner);
+        let freed = root.at(&rec.slot()).filter(|h| h.rec.payer() == rec.payer()).map(|h| h.cost).unwrap_or_default();
+        self.fits(payer, &root.group, Self::cost_of(&rec).minus(freed), local)?;
+        self.hold(rec);
+        Ok(())
+    }
+
+    fn hold(&mut self, rec: R) {
+        let (id, hash, cost) = (rec.root(), self.name(&rec), Self::cost_of(&rec));
+        let stub = rec.stub();
+        if stub.is_some() {
+            self.gone.remove(&hash);
+            self.put.insert(hash, rec.write());
+        }
+        self.place(id, Held { hash, file: stub.is_some(), rec: stub.unwrap_or(rec), cost });
+    }
+
+    /// Removes a root and leaves its tombstone.
+    pub(crate) fn bury(&mut self, id: &Hash, tomb: Tomb<K>) {
+        let Some(root) = self.roots.get_mut(id) else { return };
+        let slots = std::mem::take(&mut root.slots);
+        for held in slots.values() {
+            self.forget(held, id);
+        }
+        if let Some(root) = self.roots.remove(id) {
+            self.refund(&root.owner, &root.group, root.base);
+        }
+        self.tombs.insert(*id, tomb);
+        self.dirty = true;
+        while self.tombs.len() > TOMBS_MAX {
+            self.drop_tomb();
+        }
+    }
+
+    /// The oldest tombstone of the seat with most: a flood displaces its own.
+    fn drop_tomb(&mut self) {
+        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+        for t in self.tombs.values() {
+            *count.entry(&t.owner).or_default() += 1;
+        }
+        let Some(most) = count.into_iter().max_by_key(|(_, n)| *n).map(|(s, _)| s.to_string()) else { return };
+        let oldest = self.tombs.iter().filter(|(_, t)| t.owner == most).min_by_key(|(_, t)| t.deleted_at).map(|(id, _)| *id);
+        if let Some(id) = oldest {
+            self.tombs.remove(&id);
+        }
+    }
+
+    /// Drops the tombstones past their time.
+    pub(crate) fn expire_tombs(&mut self, now: u64) {
+        let before = self.tombs.len();
+        self.tombs.retain(|_, t| now.saturating_sub(t.deleted_at) < TOMB_SECS);
+        self.dirty |= self.tombs.len() != before;
+    }
+
+    /// Something is owed to the disk.
+    pub(crate) fn dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(crate) fn touch(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Bytes of record files owed to the disk.
+    pub(crate) fn owed(&self) -> usize {
+        self.put.values().map(Vec::len).sum()
+    }
+
+    /// The step that makes the disk match. It stays owed until
+    /// [`Self::stepped`].
+    ///
+    /// # Errors
+    /// The body does not serialise.
+    pub(crate) fn step(&self) -> Result<ExtChange, String> {
+        let body = SavedBody::<R, X, K> {
+            v: BODY_V,
+            meta: self.meta.clone(),
+            roots: self
+                .roots
+                .iter()
+                .map(|(id, r)| SavedRoot {
+                    id: hex::encode(id),
+                    owner: r.owner.clone(),
+                    group: r.group.clone(),
+                    reserve: r.base.index,
+                    life: r.life.clone(),
+                    records: r
+                        .records()
+                        .map(|h| SavedRecord {
+                            hash: hex::encode(h.hash),
+                            file: h.file.then_some(h.cost.disk),
+                            rec: h.rec.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            tombs: self.tombs.values().cloned().collect(),
+        };
+        let files = self.roots.values().flat_map(RootEntry::records).filter(|h| h.file);
+        Ok(ExtChange {
+            put: self.put.iter().map(|(h, b)| (hex::encode(h), b.clone())).collect(),
+            index: ExtIndex {
+                records: files.map(|h| hex::encode(h.hash)).collect(),
+                body: serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+            },
+            drop: self.gone.iter().map(hex::encode).collect(),
+        })
+    }
+
+    /// The step is durable.
+    pub(crate) fn stepped(&mut self) {
+        self.put.clear();
+        self.gone.clear();
+        self.dirty = false;
+    }
+
+    /// A held record's bytes, when they are in memory; `Err` = in its file.
+    pub(crate) fn bytes(&self, hash: &Hash) -> Option<Result<Vec<u8>, ()>> {
+        let root = self.roots.get(self.names.get(hash)?)?;
+        let held = root.records().find(|h| h.hash == *hash)?;
+        if !held.file {
+            return Some(Ok(held.rec.write()));
+        }
+        Some(self.put.get(hash).cloned().ok_or(()))
+    }
+
+    /// The meters counted afresh.
+    #[cfg(test)]
+    pub(crate) fn recount(&self) -> (BTreeMap<String, Load>, usize) {
+        let mut out: BTreeMap<String, Load> = BTreeMap::new();
+        for r in self.roots.values() {
+            let l = out.entry(r.owner.clone()).or_default();
+            *l = l.plus(r.base);
+            for h in r.records() {
+                let l = out.entry(h.rec.payer().unwrap_or(&r.owner).to_string()).or_default();
+                *l = l.plus(h.cost);
+            }
+        }
+        out.retain(|_, l| *l != Load::default());
+        (out, self.roots.values().map(|r| r.slots.len()).sum())
+    }
+
+    /// The meters as kept.
+    #[cfg(test)]
+    pub(crate) fn meters(&self) -> (BTreeMap<String, Load>, usize) {
+        (self.by_seat.clone(), self.names.len())
+    }
+}

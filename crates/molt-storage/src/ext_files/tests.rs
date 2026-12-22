@@ -287,6 +287,8 @@ async fn the_writer_thread_serves_the_store() {
     assert_eq!(s.load_ext_blocking(B).expect("load").index, Some(index(&[1], b"body")));
     assert_eq!(s.load_ext_record(B, &h(1)).await.expect("read").as_deref(), Some(&b"record 1"[..]));
     assert_eq!(s.load_ext_record(B, &h(2)).await.expect("read"), None);
+    assert_eq!(s.load_ext_record_blocking(B, &h(1)).expect("read").as_deref(), Some(&b"record 1"[..]));
+    assert_eq!(s.load_ext_record_blocking(B, &h(2)).expect("read"), None);
     assert!(s.load_ext_keys_blocking(B).expect("read").is_some());
     s.reset_ext_blocking(B).expect("reset");
     assert_eq!(s.load_ext_blocking(B).expect("load"), ExtLoaded::default());

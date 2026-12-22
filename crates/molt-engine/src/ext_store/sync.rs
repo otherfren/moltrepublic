@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Who lacks what: the peers' summaries, the wants this seat sends, and what
+//! it serves. Knows hashes only, so it is the same for every book.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use molt_net::ext_frames::{Hash, RowDigest, PART_LEN};
+use sha2::{Digest, Sha256};
+
+/// A summary goes out this often.
+pub(crate) const SUMMARY_SECS: u64 = 900;
+/// While not caught up, and the least between two of one seat.
+pub(crate) const SUMMARY_MIN_SECS: u64 = 60;
+/// An unanswered want is repeated after this; twice as long each time once
+/// caught up.
+pub(crate) const ASK_SECS: u64 = 45;
+/// Records still arriving put a repetition off by at most this.
+const ASK_MORE_SECS: u64 = 255;
+/// Asked in vain this often, a row is left alone.
+const TRIES: u8 = 6;
+/// While not caught up: for a root held in part, and for one not held.
+const TRIES_PART: u8 = 3;
+const TRIES_UNKNOWN: u8 = 5;
+/// A row left alone is asked for again after this.
+const TRIES_RESET_SECS: u64 = 3_600;
+/// Roots asked for at one time.
+const ASKED_MAX: usize = 128;
+/// The next holder steps in after this.
+pub(crate) const STEP_SECS: u64 = 15;
+/// A record just sent answers every want for it.
+const RESENT_SECS: u64 = 30;
+/// Roots queued for one asker.
+pub(crate) const SERVE_ROOTS_MAX: usize = 256;
+/// Bytes one asker can draw per hour, beside the size of the store.
+pub(crate) const SERVE_BYTES: u64 = 16 * 1024 * 1024;
+/// Wants sent per hour for one peer's rows; more while not caught up.
+pub(crate) const WANTS_PER_HOUR: u64 = 64;
+const WANTS_CATCHING_UP: u64 = 720;
+/// Frames taken from one sender: at once, and per second.
+pub(crate) const FRAMES_BURST: u64 = 512;
+pub(crate) const FRAMES_PER_SEC: u64 = 16;
+
+/// An allowance that refills evenly to `cap` within `secs`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bucket {
+    used: u64,
+    at: u64,
+}
+
+impl Bucket {
+    pub(crate) fn new(now: u64) -> Self {
+        Self { used: 0, at: now }
+    }
+
+    /// Takes `cost` if it is there.
+    pub(crate) fn take(&mut self, now: u64, cost: u64, cap: u64, secs: u64) -> bool {
+        let back = u128::from(now.saturating_sub(self.at)) * u128::from(cap) / u128::from(secs.max(1));
+        let back = u64::try_from(back).unwrap_or(u64::MAX);
+        if back > 0 {
+            self.used = self.used.saturating_sub(back);
+            self.at = now;
+        }
+        if self.used.saturating_add(cost) > cap {
+            return false;
+        }
+        self.used += cost;
+        true
+    }
+}
+
+/// What this seat has of a root, for one comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mine {
+    /// Records with this digest.
+    Digest(RowDigest),
+    /// Nothing.
+    None,
+    /// Deleted or refused for good.
+    Settled,
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    theirs: RowDigest,
+    mine: Mine,
+    tries: u8,
+    asked: u64,
+}
+
+struct Peer {
+    gen: u64,
+    heard: u64,
+    /// Their rows that differ from this seat's.
+    diff: BTreeMap<Hash, Row>,
+    /// Everything it once listed is here or settled.
+    met: bool,
+    wants: Bucket,
+    turn: u64,
+}
+
+struct Item {
+    due: u64,
+    rank: u64,
+    /// The seat that serves first.
+    first: String,
+    /// Records the asker lacks, in serving order.
+    lacks: VecDeque<Hash>,
+}
+
+struct Serve {
+    items: BTreeMap<Hash, Item>,
+    spent: Bucket,
+}
+
+/// A record others may be serving: its parts, and which went by.
+struct Seen {
+    len: u64,
+    parts: Vec<Hash>,
+    got: BTreeSet<usize>,
+}
+
+/// The state of the exchange; nothing of it is stored.
+#[derive(Default)]
+pub(crate) struct Sync {
+    /// This seat has not caught up: it asks sooner and more.
+    pub(crate) catching_up: bool,
+    peers: BTreeMap<String, Peer>,
+    serves: BTreeMap<String, Serve>,
+    seen: BTreeMap<Hash, Seen>,
+    sent: BTreeMap<Hash, u64>,
+    inbound: BTreeMap<String, Bucket>,
+    last_took: u64,
+    turns: u64,
+    last_served: String,
+}
+
+impl Sync {
+    /// Whether one more frame of `from` is taken now.
+    pub(crate) fn admits(&mut self, from: &str, now: u64) -> bool {
+        let b = self.inbound.entry(from.to_string()).or_insert_with(|| Bucket::new(now));
+        b.take(now, 1, FRAMES_BURST, FRAMES_BURST / FRAMES_PER_SEC)
+    }
+
+    /// Takes a peer's listing. `None`: an older one than the last.
+    /// `Some(true)`: the two stores differ.
+    pub(crate) fn listing(
+        &mut self,
+        from: &str,
+        (gen, rows): (u64, BTreeMap<Hash, RowDigest>),
+        now: u64,
+        held: &BTreeSet<Hash>,
+        mine: impl Fn(&Hash) -> Mine,
+    ) -> Option<bool> {
+        let old = self.peers.get(from);
+        if old.is_some_and(|p| gen <= p.gen && now.saturating_sub(p.heard) < TRIES_RESET_SECS) {
+            return None;
+        }
+        // roots only this seat has; the peer asks once it hears so
+        let mut differs = held.iter().any(|id| !rows.contains_key(id));
+        let mut diff = BTreeMap::new();
+        for (id, theirs) in rows {
+            let here = mine(&id);
+            if here == Mine::Settled || here == Mine::Digest(theirs) {
+                continue;
+            }
+            differs = true;
+            let before = old.and_then(|p| p.diff.get(&id)).filter(|r| {
+                r.theirs == theirs && r.mine == here && now.saturating_sub(r.asked) < TRIES_RESET_SECS
+            });
+            diff.insert(id, before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0 }));
+        }
+        let p = self.peers.entry(from.to_string()).or_insert_with(|| Peer {
+            gen,
+            heard: now,
+            diff: BTreeMap::new(),
+            met: false,
+            wants: Bucket::new(now),
+            turn: 0,
+        });
+        (p.gen, p.heard, p.diff) = (gen, now, diff);
+        Some(differs)
+    }
+
+    /// A record was taken: what was asked for is still coming.
+    pub(crate) fn took(&mut self, now: u64) {
+        self.last_took = now;
+    }
+
+    fn waits(&self, row: &Row, now: u64) -> bool {
+        let step = if self.catching_up { ASK_SECS } else { ASK_SECS << row.tries.saturating_sub(1).min(TRIES) };
+        let since = row.asked.max(self.last_took.min(row.asked.saturating_add(ASK_MORE_SECS)));
+        row.tries > 0 && now < since.saturating_add(step)
+    }
+
+    fn tries(&self, here: Mine) -> u8 {
+        match here {
+            _ if !self.catching_up => TRIES,
+            Mine::None => TRIES_UNKNOWN,
+            _ => TRIES_PART,
+        }
+    }
+
+    /// Drops the rows that are settled by now and counts the peers whose
+    /// listing is met.
+    pub(crate) fn settle(&mut self, now: u64, mine: impl Fn(&Hash) -> Mine) -> usize {
+        let mut peers = std::mem::take(&mut self.peers);
+        for p in peers.values_mut() {
+            p.diff.retain(|id, row| {
+                let here = mine(id);
+                if here != row.mine {
+                    // something came: the rest may too
+                    (row.mine, row.tries) = (here, row.tries.min(1));
+                }
+                here != Mine::Settled && here != Mine::Digest(row.theirs)
+            });
+            p.met |= p.diff.values().all(|row| row.tries >= self.tries(row.mine) && !self.waits(row, now));
+        }
+        self.peers = peers;
+        self.peers.values().filter(|p| p.met).count()
+    }
+
+    /// The roots to ask for next, all from one peer's listing; at most
+    /// `max`, and no more than the `room` hashes their records take.
+    pub(crate) fn next_want(
+        &mut self,
+        now: u64,
+        max: usize,
+        records: impl Fn(&Hash) -> usize,
+        room: usize,
+    ) -> BTreeSet<Hash> {
+        let mut busy = BTreeSet::new();
+        for p in self.peers.values() {
+            busy.extend(p.diff.iter().filter(|(_, r)| self.waits(r, now)).map(|(id, _)| *id));
+        }
+        let mut order: Vec<_> = self.peers.iter().filter(|(_, p)| !p.diff.is_empty()).map(|(m, p)| (p.turn, m.clone())).collect();
+        order.sort();
+        let wants = if self.catching_up { WANTS_CATCHING_UP } else { WANTS_PER_HOUR };
+        for (_, member) in order {
+            let Some(p) = self.peers.get(&member) else { continue };
+            let mut ids = BTreeSet::new();
+            let mut used = 0;
+            for (id, row) in &p.diff {
+                if ids.len() >= max || busy.len() + ids.len() >= ASKED_MAX {
+                    break;
+                }
+                if row.tries >= self.tries(row.mine) || busy.contains(id) {
+                    continue;
+                }
+                let n = records(id);
+                if !ids.is_empty() && used + n > room {
+                    break;
+                }
+                used += n;
+                ids.insert(*id);
+            }
+            let Some(p) = self.peers.get_mut(&member) else { continue };
+            if ids.is_empty() || !p.wants.take(now, 1, wants, 3_600) {
+                continue;
+            }
+            for id in &ids {
+                if let Some(row) = p.diff.get_mut(id) {
+                    (row.tries, row.asked) = (row.tries.saturating_add(1), now);
+                }
+            }
+            self.turns += 1;
+            p.turn = self.turns;
+            return ids;
+        }
+        BTreeSet::new()
+    }
+
+    /// Queues what `asker` lacks of `root`. `online` are the seats that may
+    /// serve, sorted: the root picks who starts, the others stand by.
+    pub(crate) fn queue(
+        &mut self,
+        asker: &str,
+        root: Hash,
+        lacks: Vec<Hash>,
+        now: u64,
+        me: &str,
+        online: &[String],
+    ) {
+        self.sent.retain(|_, at| now.saturating_sub(*at) < RESENT_SECS);
+        let lacks: VecDeque<Hash> = lacks.into_iter().filter(|h| !self.sent.contains_key(h)).collect();
+        let serve =
+            self.serves.entry(asker.to_string()).or_insert_with(|| Serve { items: BTreeMap::new(), spent: Bucket::new(now) });
+        if lacks.is_empty() {
+            serve.items.remove(&root);
+            return;
+        }
+        if serve.items.len() >= SERVE_ROOTS_MAX && !serve.items.contains_key(&root) {
+            return;
+        }
+        let seats: Vec<&String> = online.iter().filter(|m| *m != asker).collect();
+        let n = seats.len().max(1);
+        let first = usize::from(root[0]) % n;
+        let at = seats.iter().position(|m| *m == me).unwrap_or(0);
+        let rank = u64::try_from((at + n - first) % n).unwrap_or(0);
+        let first = seats.get(first).map_or(String::new(), |m| (*m).clone());
+        serve.items.insert(root, Item { due: now + rank * STEP_SECS, rank, first, lacks });
+    }
+
+    /// The next record to serve, the askers in turn.
+    pub(crate) fn next_serve(&mut self, now: u64) -> Option<Hash> {
+        let after = |m: &String| *m > self.last_served;
+        let order: Vec<String> =
+            self.serves.keys().filter(|m| after(m)).chain(self.serves.keys().filter(|m| !after(m))).cloned().collect();
+        for asker in order {
+            let Some(serve) = self.serves.get_mut(&asker) else { continue };
+            let next = serve.items.values_mut().filter(|i| i.due <= now).min_by_key(|i| (i.rank, i.due));
+            if let Some(hash) = next.and_then(|i| i.lacks.front().copied()) {
+                self.last_served = asker;
+                return Some(hash);
+            }
+        }
+        None
+    }
+
+    /// `hash` went out whole, from here or `by` another seat: nobody needs
+    /// it twice. Whoever asked for it is charged. `false`: every asker has
+    /// spent its share, so it is not to be sent.
+    pub(crate) fn served(&mut self, hash: &Hash, by: Option<&str>, (len, store): (u64, u64), now: u64) -> bool {
+        let cap = SERVE_BYTES.saturating_add(store);
+        let mut paid = false;
+        for serve in self.serves.values_mut() {
+            let mut asked = false;
+            for item in serve.items.values_mut() {
+                let before = item.lacks.len();
+                item.lacks.retain(|h| h != hash);
+                asked |= item.lacks.len() != before;
+            }
+            if asked {
+                paid |= serve.spent.take(now, len, cap, 3_600);
+            }
+            serve.items.retain(|_, i| !i.lacks.is_empty());
+            for item in serve.items.values_mut().filter(|i| asked && by == Some(i.first.as_str())) {
+                // it is at work: the rest will come too
+                item.due = item.due.max(now + item.rank * STEP_SECS);
+            }
+        }
+        self.seen.remove(hash);
+        if paid {
+            self.sent.insert(*hash, now);
+        }
+        paid
+    }
+
+    /// A record that is no longer held is nobody's to serve.
+    pub(crate) fn forget(&mut self, hash: &Hash) {
+        self.seen.remove(hash);
+        for serve in self.serves.values_mut() {
+            for item in serve.items.values_mut() {
+                item.lacks.retain(|h| h != hash);
+            }
+            serve.items.retain(|_, i| !i.lacks.is_empty());
+        }
+    }
+
+    /// Whether this seat has `hash` queued for anybody.
+    pub(crate) fn queued(&self, hash: &Hash) -> bool {
+        self.serves.values().any(|s| s.items.values().any(|i| i.lacks.contains(hash)))
+    }
+
+    /// Notes a part another seat serves. `bytes` reads the record, once: a
+    /// part counts only when it is the real one, so nobody can silence the
+    /// others with junk. The record's length once all have gone by.
+    pub(crate) fn part_by_other(
+        &mut self,
+        hash: &Hash,
+        (index, part): (usize, &[u8]),
+        bytes: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<u64> {
+        if !self.seen.contains_key(hash) {
+            let b = bytes()?;
+            let len = u64::try_from(b.len()).unwrap_or(u64::MAX);
+            let parts = b.chunks(PART_LEN).map(|c| Sha256::digest(c).into()).collect();
+            self.seen.insert(*hash, Seen { len, parts, got: BTreeSet::new() });
+        }
+        let seen = self.seen.get_mut(hash)?;
+        if seen.parts.get(index).is_some_and(|want| Sha256::digest(part)[..] == *want) {
+            seen.got.insert(index);
+        }
+        (seen.got.len() == seen.parts.len()).then_some(seen.len)
+    }
+
+    /// Forgets the parts seen of records nobody waits for any more.
+    pub(crate) fn prune(&mut self) {
+        let stale: Vec<Hash> = self.seen.keys().filter(|h| !self.queued(h)).copied().collect();
+        for hash in stale {
+            self.seen.remove(&hash);
+        }
+    }
+
+    /// Roots queued for `asker`.
+    #[cfg(test)]
+    pub(crate) fn queued_for(&self, asker: &str) -> usize {
+        self.serves.get(asker).map_or(0, |s| s.items.len())
+    }
+}

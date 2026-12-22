@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::ext_store::{record_hash_bytes, Book, ExtRecord, RECORD_MAX};
+use molt_core::ext_store::{record_hash_bytes, Book, RECORD_MAX};
 use molt_core::MemberId;
 use sha2::{Digest as _, Sha256};
 
@@ -173,14 +173,8 @@ pub fn summary_frames(book: Book, gen: u64, rows: &BTreeMap<Hash, RowDigest>) ->
     let mut rows = rows.iter();
     Ok((0..pages)
         .map(|page| {
-            let mut out = start(EXT_SUMMARY_TAG, book);
-            out.extend_from_slice(&gen.to_le_bytes());
-            out.extend_from_slice(&[page, pages]);
-            for (id, digest) in rows.by_ref().take(PAGE_ROWS) {
-                out.extend_from_slice(id);
-                out.extend_from_slice(digest);
-            }
-            out
+            let rows = rows.by_ref().take(PAGE_ROWS).map(|(id, digest)| (*id, *digest)).collect();
+            ExtFrame::Summary(SummaryPage { book, gen, page, pages, rows }).to_frame()
         })
         .collect())
 }
@@ -193,12 +187,7 @@ pub fn want_frame(book: Book, ids: &BTreeSet<Hash>, held: &BTreeSet<Hash>) -> Re
     if ids.is_empty() || ids.len() > WANT_IDS_MAX || held.len() > WANT_HELD_MAX {
         return Err(ExtFrameError::TooMuch);
     }
-    let mut out = start(EXT_WANT_TAG, book);
-    out.push(small(ids.len())?);
-    for h in ids.iter().chain(held) {
-        out.extend_from_slice(h);
-    }
-    Ok(out)
+    Ok(ExtFrame::Want(Want { book, ids: ids.clone(), held: held.clone() }).to_frame())
 }
 
 /// The parts of a serialised record.
@@ -213,11 +202,7 @@ pub fn record_frames(book: Book, hash: Hash, record: &[u8]) -> Result<Vec<Vec<u8
     Ok((0..total)
         .zip(record.chunks(PART_LEN))
         .map(|(index, part)| {
-            let mut out = start(EXT_RECORD_TAG, book);
-            out.extend_from_slice(&hash);
-            out.extend_from_slice(&[index, total]);
-            out.extend_from_slice(part);
-            out
+            ExtFrame::Part(RecordPart { book, hash, index, total, bytes: part.to_vec() }).to_frame()
         })
         .collect())
 }
@@ -281,6 +266,38 @@ fn parse_part(book: Book, body: &[u8]) -> Option<ExtFrame> {
 }
 
 impl ExtFrame {
+    /// The plaintext [`Self::from_frame`] reads.
+    #[must_use]
+    pub fn to_frame(&self) -> Vec<u8> {
+        match self {
+            Self::Summary(s) => {
+                let mut out = start(EXT_SUMMARY_TAG, s.book);
+                out.extend_from_slice(&s.gen.to_le_bytes());
+                out.extend_from_slice(&[s.page, s.pages]);
+                for (id, digest) in &s.rows {
+                    out.extend_from_slice(id);
+                    out.extend_from_slice(digest);
+                }
+                out
+            }
+            Self::Want(w) => {
+                let mut out = start(EXT_WANT_TAG, w.book);
+                out.push(u8::try_from(w.ids.len()).unwrap_or(u8::MAX));
+                for h in w.ids.iter().chain(&w.held) {
+                    out.extend_from_slice(h);
+                }
+                out
+            }
+            Self::Part(p) => {
+                let mut out = start(EXT_RECORD_TAG, p.book);
+                out.extend_from_slice(&p.hash);
+                out.extend_from_slice(&[p.index, p.total]);
+                out.extend_from_slice(&p.bytes);
+                out
+            }
+        }
+    }
+
     /// Parses a decrypted plaintext. Lengths are judged before anything is
     /// copied.
     ///
@@ -309,20 +326,22 @@ pub enum Accepted {
     Nothing,
     /// A want, as it came.
     Want(Want),
-    /// A whole record whose bytes match its hash. Its shape and signatures
-    /// are unchecked.
+    /// Whole bytes that match their hash; nothing else is checked. The book
+    /// knows its record type.
     Record {
         /// Which store.
         book: Book,
-        /// Its hash.
+        /// Their hash.
         hash: Hash,
-        /// The record.
-        record: Box<ExtRecord>,
+        /// The bytes.
+        bytes: Vec<u8>,
     },
     /// All that the sender holds.
     Summary {
         /// Which store.
         book: Book,
+        /// Its number.
+        gen: u64,
         /// Request id and what is held of it.
         rows: BTreeMap<Hash, RowDigest>,
     },
@@ -400,7 +419,7 @@ impl Assembler {
             ExtFrame::Summary(s) => {
                 let rows = s.rows.iter().flat_map(|(id, digest)| id.iter().chain(digest)).copied().collect();
                 match self.add(now, from, Key::Summary(s.book), s.gen, (s.page, s.pages), rows) {
-                    Ok(Some(pages)) => summary(s.book, &pages),
+                    Ok(Some(pages)) => summary(s.book, s.gen, &pages),
                     Ok(None) => Accepted::Nothing,
                     Err(why) => Accepted::Bad(why),
                 }
@@ -413,10 +432,7 @@ impl Assembler {
         if Sha256::digest(record_hash_bytes(&self.rid, &bytes))[..] != hash {
             return Accepted::Bad("record hash");
         }
-        match ExtRecord::from_bytes(&bytes) {
-            Ok(record) => Accepted::Record { book, hash, record: Box::new(record) },
-            Err(_) => Accepted::Bad("record form"),
-        }
+        Accepted::Record { book, hash, bytes }
     }
 
     /// Keeps one part; the parts once all are there.
@@ -493,7 +509,7 @@ impl Assembler {
     }
 }
 
-fn summary(book: Book, pages: &[Vec<u8>]) -> Accepted {
+fn summary(book: Book, gen: u64, pages: &[Vec<u8>]) -> Accepted {
     let mut rows = BTreeMap::new();
     for (id, digest) in pages.iter().flat_map(|p| p.chunks_exact(ROW_LEN)).filter_map(read_row) {
         if rows.last_key_value().is_some_and(|(last, _)| *last >= id) {
@@ -501,7 +517,7 @@ fn summary(book: Book, pages: &[Vec<u8>]) -> Accepted {
         }
         rows.insert(id, digest);
     }
-    Accepted::Summary { book, rows }
+    Accepted::Summary { book, gen, rows }
 }
 
 #[cfg(test)]

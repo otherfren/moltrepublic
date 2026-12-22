@@ -339,6 +339,15 @@ impl StorageHandle {
         self.ext_blocking(move |ws| ws.write_ext_keys(book, &keys))
     }
 
+    /// [`OpenedWorkspace::read_ext_record`], after the queued writes.
+    ///
+    /// # Errors
+    /// As there, or the writer is gone.
+    pub fn load_ext_record_blocking(&self, book: Book, hash: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let hash = hash.to_string();
+        self.ext_blocking(move |ws| ws.read_ext_record(book, &hash))
+    }
+
     /// [`OpenedWorkspace::read_ext_record`], off the actor.
     ///
     /// # Errors

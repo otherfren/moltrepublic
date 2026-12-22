@@ -461,6 +461,14 @@ impl EngineSink for CmdSink {
         let _ = self.execute(cmd).await;
     }
 
+    async fn ext_frame(&self, member: &MemberId, frame: molt_net::ext_frames::ExtFrame) {
+        if self.cut(member) {
+            return;
+        }
+        let body = molt_core::vault::SecretBytes(frame.to_frame());
+        let _ = self.execute(Command::NetExtFrame { from: member.clone(), body, generation: self.generation }).await;
+    }
+
     async fn rekeyed(&self, member: &MemberId) {
         let _ = self
             .execute(Command::NetPeerRekeyed {

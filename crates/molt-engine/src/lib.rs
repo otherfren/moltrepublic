@@ -33,12 +33,17 @@
 //! [`PresenceState`], [`FilePlane`], [`ChainProjection`],
 //! [`RecoveryState`]); the unit tests live under `tests/`.
 
+// `tests/common` names the crate from outside
+#[cfg(test)]
+extern crate self as molt_engine;
+
 mod backup;
 mod chain;
 mod compaction;
 mod chat;
 mod configstore;
 mod events;
+mod ext_store;
 mod effects;
 mod files_state;
 mod founding;
@@ -2200,6 +2205,8 @@ pub(crate) struct State {
     pub(crate) backup_hold: std::collections::HashMap<WorkspaceId, crate::backup::BackupHold>,
     /// The purse's daemon height and waiting consents. Runtime-only.
     pub(crate) purse: wallet::PurseRt,
+    /// The open workspace's store for content from outside.
+    pub(crate) ext: ext_store::ExtRuntime,
     /// The last REAL bucket listing's objects (None until one succeeded, and
     /// cleared with it). Kept so the orphan classification can be re-run
     /// against the CURRENT workspace list when it changes (a deleted
@@ -2569,6 +2576,7 @@ impl State {
             backup_skew: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             backup_hold: std::collections::HashMap::new(),
             purse: wallet::PurseRt::default(),
+            ext: Default::default(),
             backup_listing: None,
             restore_generation: 0,
             restore_task: None,
@@ -3401,6 +3409,12 @@ impl State {
                     return Ok(Reply::Ack);
                 }
                 self.cmd_net_wallet_frame(&from, &body.0)
+            }
+            Command::NetExtFrame { from, body, generation } => {
+                if !self.net_generation_current(generation) {
+                    return Ok(Reply::Ack);
+                }
+                self.cmd_net_ext_frame(&from, &body.0)
             }
             Command::NetWalletStatus { from, status, init, generation } => {
                 if !self.net_generation_current(generation) {
