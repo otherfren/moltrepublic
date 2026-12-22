@@ -663,11 +663,38 @@ fn the_own_block_attested_otherwise_is_no_rival() {
         seq += 1;
     }
     assert_eq!(bs.final_height(), run[2].height);
-    bs.judge_stashed_run();
-    bs.refuse_final("c", None, &fuller, fuller.height);
-    assert!(!bs.chain.final_refused.contains(&id_of(&b, &fuller)), "never refused");
+    assert!(bs.chain.refusals.is_empty());
     wire(&mut bs, "c", seq, WorkspaceEvent::Committed(next.clone()));
     assert_eq!(tip(&bs), (next.height, id_of(&b, &next)));
+}
+
+/// Nor is it one when it is left beside the chain, or refused outright.
+#[test]
+fn the_own_block_left_beside_the_chain_is_no_fork() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    let own = &b.blocks[6];
+    let mut fuller = own.clone();
+    fuller.sigs.push(molt_core::RosterAttestation { member: "zz".into(), sig: "00".into() });
+    bs.chain.fork_spares.push(fuller);
+    assert!(bs.passed_forks().is_empty());
+    shows(&mut bs, "c", seq, &b);
+    assert!(bs.chain.refusals.is_empty());
+}
+
+#[test]
+fn the_id_of_a_held_block_is_never_refused() {
+    let mut b = ranked_hold();
+    let mut bs = seat("b", &b);
+    let seq = five_final(&mut bs, &mut b);
+    bs.remember_refused(&[b.blocks[6].clone()]);
+    assert!(!bs.chain.final_refused.contains(&id_of(&b, &b.blocks[6])));
+    let next = b.commit(note(803), &["a", "c"]);
+    for (from, seq) in [("a", seq), ("c", seq + 1)] {
+        wire(&mut bs, from, seq, WorkspaceEvent::Committed(next.clone()));
+    }
+    assert_eq!(tip(&bs).0, next.height);
 }
 
 /// A refused block leaves with every attestation of it held here, however

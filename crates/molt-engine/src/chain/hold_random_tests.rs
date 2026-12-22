@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The final hold against one hostile seat in random order: what is final
-//! stays, and the honest run always brings the seat to its head.
+//! stays, and the honest run always brings the seat to its head, also after
+//! a crash that lost the final block.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ use molt_core::{HeightHash, RosterAttestation, WorkspaceEvent};
 use rand_chacha::rand_core::{RngCore as _, SeedableRng as _};
 use rand_chacha::ChaCha20Rng;
 
-use super::rank_tests::{id_of, note, seat, tip};
+use super::rank_tests::{card_beside, id_of, note, seat, tip};
 use super::test_support::*;
 use super::*;
 
@@ -57,7 +58,39 @@ fn grow(rng: &mut ChaCha20Rng, b: &mut Builder, len: usize, id: u64, fulls: &mut
     }
 }
 
-fn run(seed: u8, keys_later: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The keys from the founding on; the honest seats claim.
+    Claims,
+    /// The same with the keys enabled later: below, every attestation has
+    /// its own id.
+    KeysLater,
+    /// The honest seats only report; the rivals lose at their height.
+    Reports,
+}
+
+/// The requests this seat sent since the last look.
+fn asked(bs: &mut crate::State) -> Vec<(u64, Vec<HeightHash>)> {
+    let sent = std::mem::take(&mut bs.chain.lock.outbox);
+    let request = |e: molt_core::EventEnvelope| match e.body {
+        WorkspaceEvent::ChainRequest { from_height, known, .. } => Some((from_height, known)),
+        _ => None,
+    };
+    sent.into_iter().filter_map(request).collect()
+}
+
+/// The seat restarts with `blocks`; the final block it had reached is named
+/// on disk.
+fn crash(b: &Builder, old: &crate::State, blocks: usize) -> crate::State {
+    let mut start = b.clone();
+    start.blocks = old.chain.blocks[..blocks].to_vec();
+    let new = seat("b", &start);
+    *new.final_reached.borrow_mut() = old.final_reached.borrow().clone();
+    new
+}
+
+fn run(seed: u8, kind: Kind) {
+    let keys_later = kind == Kind::KeysLater;
     let mut rng = ChaCha20Rng::from_seed([seed; 32]);
     let keys = [BLOCK_V2_FEATURE, RANK_FEATURE, FINAL_HOLD_FEATURE];
     let mut x = Builder::new_with_features(&FIVE, 3, if keys_later { &[] } else { &keys }, false);
@@ -74,6 +107,11 @@ fn run(seed: u8, keys_later: bool) {
         let mut z = x.clone();
         z.blocks.truncate(held - 1 + below(&mut rng, 6));
         z.head_hash = x.blocks[z.blocks.len()].prev.clone();
+        if kind == Kind::Reports {
+            let first = card_beside(&z, &x.blocks[z.blocks.len()], false, &["a", "c", "e"]);
+            z.push(first.clone());
+            fulls.push(first);
+        }
         let len = 1 + below(&mut rng, 4);
         grow(&mut rng, &mut z, len, 1_000 * (n + 1), &mut fulls);
         rivals.push(z);
@@ -81,6 +119,11 @@ fn run(seed: u8, keys_later: bool) {
     let mut start = x.clone();
     start.blocks.truncate(held);
     let mut bs = seat("b", &start);
+    let mut now = 1_000_000;
+    bs.presence.clock_override = Some(now);
+    let ids_of_x: BTreeMap<u64, String> = x.blocks.iter().map(|b| (b.height, id_of(&x, b))).collect();
+    let on_request = seed % 2 == 0;
+    let mut requests = 0;
     let mut seqs: BTreeMap<&str, u64> = BTreeMap::new();
     let mut send = |bs: &mut crate::State, from: &'static str, body: WorkspaceEvent| {
         let seq = seqs.entry(from).or_insert(10);
@@ -93,17 +136,58 @@ fn run(seed: u8, keys_later: bool) {
             from_height: block.height + 2,
             known: vec![at.clone()],
             turn: None,
-            held_final: Some(at),
+            held_final: (kind != Kind::Reports || b.head_hash != x.head_hash).then_some(at),
             final_by_link: false,
         }
     };
     let mut finals: BTreeMap<u64, String> = BTreeMap::new();
-    for frame in 0..FRAMES + 2 * x.blocks.len() + 3 {
+    let ending_frames = if on_request { 30 } else { 2 * x.blocks.len() + 3 };
+    for frame in 0..FRAMES + ending_frames {
         let ending = frame.checked_sub(FRAMES);
         match ending {
+            Some(_) if on_request => {
+                if tip(&bs) == tip_of(&x) {
+                    break;
+                }
+                if ending == Some(0) {
+                    asked(&mut bs);
+                }
+                now += 61;
+                bs.presence.clock_override = Some(now);
+                for from in HONEST {
+                    send(&mut bs, from, claim(&x, x.blocks.last().expect("tip")));
+                }
+                bs.chain_heal_tick();
+                for (from, known) in asked(&mut bs) {
+                    requests += 1;
+                    let shared = known.iter().filter(|k| ids_of_x.get(&k.height) == Some(&k.hash)).map(|k| k.height + 1).max();
+                    let from = usize::try_from(shared.unwrap_or(from)).expect("small");
+                    for block in x.blocks.iter().skip(from) {
+                        send(&mut bs, "a", WorkspaceEvent::Committed(block.clone()));
+                    }
+                }
+            }
             Some(n) if n < 3 => send(&mut bs, HONEST[n], claim(&x, x.blocks.last().expect("tip"))),
             Some(n) => send(&mut bs, "a", WorkspaceEvent::Committed(x.blocks[(n - 3) % x.blocks.len()].clone())),
-            None => match below(&mut rng, 8) {
+            None => match below(&mut rng, 11) {
+                8 => {
+                    now += u64::from(rng.next_u32() % 700);
+                    bs.presence.clock_override = Some(now);
+                    bs.chain_heal_tick();
+                }
+                9 if below(&mut rng, 3) == 0 => {
+                    let left = bs.chain.blocks.len();
+                    let kept = (held + below(&mut rng, left.saturating_sub(held) + 1)).min(left);
+                    bs = crash(&start, &bs, kept);
+                    bs.presence.clock_override = Some(now);
+                    finals.clear();
+                }
+                9 | 10 => {
+                    // left behind by whatever forgot to clear it
+                    let full = &x.blocks[1 + below(&mut rng, x.blocks.len() - 1)];
+                    let twin = if below(&mut rng, 2) == 0 { full.clone() } else { variant(&mut rng, full) };
+                    bs.chain.fork_spares.push(twin);
+                }
                 0 | 1 => {
                     let block = x.blocks[held - 1 + below(&mut rng, x.blocks.len() - held + 1)].clone();
                     send(&mut bs, HONEST[below(&mut rng, 3)], WorkspaceEvent::Committed(block));
@@ -129,18 +213,22 @@ fn run(seed: u8, keys_later: bool) {
         }
         let ids: BTreeMap<u64, String> = bs.chain.blocks.iter().map(|b| (b.height, bs.block_id_of(b))).collect();
         for (height, id) in &finals {
-            assert_eq!(ids.get(height), Some(id), "{seed} {keys_later} {frame}: final block {height} replaced");
+            assert_eq!(ids.get(height), Some(id), "{seed} {kind:?} {frame}: final block {height} replaced");
         }
         if bs.hold_on() {
             finals.extend(ids.range(..=bs.final_height()).map(|(h, id)| (*h, id.clone())));
         }
         for (height, id) in &ids {
-            assert!(!bs.chain.final_refused.contains(id), "{seed} {keys_later} {frame}: held block {height} refused");
+            assert!(!bs.chain.final_refused.contains(id), "{seed} {kind:?} {frame}: held block {height} refused");
+        }
+        for r in bs.chain.refusals.iter().filter(|r| r.rule == "final") {
+            assert!(!ids_of_x[&r.height].starts_with(&r.hash), "{seed} {kind:?} {frame}: an honest block {} refused", r.height);
         }
         let stashed = bs.chain.fork_spares.len() + bs.chain.fork_candidates.len() + bs.chain.pending_blocks.len();
-        assert!(stashed <= fulls.len() * 3, "{seed} {keys_later} {frame}: {stashed} stashed");
+        assert!(stashed <= fulls.len() * 3 + FRAMES, "{seed} {kind:?} {frame}: {stashed} stashed");
     }
-    assert_eq!(tip(&bs), tip_of(&x), "{seed} {keys_later}: not on the honest head");
+    assert_eq!(tip(&bs), tip_of(&x), "{seed} {kind:?}: not on the honest head");
+    assert!(requests <= 20, "{seed} {kind:?}: {requests} requests");
 }
 
 fn tip_of(b: &Builder) -> (u64, String) {
@@ -148,39 +236,32 @@ fn tip_of(b: &Builder) -> (u64, String) {
     (top.height, id_of(b, top))
 }
 
-/// Two tests for each kind of chain, for they run side by side.
+fn runs(kind: Kind, seeds: std::ops::Range<u8>) {
+    seeds.for_each(|seed| run(seed, kind));
+}
+
 #[test]
 fn a_hostile_seat_in_random_order_moves_nothing_final() {
-    (0..5).for_each(|seed| run(seed, false));
+    runs(Kind::Claims, 0..8);
 }
 
-#[test]
-fn a_hostile_seat_in_random_order_moves_nothing_final_again() {
-    (5..10).for_each(|seed| run(seed, false));
-}
-
-/// Below `block-v2` every attestation has its own id.
 #[test]
 fn a_hostile_seat_in_random_order_across_the_activation() {
-    (0..5).for_each(|seed| run(seed, true));
+    runs(Kind::KeysLater, 0..8);
 }
 
 #[test]
-fn a_hostile_seat_in_random_order_across_the_activation_again() {
-    (5..10).for_each(|seed| run(seed, true));
+fn a_hostile_seat_in_random_order_beside_reports_alone() {
+    runs(Kind::Reports, 0..8);
 }
 
 #[test]
 #[ignore = "minutes: the same with more seeds"]
 fn a_hostile_seat_in_random_order_many_times() {
     std::thread::scope(|s| {
-        for part in 0..4u8 {
-            s.spawn(move || {
-                for seed in (part..100).step_by(4) {
-                    run(seed, false);
-                    run(seed, true);
-                }
-            });
+        for kind in [Kind::Claims, Kind::KeysLater, Kind::Reports] {
+            s.spawn(move || runs(kind, 8..58));
+            s.spawn(move || runs(kind, 58..108));
         }
     });
 }
