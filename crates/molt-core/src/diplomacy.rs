@@ -392,6 +392,9 @@ pub enum DiplomacyRefusal {
     /// The fold would void it now.
     #[error("{0}")]
     Void(VoidReason),
+    /// This build makes no key for so many seats.
+    #[error("too many seats for a key")]
+    TooManySeats,
 }
 
 impl VoidReason {

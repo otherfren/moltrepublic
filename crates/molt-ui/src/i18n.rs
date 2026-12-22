@@ -100,6 +100,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
     use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
     match r {
         D::UseDiplomacy => "eigene Befehle benutzen".into(),
+        D::TooManySeats => "zu viele Sitze für einen Schlüssel".into(),
         D::Malformed(t) => format!("ungültig: {t}"),
         D::Void(v) => match v {
             V::Stale => "überholt",

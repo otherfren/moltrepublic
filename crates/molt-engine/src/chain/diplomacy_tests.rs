@@ -623,6 +623,33 @@ fn a_proof_is_checked_once() {
     assert_eq!(runs(), 3);
 }
 
+/// Over the bound no seat puts up or signs a key, and none pays for its proof;
+/// a chain that holds one is followed all the same.
+#[test]
+fn a_republic_of_too_many_seats_makes_no_key() {
+    assert!([(2, 3), (40, 40), (28, 55)].iter().all(|(t, n)| crate::diplomacy::key_fits(*t, *n)));
+    assert!([(41, 40), (29, 56), (255, 255)].iter().all(|(t, n)| !crate::diplomacy::key_fits(*t, *n)));
+    let names: Vec<String> = (0..56).map(|i| format!("s{i:02}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut b = Builder::new_with_features(&names, 29, &[BLOCK_V2_FEATURE], false);
+    let signers = &names[..29];
+    b.commit_org(1, "set_features", DIPLOMACY_FEATURE, signers);
+    let mut a = seat("s00", &b);
+    let set = json!({ "op": "key_set", "gen": 1, "init": 2, "run": "01".repeat(32), "transcript": "02".repeat(32),
+                      "dao": vec!["03".repeat(32); 29], "attest": vec!["04".repeat(64); 56] });
+    super::diplomacy::PROOFS_RUN.with(|c| c.set(0));
+    for p in [init(1, "first"), set] {
+        assert_eq!(a.diplomacy_refusal(&p).expect("refused").to_string(), "too many seats for a key");
+        assert_eq!(a.diplomacy_moot(&p).as_deref(), Some("too many seats for a key"));
+        assert!(a.propose_payload(Surface::Diplomacy, p).is_err());
+    }
+    assert_eq!(super::diplomacy::PROOFS_RUN.with(std::cell::Cell::get), 0);
+    let block = b.commit(change(2, init(1, "first")), signers);
+    verify_chain(&b.blocks).expect("the walk knows no bound");
+    a.receive_block(block);
+    assert_eq!(a.diplomacy_effect(2), Some(TOOK));
+}
+
 /// An approval given while the operation would take is not repeated once
 /// another block made it void; the card stays and says why.
 #[test]

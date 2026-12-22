@@ -144,7 +144,7 @@ impl std::fmt::Display for Why {
             Self::Store => "not stored",
             Self::Random => "no random numbers",
             Self::Unreadable => "stored step unreadable",
-            Self::TooLarge => "record too large for a block",
+            Self::TooLarge => "too many seats for a key",
             Self::NewVote => "new vote needed",
             Self::NoShare => "no share of this key",
             Self::TooManyStarts => "too many new starts",

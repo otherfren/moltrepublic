@@ -314,7 +314,7 @@ fn diplomacy_refusals_render_in_german() {
         V::Deleted,
     ];
     let mut seen = std::collections::BTreeSet::new();
-    for r in voids.into_iter().map(D::Void).chain([D::UseDiplomacy]) {
+    for r in voids.into_iter().map(D::Void).chain([D::UseDiplomacy, D::TooManySeats]) {
         let english = r.to_string();
         let e = molt_core::MoltError::Diplomacy(r);
         assert_eq!(super::localize_error(0, &e), format!("diplomacy: {english}"));

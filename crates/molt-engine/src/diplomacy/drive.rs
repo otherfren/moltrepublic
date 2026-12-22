@@ -240,7 +240,9 @@ impl State {
         let m = self.replica.as_ref().map_or(0, |r| r.rule_m);
         let seats: Vec<MemberId> = table.iter().map(|r| r.member.clone()).collect();
         let mut runs = KeyRuns::new(me, n);
-        runs.set_fits(record_fits(molt_core::diplomacy::threshold(m), &seats, self.lock_enabled()));
+        let t = molt_core::diplomacy::threshold(m);
+        let few = u8::try_from(n).is_ok_and(|n| super::key_fits(t, n));
+        runs.set_fits(few && record_fits(t, &seats, self.lock_enabled()));
         let pins = Pins::new(&keys);
         let Some(todo) = self.dao_env(&table, now, |env| runs.open(keys, facts.past, env)) else { return };
         self.dao.open = Some(Box::new(Open {

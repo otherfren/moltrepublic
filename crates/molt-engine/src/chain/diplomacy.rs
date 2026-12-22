@@ -278,6 +278,11 @@ impl State {
         let Some(founding) = self.founding() else {
             return Some(DiplomacyRefusal::Malformed("no chain".into()));
         };
+        let op = payload.get("op").and_then(Value::as_str);
+        let keyed = matches!(op, Some("key_init" | "key_set"));
+        if keyed && !crate::diplomacy::key_fits(diplomacy::threshold(founding.m), founding.n) {
+            return Some(DiplomacyRefusal::TooManySeats);
+        }
         let verdict = founding.with_rule(|rule| diplomacy::verdict(&self.chain.diplomacy.group, rule, payload));
         match verdict {
             Err(e) => Some(DiplomacyRefusal::Malformed(e)),
