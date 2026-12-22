@@ -90,10 +90,11 @@ for delivery stay in the outbox beyond the history's retention period.
 
 ### 1.15 Automatic receipt (revised 2026-12-22)
 
-A message is delivered once **at least two seats of the partner** have stored it
-with its attachments. With one, a dying or dishonest instance could lose it
-after the sender stopped. The receipt needs no consensus and says nothing about
-who read it.
+A message is delivered once **as many seats of the partner as its threshold (m
+of n)** have stored it with its attachments. The partner's DAO key signs the
+receipt; a seat co-signs only for a record on its own disk. With fewer than m
+seats online the message stays unconfirmed. The receipt needs no vote and says
+nothing about who read it.
 
 ### 1.16 Wakes (revised 2026-12-22)
 
@@ -108,6 +109,11 @@ Each DAO enables Diplomacy by charter consensus. A vote can pause it or switch
 it off again, a departure from the enable-only rule in
 [charter features](../docs_archive/ritual/charter_features.md) for this surface
 and the Consulate only.
+
+Every DAO may take part (decided 2026-12-22), also with m = n. There the first
+lost share ends signing at once, so the old key cannot vouch for the new one and
+every partner checks it from scratch; the app warns before a restore. A key never
+has a threshold below 2.
 
 ### 1.18 Right to propose
 
@@ -134,7 +140,11 @@ Every message carries a **multi-signature of the DAO that reveals no member
 identities**: a threshold signature. Each seat holds a share, m of n shares
 sign, and the result looks like one signature. It covers this content, JSON and
 attachments included, and this recipient. No seat and no machine ever holds the
-whole DAO signing key. All seats take part once in key generation.
+whole DAO signing key. All seats take part in key generation.
+
+**Lost share (decided 2026-12-22):** shares never go into backups. A lost share
+means a new DAO key: every seat takes part again and every partner confirms it
+again.
 
 ### 1.23 What the proof discloses (revised 2026-12-22)
 
@@ -188,8 +198,6 @@ wake settings work without a GUI, with the same rights and consensus rules.
 - Fingerprint comparison over a second channel before the contact vote.
 - A message's size limit is fixed when it is proposed: a lower limit applies to
   later proposals, and receivers accept messages decided under the older one.
-- First for DAOs with 2 <= m < n. With m = n, one lost share means a new key and
-  re-verifying every contact.
 
 ## Proposed design
 
@@ -232,9 +240,8 @@ unaudited, `blst` is C and assembly.
 - Use FROST's own DKG. From the treasury take only the pattern (transcript hash,
   persist then attest, n attestations): `dkg-pedpop` is dead upstream
   (`Cargo.toml:109`) and there is no resharing. Never reuse the purse key.
-- The recovery phrase does not restore a share. FROST repair needs m helpers and
-  presumably returns the same share, so a stolen old device stays useful until a
-  refresh. A refresh drops absent seats and cannot change the threshold.
+- The recovery phrase does not restore a share, and there is no share repair or
+  refresh: 1.22 asks for a new key.
 - Signed bytes: domain tag, both DAO keys, connection id, message id, digests of
   text, JSON and each attachment.
 
@@ -348,7 +355,7 @@ Inbox example, modelled on the
 - **Confidentiality.** The partner can verify the DAO's signature. The proof
   exposes no discussion, count, threshold or member. An invalid proof causes
   neither a positive receipt nor a wake.
-- **Delivery.** With one storing seat the message is not delivered. A lost
+- **Delivery.** With fewer than m storing seats the message is not delivered. A lost
   receipt and a retry, even to another instance, create no second entry and no
   second wake on any seat.
 - **Separation.** Each instance stops sending and drops late messages from the
@@ -361,7 +368,7 @@ Inbox example, modelled on the
 
 1. Design document for key and wire format. Shared store core comes with the
    Consulate.
-2. DAO key: DKG, record, signing, repair, refresh. Largest and riskiest part;
+2. DAO key: DKG, record, signing, renewal. Largest and riskiest part;
    needs outside review.
 3. Smallest usable version: contact cards, fingerprint, two-sided confirmation,
    pause, `external` wakes, text and JSON within one relay event, inbox, outbox,
@@ -378,8 +385,6 @@ duplicating it.
 
 ## Open technical questions
 
-- How does the sender verify that two distinct seats stored a message without
-  learning seat identities? One dishonest seat must not be able to fake both.
 - Who signs the profile, confirmation and separation notice, and what if m share
   holders are not online together?
 - Should competing reply proposals close when one is approved, as in the

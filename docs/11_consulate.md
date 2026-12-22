@@ -35,7 +35,9 @@ Consulate is built first.
 - **Pause and switch off.** A vote can pause the surface or switch it off again.
   This departs from the enable-only rule in
   [charter features](../docs_archive/ritual/charter_features.md), for the
-  Consulate and Diplomacy only. *(revised 2026-12-22)*
+  Consulate and Diplomacy only. *(revised 2026-12-22)* Switching off discards
+  every open request. A pause also holds back decided answers not yet released.
+- **Revoked key.** Its open requests close, and it no longer reads old results.
 
 ### Requests and consensus
 
@@ -347,10 +349,7 @@ carries. The vault bounds a comparable wait at 24 h
   bound?
 - Should results be signed so a client can check them (the Diplomacy DAO key
   would fit)?
-- What happens to open requests of a revoked key, and to its results?
 - How does a client learn the endpoint URLs? A list also exposes which seats
   serve.
-- What does pause or switch-off do to open requests and unreleased answers, and
-  how is it encoded?
 - How does a rejoined seat get an open request's discussion, given that chat is
   not backfilled?
