@@ -474,7 +474,8 @@ sealed file — a deliberate, flagged deviation (P3):
   presence, read cursors, forgotten topic names, local paths and hashes, mirror dir) into
   `prefs.sealed` under a workspace sub-key, and seals every same-id copy
   in `.trash` (a replace-restore or delete parks one with its keys).
-  Decrypting merges `prefs.sealed` back.
+  Decrypting merges `prefs.sealed` back. A plaintext `wiki_draft.json`
+  from before drafts were sealed is sealed with it.
 
 **Verification-oracle note:** deriving-and-trying against the genesis frame
 gives an attacker with the dir exactly the brute-force interface the AEAD

@@ -1242,6 +1242,23 @@ pub fn write_prefs(ws_dir: &Path, p: &WorkspacePrefs) -> Result<(), StorageError
 
 const WIKI_DRAFT_FILE: &str = "wiki_draft.json";
 
+/// Seal a wiki draft written before drafts were sealed; a sealed one stays.
+fn seal_plain_wiki_draft(ws_dir: &Path, key: &[u8; 32], id: &[u8; 32]) -> Result<(), StorageError> {
+    let path = ws_dir.join(WIKI_DRAFT_FILE);
+    let data = match read_capped(&path, READ_CAP_CONTENT, WIKI_DRAFT_FILE) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        // past the cap no build reads it, and it must not stay in the clear
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return remove_if_present(&path),
+        Err(e) => return Err(e.into()),
+    };
+    if single_frame(&data).is_some() {
+        return Ok(());
+    }
+    let frame = encode_frame(&wiki_draft_key(key, id), id, WIKI_DRAFT_SEGMENT, 0, &data)?;
+    write_atomic(ws_dir, WIKI_DRAFT_FILE, &frame, true)
+}
+
 fn remove_if_present(path: &Path) -> Result<(), StorageError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),

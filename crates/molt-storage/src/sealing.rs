@@ -114,6 +114,7 @@ fn seal_dir(
     // stays — the Open screen lists sealed workspaces by their identity card.
     remove_logo_files(ws_dir)?;
     seal_prefs(ws_dir, key, id)?;
+    crate::seal_plain_wiki_draft(ws_dir, key, id)?;
     manifest.crypto.sealed = SEALED_PHRASE.to_string();
     manifest.version = manifest.version.max(STORAGE_VERSION_SEALED);
     crate::write_manifest(ws_dir, &manifest)
@@ -1142,6 +1143,25 @@ mod tests {
         assert!(crate::read_prefs(&dir).forgotten_threads.is_empty());
         unseal_at_rest(&root, &dir, &phrase).expect("unseal");
         assert_eq!(crate::read_prefs(&dir), before);
+    }
+
+    /// A draft written before drafts were sealed is sealed with the dir
+    /// and still opens afterwards.
+    #[test]
+    fn sealing_covers_a_plaintext_wiki_draft() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("workspaces");
+        let (dir, phrase, _id) = make_ws(&root);
+        let file = dir.join("wiki_draft.json");
+        fs::write(&file, "{\"page\":\"unvoted words\"}").expect("draft");
+        seal_at_rest(&dir, &phrase).expect("seal");
+        let raw = fs::read(&file).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&raw).contains("unvoted"), "readable in a sealed dir");
+        // sealing twice leaves the sealed frame alone
+        seal_at_rest(&dir, &phrase).expect("seal again");
+        unseal_at_rest(&root, &dir, &phrase).expect("unseal");
+        let (ws, _) = open_workspace(&dir).expect("open");
+        assert_eq!(ws.read_wiki_draft().expect("draft"), "{\"page\":\"unvoted words\"}");
     }
 
     /// Every regular file under `dir`.
