@@ -534,3 +534,52 @@ async fn a_mismatching_stored_walk_is_discarded() {
         assert!(book.snapshot().is_empty(), "kept a misfit {stale:?}: {:?}", book.snapshot());
     }
 }
+
+/// Only what the REQ asked for reaches the consumer: another kind or a
+/// foreign `h` is dropped, whatever the relay sends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_outside_the_filter_are_not_queued() {
+    let now = Timestamp::now().as_secs();
+    let event = |kind: u16, tag: &str, at: u64| {
+        EventBuilder::new(Kind::Custom(kind), "x")
+            .tag(Tag::parse(["h", tag]).expect("h tag"))
+            .custom_created_at(Timestamp::from_secs(at))
+            .sign_with_keys(&Keys::generate())
+            .expect("sign")
+    };
+    let asked = [event(445, H, now - 30), event(445, H, now - 10)];
+    let mut store = asked.to_vec();
+    store.extend([event(447, H, now - 20), event(445, "00", now - 15), event(1, "00", now - 5)]);
+    let relay = scripted_relay(store, Script::Honest).await;
+    let rt = RelayRuntime::new(dialer(), vec![relay.url.clone()]);
+    let mut sub = rt.subscribe(filter()).await.expect("subscribe");
+    assert_eq!(drain(&mut sub).await, [asked[1].id, asked[0].id]);
+}
+
+/// The queue is bounded in bytes too: past the budget the reader waits for
+/// the consumer, and nothing is lost by waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replay_past_the_byte_budget_waits_for_the_consumer() {
+    let now = Timestamp::now().as_secs();
+    let store: Vec<_> = (0..40)
+        .map(|i| {
+            EventBuilder::new(Kind::Custom(445), "x".repeat(10_000))
+                .tag(Tag::parse(["h", H]).expect("h tag"))
+                .custom_created_at(Timestamp::from_secs(now - 10 - i))
+                .sign_with_keys(&Keys::generate())
+                .expect("sign")
+        })
+        .collect();
+    let relay = scripted_relay(store.clone(), Script::Honest).await;
+    let rt = RelayRuntime::new(dialer(), vec![relay.url.clone()]).with_fan_in_bytes(100_000);
+    let mut sub = rt.subscribe(filter()).await.expect("subscribe");
+    assert!(sub.read_state(Duration::from_secs(5)).await.full(), "readable before anyone drains");
+    assert!(!sub.synced(Duration::from_secs(1)).await, "the rest waits behind the budget");
+    let got = drain(&mut sub).await;
+    assert_eq!(got, store.iter().map(|e| e.id).collect::<Vec<_>>());
+    assert!(sub.synced(Duration::from_secs(2)).await, "drained, the replay ends");
+    // one event above the whole budget still passes alone
+    let tight = RelayRuntime::new(dialer(), vec![relay.url.clone()]).with_fan_in_bytes(1_000);
+    let mut sub = tight.subscribe(filter()).await.expect("subscribe");
+    assert_eq!(drain(&mut sub).await.len(), 40);
+}

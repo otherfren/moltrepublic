@@ -10,9 +10,10 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nostr::filter::MatchEventOptions;
 use nostr::{ClientMessage, Event, EventId, Filter, JsonUtil, RelayMessage, SubscriptionId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore};
 
 use crate::dial::{Dialer, RelayGate};
 use crate::relay_ws::{dial_maybe_tls, RecvFail, RelayWs};
@@ -139,6 +140,8 @@ pub struct RelayRuntime {
     /// The fan-in channel's capacity; `None` = sized to hold a whole
     /// bounded replay (the 445 legs gate on EOSE before their first recv).
     channel_capacity: Option<usize>,
+    /// The fan-in queue's byte budget ([`FAN_IN_BYTES_MAX`]).
+    fan_in_bytes: usize,
     /// Reconnect backoff (initial, cap) — overridable for tests.
     backoff: (Duration, Duration),
     /// Subscription (keepalive interval, idle bound) — overridable for
@@ -286,6 +289,19 @@ pub const MAX_STORED_EVENTS_PER_REQ: usize = 5_000;
 /// RAM - the fetcher, not the channel, holds the pieces (on disk).
 pub const FILE_SUB_CAPACITY: usize = 32;
 
+/// Bytes of undelivered events one subscription queues before its readers
+/// wait for the consumer: a full hold of largest honest frames, and far
+/// above one event ([`MAX_SANE_RELAY_CAP`]).
+const FAN_IN_BYTES_MAX: usize = 64 * 1024 * 1024;
+
+/// What a queued event counts against the byte budget: its strings plus a
+/// flat charge per tag and entry, so many tiny tags are not free.
+fn queued_cost(event: &Event) -> usize {
+    let tags: usize =
+        event.tags.iter().map(|t| 64 + t.as_slice().iter().map(|s| s.len() + 32).sum::<usize>()).sum();
+    event.content.len() + tags + 512
+}
+
 impl RelayRuntime {
     /// A runtime over the CURRENTLY dialable relays. An empty list is legal
     /// (a fresh install) — every operation then fails typed, and connects to
@@ -311,6 +327,7 @@ impl RelayRuntime {
             auth_keys: None,
             history_bound: Some(MAX_STORED_EVENTS_PER_REQ),
             channel_capacity: None,
+            fan_in_bytes: FAN_IN_BYTES_MAX,
             sub_timing: (KEEPALIVE, SUB_IDLE_TIMEOUT),
             timeouts: RelayTimeouts::configured(),
             walks: None,
@@ -374,6 +391,12 @@ impl RelayRuntime {
     #[must_use]
     pub fn with_channel_capacity(self, capacity: usize) -> Self {
         Self { channel_capacity: Some(capacity), ..self }
+    }
+
+    /// Override the fan-in queue's byte budget (tests use kilobytes).
+    #[must_use]
+    pub fn with_fan_in_bytes(self, bytes: usize) -> Self {
+        Self { fan_in_bytes: bytes, ..self }
     }
 
     /// What [`Self::subscribe`] sizes its fan-in channel to.
@@ -519,7 +542,7 @@ impl Subscription {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             match tokio::time::timeout_at(deadline, self.rx.recv()).await.ok().flatten()? {
-                Fan::Event(event) => {
+                Fan::Event(event, _room) => {
                     self.received += 1;
                     return Some(event);
                 }
@@ -695,6 +718,8 @@ struct SubShared {
     dialer: Dialer,
     filter: Filter,
     tx: mpsc::Sender<Fan>,
+    /// Free bytes of the fan-in queue, and how many there are in all.
+    room: (Arc<Semaphore>, usize),
     dedup: Arc<Mutex<DedupRing>>,
     cursors: Arc<Mutex<std::collections::HashMap<String, u64>>>,
     eose_tx: Arc<tokio::sync::watch::Sender<usize>>,
@@ -746,6 +771,7 @@ impl RelayRuntime {
             dialer: self.dialer.clone(),
             filter,
             tx,
+            room: (Arc::new(Semaphore::new(self.fan_in_bytes)), self.fan_in_bytes),
             dedup: Arc::new(Mutex::new(DedupRing::with_capacity(
                 self.history_bound
                     .map_or(DEDUP_CAP, |b| b.saturating_add(64).max(DEDUP_CAP)),
@@ -978,7 +1004,8 @@ fn walk_fits(walk: &molt_core::RelayWalk, key: &str, cursor: Option<u64>) -> boo
 /// in the book only once the consumer took everything queued before it.
 #[derive(Debug)]
 enum Fan {
-    Event(Event),
+    /// The permit frees the event's share of the byte budget.
+    Event(Event, OwnedSemaphorePermit),
     Walk(String, Option<molt_core::RelayWalk>),
 }
 
@@ -1343,6 +1370,12 @@ async fn read_session(
                         return SessionEnd::Paged;
                     }
                 }
+                // a relay may send anything: only what was asked for is
+                // looked at, let alone queued
+                if !shared.filter.match_event(&event, MatchEventOptions::new()) {
+                    tracing::debug!(relay = %url, kind = event.kind.as_u16(), "relay_event=unasked");
+                    continue;
+                }
                 // VERIFY BEFORE TRUSTING (review 2026-07-31, HIGH): the id
                 // and signature arrive verbatim from an untrusted relay
                 // (`RelayMessage::from_json` verifies NOTHING). Without this
@@ -1371,7 +1404,13 @@ async fn read_session(
                 }
                 let fresh = shared.dedup.lock().await.fresh(event.id);
                 if fresh {
-                    if shared.tx.send(Fan::Event(event.into_owned())).await.is_err() {
+                    // waits for the consumer like a full channel does
+                    let (free, all) = &shared.room;
+                    let cost = u32::try_from(queued_cost(&event).min(*all)).unwrap_or(u32::MAX);
+                    let Ok(room) = free.clone().acquire_many_owned(cost).await else {
+                        return SessionEnd::ConsumerGone;
+                    };
+                    if shared.tx.send(Fan::Event(event.into_owned(), room)).await.is_err() {
                         return SessionEnd::ConsumerGone;
                     }
                     shared.replay.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

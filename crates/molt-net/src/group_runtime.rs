@@ -3026,6 +3026,32 @@ enum Ingest {
 /// unbounded hold's contents would have to come from anyway.
 const EPOCH_HOLD_MAX: usize = 512;
 
+/// …and by bytes: a full hold of frames at the pool's size budget.
+const EPOCH_HOLD_BYTES_MAX: usize = 64 * 1024 * 1024;
+
+/// The held frames `(sealed content, created_at)`, oldest first.
+#[derive(Default)]
+struct EpochHold {
+    frames: Vec<(String, u64)>,
+}
+
+impl EpochHold {
+    /// Hold one more frame; the stamps of the oldest ones evicted for it.
+    fn push(&mut self, content: String, at: u64, max_bytes: usize) -> Vec<u64> {
+        self.frames.push((content, at));
+        let mut bytes: usize = self.frames.iter().map(|(c, _)| c.len()).sum();
+        let mut over = self.frames.len().saturating_sub(EPOCH_HOLD_MAX);
+        for (i, (content, _)) in self.frames.iter().enumerate() {
+            if i >= over && bytes <= max_bytes {
+                break;
+            }
+            bytes -= content.len();
+            over = over.max(i + 1);
+        }
+        self.frames.drain(..over).map(|(_, at)| at).collect()
+    }
+}
+
 /// A bounded ring of recently CONSUMED ciphertext hashes (live-incident
 /// 2026-08-15): relays re-deliver frames across subscription overlaps and
 /// resend rounds, the envelope seq sits INSIDE the ciphertext, and a
@@ -3418,7 +3444,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     };
     let _ = health.send(state.clone());
     // frames whose commit has not arrived yet — see `retry_epoch_hold`
-    let mut hold: Vec<(String, u64)> = Vec::new();
+    let mut hold = EpochHold::default();
     // exact-duplicate turnaround (relay re-deliveries) — runtime-only
     let mut seen = SeenCiphertexts::new();
     // winners this session already echoed
@@ -3443,7 +3469,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
             state.replaying = replaying;
             let _ = health.send(state.clone());
         }
-        if hold.iter().any(|(_, at)| live(*at)) {
+        if hold.frames.iter().any(|(_, at)| live(*at)) {
             let since = *behind_since.get_or_insert_with(|| {
                 heard_ack = false;
                 tokio::time::Instant::now()
@@ -3482,13 +3508,12 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                     // one retry after the next commit merges, and that retry
                     // is what tells the two apart.
                     Ingest::Opaque | Ingest::FutureEpoch => {
-                        if hold.len() >= EPOCH_HOLD_MAX {
-                            // evict the OLDEST held frame, never the new
-                            // arrival: a hold saturated with a laggard's
-                            // stale frames must not crowd out the one
-                            // commit that would heal this node
-                            // (detached_reattach.md §2.4)
-                            let (_, at) = hold.remove(0);
+                        // evict the OLDEST held frames, never the new
+                        // arrival: a hold saturated with a laggard's
+                        // stale frames must not crowd out the one
+                        // commit that would heal this node
+                        // (detached_reattach.md §2.4)
+                        for at in hold.push(content, created_at, EPOCH_HOLD_BYTES_MAX) {
                             state.opaque_frames += 1;
                             if before_join(joined_at, at) {
                                 state.before_join += 1;
@@ -3500,13 +3525,12 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                             // frame, several times a second, for minutes
                             if state.opaque_frames % 256 == 1 {
                                 tracing::debug!(
-                                    held = hold.len(),
+                                    held = hold.frames.len(),
                                     dropped = state.opaque_frames,
                                     "epoch hold is full — evicting oldest unopenable frames (sampled)"
                                 );
                             }
                         }
-                        hold.push((content, created_at));
                     }
                     Ingest::EpochAdvanced(readmitted) => {
                         // BEFORE the hold retry: the held frames are the new
@@ -3515,7 +3539,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                             sheets.forget(m);
                             sink.rekeyed(m).await;
                         }
-                        match retry_epoch_hold(&mls, &log, &store, &sink, &me, &mut seen, &sheets, &mut hold).await {
+                        match retry_epoch_hold(&mls, &log, &store, &sink, &me, &mut seen, &sheets, &mut hold.frames).await {
                             Err(()) => return,
                             Ok(lost) if lost.is_empty() => {}
                             Ok(lost) => {
@@ -4030,6 +4054,85 @@ mod tests {
         let now = crate::ritual_net::now_secs();
         let h = opaque_frames_at(0, &[now - 30], Some(now + 150), 1).await;
         assert_eq!((h.before_join, h.live_opaque), (0, 1), "{h:?}");
+    }
+
+    /// The hold is bounded by count and by bytes; the oldest frames go.
+    #[test]
+    fn the_epoch_hold_evicts_its_oldest_frames_by_count_and_by_bytes() {
+        let mut hold = EpochHold::default();
+        for at in 0..4 {
+            assert!(hold.push("x".repeat(25), at, 100).is_empty(), "exactly the budget fits");
+        }
+        assert_eq!(hold.push("x".repeat(30), 4, 100), vec![0, 1]);
+        assert_eq!(hold.push("x".repeat(200), 5, 100), vec![2, 3, 4, 5], "no frame outgrows the budget");
+        assert!(hold.frames.is_empty());
+        for at in 0..512 {
+            assert!(hold.push("x".into(), at, usize::MAX).is_empty());
+        }
+        assert_eq!(hold.push("x".into(), 512, usize::MAX), vec![0]);
+        assert_eq!(hold.frames.len(), EPOCH_HOLD_MAX);
+    }
+
+    /// A frame evicted from the hold is owed, not lost: the sender's fresh
+    /// resend is delivered once the commit arrived.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_frame_evicted_from_the_hold_comes_back_with_the_resend() {
+        let (alice, bob, commit) = alice_rekeys_cara();
+        let (_relay, url) = roomy_relay().await;
+        let seed = [7u8; 32];
+        let chan = || crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.clone()], seed);
+        let alice_chan = chan();
+        let alice_mls = MlsChannel::new(alice);
+        let env = |seq: u64, body| molt_core::EventEnvelope { prev_seq: 0, seq, ts: 1_751_000_000, by: "alice".into(), body };
+        let commit = alice_mls
+            .group_frame(&env(1, molt_core::WorkspaceEvent::MlsCommit { commit: hex::encode(&commit), stamp: 0 }))
+            .expect("commit frame");
+        let chat = env(
+            2,
+            molt_core::WorkspaceEvent::Chat(molt_core::ChatMessage::text(
+                molt_core::MessageId([2; 16]),
+                "alice",
+                "owed",
+                1_751_000_000,
+            )),
+        );
+        let sink = Sink::default();
+        let (_wake, wake_rx) = watch::channel(0u64);
+        let (health_tx, mut health_rx) = watch::channel(GroupHealth::default());
+        let handle = spawn_group(
+            chan(),
+            MlsChannel::new(bob),
+            GroupNetConfig::fast("bob".into(), vec!["alice".into()]),
+            crate::MemLog::default(),
+            crate::MemStateStore::default(),
+            sink.clone(),
+            wake_rx,
+            health_tx,
+        );
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let first = alice_mls.group_frame(&chat).expect("ahead of the commit");
+        alice_chan.publish_frame(&first.exporter, &first.ciphertext).await.expect("publish");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for i in 0..EPOCH_HOLD_MAX {
+            let body = [u8::try_from(i % 251).expect("small"); 64];
+            alice_chan.publish_frame(&[9u8; 32], &body).await.expect("filler");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while health_rx.borrow_and_update().opaque_frames == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "nothing was evicted");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        alice_chan.publish_frame(&commit.exporter, &commit.ciphertext).await.expect("publish the commit");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(sink.0.lock().expect("sink").is_empty(), "the held copy was the evicted one");
+        let again = alice_mls.group_frame(&chat).expect("resend");
+        alice_chan.publish_frame(&again.exporter, &again.ciphertext).await.expect("publish the resend");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while sink.0.lock().expect("sink").iter().all(|e| e.seq != 2) {
+            assert!(tokio::time::Instant::now() < deadline, "the resend was not delivered");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        handle.shutdown().await;
     }
 
     /// Pre-join frames pushed out of a full hold are before this device too.
