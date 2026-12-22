@@ -68,12 +68,13 @@ pub struct KeyLimits {
 }
 
 impl KeyLimits {
-    /// The limits that hold for this key under the DAO's.
+    /// The limits that hold for this key under the DAO's; no request is
+    /// larger than this build's [`crate::ext_store::CONTENT_MAX`].
     #[must_use]
     pub fn over(&self, dao: &Limits) -> Limits {
         Limits {
             open: self.open.unwrap_or(dao.open),
-            bytes: self.bytes.unwrap_or(dao.bytes),
+            bytes: self.bytes.unwrap_or(dao.bytes).min(crate::ext_store::CONTENT_MAX),
             per_min: self.per_min.unwrap_or(dao.per_min),
             per_hour: self.per_hour.unwrap_or(dao.per_hour),
             polls_per_min: self.polls_per_min.unwrap_or(dao.polls_per_min),

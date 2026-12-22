@@ -47,6 +47,7 @@ pub mod sealing;
 pub use sealing::{is_restored, is_sealed, seal_at_rest, unseal_at_rest};
 
 pub mod branch;
+pub mod consulate_key;
 pub mod export;
 pub mod import;
 mod segkeys;

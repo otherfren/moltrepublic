@@ -425,7 +425,10 @@ fn settings_follow_their_rev() {
 fn a_key_without_its_own_limit_follows_the_dao() {
     let dao = Limits { per_hour: 33, ..Limits::default() };
     let own = KeyLimits { open: Some(9), ..KeyLimits::default() };
-    assert_eq!(own.over(&dao), Limits { open: 9, ..dao });
+    let build = crate::ext_store::CONTENT_MAX;
+    assert_eq!(own.over(&dao), Limits { open: 9, bytes: build, ..dao });
+    let small = KeyLimits { bytes: Some(2_000), ..own };
+    assert_eq!(small.over(&dao).bytes, 2_000);
 }
 
 /// xorshift64: a fixed run, no dependency.

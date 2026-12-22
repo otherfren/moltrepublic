@@ -30,8 +30,11 @@ chacha20poly1305.workspace = true
 argon2.workspace = true
 unicode-normalization.workspace = true
 zeroize.workspace = true
-ed25519-dalek.workspace = true
+ed25519-dalek = { workspace = true, features = ["zeroize"] } # wipes a signing key on drop
 hkdf.workspace = true
+hmac.workspace = true # the request salt (consulate_key.rs)
+subtle = "2" # constant-time key comparison (consulate_key.rs)
+base64.workspace = true # the API key's text form (consulate_key.rs)
 sha2.workspace = true
 crc32c.workspace = true
 getrandom.workspace = true
