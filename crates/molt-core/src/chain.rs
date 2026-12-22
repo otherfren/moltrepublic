@@ -1966,6 +1966,32 @@ mod tests {
         }
     }
 
+    /// Diplomacy's group stands after the Consulate's, on the same layout.
+    #[test]
+    fn diplomacy_group_bytes_are_pinned() {
+        let put = |out: &mut Vec<u8>, b: &[u8]| {
+            out.extend_from_slice(&u32::try_from(b.len()).expect("short").to_le_bytes());
+            out.extend_from_slice(b);
+        };
+        let mut with = v10_state();
+        with.applied.push((Surface::Consulate, vec![(11, json!({ "op": "key_revoke", "key": "00000000000000aa" }))]));
+        let mut group = Vec::new();
+        put(&mut group, b"consulate");
+        group.extend_from_slice(&1u64.to_le_bytes());
+        group.extend_from_slice(&11u64.to_le_bytes());
+        put(&mut group, br#"{"key":"00000000000000aa","op":"key_revoke"}"#);
+        let before = checkpoint_canonical_bytes(&with);
+        with.applied.push((Surface::Diplomacy, vec![(12, json!({ "op": "key_init", "gen": 1, "reason": "first" }))]));
+        let got = checkpoint_canonical_bytes(&with);
+        let at = before.windows(group.len()).position(|w| w == group).expect("the Consulate's group") + group.len();
+        put(&mut group, b"diplomacy");
+        group.extend_from_slice(&1u64.to_le_bytes());
+        group.extend_from_slice(&12u64.to_le_bytes());
+        put(&mut group, br#"{"gen":1,"op":"key_init","reason":"first"}"#);
+        assert!(got.starts_with(b"molt-chain-checkpoint-v10\0"));
+        assert!(got.ends_with(&[group, before[at..].to_vec()].concat()), "the group, then the unchanged tail");
+    }
+
     fn keyed(name: &str, pk: &str, vault: &str) -> MemberIdentity {
         MemberIdentity { vault_pk: vault.to_string(), ..ident(name, pk) }
     }

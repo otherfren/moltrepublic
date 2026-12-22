@@ -2748,18 +2748,20 @@ fn a_take_over_run_without_task_marks_is_refused_once_marks_are_live() {
     }
 }
 
-/// And without the Consulate once the republic enabled it.
+/// And without the Consulate or Diplomacy once the republic enabled it.
 #[test]
-fn a_take_over_run_without_the_consulate_is_refused_once_enabled() {
+fn a_take_over_run_without_an_enabled_surface_is_refused() {
     use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE};
+    use molt_core::diplomacy::{DIPLOMACY_CAP, DIPLOMACY_FEATURE};
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let _guard = rt.enter();
-    for capable in [false, true] {
+    let cases = [(CONSULATE_FEATURE, CONSULATE_CAP), (DIPLOMACY_FEATURE, DIPLOMACY_CAP)];
+    for ((feature, cap), capable) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
         let mut b = Builder::new(&["petra", "walter", "dora"], 2);
         let (mut coord, _walter, _mls, _tmp, _dir, card) = sealed_coordinator(&mut b, true);
-        let vote = serde_json::json!({ "op": "set_features", "value": CONSULATE_FEATURE });
+        let vote = serde_json::json!({ "op": "set_features", "value": feature });
         coord.chain.applied.entry(molt_core::Surface::Organization).or_default().push((Some(99), vote));
-        assert!(coord.consulate_enabled());
+        assert!(coord.effective_features().iter().any(|f| f == feature));
         coord.session.notice.clear();
         let old = coord.recovery.relinkable.get("dora").expect("open to a newer run").attempt.clone();
         let fresh = molt_net::MlsMember::new(b.key("dora"), "dora").expect("dora");
@@ -2767,9 +2769,9 @@ fn a_take_over_run_without_the_consulate_is_refused_once_enabled() {
         let ticket = "11".repeat(16);
         let mut run = take_over_run(&b, &card, &kp);
         run.seat_proof = crate::make_seat_proof(b.key("dora"), &ticket, &kp, &b.republic_id, &run.new_nostr_pk, &[]);
-        let caps = if capable { vec![CONSULATE_CAP.to_string()] } else { Vec::new() };
+        let caps = if capable { vec![cap.to_string()] } else { Vec::new() };
         coord.relink_request(&ticket, run, "", (old, 0), caps);
-        assert_eq!(coord.session.notice.starts_with("recover-refused:dora:"), !capable, "{}", coord.session.notice);
+        assert_eq!(coord.session.notice.starts_with("recover-refused:dora:"), !capable, "{feature} {}", coord.session.notice);
     }
 }
 
@@ -2868,10 +2870,11 @@ fn an_orphaned_restore_change_holds_no_vote() {
 fn a_restore_does_not_welcome_a_device_behind_the_chain() {
     use molt_core::chain::{BLOCK_V2_CAP, BLOCK_V2_FEATURE, RANK_CAP, RANK_FEATURE, RESTORE_CONSENT_V2_CAP};
     use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE, FINAL_HOLD_CAP, FINAL_HOLD_FEATURE};
+    use molt_core::diplomacy::{DIPLOMACY_CAP, DIPLOMACY_FEATURE};
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let _guard = rt.enter();
     let seats = ["petra", "walter", "dora"];
-    let cases: [(Option<&str>, &[&str], bool); 8] = [
+    let cases: [(Option<&str>, &[&str], bool); 10] = [
         (None, &[], false),
         (None, &[BLOCK_V2_CAP], true),
         (Some(RANK_FEATURE), &[BLOCK_V2_CAP], false),
@@ -2880,6 +2883,8 @@ fn a_restore_does_not_welcome_a_device_behind_the_chain() {
         (Some(FINAL_HOLD_FEATURE), &[BLOCK_V2_CAP, FINAL_HOLD_CAP], true),
         (Some(CONSULATE_FEATURE), &[BLOCK_V2_CAP, FINAL_HOLD_CAP], false),
         (Some(CONSULATE_FEATURE), &[BLOCK_V2_CAP, CONSULATE_CAP], true),
+        (Some(DIPLOMACY_FEATURE), &[BLOCK_V2_CAP, CONSULATE_CAP], false),
+        (Some(DIPLOMACY_FEATURE), &[BLOCK_V2_CAP, DIPLOMACY_CAP], true),
     ];
     for (voted, caps, welcomed) in cases {
         let mut b = Builder::new_with_features(&seats, 2, &[BLOCK_V2_FEATURE], false);

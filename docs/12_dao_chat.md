@@ -1,7 +1,10 @@
 # Diplomacy: communication between DAOs
 
-**Status: planning draft, 2026-12-22. Built, not wired in: chain payloads, fold,
-statement bytes and store records (`crates/molt-core/src/diplomacy.rs`).**
+**Status: planning draft, 2026-12-22. Built: the surface on the chain
+(`crates/molt-core/src/diplomacy.rs`, `crates/molt-engine/src/chain/diplomacy.rs`),
+which no republic can enable until `DIPLOMACY_READY` is set after the outside
+review; statement bytes, store records and the DAO key's crypto
+(`crates/molt-daokey`), not wired to the engine yet.**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
 after it.

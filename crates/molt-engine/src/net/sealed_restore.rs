@@ -404,6 +404,7 @@ impl State {
             || (self.hold_enabled() && !has(molt_core::chain::FINAL_HOLD_CAP))
             || (self.vault_rotation_enabled() && !has(molt_core::chain::VAULT_ROTATION_CAP))
             || (self.consulate_enabled() && !has(molt_core::chain::CONSULATE_CAP))
+            || (self.diplomacy_enabled() && !has(molt_core::diplomacy::DIPLOMACY_CAP))
             || (self.restore_needs_marks(&member) && !has(molt_core::board_marks::TASK_MARKS_CAP))
         {
             Some(crate::chain::older_device(&member))

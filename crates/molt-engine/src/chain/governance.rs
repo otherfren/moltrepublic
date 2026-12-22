@@ -428,11 +428,17 @@ impl State {
             .rank_enable_blocker(&change)
             .or_else(|| self.hold_enable_blocker(&change))
             .or_else(|| self.consulate_enable_blocker(&change))
+            .or_else(|| self.diplomacy_enable_blocker(&change))
         {
             return Some(why);
         }
         if let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = &change {
             if let Some(why) = self.consulate_sign_blocker(payload) {
+                return Some(why);
+            }
+        }
+        if let ChainChange::Applied { surface: Surface::Diplomacy, payload, .. } = &change {
+            if let Some(why) = self.diplomacy_sign_blocker(payload) {
                 return Some(why);
             }
         }
@@ -1669,6 +1675,8 @@ impl State {
                     self.after_wallet_applied(*proposal_id, payload);
                 } else if *surface == Surface::Consulate {
                     self.after_consulate_applied(*proposal_id);
+                } else if *surface == Surface::Diplomacy {
+                    self.after_diplomacy_applied(*proposal_id);
                 }
             }
             // a re-admission committed: on EVERY node, a threshold-approved
@@ -2256,6 +2264,12 @@ impl State {
         if surface == Surface::Consulate {
             if let Err(e) = molt_core::consulate::check(&payload) {
                 tracing::warn!(%id, %by, error = %e, "consulate: refusing a malformed op");
+                return false;
+            }
+        }
+        if surface == Surface::Diplomacy {
+            if let Err(e) = molt_core::diplomacy::check(&payload) {
+                tracing::warn!(%id, %by, error = %e, "diplomacy: refusing a malformed op");
                 return false;
             }
         }

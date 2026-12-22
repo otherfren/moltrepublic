@@ -601,6 +601,8 @@ impl State {
                                 boards.push(*proposal_id);
                             } else if *surface == Surface::Consulate {
                                 self.after_consulate_applied(*proposal_id);
+                            } else if *surface == Surface::Diplomacy {
+                                self.after_diplomacy_applied(*proposal_id);
                             }
                         }
                         ChainChange::Membership {

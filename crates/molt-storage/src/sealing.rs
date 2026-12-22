@@ -719,9 +719,14 @@ mod tests {
         }
     }
 
-    /// Sealing keeps the Consulate's wall, unsealing returns to it.
+    /// Sealing keeps a feature's wall, unsealing returns to it.
     #[test]
-    fn seal_and_unseal_keep_the_consulates_wall() {
+    fn seal_and_unseal_keep_the_wall() {
+        keeps_wall("consulate", molt_core::STORAGE_VERSION_CONSULATE);
+        keeps_wall("diplomacy", molt_core::STORAGE_VERSION_DIPLOMACY);
+    }
+
+    fn keeps_wall(feature: &str, wall: u32) {
         let tmp = tempfile::tempdir().expect("tmp");
         let root = tmp.path().join("workspaces");
         let (dir, phrase, _id) = make_ws(&root);
@@ -733,7 +738,7 @@ mod tests {
                 change: molt_core::ChainChange::Applied {
                     proposal_id: 1,
                     surface: molt_core::Surface::Organization,
-                    payload: serde_json::json!({ "op": "set_features", "value": "consulate" }),
+                    payload: serde_json::json!({ "op": "set_features", "value": feature }),
                 },
                 sigs: Vec::new(),
             };
@@ -741,9 +746,9 @@ mod tests {
         }
         let version = || read_manifest(&dir).expect("manifest").version;
         seal_at_rest(&dir, &phrase).expect("seal");
-        assert_eq!(version(), molt_core::STORAGE_VERSION_CONSULATE);
+        assert_eq!(version(), wall);
         unseal_at_rest(&root, &dir, &phrase).expect("unseal");
-        assert_eq!(version(), molt_core::STORAGE_VERSION_CONSULATE);
+        assert_eq!(version(), wall);
         open_workspace(&dir).expect("this build opens it");
     }
 

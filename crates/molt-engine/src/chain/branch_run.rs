@@ -152,7 +152,11 @@ fn risk_of(change: &ChainChange) -> &'static str {
         Surface::Wallet if op == crate::wallet::WALLET_INIT => "irreversible",
         // the answer, that there is none, or the message may have left
         Surface::Consulate if matches!(op, "answer" | "discard" | "message") => "irreversible",
-        Surface::Vault | Surface::Wallet | Surface::Files | Surface::Consulate => "flagged",
+        // a partner may have heard it; a purge has deleted
+        Surface::Diplomacy if matches!(op, "message" | "contact" | "limit" | "separate" | "key_set" | "purge") => {
+            "irreversible"
+        }
+        Surface::Vault | Surface::Wallet | Surface::Files | Surface::Consulate | Surface::Diplomacy => "flagged",
         Surface::Organization if op == "set_features" => "flagged",
         _ => "",
     }

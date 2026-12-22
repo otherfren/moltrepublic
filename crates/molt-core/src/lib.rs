@@ -93,13 +93,16 @@ pub enum Surface {
     /// Requests from outside by API key, answered by vote
     /// ([`consulate`]). Gated; enabled by a later vote, never at founding.
     Consulate,
+    /// What this DAO agrees with other DAOs ([`diplomacy`]). Gated; enabled
+    /// by a later vote, never at founding.
+    Diplomacy,
 }
 
 impl Surface {
     /// Every surface, in display (= navigation) order. May grow: a surface
     /// added here reaches a checkpoint with its first applied entry (v8),
     /// never through [`Surface::CHECKPOINT_V7_SURFACES`].
-    pub const ALL: [Surface; 8] = [
+    pub const ALL: [Surface; 9] = [
         Surface::Organization,
         Surface::Chat,
         Surface::Memory,
@@ -108,6 +111,7 @@ impl Surface {
         Surface::Wallet,
         Surface::Files,
         Surface::Consulate,
+        Surface::Diplomacy,
     ];
 
     /// The surfaces whose applied group EVERY checkpoint carries, empty or
@@ -134,6 +138,7 @@ impl Surface {
             Surface::Wallet => "wallet",
             Surface::Files => "files",
             Surface::Consulate => "consulate",
+            Surface::Diplomacy => "diplomacy",
         }
     }
 
@@ -158,6 +163,7 @@ impl Surface {
                 | Surface::Wallet
                 | Surface::Files
         ) || (self == Surface::Consulate && chain::CONSULATE_READY)
+            || (self == Surface::Diplomacy && diplomacy::DIPLOMACY_READY)
     }
 
     /// Parse a surface from its lowercase name.
@@ -176,7 +182,7 @@ impl Surface {
     /// Whether a founding may ratify this surface; the rest need a vote
     /// once every seat announced the capability.
     pub fn is_founding_feature(self) -> bool {
-        self.is_charter_feature() && self != Surface::Consulate
+        self.is_charter_feature() && !matches!(self, Surface::Consulate | Surface::Diplomacy)
     }
 
     /// The D6 legacy baseline: what a republic founded before roster-v5
@@ -274,6 +280,9 @@ impl Surface {
                 ("declined", "Declined"),
             ],
             Surface::Consulate => &[("requests", "Requests"), ("keys", "Keys"), ("proposals", "Proposals")],
+            Surface::Diplomacy => {
+                &[("inbox", "Inbox"), ("outbox", "Outbox"), ("proposals", "Proposals"), ("contacts", "Contacts")]
+            }
         }
     }
 
@@ -1858,8 +1867,12 @@ pub const STORAGE_VERSION_FINAL_HOLD: u32 = 8;
 /// blocks that follow.
 pub const STORAGE_VERSION_CONSULATE: u32 = 9;
 
+/// The manifest version a workspace is RAISED to when its chain on disk
+/// enables [`diplomacy::DIPLOMACY_FEATURE`], like the Consulate's.
+pub const STORAGE_VERSION_DIPLOMACY: u32 = 10;
+
 /// The highest manifest version this build opens.
-pub const STORAGE_VERSION_NEWEST: u32 = STORAGE_VERSION_CONSULATE;
+pub const STORAGE_VERSION_NEWEST: u32 = STORAGE_VERSION_DIPLOMACY;
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +
@@ -8817,8 +8830,8 @@ pub struct ProposalView {
     /// holds no such seal. Additive with a default.
     #[serde(default)]
     pub sealing: bool,
-    /// An applied `task_ops` package or Consulate op the fold voided: the
-    /// reason. The block stays applied; this is the Accepted row's marker.
+    /// An applied `task_ops` package, Consulate or Diplomacy op the fold voided:
+    /// the reason. The block stays applied; this is the Accepted row's marker.
     /// Display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub void: Option<String>,
@@ -8832,7 +8845,7 @@ pub struct ProposalView {
     pub rendered: Vec<String>,
     /// An open card THIS seat can never approve, and why: a files vote's
     /// `gone`, `expired`, `deleted` or `persistent`, a vault enable's
-    /// `no_vault`, a Consulate op's `superseded`. Reader-relative and
+    /// `no_vault`, a Consulate or Diplomacy op's `superseded`. Reader-relative and
     /// display only - nothing closes it but a decline or a withdraw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moot: Option<String>,
@@ -10190,6 +10203,9 @@ pub struct StatusView {
     /// The Consulate's switch; absent while the charter has not enabled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consulate_mode: Option<consulate::ModeValue>,
+    /// Diplomacy's switch; absent while the charter has not enabled it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diplomacy_mode: Option<consulate::ModeValue>,
     /// Decoded image bytes a `set_member_image` proposal can still carry in
     /// THIS republic (the derived transport headroom, which shrinks as the
     /// roster grows). The honest downscale target for a frontend fitting a
@@ -11185,6 +11201,9 @@ pub enum MoltError {
     /// A Consulate operation was refused; one compact reason.
     #[error("consulate: {0}")]
     Consulate(consulate::ConsulateRefusal),
+    /// A Diplomacy operation was refused; one compact reason.
+    #[error("diplomacy: {0}")]
+    Diplomacy(diplomacy::DiplomacyRefusal),
     /// The wiki index is still being built off the actor
     /// (`docs_archive/memory/knowledge_base_scale.md` §4.5/§4.6): "come back in a
     /// moment", not a fault - an empty result would be a lie.
@@ -11820,7 +11839,8 @@ mod tests {
     /// gated, but a client can tell them apart.
     #[test]
     fn only_the_built_surfaces_read_as_implemented() {
-        let real: Vec<Surface> = Surface::ALL.into_iter().filter(|s| s.is_implemented()).collect();
+        let lab = |s: &Surface| *s == Surface::Diplomacy && diplomacy::DIPLOMACY_READY;
+        let real: Vec<Surface> = Surface::ALL.into_iter().filter(|s| s.is_implemented() && !lab(s)).collect();
         assert_eq!(
             real,
             vec![
@@ -12013,7 +12033,7 @@ mod tests {
     #[test]
     fn the_consulate_is_enabled_by_a_vote_only() {
         let c = Surface::Consulate;
-        assert_eq!((Surface::ALL.last(), c.as_str(), Surface::parse("consulate")), (Some(&c), "consulate", Some(c)));
+        assert_eq!((Surface::ALL.get(7), c.as_str(), Surface::parse("consulate")), (Some(&c), "consulate", Some(c)));
         assert_eq!(crate::chain::CONSULATE_FEATURE, c.as_str());
         assert!(c.is_gated() && c.is_charter_feature() && !c.is_founding_feature());
         assert_eq!(c.is_implemented(), crate::chain::CONSULATE_READY);
@@ -12023,9 +12043,28 @@ mod tests {
         let refused = Err("consulate: enable it by a later vote".to_string());
         assert_eq!(canonical_features(&keys), refused.clone());
         assert_eq!(verify_canonical_features(&keys), refused.map(|_: Vec<String>| ()));
-        for s in Surface::ALL.into_iter().filter(|s| *s != c) {
+        for s in Surface::ALL.into_iter().filter(|s| *s != c && *s != Surface::Diplomacy) {
             assert_eq!(s.is_founding_feature(), s.is_charter_feature(), "{s:?}");
         }
+    }
+
+    /// Diplomacy comes last and is ratified by no founding either.
+    #[test]
+    fn diplomacy_is_enabled_by_a_vote_only() {
+        use crate::diplomacy::{DIPLOMACY_CAP, DIPLOMACY_FEATURE, DIPLOMACY_READY};
+        let d = Surface::Diplomacy;
+        assert_eq!((Surface::ALL.last(), d.as_str(), Surface::parse("diplomacy")), (Some(&d), "diplomacy", Some(d)));
+        assert_eq!(DIPLOMACY_FEATURE, d.as_str());
+        let lab = cfg!(feature = "diplomacy-lab");
+        assert_eq!((DIPLOMACY_READY, DIPLOMACY_CAP), (lab, if lab { "molt-lab-diplomacy-v1" } else { "molt-diplomacy-v1" }));
+        assert!(d.is_gated() && d.is_charter_feature() && !d.is_founding_feature());
+        assert_eq!(d.is_implemented(), DIPLOMACY_READY);
+        assert_eq!(d.views().iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["inbox", "outbox", "proposals", "contacts"]);
+        assert!(!Surface::CHECKPOINT_V7_SURFACES.contains(&d) && !Surface::LEGACY_FEATURES.contains(&d.as_str()));
+        let keys = ["diplomacy".to_string()];
+        let refused = Err("diplomacy: enable it by a later vote".to_string());
+        assert_eq!(canonical_features(&keys), refused.clone());
+        assert_eq!(verify_canonical_features(&keys), refused.map(|_: Vec<String>| ()));
     }
 
     /// Shared Files is the seventh surface and a CORE one: never a feature

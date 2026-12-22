@@ -15,6 +15,7 @@ use super::{
     sha256_hex, tagged, ExtFile, ExtText, MemberId, RECORD_MAX,
 };
 use crate::diplomacy::{message_ids_ok, Said, Statement};
+use crate::diplomacy_tag;
 
 /// A secret among the members. `Debug` hides it: it never enters a log.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +210,7 @@ pub enum DipRecord {
 /// The preimage of [`message_version`].
 #[must_use]
 pub fn message_version_bytes(rid: &str, peer: &str, id: &str, reply_to: Option<&str>, salt: &str, digest: &str) -> Vec<u8> {
-    let mut out = tagged("molt-dip-version-v1");
+    let mut out = tagged(diplomacy_tag!("dip-version-v1"));
     put_all(&mut out, &[rid, peer, id, reply_to.unwrap_or_default(), salt, digest]);
     out
 }
@@ -223,7 +224,7 @@ pub fn message_version(rid: &str, peer: &str, id: &str, reply_to: Option<&str>, 
 /// The root of an epoch's inbox secret: a summary row takes 32 bytes.
 #[must_use]
 pub fn inbox_root(epoch: u32) -> String {
-    let mut out = tagged("molt-dip-inbox-root-v1");
+    let mut out = tagged(diplomacy_tag!("dip-inbox-root-v1"));
     put_u64(&mut out, u64::from(epoch));
     sha256_hex(&out)
 }
@@ -231,7 +232,7 @@ pub fn inbox_root(epoch: u32) -> String {
 /// The root of an invitation; it does not give the token away.
 #[must_use]
 pub fn invite_root(token: &MemberSecret) -> String {
-    let mut out = tagged("molt-dip-invite-root-v1");
+    let mut out = tagged(diplomacy_tag!("dip-invite-root-v1"));
     put_bytes(&mut out, token.0.as_bytes());
     sha256_hex(&out)
 }
@@ -256,7 +257,7 @@ impl DipContent {
     /// What the seat signs.
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
-        let mut out = tagged("molt-dip-rec-content-v1");
+        let mut out = tagged(diplomacy_tag!("dip-rec-content-v1"));
         put_all(&mut out, &[rid, &self.id, &self.peer, self.reply_to.as_deref().unwrap_or_default(), &self.salt]);
         put_parts(&mut out, self.text.as_ref(), self.json.as_ref(), &self.files);
         put_bytes(&mut out, self.by.as_bytes());
@@ -303,7 +304,7 @@ impl Arrival {
     /// What the seat signs.
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
-        let mut out = tagged("molt-dip-rec-arrival-v1");
+        let mut out = tagged(diplomacy_tag!("dip-rec-arrival-v1"));
         put_all(&mut out, &[rid, &self.digest, &self.via]);
         put_u64(&mut out, self.at);
         out
@@ -329,7 +330,7 @@ impl InboxKey {
     /// What the seat signs.
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
-        let mut out = tagged("molt-dip-rec-inbox-key-v1");
+        let mut out = tagged(diplomacy_tag!("dip-rec-inbox-key-v1"));
         put_bytes(&mut out, rid.as_bytes());
         put_u64(&mut out, u64::from(self.epoch));
         put_all(&mut out, &[&self.secret.0, &self.by]);
@@ -347,7 +348,7 @@ impl Invite {
     /// What the seat signs.
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
-        let mut out = tagged("molt-dip-rec-invite-v1");
+        let mut out = tagged(diplomacy_tag!("dip-rec-invite-v1"));
         put_all(&mut out, &[rid, &self.token.0, &self.by]);
         put_u64(&mut out, self.at);
         out
@@ -358,7 +359,7 @@ impl DipMark {
     /// What the seat signs.
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
-        let mut out = tagged("molt-dip-rec-mark-v1");
+        let mut out = tagged(diplomacy_tag!("dip-rec-mark-v1"));
         put_all(&mut out, &[rid, &self.root, &self.by]);
         put_u64(&mut out, self.n);
         out.push(u8::from(self.stored));

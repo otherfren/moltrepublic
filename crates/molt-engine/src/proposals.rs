@@ -640,7 +640,11 @@ fn validate_org_payload(surface: Surface, payload: &Value) -> Result<(), MoltErr
                 return Err(MoltError::BadPayload("nothing to enable".into()));
             }
             // upgrade votes only, never founding keys
-            let upgrades = [molt_core::chain::VAULT_ROTATION_FEATURE, molt_core::chain::CONSULATE_FEATURE];
+            let upgrades = [
+                molt_core::chain::VAULT_ROTATION_FEATURE,
+                molt_core::chain::CONSULATE_FEATURE,
+                molt_core::diplomacy::DIPLOMACY_FEATURE,
+            ];
             let tokens: Vec<_> = tokens.into_iter().filter(|k| !upgrades.contains(&k.as_str())).collect();
             molt_core::canonical_features(&tokens)
                 .map(|_| ())
@@ -727,6 +731,10 @@ impl State {
         if surface == Surface::Consulate {
             self.require_op(surface, &payload)?;
             return Err(MoltError::Consulate(molt_core::consulate::ConsulateRefusal::UseConsulate));
+        }
+        if surface == Surface::Diplomacy {
+            self.require_op(surface, &payload)?;
+            return Err(MoltError::Diplomacy(molt_core::diplomacy::DiplomacyRefusal::UseDiplomacy));
         }
         if let Some(deferred) = self.prepare_image_proposal(surface, &mut payload)? {
             return Ok(deferred);
@@ -880,6 +888,11 @@ impl State {
         if surface == Surface::Consulate {
             if let Some(r) = self.consulate_refusal(&payload).or_else(|| self.ext_sign_blocker(&payload)) {
                 return Err(MoltError::Consulate(r));
+            }
+        }
+        if surface == Surface::Diplomacy {
+            if let Some(r) = self.diplomacy_refusal(&payload) {
+                return Err(MoltError::Diplomacy(r));
             }
         }
         if surface == Surface::Vault {
@@ -1083,6 +1096,11 @@ impl State {
             }
             if proposed.contains(molt_core::chain::CONSULATE_FEATURE) && !self.consulate_enabled() {
                 if let Some(why) = self.consulate_not_ready() {
+                    return Err(MoltError::BadPayload(why));
+                }
+            }
+            if proposed.contains(molt_core::diplomacy::DIPLOMACY_FEATURE) && !self.diplomacy_enabled() {
+                if let Some(why) = self.diplomacy_not_ready() {
                     return Err(MoltError::BadPayload(why));
                 }
             }
@@ -2249,6 +2267,10 @@ impl State {
                     Some(molt_core::consulate::Effect::Void(why)) => Some(why.to_string()),
                     _ => None,
                 },
+                (Surface::Diplomacy, ProposalState::Applied) => match self.diplomacy_effect(id) {
+                    Some(molt_core::diplomacy::Effect::Void(why)) => Some(why.to_string()),
+                    _ => None,
+                },
                 _ => None,
             },
             advisories: if p.surface == Surface::Quests && p.state == ProposalState::Proposed {
@@ -2283,6 +2305,7 @@ impl State {
             Surface::Files => self.files_vote_moot(payload).map(str::to_string),
             Surface::Organization => self.vault_enable_refusal(surface, payload).map(|_| "no_vault".to_string()),
             Surface::Consulate => self.consulate_moot(payload),
+            Surface::Diplomacy => self.diplomacy_moot(payload),
             _ => None,
         }
     }
@@ -5625,6 +5648,7 @@ impl State {
             },
             vault_enable: self.vault_enable(),
             consulate_mode: self.consulate_enabled().then(|| self.consulate_mode().value),
+            diplomacy_mode: self.diplomacy_enabled().then(|| self.diplomacy_mode().value),
             // the honest downscale target a frontend fits a picture to
             // before proposing — this republic's own derived headroom
             image_budget: u64::try_from(member_image_budget(&me, &self.roster())).unwrap_or(0),

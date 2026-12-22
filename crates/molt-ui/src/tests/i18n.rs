@@ -288,6 +288,49 @@ fn consulate_refusals_render_in_german() {
     }
 }
 
+/// Every Diplomacy refusal has a German arm; English stays the MCP text.
+#[test]
+fn diplomacy_refusals_render_in_german() {
+    use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
+    let voids = [
+        V::Stale,
+        V::Early,
+        V::Off,
+        V::BeforeOff,
+        V::ModeChange,
+        V::Compromised,
+        V::OtherRun,
+        V::KeyProof,
+        V::KeyReused,
+        V::UnknownContact,
+        V::Separated,
+        V::ContactChange,
+        V::KeyTaken,
+        V::TooManyContacts,
+        V::Decided,
+        V::UnknownMessage,
+        V::Cancelled,
+        V::NotSeparated,
+        V::Deleted,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for r in voids.into_iter().map(D::Void).chain([D::UseDiplomacy]) {
+        let english = r.to_string();
+        let e = molt_core::MoltError::Diplomacy(r);
+        assert_eq!(super::localize_error(0, &e), format!("diplomacy: {english}"));
+        let de = super::localize_error(1, &e);
+        assert!(de.starts_with("Diplomatie: ") && !de.contains(&english), "untranslated: {de}");
+        assert!(seen.insert(de.clone()), "said twice: {de}");
+    }
+    let names = |lang| {
+        let views = molt_core::Surface::Diplomacy.views().iter();
+        views.map(|(k, en)| super::view_label(lang, k, en)).collect::<Vec<_>>()
+    };
+    assert_eq!(super::surface_name(1, molt_core::Surface::Diplomacy), "Diplomatie");
+    assert_eq!(names(1), ["Eingang", "Ausgang", "Vorschläge", "Adressbuch"]);
+    assert_eq!(names(0), ["Inbox", "Outbox", "Proposals", "Contacts"]);
+}
+
 /// Every purse refusal has a German arm; English stays the MCP text but
 /// for the daemon and op words (U1).
 #[test]

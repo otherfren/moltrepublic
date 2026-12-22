@@ -32,6 +32,8 @@ ui-testing = ["dep:i-slint-backend-testing"]
 # Dev-only vault complaint lab (vault build plan S3c): passes through to
 # molt-engine; never a default, never in a release build.
 vault-lab = ["molt-engine/vault-lab"]
+# Dev only: see molt-core's.
+diplomacy-lab = ["molt-engine/diplomacy-lab"]
 
 [dependencies]
 molt-core.workspace = true

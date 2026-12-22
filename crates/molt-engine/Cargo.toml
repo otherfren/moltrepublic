@@ -20,6 +20,8 @@ vault-lab = []
 # Dev only, like vault-lab: the prev-binding measurement seams
 # (`tests/chain_prev_binding.rs`).
 measure = []
+# Dev only: see molt-core's.
+diplomacy-lab = ["molt-core/diplomacy-lab"]
 
 [dependencies]
 molt-core.workspace = true
@@ -30,6 +32,7 @@ rustix.workspace = true
 molt-net.workspace = true
 molt-vault.workspace = true
 molt-treasury.workspace = true
+molt-daokey.workspace = true
 # the deposit's OS-seeded nonce stream, the rand_core molt-vault takes
 rand_chacha.workspace = true
 tokio.workspace = true

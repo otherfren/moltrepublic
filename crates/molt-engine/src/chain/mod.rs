@@ -37,6 +37,8 @@ mod evidence;
 mod checkpoint;
 mod consulate;
 pub(crate) use consulate::ConsulateLive;
+mod diplomacy;
+pub(crate) use diplomacy::DiplomacyLive;
 mod final_claims;
 pub(crate) mod finality;
 mod governance;
@@ -76,6 +78,8 @@ mod fallback_fork_tests;
 mod checkpoint_tests;
 #[cfg(test)]
 mod consulate_tests;
+#[cfg(test)]
+mod diplomacy_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]

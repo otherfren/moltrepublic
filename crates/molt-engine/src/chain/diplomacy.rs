@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Diplomacy on the chain (`docs/12_dao_chat.md`), as `consulate.rs` has it
+//! for the Consulate, and the one check of a DAO key's record.
+
+use std::collections::BTreeMap;
+
+use molt_core::diplomacy::{
+    self, founding_table_hash, DiplomacyRefusal, Effect, KeyProof, KeyRule, Mode, ModeValue, DIPLOMACY_CAP,
+    DIPLOMACY_FEATURE, DIPLOMACY_READY,
+};
+use molt_core::{CheckpointState, MemberIdentity};
+use molt_daokey::dkg;
+use serde_json::Value;
+
+use super::*;
+
+/// The live twin of the group a walk carries.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct DiplomacyLive {
+    /// The group, as `core/diplomacy.rs` reads it.
+    pub(crate) group: Vec<(u64, Value)>,
+    /// What each block above the anchor did, by proposal id.
+    effects: BTreeMap<u64, Effect>,
+}
+
+/// This build follows a chain that enabled the feature.
+fn followed() -> bool {
+    DIPLOMACY_READY || cfg!(test)
+}
+
+/// What a key record is checked under: block 0 and nothing else, so a seat
+/// on the whole chain and one on a cut answer alike.
+struct Founding<'a> {
+    republic_id: &'a str,
+    m: u8,
+    n: u8,
+    table: &'a [MemberIdentity],
+}
+
+impl<'a> Founding<'a> {
+    fn of_cut(blob: &'a CheckpointState) -> Self {
+        Self { republic_id: &blob.republic_id, m: blob.rule_m, n: blob.rule_n, table: &blob.founding_identities }
+    }
+
+    /// Of a held chain: its cut, else its genesis. `None`: it has neither.
+    fn of_chain(blob: Option<&'a CheckpointState>, blocks: &'a [ChainBlock]) -> Option<Self> {
+        if let Some(blob) = blob {
+            return Some(Self::of_cut(blob));
+        }
+        match blocks.first().map(|b| &b.change) {
+            Some(ChainChange::Genesis { republic_id, rule_m, rule_n, identities, .. }) => {
+                Some(Self { republic_id, m: *rule_m, n: *rule_n, table: identities })
+            }
+            _ => None,
+        }
+    }
+
+    fn run(&self, init: u64, gen: u32, nonce: [u8; 32]) -> Option<dkg::Run> {
+        let republic = hex::decode(self.republic_id).ok()?.try_into().ok()?;
+        let (t, n) = (diplomacy::threshold(self.m), u16::from(self.n));
+        dkg::Run::new(republic, init, gen, nonce, t, n, founding_table_hash(self.table)).ok()
+    }
+
+    fn proves(&self, p: &KeyProof) -> bool {
+        let Some(run) = self.run(p.init, p.gen, p.run) else {
+            return false;
+        };
+        let signed = |seat: u16, message: &[u8], sig: &[u8; 64]| {
+            let row = usize::from(seat).checked_sub(1).and_then(|i| self.table.get(i));
+            row.is_some_and(|r| molt_storage::identity_verify(&r.identity_pk, message, &hex::encode(sig)))
+        };
+        dkg::check_key_set(&run, &p.transcript, &p.commitment, &p.attestations, &signed).is_ok()
+    }
+
+    /// The walk, the live projection and the vote check all come through here.
+    fn with_rule<R>(&self, f: impl FnOnce(&KeyRule<'_>) -> R) -> R {
+        f(&KeyRule::new(self.m, self.n, &|p| self.proves(p)))
+    }
+}
+
+/// Checks a block of a walk before anything folds: the enabling vote needs
+/// `block-v2`, an operation the enabled feature and a well-formed payload.
+pub(super) fn check_walk(state: &CheckpointState, change: &ChainChange) -> Result<(), String> {
+    if sets_feature(change, DIPLOMACY_FEATURE) && !(followed() && blob_block_v2(state)) {
+        return Err("diplomacy requires block-v2".into());
+    }
+    let ChainChange::Applied { surface: Surface::Diplomacy, payload, .. } = change else {
+        return Ok(());
+    };
+    if !rank::blob_enables(state, DIPLOMACY_FEATURE) {
+        return Err("diplomacy not enabled".into());
+    }
+    diplomacy::check(payload).map(|_| ()).map_err(|e| format!("diplomacy {e}"))
+}
+
+/// Folds a checked operation into the walk's group at `applied[at]`.
+pub(super) fn fold_walk(state: &mut CheckpointState, at: usize, id: u64, payload: &Value) -> Result<(), String> {
+    let CheckpointState { republic_id, rule_m, rule_n, founding_identities, applied, .. } = state;
+    let founding = Founding { republic_id, m: *rule_m, n: *rule_n, table: founding_identities };
+    let list = &mut applied[at].1;
+    founding.with_rule(|rule| diplomacy::fold(list, rule, id, payload)).map_err(|e| format!("diplomacy {e}"))?;
+    // a void first operation leaves no group behind
+    if list.is_empty() {
+        applied.remove(at);
+    }
+    Ok(())
+}
+
+/// Checks a served cut state: a founding never ratifies the feature, a group
+/// needs it enabled, and every key in it proves itself.
+pub(super) fn check_blob(blob: &CheckpointState) -> Result<(), String> {
+    let founded = blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == DIPLOMACY_FEATURE));
+    let on = rank::blob_enables(blob, DIPLOMACY_FEATURE);
+    let group = blob.applied.iter().find(|(s, _)| *s == Surface::Diplomacy);
+    if founded || (on && !(followed() && blob_block_v2(blob))) || (group.is_some() && !on) {
+        return Err("diplomacy requires an enabling vote and block-v2".into());
+    }
+    if group.is_some_and(|(_, list)| !Founding::of_cut(blob).with_rule(|rule| diplomacy::keys_proven(list, rule))) {
+        return Err("diplomacy: key not proven".into());
+    }
+    Ok(())
+}
+
+impl State {
+    fn founding(&self) -> Option<Founding<'_>> {
+        Founding::of_chain(self.chain.checkpoint_blob.as_ref(), &self.chain.blocks)
+    }
+
+    /// The run of generation `gen`, voted by proposal `init`, as every seat
+    /// and every checker of its record names it. The key run will need it.
+    #[cfg(test)]
+    pub(crate) fn diplomacy_run(&self, init: u64, gen: u32, nonce: [u8; 32]) -> Option<dkg::Run> {
+        self.founding()?.run(init, gen, nonce)
+    }
+
+    /// Folds a verified Diplomacy block into the live projection.
+    pub(super) fn project_diplomacy(&self, live: &mut DiplomacyLive, id: u64, payload: &Value) {
+        let Some(founding) = self.founding() else {
+            tracing::error!(id, "diplomacy=unfolded error=no_founding");
+            return;
+        };
+        match founding.with_rule(|rule| diplomacy::fold(&mut live.group, rule, id, payload)) {
+            Ok(effect) => {
+                live.effects.insert(id, effect);
+            }
+            // the walk refuses such a block
+            Err(e) => tracing::error!(id, error = %e, "diplomacy=unfolded"),
+        }
+    }
+
+    /// The generic readers see the group beside the other surfaces'.
+    pub(super) fn set_diplomacy(&mut self, live: DiplomacyLive) {
+        let entries: Vec<_> = live.group.iter().map(|(id, p)| (Some(*id), p.clone())).collect();
+        if entries.is_empty() {
+            self.chain.applied.remove(&Surface::Diplomacy);
+        } else {
+            self.chain.applied.insert(Surface::Diplomacy, entries);
+        }
+        self.chain.diplomacy = live;
+    }
+
+    /// The live projection of a cut's state, before the blocks above it.
+    pub(super) fn diplomacy_seed(&self) -> DiplomacyLive {
+        let blob = self.chain.checkpoint_blob.as_ref();
+        let group = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Diplomacy));
+        DiplomacyLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new() }
+    }
+
+    /// What the applied operation `id` did. `None`: not applied here, or
+    /// folded below the cut without an entry left, which no holder can tell.
+    pub(crate) fn diplomacy_effect(&self, id: u64) -> Option<Effect> {
+        let live = &self.chain.diplomacy;
+        let kept = || live.group.iter().any(|(i, _)| *i == id).then_some(Effect::Took);
+        live.effects.get(&id).copied().or_else(kept)
+    }
+
+    /// The charter enables Diplomacy, whatever its mode.
+    pub(crate) fn diplomacy_enabled(&self) -> bool {
+        self.effective_features().iter().any(|f| f == DIPLOMACY_FEATURE)
+    }
+
+    /// The switch as it stands.
+    pub(crate) fn diplomacy_mode(&self) -> Mode {
+        diplomacy::mode_of(&self.chain.diplomacy.group)
+    }
+
+    /// Why the key cannot be enabled now: this build's own switch, then the
+    /// rank's gates.
+    pub(crate) fn diplomacy_not_ready(&self) -> Option<String> {
+        #[cfg(test)]
+        let ready = self.chain.diplomacy_ready_override.unwrap_or(DIPLOMACY_READY);
+        #[cfg(not(test))]
+        let ready = DIPLOMACY_READY;
+        if !ready {
+            return Some("diplomacy unavailable".to_string());
+        }
+        self.upgrade_not_ready(DIPLOMACY_CAP)
+    }
+
+    /// Why this seat does not sign `change` now: it enables Diplomacy while
+    /// a gate is shut.
+    pub(super) fn diplomacy_enable_blocker(&self, change: &ChainChange) -> Option<String> {
+        if !sets_feature(change, DIPLOMACY_FEATURE) || self.diplomacy_enabled() {
+            return None;
+        }
+        self.diplomacy_not_ready()
+    }
+
+    /// `payload` may be put up and approved although Diplomacy is off.
+    pub(super) fn diplomacy_passes_off(&self, payload: &Value) -> bool {
+        self.diplomacy_enabled() && diplomacy::check(payload).is_ok_and(|op| op.passes_off())
+    }
+
+    /// Why the fold would not take `payload` on this head.
+    pub(crate) fn diplomacy_refusal(&self, payload: &Value) -> Option<DiplomacyRefusal> {
+        let Some(founding) = self.founding() else {
+            return Some(DiplomacyRefusal::Malformed("no chain".into()));
+        };
+        let verdict = founding.with_rule(|rule| diplomacy::verdict(&self.chain.diplomacy.group, rule, payload));
+        match verdict {
+            Err(e) => Some(DiplomacyRefusal::Malformed(e)),
+            Ok(Effect::Void(why)) => Some(DiplomacyRefusal::Void(why)),
+            Ok(Effect::Took) => None,
+        }
+    }
+
+    /// Why this seat does not sign the Diplomacy operation `payload` now.
+    pub(super) fn diplomacy_sign_blocker(&self, payload: &Value) -> Option<String> {
+        if !self.diplomacy_enabled() {
+            return Some(molt_core::MoltError::FeatureDisabled(DIPLOMACY_FEATURE).to_string());
+        }
+        self.diplomacy_refusal(payload).map(|r| molt_core::MoltError::Diplomacy(r).to_string())
+    }
+
+    /// The walk would refuse `change` on this head: sealing it pins the
+    /// height. A void operation still seals.
+    pub(super) fn diplomacy_unsealable(&self, change: &ChainChange) -> bool {
+        if sets_feature(change, DIPLOMACY_FEATURE) && !self.diplomacy_enabled() {
+            return !followed() || self.block_v2_from().is_none();
+        }
+        let ChainChange::Applied { surface: Surface::Diplomacy, payload, .. } = change else {
+            return false;
+        };
+        !self.diplomacy_enabled() || diplomacy::check(payload).is_err()
+    }
+
+    /// Why no later block makes the open card `payload` take effect.
+    pub(crate) fn diplomacy_moot(&self, payload: &Value) -> Option<String> {
+        match self.diplomacy_refusal(payload)? {
+            DiplomacyRefusal::Void(why) if !why.is_lasting() || self.chain_behind() => None,
+            r => Some(r.to_string()),
+        }
+    }
+
+    /// An applied operation: a void one is logged, and a selection the
+    /// `off` just hid moves to the chat.
+    pub(super) fn after_diplomacy_applied(&mut self, id: u64) {
+        if let Some(Effect::Void(why)) = self.diplomacy_effect(id) {
+            tracing::info!(id, reason = %why, "diplomacy=void");
+        }
+        if self.session.surface == Surface::Diplomacy && self.diplomacy_mode().value == ModeValue::Off {
+            self.session.surface = Surface::Chat;
+            self.session.view = Surface::Chat.default_view().to_string();
+            self.emit_session(crate::SessionScope::Full);
+        }
+    }
+}

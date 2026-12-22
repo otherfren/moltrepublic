@@ -817,6 +817,7 @@ mod tests {
     fn an_import_raises_the_manifest_to_the_chains_wall() {
         import_lands_at(molt_core::chain::BLOCK_V2_FEATURE, molt_core::STORAGE_VERSION_BLOCK_V2);
         import_lands_at(molt_core::chain::CONSULATE_FEATURE, molt_core::STORAGE_VERSION_CONSULATE);
+        import_lands_at(molt_core::diplomacy::DIPLOMACY_FEATURE, molt_core::STORAGE_VERSION_DIPLOMACY);
     }
 
     fn import_lands_at(feature: &str, wall: u32) {

@@ -298,6 +298,9 @@ impl State {
         if surface == Surface::Consulate && self.consulate_mode().value == molt_core::consulate::ModeValue::Off {
             return false;
         }
+        if surface == Surface::Diplomacy && self.diplomacy_mode().value == molt_core::diplomacy::ModeValue::Off {
+            return false;
+        }
         self.effective_features().iter().any(|f| f == surface.as_str())
     }
 
@@ -410,6 +413,10 @@ impl State {
                     let mut live = std::mem::take(&mut self.chain.consulate);
                     Self::project_consulate(&mut live, *proposal_id, payload);
                     self.set_consulate(live);
+                } else if *surface == Surface::Diplomacy {
+                    let mut live = std::mem::take(&mut self.chain.diplomacy);
+                    self.project_diplomacy(&mut live, *proposal_id, payload);
+                    self.set_diplomacy(live);
                 } else {
                     self.chain.applied
                         .entry(*surface)
@@ -626,6 +633,7 @@ impl State {
         let mut sigs: std::collections::HashMap<u64, Vec<molt_core::RosterAttestation>> =
             std::collections::HashMap::new();
         let mut consulate = self.consulate_seed();
+        let mut diplomacy = self.diplomacy_seed();
         for block in &self.chain.blocks {
             if let ChainChange::Applied {
                 proposal_id,
@@ -635,6 +643,8 @@ impl State {
             {
                 if *surface == Surface::Consulate {
                     Self::project_consulate(&mut consulate, *proposal_id, payload);
+                } else if *surface == Surface::Diplomacy {
+                    self.project_diplomacy(&mut diplomacy, *proposal_id, payload);
                 } else {
                     projected
                         .entry(*surface)
@@ -651,6 +661,7 @@ impl State {
         }
         self.chain.applied = projected;
         self.set_consulate(consulate);
+        self.set_diplomacy(diplomacy);
         self.chain.applied_sigs = sigs;
         // a wholesale re-projection can also REMOVE entries (a re-base, a
         // prune): the fold cache cannot be extended across it (§4.1)

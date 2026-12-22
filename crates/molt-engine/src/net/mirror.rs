@@ -68,6 +68,7 @@ fn is_gate_cap(c: &str) -> bool {
         molt_core::chain::FINAL_HOLD_CAP,
         molt_core::chain::VAULT_ROTATION_CAP,
         molt_core::chain::CONSULATE_CAP,
+        molt_core::diplomacy::DIPLOMACY_CAP,
         molt_core::chain::CHAIN_LOCK_CAP,
         molt_core::board_marks::TASK_MARKS_CAP,
     ]
@@ -89,6 +90,9 @@ pub(crate) fn own_caps(lock: bool) -> Vec<String> {
     }
     if molt_core::chain::CONSULATE_READY {
         caps.push(molt_core::chain::CONSULATE_CAP.to_string());
+    }
+    if molt_core::diplomacy::DIPLOMACY_READY {
+        caps.push(molt_core::diplomacy::DIPLOMACY_CAP.to_string());
     }
     if lock {
         caps.push(molt_core::chain::CHAIN_LOCK_CAP.to_string());

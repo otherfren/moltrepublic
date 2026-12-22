@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Key generation and threshold signing for the DAO key: FROST(Ed25519,
-//! SHA-512), RFC 9591, over `frost-ed25519`. Nothing here is reachable from
-//! the product yet.
+//! SHA-512), RFC 9591, over `frost-ed25519`. The engine only checks key
+//! records with it so far; no run and no signature is reachable yet.
 //!
 //! Pure functions, no I/O; randomness comes from the caller. Every byte
 //! layout is tagged and length-prefixed, and a decoder accepts exactly the

@@ -332,6 +332,9 @@ pub(crate) fn view_icon(key: &str) -> &'static str {
         "secrets" => "🔐",
         "requests" => "📤",
         "keys" => "🔑",
+        "inbox" => "📥",
+        "outbox" => "📤",
+        "contacts" => "📇",
         "unsealed" => "🔓",
         "balance" => "💰",
         "history" => "📜",
@@ -470,6 +473,7 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Wallet => "Wallet",
             Surface::Files => "Shared Files",
             Surface::Consulate => "Konsulat",
+            Surface::Diplomacy => "Diplomatie",
         }
     } else {
         match sf {
@@ -481,6 +485,7 @@ pub(crate) fn surface_name(lang: i32, sf: Surface) -> &'static str {
             Surface::Wallet => "Wallet",
             Surface::Files => "Shared Files",
             Surface::Consulate => "Consulate",
+            Surface::Diplomacy => "Diplomacy",
         }
     }
 }
@@ -591,6 +596,9 @@ pub(crate) fn view_label(lang: i32, key: &str, en: &str) -> String {
         "secrets" => "Geheimnisse",
         "keys" => "Schlüssel",
         "requests" => "Anträge",
+        "inbox" => "Eingang",
+        "outbox" => "Ausgang",
+        "contacts" => "Adressbuch",
         "unsealed" => "Entsiegelt",
         "balance" => "Kassenstand",
         "history" => "Verlauf",
@@ -605,11 +613,11 @@ pub(crate) fn view_label(lang: i32, key: &str, en: &str) -> String {
 
 /// The default transition op the GUI uses when proposing on a surface;
 /// `None` where only dedicated commands propose (the vault, the board
-/// packages, the purse, the Consulate).
+/// packages, the purse, the Consulate, Diplomacy).
 pub(crate) fn default_op(sf: Surface) -> Option<&'static str> {
     Some(match sf {
         Surface::Memory => "add_note",
-        Surface::Quests | Surface::Vault | Surface::Wallet | Surface::Consulate => return None,
+        Surface::Quests | Surface::Vault | Surface::Wallet | Surface::Consulate | Surface::Diplomacy => return None,
         // organization changes come from the dedicated edit modals
         // (org-propose carries the specific op); chat and files are ungated
         Surface::Chat | Surface::Files | Surface::Organization => "note",

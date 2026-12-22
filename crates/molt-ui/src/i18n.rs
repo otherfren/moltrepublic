@@ -95,6 +95,37 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
     }
 }
 
+/// One Diplomacy refusal in German; a malformed payload keeps its field name.
+fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
+    use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
+    match r {
+        D::UseDiplomacy => "eigene Befehle benutzen".into(),
+        D::Malformed(t) => format!("ungültig: {t}"),
+        D::Void(v) => match v {
+            V::Stale => "überholt",
+            V::Early => "zu früh",
+            V::Off => "ausgeschaltet",
+            V::BeforeOff => "durch das Ausschalten abgebrochen",
+            V::ModeChange => "keine gültige Umschaltung",
+            V::Compromised => "Schlüssel kompromittiert",
+            V::OtherRun => "anderer Schlüssellauf",
+            V::KeyProof => "Schlüssel nicht belegt",
+            V::KeyReused => "Schlüssel schon benutzt",
+            V::UnknownContact => "unbekannter Kontakt",
+            V::Separated => "Verbindung beendet",
+            V::ContactChange => "keine gültige Kontaktänderung",
+            V::KeyTaken => "Schlüssel schon vergeben",
+            V::TooManyContacts => "zu viele Kontakte",
+            V::Decided => "schon entschieden",
+            V::UnknownMessage => "unbekannte Nachricht",
+            V::Cancelled => "schon abgebrochen",
+            V::NotSeparated => "Verbindung besteht noch",
+            V::Deleted => "schon gelöscht",
+        }
+        .into(),
+    }
+}
+
 /// One purse refusal in the active language; English keeps the MCP text
 /// except the daemon and op words (U1).
 fn localize_wallet_refusal(lang: i32, r: &molt_core::wallet::WalletRefusal) -> String {
@@ -234,6 +265,7 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
         E::Vault(r) => format!("Vault: {}", localize_vault_refusal(lang, r)),
         E::Wallet(r) => format!("Kasse: {}", localize_wallet_refusal(lang, r)),
         E::Consulate(r) => format!("Konsulat: {}", consulate_refusal_de(r)),
+        E::Diplomacy(r) => format!("Diplomatie: {}", diplomacy_refusal_de(r)),
         E::FeatureDisabled(k) => format!("{k}: nicht aktiviert"),
         E::AgentSearchOff => "Agenten-Suche ist aus: [wiki] agent_search".to_string(),
         E::AlreadyTerminal(id, st) => format!("Vorschlag #{} ist bereits {st:?}", id.0),

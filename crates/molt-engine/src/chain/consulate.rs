@@ -139,10 +139,13 @@ impl State {
     }
 
     /// [`State::require_feature`] for one operation: the switch and a revoke
-    /// pass while the Consulate is off.
+    /// pass while the Consulate is off, and what `diplomacy_passes_off` names.
     pub(crate) fn require_op(&self, surface: Surface, payload: &Value) -> Result<(), molt_core::MoltError> {
         let op = payload.get("op").and_then(Value::as_str);
         if surface == Surface::Consulate && matches!(op, Some("mode" | "key_revoke")) && self.consulate_enabled() {
+            return Ok(());
+        }
+        if surface == Surface::Diplomacy && self.diplomacy_passes_off(payload) {
             return Ok(());
         }
         self.require_feature(surface)

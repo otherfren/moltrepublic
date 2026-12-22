@@ -4,7 +4,9 @@
 //! (`docs/12_dao_chat.md`): payload types, their pure shape check, the fold
 //! every seat runs over them, and the bytes the DAO key signs.
 //!
-//! **Not wired in:** no surface, command or frame reaches this module yet.
+//! **Off until reviewed:** no republic can enable it while
+//! [`DIPLOMACY_READY`] is false; `diplomacy-lab` builds have it on, under tags
+//! of their own ([`diplomacy_tag!`](crate::diplomacy_tag)).
 //!
 //! ```text
 //! statement  = L(tag) L(from key) L(to key or "") L(connection or "") L(body)
@@ -16,6 +18,7 @@
 //! separate   = nothing
 //! rekey      = le32(generation) L(new key)
 //! receipt    = L(statement digest)
+//! table hash = SHA-256(L("molt-dip-table-v1") le32(seats) per founding seat: L(name) L(identity key))
 //! connection = SHA-256(L("molt-dip-conn-v1") L(lower nonce) L(higher nonce))
 //! ```
 //!
@@ -26,11 +29,40 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::consulate::{is_lower_hex, keep_newest, text};
 pub use crate::consulate::{Mode, ModeValue};
 use crate::ext_store::{put_all, sha256_hex, tagged};
 use crate::put_bytes;
+
+/// A tag of Diplomacy, `molt-<name>`; a lab build signs under `molt-lab-<name>`
+/// and so makes nothing a release accepts.
+#[cfg(not(feature = "diplomacy-lab"))]
+#[macro_export]
+macro_rules! diplomacy_tag {
+    ($name:literal) => {
+        concat!("molt-", $name)
+    };
+}
+/// A tag of Diplomacy in a lab build.
+#[cfg(feature = "diplomacy-lab")]
+#[macro_export]
+macro_rules! diplomacy_tag {
+    ($name:literal) => {
+        concat!("molt-lab-", $name)
+    };
+}
+
+/// The feature key, its surface's name.
+pub const DIPLOMACY_FEATURE: &str = "diplomacy";
+/// The capability a seat announces when its build folds Diplomacy's blocks;
+/// enabling it needs every seat's.
+pub const DIPLOMACY_CAP: &str = diplomacy_tag!("diplomacy-v1");
+/// Until set, no seat announces the capability, proposes or signs the
+/// enabling vote, or follows a chain that holds it. Set only after the
+/// outside review, in a commit that names it.
+pub const DIPLOMACY_READY: bool = cfg!(feature = "diplomacy-lab");
 
 /// The longest DAO name, bytes.
 pub const NAME_MAX: usize = 64;
@@ -367,6 +399,20 @@ pub enum VoidReason {
     Deleted,
 }
 
+/// Why this seat refuses to put up or sign an operation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DiplomacyRefusal {
+    /// The generic `propose` on Diplomacy.
+    #[error("use the diplomacy commands")]
+    UseDiplomacy,
+    /// The payload fails [`check`].
+    #[error("{0}")]
+    Malformed(String),
+    /// The fold would void it now.
+    #[error("{0}")]
+    Void(VoidReason),
+}
+
 impl VoidReason {
     /// On the newest head: no later block makes the operation take effect.
     #[must_use]
@@ -664,12 +710,13 @@ fn admit_key_set(list: &[Entry], rule: &KeyRule<'_>, k: &DaoKeySet) -> Result<()
     if last(list, "key_set").filter_map(|(_, p)| key_set(p)).any(|old| old.key() == k.key()) {
         return Err(VoidReason::KeyReused);
     }
-    let sized = k.dao.len() == usize::from(rule.t) && k.attest.len() == usize::from(rule.n) && rule.t <= rule.n;
     // the signatures last: a record void anyway costs none
-    if sized && k.proof().is_some_and(|p| (rule.proves)(&p)) {
-        return Ok(());
-    }
-    Err(VoidReason::KeyProof)
+    if proven(rule, k) { Ok(()) } else { Err(VoidReason::KeyProof) }
+}
+
+fn proven(rule: &KeyRule<'_>, k: &DaoKeySet) -> bool {
+    let sized = k.dao.len() == usize::from(rule.t) && k.attest.len() == usize::from(rule.n) && rule.t <= rule.n;
+    sized && k.proof().is_some_and(|p| (rule.proves)(&p))
 }
 
 fn admit_contact(list: &[Entry], c: &Contact) -> Result<(), VoidReason> {
@@ -806,10 +853,28 @@ fn drop_lone_cancels(list: &mut Vec<Entry>) {
     list.retain(|(_, p)| !is_op(p, "cancel") || ids.contains(text(p, "id")));
 }
 
+/// Whether every key record of a group proves itself: a fold leaves no other.
+#[must_use]
+pub fn keys_proven(list: &[Entry], rule: &KeyRule<'_>) -> bool {
+    last(list, "key_set").all(|(_, p)| key_set(p).is_some_and(|k| proven(rule, &k)))
+}
+
+/// The hash of the founding table the seats are counted in. A restore changes
+/// a seat's device key, so that is no part of it.
+#[must_use]
+pub fn founding_table_hash(table: &[crate::MemberIdentity]) -> [u8; 32] {
+    let mut out = tagged(diplomacy_tag!("dip-table-v1"));
+    crate::put_count(&mut out, table.len());
+    for seat in table {
+        put_all(&mut out, &[&seat.member, &seat.identity_pk]);
+    }
+    Sha256::digest(&out).into()
+}
+
 /// The id of the connection two nonces make, the same from either side.
 #[must_use]
 pub fn connection(a: &str, b: &str) -> String {
-    let mut out = tagged("molt-dip-conn-v1");
+    let mut out = tagged(diplomacy_tag!("dip-conn-v1"));
     put_all(&mut out, &[a.min(b), a.max(b)]);
     sha256_hex(&out)
 }
@@ -882,13 +947,13 @@ pub enum Said {
 }
 
 const TAGS: [&str; 7] = [
-    "molt-dip-card-v1",
-    "molt-dip-confirm-v1",
-    "molt-dip-message-v1",
-    "molt-dip-limit-v1",
-    "molt-dip-separate-v1",
-    "molt-dip-rekey-v1",
-    "molt-dip-receipt-v1",
+    diplomacy_tag!("dip-card-v1"),
+    diplomacy_tag!("dip-confirm-v1"),
+    diplomacy_tag!("dip-message-v1"),
+    diplomacy_tag!("dip-limit-v1"),
+    diplomacy_tag!("dip-separate-v1"),
+    diplomacy_tag!("dip-rekey-v1"),
+    diplomacy_tag!("dip-receipt-v1"),
 ];
 
 impl Said {
@@ -1089,7 +1154,7 @@ impl Statement {
     /// receipts, confirms and the store.
     #[must_use]
     pub fn digest(&self) -> String {
-        let mut out = tagged("molt-dip-digest-v1");
+        let mut out = tagged(diplomacy_tag!("dip-digest-v1"));
         put_bytes(&mut out, &self.to_bytes());
         sha256_hex(&out)
     }
@@ -1117,7 +1182,7 @@ impl Statement {
             // these may be said again with another content
             Said::Confirm { .. } | Said::Separate | Said::Receipt { .. } => self.body(),
         };
-        let mut out = tagged("molt-dip-ref-v1");
+        let mut out = tagged(diplomacy_tag!("dip-ref-v1"));
         put_all(&mut out, &[self.said.tag(), &self.from]);
         put_opt(&mut out, self.to());
         put_opt(&mut out, self.conn());

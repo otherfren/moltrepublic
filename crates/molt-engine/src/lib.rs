@@ -1433,6 +1433,8 @@ pub(crate) struct ChainProjection {
     /// The Consulate's group and what each block did: written with
     /// [`ChainProjection::applied`], which carries the group once more.
     pub(crate) consulate: chain::ConsulateLive,
+    /// Diplomacy's, alike.
+    pub(crate) diplomacy: chain::DiplomacyLive,
     /// The sealing signatures per Applied proposal id — a chain PROJECTION
     /// like [`ChainProjection::applied`], maintained by the same two writers
     /// (full re-fold + append). `ProposalView` building reads voters from
@@ -1627,6 +1629,9 @@ pub(crate) struct ChainProjection {
     /// Test-only: the build's Consulate switch.
     #[cfg(test)]
     pub(crate) consulate_ready_override: Option<bool>,
+    /// Test-only: the build's Diplomacy switch.
+    #[cfg(test)]
+    pub(crate) diplomacy_ready_override: Option<bool>,
     /// Test-only: a smaller fork candidate bound (a long run without
     /// thousands of blocks).
     /// Test-only: how often a stashed block may still be hashed or its

@@ -19,6 +19,11 @@ fn h(n: u64) -> String {
     hex_of(n, 64)
 }
 
+/// A tag as this flavour of the build must write it.
+fn tag(name: &str) -> String {
+    format!("molt-{}{name}", if cfg!(feature = "diplomacy-lab") { "lab-" } else { "" })
+}
+
 fn val(op: DiplomacyOp) -> Value {
     serde_json::to_value(op).expect("payload")
 }
@@ -893,26 +898,26 @@ fn statement_bytes_are_pinned() {
         .concat()
     };
     let want = [
-        framed("molt-dip-card-v1", "", "", card_body("two", &h(4))),
-        framed("molt-dip-card-v1", "", "", card_body("", "")),
-        framed("molt-dip-confirm-v1", &to, "", ls(&[&h(1), "", &h(8)])),
-        framed("molt-dip-confirm-v1", &to, &c, ls(&[&h(1), &h(2), &h(8)])),
-        framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), "", &h(3)])),
-        framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), &h(2), &h(3)])),
-        framed("molt-dip-limit-v1", &to, &c, [le(1), le(5_000_000)].concat()),
-        framed("molt-dip-separate-v1", &to, &c, vec![]),
-        framed("molt-dip-rekey-v1", &to, &c, [le(2), l(&h(0xc))].concat()),
-        framed("molt-dip-receipt-v1", &to, &c, l(&h(9))),
+        framed(&tag("dip-card-v1"), "", "", card_body("two", &h(4))),
+        framed(&tag("dip-card-v1"), "", "", card_body("", "")),
+        framed(&tag("dip-confirm-v1"), &to, "", ls(&[&h(1), "", &h(8)])),
+        framed(&tag("dip-confirm-v1"), &to, &c, ls(&[&h(1), &h(2), &h(8)])),
+        framed(&tag("dip-message-v1"), &to, &c, ls(&[&h(1), "", &h(3)])),
+        framed(&tag("dip-message-v1"), &to, &c, ls(&[&h(1), &h(2), &h(3)])),
+        framed(&tag("dip-limit-v1"), &to, &c, [le(1), le(5_000_000)].concat()),
+        framed(&tag("dip-separate-v1"), &to, &c, vec![]),
+        framed(&tag("dip-rekey-v1"), &to, &c, [le(2), l(&h(0xc))].concat()),
+        framed(&tag("dip-receipt-v1"), &to, &c, l(&h(9))),
     ];
     for (s, want) in all_statements().iter().zip(&want) {
         assert_eq!(s.to_bytes(), *want, "{s:?}");
     }
     let sha = |b: &[u8]| hex::encode(Sha256::digest(b));
-    assert_eq!(conn(), sha(&ls(&["molt-dip-conn-v1", &h(1), &h(2)])));
+    assert_eq!(conn(), sha(&ls(&[&tag("dip-conn-v1"), &h(1), &h(2)])));
     assert_eq!(conn(), connection(&h(2), &h(1)));
-    let digest_pre = [l("molt-dip-digest-v1"), le(u32::try_from(want[4].len()).expect("short")), want[4].clone()].concat();
+    let digest_pre = [l(&tag("dip-digest-v1")), le(u32::try_from(want[4].len()).expect("short")), want[4].clone()].concat();
     assert_eq!(all_statements()[4].digest(), sha(&digest_pre));
-    assert_eq!(all_statements()[4].reference(), sha(&ls(&["molt-dip-ref-v1", "molt-dip-message-v1", &h(FROM), &to, &c, &h(1)])));
+    assert_eq!(all_statements()[4].reference(), sha(&ls(&[&tag("dip-ref-v1"), &tag("dip-message-v1"), &h(FROM), &to, &c, &h(1)])));
 }
 
 #[test]
@@ -920,8 +925,8 @@ fn every_kind_has_its_own_tag() {
     let tags: BTreeSet<&str> = TAGS.into_iter().collect();
     assert_eq!(tags.len(), TAGS.len());
     // no tag of the other hashes either, so no statement reads as their preimage
-    for t in ["molt-dip-conn-v1", "molt-dip-digest-v1", "molt-dip-ref-v1", "molt-dip-version-v1"] {
-        assert!(!tags.contains(t));
+    for t in ["dip-conn-v1", "dip-digest-v1", "dip-ref-v1", "dip-version-v1", "dip-table-v1"] {
+        assert!(!tags.contains(tag(t).as_str()));
     }
 }
 
@@ -1050,4 +1055,48 @@ fn a_reference_is_what_is_said_once() {
     let refs: BTreeSet<String> = all_statements().iter().map(Statement::reference).collect();
     // the two cards and the two messages share theirs
     assert_eq!(refs.len(), all_statements().len() - 2);
+}
+
+/// The table every run and every key record names, and nothing in it that a
+/// restore may change.
+#[test]
+fn the_founding_table_hash_is_pinned() {
+    let seat = |m: &str, pk: u64, nostr: u64| crate::MemberIdentity {
+        member: m.to_string(),
+        identity_pk: h(pk),
+        nostr_pk: h(nostr),
+        vault_pk: String::new(),
+    };
+    let table = [seat("one", 1, 8), seat("two", 2, 9)];
+    let pre = [l(&tag("dip-table-v1")), le(2), ls(&["one", &h(1), "two", &h(2)])].concat();
+    let want: [u8; 32] = Sha256::digest(&pre).into();
+    assert_eq!(founding_table_hash(&table), want);
+    assert_eq!(founding_table_hash(&[seat("one", 1, 7), seat("two", 2, 7)]), want, "a device key is no part of it");
+    let swapped = [table[1].clone(), table[0].clone()];
+    assert_ne!(founding_table_hash(&swapped), want, "seats are counted in this order");
+}
+
+/// What a served state must not smuggle in: every kept key record proves
+/// itself, a replaced one too.
+#[test]
+fn a_kept_key_that_proves_nothing_is_seen() {
+    let mut l = List::new();
+    took(&mut l, 1, &init(1, "first"));
+    assert!(keys_proven(&l, &rule()), "no key, nothing to prove");
+    took(&mut l, 2, &key_set_of(1, 1, 5));
+    took(&mut l, 3, &init(2, "planned"));
+    took(&mut l, 4, &key_set_of(2, 3, 6));
+    assert!(keys_proven(&l, &rule()));
+    let keys: Vec<usize> = (0..l.len()).filter(|i| l[*i].1["op"] == "key_set").collect();
+    assert_eq!(keys.len(), 2);
+    for at in keys {
+        for bad in [h(77), "zz".to_string()] {
+            let mut forged = l.clone();
+            forged[at].1["dao"][0] = json!(bad);
+            assert!(!keys_proven(&forged, &rule()), "{at} {bad}");
+        }
+        let mut short = l.clone();
+        short[at].1["attest"].as_array_mut().expect("a list").pop();
+        assert!(!keys_proven(&short, &rule()), "{at}: a seat is missing");
+    }
 }

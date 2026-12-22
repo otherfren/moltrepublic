@@ -2774,7 +2774,7 @@ pub fn tools() -> Vec<ToolDef> {
             schema: || json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["organization", "memory", "quests", "vault", "wallet", "files", "consulate"] },
+                    "kind": { "type": "string", "enum": ["organization", "memory", "quests", "vault", "wallet", "files", "consulate", "diplomacy"] },
                     "open": { "type": "boolean" }
                 },
                 "required": ["kind", "open"]

@@ -1308,8 +1308,8 @@ impl State {
     /// approved (M4): the change it signs is the one carried, bound to the
     /// digest by the caller; here the checks without which the block would
     /// not verify or apply, the same an incoming card meets
-    /// (`receive_proposed`): no reserved op, the vault, wallet and Consulate
-    /// wire shapes, the feature-set refusals, no other change under the id; a
+    /// (`receive_proposed`): no reserved op, the vault, wallet, Consulate and
+    /// Diplomacy wire shapes, the feature-set refusals, no other change under the id; a
     /// valid restore consent at the height; a cut of this height with this
     /// seat's state hash; any other membership change only as registered
     /// here. The withdrawal, the settle, the seat-still-active gate and
@@ -1335,6 +1335,7 @@ impl State {
                     || (*surface == Surface::Vault && self.vault_wire_check(id, payload).is_err())
                     || (*surface == Surface::Wallet && !crate::wallet::purse_op_ok(payload))
                     || self.consulate_unsealable(change)
+                    || self.diplomacy_unsealable(change)
                 {
                     return Some("invalid change".into());
                 }

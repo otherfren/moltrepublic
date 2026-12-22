@@ -7,6 +7,11 @@ use crate::diplomacy::connection;
 const RID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PEER: &str = "00000000000000ab";
 
+/// A tag as this flavour of the build must write it.
+fn tag(name: &str) -> String {
+    format!("molt-{}{name}", if cfg!(feature = "diplomacy-lab") { "lab-" } else { "" })
+}
+
 fn h(c: &str) -> String {
     c.repeat(32)
 }
@@ -194,7 +199,7 @@ fn diplomacy_signed_bytes_are_pinned() {
     assert_eq!(
         c.signed_bytes(RID),
         [
-            ls(&["molt-dip-rec-content-v1", RID, &h("dd"), PEER, &h("cc"), &h("bb"), "one", "1"]),
+            ls(&[&tag("dip-rec-content-v1"), RID, &h("dd"), PEER, &h("cc"), &h("bb"), "one", "1"]),
             vec![0; 4],
             l("b"),
             u(7)
@@ -203,24 +208,24 @@ fn diplomacy_signed_bytes_are_pinned() {
     );
     assert_eq!(
         arrival().signed_bytes(RID),
-        [ls(&["molt-dip-rec-arrival-v1", RID, &told().digest(), "b"]), u(7)].concat()
+        [ls(&[&tag("dip-rec-arrival-v1"), RID, &told().digest(), "b"]), u(7)].concat()
     );
     assert_eq!(
         inbox_key().signed_bytes(RID),
-        [ls(&["molt-dip-rec-inbox-key-v1", RID]), u(3), ls(&[&h("5e"), "b"])].concat()
+        [ls(&[&tag("dip-rec-inbox-key-v1"), RID]), u(3), ls(&[&h("5e"), "b"])].concat()
     );
     assert_eq!(
         invite().signed_bytes(RID),
-        [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), "b"]), u(7)].concat()
+        [ls(&[&tag("dip-rec-invite-v1"), RID, &h("5e"), "b"]), u(7)].concat()
     );
-    let head = |n: u8| [ls(&["molt-dip-rec-mark-v1", RID, &h("dd"), "b"]), u(9), vec![1], vec![n, 0, 0, 0]].concat();
+    let head = |n: u8| [ls(&[&tag("dip-rec-mark-v1"), RID, &h("dd"), "b"]), u(9), vec![1], vec![n, 0, 0, 0]].concat();
     assert_eq!(mark().signed_bytes(RID), [head(1), u(2), u(7), vec![0], u(4)].concat());
     let unsent = DipMark { sent: None, ..mark() };
     assert_eq!(unsent.signed_bytes(RID), [head(0), vec![0], u(4)].concat());
     let digest = content_digest(t("one").as_ref(), None, &[]);
     assert_eq!(
         message_version_bytes(RID, PEER, &h("dd"), None, &h("bb"), &digest),
-        ls(&["molt-dip-version-v1", RID, PEER, &h("dd"), "", &h("bb"), &digest])
+        ls(&[&tag("dip-version-v1"), RID, PEER, &h("dd"), "", &h("bb"), &digest])
     );
     assert_eq!(content().derived_version(RID), message_version(RID, PEER, &h("dd"), None, &h("bb"), &digest));
 }

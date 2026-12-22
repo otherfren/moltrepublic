@@ -385,6 +385,9 @@ fn verify_genesis(block: &ChainBlock) -> Result<ChainHead, String> {
     if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::chain::CONSULATE_FEATURE)) {
         return Err("the consulate requires an upgrade vote".into());
     }
+    if features.as_ref().is_some_and(|f| f.iter().any(|key| key == molt_core::diplomacy::DIPLOMACY_FEATURE)) {
+        return Err("diplomacy requires an upgrade vote".into());
+    }
     crate::vault::check_roster_keys(*rule_m, *rule_n, identities, features.as_deref())?;
     let rid = molt_storage::republic_id(name, *rule_m, *rule_n, identities);
     if &rid != republic_id {
@@ -956,7 +959,9 @@ pub(crate) fn fold_one(
             {
                 return Err("vault rotation requires an enabled vault and block-v2".into());
             }
-            super::consulate::check_walk(state, &block.change).map_err(|e| format!("block {}: {e}", block.height))?;
+            super::consulate::check_walk(state, &block.change)
+                .and_then(|()| super::diplomacy::check_walk(state, &block.change))
+                .map_err(|e| format!("block {}: {e}", block.height))?;
             if let (Some(ctx), Surface::Vault) = (vault, surface) {
                 // E5: a prepared vault takes no block before it is enabled
                 if !crate::vault::walk_enabled(state, ctx) {
@@ -975,8 +980,11 @@ pub(crate) fn fold_one(
                 }
             }
             let at = group_at(state, *surface);
-            let (_, list) = &mut state.applied[at];
-            if *surface == Surface::Consulate {
+            if *surface == Surface::Diplomacy {
+                super::diplomacy::fold_walk(state, at, *proposal_id, payload)
+                    .map_err(|e| format!("block {}: {e}", block.height))?;
+            } else if *surface == Surface::Consulate {
+                let (_, list) = &mut state.applied[at];
                 molt_core::consulate::fold(list, *proposal_id, payload)
                     .map_err(|e| format!("block {}: consulate {e}", block.height))?;
                 // a void first operation leaves no group behind
@@ -990,6 +998,7 @@ pub(crate) fn fold_one(
                 // Applied HERE rather than at the cut so a suffix holder
                 // folding onto a summarized blob reaches the same state as a
                 // full holder folding from the genesis.
+                let (_, list) = &mut state.applied[at];
                 if let Some(slot) = molt_core::applied_lww_slot(*surface, payload) {
                     list.retain(|(_, p)| {
                         molt_core::applied_lww_slot(*surface, p).as_deref() != Some(slot.as_str())
@@ -1584,6 +1593,7 @@ pub(crate) fn walk_suffix_chain(
         }
     }
     super::consulate::check_blob(blob)?;
+    super::diplomacy::check_blob(blob)?;
     if let Some(rule) = cuts_need_every_seat(blob) {
         if !blob.roster.iter().all(|r| signers.contains(&r.member)) {
             return Err(format!("{rule} requires every seat on the checkpoint"));
