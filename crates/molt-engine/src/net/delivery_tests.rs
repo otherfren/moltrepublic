@@ -1083,3 +1083,87 @@ fn a_restore_applies_what_the_old_incarnation_left_held() {
     assert!(st.inbound_held_view().iter().all(|h| h.held == 0), "{:?}", st.inbound_held_view());
     assert_eq!(st.delivery.accepted["bob"].high, 0, "the new incarnation starts empty");
 }
+
+/// A frame at a position no log reaches - or at 0, before any - is refused
+/// whole: the window, the hold and the next frame are untouched.
+#[test]
+fn a_frame_at_an_impossible_position_is_refused() {
+    let mut st = presence_fixture();
+    let (bob, ada) = ("bob".to_string(), "ada".to_string());
+    land(&mut st, chat_env(1, 0, "base"));
+    for (seq, prev) in [(u64::MAX, 1), (u64::MAX - 10, 1), (1 << 41, 1), (3, u64::MAX), (0, 0)] {
+        land(&mut st, chat_env(seq, prev, "no"));
+    }
+    st.cmd_net_gap_listed(&bob, &ada, u64::MAX - 10, u64::MAX, vec![u64::MAX]);
+    at(&mut st, 5);
+    st.cmd_net_delivery_tick().expect("tick");
+    assert!(st.inbound_held_view().is_empty(), "{:?}", st.inbound_held_view());
+    assert_eq!(st.delivery.accepted["bob"].high, 1);
+    land(&mut st, chat_env(2, 1, "next"));
+    assert_eq!(bodies(&st), ["base", "next"]);
+}
+
+/// A chain position no log reaches supersedes nothing.
+#[test]
+fn an_impossible_chain_position_is_ignored() {
+    let mut st = presence_fixture();
+    st.cmd_net_peer_chain_seq("bob".to_string(), u64::MAX, None).expect("ack");
+    assert!(st.current_chain_frame("bob", 1));
+    st.cmd_net_peer_chain_seq("bob".to_string(), 7, None).expect("ack");
+    assert!(!st.current_chain_frame("bob", 6), "an honest one still counts");
+}
+
+/// A repeat of a held frame beside a frame at position 0: the beat works on
+/// both without underflow.
+#[test]
+fn a_position_zero_frame_leaves_the_gap_beat_running() {
+    let mut st = presence_fixture();
+    land(&mut st, chat_env(1, 0, "base"));
+    land(&mut st, chat_env(5, 4, "held"));
+    land(&mut st, chat_env(5, 4, "held"));
+    land(&mut st, chat_env(0, 0, "zero"));
+    at(&mut st, 6);
+    st.cmd_net_delivery_tick().expect("tick");
+}
+
+/// A window an older build stored at the top position opens, is shown and
+/// can be resynced.
+#[test]
+fn a_stored_window_at_the_top_position_can_be_resynced() {
+    let mut st = presence_fixture();
+    let top = molt_core::AcceptedWindow {
+        high: u64::MAX,
+        frontier: u64::MAX,
+        proof: molt_core::RestoreProof::Current,
+        ..Default::default()
+    };
+    st.delivery.accepted.insert("bob".to_string(), top);
+    land(&mut st, chat_env(2, 1, "dup"));
+    st.cmd_net_delivery_tick().expect("tick");
+    let _ = st.inbound_held_view();
+    // a log field is only computed while someone listens
+    let logged = logged_during(|| {
+        st.cmd_resync_seat("bob".to_string(), true).expect("resync");
+    });
+    assert!(logged.contains("inbound_gap_lost"), "{logged}");
+    land(&mut st, chat_env(3, 2, "fresh"));
+    assert_eq!(bodies(&st), ["fresh"], "the stream runs again");
+}
+
+/// A long stream, a jump over never-sent positions after a restart and a
+/// gap in it are delivered as ever.
+#[test]
+fn a_long_stream_with_a_jump_and_a_gap_is_delivered() {
+    let mut st = presence_fixture();
+    let far = 1u64 << 39;
+    land(&mut st, chat_env(far, far - 1, "base"));
+    land(&mut st, chat_env(far + 1, far, "next"));
+    // linked to an accepted predecessor: everything between is unowed
+    let jump = far + 50_000_000;
+    land(&mut st, chat_env(jump, far + 1, "jump"));
+    land(&mut st, chat_env(jump + 3, jump + 2, "behind"));
+    assert_eq!(bodies(&st), ["base", "next", "jump"], "the gap holds");
+    land(&mut st, chat_env(jump + 2, jump, "late"));
+    assert_eq!(bodies(&st), ["base", "next", "jump", "late", "behind"]);
+    assert!(st.inbound_held_view().is_empty(), "{:?}", st.inbound_held_view());
+}

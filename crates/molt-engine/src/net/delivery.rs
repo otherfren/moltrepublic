@@ -67,6 +67,11 @@ const ANSWER_AGES_AFTER_ASKS: u32 = 3;
 /// The open probe (§13): one switch, independent of the `behind` signal.
 pub(crate) const OPEN_PROBE: bool = false;
 
+/// The highest stream position a peer may name. A log counts its events up
+/// from 1, so 2^40 is 34 years at a thousand a second; absolute, not
+/// relative to the frontier, because an honest jump has no width limit.
+const STREAM_POS_MAX: u64 = 1 << 40;
+
 /// The probe's re-ask interval grows from [`GAP_ASK_EVERY_SECS`] to this.
 const PROBE_EVERY_MAX_SECS: u64 = 600;
 
@@ -357,7 +362,7 @@ impl SenderHold {
             .copied()
             .collect();
         let unlisted = self.listing.iter().flat_map(|l| l.own.iter()).find(|s| !window.is_accepted(**s) && !self.held.contains_key(s));
-        let oldest = owed.iter().chain(unlisted).min().copied().unwrap_or(self.frontier + 1);
+        let oldest = owed.iter().chain(unlisted).min().copied().unwrap_or(self.frontier.saturating_add(1));
         let g = &self.gap;
         tracing::warn!(
             member = %member,
@@ -385,7 +390,7 @@ impl SenderHold {
     fn link(&mut self, prev: u64, seq: u64) {
         // no prev (a sender's first envelope after its reopen) proves
         // nothing below it: it joins once the frontier reaches it
-        let prev = if prev == 0 && self.frontier > 0 { seq - 1 } else { prev };
+        let prev = if prev == 0 && self.frontier > 0 { seq.saturating_sub(1) } else { prev };
         if prev == 0 || prev <= self.frontier {
             self.raise(seq);
         } else {
@@ -741,7 +746,7 @@ impl State {
             if let Some(to) = to {
                 self.give_up_through(&member, to, "operator");
             }
-            tracing::warn!(%member, count = to.unwrap_or(0).saturating_sub(frontier), first = frontier + 1, via = "operator", "inbound_gap_lost");
+            tracing::warn!(%member, count = to.unwrap_or(0).saturating_sub(frontier), first = frontier.saturating_add(1), via = "operator", "inbound_gap_lost");
             self.forget_incarnation(&member, molt_core::RestoreProof::Operator);
             if let Some(w) = self.delivery.accepted.get_mut(&member) {
                 w.proof = molt_core::RestoreProof::Current;
@@ -754,7 +759,7 @@ impl State {
             // the new start: below what is held, else what was accepted;
             // nothing at all - the next frame is the baseline
             let hold = self.delivery.inbound.get(&member);
-            let to = hold.and_then(|h| h.held.keys().next().map(|s| s - 1)).or_else(|| {
+            let to = hold.and_then(|h| h.held.keys().next().map(|s| s.saturating_sub(1))).or_else(|| {
                 hold.map(|h| {
                     let listed = h.listing.as_ref().map_or(0, |l| l.through);
                     let missing = h.missing.keys().next_back().copied().unwrap_or(0);
@@ -762,7 +767,7 @@ impl State {
                 })
             });
             let frontier = hold.map_or(0, |h| h.frontier);
-            tracing::warn!(%member, count = to.unwrap_or(0).saturating_sub(frontier), first = frontier + 1, via = "operator", "inbound_gap_lost");
+            tracing::warn!(%member, count = to.unwrap_or(0).saturating_sub(frontier), first = frontier.saturating_add(1), via = "operator", "inbound_gap_lost");
             if let Some(hold) = self.delivery.inbound.get_mut(&member) {
                 hold.from_start = false;
             }
@@ -945,6 +950,10 @@ impl State {
         }
         if envelope.by != from {
             tracing::warn!(%from, claimed = %envelope.by, "dropping a delivery whose author does not match its link");
+            return Ok(Reply::Ack);
+        }
+        if envelope.seq == 0 || envelope.seq.max(envelope.prev_seq) > STREAM_POS_MAX {
+            tracing::warn!(%from, seq = envelope.seq, prev_seq = envelope.prev_seq, "delivery=refused_position");
             return Ok(Reply::Ack);
         }
         self.note_restored_seat_spoke(&from);
@@ -1227,7 +1236,7 @@ impl State {
             .iter()
             .find(|s| !window.is_accepted(**s) && !hold.held.contains_key(s))
             .copied();
-        Some(open.map_or(listing.through, |s| s - 1))
+        Some(open.map_or(listing.through, |s| s.saturating_sub(1)))
     }
 
     /// G7 beat (§10): advance frontiers on listings and resend evidence,
@@ -1304,8 +1313,8 @@ impl State {
             if let Some(at) = hold.passed_at {
                 if now >= at + GAP_PASS_GRACE_SECS {
                     if !hold.answers {
-                        let lowest_held = hold.held.keys().next().map_or(u64::MAX, |s| s - 1);
-                        let lowest_refused = hold.refused.iter().next().map_or(u64::MAX, |s| s - 1);
+                        let lowest_held = hold.held.keys().next().map_or(u64::MAX, |s| s.saturating_sub(1));
+                        let lowest_refused = hold.refused.iter().next().map_or(u64::MAX, |s| s.saturating_sub(1));
                         // a round starts at the sender's floor and goes up:
                         // only below its lowest re-offer is a seq proven
                         // outside it
@@ -1373,7 +1382,7 @@ impl State {
                 if let Some(since) = hold.since {
                     if !hold.logged && now.saturating_sub(since) >= GAP_ASK_AFTER_SECS {
                         hold.logged = true;
-                        let missing_seq = hold.missing.keys().next().copied().unwrap_or(hold.frontier + 1);
+                        let missing_seq = hold.missing.keys().next().copied().unwrap_or(hold.frontier.saturating_add(1));
                         tracing::info!(member = %m, missing_seq, held = hold.held.len(), frontier = hold.frontier, since_s = now - since, "inbound_held");
                     }
                     let warn_due = hold.warned_at.map_or(
@@ -1568,8 +1577,10 @@ impl State {
         hold.unanswered = 0;
         hold.answered_at = Some(now);
         hold.passed_at = None;
-        // too wide, or a stale page beside a newer one held: changes nothing
-        if through > after.saturating_add(molt_net::gap::GAP_RANGE_MAX)
+        // too wide, too high, or a stale page beside a newer one held:
+        // changes nothing
+        if through > STREAM_POS_MAX
+            || through > after.saturating_add(molt_net::gap::GAP_RANGE_MAX)
             || hold.listing.as_ref().is_some_and(|l| l.through >= through)
         {
             return;
@@ -1740,7 +1751,7 @@ impl State {
             .filter(|(_, h)| !h.held.is_empty() || !h.missing.is_empty() || !h.ahead.is_empty() || h.owed_since.is_some())
             .map(|(m, h)| molt_core::InboundHeld {
                 member: m.clone(),
-                missing_seq: h.missing.keys().next().copied().unwrap_or(h.frontier + 1),
+                missing_seq: h.missing.keys().next().copied().unwrap_or(h.frontier.saturating_add(1)),
                 held: u32::try_from(h.held.len()).unwrap_or(u32::MAX),
                 since: h.since.unwrap_or(0),
                 frontier: h.frontier,
@@ -1832,7 +1843,7 @@ impl State {
         if !self.net_generation_current(generation) || self.drop_seam.cuts(&from) {
             return Ok(Reply::Ack);
         }
-        if seq == 0 || from == self.member() || !self.roster().contains(&from) {
+        if seq == 0 || seq > STREAM_POS_MAX || from == self.member() || !self.roster().contains(&from) {
             return Ok(Reply::Ack);
         }
         let e = self.delivery.chain_advertised.entry(from).or_insert(0);
@@ -2148,6 +2159,25 @@ mod probe_tests {
 mod tests {
     use super::*;
     use crate::net::test_support::{T, id, presence_fixture};
+
+    /// A stream standing at the top position is beaten, warned about and
+    /// shown without overflow.
+    #[test]
+    fn a_frontier_at_the_top_position_does_not_overflow() {
+        let mut st = presence_fixture();
+        let env = EventEnvelope {
+            seq: 5,
+            ts: T,
+            by: "bob".to_string(),
+            body: WorkspaceEvent::Chat(molt_core::ChatMessage::text(id(5), "bob", "held", T)),
+            prev_seq: 4,
+        };
+        let mut h = SenderHold { frontier: u64::MAX, since: Some(T), owed_since: Some(T), ..SenderHold::default() };
+        h.held.insert(5, (env, 1));
+        st.delivery.inbound.insert("bob".to_string(), h);
+        assert_eq!(st.inbound_held_view()[0].missing_seq, u64::MAX);
+        st.inbound_gap_tick(T + HOLD_WARN_AFTER_SECS);
+    }
 
     fn chat(seq: u64, prev: u64, body: &str) -> EventEnvelope {
         let n = usize::try_from(seq).expect("small");
