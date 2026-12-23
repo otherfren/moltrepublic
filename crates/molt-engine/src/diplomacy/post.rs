@@ -500,13 +500,15 @@ impl State {
             for (root, what) in items {
                 let sent = |m: &molt_core::ext_store::DipMark| m.sent;
                 let e = o.shelf.root(&hash_of(&root));
+                // its mark may have found no room among the others'
+                let tried = self.dip.post.tried.get(&(root.clone(), true)).map(|t| t.sent);
                 out.push(Due {
                     peer: c.peer.clone(),
                     relays: c.relays.clone(),
                     nonce: nonce.clone(),
                     inbox: (theirs.card.inbox_epoch, theirs.card.inbox_pk.clone()),
-                    last: e.into_iter().flat_map(marks).filter_map(sent).max_by_key(|s| (s.k, s.at)),
-                    mine: e.into_iter().flat_map(marks).find(|m| m.by == self.member()).and_then(sent),
+                    last: e.into_iter().flat_map(marks).filter_map(sent).chain(tried).max_by_key(|s| (s.k, s.at)),
+                    mine: e.into_iter().flat_map(marks).find(|m| m.by == self.member()).and_then(sent).or(tried),
                     root,
                     what,
                 });
@@ -604,9 +606,7 @@ impl State {
                 tried.insert(key, t);
                 Some(t.passed)
             };
-            // its mark may have found no room among the others'
-            let mine = due.mine.or_else(|| Some(post.tried.get(&(due.root.clone(), true))?.sent));
-            let (last_at, mine_at) = (note(due.last, false), note(mine, true));
+            let (last_at, mine_at) = (note(due.last, false), note(due.mine, true));
             let failed = post.failed.get(&due.root).is_some_and(|until| passed < *until);
             if failed || post.busy.contains_key(&due.peer) || parcels.contains_key(&due.peer) {
                 continue;

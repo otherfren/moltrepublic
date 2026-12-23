@@ -11,7 +11,7 @@ use rand_chacha::ChaCha20Rng;
 
 use super::contact_tests::Dao;
 use super::drive_tests::{runtime, Desk};
-use super::review_tests::{hand, Ghost, DAY};
+use super::review_tests::{hand, kind, put_up, Ghost, DAY, MESSAGE};
 use crate::ext_store::shelf::hash_of;
 use crate::wallet_run::tests::finalize;
 use crate::State;
@@ -175,4 +175,40 @@ fn small_records_in_any_order_leave_the_same_ones() {
         small_records(false, seats, m, keeps);
         small_records(true, seats, m, keeps);
     }
+}
+
+/// What the four honest of seven seats send in an hour.
+fn sends(attack: bool) -> usize {
+    let mut a = dao(7, 4);
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = card["id"].as_str().expect("id").to_string();
+    a.decide(card);
+    a.pass_by(6 * 3_600, 20, 2);
+    if attack {
+        let root = hex::encode(a.seat().dip.ext.open.as_ref().expect("open").shelf.index().own_message(&id).expect("signed"));
+        let at = a.d.now + 3_500;
+        for by in ["e", "f", "g"] {
+            let rec = mark(&mut a, &root, by, u64::MAX, Sent { k: 0, at });
+            to_all(&mut a, by, &rec);
+        }
+    }
+    let mut n = 0;
+    for _ in 0..360 {
+        a.d.now += 10;
+        a.d.beat();
+        a.d.beat();
+        for (st, _) in &mut a.d.seats[..4] {
+            n += st.dip.post.out.replace(Vec::new()).expect("kept").iter().filter(|x| kind(x) == MESSAGE).count();
+        }
+    }
+    n
+}
+
+#[test]
+fn false_marks_make_no_seat_repeat_itself() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (control, n) = (sends(false), sends(true));
+    assert!(n <= control + 5, "{control} -> {n}");
 }
