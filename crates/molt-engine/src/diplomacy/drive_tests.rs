@@ -291,6 +291,34 @@ fn a_damaged_store_is_a_loss_and_not_a_stop() {
     assert_eq!((keys.loss, keys.lost, keys.silent), (None, true, 1));
 }
 
+/// The workspace came back without the store's mark: opening settles that, and
+/// the final share goes on.
+#[test]
+fn an_unconfirmed_store_is_settled_when_it_is_opened() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    let store = |d: &Desk| d.seats[2].0.active.as_ref().expect("open").handle.clone();
+    let mark = store_dir(d.seats[2].1.path()).parent().expect("root").to_path_buf();
+    let marks: Vec<_> = std::fs::read_dir(mark).expect("root").flatten().map(|e| e.path().join("dao_key_mark.state")).filter(|p| p.exists()).collect();
+    assert_eq!(marks.len(), 1);
+    std::fs::remove_file(&marks[0]).expect("restore");
+    assert!(!store(&d).load_dao_keys_blocking().expect("store").confirmed);
+    d.reopen();
+    d.pass(1);
+    assert_eq!(d.held(), [1, 1, 1]);
+    let keys = store(&d).load_dao_keys_blocking().expect("store");
+    assert_eq!((keys.loss, keys.lost, keys.confirmed), (None, true, true));
+}
+
 /// Off: no store, no answer, no error.
 #[test]
 fn frames_are_dropped_while_diplomacy_is_off() {

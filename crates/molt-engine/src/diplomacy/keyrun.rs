@@ -25,7 +25,7 @@ use molt_daokey::dkg::{Dealing, Fixed, Held, Round1, Round2, Run, Stage, Unstore
 use molt_daokey::rand_core::SeedableRng;
 use molt_daokey::{DaoKeyError, KeyShare};
 use molt_net::dip_frames::{DipFrame, KeyBeat, KeyStart, Seen, SeenRow, CLOSED_MAX, ROUND1_MAX};
-use molt_storage::{DaoKeys, DaoSlot, DAO_SLOTS_MAX};
+use molt_storage::{dao_step_digest, DaoKeys, DaoSlot, DaoStage, DAO_SLOTS_MAX};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -95,9 +95,9 @@ pub(crate) struct Env<'a> {
 pub(crate) enum Out {
     Send(DipFrame),
     /// `put_dao_step`, then [`KeyRuns::stored`].
-    Store { op: u64, run: Hash, gen: u32, bytes: Zeroizing<Vec<u8>> },
+    Store { op: u64, run: Hash, gen: u32, over: Option<Hash>, stage: DaoStage, bytes: Zeroizing<Vec<u8>> },
     /// `finish_dao_key`, then [`KeyRuns::stored`].
-    Finish { op: u64, run: Hash, bytes: Zeroizing<Vec<u8>> },
+    Finish { op: u64, run: Hash, over: Option<Hash>, bytes: Zeroizing<Vec<u8>> },
     /// `end_dao_run`.
     End { run: Hash, given_up: bool },
     /// Put this record up, once `diplomacy_refusal` has nothing against it.
@@ -301,6 +301,10 @@ struct Part {
     hash: Hash,
     step: Step,
     write: Option<(u64, Write)>,
+    /// The slot as last written: its digest and stage. What the next write
+    /// replaces.
+    on_disk: Option<Hash>,
+    stage: DaoStage,
     /// The stored step's bytes, to store its frames beside.
     bytes: Zeroizing<Vec<u8>>,
     /// The frames collected at this step, as they came.
@@ -359,6 +363,8 @@ impl Part {
             run,
             step: Step::Writing,
             write: None,
+            on_disk: None,
+            stage: DaoStage::Dealing,
             bytes: Zeroizing::default(),
             inbox: BTreeMap::new(),
             unsaved: false,
@@ -557,15 +563,21 @@ impl Part {
     fn finish(&mut self, key: Unstored<KeyShare>, op: &mut u64, out: &mut Vec<Out>) {
         *op += 1;
         let bytes = Zeroizing::new(key.bytes().to_vec());
-        out.push(Out::Finish { op: *op, run: self.hash, bytes });
+        out.push(Out::Finish { op: *op, run: self.hash, over: self.on_disk, bytes });
         self.write = Some((*op, Write::Key(key)));
     }
 
     fn save(&mut self, write: Write, op: &mut u64, out: &mut Vec<Out>) {
         *op += 1;
         self.kept |= matches!(write, Write::Held(_));
+        match &write {
+            Write::Fixed(next) => self.stage = DaoStage::Fixed(*next.transcript()),
+            Write::Held(next) => self.stage = DaoStage::Held(*next.transcript()),
+            _ => {}
+        }
         let bytes = Slot::encode(self.vote, &self.start, &self.bytes, &self.inbox);
-        out.push(Out::Store { op: *op, run: self.hash, gen: self.vote.gen, bytes });
+        let over = self.on_disk.replace(dao_step_digest(&bytes));
+        out.push(Out::Store { op: *op, run: self.hash, gen: self.vote.gen, over, stage: self.stage, bytes });
         self.write = Some((*op, write));
     }
 
@@ -854,6 +866,7 @@ impl KeyRuns {
         };
         let Some((mut part, key)) = share() else { return false };
         part.is_final = true;
+        (part.on_disk, part.stage) = (Some(dao_step_digest(&slot.bytes)), slot.stage);
         part.finish(key, &mut self.op, &mut self.out);
         self.parts.push(part);
         true
@@ -873,6 +886,7 @@ impl KeyRuns {
             return None;
         }
         let mut part = Part::new(vote, start, nonce, run);
+        (part.on_disk, part.stage) = (Some(dao_step_digest(&slot.bytes)), slot.stage);
         part.bytes = step;
         part.owes = true;
         part.step = match stage {

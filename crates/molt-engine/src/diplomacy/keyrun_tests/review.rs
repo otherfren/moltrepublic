@@ -169,7 +169,7 @@ fn a_finished_key_is_voted_on_first() {
 }
 
 fn junk(i: u8) -> DaoSlot {
-    DaoSlot { run: [i; 32], generation: 1, is_final: false, bytes: Zeroizing::new(vec![i; 9]) }
+    DaoSlot { run: [i; 32], generation: 1, is_final: false, stage: molt_storage::DaoStage::Dealing, bytes: vec![i; 9].into() }
 }
 
 /// What this build cannot read stays, and a run that finds no room beside it
@@ -195,7 +195,7 @@ fn a_share_outlives_the_step_it_was_stored_in() {
     let r = w.finish(1);
     let run = w.run_of(&r).hash();
     let slot = w.nodes[0].disk.slots.get_mut(&run).expect("held");
-    slot.bytes = other_seed(&slot.bytes);
+    slot.bytes = other_seed(&slot.bytes).into();
     assert!(stage_of(&slot.bytes).is_none());
     let mut keys = w.nodes[0].disk.load();
     keys.slots.push(junk(1));

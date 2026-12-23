@@ -10,7 +10,7 @@ use molt_core::Surface;
 use molt_daokey::dkg::{Dealing, Round1, Run, Stage};
 use molt_daokey::rand_core::{RngCore, SeedableRng};
 use molt_net::dip_frames::{DipFrame, KeyBeat, KeyStart, CLOSED_MAX};
-use molt_storage::{DaoKeys, DaoSlot};
+use molt_storage::{dao_step_digest, DaoKeys, DaoSlot, DaoStage};
 use rand_chacha::ChaCha20Rng;
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -72,7 +72,7 @@ struct Disk {
     slots: BTreeMap<Hash, DaoSlot>,
     ended: Vec<(Hash, u32)>,
     lost: bool,
-    /// The mark does not confirm the file; said once.
+    /// The mark does not confirm the file, until that is settled.
     unconfirmed: bool,
 }
 
@@ -92,6 +92,10 @@ impl Disk {
     fn end(&mut self, gone: impl Fn(&DaoSlot) -> bool) {
         self.ended.extend(self.slots.values().filter(|s| gone(s)).map(|s| (s.run, s.generation)));
         self.slots.retain(|_, s| !gone(s));
+    }
+
+    fn digest(&self, run: &Hash) -> Option<Hash> {
+        self.slots.get(run).map(|s| dao_step_digest(&s.bytes))
     }
 
     fn has_ended(&self, run: &Hash) -> bool {
@@ -203,7 +207,11 @@ impl World {
     fn open(&mut self, seat: usize, past: Past) {
         self.nodes[seat - 1].todo.clear();
         let keys = self.nodes[seat - 1].disk.load();
-        self.nodes[seat - 1].disk.unconfirmed = false;
+        let disk = &mut self.nodes[seat - 1].disk;
+        if std::mem::take(&mut disk.unconfirmed) {
+            disk.end(|s| s.stage == DaoStage::Dealing);
+            disk.lost = true;
+        }
         let (me, n) = (u16::try_from(seat).expect("small"), u16::try_from(self.nodes.len()).expect("small"));
         self.nodes[seat - 1].machine = Some(KeyRuns::new(me, n));
         let outs = self.with(seat, |k, env| k.open(keys, past, env)).expect("up");
@@ -253,13 +261,16 @@ impl World {
                     node.disk.end(|s| s.run == run);
                     continue;
                 }
-                Out::Store { op, run, gen, bytes } => {
+                Out::Store { op, run, gen, over, stage, bytes } => {
                     assert!(!node.disk.has_ended(&run), "an ended run starts again");
-                    (op, DaoSlot { run, generation: gen, is_final: false, bytes })
+                    assert_eq!(over, node.disk.digest(&run), "another step is held");
+                    (op, DaoSlot { run, generation: gen, is_final: false, stage, bytes: bytes.into() })
                 }
-                Out::Finish { op, run, bytes } => {
-                    let gen = node.disk.slots.get(&run).expect("held").generation;
-                    (op, DaoSlot { run, generation: gen, is_final: true, bytes })
+                Out::Finish { op, run, over, bytes } => {
+                    assert_eq!(over, node.disk.digest(&run), "another step is held");
+                    let DaoSlot { generation, stage, .. } = *node.disk.slots.get(&run).expect("held");
+                    assert!(matches!(stage, DaoStage::Held(_)));
+                    (op, DaoSlot { run, generation, is_final: true, stage, bytes: bytes.into() })
                 }
             };
             node.writes += 1;

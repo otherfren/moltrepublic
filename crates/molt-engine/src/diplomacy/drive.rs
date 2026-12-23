@@ -138,10 +138,16 @@ fn random() -> Option<Zeroizing<Hash>> {
 }
 
 /// The store, a loss accepted: only runs whose transcript was fixed survive an
-/// older copy, and none a file that is gone.
+/// older copy, and none a file that is gone. An unconfirmed one is settled, and
+/// the runs still hear of it.
 fn load(handle: &StorageHandle) -> Result<molt_storage::DaoKeys, StorageError> {
     let keys = handle.load_dao_keys_blocking()?;
-    let Some(loss) = keys.loss else { return Ok(keys) };
+    let Some(loss) = keys.loss else {
+        if !keys.confirmed {
+            handle.settle_dao_recovery_blocking()?;
+        }
+        return Ok(keys);
+    };
     let keep = if loss == DaoKeyLoss::RolledBack { runs_to_keep(&keys) } else { Vec::new() };
     tracing::error!(?loss, kept = keep.len(), "dao_key_store=lost");
     handle.accept_dao_key_loss_blocking(keep)?;
@@ -374,8 +380,10 @@ impl State {
         while let Some(out) = o.todo.pop_front() {
             let Some(handle) = self.active.as_ref().map(|a| a.handle.clone()) else { return };
             let done = match &out {
-                Out::Store { run, gen, bytes, .. } => handle.put_dao_step_blocking(*run, *gen, bytes.clone()),
-                Out::Finish { run, bytes, .. } => handle.finish_dao_key_blocking(*run, bytes.clone()),
+                Out::Store { run, gen, over, stage, bytes, .. } => {
+                    handle.put_dao_step_blocking(*run, *gen, *over, *stage, bytes.clone())
+                }
+                Out::Finish { run, over, bytes, .. } => handle.finish_dao_key_blocking(*run, *over, bytes.clone()),
                 Out::End { run, given_up } => handle.end_dao_run_blocking(*run, *given_up),
                 _ => Ok(()),
             };
