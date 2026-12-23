@@ -25,7 +25,7 @@ use crate::chain::RemovedKey;
 use crate::chain::finality::AppliedAt;
 use crate::State;
 
-/// How long fewer than m seats can hold this one up by claiming a longer chain.
+/// How long a seat can hold this one up by claiming a longer chain, unless m do.
 const CLAIM_SECS: u64 = 600;
 /// After a start, or after so long without a relay, this seat says nothing
 /// before it has heard where the others stand, or for [`LEVEL_SECS`].
@@ -50,8 +50,8 @@ pub(crate) struct DaoRt {
     heard: Option<u64>,
     /// None was on the last beat.
     cut: bool,
-    /// This chain's height when a peer first claimed more, and when that was.
-    claimed: Option<(u64, u64)>,
+    /// This chain's height, and when each peer first claimed more than that.
+    claimed: (u64, BTreeMap<String, u64>),
     level: Level,
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
@@ -311,17 +311,15 @@ impl State {
 
     /// This chain may lack a block. A claim is no proof: m seats cannot all lie,
     /// and for fewer this seat waits only so long at each height of its own.
+    /// Each has its own time, or a false claim made early would use up that of
+    /// a true one.
     fn dao_behind(&self) -> bool {
         let m = self.replica.as_ref().map_or(1, |r| usize::from(r.rule_m));
-        match self.peers_ahead() {
-            0 => false,
-            seats if seats >= m => true,
-            _ => {
-                let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-                let since = self.dao.claimed.filter(|(at, _)| *at == head).map(|(_, since)| since);
-                since.map_or(true, |since| self.dao_running() < since.saturating_add(CLAIM_SECS))
-            }
-        }
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let (at, claims) = &self.dao.claimed;
+        let since = |seat: &String| claims.get(seat).filter(|_| *at == head);
+        let counts = |seat| since(seat).map_or(true, |since| self.dao_running() < since.saturating_add(CLAIM_SECS));
+        self.peers_ahead().count() >= m || self.peers_ahead().any(counts)
     }
 
     /// No signature stands on a chain that may change.
@@ -518,8 +516,12 @@ impl State {
         }
         self.dao_level(now);
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        if self.furthest_peer_ahead().is_some() && self.dao.claimed.map(|(at, _)| at) != Some(head) {
-            self.dao.claimed = Some((head, now));
+        let ahead: Vec<String> = self.peers_ahead().cloned().collect();
+        if self.dao.claimed.0 != head {
+            self.dao.claimed = (head, BTreeMap::new());
+        }
+        for seat in ahead {
+            self.dao.claimed.1.entry(seat).or_insert(now);
         }
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return

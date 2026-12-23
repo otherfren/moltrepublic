@@ -1752,10 +1752,10 @@ impl State {
             .map(|(p, h)| (p.clone(), h))
     }
 
-    /// How many counted peers claim a head above this node's.
-    pub(crate) fn peers_ahead(&self) -> usize {
+    /// The counted peers that claim a head above this node's.
+    pub(crate) fn peers_ahead(&self) -> impl Iterator<Item = &molt_core::MemberId> + '_ {
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
-        self.counted_peer_heights().filter(|(_, h)| *h > head).count()
+        self.counted_peer_heights().filter(move |(_, h)| *h > head).map(|(p, _)| p)
     }
 
     /// S1: the sync state `status` reports.

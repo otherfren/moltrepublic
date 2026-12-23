@@ -703,3 +703,36 @@ fn two_texts_under_one_id_wake_once() {
         assert_eq!(wakes, ["external"], "at once: {at_once}");
     }
 }
+
+/// One hostile seat claims a longer chain ahead of time; the true claim of
+/// another still gets its ten minutes.
+#[test]
+fn a_claim_takes_no_time_from_another_seats() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = card["id"].as_str().expect("id").to_string();
+    a.decide(card);
+    a.pass(300);
+    let head = a.d.b.blocks.last().expect("tip").height;
+    let claim = |a: &mut Dao, by: &str, height| a.d.seats[2].0.chain.peer_heights.extend([(by.to_string(), height)]);
+    claim(&mut a, "a", head + 1);
+    a.pass(60);
+    assert!(a.d.seats[2].0.dao_chain_waits(), "control: a claim holds it up");
+    a.pass(640);
+    assert!(!a.d.seats[2].0.dao_chain_waits(), "and for ten minutes only");
+    claim(&mut a, "a", head);
+    a.pass(60);
+    let change = molt_core::ChainChange::Applied { proposal_id: a.next(), surface: molt_core::Surface::Diplomacy, payload: json!({ "op": "cancel", "id": id }) };
+    let block = a.d.b.commit(change, &["a", "b"]);
+    a.d.seats[1].0.receive_block(block.clone());
+    claim(&mut a, "b", block.height);
+    a.pass(60);
+    let st = &a.d.seats[2].0;
+    assert!(st.dao_chain_waits());
+    assert_eq!(st.dip_dues_len(st.dip.ext.open.as_ref().expect("open"), a.d.now), 0, "the cancelled message");
+    a.pass(600);
+    assert!(!a.d.seats[2].0.dao_chain_waits(), "it had its time as well");
+}
