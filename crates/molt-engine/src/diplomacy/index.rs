@@ -303,9 +303,9 @@ impl Index {
         self.own_messages.get(id)
     }
 
-    /// Our newest limit on this connection, as signed.
-    pub(super) fn own_limit(&self, conn: &str) -> Option<&Hash> {
-        self.own_limits.get(conn)?.last().map(|(_, id)| id)
+    /// Our limits on this connection, as signed.
+    pub(super) fn own_limits(&self, conn: &str) -> impl Iterator<Item = &Hash> {
+        self.own_limits.get(conn).into_iter().flatten().map(|(_, id)| id)
     }
 
     /// Our word on this connection of a new key of ours.

@@ -44,7 +44,8 @@ fn card(d: &mut Dao, op: &str) -> Value {
 fn vote_limit(d: &mut Dao, bytes: u32) {
     let to = peer(d);
     d.seat().cmd_diplomacy_limit(to, bytes).expect("put up");
-    let vote = card(d, "limit");
+    let all = d.seat().proposals.iter().filter(|(_, p)| p.payload["op"] == "limit");
+    let vote = all.max_by_key(|(id, _)| **id).expect("put up").1.payload.clone();
     d.decide(vote);
 }
 
@@ -658,6 +659,75 @@ fn a_partner_alone_moves_no_limit() {
     let held = rows_of(&a, 0, Folder::Inbox).len();
     assert_eq!(send(&mut a, "cd", 2_001), held);
     assert_eq!(send(&mut a, "ef", 2_000), held + 1);
+}
+
+/// Our limit was signed by a key the partner no longer hears.
+#[test]
+fn a_limit_is_said_again_by_the_new_key() {
+    limit_over_a_pause(5);
+}
+
+/// The same while it still hears it.
+#[test]
+fn a_limit_outlives_a_short_pause() {
+    limit_over_a_pause(1);
+}
+
+fn limit_over_a_pause(steps: usize) {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    renew(&mut a, 2);
+    talk(&mut a, &mut b, 2);
+    vote_limit(&mut a, 2_000);
+    a.pass(70);
+    let sent = a.out.iter().flat_map(said).filter(|s| matches!(s.said(), Said::Limit { .. })).count();
+    a.out.clear();
+    a.mode("paused");
+    verify(&mut b);
+    b.pass(120);
+    a.hear(&mut b);
+    a.out.clear();
+    for _ in 0..steps {
+        a.d.now += 5 * DAY;
+        b.d.now += 5 * DAY;
+        a.pass(120);
+        b.pass(120);
+        a.out.clear();
+        a.hear(&mut b);
+    }
+    a.mode("on");
+    let mut again = 0;
+    for _ in 0..3 {
+        a.pass_by(8 * 3_600, 30, 1);
+        again += a.out.iter().flat_map(said).filter(|s| matches!(s.said(), Said::Limit { .. })).count();
+        b.pass(120);
+        talk(&mut a, &mut b, 2);
+    }
+    assert!(sent > 0 && again > 0);
+    vote_limit(&mut b, 2_000);
+    talk(&mut a, &mut b, 4);
+    let limits = (a.view().contacts[0].limit, b.view().contacts[0].limit);
+    assert_eq!(limits, (2_000, 2_000));
+}
+
+/// While it is not agreed.
+#[test]
+fn a_limit_can_be_voted_on_again() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let to = peer(&mut a);
+    assert!(a.seat().cmd_diplomacy_limit(to.clone(), LIMIT_DEFAULT).is_err());
+    vote_limit(&mut a, 2_000);
+    vote_limit(&mut a, 2_000);
+    talk(&mut a, &mut b, 2);
+    vote_limit(&mut b, 2_000);
+    talk(&mut a, &mut b, 2);
+    assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (2_000, 2_000));
+    assert!(a.seat().cmd_diplomacy_limit(to, 2_000).is_err());
 }
 
 /// An old key given up as compromised tells nobody of the new one.

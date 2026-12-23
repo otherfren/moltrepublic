@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 use super::book::{arrivals, content, inbound, invite, own, own_by, receipt, Diplomacy};
 use super::group::{Decided, Group, Party};
+use super::index::Told;
 use super::inbox_key::{self, held};
 use super::sign;
 use crate::chain::finality::AppliedAt;
@@ -488,10 +489,14 @@ impl State {
     pub(super) fn dip_takes(&self, o: &Open<Diplomacy>, c: &Contact, now: u64) -> u32 {
         let [ours, theirs] = self.dip_terms(o, c);
         let agreed = agreed_limit(ours, theirs);
-        let e = self.dip_conn(o, c).and_then(|conn| o.shelf.root(o.shelf.index().own_limit(&conn)?));
-        let of_vote = |t: &LimitTerms| e.and_then(|e| Some((e.life.taken?, own(e)?.statement().ok()?))).filter(|(_, s)| rev_of(s) == t.rev);
+        let (ix, conn) = (o.shelf.index(), self.dip_conn(o, c).unwrap_or_default());
+        // since when it is agreed, whichever key of ours said it
+        let since = |rev: u32| {
+            let said = ix.own_limits(&conn).filter(|id| ix.own(id).is_some_and(|t| rev_of(&t.said) == rev));
+            said.filter_map(|id| o.shelf.root(id)?.life.taken).min()
+        };
         match ours {
-            Some(t) if of_vote(&t).map_or(true, |(at, _)| in_grace(Some(at), now)) => agreed.max(t.bytes).max(t.was),
+            Some(t) if since(t.rev).map_or(true, |at| in_grace(Some(at), now)) => agreed.max(t.bytes).max(t.was),
             _ => agreed,
         }
     }
@@ -526,8 +531,10 @@ impl State {
         }
         let conn = self.dip_conn(o, c)?;
         let said = Said::Limit { rev: l.rev, bytes: l.bytes, was: l.was, saw: l.saw };
-        // as signed, whatever keys came since: a second one would be refused
-        if let Some(t) = o.shelf.index().own_limit(&conn).and_then(|id| o.shelf.index().own(id)).filter(|t| *t.said.said() == said) {
+        // one the partner has is enough, else it hears it from the key it knows
+        let ix = o.shelf.index();
+        let known = |t: &&Told| *t.said.said() == said && is_acknowledged(o, &t.digest);
+        if let Some(t) = ix.own_limits(&conn).filter_map(|id| ix.own(id)).find(known) {
             return Some(t.said.clone());
         }
         Statement::new(&self.dip_key_for(o, c)?.1, Some(&c.pk), Some(&conn), said).ok()
@@ -1159,7 +1166,8 @@ impl State {
         }
         let [ours, theirs] = self.dip_terms(o, c);
         let was = agreed_limit(ours, theirs);
-        if ours.map_or(was, |t| t.bytes) == bytes {
+        // one that is not agreed may be voted on again
+        if was == bytes && ours.map_or(true, |t| t.bytes == bytes) {
             return Err(refused(DiplomacyRefusal::NoChange));
         }
         let (rev, saw) = (next(ours.map_or(0, |t| t.rev))?, theirs.map_or(0, |t| t.rev));
