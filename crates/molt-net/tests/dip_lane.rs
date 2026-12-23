@@ -117,6 +117,7 @@ fn junk(n: u8) -> Vec<u8> {
 fn the_sizes_and_the_expiry_are_the_envelopes() {
     assert_eq!(EVENT_LEN, seal::EVENT_LEN);
     assert_eq!(molt_net::dip_lane::EXPIRY_SECS, seal::EXPIRY_SECS);
+    assert_eq!(molt_net::dip_lane::SKEW_SECS, seal::SKEW_SECS);
 }
 
 #[tokio::test]

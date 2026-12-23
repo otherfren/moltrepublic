@@ -37,6 +37,8 @@ pub const EVENT_LEN: [usize; 3] = [4_145, 16_433, 41_009];
 const PROOF_LEN: usize = 32;
 /// How long a relay is asked to keep an event.
 pub const EXPIRY_SECS: u64 = 14 * 86_400;
+/// Clock tolerance used when selecting the mailbox's daily tags.
+pub const SKEW_SECS: u64 = 3_600;
 /// The most relays of one partner.
 pub const MAX_RELAYS: usize = 4;
 
@@ -218,10 +220,16 @@ fn event(tag: &[u8; 32], now: u64, sealed: &[u8], prove: &Prove) -> Result<Event
 
 /// The tag and the sealed bytes, if the event has the one shape [`event`]
 /// makes and its proof holds. Length before decoding.
-fn sealed_of(event: &Event, tags: &[[u8; 32]], proves: &Proves) -> Option<([u8; 32], Vec<u8>)> {
+fn sealed_of(event: &Event, tags: &[[u8; 32]], proves: &Proves, now: u64) -> Option<([u8; 32], Vec<u8>)> {
     let raw: Vec<Vec<String>> = event.tags.iter().take(3).map(|t| t.as_slice().to_vec()).collect();
     let (h, expiration) = parse_445_tags(&raw).ok()?;
-    expiration?;
+    // A relay may keep an event past its requested lifetime. Only the
+    // sender's fixed window applies; bound future timestamps as for tags.
+    let created = event.created_at.as_secs();
+    let expires = expiration?;
+    if expires <= now || created > now.saturating_add(SKEW_SECS) || created.checked_add(EXPIRY_SECS)? != expires {
+        return None;
+    }
     let tag = tags.iter().find(|t| hex::encode(t) == h)?;
     if !EVENT_LEN.iter().any(|n| (n + PROOF_LEN).div_ceil(3) * 4 == event.content.len()) {
         return None;
@@ -316,7 +324,7 @@ async fn run(
         let asked = Instant::now();
         match sub.recv(lane.limits.tick).await {
             Some(event) => {
-                let mail = sealed_of(&event, have, &proves).filter(|_| !seen.contains(&event.id));
+                let mail = sealed_of(&event, have, &proves, now_secs()).filter(|_| !seen.contains(&event.id));
                 let Some((tag, sealed)) = mail else {
                     strangers.take().await;
                     continue;
@@ -377,10 +385,10 @@ mod tests {
         let prove = |_: &[u8; 32], author: &[u8; 32], _: &[u8]| Some(*author);
         let proves: Proves = Arc::new(|_, author, _, proof| author == proof);
         let good = event(&tag, now, &sealed, &prove).expect("event");
-        assert_eq!(sealed_of(&good, &[tag], &proves), Some((tag, sealed.clone())));
-        assert!(sealed_of(&good, &[[8; 32]], &proves).is_none(), "not asked for");
+        assert_eq!(sealed_of(&good, &[tag], &proves, now), Some((tag, sealed.clone())));
+        assert!(sealed_of(&good, &[[8; 32]], &proves, now).is_none(), "not asked for");
         let nobody: Proves = Arc::new(|_, _, _, _| false);
-        assert!(sealed_of(&good, &[tag], &nobody).is_none(), "no proof");
+        assert!(sealed_of(&good, &[tag], &nobody, now).is_none(), "no proof");
         assert!(event(&tag, now, &sealed[1..], &prove).is_err());
         assert!(event(&tag, now, &sealed, &|_, _, _| None).is_err());
 
@@ -389,25 +397,35 @@ mod tests {
         let sealed = vec![1; EVENT_LEN[0] + PROOF_LEN];
 
         let h = hex::encode(tag);
+        let expiry = (now + EXPIRY_SECS).to_string();
         let made = |tags: &[&[&str]], content: String| {
             let tags = tags.iter().map(|t| Tag::parse(t.iter().copied()).expect("tag"));
-            EventBuilder::new(Kind::Custom(KIND_DIPLOMACY), content).tags(tags).sign_with_keys(&Keys::generate()).expect("sign")
+            EventBuilder::new(Kind::Custom(KIND_DIPLOMACY), content)
+                .custom_created_at(Timestamp::from_secs(now))
+                .tags(tags)
+                .sign_with_keys(&Keys::generate())
+                .expect("sign")
         };
         let body = encode_base64(&sealed);
         let refused = [
+            ("wrong lifetime", made(&[&["h", &h], &["expiration", &(now + EXPIRY_SECS + 1).to_string()]], body.clone())),
             ("no expiration", made(&[&["h", &h]], body.clone())),
-            ("two h", made(&[&["h", &h], &["h", &h], &["expiration", "9"]], body.clone())),
-            ("a third tag", made(&[&["h", &h], &["expiration", "9"], &["p", &h]], body.clone())),
-            ("upper case", made(&[&["h", &h.to_uppercase()], &["expiration", "9"]], body.clone())),
-            ("a byte less", made(&[&["h", &h], &["expiration", "9"]], encode_base64(&sealed[1..]))),
-            ("four more characters", made(&[&["h", &h], &["expiration", "9"]], format!("{body}AAAA"))),
-            ("no base64", made(&[&["h", &h], &["expiration", "9"]], "!".repeat(body.len()))),
-            ("nothing", made(&[&["h", &h], &["expiration", "9"]], String::new())),
+            ("two h", made(&[&["h", &h], &["h", &h], &["expiration", &expiry]], body.clone())),
+            ("a third tag", made(&[&["h", &h], &["expiration", &expiry], &["p", &h]], body.clone())),
+            ("upper case", made(&[&["h", &h.to_uppercase()], &["expiration", &expiry]], body.clone())),
+            ("a byte less", made(&[&["h", &h], &["expiration", &expiry]], encode_base64(&sealed[1..]))),
+            ("four more characters", made(&[&["h", &h], &["expiration", &expiry]], format!("{body}AAAA"))),
+            ("no base64", made(&[&["h", &h], &["expiration", &expiry]], "!".repeat(body.len()))),
+            ("nothing", made(&[&["h", &h], &["expiration", &expiry]], String::new())),
         ];
         for (what, e) in &refused {
-            assert!(sealed_of(e, &[tag], &proves).is_none(), "{what}");
+            assert!(sealed_of(e, &[tag], &proves, now).is_none(), "{what}");
         }
-        let plain = made(&[&["h", &h], &["expiration", "9"]], body);
-        assert!(sealed_of(&plain, &[tag], &proves).is_some());
+        let plain = made(&[&["h", &h], &["expiration", &expiry]], body);
+        assert!(sealed_of(&plain, &[tag], &proves, now).is_some());
+        assert!(sealed_of(&good, &[tag], &proves, now + EXPIRY_SECS - 1).is_some());
+        assert!(sealed_of(&good, &[tag], &proves, now + EXPIRY_SECS).is_none());
+        assert!(sealed_of(&good, &[tag], &proves, now - SKEW_SECS).is_some());
+        assert!(sealed_of(&good, &[tag], &proves, now - SKEW_SECS - 1).is_none());
     }
 }
