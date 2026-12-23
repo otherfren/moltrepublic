@@ -2,7 +2,7 @@
 
 //! What a client may learn, when, and how long it holds.
 
-use molt_core::consulate::DECISIONS_KEPT;
+use molt_core::consulate::{DECISIONS_KEPT, MESSAGES_KEPT};
 
 use super::*;
 
@@ -80,6 +80,24 @@ fn a_decision_off_the_record_stays() {
     assert_eq!(w.read("a", &id).release.and_then(|r| r.held).as_deref(), Some("no longer on record"));
     w.skip(RETENTION + 10);
     assert!(w.life("a", &id).is_none(), "it does not stay for good");
+}
+
+#[test]
+fn a_message_off_the_record_was_not_sent() {
+    let mut w = World::serving(&ABC);
+    let note = w.write("a", 1);
+    w.run(6);
+    w.commit(send(&w, &note));
+    w.run(1);
+    for i in 0..MESSAGES_KEPT {
+        let gone = format!("{i:064x}");
+        w.commit(send(&w, &gone));
+    }
+    w.heads(&ABC);
+    w.run(3);
+    assert!(w.queue("a").is_empty());
+    assert_eq!(w.state("a", &note), ItemState::Decided);
+    assert_eq!(w.read("a", &note).release.and_then(|r| r.held).as_deref(), Some("no longer on record"));
 }
 
 /// What seats remember outlasts what the chain does.

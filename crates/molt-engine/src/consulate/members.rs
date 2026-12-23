@@ -87,7 +87,7 @@ impl<'a> Look<'a> {
             return if confirmed(e, "").is_some() { ItemState::Fetched } else { ItemState::Sent };
         }
         match e.life.closed.map(|c| c.kind) {
-            Some(ClosedKind::Answer | ClosedKind::Discard) if !e.life.let_out => ItemState::Decided,
+            Some(ClosedKind::Answer | ClosedKind::Discard | ClosedKind::Sent) if !e.life.let_out => ItemState::Decided,
             Some(ClosedKind::Answer) => {
                 let fetched = e.life.version.as_ref().is_some_and(|v| confirmed(e, v).is_some());
                 if fetched { ItemState::Fetched } else { ItemState::Answered }
