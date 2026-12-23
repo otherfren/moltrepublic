@@ -276,6 +276,46 @@ mod on_screen {
     }
 
     #[test]
+    fn every_text_read_in_full_says_what_it_leaves_out() {
+        let (odd, clean) = ("may\u{200b} we?", "may we?");
+        for (lang, warning) in [
+            (0, "Contains invisible characters not shown here"),
+            (1, "Enthält unsichtbare Zeichen, die hier fehlen"),
+        ] {
+            let (ui, _shown) = screen("requests", lang);
+            let g = ui.global::<Consulate>();
+            g.invoke_select(id(1).into());
+            let count = || Handle::find_by_accessible_label(&ui, warning).count();
+            for (asked, answered, want) in [(odd, clean, 1), (clean, odd, 1), (odd, odd, 2), (clean, clean, 0)] {
+                let mut r = item_row(1, ItemState::Vote, Tile::Discussion);
+                if let Some(e) = r.external.as_mut() {
+                    e.text = Some(asked.to_string());
+                }
+                let mut i = item(r.clone());
+                i.versions = vec![version("v1", Role::Answer, Some(answered))];
+                land(&ui, Views { list: Some(list(vec![r], 0, 1)), item: Some(Ok(i)), keys: None });
+                assert_eq!(count(), want, "{asked:?} {answered:?}");
+            }
+            // what the client is told
+            g.set_preview(true);
+            g.set_sees_hidden_chars(true);
+            settle();
+            assert_eq!(count(), 1);
+            g.set_preview(false);
+            // a message of ours
+            let mut r = item_row(1, ItemState::Vote, Tile::Discussion);
+            (r.direction, r.external) = (Direction::Out, None);
+            for (text, want) in [(odd, 1), (clean, 0)] {
+                let mut i = item(r.clone());
+                i.text = Some(text.to_string());
+                land(&ui, Views { list: Some(list(vec![r.clone()], 0, 1)), item: Some(Ok(i)), keys: None });
+                assert!(shown(&ui, clean));
+                assert_eq!(count(), want, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_german_pane_has_no_english_left() {
         let (ui, _shown) = screen("requests", 1);
         ui.global::<Consulate>().invoke_select(id(1).into());

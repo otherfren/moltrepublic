@@ -241,8 +241,15 @@ fn the_preview_shows_only_what_the_client_is_told() {
     i.client_sees = sees(None, ExternalStatus::Open);
     let st = state_with(i.clone());
     assert_eq!(st.sees(), ("Open".to_string(), String::new(), String::new()), "decided, not released");
+    i.versions[0].json = Some("\"\u{200b}\"".into());
+    let st = state_with(i.clone());
+    assert!(!st.sees_hides() && st.shown().hidden, "not released");
     i.client_sees = sees(Some("v1"), ExternalStatus::Answered);
-    assert_eq!(state_with(i).sees(), ("Answered".to_string(), "yes".to_string(), String::new()));
+    assert!(state_with(i.clone()).sees_hides());
+    i.versions[0].json = None;
+    let st = state_with(i);
+    assert_eq!(st.sees(), ("Answered".to_string(), "yes".to_string(), String::new()));
+    assert!(!st.sees_hides() && !st.shown().hidden);
 }
 
 #[test]

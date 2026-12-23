@@ -6,7 +6,7 @@
 
 import { Theme, Strings, Consulate, ConsulateRow, ConsulateKeyRow } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, AppCheck, ScrollHint, CodeBlock, ConfirmModal } from "components.slint";
-import { StatusPill, ProposalCard, PagerRow, SortHeader } from "parts.slint";
+import { StatusPill, ProposalCard, PagerRow, SortHeader, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 
 export global Tone {
@@ -200,6 +200,7 @@ export component Banner inherits Text {
 export component Content inherits VerticalLayout {
     in property <string> text;
     in property <string> json;
+    in property <bool> hidden; // they hold characters not shown
     spacing: 8px;
     alignment: start;
     if root.text != "": Text {
@@ -210,6 +211,7 @@ export component Content inherits VerticalLayout {
         preferred-width: 0px;
     }
     if root.json != "": CodeBlock { text: root.json; }
+    if root.hidden: HiddenNote { }
 }
 
 component Column inherits Rectangle {
@@ -246,6 +248,7 @@ component RequestColumn inherits Column {
     Content {
         text: Consulate.text;
         json: Consulate.json;
+        hidden: Consulate.hidden-chars;
     }
 }
 
@@ -281,6 +284,7 @@ component AnswerColumn inherits Column {
     Content {
         text: Consulate.version-text;
         json: Consulate.version-json;
+        hidden: Consulate.version-hidden-chars;
     }
 }
 
@@ -372,6 +376,7 @@ component Details inherits VerticalLayout {
         Content {
             text: Consulate.sees-text;
             json: Consulate.sees-json;
+            hidden: Consulate.sees-hidden-chars;
         }
     }
     if root.wide && !Consulate.item.outgoing: HorizontalLayout {

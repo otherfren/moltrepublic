@@ -270,9 +270,15 @@ pub(crate) struct Shown {
     pub(crate) state: String,
     pub(crate) text: String,
     pub(crate) json: String,
+    /// Text or JSON holds characters not shown.
+    pub(crate) hidden: bool,
     pub(crate) loading: bool,
     pub(crate) older: bool,
     pub(crate) newer: bool,
+}
+
+fn any_hides(parts: [&Option<String>; 2]) -> bool {
+    parts.into_iter().flatten().any(|t| hides(t))
 }
 
 fn loading(v: &VersionView) -> bool {
@@ -381,6 +387,7 @@ impl ConsulateUi {
             state: state.to_string(),
             text: own(&v.text),
             json: own(&v.json),
+            hidden: any_hides([&v.text, &v.json]),
             loading: loading(v),
             older: at > 0,
             newer: at + 1 < item.versions.len(),
@@ -447,6 +454,14 @@ impl ConsulateUi {
         (word.to_string(), part(v.and_then(|v| v.text.as_ref())), part(v.and_then(|v| v.json.as_ref())))
     }
 
+    /// What [`Self::sees`] shows leaves characters out.
+    pub(crate) fn sees_hides(&self) -> bool {
+        let Some(item) = self.item.as_ref() else { return false };
+        let Some(ExternalAnswer::Result(r)) = item.client_sees.as_ref() else { return false };
+        let answer = item.versions.iter().find(|v| r.answer_id.as_ref() == Some(&v.version));
+        answer.is_some_and(|v| any_hides([&v.text, &v.json]))
+    }
+
     /// The note once the selected entry left the filter.
     pub(crate) fn left(&self) -> String {
         match self.item.as_ref() {
@@ -485,6 +500,13 @@ impl ConsulateUi {
         let e = i.row.external.as_ref();
         let part = |own: &Option<String>, out: Option<&String>| own.as_ref().or(out).map(|t| plain(t)).unwrap_or_default();
         (part(&i.text, e.and_then(|e| e.text.as_ref())), part(&i.json, e.and_then(|e| e.json.as_ref())))
+    }
+
+    /// What [`Self::body`] shows leaves characters out.
+    pub(crate) fn body_hides(&self) -> bool {
+        let Some(i) = self.item.as_ref() else { return false };
+        let e = i.row.external.as_ref();
+        any_hides([&i.text, &i.json]) || e.is_some_and(|e| any_hides([&e.text, &e.json]))
     }
 
     pub(crate) fn may_decide(&self) -> bool {

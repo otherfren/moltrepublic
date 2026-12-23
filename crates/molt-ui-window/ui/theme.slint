@@ -3092,6 +3092,7 @@ export global Consulate {
     in-out property <string> about;
     in-out property <string> text;
     in-out property <string> json;
+    in-out property <bool> hidden-chars; // text or json holds some not shown
     in-out property <string> release;
     in-out property <string> version-line;
     in-out property <string> version-by;
@@ -3100,12 +3101,14 @@ export global Consulate {
     in-out property <bool> version-next;
     in-out property <string> version-text;
     in-out property <string> version-json;
+    in-out property <bool> version-hidden-chars;
     in-out property <bool> version-loading;
     in-out property <[ProposalRow]> cards;
     in-out property <bool> preview;
     in-out property <string> sees;
     in-out property <string> sees-text;
     in-out property <string> sees-json;
+    in-out property <bool> sees-hidden-chars;
     // the chat channel opened from here: it offers the way back
     in-out property <string> channel;
 

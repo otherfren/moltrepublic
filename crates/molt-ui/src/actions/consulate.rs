@@ -117,6 +117,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let (text, json) = st.body();
         g.set_text(text.into());
         g.set_json(json.into());
+        g.set_hidden_chars(st.body_hides());
         g.set_release(st.release().into());
         let v = st.shown();
         g.set_version_line(v.line.into());
@@ -124,6 +125,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_version_state(v.state.into());
         g.set_version_text(v.text.into());
         g.set_version_json(v.json.into());
+        g.set_version_hidden_chars(v.hidden);
         g.set_version_loading(v.loading);
         g.set_version_prev(v.older);
         g.set_version_next(v.newer);
@@ -133,6 +135,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_sees(sees.into());
         g.set_sees_text(text.into());
         g.set_sees_json(json.into());
+        g.set_sees_hidden_chars(st.sees_hides());
 
         let keys = st.keys.iter().flat_map(|k| &k.keys).map(|k| key_row(&l, k)).collect();
         sync_rows(&g.get_keys(), keys, |m| g.set_keys(m));
