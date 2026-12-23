@@ -247,6 +247,9 @@ pub(crate) fn localize_error(lang: i32, e: &molt_core::MoltError) -> String {
             format!("{peer} ist {peers_ahead} Block/Blöcke voraus - diese Stimme zählt nicht")
         }
         E::Branch(t) => format!("Zweig: {}", crate::branches::reason_de(t)),
+        E::Settings(t) if t == "consulate.port: taken by mcp.port" => {
+            "Einstellungen: consulate.port: von mcp.port belegt".to_string()
+        }
         E::Settings(t) => format!("Einstellungen: {t}"),
         E::UnknownWorkspace(w) => format!("Unbekannter Workspace `{w}`"),
         E::WorkspaceBusy(t) => format!("Workspace ist belegt: {t}"),
@@ -1055,6 +1058,11 @@ lexicon! {
     field_workspace_dir: "Workspace directory", "Workspace-Verzeichnis";
     field_mcp_port: "MCP port", "MCP-Port";
     field_mcp_allow: "Allowed client IPs", "Erlaubte Client-IPs";
+    field_consulate_door: "Consulate for external clients", "Konsulat für externe Clients";
+    consulate_door_rest: "Over REST", "Über REST";
+    consulate_door_mcp: "Over MCP", "Über MCP";
+    field_consulate_port: "Consulate port", "Konsulat-Port";
+    field_consulate_bind: "Consulate address", "Konsulat-Adresse";
     field_mcp_token: "API token", "API-Token";
     field_mcp_read_token: "Read-only token", "Nur-Lese-Token";
     set_rotate: "Rotate", "Rotieren";

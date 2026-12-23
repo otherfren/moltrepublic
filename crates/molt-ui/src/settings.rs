@@ -203,15 +203,31 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         wiki_agent_search: stored.wiki_agent_search,
         wiki_semantic: stored.wiki_semantic,
         wiki_model_dir: stored.wiki_model_dir.clone(),
-        // likewise
-        consulate_rest: stored.consulate_rest,
-        consulate_mcp: stored.consulate_mcp,
-        consulate_bind: stored.consulate_bind.clone(),
-        consulate_port: stored.consulate_port,
+        consulate_rest: ui.get_cfg_consulate_rest(),
+        consulate_mcp: ui.get_cfg_consulate_mcp(),
+        consulate_bind: if ui.get_cfg_consulate_bind_index() == 1 { "::1" } else { "127.0.0.1" }.to_string(),
+        consulate_port: u16::try_from(ui.get_cfg_consulate_port()).unwrap_or(stored.consulate_port),
     }
 }
 
-/// The settings draft's three doors, in ORDER and in ONE task: the wake
+/// The patch that moves the Consulate's listener from `live` to `draft`;
+/// `None` = it stays. `mcp_port` rides along: the engine checks one against
+/// the other, and both may move in one save.
+fn listener_patch(live: &SessionSettings, draft: &SessionSettings) -> Option<serde_json::Value> {
+    let of = |s: &SessionSettings| (s.consulate_rest, s.consulate_mcp, s.consulate_bind.clone(), s.consulate_port);
+    (of(live) != of(draft)).then(|| {
+        serde_json::json!({
+            "consulate_rest": draft.consulate_rest,
+            "consulate_mcp": draft.consulate_mcp,
+            "consulate_bind": draft.consulate_bind,
+            "consulate_port": draft.consulate_port,
+            "mcp_port": draft.mcp_port,
+        })
+    })
+}
+
+/// The settings draft's doors, in ORDER and in ONE task: the Consulate's
+/// listener (first, so its refusal leaves nothing half saved), the wake
 /// command, the host posture with all three secrets (`SetNodePosture` -
 /// the only door that can WRITE a secret), then the wholesale save, which
 /// keeps the stored secrets and so must land LAST. "Save & continue" and
@@ -222,6 +238,11 @@ pub(crate) async fn save_draft(
     wake: String,
     settings: SessionSettings,
 ) -> Result<(), molt_core::MoltError> {
+    if let molt_core::Reply::Session(s) = w.execute(Command::ReadSession).await? {
+        if let Some(patch) = listener_patch(&s.settings, &settings) {
+            w.execute(Command::PatchSettings { patch }).await?;
+        }
+    }
     w.execute(Command::SetWakeCommand { command: wake }).await?;
     w.execute(Command::SetNodePosture {
         posture: molt_core::NodePosture::of(&settings),
@@ -268,6 +289,10 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_s3_max(mib_label(s.s3_max_bytes).into());
     ui.set_cfg_mcp_port(s.mcp_port as i32);
     ui.set_cfg_mcp_allow(s.mcp_allow.clone().into());
+    ui.set_cfg_consulate_rest(s.consulate_rest);
+    ui.set_cfg_consulate_mcp(s.consulate_mcp);
+    ui.set_cfg_consulate_port(i32::from(s.consulate_port));
+    ui.set_cfg_consulate_bind_index(i32::from(s.consulate_bind == "::1"));
     ui.set_cfg_mcp_token(s.mcp_token.clone().into());
     ui.set_cfg_mcp_read_token(s.mcp_read_token.clone().into());
     ui.set_cfg_sound_message_index(sound_index(&s.sound_message));

@@ -25,6 +25,7 @@ mod chat_replies;
 mod chat_scroll;
 #[cfg(feature = "live-preview")]
 mod consulate;
+mod consulate_door;
 mod controls_look;
 mod discussion;
 mod discussion_groups;
