@@ -1477,6 +1477,33 @@ pub(crate) fn verify_suffix_chain(
     Ok(walk_suffix_chain(blob, blocks, expected_republic_id, Held::wiki(wiki_base))?.head)
 }
 
+/// The walk of a chain as the disk gives it, under the bases stored beside it;
+/// the fold checks each against its commitment. `None`: there is no chain.
+///
+/// # Errors
+/// The chain does not verify.
+pub(crate) fn walk_stored(
+    republic_id: &str,
+    blob: Option<&molt_core::CheckpointState>,
+    blocks: &[ChainBlock],
+    wiki_base: Option<&[u8]>,
+    vault_base: Option<&[u8]>,
+) -> Result<Option<ChainWalk>, String> {
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+    let Some(blob) = blob else {
+        return walk_chain(blocks).map(Some);
+    };
+    let wiki = wiki_base.and_then(|b| molt_core::wiki_fold::wiki_base_from_canonical_bytes(b).ok());
+    let vault = vault_base.map_or_else(
+        || Some(molt_core::vault::VaultBase { deposits: Vec::new() }),
+        |b| molt_core::vault::decode_vault_base(b).ok(),
+    );
+    let held = Held { wiki: wiki.as_ref(), vault: vault.as_ref() };
+    walk_suffix_chain(blob, blocks, republic_id, held).map(Some)
+}
+
 /// [`verify_suffix_chain`], keeping the walk — the pruned holder's twin of
 /// [`walk_chain`].
 /// `wiki_base` is the ratified wiki tree this holder keeps for the blob's

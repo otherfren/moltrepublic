@@ -119,6 +119,10 @@ mod stance_tests;
 #[cfg(test)]
 mod heal_diag_tests;
 #[cfg(test)]
+mod refused_chain_tests;
+#[cfg(test)]
+mod older_republic_bytes_tests;
+#[cfg(test)]
 mod verify_tests;
 #[cfg(test)]
 mod vault_founding_tests;
@@ -132,7 +136,7 @@ pub use sync::SILENT_AFTER_SECS;
 pub(crate) type FreshKey = (u64, u64, usize, String, Vec<String>);
 pub(crate) use verify::{
     checkpoint_state, checkpoint_state_hash, effective_relays_of_served, verify_served,
-    verify_suffix_chain, working_anchors, ChainWalk, ServedChainWire,
+    verify_suffix_chain, walk_stored, working_anchors, ChainWalk, ServedChainWire,
 };
 #[cfg(test)]
 pub(crate) use verify::block_hash;

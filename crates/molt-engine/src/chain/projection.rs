@@ -51,27 +51,13 @@ impl State {
     /// `None` and nothing is projected (a partially-trusted chain could fork
     /// state — `docs_archive/chain/persistent_chain.md`).
     pub(crate) fn adopt_chain(&mut self, chain: Vec<ChainBlock>) {
-        self.chain.adoption_pending = false;
-        // a rebuild adopts no relays (a removed one would come back)
-        self.chain.pool_adopt_base = None;
         // a chain from OUTSIDE this holder's own verified prefix: always the
-        // full walk, never the cache. The walk it produces is then kept, so
-        // the adoption pays for the next append too.
+        // full walk, never the cache
         match self.walk_own(&chain) {
-            Ok(walk) => {
-                let old_ids = self.branch_ids();
-                self.chain.blocks = chain;
-                self.chain.fresh_memo.take();
-                self.chain.head = Some(walk.head.clone());
-                self.chain.head_moved_at = self.presence_now();
-                self.chain.walk = Some(walk);
-                if let Some(old) = old_ids {
-                    self.cap_reports_after_replace(&old);
-                }
-                self.bump_next_id_past_chain();
-                self.apply_chain_to_state();
-            }
+            Ok(walk) => self.adopt_walked(chain, walk),
             Err(e) => {
+                self.chain.adoption_pending = false;
+                self.chain.pool_adopt_base = None;
                 tracing::warn!(error = %e, "rejecting an unverifiable chain");
                 self.chain.blocks.clear();
                 self.chain.fresh_memo.take();
@@ -80,6 +66,25 @@ impl State {
                 self.set_checkpoint_blob(None);
             }
         }
+    }
+
+    /// Adopts `chain` with the walk just made of it, which then pays for the
+    /// next append too.
+    pub(crate) fn adopt_walked(&mut self, chain: Vec<ChainBlock>, walk: ChainWalk) {
+        self.chain.adoption_pending = false;
+        // a rebuild adopts no relays (a removed one would come back)
+        self.chain.pool_adopt_base = None;
+        let old_ids = self.branch_ids();
+        self.chain.blocks = chain;
+        self.chain.fresh_memo.take();
+        self.chain.head = Some(walk.head.clone());
+        self.chain.head_moved_at = self.presence_now();
+        self.chain.walk = Some(walk);
+        if let Some(old) = old_ids {
+            self.cap_reports_after_replace(&old);
+        }
+        self.bump_next_id_past_chain();
+        self.apply_chain_to_state();
     }
 
     /// The highest proposal id a chain has consumed (`Applied` blocks) —

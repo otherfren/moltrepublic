@@ -43,6 +43,16 @@ pub(crate) fn entry_size_kib(dir: &std::path::Path) -> u32 {
 pub(crate) const NOSTR_RUNTIME_PENDING: &str =
     "no relay channel - check this republic's relays in Settings";
 
+/// The republic id a loaded history was founded under.
+fn founded_id(loaded: &molt_storage::LoadedState) -> String {
+    let of = |body: &WorkspaceEvent| match body {
+        WorkspaceEvent::Founded { republic_id, .. } => Some(republic_id.clone()),
+        _ => None,
+    };
+    let snap = loaded.snapshot.as_ref().map(|s| s.state.republic_id.clone()).filter(|id| !id.is_empty());
+    snap.or_else(|| loaded.tail.iter().find_map(|env| of(&env.body))).unwrap_or_default()
+}
+
 impl State {
     pub(crate) fn cmd_navigate(&mut self, screen: Screen) -> Result<Reply, MoltError> {
         // a founding or join in flight keeps running behind any screen and
@@ -1831,6 +1841,16 @@ impl State {
             tracing::warn!(error = %e, "vault_base=unreadable action=refetch");
             None
         });
+        // a refused chain would run the seat on counted votes, and the first
+        // write would replace the file
+        let walk = crate::chain::walk_stored(
+            &founded_id(&loaded),
+            checkpoint_blob.as_ref(),
+            &chain,
+            stored_wiki_base.as_deref(),
+            stored_vault_base.as_deref(),
+        )
+        .map_err(|e| MoltError::Engine(format!("this workspace's chain does not verify - {e}")))?;
         let fired_waits = opened.read_board_wakes().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "board_wakes=unreadable");
             Vec::new()
@@ -1885,11 +1905,9 @@ impl State {
         // can keep signing governance approvals after a reopen. This runs
         // BEFORE recover_pending_applies so the legacy threshold recovery knows
         // it is a chain workspace and stays out of the way.
-        if !chain.is_empty() {
-            // WP4b: a pruned holder re-anchors on its persisted blob BEFORE
-            // adopting — walk_own then runs the suffix rules
+        if let Some(walk) = walk {
             self.set_checkpoint_blob(checkpoint_blob);
-            self.adopt_chain(chain);
+            self.adopt_walked(chain, walk);
             // R12: the tail replayed the collected signatures before this
             // point, so none of them could be checked yet — verify them
             // now, or every restored vote reads `open`

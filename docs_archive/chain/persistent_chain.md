@@ -198,7 +198,9 @@ From the activation height H the two layouts change together:
 `verify_chain` walks from the genesis and returns the verified head (height,
 hash, the content-derived republic id, *m*, and the live roster). Any failure
 rejects the **whole** chain — a partially-valid chain is not a thing, because a
-rejoiner that trusted a prefix could fork the republic's state. The checks:
+rejoiner that trusted a prefix could fork the republic's state. A workspace
+whose stored chain fails the walk does not open and keeps its file: open, it
+would run on counted votes and take a peer's genesis over it. The checks:
 
 - **Genesis (block 0).** height 0, `prev = GENESIS_PREV`; `republic_id` is the
   neutral content-derived value recomputed from the roster; `0 < m ≤ n`; the
