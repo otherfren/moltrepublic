@@ -169,7 +169,11 @@ async fn submit_at_a_read_at_b_and_confirm() {
         serde_json::from_str::<Value>(text).is_ok_and(|v| v["answer_id"] == rest["answer_id"])
     })
     .await;
-    assert_eq!(http(at_a, &key, "POST", &format!("/v1/queue/{id}/confirm"), "").await.0, 200);
+    let answer_id = rest["answer_id"].as_str().expect("a released answer");
+    assert_ne!(id, answer_id);
+    assert_eq!(http(at_a, &key, "POST", &format!("/v1/queue/{id}/confirm"), "").await.0, 404);
+    assert_eq!(http(at_a, &key, "GET", "/v1/queue", "").await.1["entries"][0]["answer_id"], answer_id);
+    assert_eq!(http(at_a, &key, "POST", &format!("/v1/queue/{answer_id}/confirm"), "").await.0, 200);
     eventually("the queue at b", || async { http(at_b, &key, "GET", "/v1/queue", "").await.1["entries"] == json!([]) }).await;
 
     // a message without a request before it

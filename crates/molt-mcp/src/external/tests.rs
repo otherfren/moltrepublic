@@ -479,6 +479,9 @@ async fn no_member_tool_is_listed() {
         names,
         ["request_submit", "request_cancel", "request_status", "request_result", "queue_list", "message_read", "queue_confirm"]
     );
+    let confirm = names.iter().position(|name| *name == "queue_confirm").expect("queue_confirm");
+    let schema = &g.body["result"]["tools"][confirm]["inputSchema"];
+    assert!(schema["properties"]["id"]["description"].as_str().expect("id help").contains("answer_id"));
     for t in crate::tools() {
         assert!(!names.contains(&t.name), "{}", t.name);
         let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": t.name, "arguments": {} } });

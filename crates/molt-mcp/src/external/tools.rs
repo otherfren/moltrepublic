@@ -30,8 +30,9 @@ pub(super) type Service = StreamableHttpService<Client, LocalSessionManager>;
 
 const INSTRUCTIONS: &str = "Send requests to this organisation and read its answers. Its members decide \
 together, so an answer takes hours or days: keep the id request_submit returns, ask request_status no more \
-often than poll_after_seconds says, then read request_result. queue_list names what has not been fetched yet, \
-messages the organisation sent on its own included; queue_confirm takes an entry off.";
+often than poll_after_seconds says, then read request_result. queue_list names unconfirmed entries, \
+including messages sent by the organisation. For queue_confirm, pass the answer_id of the answer you stored \
+or the id of a standalone message.";
 
 pub(super) fn service(ask: Ask, scope: u64) -> Service {
     let config = StreamableHttpServerConfig::default()
@@ -142,7 +143,11 @@ fn tools() -> Value {
         { "name": "queue_list", "description": "Answers and messages not confirmed yet.",
           "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
         one("message_read", "Read a message of the organisation.", "the message id from queue_list"),
-        one("queue_confirm", "Take an answer or a message off the queue once it is stored on your side.", "the id from queue_list"),
+        one(
+            "queue_confirm",
+            "Take an answer or a message off the queue once it is stored on your side.",
+            "the stored answer's answer_id or the standalone message's id",
+        ),
     ])
 }
 
