@@ -11,8 +11,10 @@
 //!
 //! A nonce lives here only, for one session and at most [`SESSION_SECS`].
 //!
-//! Every session that fails puts someone at fault or last in line, so t honest
-//! seats end up in one. Fault is each seat's own view and is never sent.
+//! Every seat gets its turn to lead, in one order. In a session it led itself a
+//! seat sees who kept a share back, and asks those last: beside at most n-t such
+//! seats, no more than n-t of its sessions in a row fail. Fault and line are each
+//! seat's own view and never sent.
 
 use std::collections::BTreeMap;
 
@@ -31,15 +33,16 @@ const SESSION_SECS: u64 = 300;
 const TURN_SECS: u64 = 150;
 const TURN_DOUBLINGS: u32 = 5;
 /// From the package to the last share, and from the ask to a package with
-/// seats that failed before.
+/// seats that kept a share back before.
 const SHARE_SECS: u64 = 120;
 /// A seat at fault is left out this long.
 const FAULT_SECS: u64 = 24 * 3_600;
-/// A seat that failed is last in line this long.
-const LATE_SECS: u64 = 600;
-const PER_STATEMENT: usize = 4;
+/// A late seat is named in the log this often.
+const LATE_NOTE_SECS: u64 = 3_600;
+/// The bound on sessions, too: a seat takes places from no other.
 const PER_COORDINATOR: usize = 2;
-const SESSIONS_MAX: usize = 64;
+/// A coordinator gets a new session in place of one this old.
+const REPLACE_SECS: u64 = 20;
 /// Statements worked on at once; the rest waits outside.
 pub(crate) const JOBS_MAX: usize = 64;
 
@@ -147,6 +150,8 @@ pub(crate) enum SignOut {
     Signed { statement: Statement, gen: u32, message: Vec<u8>, signature: Signature },
     /// Left out for a day.
     Fault { seat: u16, why: SignFault },
+    /// Its share did not come in a session this seat led; for the log.
+    Late { seat: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +184,7 @@ struct Job {
     since: u64,
     /// The last turn this seat led.
     led: Option<u64>,
-    /// The last session failed and somebody was named: again at once.
+    /// The last session failed: again at once.
     again: bool,
 }
 
@@ -206,7 +211,9 @@ pub(crate) struct Signer {
     jobs: BTreeMap<(Statement, u32), Job>,
     sessions: BTreeMap<Hash, Session>,
     faults: BTreeMap<u16, u64>,
+    /// Who kept a share back in a session this seat led, and when.
     late: BTreeMap<u16, u64>,
+    late_noted: BTreeMap<u16, u64>,
     /// Digests on their way to the disk, or of a failed write.
     pinning: BTreeMap<Statement, Hash>,
     /// Asks for what this seat does not hold yet, and when each came.
@@ -260,6 +267,7 @@ impl Signer {
             sessions: BTreeMap::new(),
             faults: BTreeMap::new(),
             late: BTreeMap::new(),
+            late_noted: BTreeMap::new(),
             pinning: BTreeMap::new(),
             early: BTreeMap::new(),
             op: 0,
@@ -315,8 +323,12 @@ impl Signer {
         self.faults.get(&seat).is_some_and(|until| now < *until)
     }
 
-    fn is_late(&self, seat: u16, now: u64) -> bool {
-        self.late.get(&seat).is_some_and(|at| now < at.saturating_add(LATE_SECS))
+    fn lags(&mut self, seat: u16, now: u64) {
+        self.late.insert(seat, now);
+        if self.late_noted.get(&seat).map_or(true, |at| now >= at.saturating_add(LATE_NOTE_SECS)) {
+            self.late_noted.insert(seat, now);
+            self.out.push(SignOut::Late { seat });
+        }
     }
 
     fn fault(&mut self, seat: u16, why: SignFault, now: u64) {
@@ -350,7 +362,7 @@ impl Signer {
         if digest != ask.digest || !self.keys.contains_key(&ask.gen) || self.sessions.contains_key(&ask.session) {
             return None;
         }
-        self.make_room(coordinator, &statement)?;
+        self.make_room(coordinator, (statement, ask.gen), env.now)?;
         let key = self.keys.get(&ask.gen)?;
         let mut rng = rand_chacha::ChaCha20Rng::from_seed(*(env.random)()?);
         let (nonce, own) = commit(key, ask.session, &message, &mut rng).ok()?;
@@ -371,26 +383,17 @@ impl Signer {
         Some(())
     }
 
-    /// Whoever failed last gives way, or seats that ask and never finish would
-    /// hold every place.
-    fn make_room(&mut self, coordinator: u16, statement: &Statement) -> Option<()> {
-        let of = |s: &Session| s.coordinator == coordinator;
-        if self.sessions.values().filter(|s| of(s)).count() >= PER_COORDINATOR
-            || self.sessions.values().any(|s| of(s) && s.statement == *statement)
-        {
+    /// The coordinator may have given up an older session that still waits
+    /// here. Not at once: each ask costs a commitment.
+    fn make_room(&mut self, coordinator: u16, of: (Statement, u32), now: u64) -> Option<()> {
+        let own = || self.sessions.iter().filter(|(_, s)| s.coordinator == coordinator);
+        let full = own().count() >= PER_COORDINATOR;
+        let same = own().find(|(_, s)| (s.statement, s.gen) == of);
+        let Some((id, old)) = same.or_else(|| own().min_by_key(|(_, s)| s.opened).filter(|_| full)) else { return Some(()) };
+        if now < old.opened.saturating_add(REPLACE_SECS) {
             return None;
         }
-        let here = self.sessions.values().filter(|s| s.statement == *statement).count();
-        if here < PER_STATEMENT && self.sessions.len() < SESSIONS_MAX {
-            return Some(());
-        }
-        let rivals = self.sessions.iter().filter(|(_, s)| {
-            s.coordinator != self.me && (here < PER_STATEMENT || s.statement == *statement)
-        });
-        let (id, failed) = rivals.map(|(id, s)| (*id, self.late.get(&s.coordinator))).max_by_key(|(_, at)| *at)?;
-        if coordinator != self.me && failed <= self.late.get(&coordinator) {
-            return None;
-        }
+        let id = *id;
         self.sessions.remove(&id);
         Some(())
     }
@@ -437,29 +440,30 @@ impl Signer {
     }
 
     fn on_ask(&mut self, from: u16, ask: &SignAsk, env: &SignEnv<'_>) {
-        let own = coordinator_of(&ask.session) == from && !self.faulty(from, env.now);
-        if own && self.enter(ask, env).is_some() {
-            self.send_commit(&ask.session);
-        } else if own && !self.holds(ask, env) {
-            // the record it speaks of may still be on its way
-            let of_seat = self.early.keys().filter(|id| coordinator_of(id) == from).count();
-            if of_seat < PER_COORDINATOR {
-                self.early.entry(ask.session).or_insert((ask.clone(), env.now));
-            }
+        if coordinator_of(&ask.session) != from || self.faulty(from, env.now) || self.sessions.contains_key(&ask.session) {
+            return;
         }
-    }
-
-    fn holds(&self, ask: &SignAsk, env: &SignEnv<'_>) -> bool {
-        let statement = Statement { kind: ask.kind, reference: ask.reference };
-        (env.statement)(&statement).is_some_and(|m| digest(&m) == Ok(ask.digest))
+        // only the newest of a statement counts
+        self.early.retain(|id, (old, _)| coordinator_of(id) != from || (old.kind, old.gen, old.reference) != (ask.kind, ask.gen, ask.reference));
+        if self.enter(ask, env).is_some() {
+            self.send_commit(&ask.session);
+            return;
+        }
+        // the record it speaks of may still be on its way, or its place taken
+        let of_seat = self.early.keys().filter(|id| coordinator_of(id) == from).count();
+        if of_seat < PER_COORDINATOR {
+            self.early.insert(ask.session, (ask.clone(), env.now));
+        }
     }
 
     fn on_early(&mut self, env: &SignEnv<'_>) {
         self.early.retain(|_, (_, at)| env.now < at.saturating_add(SHARE_SECS));
-        let ready: Vec<SignAsk> = self.early.values().filter(|(ask, _)| self.holds(ask, env)).map(|(ask, _)| ask.clone()).collect();
-        for ask in ready {
-            self.early.remove(&ask.session);
-            self.on_ask(coordinator_of(&ask.session), &ask, env);
+        let waiting: Vec<SignAsk> = self.early.values().map(|(ask, _)| ask.clone()).collect();
+        for ask in waiting {
+            if self.faulty(coordinator_of(&ask.session), env.now) || self.enter(&ask, env).is_some() {
+                self.early.remove(&ask.session);
+                self.send_commit(&ask.session);
+            }
         }
     }
 
@@ -474,11 +478,11 @@ impl Signer {
         let Some(s) = self.sessions.get(&id).filter(|s| s.coordinator == self.me && s.package.is_none()) else { return };
         let Some(t) = self.keys.get(&s.gen).map(|k| usize::from(k.group().t())) else { return };
         let mut seats: Vec<u16> = s.commits.keys().copied().filter(|seat| !self.faulty(*seat, env.now)).collect();
-        let prompt = seats.iter().filter(|seat| !self.is_late(**seat, env.now)).count();
+        let prompt = seats.iter().filter(|seat| !self.late.contains_key(seat)).count();
         if seats.len() < t || prompt < t && env.now < s.opened.saturating_add(SHARE_SECS) {
             return;
         }
-        seats.sort_by_key(|seat| (*seat != self.me, self.is_late(*seat, env.now), rank(&s.statement, *seat)));
+        seats.sort_by_key(|seat| (*seat != self.me, self.late.get(seat), rank(&s.statement, *seat)));
         let named = seats.iter().take(t).filter_map(|seat| Some((*seat, s.commits.get(seat)?.clone()))).collect();
         if let Ok(package) = Package::new(&named) {
             self.out.push(SignOut::Send(DipFrame::Package(package.encode())));
@@ -500,7 +504,6 @@ impl Signer {
                     && package.seats().all(|seat| seat <= self.n);
                 if fits && package.seats().any(|seat| seat == self.me) && !package.holds(self.me, &s.own) {
                     // the ask came twice, so this seat committed twice
-                    self.late.insert(coordinator, env.now);
                     self.sessions.remove(&id);
                     self.failed = true;
                     return;
@@ -592,6 +595,9 @@ impl Signer {
         match aggregate(key.group(), &message, package, &shares) {
             Ok(signature) => {
                 let (statement, gen) = (s.statement, s.gen);
+                if s.coordinator == self.me {
+                    self.late.retain(|seat, _| !shares.contains_key(seat));
+                }
                 self.done(statement, gen);
                 self.out.push(SignOut::Signed { statement, gen, message, signature });
             }
@@ -605,37 +611,29 @@ impl Signer {
         self.failed = true;
         let mut faults = Vec::new();
         let mut late = Vec::new();
-        let key = self.keys.get(&s.gen);
-        match (&s.package, key) {
-            (Some((package, _)), Some(key)) => {
-                let message = (env.statement)(&s.statement).filter(|m| digest(m) == Ok(s.digest));
-                for seat in package.seats().filter(|seat| *seat != self.me) {
-                    match s.shares.get(&seat) {
-                        None => late.push(seat),
-                        // each may have been sent another package
-                        Some(share) if *share.package() != package.hash() => late.push(seat),
-                        Some(share) => {
-                            let bad = |m: &Vec<u8>| check_share(key.group(), m, package, seat, share).is_err();
-                            if message.as_ref().is_some_and(bad) {
-                                faults.push((seat, SignFault::BadShare));
-                            }
+        if let (Some((package, _)), Some(key)) = (&s.package, self.keys.get(&s.gen)) {
+            let message = (env.statement)(&s.statement).filter(|m| digest(m) == Ok(s.digest));
+            for seat in package.seats().filter(|seat| *seat != self.me) {
+                match s.shares.get(&seat).filter(|share| *share.package() == package.hash()) {
+                    // only who led knows that all were sent this package
+                    None => late.push(seat),
+                    Some(share) => {
+                        let bad = |m: &Vec<u8>| check_share(key.group(), m, package, seat, share).is_err();
+                        if message.as_ref().is_some_and(bad) {
+                            faults.push((seat, SignFault::BadShare));
                         }
                     }
                 }
-                late.push(s.coordinator);
             }
-            (None, Some(_)) => late.push(s.coordinator),
-            _ => {}
         }
-        let named = !faults.is_empty() || late.iter().any(|seat| *seat != self.me);
         for (seat, why) in faults {
             self.fault(seat, why, env.now);
         }
-        for seat in late.into_iter().filter(|seat| *seat != self.me) {
-            self.late.insert(seat, env.now);
-        }
-        if let Some(job) = self.jobs.get_mut(&(s.statement, s.gen)).filter(|_| s.coordinator == self.me) {
-            job.again = named;
+        if s.coordinator == self.me {
+            late.into_iter().for_each(|seat| self.lags(seat, env.now));
+            if let Some(job) = self.jobs.get_mut(&(s.statement, s.gen)) {
+                job.again = true;
+            }
         }
     }
 
@@ -679,7 +677,8 @@ impl Signer {
             let mut seats = (env.present)(gen);
             seats.push(self.me);
             seats.retain(|seat| (1..=self.n).contains(seat) && !self.faulty(*seat, env.now));
-            seats.sort_by_key(|seat| (self.is_late(*seat, env.now), rank(&statement, *seat)));
+            // no view of this seat's own: a place that moves could miss its turn
+            seats.sort_by_key(|seat| rank(&statement, *seat));
             seats.dedup();
             if seats.len() < t {
                 continue;

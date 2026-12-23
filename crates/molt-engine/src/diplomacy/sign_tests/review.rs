@@ -229,3 +229,133 @@ fn storm() {
     }
     assert!(blamed.is_empty() && late.is_empty(), "blamed {blamed:?}, late {late:?}");
 }
+
+/// `hostile` seats never send a share. In sessions of their own they give each
+/// honest seat a package that no other seat has, so all look late to all.
+/// Returns when it was signed, and the most sessions with a hostile seat that
+/// one honest seat led.
+fn held_up(t: u16, hostile: &[usize], n: u16, seed: u8) -> (Option<u64>, usize) {
+    let mut w = World::idle(t, n, seed);
+    let honest: Vec<usize> = (1..=usize::from(n)).filter(|s| !hostile.contains(s)).collect();
+    let small = |s: usize| u16::try_from(s).expect("small");
+    for h in hostile {
+        w.nodes[h - 1].mute = true;
+    }
+    let s = what(seed);
+    w.nodes.iter_mut().for_each(|x| drop(x.knows.insert(s, b"we agree".to_vec())));
+    w.want(seed);
+    let begin = w.now;
+    let wasted = |w: &World| {
+        let bad = |f: &&DipFrame| {
+            let DipFrame::Package(b) = f else { return false };
+            Package::decode(b).is_ok_and(|p| p.seats().any(|x| hostile.contains(&usize::from(x))))
+        };
+        honest.iter().map(|x| w.nodes[x - 1].sent.iter().filter(bad).count()).max().unwrap_or(0)
+    };
+    for round in 0.. {
+        if w.now >= begin + 3 * 3_600 {
+            break;
+        }
+        if round % 25 == 0 {
+            let h = hostile[round / 25 % hostile.len()];
+            let (session, _, _, ask) = w.rogue(h);
+            let DipFrame::Ask(mut ask) = ask else { unreachable!() };
+            ask.reference = s.reference;
+            for v in honest.iter().copied() {
+                w.deliver(v, h, DipFrame::Ask(ask.clone()));
+                let own = w.commit_of(v);
+                if *own.session() != session {
+                    continue;
+                }
+                let mut named = BTreeMap::from([(small(v), own)]);
+                for o in honest.iter().cycle().skip_while(|x| **x != v).skip(1).take(usize::from(t) - 1) {
+                    let (_, junk) = commit(&w.keys[o - 1], session, b"we agree", &mut w.rng).expect("commits");
+                    named.insert(small(*o), junk);
+                }
+                w.deliver(v, h, DipFrame::Package(Package::new(&named).expect("package").encode()));
+            }
+        }
+        w.pass(5);
+        if honest.iter().any(|x| !w.nodes[x - 1].signed.is_empty()) {
+            return (Some(w.now - begin), wasted(&w));
+        }
+    }
+    (None, wasted(&w))
+}
+
+/// A seat that kept its share back from this one is asked for last, whatever
+/// others make it believe: at most one wasted session per hostile seat.
+#[test]
+fn hostile_seats_cannot_hold_a_statement_up() {
+    let cases = [(2, &[2_usize][..], 3), (3, &[2, 4][..], 5), (4, &[1, 3, 5][..], 7), (5, &[1, 3, 5, 7][..], 9)];
+    std::thread::scope(|sc| {
+        for (t, hostile, n) in cases {
+            for seed in 10..18 {
+                sc.spawn(move || {
+                    let (done, wasted) = held_up(t, hostile, n, seed);
+                    let bound = u64::from(n) * 1_050 + 300;
+                    assert!(done.is_some_and(|s| s <= bound), "{t} of {n}, seed {seed}: {done:?}");
+                    assert!(wasted <= hostile.len(), "{t} of {n}, seed {seed}: {wasted} sessions");
+                });
+            }
+        }
+    });
+}
+
+/// Four seats that lead and never go on hold no place an honest one needs.
+#[test]
+fn an_honest_coordinator_always_gets_a_place() {
+    let mut w = World::new(5, 9, 14);
+    for _ in 0..3 {
+        // it failed last
+        let (_, _, _, ask) = w.rogue(9);
+        w.deliver(1, 9, ask);
+        w.now += 200;
+        for of in 2..=8 {
+            let (_, _, _, ask) = w.rogue(of);
+            w.deliver(1, of, ask);
+        }
+        w.now += 101;
+        w.with(1, |k, env| k.tick(env));
+        let before = w.nodes[0].sent.len();
+        let (_, _, _, ask) = w.rogue(9);
+        w.deliver(1, 9, ask);
+        assert_eq!(w.nodes[0].sent.len(), before + 1);
+        w.now += 301;
+        w.with(1, |k, env| k.tick(env));
+    }
+}
+
+/// A coordinator that asks anew has given its older session up, though this
+/// seat still waits in it. Asked too soon, it answers the newest ask later.
+#[test]
+fn a_new_ask_replaces_the_older_one() {
+    let mut w = World::new(2, 3, 6);
+    let ids: Vec<Hash> = (0..3)
+        .map(|_| {
+            let (session, _, _, ask) = w.rogue(2);
+            w.deliver(1, 2, ask);
+            session
+        })
+        .collect();
+    let answered = |w: &World| {
+        let commits = w.nodes[0].sent.iter().filter_map(|f| if let DipFrame::Commit(b) = f { Commitment::decode(b).ok() } else { None });
+        commits.map(|c| *c.session()).collect::<Vec<_>>()
+    };
+    assert_eq!(answered(&w), ids[..1]);
+    w.now += 20;
+    w.with(1, |k, env| k.tick(env));
+    assert_eq!(answered(&w), [ids[0], ids[2]]);
+    assert_eq!(w.nodes[0].signer.as_ref().map(Signer::open), Some(1));
+}
+
+/// Who is late is said, once an hour.
+#[test]
+fn a_late_seat_is_named_once_an_hour() {
+    let mut w = World::new(2, 2, 6);
+    w.nodes[1].mute = true;
+    w.want(1);
+    w.pass(4 * 3_600);
+    let at: Vec<u64> = w.nodes[0].late.iter().map(|(seat, at)| { assert_eq!(*seat, 2); *at }).collect();
+    assert!((2..=4).contains(&at.len()) && at.windows(2).all(|p| p[1] - p[0] >= 3_600), "{at:?}");
+}

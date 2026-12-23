@@ -43,6 +43,8 @@ struct Node {
     inbox: VecDeque<(u16, DipFrame)>,
     signed: Vec<(Statement, Vec<u8>)>,
     faults: Vec<(u16, SignFault)>,
+    /// And when that was said.
+    late: Vec<(u16, u64)>,
     sent: Vec<DipFrame>,
     /// Sends no shares.
     mute: bool,
@@ -128,6 +130,7 @@ impl World {
                     assert!(verify(self.keys[0].group().key(), &message, &signature));
                     self.nodes[seat - 1].signed.push((statement, message));
                 }
+                SignOut::Late { seat: who } => self.nodes[seat - 1].late.push((who, self.now)),
                 SignOut::Fault { seat: who, why } => self.nodes[seat - 1].faults.push((who, why)),
             }
         }

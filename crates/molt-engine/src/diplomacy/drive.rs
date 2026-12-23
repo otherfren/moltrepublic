@@ -687,6 +687,10 @@ impl State {
                     o.wanted.remove(&(statement, gen));
                     self.dao_signed(gen, &message, hex::encode(signature.as_bytes()));
                 }
+                SignOut::Late { seat } => {
+                    let name = usize::from(seat).checked_sub(1).and_then(|i| o.table.get(i)).map_or("", |r| r.member.as_str());
+                    tracing::info!(seat = %name, "dao_signing=late");
+                }
                 SignOut::Fault { seat, why } => {
                     let name = usize::from(seat).checked_sub(1).and_then(|i| o.table.get(i)).map_or("", |r| r.member.as_str());
                     tracing::warn!(seat = %name, %why, "dao_signing=seat_left_out");
