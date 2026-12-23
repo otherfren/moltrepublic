@@ -268,6 +268,13 @@ debug = 0
 [profile.dev.package.openmls]
 debug-assertions = false
 
+# The tests spend their time in curve and hash arithmetic.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 overflow-checks = true       # mirror monero-oxide security posture
 panic           = "abort"    # no stack unwinding that could surface secrets
