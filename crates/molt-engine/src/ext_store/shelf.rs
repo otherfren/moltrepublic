@@ -88,10 +88,10 @@ pub(crate) enum Room {
 pub(crate) const PARTNER: char = '\0';
 /// The same of a seat's texts, apart from all else it pays for.
 pub(crate) const TEXTS: char = '\u{1}';
-/// The partners' part of every bound, and what of it texts of our own may take.
-/// An eighth stays for what keeps a connection alive.
+/// The partners' part of every bound, and what texts of our own may take.
+/// A quarter stays for what keeps a connection alive.
 const PARTNERS_PART: (u64, u64) = (1, 2);
-const TEXTS_PART: (u64, u64) = (3, 8);
+const TEXTS_PART: (u64, u64) = (1, 4);
 /// The partners' part is shared by at least so many, so that one more partner
 /// takes nothing from those that are here.
 const PARTNERS_MIN: u64 = 16;
@@ -674,7 +674,8 @@ where
         }
     }
 
-    /// Opens a root for `owner` with its first record.
+    /// Opens a root for `owner` with its first record. `seats`: how many small
+    /// records it pays for at once.
     ///
     /// # Errors
     /// No room for it.
@@ -720,6 +721,17 @@ where
         }
         let inert = self.roots.get(&id).and_then(|r| r.at(&rec.slot())).is_some_and(|h| h.inert);
         self.place(id, Held { hash, inert, file: stub.is_some(), rec: stub.unwrap_or(rec), cost });
+    }
+
+    /// Takes one record out of its root.
+    pub(crate) fn take_out(&mut self, id: &Hash, slot: &Slot) {
+        let Some(root) = self.roots.get_mut(id) else { return };
+        let Some(old) = root.slots.remove(slot) else { return };
+        root.redigest();
+        root.saved = None;
+        self.dirty = true;
+        self.forget(&old, id);
+        self.reindex(id);
     }
 
     /// Says which records of a root are inert.

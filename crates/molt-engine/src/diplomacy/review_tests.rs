@@ -3,7 +3,8 @@
 //! What one partner, or fewer than m seats, cannot do to the others.
 
 use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
-use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipRecord, ExtText, Inbound, Receipt, Side};
+use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, ExtText, Inbound, Receipt, Sent, Side};
+use molt_core::consulate::ModeValue;
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
 use molt_daokey::seal;
@@ -185,7 +186,7 @@ fn a_message_never_acknowledged_goes_and_may_come_again() {
 /// Twenty partners, one of them with far too much: each comes up.
 #[test]
 fn partners_take_turns() {
-    let all = || (0..100).map(|n| (0, n)).chain((1..20).map(|p| (p, 1_000 * p)));
+    let all = || (0..100).map(|n| (0, n)).chain((1..20).map(|p| (p, 1_000 * p))).map(|(p, n)| (p.to_string(), n.to_string(), n));
     let of = |turn| super::contact::in_turns(all(), turn, |n| (n != 1_000).then_some(n));
     let mut seen = std::collections::BTreeSet::new();
     for turn in 0..100 {
@@ -195,8 +196,26 @@ fn partners_take_turns() {
         seen.extend(now);
     }
     assert_eq!(seen.iter().filter(|n| **n >= 1_000).count(), 18, "all but the one that is not due");
-    let few = super::contact::in_turns(all().filter(|(p, _)| *p < 3), 0, Some);
+    let few = super::contact::in_turns(all().filter(|(.., n)| *n < 3_000), 0, Some);
     assert_eq!(few.iter().filter(|n| **n < 100).count(), 10, "free places are used");
+}
+
+/// The signatures under way are those of the first places.
+#[test]
+fn a_statement_that_is_done_leaves_the_others_their_places() {
+    for partners in [1, 3, 40] {
+        for turn in 0..200 {
+            let of = |gone: Option<u64>| {
+                let all = (0..40_u64).filter(|n| Some(*n) != gone).map(|n| ((n % partners).to_string(), n.to_string(), n));
+                super::contact::in_turns(all, turn, Some)
+            };
+            let before = of(None);
+            for done in &before {
+                let after = of(Some(*done));
+                assert!(before.iter().filter(|n| *n != done).all(|n| after.contains(n)), "{partners} partners, turn {turn}");
+            }
+        }
+    }
 }
 
 /// One partner says different things under one id to different
@@ -701,5 +720,238 @@ fn two_texts_under_one_id_wake_once() {
         a.pass(30);
         wakes.extend(woke(&mut a, 0));
         assert_eq!(wakes, ["external"], "at once: {at_once}");
+    }
+}
+
+/// One hostile seat claims a longer chain ahead of time; the true claim of
+/// another still gets its ten minutes.
+#[test]
+fn a_claim_takes_no_time_from_another_seats() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = card["id"].as_str().expect("id").to_string();
+    a.decide(card);
+    a.pass(300);
+    let head = a.d.b.blocks.last().expect("tip").height;
+    let claim = |a: &mut Dao, by: &str, height| a.d.seats[2].0.chain.peer_heights.extend([(by.to_string(), height)]);
+    claim(&mut a, "a", head + 1);
+    a.pass(60);
+    assert!(a.d.seats[2].0.dao_chain_waits(), "control: a claim holds it up");
+    a.pass(640);
+    assert!(!a.d.seats[2].0.dao_chain_waits(), "and for ten minutes only");
+    claim(&mut a, "a", head);
+    a.pass(60);
+    let change = molt_core::ChainChange::Applied { proposal_id: a.next(), surface: molt_core::Surface::Diplomacy, payload: json!({ "op": "cancel", "id": id }) };
+    let block = a.d.b.commit(change, &["a", "b"]);
+    a.d.seats[1].0.receive_block(block.clone());
+    claim(&mut a, "b", block.height);
+    a.pass(60);
+    let st = &a.d.seats[2].0;
+    assert!(st.dao_chain_waits());
+    assert_eq!(st.dip_dues_len(st.dip.ext.open.as_ref().expect("open"), a.d.now), 0, "the cancelled message");
+    a.pass(600);
+    assert!(!a.d.seats[2].0.dao_chain_waits(), "it had its time as well");
+}
+
+/// Seconds after a start until a seat speaks, with another one online that
+/// tells no head. The relay is gone for `lost` of every 57 beats.
+fn silent_for(lost: u64) -> Option<u64> {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.d.unsure = vec![2];
+    a.d.seats[2].0.chain.peer_head_n.clear();
+    a.d.reopen_seat(2);
+    (0..720_u64).find_map(|i| {
+        let st = &mut a.d.seats[2].0;
+        st.chain.head_reports += 1;
+        let n = st.chain.head_reports;
+        st.chain.peer_head_n.insert("a".into(), n);
+        st.dao.deaf = i % 57 >= 57 - lost;
+        a.pass(10);
+        (!a.d.seats[2].0.dao_chain_waits()).then_some(i * 10)
+    })
+}
+
+#[test]
+fn a_relay_that_comes_and_goes_silences_no_seat() {
+    let steady = silent_for(0).expect("ten minutes");
+    assert!((580..=620).contains(&steady), "{steady}");
+    let flapping = silent_for(3).expect("the time with a relay adds up");
+    assert!((600..=700).contains(&flapping), "{flapping}");
+}
+
+/// A hostile seat signs our text again as its own, at another time.
+#[test]
+fn a_text_signed_anew_is_not_the_one_voted_on() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = hash_of(card["id"].as_str().expect("id"));
+    a.pass(60);
+    let mut c = {
+        let st = &a.d.seats[1].0;
+        let o = st.dip.ext.open.as_ref().expect("open");
+        let of = o.shelf.root(&id).expect("held").records().find_map(|h| match DipRecord::from_bytes(&st.ext_bytes(o, &h.hash)?) {
+            Ok(DipRecord::Content(c)) => Some(c),
+            _ => None,
+        });
+        of.expect("content")
+    };
+    let rid = a.seat().republic_id();
+    (c.by, c.at) = ("c".into(), c.at - 3_600);
+    c.sig = identity_sign(a.d.b.key("c"), &c.signed_bytes(&rid));
+    a.d.seats[1].0.with_ext::<Diplomacy, _>(|_, o| o.shelf.discard(&id));
+    hand(&mut a.d.seats[1].0, "c", &DipRecord::Content(c));
+    a.decide(card);
+    a.pass_by(DAY, 60, 2);
+    let held = |s: usize| {
+        let st = &a.d.seats[s].0;
+        let digest = st.dip.ext.open.as_ref().expect("open").shelf.rows()[&id];
+        (rows(st, Folder::Outbox).into_iter().map(|r| (r.by, r.at)).collect::<Vec<_>>(), digest)
+    };
+    assert_eq!(held(0).0[0].0.as_deref(), Some("a"));
+    assert_eq!(held(0), held(1));
+}
+
+/// What a vote loosens waits, also when it loosens little.
+#[test]
+fn off_holds_until_the_pause_after_it_is_settled() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    a.mode("off");
+    a.pass(60);
+    let vote = |a: &mut Dao, value: &str| {
+        let cur = a.seat().diplomacy_mode();
+        a.apply(json!({ "op": "mode", "rev": cur.rev + 1, "value": value, "off_rev": cur.off_rev }));
+    };
+    vote(&mut a, "paused");
+    let m = p.message(&"aa".repeat(32), "hello");
+    p.mail(a.seat(), &m, Some("hello"));
+    assert!(holds(a.seat(), &m), "mail comes in at once");
+    a.pass(300);
+    assert_eq!(count(&a, &p.peer, RECEIPT), 0, "neither final nor ten minutes old");
+    vote(&mut a, "on");
+    a.pass(120);
+    assert_eq!(a.seat().dip_mode(), ModeValue::Off, "both votes are open");
+    a.pass(240);
+    assert_eq!(a.seat().dip_mode(), ModeValue::Paused, "the first has stood for ten minutes");
+    a.pass(600);
+    assert_eq!(a.seat().dip_mode(), ModeValue::On);
+    assert!(count(&a, &p.peer, RECEIPT) > 0);
+}
+
+/// Six seats got one statement and sent its receipt. Each seat of ours hears of
+/// it in another order, and all keep the same few records.
+#[test]
+fn a_root_costs_the_same_however_many_seats_there_are() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let mut a = Dao::of(super::drive_tests::Desk::of(&names, 4, &[molt_core::diplomacy::DIPLOMACY_FEATURE]), "Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let s = p.message(&"aa".repeat(32), "hello");
+    let (id, rid, now) = (hash_of(&s.digest()), a.seat().republic_id(), a.d.now);
+    for seat in 0..6 {
+        p.mail(&mut a.d.seats[seat].0, &s, Some("hello"));
+        let mut others: Vec<(u64, &str)> = (0..).zip(names).collect();
+        others.rotate_left(seat);
+        for (n, by) in others {
+            let at = now - 10 * n;
+            let mut arr = Arrival { digest: s.digest(), via: by.into(), at, invite: None, sig: String::new() };
+            arr.sig = identity_sign(a.d.b.key(by), &arr.signed_bytes(&rid));
+            let mut m = DipMark { root: s.digest(), by: by.into(), n: 1, stored: true, sent: Some(Sent { k: 0, at }), released: false, held_gen: 1, sig: String::new() };
+            m.sig = identity_sign(a.d.b.key(by), &m.signed_bytes(&rid));
+            for rec in [DipRecord::Arrival(arr), DipRecord::Mark(m)] {
+                hand(&mut a.d.seats[seat].0, names[(seat + 1) % 6], &rec);
+            }
+        }
+    }
+    a.pass(120);
+    let held = |st: &State| {
+        let e = st.dip.ext.open.as_ref().expect("open").shelf.root(&id).expect("held");
+        (super::book::arrivals(e).count(), super::book::marks(e).count(), e.digest())
+    };
+    let first = held(&a.d.seats[0].0);
+    assert_eq!((first.0, first.1), (3, 3));
+    assert!(a.d.seats.iter().all(|(st, _)| held(st) == first));
+}
+
+const SIZES: [usize; 5] = [3, 5, 10, 20, 40];
+
+fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, owner: &str, seats: usize) -> Option<molt_net::ext_frames::Hash> {
+    let spots = super::book::spots(&rec, seats);
+    o.shelf.open_root(rec, owner, "", spots, true).ok()
+}
+
+fn told_by(p: &Ghost, n: u64, text: &str) -> (Statement, DipRecord) {
+    let s = p.message(&format!("{n:064x}"), text);
+    let rec = Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText(text.into())), json: None };
+    (s, DipRecord::Inbound(rec))
+}
+
+#[test]
+fn a_partner_has_room_for_its_mail_in_a_dao_of_any_size() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let payer = super::book::partner(&a.seat().dip_contacts()[0].1);
+    let room = SIZES.map(|seats| {
+        let n = a.seat().with_ext::<Diplomacy, _>(|_, o| {
+            let one = |n: u64| {
+                let (s, rec) = told_by(&p, n, &"x".repeat(200));
+                let r = Receipt { digest: s.digest(), side: Side::Ours, sig: "0".repeat(128) };
+                open(o, rec, &payer, seats).filter(|_| o.shelf.put(DipRecord::Receipt(r), true).is_ok())
+            };
+            let ids: Vec<_> = (0..).map_while(one).collect();
+            ids.iter().for_each(|id| o.shelf.discard(id));
+            ids.len()
+        });
+        n.expect("open")
+    });
+    assert!(room.iter().all(|n| *n >= 70), "ten a day: {room:?}");
+}
+
+/// Half the seats fill the room of our texts, which needs no vote; 64 contacts
+/// need about 600 roots.
+#[test]
+fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    // found by one seat alone, or by all in turn
+    for finders in [1, usize::MAX] {
+        let held = SIZES.map(|seats| {
+            let n = a.seat().with_ext::<Diplomacy, _>(|_, o| {
+                let mut ids = Vec::new();
+                for by in 0..seats / 2 {
+                    ids.extend((0_u64..).map_while(|n| {
+                        let c = DipContent {
+                            id: format!("{by:04x}{n:060x}"), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText("x".into())),
+                            json: None, files: Vec::new(), by: format!("s{by}"), at: 1, sig: "0".repeat(128),
+                        };
+                        open(o, DipRecord::Content(c), &format!("\u{1}s{by}"), seats)
+                    }));
+                }
+                let texts = ids.len();
+                ids.extend((0..600_u64).map_while(|n| {
+                    let by = usize::try_from(n).expect("small") % seats.min(finders);
+                    open(o, told_by(&p, n, "x").1, &format!("s{by}"), seats)
+                }));
+                ids.iter().for_each(|id| o.shelf.discard(id));
+                ids.len() - texts
+            });
+            n.expect("open")
+        });
+        assert_eq!(held, [600; 5], "at {SIZES:?} seats");
     }
 }

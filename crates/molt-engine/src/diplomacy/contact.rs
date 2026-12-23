@@ -19,6 +19,7 @@ use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, Mem
 use molt_core::{MoltError, Reply, Surface};
 use molt_net::dip_frames::{Hash, SignKind};
 use molt_storage::{identity_sign, identity_verify};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::book::{arrivals, content, inbound, invite, own, own_by, receipt, Diplomacy};
@@ -58,17 +59,25 @@ pub(super) fn card_time(rev: u32) -> u64 {
 }
 
 /// The first [`WANTS_OF_KIND`] of what waits, one partner after the other: what
-/// one of them brings on itself costs its own places only.
-pub(super) fn in_turns<K: Ord, T, U>(all: impl Iterator<Item = (K, T)>, turn: u64, wanted: impl Fn(T) -> Option<U>) -> Vec<U> {
-    let mut by: BTreeMap<K, VecDeque<T>> = BTreeMap::new();
-    for (partner, one) in all {
-        by.entry(partner).or_default().push_back(one);
+/// one of them brings on itself costs its own places only. Each comes as the
+/// partner, its own id and itself. Every turn has an order of its own, and in it
+/// one that is done moves none of the others from its place.
+pub(super) fn in_turns<K, I, T, U>(all: impl Iterator<Item = (K, I, T)>, turn: u64, wanted: impl Fn(T) -> Option<U>) -> Vec<U>
+where
+    K: Ord + AsRef<[u8]>,
+    I: AsRef<[u8]>,
+{
+    let place = |id: &[u8]| -> [u8; 32] { Sha256::new().chain_update(turn.to_le_bytes()).chain_update(id).finalize().into() };
+    let mut by: BTreeMap<K, Vec<([u8; 32], T)>> = BTreeMap::new();
+    for (partner, id, one) in all {
+        by.entry(partner).or_default().push((place(id.as_ref()), one));
     }
-    let at = |n: usize| usize::try_from(turn).unwrap_or(0) % n.max(1);
-    let mut queues: VecDeque<VecDeque<T>> = by.into_values().collect();
-    queues.rotate_left(at(queues.len()));
-    for q in &mut queues {
-        q.rotate_left(at(q.len()));
+    let mut partners: Vec<_> = by.into_iter().map(|(k, all)| (place(k.as_ref()), all)).collect();
+    partners.sort_by_key(|(at, _)| *at);
+    let mut queues: VecDeque<VecDeque<T>> = VecDeque::new();
+    for (_, mut all) in partners {
+        all.sort_by_key(|(at, _)| *at);
+        queues.push_back(all.into_iter().map(|(_, one)| one).collect());
     }
     let mut out = Vec::new();
     while let Some(mut q) = queues.pop_front().filter(|_| out.len() < WANTS_OF_KIND) {
@@ -559,18 +568,30 @@ impl State {
         self.dao_given_up() || self.branch_abandoned() || !caught_up
     }
 
-    /// The mode as far as something may leave: `paused` and `off` count
-    /// at once, `on` like any other decision.
+    /// The mode as far as something may leave: a stricter one counts at once, a
+    /// looser one like any other decision, so the strictest of all that are open.
     pub(super) fn dip_mode(&self) -> ModeValue {
-        let m = self.diplomacy_mode();
-        let settled = self.dip_group().mode.map_or(true, |id| self.dip_gate(id) == Gate::Due);
-        match m.value {
-            ModeValue::On if settled => ModeValue::On,
-            // it was off right before
-            ModeValue::On if m.off_rev.checked_add(1) == Some(m.rev) && m.off_rev > 0 => ModeValue::Off,
+        self.dip_strictest(|id| self.dip_gate(id) == Gate::Due)
+    }
+
+    /// The strictest mode from the last that is `settled` on.
+    fn dip_strictest(&self, settled: impl Fn(u64) -> bool) -> ModeValue {
+        let g = self.dip_group();
+        let Some((_, first)) = g.modes.first() else { return self.diplomacy_mode().value };
+        let from = g.modes.iter().rposition(|(id, _)| settled(*id));
+        let before = match first.value {
+            _ if from.is_some() => ModeValue::On,
+            ModeValue::On | ModeValue::Paused if first.off_rev > 0 && first.off_rev.checked_add(1) == Some(first.rev) => ModeValue::Off,
             ModeValue::On => ModeValue::Paused,
-            held => held,
-        }
+            ModeValue::Paused | ModeValue::Off => ModeValue::On,
+        };
+        let open = g.modes.iter().skip(from.unwrap_or(0)).map(|(_, m)| m.value);
+        let rank = |v: &ModeValue| match v {
+            ModeValue::On => 0,
+            ModeValue::Paused => 1,
+            ModeValue::Off => 2,
+        };
+        open.chain([before]).max_by_key(rank).unwrap_or(before)
     }
 
     /// Nothing of what a pause holds up is signed or sent.
@@ -618,10 +639,10 @@ impl State {
         let ask = |kind, s: &Statement| s.signers().into_iter().filter_map(|k| Some((named(kind, s), self.dip_gen_of(k)?))).collect::<Vec<_>>();
         let missing = |s: &Statement| o.shelf.root(&hash_of(&s.reference())).is_none();
         let ended = g.ended.iter().filter(|e| self.dip_gate(e.id) == Gate::Due);
-        let notices = in_turns(ended.map(|e| (&e.contact.peer, e)), turn, |e| self.dip_notice(o, &e.contact).filter(missing));
+        let notices = in_turns(ended.map(|e| (&e.contact.peer, "", e)), turn, |e| self.dip_notice(o, &e.contact).filter(missing));
         out.extend(notices.iter().flat_map(|s| ask(SignKind::Separate, s)));
         let ix = o.shelf.index();
-        let owed = ix.owed.iter().filter_map(|root| Some((ix.inbound(root)?.said.from(), root)));
+        let owed = ix.owed.iter().filter_map(|root| Some((ix.inbound(root)?.said.from(), root, root)));
         let receipts = in_turns(owed, turn, |root| self.dip_receipt(o, root, now));
         out.extend(receipts.iter().flat_map(|s| ask(SignKind::Receipt, s)));
         if self.dip_mode() != ModeValue::On {
@@ -631,15 +652,15 @@ impl State {
             let slot = u32::try_from(now / CARD_SLOT_SECS).ok();
             out.extend(slot.and_then(|rev| self.dip_card(o, rev, now)).into_iter().flat_map(|s| ask(SignKind::Card, &s)));
         }
-        let due = || g.contacts.iter().filter(|(id, _)| self.dip_gate(*id) == Gate::Due).map(|(_, c)| (&c.peer, c));
+        let due = || g.contacts.iter().filter(|(id, _)| self.dip_gate(*id) == Gate::Due).map(|(_, c)| (&c.peer, "", c));
         let confirms = in_turns(due(), turn, |c| self.dip_confirm(o, c, now).filter(missing));
         out.extend(confirms.iter().flat_map(|s| ask(SignKind::Confirm, s)));
         let rekeys = in_turns(due(), turn, |c| self.dip_rekey(o, c).filter(|s| self.dip_unsigned(o, s)));
         out.extend(rekeys.iter().flat_map(|s| ask(SignKind::Rekey, s)));
-        let limits = in_turns(g.contacts.iter().map(|(_, c)| (&c.peer, c)), turn, |c| self.dip_limit(o, c).filter(missing));
+        let limits = in_turns(g.contacts.iter().map(|(_, c)| (&c.peer, "", c)), turn, |c| self.dip_limit(o, c).filter(missing));
         out.extend(limits.iter().flat_map(|s| ask(SignKind::Limit, s)));
         let unsigned = g.messages.iter().filter(|d| !d.cancelled && ix.own_message(&d.message.id).is_none());
-        let messages = in_turns(unsigned.map(|d| (&d.message.peer, d)), turn, |d| self.dip_message_due(o, &g, d));
+        let messages = in_turns(unsigned.map(|d| (&d.message.peer, &d.message.id, d)), turn, |d| self.dip_message_due(o, &g, d));
         out.extend(messages.iter().flat_map(|s| ask(SignKind::Message, s)));
         out
     }
@@ -707,13 +728,14 @@ impl State {
 
     /// The decisions a partner hears of, the undelivered ones among the
     /// messages, and which of them count in every mode: an end of a connection,
-    /// and that of a pause.
+    /// and a looser mode.
     pub(super) fn dip_decisions(&self) -> Vec<(u64, bool)> {
         let g = self.dip_group();
         let done = |id: &str| self.dip.ext.open.as_ref().is_some_and(|o| is_delivered(o, id));
         let messages = g.messages.iter().filter(|d| !d.cancelled && !done(&d.message.id)).map(|d| (d.id, false));
-        let on = g.mode.filter(|_| self.diplomacy_mode().value == ModeValue::On);
-        let ends = g.ended.iter().map(|e| e.id).chain(on).map(|id| (id, true));
+        let last = self.dip_strictest(|id| matches!(self.dip_applied(id).0, AppliedAt::Held(h) if self.is_final(h)));
+        let modes = g.modes.iter().filter(|_| last != self.diplomacy_mode().value).map(|(id, _)| *id);
+        let ends = g.ended.iter().map(|e| e.id).chain(modes).map(|id| (id, true));
         let limits = g.limits.iter().map(|(id, _)| (*id, false));
         g.contacts.iter().map(|(id, _)| (*id, false)).chain(limits).chain(ends).chain(messages).collect()
     }

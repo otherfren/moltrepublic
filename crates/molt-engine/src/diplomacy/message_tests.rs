@@ -420,7 +420,7 @@ fn a_seat_approves_only_a_text_it_holds() {
 #[test]
 fn a_partner_says_so_much_a_day() {
     use crate::ext_store::shelf::StoreRecord;
-    use molt_core::ext_store::{Arrival, DipRecord, Inbound};
+    use molt_core::ext_store::{DipRecord, Inbound};
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = connected();
@@ -437,9 +437,7 @@ fn a_partner_says_so_much_a_day() {
             let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: None, json: None });
             let id = StoreRecord::root(&rec);
             o.shelf.open_root(rec, "a", "", 3, true).expect("room");
-            o.shelf.edit(&id, |l| l.since = since);
-            let arrival = Arrival { digest: s.digest(), via: "a".into(), at: since, invite: None, sig: "0".repeat(128) };
-            o.shelf.put(DipRecord::Arrival(arrival), true).expect("room");
+            o.shelf.edit(&id, |l| (l.since, l.direct) = (since, true));
         }
     });
     let to = peer(&mut b);
@@ -738,11 +736,11 @@ fn first_marks_go_before_own_records_but_not_all() {
         for id in &roots[3..] {
             st.dip_mark(o, id, Some(Sent { k: 0, at: now }));
         }
+        assert!(st.ext_write(o, now), "durable");
     });
     let mut order = String::new();
     for i in 1..=3 {
-        st.presence.clock_override = Some(now + i);
-        st.dip_tick(now + i);
+        // no beat: it would judge what this test made up
         st.ext_send(now + i);
         for f in st.dip.ext.sent.replace(Vec::new()).expect("a test wire") {
             if let Ok(ExtFrame::Part(p)) = ExtFrame::from_frame(&f) {

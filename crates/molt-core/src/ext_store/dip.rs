@@ -221,16 +221,18 @@ pub enum DipRecord {
 
 /// The preimage of [`message_version`].
 #[must_use]
-pub fn message_version_bytes(rid: &str, peer: &str, id: &str, reply_to: Option<&str>, salt: &str, digest: &str) -> Vec<u8> {
-    let mut out = tagged("molt-dip-version-v1");
-    put_all(&mut out, &[rid, peer, id, reply_to.unwrap_or_default(), salt, digest]);
+pub fn message_version_bytes(rid: &str, c: &DipContent, digest: &str) -> Vec<u8> {
+    let mut out = tagged("molt-dip-version-v2");
+    put_all(&mut out, &[rid, &c.peer, &c.id, c.reply_to.as_deref().unwrap_or_default(), &c.salt, digest, &c.by]);
+    put_u64(&mut out, c.at);
     out
 }
 
-/// What a message block names its content by.
+/// What a message block names its content by: all of it but the seat's
+/// signature, or two seats could hold it under two names.
 #[must_use]
-pub fn message_version(rid: &str, peer: &str, id: &str, reply_to: Option<&str>, salt: &str, digest: &str) -> String {
-    sha256_hex(&message_version_bytes(rid, peer, id, reply_to, salt, digest))
+pub fn message_version(rid: &str, c: &DipContent, digest: &str) -> String {
+    sha256_hex(&message_version_bytes(rid, c, digest))
 }
 
 /// The root of an epoch's inbox secret: a summary row takes 32 bytes.
@@ -268,7 +270,7 @@ impl DipContent {
     /// The same for a cut copy, whose parts have this [`content_digest`].
     #[must_use]
     pub fn derived_version_of(&self, rid: &str, digest: &str) -> String {
-        message_version(rid, &self.peer, &self.id, self.reply_to.as_deref(), &self.salt, digest)
+        message_version(rid, self, digest)
     }
 
     /// What the seat signs.
@@ -328,10 +330,17 @@ impl Arrival {
         out
     }
 
+    /// Which of them stay where not all have room: the latest, so that nobody
+    /// ends a statement's time early, and those by a link first.
+    #[must_use]
+    pub fn rank(&self) -> impl Ord + '_ {
+        (self.invite.is_some(), self.at, &self.via, &self.sig)
+    }
+
     /// Whether it wins over `other` for the same statement.
     #[must_use]
     pub fn beats(&self, other: &Self) -> bool {
-        (self.at, &self.via, &self.sig) < (other.at, &other.via, &other.sig)
+        self.rank() > other.rank()
     }
 }
 
@@ -389,6 +398,12 @@ impl DipMark {
         out.push(u8::from(self.released));
         put_u64(&mut out, u64::from(self.held_gen));
         out
+    }
+
+    /// Which of them stay where not all have room: the latest attempts.
+    #[must_use]
+    pub fn rank(&self) -> impl Ord + '_ {
+        (self.sent.map(|s| s.at), &self.by)
     }
 
     /// Whether it replaces `other` of the same seat and root.

@@ -12053,8 +12053,9 @@ mod tests {
     /// gated, but a client can tell them apart.
     #[test]
     fn only_the_built_surfaces_read_as_implemented() {
-        let open = |s: &Surface| *s == Surface::Diplomacy && diplomacy::DIPLOMACY_READY;
-        let real: Vec<Surface> = Surface::ALL.into_iter().filter(|s| s.is_implemented() && !open(s)).collect();
+        // these two have their switches
+        let switched = |s: &Surface| matches!(s, Surface::Consulate | Surface::Diplomacy);
+        let real: Vec<Surface> = Surface::ALL.into_iter().filter(|s| s.is_implemented() && !switched(s)).collect();
         assert_eq!(
             real,
             vec![
