@@ -30,6 +30,7 @@ fn other() -> String {
 const QUICK: Times = Times {
     stranger: Duration::from_millis(1_500),
     headers: Duration::from_millis(1_000),
+    quiet: Duration::from_millis(50),
     body: Duration::from_millis(600),
     life: Duration::from_secs(300),
     drain: Duration::from_secs(40),
@@ -643,6 +644,25 @@ async fn one_key_has_its_number_of_connections() {
         s.read_to_string(&mut out).await.expect("read");
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     }
+}
+
+/// Those who come after a client take its place only once it had the time
+/// to ask.
+#[tokio::test]
+async fn a_client_just_in_keeps_its_place() {
+    let (at, _seen) = up_with(both(), Times { quiet: Duration::from_secs(3), ..TIMES }).await;
+    let mut client = TcpStream::connect(at).await.expect("connect");
+    let mut strangers = Vec::new();
+    for _ in 0..2 * CONNECTIONS {
+        strangers.push(TcpStream::connect(at).await.expect("connect"));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    client.write_all(request("GET", "/v1/queue", "", "").as_bytes()).await.expect("sent");
+    let mut out = String::new();
+    client.read_to_string(&mut out).await.expect("read");
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    // they lose theirs in turn, and one with a key gets in behind them
+    assert_eq!(got(&raw(at, request("GET", "/v1/queue", "", "").as_bytes(), false).await).status, 200);
 }
 
 /// Whoever keeps coming without a key, one with a key is served.

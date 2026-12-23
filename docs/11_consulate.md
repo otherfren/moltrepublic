@@ -225,6 +225,8 @@ The DAO may combine the votes.
   `conflict`. New requests use the new secret.
 - Eight connections per key; one more closes the oldest idle one, so be ready to
   connect again. A connection without a good key for ten seconds ends.
+- 32 connections in all. With every place taken a new one waits until one
+  without a good key has been silent for 50 ms and gives way.
 
 ### Limits
 
