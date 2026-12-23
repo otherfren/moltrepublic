@@ -27,7 +27,7 @@ use super::contact::{is_acknowledged, refused, token_to, Gate};
 use super::group::Party;
 use super::inbox_key::{self, held};
 use crate::chain::finality::AppliedAt;
-use crate::ext_store::shelf::hash_of;
+use crate::ext_store::shelf::{hash_of, Stood};
 use crate::ext_store::{NotPut, Open};
 use crate::State;
 
@@ -35,6 +35,8 @@ use crate::State;
 const STOOD_SECS: u64 = 600;
 /// One beat counts at most this much.
 const BEAT_MAX_SECS: u64 = 60;
+/// A restart costs a wait at most this much.
+const STOOD_STEP_SECS: u64 = 60;
 /// Before the next seat steps in.
 const STEP_SECS: u64 = 60;
 const WAIT_FIRST_SECS: u64 = 60;
@@ -87,11 +89,6 @@ impl Tried {
         let new = Self { sent, passed: passed.saturating_sub(now.saturating_sub(sent.at)) };
         old.filter(|t| t.sent == sent).unwrap_or(new)
     }
-}
-
-struct Stood {
-    block: String,
-    secs: u64,
 }
 
 /// A mailbox this seat may listen at.
@@ -417,27 +414,42 @@ impl State {
         }
     }
 
-    /// How long each decision that is not final has stood here.
+    /// How long each decision has stood here. One that was final has stood
+    /// long enough: after a restart nothing is, until every seat is heard.
     fn dip_count(&mut self) {
         let passed = self.dip_running();
-        let step = self.dip.post.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
-        let decisions = self.dip_decisions();
-        let open: BTreeMap<u64, (String, bool)> = decisions
+        let last = self.dip.post.beat.replace(passed);
+        if last.is_none() {
+            self.dip.post.stood = self.dip.ext.open.as_ref().map(|o| o.shelf.meta.stood.clone()).unwrap_or_default();
+        }
+        let step = last.map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
+        let g = self.dip_group();
+        let mode = g.modes.iter().rposition(|(id, _)| self.dip_gate(*id) == Gate::Due).unwrap_or(0);
+        let modes = g.modes.iter().skip(mode).map(|(id, _)| (*id, true));
+        let held: BTreeMap<u64, (String, bool, bool)> = self
+            .dip_decisions()
             .into_iter()
+            .chain(modes)
             .filter_map(|(id, ends)| match self.dip_applied(id) {
-                (AppliedAt::Held(h), block) if !self.is_final(h) => Some((id, (block, ends))),
+                (AppliedAt::Held(h), block) => Some((id, (block, ends, self.is_final(h)))),
                 _ => None,
             })
             .collect();
-        self.dip.post.stood.retain(|id, s| open.get(id).is_some_and(|(block, _)| *block == s.block));
-        self.dip.post.fork = !open.is_empty() && self.effects_fork_open(&self.fire_wait());
+        self.dip.post.stood.retain(|id, s| held.get(id).is_some_and(|(block, ..)| *block == s.block));
+        self.dip.post.fork = held.values().any(|(.., is_final)| !is_final) && self.effects_fork_open(&self.fire_wait());
         let step = if self.dip.post.fork || self.dip_mute() { 0 } else { step };
         let paused = self.dip_silent();
-        for (id, (block, ends)) in open {
-            let step = if paused && !ends { 0 } else { step };
-            let s = self.dip.post.stood.entry(id);
+        for (id, (block, ends, is_final)) in held {
+            let step = if is_final { STOOD_SECS } else if paused && !ends { 0 } else { step };
             // the beat before did not see a new one
-            s.and_modify(|s| s.secs = s.secs.saturating_add(step)).or_insert(Stood { block, secs: 0 });
+            let new = Stood { block, secs: if is_final { STOOD_SECS } else { 0 } };
+            self.dip.post.stood.entry(id).and_modify(|s| s.secs = s.secs.saturating_add(step).min(STOOD_SECS)).or_insert(new);
+        }
+        let whole = |s: &Stood| Stood { block: s.block.clone(), secs: s.secs - s.secs % STOOD_STEP_SECS };
+        let stood: BTreeMap<u64, Stood> = self.dip.post.stood.iter().map(|(id, s)| (*id, whole(s))).collect();
+        if let Some(o) = self.dip.ext.open.as_mut().filter(|o| o.shelf.meta.stood != stood) {
+            o.shelf.meta.stood = stood;
+            o.shelf.touch();
         }
     }
 

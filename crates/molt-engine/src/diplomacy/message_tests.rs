@@ -780,3 +780,54 @@ fn first_marks_go_before_own_records_but_not_all() {
     }
     assert_eq!(order, "mmmommmomo");
 }
+
+/// Two of three seats start anew while the third is off, as in a rehearsal of
+/// two DAOs. What was final here stays decided.
+#[test]
+fn a_restart_beside_an_absent_seat_keeps_the_connection() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let nonce = a.seat().dip_contacts()[0].1.nonce.clone();
+    let restart = |a: &mut Dao| {
+        a.d.away = vec![2];
+        for i in [0, 1] {
+            a.d.reopen_seat(i);
+            let st = &mut a.d.seats[i].0;
+            crate::wallet_run::tests::finalize(st);
+            st.chain.peer_on_branch.remove("c");
+            assert!(!st.is_final(st.chain.blocks.last().expect("tip").height));
+        }
+    };
+    let hears = |a: &mut Dao| a.seat().dip_mailbox_of(&molt_core::ext_store::MemberSecret(nonce.clone())).is_some();
+    restart(&mut a);
+    let from = a.d.now;
+    let after = (0..90).find(|_| {
+        a.pass(10);
+        hears(&mut a)
+    });
+    println!("listens again after {} s", a.d.now - from);
+    assert_eq!(after, Some(0));
+    assert_eq!(a.state(), ContactState::Active);
+    let waits = a.seat().effects_waiting();
+    assert!(waits.iter().all(|w| w.effect != GatedEffect::DiplomacySend), "{waits:?}");
+
+    // not beside a fork, and not for another block of that number
+    a.seat().chain.diverged.insert("c".into(), molt_core::ChainDivergence { peer: "c".into(), since_height: 1, seen_ts: 0 });
+    a.pass(10);
+    assert!(!hears(&mut a));
+    a.seat().chain.diverged.clear();
+    a.pass(10);
+    assert!(hears(&mut a));
+
+    // what waited takes its time along
+    let card = put_up(&mut a, "Hello", None);
+    let vote = a.apply(card);
+    a.pass(500);
+    restart(&mut a);
+    a.pass(60);
+    assert!(matches!(a.seat().dip_gate(vote), super::contact::Gate::Wait(_)));
+    a.pass(120);
+    assert_eq!(a.seat().dip_gate(vote), super::contact::Gate::Due);
+}

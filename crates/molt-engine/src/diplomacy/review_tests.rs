@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use super::contact_tests::{refusal, said, Dao};
 use super::drive_tests::runtime;
 use super::Diplomacy;
-use crate::ext_store::shelf::{hash_of, len64, StoreRecord, Tomb, INDEX_MAX, TOMBS_MAX};
+use crate::ext_store::shelf::{hash_of, len64, Stood, StoreRecord, Tomb, INDEX_MAX, TOMBS_MAX};
 use crate::wallet_run::tests::finalize;
 use crate::State;
 
@@ -1113,6 +1113,7 @@ fn a_full_store_can_be_written() {
                 refused = if laden(o, &p, n, &names) { 0 } else { refused + 1 };
                 n += 1;
             }
+            o.shelf.meta.stood = (0..1_000).map(|n| (u64::MAX - n, Stood { block: "f".repeat(64), secs: 600 })).collect();
             o.shelf.meta.read = (0..1_000).map(|n| (format!("{n:064x}"), u64::MAX)).collect();
             let (roots, counts) = (o.shelf.roots().count(), o.shelf.total().index);
             let writes = written(o);

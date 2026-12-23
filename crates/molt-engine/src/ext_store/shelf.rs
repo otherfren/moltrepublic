@@ -309,6 +309,16 @@ pub(crate) struct Meta {
     /// the same index.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) read: BTreeMap<String, u64>,
+    /// By proposal, how long a decision has stood here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) stood: BTreeMap<u64, Stood>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stood {
+    /// The block that carries it.
+    pub(crate) block: String,
+    pub(crate) secs: u64,
 }
 
 #[derive(Serialize, Deserialize)]
