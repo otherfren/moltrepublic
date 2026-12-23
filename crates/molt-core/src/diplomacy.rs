@@ -483,8 +483,8 @@ pub enum DiplomacyRefusal {
     /// A new partner without a name of ours.
     #[error("name the partner")]
     NameNeeded,
-    /// Not what both keys give.
-    #[error("fingerprint does not match")]
+    /// Not the number of the partner's key.
+    #[error("not the number of the partner's key")]
     Fingerprint,
     /// Fewer than two seats reach any relay of the partner.
     #[error("no common relay")]
@@ -498,6 +498,9 @@ pub enum DiplomacyRefusal {
     /// The partner ended the connection.
     #[error("ended by the partner")]
     EndedByPartner,
+    /// The partner cannot learn our new key.
+    #[error("the partner does not know our new key: end this connection, then connect anew")]
+    Relink,
     /// The text of the message is not on this seat.
     #[error("the text is not here yet")]
     NoContent,

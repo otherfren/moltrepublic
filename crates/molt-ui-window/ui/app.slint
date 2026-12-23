@@ -8757,6 +8757,10 @@ export component AppWindow inherits Window {
                             approve(id) => { root.approve(id); }
                             decline(id) => { root.decline(id); }
                             withdraw(id) => { root.withdraw(id); }
+                            copy(text) => {
+                                root.copy-text(text);
+                                root.show-toast(Strings.toast-copied);
+                            }
                         }
                         if s.key == "diplomacy" && root.selected-view == "proposals": DiplomacySettling { }
 

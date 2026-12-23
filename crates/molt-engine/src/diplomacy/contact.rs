@@ -287,7 +287,7 @@ impl State {
     }
 
     /// It knows us by a key that will not speak again.
-    fn dip_lost(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
+    pub(super) fn dip_lost(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
         self.dao.key().is_some() && self.dip_key_for(o, c).is_none() && !self.dip_named(o, c).is_some_and(|k| self.dao_is_ours(&k))
     }
 
@@ -821,11 +821,11 @@ impl State {
         card.relays.iter().filter(|r| self.dip_reached(r)).cloned().collect()
     }
 
-    fn dip_draft(&self, o: &Open<Diplomacy>, key: &str, pk: &str, c: &Signed) -> DraftView {
+    fn dip_draft(&self, o: &Open<Diplomacy>, pk: &str, c: &Signed) -> DraftView {
         DraftView {
             draft: c.digest.clone(),
             imported: token_to(o, pk).is_some(),
-            fingerprint: fingerprint(key, pk),
+            fingerprint: fingerprint(pk),
             common: self.dip_common(&c.card),
             external: outside(&c.card),
         }
@@ -844,9 +844,9 @@ impl State {
         let ours = |pk: &str| o.is_some_and(|o| g.contacts.iter().any(|(_, c)| self.dip_says(o, c, pk) || self.dip_announced(o, c).as_deref() == Some(pk)));
         let known = |pk: &str| ours(pk) || g.live(pk).is_some() || g.ended.iter().any(|e| e.contact.pk == pk) && !linked(pk);
         let mut drafts = Vec::new();
-        if let (Some(o), Some(key)) = (o, &key) {
+        if let Some(o) = o.filter(|_| key.is_some()) {
             for (pk, c) in cards(o).filter(|(pk, _)| !known(pk)) {
-                drafts.push(self.dip_draft(o, key, &pk, &c));
+                drafts.push(self.dip_draft(o, &pk, &c));
             }
         }
         let peers = group.iter().filter(|(_, p)| p.get("op").and_then(serde_json::Value::as_str) == Some("contact"));
@@ -873,8 +873,8 @@ impl State {
                 } else {
                     ContactState::WaitingPartner
                 },
-                fingerprint: key.as_ref().map(|k| fingerprint(k, &c.pk)).unwrap_or_default(),
-                new_fingerprint: key.as_ref().zip(new.as_ref()).map(|(k, new)| fingerprint(k, new)),
+                fingerprint: fingerprint(&c.pk),
+                new_fingerprint: new.as_deref().map(fingerprint),
                 limit,
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
@@ -887,7 +887,7 @@ impl State {
         let links = o.map_or(0, |o| o.shelf.index().links.len());
         let card = o.is_some_and(|o| self.dip_own_card(o, now).is_some());
         let mode = self.diplomacy_mode().value;
-        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), key_shares: self.dao_key_shares(), card, links, drafts, contacts })))
+        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, own_fingerprint: key.as_deref().map(fingerprint), key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), key_shares: self.dao_key_shares(), card, links, drafts, contacts })))
     }
 
     fn dip_invite(&self, token: MemberSecret, card: Option<String>, now: u64) -> Result<Invite, MoltError> {
@@ -924,7 +924,7 @@ impl State {
 
     /// [`molt_core::Command::DiplomacyLinkImport`].
     pub(crate) fn cmd_diplomacy_link_import(&mut self, link: &MemberSecret) -> Result<Reply, MoltError> {
-        let key = self.dip_ready_key()?;
+        self.dip_ready_key()?;
         self.dip_store()?;
         let now = self.presence_now();
         let bad = || refused(DiplomacyRefusal::BadLink);
@@ -946,7 +946,7 @@ impl State {
         let records = vec![DipRecord::Invite(i), DipRecord::Inbound(inbound), DipRecord::Arrival(arrival)];
         self.ext_put::<Diplomacy>(records).map_err(|e| not_put(e, DiplomacyRefusal::BadLink))?;
         tracing::info!(card = %&card.digest[..8], "diplomacy_link=imported");
-        Ok(Reply::DiplomacyDraft(Box::new(self.dip_draft(self.dip_store()?, &key, s.from(), &card))))
+        Ok(Reply::DiplomacyDraft(Box::new(self.dip_draft(self.dip_store()?, s.from(), &card))))
     }
 
     /// [`molt_core::Command::DiplomacyContactPropose`].
@@ -957,7 +957,7 @@ impl State {
         name: Option<String>,
         relays: Vec<String>,
     ) -> Result<Reply, MoltError> {
-        let key = self.dip_ready_key()?;
+        self.dip_ready_key()?;
         let o = self.dip_store()?;
         let old = self.dip_contacts().into_iter().map(|(_, c)| c).find(|c| c.peer == draft);
         let found = match &old {
@@ -968,7 +968,7 @@ impl State {
             None => cards(o).find(|(_, s)| s.digest == draft),
         };
         let (pk, card) = found.ok_or(refused(DiplomacyRefusal::UnknownDraft))?;
-        if !same_fingerprint(typed, &fingerprint(&key, &pk)) {
+        if !same_fingerprint(typed, &fingerprint(&pk)) {
             return Err(refused(DiplomacyRefusal::Fingerprint));
         }
         let common = self.dip_common(&card.card);

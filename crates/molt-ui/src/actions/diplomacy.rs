@@ -196,8 +196,10 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_can_verify(c.can_verify);
         g.set_can_limit(c.can_limit);
         g.set_can_end(c.can_end);
+        g.set_must_end(c.must_end);
         g.set_can_purge(c.can_purge);
 
+        g.set_own_print(st.facts.book.as_ref().and_then(|b| b.own_fingerprint.as_deref()).unwrap_or_default().into());
         let key = st.key();
         g.set_key_line(key.line.into());
         g.set_key_bad(key.bad);

@@ -60,8 +60,8 @@ threads; a reply names the message it answers.
 
 One DAO creates an invitation link the other imports, or both exchange contact
 cards, which is a link in each direction. Either way both DAOs then confirm by
-consensus. Before that vote the fingerprint is compared over a second channel
-(our default).
+consensus. Before that vote the number of the partner's key is compared over a
+second channel (our default).
 
 ### 1.7 Visible profile
 
@@ -210,7 +210,8 @@ without a GUI, with the same rights and consensus rules.
 - The block holds only a salted hash, ids and the partner; content lives in a
   deletable, replicated store with its own catch-up.
 - Text and JSON first, files later.
-- Fingerprint comparison over a second channel before the contact vote.
+- Comparing the number of the partner's key over a second channel before the
+  contact vote.
 - A message's size is checked when it is proposed. A lower limit applies to later
   proposals; receivers accept messages decided under the one before.
 - A second reply to the same message is allowed; members are warned.
@@ -272,10 +273,11 @@ released like a message (1.4).
   at most one more than needed is left. A seat restored on another device holds
   none until the next key.
 - **Planned renewal.** The old key tells partners of the new one. Each partner
-  compares the fingerprint and votes; until then the connection goes on with the
+  compares the new key's number and votes; until then the connection goes on with the
   old key.
 - **Stolen key.** The old key signs nothing from that vote on and cannot vouch for
-  the new one. End each connection and connect anew.
+  the new one. The contact says so: end the connection, then connect anew. Until
+  then a message to that partner cannot be proposed.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.
@@ -287,10 +289,12 @@ released like a message (1.4).
    from then on.
 2. **Link.** Good for 30 days and for one contact, at most 32 open per seat. Hand
    it over privately. Importing one contacts nobody.
-3. **Fingerprint.** 60 digits from both keys, the same on either side. The
-   proposer types what the partner names over the second channel; a mismatch
-   refuses the proposal. Every voter sees the fingerprint their own seat
-   computed.
+3. **Fingerprint.** Every DAO key has a number of 60 digits. A DAO sees its own
+   under "Our DAO" as soon as it has a key, and reads it out over another channel
+   than the link. The proposer types the number of the partner's key; a mismatch
+   refuses the proposal. Every voter sees the partner's number as their own seat
+   computed it. Each DAO checks the other's, in any order; renewing the own key
+   changes no partner's number.
 4. **Vote.** The proposer gives the name the members use. The partner's own name
    and description are only shown, marked as external.
 5. **Active** once both DAOs have voted and heard of each other's decision.
@@ -402,17 +406,18 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   back also stands with its message.
 - **History:** both directions with one partner, opened at the selected message.
 - **Vote cards:** a message card shows the exact text and JSON, and for a reply the
-  original. A contact card shows fingerprint and relays. Without the text or the
-  fingerprint this seat cannot approve.
-- **Address book:** partners with state, fingerprint, limit and relays; under "Our
-  DAO" the key with its seats, the profile and the switch.
+  original. A contact card shows the partner's number and relays. Without the
+  text this seat cannot approve.
+- **Address book:** partners with state, number, limit and relays; under "Our DAO"
+  the key with its number and seats, the profile and the switch. The own number
+  also stands beside a new link.
 - **Only over the member MCP so far:** renaming a contact, and changing its relays
   alone. The window proposes a contact with all common relays.
 
 ## Known limits
 
 - Every seat must take part in a new key. One missing seat holds it up.
-- A new key means that every partner compares the fingerprint and confirms again.
+- A new key means that every partner compares its number and confirms again.
 - With m = n the first lost share ends signing. The old key then cannot vouch for
   the new one, and every connection has to be made anew. Restore, move or wipe a
   seat only with that in mind.

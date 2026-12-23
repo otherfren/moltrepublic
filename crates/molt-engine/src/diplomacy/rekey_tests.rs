@@ -56,6 +56,12 @@ fn delivers(from: &mut Dao, to: &mut Dao, text: &str) {
     assert_eq!(state(from, &id), MessageState::Delivered, "{text}");
 }
 
+/// What each shows of the other is what the other shows of itself.
+fn reads_out(a: &mut Dao, b: &mut Dao) {
+    assert_eq!(Some(contact(a).fingerprint), b.view().own_fingerprint);
+    assert_eq!(Some(contact(b).fingerprint), a.view().own_fingerprint);
+}
+
 /// Votes on the partner's new key as the member sees it.
 fn verify(d: &mut Dao) {
     let c = contact(d);
@@ -126,18 +132,18 @@ fn a_partner_key_waits_for_our_vote() {
     talk(&mut a, &mut b, 2);
     let before = say(&mut b, "before");
     talk(&mut a, &mut b, 2);
-    let old = contact(&mut a).fingerprint;
+    let (old, theirs) = (contact(&mut a).fingerprint, contact(&mut b).fingerprint);
     renew(&mut b, 2);
     talk(&mut a, &mut b, 2);
     // nothing has changed for either
     delivers(&mut a, &mut b, "meanwhile");
     delivers(&mut b, &mut a, "meanwhile");
+    assert_eq!(contact(&mut b).fingerprint, theirs, "our own renewal changes no partner's number");
     assert_eq!(b.d.held(), [2; 3]);
     let c = contact(&mut a);
     let key = b.seat().dao.key().expect("a key").1.to_string();
-    let ours = a.seat().dao.key().expect("a key").1.to_string();
     assert_eq!((c.state, c.fingerprint.as_str()), (ContactState::VerifyAgain, old.as_str()));
-    assert_eq!(c.new_fingerprint, Some(fingerprint(&ours, &key)));
+    assert_eq!(c.new_fingerprint, Some(fingerprint(&key)));
     // a key nobody told this seat of gets no signature
     let mut other = serde_json::to_value(&a.seat().dip_contacts()[0].1).expect("json");
     (other["op"], other["rev"], other["pk"]) = (json!("contact"), json!(2), json!("ab".repeat(32)));
@@ -146,7 +152,7 @@ fn a_partner_key_waits_for_our_vote() {
     verify(&mut a);
     talk(&mut a, &mut b, 4);
     assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
-    assert_eq!(contact(&mut a).fingerprint, contact(&mut b).fingerprint);
+    reads_out(&mut a, &mut b);
     delivers(&mut a, &mut b, "after");
     delivers(&mut b, &mut a, "after");
     let texts: Vec<_> = rows_of(&a, 1, Folder::Inbox).into_iter().map(|r| r.external.expect("theirs").text.expect("text").0).collect();
@@ -156,6 +162,7 @@ fn a_partner_key_waits_for_our_vote() {
     // change meanwhile
     let c = a.seat().dip_contacts()[0].1.clone();
     let old_key = b.seat().dip_group().keys[0].1.clone();
+    let ours = a.seat().dao.key().expect("a key").1.to_string();
     let end = Statement::new(&old_key, Some(&ours), a.seat().conn_of(&c).as_deref(), Said::Separate).expect("a notice");
     let heard = |a: &mut Dao| {
         let now = a.d.now;
@@ -189,10 +196,8 @@ fn both_can_renew_at_once() {
     verify(&mut b);
     talk(&mut a, &mut b, 6);
     assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
-    let fp = contact(&mut a).fingerprint;
-    assert_eq!(fp, contact(&mut b).fingerprint);
+    reads_out(&mut a, &mut b);
     let keys = [&mut a, &mut b].map(|d| d.seat().dao.key().expect("a key").1.to_string());
-    assert_eq!(fp, fingerprint(&keys[0], &keys[1]));
     // whoever has the partner's old key moves us back to no key of ours
     let old = [&mut a, &mut b].map(|d| d.seat().dip_group().keys[0].1.clone());
     let c = a.seat().dip_contacts()[0].1.clone();
@@ -247,11 +252,33 @@ fn a_compromised_key_needs_a_new_link() {
     let set = b.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2).expect("put up").payload.clone();
     b.decide(set);
     b.pass(300);
-    assert_eq!(contact(&mut b).state, ContactState::Relink);
+    let c = contact(&mut b);
+    assert_eq!(c.state, ContactState::Relink);
     b.out.clear();
     b.pass(900);
     let from: Vec<_> = b.out.iter().flat_map(said).map(|s| s.said().tag()).collect();
     assert!(from.is_empty(), "{from:?}");
+    // nothing would ever sign it
+    let r = b.seat().cmd_diplomacy_message(c.peer.clone(), Some(ExtText("Hello".into())), None, None);
+    assert_eq!(refusal(r), DiplomacyRefusal::Relink);
+    assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "message"));
+
+    // the way out: end it, then a new link
+    b.decide(json!({ "op": "separate", "peer": c.peer, "history": "keep" }));
+    b.pass(300);
+    let draft = a.import(&b.link());
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    a.pass(120);
+    b.hear(&mut a);
+    let draft = b.view().drafts.remove(0);
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    talk(&mut a, &mut b, 3);
+    let live = |d: &mut Dao| d.view().contacts.iter().filter(|c| c.state == ContactState::Active).count();
+    assert_eq!(live(&mut b), 1);
+    let to = b.view().contacts.into_iter().find(|c| c.state == ContactState::Active).expect("anew").peer;
+    b.seat().cmd_diplomacy_message(to, Some(ExtText("Hello again".into())), None, None).expect("put up");
 }
 
 /// The partner writes to the first key while the third has pushed that out in a
@@ -311,7 +338,7 @@ fn a_late_vote_on_a_key_leads_to_the_next() {
     verify(&mut b);
     talk(&mut a, &mut b, 6);
     assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
-    assert_eq!(contact(&mut a).fingerprint, contact(&mut b).fingerprint);
+    reads_out(&mut a, &mut b);
     delivers(&mut a, &mut b, "after");
     delivers(&mut b, &mut a, "after");
 }

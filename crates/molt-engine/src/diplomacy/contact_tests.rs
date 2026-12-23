@@ -218,7 +218,8 @@ fn nothing_is_sent_before_both_decided() {
     assert!(a.hear(&mut b) > 0);
     assert_eq!(a.state(), ContactState::Active);
     let (x, y) = (a.view().contacts.remove(0), b.view().contacts.remove(0));
-    assert_eq!(x.fingerprint, y.fingerprint);
+    let own = [&mut a, &mut b].map(|d| d.view().own_fingerprint.expect("a key"));
+    assert_eq!([y.fingerprint, x.fingerprint], own, "each shows what the other reads out");
     assert_eq!((x.name.as_str(), y.name.as_str()), ("Ben", "Ada"));
     // the link is used up on both sides, also on the other seats
     a.pass(120);
@@ -404,11 +405,13 @@ fn a_wrong_fingerprint_opens_no_card() {
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let read_out = a.view().own_fingerprint.expect("before any partner");
+    let ours = b.view().own_fingerprint.expect("a key");
     let draft = b.import(&a.link());
-    let mut wrong = draft.fingerprint.clone();
+    let mut wrong = read_out.clone();
     let last = if wrong.ends_with('0') { "1" } else { "0" };
     wrong.replace_range(wrong.len() - 1.., last);
-    for typed in ["", wrong.as_str(), &draft.fingerprint[..65]] {
+    for typed in ["", wrong.as_str(), &read_out[..65], &ours] {
         let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, typed, Some("A".into()), Vec::new());
         assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
     }
@@ -417,9 +420,9 @@ fn a_wrong_fingerprint_opens_no_card() {
     assert_eq!(refusal(r), DiplomacyRefusal::NoCommonRelay);
     let r = b.seat().cmd_diplomacy_contact_propose(&"0".repeat(64), &draft.fingerprint, Some("A".into()), Vec::new());
     assert_eq!(refusal(r), DiplomacyRefusal::UnknownDraft);
-    let (x, y) = (a.view().key.expect("key"), b.view().key.expect("key"));
-    assert_eq!(draft.fingerprint, fingerprint(&x, &y));
-    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint.replace(' ', ""), Some("A".into()), Vec::new()).expect("put up");
+    assert_eq!(draft.fingerprint, read_out);
+    assert_eq!(read_out, fingerprint(&a.view().key.expect("key")));
+    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &read_out.replace(' ', ""), Some("A".into()), Vec::new()).expect("put up");
 }
 
 #[test]

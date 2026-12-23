@@ -59,7 +59,7 @@ pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactVie
         peer: peer.to_string(),
         name: name.to_string(),
         state,
-        fingerprint: fingerprint(&hex(1), &hex(2)),
+        fingerprint: fingerprint(&hex(2)),
         new_fingerprint: None,
         limit: LIMIT_DEFAULT,
         limit_ours: None,
@@ -73,14 +73,14 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
     DraftView {
         draft: id.to_string(),
         imported: true,
-        fingerprint: fingerprint(&hex(1), &hex(3)),
+        fingerprint: fingerprint(&hex(3)),
         common: vec!["wss://relay.example".to_string()],
         external: outside(name),
     }
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), key_trouble: None, key_shares: None, key_run: None, card: true, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), key_trouble: None, key_shares: None, key_run: None, card: true, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.
@@ -140,39 +140,27 @@ fn state(f: Facts) -> DiplomacyUi {
     }
 }
 
-/// D12: the number comes from this seat's own key and the key in the card,
-/// whatever the proposer typed or a draft says.
+/// D12: the number is computed here from the key in the card, whatever the
+/// proposer typed or a draft says.
 #[test]
 fn a_contact_card_shows_the_fingerprint_this_seat_computed() {
     let f = facts(vec![], vec![draft("d", "Harbour")], vec![]);
     let row = dressed(0, &vote(5, contact_op(PEER, 1, 3, "Our port")), &f);
-    assert_eq!(row.dip.fingerprint, fingerprint(&hex(1), &hex(3)));
+    assert_eq!(row.dip.fingerprint, fingerprint(&hex(3)));
     assert_eq!(row.dip.claims, "Calls itself Harbour\nwe trade");
     assert_eq!((row.text.as_str(), row.blocked.as_str(), row.notes_bad), ("Contact Our port", "", false));
 
     // a key nobody here has met
     let row = dressed(0, &vote(5, contact_op(PEER, 1, 4, "Harbour")), &f);
-    assert_eq!(row.dip.fingerprint, fingerprint(&hex(1), &hex(4)));
+    assert_eq!(row.dip.fingerprint, fingerprint(&hex(4)));
     assert_eq!(row.dip.claims, "");
     assert!(row.notes_bad && row.notes.starts_with("This seat knows no partner with this key"), "{}", row.notes);
 }
 
 #[test]
-fn without_the_own_key_a_contact_cannot_be_approved() {
-    let mut f = facts(vec![], vec![], vec![]);
-    if let Some(b) = f.book.as_mut() {
-        b.key = None;
-    }
-    let row = dressed(1, &vote(5, contact_op(PEER, 1, 3, "a")), &f);
-    assert_eq!((row.dip.fingerprint.as_str(), row.blocked.as_str()), ("", "Kein DAO-Schlüssel hier - Fingerabdruck unbekannt"));
-    f.book = None;
-    assert_ne!(dressed(0, &vote(5, contact_op(PEER, 1, 3, "a")), &f).blocked, "");
-}
-
-#[test]
 fn a_new_key_of_a_known_partner_warns() {
     let mut known = contact(PEER, "Harbour", ContactState::VerifyAgain);
-    known.new_fingerprint = Some(fingerprint(&hex(1), &hex(3)));
+    known.new_fingerprint = Some(fingerprint(&hex(3)));
     let f = facts(vec![known], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
     let row = dressed(0, &vote(5, contact_op(PEER, 2, 3, "Harbour")), &f);
     assert!(row.notes_bad && row.notes.starts_with("New key of a known partner"), "{}", row.notes);
@@ -370,7 +358,7 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     let mut st = state(facts(vec![c], vec![], vec![]));
     st.chosen = PEER.into();
     let c = st.chosen().expect("chosen");
-    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Fingerprint", "Fingerprint with the new key"]);
+    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Number of its key", "Number of its new key"]);
     assert_eq!(c.notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
     assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
 }

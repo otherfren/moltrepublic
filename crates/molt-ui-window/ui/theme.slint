@@ -2644,6 +2644,7 @@ export global Strings {
     in property <string> dp-c-active;
     in property <string> dp-c-verify;
     in property <string> dp-c-relink;
+    in property <string> dp-c-relink-why;
     in property <string> dp-c-ended;
     in property <string> dp-c-separated;
     in property <string> dp-calls;
@@ -2651,9 +2652,10 @@ export global Strings {
     in property <string> dp-fp;
     in property <string> dp-fp-new;
     in property <string> dp-fp-compare;
-    in property <string> dp-fp-how;
+    in property <string> dp-fp-own;
+    in property <string> dp-fp-tell;
+    in property <string> dp-fp-copy;
     in property <string> dp-fp-enter;
-    in property <string> dp-fp-none;
     in property <string> dp-key-unknown;
     in property <string> dp-no-relay;
     in property <string> dp-relays;
@@ -3228,6 +3230,9 @@ export global Diplomacy {
     in-out property <bool> offered;
     // what a lost seat costs the DAO key ("" = there is none)
     in-out property <string> key-loss;
+    // the number of our key ("" = there is none)
+    in-out property <string> own-print;
+    in-out property <bool> must-end; // the chosen connection leads nowhere
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;
