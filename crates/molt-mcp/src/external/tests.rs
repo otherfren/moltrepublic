@@ -368,6 +368,28 @@ async fn the_slow_and_the_silent_are_cut_off() {
 }
 
 #[tokio::test]
+async fn a_good_key_keeps_its_connection() {
+    let (at, _seen) = up_with(both(), QUICK).await;
+    let mut s = TcpStream::connect(at).await.expect("connect");
+    let ask = request("GET", "/v1/queue", "", "").replace("Connection: close\r\n", "");
+    let since = Instant::now();
+    while since.elapsed() < 2 * QUICK.stranger {
+        s.write_all(ask.as_bytes()).await.expect("open");
+        let mut some = [0u8; 4096];
+        assert!(s.read(&mut some).await.expect("open") > 0, "after {:?}", since.elapsed());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[test]
+fn the_key_goes_no_further_than_its_check() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, format!("Bearer {}", good()).parse().expect("a header"));
+    assert_eq!(take_key(&mut headers).0, good());
+    assert!(headers.is_empty());
+}
+
+#[tokio::test]
 async fn pipelined_requests_are_answered_in_order() {
     let (at, seen) = up().await;
     let keep = |r: String| r.replace("Connection: close\r\n", "");
