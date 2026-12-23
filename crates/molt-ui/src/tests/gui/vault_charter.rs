@@ -406,3 +406,50 @@ fn vault_rotation_vote_warns_about_recovery() {
     confirm(&ui);
     assert_eq!(got.borrow()[0].1.trim(), "vault-rotation");
 }
+
+/// Diplomacy is named at the founding too, and picked by no click there.
+#[test]
+fn the_founding_table_names_diplomacy_but_never_picks_it() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = setup_form(3, 5);
+    let boxes = |ui: &AppWindow| checks_in(&window_root(ui), &ui.global::<Strings>().get_feat_diplomacy());
+    assert!(boxes(&ui).is_empty(), "not before the build offers it");
+    ui.global::<crate::Diplomacy>().set_offered(true);
+    settle();
+    let row = boxes(&ui);
+    assert_eq!(row.len(), 1);
+    let before = crate::actions::ritual::charter_features(&ui);
+    click(&ui, &row[0]);
+    settle();
+    assert!(!has_text(&boxes(&ui)[0], "✓"), "the box stays empty");
+    assert_eq!(crate::actions::ritual::charter_features(&ui), before);
+}
+
+/// An enabled Diplomacy rides like the Consulate, off or not.
+#[test]
+fn an_enabled_diplomacy_rides_every_feature_vote() {
+    for mode in [1, 2, 3] {
+        let (ui, _shown, got) = org_modal(ON);
+        ui.global::<crate::Diplomacy>().set_mode(mode);
+        ui.global::<crate::Consulate>().set_mode(1);
+        settle();
+        let memory = ui.global::<Strings>().get_feat_memory().to_string();
+        click(&ui, &checks_in(&modal(&ui), &memory).remove(0));
+        confirm(&ui);
+        let keys: Vec<String> = got.borrow()[0].1.split_whitespace().map(str::to_string).collect();
+        assert_eq!(keys, ["memory", "consulate", "diplomacy"], "mode {mode}");
+    }
+}
+
+#[test]
+fn the_org_modal_votes_diplomacy_in_once_the_build_offers_it() {
+    let (ui, _shown, got) = org_modal(ON);
+    let name = format!("{}{}", ui.global::<Strings>().get_feat_diplomacy(), ui.global::<Strings>().get_feat_wip());
+    assert_eq!(name, "Diplomacy (Work in Progress)");
+    assert!(checks_in(&modal(&ui), &name).is_empty(), "not before");
+    ui.global::<crate::Diplomacy>().set_offered(true);
+    settle();
+    click(&ui, &checks_in(&modal(&ui), &name).remove(0));
+    confirm(&ui);
+    assert_eq!(got.borrow()[0], ("set_features".to_string(), " diplomacy".to_string()));
+}
