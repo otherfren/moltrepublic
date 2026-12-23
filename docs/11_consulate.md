@@ -1,6 +1,6 @@
 # Consulate: requests from external clients
 
-**Status: planning draft, 2026-12-22. Built: the surface on the chain
+**Status: PARTLY BUILT, 2026-12-23, and off in every build. Built: the surface on the chain
 (`core/consulate.rs`, `engine/chain/consulate.rs`), which no republic can enable
 until `CONSULATE_READY` is set; API keys, settings and the switch as votes
 (`engine/consulate/`, `mcp/consulate.rs`); ids and record types, key
@@ -19,7 +19,8 @@ External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any
 participating instance.
 
-**Scope:** incoming requests only. Messages between DAOs are
+**Scope:** requests from clients, and messages the DAO sends to a client on its
+own. Messages between DAOs are
 [Diplomacy](12_dao_chat.md); commissioning other DAOs is out of scope. The
 Consulate is built first.
 
@@ -86,6 +87,17 @@ Consulate is built first.
 - **Immutable requests.** To correct one, withdraw it and submit again.
 - **No rework** on an answered request; submit a new one.
 
+### Messages from the DAO
+
+- **The DAO can start.** It may put a message into a client's result queue
+  without a request before it. *(decided 2026-12-22)*
+- Same rules as an answer: any member proposes, m-of-n decides, same release
+  rule, pause and switch-off, same formats and retention.
+- An entry nobody fetched is deleted after the DAO's retention period, 3 days
+  unless changed by vote. *(decided 2026-12-22)*
+- One queue per API key holds released answers and messages. The client polls it
+  at any instance; nothing is pushed.
+
 ### Queue, limits, retention
 
 - **Free choice:** members pick what they work on; sorting implies no order.
@@ -122,6 +134,10 @@ Consulate is built first.
 - External status words: `open`, `cancel_requested`, `answered`, `discarded`,
   `withdrawn`.
 - Competing answers close when one is approved.
+- A message goes to one API key. It may refer to an earlier request; a client
+  replies with a new request that names the message.
+- A client may confirm an entry of its queue. It then leaves the queue, stays
+  readable until the retention period ends, and members see it as fetched.
 
 ## Proposed design
 
@@ -248,6 +264,9 @@ tool catalogue with their own connection pool.
 | `request_cancel` | `POST /v1/requests/{id}/cancel` | `cancel_requested` or `withdrawn` |
 | `request_status` | `GET /v1/requests/{id}/status` | status |
 | `request_result` | `GET /v1/requests/{id}/result` | released result, else status |
+| `queue_list` | `GET /v1/queue` | released answers and messages not confirmed yet |
+| `message_read` | `GET /v1/messages/{id}` | one message |
+| `queue_confirm` | `POST /v1/queue/{id}/confirm` | takes an entry off the queue: `answer_id` for an answer, `id` for a message |
 
 - One set of keys, ids, idempotency keys, statuses, errors and counters.
 - Errors: `invalid_key`, `not_synced`, `limit_open`, `rate_limited`,
@@ -339,6 +358,9 @@ Sample data:
   vote on it.
 - **View.** After a vote on page three and a live update, going back lands at
   the same place in the filtered list.
+- **Message from the DAO.** Without any request a member proposes a message to a
+  key; after the vote and the release the client finds it in its queue at A and
+  at B, confirms it at A, and B no longer lists it. Another key never sees it.
 - **Retention.** Each seat drops request, result, discussion and votes from view
   and store together, 3 days after its recorded close time. Hash and ids remain.
   An equally old open request stays.
