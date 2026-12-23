@@ -384,6 +384,7 @@ impl ConsulateUi {
             None => fill(l.cs_release, &r.secs.div_ceil(60).max(1).to_string()),
             Some("paused") => fill(l.cs_held, l.cs_h_paused),
             Some("switched off") => fill(l.cs_held, l.cs_h_off),
+            Some(FORGOTTEN) => l.cs_forgotten.to_string(),
             Some(_) => fill(l.cs_held, l.cs_h_chain),
         }
     }
@@ -395,7 +396,11 @@ impl ConsulateUi {
         let (status, answer) = match item.client_sees.as_ref() {
             Some(ExternalAnswer::Result(r)) => (&r.status, r.answer_id.as_ref()),
             Some(ExternalAnswer::Request { status, .. }) => (status, None),
-            _ => return (l.cs_loading.to_string(), String::new(), String::new()),
+            _ => {
+                let gone = item.release.as_ref().is_some_and(|r| r.held.as_deref() == Some(FORGOTTEN));
+                let word = if gone { l.cs_not_synced } else { l.cs_loading };
+                return (word.to_string(), String::new(), String::new());
+            }
         };
         let word = match status.status {
             _ if status.expired => l.cs_expired,
@@ -482,6 +487,9 @@ pub(crate) fn number(field: &str) -> Result<Option<u32>, ()> {
         t => t.parse().map(Some).map_err(|_| ()),
     }
 }
+
+/// The engine's word for a decision that never leaves this seat.
+const FORGOTTEN: &str = "no longer on record";
 
 /// Whether the read says the entry is not held here any more.
 pub(crate) fn is_gone(e: &MoltError) -> bool {

@@ -236,9 +236,12 @@ fn a_release_names_its_time_or_what_holds_it() {
     i.release = Some(ReleaseView { secs: 61, held: None });
     assert_eq!(state_with(i.clone()).release(), "Released at the latest in 2 min");
     i.release = Some(ReleaseView { secs: 61, held: Some("paused".to_string()) });
-    let mut st = state_with(i);
+    let mut st = state_with(i.clone());
     st.lang = 1;
     assert_eq!(st.release(), "Freigabe wartet: pausiert");
+    i.release = Some(ReleaseView { secs: 0, held: Some("no longer on record".to_string()) });
+    assert_eq!(state_with(i.clone()).release(), "Never released: no longer on record");
+    assert_eq!(state_with(i).sees().0, "Not synchronised");
 }
 
 #[test]

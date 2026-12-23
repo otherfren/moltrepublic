@@ -2291,6 +2291,8 @@ lexicon! {
     cs_about_missing: "not here", "nicht hier";
     cs_release: "Released at the latest in {} min", "Freigabe spätestens in {} min";
     cs_held: "Release waits: {}", "Freigabe wartet: {}";
+    cs_forgotten: "Never released: no longer on record", "Nie freigegeben: nicht mehr verzeichnet";
+    cs_not_synced: "Not synchronised", "Nicht synchron";
     cs_h_paused: "paused", "pausiert";
     cs_h_off: "switched off", "ausgeschaltet";
     cs_h_chain: "chain not settled", "Kette nicht geklärt";
