@@ -559,11 +559,14 @@ pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
         let (a, w, weak) = (ask(), cx.wallet.clone(), cx.weak.clone());
         cx.rt.spawn(async move {
             let v = read(&w, &a).await;
+            let to = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
+                if let Some(ui) = to.upgrade() {
                     land(&ui, &a, v);
                 }
             });
+            // the pass before published the rows as they were
+            crate::mirror::publish_ui_state(&w, &weak).await;
         });
     });
     let cx = ctx.clone();
