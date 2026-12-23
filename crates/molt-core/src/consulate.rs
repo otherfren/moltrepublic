@@ -478,6 +478,9 @@ fn check_key_set(k: &KeySet) -> Result<(), String> {
     if k.desc.len() > DESC_MAX {
         return Err(format!("desc: at most {DESC_MAX} bytes"));
     }
+    if k.desc.chars().any(|c| c != '\n' && crate::operator::hidden(c)) {
+        return Err("desc: no invisible characters".to_string());
+    }
     check_limits(&k.limits)
 }
 
