@@ -186,7 +186,7 @@ fn a_message_never_acknowledged_goes_and_may_come_again() {
 /// Twenty partners, one of them with far too much: each comes up.
 #[test]
 fn partners_take_turns() {
-    let all = || (0..100).map(|n| (0, n)).chain((1..20).map(|p| (p, 1_000 * p)));
+    let all = || (0..100).map(|n| (0, n)).chain((1..20).map(|p| (p, 1_000 * p))).map(|(p, n)| (p.to_string(), n.to_string(), n));
     let of = |turn| super::contact::in_turns(all(), turn, |n| (n != 1_000).then_some(n));
     let mut seen = std::collections::BTreeSet::new();
     for turn in 0..100 {
@@ -196,8 +196,26 @@ fn partners_take_turns() {
         seen.extend(now);
     }
     assert_eq!(seen.iter().filter(|n| **n >= 1_000).count(), 18, "all but the one that is not due");
-    let few = super::contact::in_turns(all().filter(|(p, _)| *p < 3), 0, Some);
+    let few = super::contact::in_turns(all().filter(|(.., n)| *n < 3_000), 0, Some);
     assert_eq!(few.iter().filter(|n| **n < 100).count(), 10, "free places are used");
+}
+
+/// The signatures under way are those of the first places.
+#[test]
+fn a_statement_that_is_done_leaves_the_others_their_places() {
+    for partners in [1, 3, 40] {
+        for turn in 0..200 {
+            let of = |gone: Option<u64>| {
+                let all = (0..40_u64).filter(|n| Some(*n) != gone).map(|n| ((n % partners).to_string(), n.to_string(), n));
+                super::contact::in_turns(all, turn, Some)
+            };
+            let before = of(None);
+            for done in &before {
+                let after = of(Some(*done));
+                assert!(before.iter().filter(|n| *n != done).all(|n| after.contains(n)), "{partners} partners, turn {turn}");
+            }
+        }
+    }
 }
 
 /// One partner says different things under one id to different
