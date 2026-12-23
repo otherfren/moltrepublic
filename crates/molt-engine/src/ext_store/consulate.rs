@@ -697,8 +697,10 @@ impl State {
         if f.decisions.len() >= DECISIONS_KEPT && known.len() >= f.quorum().max(f.vouchers()) {
             return known.iter().max_by_key(|c| c.at).map(|c| (c.kind, None));
         }
+        // a seat may take its agreement back: enough others saw it whole
         let acks = marks(e).filter(|m| f.seats.contains(&m.by) && m.ack).count();
-        if e.at(&CANCEL).is_some() && acks >= f.quorum() {
+        let seen = f.others(e).filter(|c| c.kind == ClosedKind::Withdrawn).count();
+        if e.at(&CANCEL).is_some() && (acks >= f.quorum() || seen >= f.vouchers()) {
             return Some((ClosedKind::Withdrawn, None));
         }
         if f.off(e) {

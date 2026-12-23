@@ -7,6 +7,7 @@ use super::messages::send as message_vote;
 use super::*;
 
 const ABCD: [&str; 4] = ["a", "b", "c", "d"];
+const ABCDE: [&str; 5] = ["a", "b", "c", "d", "e"];
 
 impl World {
     pub(super) fn up(&mut self, name: &str, on: bool) {
@@ -44,6 +45,34 @@ impl World {
 
     fn kind(&mut self, name: &str, id: &str) -> Option<ClosedKind> {
         self.closed(name, id).map(|c| c.kind)
+    }
+
+    /// The seats hold the same, and one alone has seen it end.
+    fn one_alone(&mut self, id: &str) -> bool {
+        let e = |w: &mut Self, s: &str| w.open(s).shelf.root(&hash_of(id)).map(|e| (e.digest(), e.life.closed.map(|c| c.kind)));
+        let all: Vec<_> = ABCD.iter().map(|s| e(self, s)).collect();
+        let ended: Vec<_> = all.iter().flatten().filter_map(|(_, kind)| *kind).collect();
+        all.iter().all(|x| x.as_ref().map(|x| &x.0) == all[0].as_ref().map(|x| &x.0))
+            && matches!(ended[..], [ClosedKind::Off | ClosedKind::Withdrawn])
+    }
+
+    /// The seats hold the same, and those that closed it as off had done so
+    /// before e's intake came.
+    fn split_by_off(&mut self, id: &str) -> bool {
+        let id = hash_of(id);
+        let of_e = |r: &ExtRecord| matches!(r, ExtRecord::Intake(i) if i.via == "e");
+        let mut rows = BTreeSet::new();
+        ABCD.iter().all(|s| {
+            let Some(e) = self.open(s).shelf.root(&id) else { return false };
+            rows.insert(e.digest());
+            let inert = e.records().find(|h| of_e(&h.rec)).map(|h| h.inert);
+            rows.len() == 1
+                && match e.life.closed.map(|c| c.kind) {
+                    None => inert == Some(false),
+                    Some(ClosedKind::Off) => inert == Some(true),
+                    Some(_) => false,
+                }
+        })
     }
 
     /// The counters say what counting again says.
@@ -137,6 +166,37 @@ fn a_seat_that_missed_an_off_signs_nothing_on_it() {
     w.until(600, |w| w.st("a").ext_synced());
     let vote = discard(&w, &id);
     assert_eq!(w.st("a").ext_sign_blocker(&vote), Some(Why::RequestClosed));
+}
+
+/// The others got the request only after the off, with a newer intake: the
+/// records are the same, and which intake came first only c knows. A decision
+/// ends it everywhere.
+#[test]
+fn a_seat_alone_with_an_off_keeps_it_until_the_decision() {
+    let mut w = World::new(&ABCDE);
+    for name in ["a", "b", "d", "e"] {
+        w.up(name, false);
+    }
+    let id = w.submit("c", "one", "text");
+    w.run(5);
+    w.commit(mode(1, "off", 1));
+    w.run(3);
+    w.commit(mode(2, "on", 1));
+    w.run(70);
+    let (r, fresh) = (w.request("one", "text"), w.intake(&id, "e", w.now, 2));
+    for name in ["a", "b", "d"] {
+        w.follow(name);
+        w.up(name, true);
+        w.send("e", name, &[ExtRecord::Request(r.clone()), fresh.clone()]);
+    }
+    w.run(2 * SUMMARY_SECS);
+    let kinds = |w: &mut World| ABCD.map(|s| w.kind(s, &id));
+    assert_eq!(kinds(&mut w), [None, None, Some(ClosedKind::Off), None]);
+    assert!(w.split_by_off(&id));
+    let end = discard(&w, &id);
+    w.commit(end);
+    w.run(2 * SUMMARY_SECS);
+    assert_eq!(kinds(&mut w), [Some(ClosedKind::Discard); 4]);
 }
 
 // --- catching up ---------------------------------------------------------------
@@ -339,6 +399,33 @@ fn seats_agree_on_the_end() {
     assert!(w.same_rows());
 }
 
+/// e agrees to a withdrawal, shows it to some, and takes it back.
+#[test]
+fn a_withdrawal_that_enough_seats_saw_holds_for_all() {
+    let mut w = World::new(&ABCDE);
+    w.up("e", false);
+    let id = w.submit("a", "one", "text");
+    w.run(6);
+    let vote = discard(&w, &id);
+    assert!(w.st("d").ext_note_signed(9, &applied(9, vote)), "d agrees to no withdrawal");
+    let cancel = w.cancel(&id, "a");
+    w.put("a", cancel);
+    w.run(10);
+    let yes = w.signed_mark(&id, "e", 1, true, None);
+    let no = w.signed_mark(&id, "e", 2, false, None);
+    for s in ["a", "b"] {
+        w.send("e", s, std::slice::from_ref(&yes));
+    }
+    w.beat_with(|_, _, _| false);
+    w.beat_with(|_, _, _| false);
+    assert_eq!(ABCD.map(|s| w.kind(s, &id)), [Some(ClosedKind::Withdrawn), Some(ClosedKind::Withdrawn), None, None]);
+    for s in ABCD {
+        w.send("e", s, std::slice::from_ref(&no));
+    }
+    w.run(SUMMARY_SECS + 60);
+    assert_eq!(ABCD.map(|s| w.kind(s, &id)), [Some(ClosedKind::Withdrawn); 4]);
+}
+
 // --- the gate --------------------------------------------------------------------
 
 /// A vote names a version of its own kind, under the request's own key.
@@ -448,7 +535,7 @@ fn differences(w: &mut World, ids: &[String]) -> Vec<String> {
 /// seat that tells every seat something else.
 fn random_run(seed: u64, evil: bool, steps: usize) -> Vec<String> {
     let mut g = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    let names: &[&str] = if evil { &["a", "b", "c", "d", "e"] } else { &ABCD };
+    let names: &[&str] = if evil { &ABCDE } else { &ABCD };
     let mut w = World::new(names);
     if evil {
         w.up("e", false);
@@ -511,6 +598,16 @@ fn random_run(seed: u64, evil: bool, steps: usize) -> Vec<String> {
     for s in ABCD {
         w.counted(s);
         assert!(w.st(s).ext_synced(), "seed {seed}: {s}");
+    }
+    // e can leave one seat alone with an end until the decision, not beyond
+    let split: Vec<String> = ids.iter().filter(|id| evil && w.one_alone(id)).cloned().collect();
+    if !split.is_empty() {
+        println!("seed {seed}: {} alone", split.len());
+        for id in &split {
+            let d = discard(&w, id);
+            w.commit(d);
+        }
+        w.run(2 * SUMMARY_SECS);
     }
     differences(&mut w, &ids)
 }
