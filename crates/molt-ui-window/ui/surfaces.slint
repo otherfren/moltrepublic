@@ -66,7 +66,7 @@ export component MockBadge inherits Rectangle {
 
 // One pane/view header: Twemoji glyph + title + the mock badge, and an
 // optional one-line hint underneath (the honest "what this will be" line).
-component PaneHeader inherits VerticalLayout {
+export component PaneHeader inherits VerticalLayout {
     in property <string> glyph;
     in property <string> title;
     in property <string> hint: "";
@@ -116,7 +116,7 @@ component PaneHeader inherits VerticalLayout {
 
 // The standard content panel every pane's body sits on (chat's message list
 // idiom): a themed surface with a Flickable + scroll hint.
-component PanePanel inherits Rectangle {
+export component PanePanel inherits Rectangle {
     in property <string> scroll-key;
     changed scroll-key => { fl.viewport-y = 0px; }
     vertical-stretch: 1;
@@ -149,7 +149,7 @@ component PanePanel inherits Rectangle {
 // optional leading glyph renders in the Twemoji font (never plain-text
 // emoji in labels); `muted` turns it into a quiet outline (e.g. a signer
 // who has not signed yet).
-component TagChip inherits Rectangle {
+export component TagChip inherits Rectangle {
     in property <string> label;
     in property <string> glyph: "";
     in property <bool> muted: false;
@@ -3859,7 +3859,7 @@ component VaultStateChip inherits TagChip {
 }
 
 // A quiet one-line placeholder inside a pane panel.
-component VaultNote inherits Text {
+export component VaultNote inherits Text {
     color: Theme.dim;
     font-size: Theme.fs-cap;
     wrap: word-wrap;

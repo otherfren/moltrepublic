@@ -255,6 +255,10 @@ pub(crate) struct OrgStats {
     /// Whether a vote can switch the vault on (engine
     /// `StatusView.vault_enable`).
     pub(crate) vault_enable: molt_core::vault::VaultEnable,
+    /// The Consulate's switch; `None` = not enabled.
+    pub(crate) consulate_mode: Option<molt_core::consulate::ModeValue>,
+    /// The rule's m.
+    pub(crate) threshold: usize,
     /// The vault is out of reach for want of seats: a majority republic
     /// below `VAULT_MIN_SEATS`.
     pub(crate) vault_few_members: bool,
@@ -1128,6 +1132,7 @@ impl ChatUiState {
         (temporary, persistent)
     }
 }
+#[derive(Default)]
 pub(crate) struct SurfaceData {
     pub(crate) key: String,
     pub(crate) name: String,
@@ -1232,7 +1237,7 @@ pub(crate) struct TalkLineData {
 /// `Default` = "no decision selected": the compact panel above a chat needs
 /// an empty row when the selected channel is not a decision at all, and the
 /// panel itself is gated on `selected_org` so the empty one never renders.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ProposalRowData {
     pub(crate) id: i32,
     pub(crate) text: String,
@@ -1254,6 +1259,8 @@ pub(crate) struct ProposalRowData {
     pub(crate) patch_op: bool,
     /// A pending `task_ops` package: the card opens it on the board.
     pub(crate) board_op: bool,
+    /// The Consulate's request or message it decides ("" = none).
+    pub(crate) request: String,
     pub(crate) wallet_init: bool,
     /// set_relays: the vote card renders the pool DIFF instead of the
     /// generic Ist/Soll pair — one row per union member, marked
@@ -1354,6 +1361,8 @@ pub(crate) async fn gather_surfaces(
                     .collect(),
                 features: s.features,
                 vault_enable: s.vault_enable,
+                consulate_mode: s.consulate_mode,
+                threshold: s.threshold,
                 vault_few_members: {
                     let n = u8::try_from(s.members.len()).unwrap_or(u8::MAX);
                     let m = u8::try_from(s.threshold).unwrap_or(u8::MAX);
@@ -1527,6 +1536,16 @@ pub(crate) async fn gather_surfaces(
             .await
         {
             snaps.push((sf, snap));
+        }
+    }
+    // a Consulate switched off has no pane: the vote that switches it on
+    // stands beside the feature list
+    if org_stats.consulate_mode == Some(molt_core::consulate::ModeValue::Off) {
+        let read = Command::ReadState { surface: Surface::Consulate, channel: None, view: None };
+        if let Ok(Reply::State(off)) = wallet.execute(read).await {
+            if let Some((_, org)) = snaps.iter_mut().find(|(sf, _)| *sf == Surface::Organization) {
+                org.pending.extend(off.pending);
+            }
         }
     }
     // D2 read-receipts trigger: while the chat surface is the one on screen,
@@ -1968,7 +1987,14 @@ pub(crate) fn surface_data(
             let text = vault
                 .and_then(|ctx| vault_title(lang, &p.payload, ctx, pending_replaces(ctx, &p.payload)));
             let blocked = vault.and_then(|v| vault_vote_block(v, p.id.0)).map(|r| crate::i18n::localize_vault_refusal(lang, &r));
+            let (notes, notes_bad) = if p.surface == Surface::Consulate {
+                crate::consulate::op_notes(lang, &p.payload, &snap.applied)
+            } else {
+                (row.notes.clone(), row.notes_bad)
+            };
             let row = ProposalRowData {
+                notes,
+                notes_bad,
                 blocked: blocked.unwrap_or_else(|| row.blocked.clone()),
                 talk: talk.get(&p.id.0).cloned().unwrap_or_default(),
                 ..row
@@ -2144,6 +2170,7 @@ pub(crate) fn to_proposal_row(p: &ProposalRowData) -> ProposalRow {
         charter_op: p.charter_op,
         patch_op: p.patch_op,
         board_op: p.board_op,
+        request: p.request.as_str().into(),
         relay_op: !p.relay_changes.is_empty(),
         relay_changes: ModelRc::new(VecModel::from(
             p.relay_changes
@@ -2282,6 +2309,8 @@ fn decided_stamp(p: &molt_core::ProposalView) -> String {
 
 pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRowData {
     let lex = Lexicon::of(lang);
+    let consulate_moot =
+        p.moot.as_deref().filter(|_| p.surface == Surface::Consulate).map(|m| crate::i18n::localize_consulate_moot(lang, m));
     let op = p
         .payload
         .get("op")
@@ -2339,6 +2368,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         charter_op: op == "set_charter",
         patch_op: op == "wiki_patch",
         board_op: op == molt_core::board_fold::OP,
+        request: if p.surface == Surface::Consulate { crate::consulate::root_of(&p.payload).unwrap_or_default() } else { String::new() },
         wallet_init: p.surface == Surface::Wallet && op == "wallet_init",
         relay_changes: match op {
             "set_relays" => relay_pool_diff(&p.current, &p.proposed),
@@ -2398,6 +2428,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
             Some("deleted") => lex.pc_moot_deleted,
             Some("persistent") => lex.pc_moot_persistent,
             Some("no_vault") => lex.pc_moot_no_vault,
+            Some(_) if consulate_moot.is_some() => consulate_moot.as_deref().unwrap_or_default(),
             Some(other) => other,
             None => "",
         }
@@ -2573,6 +2604,9 @@ pub(crate) fn display_title(lang: i32, v: &serde_json::Value) -> String {
         return t;
     }
     if let Some(t) = crate::wallet::op_title(lang, op) {
+        return t;
+    }
+    if let Some(t) = crate::consulate::op_title(lang, v) {
         return t;
     }
     op.and_then(|o| org_op_label(lang, o))

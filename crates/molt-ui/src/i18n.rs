@@ -46,6 +46,18 @@ pub(crate) fn localize_headline(lang: i32, phrase: &str) -> String {
     .to_string()
 }
 
+/// Why an open Consulate vote can no longer pass.
+pub(crate) fn localize_consulate_moot(lang: i32, why: &str) -> String {
+    use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
+    let all = [
+        V::Stale, V::KeyChange, V::KeyReused, V::TooManyKeys, V::UnknownKey, V::Revoked, V::ModeChange, V::Off, V::Decided,
+    ];
+    match all.into_iter().map(C::Void).find(|r| lang == 1 && r.to_string() == why) {
+        Some(r) => consulate_refusal_de(&r),
+        None => why.to_string(),
+    }
+}
+
 /// One Consulate refusal in German; a malformed payload keeps its field name.
 fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
     use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
@@ -2209,4 +2221,117 @@ lexicon! {
     wl_loss_title: "Key part damaged", "Schlüsselteil beschädigt";
     wl_loss_body: "The key part file is unreadable. Set it aside to continue; older backups keep their copy.", "Die Schlüsselteil-Datei ist unlesbar. Beiseitelegen, um weiterzumachen; ältere Backups behalten ihre Kopie.";
     wl_loss_confirm: "Set aside", "Beiseitelegen";
+    // the Consulate
+    feat_consulate: "Consulate", "Konsulat";
+    feat_d_consulate: "after the founding, by vote", "nach der Gründung, per Abstimmung";
+    cs_title_requests: "Requests", "Anfragen";
+    cs_title_keys: "API keys", "API-Schlüssel";
+    cs_waiting: "Waiting", "Wartend";
+    cs_discussion: "Discussion / vote", "Diskussion / Abstimmung";
+    cs_done: "Done", "Erledigt";
+    cs_discarded: "Discarded", "Verworfen";
+    cs_ended: "Withdrawn or ended", "Zurückgezogen oder beendet";
+    cs_search: "Search", "Suchen";
+    cs_all_states: "All states", "Alle Zustände";
+    cs_all_keys: "All keys", "Alle Schlüssel";
+    cs_both_ways: "Both directions", "Beide Richtungen";
+    cs_incoming: "Incoming", "Eingehend";
+    cs_outgoing: "Outgoing", "Ausgehend";
+    cs_my_vote: "My vote missing", "Meine Stimme fehlt";
+    cs_new_message: "New message", "Neue Nachricht";
+    cs_col_received: "Received", "Eingang";
+    cs_col_text: "Request", "Anfrage";
+    cs_col_key: "Key", "Schlüssel";
+    cs_col_state: "Status", "Status";
+    cs_col_active: "Activity", "Aktivität";
+    cs_empty: "Nothing here", "Nichts hier";
+    cs_range: "{a}-{b} of {n}", "{a}-{b} von {n}";
+    cs_st_discussion: "Discussion", "Diskussion";
+    cs_st_vote: "Vote", "Abstimmung";
+    cs_st_decided: "Decided", "Entschieden";
+    cs_st_answered: "Answered", "Beantwortet";
+    cs_st_sent: "Sent", "Gesendet";
+    cs_st_fetched: "Fetched", "Abgeholt";
+    cs_st_withdrawn: "Withdrawn", "Zurückgezogen";
+    cs_st_revoked: "Key revoked", "Schlüssel gesperrt";
+    cs_st_dropped: "Not sent", "Nicht gesendet";
+    cs_st_open: "Open", "Offen";
+    cs_withdrawal: "Withdrawal requested", "Rückzug angefragt";
+    cs_revised: "Answer taken back", "Antwort zurückgenommen";
+    cs_unsynced: "Not synchronised - voting paused", "Nicht synchron - Abstimmung ruht";
+    cs_paused: "Paused", "Pausiert";
+    cs_paused_note: "Paused - no new requests, nothing leaves", "Pausiert - keine neuen Anfragen, nichts geht hinaus";
+    cs_unreachable: "Threshold unreachable", "Schwelle nicht erreichbar";
+    cs_loading: "Content still loading", "Inhalt lädt noch";
+    cs_expired: "Expired", "Abgelaufen";
+    cs_left: "No longer in this filter: {}", "Nicht mehr im Filter: {}";
+    cs_outside: "From outside - not verified", "Von außen - ungeprüft";
+    cs_via: "came in through", "eingegangen über";
+    cs_request: "Request", "Anfrage";
+    cs_message: "Message", "Nachricht";
+    cs_answer: "Answer", "Antwort";
+    cs_approach: "Approach", "Vorgehen";
+    cs_version: "{kind} {a} of {b}", "{kind} {a} von {b}";
+    cs_no_version: "No answer yet", "Noch keine Antwort";
+    cs_preview: "External preview", "Außenansicht";
+    cs_sees: "The client sees", "Der Client sieht";
+    cs_propose_answer: "Propose answer", "Antwort vorschlagen";
+    cs_propose_approach: "Propose approach", "Vorgehen vorschlagen";
+    cs_discard: "Discard request", "Anfrage verwerfen";
+    cs_follow_up: "Follow-up", "Nachtrag";
+    cs_text: "Text", "Text";
+    cs_json: "JSON (optional)", "JSON (optional)";
+    cs_about: "Refers to {}", "Bezug: {}";
+    cs_about_missing: "not here", "nicht hier";
+    cs_release: "Released at the latest in {} min", "Freigabe spätestens in {} min";
+    cs_held: "Release waits: {}", "Freigabe wartet: {}";
+    cs_h_paused: "paused", "pausiert";
+    cs_h_off: "switched off", "ausgeschaltet";
+    cs_h_chain: "chain not settled", "Kette nicht geklärt";
+    cs_back: "Back to list", "Zurück zur Liste";
+    cs_pick: "Choose an entry", "Eintrag wählen";
+    cs_open_request: "Open request", "Anfrage öffnen";
+    cs_open_of: "{a} of {b} open", "{a} von {b} offen";
+    cs_new_key: "New key", "Neuer Schlüssel";
+    cs_desc: "Description", "Beschreibung";
+    cs_l_open: "Open requests", "Offene Anfragen";
+    cs_l_bytes: "Bytes per request", "Bytes je Anfrage";
+    cs_l_min: "Requests per minute", "Anfragen je Minute";
+    cs_l_hour: "Requests per hour", "Anfragen je Stunde";
+    cs_l_polls: "Polls per minute", "Abfragen je Minute";
+    cs_dao_default: "DAO default", "DAO-Standard";
+    cs_own: "own value", "eigener Wert";
+    cs_stopped: "Stopped on this seat", "Auf diesem Sitz gesperrt";
+    cs_overlap: "Old key works until {}", "Alter Schlüssel gilt bis {}";
+    cs_reveal: "Show key", "Schlüssel anzeigen";
+    cs_once: "Shown once - copy it now", "Nur einmal sichtbar - jetzt kopieren";
+    cs_close: "Close", "Schließen";
+    cs_edit: "Edit", "Bearbeiten";
+    cs_renew_short: "Renew", "Erneuern";
+    cs_renew: "Renew key", "Schlüssel erneuern";
+    cs_renew_hours: "Old key still works (hours)", "Alter Schlüssel gilt weiter (Stunden)";
+    cs_revoke_short: "Revoke", "Sperren";
+    cs_revoke: "Revoke key - open requests close", "Schlüssel sperren - offene Anfragen schließen";
+    cs_limits: "Limits", "Grenzen";
+    cs_keep_hours: "Keep closed requests (hours)", "Geschlossene Anfragen behalten (Stunden)";
+    cs_bad_number: "Not a valid number", "Keine gültige Zahl";
+    cs_no_keys: "No API keys yet", "Noch keine API-Schlüssel";
+    cs_revoked_n: "{} revoked", "{} gesperrt";
+    cs_pause: "Pause", "Pausieren";
+    cs_resume: "Resume", "Fortsetzen";
+    cs_off_short: "Switch off", "Abschalten";
+    cs_off: "Switch off - discards open requests", "Abschalten - verwirft offene Anfragen";
+    cs_switch_on: "Switch on", "Einschalten";
+    cs_t_key_new: "New API key: {}", "Neuer API-Schlüssel: {}";
+    cs_t_key: "API key: {}", "API-Schlüssel: {}";
+    cs_t_revoke: "Revoke API key: {}", "API-Schlüssel sperren: {}";
+    cs_t_limits: "API key limits", "Grenzen der API-Schlüssel";
+    cs_t_on: "Consulate: switch on", "Konsulat: einschalten";
+    cs_t_paused: "Consulate: pause", "Konsulat: pausieren";
+    cs_t_off: "Consulate: switch off", "Konsulat: abschalten";
+    cs_t_answer: "Answer to {}", "Antwort auf {}";
+    cs_t_approach: "Approach for {}", "Vorgehen für {}";
+    cs_t_discard: "Discard request {}", "Anfrage verwerfen: {}";
+    cs_t_message: "Message {}", "Nachricht {}";
+    cs_n_secret: "New secret - the old one works for {} h", "Neues Geheimnis - das alte gilt noch {} h";
 }

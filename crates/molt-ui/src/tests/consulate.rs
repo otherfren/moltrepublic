@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Consulate's view model: no window.
+
+use molt_core::consulate::client::{ExternalAnswer, ExternalStatus, RequestResult, RequestStatus};
+use molt_core::consulate::view::*;
+use molt_core::consulate::{KeyLimits, Limits, ModeValue};
+use molt_core::ext_store::Role;
+use molt_core::ProposalState;
+use serde_json::json;
+
+use crate::consulate::*;
+use crate::i18n::Lexicon;
+use crate::surfaces::ProposalRowData;
+
+pub(super) const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12";
+
+pub(super) fn id(n: u32) -> String {
+    format!("{n:08x}{:056x}", 7)
+}
+
+/// A request from outside in `state`.
+pub(super) fn item_row(n: u32, state: ItemState, tile: Tile) -> ItemRow {
+    ItemRow {
+        id: id(n),
+        direction: Direction::In,
+        key: KEY.to_string(),
+        key_desc: "shop\nthe order desk".to_string(),
+        state,
+        tile,
+        withdrawal: false,
+        revised: false,
+        received_at: 1_700_000_000,
+        active_at: 1_700_000_060,
+        messages: 1,
+        approvals: None,
+        my_vote_missing: false,
+        about: None,
+        by: None,
+        preview: None,
+        external: Some(External {
+            untrusted: true,
+            via_key: KEY[..4].to_string(),
+            via_seat: "bob".to_string(),
+            idempotency_key: None,
+            text: Some(format!("text {n}")),
+            json: None,
+        }),
+    }
+}
+
+pub(super) fn version(v: &str, role: Role, text: Option<&str>) -> VersionView {
+    VersionView {
+        version: v.to_string(),
+        role,
+        by: "carol".to_string(),
+        at: 1_700_000_100,
+        text: text.map(str::to_string),
+        json: None,
+        decided: false,
+        fetched: false,
+    }
+}
+
+pub(super) fn card(n: u64, v: Option<&str>) -> CardView {
+    CardView {
+        id: n,
+        op: "answer".to_string(),
+        version: v.map(str::to_string),
+        state: ProposalState::Proposed,
+        my_vote_missing: true,
+    }
+}
+
+pub(super) fn item(row: ItemRow) -> ItemView {
+    ItemView {
+        row,
+        about_missing: false,
+        closed: None,
+        deleted_at: None,
+        text: None,
+        json: None,
+        versions: Vec::new(),
+        cards: Vec::new(),
+        seats: Vec::new(),
+        release: None,
+        client_sees: None,
+    }
+}
+
+pub(super) fn list(rows: Vec<ItemRow>, page: u32, pages: u32) -> ListView {
+    ListView {
+        mode: molt_core::consulate::Mode { rev: 1, value: ModeValue::On, off_rev: 0 },
+        synced: true,
+        tiles: Tiles { waiting: 61, discussion: 12, done: 40, discarded: 7 },
+        total: 120,
+        page,
+        pages,
+        rows,
+    }
+}
+
+fn state_with(item: ItemView) -> ConsulateUi {
+    let mut st = ConsulateUi { selected: item.row.id.clone(), ..ConsulateUi::default() };
+    let (q, sel) = (st.query.clone(), st.selected.clone());
+    assert!(st.land(1, &q, &sel, Views { item: Some(Ok(item)), ..Views::default() }));
+    st
+}
+
+#[test]
+fn text_from_outside_loses_what_hides_or_reorders_it() {
+    assert_eq!(plain("a\u{202E}b\u{200B}c\u{0007}d\r\ne\tf\u{E0041}\u{2066}"), "abcd\ne\tf");
+    let mut r = item_row(1, ItemState::Waiting, Tile::Waiting);
+    if let Some(e) = r.external.as_mut() {
+        e.text = Some("one\u{202E}\n  two".to_string());
+    }
+    let l = Lexicon::of(0);
+    assert_eq!(row(&l, &r, 2).text.as_str(), "one two", "one line in the list");
+}
+
+#[test]
+fn an_older_answer_or_one_to_another_question_does_not_land() {
+    let mut st = ConsulateUi::default();
+    let q = st.query.clone();
+    let views = |n| Views { list: Some(list(vec![item_row(n, ItemState::Waiting, Tile::Waiting)], 0, 1)), ..Views::default() };
+    assert!(st.land(2, &q, "", views(2)));
+    assert!(!st.land(1, &q, "", views(1)), "older");
+    st.query.my_vote = true;
+    assert!(!st.land(3, &q, "", views(3)), "the filter changed");
+    assert_eq!(st.list.expect("list").rows[0].id, id(2));
+}
+
+/// An answer about the entry selected before must not fill the new one.
+#[test]
+fn details_of_another_selection_do_not_land() {
+    let mut st = ConsulateUi::default();
+    st.select(&id(2));
+    let q = st.query.clone();
+    let v = Views { item: Some(Ok(item(item_row(1, ItemState::Waiting, Tile::Waiting)))), ..Views::default() };
+    st.land(1, &q, &id(1), v);
+    assert!(st.item.is_none());
+}
+
+#[test]
+fn a_new_proposal_does_not_replace_the_version_being_read() {
+    let mut i = item(item_row(1, ItemState::Vote, Tile::Discussion));
+    i.versions = vec![version("v1", Role::Answer, Some("one"))];
+    i.cards = vec![card(5, Some("v1"))];
+    let mut st = state_with(i.clone());
+    assert_eq!(st.version.as_deref(), Some("v1"));
+    i.versions.push(version("v2", Role::Answer, Some("two")));
+    // this seat has voted on the first, so the second is what it owes
+    i.cards[0].my_vote_missing = false;
+    i.cards.push(card(6, Some("v2")));
+    let (q, sel) = (st.query.clone(), st.selected.clone());
+    assert!(st.land(2, &q, &sel, Views { item: Some(Ok(i)), ..Views::default() }));
+    assert_eq!(st.shown().text, "one");
+    assert!(st.shown().newer, "the new one is a step away");
+    st.step_version(1);
+    assert_eq!(st.shown().text, "two");
+}
+
+/// A vote stands only beside the version it is about.
+#[test]
+fn the_cards_are_those_of_the_shown_version() {
+    let mut i = item(item_row(1, ItemState::Vote, Tile::Discussion));
+    i.versions = vec![version("v1", Role::Answer, Some("one")), version("v2", Role::Answer, None)];
+    i.cards = vec![card(5, Some("v1")), card(6, Some("v2")), card(7, None)];
+    let mut st = state_with(i);
+    st.pending = [5, 6, 7].map(|id| ProposalRowData { id, ..ProposalRowData::default() }).to_vec();
+    let ids = |st: &ConsulateUi| st.cards().iter().map(|c| (c.id, c.blocked.clone())).collect::<Vec<_>>();
+    assert_eq!(ids(&st), [(5, String::new()), (7, String::new())]);
+    st.step_version(1);
+    assert_eq!(ids(&st), [(6, "Content still loading".to_string()), (7, String::new())]);
+    let mut behind = list(Vec::new(), 0, 1);
+    behind.synced = false;
+    st.list = Some(behind);
+    assert!(st.cards().iter().all(|c| c.blocked == "Not synchronised - voting paused"));
+}
+
+#[test]
+fn the_preview_shows_only_what_the_client_is_told() {
+    let mut i = item(item_row(1, ItemState::Decided, Tile::Discussion));
+    let mut v = version("v1", Role::Answer, Some("yes"));
+    v.decided = true;
+    i.versions = vec![v];
+    let status = |status| RequestStatus {
+        id: id(1), status, intake: None, received_at: None, poll_after_seconds: None, revised: false, expired: false,
+    };
+    let sees = |answer: Option<&str>, s| {
+        Some(ExternalAnswer::Result(Box::new(RequestResult {
+            status: status(s),
+            answer_id: answer.map(str::to_string),
+            text: None,
+            json: None,
+            replaces: Vec::new(),
+            available_until: None,
+        })))
+    };
+    i.client_sees = sees(None, ExternalStatus::Open);
+    let st = state_with(i.clone());
+    assert_eq!(st.sees(), ("Open".to_string(), String::new(), String::new()), "decided, not released");
+    i.client_sees = sees(Some("v1"), ExternalStatus::Answered);
+    assert_eq!(state_with(i).sees(), ("Answered".to_string(), "yes".to_string(), String::new()));
+}
+
+#[test]
+fn an_entry_that_left_the_filter_says_so() {
+    let mut st = state_with(item(item_row(1, ItemState::Answered, Tile::Done)));
+    assert_eq!(st.left(), "");
+    st.query.filter = Some(Tile::Waiting);
+    assert_eq!(st.left(), "No longer in this filter: #00000001");
+}
+
+#[test]
+fn an_entry_deleted_here_reads_expired() {
+    let mut st = state_with(item(item_row(1, ItemState::Answered, Tile::Done)));
+    let (q, sel) = (st.query.clone(), st.selected.clone());
+    assert!(st.land(2, &q, &sel, Views { item: Some(Err(())), ..Views::default() }));
+    assert!(st.gone && st.item.is_none());
+}
+
+#[test]
+fn another_republic_starts_over() {
+    let mut st = state_with(item(item_row(1, ItemState::Waiting, Tile::Waiting)));
+    st.asked = 4;
+    assert!(st.enter("w2"));
+    assert!(st.selected.is_empty() && st.item.is_none() && st.list.is_none());
+    let q = st.query.clone();
+    assert!(!st.land(4, &q, "", Views { list: Some(list(Vec::new(), 0, 1)), ..Views::default() }), "asked before the switch");
+    assert!(!st.enter("w2"));
+}
+
+#[test]
+fn a_release_names_its_time_or_what_holds_it() {
+    let mut i = item(item_row(1, ItemState::Decided, Tile::Discussion));
+    i.release = Some(ReleaseView { secs: 61, held: None });
+    assert_eq!(state_with(i.clone()).release(), "Released at the latest in 2 min");
+    i.release = Some(ReleaseView { secs: 61, held: Some("paused".to_string()) });
+    let mut st = state_with(i);
+    st.lang = 1;
+    assert_eq!(st.release(), "Freigabe wartet: pausiert");
+}
+
+#[test]
+fn a_number_field_is_empty_or_a_number() {
+    assert_eq!(number(" "), Ok(None));
+    assert_eq!(number("5"), Ok(Some(5)));
+    assert_eq!(number("5x"), Err(()));
+    assert_eq!(number("-1"), Err(()));
+}
+
+/// The titles and notes carry what a voter must know, in both languages.
+#[test]
+fn votes_have_titles_in_both_languages() {
+    let off = json!({"op": "mode", "rev": 2, "value": "off", "off_rev": 1});
+    if let Err(e) = molt_core::consulate::check(&off) {
+        panic!("fixture: {e}");
+    }
+    assert_eq!(op_title(0, &off).as_deref(), Some("Consulate: switch off"));
+    assert_eq!(op_title(1, &off).as_deref(), Some("Konsulat: abschalten"));
+    assert_eq!(op_notes(1, &off, &[]), ("Abschalten - verwirft offene Anfragen".to_string(), true));
+    assert_eq!(op_title(0, &json!({"op": "add_note"})), None);
+}
+
+#[test]
+fn an_unvoted_limit_reads_as_the_dao_default() {
+    let k = molt_core::consulate::KeyView {
+        key: KEY.to_string(),
+        desc: "shop\nthe order desk".to_string(),
+        rev: 1,
+        gen: 1,
+        limits: KeyLimits::default(),
+        effective: Limits::default(),
+        stopped: false,
+        overlap_until: None,
+        to_reveal: false,
+        open: 5,
+    };
+    let r = key_row(&Lexicon::of(0), &k);
+    assert!(!r.own && r.full);
+    assert_eq!((r.name.as_str(), r.desc.as_str(), r.open.as_str()), ("shop", "the order desk", "5 of 5 open"));
+    let own = molt_core::consulate::KeyView { limits: KeyLimits { open: Some(9), ..KeyLimits::default() }, ..k };
+    assert!(key_row(&Lexicon::of(0), &own).own);
+}
+
+#[test]
+fn why_a_vote_can_no_longer_pass_is_localized() {
+    let why = molt_core::consulate::ConsulateRefusal::Void(molt_core::consulate::VoidReason::Decided).to_string();
+    assert_eq!(crate::i18n::localize_consulate_moot(1, &why), "schon entschieden");
+    assert_eq!(crate::i18n::localize_consulate_moot(0, &why), why);
+}

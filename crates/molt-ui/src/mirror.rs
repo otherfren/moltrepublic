@@ -1563,6 +1563,16 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
                             icon: view_icon(key).into(),
                         })
                         .collect();
+                    if sf == Surface::Consulate {
+                        let l = crate::i18n::Lexicon::of(b.lang);
+                        for row in &mut views {
+                            match row.key.as_str() {
+                                "requests" => (row.name, row.icon) = (l.cs_title_requests.into(), "📨".into()),
+                                "keys" => row.name = l.cs_title_keys.into(),
+                                _ => {}
+                            }
+                        }
+                    }
                     if sf == Surface::Wallet {
                         let l = crate::i18n::Lexicon::of(b.lang);
                         views.sort_by_key(|row| row.key == "send");
@@ -1931,6 +1941,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::wallet::apply_vote(ui, b);
     crate::actions::wake::adopt(&b.workspace, b.lang);
     crate::actions::board::apply(ui, b);
+    crate::actions::consulate::apply(ui, b);
 }
 
 /// The live-mirror task: the first full session + surfaces push, then a

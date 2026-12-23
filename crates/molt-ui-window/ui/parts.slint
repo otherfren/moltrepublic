@@ -4,7 +4,7 @@
 // Strings globals and its own properties — no AppWindow state. The window
 // (app.slint) composes these into the actual screens.
 
-import { Theme, Strings, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
+import { Theme, Strings, Consulate, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
 import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
@@ -1909,6 +1909,9 @@ export component ProposalCard inherits Rectangle {
     callback rescue-patch();
     // a pending board package: open it on the board
     callback show-board();
+    // a Consulate vote: open what it decides
+    callback open-request();
+    in property <bool> request-shown; // it is on screen already
     background: Theme.panel-2;
     border-radius: Theme.win95 ? 0px : 10px;
     border-width: Theme.border-w;
@@ -2418,6 +2421,13 @@ export component ProposalCard inherits Rectangle {
                     root.show-board();
                 }
             }
+            if root.p.request != "" && !root.request-shown: AppButton {
+                emoji: "📨";
+                label: Strings.cs-open-request;
+                clicked => {
+                    root.open-request();
+                }
+            }
             // pull back — the proposer's first-class exit, own proposals
             // only (`p.mine`; the engine refuses anyone else)
             if !root.read-only && root.p.mine: AppButton {
@@ -2715,6 +2725,12 @@ export component FeatureTable inherits Rectangle {
                     font-size: Theme.fs-cap;
                     vertical-alignment: center;
                 }
+            }
+            // no founding ratifies it: named here, enabled by a later vote
+            if root.editable && Consulate.offered: Row {
+                AppCheck { label: Strings.feat-consulate; checked: false; enabled: false; }
+                DotLabel { tone: Theme.faint; label: Strings.feat-st-off; label-size: Theme.fs-cap; }
+                Text { text: Strings.feat-d-consulate; color: Theme.faint; font-size: Theme.fs-cap; vertical-alignment: center; }
             }
         }
         // what ticking the purse consents to (design §3.3)
@@ -3541,6 +3557,78 @@ export component DiffViewer inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+}
+
+// The paged lists' footer: ‹ Page x of y › — the caller shows it only when
+// the list exceeds one page; the actual paging (slice, clamp on shrink)
+// runs in Rust, this row merely steps and displays the echo.
+export component PagerRow inherits HorizontalLayout {
+    in property <int> page; // 1-based current page
+    in property <int> pages; // total page count
+    callback paged(int); // -1 = prev, +1 = next
+    spacing: 8px;
+    alignment: center;
+    AppButton {
+        label: "‹";
+        pad: 10px;
+        height: 26px * Theme.ui-scale;
+        enabled: root.page > 1;
+        clicked => {
+            root.paged(-1);
+        }
+    }
+    Text {
+        text: "\{Strings.pg-page} \{root.page} \{Strings.pg-of} \{root.pages}";
+        color: Theme.dim;
+        font-size: Theme.fs-cap;
+        vertical-alignment: center;
+    }
+    AppButton {
+        label: "›";
+        pad: 10px;
+        height: 26px * Theme.ui-scale;
+        enabled: root.page < root.pages;
+        clicked => {
+            root.paged(1);
+        }
+    }
+}
+
+// A clickable, sortable column header (the Open screen's
+// idiom: faint until hovered/active, accent ▲/▼).
+export component SortHeader inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> desc;
+    in property <LayoutAlignment> align: start;
+    callback clicked();
+    // a stretch column must collapse exactly like its cells do (min-width
+    // 0 on the instance) - the label elides instead of holding it open
+    clip: true;
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        alignment: root.align;
+        spacing: 5px;
+        Text {
+            text: root.label;
+            color: root.active || ta.has-hover ? Theme.text : Theme.faint;
+            font-size: Theme.fs-cap;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.active: Text {
+            text: root.desc ? "▼" : "▲";
+            color: Theme.accent;
+            font-size: 9px;
+            vertical-alignment: center;
         }
     }
 }

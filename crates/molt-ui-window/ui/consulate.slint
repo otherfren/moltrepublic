@@ -1,0 +1,866 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The Consulate (docs/11_consulate.md): requests from outside, the DAO's own
+// messages, and the API keys. What a client wrote is plain text here, marked
+// as from outside, never markup or a link.
+
+import { Theme, Strings, Consulate, ConsulateRow, ConsulateKeyRow } from "theme.slint";
+import { AppButton, AppField, AppArea, AppDropdown, AppCheck, ScrollHint, CodeBlock, ConfirmModal } from "components.slint";
+import { StatusPill, ProposalCard, PagerRow, SortHeader } from "parts.slint";
+import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
+
+global Tone {
+    pure public function of(t: int) -> color {
+        return t == 1 ? Theme.warn : t == 2 ? Theme.accent : t == 3 ? Theme.good : t == 4 ? Theme.bad : Theme.faint;
+    }
+}
+
+// One count that filters the list; a second click clears.
+component Tile inherits Rectangle {
+    in property <int> count;
+    in property <string> label;
+    in property <int> filter;
+    property <bool> on: Consulate.filter == root.filter;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-value: root.count;
+    accessible-action-default => { Consulate.tile(root.filter); }
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    height: 46px * Theme.ui-scale;
+    border-radius: Theme.radius;
+    background: root.on ? Theme.accent-soft : ta.has-hover ? Theme.raised : Theme.panel-2;
+    border-width: root.on ? max(2px, Theme.border-w) : Theme.border-w;
+    border-color: root.on ? Theme.accent : Theme.line;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            text: root.count;
+            color: Theme.text;
+            font-size: Theme.fs-h2;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: Theme.dim;
+            font-size: Theme.fs-body;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Consulate.tile(root.filter); }
+    }
+}
+
+// The widths header and rows share.
+global Cols {
+    out property <length> way: 22px * Theme.ui-scale;
+    out property <length> received: 122px * Theme.ui-scale;
+    out property <length> key: 56px * Theme.ui-scale;
+    out property <length> state: 170px * Theme.ui-scale;
+    out property <length> active: 150px * Theme.ui-scale;
+    out property <length> gap: 10px;
+    out property <length> row: 32px * Theme.ui-scale;
+}
+
+component Row inherits Rectangle {
+    in property <ConsulateRow> r;
+    in property <bool> selected;
+    accessible-role: list-item;
+    accessible-label: r.short;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { Consulate.select(root.r.id); }
+    height: Cols.row;
+    background: root.selected ? Theme.accent-soft : ta.has-hover ? Theme.raised : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Consulate.select(root.r.id); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 14px;
+        spacing: Cols.gap;
+        Text {
+            width: Cols.way;
+            text: root.r.outgoing ? "↗" : "🌐";
+            font-family: root.r.outgoing ? "DejaVu Sans Mono" : "Twemoji Mozilla";
+            color: Theme.accent;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            accessible-label: root.r.outgoing ? Strings.cs-outgoing : Strings.cs-outside;
+        }
+        Text {
+            width: Cols.received;
+            text: root.r.received;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            spacing: 8px;
+            Text {
+                text: root.r.short;
+                color: Theme.accent;
+                font-size: Theme.fs-cap;
+                font-family: "DejaVu Sans Mono";
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.r.text;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Text {
+            width: Cols.key;
+            text: root.r.key;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            font-family: "DejaVu Sans Mono";
+            vertical-alignment: center;
+        }
+        HorizontalLayout {
+            width: Cols.state;
+            spacing: 6px;
+            Rectangle {
+                width: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { height: 8px; border-radius: 4px; background: Tone.of(root.r.tone); }
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.r.note == "" ? root.r.state : root.r.note;
+                color: root.r.note == "" ? Theme.text : Theme.warn;
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Text {
+            width: Cols.active;
+            text: root.r.vote-missing ? "⚠ " + root.r.active : root.r.active;
+            color: root.r.vote-missing ? Theme.warn : Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// A scrolling body whose position lives in the global: it survives the pane.
+component Kept inherits Rectangle {
+    in-out property <length> at;
+    in property <length> pad: 0px;
+    clip: true;
+    fl := Flickable {
+        width: 100%;
+        height: 100%;
+        viewport-width: self.width;
+        viewport-height: body.preferred-height;
+        viewport-y <=> root.at;
+        body := VerticalLayout {
+            padding: root.pad;
+            alignment: start;
+            @children
+        }
+    }
+    ScrollHint {
+        x: parent.width - 7px;
+        view-h: fl.height;
+        content-h: fl.viewport-height;
+        scroll-y: fl.viewport-y;
+    }
+}
+
+component Banner inherits Text {
+    color: Theme.warn;
+    font-size: Theme.fs-body;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+// A text and its JSON, one above the other.
+component Content inherits VerticalLayout {
+    in property <string> text;
+    in property <string> json;
+    spacing: 8px;
+    alignment: start;
+    if root.text != "": Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+    if root.json != "": CodeBlock { text: root.json; }
+}
+
+component Column inherits Rectangle {
+    in property <string> title;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    background: Theme.panel-2;
+    border-radius: Theme.win95 ? 0px : 8px;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: root.title;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            font-weight: 700;
+        }
+        @children
+    }
+}
+
+component RequestColumn inherits Column {
+    title: Consulate.item.outgoing ? Strings.cs-message : Strings.cs-request;
+    if !Consulate.item.outgoing: Banner {
+        text: Strings.cs-outside;
+        font-size: Theme.fs-cap;
+    }
+    if Consulate.via != "": VaultNote { text: Consulate.via; }
+    if Consulate.about != "": VaultNote { text: Consulate.about; }
+    Content {
+        text: Consulate.text;
+        json: Consulate.json;
+    }
+}
+
+component AnswerColumn inherits Column {
+    title: Consulate.version-line == "" ? Strings.cs-answer : Consulate.version-line;
+    if Consulate.version-line == "": VaultNote { text: Strings.cs-no-version; }
+    if Consulate.version-prev || Consulate.version-next: HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        AppButton {
+            height: 26px * Theme.ui-scale;
+            pad: 10px;
+            label: "‹";
+            enabled: Consulate.version-prev;
+            clicked => { Consulate.version(-1); }
+        }
+        AppButton {
+            height: 26px * Theme.ui-scale;
+            pad: 10px;
+            label: "›";
+            enabled: Consulate.version-next;
+            clicked => { Consulate.version(1); }
+        }
+    }
+    if Consulate.version-by != "": VaultNote { text: Consulate.version-by; }
+    if Consulate.version-state != "": Text {
+        text: Consulate.version-state;
+        color: Theme.good;
+        font-size: Theme.fs-cap;
+        font-weight: 600;
+    }
+    if Consulate.version-loading: Banner { text: Strings.cs-loading; font-size: Theme.fs-cap; }
+    Content {
+        text: Consulate.version-text;
+        json: Consulate.version-json;
+    }
+}
+
+component Details inherits VerticalLayout {
+    in property <bool> wide;
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Text {
+            text: Consulate.item.short;
+            color: Theme.text;
+            font-size: Theme.fs-h2;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            StatusPill { label: Consulate.item.state; tone: Tone.of(Consulate.item.tone); }
+        }
+        if Consulate.item.note != "": Text {
+            text: Consulate.item.note;
+            color: Theme.warn;
+            font-size: Theme.fs-body;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: Consulate.item.key + " · " + Consulate.item.key-name;
+            color: Theme.dim;
+            font-size: Theme.fs-cap;
+            vertical-alignment: center;
+            min-width: 0px;
+            overflow: elide;
+        }
+    }
+    if Consulate.release != "": Banner { text: Consulate.release; }
+    if Consulate.unreachable && Consulate.cards.length > 0: Banner { text: Strings.cs-unreachable; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        AppButton {
+            emoji: "💬";
+            label: Strings.cs-st-discussion;
+            clicked => { Consulate.discuss(); }
+        }
+        if !Consulate.item.outgoing: AppButton {
+            label: Strings.cs-follow-up;
+            enabled: Consulate.synced;
+            clicked => { Consulate.follow-up(); }
+        }
+        if !Consulate.item.outgoing: AppButton {
+            label: Strings.cs-preview;
+            primary: Consulate.preview;
+            clicked => { Consulate.preview = !Consulate.preview; }
+        }
+    }
+    if Consulate.open && !Consulate.item.outgoing: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        AppButton {
+            label: Strings.cs-propose-answer;
+            primary: true;
+            enabled: Consulate.synced;
+            clicked => { Consulate.write(1); }
+        }
+        AppButton {
+            label: Strings.cs-propose-approach;
+            enabled: Consulate.synced;
+            clicked => { Consulate.write(2); }
+        }
+        AppButton {
+            label: Strings.cs-discard;
+            enabled: Consulate.synced;
+            clicked => { Consulate.write(4); }
+        }
+    }
+    if Consulate.preview && !Consulate.item.outgoing: Column {
+        title: Strings.cs-sees;
+        Text {
+            text: Consulate.sees;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            font-weight: 700;
+        }
+        Content {
+            text: Consulate.sees-text;
+            json: Consulate.sees-json;
+        }
+    }
+    if root.wide && !Consulate.item.outgoing: HorizontalLayout {
+        spacing: 10px;
+        RequestColumn { }
+        AnswerColumn { }
+    }
+    if !root.wide || Consulate.item.outgoing: RequestColumn { }
+    if !root.wide && !Consulate.item.outgoing: AnswerColumn { }
+    for p in Consulate.cards: ProposalCard {
+        p: p;
+        approve => { root.approve(p.id); }
+        decline => { root.decline(p.id); }
+        withdraw => { root.withdraw(p.id); }
+        discuss => { Consulate.discuss-card(p.id); }
+        request-shown: true;
+    }
+}
+
+component RequestsView inherits VerticalLayout {
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        PaneHeader {
+            horizontal-stretch: 1;
+            glyph: "📨";
+            title: Strings.cs-title-requests;
+            mock: false;
+        }
+        VerticalLayout {
+            alignment: center;
+            AppCheck {
+                label: Strings.cs-my-vote;
+                checked <=> Consulate.my-vote;
+                toggled(on) => { Consulate.asked(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            AppButton {
+                label: Strings.cs-new-message;
+                enabled: Consulate.synced && Consulate.send-keys.length > 0;
+                clicked => { Consulate.write(3); }
+            }
+        }
+    }
+    if Consulate.mode == 2: Banner { text: Strings.cs-paused-note; }
+    if !Consulate.synced: Banner { text: Strings.cs-unsynced; }
+    HorizontalLayout {
+        spacing: 8px;
+        Tile { filter: 1; count: Consulate.waiting; label: Strings.cs-waiting; }
+        Tile { filter: 2; count: Consulate.discussion; label: Strings.cs-discussion; }
+        Tile { filter: 3; count: Consulate.done; label: Strings.cs-done; }
+        Tile { filter: 4; count: Consulate.discarded; label: Strings.cs-discarded; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        AppField {
+            horizontal-stretch: 1;
+            min-width: 90px;
+            placeholder: Strings.cs-search;
+            text <=> Consulate.search;
+            edited => { Consulate.asked(); }
+        }
+        AppDropdown {
+            width: 170px * Theme.ui-scale;
+            height: 38px * Theme.ui-scale;
+            model: [Strings.cs-all-states, Strings.cs-waiting, Strings.cs-discussion, Strings.cs-done, Strings.cs-discarded, Strings.cs-ended];
+            current-index <=> Consulate.filter;
+            changed(i) => { Consulate.asked(); }
+        }
+        AppDropdown {
+            width: 150px * Theme.ui-scale;
+            height: 38px * Theme.ui-scale;
+            model: Consulate.key-names;
+            current-index <=> Consulate.key-index;
+            changed(i) => { Consulate.asked(); }
+        }
+        AppDropdown {
+            width: 150px * Theme.ui-scale;
+            height: 38px * Theme.ui-scale;
+            model: [Strings.cs-both-ways, Strings.cs-incoming, Strings.cs-outgoing];
+            current-index <=> Consulate.way;
+            changed(i) => { Consulate.asked(); }
+        }
+    }
+    area := Rectangle {
+        vertical-stretch: 1;
+        property <length> grip: 10px;
+        property <length> low: 90px * Theme.ui-scale;
+        pure function top-h(want: length) -> length {
+            return max(area.low, min(area.height - area.low - area.grip, want));
+        }
+        property <length> list-h: area.top-h(Consulate.split * (area.height - area.grip));
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: area.list-h;
+            background: Theme.panel;
+            border-radius: Theme.win95 ? 0px : 8px;
+            border-width: Theme.border-w;
+            border-color: Theme.line;
+            clip: true;
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 28px * Theme.ui-scale;
+                    padding-left: 8px;
+                    padding-right: 14px;
+                    spacing: Cols.gap;
+                    Rectangle { width: Cols.way; }
+                    SortHeader {
+                        width: Cols.received;
+                        label: Strings.cs-col-received;
+                        active: Consulate.sort == "received";
+                        desc: !Consulate.ascending;
+                        clicked => { Consulate.sort-by("received"); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        text: Strings.cs-col-text;
+                        color: Theme.faint;
+                        font-size: Theme.fs-cap;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    SortHeader {
+                        width: Cols.key;
+                        label: Strings.cs-col-key;
+                        active: Consulate.sort == "key";
+                        desc: !Consulate.ascending;
+                        clicked => { Consulate.sort-by("key"); }
+                    }
+                    SortHeader {
+                        width: Cols.state;
+                        label: Strings.cs-col-state;
+                        active: Consulate.sort == "state";
+                        desc: !Consulate.ascending;
+                        clicked => { Consulate.sort-by("state"); }
+                    }
+                    SortHeader {
+                        width: Cols.active;
+                        label: Strings.cs-col-active;
+                        active: Consulate.sort == "activity";
+                        desc: !Consulate.ascending;
+                        clicked => { Consulate.sort-by("activity"); }
+                    }
+                }
+                Rectangle { height: Theme.border-w; background: Theme.line; }
+                if Consulate.loaded && Consulate.rows.length == 0: VerticalLayout {
+                    padding: 12px;
+                    VaultNote { text: Strings.cs-empty; }
+                }
+                Kept {
+                    vertical-stretch: 1;
+                    at <=> Consulate.list-y;
+                    for r in Consulate.rows: Row {
+                        r: r;
+                        selected: r.id == Consulate.selected;
+                    }
+                }
+                if Consulate.rows.length > 0: HorizontalLayout {
+                    padding: 4px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        text: Consulate.range;
+                        color: Theme.dim;
+                        font-size: Theme.fs-cap;
+                    }
+                    if Consulate.pages > 1: PagerRow {
+                        page: Consulate.page;
+                        pages: Consulate.pages;
+                        paged(d) => { Consulate.turn(d); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            x: 0px;
+            y: area.list-h;
+            width: parent.width;
+            height: area.grip;
+            Rectangle {
+                width: 40px;
+                height: 4px;
+                border-radius: Theme.win95 ? 0px : 2px;
+                background: grip.pressed || grip.has-hover ? Theme.accent : Theme.line;
+            }
+            grip := TouchArea {
+                mouse-cursor: row-resize;
+                // the grip moves with the edge, so the drift settles to zero
+                moved => {
+                    Consulate.split = area.top-h(area.list-h + self.mouse-y - self.pressed-y) / max(1px, area.height - area.grip);
+                }
+            }
+        }
+        Rectangle {
+            x: 0px;
+            y: area.list-h + area.grip;
+            width: parent.width;
+            height: parent.height - self.y;
+            background: Theme.panel;
+            border-radius: Theme.win95 ? 0px : 8px;
+            border-width: Theme.border-w;
+            border-color: Theme.line;
+            clip: true;
+            Kept {
+                at <=> Consulate.detail-y;
+                pad: 14px;
+                if Consulate.left != "": Banner { text: Consulate.left; font-size: Theme.fs-cap; }
+                if Consulate.gone: VaultNote { text: Strings.cs-expired; }
+                if !Consulate.present && !Consulate.gone: VaultNote { text: Strings.cs-pick; }
+                if Consulate.present: Details {
+                    wide: area.width > 700px * Theme.ui-scale;
+                    approve(id) => { root.approve(id); }
+                    decline(id) => { root.decline(id); }
+                    withdraw(id) => { root.withdraw(id); }
+                }
+            }
+        }
+    }
+}
+
+component KeyCard inherits Rectangle {
+    in property <ConsulateKeyRow> k;
+    background: Theme.panel-2;
+    border-radius: Theme.win95 ? 0px : 8px;
+    border-width: Theme.border-w;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.k.short;
+                color: Theme.accent;
+                font-family: "DejaVu Sans Mono";
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.k.name;
+                color: Theme.text;
+                font-size: Theme.fs-body;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.k.open;
+                color: root.k.full ? Theme.warn : Theme.dim;
+                font-size: Theme.fs-cap;
+                vertical-alignment: center;
+            }
+        }
+        if root.k.desc != "": VaultNote { text: root.k.desc; }
+        VaultNote { text: (root.k.own ? Strings.cs-own : Strings.cs-dao-default) + ": " + root.k.limits; }
+        if root.k.note != "": Banner { text: root.k.note; font-size: Theme.fs-cap; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if root.k.to-reveal: AppButton {
+                label: Strings.cs-reveal;
+                primary: true;
+                clicked => { Consulate.reveal(root.k.id); }
+            }
+            AppButton {
+                label: Strings.cs-edit;
+                clicked => { Consulate.open-form(2, root.k.id); }
+            }
+            AppButton {
+                label: Strings.cs-renew-short;
+                clicked => { Consulate.open-form(3, root.k.id); }
+            }
+            AppButton {
+                label: Strings.cs-revoke-short;
+                clicked => { Consulate.open-form(4, root.k.id); }
+            }
+        }
+    }
+}
+
+component KeysPane inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        PaneHeader {
+            horizontal-stretch: 1;
+            glyph: "🔑";
+            title: Strings.cs-title-keys;
+            mock: false;
+        }
+        VerticalLayout {
+            alignment: center;
+            AppButton {
+                label: Strings.cs-new-key;
+                primary: true;
+                clicked => { Consulate.open-form(1, ""); }
+            }
+        }
+    }
+    if Consulate.mode == 2: Banner { text: Strings.cs-paused-note; }
+    PanePanel {
+        if Consulate.loaded && Consulate.keys.length == 0: VaultNote { text: Strings.cs-no-keys; }
+        for k in Consulate.keys: KeyCard { k: k; }
+        if Consulate.revoked != "": VaultNote { text: Consulate.revoked; }
+        Rectangle { height: Theme.border-w; background: Theme.line; }
+        VaultNote { text: Strings.cs-dao-default + ": " + Consulate.dao-limits; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            AppButton {
+                label: Strings.cs-limits;
+                clicked => { Consulate.open-form(5, ""); }
+            }
+            AppButton {
+                label: Consulate.mode == 2 ? Strings.cs-resume : Strings.cs-pause;
+                clicked => { Consulate.set-mode(Consulate.mode == 2 ? 1 : 2); }
+            }
+            AppButton {
+                label: Strings.cs-off-short;
+                clicked => { Consulate.open-form(6, ""); }
+            }
+        }
+    }
+}
+
+export component ConsulatePane inherits VerticalLayout {
+    in property <string> view;
+    callback approve(int);
+    callback decline(int);
+    callback withdraw(int);
+    if root.view == "keys": KeysPane { }
+    if root.view != "keys": RequestsView {
+        approve(id) => { root.approve(id); }
+        decline(id) => { root.decline(id); }
+        withdraw(id) => { root.withdraw(id); }
+    }
+}
+
+component Labeled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.fs-cap;
+    }
+    @children
+}
+
+component LimitField inherits Labeled {
+    in-out property <string> value;
+    in property <string> fallback;
+    AppField {
+        numeric: true;
+        placeholder: root.fallback;
+        text <=> root.value;
+        edited => { Consulate.form-bad = false; }
+    }
+}
+
+// Every dialog of the Consulate, over the whole window.
+export component ConsulateDialogs inherits Rectangle {
+    callback copy(string);
+    if Consulate.compose == 4: ConfirmModal {
+        title: Strings.cs-discard;
+        body: Consulate.compose-about;
+        confirm-label: Strings.oc-propose;
+        confirm-enabled: !Consulate.busy;
+        dismissed => { Consulate.close-compose(); }
+        confirmed => { Consulate.submit(); }
+    }
+    if Consulate.compose >= 1 && Consulate.compose <= 3: compose := ConfirmModal {
+        dialog-width: 620px;
+        child-focus: true;
+        title: Consulate.compose-title;
+        body: Consulate.compose-about;
+        confirm-label: Strings.oc-propose;
+        confirm-enabled: !Consulate.busy && (Consulate.compose-text != "" || Consulate.compose-json != "");
+        dismissed => { Consulate.close-compose(); }
+        confirmed => { Consulate.submit(); }
+        if Consulate.compose == 3 && !Consulate.compose-key-fixed: Labeled {
+            label: Strings.cs-col-key;
+            AppDropdown {
+                height: 34px * Theme.ui-scale;
+                model: Consulate.send-keys;
+                current-index <=> Consulate.compose-key;
+            }
+        }
+        Labeled {
+            label: Strings.cs-text;
+            AppArea {
+                height: 180px;
+                preferred-width: 0px;
+                text <=> Consulate.compose-text;
+                init => { self.focus-input(); }
+                ctrl-accepted => { compose.confirm-from-field(); }
+            }
+        }
+        Labeled {
+            label: Strings.cs-json;
+            AppArea {
+                height: 80px;
+                preferred-width: 0px;
+                text <=> Consulate.compose-json;
+                ctrl-accepted => { compose.confirm-from-field(); }
+            }
+        }
+    }
+    if Consulate.form == 1 || Consulate.form == 2 || Consulate.form == 5: form := ConfirmModal {
+        dialog-width: 520px;
+        child-focus: Consulate.form != 5;
+        title: Consulate.form == 1 ? Strings.cs-new-key : Consulate.form == 2 ? Consulate.form-name : Strings.cs-limits;
+        confirm-label: Strings.oc-propose;
+        confirm-enabled: !Consulate.busy && !Consulate.form-bad && (Consulate.form == 5 || Consulate.form-desc != "");
+        dismissed => { Consulate.close-form(); }
+        confirmed => { Consulate.confirm-form(); }
+        if Consulate.form != 5: Labeled {
+            label: Strings.cs-desc;
+            AppArea {
+                height: 90px;
+                preferred-width: 0px;
+                text <=> Consulate.form-desc;
+                init => { self.focus-input(); }
+                ctrl-accepted => { form.confirm-from-field(); }
+            }
+        }
+        property <string> fallback: Consulate.form == 5 ? "" : Strings.cs-dao-default;
+        LimitField { label: Strings.cs-l-open; fallback: form.fallback; value <=> Consulate.form-open; }
+        LimitField { label: Strings.cs-l-bytes; fallback: form.fallback; value <=> Consulate.form-bytes; }
+        LimitField { label: Strings.cs-l-min; fallback: form.fallback; value <=> Consulate.form-min; }
+        LimitField { label: Strings.cs-l-hour; fallback: form.fallback; value <=> Consulate.form-hour; }
+        LimitField { label: Strings.cs-l-polls; fallback: form.fallback; value <=> Consulate.form-polls; }
+        if Consulate.form == 5: LimitField { label: Strings.cs-keep-hours; value <=> Consulate.form-hours; }
+        if Consulate.form-bad: Text {
+            text: Strings.cs-bad-number;
+            color: Theme.bad;
+            font-size: Theme.fs-cap;
+        }
+    }
+    if Consulate.form == 3: ConfirmModal {
+        title: Strings.cs-renew;
+        body: Consulate.form-name;
+        confirm-label: Strings.oc-propose;
+        confirm-enabled: !Consulate.busy && !Consulate.form-bad;
+        dismissed => { Consulate.close-form(); }
+        confirmed => { Consulate.confirm-form(); }
+        LimitField { label: Strings.cs-renew-hours; value <=> Consulate.form-hours; }
+        if Consulate.form-bad: Text {
+            text: Strings.cs-bad-number;
+            color: Theme.bad;
+            font-size: Theme.fs-cap;
+        }
+    }
+    if Consulate.form == 4 || Consulate.form == 6: ConfirmModal {
+        title: Consulate.form == 4 ? Strings.cs-revoke : Strings.cs-off;
+        body: Consulate.form == 4 ? Consulate.form-name : "";
+        confirm-label: Strings.oc-propose;
+        confirm-enabled: !Consulate.busy;
+        dismissed => { Consulate.close-form(); }
+        confirmed => { Consulate.confirm-form(); }
+    }
+    // only its button closes it: a click beside it would lose the secret
+    if Consulate.secret != "": ConfirmModal {
+        dialog-width: 560px;
+        fixed-warning: Strings.cs-once;
+        title: Consulate.form-name;
+        cancel-label: "";
+        alt-label: Strings.vt-copy;
+        confirm-label: Strings.cs-close;
+        alted => { root.copy(Consulate.secret); }
+        confirmed => { Consulate.close-secret(); }
+        AppField {
+            read-only: true;
+            text: Consulate.secret;
+        }
+    }
+}

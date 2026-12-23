@@ -64,6 +64,7 @@ mod board;
 mod branches;
 mod channels;
 mod chat_log;
+mod consulate;
 mod download_status;
 mod i18n;
 mod images;

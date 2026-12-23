@@ -267,6 +267,34 @@ fn an_org_proposal_in_a_vault_republic_carries_no_vault() {
     assert_eq!(keys, vec!["memory"], "the vault never rides a set_features value");
 }
 
+/// The engine refuses a feature vote that leaves out what is enabled; a
+/// Consulate that is off still is.
+#[test]
+fn an_enabled_consulate_rides_every_feature_vote() {
+    for mode in [1, 2, 3] {
+        let (ui, _shown, got) = org_modal(ON);
+        ui.global::<crate::Consulate>().set_mode(mode);
+        settle();
+        let memory = ui.global::<Strings>().get_feat_memory().to_string();
+        click(&ui, &checks_in(&modal(&ui), &memory).remove(0));
+        confirm(&ui);
+        let keys: Vec<String> = got.borrow()[0].1.split_whitespace().map(str::to_string).collect();
+        assert_eq!(keys, ["memory", "consulate"], "mode {mode}");
+    }
+}
+
+#[test]
+fn the_org_modal_votes_the_consulate_in_once_the_build_offers_it() {
+    let (ui, _shown, got) = org_modal(ON);
+    let name = format!("{}{}", ui.global::<Strings>().get_feat_consulate(), ui.global::<Strings>().get_feat_wip());
+    assert!(checks_in(&modal(&ui), &name).is_empty(), "not before");
+    ui.global::<crate::Consulate>().set_offered(true);
+    settle();
+    click(&ui, &checks_in(&modal(&ui), &name).remove(0));
+    confirm(&ui);
+    assert_eq!(got.borrow()[0], ("set_features".to_string(), " consulate".to_string()));
+}
+
 /// S4: Robo-Scrum is real - the wizard box is opt-in and reaches
 /// `CreatePropose`.
 #[test]

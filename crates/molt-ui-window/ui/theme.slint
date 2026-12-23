@@ -165,6 +165,7 @@ export struct ProposalRow {
     charter-op: bool, // set_charter → long text, capped + scrollable
     patch-op: bool, // wiki_patch → the raw git patch, monospace + scrollable
     board-op: bool, // a pending task_ops package: opens on the board
+    request: string, // the Consulate's request or message it decides ("" = none)
     relay-op: bool, // set_relays → the card renders the pool diff rows
     relay-changes: [RelayChange], // union of current+proposed pool, marked
     votes: [MemberVoteMark], // per-member stance, roster order
@@ -2477,6 +2478,119 @@ export global Strings {
     in property <string> wl-loss-title;
     in property <string> wl-loss-body;
     in property <string> wl-loss-confirm;
+    // the Consulate
+    in property <string> feat-consulate;
+    in property <string> feat-d-consulate;
+    in property <string> cs-title-requests;
+    in property <string> cs-title-keys;
+    in property <string> cs-waiting;
+    in property <string> cs-discussion;
+    in property <string> cs-done;
+    in property <string> cs-discarded;
+    in property <string> cs-ended;
+    in property <string> cs-search;
+    in property <string> cs-all-states;
+    in property <string> cs-all-keys;
+    in property <string> cs-both-ways;
+    in property <string> cs-incoming;
+    in property <string> cs-outgoing;
+    in property <string> cs-my-vote;
+    in property <string> cs-new-message;
+    in property <string> cs-col-received;
+    in property <string> cs-col-text;
+    in property <string> cs-col-key;
+    in property <string> cs-col-state;
+    in property <string> cs-col-active;
+    in property <string> cs-empty;
+    in property <string> cs-range;
+    in property <string> cs-st-discussion;
+    in property <string> cs-st-vote;
+    in property <string> cs-st-decided;
+    in property <string> cs-st-answered;
+    in property <string> cs-st-sent;
+    in property <string> cs-st-fetched;
+    in property <string> cs-st-withdrawn;
+    in property <string> cs-st-revoked;
+    in property <string> cs-st-dropped;
+    in property <string> cs-st-open;
+    in property <string> cs-withdrawal;
+    in property <string> cs-revised;
+    in property <string> cs-unsynced;
+    in property <string> cs-paused;
+    in property <string> cs-paused-note;
+    in property <string> cs-unreachable;
+    in property <string> cs-loading;
+    in property <string> cs-expired;
+    in property <string> cs-left;
+    in property <string> cs-outside;
+    in property <string> cs-via;
+    in property <string> cs-request;
+    in property <string> cs-message;
+    in property <string> cs-answer;
+    in property <string> cs-approach;
+    in property <string> cs-version;
+    in property <string> cs-no-version;
+    in property <string> cs-preview;
+    in property <string> cs-sees;
+    in property <string> cs-propose-answer;
+    in property <string> cs-propose-approach;
+    in property <string> cs-discard;
+    in property <string> cs-follow-up;
+    in property <string> cs-text;
+    in property <string> cs-json;
+    in property <string> cs-about;
+    in property <string> cs-about-missing;
+    in property <string> cs-release;
+    in property <string> cs-held;
+    in property <string> cs-h-paused;
+    in property <string> cs-h-off;
+    in property <string> cs-h-chain;
+    in property <string> cs-back;
+    in property <string> cs-pick;
+    in property <string> cs-open-request;
+    in property <string> cs-open-of;
+    in property <string> cs-new-key;
+    in property <string> cs-desc;
+    in property <string> cs-l-open;
+    in property <string> cs-l-bytes;
+    in property <string> cs-l-min;
+    in property <string> cs-l-hour;
+    in property <string> cs-l-polls;
+    in property <string> cs-dao-default;
+    in property <string> cs-own;
+    in property <string> cs-stopped;
+    in property <string> cs-overlap;
+    in property <string> cs-reveal;
+    in property <string> cs-once;
+    in property <string> cs-close;
+    in property <string> cs-edit;
+    in property <string> cs-renew-short;
+    in property <string> cs-renew;
+    in property <string> cs-renew-hours;
+    in property <string> cs-revoke-short;
+    in property <string> cs-revoke;
+    in property <string> cs-limits;
+    in property <string> cs-keep-hours;
+    in property <string> cs-bad-number;
+    in property <string> cs-no-keys;
+    in property <string> cs-revoked-n;
+    in property <string> cs-pause;
+    in property <string> cs-resume;
+    in property <string> cs-off-short;
+    in property <string> cs-off;
+    in property <string> cs-switch-on;
+    in property <string> cs-t-key-new;
+    in property <string> cs-t-key;
+    in property <string> cs-t-revoke;
+    in property <string> cs-t-limits;
+    in property <string> cs-t-on;
+    in property <string> cs-t-paused;
+    in property <string> cs-t-off;
+    in property <string> cs-t-answer;
+    in property <string> cs-t-approach;
+    in property <string> cs-t-discard;
+    in property <string> cs-t-message;
+    in property <string> cs-n-secret;
 }
 
 export global Board {
@@ -2757,4 +2871,149 @@ export global Purse {
     callback node-confirmed(string);
     callback acknowledge-loss();
     callback copy(string);
+}
+
+// ---------------------------------------------------------------------------
+// The Consulate: requests from outside and the DAO's own messages. The rows
+// come from the engine, filtered, sorted and paged there.
+// ---------------------------------------------------------------------------
+
+export struct ConsulateRow {
+    id: string,
+    short: string,
+    outgoing: bool,
+    text: string, // the start of the text; `outgoing: false` = from outside
+    key: string,
+    key-name: string,
+    state: string,
+    tone: int, // 0 quiet · 1 waits · 2 running · 3 good · 4 bad
+    note: string, // a withdrawal, a revision
+    vote-missing: bool,
+    received: string,
+    active: string,
+}
+
+export struct ConsulateKeyRow {
+    id: string,
+    short: string,
+    name: string, // the description's first line
+    desc: string,
+    open: string,
+    full: bool,
+    limits: string,
+    own: bool,
+    note: string,
+    to-reveal: bool,
+}
+
+export global Consulate {
+    // this build offers the feature in the feature lists
+    in-out property <bool> offered;
+    // 0 not enabled · 1 on · 2 paused · 3 off
+    in-out property <int> mode;
+    in-out property <bool> loaded;
+    in-out property <bool> synced: true;
+    in-out property <bool> unreachable;
+
+    // ---- the list: what is asked for ----
+    in-out property <int> filter; // 0 all · 1 waiting · 2 discussion · 3 done · 4 discarded · 5 ended
+    in-out property <int> key-index; // into key-names, 0 = all
+    in-out property <int> way; // 0 both · 1 in · 2 out
+    in-out property <bool> my-vote;
+    in-out property <string> search;
+    in-out property <string> sort: "received";
+    in-out property <bool> ascending;
+    // ---- and what the engine answered ----
+    in-out property <int> waiting;
+    in-out property <int> discussion;
+    in-out property <int> done;
+    in-out property <int> discarded;
+    in-out property <[string]> key-names;
+    in-out property <[ConsulateRow]> rows;
+    in-out property <int> page: 1;
+    in-out property <int> pages: 1;
+    in-out property <string> range;
+    in-out property <length> list-y;
+    in-out property <length> detail-y;
+    in-out property <float> split: 0.45;
+
+    // ---- the selected entry ----
+    in-out property <string> selected;
+    in-out property <string> left; // it left the filter
+    in-out property <bool> present;
+    in-out property <bool> gone;
+    in-out property <ConsulateRow> item;
+    in-out property <bool> open; // still to decide
+    in-out property <string> via;
+    in-out property <string> about;
+    in-out property <string> text;
+    in-out property <string> json;
+    in-out property <string> release;
+    in-out property <string> version-line;
+    in-out property <string> version-by;
+    in-out property <string> version-state;
+    in-out property <bool> version-prev;
+    in-out property <bool> version-next;
+    in-out property <string> version-text;
+    in-out property <string> version-json;
+    in-out property <bool> version-loading;
+    in-out property <[ProposalRow]> cards;
+    in-out property <bool> preview;
+    in-out property <string> sees;
+    in-out property <string> sees-text;
+    in-out property <string> sees-json;
+    // the chat channel opened from here: it offers the way back
+    in-out property <string> channel;
+
+    // ---- writing: 0 nothing · 1 answer · 2 approach · 3 message · 4 discard ----
+    in-out property <int> compose;
+    in-out property <string> compose-title;
+    in-out property <string> compose-about;
+    in-out property <string> compose-text;
+    in-out property <string> compose-json;
+    in-out property <int> compose-key;
+    in-out property <bool> compose-key-fixed;
+    in-out property <[string]> send-keys;
+    in-out property <bool> busy;
+
+    // ---- the API keys ----
+    in-out property <[ConsulateKeyRow]> keys;
+    in-out property <string> revoked;
+    in-out property <string> dao-limits;
+    // 0 nothing · 1 new · 2 edit · 3 renew · 4 revoke · 5 DAO limits · 6 off
+    in-out property <int> form;
+    in-out property <string> form-key;
+    in-out property <string> form-name;
+    in-out property <string> form-desc;
+    in-out property <string> form-open;
+    in-out property <string> form-bytes;
+    in-out property <string> form-min;
+    in-out property <string> form-hour;
+    in-out property <string> form-polls;
+    in-out property <string> form-hours;
+    in-out property <bool> form-bad;
+    // shown once; empty as soon as its dialog closes
+    in-out property <string> secret;
+
+    callback refresh();
+    callback asked(); // the filter, the search or the order changed
+    callback tile(int);
+    callback sort-by(string);
+    callback turn(int);
+    callback select(string);
+    callback version(int /* -1 older, 1 newer */);
+    callback discuss();
+    callback discuss-card(int);
+    callback back();
+    callback write(int);
+    callback follow-up();
+    callback submit();
+    callback close-compose();
+    callback open-form(int, string);
+    callback confirm-form();
+    callback close-form();
+    callback reveal(string);
+    callback close-secret();
+    callback set-mode(int /* 1 on · 2 paused */);
+    callback open-card(string /* the request or message */);
 }
