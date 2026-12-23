@@ -15,6 +15,7 @@ use super::contact_tests::{said, Dao};
 use super::drive_tests::runtime;
 use super::Diplomacy;
 use crate::ext_store::shelf::{hash_of, StoreRecord};
+use crate::wallet_run::tests::finalize;
 use crate::State;
 
 const RELAY: &str = "ws://relay.example";
@@ -288,6 +289,79 @@ fn what_others_hand_over_takes_no_daily_share() {
     assert!(mails.iter().take(60).all(|s| holds(&a.d.seats[0].0, s)), "handed over");
     p.mail(a.seat(), &mails[60], Some("x"));
     assert!(holds(a.seat(), &mails[60]));
+}
+
+/// A seat that was away does not know of the cancel yet.
+#[test]
+fn a_seat_that_is_behind_sends_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = card["id"].as_str().expect("id").to_string();
+    a.decide(card);
+    a.pass(300);
+    assert!(count(&a, &p.peer, MESSAGE) > 0, "control");
+    a.out.clear();
+    let next = a.next();
+    let change = molt_core::ChainChange::Applied { proposal_id: next, surface: molt_core::Surface::Diplomacy, payload: json!({ "op": "cancel", "id": id }) };
+    let block = a.d.b.commit(change, &["a", "b"]);
+    for i in [0, 1] {
+        let st = &mut a.d.seats[i].0;
+        st.receive_block(block.clone());
+        finalize(st);
+    }
+    let away = &mut a.d.seats[2].0;
+    // one alone would hold it up for ten minutes only
+    away.chain.peer_heights.extend(["a", "b"].map(|m| (m.to_string(), block.height)));
+    assert!(away.chain_behind(), "it knows that it is behind");
+    a.pass_by(DAY, 60, 1);
+    assert_eq!(rows(&a.d.seats[0].0, Folder::Outbox)[0].state, MessageState::Cancelled);
+    assert_eq!(count(&a, &p.peer, MESSAGE), 0, "a cancelled message, sent by a seat that knew it lacked blocks");
+}
+
+/// A seat that has just started has not heard of the cancel, nor that it lacks
+/// a block.
+#[test]
+fn a_seat_that_just_started_sends_nothing_before_it_heard_the_others() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = card["id"].as_str().expect("id").to_string();
+    a.decide(card);
+    a.pass(300);
+    a.pass_by(DAY, 60, 1);
+    let change = molt_core::ChainChange::Applied { proposal_id: a.next(), surface: molt_core::Surface::Diplomacy, payload: json!({ "op": "cancel", "id": id }) };
+    let block = a.d.b.commit(change, &["a", "b"]);
+    for i in [0, 1] {
+        let st = &mut a.d.seats[i].0;
+        st.receive_block(block.clone());
+        finalize(st);
+    }
+    a.d.reopen_seat(2);
+    a.d.seats[2].0.chain.peer_head_n.clear();
+    a.d.unsure = vec![2];
+    a.d.now += 7 * 3_600;
+    a.out.clear();
+    a.pass(570);
+    assert_eq!(count(&a, &p.peer, MESSAGE), 0, "sent before it heard where the others stand");
+    // the others' heads
+    a.d.unsure.clear();
+    a.d.seats[2].0.chain.peer_heights.extend(["a", "b"].map(|s| (s.to_string(), block.height)));
+    a.pass_by(DAY, 60, 1);
+    assert_eq!(count(&a, &p.peer, MESSAGE), 0);
+    // nobody to hear: it waits ten minutes with a relay, no longer
+    a.d.seats[2].0.chain.peer_heights.clear();
+    a.d.seats[2].0.chain.peer_head_n.clear();
+    a.d.unsure = vec![2];
+    a.d.reopen_seat(2);
+    a.pass(570);
+    assert_eq!(count(&a, &p.peer, MESSAGE), 0);
+    a.pass_by(DAY, 60, 1);
+    assert!(count(&a, &p.peer, MESSAGE) > 0, "it waits no longer than that");
 }
 
 /// The receipt is one of the partner's key over this very statement.

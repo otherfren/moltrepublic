@@ -27,6 +27,10 @@ use crate::State;
 
 /// How long fewer than m seats can hold this one up by claiming a longer chain.
 const CLAIM_SECS: u64 = 600;
+/// After a start, or after so long without a relay, this seat says nothing
+/// before it has heard where the others stand, or for [`LEVEL_SECS`].
+const AWAY_SECS: u64 = 300;
+const LEVEL_SECS: u64 = 600;
 /// After a disk that did not answer.
 const RETRY_SECS: u64 = 60;
 /// Frames waiting for the group; every one is said again later.
@@ -48,6 +52,7 @@ pub(crate) struct DaoRt {
     cut: bool,
     /// This chain's height when a peer first claimed more, and when that was.
     claimed: Option<(u64, u64)>,
+    level: Level,
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
@@ -72,6 +77,19 @@ impl DaoRt {
         let usable = |o: &Open| o.shares.iter().rfind(|(_, s)| s.usable()).map(|(gen, _)| *gen);
         self.open.as_deref().and_then(usable).unwrap_or(0)
     }
+}
+
+/// Whether this seat knows since its start, or since it was away, where the
+/// others stand.
+#[derive(Default)]
+struct Level {
+    /// A relay was connected then, by the clock on the wall: another one stands
+    /// still while the machine sleeps.
+    hears_at: Option<u64>,
+    /// What had been heard of the others' heads before, and since when it waits.
+    heads: u64,
+    since: u64,
+    known: bool,
 }
 
 /// What of the chain the runs have been told.
@@ -305,7 +323,29 @@ impl State {
 
     /// No signature stands on a chain that may change.
     pub(super) fn dao_chain_waits(&self) -> bool {
-        self.dao_behind() || self.heal_open()
+        !self.dao.level.known || self.dao_behind() || self.heal_open()
+    }
+
+    fn dao_level(&mut self, now: u64) {
+        let wall = self.presence_now();
+        if self.dao_hears() {
+            if self.dao.level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
+                // at the start all that was heard since the workspace opened counts
+                let heads = self.dao.level.hears_at.map_or(0, |_| self.chain.head_reports);
+                self.dao.level = Level { heads, since: now, ..Level::default() };
+            }
+            self.dao.level.hears_at = Some(wall);
+        }
+        if self.dao.level.known {
+            return;
+        }
+        let me = self.member();
+        let others: Vec<String> = self.dip_online().into_iter().filter(|m| *m != me).collect();
+        let said = |m: &String| self.chain.peer_head_n.get(m).is_some_and(|n| *n > self.dao.level.heads);
+        // m of them cannot all lie or be behind
+        let enough = others.len() >= self.threshold().min(self.roster().len().saturating_sub(1));
+        let waited = self.dao.heard.is_some_and(|at| now >= at.max(self.dao.level.since).saturating_add(LEVEL_SECS));
+        self.dao.level.known = enough && others.iter().all(said) || waited;
     }
 
     /// The chain's newest generation, if the store has seen a newer key final:
@@ -469,6 +509,7 @@ impl State {
         } else if cut {
             self.dao.heard = None;
         }
+        self.dao_level(now);
         let head = self.chain.head.as_ref().map_or(0, |h| h.height);
         if self.furthest_peer_ahead().is_some() && self.dao.claimed.map(|(at, _)| at) != Some(head) {
             self.dao.claimed = Some((head, now));

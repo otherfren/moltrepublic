@@ -446,7 +446,8 @@ impl State {
     /// connection is gone from it at once.
     fn dip_dues(&self, o: &Open<Diplomacy>, now: u64, only: Option<&str>) -> Vec<Due> {
         let mut out = Vec::new();
-        if self.dip_mute() {
+        // a block this seat lacks may take back what it would say
+        if self.dip_mute() || self.dao_chain_waits() {
             return out;
         }
         let (g, ix, mode) = (self.dip_group(), o.shelf.index(), self.diplomacy_mode().value);
