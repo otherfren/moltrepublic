@@ -97,8 +97,9 @@ fn payload_bytes_are_pinned() {
              \"past\":[\"{z63}2\"],\"pk\":\"{z63}3\",\"rev\":2}}"
         )
     );
+    let limits = Limits { bytes: 5_000_000, ..Limits::default() };
     assert_eq!(
-        val(ConsulateOp::Settings(Settings { rev: 1, ..Settings::default() })).to_string(),
+        val(ConsulateOp::Settings(Settings { rev: 1, limits, ..Settings::default() })).to_string(),
         "{\"limits\":{\"bytes\":5000000,\"open\":5,\"per_hour\":20,\"per_min\":5,\"polls_per_min\":60},\
          \"op\":\"settings\",\"retention_secs\":259200,\"rev\":1}"
     );

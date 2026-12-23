@@ -107,6 +107,7 @@ Consulate is built first.
   *(revised 2026-12-22)*
 - **Request size** (text, JSON, files) is set per key. The DAO changes the
   defaults by consensus: **5 open requests per key**, **5 MB per request**.
+  Until files exist the most, and the default, is 64 KiB.
 - **Rate limits** are configured by consensus: a DAO default, overridable per key.
 - **Retention:** one DAO-wide period for closed requests and results, default
   **3 days** from answer, discard or withdrawal. Open requests are unaffected.
@@ -230,7 +231,7 @@ The DAO may combine the votes.
 | Setting | DAO default |
 |---|---:|
 | Open requests per key | 5 |
-| Request size including files | 5 MB |
+| Request size | 64 KiB (5 MB once files exist) |
 | New requests per 60 seconds | 5 |
 | New requests per 60 minutes | 20 |
 | Status and result polls per 60 seconds | 60 |
