@@ -137,6 +137,10 @@ pub struct ContactView {
     /// key, and only the partner can say which is right.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_fingerprints: Vec<String>,
+    /// The partner still knows our key before the current one: it has to compare
+    /// and vote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub knows_old_key: bool,
     /// Bytes per message both DAOs agreed on.
     pub limit: u32,
     /// What ours voted for, while it is not agreed.
@@ -322,7 +326,7 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
-            new_fingerprints: Vec::new(), limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
+            new_fingerprints: Vec::new(), knows_old_key: false, limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), common: vec![], external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {

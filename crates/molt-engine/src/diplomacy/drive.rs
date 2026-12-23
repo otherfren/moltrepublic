@@ -84,6 +84,15 @@ impl DaoRt {
         let usable = |o: &Open| o.shares.iter().rfind(|(_, s)| s.usable()).map(|(gen, _)| *gen);
         self.open.as_deref().and_then(usable).unwrap_or(0)
     }
+
+    /// After a branch choice: this key of ours can tell nobody of a new one, as
+    /// its shares went by a block that is no more. A share this seat has lost by
+    /// itself says nothing of the others.
+    pub(super) fn cut_off(&self, known: u32) -> bool {
+        let Some((o, (gen, _))) = self.open.as_deref().zip(self.key.as_ref()) else { return false };
+        let dropped = known > o.lost_up_to && !o.finals.contains_key(&known);
+        dropped && (known < *gen || o.displaced)
+    }
 }
 
 /// Whether this seat knows since its start, or since it was away, where the
@@ -155,6 +164,10 @@ struct Open {
     tx: VecDeque<DipFrame>,
     /// Frames seen of each seat in this minute.
     seen: (u64, BTreeMap<u16, u32>),
+    /// The store was lost once, with the shares up to this generation.
+    lost_up_to: u32,
+    /// The members chose a branch without a key this store has seen.
+    displaced: bool,
     /// The store has to be read again.
     stale: bool,
 }
@@ -474,6 +487,8 @@ impl State {
         let few = u8::try_from(n).is_ok_and(|n| super::key_fits(t, n));
         runs.set_fits(few && record_fits(t, &seats, self.lock_enabled()));
         let pins = Pins::new(&keys);
+        // a loss alone sets both alike
+        let (lost_up_to, displaced) = (keys.silent, keys.lost_to > keys.silent && keys.lost_to > newest);
         let Some(todo) = self.dao_env(&table, now, |env| runs.open(keys, facts.past, env)) else { return };
         #[cfg(test)]
         {
@@ -492,6 +507,8 @@ impl State {
             todo: todo.into(),
             tx: VecDeque::new(),
             seen: (0, BTreeMap::new()),
+            lost_up_to,
+            displaced,
             stale: false,
         }));
     }

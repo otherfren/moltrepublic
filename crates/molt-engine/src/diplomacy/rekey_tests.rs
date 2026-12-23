@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use super::book::End;
 use super::contact_tests::{connected, find, next_key, refusal, said, Dao};
-use super::drive_tests::runtime;
+use super::drive_tests::{runtime, store_dir};
 use super::group::{Ended, Party};
 use super::message_tests::{peer, rows_of, say, state, talk};
 use crate::chain::test_support::Builder;
@@ -219,6 +219,7 @@ fn a_partner_key_waits_for_our_vote() {
     delivers(&mut a, &mut b, "meanwhile");
     delivers(&mut b, &mut a, "meanwhile");
     assert_eq!(b.d.held(), [2; 3]);
+    assert_eq!((contact(&mut a).knows_old_key, contact(&mut b).knows_old_key), (false, true));
     let c = contact(&mut a);
     let key = b.seat().dao.key().expect("a key").1.to_string();
     let ours = a.seat().dao.key().expect("a key").1.to_string();
@@ -233,6 +234,7 @@ fn a_partner_key_waits_for_our_vote() {
     talk(&mut a, &mut b, 4);
     assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
     assert_eq!(contact(&mut a).fingerprint, contact(&mut b).fingerprint);
+    assert!(!contact(&mut b).knows_old_key);
     delivers(&mut a, &mut b, "after");
     delivers(&mut b, &mut a, "after");
     let texts: Vec<_> = rows_of(&a, 1, Folder::Inbox).into_iter().map(|r| r.external.expect("theirs").text.expect("text").0).collect();
@@ -770,6 +772,44 @@ fn new_store_after(gens: &[u32]) {
     let now = a.d.now;
     let wants = a.d.seats[2].0.dip_wants(now).len();
     assert_eq!((of(2), wants), (of(0), 0));
+}
+
+/// The members choose branches without the block that dropped the shares of a
+/// key: nothing can tell the partner that knows it of another.
+#[test]
+fn a_branch_choice_that_cuts_a_partner_off_shows_it() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let first = a.d.b.clone();
+    renew(&mut a, 2);
+    talk(&mut a, &mut b, 2);
+    let state = |a: &Dao, i: usize| match a.d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
+        Reply::DiplomacyContacts(v) => (v.contacts[0].state, v.contacts[0].knows_old_key),
+        other => panic!("{other:?}"),
+    };
+    // a store lost on one seat alone says nothing of the others
+    std::fs::write(store_dir(a.d.seats[2].1.path()).join("shares.state"), b"junk").expect("damage");
+    a.d.reopen();
+    a.pass(120);
+    assert_eq!([state(&a, 0), state(&a, 2)], [(ContactState::Active, true); 2]);
+
+    let second = a.d.b.clone();
+    a.decide(json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    a.pass(120);
+    assert_eq!(a.d.slots(), [vec![(2, true)], vec![(2, true)], vec![]]);
+    choose(&mut a, second);
+    a.pass(120);
+    assert_eq!([state(&a, 0), state(&a, 2)], [(ContactState::Relink, true), (ContactState::Active, true)]);
+
+    choose(&mut a, first);
+    a.pass(120);
+    for (st, _) in &mut a.d.seats {
+        st.cmd_diplomacy_key_restart(true).expect("displaced");
+    }
+    a.pass(120);
+    assert_eq!(state(&a, 0), (ContactState::Relink, false), "the key it knows is the current one");
 }
 
 /// An old key given up as compromised tells nobody of the new one.

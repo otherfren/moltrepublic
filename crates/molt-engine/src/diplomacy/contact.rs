@@ -1033,6 +1033,7 @@ impl State {
                 let new = o.map(|o| self.dip_announced(o, &c)).unwrap_or_default();
                 let [ours, theirs] = o.map_or([None, None], |o| self.dip_terms(o, &c));
                 let limit = agreed_limit(ours, theirs);
+                let cut_off = |o: &Open<Diplomacy>| self.dip_key_for(o, &c).is_some_and(|(gen, _)| self.dao.cut_off(gen));
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| *b != limit);
                 ContactView {
                 state: if separation_of(group, &c.peer).is_some() {
@@ -1041,7 +1042,7 @@ impl State {
                     ContactState::Settling
                 } else if o.is_some_and(|o| self.dip_ended_by_partner(o, &c)) {
                     ContactState::EndedByPartner
-                } else if o.is_some_and(|o| self.dip_lost(o, &c)) {
+                } else if o.is_some_and(|o| self.dip_lost(o, &c) || cut_off(o)) {
                     ContactState::Relink
                 } else if !new.is_empty() {
                     ContactState::VerifyAgain
@@ -1052,6 +1053,7 @@ impl State {
                 },
                 fingerprint: key.as_ref().map(|k| fingerprint(&o.map_or(k.clone(), |o| self.dip_compared(o, &c, k)), &c.pk)).unwrap_or_default(),
                 new_fingerprints: key.iter().flat_map(|k| new.iter().map(|new| fingerprint(k, new))).collect(),
+                knows_old_key: key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
                 limit,
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
