@@ -925,6 +925,7 @@ impl State {
         &mut self,
         draft: &str,
         typed: &str,
+        name: Option<String>,
         relays: Vec<String>,
     ) -> Result<Reply, MoltError> {
         let key = self.dip_ready_key()?;
@@ -946,7 +947,7 @@ impl State {
         if relays.is_empty() || relays.iter().any(|r| !common.contains(r)) {
             return Err(refused(DiplomacyRefusal::NoCommonRelay));
         }
-        let name = card.card.name;
+        let name = name.or_else(|| old.as_ref().map(|c| c.name.clone())).ok_or(refused(DiplomacyRefusal::NameNeeded))?;
         let op = match old {
             Some(c) if c.relays == relays && c.name == name && c.pk == pk => return Err(refused(DiplomacyRefusal::NoChange)),
             Some(c) => Contact { rev: next(c.rev)?, pk, name, relays, ..c },

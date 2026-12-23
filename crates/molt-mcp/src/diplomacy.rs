@@ -63,6 +63,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "draft": { "type": "string", "description": "`draft`, or `peer` of a contact (diplomacy_contacts)" },
                     "fingerprint": { "type": "string", "description": "60 digits, as the partner says them" },
+                    "name": { "type": "string", "description": "what the members call it, at most 64 bytes; needed for a new contact, never copied from `external`" },
                     "relays": { "type": "array", "items": { "type": "string" }, "description": "some of the draft's `common`; absent = all" }
                 },
                 "required": ["draft", "fingerprint"]
@@ -70,6 +71,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             build: |args| Ok(Command::DiplomacyContactPropose {
                 draft: str_arg(args, "draft")?,
                 fingerprint: str_arg(args, "fingerprint")?,
+                name: opt_str(args, "name")?,
                 relays: if args.get("relays").is_some() { typed(from_value(args["relays"].clone()), "relays")? } else { Vec::new() },
             }),
         },

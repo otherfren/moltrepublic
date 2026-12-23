@@ -6733,6 +6733,10 @@ pub enum Command {
         draft: String,
         /// As the partner says it over a second channel.
         fingerprint: String,
+        /// What the members call it, in the proposer's words; absent = the name
+        /// it has. Never taken from its card.
+        #[serde(default)]
+        name: Option<String>,
         /// Where to meet it; empty = every relay both DAOs use.
         #[serde(default)]
         relays: Vec<String>,

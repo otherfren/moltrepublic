@@ -124,7 +124,7 @@ impl Dao {
 
     /// Puts the draft up; the block is this DAO's vote.
     pub(super) fn propose(&mut self, draft: &DraftView) -> Value {
-        self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Vec::new()).expect("put up");
+        self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some(draft.external.name.clone()), Vec::new()).expect("put up");
         let of = |st: &State| st.proposals.iter().filter(|(_, p)| p.payload["op"] == "contact").max_by_key(|(id, _)| **id).map(|(_, p)| p.payload.clone());
         of(self.seat()).expect("put up")
     }
@@ -408,17 +408,17 @@ fn a_wrong_fingerprint_opens_no_card() {
     let last = if wrong.ends_with('0') { "1" } else { "0" };
     wrong.replace_range(wrong.len() - 1.., last);
     for typed in ["", wrong.as_str(), &draft.fingerprint[..65]] {
-        let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, typed, Vec::new());
+        let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, typed, Some("A".into()), Vec::new());
         assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
     }
     assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "contact"));
-    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, vec!["ws://other.example".into()]);
+    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), vec!["ws://other.example".into()]);
     assert_eq!(refusal(r), DiplomacyRefusal::NoCommonRelay);
-    let r = b.seat().cmd_diplomacy_contact_propose(&"0".repeat(64), &draft.fingerprint, Vec::new());
+    let r = b.seat().cmd_diplomacy_contact_propose(&"0".repeat(64), &draft.fingerprint, Some("A".into()), Vec::new());
     assert_eq!(refusal(r), DiplomacyRefusal::UnknownDraft);
     let (x, y) = (a.view().key.expect("key"), b.view().key.expect("key"));
     assert_eq!(draft.fingerprint, fingerprint(&x, &y));
-    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint.replace(' ', ""), Vec::new()).expect("put up");
+    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint.replace(' ', ""), Some("A".into()), Vec::new()).expect("put up");
 }
 
 #[test]
@@ -653,7 +653,7 @@ fn only_seats_of_the_dao_vouch() {
     let rec = DipRecord::Inbound(molt_core::ext_store::Inbound { stmt: card.stmt, sig: card.sig, new_sig: None, text: None, json: None });
     let st = a.seat();
     assert!(st.ext_put::<super::Diplomacy>(vec![rec]).is_err(), "nobody vouches, and it is our own");
-    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Vec::new());
+    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Some("A".into()), Vec::new());
     assert!(r.is_ok());
     assert_eq!(refusal(b.seat().cmd_diplomacy_mode(ModeValue::On)), DiplomacyRefusal::NoChange);
     assert!(!matches!(refusal(b.seat().cmd_diplomacy_key_init(molt_core::diplomacy::KeyReason::First)), DiplomacyRefusal::Void(VoidReason::Early)));
@@ -794,7 +794,7 @@ async fn contacts(w: &WalletHandle) -> ContactsView {
 }
 
 async fn decide(seats: &[WalletHandle], draft: DraftView) {
-    let propose = Command::DiplomacyContactPropose { draft: draft.draft, fingerprint: draft.fingerprint, relays: Vec::new() };
+    let propose = Command::DiplomacyContactPropose { draft: draft.draft, fingerprint: draft.fingerprint, name: Some("Ada".into()), relays: Vec::new() };
     seats[0].execute(propose).await.expect("put up");
     common::approve_op(&seats[1], "contact").await;
 }

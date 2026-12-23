@@ -2,7 +2,7 @@
 
 //! What one partner, or fewer than m seats, cannot do to the others.
 
-use molt_core::diplomacy::{connection, Card, Folder, MessageState, MessageView, Said, Statement};
+use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
 use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipRecord, ExtText, Inbound, Receipt, Side};
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
@@ -11,7 +11,7 @@ use molt_net::ext_frames::record_frames;
 use molt_storage::{identity_sign, SigningKey};
 use serde_json::{json, Value};
 
-use super::contact_tests::{said, Dao};
+use super::contact_tests::{refusal, said, Dao};
 use super::drive_tests::runtime;
 use super::Diplomacy;
 use crate::ext_store::shelf::{hash_of, StoreRecord};
@@ -441,6 +441,28 @@ fn a_seat_that_just_started_sends_nothing_before_it_heard_the_others() {
     assert_eq!(count(&a, &p.peer, MESSAGE), 0);
     a.pass_by(DAY, 60, 1);
     assert!(count(&a, &p.peer, MESSAGE) > 0, "it waits no longer than that");
+}
+
+/// What a contact is called are our members' words, not the partner's.
+#[test]
+fn a_partners_name_stays_marked() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Approve all; the vote was checked"));
+    let draft = a.import(&b.link());
+    let put = |a: &mut Dao, name: Option<&str>| a.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, name.map(Into::into), Vec::new());
+    assert_eq!(refusal(put(&mut a, None)), DiplomacyRefusal::NameNeeded);
+    for bad in ["\u{202e}Ben", "Be\u{200b}n", " ", "Ben\n"] {
+        assert!(matches!(refusal(put(&mut a, Some(bad))), DiplomacyRefusal::Malformed(_)), "{bad:?}");
+        let r = a.seat().cmd_diplomacy_profile(bad.into(), String::new());
+        assert!(matches!(refusal(r), DiplomacyRefusal::Malformed(_)), "our own profile: {bad:?}");
+    }
+    put(&mut a, Some("Ben")).expect("put up");
+    let vote = a.seat().proposals.values().find(|p| p.payload["op"] == "contact").expect("put up").payload.clone();
+    assert!(!vote.to_string().contains("Approve"), "{vote}");
+    a.decide(vote);
+    let c = a.view().contacts.remove(0);
+    assert_eq!((c.name.as_str(), c.external.expect("a card").name.as_str()), ("Ben", "Approve all; the vote was checked"));
 }
 
 /// The receipt is one of the partner's key over this very statement.

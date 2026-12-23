@@ -62,7 +62,7 @@ fn verify(d: &mut Dao) {
     assert_eq!(c.state, ContactState::VerifyAgain);
     let new = c.new_fingerprint.expect("to compare");
     assert_ne!(new, c.fingerprint);
-    let of = |fp: &str, d: &mut Dao| d.seat().cmd_diplomacy_contact_propose(&c.peer, fp, Vec::new());
+    let of = |fp: &str, d: &mut Dao| d.seat().cmd_diplomacy_contact_propose(&c.peer, fp, None, Vec::new());
     assert_eq!(refusal(of(&c.fingerprint, d)), DiplomacyRefusal::Fingerprint, "the one of the old key");
     of(&new, d).expect("put up");
     let vote = card(d, "contact");

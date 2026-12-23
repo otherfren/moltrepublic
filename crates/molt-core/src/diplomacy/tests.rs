@@ -247,6 +247,10 @@ fn a_bad_shape_is_rejected() {
         with(&p, "/name", json!("")),
         with(&p, "/name", json!("é".repeat(33))),
         with(&p, "/name", json!("a\nb")),
+        with(&p, "/name", json!("  ")),
+        with(&p, "/name", json!("\u{202e}one")),
+        with(&c, "/name", json!("on\u{2066}e")),
+        with(&c, "/name", json!("on\u{200b}e")),
         with(&p, "/desc", json!("a".repeat(513))),
         with(&p, "/logo", json!(1)),
         mode(0, "on", 0),
@@ -1110,6 +1114,7 @@ fn a_statement_that_binds_too_little_is_refused() {
         (&a, Some(&b), Some(&c), Said::Limit { rev: 0, bytes: 5_000, was: 5_000_000, saw: 0 }),
         (&a, None, None, Said::Card(Card { rev: 0, ..card() })),
         (&a, None, None, Said::Card(Card { name: String::new(), ..card() })),
+        (&a, None, None, Said::Card(Card { name: "\u{61c}one".to_string(), ..card() })),
         (&a, None, None, Said::Card(Card { relays: vec![], ..card() })),
     ];
     for (from, to, c, said) in bad {

@@ -480,6 +480,9 @@ pub enum DiplomacyRefusal {
     /// No such draft.
     #[error("unknown draft")]
     UnknownDraft,
+    /// A new partner without a name of ours.
+    #[error("name the partner")]
+    NameNeeded,
     /// Not what both keys give.
     #[error("fingerprint does not match")]
     Fingerprint,
@@ -545,10 +548,10 @@ fn from_one(name: &str, v: u32) -> Result<(), String> {
 }
 
 fn name_ok(name: &str) -> Result<(), String> {
-    if (1..=NAME_MAX).contains(&name.len()) && !name.chars().any(char::is_control) {
+    if name.len() <= NAME_MAX && !name.trim().is_empty() && !name.chars().any(crate::operator::hidden) {
         return Ok(());
     }
-    Err(format!("name: 1 to {NAME_MAX} bytes, no control characters"))
+    Err(format!("name: 1 to {NAME_MAX} bytes, no invisible characters"))
 }
 
 fn desc_ok(desc: &str) -> Result<(), String> {
