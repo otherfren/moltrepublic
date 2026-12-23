@@ -470,6 +470,8 @@ fn the_pins_of_a_loaded_store() {
         ended: Vec::new(),
         pins: vec![molt_storage::DaoPin { reference: [1; 32], generation: 1, digest: [9; 32] }],
         silent,
+        floor: 0,
+        lost_to: 0,
         loss: None,
         lost: false,
         confirmed: true,

@@ -187,6 +187,10 @@ pub struct DaoKeys {
     pub pins: Vec<DaoPin>,
     /// Up to this generation nothing is signed that `pins` does not name.
     pub silent: u32,
+    /// No run starts at or below this generation.
+    pub floor: u32,
+    /// `lost` ends with the first final key above it.
+    pub lost_to: u32,
     /// Nothing can be stored until [`OpenedWorkspace::accept_dao_key_loss`].
     pub loss: Option<DaoKeyLoss>,
     /// A loss was accepted or a recovery settled, and no new key has become
@@ -208,6 +212,8 @@ struct Journal {
     floor: u32,
     /// The floor at the last loss.
     silent: u32,
+    /// Runs up to here may have ended unremembered: `lost` ends above it.
+    lost_to: u32,
     /// Ended runs above the floor, with their generation.
     ended: Vec<(Digest, u32)>,
     /// By reference: the generation and the digest.
@@ -261,6 +267,7 @@ impl Journal {
         out.push(u8::from(self.pending));
         out.extend_from_slice(&self.floor.to_le_bytes());
         out.extend_from_slice(&self.silent.to_le_bytes());
+        out.extend_from_slice(&self.lost_to.to_le_bytes());
         put_count(&mut out, self.ended.len());
         for (run, generation) in &self.ended {
             out.extend_from_slice(run);
@@ -293,6 +300,7 @@ impl Journal {
         let pending = take_flag(&mut r)?;
         let floor = take_u32(&mut r)?;
         let silent = take_u32(&mut r)?;
+        let lost_to = take_u32(&mut r)?;
         let n = take_len(&mut r).filter(|n| *n <= ENDED_MAX)?;
         let ended = (0..n).map(|_| Some((take_n(&mut r)?, take_u32(&mut r)?))).collect::<Option<Vec<_>>>()?;
         let mut runs = BTreeSet::new();
@@ -327,7 +335,14 @@ impl Journal {
             }
             slots.push(DaoSlot { run, generation, is_final, stage, bytes: bytes.to_vec().into() });
         }
-        r.is_empty().then_some(Self { count, lost, pending, floor, silent, ended, pins, slots })
+        r.is_empty().then_some(Self { count, lost, pending, floor, silent, lost_to, ended, pins, slots })
+    }
+
+    /// What this seat dealt or signed up to the floor may be forgotten.
+    fn forget(&mut self) {
+        // higher only where a restart has lowered the floor
+        self.lost_to = self.lost_to.max(self.floor);
+        (self.lost, self.silent) = (true, self.lost_to);
     }
 
     fn end(&mut self, gone: impl Fn(&DaoSlot) -> bool) {
@@ -379,12 +394,14 @@ impl Journal {
     }
 }
 
-/// The file's counter, the hash of its sealed bytes and its floor.
+/// The file's counter, the hash of its sealed bytes, and what a lost file
+/// must not take along.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Mark {
     count: u64,
     hash: Digest,
     floor: u32,
+    lost_to: u32,
 }
 
 enum MarkRead {
@@ -400,6 +417,7 @@ impl Mark {
         out.extend_from_slice(&self.count.to_le_bytes());
         out.extend_from_slice(&self.hash);
         out.extend_from_slice(&self.floor.to_le_bytes());
+        out.extend_from_slice(&self.lost_to.to_le_bytes());
         out
     }
 
@@ -407,7 +425,7 @@ impl Mark {
         let mut r = plain;
         take_tag(&mut r, MARK_TAG)?;
         let count = u64::from_le_bytes(take_n(&mut r)?);
-        let mark = Self { count, hash: take_n(&mut r)?, floor: take_u32(&mut r)? };
+        let mark = Self { count, hash: take_n(&mut r)?, floor: take_u32(&mut r)?, lost_to: take_u32(&mut r)? };
         r.is_empty().then_some(mark)
     }
 }
@@ -465,9 +483,9 @@ impl OpenedWorkspace {
             MarkRead::Damaged => (None, false),
             MarkRead::Good(m) => (Some(m), false),
         };
-        let (marked, floor) = mark.map_or((0, 0), |m| (m.count, m.floor));
+        let (marked, floor, lost_to) = mark.map_or((0, 0, 0), |m| (m.count, m.floor, m.lost_to));
         let gone = |loss: Option<DaoKeyLoss>| Loaded {
-            journal: Journal { floor, ..Journal::default() },
+            journal: Journal { floor, lost_to, ..Journal::default() },
             loss,
             confirmed: loss.is_none(),
             count: marked,
@@ -493,7 +511,8 @@ impl OpenedWorkspace {
         if mark.map_or(true, |m| journal.count <= m.count) {
             journal.floor = journal.floor.max(floor);
         }
-        let own = Mark { count: journal.count, hash, floor: journal.floor };
+        journal.lost_to = journal.lost_to.max(lost_to);
+        let own = Mark { count: journal.count, hash, floor: journal.floor, lost_to: journal.lost_to };
         let (loss, marked_right) = match mark {
             Some(m) if journal.count < m.count || (journal.count == m.count && hash != m.hash) => {
                 (Some(DaoKeyLoss::RolledBack), false)
@@ -518,7 +537,7 @@ impl OpenedWorkspace {
         let old = open_own(&dir.join(FILE), true).ok();
         write_atomic(&dir, FILE, &blob, true)?;
         self.local_barrier(&dir)?;
-        self.write_dao_mark(&Mark { count: journal.count, hash: Sha256::digest(&blob).into(), floor: journal.floor })?;
+        self.write_dao_mark(&Mark { count: journal.count, hash: Sha256::digest(&blob).into(), floor: journal.floor, lost_to: journal.lost_to })?;
         let back = self.load_dao()?;
         if back.journal != journal || back.loss.is_some() || back.behind.is_some() {
             return Err(bad("read back differs"));
@@ -634,6 +653,8 @@ impl OpenedWorkspace {
             ended: j.ended,
             pins: j.pins.into_iter().map(pin).collect(),
             silent: j.silent,
+            floor: j.floor,
+            lost_to: j.lost_to,
             loss: l.loss,
             lost: j.lost,
             confirmed: l.confirmed,
@@ -713,7 +734,7 @@ impl OpenedWorkspace {
             slot.is_final = true;
             let generation = slot.generation;
             // a kept run's key was final before the loss
-            j.lost &= generation <= j.floor;
+            j.lost &= generation <= j.lost_to;
             j.floor = j.floor.max(generation);
             j.end(|s| !s.is_final && s.generation <= generation);
             Ok(())
@@ -741,7 +762,9 @@ impl OpenedWorkspace {
     /// The member starts over: the unfinished runs `over` end, and with
     /// `newest`, the generation the chain has now, also every key above it,
     /// which another branch displaced. Nothing else frees their generation.
-    /// What was dealt there may be forgotten, so the next run has to be fresh.
+    /// What was dealt there may be forgotten, so every run up to the old floor
+    /// has to be fresh. `silent` stays: the old key may have signed a handover
+    /// to that generation.
     ///
     /// # Errors
     /// As [`Self::put_dao_step`], or a run of `over` is final.
@@ -751,7 +774,8 @@ impl OpenedWorkspace {
                 return Err(bad("the key is final"));
             }
             if let Some(newest) = newest.filter(|n| *n < j.floor) {
-                (j.floor, j.silent, j.lost) = (newest, j.silent.min(newest), true);
+                (j.lost, j.lost_to) = (true, j.lost_to.max(j.floor));
+                j.floor = newest;
             }
             let floor = j.floor;
             j.end(|s| over.contains(&s.run) || s.is_final && s.generation > floor);
@@ -788,10 +812,9 @@ impl OpenedWorkspace {
         if !keep.iter().all(kept) {
             return Err(bad("a kept run is not held"));
         }
+        journal.forget();
         journal.end(|s| !keep.contains(&s.run));
-        journal.lost = true;
         journal.pending = false;
-        journal.silent = journal.floor;
         if loss == DaoKeyLoss::Damaged {
             self.set_aside(count)?;
         }
@@ -807,9 +830,9 @@ impl OpenedWorkspace {
     pub fn settle_dao_recovery(&self) -> Result<(), StorageError> {
         self.change_dao(|j| {
             if j.pending {
+                j.forget();
                 j.end(|s| s.stage == DaoStage::Dealing);
                 j.pending = false;
-                j.lost = true;
             }
             Ok(())
         })

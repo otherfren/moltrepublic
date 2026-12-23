@@ -615,6 +615,38 @@ fn a_member_makes_room_and_frees_a_displaced_generation() {
     assert!(w.ws.step([201; 32], 1, b"new").is_err(), "generation 1 is final still");
 }
 
+/// The old key signed one handover to generation 2, and a rolled-back file
+/// forgot that. Freeing the generation must not let it sign another.
+#[test]
+fn a_freed_generation_stays_silent_where_a_pin_may_be_gone() {
+    let w = with_keys(&[1, 2]);
+    let copy = fs::read(file(&w.ws)).expect("copy");
+    w.ws.pin_dao_statement(&pin(1, 2, 1)).expect("forgotten");
+    fs::write(file(&w.ws), copy).expect("roll back");
+    w.ws.accept_dao_key_loss(&[R[0], R[1]]).expect("accept");
+    w.ws.restart_dao_keys(&[], Some(1)).expect("displaced");
+    w.ws.step(R[2], 2, b"new").expect("free");
+    w.ws.finish(R[2], b"share").expect("final");
+    assert!(w.ws.pin_dao_statement(&pin(1, 2, 2)).is_err(), "a second text");
+}
+
+/// The runs that ended below the old floor are forgotten: what frees their
+/// generation keeps the seat marked until a key above that floor.
+#[test]
+fn a_freed_generation_ends_no_loss_before_the_old_floor() {
+    let w = with_keys(&[1, 2]);
+    w.ws.restart_dao_keys(&[], Some(0)).expect("displaced");
+    // the file goes, and what it knew of the old floor
+    fs::write(file(&w.ws), b"junk").expect("damage");
+    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    assert_eq!(keys(&w.ws).silent, 2);
+    for (run, generation, lost) in [([200; 32], 1, true), ([201; 32], 2, true), ([202; 32], 3, false)] {
+        w.ws.step(run, generation, b"new").expect("free");
+        w.ws.finish(run, b"share").expect("final");
+        assert_eq!(keys(&w.ws).lost, lost, "generation {generation}");
+    }
+}
+
 #[test]
 fn a_kept_run_of_the_final_generation_goes_on() {
     let w = make();
@@ -751,13 +783,14 @@ fn bytes_are_pinned_and_strict() {
         pending: false,
         floor: 4,
         silent: 2,
+        lost_to: 7,
         ended: vec![(R[3], 6)],
         pins: [(R[0], (7, R[2])), (R[1], (8, R[3]))].into(),
         slots: vec![slot(R[0], false), slot(R[1], true)],
     };
     let mut want = vec![21, 0, 0, 0];
     want.extend_from_slice(b"molt-dao-key-slots-v1");
-    want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]);
+    want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0]);
     want.extend_from_slice(&R[3]);
     want.extend_from_slice(&[6, 0, 0, 0]);
     want.extend_from_slice(&[2, 0, 0, 0]);
@@ -783,8 +816,8 @@ fn bytes_are_pinned_and_strict() {
     assert!(Journal::decode(&[want.as_slice(), &[0]].concat()).is_none());
     let first = want.len() - 3 - 4 - 32 - 6 - 32 - 3 - 10;
     // flags; counts; references out of order; stages; a final slot not held
-    let (second, counts) = (first + 45, [(46, 0xff), (85, 0xff), (first - 32 - 1, 0xff)]);
-    let odd = [(33, 2), (34, 2), (87, 9), (155, 0), (first + 4, 2), (first + 5, 3), (second + 5, 1), (second + 4, 2)];
+    let (second, counts) = (first + 45, [(50, 0xff), (89, 0xff), (first - 32 - 1, 0xff)]);
+    let odd = [(33, 2), (34, 2), (91, 9), (159, 0), (first + 4, 2), (first + 5, 3), (second + 5, 1), (second + 4, 2)];
     for (at, v) in counts.into_iter().chain(odd) {
         let mut b = want.clone();
         b[at] = v;
@@ -793,12 +826,12 @@ fn bytes_are_pinned_and_strict() {
     let twice = Journal { slots: vec![slot(R[0], false), slot(R[0], true)], ..j };
     assert!(Journal::decode(&twice.encode()).is_none());
 
-    let m = Mark { count: 3, hash: R[0], floor: 4 };
+    let m = Mark { count: 3, hash: R[0], floor: 4, lost_to: 5 };
     let mut want = vec![20, 0, 0, 0];
     want.extend_from_slice(b"molt-dao-key-mark-v1");
     want.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]);
     want.extend_from_slice(&R[0]);
-    want.extend_from_slice(&[4, 0, 0, 0]);
+    want.extend_from_slice(&[4, 0, 0, 0, 5, 0, 0, 0]);
     assert_eq!(m.encode(), want);
     assert!(Mark::decode(&want) == Some(m));
     assert!((0..want.len()).all(|cut| Mark::decode(&want[..cut]).is_none()));
