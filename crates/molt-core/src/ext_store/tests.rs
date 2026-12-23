@@ -692,3 +692,24 @@ fn a_key_twice_is_refused_at_any_depth() {
     let nested = r#"{"a":{"a":[true,-1,1.5,"s",{"a":null}]},"b":{"a":18446744073709551615}}"#;
     assert_eq!(canonical_json(nested).as_deref(), Ok(nested));
 }
+
+#[test]
+fn canonical_json_stays_as_it_is() {
+    let mut x = 88172645463325252u64;
+    let mut n = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for _ in 0..5_000 {
+        let f = f64::from_bits(n());
+        if !f.is_finite() {
+            continue;
+        }
+        for raw in [format!("[{f:e}]"), format!("{f}"), format!("{}.{:020}e{}", n() % 10, n(), n() % 40)] {
+            let Ok(one) = canonical_json(&raw) else { continue };
+            assert_eq!(canonical_json(&one).as_ref(), Ok(&one), "{raw}");
+        }
+    }
+}

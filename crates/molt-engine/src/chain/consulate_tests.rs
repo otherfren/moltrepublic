@@ -581,3 +581,97 @@ fn a_shared_dump_carries_counts_and_the_mode_only() {
     let row = status["surfaces"].as_array().expect("rows").iter().find(|r| r["surface"] == "consulate").expect("a row").clone();
     assert_eq!((row["applied"].clone(), row["pending"].clone()), (json!(a.chain.consulate.group.len()), json!(1)));
 }
+
+// --- at random ------------------------------------------------------------------
+
+/// Whole, block by block, from a checkpoint and over a branch switch.
+fn folds_alike(rounds: usize) {
+    let mut x = 88172645463325252u64;
+    let mut n = |m: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 9) % m
+    };
+    for round in 0..rounds {
+        let mut b = enabled();
+        let start = checkpoint_state(&b.blocks, 1).expect("state");
+        let mut model = start.clone();
+        for h in 2..90u64 {
+            let g = group(&model);
+            let m = molt_core::consulate::mode_of(&g);
+            let k = n(5) + 1;
+            let cur = molt_core::consulate::key_of(&g, &format!("{k:016x}"));
+            let p = match n(12) {
+                0..=2 => {
+                    let mut p = key(k, 1, "d");
+                    if let Some(c) = cur {
+                        p = serde_json::to_value(molt_core::consulate::ConsulateOp::KeySet(c.clone())).expect("json");
+                        p["rev"] = json!(c.rev + u32::try_from(n(2)).expect("small"));
+                        if n(2) == 0 {
+                            let mut past = vec![c.pk.clone()];
+                            past.extend(c.past.clone());
+                            past.truncate(8);
+                            p["gen"] = json!(c.gen + 1);
+                            p["pk"] = json!(format!("{:064x}", if n(6) == 0 { k } else { h * 1000 }));
+                            p["past"] = json!(past);
+                            p["overlap_secs"] = json!(n(100));
+                        } else {
+                            p["desc"] = json!(format!("e{h}"));
+                        }
+                    }
+                    p
+                }
+                3 if n(4) == 0 => revoke(k),
+                4 => {
+                    let v = n(3);
+                    let r = m.rev + u32::try_from(n(2)).expect("small");
+                    mode(r.max(1), ["on", "paused", "off"][usize::try_from(v).expect("small")], if v == 2 { r } else { m.off_rev })
+                }
+                5 | 6 => vote("approach", n(12), n(3)),
+                7 | 8 => vote("answer", n(40), n(3)),
+                9 => discard(n(40)),
+                _ => json!({ "op": "settings", "rev": molt_core::consulate::settings_of(&g).rev + 1, "retention_secs": 3600 + n(9),
+                    "limits": { "open": 5, "bytes": 5_000_000, "per_min": 5, "per_hour": 20, "polls_per_min": 60 } }),
+            };
+            // malformed or repeated ids never reach a block
+            let p = if molt_core::consulate::check(&p).is_err() { discard(h + 1000) } else { p };
+            b.commit(change(h, p), &BOTH);
+            model = checkpoint_state(&b.blocks, h).expect("folds");
+        }
+        let top = head(&b);
+        let full = checkpoint_state(&b.blocks, top).expect("state");
+        let whole = seat("c", &b);
+        let mut steps = genesis_seat("c", &b, b.blocks[..2].to_vec());
+        for block in &b.blocks[2..] {
+            steps.receive_block(block.clone());
+        }
+        assert_eq!(shown(&whole, 2..=top), shown(&steps, 2..=top), "{round}");
+        assert_eq!(whole.chain.consulate, steps.chain.consulate);
+        assert_eq!(shown(&whole, 2..=top).0, group(&full), "{round}");
+        for upto in (1..top).step_by(7) {
+            let at = usize::try_from(upto).expect("small") + 1;
+            let blob = checkpoint_state(&b.blocks[..at], upto).expect("state");
+            let blob: molt_core::CheckpointState = serde_json::from_slice(&serde_json::to_vec(&blob).expect("w")).expect("r");
+            let st = fold_state(blob.clone(), &b.blocks[at..], top).expect("suffix");
+            assert_eq!(checkpoint_state_hash(&st), checkpoint_state_hash(&full), "{round} cut {upto}");
+        }
+        // a branch switch: back to a prefix and forward again
+        let mut sw = genesis_seat("c", &b, b.blocks.clone());
+        sw.adopt_chain(b.blocks[..40].to_vec());
+        assert_eq!(group(&checkpoint_state(&b.blocks[..40], 39).expect("s")), sw.chain.consulate.group);
+        sw.adopt_chain(b.blocks.clone());
+        assert_eq!(sw.chain.consulate, whole.chain.consulate, "{round}");
+    }
+}
+
+#[test]
+fn random_histories_fold_alike() {
+    folds_alike(1);
+}
+
+#[test]
+#[ignore = "a minute"]
+fn many_random_histories_fold_alike() {
+    folds_alike(60);
+}
