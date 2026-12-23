@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use molt_core::diplomacy::{self as dip, Contact, DiplomacyOp, History, Limit, Message, Mode};
 
+use molt_core::{ChainChange, Surface};
+
 use crate::chain::finality::AppliedAt;
 use crate::State;
 
@@ -39,8 +41,9 @@ pub(super) struct Group {
     pub(super) keys: Vec<(u32, String)>,
     /// Our latest vote on each connection's size limit.
     pub(super) limits: Vec<(u64, Limit)>,
-    /// The latest vote on the mode.
-    pub(super) mode: Option<u64>,
+    /// The votes on the mode this chain still has the blocks of, the current
+    /// one last; none if that is older.
+    pub(super) modes: Vec<(u64, Mode)>,
     /// Where each decision stands, and its block.
     at: BTreeMap<u64, (AppliedAt, String)>,
 }
@@ -115,7 +118,7 @@ impl State {
     fn dip_read_group(&self) -> Group {
         let list = &self.chain.diplomacy.group;
         let mode: Mode = dip::mode_of(list);
-        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), mode: None, at: BTreeMap::new() };
+        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), modes: self.dip_modes(&mode), at: BTreeMap::new() };
         let mut cancels = BTreeSet::new();
         let mut ends: BTreeMap<String, (u64, History)> = BTreeMap::new();
         for (id, p) in list {
@@ -133,7 +136,6 @@ impl State {
                     g.keys.push((k.gen, k.key().to_string()));
                 }
                 Ok(DiplomacyOp::Limit(l)) => g.limits.push((*id, l)),
-                Ok(DiplomacyOp::Mode(_)) => g.mode = Some(*id),
                 _ => {}
             }
         }
@@ -145,7 +147,7 @@ impl State {
         g.contacts = live;
         let end = |(_, contact): (u64, Contact)| ends.get(&contact.peer).map(|(id, history)| Ended { id: *id, history: *history, contact });
         g.ended = Vec::from_iter::<Vec<_>>(gone).into_iter().filter_map(end).collect();
-        let ids = g.contacts.iter().map(|(id, _)| *id).chain(g.ended.iter().map(|e| e.id)).chain(g.messages.iter().map(|m| m.id)).chain(g.limits.iter().map(|(id, _)| *id)).chain(g.mode);
+        let ids = g.contacts.iter().map(|(id, _)| *id).chain(g.ended.iter().map(|e| e.id)).chain(g.messages.iter().map(|m| m.id)).chain(g.limits.iter().map(|(id, _)| *id)).chain(g.modes.iter().map(|(id, _)| *id));
         g.at = ids
             .map(|id| {
                 let at = self.applied_at(id);
@@ -154,6 +156,19 @@ impl State {
             })
             .collect();
         g
+    }
+
+    fn dip_modes(&self, current: &Mode) -> Vec<(u64, Mode)> {
+        let mut out: Vec<(u64, Mode)> = Vec::new();
+        for b in &self.chain.blocks {
+            let ChainChange::Applied { proposal_id, surface: Surface::Diplomacy, payload } = &b.change else { continue };
+            let Ok(DiplomacyOp::Mode(m)) = serde_json::from_value(payload.clone()) else { continue };
+            // one of another number was void
+            if out.last().map_or(true, |(_, last)| last.rev.checked_add(1) == Some(m.rev)) {
+                out.push((*proposal_id, m));
+            }
+        }
+        if out.last().is_some_and(|(_, m)| m == current) { out } else { Vec::new() }
     }
 
     /// [`State::applied_at`] and the block's id.

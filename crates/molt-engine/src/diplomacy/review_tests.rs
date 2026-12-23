@@ -4,6 +4,7 @@
 
 use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
 use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipRecord, ExtText, Inbound, Receipt, Side};
+use molt_core::consulate::ModeValue;
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
 use molt_daokey::seal;
@@ -798,4 +799,33 @@ fn a_text_signed_anew_is_not_the_one_voted_on() {
     };
     assert_eq!(held(0).0[0].0.as_deref(), Some("a"));
     assert_eq!(held(0), held(1));
+}
+
+/// What a vote loosens waits, also when it loosens little.
+#[test]
+fn off_holds_until_the_pause_after_it_is_settled() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    a.mode("off");
+    a.pass(60);
+    let vote = |a: &mut Dao, value: &str| {
+        let cur = a.seat().diplomacy_mode();
+        a.apply(json!({ "op": "mode", "rev": cur.rev + 1, "value": value, "off_rev": cur.off_rev }));
+    };
+    vote(&mut a, "paused");
+    let m = p.message(&"aa".repeat(32), "hello");
+    p.mail(a.seat(), &m, Some("hello"));
+    assert!(holds(a.seat(), &m), "mail comes in at once");
+    a.pass(300);
+    assert_eq!(count(&a, &p.peer, RECEIPT), 0, "neither final nor ten minutes old");
+    vote(&mut a, "on");
+    a.pass(120);
+    assert_eq!(a.seat().dip_mode(), ModeValue::Off, "both votes are open");
+    a.pass(240);
+    assert_eq!(a.seat().dip_mode(), ModeValue::Paused, "the first has stood for ten minutes");
+    a.pass(600);
+    assert_eq!(a.seat().dip_mode(), ModeValue::On);
+    assert!(count(&a, &p.peer, RECEIPT) > 0);
 }

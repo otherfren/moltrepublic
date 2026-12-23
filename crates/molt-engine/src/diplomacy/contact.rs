@@ -559,18 +559,30 @@ impl State {
         self.dao_given_up() || self.branch_abandoned() || !caught_up
     }
 
-    /// The mode as far as something may leave: `paused` and `off` count
-    /// at once, `on` like any other decision.
+    /// The mode as far as something may leave: a stricter one counts at once, a
+    /// looser one like any other decision, so the strictest of all that are open.
     pub(super) fn dip_mode(&self) -> ModeValue {
-        let m = self.diplomacy_mode();
-        let settled = self.dip_group().mode.map_or(true, |id| self.dip_gate(id) == Gate::Due);
-        match m.value {
-            ModeValue::On if settled => ModeValue::On,
-            // it was off right before
-            ModeValue::On if m.off_rev.checked_add(1) == Some(m.rev) && m.off_rev > 0 => ModeValue::Off,
+        self.dip_strictest(|id| self.dip_gate(id) == Gate::Due)
+    }
+
+    /// The strictest mode from the last that is `settled` on.
+    fn dip_strictest(&self, settled: impl Fn(u64) -> bool) -> ModeValue {
+        let g = self.dip_group();
+        let Some((_, first)) = g.modes.first() else { return self.diplomacy_mode().value };
+        let from = g.modes.iter().rposition(|(id, _)| settled(*id));
+        let before = match first.value {
+            _ if from.is_some() => ModeValue::On,
+            ModeValue::On | ModeValue::Paused if first.off_rev > 0 && first.off_rev.checked_add(1) == Some(first.rev) => ModeValue::Off,
             ModeValue::On => ModeValue::Paused,
-            held => held,
-        }
+            ModeValue::Paused | ModeValue::Off => ModeValue::On,
+        };
+        let open = g.modes.iter().skip(from.unwrap_or(0)).map(|(_, m)| m.value);
+        let rank = |v: &ModeValue| match v {
+            ModeValue::On => 0,
+            ModeValue::Paused => 1,
+            ModeValue::Off => 2,
+        };
+        open.chain([before]).max_by_key(rank).unwrap_or(before)
     }
 
     /// Nothing of what a pause holds up is signed or sent.
@@ -707,13 +719,14 @@ impl State {
 
     /// The decisions a partner hears of, the undelivered ones among the
     /// messages, and which of them count in every mode: an end of a connection,
-    /// and that of a pause.
+    /// and a looser mode.
     pub(super) fn dip_decisions(&self) -> Vec<(u64, bool)> {
         let g = self.dip_group();
         let done = |id: &str| self.dip.ext.open.as_ref().is_some_and(|o| is_delivered(o, id));
         let messages = g.messages.iter().filter(|d| !d.cancelled && !done(&d.message.id)).map(|d| (d.id, false));
-        let on = g.mode.filter(|_| self.diplomacy_mode().value == ModeValue::On);
-        let ends = g.ended.iter().map(|e| e.id).chain(on).map(|id| (id, true));
+        let last = self.dip_strictest(|id| matches!(self.dip_applied(id).0, AppliedAt::Held(h) if self.is_final(h)));
+        let modes = g.modes.iter().filter(|_| last != self.diplomacy_mode().value).map(|(id, _)| *id);
+        let ends = g.ended.iter().map(|e| e.id).chain(modes).map(|id| (id, true));
         let limits = g.limits.iter().map(|(id, _)| (*id, false));
         g.contacts.iter().map(|(id, _)| (*id, false)).chain(limits).chain(ends).chain(messages).collect()
     }
