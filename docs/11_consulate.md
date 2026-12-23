@@ -40,6 +40,9 @@ Consulate is built first.
   off by default and bound to localhost. No built-in TLS, public bind or onion
   service: reaching it from elsewhere is the operator's own proxy or onion
   service, outside `moltd`. *(revised 2026-12-22)*
+- **Both loopbacks.** The listener takes its port on `127.0.0.1` and on `::1`,
+  so `localhost` reaches it either way. Where another program holds one of the
+  two, it stays closed and tries again; a machine without IPv6 serves one.
 - **Retrieval at any instance.** Status and released result are distributed;
   a client may poll any active endpoint of the DAO, whichever it submitted to.
 - **Own surface** for queue, discussions and votes.
@@ -191,6 +194,18 @@ The DAO may combine the votes.
 - The **API keys** view lists short id, status, description and load ("3 of 5
   open"), linking to the key's open requests. The secret never appears in queue
   or vote history.
+
+### Running a client
+
+- Use the literal address, `http://127.0.0.1:4050`, not `localhost`.
+- The key goes with every call. While the node is not running, or its listener is
+  closed, the port is free and any local user can take it. A machine shared with
+  people you would not give the key is no place for this listener or its clients.
+- After a renewal of the key, repeat a request with the secret it was **first
+  sent with**. Under the new one it can become a second request, or read
+  `conflict`. New requests use the new secret.
+- Eight connections per key; one more closes the oldest idle one, so be ready to
+  connect again. A connection without a good key for ten seconds ends.
 
 ### Limits
 
