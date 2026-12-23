@@ -40,6 +40,7 @@ type Door<T> = Result<T, ExternalError>;
 #[derive(Default)]
 pub(crate) struct Calls {
     polls: BTreeMap<String, VecDeque<u64>>,
+    submissions: BTreeMap<String, VecDeque<u64>>,
     confirms: BTreeMap<String, VecDeque<u64>>,
 }
 
@@ -165,6 +166,11 @@ impl State {
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
         match ask {
             ExternalAsk::Cancel { .. } => {}
+            ExternalAsk::Submit { .. } => {
+                // A separate local budget bounds retries and malformed submissions.
+                // New requests also pass both intake windows in external_submit.
+                admit(&mut calls.submissions, caller.key.id(), max.max(caller.limits.per_min), now)?;
+            }
             ExternalAsk::Confirm { .. } => admit(&mut calls.confirms, caller.key.id(), max, now)?,
             _ => admit(&mut calls.polls, caller.key.id(), max, now)?,
         }

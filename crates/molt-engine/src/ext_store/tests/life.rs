@@ -220,14 +220,19 @@ fn submissions_have_a_window_over_all_instances() {
 }
 
 #[test]
-fn polls_have_a_window_that_confirms_and_cancels_do_not_use() {
+fn polls_have_a_window_that_submits_confirms_and_cancels_do_not_use() {
     let mut w = World::serving(&ABC);
     let id = w.take_in("a", "one");
-    for _ in 0..59 {
+    for _ in 0..60 {
         w.status("a", &id);
     }
     let over = w.call("a", ExternalAsk::Queue).expect_err("refused");
     assert_eq!((over.code, over.retry_after_seconds), (Code::RateLimited, Some(60)));
+    w.take_in("a", "two");
+    for _ in 0..58 {
+        assert!(!w.request_call("a", submission("one", "text")).1);
+    }
+    assert_eq!(code(w.call("a", submission("one", "text"))), Code::RateLimited);
     assert_eq!(code(w.call("a", ExternalAsk::Confirm { id: x(&id) })), Code::NotFound, "not over its window");
     assert_eq!(w.request_call("a", ExternalAsk::Cancel { id: x(&id) }).0.status, Status::CancelRequested);
     w.run(61);
