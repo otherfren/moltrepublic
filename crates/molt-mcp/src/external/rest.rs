@@ -5,7 +5,7 @@
 use http::Method;
 use molt_core::consulate::client::{ExternalAsk, ExternalError};
 use molt_core::ext_store::ExtText;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 use super::{Miss, Route};
@@ -35,11 +35,15 @@ struct Submission<'a> {
     #[serde(default)]
     text: Option<ExtText>,
     /// As written: parsed here, a name given twice or a digit too many would
-    /// be lost before the engine can refuse it.
-    #[serde(default, borrow)]
+    /// be lost before the engine can refuse it. `null` is a value too.
+    #[serde(default, borrow, deserialize_with = "written")]
     json: Option<&'a RawValue>,
     #[serde(default)]
     about: Option<ExtText>,
+}
+
+fn written<'de: 'a, 'a, D: Deserializer<'de>>(d: D) -> Result<Option<&'a RawValue>, D::Error> {
+    <&RawValue>::deserialize(d).map(Some)
 }
 
 /// Reads a submission. The refusal quotes nothing of it.

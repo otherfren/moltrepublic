@@ -1044,6 +1044,28 @@ fn the_door_opens_for_the_open_republic_only() {
     st.active = active;
 }
 
+/// `null` is a value to the client, the store and the members.
+#[test]
+fn a_json_null_is_an_answer() {
+    let mut w = World::serving(&ABC);
+    let ask = ExternalAsk::Submit { idempotency_key: x("one"), text: None, json: Some(x(" null ")), about: None };
+    let (s, created) = w.request_call("a", ask);
+    assert!(created);
+    w.run(6);
+    assert_eq!(w.read("b", &s.id).row.external.and_then(|e| e.json).as_deref(), Some("null"));
+    let put = w.st("b").cmd_consulate_answer(s.id.clone(), Role::Answer, None, Some("null".to_string()));
+    let Ok(Reply::Proposed { .. }) = put else { panic!("{put:?}") };
+    w.run(4);
+    let version = w.read("b", &s.id).versions[0].version.clone();
+    w.commit(answer(&w, &s.id, &version));
+    w.heads(&ABC);
+    w.run(3);
+    let r = w.result("a", &s.id);
+    assert_eq!((r.status.status, r.json.as_ref().map(|j| j.0.as_str())), (Status::Answered, Some("null")));
+    let body = ExternalAnswer::Result(Box::new(r)).body();
+    assert!(body.as_object().is_some_and(|b| b.get("json") == Some(&serde_json::Value::Null)), "{body}");
+}
+
 /// A draft, a foreign and an unknown message are refused alike.
 #[test]
 fn a_client_can_only_reply_to_a_released_message() {
