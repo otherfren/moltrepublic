@@ -4,6 +4,8 @@
 //! (REST, MCP) checks its transport and passes the rest through; what it
 //! sends back is [`ExternalAnswer::body`] or the [`ExternalError`] as it is.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -17,6 +19,52 @@ pub const POLL_AFTER_CANCEL_SECS: u64 = 10;
 /// The most entries one queue listing names.
 pub const QUEUE_MAX: usize = 256;
 
+/// The listener's port unless the operator names another.
+pub const DOOR_PORT: u16 = 4050;
+
+/// The listener's address unless the operator names another.
+#[must_use]
+pub fn default_door_bind() -> String {
+    "127.0.0.1".to_string()
+}
+
+/// [`DOOR_PORT`], for serde.
+#[must_use]
+pub fn default_door_port() -> u16 {
+    DOOR_PORT
+}
+
+/// Where the listener may bind: this machine and nothing else.
+pub fn door_addr(bind: &str, port: u16) -> Result<SocketAddr, &'static str> {
+    let ip = match bind {
+        "127.0.0.1" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        "::1" => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        _ => return Err("consulate.bind: 127.0.0.1 or ::1"),
+    };
+    if port == 0 { Err("consulate.port: 1..65535") } else { Ok(SocketAddr::new(ip, port)) }
+}
+
+/// What the external listener is to do now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Door {
+    /// Serve REST.
+    pub rest: bool,
+    /// Serve MCP.
+    pub mcp: bool,
+    /// See [`door_addr`].
+    pub bind: String,
+    /// See [`door_addr`].
+    pub port: u16,
+    /// The opening of the republic it serves; `None`: there is none.
+    pub open: Option<u64>,
+}
+
+impl Default for Door {
+    fn default() -> Self {
+        Self { rest: false, mcp: false, bind: default_door_bind(), port: DOOR_PORT, open: None }
+    }
+}
+
 /// One call of a client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalCall {
@@ -24,6 +72,10 @@ pub struct ExternalCall {
     pub key: KeyText,
     /// What it asks for.
     pub ask: ExternalAsk,
+    /// The opening of the republic it was made to ([`Door::open`]); another
+    /// one does not answer it.
+    #[serde(default)]
+    pub scope: Option<u64>,
 }
 
 /// What a client can ask for. `Debug` shows no text of the client's.
@@ -242,6 +294,8 @@ pub enum ExternalAnswer {
     Checked {
         /// Text and JSON of one request together, bytes.
         max_bytes: u32,
+        /// The key id.
+        key: String,
     },
     /// To [`ExternalAsk::Confirm`].
     Confirmed {

@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
+use molt_core::consulate::client::{default_door_bind, default_door_port};
 use serde::Deserialize;
 
 // ---------------------------------------------------------------------------
@@ -53,6 +54,9 @@ pub struct Config {
     /// This seat's wiki search (`[wiki]`, `docs_archive/wiki/wiki_search.md` §6).
     #[serde(default)]
     pub wiki: WikiConfig,
+    /// The door for external clients (`[consulate]`, `docs/11_consulate.md`).
+    #[serde(default)]
+    pub consulate: ConsulateConfig,
 }
 
 /// This seat's wiki search. Personal: nothing here reaches another seat.
@@ -68,6 +72,31 @@ pub struct WikiConfig {
     /// The operator's model folder; "" = none.
     #[serde(default)]
     pub model_dir: String,
+}
+
+/// The door for external clients. Written only off its defaults, so a file
+/// without one still opens on a build that predates it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsulateConfig {
+    /// Serve REST.
+    #[serde(default)]
+    pub rest: bool,
+    /// Serve MCP.
+    #[serde(default)]
+    pub mcp: bool,
+    /// `127.0.0.1` or `::1`; with another value the port stays closed.
+    #[serde(default = "default_door_bind")]
+    pub bind: String,
+    /// Its own port.
+    #[serde(default = "default_door_port")]
+    pub port: u16,
+}
+
+impl Default for ConsulateConfig {
+    fn default() -> Self {
+        Self { rest: false, mcp: false, bind: default_door_bind(), port: default_door_port() }
+    }
 }
 
 /// The purse's Monero daemon (`[wallet]`). Written only off its defaults,
@@ -893,12 +922,26 @@ pub struct Settings {
     pub wiki_semantic: bool,
     /// `[wiki] model_dir`.
     pub wiki_model_dir: String,
+    /// `[consulate] rest`.
+    pub consulate_rest: bool,
+    /// `[consulate] mcp`.
+    pub consulate_mcp: bool,
+    /// `[consulate] bind`.
+    pub consulate_bind: String,
+    /// `[consulate] port`.
+    pub consulate_port: u16,
 }
 
 impl Settings {
     /// Every `[wiki]` key at its default.
     fn wiki_is_default(&self) -> bool {
         !self.wiki_agent_search && !self.wiki_semantic && self.wiki_model_dir.is_empty()
+    }
+
+    /// Every `[consulate]` key at its default.
+    fn consulate_is_default(&self) -> bool {
+        let closed = !self.consulate_rest && !self.consulate_mcp;
+        closed && self.consulate_bind == default_door_bind() && self.consulate_port == default_door_port()
     }
 
     /// No daemon, mainnet: nothing to write under `[wallet]`.
@@ -964,6 +1007,10 @@ impl Default for Settings {
             wiki_agent_search: false,
             wiki_semantic: false,
             wiki_model_dir: String::new(),
+            consulate_rest: false,
+            consulate_mcp: false,
+            consulate_bind: default_door_bind(),
+            consulate_port: default_door_port(),
         }
     }
 }
@@ -1045,6 +1092,10 @@ impl From<&Config> for Settings {
             wiki_agent_search: c.wiki.agent_search,
             wiki_semantic: c.wiki.semantic,
             wiki_model_dir: c.wiki.model_dir.clone(),
+            consulate_rest: c.consulate.rest,
+            consulate_mcp: c.consulate.mcp,
+            consulate_bind: c.consulate.bind.clone(),
+            consulate_port: c.consulate.port,
         }
     }
 }
@@ -1199,6 +1250,7 @@ clearnet_enabled = {clearnet_enabled}
 {relays}
 {wallet}
 {wiki}
+{consulate}
 [ui]
 # GUI language: "en" | "de".
 lang = {lang}
@@ -1282,6 +1334,7 @@ renderer = {renderer}
         relays = render_relays(&settings.relays),
         wallet = render_wallet(settings),
         wiki = render_wiki(settings),
+        consulate = render_consulate(settings),
         clearnet_enabled = settings.clearnet_relays_enabled,
         connect_timeout_secs = default_relay_connect_timeout_secs(),
         publish_timeout_secs = default_relay_publish_timeout_secs(),
@@ -1348,6 +1401,23 @@ fn render_wiki(s: &Settings) -> String {
         s.wiki_agent_search,
         s.wiki_semantic,
         toml_str(&s.wiki_model_dir)
+    )
+}
+
+/// The `[consulate]` section for [`render`], commented out while at its
+/// defaults.
+fn render_consulate(s: &Settings) -> String {
+    let doc = "# The door for external clients of the republic, on this machine only.\n\
+               # rest, mcp = what it serves; both off = no port.\n";
+    if s.consulate_is_default() {
+        return format!("{doc}# [consulate]\n# rest = false\n# mcp = false\n# bind = \"127.0.0.1\"\n# port = 4050\n");
+    }
+    format!(
+        "{doc}[consulate]\nrest = {}\nmcp = {}\nbind = {}\nport = {}\n",
+        s.consulate_rest,
+        s.consulate_mcp,
+        toml_str(&s.consulate_bind),
+        s.consulate_port
     )
 }
 
@@ -1538,6 +1608,20 @@ pub fn salvage(text: &str) -> Settings {
         }
         if let Some(v) = wiki.get("model_dir").and_then(toml::Value::as_str) {
             s.wiki_model_dir = v.to_string();
+        }
+    }
+    if let Some(door) = value.get("consulate") {
+        if let Some(v) = door.get("rest").and_then(toml::Value::as_bool) {
+            s.consulate_rest = v;
+        }
+        if let Some(v) = door.get("mcp").and_then(toml::Value::as_bool) {
+            s.consulate_mcp = v;
+        }
+        if let Some(v) = door.get("bind").and_then(toml::Value::as_str) {
+            s.consulate_bind = v.to_string();
+        }
+        if let Some(v) = int_at::<u16>(door, "port") {
+            s.consulate_port = v;
         }
     }
     if let Some(wallet) = value.get("wallet") {
@@ -1834,6 +1918,7 @@ pub fn apply(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
     apply_relays(settings, doc);
     apply_wallet(settings, doc);
     apply_wiki(settings, doc);
+    apply_consulate(settings, doc);
 
     let ui = table_at(doc.as_table_mut(), &["ui"]);
     set_str(ui, "lang", &settings.lang);
@@ -1949,6 +2034,20 @@ fn apply_wiki(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
     set_bool(wiki, "agent_search", settings.wiki_agent_search);
     set_bool(wiki, "semantic", settings.wiki_semantic);
     set_str(wiki, "model_dir", &settings.wiki_model_dir);
+}
+
+/// `[consulate]` only off its defaults, so an older build still opens the
+/// file.
+fn apply_consulate(settings: &Settings, doc: &mut toml_edit::DocumentMut) {
+    if settings.consulate_is_default() {
+        doc.as_table_mut().remove("consulate");
+        return;
+    }
+    let door = table_at(doc.as_table_mut(), &["consulate"]);
+    set_bool(door, "rest", settings.consulate_rest);
+    set_bool(door, "mcp", settings.consulate_mcp);
+    set_str(door, "bind", &settings.consulate_bind);
+    set_int(door, "port", i64::from(settings.consulate_port));
 }
 
 /// Walk (and create where missing) the table at `path`. Inline tables the
@@ -2117,13 +2216,17 @@ mod tests {
     /// settings hold.
     #[test]
     fn a_written_config_stays_readable_by_v0_1_1() {
-        // `[wiki]` and the `external` limits postdate v0.1.1: written only
+        // `[wiki]`, `[consulate]` and the `external` limits postdate v0.1.1: written only
         // once the operator sets them
         let s = Settings {
             discussion_groups_open: vec!["memory".to_string()],
             wiki_agent_search: false,
             wiki_semantic: false,
             wiki_model_dir: String::new(),
+            consulate_rest: false,
+            consulate_mcp: false,
+            consulate_bind: default_door_bind(),
+            consulate_port: default_door_port(),
             wake_external_min_interval_secs: molt_core::default_wake_external_min_interval_secs(),
             wake_external_daily_max: molt_core::default_wake_external_daily_max(),
             ..non_default_settings()
@@ -2361,6 +2464,29 @@ mod tests {
             assert!(!salvage(text).wake_on.iter().any(|r| r == "external"), "{text}");
         }
         assert_eq!(Settings::default().wake_on, molt_core::default_wake_on());
+    }
+
+    /// Off unless asked for, and an older build reads a file that never was.
+    #[test]
+    fn the_door_for_clients_is_off_and_unwritten_by_default() {
+        for text in ["", "[consulate]\n", "[consulate]\nbind = \"127.0.0.1\"\n"] {
+            let s = Settings::from(&parse(text).expect("parses"));
+            assert!(!s.consulate_rest && !s.consulate_mcp, "{text}");
+            assert_eq!((s.consulate_bind.as_str(), s.consulate_port), ("127.0.0.1", 4050));
+        }
+        let base = update("", &Settings::default()).expect("update");
+        assert!(!base.contains("[consulate]"), "{base}");
+        assert!(!render(&Settings::default()).lines().any(|l| l == "[consulate]"));
+        let on = Settings { consulate_rest: true, consulate_port: 5_000, ..Settings::default() };
+        let saved = update(&base, &on).expect("update");
+        for back in [Settings::from(&parse(&saved).expect("parses")), salvage(&render(&on))] {
+            assert_eq!(back, on);
+        }
+        assert_eq!(update(&saved, &Settings::default()).expect("update"), base, "back at the defaults it leaves the file");
+        // a file from elsewhere still opens the node; the listener refuses it
+        let wide = Settings::from(&parse("[consulate]\nrest = true\nbind = \"0.0.0.0\"\n").expect("parses"));
+        assert_eq!(wide.consulate_bind, "0.0.0.0");
+        assert!(parse("[consulate]\nallow = \"0.0.0.0\"\n").is_err());
     }
 
     /// The four names written out stay what they are, and `external` beside
@@ -2611,6 +2737,10 @@ mod tests {
             wiki_agent_search: true,
             wiki_semantic: true,
             wiki_model_dir: "/srv/molt/model".to_string(),
+            consulate_rest: true,
+            consulate_mcp: true,
+            consulate_bind: "::1".to_string(),
+            consulate_port: 5_252,
             font_app: 16,
             font_nav: 12,
             font_editor: 15,

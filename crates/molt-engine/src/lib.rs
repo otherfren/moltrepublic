@@ -141,6 +141,7 @@ use molt_core::{
     ChatMessage, Command, Event, GroupConfig, MemberId, MessageId, MoltError, ProposalRecord,
     Reply, SessionScope, SessionView, Surface, WorkspaceId,
 };
+use molt_core::consulate::client::Door;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -235,6 +236,7 @@ pub struct WalletHandle {
     farewells: Farewells,
     mcp_log: SharedMcpLog,
     mcp_keys: SharedMcpKeys,
+    door: tokio::sync::watch::Sender<Door>,
 }
 
 /// The two MCP keys, seat then read-only, as the last command left them: a
@@ -278,6 +280,12 @@ impl WalletHandle {
     /// credential must not cost the engine a turn.
     pub fn mcp_keys(&self) -> (String, String) {
         self.mcp_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// What the external listener is to serve, as the last command left it.
+    /// Closed with the engine's handles.
+    pub fn consulate_door(&self) -> tokio::sync::watch::Receiver<Door> {
+        self.door.subscribe()
     }
 
     /// Execute one command and await its reply.
@@ -902,7 +910,9 @@ fn spawn_actor(
     let lock_seams = state.lock_seams.clone();
     let mcp_log = state.mcp_log.clone();
     let mcp_keys = state.mcp_keys.clone();
+    let door = state.door.clone();
     state.publish_mcp_keys();
+    state.publish_door();
     if vault::receipts::lab_complain_at_spawn() {
         tracing::warn!("vault_lab=complain");
         vault_seams.lab.complain.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -931,6 +941,7 @@ fn spawn_actor(
             let res = state.handle(env.cmd);
             state.note_active_workspace();
             state.publish_mcp_keys();
+            state.publish_door();
             let res = if operator { state.sync_votes(res) } else { Some(res) };
             if let (Some(res), Some(reply)) = (res, state.deferred_reply.take()) {
                 // The operator may have gone away before the reply; fine.
@@ -954,6 +965,7 @@ fn spawn_actor(
         farewells,
         mcp_log,
         mcp_keys,
+        door,
     }
 }
 
@@ -2126,6 +2138,7 @@ pub(crate) struct State {
     /// The MCP log ([`mcp_log`]).
     pub(crate) mcp_log: SharedMcpLog,
     pub(crate) mcp_keys: SharedMcpKeys,
+    pub(crate) door: tokio::sync::watch::Sender<Door>,
     /// The open republic and the log stamp of its opening: what a shared
     /// support dump may take from the log.
     pub(crate) active_since: (molt_core::WorkspaceId, String),
@@ -2495,6 +2508,7 @@ impl State {
             lock_seams: std::sync::Arc::default(),
             mcp_log: std::sync::Arc::default(),
             mcp_keys: SharedMcpKeys::default(),
+            door: tokio::sync::watch::Sender::new(Door::default()),
             vault_grants: vault::grant::GrantRuntime::default(),
             group_net: None,
             wire_sizes: proposals::WireSizes::default(),

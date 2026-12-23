@@ -111,14 +111,19 @@ impl State {
         consulate::mode_of(&self.chain.consulate.group)
     }
 
-    /// Why the key cannot be enabled now: this build's own switch, then the
-    /// rank's gates.
-    pub(crate) fn consulate_not_ready(&self) -> Option<String> {
+    /// This build's own switch.
+    pub(crate) fn consulate_ready(&self) -> bool {
         #[cfg(test)]
         let ready = self.chain.consulate_ready_override.unwrap_or(CONSULATE_READY);
         #[cfg(not(test))]
         let ready = CONSULATE_READY;
-        if !ready {
+        ready
+    }
+
+    /// Why the key cannot be enabled now: this build's own switch, then the
+    /// rank's gates.
+    pub(crate) fn consulate_not_ready(&self) -> Option<String> {
+        if !self.consulate_ready() {
             return Some("consulate unavailable".to_string());
         }
         self.upgrade_not_ready(CONSULATE_CAP)

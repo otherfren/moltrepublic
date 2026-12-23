@@ -54,7 +54,7 @@ impl World {
     }
 
     fn call_as(&mut self, key: &ConsulateKey, name: &str, ask: ExternalAsk) -> Door {
-        let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask };
+        let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask, scope: None };
         match self.st(name).cmd_consulate_external(&call).expect("a reply") {
             Reply::ConsulateExternal { result } => *result,
             other => panic!("{other:?}"),
@@ -976,12 +976,51 @@ fn tiles_count_all_pages() {
 fn the_commands_are_wired() {
     let mut w = World::serving(&ABC);
     let id = w.take_in("a", "one");
-    let key = KeyText(w.key.to_text().to_string());
+    let (key, id_of_key) = (KeyText(w.key.to_text().to_string()), w.key.id().to_string());
     let st = w.st("a");
-    let check = st.dispatch(Command::ConsulateExternal(ExternalCall { key, ask: ExternalAsk::Check }));
+    let check = st.dispatch(Command::ConsulateExternal(ExternalCall { key, ask: ExternalAsk::Check, scope: None }));
     let Ok(Reply::ConsulateExternal { result }) = check else { panic!("{check:?}") };
-    assert_eq!(*result, Ok(ExternalAnswer::Checked { max_bytes: 65_536 }));
+    assert_eq!(*result, Ok(ExternalAnswer::Checked { max_bytes: 65_536, key: id_of_key }));
     assert!(matches!(st.dispatch(Command::ConsulateRead { id: id.clone() }), Ok(Reply::ConsulateItem(_))));
     assert!(matches!(st.dispatch(Command::ConsulateList { query: ListQuery::default() }), Ok(Reply::ConsulateList(_))));
     assert!(matches!(st.dispatch(Command::ConsulateDiscard { request: id }), Ok(Reply::Proposed { .. })));
+}
+
+/// The listener's port is open for one opening of one republic; a call from
+/// before is not answered by the next.
+#[test]
+fn the_door_opens_for_the_open_republic_only() {
+    let mut w = World::serving(&ABC);
+    let key = KeyText(w.key.to_text().to_string());
+    let st = w.st("a");
+    let door = |st: &mut State| {
+        st.publish_door();
+        st.door.borrow().clone()
+    };
+    assert_eq!(door(st).open, None, "off in the settings");
+    st.session.settings.consulate_rest = true;
+    st.chain.consulate_ready_override = Some(false);
+    assert_eq!(door(st).open, None, "not in this build");
+    st.chain.consulate_ready_override = Some(true);
+    let open = door(st);
+    assert_eq!((open.rest, open.mcp, open.open), (true, false, Some(st.net_scope)));
+    let ask = |st: &mut State, scope| {
+        let call = ExternalCall { key: key.clone(), ask: ExternalAsk::Queue, scope };
+        match st.cmd_consulate_external(&call).expect("a reply") {
+            Reply::ConsulateExternal { result } => result.map(drop).map_err(|e| e.code),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(ask(st, open.open), Ok(()));
+    st.net_scope += 1;
+    assert_eq!(ask(st, open.open), Err(Code::Busy));
+    let mut watched = st.door.subscribe();
+    assert_ne!(door(st), open);
+    assert!(watched.has_changed().expect("held"));
+    watched.mark_unchanged();
+    door(st);
+    assert!(!watched.has_changed().expect("held"), "told once");
+    let active = st.active.take();
+    assert_eq!(door(st).open, None, "no republic open");
+    st.active = active;
 }

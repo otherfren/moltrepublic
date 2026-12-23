@@ -138,6 +138,9 @@ impl State {
     /// The order of the checks is part of the contract: what an instance
     /// behind the others says about a key would be a guess.
     fn external(&mut self, call: &ExternalCall) -> Door<ExternalAnswer> {
+        if !self.net_scope_current(call.scope) {
+            return Err(Code::Busy.into());
+        }
         let now = self.presence_now();
         if !self.consulate_serves(now) {
             return Err(Code::NotSynced.into());
@@ -145,7 +148,10 @@ impl State {
         let caller = self.caller(call)?;
         let ask = &call.ask;
         if matches!(ask, ExternalAsk::Check) {
-            return Ok(ExternalAnswer::Checked { max_bytes: caller.limits.bytes.min(CONTENT_MAX) });
+            return Ok(ExternalAnswer::Checked {
+                max_bytes: caller.limits.bytes.min(CONTENT_MAX),
+                key: caller.key.id().to_string(),
+            });
         }
         match self.consulate_mode().value {
             ModeValue::Off => return Err(Code::Paused.into()),

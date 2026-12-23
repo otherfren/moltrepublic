@@ -18,6 +18,8 @@ use molt_core::{
     WorkspaceEvent, WorkspaceId, WorkspaceInfo,
 };
 
+use molt_core::consulate::client::Door;
+
 use crate::{ActiveStorage, State};
 
 /// A workspace directory's real on-disk size, clamped into the list
@@ -531,6 +533,10 @@ impl State {
         stored.wiki_agent_search = merged.wiki_agent_search;
         stored.wiki_semantic = merged.wiki_semantic;
         stored.wiki_model_dir = merged.wiki_model_dir.clone();
+        stored.consulate_rest = merged.consulate_rest;
+        stored.consulate_mcp = merged.consulate_mcp;
+        stored.consulate_bind = merged.consulate_bind.clone();
+        stored.consulate_port = merged.consulate_port;
         let named = |key: &str, value: &str| names.contains(key).then(|| value.to_string());
         let secrets = molt_core::NodePosture {
             mcp_token: named("mcp_token", &merged.mcp_token),
@@ -650,6 +656,11 @@ impl State {
         settings.wiki_agent_search = self.session.settings.wiki_agent_search;
         settings.wiki_semantic = self.session.settings.wiki_semantic;
         settings.wiki_model_dir = self.session.settings.wiki_model_dir.clone();
+        // and `[consulate]`: a save neither opens nor closes the port
+        settings.consulate_rest = self.session.settings.consulate_rest;
+        settings.consulate_mcp = self.session.settings.consulate_mcp;
+        settings.consulate_bind = self.session.settings.consulate_bind.clone();
+        settings.consulate_port = self.session.settings.consulate_port;
         self.session.settings = settings;
         self.sync_relay_gate();
         self.prune_backup_checks();
@@ -1176,6 +1187,25 @@ impl State {
         if keys.0 != s.mcp_token || keys.1 != s.mcp_read_token {
             *keys = (s.mcp_token.clone(), s.mcp_read_token.clone());
         }
+    }
+
+    /// Tell the external listener what it is to serve.
+    pub(crate) fn publish_door(&self) {
+        let s = &self.session.settings;
+        let wanted = s.consulate_rest || s.consulate_mcp;
+        let open = wanted && self.active.is_some() && self.consulate_ready() && self.consulate_enabled();
+        let door = Door {
+            rest: s.consulate_rest,
+            mcp: s.consulate_mcp,
+            bind: s.consulate_bind.clone(),
+            port: s.consulate_port,
+            open: open.then_some(self.net_scope),
+        };
+        self.door.send_if_modified(|now| {
+            let moved = *now != door;
+            *now = door;
+            moved
+        });
     }
 
     /// Stamp the log position at which another republic became the open one.
@@ -3082,6 +3112,11 @@ fn validate_settings(s: &SessionSettings) -> Result<(), MoltError> {
     if s.mcp_port == 0 {
         return Err(MoltError::Settings("mcp.port must not be 0".to_string()));
     }
+    molt_core::consulate::client::door_addr(&s.consulate_bind, s.consulate_port)
+        .map_err(|e| MoltError::Settings(e.to_string()))?;
+    if (s.consulate_rest || s.consulate_mcp) && s.consulate_port == s.mcp_port {
+        return Err(MoltError::Settings("consulate.port: taken by mcp.port".to_string()));
+    }
     // the old default is read as "no cap" everywhere - a cap of exactly
     // that value could never be stored
     if s.file_cap_bytes == Some(molt_core::LEGACY_FILE_CAP_BYTES) {
@@ -3505,6 +3540,33 @@ two" }),
                 "{patch} was accepted"
             );
         }
+    }
+
+    /// The door for clients: on this machine, off by default, and a save of
+    /// the whole settings leaves it alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_clients_door_patches_and_stays_local() {
+        let w = node();
+        let before = settings(&w).await;
+        assert!(!before.consulate_rest && !before.consulate_mcp);
+        w.execute(Command::PatchSettings {
+            patch: serde_json::json!({ "consulate_rest": true, "consulate_bind": "::1", "consulate_port": 5_000 }),
+        })
+        .await
+        .expect("patch the door");
+        w.execute(Command::SaveSettings { settings: before }).await.expect("save");
+        let s = settings(&w).await;
+        assert_eq!((s.consulate_rest, s.consulate_mcp, s.consulate_bind.as_str(), s.consulate_port), (true, false, "::1", 5_000));
+        for patch in [
+            serde_json::json!({ "consulate_bind": "0.0.0.0" }),
+            serde_json::json!({ "consulate_bind": "::" }),
+            serde_json::json!({ "consulate_bind": "localhost" }),
+            serde_json::json!({ "consulate_port": 0 }),
+            serde_json::json!({ "consulate_port": s.mcp_port }),
+        ] {
+            assert!(w.execute(Command::PatchSettings { patch: patch.clone() }).await.is_err(), "{patch} was accepted");
+        }
+        assert!(!w.consulate_door().borrow().rest || w.consulate_door().borrow().open.is_none(), "no republic is open");
     }
 
     /// D6: a client still naming the Kanban reasons is understood; the

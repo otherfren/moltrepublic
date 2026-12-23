@@ -363,6 +363,10 @@ fn main() -> anyhow::Result<()> {
             wiki_agent_search: flat.wiki_agent_search,
             wiki_semantic: flat.wiki_semantic,
             wiki_model_dir: flat.wiki_model_dir.clone(),
+            consulate_rest: flat.consulate_rest,
+            consulate_mcp: flat.consulate_mcp,
+            consulate_bind: flat.consulate_bind.clone(),
+            consulate_port: flat.consulate_port,
         },
         log_dir: match (&log_guard, &log_dir) {
             (Some(_), Some(dir)) => dir.display().to_string(),
@@ -405,6 +409,10 @@ fn main() -> anyhow::Result<()> {
         if molt_mcp::tcp_refusal(&config.mcp.token).is_none() {
             tracing::info!(mcp = %mcp_addr, allow = %config.mcp.allow, "MCP server listening (co-equal operator, token-gated)");
         }
+    }
+
+    if molt_core::chain::CONSULATE_READY {
+        rt.spawn(molt_mcp::serve_external(wallet.clone()));
     }
 
     if !config.node.open_on_start.is_empty() {

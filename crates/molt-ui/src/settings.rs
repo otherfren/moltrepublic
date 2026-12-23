@@ -199,6 +199,11 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         wiki_agent_search: stored.wiki_agent_search,
         wiki_semantic: stored.wiki_semantic,
         wiki_model_dir: stored.wiki_model_dir.clone(),
+        // likewise
+        consulate_rest: stored.consulate_rest,
+        consulate_mcp: stored.consulate_mcp,
+        consulate_bind: stored.consulate_bind.clone(),
+        consulate_port: stored.consulate_port,
     }
 }
 

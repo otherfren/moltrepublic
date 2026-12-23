@@ -16,7 +16,9 @@ workspace = true
 molt-core.workspace = true
 molt-engine.workspace = true
 tokio.workspace = true
-serde_json.workspace = true
+serde.workspace = true
+# the JSON part of a client's request goes on as written
+serde_json = { workspace = true, features = ["raw_value"] }
 # credentials in logged URLs (call_log.rs): the WHATWG parser, never a hand-rolled one
 url.workspace = true
 tracing.workspace = true

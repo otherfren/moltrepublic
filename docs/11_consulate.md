@@ -10,7 +10,8 @@ replicated store (`engine/ext_store/`); the life of requests and messages from
 the client's call to the released result, with the members' commands and tools
 (`engine/consulate/`); threads that live and go with their request
 (`engine/consulate/thread.rs`) and the wake reason `external`
-(`engine/wake/external.rs`). Missing: the external listener, the pane.**
+(`engine/wake/external.rs`); the clients' listener with REST and MCP
+(`mcp/external/`, `[consulate]` in the config). Missing: the pane.**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any

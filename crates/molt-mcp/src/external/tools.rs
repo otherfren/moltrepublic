@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The MCP door: the tools a client has, and nothing of the members'.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http::request::Parts;
+use http::Response;
+use http_body_util::Full;
+use molt_core::consulate::client::{ExternalAsk, ExternalCall, ExternalError};
+use molt_core::consulate::KeyText;
+use molt_core::ext_store::ExtText;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::{json, Value};
+
+use super::{rest, Ask, Body, BODY_MAX};
+
+pub(super) type Service = StreamableHttpService<Client, LocalSessionManager>;
+
+const INSTRUCTIONS: &str = "Send requests to this organisation and read its answers. Its members decide \
+together, so an answer takes hours or days: keep the id request_submit returns, ask request_status no more \
+often than poll_after_seconds says, then read request_result. queue_list names what has not been fetched yet, \
+messages the organisation sent on its own included; queue_confirm takes an entry off.";
+
+pub(super) fn service(ask: Ask, scope: u64) -> Service {
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_max_request_body_bytes(BODY_MAX);
+    let client = Client { ask, scope };
+    StreamableHttpService::new(move || Ok(client.clone()), Arc::new(LocalSessionManager::default()), config)
+}
+
+/// The key of the request being answered.
+#[derive(Clone)]
+struct Key(KeyText);
+
+/// A call's arguments as they were written. rmcp gets `{}` in their place:
+/// parsed, a name given twice is lost and a large number refused elsewhere.
+#[derive(Clone)]
+struct Raw(Arc<str>);
+
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    params: Option<Params<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Params<'a> {
+    #[serde(borrow)]
+    arguments: Option<&'a RawValue>,
+}
+
+/// Answers one request whose key is good and whose body is here.
+pub(super) async fn answer(service: &Service, mut head: Parts, bytes: Bytes, key: KeyText) -> Response<Body> {
+    head.extensions.insert(Key(key));
+    let raw = serde_json::from_slice::<Envelope>(&bytes).ok().and_then(|e| e.params?.arguments).map(RawValue::get);
+    let bytes = match raw {
+        Some(raw) => {
+            head.extensions.insert(Raw(raw.into()));
+            without(&bytes, raw)
+        }
+        None => bytes,
+    };
+    head.headers.remove(http::header::CONTENT_LENGTH);
+    service.handle(http::Request::from_parts(head, Full::new(bytes))).await
+}
+
+/// `whole` with `{}` for `part`, which is a slice of it.
+fn without(whole: &Bytes, part: &str) -> Bytes {
+    let from = part.as_ptr().addr().saturating_sub(whole.as_ptr().addr());
+    let (head, tail) = (whole.get(..from), whole.get(from.saturating_add(part.len())..));
+    [head.unwrap_or_default(), b"{}", tail.unwrap_or_default()].concat().into()
+}
+
+#[derive(Clone)]
+pub(super) struct Client {
+    ask: Ask,
+    scope: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    id: ExtText,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
+
+/// The call `name` stands for; `None`: no such tool.
+fn ask_of(name: &str, args: &str) -> Option<Result<ExternalAsk, ExternalError>> {
+    let id = |to: fn(ExtText) -> ExternalAsk| {
+        serde_json::from_str::<Named>(args).map(|n| to(n.id)).map_err(|e| rest::unread(&e))
+    };
+    Some(match name {
+        "request_submit" => rest::submission(args.as_bytes()),
+        "request_cancel" => id(|id| ExternalAsk::Cancel { id }),
+        "request_status" => id(|id| ExternalAsk::Status { id }),
+        "request_result" => id(|id| ExternalAsk::Result { id }),
+        "queue_list" => {
+            serde_json::from_str::<Nothing>(args).map(|_| ExternalAsk::Queue).map_err(|e| rest::unread(&e))
+        }
+        "message_read" => id(|id| ExternalAsk::Message { id }),
+        "queue_confirm" => id(|id| ExternalAsk::Confirm { id }),
+        _ => return None,
+    })
+}
+
+fn tools() -> Value {
+    let one = |name: &str, what: &str, id: &str| {
+        json!({ "name": name, "description": what, "inputSchema": {
+            "type": "object", "properties": { "id": { "type": "string", "description": id } },
+            "required": ["id"], "additionalProperties": false } })
+    };
+    let request = "the id request_submit returned";
+    json!([
+        { "name": "request_submit",
+          "description": "Send a request. The same idempotency_key with the same content returns the same request.",
+          "inputSchema": { "type": "object", "properties": {
+              "idempotency_key": { "type": "string", "description": "your own name for it, 1 to 128 printable ASCII characters" },
+              "text": { "type": "string", "description": "the text part; text and json together at most 65536 bytes, one of them is required" },
+              "json": { "description": "the JSON part, any value" },
+              "about": { "type": "string", "description": "the id of the message it answers" } },
+            "required": ["idempotency_key"], "additionalProperties": false } },
+        one("request_cancel", "Withdraw a request.", request),
+        one("request_status", "How a request stands.", request),
+        one("request_result", "How a request stands, with the answer once there is one.", request),
+        { "name": "queue_list", "description": "Answers and messages not confirmed yet.",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
+        one("message_read", "Read a message of the organisation.", "the message id from queue_list"),
+        one("queue_confirm", "Take an answer or a message off the queue once it is stored on your side.", "the id from queue_list"),
+    ])
+}
+
+impl ServerHandler for Client {
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(crate::supported_versions())
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        info.protocol_version = ProtocolVersion::V_2025_11_25;
+        info.server_info = Implementation::new("consulate", env!("CARGO_PKG_VERSION"));
+        info.instructions = Some(INSTRUCTIONS.to_string());
+        info
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _ctx: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let tools = serde_json::from_value(tools()).map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let head = ctx.extensions.get::<Parts>();
+        let Some(Key(key)) = head.and_then(|p| p.extensions.get::<Key>()).cloned() else {
+            return Err(McpError::internal_error("no key", None));
+        };
+        let raw = head.and_then(|p| p.extensions.get::<Raw>()).map(|r| r.0.clone());
+        let ask = match ask_of(&request.name, raw.as_deref().unwrap_or("{}")) {
+            Some(ask) => ask,
+            None => return Err(McpError::invalid_params("unknown tool", None)),
+        };
+        let result = match ask {
+            Ok(ask) => (self.ask)(ExternalCall { key, ask, scope: Some(self.scope) }).await,
+            Err(e) => Err(e),
+        };
+        Ok(match result {
+            Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer.body().to_string())]),
+            Err(e) => {
+                let body = serde_json::to_string(&e).unwrap_or_default();
+                CallToolResult::error(vec![ContentBlock::text(body)])
+            }
+        }
+        .into())
+    }
+}

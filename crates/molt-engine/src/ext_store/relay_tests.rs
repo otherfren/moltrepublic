@@ -304,7 +304,7 @@ async fn vote_wiki(a: &WalletHandle, b: &WalletHandle, diff: &str) {
 }
 
 async fn call(w: &WalletHandle, key: &ConsulateKey, ask: ExternalAsk) -> Result<ExternalAnswer, ExternalError> {
-    let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask };
+    let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask, scope: None };
     match w.execute(Command::ConsulateExternal(call)).await.expect("a reply") {
         Reply::ConsulateExternal { result } => *result,
         other => panic!("unexpected: {other:?}"),

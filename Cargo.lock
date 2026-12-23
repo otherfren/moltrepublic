@@ -5385,6 +5385,7 @@ dependencies = [
  "molt-engine",
  "nostr-relay-builder",
  "rmcp",
+ "serde",
  "serde_json",
  "subtle",
  "tempfile",

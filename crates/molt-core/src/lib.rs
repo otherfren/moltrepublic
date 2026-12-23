@@ -580,6 +580,18 @@ pub struct SessionSettings {
     /// `[wiki] model_dir` ("" = none).
     #[serde(default)]
     pub wiki_model_dir: String,
+    /// `[consulate] rest`: external clients reach the Consulate over REST.
+    #[serde(default)]
+    pub consulate_rest: bool,
+    /// `[consulate] mcp`: the same over MCP.
+    #[serde(default)]
+    pub consulate_mcp: bool,
+    /// `[consulate] bind` ([`consulate::client::door_addr`]).
+    #[serde(default = "consulate::client::default_door_bind")]
+    pub consulate_bind: String,
+    /// `[consulate] port`.
+    #[serde(default = "consulate::client::default_door_port")]
+    pub consulate_port: u16,
 }
 
 /// Default alert sound: silent until the operator opts in.
@@ -728,6 +740,10 @@ impl Default for SessionSettings {
             wiki_agent_search: false,
             wiki_semantic: false,
             wiki_model_dir: String::new(),
+            consulate_rest: false,
+            consulate_mcp: false,
+            consulate_bind: consulate::client::default_door_bind(),
+            consulate_port: consulate::client::DOOR_PORT,
         }
     }
 }

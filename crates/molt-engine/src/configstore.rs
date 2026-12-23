@@ -490,6 +490,10 @@ pub(crate) fn file_settings(s: &SessionSettings, language: &str, theme: &str) ->
         wiki_agent_search: s.wiki_agent_search,
         wiki_semantic: s.wiki_semantic,
         wiki_model_dir: s.wiki_model_dir.clone(),
+        consulate_rest: s.consulate_rest,
+        consulate_mcp: s.consulate_mcp,
+        consulate_bind: s.consulate_bind.clone(),
+        consulate_port: s.consulate_port,
     }
 }
 
@@ -515,6 +519,7 @@ fn merge3(base: &Settings, ours: Settings, theirs: &Settings) -> Settings {
         mcp_allow, mcp_token, mcp_read_token, lang, theme, font_app, font_nav, font_editor,
         discussion_groups_open, renderer, relays, clearnet_relays_enabled, wallet_daemon_url, wallet_daemon_confirmed,
         wallet_daemon_login, wallet_network, wiki_agent_search, wiki_semantic, wiki_model_dir,
+        consulate_rest, consulate_mcp, consulate_bind, consulate_port,
     )
 }
 
@@ -606,6 +611,10 @@ fn session_settings(s: &Settings) -> SessionSettings {
         wiki_agent_search: s.wiki_agent_search,
         wiki_semantic: s.wiki_semantic,
         wiki_model_dir: s.wiki_model_dir.clone(),
+        consulate_rest: s.consulate_rest,
+        consulate_mcp: s.consulate_mcp,
+        consulate_bind: s.consulate_bind.clone(),
+        consulate_port: s.consulate_port,
     }
 }
 

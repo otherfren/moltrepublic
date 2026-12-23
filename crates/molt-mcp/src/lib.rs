@@ -36,6 +36,8 @@ mod http;
 mod log_throttle;
 mod board;
 mod consulate;
+mod external;
+pub use external::serve_external;
 mod wake;
 
 /// The protocol versions this server serves in SHAPE, both transports.
@@ -1423,6 +1425,10 @@ fn settings_arg(args: &Value) -> Result<SessionSettings, String> {
         wiki_agent_search: d.wiki_agent_search,
         wiki_semantic: d.wiki_semantic,
         wiki_model_dir: d.wiki_model_dir,
+        consulate_rest: d.consulate_rest,
+        consulate_mcp: d.consulate_mcp,
+        consulate_bind: d.consulate_bind,
+        consulate_port: d.consulate_port,
     })
 }
 
@@ -2924,6 +2930,10 @@ pub fn tools() -> Vec<ToolDef> {
                 schema["properties"]["log_file"] = json!({ "type": "boolean", "description": "also write the log to a daily file, readable with read_log (default true; applies at the next start)" });
                 schema["properties"]["wiki_agent_search"] = json!({ "type": "boolean", "description": "the agent search options and wiki_read / wiki_read_many on both keys (default false)" });
                 schema["properties"]["wiki_semantic"] = json!({ "type": "boolean", "description": "meaning search from the model in wiki_model_dir (default false)" });
+                schema["properties"]["consulate_rest"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over REST on consulate_port (default false)" });
+                schema["properties"]["consulate_mcp"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over MCP on consulate_port (default false)" });
+                schema["properties"]["consulate_bind"] = json!({ "type": "string", "enum": ["127.0.0.1", "::1"], "description": "this machine only; a proxy of the operator's own serves the outside" });
+                schema["properties"]["consulate_port"] = json!({ "type": "integer", "description": "1..65535, not mcp_port (default 4050)" });
                 schema["properties"]["wiki_model_dir"] = json!({ "type": "string", "description": "the folder holding the model; \"\" = none" });
                 schema
             },
