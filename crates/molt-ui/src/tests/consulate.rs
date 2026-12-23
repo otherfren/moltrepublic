@@ -160,6 +160,37 @@ fn line_ends_and_joined_emoji_are_no_hidden_text() {
 }
 
 #[test]
+fn a_variation_selector_stays_only_where_it_picks_a_form() {
+    use crate::consulate::hides;
+    for fine in [
+        "\u{2764}\u{FE0F}",
+        "\u{1F3F3}\u{FE0F}",
+        "\u{A9}\u{FE0F} \u{2122}\u{FE0F}",
+        "1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3} *\u{FE0F}\u{20E3}",
+        "\u{1F17F}\u{FE0F}",
+        "\u{2714}\u{FE0E} \u{21A9}\u{FE0E}",
+    ] {
+        assert_eq!((plain(fine).as_str(), hides(fine)), (fine, false));
+    }
+    for (hidden, left) in [
+        ("a\u{FE0F}b", "ab"),
+        ("a\u{FE0E}b", "ab"),
+        ("\u{FE0F}a", "a"),
+        ("1\u{FE0F}2", "12"),
+        ("1\u{FE0F}", "1"),
+        ("\u{2764}\u{FE0F}\u{FE0F}", "\u{2764}\u{FE0F}"),
+        ("\u{2764}\u{FE0F}\u{FE0E}", "\u{2764}\u{FE0F}"),
+        ("\u{2764}\u{FE00}", "\u{2764}"),
+        ("\u{2764}\u{FE0D}", "\u{2764}"),
+        ("\u{2764}\u{E0100}", "\u{2764}"),
+        ("a\u{E01EF}", "a"),
+        ("\u{1F1E9}\u{FE0F}", "\u{1F1E9}"),
+    ] {
+        assert_eq!((plain(hidden).as_str(), hides(hidden)), (left, true), "{hidden:?}");
+    }
+}
+
+#[test]
 fn an_older_answer_or_one_to_another_question_does_not_land() {
     let mut st = ConsulateUi::default();
     let q = st.query.clone();

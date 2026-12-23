@@ -60,13 +60,26 @@ pub(crate) struct ConsulateUi {
 /// Text from outside, or from another seat, as the window may draw it:
 /// without control characters and what reorders or hides a line.
 pub(crate) fn plain(text: &str) -> String {
-    text.chars().filter(|c| !hidden(*c)).collect()
+    let all: Vec<char> = text.chars().collect();
+    all.iter().enumerate().filter(|(i, _)| !dropped(&all, *i)).map(|(_, c)| *c).collect()
+}
+
+fn dropped(all: &[char], i: usize) -> bool {
+    hidden(all[i]) || (matches!(all[i], '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}') && !presents(all, i))
+}
+
+/// A selector that asks for an emoji, or for its text form, where there is
+/// one. Any other says nothing and could carry data.
+fn presents(all: &[char], i: usize) -> bool {
+    let Some(before) = i.checked_sub(1).map(|b| all[b]) else { return false };
+    let keycap = matches!(before, '0'..='9' | '#' | '*') && all.get(i + 1) == Some(&'\u{20E3}');
+    matches!(all[i], '\u{FE0E}' | '\u{FE0F}') && (keycap || emoji(before) || symbol(before))
 }
 
 /// Whether [`plain`] would show less than the text holds.
 pub(crate) fn hides(text: &str) -> bool {
     let all: Vec<char> = text.chars().collect();
-    all.iter().enumerate().any(|(i, c)| hidden(*c) && !harmless(&all, i))
+    (0..all.len()).any(|i| dropped(&all, i) && !harmless(&all, i))
 }
 
 /// A Windows line end, or the joiner inside one emoji: a warning about
@@ -84,6 +97,16 @@ fn harmless(all: &[char], i: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Characters outside [`emoji`]'s blocks that have an emoji form.
+fn symbol(c: char) -> bool {
+    matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2196}'..='\u{2199}'
+        | '\u{21A9}' | '\u{21AA}' | '\u{231A}' | '\u{231B}' | '\u{2328}' | '\u{23CF}' | '\u{23E9}'..='\u{23F3}'
+        | '\u{23F8}'..='\u{23FA}' | '\u{24C2}' | '\u{25AA}' | '\u{25AB}' | '\u{25B6}' | '\u{25C0}' | '\u{25FB}'..='\u{25FE}'
+        | '\u{2934}' | '\u{2935}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F004}' | '\u{1F0CF}'
+        | '\u{1F170}' | '\u{1F171}' | '\u{1F17E}' | '\u{1F17F}' | '\u{1F18E}' | '\u{1F191}'..='\u{1F19A}'
+        | '\u{1F201}' | '\u{1F202}' | '\u{1F21A}' | '\u{1F22F}' | '\u{1F232}'..='\u{1F23A}' | '\u{1F250}' | '\u{1F251}')
 }
 
 /// The blocks joined emoji are made of, without skin tones, digits and
