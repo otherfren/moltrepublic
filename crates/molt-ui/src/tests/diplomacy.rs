@@ -227,16 +227,14 @@ fn a_profile_card_says_when_characters_are_not_shown() {
 }
 
 #[test]
-fn a_second_reply_is_warned_about_until_the_first_is_taken_back() {
-    let first = message_op(1, Some(8));
-    let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), first]);
-    let notes = |f: &Facts, v: Value| dressed(1, &vote(7, v), f).notes;
-    assert_eq!(notes(&f, message_op(2, Some(8))), "Eine andere Antwort ist schon angenommen");
-    assert_eq!(notes(&f, message_op(1, Some(8))), "", "not about itself");
-    assert_eq!(notes(&f, message_op(2, Some(9))), "", "another message");
-    assert_eq!(notes(&f, message_op(2, None)), "");
-    f.group.push((60, value(DiplomacyOp::Cancel(CancelMessage { id: hex(1) }))));
-    assert_eq!(notes(&f, message_op(2, Some(8))), "");
+fn a_second_reply_is_warned_about() {
+    let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+    for (other_reply, want) in [(true, "Eine andere Antwort ist schon angenommen"), (false, "")] {
+        let m = MessageView { other_reply, ..ours(2, MessageState::Proposed, "yes") };
+        f.said.insert(7, crate::diplomacy::Said::of(&m, None));
+        let row = dressed(1, &vote(7, message_op(2, Some(8))), &f);
+        assert_eq!((row.notes.as_str(), row.notes_bad), (want, other_reply));
+    }
 }
 
 #[test]

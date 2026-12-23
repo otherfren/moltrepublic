@@ -171,6 +171,7 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_json(json.into());
         g.set_hidden_chars(st.body_hides());
         g.set_can_reply(st.can_reply());
+        g.set_form_answered(st.answers_again());
         g.set_can_cancel(st.can_cancel());
         let cards = st.cards().iter().map(to_proposal_row).collect();
         sync_model(&g.get_cards(), cards, proposal_row_eq, |m| g.set_cards(m));
@@ -421,6 +422,7 @@ fn close_form(g: &Diplomacy<'_>) {
     }
     g.set_form_pick(0);
     g.set_form_bad(false);
+    g.set_form_answered(false);
     with(|st| st.about.clear());
 }
 
@@ -485,6 +487,7 @@ pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
             _ => return false,
         }
         st.about = about.to_string();
+        g.set_form_answered(st.answers_again());
         true
     });
     if ready {

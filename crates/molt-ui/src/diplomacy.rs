@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, threshold, ContactState,
-    ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Message, MessageState,
+    ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
     MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS,
 };
 use molt_core::{Command, MoltError, ProposalView, Reply, SurfaceSnapshot};
@@ -48,6 +48,8 @@ pub(crate) struct Said {
     pub(crate) original: String,
     pub(crate) hidden: bool,
     pub(crate) original_hidden: bool,
+    /// Another decided reply to the same message stands.
+    pub(crate) other_reply: bool,
 }
 
 impl Said {
@@ -60,6 +62,7 @@ impl Said {
             original: answered.map(start_of).unwrap_or_default(),
             hidden: hides_any(m),
             original_hidden: answered.is_some_and(hides_any),
+            other_reply: m.other_reply,
         }
     }
 }
@@ -148,15 +151,6 @@ pub(crate) fn op_title(lang: i32, v: &Value, group: &[(u64, Value)]) -> Option<S
     })
 }
 
-/// Another decided reply to the same message still stands.
-fn is_answered(group: &[(u64, Value)], m: &Message) -> bool {
-    m.reply_to.is_some()
-        && group.iter().filter_map(|(_, p)| check(p).ok()).any(|op| {
-            matches!(op, DiplomacyOp::Message(x)
-                if x.id != m.id && x.peer == m.peer && x.reply_to == m.reply_to && dip::message_stands(group, &x.id))
-        })
-}
-
 /// What a card changes, beyond its title, and whether it warns.
 pub(crate) fn op_notes(lang: i32, v: &Value, group: &[(u64, Value)]) -> (String, bool) {
     let l = Lexicon::of(lang);
@@ -181,7 +175,6 @@ pub(crate) fn op_notes(lang: i32, v: &Value, group: &[(u64, Value)]) -> (String,
             }
         }
         Ok(DiplomacyOp::Limit(x)) => (format!("{} · {}", size(x.bytes), fill(l.dp_limit_now, &size(x.was))), false),
-        Ok(DiplomacyOp::Message(m)) if is_answered(group, &m) => warning(l.dp_other_reply),
         Ok(DiplomacyOp::Separate(s)) => {
             let copy = if s.history == History::Keep { l.dp_keep } else { l.dp_delete };
             (format!("{copy}\n{}", l.dp_n_unsent), true)
@@ -220,6 +213,9 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
             Some(s) => {
                 (row.dip.text, row.dip.json) = (s.text.clone(), s.json.clone());
                 (row.dip.hidden, row.dip.outside_hidden) = (s.hidden, s.original_hidden);
+                if s.other_reply {
+                    (row.notes, row.notes_bad) = (l.dp_other_reply.to_string(), true);
+                }
                 row.dip.original = match m.reply_to {
                     Some(_) if s.original.is_empty() => l.dp_original_missing.to_string(),
                     _ => s.original.clone(),
@@ -617,6 +613,11 @@ impl DiplomacyUi {
     /// The selected message holds characters [`Self::body`] leaves out.
     pub(crate) fn body_hides(&self) -> bool {
         self.spot().and_then(|s| s.item.as_ref()).is_some_and(hides_any)
+    }
+
+    /// The dialog writes a reply to a message that has one already.
+    pub(crate) fn answers_again(&self) -> bool {
+        self.spot().and_then(|s| s.item.as_ref()).is_some_and(|m| m.answered && m.id == self.about)
     }
 
     fn is_on(&self) -> bool {

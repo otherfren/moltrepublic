@@ -701,6 +701,10 @@ export component DiplomacyDialogs inherits Rectangle {
         dismissed => { Diplomacy.close-form(); }
         confirmed => { Diplomacy.confirm-form(); }
         if Diplomacy.form-claims != "": OutsideNote { text: Diplomacy.form-claims; }
+        if dlg.f == 13 && Diplomacy.form-answered: Banner {
+            text: Strings.dp-other-reply;
+            font-size: Theme.fs-cap;
+        }
         if dlg.f == 1: Labeled {
             label: Strings.dp-link-paste;
             AppField {

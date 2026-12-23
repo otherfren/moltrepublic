@@ -560,6 +560,30 @@ mod on_screen {
     }
 
     #[test]
+    fn a_reply_to_an_answered_message_is_warned_about() {
+        let (ui, _shown) = screen("inbox", 0);
+        let g = ui.global::<Diplomacy>();
+        let warning = "Another reply is already approved";
+        g.invoke_select(hex(3).into());
+        let asked = |answered| MessageView { answered, ..inbound(3, "may we?") };
+        land(&ui, with_item(mail(0, 0), asked(true)));
+        g.invoke_open_form(13, hex(3).into());
+        settle();
+        assert!(shown(&ui, warning));
+        g.invoke_close_form();
+        g.invoke_open_form(13, "".into());
+        settle();
+        assert!(!shown(&ui, warning), "a new message");
+        g.invoke_close_form();
+        land(&ui, with_item(mail(0, 0), asked(false)));
+        g.invoke_open_form(13, hex(3).into());
+        settle();
+        assert!(!shown(&ui, warning));
+        land(&ui, with_item(mail(0, 0), asked(true)));
+        assert!(shown(&ui, warning), "decided while it is written");
+    }
+
+    #[test]
     fn every_dialog_opens_and_makes_its_command() {
         let (ui, _shown) = screen("contacts", 0);
         let g = ui.global::<Diplomacy>();
