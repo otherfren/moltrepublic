@@ -413,6 +413,7 @@ impl State {
         let news = self.dip.ext.open.as_mut().map(|o| o.take_news()).unwrap_or_default();
         if !news.is_empty() {
             self.emit_session(crate::SessionScope::Full);
+            self.partner_woke(&news);
         }
     }
 

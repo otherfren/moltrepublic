@@ -35,6 +35,22 @@ fn void(why: VoidReason) -> MoltError {
     refused(DiplomacyRefusal::Void(why))
 }
 
+/// What [`molt_core::Command::DiplomacyList`] asks for.
+pub(crate) struct Listing {
+    pub(crate) folder: Folder,
+    pub(crate) peer: Option<String>,
+    pub(crate) search: String,
+    pub(crate) oldest_first: bool,
+    pub(crate) around: Option<String>,
+    pub(crate) page: usize,
+}
+
+fn found(r: &MessageView, needle: &str) -> bool {
+    let theirs = r.external.as_ref().map(|x| (&x.text, &x.json));
+    let (text, json) = theirs.unwrap_or((&r.text, &r.json));
+    [text, json].into_iter().flatten().any(|t| t.0.to_lowercase().contains(needle))
+}
+
 impl State {
     /// A seat approves only a text it can read.
     pub(crate) fn dip_text_missing(&self, payload: &Value) -> Option<DiplomacyRefusal> {
@@ -236,27 +252,38 @@ impl State {
     }
 
     /// [`molt_core::Command::DiplomacyList`].
-    pub(crate) fn cmd_diplomacy_list(&self, folder: Folder, peer: Option<&str>, page: usize) -> Result<Reply, MoltError> {
+    pub(crate) fn cmd_diplomacy_list(&self, q: &Listing) -> Result<Reply, MoltError> {
         self.dip_require()?;
+        if q.folder == Folder::History && q.peer.is_none() {
+            return Err(refused(DiplomacyRefusal::Malformed("a history needs `peer`".into())));
+        }
         let mut view = MessagesView { mode: self.diplomacy_mode().value, synced: false, total: 0, page: 0, pages: 1, rows: Vec::new() };
         let Some(o) = self.dip.ext.open.as_ref() else { return Ok(Reply::DiplomacyList(Box::new(view))) };
         view.synced = o.shelf.meta.synced;
         let (ix, open) = (o.shelf.index(), self.dip_open_votes());
-        let mut rows: Vec<MessageView> = match folder {
-            Folder::Inbox => ix.all_messages().filter_map(|r| self.dip_inbox_row(o, r)).collect(),
-            Folder::Outbox => ix.all_contents().filter_map(|r| self.dip_outbox_row(o, r, &open)).collect(),
-        };
-        rows.retain(|r| peer.map_or(true, |p| r.peer == p));
-        rows.sort_by(|a, b| (b.at, &a.id).cmp(&(a.at, &b.id)));
+        let mut rows: Vec<MessageView> = Vec::new();
+        if q.folder != Folder::Outbox {
+            rows.extend(ix.all_messages().filter_map(|r| self.dip_inbox_row(o, r)));
+        }
+        if q.folder != Folder::Inbox {
+            rows.extend(ix.all_contents().filter_map(|r| self.dip_outbox_row(o, r, &open)));
+        }
+        let needle = q.search.trim().to_lowercase();
+        rows.retain(|r| q.peer.as_ref().map_or(true, |p| r.peer == *p) && (needle.is_empty() || found(r, &needle)));
+        rows.sort_by(|a, b| {
+            let by = a.at.cmp(&b.at);
+            (if q.oldest_first { by } else { by.reverse() }).then_with(|| a.id.cmp(&b.id))
+        });
+        let around = q.around.as_ref().and_then(|id| rows.iter().position(|r| r.id == *id)).map(|at| at / PAGE_ROWS);
         view.total = rows.len();
         view.pages = rows.len().div_ceil(PAGE_ROWS).max(1);
-        view.page = page.min(view.pages - 1);
+        view.page = around.unwrap_or(q.page).min(view.pages - 1);
         view.rows = rows.into_iter().skip(view.page * PAGE_ROWS).take(PAGE_ROWS).collect();
         Ok(Reply::DiplomacyList(Box::new(view)))
     }
 
     /// [`molt_core::Command::DiplomacyRead`].
-    pub(crate) fn cmd_diplomacy_read(&self, id: &str) -> Result<Reply, MoltError> {
+    pub(crate) fn cmd_diplomacy_read(&mut self, id: &str) -> Result<Reply, MoltError> {
         self.dip_require()?;
         let unknown = || void(VoidReason::UnknownMessage);
         let o = self.dip.ext.open.as_ref().ok_or(refused(DiplomacyRefusal::StoreBehind))?;
@@ -272,6 +299,9 @@ impl State {
             Some(DipRecord::Content(c)) => (row.text, row.json) = (c.text, c.json),
             Some(DipRecord::Inbound(i)) => row.external = Some(OutsideText { untrusted: true, text: i.text, json: i.json }),
             _ => return Err(refused(DiplomacyRefusal::NoContent)),
+        }
+        if let Some(o) = self.dip.ext.open.as_mut().filter(|o| o.shelf.root(&root).is_some_and(|e| e.life.unread)) {
+            o.shelf.edit(&root, |l| l.unread = false);
         }
         Ok(Reply::DiplomacyMessage(Box::new(row)))
     }

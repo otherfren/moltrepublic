@@ -97,7 +97,7 @@ fn holds(st: &State, s: &Statement) -> bool {
 }
 
 fn rows(st: &State, folder: Folder) -> Vec<MessageView> {
-    match st.cmd_diplomacy_list(folder, None, 0).expect("a page") {
+    match st.cmd_diplomacy_list(&super::message_tests::listing(folder)).expect("a page") {
         Reply::DiplomacyList(v) => v.rows,
         other => panic!("{other:?}"),
     }
@@ -672,4 +672,34 @@ fn a_purge_delays_the_notice_and_loses_it_not() {
     assert_eq!(count(&a, &p.peer, "molt-dip-separate-v1"), 0);
     a.pass(600);
     assert!(count(&a, &p.peer, "molt-dip-separate-v1") > 0, "ten minutes, or once it is final");
+}
+
+/// Two texts under one id are one message: whichever counts in the end, the
+/// seat wakes once, also when both come at the same moment.
+#[test]
+fn two_texts_under_one_id_wake_once() {
+    use super::message_tests::{arm, woke};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    arm(&mut a, 0, &["external"]);
+    woke(&mut a, 0);
+    for (n, at_once) in [(1, true), (2, false)] {
+        let id = format!("{n:064x}");
+        let mut texts = ["one", "two"].map(|t| (p.message(&id, t), t));
+        texts.sort_by_key(|(s, _)| std::cmp::Reverse(s.digest()));
+        let mut wakes = Vec::new();
+        for (s, text) in &texts {
+            p.mail(a.seat(), s, Some(text));
+            if !at_once {
+                a.pass(10);
+                wakes.extend(woke(&mut a, 0));
+            }
+            assert!(holds(a.seat(), s), "{text}");
+        }
+        a.pass(30);
+        wakes.extend(woke(&mut a, 0));
+        assert_eq!(wakes, ["external"], "at once: {at_once}");
+    }
 }

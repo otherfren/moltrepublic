@@ -1144,7 +1144,7 @@ poke_wake_command = {poke_wake_command}
 # Minimum seconds between two wakes, 0..86400.
 {wake_interval_line}
 # Triggers that wake: "poked", "vote_pending", "board", "wait_due"; and
-# "external" (a request from outside or a vote on one), off unless listed.
+# "external" (a request from outside, news of a partner DAO, or a vote on one), off unless listed.
 {wake_on_line}
 # Minimum seconds between two "external" wakes, 0..86400, and how many a UTC day.
 {wake_external_interval_line}

@@ -3396,7 +3396,9 @@ impl State {
             Command::DiplomacyCancel { id } => self.cmd_diplomacy_cancel(id),
             Command::DiplomacySeparate { peer, history } => self.cmd_diplomacy_separate(peer, history),
             Command::DiplomacyPurge { peer } => self.cmd_diplomacy_purge(peer),
-            Command::DiplomacyList { folder, peer, page } => self.cmd_diplomacy_list(folder, peer.as_deref(), page),
+            Command::DiplomacyList { folder, peer, search, oldest_first, around, page } => {
+                self.cmd_diplomacy_list(&diplomacy::Listing { folder, peer, search, oldest_first, around, page })
+            }
             Command::DiplomacyRead { id } => self.cmd_diplomacy_read(&id),
             Command::NetDipMail { mailbox, envelope, scope } => self.cmd_net_dip_mail(&mailbox, &envelope, scope),
             Command::NetDipRead { mailbox, at, scope } => self.cmd_net_dip_read(mailbox, at, scope),

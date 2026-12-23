@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The wake reason `external` (`docs/11_consulate.md`): what comes from
+//! The wake reason `external` (`docs/11_consulate.md`, `docs/12_dao_chat.md`): what comes from
 //! outside the republic wakes a seat only where its member asked for it,
 //! under an interval and a daily budget of its own.
 
 use std::collections::BTreeSet;
 
 use molt_core::wake::{is_external_vote, WakeAction, EXTERNAL_REASON};
-use molt_core::ProposalState;
+use molt_core::{ProposalState, Surface};
 use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
@@ -16,6 +16,8 @@ use crate::State;
 /// The key that carries the budget among the fired ones.
 const KEY: &str = "external:";
 const DAY: u64 = 86_400;
+/// A longer list helps nobody; the lists have the rest.
+const PARTNER_ROWS: usize = 50;
 
 /// What `external` has used up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,7 +71,8 @@ impl State {
         self.proposals.get(&id).is_some_and(|p| {
             is_external_vote(p.surface, &p.payload)
                 && self.waits_on(id, p, &self.member())
-                && p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r))
+                && (p.surface == Surface::Diplomacy && self.diplomacy_moot(&p.payload).is_none()
+                    || p.payload.get("request").and_then(Value::as_str).is_some_and(|r| self.ext_request_open(r)))
         })
     }
 
@@ -87,7 +90,18 @@ impl State {
         let mut open = self.ext_requests_open();
         open.retain(|r| r.cancel || !voted.contains(r.id.as_str()));
         open.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
-        open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect()
+        let mut out: Vec<WakeAction> = open.into_iter().map(|r| WakeAction::Request { request: r.id, since: r.since }).collect();
+        out.extend(self.partner_news().into_iter().take(PARTNER_ROWS).map(|(_, a)| a));
+        out
+    }
+
+    /// The store has something new of a partner: wake if it waits for this
+    /// seat.
+    pub(crate) fn partner_woke(&mut self, news: &BTreeSet<Hash>) {
+        let news = self.partner_shown(news);
+        if self.partner_news().iter().any(|(root, _)| news.contains(root)) {
+            self.wake_trigger(EXTERNAL_REASON, "");
+        }
     }
 
     /// Whether a vote is listed: one from outside only when asked for.

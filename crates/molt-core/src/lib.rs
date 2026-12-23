@@ -6808,9 +6808,18 @@ pub enum Command {
     DiplomacyList {
         /// Which.
         folder: diplomacy::Folder,
-        /// One connection only.
+        /// One connection only; a history needs it.
         #[serde(default)]
         peer: Option<String>,
+        /// Only those whose start has this text, whatever its case.
+        #[serde(default)]
+        search: String,
+        /// The oldest first.
+        #[serde(default)]
+        oldest_first: bool,
+        /// The page with this message, instead of `page`.
+        #[serde(default)]
+        around: Option<String>,
         /// From 0.
         #[serde(default)]
         page: usize,

@@ -67,6 +67,10 @@ pub(crate) struct Life {
     /// before ends some time after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) taken: Option<u64>,
+    /// A partner's message this seat has not read; one it caught up on is
+    /// none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) unread: bool,
 }
 
 impl RootLife for Life {
@@ -335,7 +339,20 @@ impl Rules for Diplomacy {
         st.dip_place(o, rec, now, local).unwrap_or_else(|v| v)
     }
 
-    fn is_news(_: &Open<Self>, rec: &DipRecord) -> bool {
+    /// What a partner said comes in with whichever record completes it. Another
+    /// text under its id, or the next card, is no more than the first was.
+    fn is_news(o: &Open<Self>, rec: &DipRecord) -> bool {
+        let id = StoreRecord::root(rec);
+        if o.shelf.root(&id).is_some() {
+            return false;
+        }
+        let said = std::iter::once(rec).chain(o.waiting.of(&id)).find_map(|r| if let DipRecord::Inbound(i) = r { i.statement().ok() } else { None });
+        said.is_some_and(|s| o.shelf.index().stands_for(&s).is_none())
+    }
+}
+
+impl Diplomacy {
+    fn is_message(rec: &DipRecord) -> bool {
         matches!(rec, DipRecord::Inbound(i) if i.text.is_some() || i.json.is_some())
     }
 }
@@ -754,7 +771,8 @@ impl State {
         } else {
             o.shelf.open_root(rec.clone(), owner, "", self.roster().len(), local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
-            o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None });
+            let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
+            o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread });
         }
         o.touched.insert(id);
         Ok(Verdict::Took)

@@ -65,6 +65,9 @@ pub(crate) struct DaoRt {
     /// Without a relay, whatever the test carries.
     #[cfg(test)]
     pub(super) deaf: bool,
+    /// How often the store was read.
+    #[cfg(test)]
+    pub(super) opened: u32,
 }
 
 impl DaoRt {
@@ -455,6 +458,10 @@ impl State {
         runs.set_fits(few && record_fits(t, &seats, self.lock_enabled()));
         let pins = Pins::new(&keys);
         let Some(todo) = self.dao_env(&table, now, |env| runs.open(keys, facts.past, env)) else { return };
+        #[cfg(test)]
+        {
+            self.dao.opened += 1;
+        }
         self.dao.open = Some(Box::new(Open {
             table,
             runs,

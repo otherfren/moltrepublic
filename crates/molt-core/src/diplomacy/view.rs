@@ -197,6 +197,8 @@ pub enum Folder {
     Inbox,
     /// What this DAO says, open proposals too.
     Outbox,
+    /// Both, as the one conversation with a partner.
+    History,
 }
 
 /// How a message stands.

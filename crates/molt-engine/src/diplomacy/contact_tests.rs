@@ -708,9 +708,10 @@ fn a_displaced_key_brings_the_older_share_back() {
     assert_eq!(a.d.held(), [2; 3]);
 
     let stored = vec![vec![(1, true), (2, true), (3, false)]; 3];
+    let opened = a.d.opened();
     let id = a.apply(record.clone());
-    a.d.stays_open(90);
-    a.pass(60);
+    a.pass(90);
+    assert_eq!(a.d.opened(), opened);
     assert_eq!((a.d.slots(), a.d.waiting()), (stored.clone(), vec![id.to_string()]), "not final");
     assert_eq!(a.d.held(), [1; 3], "kept, but not to sign with");
     a.d.reopen();

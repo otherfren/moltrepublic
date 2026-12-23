@@ -267,6 +267,16 @@ impl Index {
         texts.iter().min_by_key(|r| (!self.is_receipted(r), **r))
     }
 
+    /// What a member sees in the place of `s`: the text under its id that
+    /// counts, or its sender's newest card.
+    pub(super) fn stands_for(&self, s: &Statement) -> Option<Hash> {
+        match s.said() {
+            Said::Message { id, .. } => self.message(s.conn()?, id).copied(),
+            Said::Card(_) => self.cards_of(s.from()).next_back(),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_receipted(&self, id: &Hash) -> bool {
         self.inbound(id).is_some_and(|t| t.receipted)
     }

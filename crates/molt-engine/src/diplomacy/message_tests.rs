@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use molt_core::diplomacy::{ContactState, DiplomacyRefusal, Folder, History, MessageState, MessageView, Said, Statement, VoidReason};
 use molt_core::ext_store::ExtText;
 use molt_core::vault::SecretBytes;
-use molt_core::{GatedEffect, Reply};
+use molt_core::wake::{PartnerNews, WakeAction};
+use molt_core::{GatedEffect, MoltError, Reply};
 use serde_json::{json, Value};
 
 use super::contact_tests::{connected, find, refusal, said, Dao};
@@ -37,8 +38,12 @@ pub(super) fn say(d: &mut Dao, text: &str) -> String {
     card["id"].as_str().expect("id").to_string()
 }
 
+pub(super) fn listing(folder: Folder) -> super::Listing {
+    super::Listing { folder, peer: None, search: String::new(), oldest_first: false, around: None, page: 0 }
+}
+
 pub(super) fn rows_of(d: &Dao, seat: usize, folder: Folder) -> Vec<MessageView> {
-    match d.d.seats[seat].0.cmd_diplomacy_list(folder, None, 0).expect("a page") {
+    match d.d.seats[seat].0.cmd_diplomacy_list(&listing(folder)).expect("a page") {
         Reply::DiplomacyList(v) => v.rows,
         other => panic!("{other:?}"),
     }
@@ -592,7 +597,7 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
     println!("index {:?}", st.dip.ext.open.as_ref().expect("open").shelf.total());
     println!("beat: mean {:?}, worst {worst:?}, {held} messages", all / u32::try_from(beats).expect("few"));
     let one = std::time::Instant::now();
-    st.cmd_diplomacy_list(Folder::Inbox, None, 0).expect("a page");
+    st.cmd_diplomacy_list(&listing(Folder::Inbox)).expect("a page");
     println!("a page of the inbox: {:?}", one.elapsed());
     let per = |what: &str, n: u32, t: std::time::Instant| println!("{what}: {:?}", t.elapsed() / n);
     let o = st.dip.ext.open.as_ref().expect("open");
@@ -607,4 +612,99 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
         assert!(st.cmd_net_dip_due("0000000000000001", "00", None).is_err());
     }
     per("asked before an envelope", 100, one);
+}
+
+/// Seat `i` wakes by `on`, with no rest.
+pub(super) fn arm(d: &mut Dao, i: usize, on: &[&str]) {
+    let s = &mut d.d.seats[i].0.session.settings;
+    s.poke_wake_command = "true".to_string();
+    (s.wake_min_interval_secs, s.wake_external_min_interval_secs) = (0, 0);
+    s.wake_on = on.iter().map(|r| (*r).to_string()).collect();
+}
+
+/// The wakes of seat `i` since the last look.
+pub(super) fn woke(d: &mut Dao, i: usize) -> Vec<String> {
+    let st = &mut d.d.seats[i].0;
+    for _ in 0..3 {
+        crate::wake::await_idle(st);
+        st.wake_tick();
+    }
+    crate::wake::await_idle(st);
+    std::mem::take(&mut st.wake.log)
+}
+
+/// Asked for, a partner's message wakes a seat once, however often it comes.
+/// The card its contact did not come by is no vote that waits.
+#[test]
+fn a_repeat_wakes_nobody() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    arm(&mut b, 0, &["vote_pending", "external"]);
+    arm(&mut b, 1, &["vote_pending"]);
+    for i in 0..2 {
+        woke(&mut b, i);
+    }
+    let id = say(&mut a, "Hello");
+    a.pass(70);
+    let mail = a.out.iter().find(|p| kind(p) == "molt-dip-message-v1").expect("sent").envelopes[0].to_vec();
+    b.hear(&mut a);
+    assert_eq!((woke(&mut b, 0), woke(&mut b, 1)), (vec!["external".to_string()], vec![]));
+    let row = rows_of(&b, 0, Folder::Inbox).remove(0).id;
+    let news = |d: &mut Dao, i: usize| -> Vec<WakeAction> {
+        let all = d.d.seats[i].0.read_actions();
+        assert!(!all.iter().any(|a| matches!(a, WakeAction::Vote { external: true, .. })), "{all:?}");
+        all.into_iter().filter(|a| matches!(a, WakeAction::Partner { .. })).collect()
+    };
+    assert!(b.d.seats[0].0.proposals.values().any(|p| p.payload["op"] == "contact" && p.state == molt_core::ProposalState::Proposed));
+    assert!(matches!(&news(&mut b, 0)[..], [WakeAction::Partner { news: PartnerNews::Message, id, .. }] if *id == row));
+    assert!(news(&mut b, 1).is_empty());
+    let to = peer(&mut b);
+    for _ in 0..3 {
+        b.seat().cmd_net_dip_mail(&to, &SecretBytes(mail.clone()), None).expect("ack");
+        b.pass(60);
+    }
+    assert!(woke(&mut b, 0).is_empty(), "a repeat");
+    a.hear(&mut b);
+    assert_eq!(state(&a, &id), MessageState::Delivered);
+    // read, it waits no longer, also after a restart
+    read(&mut b, &row);
+    b.pass(60);
+    assert!(woke(&mut b, 0).is_empty());
+    let unread = |d: &Dao| d.d.seats.iter().map(|(st, _)| st.partner_news().len()).collect::<Vec<_>>();
+    assert_eq!(unread(&b), [0, 1, 1], "read by one");
+    b.d.reopen();
+    b.pass(60);
+    assert_eq!(unread(&b), [0, 1, 1]);
+    assert_eq!(rows_of(&b, 0, Folder::Inbox).len(), 1);
+}
+
+#[test]
+fn a_history_is_searched_sorted_and_opened_at_a_message() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "First offer");
+    talk(&mut a, &mut b, 2);
+    say(&mut b, "The answer");
+    talk(&mut a, &mut b, 2);
+    let list = |d: &mut Dao, q: super::Listing| match d.seat().cmd_diplomacy_list(&q).expect("a page") {
+        Reply::DiplomacyList(v) => *v,
+        other => panic!("{other:?}"),
+    };
+    let texts = |v: &molt_core::diplomacy::MessagesView| {
+        let of = |r: &MessageView| r.external.as_ref().map_or(&r.text, |x| &x.text).as_ref().expect("text").0.clone();
+        v.rows.iter().map(of).collect::<Vec<_>>()
+    };
+    assert!(matches!(a.seat().cmd_diplomacy_list(&listing(Folder::History)), Err(MoltError::Diplomacy(DiplomacyRefusal::Malformed(_)))));
+    let with = Some(peer(&mut a));
+    let q = || super::Listing { peer: with.clone(), ..listing(Folder::History) };
+    assert_eq!(texts(&list(&mut a, q())), ["The answer", "First offer"]);
+    assert_eq!(texts(&list(&mut a, super::Listing { oldest_first: true, ..q() })), ["First offer", "The answer"]);
+    assert_eq!(texts(&list(&mut a, super::Listing { search: "OFFER".into(), ..q() })), ["First offer"]);
+    let first = list(&mut a, q()).rows[1].id.clone();
+    let v = list(&mut a, super::Listing { around: Some(first), page: 7, ..q() });
+    assert_eq!((v.page, v.pages, v.total), (0, 1, 2));
 }

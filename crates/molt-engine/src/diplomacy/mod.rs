@@ -13,11 +13,14 @@ mod inbox_key;
 mod index;
 mod keyrun;
 mod message;
+mod news;
 mod post;
 mod sign;
 
 pub(crate) use book::Diplomacy;
 pub(crate) use drive::DaoRt;
+
+pub(crate) use message::Listing;
 
 /// The partners' place in the engine.
 #[derive(Default)]

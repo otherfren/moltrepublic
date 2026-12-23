@@ -15,12 +15,31 @@ pub const WAKE_REASONS: [&str; 5] = ["poked", "vote_pending", "board", "wait_due
 /// a vote on one. Off unless named in `wake_on`.
 pub const EXTERNAL_REASON: &str = "external";
 
-/// Whether a card is a vote on a request from outside. A key, the settings,
-/// the switch and a message of the republic's own are ordinary votes.
+/// Whether a card is a vote on a request from outside, or on what this DAO
+/// says to a partner. A key, the settings, the switch and a client message of
+/// the republic's own are ordinary votes.
 #[must_use]
 pub fn is_external_vote(surface: Surface, payload: &serde_json::Value) -> bool {
-    surface == Surface::Consulate
-        && matches!(payload.get("op").and_then(serde_json::Value::as_str), Some("approach" | "answer" | "discard"))
+    let op = payload.get("op").and_then(serde_json::Value::as_str);
+    match surface {
+        Surface::Consulate => matches!(op, Some("approach" | "answer" | "discard")),
+        Surface::Diplomacy => matches!(op, Some("message" | "contact")),
+        _ => false,
+    }
+}
+
+/// What a partner DAO did that waits for this seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartnerNews {
+    /// A message this seat has not read.
+    Message,
+    /// It came by one of our links and nobody proposed it.
+    Hello,
+    /// It has a new key to compare and vote on.
+    Key,
+    /// It ended the connection.
+    Ended,
 }
 
 /// The current name of a `wake_on` reason; a Kanban-era name maps on (D6).
@@ -71,6 +90,15 @@ pub enum WakeAction {
     Request {
         /// The request.
         request: String,
+        /// When it came here (unix seconds).
+        since: u64,
+    },
+    /// Something of a partner DAO.
+    Partner {
+        /// What it is.
+        news: PartnerNews,
+        /// A message for `diplomacy_read`, a draft, or a contact's `peer`.
+        id: String,
         /// When it came here (unix seconds).
         since: u64,
     },
@@ -226,6 +254,7 @@ mod tests {
             WakeAction::Vote { proposal: 3, surface: Surface::Quests, since: 5, external: false },
             WakeAction::Vote { proposal: 4, surface: Surface::Consulate, since: 5, external: true },
             WakeAction::Request { request: id(9), since: 7 },
+            WakeAction::Partner { news: PartnerNews::Hello, id: id(3), since: 8 },
             WakeAction::WaitDue { task: id(8), board: id(1), title: "w".into(), at: "2026-10-12T14:00".into() },
             WakeAction::Poke { by: "b".into(), since: 6 },
         ])
@@ -237,6 +266,7 @@ mod tests {
                 {"kind": "vote", "proposal": 3, "surface": "quests", "since": 5},
                 {"kind": "vote", "proposal": 4, "surface": "consulate", "since": 5, "external": true},
                 {"kind": "request", "request": id(9), "since": 7},
+                {"kind": "partner", "news": "hello", "id": id(3), "since": 8},
                 {"kind": "wait_due", "task": id(8), "board": id(1), "title": "w", "at": "2026-10-12T14:00"},
                 {"kind": "poke", "by": "b", "since": 6}
             ])
@@ -373,6 +403,9 @@ mod tests {
         }
         for op in ["key_set", "key_revoke", "settings", "mode", "message", ""] {
             assert!(!is(Surface::Consulate, op), "{op}");
+        }
+        for (op, external) in [("message", true), ("contact", true), ("limit", false), ("separate", false), ("key_set", false)] {
+            assert_eq!(is(Surface::Diplomacy, op), external, "{op}");
         }
     }
 

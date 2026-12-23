@@ -8,9 +8,10 @@ messages, agents and window work end to end; statement bytes, store records and 
 share (`crates/molt-engine/src/diplomacy/`, frames in
 `crates/molt-net/src/dip_frames.rs`), and sign with it; card, invitation link,
 fingerprint and mutual confirmation over relays; messages with outbox, inbox and
-receipts; taking a message back and ending a connection; their MCP tools. Open:
-size limits, handing a renewed key over to partners, waking agents and
-threads, the window.**
+receipts; taking a message back and ending a connection; size limits; handing
+a renewed key over to partners; the wake reason `external` for partners' news;
+the history with a partner; their MCP tools. Open: fixes from a review, the
+window.**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
 after it.

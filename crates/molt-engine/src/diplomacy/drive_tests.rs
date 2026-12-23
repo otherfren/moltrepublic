@@ -54,12 +54,9 @@ pub(super) struct Desk {
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
 
 impl Desk {
-    /// No seat takes the key it holds for displaced and reads its store again.
-    pub(super) fn stays_open(&mut self, secs: u64) {
-        for _ in 0..secs {
-            self.pass(1);
-            assert!(self.seats.iter().all(|(st, _)| st.dao_is_open()));
-        }
+    /// How often each seat has read its key store.
+    pub(super) fn opened(&self) -> Vec<u32> {
+        self.seats.iter().map(|(st, _)| st.dao.opened).collect()
     }
 
     pub(super) fn new(features: &[&str]) -> Self {
@@ -301,6 +298,7 @@ fn a_stolen_key_stays_unusable_behind_its_successor() {
     d.pass(1);
     assert_eq!(d.held(), [1; 3]);
 
+    let opened = d.opened();
     let vote = d.b.blocks.last().expect("tip").height + 100;
     d.commit(vote, json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
     let next = crate::chain::diplomacy_tests::record_at(&d.b, 2, vote, 2, [7; 32], &|m| m);
@@ -310,10 +308,13 @@ fn a_stolen_key_stays_unusable_behind_its_successor() {
             d.reopen();
         }
         d.pass(1);
+        d.pass(90);
+        d.pass(1);
+        let once = if restart { vec![1; 3] } else { opened.clone() };
+        assert_eq!(d.opened(), once, "the key is not displaced: no seat reads its store anew");
         assert_eq!(d.slots(), vec![vec![(1, true)]; 3], "neither block is final");
         assert_eq!((d.held(), d.waiting()), (vec![0; 3], vec![(vote + 1).to_string()]));
         assert!(d.seats.iter().all(|(st, _)| st.dao.key().is_none() && st.dip_mute()));
-        d.stays_open(90);
     }
     d.all(finalize);
     d.pass(1);
