@@ -2,12 +2,14 @@
 
 //! What up to m-1 hostile seats of ours cannot do with false small records.
 
+use molt_core::consulate::ModeValue;
 use molt_core::diplomacy::DIPLOMACY_FEATURE;
 use molt_core::ext_store::{Arrival, DipMark, DipRecord, Sent};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
+use serde_json::json;
 
 use super::contact_tests::Dao;
 use super::drive_tests::{runtime, Desk};
@@ -211,4 +213,44 @@ fn false_marks_make_no_seat_repeat_itself() {
     let _guard = rt.enter();
     let (control, n) = (sends(false), sends(true));
     assert!(n <= control + 5, "{control} -> {n}");
+}
+
+/// `on` is applied, not final. A real cut took the votes before it.
+fn mode_after_a_cut(void: Option<u32>) -> ModeValue {
+    let mut a = Dao::new("Ada");
+    a.mode("paused");
+    a.mode("off");
+    let (_, cut) = crate::chain::diplomacy_tests::cut_of(&a.d.b);
+    a.d.b.push(cut.clone());
+    a.d.all(|st| st.receive_block(cut.clone()));
+    a.d.all(finalize);
+    assert!(a.seat().chain.checkpoint_blob.is_some() && a.seat().chain.blocks[0].height == cut.height, "pruned");
+    if let Some(rev) = void {
+        a.decide(json!({ "op": "mode", "rev": rev, "value": "paused", "off_rev": 0 }));
+    }
+    a.apply(json!({ "op": "mode", "rev": 3, "value": "on", "off_rev": 2 }));
+    a.pass(30);
+    assert_eq!(a.seat().diplomacy_mode().value, ModeValue::On, "applied");
+    a.seat().dip_mode()
+}
+
+#[test]
+fn a_void_vote_after_a_cut_loosens_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    assert_eq!([None, Some(1), Some(2)].map(mode_after_a_cut), [ModeValue::Off; 3]);
+}
+
+/// Void for its `off_rev`, not for its number.
+#[test]
+fn a_void_vote_of_the_next_number_loosens_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.mode("off");
+    a.decide(json!({ "op": "mode", "rev": 2, "value": "paused", "off_rev": 0 }));
+    assert_eq!(a.seat().diplomacy_mode().value, ModeValue::Off, "void");
+    a.apply(json!({ "op": "mode", "rev": 2, "value": "on", "off_rev": 1 }));
+    a.pass(30);
+    assert_eq!((a.seat().diplomacy_mode().value, a.seat().dip_mode()), (ModeValue::On, ModeValue::Off));
 }
