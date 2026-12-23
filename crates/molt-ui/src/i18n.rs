@@ -111,6 +111,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::BadLink => "kein gültiger Link".into(),
         D::OwnLink => "eigener Link".into(),
         D::UnknownDraft => "unbekannter Entwurf".into(),
+        D::NameNeeded => "dem Partner einen Namen geben".into(),
         D::Fingerprint => "Fingerabdruck stimmt nicht".into(),
         D::NoCommonRelay => "kein gemeinsames Relay".into(),
         D::NoChange => "keine Änderung".into(),
