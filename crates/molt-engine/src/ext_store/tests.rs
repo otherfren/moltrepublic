@@ -29,6 +29,7 @@ use crate::chain::test_support::{wire, Builder};
 
 mod life;
 mod messages;
+mod repair;
 
 const T0: u64 = 1_800_000_000;
 const RETENTION: u64 = 259_200;
