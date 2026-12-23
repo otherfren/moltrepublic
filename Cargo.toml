@@ -123,7 +123,9 @@ schnorr-signatures = { version = "=0.5.2", default-features = false } # 0.5.3 ad
 http-auth          = { version = "0.1", default-features = false, features = ["digest-scheme"] } # the daemon login (design §12)
 
 # the DAO key (molt-daokey). No `serialization`: it pulls postcard and heapless and
-# writes nonces out. frost-core is named to pin it too: frost-ed25519 takes any 3.x.
+# writes nonces out. Pinned exactly: they judge key records on the chain, and a changed
+# verdict forks (vectors: molt-daokey/tests/record_vectors.rs). frost-core is named as
+# frost-ed25519 takes any 3.x of it.
 frost-ed25519      = { version = "=3.0.0", default-features = false }
 frost-core         = { version = "=3.0.0", default-features = false }
 
