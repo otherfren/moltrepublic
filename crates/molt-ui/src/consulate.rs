@@ -60,12 +60,18 @@ pub(crate) struct ConsulateUi {
 /// Text from outside, or from another seat, as the window may draw it:
 /// without control characters and what reorders or hides a line.
 pub(crate) fn plain(text: &str) -> String {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
-    };
     text.chars().filter(|c| !hidden(*c)).collect()
+}
+
+/// Whether [`plain`] would show less than the text holds.
+pub(crate) fn hides(text: &str) -> bool {
+    text.chars().any(hidden)
+}
+
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
 }
 
 pub(crate) fn one_line(text: &str) -> String {

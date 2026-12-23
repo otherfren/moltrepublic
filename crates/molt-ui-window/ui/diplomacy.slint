@@ -6,7 +6,7 @@
 
 import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal } from "components.slint";
-import { StatusPill, ProposalCard, PagerRow, OutsideNote } from "parts.slint";
+import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled } from "consulate.slint";
 
@@ -173,6 +173,7 @@ component Details inherits VerticalLayout {
         text: Diplomacy.text;
         json: Diplomacy.json;
     }
+    if Diplomacy.cards.length == 0 && Diplomacy.hidden-chars: HiddenNote { }
     for p in Diplomacy.cards: ProposalCard {
         p: p;
         approve => { root.approve(p.id); }

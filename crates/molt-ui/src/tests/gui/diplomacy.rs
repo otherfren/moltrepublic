@@ -394,6 +394,39 @@ mod on_screen {
     }
 
     #[test]
+    fn text_with_invisible_characters_says_so() {
+        use crate::diplomacy::Said;
+        for (lang, warning) in [
+            (0, "Contains invisible characters not shown here"),
+            (1, "Enthält unsichtbare Zeichen, die hier fehlen"),
+        ] {
+            let (ui, _shown) = screen("proposals", lang);
+            let (yes, asked) = (ours(1, MessageState::Proposed, "y\u{200b}es"), inbound(8, "may we\u{200b}?"));
+            let clean = ours(1, MessageState::Proposed, "yes");
+            for (said, want) in [(Said::of(&yes, None), 1), (Said::of(&clean, Some(&asked)), 1), (Said::of(&yes, Some(&asked)), 2), (Said::of(&clean, None), 0)] {
+                let mut f = known();
+                f.said.insert(6, said);
+                crate::mirror::apply_surfaces(&ui, &voting(lang, f, vec![vote(6, message_op(1, Some(8)))]));
+                ui.set_selected_surface("diplomacy".into());
+                ui.set_selected_view("proposals".into());
+                settle();
+                assert!(shown(&ui, "yes"));
+                assert_eq!(Handle::find_by_accessible_label(&ui, warning).count(), want);
+            }
+            // a partner's message in the inbox
+            ui.invoke_select_view("diplomacy".into(), "inbox".into());
+            pane::apply(&ui, &bundle(lang, "w", known()));
+            settle();
+            ui.global::<Diplomacy>().invoke_select(hex(3).into());
+            for (text, want) in [("may we\u{200b}?", true), ("may we?", false)] {
+                land(&ui, with_item(mail(0, 0), inbound(3, text)));
+                assert!(shown(&ui, "may we?"));
+                assert_eq!(shown(&ui, warning), want);
+            }
+        }
+    }
+
+    #[test]
     fn what_is_not_final_is_named_beside_the_votes_and_the_partners() {
         for view in ["proposals", "contacts"] {
             let mut f = known();

@@ -169,6 +169,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let (text, json) = st.body();
         g.set_text(text.into());
         g.set_json(json.into());
+        g.set_hidden_chars(st.body_hides());
         g.set_can_reply(st.can_reply());
         g.set_can_cancel(st.can_cancel());
         let cards = st.cards().iter().map(to_proposal_row).collect();

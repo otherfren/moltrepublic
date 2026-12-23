@@ -14,7 +14,7 @@ use molt_core::{Command, MoltError, ProposalView, Reply, SurfaceSnapshot};
 use molt_engine::WalletHandle;
 use serde_json::Value;
 
-use crate::consulate::{one_line, plain, short};
+use crate::consulate::{hides, one_line, plain, short};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
@@ -34,6 +34,9 @@ pub(crate) struct CardPart {
     /// The text up for the vote.
     pub(crate) text: String,
     pub(crate) json: String,
+    /// The text or JSON holds characters the card does not show.
+    pub(crate) hidden: bool,
+    pub(crate) original_hidden: bool,
 }
 
 /// What a message's card shows beside its payload.
@@ -42,6 +45,22 @@ pub(crate) struct Said {
     pub(crate) text: String,
     pub(crate) json: String,
     pub(crate) original: String,
+    pub(crate) hidden: bool,
+    pub(crate) original_hidden: bool,
+}
+
+impl Said {
+    /// From the message up for the vote and the one it answers.
+    pub(crate) fn of(m: &MessageView, answered: Option<&MessageView>) -> Said {
+        let (text, json) = parts(m);
+        Said {
+            text,
+            json,
+            original: answered.map(start_of).unwrap_or_default(),
+            hidden: hides_any(m),
+            original_hidden: answered.is_some_and(hides_any),
+        }
+    }
 }
 
 /// One mirror pass's facts.
@@ -199,6 +218,7 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
         DiplomacyOp::Message(m) => match f.said.get(&p.id.0) {
             Some(s) => {
                 (row.dip.text, row.dip.json) = (s.text.clone(), s.json.clone());
+                (row.dip.hidden, row.dip.original_hidden) = (s.hidden, s.original_hidden);
                 row.dip.original = match m.reply_to {
                     Some(_) if s.original.is_empty() => l.dp_original_missing.to_string(),
                     _ => s.original.clone(),
@@ -232,12 +252,11 @@ pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &S
         let Ok(DiplomacyOp::Message(m)) = check(&p.payload) else { continue };
         // no text of ours is marked read by this; the partner's stays a preview
         let Ok(Reply::DiplomacyMessage(v)) = w.execute(Command::DiplomacyRead { id: m.id }).await else { continue };
-        let (text, json) = parts(&v);
-        let original = match &v.reply_to {
+        let answered = match &v.reply_to {
             Some(id) => original(w, &m.peer, id).await,
-            None => String::new(),
+            None => None,
         };
-        said.insert(p.id.0, Said { text, json, original });
+        said.insert(p.id.0, Said::of(&v, answered.as_ref()));
     }
     let settling = settling(lang, &org.diplomacy_waiting, &group);
     Facts { mode: org.diplomacy_mode, book, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
@@ -249,7 +268,7 @@ pub(crate) fn settling(lang: i32, waiting: &[u64], group: &[(u64, Value)]) -> Ve
     waiting.iter().filter_map(title).collect()
 }
 
-async fn original(w: &WalletHandle, peer: &str, id: &str) -> String {
+async fn original(w: &WalletHandle, peer: &str, id: &str) -> Option<MessageView> {
     let list = Command::DiplomacyList {
         folder: Folder::History,
         peer: Some(peer.to_string()),
@@ -259,8 +278,8 @@ async fn original(w: &WalletHandle, peer: &str, id: &str) -> String {
         page: 0,
     };
     match w.execute(list).await {
-        Ok(Reply::DiplomacyList(v)) => v.rows.iter().find(|m| m.id == id).map(start_of).unwrap_or_default(),
-        _ => String::new(),
+        Ok(Reply::DiplomacyList(v)) => v.rows.into_iter().find(|m| m.id == id),
+        _ => None,
     }
 }
 
@@ -341,13 +360,22 @@ fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String,
     (word.to_string(), tone)
 }
 
-/// A message's parts: ours, or the partner's.
-fn parts(m: &MessageView) -> (String, String) {
+/// A message's parts as they are signed: ours, or the partner's.
+fn raw_parts(m: &MessageView) -> [Option<&str>; 2] {
     let ext = m.external.as_ref();
     let text = m.text.as_ref().or(ext.and_then(|e: &OutsideText| e.text.as_ref()));
     let json = m.json.as_ref().or(ext.and_then(|e| e.json.as_ref()));
-    let own = |t: Option<&molt_core::ext_store::ExtText>| t.map(|t| plain(&t.0)).unwrap_or_default();
-    (own(text), own(json))
+    [text, json].map(|t| t.map(|t| t.0.as_str()))
+}
+
+/// The parts as the window draws them.
+fn parts(m: &MessageView) -> (String, String) {
+    let [text, json] = raw_parts(m).map(|t| t.map(plain).unwrap_or_default());
+    (text, json)
+}
+
+fn hides_any(m: &MessageView) -> bool {
+    raw_parts(m).into_iter().flatten().any(hides)
 }
 
 /// The start of a message, one line.
@@ -575,6 +603,11 @@ impl DiplomacyUi {
     /// The selected message, as the pane shows it: its own parts.
     pub(crate) fn body(&self) -> (String, String) {
         self.spot().and_then(|s| s.item.as_ref()).map(parts).unwrap_or_default()
+    }
+
+    /// The selected message holds characters [`Self::body`] leaves out.
+    pub(crate) fn body_hides(&self) -> bool {
+        self.spot().and_then(|s| s.item.as_ref()).is_some_and(hides_any)
     }
 
     fn is_on(&self) -> bool {

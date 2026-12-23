@@ -187,10 +187,32 @@ fn a_message_card_shows_the_voted_text_or_takes_no_approval() {
     let row = dressed(0, &p, &f);
     assert_eq!((row.text.as_str(), row.blocked.as_str()), ("Reply to Harbour", "Text not here yet"));
     assert_eq!(row.request, hex(1));
-    f.said.insert(7, crate::diplomacy::Said { text: "yes".into(), json: "{}".into(), original: "may we?".into() });
+    f.said.insert(7, crate::diplomacy::Said { text: "yes".into(), json: "{}".into(), original: "may we?".into(), ..Default::default() });
     let row = dressed(0, &p, &f);
     assert_eq!((row.dip.text.as_str(), row.dip.json.as_str(), row.dip.original.as_str()), ("yes", "{}", "may we?"));
     assert_eq!(row.blocked, "");
+}
+
+/// What is signed and sent holds more than the card can show.
+#[test]
+fn a_message_card_says_when_characters_are_not_shown() {
+    use crate::diplomacy::Said;
+    let mut json = ours(1, MessageState::Proposed, "yes");
+    json.json = Some(ExtText("{\"a\":\"b\u{200b}\"}".into()));
+    let (yes, asked) = (ours(1, MessageState::Proposed, "y\u{202e}es"), inbound(8, "may\u{feff} we?"));
+    let clean = ours(1, MessageState::Proposed, "one\n\ttwo äß 🙂");
+    let p = vote(7, message_op(1, Some(8)));
+    for (m, answered, want) in [
+        (&yes, None, (true, false)),
+        (&json, None, (true, false)),
+        (&clean, Some(&asked), (false, true)),
+        (&clean, Some(&clean), (false, false)),
+    ] {
+        let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+        f.said.insert(7, Said::of(m, answered));
+        let row = dressed(0, &p, &f);
+        assert_eq!((row.dip.hidden, row.dip.original_hidden), want, "{m:?}");
+    }
 }
 
 #[test]

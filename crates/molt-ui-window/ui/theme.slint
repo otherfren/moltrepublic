@@ -159,6 +159,8 @@ export struct DiplomacyCard {
     original: string, // from outside: the start of what a reply answers
     text: string, // up for the vote
     json: string,
+    hidden: bool, // text or json holds characters not shown
+    original-hidden: bool,
 }
 
 // A pending proposal on a gated surface, with its approval progress.
@@ -2616,6 +2618,7 @@ export global Strings {
     in property <string> feat-diplomacy;
     in property <string> dp-new-message;
     in property <string> dp-reply;
+    in property <string> dp-hidden-chars;
     in property <string> dp-other-reply;
     in property <string> dp-all-partners;
     in property <string> dp-newest;
@@ -3230,6 +3233,7 @@ export global Diplomacy {
     in-out property <string> answers; // the message it answers, "" = none
     in-out property <string> text;
     in-out property <string> json;
+    in-out property <bool> hidden-chars; // text or json holds some not shown
     in-out property <bool> can-reply;
     in-out property <bool> can-cancel;
     in-out property <[ProposalRow]> cards;

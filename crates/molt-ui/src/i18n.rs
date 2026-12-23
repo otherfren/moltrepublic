@@ -2423,6 +2423,7 @@ lexicon! {
     feat_diplomacy: "Diplomacy", "Diplomatie";
     dp_new_message: "New message", "Neue Nachricht";
     dp_reply: "Propose reply", "Antwort vorschlagen";
+    dp_hidden_chars: "Contains invisible characters not shown here", "Enthält unsichtbare Zeichen, die hier fehlen";
     dp_other_reply: "Another reply is already approved", "Eine andere Antwort ist schon angenommen";
     dp_all_partners: "All partners", "Alle Partner";
     dp_newest: "Newest first", "Neueste zuerst";

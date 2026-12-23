@@ -2224,6 +2224,8 @@ pub(crate) fn to_proposal_row(p: &ProposalRowData) -> ProposalRow {
             original: p.dip.original.as_str().into(),
             text: p.dip.text.as_str().into(),
             json: p.dip.json.as_str().into(),
+            hidden: p.dip.hidden,
+            original_hidden: p.dip.original_hidden,
         },
         relay_op: !p.relay_changes.is_empty(),
         relay_changes: ModelRc::new(VecModel::from(

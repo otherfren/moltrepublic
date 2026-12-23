@@ -1328,6 +1328,16 @@ export component ChatRow inherits Rectangle {
     } // end card
 }
 
+// The text beside it leaves out characters the message holds.
+export component HiddenNote inherits Text {
+    text: Strings.dp-hidden-chars;
+    color: Theme.warn;
+    font-size: Theme.fs-cap;
+    font-weight: 600;
+    wrap: word-wrap;
+    preferred-width: 0px;
+}
+
 // A partner's own words, plain and marked as such.
 export component OutsideNote inherits VerticalLayout {
     in property <string> text;
@@ -2115,6 +2125,7 @@ export component ProposalCard inherits Rectangle {
         }
         if root.p.dip.claims != "": OutsideNote { text: root.p.dip.claims; }
         if root.p.dip.original != "": OutsideNote { text: Strings.dp-partner-wrote + ": " + root.p.dip.original; }
+        if root.p.dip.original-hidden: HiddenNote { }
         if root.p.dip.text != "": Text {
             text: root.p.dip.text;
             color: Theme.text;
@@ -2123,6 +2134,7 @@ export component ProposalCard inherits Rectangle {
             preferred-width: 0px;
         }
         if root.p.dip.json != "": CodeBlock { text: root.p.dip.json; }
+        if root.p.dip.hidden: HiddenNote { }
         // set_relays / set_features: the set diff — one row per element of
         // the union, + added (good) / - removed (bad) / kept unmarked
         // (a feature diff can only ever show + and kept: enable-only)
