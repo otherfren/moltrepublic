@@ -31,6 +31,10 @@ const CLAIM_SECS: u64 = 600;
 /// before it has heard where the others stand, or for [`LEVEL_SECS`] with one.
 const AWAY_SECS: u64 = 300;
 const LEVEL_SECS: u64 = 600;
+/// That time adds up over every loss, but the last of it, since a loss that
+/// long, covers one head beacon of each seat: its period, the seat's offset of
+/// up to a minute, and a minute on its way.
+const ROUND_SECS: u64 = crate::chain::CHAIN_BEACON_SECS + 120;
 /// After a disk that did not answer.
 const RETRY_SECS: u64 = 60;
 /// Frames waiting for the group; every one is said again later.
@@ -91,9 +95,10 @@ struct Level {
     hears_at: Option<u64>,
     /// What had been heard of the others' heads before.
     heads: u64,
-    /// How long a relay was connected since, short losses left out, and the
-    /// last beat if one was.
+    /// How long a relay was connected in all, how long since the last loss of
+    /// more than [`AWAY_SECS`], and the last beat if one was.
     secs: u64,
+    unbroken: u64,
     beat: Option<u64>,
     known: bool,
 }
@@ -337,9 +342,11 @@ impl State {
             if level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
                 // at the start all that was heard since the workspace opened counts
                 let heads = level.hears_at.map_or(0, |_| reports);
-                *level = Level { heads, ..Level::default() };
+                *level = Level { heads, secs: level.secs, ..Level::default() };
             }
-            level.secs = level.secs.saturating_add(level.beat.map_or(0, |at| now.saturating_sub(at)));
+            let more = level.beat.map_or(0, |at| now.saturating_sub(at));
+            level.secs = level.secs.saturating_add(more);
+            level.unbroken = level.unbroken.saturating_add(more);
             level.hears_at = Some(wall);
         }
         level.beat = hears.then_some(now);
@@ -351,7 +358,8 @@ impl State {
         let said = |m: &String| self.chain.peer_head_n.get(m).is_some_and(|n| *n > self.dao.level.heads);
         // m of them cannot all lie or be behind
         let enough = others.len() >= self.threshold().min(self.roster().len().saturating_sub(1));
-        self.dao.level.known = enough && others.iter().all(said) || self.dao.level.secs >= LEVEL_SECS;
+        let waited = self.dao.level.secs >= LEVEL_SECS && self.dao.level.unbroken >= ROUND_SECS;
+        self.dao.level.known = enough && others.iter().all(said) || waited;
     }
 
     /// The chain's newest generation, if the store has seen a newer key final:

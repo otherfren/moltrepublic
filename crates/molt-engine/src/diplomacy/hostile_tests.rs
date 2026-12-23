@@ -254,3 +254,29 @@ fn a_void_vote_of_the_next_number_loosens_nothing() {
     a.pass(30);
     assert_eq!((a.seat().diplomacy_mode().value, a.seat().dip_mode()), (ModeValue::On, ModeValue::Off));
 }
+
+/// Seconds after a start until a seat speaks that no other tells a head: with
+/// a relay for `on` beats, then without for `off`.
+fn speaks_after(on: u64, off: u64) -> Option<u64> {
+    let mut a = Dao::new("Ada");
+    a.d.unsure = vec![2];
+    a.d.seats[2].0.chain.peer_head_n.clear();
+    a.d.reopen_seat(2);
+    (0..1_080_u64).find_map(|i| {
+        a.d.seats[2].0.dao.deaf = i % (on + off) >= on;
+        a.pass(10);
+        (!a.d.seats[2].0.dao_chain_waits()).then_some(i * 10)
+    })
+}
+
+/// The time adds up over losses of any length, but after a long one the seat
+/// has to be there for one round of head reports.
+#[test]
+fn long_losses_silence_no_seat_for_good() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    assert!(speaks_after(54, 27).is_some());
+    let long = speaks_after(54, 36).expect("silent for three hours");
+    assert!((900 + 400..=900 + 440).contains(&long), "{long}");
+    assert_eq!(speaks_after(30, 36), None, "a newer head may have come in every gap");
+}
