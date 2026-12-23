@@ -25,14 +25,14 @@ use molt_storage::DaoKeys;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// A session and its nonce.
-const SESSION_SECS: u64 = 60;
+/// A session and its nonce. These three leave each frame up to 45 s under way.
+const SESSION_SECS: u64 = 300;
 /// A coordinator's turn in the first round; it doubles with each round.
-const TURN_SECS: u64 = 30;
+const TURN_SECS: u64 = 150;
 const TURN_DOUBLINGS: u32 = 5;
 /// From the package to the last share, and from the ask to a package with
 /// seats that failed before.
-const SHARE_SECS: u64 = 20;
+const SHARE_SECS: u64 = 120;
 /// A seat at fault is left out this long.
 const FAULT_SECS: u64 = 24 * 3_600;
 /// A seat that failed is last in line this long.
@@ -40,6 +40,8 @@ const LATE_SECS: u64 = 600;
 const PER_STATEMENT: usize = 4;
 const PER_COORDINATOR: usize = 2;
 const SESSIONS_MAX: usize = 64;
+/// Statements worked on at once; the rest waits outside.
+pub(crate) const JOBS_MAX: usize = 64;
 
 const ORDER_TAG: &[u8] = b"molt-dao-sign-order-v1";
 
@@ -133,9 +135,8 @@ pub(crate) enum SignOut {
     /// `pin_dao_statement`, then [`Signer::pinned`]. `newest` is the newest
     /// generation that can sign the statement.
     Pin { op: u64, statement: Statement, newest: u32, digest: Hash },
-    /// The DAO said it. Every seat with all shares gets here; `ours` where
-    /// this seat led the session.
-    Signed { statement: Statement, gen: u32, message: Vec<u8>, signature: Signature, ours: bool },
+    /// The DAO said it. Every seat with all shares gets here and publishes it.
+    Signed { statement: Statement, gen: u32, message: Vec<u8>, signature: Signature },
     /// Left out for a day.
     Fault { seat: u16, why: SignFault },
 }
@@ -145,7 +146,6 @@ pub(crate) enum SignFault {
     BadShare,
     TwoPackages,
     BadPackage,
-    UnknownPackage,
 }
 
 impl std::fmt::Display for SignFault {
@@ -154,7 +154,6 @@ impl std::fmt::Display for SignFault {
             Self::BadShare => "bad signature share",
             Self::TwoPackages => "two packages in one session",
             Self::BadPackage => "package does not fit the session",
-            Self::UnknownPackage => "share over an unknown package",
         })
     }
 }
@@ -203,6 +202,8 @@ pub(crate) struct Signer {
     /// Digests on their way to the disk, or of a failed write.
     pinning: BTreeMap<Statement, Hash>,
     op: u64,
+    /// A session failed since the last look at who leads.
+    failed: bool,
     out: Vec<SignOut>,
 }
 
@@ -251,6 +252,7 @@ impl Signer {
             late: BTreeMap::new(),
             pinning: BTreeMap::new(),
             op: 0,
+            failed: false,
             out: Vec::new(),
         }
     }
@@ -269,8 +271,12 @@ impl Signer {
         self.sessions.clear();
     }
 
-    /// The DAO is to say this, with the key of `gen`.
+    /// The DAO is to say this, with the key of `gen`. Over [`JOBS_MAX`] it is
+    /// not taken; ask again once one is done.
     pub(crate) fn want(&mut self, statement: Statement, gen: u32, env: &SignEnv<'_>) -> Vec<SignOut> {
+        if self.jobs.len() >= JOBS_MAX && !self.jobs.contains_key(&(statement, gen)) {
+            return Vec::new();
+        }
         self.jobs.entry((statement, gen)).or_insert(Job { since: env.now, led: None, again: false });
         self.tick(env)
     }
@@ -411,7 +417,9 @@ impl Signer {
             }
             _ => {}
         }
-        self.lead(env);
+        if self.failed {
+            self.lead(env);
+        }
         std::mem::take(&mut self.out)
     }
 
@@ -454,17 +462,23 @@ impl Signer {
             Some(_) => Some(SignFault::TwoPackages),
             None => {
                 let t = self.keys.get(&s.gen).map(|k| usize::from(k.group().t()));
-                let named = package.seats().any(|seat| seat == self.me);
                 let fits = package.digest() == &s.digest
                     && t == Some(package.seats().count())
-                    && package.seats().all(|seat| seat <= self.n)
-                    && (!named || package.holds(self.me, &s.own));
+                    && package.seats().all(|seat| seat <= self.n);
+                if fits && package.seats().any(|seat| seat == self.me) && !package.holds(self.me, &s.own) {
+                    // the ask came twice, so this seat committed twice
+                    self.late.insert(coordinator, env.now);
+                    self.sessions.remove(&id);
+                    self.failed = true;
+                    return;
+                }
                 (!fits).then_some(SignFault::BadPackage)
             }
         };
         if let Some(why) = wrong {
             self.fault(coordinator, why, env.now);
             self.sessions.remove(&id);
+            self.failed = true;
             return;
         }
         let named = package.seats().any(|seat| seat == self.me);
@@ -544,9 +558,9 @@ impl Signer {
         let Some(message) = (env.statement)(&s.statement).filter(|m| digest(m) == s.digest) else { return };
         match aggregate(key.group(), &message, package, &shares) {
             Ok(signature) => {
-                let (statement, gen, ours) = (s.statement, s.gen, s.coordinator == self.me);
+                let (statement, gen) = (s.statement, s.gen);
                 self.done(statement, gen);
-                self.out.push(SignOut::Signed { statement, gen, message, signature, ours });
+                self.out.push(SignOut::Signed { statement, gen, message, signature });
             }
             Err(_) => self.fail(id, env),
         }
@@ -555,6 +569,7 @@ impl Signer {
     /// The session ends without a signature: who is to blame?
     fn fail(&mut self, id: Hash, env: &SignEnv<'_>) {
         let Some(s) = self.sessions.remove(&id) else { return };
+        self.failed = true;
         let mut faults = Vec::new();
         let mut late = Vec::new();
         let key = self.keys.get(&s.gen);
@@ -564,7 +579,8 @@ impl Signer {
                 for seat in package.seats().filter(|seat| *seat != self.me) {
                     match s.shares.get(&seat) {
                         None => late.push(seat),
-                        Some(share) if *share.package() != package.hash() => faults.push((seat, SignFault::UnknownPackage)),
+                        // each may have been sent another package
+                        Some(share) if *share.package() != package.hash() => late.push(seat),
                         Some(share) => {
                             let bad = |m: &Vec<u8>| check_share(key.group(), m, package, seat, share).is_err();
                             if message.as_ref().is_some_and(bad) {
@@ -575,8 +591,7 @@ impl Signer {
                 }
                 late.push(s.coordinator);
             }
-            // enough seats were willing and nothing came
-            (None, Some(key)) if s.commits.len() >= usize::from(key.group().t()) => late.push(s.coordinator),
+            (None, Some(_)) => late.push(s.coordinator),
             _ => {}
         }
         let named = !faults.is_empty() || late.iter().any(|seat| *seat != self.me);
@@ -615,6 +630,7 @@ impl Signer {
 
     /// Opens a session for each statement whose turn is this seat's.
     fn lead(&mut self, env: &SignEnv<'_>) {
+        self.failed = false;
         // the one led longest ago first, or two could keep the rest waiting
         let mut jobs: Vec<_> = self.jobs.iter().map(|(k, j)| (j.led, *k, j.since, j.again)).collect();
         jobs.sort_unstable();

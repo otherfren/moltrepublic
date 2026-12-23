@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Signing over slow links and beside seats that say different things to each:
+//! no honest seat is blamed, and the statement gets its signature.
+
+use super::*;
+
+fn fresh(w: &mut World, seat: usize) {
+    let mut signer = Signer::new(u16::try_from(seat).expect("small"), u16::try_from(w.nodes.len()).expect("small"));
+    signer.set_key(GEN, Some(copy(&w.keys[seat - 1])));
+    w.nodes[seat - 1].signer = Some(signer);
+}
+
+/// The signer restarts between ask and package and hears the ask again
+/// (its cursor or ratchet went back some seconds). Nobody lied.
+#[test]
+fn a_repeated_ask_after_a_restart_blames_nobody() {
+    let mut w = World::new(2, 2, 6);
+    let (_, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask.clone());
+    let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+    let package = DipFrame::Package(Package::new(&named).expect("a package").encode());
+    fresh(&mut w, 1);
+    w.now += 5;
+    w.deliver(1, 2, ask);
+    w.deliver(1, 2, package);
+    assert!(w.nodes[0].faults.is_empty(), "an honest coordinator is left out for a day: {:?}", w.nodes[0].faults);
+}
+
+/// The same without a restart: the session is over, ask and package are
+/// delivered twice.
+#[test]
+fn doubled_frames_blame_nobody() {
+    let mut w = World::new(2, 2, 6);
+    let (_, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask.clone());
+    let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+    let package = DipFrame::Package(Package::new(&named).expect("a package").encode());
+    w.deliver(1, 2, package.clone());
+    w.now += 301;
+    w.with(1, |k, env| k.tick(env));
+    w.deliver(1, 2, ask);
+    w.deliver(1, 2, package);
+    assert!(w.nodes[0].faults.is_empty(), "{:?}", w.nodes[0].faults);
+}
+
+/// A coordinator names seats 1 and 3 in two packages, one to each. Both
+/// honest seats blame each other, nobody blames the liar.
+#[test]
+fn a_two_faced_coordinator_cannot_part_honest_seats() {
+    let mut w = World::new(3, 4, 10);
+    let (session, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask.clone());
+    w.deliver(3, 2, ask);
+    let (a, b) = (w.commit_of(1), w.commit_of(3));
+    let (_, other) = commit(&w.keys[1], session, b"we agree", &mut w.rng).expect("commits");
+    let pack = |mine: Commitment| DipFrame::Package(Package::new(&BTreeMap::from([(1, a.clone()), (2, mine), (3, b.clone())])).expect("fits").encode());
+    for n in &mut w.nodes { n.inbox.clear(); }
+    w.deliver(1, 2, pack(own));
+    w.deliver(3, 2, pack(other));
+    let share = |w: &World, s: usize| w.nodes[s - 1].sent.iter().rev().find(|f| matches!(f, DipFrame::Share(_))).cloned().expect("a share");
+    let (x, y) = (share(&w, 1), share(&w, 3));
+    w.deliver(3, 1, x);
+    w.deliver(1, 3, y);
+    w.now += 301;
+    for s in [1, 3] { w.with(s, |k, env| k.tick(env)); }
+    assert!(!w.nodes[0].faults.iter().any(|(s, _)| *s == 3) && !w.nodes[2].faults.iter().any(|(s, _)| *s == 1));
+}
+
+/// Runs the world with every frame `lag` to `lag + jitter` seconds under way.
+fn slow(t: u16, n: u16, seed: u8, (lag, jitter): (u64, u64), skew: u64, secs: u64, all: bool) -> (Option<u64>, usize) {
+    let mut w = World::new(t, n, seed);
+    let mut air: Vec<(u64, usize, u16, DipFrame)> = Vec::new();
+    let begin = w.now;
+    while w.now < begin + secs {
+        for s in 1..=usize::from(n) {
+            if w.now == begin + skew * u64::try_from(s - 1).expect("small") / 5 * 5 {
+                w.with(s, |k, env| k.want(what(1), GEN, env));
+            }
+            w.with(s, |k, env| k.tick(env));
+        }
+        let (due, later): (Vec<_>, Vec<_>) = air.drain(..).partition(|f| f.0 <= w.now);
+        air = later;
+        for (_, to, from, f) in due {
+            w.with(to, |k, env| k.frame(from, f, env));
+        }
+        for to in 1..=usize::from(n) {
+            while let Some((from, f)) = w.nodes[to - 1].inbox.pop_front() {
+                let j = if jitter == 0 { 0 } else { u64::from(w.rng.next_u32()) % (jitter + 1) };
+                air.push((w.now + lag + j, to, from, f));
+            }
+        }
+        let enough = if all { w.nodes.iter().all(|x| !x.signed.is_empty()) } else { !w.signed().is_empty() };
+        if enough {
+            return (Some(w.now - begin), w.nodes.iter().map(|x| x.faults.len()).sum());
+        }
+        w.now += 1;
+    }
+    (None, w.nodes.iter().map(|x| x.faults.len()).sum())
+}
+
+/// Every frame 30 s under way, or 15 to 45 s: each seat gets the signature.
+#[test]
+fn slow_relays_only_cost_time() {
+    for (t, n) in [(2, 2), (3, 5), (5, 5)] {
+        for (lag, jitter) in [(30, 0), (15, 30)] {
+            let (done, faults) = slow(t, n, 1, (lag, jitter), 0, 3_600, true);
+            assert!(done.is_some_and(|s| s <= 1_200) && faults == 0, "{t} of {n}, {lag}+{jitter} s: {done:?}");
+        }
+    }
+}
+
+/// Seats that ask one seat alone and never go on do not hold all its places.
+#[test]
+fn private_asks_do_not_hold_every_place() {
+    let mut w = World::new(5, 9, 14);
+    let honest = 9;
+    let mut joined = 0;
+    for _ in 0..60 {
+        for of in 2..=5 {
+            let (_, _, _, ask) = w.rogue(of);
+            w.deliver(1, of, ask);
+        }
+        let before = w.nodes[0].sent.len();
+        let (_, _, _, ask) = w.rogue(honest);
+        w.deliver(1, honest, ask);
+        joined += usize::from(w.nodes[0].sent.len() > before);
+        w.now += 301;
+        w.with(1, |k, env| k.tick(env));
+    }
+    assert!(joined > 0, "never in 60 sessions of an honest coordinator");
+}
+
+/// Clocks differ and seats learn of the statement minutes apart.
+#[test]
+fn seats_that_start_apart_still_sign() {
+    for (t, n) in [(2, 2), (3, 5)] {
+        for skew in [45, 400] {
+            assert!(slow(t, n, 1, (2, 3), skew, 6 * 3_600, false).0.is_some(), "{t} of {n}, {skew} s apart");
+        }
+    }
+}
+
+/// More statements than a seat works on at once: the rest is asked for again.
+#[test]
+fn statements_worked_on_are_bounded() {
+    let mut w = World::idle(2, 2, 6);
+    let all = u8::try_from(JOBS_MAX).expect("small") + 3;
+    for n in &mut w.nodes {
+        n.knows = (1..=all).map(|i| (what(i), vec![i])).collect();
+    }
+    (1..=all).for_each(|i| w.want(i));
+    for _ in 0..40 {
+        w.settle();
+        w.pass(60);
+    }
+    assert_eq!(w.signed().len(), JOBS_MAX);
+    (1..=all).filter(|i| *i > all - 3).for_each(|i| w.want(i));
+    w.pass(600);
+    assert_eq!(w.signed().len(), JOBS_MAX + 3);
+}
+
+/// Hostile seats up to t-1 with valid keys, different to each seat, and
+/// honest seats that restart. No honest seat is blamed, one text, and a
+/// signature once the storm is over.
+#[test]
+fn storm() {
+    let (mut late, mut blamed) = (Vec::new(), Vec::new());
+    for seed in 0..6_u8 {
+        let (t, n) = (3, 5);
+        let hostile = [2_usize, 4];
+        let mut w = World::new(t, n, seed);
+        w.loss = 10;
+        w.want(1);
+        let mut old: Vec<(usize, u16, DipFrame)> = Vec::new();
+        let mut nonces: Vec<(usize, Hash, molt_daokey::OnceNonce, Commitment)> = Vec::new();
+        let mut commits: BTreeMap<Hash, BTreeMap<u16, Commitment>> = BTreeMap::new();
+        for _ in 0..200 {
+            w.now += 5;
+            for of in hostile {
+                w.nodes[of - 1].mute = true;
+                let to = [1, 3, 5][usize::try_from(w.rng.next_u32()).expect("fits") % 3];
+                match w.rng.next_u32() % 5 {
+                    0 => {
+                        let (id, nonce, own, ask) = w.rogue(of);
+                        commits.entry(id).or_default().insert(u16::try_from(of).expect("small"), own.clone());
+                        nonces.push((of, id, nonce, own));
+                        for to in [1, 3, 5] { if w.rng.next_u32() % 4 != 0 { w.deliver(to, of, ask.clone()); } }
+                    }
+                    1 | 2 => {
+                        // a package from what it has, others to each
+                        let mine = commits.iter().rfind(|(id, c)| usize::from(u16::from_le_bytes([id[30], id[31]])) == of && c.len() >= 3);
+                        if let Some((_, c)) = mine {
+                            let me = u16::try_from(of).expect("small");
+                            let mut named: BTreeMap<_, _> = c.iter().filter(|(s, _)| **s == me || **s == u16::try_from(to).expect("small")).map(|(k, v)| (*k, v.clone())).collect();
+                            for (k, v) in c { if named.len() < 3 { named.insert(*k, v.clone()); } }
+                            if let Ok(p) = Package::new(&named) { w.deliver(to, of, DipFrame::Package(p.encode())); }
+                        }
+                    }
+                    3 if !old.is_empty() => {
+                        let at = usize::try_from(w.rng.next_u32()).expect("fits") % old.len();
+                        let f = old[at].2.clone();
+                        w.deliver(to, of, f);
+                    }
+                    _ => {}
+                }
+            }
+            for s in 1..=5 {
+                for f in w.nodes[s - 1].sent.drain(..).collect::<Vec<_>>() {
+                    if let DipFrame::Commit(b) = &f {
+                        let c = Commitment::decode(b).expect("good");
+                        commits.entry(*c.session()).or_default().insert(u16::try_from(s).expect("small"), c);
+                    }
+                    old.push((s, 0, f));
+                }
+            }
+            (1..=5).for_each(|s| w.with(s, |k, env| k.tick(env)));
+            w.settle();
+        }
+        for s in [1, 3, 5] {
+            for (who, why) in &w.nodes[s - 1].faults {
+                if !hostile.contains(&usize::from(*who)) { blamed.push((seed, s, *who, *why)); }
+            }
+        }
+        if w.signed().is_empty() {
+            w.pass(7_200);
+            if w.signed().is_empty() { late.push(seed); }
+        }
+    }
+    assert!(blamed.is_empty() && late.is_empty(), "blamed {blamed:?}, late {late:?}");
+}

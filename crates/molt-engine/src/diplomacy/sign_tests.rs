@@ -15,6 +15,8 @@ use zeroize::Zeroizing;
 
 use super::sign::*;
 
+mod review;
+
 const GEN: u32 = 1;
 
 fn copy(key: &KeyShare) -> KeyShare {
@@ -246,9 +248,8 @@ fn a_vanished_coordinator_is_replaced() {
     w.nodes[first - 1].signer = None;
     w.settle();
     assert!(w.signed().is_empty());
-    w.pass(200);
+    w.pass(1_000);
     assert_eq!(w.signed().len(), 1);
-    assert_ne!(w.nodes.iter().filter(|n| !n.signed.is_empty()).count(), 0);
 }
 
 /// Still counted as present, the first in line never even asks.
@@ -261,7 +262,7 @@ fn the_turn_passes_a_seat_that_never_asks() {
     w.want(1);
     w.settle();
     assert!(w.signed().is_empty());
-    w.pass(200);
+    w.pass(1_000);
     assert_eq!(w.signed().len(), 1);
 }
 
@@ -275,7 +276,7 @@ fn two_coordinators_give_one_message() {
     w.send(other, ask);
     w.send(other, DipFrame::Commit(own.encode()));
     w.settle();
-    w.pass(60);
+    w.pass(300);
     assert_eq!(w.signed(), BTreeSet::from([b"we agree".to_vec()]));
     assert!(w.nodes.iter().all(|n| n.pins.len() <= 1 && n.faults.is_empty()));
 }
@@ -290,7 +291,7 @@ fn a_signer_refuses_what_its_chain_lacks() {
     assert!(!w.nodes[1].sent.iter().any(|f| matches!(f, DipFrame::Commit(_) | DipFrame::Share(_))));
     assert!(w.nodes.iter().all(|n| n.faults.is_empty()), "to lag is no fault");
     w.nodes[1].knows.insert(what(1), b"we agree".to_vec());
-    w.pass(1_500);
+    w.pass(7_500);
     assert_eq!(w.signed().len(), 1, "it caught up");
 
     // the seat knows another text under this reference
@@ -316,7 +317,7 @@ fn what_no_longer_holds_gets_no_share() {
 
 #[test]
 fn pause_between_the_rounds_gives_no_share() {
-    for (pause, shares) in [(59, 1), (60, 0)] {
+    for (pause, shares) in [(299, 1), (300, 0)] {
         let mut w = World::new(2, 2, 6);
         let (_, _, own, ask) = w.rogue(2);
         w.deliver(1, 2, ask);
@@ -359,7 +360,7 @@ fn a_seat_signs_one_text_per_statement() {
     w.pass(600);
     assert!(w.signed().is_empty() && w.shares_sent(1) == 0);
     w.nodes[0].pin_fails = false;
-    w.pass(1_500);
+    w.pass(7_500);
     assert_eq!(w.signed().len(), 1);
 }
 
@@ -406,7 +407,7 @@ fn a_reference_that_fixes_the_text_needs_no_pin() {
     for s in 1..=2 {
         w.with(s, |k, env| k.want(receipt, GEN, env));
     }
-    w.pass(60);
+    w.pass(300);
     assert_eq!(w.signed(), BTreeSet::from([bytes]));
     assert!(w.nodes.iter().all(|n| n.pins.is_empty()));
 
@@ -470,7 +471,7 @@ fn a_silent_signer_goes_last() {
         w.nodes[3].mute = true;
         w.want(i);
         w.settle();
-        w.pass(60);
+        w.pass(300);
         assert_eq!(w.signed().len(), 1, "named once, then left aside: {i}");
         assert!(w.nodes.iter().all(|n| n.faults.is_empty()), "silence is no fault");
     }
@@ -492,7 +493,7 @@ fn a_silent_seat_is_named_only_when_no_other_is_left() {
         named.map(|p| p.seats().any(|s| usize::from(s) == silent)).collect::<Vec<_>>()
     };
     assert_eq!(answer(&mut w, silent), [true]);
-    w.now += 20;
+    w.now += 120;
     w.with(lead, |k, env| k.tick(env));
     assert_eq!(answer(&mut w, silent), [true], "it waits for another");
     assert_eq!(answer(&mut w, other), [true, false]);
@@ -505,7 +506,7 @@ fn lost_frames_only_cost_time() {
         w.loss = 20;
         w.want(1);
         w.settle();
-        w.pass(3_600);
+        w.pass(7_200);
         assert_eq!(w.signed().len(), 1, "seed {seed}");
     }
 }
@@ -557,7 +558,7 @@ fn a_bad_share_leaves_its_sender_out() {
     signer.set_key(GEN, Some(copy(&w.keys[2])));
     w.nodes[2].signer = Some(signer);
     w.with(3, |k, env| k.want(what(1), GEN, env));
-    w.pass(1_500);
+    w.pass(7_500);
     assert_eq!(w.signed().len(), 1);
 }
 
@@ -591,23 +592,32 @@ fn two_packages_are_the_coordinators_fault() {
     assert_eq!(w.shares_sent(1), 0, "no share for the second");
 }
 
-/// The package names another commitment for this seat than it sent.
+/// The package names another commitment for this seat than it holds: it may
+/// have been asked twice.
 #[test]
-fn a_changed_commitment_is_the_coordinators_fault() {
+fn a_changed_commitment_gets_no_share_and_is_no_fault() {
     let mut w = World::new(2, 2, 11);
     let (session, _, own, ask) = w.rogue(2);
     w.deliver(1, 2, ask);
     let (_, not_mine) = commit(&w.keys[0], session, b"we agree", &mut w.rng).expect("commits");
     let package = Package::new(&BTreeMap::from([(1, not_mine), (2, own)])).expect("a package");
     w.deliver(1, 2, DipFrame::Package(package.encode()));
+    assert!(w.nodes[0].faults.is_empty());
+    assert_eq!((w.shares_sent(1), w.nodes[0].signer.as_ref().map(Signer::open)), (0, Some(0)));
+
+    // one that is wrong for every seat is a fault
+    let (session, _, _, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let (_, other) = commit(&w.keys[1], session, b"we disagree", &mut w.rng).expect("commits");
+    let (_, mine) = commit(&w.keys[0], session, b"we disagree", &mut w.rng).expect("commits");
+    w.deliver(1, 2, DipFrame::Package(Package::new(&BTreeMap::from([(1, mine), (2, other)])).expect("a package").encode()));
     assert_eq!(w.nodes[0].faults, [(2, SignFault::BadPackage)]);
-    assert_eq!(w.shares_sent(1), 0);
 }
 
-/// A share over a package the coordinator never sent puts its sender at fault
-/// once the session is over; where no package came at all, nobody.
+/// Frames may differ per recipient, so a share over another package than this
+/// seat saw is nobody's fault.
 #[test]
-fn a_share_over_an_unknown_package_names_its_sender() {
+fn a_share_over_an_unknown_package_is_no_fault() {
     for package_seen in [true, false] {
         let mut w = World::new(2, 3, 12);
         let (session, _, own, ask) = w.rogue(2);
@@ -621,10 +631,10 @@ fn a_share_over_an_unknown_package_names_its_sender() {
         if package_seen {
             w.deliver(1, 2, DipFrame::Package(real.encode()));
         }
-        w.now += 61;
+        w.now += 301;
         w.with(1, |k, env| k.tick(env));
-        let named: &[_] = if package_seen { &[(3, SignFault::UnknownPackage)] } else { &[] };
-        assert_eq!(w.nodes[0].faults, named);
+        assert!(w.nodes[0].faults.is_empty());
+        assert_eq!(w.nodes[0].signer.as_ref().map(Signer::open), Some(0));
     }
 }
 
@@ -665,7 +675,7 @@ fn idle_sessions_are_bounded_and_give_way() {
         let (_, other) = commit(&w.keys[8], *c.session(), b"we agree", &mut w.rng).expect("commits");
         w.deliver(1, 9, DipFrame::Commit(other.encode()));
     }
-    w.now += 61;
+    w.now += 301;
     w.with(1, |k, env| k.tick(env));
     assert_eq!(open(&w), Some(0));
     ask_all(&mut w, 2..=8);
