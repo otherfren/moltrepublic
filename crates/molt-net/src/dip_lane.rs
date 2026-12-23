@@ -45,6 +45,8 @@ pub const MAX_RELAYS: usize = 4;
 /// Events and bytes one partner's subscription holds in RAM.
 const QUEUE_EVENTS: usize = 16;
 const QUEUE_BYTES: usize = 1024 * 1024;
+/// The most events of one sending: `molt_daokey::seal::MAX_PARTS`.
+pub const MAX_EVENTS: usize = 8;
 /// Ids of proven events kept, so a relay repeating one costs no pace.
 const SEEN: usize = 1024;
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -145,7 +147,7 @@ impl DipLane {
     }
 
     /// Publishes sealed events under the partner's `tag` of `now`, in order,
-    /// each to at least one relay.
+    /// each to at least one relay. One sending is 1 to [`MAX_EVENTS`] events.
     pub async fn send(
         &self,
         partner: &Partner,
@@ -155,6 +157,9 @@ impl DipLane {
         prove: &Prove,
     ) -> Result<(), NetError> {
         few_relays(partner)?;
+        if !(1..=MAX_EVENTS).contains(&events.len()) {
+            return Err(NetError::Framing(format!("a sending has 1 to {MAX_EVENTS} events")));
+        }
         let events = events.iter().map(|e| event(tag, now, e, prove)).collect::<Result<Vec<_>, _>>()?;
         let pool = PublishPool::new(self.dialer_for("out", partner), partner.relays.clone()).with_timeouts(self.timeouts);
         for e in &events {
@@ -249,7 +254,7 @@ pub struct Listener {
 impl Listener {
     /// Everything the partner's relays had until then was handed out: `since`
     /// for the next listener, once the caller has stored it. It stands still
-    /// while one of them is out of reach.
+    /// while one of them is out of reach or the newest tag has no subscription.
     #[must_use]
     pub fn read_to(&self) -> u64 {
         self.read_to.load(Ordering::SeqCst)
@@ -295,7 +300,8 @@ async fn run(
     loop {
         let now = now_secs();
         let want = tags(read_to.load(Ordering::SeqCst), now);
-        let stale = live.as_ref().map_or(true, |(_, have)| have.last() != want.last());
+        let newest = want.last().copied();
+        let stale = live.as_ref().map_or(true, |(_, have)| have.last() != newest.as_ref());
         if stale && Instant::now() >= retry_at {
             match lane.subscribe(&partner, &want).await {
                 // what the old one had queued is still on the relay
@@ -344,7 +350,8 @@ async fn run(
                 retry = (retry * 2).min(RETRY_LAST);
             }
             None => {
-                if sub.read_whole() {
+                // without the newest tag's mail nothing was read to now
+                if sub.read_whole() && have.last() == newest.as_ref() {
                     read_to.fetch_max(now, Ordering::SeqCst);
                 }
             }

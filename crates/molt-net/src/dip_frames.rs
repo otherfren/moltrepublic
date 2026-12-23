@@ -80,6 +80,9 @@ pub enum DipFrameError {
     /// More than the frame can carry.
     #[error("too much for a DAO key frame")]
     TooMuch,
+    /// Outside 1 to [`SEATS_MAX`].
+    #[error("not a seat: {0}")]
+    BadSeat(u16),
 }
 
 /// What a run's nonce is made of.
@@ -229,11 +232,11 @@ impl KeyStart {
         if self.fresh.len() > SEATS_MAX {
             return Err(DipFrameError::TooMuch);
         }
-        out.extend_from_slice(&self.starter.to_le_bytes());
+        out.extend_from_slice(&le_seat(self.starter)?);
         out.extend_from_slice(&self.salt);
         out.extend_from_slice(&le16(self.fresh.len())?);
         for (seat, challenge) in &self.fresh {
-            out.extend_from_slice(&seat.to_le_bytes());
+            out.extend_from_slice(&le_seat(*seat)?);
             out.extend_from_slice(challenge);
         }
         Ok(())
@@ -252,7 +255,7 @@ impl KeyStart {
     /// The layout alone, for the seat's own store.
     ///
     /// # Errors
-    /// More challenges than seats.
+    /// More challenges than seats, or no seat's number.
     pub fn encode(&self) -> Result<Vec<u8>, DipFrameError> {
         let mut out = Vec::new();
         self.put(&mut out)?;
@@ -342,8 +345,20 @@ fn count(r: &mut &[u8]) -> Option<usize> {
     Some(usize::from(u16::from_le_bytes(take(r)?))).filter(|n| *n <= SEATS_MAX)
 }
 
+fn is_seat(seat: u16) -> bool {
+    (1..=SEATS_MAX).contains(&usize::from(seat))
+}
+
 fn seat(r: &mut &[u8]) -> Option<u16> {
-    Some(u16::from_le_bytes(take(r)?)).filter(|s| (1..=SEATS_MAX).contains(&usize::from(*s)))
+    Some(u16::from_le_bytes(take(r)?)).filter(|s| is_seat(*s))
+}
+
+fn le_seat(seat: u16) -> Result<[u8; 2], DipFrameError> {
+    if is_seat(seat) {
+        Ok(seat.to_le_bytes())
+    } else {
+        Err(DipFrameError::BadSeat(seat))
+    }
 }
 
 /// One set has one encoding.
@@ -385,7 +400,8 @@ impl DipFrame {
     /// The plaintext.
     ///
     /// # Errors
-    /// [`DipFrameError::TooMuch`]: over a bound, which the reader would refuse.
+    /// [`DipFrameError::TooMuch`] or [`DipFrameError::BadSeat`]: the reader
+    /// would refuse it.
     pub fn to_frame(&self) -> Result<Vec<u8>, DipFrameError> {
         let tagged = |tag: &[u8], run: &[u8], bytes: &[u8], max: usize| {
             within(bytes.len(), max)?;
@@ -408,7 +424,7 @@ impl DipFrame {
                 out.extend_from_slice(&le16(seals.len())?);
                 for (to, seal) in seals {
                     within(seal.len(), SEAL_MAX)?;
-                    out.extend_from_slice(&to.to_le_bytes());
+                    out.extend_from_slice(&le_seat(*to)?);
                     out.extend_from_slice(&le16(seal.len())?);
                     out.extend_from_slice(seal);
                 }

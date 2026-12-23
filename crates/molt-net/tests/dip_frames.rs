@@ -175,3 +175,18 @@ fn the_tags_are_disjoint_from_every_other_frame() {
     assert_eq!(DipFrame::from_frame(b"{\"v\":1}"), Err(DipFrameError::NotThisFrame));
     assert_eq!(DipFrame::from_frame(b""), Err(DipFrameError::NotThisFrame));
 }
+
+#[test]
+fn no_seat_is_written_that_no_reader_takes() {
+    let start = |starter, fresh: u16| KeyStart { starter, salt: [2; 32], fresh: BTreeMap::from([(fresh, [9; 32])]) };
+    let beat_of = |s| DipFrame::Beat(KeyBeat { start: Some(s), ..beat(1) }).to_frame();
+    let round2 = |to| DipFrame::Round2([1; 32], BTreeMap::from([(to, vec![7; 80])])).to_frame();
+    for seat in [0, 256, u16::MAX] {
+        assert!(start(seat, 1).encode().is_err() && start(1, seat).encode().is_err(), "{seat}");
+        assert!(beat_of(start(seat, 1)).is_err() && beat_of(start(1, seat)).is_err(), "{seat}");
+        assert!(round2(seat).is_err(), "{seat}");
+    }
+    for seat in [1, 255] {
+        assert!(start(seat, seat).encode().is_ok() && beat_of(start(seat, seat)).is_ok() && round2(seat).is_ok());
+    }
+}

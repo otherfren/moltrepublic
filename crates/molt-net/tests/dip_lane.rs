@@ -16,7 +16,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use molt_daokey::rand_core::{CryptoRng, Error, RngCore};
 use molt_daokey::seal::{self, Assembly, InboxSecret, Mailbox};
 use molt_net::dial::{Dialer, RelayGateKeeper};
-use molt_net::dip_lane::{DipLane, Limits, Listener, Mail, Partner, Proves, Rate, Tags, EVENT_LEN};
+use molt_net::dip_lane::{DipLane, Limits, Listener, Mail, Partner, Proves, Rate, Tags, EVENT_LEN, MAX_EVENTS};
 use molt_net::kinds::KIND_DIPLOMACY;
 use molt_net::relay_runtime::RelayRuntime;
 use molt_net::ritual_net::{GroupChannel, GroupRecv};
@@ -254,11 +254,11 @@ fn flood(url: String, tag: [u8; 32], m: Arc<Mailbox>) -> Flood {
         let lane = DipLane::new(Dialer::direct(), keeper.gate());
         let p = Partner { id: "flood".into(), relays: vec![url] };
         loop {
-            let events: Vec<_> = (0..20).map(junk).collect();
+            let events: Vec<_> = (0..8).map(junk).collect();
             if send(&lane, &p, &m, &tag, &events).await.is_ok() {
-                count.fetch_add(20, Ordering::SeqCst);
+                count.fetch_add(8, Ordering::SeqCst);
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
     Flood(task, sent)
@@ -545,4 +545,48 @@ async fn the_reading_point_waits_for_every_relay_of_the_partner() {
     assert_eq!(listener.read_to(), stopped);
     cut.restore();
     read_past(&listener, stopped + 2).await;
+}
+
+#[tokio::test]
+async fn one_sending_is_one_to_eight_events() {
+    let (_relay, proxy) = relay().await;
+    let keeper = RelayGateKeeper::default();
+    keeper.set(&[proxy.url()]);
+    let (lane, p, m) = (lane(&keeper), partner("a", &proxy), mailbox(1));
+    assert_eq!(MAX_EVENTS, usize::from(molt_daokey::seal::MAX_PARTS));
+    for n in [0, 9] {
+        let events: Vec<_> = (0..n).map(junk).collect();
+        assert!(matches!(send(&lane, &p, &m, &m.tag(now()), &events).await, Err(NetError::Framing(_))), "{n}");
+    }
+    assert_eq!(proxy.accepts(), 0);
+}
+
+#[tokio::test]
+async fn the_reading_point_waits_for_a_subscription_with_the_newest_tag() {
+    let (relay, _proxy) = relay().await;
+    let url = relay.url().await.to_string();
+    let cut = Cuttable::run(url.trim_start_matches("ws://").trim_end_matches('/').to_string()).await;
+    let through = format!("ws://127.0.0.1:{}", cut.port);
+    let keeper = RelayGateKeeper::default();
+    keeper.set(std::slice::from_ref(&through));
+    let (lane, p, m) = (lane(&keeper), Partner { id: "a".into(), relays: vec![through] }, mailbox(1));
+    let ahead = Arc::new(AtomicU64::new(0));
+    let listens: Tags = {
+        let (m, ahead) = (m.clone(), ahead.clone());
+        Arc::new(move |since, now| m.tags(since, now + ahead.load(Ordering::SeqCst)))
+    };
+    let (tx, _rx) = mpsc::channel(4);
+    let at = now();
+    let listener = lane.listen(p, listens, proves(&m), at - 86_400, tx).expect("listener");
+    read_past(&listener, at).await;
+
+    // a new day whose subscription cannot be placed; the old one lives on
+    cut.refuse();
+    ahead.store(86_400, Ordering::SeqCst);
+    tokio::time::sleep(QUIET).await;
+    let stopped = listener.read_to();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(listener.read_to(), stopped);
+    cut.restore();
+    read_past(&listener, stopped + 3).await;
 }

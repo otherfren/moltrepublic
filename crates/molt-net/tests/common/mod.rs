@@ -92,6 +92,11 @@ pub mod proxy {
             self.darks.lock().await.clear();
         }
 
+        /// Refuse new connections; the live ones stay.
+        pub fn refuse(&self) {
+            self.enabled.store(false, Ordering::SeqCst);
+        }
+
         pub fn restore(&self) {
             self.enabled.store(true, Ordering::SeqCst);
         }
