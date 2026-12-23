@@ -502,6 +502,11 @@ impl State {
         out
     }
 
+    #[cfg(test)]
+    pub(super) fn dip_dues_len(&self, o: &Open<Diplomacy>, now: u64) -> usize {
+        self.dip_dues(o, now, None).len()
+    }
+
     fn dip_parcel(&self, o: &Open<Diplomacy>, due: &Due, now: u64) -> Option<Parcel> {
         let root = hash_of(&due.root);
         let ours = || {

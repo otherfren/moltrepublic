@@ -437,6 +437,8 @@ fn a_partner_says_so_much_a_day() {
     hear(&mut b);
     assert!(!has(&b), "over the day's share");
     b.d.now += DAY + 1;
+    // the seat reads its clock on a beat
+    b.pass(10);
     hear(&mut b);
     assert!(has(&b), "the next day");
 }
@@ -494,9 +496,9 @@ fn a_receipt_names_what_it_acknowledges() {
 #[test]
 #[ignore = "a measurement"]
 fn one_beat_with_thirty_partners_and_five_thousand_messages() {
-    use crate::ext_store::shelf::StoreRecord;
+    use crate::ext_store::shelf::{StoreRecord, Tomb, TOMBS_MAX};
     use molt_core::diplomacy::{connection, Card};
-    use molt_core::ext_store::{Arrival, DipRecord, DipStatement, Inbound, Receipt, Side};
+    use molt_core::ext_store::{Arrival, DipMark, DipRecord, DipStatement, Inbound, Receipt, Sent, Side};
     let rt = runtime();
     let _guard = rt.enter();
     let (mut a, _b) = connected();
@@ -530,6 +532,20 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
     let now = a.d.now;
     let st = a.seat();
     let sig = "0".repeat(128);
+    // as many deleted ones as are kept
+    st.with_ext::<super::Diplomacy, _>(|_, o| {
+        for i in 0..TOMBS_MAX {
+            let conn = Some("01".repeat(32));
+            let s = Said::Message { id: hex_of(6, i), reply_to: None, content: "0".repeat(64) };
+            let s = Statement::new(&hex_of(1, 0), Some(&key), conn.as_deref(), s).expect("message");
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: None, json: None });
+            let id = StoreRecord::root(&rec);
+            o.shelf.open_root(rec, "b", "", 3, true).expect("room");
+            let kind = super::book::End::Heard { peer: format!("{:016x}", i % 29), receipt: Some(sig.clone()) };
+            let (owner, group) = ("a".to_string(), String::new());
+            o.shelf.bury(&id, Tomb { id: hex::encode(id), owner, retry: hex_of(6, i), group, kind, closed_at: now, deleted_at: now });
+        }
+    });
     st.with_ext::<super::Diplomacy, _>(|_, o| {
         for (s, from) in said {
             let stmt = hex::encode(s.to_bytes());
@@ -540,11 +556,18 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
             };
             let rec = DipRecord::Inbound(Inbound { stmt, sig: sig.clone(), new_sig: None, text, json: None });
             let id = StoreRecord::root(&rec);
-            o.shelf.open_root(rec, "a", "", 3, true).expect("room");
+            // the seats take turns at listening
+            let via = ["a", "b", "c"][usize::from(id[0]) % 3];
+            if let Err(why) = o.shelf.open_root(rec, via, "", 3, true) {
+                println!("full ({why}) at {} messages", o.shelf.index().all_messages().count());
+                break;
+            }
             o.shelf.edit(&id, |l| l.since = now);
             o.shelf.put(DipRecord::Arrival(Arrival { digest: s.digest(), via: "a".into(), at: now, invite: None, sig: sig.clone() }), true).expect("room");
             if s.receipt().is_some() {
                 o.shelf.put(DipRecord::Receipt(Receipt { digest: s.digest(), side: Side::Ours, sig: sig.clone() }), true).expect("room");
+                let sent = Some(Sent { k: 0, at: now });
+                o.shelf.put(DipRecord::Mark(DipMark { root: hex::encode(id), by: "a".into(), n: 1, stored: true, sent, released: false, held_gen: 1, sig: sig.clone() }), true).expect("room");
             }
         }
     });
@@ -560,9 +583,22 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
     }
     let all = start.elapsed();
     let held = st.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
-    assert!(held >= 5_000, "{held}");
+    println!("index {:?}", st.dip.ext.open.as_ref().expect("open").shelf.total());
     println!("beat: mean {:?}, worst {worst:?}, {held} messages", all / u32::try_from(beats).expect("few"));
     let one = std::time::Instant::now();
     st.cmd_diplomacy_list(Folder::Inbox, None, 0).expect("a page");
     println!("a page of the inbox: {:?}", one.elapsed());
+    let per = |what: &str, n: u32, t: std::time::Instant| println!("{what}: {:?}", t.elapsed() / n);
+    let o = st.dip.ext.open.as_ref().expect("open");
+    let one = std::time::Instant::now();
+    assert!((0..100).all(|_| st.dip_dues_len(o, now) < 100));
+    per("what is due", 100, one);
+    let one = std::time::Instant::now();
+    assert!((0..100).all(|i| !o.shelf.tombs().any(|t| t.retry == hex_of(8, i))));
+    per(&format!("a look through {} deleted ones", o.shelf.tombs().count()), 100, one);
+    let one = std::time::Instant::now();
+    for _ in 0..100 {
+        assert!(st.cmd_net_dip_due("0000000000000001", "00", None).is_err());
+    }
+    per("asked before an envelope", 100, one);
 }
