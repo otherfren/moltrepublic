@@ -737,6 +737,27 @@ fn refused_frames_slow_the_store_down() {
     assert_eq!(w.open("a").pace, FRAMES_PER_BEAT);
 }
 
+/// What no relay took is told again a minute after they are back.
+#[test]
+fn a_request_from_an_outage_is_not_left_to_the_next_summary() {
+    let mut w = World::new(&ABC);
+    w.run(200);
+    for name in ABC {
+        let due = w.now + SUMMARY_SECS;
+        w.open(name).summary_due = due;
+    }
+    let id = w.submit("a", "one", "text");
+    for _ in 0..100 {
+        w.log.clear();
+        w.beat_with(|_, _, _| false);
+        let lost = u64::try_from(w.frames_of("a").0).expect("fits");
+        w.st("a").ext.failed += lost;
+    }
+    assert!(w.life("b", &id).is_none());
+    w.run(75);
+    assert!(w.life("b", &id).is_some() && w.life("c", &id).is_some());
+}
+
 /// While votes and blocks fight for the relays the store sends one frame in
 /// five seconds, and never stops.
 #[test]

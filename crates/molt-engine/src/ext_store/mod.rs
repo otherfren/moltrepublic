@@ -639,6 +639,8 @@ impl State {
             // a new runtime counts from zero
             if failed > o.failed {
                 (o.pace, o.paced_at) = (1, now + PAUSE_SECS);
+                // nobody else tells of what was lost
+                o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now));
             }
             o.failed = failed;
         }
