@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement,
+    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement, WaitReason, WaitView,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -21,6 +21,7 @@ use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, KeyRuns, Out,
 use super::book::Diplomacy;
 use super::contact::refused;
 use super::sign::{Pins, SignEnv, SignOut, Signer, Statement, JOBS_MAX};
+use super::waits::wait;
 use crate::chain::RemovedKey;
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -61,6 +62,8 @@ pub(crate) struct DaoRt {
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
+    /// The waits as last told to the window, in minutes.
+    waits: Vec<(WaitReason, Vec<String>, Option<u64>)>,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(super) sent: Option<Vec<Vec<u8>>>,
@@ -354,6 +357,65 @@ impl State {
         !self.dao.level.known || self.dao_behind() || self.heal_open()
     }
 
+    /// Why [`Self::dao_chain_waits`].
+    pub(super) fn dao_chain_wait(&self) -> Option<WaitView> {
+        let level = &self.dao.level;
+        if !level.known {
+            if !self.dao_hears() {
+                return Some(wait(WaitReason::Relay, Vec::new(), None));
+            }
+            let me = self.member();
+            let (online, off): (Vec<_>, Vec<_>) = self.roster().into_iter().filter(|m| *m != me).partition(|m| self.member_online(m));
+            let few = online.len() < self.threshold().min(online.len() + off.len());
+            let silent = online.into_iter().filter(|m| !self.dao_told_head(m));
+            let seats = silent.chain(off.into_iter().filter(|_| few)).collect();
+            let left = LEVEL_SECS.saturating_sub(level.secs).max(ROUND_SECS.saturating_sub(level.unbroken));
+            return Some(wait(WaitReason::Heads, seats, Some(left)));
+        }
+        if self.dao_behind() {
+            return Some(wait(WaitReason::Behind, self.peers_ahead().cloned().collect(), None));
+        }
+        self.heal_open().then(|| wait(WaitReason::Fork, self.chain.diverged.keys().cloned().collect(), None))
+    }
+
+    /// The vote whose key is not on the chain yet.
+    pub(super) fn dao_open_vote(&self) -> Option<u64> {
+        let group = &self.chain.diplomacy.group;
+        let gen = key_of(group).map_or(0, |k| k.gen);
+        key_init_of(group).filter(|(_, i)| i.gen > gen).map(|(id, _)| id)
+    }
+
+    /// What the run of `vote` waits for.
+    pub(super) fn dao_run_wait(&self, vote: u64) -> Option<WaitView> {
+        let o = self.dao.open.as_ref()?;
+        if o.told.vote.flatten().map(|v| v.init) != Some(vote) {
+            return self.dao_behind().then(|| wait(WaitReason::Behind, self.peers_ahead().cloned().collect(), None));
+        }
+        let (seats, start) = o.runs.waits(self.dao_running(), self.dao.heard)?;
+        if !self.dao_hears() {
+            return Some(wait(WaitReason::Relay, Vec::new(), None));
+        }
+        let names = seats.iter().filter_map(|s| o.table.get(usize::from(*s).checked_sub(1)?)).map(|r| r.member.clone()).collect();
+        Some(match start {
+            Some(secs) => wait(WaitReason::KeyStart, names, secs),
+            None => wait(WaitReason::KeySeats, names, None),
+        })
+    }
+
+    /// The window reads again when a wait changes; of its time only the minutes.
+    fn dao_tell_waits(&mut self) {
+        let waits = self.dip_waits().into_iter().map(|w| (w.why, w.seats, w.secs.map(|s| s.div_ceil(60)))).collect();
+        if self.dao.waits != waits {
+            self.dao.waits = waits;
+            self.emit_session(crate::SessionScope::Full);
+        }
+    }
+
+    /// This seat has heard since its start where `member`'s chain stands.
+    fn dao_told_head(&self, member: &str) -> bool {
+        self.chain.peer_head_n.get(member).is_some_and(|n| *n > self.dao.level.heads)
+    }
+
     fn dao_level(&mut self, now: u64) {
         let (wall, hears, reports) = (self.presence_now(), self.dao_hears(), self.chain.head_reports);
         let level = &mut self.dao.level;
@@ -374,11 +436,10 @@ impl State {
         }
         let me = self.member();
         let others: Vec<String> = self.dip_online().into_iter().filter(|m| *m != me).collect();
-        let said = |m: &String| self.chain.peer_head_n.get(m).is_some_and(|n| *n > self.dao.level.heads);
         // m of them cannot all lie or be behind
         let enough = others.len() >= self.threshold().min(self.roster().len().saturating_sub(1));
         let waited = self.dao.level.secs >= LEVEL_SECS && self.dao.level.unbroken >= ROUND_SECS;
-        self.dao.level.known = enough && others.iter().all(said) || waited;
+        self.dao.level.known = enough && others.iter().all(|m| self.dao_told_head(m)) || waited;
     }
 
     /// The chain's newest generation, if the store has seen a newer key final:
@@ -581,6 +642,7 @@ impl State {
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return
             (self.dao.open, self.dao.key) = (None, None);
+            self.dao.waits.clear();
             return;
         }
         self.dao_open(now);
@@ -593,6 +655,7 @@ impl State {
                 st.dao_send(o);
             }
         });
+        self.dao_tell_waits();
     }
 
     /// The Open list says whether a share goes with the workspace.
@@ -869,7 +932,7 @@ impl State {
         }
     }
 
-    fn dao_hears(&self) -> bool {
+    pub(super) fn dao_hears(&self) -> bool {
         #[cfg(test)]
         if self.dao.sent.is_some() {
             return !self.dao.deaf;

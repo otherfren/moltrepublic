@@ -80,7 +80,7 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), key_trouble: None, key_shares: None, key_run: None, card: true, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), own_fingerprint: Some(fingerprint(&hex(1))), key_trouble: None, key_shares: None, key_run: None, waits: vec![], card: true, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.
@@ -95,6 +95,7 @@ pub(super) fn inbound(n: u32, text: &str) -> MessageView {
         answered: false,
         other_reply: false,
         unconfirmed_since: None,
+        waits: vec![],
         text: None,
         json: None,
         external: Some(OutsideText { untrusted: true, text: Some(ExtText(text.to_string())), json: None }),
@@ -289,6 +290,13 @@ fn a_message_says_how_it_stands() {
     let row = |m: &MessageView| st.row(m, now);
     let r = row(&ours(1, MessageState::Signing, "a"));
     assert_eq!((r.state.as_str(), r.tone, r.partner.as_str()), ("Waiting for signers - 1 of 2 online", 1, "Harbour"));
+    for state in [MessageState::Settling, MessageState::Signing, MessageState::Held] {
+        let mut m = ours(1, state, "a");
+        m.waits = vec![WaitView { why: WaitReason::Relink, seats: vec![], secs: None }];
+        assert_eq!((row(&m).state.as_str(), row(&m).tone), ("Cannot be sent - connect anew", 4), "{state:?}");
+        m.waits[0].why = WaitReason::Heads;
+        assert_ne!(row(&m).tone, 4, "it goes out later");
+    }
     let mut sent = ours(1, MessageState::Sending, "a");
     sent.unconfirmed_since = Some(now - 60);
     assert_eq!(row(&sent).state.as_str(), "Sending", "a receipt takes a while");
@@ -296,6 +304,26 @@ fn a_message_says_how_it_stands() {
     assert!(row(&sent).state.starts_with("Unconfirmed since 20"), "{}", row(&sent).state);
     let r = row(&inbound(2, "one\u{202E}\n two"));
     assert_eq!((r.text.as_str(), r.outgoing), ("one two", false));
+}
+
+#[test]
+fn every_wait_reads_in_both_languages() {
+    use WaitReason as W;
+    let mut seen = std::collections::BTreeSet::new();
+    for lang in [0, 1] {
+        for why in [W::Heads, W::Store, W::Behind, W::Fork, W::Relay, W::KeyFinal, W::KeyStart] {
+            let mut f = facts(vec![], vec![], vec![]);
+            if let Some(b) = f.book.as_mut() {
+                b.waits = vec![WaitView { why, seats: vec![], secs: None }];
+            }
+            let mut st = state(f);
+            st.lang = lang;
+            let (all, key) = (st.waits(), st.key_waits());
+            let line = all.iter().chain(&key).next().expect("a line").clone();
+            assert_eq!((all.len() + key.len(), key.len() == 1), (1, matches!(why, W::KeyFinal | W::KeyStart)), "{line}");
+            assert!(!line.contains(['{', '\u{2014}']) && line.len() > 8 && seen.insert(line.clone()), "{line}");
+        }
+    }
 }
 
 /// One seat of one can never sign: the DAO key needs two.

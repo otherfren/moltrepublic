@@ -16,6 +16,7 @@ mod message;
 mod news;
 mod post;
 mod sign;
+mod waits;
 
 pub(crate) use book::Diplomacy;
 pub(crate) use drive::DaoRt;
@@ -59,3 +60,5 @@ mod review_tests;
 mod hostile_tests;
 #[cfg(test)]
 mod sign_tests;
+#[cfg(test)]
+mod waits_tests;

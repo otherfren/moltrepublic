@@ -2638,6 +2638,7 @@ export global Strings {
     in property <string> dp-st-unconfirmed;
     in property <string> dp-st-delivered;
     in property <string> dp-st-cancelled;
+    in property <string> dp-st-relink;
     in property <string> dp-st-held;
     in property <string> dp-c-new;
     in property <string> dp-c-waiting;
@@ -2721,6 +2722,15 @@ export global Strings {
     in property <string> dp-step-missing;
     in property <string> dp-share-none;
     in property <string> dp-share-low;
+    in property <string> dp-w-heads;
+    in property <string> dp-w-store;
+    in property <string> dp-w-behind;
+    in property <string> dp-w-fork;
+    in property <string> dp-w-relay;
+    in property <string> dp-w-key-final;
+    in property <string> dp-w-key-start;
+    in property <string> dp-w-seats;
+    in property <string> dp-w-most;
     in property <string> dp-key-open;
     in property <string> dp-key-final;
     in property <string> dp-key-given-up;
@@ -3240,6 +3250,9 @@ export global Diplomacy {
     in-out property <bool> writable; // some partner takes a message now
     // decided, not final yet: the titles
     in-out property <[string]> settling;
+    // what this seat, and the next key, wait for by design
+    in-out property <[string]> waits;
+    in-out property <[string]> key-waits;
 
     // ---- the list: what is asked for ----
     in-out property <bool> history; // one partner's, over the view it was opened from

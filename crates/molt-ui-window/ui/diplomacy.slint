@@ -218,6 +218,7 @@ component MessagesPane inherits VerticalLayout {
         }
     }
     if Diplomacy.mode == 2: Banner { text: Strings.dp-paused; }
+    for t in Diplomacy.waits: Banner { text: t; }
     if !Diplomacy.synced: Banner { text: Strings.cs-unsynced; }
     HorizontalLayout {
         spacing: 8px;
@@ -575,6 +576,7 @@ component OurPane inherits PanePanel {
             wrap: word-wrap;
         }
         if Diplomacy.own-print != "": OwnNumber { copy(text) => { root.copy(text); } }
+        for t in Diplomacy.key-waits: Banner { text: t; }
         if Diplomacy.key-running: Banner { text: Strings.dp-key-open; }
         if Diplomacy.key-running || Diplomacy.key-create: VerticalLayout {
             spacing: 4px;
@@ -683,6 +685,7 @@ component BookPane inherits VerticalLayout {
         }
     }
     if Diplomacy.mode == 2: Banner { text: Strings.dp-paused; }
+    for t in Diplomacy.waits: Banner { text: t; }
     DiplomacySettling { }
     if Diplomacy.tab == 0: PartnersPane { vertical-stretch: 1; }
     if Diplomacy.tab == 1: OurPane { copy(text) => { root.copy(text); } }
