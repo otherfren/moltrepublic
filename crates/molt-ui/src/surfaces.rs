@@ -1543,9 +1543,7 @@ pub(crate) async fn gather_surfaces(
     if org_stats.consulate_mode == Some(molt_core::consulate::ModeValue::Off) {
         let read = Command::ReadState { surface: Surface::Consulate, channel: None, view: None };
         if let Ok(Reply::State(off)) = wallet.execute(read).await {
-            if let Some((_, org)) = snaps.iter_mut().find(|(sf, _)| *sf == Surface::Organization) {
-                org.pending.extend(off.pending);
-            }
+            add_votes_while_off(&mut snaps, off);
         }
     }
     // D2 read-receipts trigger: while the chat surface is the one on screen,
@@ -1899,6 +1897,17 @@ pub(crate) async fn gather_surfaces(
         "ui: bundle gathered"
     );
     Some((my_gen, bundle))
+}
+
+/// Puts the votes that can pass while the Consulate is off (the engine's
+/// `require_op`) under Organization.
+pub(crate) fn add_votes_while_off(snaps: &mut [(Surface, SurfaceSnapshot)], off: SurfaceSnapshot) {
+    if let Some((_, org)) = snaps.iter_mut().find(|(sf, _)| *sf == Surface::Organization) {
+        let passes = |p: &molt_core::ProposalView| {
+            matches!(p.payload.get("op").and_then(serde_json::Value::as_str), Some("mode" | "key_revoke"))
+        };
+        org.pending.extend(off.pending.into_iter().filter(passes));
+    }
 }
 
 /// Whether the Shared Files nav row exists: something is shared, the

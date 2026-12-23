@@ -532,7 +532,8 @@ pub(crate) fn op_notes(lang: i32, v: &Value, applied: &[Value]) -> (String, bool
             });
             let own = own_limits(&l, &k.limits);
             let mut lines = vec![plain(&k.desc), if own.is_empty() { l.cs_dao_default.to_string() } else { own }];
-            if before.is_some_and(|gen| k.gen > gen) {
+            // unknown on a seat still catching up
+            if k.gen > before.unwrap_or(1) {
                 lines.push(fill(l.cs_n_secret, &k.overlap_secs.div_ceil(3600).to_string()));
             }
             (lines.join("\n"), false)

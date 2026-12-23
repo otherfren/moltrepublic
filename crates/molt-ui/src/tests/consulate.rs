@@ -289,3 +289,36 @@ fn why_a_vote_can_no_longer_pass_is_localized() {
     assert_eq!(crate::i18n::localize_consulate_moot(1, &why), "schon entschieden");
     assert_eq!(crate::i18n::localize_consulate_moot(0, &why), why);
 }
+
+/// A seat still catching up does not know the key's current secret: the
+/// voter keeps the hint.
+#[test]
+fn a_new_secret_is_named_even_where_the_earlier_one_is_unknown() {
+    let key = |rev: u32, gen: u32| {
+        let past: Vec<String> = (1..gen).rev().map(|g| format!("{g:064x}")).collect();
+        json!({
+            "op": "key_set", "key": format!("{:016x}", 1), "rev": rev, "gen": gen, "pk": format!("{gen:064x}"),
+            "past": past, "overlap_secs": 7200, "desc": "shop",
+            "limits": { "open": null, "bytes": null, "per_min": null, "per_hour": null, "polls_per_min": null },
+        })
+    };
+    let hint = |card: &serde_json::Value, applied: &[serde_json::Value]| {
+        if let Err(e) = molt_core::consulate::check(card) {
+            panic!("fixture: {e}");
+        }
+        op_notes(0, card, applied).0.contains("New secret - the old one works for 2 h")
+    };
+    assert!(hint(&key(2, 2), &[key(1, 1)]), "a renewal");
+    assert!(hint(&key(2, 2), &[]), "a renewal, the earlier one unknown");
+    assert!(hint(&key(4, 3), &[key(1, 1)]), "a renewal, an older one known");
+    assert!(!hint(&key(3, 2), &[key(2, 2)]), "an edit after a renewal");
+    assert!(!hint(&key(2, 1), &[]), "an edit, never renewed");
+    assert!(!hint(&key(1, 1), &[]), "a new key");
+}
+
+#[test]
+fn a_threads_refusals_read_german() {
+    let e = |t: &str| crate::i18n::localize_error(1, &molt_core::MoltError::BadPayload(t.into()));
+    assert!(e("unknown request").ends_with("unbekannte Anfrage"), "{}", e("unknown request"));
+    assert!(e("request deleted").ends_with("Anfrage gelöscht"), "{}", e("request deleted"));
+}

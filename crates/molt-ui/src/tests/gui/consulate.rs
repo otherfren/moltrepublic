@@ -367,4 +367,48 @@ mod on_screen {
         super::super::click(&ui, &approve);
         assert_eq!(voted.get(), 5);
     }
+
+    /// The pane is hidden while off, so the vote that brings it back stands
+    /// under Organization; what cannot pass while off does not.
+    #[test]
+    fn the_switch_on_vote_stands_under_organization_while_off() {
+        let (ui, _shown) = screen("requests", 0);
+        let snap = |surface: &str, pending: serde_json::Value| -> molt_core::SurfaceSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "surface": surface, "gated": true, "applied": [], "pending": pending,
+            }))
+            .expect("snapshot")
+        };
+        let vote = |id: u64, payload: serde_json::Value| {
+            if let Err(e) = molt_core::consulate::check(&payload) {
+                panic!("fixture: {e}");
+            }
+            serde_json::json!({ "id": id, "surface": "consulate", "state": "proposed", "approvals": 1, "threshold": 2, "payload": payload })
+        };
+        let key = format!("{:016x}", 1);
+        let off = snap("consulate", serde_json::json!([
+            vote(5, serde_json::json!({ "op": "mode", "rev": 2, "value": "on", "off_rev": 1 })),
+            vote(6, serde_json::json!({ "op": "key_revoke", "key": key })),
+            vote(7, serde_json::json!({ "op": "discard", "request": id(1), "key": key })),
+        ]));
+        let mut snaps = vec![(Surface::Organization, snap("organization", serde_json::json!([])))];
+        crate::surfaces::add_votes_while_off(&mut snaps, off);
+        let tab = surface_data(0, Surface::Organization, &snaps[0].1, "a", None, &HashMap::new(), &HashMap::new());
+        assert_eq!(tab.pending.iter().map(|p| p.id).collect::<Vec<_>>(), [5, 6]);
+
+        let mut b = bundle(0, "w");
+        b.org_stats.consulate_mode = Some(ModeValue::Off);
+        b.surfaces = vec![tab];
+        crate::mirror::apply_surfaces(&ui, &b);
+        ui.set_selected_surface("organization".into());
+        ui.set_selected_view("pending".into());
+        settle();
+        assert!(shown(&ui, "Consulate: switch on"));
+        let voted = Rc::new(std::cell::Cell::new(0));
+        let v = voted.clone();
+        ui.on_approve(move |id| v.set(id));
+        let approve = Handle::find_by_accessible_label(&ui, "Approve").next().expect("the vote");
+        super::super::click(&ui, &approve);
+        assert_eq!(voted.get(), 5);
+    }
 }

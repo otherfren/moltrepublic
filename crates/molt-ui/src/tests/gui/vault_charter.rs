@@ -158,6 +158,26 @@ fn the_charter_echo_shows_the_vault() {
     assert!(has_text(&vault[0], "✓"), "the founder echo shows the proposed vault");
 }
 
+/// No founding ratifies the Consulate: its row says so and takes no click.
+#[test]
+fn the_founding_table_names_the_consulate_but_never_picks_it() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _shown) = setup_form(3, 5);
+    let s = ui.global::<Strings>();
+    let boxes = |ui: &AppWindow| checks_in(&window_root(ui), &ui.global::<Strings>().get_feat_consulate());
+    assert!(boxes(&ui).is_empty(), "not before the build offers it");
+    ui.global::<crate::Consulate>().set_offered(true);
+    settle();
+    let row = boxes(&ui);
+    assert_eq!(row.len(), 1);
+    assert!(has_text(&window_root(&ui), &s.get_feat_d_consulate()), "how it is enabled");
+    let before = crate::actions::ritual::charter_features(&ui);
+    click(&ui, &row[0]);
+    settle();
+    assert!(!has_text(&boxes(&ui)[0], "✓"), "the box stays empty");
+    assert_eq!(crate::actions::ritual::charter_features(&ui), before);
+}
+
 type Proposed = Rc<RefCell<Vec<(String, String)>>>;
 
 thread_local! {
