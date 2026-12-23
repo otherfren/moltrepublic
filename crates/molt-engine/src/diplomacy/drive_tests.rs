@@ -538,6 +538,25 @@ fn another_key_of_the_same_generation_takes_its_place() {
     assert_eq!(d.slots(), vec![vec![]; 3], "the displaced share is of no use");
 }
 
+/// What the peers tell while no relay is connected counts as not heard.
+#[test]
+fn a_gap_without_a_relay_starts_the_listening_anew() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    let since = d.seats[0].0.dao_heard();
+    assert!(since.is_some());
+    for (deaf, beats) in [(true, 1), (false, 1), (true, 2), (false, 1)] {
+        d.seats[0].0.dao.deaf = deaf;
+        for _ in 0..beats {
+            d.now += 1;
+            d.beat();
+        }
+        let now = d.seats[0].0.dao_heard();
+        assert_eq!((now == since, now.is_none()), (d.now < 1_800_000_004, d.now == 1_800_000_005), "at {}", d.now);
+    }
+}
+
 /// Off: no store, no answer, no error.
 #[test]
 fn frames_are_dropped_while_diplomacy_is_off() {

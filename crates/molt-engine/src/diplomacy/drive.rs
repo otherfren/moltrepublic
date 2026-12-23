@@ -42,6 +42,8 @@ pub(crate) struct DaoRt {
     retry_at: u64,
     /// Since when a relay is connected.
     heard: Option<u64>,
+    /// None was on the last beat.
+    cut: bool,
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
@@ -51,6 +53,9 @@ pub(crate) struct DaoRt {
     /// This clock runs ahead by so much.
     #[cfg(test)]
     pub(super) ahead: u64,
+    /// Without a relay, whatever the test carries.
+    #[cfg(test)]
+    pub(super) deaf: bool,
 }
 
 impl DaoRt {
@@ -426,8 +431,12 @@ impl State {
     /// The DAO key's beat.
     pub(crate) fn dao_tick(&mut self) {
         let now = self.dao_running();
-        if self.dao.heard.is_none() && self.dao_hears() {
-            self.dao.heard = Some(now);
+        let hears = self.dao_hears();
+        let cut = std::mem::replace(&mut self.dao.cut, !hears);
+        if hears {
+            self.dao.heard.get_or_insert(now);
+        } else if cut {
+            self.dao.heard = None;
         }
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return
@@ -695,7 +704,7 @@ impl State {
     fn dao_hears(&self) -> bool {
         #[cfg(test)]
         if self.dao.sent.is_some() {
-            return true;
+            return !self.dao.deaf;
         }
         self.group_net.as_ref().is_some_and(|g| g.health.borrow().subscribed)
     }
@@ -743,6 +752,10 @@ impl State {
 impl State {
     pub(super) fn dao_is_open(&self) -> bool {
         self.dao.open.is_some()
+    }
+
+    pub(super) fn dao_heard(&self) -> Option<u64> {
+        self.dao.heard
     }
 
     /// Runs this seat is in, and steps that wait for the store.
