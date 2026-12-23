@@ -719,5 +719,42 @@ pub fn fold(list: &mut Vec<(u64, Value)>, id: u64, payload: &Value) -> Result<Ef
     Ok(Effect::Took)
 }
 
+/// Whether a fold can have made the group of a served cut: every entry is
+/// well-formed, none stands beside its successor, and no bound is passed.
+///
+/// # Errors
+/// The first fault, one line.
+pub fn check_group(list: &[(u64, Value)]) -> Result<(), String> {
+    if list.is_empty() {
+        return Err("empty group".to_string());
+    }
+    let mut slots = std::collections::BTreeSet::new();
+    let mut counts = [0; 4];
+    for (_, p) in list {
+        let (slot, kept) = match check(p)? {
+            ConsulateOp::KeySet(k) => (("key", k.key), Some((0, KEYS_MAX))),
+            // never dropped
+            ConsulateOp::KeyRevoke(r) => (("revoke", r.key), None),
+            ConsulateOp::Settings(_) => (("settings", String::new()), None),
+            ConsulateOp::Mode(_) => (("mode", String::new()), None),
+            ConsulateOp::Approach(v) => (("approach", v.request), Some((1, APPROACHES_KEPT))),
+            ConsulateOp::Answer(VersionVote { request, .. }) | ConsulateOp::Discard(Discard { request, .. }) => {
+                (("decision", request), Some((2, DECISIONS_KEPT)))
+            }
+            ConsulateOp::Message(m) => (("message", m.id), Some((3, MESSAGES_KEPT))),
+        };
+        if let Some((kind, most)) = kept {
+            counts[kind] += 1;
+            if counts[kind] > most {
+                return Err(format!("{}: more than {most}", slot.0));
+            }
+        }
+        if let Some((kind, _)) = slots.replace(slot) {
+            return Err(format!("{kind}: held twice"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
