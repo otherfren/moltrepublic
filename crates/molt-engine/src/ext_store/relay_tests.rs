@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the store costs on a relay, beside a chain catch-up. Real engines
-//! over a local relay; run by hand:
+//! Real engines over a local relay: one request and one message all the way,
+//! and, run by hand, what the store costs beside a chain catch-up:
 //! `cargo test -p molt-engine --lib ext_store::relay_tests -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
@@ -9,13 +9,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use molt_core::chain::{CONSULATE_CAP, CONSULATE_FEATURE};
-use molt_core::ext_store::{content_digest, request_id, ExtRecord, ExtText, Intake, Request};
-use molt_core::{Command, ProposalState, Surface};
+use molt_core::consulate::client::{ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode, ExternalError};
+use molt_core::consulate::KeyText;
+use molt_core::ext_store::{content_digest, request_id, ExtRecord, ExtText, Intake, Request, Role};
+use molt_core::{Command, ProposalState, Reply, Surface};
 use molt_storage::consulate_key::ConsulateKey;
 use molt_storage::identity_sign;
 use nostr_relay_builder::builder::{RateLimit, RelayBuilder};
 use nostr_relay_builder::prelude::{Filter, JsonUtil, MemoryDatabase, MemoryDatabaseOptions, NostrDatabase};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::{State, WalletHandle};
 
@@ -68,8 +70,8 @@ async fn trust(seat: &str) {
 }
 
 /// Where each seat stands, for a run that got stuck.
-async fn shapes() {
-    for s in SEATS {
+async fn shapes(seats: &[&str]) {
+    for &s in seats {
         let job = on(s, |st| {
             let head = st.chain.head.as_ref().map(|h| h.height);
             let pending: Vec<_> =
@@ -137,6 +139,49 @@ async fn agree(seats: &[&str], n: usize) {
     }
 }
 
+/// A 2-of-3 with the Consulate on and one API key, every store caught up.
+async fn consulate(root: &std::path::Path, url: &str, names: &[&'static str; 3]) -> (Vec<WalletHandle>, ConsulateKey) {
+    let (seats, _) = common::found_seats_with(root, url, names, 2, &["memory", "block-v2"]).await;
+    let (a, b) = (&seats[0], &seats[1]);
+    for &s in names {
+        on(s, |st| st.chain.consulate_ready_override = Some(true)).await;
+    }
+    let features = on(names[0], |st| st.effective_features()).await;
+    let value = [features, vec![CONSULATE_FEATURE.to_string()]].concat().join(" ");
+    trust(names[0]).await;
+    trust(names[1]).await;
+    vote(a, b, Surface::Organization, json!({ "op": "set_features", "value": value })).await;
+    common::eventually("the consulate everywhere", 120, || async {
+        let mut all = true;
+        for &s in names {
+            trust(s).await;
+            all &= on(s, |st| st.consulate_enabled()).await;
+        }
+        all
+    })
+    .await;
+    let key = ConsulateKey::draw().expect("random");
+    let set = json!({
+        "op": "key_set", "key": key.id(), "rev": 1, "gen": 1, "pk": key.pk(), "past": [], "overlap_secs": 0, "desc": "",
+        "limits": { "open": 100, "bytes": null, "per_min": null, "per_hour": null, "polls_per_min": 6000 },
+    });
+    on(names[0], move |st| st.propose_payload(Surface::Consulate, set).map(drop)).await.expect("put up");
+    common::approve_op(b, "key_set").await;
+    let since = Instant::now();
+    common::eventually("caught up", 200, || async {
+        if since.elapsed() > Duration::from_secs(198) {
+            shapes(names).await;
+        }
+        let mut all = true;
+        for &s in names {
+            all &= on(s, |st| st.ext_synced() && !st.chain.consulate.group.is_empty()).await;
+        }
+        all
+    })
+    .await;
+    (seats, key)
+}
+
 const AGAIN: &str = "chain alone again";
 const BLOCKS: usize = 30;
 const SEATS: [&str; 3] = ["ext-ada", "ext-ben", "ext-cyd"];
@@ -166,44 +211,8 @@ async fn measure(notes_per_minute: u32) {
     );
     relay.run().await.expect("relay runs");
     let url = relay.url().await.to_string();
-    let (seats, _) = common::found_seats_with(tmp.path(), &url, &SEATS, 2, &["memory", "block-v2"]).await;
+    let (seats, key) = consulate(tmp.path(), &url, &SEATS).await;
     let (a, b, c) = (&seats[0], &seats[1], &seats[2]);
-    for s in SEATS {
-        on(s, |st| st.chain.consulate_ready_override = Some(true)).await;
-    }
-    let features = on(SEATS[0], |st| st.effective_features()).await;
-    let value = [features, vec![CONSULATE_FEATURE.to_string()]].concat().join(" ");
-    trust(SEATS[0]).await;
-    trust(SEATS[1]).await;
-    vote(a, b, Surface::Organization, json!({ "op": "set_features", "value": value })).await;
-    common::eventually("the consulate everywhere", 120, || async {
-        let mut all = true;
-        for s in SEATS {
-            trust(s).await;
-            all &= on(s, |st| st.consulate_enabled()).await;
-        }
-        all
-    })
-    .await;
-    let key = ConsulateKey::draw().expect("random");
-    let set = json!({
-        "op": "key_set", "key": key.id(), "rev": 1, "gen": 1, "pk": key.pk(), "past": [], "overlap_secs": 0, "desc": "",
-        "limits": { "open": 100, "bytes": null, "per_min": null, "per_hour": null, "polls_per_min": null },
-    });
-    on(SEATS[0], move |st| st.propose_payload(Surface::Consulate, set).map(drop)).await.expect("put up");
-    common::approve_op(b, "key_set").await;
-    let since = Instant::now();
-    common::eventually("caught up", 200, || async {
-        if since.elapsed() > Duration::from_secs(198) {
-            shapes().await;
-        }
-        let mut all = true;
-        for s in SEATS {
-            all &= on(s, |st| st.ext_synced() && !st.chain.consulate.group.is_empty()).await;
-        }
-        all
-    })
-    .await;
 
     tokio::time::sleep(Duration::from_secs(5)).await;
     let idle = on_relay(&db).await;
@@ -287,9 +296,100 @@ async fn vote_wiki(a: &WalletHandle, b: &WalletHandle, diff: &str) {
             said.insert(p.id.0, got.map(drop));
         }
         if since.elapsed() > Duration::from_secs(119) {
-            shapes().await;
+            shapes(&SEATS).await;
         }
         assert!(since.elapsed() < Duration::from_secs(120), "no block after {before}: {said:?}");
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
+}
+
+async fn call(w: &WalletHandle, key: &ConsulateKey, ask: ExternalAsk) -> Result<ExternalAnswer, ExternalError> {
+    let call = ExternalCall { key: KeyText(key.to_text().to_string()), ask };
+    match w.execute(Command::ConsulateExternal(call)).await.expect("a reply") {
+        Reply::ConsulateExternal { result } => *result,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+/// [`call`] once `w` serves.
+async fn served(w: &WalletHandle, key: &ConsulateKey, ask: ExternalAsk) -> Value {
+    let since = Instant::now();
+    loop {
+        match call(w, key, ask.clone()).await {
+            Ok(answer) => return answer.body(),
+            Err(e) if e.code == ExternalCode::NotSynced && since.elapsed() < Duration::from_secs(120) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn queue(w: &WalletHandle, key: &ConsulateKey) -> Vec<Value> {
+    served(w, key, ExternalAsk::Queue).await["entries"].as_array().expect("a list").clone()
+}
+
+/// A seat is away, so no block is final: the ten minutes pass at `seat`.
+async fn wait_over(seat: &str) {
+    on(seat, |st| st.ext.open.as_mut().expect("open").release.wait_over()).await;
+}
+
+/// Taken in at one seat, decided while another is away, read at the third;
+/// what the client confirmed at one is gone at every other, the late one too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_and_a_message_all_the_way() {
+    const NAMES: [&str; 3] = ["way-ada", "way-ben", "way-cyd"];
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (_relay, url) = common::relay().await;
+    let (seats, key) = consulate(tmp.path(), &url, &NAMES).await;
+    let (a, b, c) = (&seats[0], &seats[1], &seats[2]);
+    let x = |t: &str| ExtText(t.to_string());
+
+    let json = "{ \"n\": 1 }";
+    let ask = ExternalAsk::Submit { idempotency_key: x("one"), text: Some(x("a question")), json: Some(x(json)), about: None };
+    let taken = served(a, &key, ask.clone()).await;
+    let id = taken["id"].as_str().expect("an id").to_string();
+    agree(&NAMES, 1).await;
+    assert_eq!(served(b, &key, ask).await["id"], id, "a repeat at another seat is the same request");
+
+    let away = common::read_session(c).await.active_workspace.clone();
+    c.execute(Command::CloseWorkspace).await.expect("close");
+
+    let answer = Command::ConsulateAnswer { request: id.clone(), role: Role::Answer, text: Some("yes".into()), json: None };
+    a.execute(answer).await.expect("put up");
+    agree(&NAMES[..2], 1).await;
+    common::approve_op(b, "answer").await;
+    let result = || ExternalAsk::Result { id: x(&id) };
+    common::eventually("the answer at b", 120, || async {
+        wait_over(NAMES[1]).await;
+        served(b, &key, result()).await["status"] == "answered"
+    })
+    .await;
+    let at_b = served(b, &key, result()).await;
+    assert_eq!(at_b["text"], "yes");
+
+    let send = Command::ConsulateSend { key: key.id().to_string(), about: Some(id.clone()), text: Some("news".into()), json: None };
+    a.execute(send).await.expect("put up");
+    agree(&NAMES[..2], 2).await;
+    common::approve_op(b, "message").await;
+    for (w, name) in [(a, NAMES[0]), (b, NAMES[1])] {
+        common::eventually("both in the queue", 120, || async {
+            wait_over(name).await;
+            queue(w, &key).await.len() == 2
+        })
+        .await;
+    }
+    let listed = queue(a, &key).await;
+    let message = listed.iter().find(|m| m["id"] != id.as_str()).expect("the message")["id"].as_str().expect("an id").to_string();
+    assert_eq!(served(a, &key, ExternalAsk::Message { id: x(&message) }).await["text"], "news");
+    served(a, &key, ExternalAsk::Confirm { id: x(&message) }).await;
+    common::eventually("gone at b", 60, || async { queue(b, &key).await.len() == 1 }).await;
+    assert_eq!(queue(b, &key).await[0]["id"], id.as_str(), "the answer is still to be fetched");
+
+    c.execute(Command::OpenWorkspace { id: away }).await.expect("open");
+    on(NAMES[2], |st| st.chain.consulate_ready_override = Some(true)).await;
+    common::eventually("c has it all", 200, || async { rows(NAMES[0]).await == rows(NAMES[2]).await }).await;
+    let released = || async { served(c, &key, result()).await["status"] == "answered" };
+    common::eventually("the answer at c", 120, released).await;
+    assert_eq!(served(c, &key, result()).await["answer_id"], at_b["answer_id"]);
+    assert_eq!(queue(c, &key).await.len(), 1, "the message was confirmed while c was away");
 }

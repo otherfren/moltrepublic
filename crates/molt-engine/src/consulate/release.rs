@@ -35,6 +35,14 @@ pub(crate) struct Release {
     cards: usize,
 }
 
+#[cfg(test)]
+impl Release {
+    /// Ten minutes went by for everything that waits.
+    pub(crate) fn wait_over(&mut self) {
+        self.waits.values_mut().for_each(|w| w.secs = RELEASE_WAIT_SECS);
+    }
+}
+
 /// Where a decision stands.
 enum Gate {
     Due,
