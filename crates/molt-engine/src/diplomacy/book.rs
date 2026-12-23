@@ -672,7 +672,7 @@ impl State {
         if !matches!(st.said(), Said::Card(_) | Said::Rekey { .. }) && !self.dip_counts(o, st, receipted, now) {
             return Err(Verdict::Wait);
         }
-        let is = |c: &Contact| self.dip_says(o, c, st.from()) || card && self.dip_announced(o, c).as_deref() == Some(st.from());
+        let is = |c: &Contact| self.dip_says(o, c, st.from()) || card && self.dip_cards(o, c, st.from());
         let contact = g.contacts.iter().map(|(_, c)| c).find(|c| is(c));
         let party = g.parties().find(|p| is(p.contact()) && (p.is_live() || self.dip_remembered(o, *p, now)));
         // what a partner can send without end is its own to pay for
@@ -792,7 +792,7 @@ impl State {
                 o.touched.extend(newest);
                 found.first().ok_or(Verdict::Wait)?
             }
-            Said::Rekey { gen, key } => {
+            Said::Rekey { key, .. } => {
                 // a key it had before tells of none but those on the way to this one
                 let leads = |c: &Contact| c.pk == *key || self.dip_priors(o, c).contains(key);
                 let c = g.parties().map(|p| p.contact()).find(|c| c.pk == st.from() || leads(c)).ok_or(Verdict::Wait)?;
@@ -800,12 +800,12 @@ impl State {
                 if g.own_keys.contains(key) || g.contacts.iter().any(|(_, x)| x.pk == *key && x.peer != c.peer) {
                     return Err(Verdict::No("a key somebody has"));
                 }
-                let ix = o.shelf.index();
-                let newest = ix.rekey_of(st.conn().unwrap_or_default()).copied();
-                if !leads(c) && newest.and_then(|r| ix.inbound(&r)).is_some_and(|t| contact::rev_of(&t.said) > *gen) {
-                    return Err(Verdict::Never("an older key"));
+                if !self.dip_keys(o, c, Some((id, st))).kept.contains(&id) {
+                    // one on the way may only lack the next step
+                    return Err(if c.pk == st.from() { Verdict::Never("enough new keys") } else { Verdict::Wait });
                 }
-                o.touched.extend(newest);
+                // it may take the place of another
+                o.touched.extend(o.shelf.index().rekeys_of(st.conn().unwrap_or_default()));
                 found.first().ok_or(Verdict::Wait)?
             }
             Said::Receipt { .. } => return Err(Verdict::No("kind")),
@@ -990,7 +990,7 @@ impl State {
         let ix = o.shelf.index();
         let pk = t.said.from();
         let is = |c: &Contact| self.dip_says(o, c, pk);
-        let live = f.group.contacts.iter().map(|(_, c)| c).find(|c| is(c) || self.dip_announced(o, c).as_deref() == Some(pk));
+        let live = f.group.contacts.iter().map(|(_, c)| c).find(|c| self.dip_cards(o, c, pk));
         // also of one we ended: a branch choice may take that back
         let of_conn = || f.group.parties().any(|p| self.dip_conn(o, p.contact()).as_deref() == t.said.conn());
         let lingers = || f.group.parties().any(|p| is(p.contact()) && self.dip_remembered(o, p, f.now));
@@ -1044,10 +1044,9 @@ impl State {
             }
             Said::Separate => goes(!f.group.parties().any(|p| is(p.contact()))),
             Said::Limit { .. } => goes(ix.limit_of(t.said.conn().unwrap_or_default(), pk) != Some(id) || !of_conn()),
-            Said::Rekey { gen, key } => {
-                let leads = |c: &Contact| c.pk == *key || self.dip_priors(o, c).contains(key);
-                let newest = ix.rekey_of(t.said.conn().unwrap_or_default()).and_then(|r| ix.inbound(r));
-                goes(!f.group.parties().any(|p| leads(p.contact())) && newest.is_some_and(|n| contact::rev_of(&n.said) > *gen) || !of_conn())
+            Said::Rekey { .. } => {
+                let of = |c: &Contact| self.dip_conn(o, c).as_deref() == t.said.conn() && self.dip_keys(o, c, None).kept.contains(id);
+                goes(!f.group.parties().any(|p| of(p.contact())))
             }
             Said::Receipt { .. } => Fate::Goes,
         }

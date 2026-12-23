@@ -246,11 +246,6 @@ impl Index {
         self.limits.get(conn)?.iter().rev().map(|(_, id)| id).find(|id| self.inbound(id).is_some_and(|t| t.said.from() == from))
     }
 
-    /// The partner's newest word on a new key.
-    pub(super) fn rekey_of(&self, conn: &str) -> Option<&Hash> {
-        self.rekeys.get(conn)?.last().map(|(_, id)| id)
-    }
-
     /// Our confirms that name this nonce of ours, the newest last.
     pub(super) fn own_about(&self, nonce: &str) -> impl DoubleEndedIterator<Item = &Hash> {
         self.own_about.get(nonce).into_iter().flatten().map(|(_, id)| id)
@@ -318,7 +313,8 @@ impl Index {
         self.own_rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
     }
 
-    /// The partner's word on this connection of new keys.
+    /// The partner's word on this connection of new keys, the lowest number
+    /// first.
     pub(super) fn rekeys_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {
         self.rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
     }

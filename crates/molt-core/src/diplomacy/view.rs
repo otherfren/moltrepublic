@@ -132,10 +132,11 @@ pub struct ContactView {
     pub state: ContactState,
     /// The fingerprint of both keys.
     pub fingerprint: String,
-    /// The fingerprint with the partner's new key, on
-    /// [`ContactState::VerifyAgain`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_fingerprint: Option<String>,
+    /// The fingerprint with each new key the partner told of, on
+    /// [`ContactState::VerifyAgain`]. More than one: somebody else has its old
+    /// key, and only the partner can say which is right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_fingerprints: Vec<String>,
     /// Bytes per message both DAOs agreed on.
     pub limit: u32,
     /// What ours voted for, while it is not agreed.
@@ -321,7 +322,7 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
-            new_fingerprint: None, limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
+            new_fingerprints: Vec::new(), limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), common: vec![], external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {

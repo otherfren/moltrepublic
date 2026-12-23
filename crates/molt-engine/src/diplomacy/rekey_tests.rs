@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::diplomacy::{
     fingerprint, Contact, ContactState, ContactView, DiplomacyRefusal, Folder, History, MessageState, Said, Statement, LIMIT_DEFAULT,
 };
@@ -80,7 +81,7 @@ fn delivers(from: &mut Dao, to: &mut Dao, text: &str) {
 fn verify(d: &mut Dao) {
     let c = contact(d);
     assert_eq!(c.state, ContactState::VerifyAgain);
-    let new = c.new_fingerprint.expect("to compare");
+    let new = c.new_fingerprints.last().expect("to compare").clone();
     assert_ne!(new, c.fingerprint);
     let of = |fp: &str, d: &mut Dao| d.seat().cmd_diplomacy_contact_propose(&c.peer, fp, None, Vec::new());
     assert_eq!(refusal(of(&c.fingerprint, d)), DiplomacyRefusal::Fingerprint, "the one of the old key");
@@ -221,7 +222,7 @@ fn a_partner_key_waits_for_our_vote() {
     let key = b.seat().dao.key().expect("a key").1.to_string();
     let ours = a.seat().dao.key().expect("a key").1.to_string();
     assert_eq!((c.state, c.fingerprint.as_str()), (ContactState::VerifyAgain, old.as_str()));
-    assert_eq!(c.new_fingerprint, Some(fingerprint(&ours, &key)));
+    assert_eq!(c.new_fingerprints, [fingerprint(&ours, &key)]);
     // a key nobody told this seat of gets no signature
     let mut other = serde_json::to_value(&a.seat().dip_contacts()[0].1).expect("json");
     (other["op"], other["rev"], other["pk"]) = (json!("contact"), json!(2), json!("ab".repeat(32)));
@@ -559,6 +560,65 @@ fn a_limit_of_the_current_key_beats_an_older_one() {
     vote_limit(&mut a, 3_000_000);
     talk(&mut a, &mut b, 3);
     assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (3_000_000, 3_000_000));
+}
+
+/// Whoever has the partner's key can tell of false ones beside the true one.
+/// Few are kept, on every seat the same, and the vote decides.
+#[test]
+fn a_false_announcement_stands_beside_the_true_one() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    let from = key_hex(&old);
+    let mut tell = |a: &mut Dao, i: u8, gen: u32, seat: usize| {
+        let (sign, key) = new_key(i);
+        let s = says(a, &from, Said::Rekey { gen, key });
+        let second = sign(&s.to_bytes());
+        a.d.seats.rotate_left(seat);
+        mail(a, &s, forge(&old, &s), Some(second), "");
+        a.d.seats.rotate_right(seat);
+    };
+    tell(&mut a, 7, u32::MAX, 0);
+    a.pass(60);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 4);
+    let v = a.view();
+    let want = fingerprint(&v.key.expect("key"), &b.view().key.expect("key"));
+    let new = &v.contacts[0].new_fingerprints;
+    assert!(new.len() == 2 && new.contains(&want), "{new:?}");
+    let news = a.seat().partner_news();
+    let of_keys = news.iter().filter(|(_, w)| matches!(w, WakeAction::Partner { news: PartnerNews::Key, .. })).count();
+    assert_eq!((news.len(), of_keys), (2, 2), "each is told, and neither as a new DAO: {news:?}");
+
+    // each seat hears them in another order
+    for i in 0..30 {
+        tell(&mut a, 10 + i, 3 + u32::from(i % 5), usize::from(i % 3));
+        if i % 7 == 0 {
+            a.d.pass(1);
+        }
+    }
+    a.pass(180);
+    let conn = conn(&mut a);
+    let held = |st: &crate::State| {
+        let ix = st.dip.ext.open.as_ref().expect("open").shelf.index();
+        ix.rekeys_of(&conn).copied().collect::<Vec<_>>()
+    };
+    let first = held(&a.d.seats[0].0);
+    assert_eq!(first.len(), 4);
+    assert!(a.d.seats.iter().all(|(st, _)| held(st) == first));
+
+    let c = contact(&mut a);
+    assert!(c.new_fingerprints.contains(&want));
+    a.seat().cmd_diplomacy_contact_propose(&c.peer, &want, None, Vec::new()).expect("put up");
+    let vote = card(&mut a, "contact");
+    a.decide(vote);
+    talk(&mut a, &mut b, 6);
+    let c = contact(&mut a);
+    assert_eq!((c.state, c.fingerprint), (ContactState::Active, want));
+    assert_eq!(held(&a.d.seats[2].0).len(), 1, "the way to it is left");
+    delivers(&mut a, &mut b, "after");
 }
 
 /// An old key given up as compromised tells nobody of the new one.

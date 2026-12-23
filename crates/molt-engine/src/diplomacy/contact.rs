@@ -44,6 +44,8 @@ const TURN_SECS: u64 = 1_800;
 const GRACE_SECS: u64 = 14 * 86_400;
 /// So many keys before are followed back.
 const PATH_MAX: usize = 16;
+/// New keys of one partner that wait for a vote.
+const ANNOUNCED_MAX: usize = 4;
 const LINK_MAX: usize = 4_096;
 const TOKEN_LEN: usize = 32;
 const SIG_LEN: usize = 64;
@@ -103,6 +105,18 @@ pub(super) struct Signed {
     /// The statement, hex.
     pub(super) stmt: String,
     pub(super) sig: String,
+}
+
+/// What a partner said of its keys.
+#[derive(Debug, Default)]
+pub(super) struct Keys {
+    /// Those before the one we voted on, the last one first: each told us of
+    /// the next, and that one signed it too.
+    path: Vec<String>,
+    /// The new ones nobody here has voted on.
+    announced: Vec<String>,
+    /// The statements that say so.
+    pub(super) kept: BTreeSet<Hash>,
 }
 
 /// What came from the partner of a contact.
@@ -242,17 +256,39 @@ impl State {
         }
     }
 
-    /// The keys this partner had before, the last one first: each told us of
-    /// the next, and that one signed it too.
-    fn dip_path(&self, o: &Open<Diplomacy>, c: &Contact) -> Vec<String> {
+    /// The partner's keys, as its statements and `more` tell of them. Of new
+    /// ones few are kept, the lowest number and digest first: it depends on
+    /// nothing but the set, so every seat ends with the same.
+    pub(super) fn dip_keys(&self, o: &Open<Diplomacy>, c: &Contact, more: Option<(Hash, &Statement)>) -> Keys {
         let ix = o.shelf.index();
         let conn = self.dip_conn(o, c).unwrap_or_default();
-        let mut out: Vec<String> = Vec::new();
-        while out.len() < PATH_MAX {
-            let to = out.last().unwrap_or(&c.pk);
-            let leads = |s: &&Statement| matches!(s.said(), Said::Rekey { key, .. } if key == to) && s.from() != c.pk && !out.iter().any(|k| k == s.from());
-            let Some(s) = ix.rekeys_of(&conn).filter_map(|id| ix.inbound(id)).map(|t| &t.said).find(leads) else { break };
-            out.push(s.from().to_string());
+        let held = ix.rekeys_of(&conn).filter_map(|id| Some((*id, &ix.inbound(id)?.said)));
+        let told = held.chain(more).filter_map(|(id, s)| if let Said::Rekey { gen, key } = s.said() { Some((*gen, id, s.from(), key.as_str(), s.to())) } else { None });
+        let all: BTreeSet<_> = told.collect();
+        let mut out = Keys::default();
+        // one of each to every key of ours
+        let mut seen = BTreeSet::new();
+        while out.path.len() < PATH_MAX {
+            let to = out.path.last().unwrap_or(&c.pk).clone();
+            let new = |from: &str| from != c.pk && !out.path.iter().any(|k| k == from);
+            let Some(from) = all.iter().find(|(_, _, from, key, _)| *key == to && new(from)).map(|t| t.2) else { break };
+            let step = all.iter().filter(|(_, _, f, key, _)| *key == to && *f == from);
+            out.kept.extend(step.filter(|(_, _, f, key, at)| seen.insert((*f, *key, *at))).map(|t| t.1));
+            out.path.push(from.to_string());
+        }
+        for (_, id, from, key, at) in &all {
+            if *from != c.pk || *key == c.pk || out.path.iter().any(|k| k == key) {
+                continue;
+            }
+            if !out.announced.iter().any(|k| k == key) {
+                if out.announced.len() >= ANNOUNCED_MAX {
+                    continue;
+                }
+                out.announced.push(key.to_string());
+            }
+            if seen.insert((*from, *key, *at)) {
+                out.kept.insert(*id);
+            }
         }
         out
     }
@@ -261,7 +297,7 @@ impl State {
     pub(super) fn dip_priors(&self, o: &Open<Diplomacy>, c: &Contact) -> BTreeSet<String> {
         let ix = o.shelf.index();
         let told = ix.own_about(&c.nonce).filter_map(|id| ix.own(id)?.said.to()).map(str::to_string);
-        told.filter(|to| *to != c.pk).chain(self.dip_path(o, c)).collect()
+        told.filter(|to| *to != c.pk).chain(self.dip_keys(o, c, None).path).collect()
     }
 
     /// The key before is still heard: something may have been under way when we
@@ -269,7 +305,7 @@ impl State {
     /// ends it alike, a new store too.
     pub(super) fn dip_prior_counts(&self, o: &Open<Diplomacy>, c: &Contact, from: &str, now: u64) -> bool {
         let since = first_confirm(o, &c.nonce, Some(&c.pk)).map(|s| card_time(rev_of(s)));
-        self.dip_path(o, c).first().is_some_and(|k| k == from) && in_grace(since, now)
+        self.dip_keys(o, c, None).path.first().is_some_and(|k| k == from) && in_grace(since, now)
     }
 
     /// Whether `from` is this partner, by the key we voted on or one before.
@@ -372,16 +408,26 @@ impl State {
         Statement::new(&old, Some(&c.pk), Some(&conn), Said::Rekey { gen, key: new.to_string() }).ok()
     }
 
-    /// The card that says where this partner is met: of its newest key.
-    pub(super) fn dip_card_of(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<Signed> {
-        self.dip_announced(o, c).and_then(|pk| card_of(o, &pk)).or_else(|| card_of(o, &c.pk))
+    /// The card that says where this partner is met: of the key we voted on, and
+    /// only once that is over of one it told us of.
+    pub(super) fn dip_card_of(&self, o: &Open<Diplomacy>, c: &Contact, now: u64) -> Option<Signed> {
+        let lasts = |s: &Signed| now < s.card.inbox_not_after;
+        let new = || self.dip_announced(o, c).iter().filter_map(|pk| card_of(o, pk)).filter(lasts).max_by_key(|s| s.card.rev);
+        card_of(o, &c.pk).filter(lasts).or_else(new)
     }
 
-    /// The new key this partner told us of and nobody here has voted on.
-    pub(super) fn dip_announced(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<String> {
-        let ix = o.shelf.index();
-        let t = ix.inbound(ix.rekey_of(&self.dip_conn(o, c)?)?).filter(|t| t.said.from() == c.pk)?;
-        if let Said::Rekey { key, .. } = t.said.said() { Some(key.clone()) } else { None }
+    /// The new keys this partner told us of and nobody here has voted on.
+    pub(super) fn dip_announced(&self, o: &Open<Diplomacy>, c: &Contact) -> Vec<String> {
+        self.dip_keys(o, c, None).announced
+    }
+
+    fn dip_announces(&self, o: &Open<Diplomacy>, c: &Contact, pk: &str) -> bool {
+        self.dip_announced(o, c).iter().any(|k| k == pk)
+    }
+
+    /// Whether a card of `pk` is this partner's.
+    pub(super) fn dip_cards(&self, o: &Open<Diplomacy>, c: &Contact, pk: &str) -> bool {
+        self.dip_says(o, c, pk) || self.dip_announces(o, c, pk)
     }
 
     /// Whether mail of `from` in this partner's mailbox is heard. A partner
@@ -392,7 +438,7 @@ impl State {
             return true;
         }
         if matches!(said.said(), Said::Card(_)) {
-            return self.dip_announced(o, c).as_deref() == Some(from);
+            return self.dip_announces(o, c, from);
         }
         !matches!(said.said(), Said::Rekey { .. }) && self.dip_prior_counts(o, c, from, now)
     }
@@ -410,7 +456,7 @@ impl State {
     fn dip_their_limit<'a>(&self, o: &'a Open<Diplomacy>, c: &Contact) -> Option<&'a Statement> {
         let ix = o.shelf.index();
         let conn = self.dip_conn(o, c)?;
-        let keys = std::iter::once(c.pk.clone()).chain(self.dip_path(o, c)).chain(self.dip_priors(o, c));
+        let keys = std::iter::once(c.pk.clone()).chain(self.dip_keys(o, c, None).path).chain(self.dip_priors(o, c));
         keys.into_iter().find_map(|k| ix.inbound(ix.limit_of(&conn, &k)?)).map(|t| &t.said)
     }
 
@@ -446,7 +492,7 @@ impl State {
         let l = match op {
             DiplomacyOp::Contact(new) => {
                 let c = g.peer(&new.peer)?.contact();
-                let told = new.pk == c.pk || o.and_then(|o| self.dip_announced(o, c)).as_ref() == Some(&new.pk);
+                let told = new.pk == c.pk || o.is_some_and(|o| self.dip_announces(o, c, &new.pk));
                 return (!told).then_some(DiplomacyRefusal::StoreBehind);
             }
             DiplomacyOp::Limit(l) => l,
@@ -933,7 +979,7 @@ impl State {
         let g = self.dip_group();
         // the card of one we ended stays until it knows
         let linked = |pk: &str| o.is_some_and(|o| o.shelf.index().links.iter().chain(&o.shelf.index().taken).any(|r| came_by(o, pk, &hex::encode(r))));
-        let ours = |pk: &str| o.is_some_and(|o| g.contacts.iter().any(|(_, c)| self.dip_says(o, c, pk) || self.dip_announced(o, c).as_deref() == Some(pk)));
+        let ours = |pk: &str| o.is_some_and(|o| g.contacts.iter().any(|(_, c)| self.dip_cards(o, c, pk)));
         let known = |pk: &str| ours(pk) || g.live(pk).is_some() || g.ended.iter().any(|e| e.contact.pk == pk) && !linked(pk);
         let mut drafts = Vec::new();
         if let (Some(o), Some(key)) = (o, &key) {
@@ -945,7 +991,7 @@ impl State {
         let peers = peers.filter_map(|(id, p)| Some((*id, contact_of(group, p.get("peer")?.as_str()?)?)));
         let contacts = peers
             .map(|(id, c)| {
-                let new = o.and_then(|o| self.dip_announced(o, &c));
+                let new = o.map(|o| self.dip_announced(o, &c)).unwrap_or_default();
                 let [ours, theirs] = o.map_or([None, None], |o| self.dip_terms(o, &c));
                 let limit = agreed_limit(ours, theirs);
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| *b != limit);
@@ -958,7 +1004,7 @@ impl State {
                     ContactState::EndedByPartner
                 } else if o.is_some_and(|o| self.dip_lost(o, &c)) {
                     ContactState::Relink
-                } else if new.is_some() {
+                } else if !new.is_empty() {
                     ContactState::VerifyAgain
                 } else if o.is_some_and(|o| self.dip_link(o, &c).active) {
                     ContactState::Active
@@ -966,11 +1012,11 @@ impl State {
                     ContactState::WaitingPartner
                 },
                 fingerprint: key.as_ref().map(|k| fingerprint(&o.map_or(k.clone(), |o| self.dip_compared(o, &c, k)), &c.pk)).unwrap_or_default(),
-                new_fingerprint: key.as_ref().zip(new.as_ref()).map(|(k, new)| fingerprint(k, new)),
+                new_fingerprints: key.iter().flat_map(|k| new.iter().map(|new| fingerprint(k, new))).collect(),
                 limit,
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),
-                external: o.and_then(|o| self.dip_card_of(o, &c)).map(|c| outside(&c.card)),
+                external: o.and_then(|o| self.dip_card_of(o, &c, now)).map(|c| outside(&c.card)),
                 peer: c.peer,
                 name: c.name,
                 relays: c.relays,
@@ -1029,8 +1075,7 @@ impl State {
         let o = self.dip_store()?;
         // a contact voted on needs a new one if false arrivals hid its first
         let cut_off = |c: &Contact| c.pk == s.from() && token_to(o, &c.pk).is_none() && self.dip_link(o, c).peer_nonce.is_none();
-        let is = |c: &Contact| self.dip_says(o, c, s.from()) || self.dip_announced(o, c).as_deref() == Some(s.from());
-        if self.dip_contacts().iter().any(|(_, c)| is(c) && !cut_off(c)) {
+        if self.dip_contacts().iter().any(|(_, c)| self.dip_cards(o, c, s.from()) && !cut_off(c)) {
             return Err(refused(DiplomacyRefusal::Void(VoidReason::KeyTaken)));
         }
         let i = self.dip_invite(token, Some(card.digest.clone()), now)?;
@@ -1054,18 +1099,24 @@ impl State {
         let key = self.dip_ready_key()?;
         let o = self.dip_store()?;
         let old = self.dip_contacts().into_iter().map(|(_, c)| c).find(|c| c.peer == draft);
-        let found = match &old {
+        let missing = || refused(DiplomacyRefusal::UnknownDraft);
+        let wrong = || refused(DiplomacyRefusal::Fingerprint);
+        let (pk, card) = match &old {
             Some(c) => {
-                let pk = self.dip_announced(o, c).unwrap_or_else(|| c.pk.clone());
-                card_of(o, &pk).map(|s| (pk, s))
+                let new = self.dip_announced(o, c);
+                let (ours, of) = if new.is_empty() { (self.dip_compared(o, c, &key), vec![c.pk.clone()]) } else { (key, new) };
+                let pk = of.into_iter().find(|pk| same_fingerprint(typed, &fingerprint(&ours, pk))).ok_or_else(wrong)?;
+                let card = card_of(o, &pk).ok_or_else(missing)?;
+                (pk, card)
             }
-            None => cards(o).find(|(_, s)| s.digest == draft),
+            None => {
+                let (pk, card) = cards(o).find(|(_, s)| s.digest == draft).ok_or_else(missing)?;
+                if !same_fingerprint(typed, &fingerprint(&self.dip_addressed(o, &pk, &key), &pk)) {
+                    return Err(wrong());
+                }
+                (pk, card)
+            }
         };
-        let (pk, card) = found.ok_or(refused(DiplomacyRefusal::UnknownDraft))?;
-        let ours = old.as_ref().map_or_else(|| self.dip_addressed(o, &pk, &key), |c| self.dip_compared(o, c, &key));
-        if !same_fingerprint(typed, &fingerprint(&ours, &pk)) {
-            return Err(refused(DiplomacyRefusal::Fingerprint));
-        }
         let common = self.dip_common(&card.card);
         let relays = if relays.is_empty() { common.clone() } else { relays };
         if relays.is_empty() || relays.iter().any(|r| !common.contains(r)) {
