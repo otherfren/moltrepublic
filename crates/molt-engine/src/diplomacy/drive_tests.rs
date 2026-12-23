@@ -442,6 +442,43 @@ fn a_share_of_another_transcript_does_not_sign() {
     assert_eq!(d.slots()[2], [(1, true)], "it stays on the disk");
 }
 
+/// The key needs every seat: members see who is missing.
+#[test]
+fn members_see_how_far_the_key_is() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    let run = |d: &Desk, i: usize| match d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
+        molt_core::Reply::DiplomacyContacts(v) => v.key_run,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(run(&d, 0), None, "no vote");
+    // past the time in which the others tell what a store may have forgotten
+    d.pass(400);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    let away = (d.seats.pop().expect("c"), d.names.pop().expect("c"));
+    d.pass(60);
+    d.pass(60);
+    let r = run(&d, 0).expect("an open vote");
+    assert_eq!((r.gen, r.joined, r.attested), (1, vec!["a".to_string(), "b".to_string()], vec![]));
+    assert_eq!((r.failed, r.stuck), (None, false));
+    d.seats.push(away.0);
+    d.names.push(away.1);
+    for _ in 0..4 {
+        d.pass(400);
+    }
+    for i in 0..3 {
+        let r = run(&d, i).expect("not final yet");
+        assert_eq!((r.joined, r.attested), (ABC.map(String::from).to_vec(), ABC.map(String::from).to_vec()), "seat {i}");
+    }
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(run(&d, 0), None);
+}
+
 fn restart(st: &mut State, confirm: bool) -> Result<(), DiplomacyRefusal> {
     match st.cmd_diplomacy_key_restart(confirm) {
         Ok(_) => Ok(()),

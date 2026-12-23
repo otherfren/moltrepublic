@@ -137,6 +137,16 @@ pub(crate) enum Why {
     Carded,
 }
 
+/// How far the key of a vote is, by seats.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub(crate) gen: u32,
+    pub(crate) joined: Vec<u16>,
+    pub(crate) attested: Vec<u16>,
+    pub(crate) failed: Option<Dead>,
+    pub(crate) stuck: bool,
+}
+
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -678,6 +688,8 @@ pub(crate) struct KeyRuns {
     full: bool,
     /// The vote carried its last run.
     worn: bool,
+    /// What ended the last run of this vote.
+    failed: Option<Dead>,
     op: u64,
     beat_at: Option<u64>,
     owes_beat: bool,
@@ -720,6 +732,7 @@ impl KeyRuns {
             followed: 0,
             full: false,
             worn: false,
+            failed: None,
             op: 0,
             beat_at: None,
             owes_beat: false,
@@ -745,19 +758,19 @@ impl KeyRuns {
     }
 
     /// The run this seat is in.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
+    #[cfg(test)]
     pub(crate) fn current(&self) -> Option<Hash> {
         self.current
     }
 
     /// Its start.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
+    #[cfg(test)]
     pub(crate) fn start(&self) -> Option<KeyStart> {
         self.part(self.current?).map(|p| p.start.clone())
     }
 
     /// The seats a step of the current run still waits for.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
+    #[cfg(test)]
     pub(crate) fn missing(&self) -> Vec<u16> {
         let Some(p) = self.current.and_then(|c| self.part(c)) else { return Vec::new() };
         let here = |s: &u16| match &p.step {
@@ -767,6 +780,23 @@ impl KeyRuns {
             Step::Writing | Step::Resting => true,
         };
         (1..=self.n).filter(|s| *s != self.me && !here(s)).collect()
+    }
+
+    /// How far the open vote's key is.
+    pub(crate) fn progress(&self) -> Option<Progress> {
+        let vote = self.vote?;
+        let alive = |p: &&Part| p.vote == vote && !p.is_final && !self.closed.contains(&p.hash);
+        // an attested run can still end in a key after this seat left it
+        let left = || self.parts.iter().filter(alive).max_by_key(|p| p.attests.len());
+        let part = self.current.and_then(|c| self.part(c)).or_else(left);
+        let seats = |here: &dyn Fn(&Part, u16) -> bool| part.map_or(Vec::new(), |p| (1..=self.n).filter(|s| here(p, *s)).collect());
+        Some(Progress {
+            gen: vote.gen,
+            joined: seats(&|p, s| if s == self.me { !matches!(p.step, Step::Resting) } else { p.round1s().contains_key(&s) }),
+            attested: seats(&|p, s| if s == self.me { p.attested() } else { p.attests.contains_key(&s) }),
+            failed: self.failed.clone(),
+            stuck: part.is_none() && (!self.fits || self.worn || self.blocked || self.full),
+        })
     }
 
     /// Entries that foreign frames can add.
@@ -781,6 +811,11 @@ impl KeyRuns {
     }
 
     fn note(&mut self, run: Hash, why: Why, seats: Vec<u16>) {
+        let ends = !matches!(why, Why::Unreadable | Why::NoShare | Why::TooManyStarts | Why::Unconfirmed | Why::Carded);
+        // what used up the runs says more than that they are
+        if ends && (self.failed.is_none() || !matches!(why, Why::NewVote | Why::TooManyRuns)) {
+            self.failed = Some((why, seats.clone()));
+        }
         self.out.push(Out::Note(Note { run, why, seats }));
     }
 
@@ -955,6 +990,7 @@ impl KeyRuns {
         self.since = env.now;
         self.current = None;
         self.worn = false;
+        self.failed = None;
         self.starts.clear();
         self.told_by.clear();
         self.closed.clear();

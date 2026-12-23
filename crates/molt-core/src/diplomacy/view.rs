@@ -169,6 +169,9 @@ pub struct ContactsView {
     /// ([`crate::Command::DiplomacyKeyRestart`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_trouble: Option<KeyTrouble>,
+    /// How far the key of the open vote is; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_run: Option<KeyRunView>,
     /// The DAO's card is signed: links can be made.
     pub card: bool,
     /// Links of ours still open.
@@ -177,6 +180,61 @@ pub struct ContactsView {
     pub drafts: Vec<DraftView>,
     /// The contacts.
     pub contacts: Vec<ContactView>,
+}
+
+/// How far a new DAO key is, as this seat sees it. It needs every seat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRunView {
+    /// The key's generation.
+    pub gen: u32,
+    /// Seats whose first step is here.
+    pub joined: Vec<String>,
+    /// Seats that signed for their share.
+    pub attested: Vec<String>,
+    /// Why the last attempt ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<KeyRunFailure>,
+    /// No attempt follows by itself.
+    #[serde(default)]
+    pub stuck: bool,
+}
+
+/// Why an attempt at a key ended here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRunFailure {
+    /// The reason.
+    pub why: KeyRunFault,
+    /// Seats whose frames were at fault, where that is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<String>,
+}
+
+/// The reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyRunFault {
+    /// A seat sent two different first steps.
+    TwoFirstSteps,
+    /// A seat's first step does not hold.
+    BadFirstStep,
+    /// A seat dealt a share that does not hold.
+    BadShare,
+    /// The seats have different first steps.
+    Disagree,
+    /// The steps make no key.
+    Void,
+    /// The others know a step this seat's store does not.
+    Forgotten,
+    /// This machine gave no random numbers.
+    NoRandom,
+    /// No block can carry the key of so many seats.
+    TooLarge,
+    /// This vote has used up its attempts: it takes a new one.
+    TooManyRuns,
+    /// Shares of old votes take all the room.
+    NoRoom,
+    /// The chain no longer has a key of this generation that was final here.
+    Displaced,
 }
 
 /// Why this seat can take part in no new key.

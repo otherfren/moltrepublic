@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyTrouble, Said, Statement as DaoStatement,
+    is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyTrouble, Said, Statement as DaoStatement,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -17,7 +17,7 @@ use molt_net::dip_frames::DipFrame;
 use molt_storage::{identity_sign, identity_verify, DaoKeyLoss, DaoPin, DaoStage, StorageError, StorageHandle};
 use zeroize::Zeroizing;
 
-use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, KeyRuns, Out, Past, Vote};
+use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, KeyRuns, Out, Past, Vote, Why};
 use super::book::Diplomacy;
 use super::contact::refused;
 use super::sign::{Pins, SignEnv, SignOut, Signer, Statement, JOBS_MAX};
@@ -183,6 +183,24 @@ pub(super) fn key_set_of(group: &[(u64, serde_json::Value)], gen: u32) -> Option
     group.iter().filter(|(_, p)| is_key_set(p)).find_map(|(_, p)| match serde_json::from_value(p.clone()) {
         Ok(DiplomacyOp::KeySet(k)) if k.gen == gen => Some(k),
         _ => None,
+    })
+}
+
+/// What ended a run, for the members; `None` for a note that ends none.
+fn fault(why: Why) -> Option<KeyRunFault> {
+    Some(match why {
+        Why::TwoRound1 => KeyRunFault::TwoFirstSteps,
+        Why::BadRound1 => KeyRunFault::BadFirstStep,
+        Why::BadDeal => KeyRunFault::BadShare,
+        Why::OtherTranscript => KeyRunFault::Disagree,
+        Why::Void => KeyRunFault::Void,
+        Why::Forgotten => KeyRunFault::Forgotten,
+        Why::Random => KeyRunFault::NoRandom,
+        Why::TooLarge => KeyRunFault::TooLarge,
+        Why::NewVote | Why::TooManyRuns => KeyRunFault::TooManyRuns,
+        Why::NoRoom => KeyRunFault::NoRoom,
+        Why::Used => KeyRunFault::Displaced,
+        Why::Unreadable | Why::NoShare | Why::TooManyStarts | Why::Unconfirmed | Why::Carded => return None,
     })
 }
 
@@ -369,6 +387,18 @@ impl State {
             return Some(KeyTrouble::Displaced);
         }
         o.runs.is_full().then_some(KeyTrouble::NoRoom)
+    }
+
+    /// How far the open vote's key is.
+    pub(super) fn dao_key_run(&self) -> Option<KeyRunView> {
+        let o = self.dao.open.as_ref()?;
+        let p = o.runs.progress()?;
+        let names = |seats: &[u16]| {
+            let row = |s: &u16| o.table.get(usize::from(*s).checked_sub(1)?);
+            seats.iter().filter_map(row).map(|r| r.member.to_string()).collect()
+        };
+        let failed = p.failed.and_then(|(why, seats)| Some(KeyRunFailure { why: fault(why)?, seats: names(&seats) }));
+        Some(KeyRunView { gen: p.gen, joined: names(&p.joined), attested: names(&p.attested), failed, stuck: p.stuck })
     }
 
     /// [`molt_core::Command::DiplomacyKeyRestart`]. A share goes only where no

@@ -417,6 +417,10 @@ impl World {
         self.nodes[seat - 1].machine.as_ref().and_then(KeyRuns::current)
     }
 
+    fn progress(&self, seat: usize) -> Progress {
+        self.nodes[seat - 1].machine.as_ref().and_then(KeyRuns::progress).expect("an open vote")
+    }
+
     fn one_transcript_per_run(&self) {
         for (i, node) in self.nodes.iter().enumerate() {
             assert!(node.dealt.values().all(|t| t.len() == 1), "seat {} dealt under two transcripts", i + 1);
@@ -602,6 +606,9 @@ fn a_given_up_run_is_replaced() {
     w.down(3);
     w.pass(60);
     let old = w.current(1).expect("a run");
+    let two = Progress { gen: 1, joined: vec![1, 2], attested: vec![], failed: None, stuck: false };
+    assert_eq!(w.progress(1), two);
+    assert_eq!(w.progress(2), two);
     assert_eq!(w.nodes[0].machine.as_ref().map(KeyRuns::missing), Some(vec![3]));
     let outs = w.with(2, |k, env| k.start_over(env)).expect("up");
     w.carry(2, outs);
@@ -628,6 +635,8 @@ fn a_vote_carries_a_bounded_number_of_runs() {
     }
     assert_eq!(w.current(2), None);
     assert!(w.nodes[1].notes.iter().any(|n| n.why == Why::NewVote));
+    let p = w.progress(2);
+    assert_eq!((p.failed, p.stuck), (Some((Why::NewVote, vec![])), true));
 }
 
 /// Two different round-1 frames under one seat's key: the run ends, and the
@@ -649,6 +658,9 @@ fn two_faced_seats_are_named_and_the_run_ends() {
     }
     assert!(w.nodes[0].notes.contains(&Note { run, why: Why::TwoRound1, seats: vec![3] }));
     assert_ne!(w.current(1), Some(run));
+    w.pass(60);
+    let p = w.progress(1);
+    assert_eq!((p.failed, p.stuck), (Some((Why::TwoRound1, vec![3])), false), "the next one runs");
     w.one_transcript_per_run();
 }
 
@@ -1046,6 +1058,8 @@ fn a_record_that_cannot_be_sealed_starts_no_run() {
     assert_eq!(w.current(1), None);
     w.pass(600);
     assert_eq!(w.current(1), None);
+    let p = w.progress(1);
+    assert_eq!((p.joined, p.failed, p.stuck), (vec![], Some((Why::TooLarge, vec![])), true));
 }
 
 /// Names at their longest, the threshold at its highest.
