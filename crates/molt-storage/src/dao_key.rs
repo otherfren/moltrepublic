@@ -489,7 +489,10 @@ impl OpenedWorkspace {
         // authentic but unknown: a newer build wrote it, nothing is lost
         let mut journal = Journal::decode(&plain).ok_or_else(|| bad("layout unknown to this build"))?;
         let hash: Digest = Sha256::digest(&blob).into();
-        journal.floor = journal.floor.max(floor);
+        // a newer file has lowered it on purpose
+        if mark.map_or(true, |m| journal.count <= m.count) {
+            journal.floor = journal.floor.max(floor);
+        }
         let own = Mark { count: journal.count, hash, floor: journal.floor };
         let (loss, marked_right) = match mark {
             Some(m) if journal.count < m.count || (journal.count == m.count && hash != m.hash) => {
@@ -735,6 +738,27 @@ impl OpenedWorkspace {
         })
     }
 
+    /// The member starts over: the unfinished runs `over` end, and with
+    /// `newest`, the generation the chain has now, also every key above it,
+    /// which another branch displaced. Nothing else frees their generation.
+    /// What was dealt there may be forgotten, so the next run has to be fresh.
+    ///
+    /// # Errors
+    /// As [`Self::put_dao_step`], or a run of `over` is final.
+    pub fn restart_dao_keys(&self, over: &[Digest], newest: Option<u32>) -> Result<(), StorageError> {
+        self.change_dao(|j| {
+            if j.slots.iter().any(|s| s.is_final && over.contains(&s.run)) {
+                return Err(bad("the key is final"));
+            }
+            if let Some(newest) = newest.filter(|n| *n < j.floor) {
+                (j.floor, j.silent, j.lost) = (newest, j.silent.min(newest), true);
+            }
+            let floor = j.floor;
+            j.end(|s| over.contains(&s.run) || s.is_final && s.generation > floor);
+            Ok(())
+        })
+    }
+
     /// Stores what this seat is about to sign. Durable on return: only then may
     /// its signature share leave. The entry goes once no share of its
     /// generation or an older one is held; none can come back then.
@@ -880,6 +904,14 @@ impl StorageHandle {
     /// As there, or the writer is gone.
     pub fn end_dao_run_blocking(&self, run: Digest, compromised: bool) -> Result<(), StorageError> {
         self.ext_blocking(move |ws| ws.end_dao_run(run, compromised))
+    }
+
+    /// [`OpenedWorkspace::restart_dao_keys`].
+    ///
+    /// # Errors
+    /// As there, or the writer is gone.
+    pub fn restart_dao_keys_blocking(&self, over: Vec<Digest>, newest: Option<u32>) -> Result<(), StorageError> {
+        self.ext_blocking(move |ws| ws.restart_dao_keys(&over, newest))
     }
 
     /// [`OpenedWorkspace::pin_dao_statement`].

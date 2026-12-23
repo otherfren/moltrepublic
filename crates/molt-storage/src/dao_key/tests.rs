@@ -588,6 +588,33 @@ fn a_final_key_makes_room_again() {
     w.ws.step(R[1], 3, b"step").expect("the next generation");
 }
 
+/// Eight shares of votes that are over must not keep a seat out for good.
+#[test]
+fn a_member_makes_room_and_frees_a_displaced_generation() {
+    let w = with_keys(&[1, 2]);
+    for i in 0..6 {
+        w.ws.step([100 + i; 32], 3, b"old").expect("room");
+        w.ws.hold([100 + i; 32]).expect("held");
+    }
+    assert!(w.ws.step(R[3], 3, b"new").is_err(), "full");
+    let last = keys(&w.ws).slots.iter().find(|s| s.is_final && s.generation == 2).expect("final").run;
+    assert!(w.ws.restart_dao_keys(&[last], None).is_err(), "a final share does not go this way");
+    w.ws.restart_dao_keys(&[[100; 32], [101; 32]], None).expect("room");
+    w.ws.step(R[3], 3, b"new").expect("room");
+    assert!(w.ws.step([100; 32], 3, b"old").is_err(), "an ended run never starts again");
+    assert!(w.ws.step([200; 32], 2, b"new").is_err(), "generation 2 is final");
+
+    let old_mark = std::fs::read(mark(&w.ws)).expect("mark");
+    w.ws.restart_dao_keys(&[], Some(1)).expect("displaced");
+    // a crash between file and mark: the lower floor stands
+    std::fs::write(mark(&w.ws), old_mark).expect("crash");
+    let k = keys(&w.ws);
+    assert!(k.lost && k.slots.iter().all(|s| s.generation != 2), "the next run has to be fresh");
+    assert!(w.ws.step(last, 2, b"old").is_err(), "nor the displaced one");
+    w.ws.step([200; 32], 2, b"new").expect("its generation is free");
+    assert!(w.ws.step([201; 32], 1, b"new").is_err(), "generation 1 is final still");
+}
+
 #[test]
 fn a_kept_run_of_the_final_generation_goes_on() {
     let w = make();
