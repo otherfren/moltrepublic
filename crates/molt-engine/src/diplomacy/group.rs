@@ -82,6 +82,13 @@ impl Group {
 /// The group as last read, and the head it was read at.
 pub(super) type Read = std::cell::RefCell<Option<(String, Arc<Group>)>>;
 
+impl super::DipRt {
+    /// The projection changed.
+    pub(crate) fn forget_group(&mut self) {
+        self.group = Read::default();
+    }
+}
+
 impl State {
     pub(super) fn dip_group(&self) -> Arc<Group> {
         let head = self.chain.head.as_ref().map(|h| h.hash.clone()).unwrap_or_default();

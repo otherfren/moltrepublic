@@ -658,6 +658,36 @@ fn the_old_share_goes_with_the_last_handover() {
     }
 }
 
+/// The vote on the older key came behind the next key: its share goes with that
+/// vote's final block, whoever still knows us by it, and not before.
+#[test]
+fn a_late_loss_drops_the_old_share() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = connected().0;
+    a.decide(json!({ "op": "key_init", "gen": 2, "reason": "planned" }));
+    a.d.pass(400);
+    a.d.pass(400);
+    let record = a.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2);
+    let record = record.expect("put up").payload.clone();
+    a.decide(record);
+    a.pass(60);
+    let both = vec![vec![(1, true), (2, true)]; 3];
+    assert_eq!(a.d.slots(), both);
+
+    let id = a.apply(json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    a.pass(60);
+    assert_eq!((a.d.slots(), a.d.waiting()), (both.clone(), vec![id.to_string()]), "not final");
+    a.d.reopen();
+    a.pass(60);
+    assert_eq!((a.d.slots(), a.d.waiting()), (both, vec![id.to_string()]), "over a restart too");
+    a.d.all(finalize);
+    a.pass(60);
+    assert_eq!((a.d.slots(), a.d.waiting()), (vec![vec![(2, true)]; 3], vec![]));
+    assert!(a.d.seats.iter().all(|(st, _)| st.dao_shape().0 == 0), "no run for it");
+    assert_eq!(a.d.held(), [1; 3]);
+}
+
 const ADA: [&str; 3] = ["dipl-ada", "dipl-ann", "dipl-ali"];
 const BEN: [&str; 3] = ["dipl-ben", "dipl-bea", "dipl-bob"];
 

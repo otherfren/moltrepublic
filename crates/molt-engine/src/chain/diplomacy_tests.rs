@@ -43,11 +43,11 @@ fn push(b: &mut Builder, payload: Value) -> ChainBlock {
     b.commit(change(id, payload), &BOTH)
 }
 
-fn init(gen: u32, reason: &str) -> Value {
+pub(super) fn init(gen: u32, reason: &str) -> Value {
     json!({ "op": "key_init", "gen": gen, "reason": reason })
 }
 
-fn mode(rev: u32, value: &str, off_rev: u32) -> Value {
+pub(super) fn mode(rev: u32, value: &str, off_rev: u32) -> Value {
     json!({ "op": "mode", "rev": rev, "value": value, "off_rev": off_rev })
 }
 
@@ -56,7 +56,7 @@ fn contact(p: u64, rev: u32) -> Value {
             "name": "partner", "nonce": format!("{:064x}", 800 + p), "relays": ["wss://a.example"] })
 }
 
-fn message(id: u64, epoch: u32) -> Value {
+pub(super) fn message(id: u64, epoch: u32) -> Value {
     json!({ "op": "message", "id": format!("{id:064x}"), "peer": format!("{:016x}", 1), "reply_to": null,
             "version": format!("{:064x}", 7_777), "epoch": epoch })
 }
@@ -90,7 +90,7 @@ fn record_over(b: &Builder, gen: u32, init: u64, t: u16, altered: &dyn Fn(Vec<u8
     record_at(b, gen, init, t, [9; 32], altered)
 }
 
-fn record_at(b: &Builder, gen: u32, init: u64, t: u16, nonce: [u8; 32], altered: &dyn Fn(Vec<u8>) -> Vec<u8>) -> Value {
+pub(super) fn record_at(b: &Builder, gen: u32, init: u64, t: u16, nonce: [u8; 32], altered: &dyn Fn(Vec<u8>) -> Vec<u8>) -> Value {
     let points: Vec<String> = (0..t)
         .map(|i| molt_storage::derive_identity_key(&[u8::try_from(i).expect("few"); 32], &format!("{gen}/{init}")).1)
         .collect();
@@ -148,12 +148,12 @@ fn with_history(mut b: Builder) -> Builder {
     b
 }
 
-fn group(state: &molt_core::CheckpointState) -> Vec<(u64, Value)> {
+pub(super) fn group(state: &molt_core::CheckpointState) -> Vec<(u64, Value)> {
     state.applied.iter().find(|(s, _)| *s == Surface::Diplomacy).map(|(_, l)| l.clone()).unwrap_or_default()
 }
 
 /// What a seat shows: the group on both of its roads and each block's effect.
-fn shown(st: &crate::State, ids: std::ops::RangeInclusive<u64>) -> (Vec<(u64, Value)>, Vec<Option<Effect>>) {
+pub(super) fn shown(st: &crate::State, ids: std::ops::RangeInclusive<u64>) -> (Vec<(u64, Value)>, Vec<Option<Effect>>) {
     let live = st.chain.diplomacy.group.clone();
     let readers: Vec<(u64, Value)> =
         st.chain.applied.get(&Surface::Diplomacy).into_iter().flatten().map(|(id, p)| (id.expect("an id"), p.clone())).collect();
@@ -162,7 +162,7 @@ fn shown(st: &crate::State, ids: std::ops::RangeInclusive<u64>) -> (Vec<(u64, Va
 }
 
 /// A cut over `b`'s head in the kind its republic needs, by every seat.
-fn cut_of(b: &Builder) -> (molt_core::CheckpointState, ChainBlock) {
+pub(super) fn cut_of(b: &Builder) -> (molt_core::CheckpointState, ChainBlock) {
     let seats: Vec<&str> = b.keys.iter().map(|(m, _)| m.as_str()).collect();
     let st = genesis_seat(seats[0], b, b.blocks.clone());
     let kind = st.cut_kind(false);
@@ -262,6 +262,20 @@ fn the_walk_refuses_what_no_vote_enabled() {
     let (_, key) = list.iter_mut().find(|(_, p)| p["op"] == "key_set").expect("a key");
     key["dao"][0] = json!(b.pk("a"));
     assert!(served(&unproven).is_err(), "a key its seats never attested");
+}
+
+/// The refusal of a build with the switch off names the build.
+#[test]
+fn a_switched_off_build_says_so() {
+    let b = with_history(enabled());
+    let (blob, cut) = cut_of(&b);
+    super::diplomacy::NOT_FOLLOWED.with(|o| o.set(true));
+    let whole = verify_chain(&b.blocks).map(|_| ());
+    let suffix = verify_suffix_chain(&blob, &[cut], &b.republic_id, None).map(|_| ());
+    super::diplomacy::NOT_FOLLOWED.with(|o| o.set(false));
+    for e in [whole, suffix] {
+        assert!(e.as_ref().is_err_and(|e| e.ends_with("diplomacy: not in this build")), "{e:?}");
+    }
 }
 
 #[test]

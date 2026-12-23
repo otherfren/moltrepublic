@@ -79,6 +79,8 @@ mod checkpoint_tests;
 #[cfg(test)]
 mod consulate_tests;
 #[cfg(test)]
+mod diplomacy_random_tests;
+#[cfg(test)]
 mod diplomacy_tests;
 #[cfg(test)]
 mod governance_tests;

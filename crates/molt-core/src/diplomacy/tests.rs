@@ -396,6 +396,97 @@ fn a_compromised_key_signs_nothing_again() {
     assert_eq!(count(&l, "key_set"), 1);
 }
 
+/// The next key landed before the vote that calls the one below it stolen.
+#[test]
+fn a_late_compromise_vote_drops_the_older_key() {
+    let keys = |l: &List| signing_keys(l).iter().map(DaoKeySet::key).map(str::to_string).collect::<Vec<_>>();
+    let mut l = with_key();
+    took(&mut l, 3, &init(2, "planned"));
+    took(&mut l, 4, &key_set_of(2, 3, 6));
+    took(&mut l, 5, &init(3, "planned"));
+    void(&mut l, 6, &init(2, "planned"), VoidReason::Stale);
+    took(&mut l, 6, &mode(1, "off", 1));
+    let mut given_up = l.clone();
+    took(&mut l, 7, &init(2, "compromise"));
+    assert_eq!((keys(&l), is_compromised(&l)), (vec![h(6)], false));
+    assert_eq!(key_init_of(&l).expect("the open vote").0, 5, "it starts no run and ends none");
+    void(&mut l, 8, &init(2, "compromise"), VoidReason::Stale);
+    took(&mut l, 9, &mode(2, "on", 1));
+    took(&mut l, 10, &key_set_of(3, 5, 8));
+    assert_eq!(keys(&l), [h(8), h(6)]);
+    void(&mut l, 11, &init(2, "compromise"), VoidReason::Stale);
+
+    // both keys are given up already
+    took(&mut given_up, 7, &init(3, "compromise"));
+    void(&mut given_up, 8, &init(2, "compromise"), VoidReason::Stale);
+}
+
+#[test]
+fn a_group_no_fold_makes_is_refused() {
+    let mut full = with_key();
+    took(&mut full, 3, &init(2, "planned"));
+    took(&mut full, 4, &key_set_of(2, 3, 6));
+    took(&mut full, 5, &init(3, "planned"));
+    took(&mut full, 6, &profile(1, "Ada"));
+    took(&mut full, 7, &mode(1, "on", 0));
+    let mut id = 10;
+    let mut next = |l: &mut List, p: &Value| {
+        id += 1;
+        took(l, id, p);
+        assert_eq!(check_group(l), Ok(()), "{p}");
+    };
+    let bound = |n: usize| u64::try_from(n).expect("small");
+    // five more than fit displace the oldest, with their messages
+    for p in 0..bound(SEPARATED_KEPT) + 5 {
+        next(&mut full, &new_contact(p));
+        next(&mut full, &message(p, p, 0));
+        next(&mut full, &cancel(p));
+        next(&mut full, &separate(p, "keep"));
+        if p % 2 == 0 {
+            next(&mut full, &purge(p));
+        }
+    }
+    for p in 100..100 + bound(CONTACTS_MAX) {
+        next(&mut full, &new_contact(p));
+        next(&mut full, &limit(p, 1, 2_000));
+    }
+    for m in 1_000..1_010 + bound(MESSAGES_KEPT) {
+        next(&mut full, &message(m, 100 + m % 64, 0));
+        next(&mut full, &cancel(m));
+    }
+    assert_eq!(["message", "cancel", "contact", "limit"].map(|op| count(&full, op)), [128, 128, 128, 64]);
+
+    assert!(check_group(&[]).is_err(), "a fold never leaves one empty");
+    let over = [
+        key_set_of(3, 5, 8),
+        key_set_of(2, 3, 6),
+        init(3, "planned"),
+        profile(2, "Ben"),
+        mode(2, "on", 0),
+        new_contact(300),
+        new_contact(100),
+        limit(100, 2, 2_000),
+        limit(300, 1, 2_000),
+        message(5_000, 100, 0),
+        cancel(1_137),
+        cancel(9_999),
+        separate(300, "keep"),
+        purge(68),
+        json!({"op": "profile"}),
+        json!({"op": "nonsense"}),
+    ];
+    for p in over {
+        let mut l = full.clone();
+        l.push((9_999, p.clone()));
+        assert!(check_group(&l).is_err(), "{p}");
+    }
+    // a group that is not full takes no second entry either
+    for p in one_of_each() {
+        let twice = [(1, p.clone()), (2, p.clone())];
+        assert!(check_group(&twice).is_err(), "{p}");
+    }
+}
+
 #[test]
 fn profile_and_mode_follow_their_rev() {
     let mut l = List::new();
@@ -693,6 +784,7 @@ fn some_op(r: &mut Rng, l: &List, id: u64) -> Value {
     let m = mode_of(l);
     let gen = key_of(l).map_or(0, |k| k.gen);
     match r.below(40) {
+        0 if gen > 1 && r.below(4) == 0 => init(gen, "compromise"),
         0 => init(gen + 1 + slip, if gen + slip == 0 { "first" } else { ["planned", "compromise"][usize::from(r.below(3) == 0)] }),
         1..=2 => {
             let run = key_init_of(l).map_or(3, |(i, _)| i);
@@ -737,6 +829,7 @@ fn a_cut_and_the_rest_reach_the_state_of_the_full_chain() {
             let p = some_op(&mut r, &whole, id);
             let v = verdict(&whole, &rule(), &p);
             let e = fold(&mut whole, &rule(), id, &p);
+            assert!(whole.is_empty() || check_group(&whole) == Ok(()), "{:?}", check_group(&whole));
             assert_eq!(e, v, "the verdict is what the fold does");
             reached.insert(format!("{} {:?}", p["op"], e.as_ref().expect("a good shape")));
             said.push(e);

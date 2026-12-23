@@ -204,7 +204,9 @@ impl State {
         let init = key_init_of(group);
         let given_up = is_compromised(group);
         let mut keys = Vec::new();
-        for (id, p) in group.iter().filter(|(_, p)| is_key_set(p)) {
+        // until its block is final, a late loss gives nothing up
+        let still = self.dao_late_loss().map(|(_, older)| older);
+        for (id, p) in group.iter().filter(|(_, p)| is_key_set(p)).chain(still) {
             let Ok(DiplomacyOp::KeySet(k)) = serde_json::from_value(p.clone()) else { continue };
             let Some(run) = self.dao_run_of(&k) else { continue };
             keys.push((k.gen, run, held(k.gen, &run) || self.dao_settled(*id)));
@@ -229,8 +231,12 @@ impl State {
         Facts { past: Past { current, handover }, keys: settled, vote, dropped }
     }
 
+    fn dao_late_loss(&self) -> Option<&(u64, (u64, serde_json::Value))> {
+        self.chain.diplomacy.late_loss.as_ref().filter(|(id, _)| !self.dao_settled(*id))
+    }
+
     /// The block an irreversible step of the DAO key waits for: its record's,
-    /// or that of the vote that gives the key up.
+    /// or that of the vote that gives a key up.
     pub(crate) fn dao_key_waiting(&self) -> Option<(u64, u64)> {
         let group = &self.chain.diplomacy.group;
         let told = &self.dao.open.as_ref()?.told;
@@ -238,7 +244,8 @@ impl State {
             key_init_of(group).filter(|(id, _)| told.vote.flatten().map(|v| v.init) != Some(*id))?.0
         } else {
             let gen = key_of(group)?.gen;
-            group.iter().rfind(|(_, p)| is_key_set(p)).filter(|_| told.current.map_or(true, |(g, _)| g < gen))?.0
+            let record = group.iter().rfind(|(_, p)| is_key_set(p)).filter(|_| told.current.map_or(true, |(g, _)| g < gen));
+            record.map(|(id, _)| *id).or_else(|| self.dao_late_loss().map(|(id, _)| *id))?
         };
         match self.applied_at(id) {
             AppliedAt::Held(h) if !self.is_final(h) => Some((id, h)),

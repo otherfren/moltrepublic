@@ -137,7 +137,7 @@ impl Desk {
         self.seats.iter().map(|(st, _)| of(st).iter().map(|s| (s.generation, s.is_final)).collect()).collect()
     }
 
-    fn waiting(&self) -> Vec<String> {
+    pub(super) fn waiting(&self) -> Vec<String> {
         let e = self.seats[0].0.effects_waiting();
         e.into_iter().filter(|e| e.effect == molt_core::GatedEffect::DaoKey).map(|e| e.id).collect()
     }

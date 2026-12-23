@@ -24,6 +24,9 @@ pub(crate) struct DiplomacyLive {
     pub(crate) group: Vec<(u64, Value)>,
     /// What each block above the anchor did, by proposal id.
     effects: BTreeMap<u64, Effect>,
+    /// The compromise vote that came behind the next key, and the older key's
+    /// entry it removed.
+    pub(crate) late_loss: Option<(u64, (u64, Value))>,
 }
 
 /// Verdicts kept. A check costs milliseconds and every look at a card asks.
@@ -74,8 +77,15 @@ fn proof_key(run: &dkg::Run, p: &KeyProof) -> [u8; 32] {
 #[cfg(test)]
 thread_local!(pub(super) static PROOFS_RUN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
 
+#[cfg(test)]
+thread_local!(pub(super) static NOT_FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 /// This build follows a chain that enabled the feature.
 fn followed() -> bool {
+    #[cfg(test)]
+    if NOT_FOLLOWED.with(std::cell::Cell::get) {
+        return false;
+    }
     DIPLOMACY_READY || cfg!(test)
 }
 
@@ -141,11 +151,19 @@ impl<'a> Founding<'a> {
     }
 }
 
+/// The refusal of a chain that enabled the feature, with the switch off.
+const NOT_IN_THIS_BUILD: &str = "diplomacy: not in this build";
+
 /// Checks a block of a walk before anything folds: the enabling vote needs
 /// `block-v2`, an operation the enabled feature and a well-formed payload.
 pub(super) fn check_walk(state: &CheckpointState, change: &ChainChange) -> Result<(), String> {
-    if sets_feature(change, DIPLOMACY_FEATURE) && !(followed() && blob_block_v2(state)) {
-        return Err("diplomacy requires block-v2".into());
+    if sets_feature(change, DIPLOMACY_FEATURE) {
+        if !followed() {
+            return Err(NOT_IN_THIS_BUILD.into());
+        }
+        if !blob_block_v2(state) {
+            return Err("diplomacy requires block-v2".into());
+        }
     }
     let ChainChange::Applied { surface: Surface::Diplomacy, payload, .. } = change else {
         return Ok(());
@@ -170,13 +188,20 @@ pub(super) fn fold_walk(state: &mut CheckpointState, at: usize, id: u64, payload
 }
 
 /// Checks a served cut state: a founding never ratifies the feature, a group
-/// needs it enabled, and every key in it proves itself.
+/// needs it enabled, a fold can have made it, and every key in it proves
+/// itself.
 pub(super) fn check_blob(blob: &CheckpointState) -> Result<(), String> {
     let founded = blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == DIPLOMACY_FEATURE));
     let on = rank::blob_enables(blob, DIPLOMACY_FEATURE);
     let group = blob.applied.iter().find(|(s, _)| *s == Surface::Diplomacy);
-    if founded || (on && !(followed() && blob_block_v2(blob))) || (group.is_some() && !on) {
+    if on && !followed() {
+        return Err(NOT_IN_THIS_BUILD.into());
+    }
+    if founded || (on && !blob_block_v2(blob)) || (group.is_some() && !on) {
         return Err("diplomacy requires an enabling vote and block-v2".into());
+    }
+    if let Some((_, list)) = group {
+        diplomacy::check_group(list).map_err(|e| format!("diplomacy {e}"))?;
     }
     if group.is_some_and(|(_, list)| !Founding::of_cut(blob).with_rule(|rule| diplomacy::keys_proven(list, rule))) {
         return Err("diplomacy: key not proven".into());
@@ -201,8 +226,13 @@ impl State {
             tracing::error!(id, "diplomacy=unfolded error=no_founding");
             return;
         };
+        let is = |p: &Value, op: &str| p.get("op").and_then(Value::as_str) == Some(op);
+        let older = live.group.iter().find(|(_, p)| is(payload, "key_init") && is(p, "key_set")).cloned();
         match founding.with_rule(|rule| diplomacy::fold(&mut live.group, rule, id, payload)) {
             Ok(effect) => {
+                if let Some(older) = older.filter(|(key, _)| live.group.iter().all(|(i, _)| i != key)) {
+                    live.late_loss = Some((id, older));
+                }
                 live.effects.insert(id, effect);
             }
             // the walk refuses such a block
@@ -219,13 +249,15 @@ impl State {
             self.chain.applied.insert(Surface::Diplomacy, entries);
         }
         self.chain.diplomacy = live;
+        // read since the head moved, it would still say the old group
+        self.dip.forget_group();
     }
 
     /// The live projection of a cut's state, before the blocks above it.
     pub(super) fn diplomacy_seed(&self) -> DiplomacyLive {
         let blob = self.chain.checkpoint_blob.as_ref();
         let group = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Diplomacy));
-        DiplomacyLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new() }
+        DiplomacyLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new(), late_loss: None }
     }
 
     /// What the applied operation `id` did. `None`: not applied here, or

@@ -733,6 +733,10 @@ pub fn message_stands(list: &[Entry], id: &str) -> bool {
     })
 }
 
+fn separated(list: &[Entry]) -> BTreeSet<&str> {
+    list.iter().filter(|(_, p)| is_separation(p)).map(|(_, p)| text(p, "peer")).collect()
+}
+
 fn active(list: &[Entry], peer: &str) -> Result<Contact, VoidReason> {
     if separation_of(list, peer).is_some() {
         return Err(VoidReason::Separated);
@@ -747,7 +751,18 @@ fn follows(rev: u32, current: u32) -> Result<(), VoidReason> {
     Err(if rev <= current { VoidReason::Stale } else { VoidReason::Early })
 }
 
+/// A compromise vote that a new key overtook: made for its generation, it
+/// still names the keys below as stolen. The key's own vote changes nothing
+/// here, as no older key is left then.
+fn gives_up_older(list: &[Entry], k: &KeyInit) -> bool {
+    let keys = signing_keys(list);
+    k.reason == KeyReason::Compromise && keys.len() > 1 && keys[0].gen == k.gen
+}
+
 fn admit_key_init(list: &[Entry], k: &KeyInit) -> Result<(), VoidReason> {
+    if gives_up_older(list, k) {
+        return Ok(());
+    }
     follows(k.gen, key_of(list).map_or(0, |k| k.gen))?;
     // a later vote must not bring a given-up key back
     if is_compromised(list) && k.reason != KeyReason::Compromise {
@@ -775,7 +790,8 @@ fn proven(rule: &KeyRule<'_>, k: &DaoKeySet) -> bool {
 }
 
 fn admit_contact(list: &[Entry], c: &Contact) -> Result<(), VoidReason> {
-    let live = |p: &Value| is_op(p, "contact") && separation_of(list, text(p, "peer")).is_none();
+    let separated = separated(list);
+    let live = |p: &Value| is_op(p, "contact") && !separated.contains(text(p, "peer"));
     match active(list, &c.peer) {
         Ok(cur) => {
             follows(c.rev, cur.rev)?;
@@ -869,6 +885,11 @@ pub fn fold(list: &mut Vec<Entry>, rule: &KeyRule<'_>, id: u64, payload: &Value)
     if let Err(why) = admit(list, rule, &op) {
         return Ok(Effect::Void(why));
     }
+    if matches!(&op, DiplomacyOp::KeyInit(k) if gives_up_older(list, k)) {
+        // no entry: it starts no run, and the vote for the next key stays
+        keep_newest(list, 1, |p| is_op(p, "key_set"));
+        return Ok(Effect::Took);
+    }
     let after_compromise = is_compromised(list);
     list.retain(|(_, p)| match &op {
         DiplomacyOp::KeyInit(_) => !is_op(p, "key_init"),
@@ -906,6 +927,49 @@ fn drop_lone_cancels(list: &mut Vec<Entry>) {
     let ids: BTreeSet<String> =
         list.iter().filter(|(_, p)| is_op(p, "message")).map(|(_, p)| text(p, "id").to_string()).collect();
     list.retain(|(_, p)| !is_op(p, "cancel") || ids.contains(text(p, "id")));
+}
+
+/// Whether a fold can have made the group of a served cut: every entry is
+/// well-formed, none stands beside its successor, and no bound is passed.
+/// The keys' proofs are [`keys_proven`]'s.
+///
+/// # Errors
+/// The first fault, one line.
+pub fn check_group(list: &[Entry]) -> Result<(), String> {
+    if list.is_empty() {
+        return Err("empty group".to_string());
+    }
+    let separated = separated(list);
+    let mut slots = BTreeSet::new();
+    let mut counts = [0; 5];
+    for (_, p) in list {
+        let (slot, kept) = match check(p)? {
+            DiplomacyOp::KeyInit(_) => (("key vote", String::new()), None),
+            DiplomacyOp::KeySet(k) => (("key", k.gen.to_string()), Some((0, 2))),
+            DiplomacyOp::Profile(_) => (("profile", String::new()), None),
+            DiplomacyOp::Mode(_) => (("mode", String::new()), None),
+            // a separated one is counted by its separation
+            DiplomacyOp::Contact(c) if separated.contains(c.peer.as_str()) => (("contact", c.peer), None),
+            DiplomacyOp::Contact(c) => (("contact", c.peer), Some((1, CONTACTS_MAX))),
+            DiplomacyOp::Limit(l) => (("limit", l.peer), Some((2, CONTACTS_MAX))),
+            DiplomacyOp::Separate(Separate { peer, .. }) | DiplomacyOp::Purge(Purge { peer }) => {
+                (("separation", peer), Some((3, SEPARATED_KEPT)))
+            }
+            DiplomacyOp::Message(m) => (("message", m.id), Some((4, MESSAGES_KEPT))),
+            DiplomacyOp::Cancel(c) if entry_of(list, "message", "id", &c.id).is_some() => (("cancel", c.id), None),
+            DiplomacyOp::Cancel(_) => return Err("cancel: without its message".to_string()),
+        };
+        if let Some((kind, most)) = kept {
+            counts[kind] += 1;
+            if counts[kind] > most {
+                return Err(format!("{}: more than {most}", slot.0));
+            }
+        }
+        if let Some((kind, _)) = slots.replace(slot) {
+            return Err(format!("{kind}: held twice"));
+        }
+    }
+    Ok(())
 }
 
 /// Whether every key record of a group proves itself: a fold leaves no other.
