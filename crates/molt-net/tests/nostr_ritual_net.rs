@@ -86,6 +86,7 @@ async fn a_welcome_round_trips_with_its_payload() {
         relays: vec![url],
         founded_ts: 0,
         block_v2: false,
+        rekeyed: Vec::new(),
     };
     founder
         .send_welcome(&joiner.pk_hex(), &payload)

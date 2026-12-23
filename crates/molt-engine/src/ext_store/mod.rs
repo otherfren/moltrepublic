@@ -13,7 +13,7 @@ pub(crate) mod sync;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use molt_core::consulate::ConsulateRefusal;
 use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
@@ -39,10 +39,16 @@ const FRAMES_PER_BEAT: usize = 8;
 /// Quiet after relays refused a frame, then one more per beat this often.
 const PAUSE_SECS: u64 = 5;
 const FASTER_SECS: u64 = 10;
+/// While the relays are congested, one frame this often; they count as
+/// congested this long after a refusal.
+const YIELD_SECS: u64 = 5;
+const CONGESTED_SECS: u64 = 10;
 /// Slots of the control queue left to everybody else.
 const QUEUE_RESERVE: usize = 24;
 /// Own records waiting to go out; a summary repairs what falls off.
 const OUTBOX_MAX: usize = 1_024;
+/// This many first marks go before one own record that waits.
+const MARKS_FIRST: u8 = 3;
 /// Record bytes that go to the disk without waiting.
 const OWED_MAX: usize = 4 * 1024 * 1024;
 /// Bytes of an index whose write takes no longer than a beat may.
@@ -184,6 +190,10 @@ pub(crate) struct Open<B: Rules = Consulate> {
     full: BTreeMap<(Hash, String), u64>,
     /// Own records to broadcast, and the step that makes each durable.
     outbox: VecDeque<(Hash, u64)>,
+    /// The same for the first marks on others' requests, and how many went
+    /// in a row.
+    marks: VecDeque<(Hash, u64)>,
+    marks_run: u8,
     /// The step on its way to the disk.
     writing: Option<Receiver<Result<(), StorageError>>>,
     /// The step that makes the next summary's number durable.
@@ -206,6 +216,8 @@ pub(crate) struct Open<B: Rules = Consulate> {
     pace: usize,
     paced_at: u64,
     failed: u64,
+    /// When the last frame went out.
+    sent_at: u64,
     summary_due: u64,
     summary_sent: u64,
     online: BTreeSet<String>,
@@ -233,6 +245,8 @@ impl<B: Rules> Open<B> {
             refused: BTreeMap::new(),
             full: BTreeMap::new(),
             outbox: VecDeque::new(),
+            marks: VecDeque::new(),
+            marks_run: 0,
             writing: None,
             summary_step: None,
             tx: VecDeque::new(),
@@ -247,6 +261,7 @@ impl<B: Rules> Open<B> {
             pace: FRAMES_PER_BEAT,
             paced_at: 0,
             failed: 0,
+            sent_at: 0,
             summary_due: 0,
             summary_sent: 0,
             online: BTreeSet::new(),
@@ -269,6 +284,27 @@ impl<B: Rules> Open<B> {
         if self.outbox.len() > OUTBOX_MAX {
             self.outbox.pop_front();
         }
+    }
+
+    /// Queues a first mark: a client waits for it.
+    pub(crate) fn broadcast_mark(&mut self, hash: Hash) {
+        self.marks.push_back((hash, self.shelf.stamp()));
+        if self.marks.len() > OUTBOX_MAX {
+            self.marks.pop_front();
+        }
+    }
+
+    /// The next own record to go out. What others hear of must survive a
+    /// crash here.
+    fn next_own(&mut self) -> Option<Hash> {
+        let durable = |q: &VecDeque<(Hash, u64)>| q.front().is_some_and(|(_, step)| self.shelf.is_durable(*step));
+        let (mark, own) = (durable(&self.marks), durable(&self.outbox));
+        if mark && (self.marks_run < MARKS_FIRST || !own) {
+            self.marks_run = self.marks_run.saturating_add(1);
+            return self.marks.pop_front().map(|(hash, _)| hash);
+        }
+        self.marks_run = 0;
+        if own { self.outbox.pop_front().map(|(hash, _)| hash) } else { None }
     }
 
     fn note(&mut self, now: u64, from: &str, why: &str) {
@@ -335,6 +371,9 @@ pub(crate) struct ExtRuntime<B: Rules = Consulate> {
     /// And how much of it was refused.
     #[cfg(test)]
     pub(crate) failed: u64,
+    /// The chain wants the relays.
+    #[cfg(test)]
+    pub(crate) congested: bool,
 }
 
 impl<B: Rules> Default for ExtRuntime<B> {
@@ -349,6 +388,8 @@ impl<B: Rules> Default for ExtRuntime<B> {
             mono: None,
             #[cfg(test)]
             failed: 0,
+            #[cfg(test)]
+            congested: false,
         }
     }
 }
@@ -674,6 +715,14 @@ impl State {
         self.group_net.as_ref().map_or(0, |g| g.handle.controls_failed())
     }
 
+    fn ext_congested<B: Rules>(&self) -> bool {
+        #[cfg(test)]
+        if B::runtime(self).sent.is_some() {
+            return B::runtime(self).congested;
+        }
+        self.group_net.as_ref().is_some_and(|g| g.handle.congested(Duration::from_secs(CONGESTED_SECS)))
+    }
+
     /// Frames to send on this beat. A relay that limits its rate refuses
     /// what is over: the store backs off, the chain's frames share it.
     fn ext_pace<B: Rules>(&self, o: &mut Open<B>, now: u64) -> usize {
@@ -691,15 +740,19 @@ impl State {
         if o.pace < FRAMES_PER_BEAT && now >= o.paced_at + FASTER_SECS {
             (o.pace, o.paced_at) = (o.pace + 1, now);
         }
+        if self.ext_congested::<B>() {
+            // the chain fills a slow relay by itself: never nothing, or it starves the store
+            return usize::from(now.abs_diff(o.sent_at) >= YIELD_SECS);
+        }
         o.pace
     }
 
     fn ext_room<B: Rules>(&self) -> usize {
         #[cfg(test)]
         if let Some(sent) = B::runtime(self).sent.as_ref() {
-            return 64usize.saturating_sub(sent.len());
+            return (64 - QUEUE_RESERVE).saturating_sub(sent.len());
         }
-        self.group_net.as_ref().map_or(0, |g| g.handle.control_room())
+        self.group_net.as_ref().map_or(0, |g| g.handle.control_room().saturating_sub(QUEUE_RESERVE).min(g.handle.bulk_room()))
     }
 
     fn ext_publish<B: Rules>(&mut self, frame: Vec<u8>) -> bool {
@@ -708,14 +761,14 @@ impl State {
             sent.push(frame);
             return true;
         }
-        self.group_net.as_ref().is_some_and(|g| g.handle.publish_control(frame))
+        self.group_net.as_ref().is_some_and(|g| g.handle.publish_bulk(frame))
     }
 
-    /// Sends the beat's frames, one item after the other: own records, a
+    /// Sends the beat's frames, one item after the other: marks, own records, a
     /// want, the summary, then what others lack.
     fn ext_send<B: Rules>(&mut self, o: &mut Open<B>, now: u64) {
         for _ in 0..self.ext_pace(o, now) {
-            if self.ext_room::<B>() <= QUEUE_RESERVE || (o.tx.is_empty() && !self.ext_next(o, now)) {
+            if self.ext_room::<B>() == 0 || (o.tx.is_empty() && !self.ext_next(o, now)) {
                 return;
             }
             let Some(frame) = o.tx.front().cloned() else { return };
@@ -723,17 +776,13 @@ impl State {
                 return;
             }
             o.tx.pop_front();
+            o.sent_at = now;
         }
     }
 
     /// Fills the send queue with the next item. `false`: nothing to say.
     fn ext_next<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
-        // what others hear of must survive a crash here
-        while let Some((hash, step)) = o.outbox.front().copied() {
-            if !o.shelf.is_durable(step) {
-                break;
-            }
-            o.outbox.pop_front();
+        while let Some(hash) = o.next_own() {
             if self.ext_record_frames(o, &hash) {
                 return true;
             }

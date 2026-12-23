@@ -56,6 +56,10 @@ const LIVE_SKEW_SECS: u64 = 120;
 /// a paged mirror status must fit whole (mirroring §3.4), a poke is worth
 /// one attempt anyway.
 const CONTROL_QUEUE: usize = 64;
+/// How many of them may be bulk ([`GroupHandle::publish_bulk`]).
+const BULK_QUEUED: usize = 8;
+/// A control frame, with its place when it is bulk.
+type Control = (Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>);
 
 /// Re-offer rounds after a runtime start that go out even to peers the
 /// engine calls silent: a fresh node's stamps come from its last session,
@@ -544,7 +548,9 @@ pub struct GroupHandle {
     /// must both go out, so a newer one may never supersede an unsent one.
     /// Bounded and dropped-when-full, because each is worth exactly one
     /// best-effort attempt.
-    controls: mpsc::Sender<Vec<u8>>,
+    controls: mpsc::Sender<Control>,
+    /// The places of the bulk frames among them.
+    bulk: std::sync::Arc<tokio::sync::Semaphore>,
     /// Control frames no relay took.
     controls_failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Gap wants addressed at this node, awaiting their answer.
@@ -661,15 +667,31 @@ impl GroupHandle {
     /// non-blocking, like a poke); `false` = dropped, the queue is full or
     /// closed.
     pub fn publish_control(&self, frame: Vec<u8>) -> bool {
+        self.queue_control(frame, None)
+    }
+
+    fn queue_control(&self, frame: Vec<u8>, bulk: Option<tokio::sync::OwnedSemaphorePermit>) -> bool {
         if self.muted() {
             tracing::debug!("muted - control frame dropped");
             return false;
         }
-        let queued = self.controls.try_send(frame).is_ok();
+        let queued = self.controls.try_send((frame, bulk)).is_ok();
         if !queued {
             tracing::debug!("the control queue is full or closed - frame dropped");
         }
         queued
+    }
+
+    /// The same for a sender of many: at most [`BULK_QUEUED`] of its frames
+    /// wait or are on their way, so a slow relay shows before more follow.
+    pub fn publish_bulk(&self, frame: Vec<u8>) -> bool {
+        self.bulk.clone().try_acquire_owned().is_ok_and(|place| self.queue_control(frame, Some(place)))
+    }
+
+    /// How many bulk frames may follow now.
+    #[must_use]
+    pub fn bulk_room(&self) -> usize {
+        self.control_room().min(self.bulk.available_permits())
     }
 
     /// How many control frames the queue still takes; 0 when muted.
@@ -686,6 +708,13 @@ impl GroupHandle {
     #[must_use]
     pub fn controls_failed(&self) -> u64 {
         self.controls_failed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether own events wait to go out or no relay took one freely within
+    /// `window`: what can wait yields.
+    #[must_use]
+    pub fn congested(&self, window: Duration) -> bool {
+        *self.busy.borrow() || self.channel.congested(window)
     }
 
     /// Hand the outbox the engine's reach verdict; `true` when it changed.
@@ -1055,6 +1084,7 @@ where
         drain,
         acks,
         controls,
+        bulk: std::sync::Arc::new(tokio::sync::Semaphore::new(BULK_QUEUED)),
         controls_failed,
         gaps,
         reach,
@@ -1268,14 +1298,15 @@ async fn publish_gap_answer(channel: &GroupChannel, mls: &MlsChannel, ans: crate
 async fn control_loop(
     channel: GroupChannel,
     mls: MlsChannel,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<Control>,
     failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     mut stop: watch::Receiver<bool>,
 ) {
     loop {
-        let plaintext = tokio::select! {
+        // a bulk frame keeps its place until a relay took it
+        let (plaintext, _place) = tokio::select! {
             got = rx.recv() => match got {
-                Some(p) => p,
+                Some(c) => c,
                 None => return, // the handle is gone
             },
             _ = stop.changed() => return,
@@ -3496,11 +3527,12 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     let mut seen = SeenCiphertexts::new();
     // winners this session already echoed
     let mut echoed = std::collections::HashSet::new();
-    // gap 12: since when live frames stand unreadable, whether a peer's sheet
-    // opened meanwhile, and the epoch a sheet last opened at: only a seat a
-    // peer acked at its own epoch can tell "behind" from junk on the relay
-    let mut behind_since: Option<tokio::time::Instant> = None;
-    let mut heard_ack = false;
+    // gap 12: the first live unreadable frame since a peer's frame last
+    // opened (never cleared by the hold, which may keep junk for good), and
+    // the epoch a sheet last opened at: only a seat a peer acked at its own
+    // epoch, or a restored one at its first, can tell "behind" from junk
+    let mut unread_since: Option<tokio::time::Instant> = None;
+    let joined_epoch = mls.epoch();
     let mut acked_at_epoch: Option<u64> = None;
     loop {
         if walk_changes.has_changed().unwrap_or(false) {
@@ -3517,21 +3549,16 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
             let _ = health.send(state.clone());
         }
         if hold.frames.iter().any(|(_, at)| live(*at)) {
-            let since = *behind_since.get_or_insert_with(|| {
-                heard_ack = false;
-                tokio::time::Instant::now()
-            });
             if !state.mls_behind
-                && !heard_ack
-                && acked_at_epoch == Some(mls.epoch())
-                && since.elapsed() >= resend_after
+                && unread_since.is_some_and(|at| at.elapsed() >= resend_after)
+                && (acked_at_epoch == Some(mls.epoch()) || (joined_at > 0 && joined_epoch == mls.epoch()))
                 && own_frames_unacked(&store).await
             {
                 state.mls_behind = true;
                 let _ = health.send(state.clone());
                 tracing::warn!(me = %me, "mls_behind");
             }
-        } else if behind_since.take().is_some() && state.mls_behind {
+        } else if state.mls_behind {
             state.mls_behind = false;
             let _ = health.send(state.clone());
         }
@@ -3555,6 +3582,9 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                     // one retry after the next commit merges, and that retry
                     // is what tells the two apart.
                     Ingest::Opaque | Ingest::FutureEpoch => {
+                        if live(created_at) {
+                            unread_since.get_or_insert_with(tokio::time::Instant::now);
+                        }
                         // evict the OLDEST held frames, never the new
                         // arrival: a hold saturated with a laggard's
                         // stale frames must not crowd out the one
@@ -3580,6 +3610,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         }
                     }
                     Ingest::EpochAdvanced(readmitted) => {
+                        unread_since = None;
                         // BEFORE the hold retry: the held frames are the new
                         // incarnation's — its window must be gone first
                         for m in &readmitted {
@@ -3602,7 +3633,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         ack_wake.notify_one();
                     }
                     Ingest::Acked => {
-                        heard_ack = true;
+                        unread_since = None;
                         acked_at_epoch = Some(mls.epoch());
                         if state.mls_behind {
                             state.mls_behind = false;
@@ -3610,7 +3641,8 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         }
                         ack_wake.notify_one();
                     }
-                    Ingest::Delivered | Ingest::Nothing => {}
+                    Ingest::Delivered => unread_since = None,
+                    Ingest::Nothing => {}
                 }
                 echo_winners(&mls, &channel, created_at, &mut echoed);
             }
@@ -4495,6 +4527,11 @@ mod tests {
     }
 
     fn behind_pair(url: &str) -> BehindPair {
+        behind_pair_with(url, 300, 0)
+    }
+
+    /// `joined_at`: walter's restore join, 0 = not restored.
+    fn behind_pair_with(url: &str, resend_ms: u64, joined_at: u64) -> BehindPair {
         use crate::mls::MlsMember;
         let key = |s: u8| ed25519_dalek::SigningKey::from_bytes(&[s; 32]);
         let mut walter = MlsMember::new(&key(51), "walter").expect("walter");
@@ -4514,7 +4551,8 @@ mod tests {
             crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.to_string()], [7u8; 32]),
             MlsChannel::new(walter),
             GroupNetConfig::fast("walter".into(), vec!["petra".into(), "zoe".into()])
-                .with_resend(std::time::Duration::from_millis(300), std::time::Duration::from_secs(5)),
+                .joined_at(joined_at)
+                .with_resend(std::time::Duration::from_millis(resend_ms), std::time::Duration::from_secs(5)),
             walter_log.clone(),
             crate::MemStateStore::default(),
             NullSink,
@@ -4662,6 +4700,72 @@ mod tests {
         petra_rt.publish_ack(sheet_at(2_000, 1..=2));
         behind_is(&pair.health, false, 20, "petra's ack never cleared it").await;
         petra_rt.shutdown().await;
+        pair.walter.shutdown().await;
+    }
+
+    /// **One ack is no pass for good:** petra acks while a junk frame
+    /// stands, then goes away; frames walter cannot read keep coming and his
+    /// own go unacked: behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ack_beside_a_held_frame_does_not_silence_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the first junk frame");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.shutdown().await;
+        assert!(!pair.health.borrow().mls_behind, "petra acked");
+        walter_sends(&pair, 2);
+        chan.publish_frame(&[9u8; 32], &[0x5bu8; 64]).await.expect("the next one");
+        behind_is(&pair.health, true, 15, "the old ack silenced it").await;
+        pair.walter.shutdown().await;
+    }
+
+    /// **A seat that opens a peer's frames is not behind**, though a junk
+    /// frame stands and its own frames go unacked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_seat_that_reads_a_peer_is_not_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair_with(&url, 3_000, 0);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.shutdown().await;
+        let chat = MlsChannel::from_shared(pair.petra.clone())
+            .group_frame(&molt_core::EventEnvelope { by: "petra".to_string(), ..walter_event(1) })
+            .expect("chat");
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        walter_sends(&pair, 2);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the junk frame");
+        chan.publish_frame(&chat.exporter, &chat.ciphertext).await.expect("petra speaks");
+        // past a resend round and the cursor's save interval
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        assert!(!pair.health.borrow().mls_behind, "a seat reading its peer read as behind");
+        pair.walter.shutdown().await;
+    }
+
+    /// **A restored device no peer ever acked** at the epoch it joined says
+    /// so once frames it cannot read stand past a resend round.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_restored_device_never_acked_is_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair_with(&url, 300, 1);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("an unreadable frame");
+        behind_is(&pair.health, true, 15, "the stranded device said nothing").await;
         pair.walter.shutdown().await;
     }
 
@@ -6040,6 +6144,8 @@ mod tests {
         until("the paid-off tail never ended the hold", patience, || __resend_hold(WHO).ended >= 1).await;
         let edges = __resend_hold(WHO);
         assert_eq!((edges.began, edges.ended), (1, 1), "{edges:?}");
+        // the edge is counted before the sink hears of it
+        until("the held note was never cleared", patience, || held.0.lock().expect("held").len() >= 2).await;
         assert_eq!(held.0.lock().expect("held").clone(), vec![vec!["petra".to_string()], Vec::new()]);
         handle.shutdown().await;
     }
@@ -7602,6 +7708,27 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while count(&sink) <= before {
             assert!(tokio::time::Instant::now() < deadline, "unmuting did not resume the outbox");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        walter.shutdown().await;
+        petra.shutdown().await;
+    }
+
+    /// A sender of many has eight frames under way at once, everybody else
+    /// the whole queue; what went out makes room.
+    #[tokio::test]
+    async fn bulk_frames_leave_the_queue_to_others() {
+        let Trio { walter, petra, _keep, .. } = trio(Duration::from_millis(50), Duration::from_millis(200)).await;
+        // one thread: nothing leaves the queue before the next await
+        for _ in 0..BULK_QUEUED {
+            assert!(walter.publish_bulk(b"x".to_vec()));
+        }
+        assert_eq!(walter.bulk_room(), 0);
+        assert!(!walter.publish_bulk(b"x".to_vec()), "a ninth waits");
+        assert!(walter.publish_control(b"y".to_vec()), "nobody else is limited");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while walter.bulk_room() < BULK_QUEUED {
+            assert!(tokio::time::Instant::now() < deadline, "room {}", walter.bulk_room());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         walter.shutdown().await;

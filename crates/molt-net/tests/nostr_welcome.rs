@@ -23,6 +23,7 @@ fn payload() -> WelcomePayload {
         ],
         founded_ts: 1_700_000_000,
         block_v2: false,
+        rekeyed: Vec::new(),
     }
 }
 
@@ -180,6 +181,7 @@ async fn an_oversized_welcome_payload_is_refused_at_wrap_time() {
         relays: vec!["wss://relay.example".to_string()],
         founded_ts: 0,
         block_v2: false,
+        rekeyed: Vec::new(),
     };
     match wrap_welcome(&founder, &invitee.public_key(), &fat).await {
         Err(WelcomeError::TooLarge { bytes, cap }) => {

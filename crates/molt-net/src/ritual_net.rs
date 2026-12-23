@@ -528,6 +528,11 @@ impl GroupChannel {
         self.pool.size_misses()
     }
 
+    /// Whether no relay takes events freely ([`crate::relay_runtime::PublishPool::congested`]).
+    pub fn congested(&self, window: std::time::Duration) -> bool {
+        self.pool.congested(window)
+    }
+
     /// The channel of the RUNNING group: every 445 frame asks the relays to
     /// drop it [`GROUP_EVENT_EXPIRY_SECS`] after its stamp. Uniform across
     /// all frames, so the tag tells a relay nothing about any one of them.

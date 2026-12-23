@@ -876,6 +876,7 @@ fn a_read_cursor_survives_a_restart() {
         String::new(),
         0,
         false,
+        Vec::new(),
         Some(1),
     )
     .expect("materialize");

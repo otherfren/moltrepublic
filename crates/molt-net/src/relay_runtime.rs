@@ -1848,6 +1848,8 @@ pub struct PublishPool {
     /// Latched by [`Self::close`]; a publish task outlives its caller.
     closed: Arc<std::sync::atomic::AtomicBool>,
     misses: Arc<crate::relay_size::SizeMisses>,
+    /// When each relay last failed to take an event, a retried one included.
+    missed: Arc<Vec<std::sync::Mutex<Option<tokio::time::Instant>>>>,
 }
 
 /// One relay's kept connection plus its BREAKER: a relay that timed out is
@@ -1947,6 +1949,7 @@ impl PublishPool {
         }
         Self {
             dialer,
+            missed: Arc::new(urls.iter().map(|_| std::sync::Mutex::default()).collect()),
             conns: Arc::new(
                 urls.into_iter()
                     .map(|u| (u, Arc::new(tokio::sync::Mutex::new(PoolSlot::default()))))
@@ -1962,6 +1965,14 @@ impl PublishPool {
     /// The large frames only part of this pool took (`relay_size`).
     pub fn size_misses(&self) -> crate::relay_size::SizeMissView {
         self.misses.view()
+    }
+
+    /// Whether every relay failed to take an event within the last `window`.
+    pub fn congested(&self, window: Duration) -> bool {
+        let lately = |m: &std::sync::Mutex<Option<tokio::time::Instant>>| {
+            m.lock().is_ok_and(|at| at.is_some_and(|at| at.elapsed() < window))
+        };
+        !self.missed.is_empty() && self.missed.iter().all(lately)
     }
 
     /// Override the connect and publish deadlines (tests use milliseconds).
@@ -1997,12 +2008,13 @@ impl PublishPool {
                 let event = event.clone();
                 let closed = self.closed.clone();
                 let misses = self.misses.clone();
+                let missed = self.missed.clone();
                 let task = tokio::spawn(async move {
-                    let (url, slot) = &conns[i];
+                    let url = &conns[i].0;
                     if wire >= crate::relay_size::LARGE_FRAME && crate::relay_size::claim_nip11(url) {
                         tokio::spawn(learn_nip11(dialer.clone(), url.clone()));
                     }
-                    let verdict = Self::publish_pooled(&dialer, url, slot, &event, wire, timeouts, &closed).await;
+                    let verdict = Self::publish_pooled(&dialer, &conns[i], &missed[i], &event, wire, timeouts, &closed).await;
                     learn_size(&misses, url, &event, wire, &verdict);
                     verdict
                 });
@@ -2019,24 +2031,33 @@ impl PublishPool {
     /// anyone waits: a busy relay must not hold every other frame behind one.
     async fn publish_pooled(
         dialer: &Dialer,
-        url: &str,
-        slot: &Arc<tokio::sync::Mutex<PoolSlot>>,
+        (url, slot): &(String, Arc<tokio::sync::Mutex<PoolSlot>>),
+        missed: &std::sync::Mutex<Option<tokio::time::Instant>>,
         event: &Event,
         wire: u64,
         timeouts: RelayTimeouts,
         closed: &std::sync::atomic::AtomicBool,
     ) -> Result<(), NetError> {
         let began = tokio::time::Instant::now();
+        let note = || {
+            if let Ok(mut at) = missed.lock() {
+                *at = Some(tokio::time::Instant::now());
+            }
+        };
         let mut retries: u32 = 0;
         loop {
             let busy_until = slot.lock().await.busy_until;
             if let Some(until) = busy_until {
                 if until >= began + timeouts.publish {
+                    note();
                     return Err(NetError::Refused { reason: "backing off".into(), shape: "busy", transient: true });
                 }
                 tokio::time::sleep_until(until).await;
             }
             let verdict = Self::publish_once(dialer, url, slot, event, wire, timeouts, closed).await;
+            if verdict.is_err() {
+                note();
+            }
             let delay = {
                 let mut guard = slot.lock().await;
                 match &verdict {
@@ -2681,6 +2702,47 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let second = pool.publish(&event("two")).await.expect("accepted");
         assert_eq!(second.accepted.len(), 2, "{second:?}");
+    }
+
+    /// A relay that answers `busy` for the first `n` events, then takes them.
+    async fn busy_at_first(n: usize) -> String {
+        use futures_util::{SinkExt, StreamExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("ws://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(sock).await.expect("ws");
+            let mut seen = 0;
+            while let Some(Ok(msg)) = ws.next().await {
+                let v: serde_json::Value = serde_json::from_str(msg.to_text().expect("text")).expect("json");
+                let id = v[1]["id"].as_str().expect("event id").to_string();
+                seen += 1;
+                let ok = serde_json::json!(["OK", id, seen > n, if seen > n { "" } else { "rate-limited: slow down" }]);
+                ws.send(tokio_tungstenite::tungstenite::Message::text(ok.to_string())).await.expect("ok");
+            }
+        });
+        url
+    }
+
+    /// A refusal the pool retried by itself still shows, for a while, and
+    /// only when no relay took events freely meanwhile.
+    #[tokio::test]
+    async fn a_retried_refusal_shows_as_congestion() {
+        let keys = nostr::Keys::generate();
+        let event = nostr::EventBuilder::new(nostr::Kind::Custom(crate::kinds::KIND_GROUP), "a")
+            .sign_with_keys(&keys)
+            .expect("sign");
+        let window = Duration::from_secs(10);
+        let alone = super::PublishPool::new(crate::dial::Dialer::direct(), vec![busy_at_first(1).await]);
+        assert!(!alone.congested(window), "nothing sent yet");
+        alone.publish(&event).await.expect("taken at the second try");
+        assert!(alone.congested(window));
+        assert!(!alone.congested(Duration::ZERO), "it passes");
+        let urls = vec![busy_at_first(1).await, busy_at_first(0).await];
+        let beside = super::PublishPool::new(crate::dial::Dialer::direct(), urls);
+        let report = beside.publish(&event).await.expect("taken");
+        assert_eq!(report.accepted.len(), 2, "{report:?}");
+        assert!(!beside.congested(window), "one relay is free");
     }
 
     /// **A closed pool dials nothing, not even for a publish in flight.**

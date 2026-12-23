@@ -85,7 +85,8 @@ pub struct ConsulateConfig {
     /// Serve MCP.
     #[serde(default)]
     pub mcp: bool,
-    /// `127.0.0.1` or `::1`; with another value the port stays closed.
+    /// The loopback that must be there, `127.0.0.1` or `::1`; the other one
+    /// is served too. With another value the port stays closed.
     #[serde(default = "default_door_bind")]
     pub bind: String,
     /// Its own port.
@@ -1408,7 +1409,8 @@ fn render_wiki(s: &Settings) -> String {
 /// defaults.
 fn render_consulate(s: &Settings) -> String {
     let doc = "# The door for external clients of the republic, on this machine only.\n\
-               # rest, mcp = what it serves; both off = no port.\n";
+               # rest, mcp = what it serves; both off = no port.\n\
+               # bind = the loopback that must be there; the other one is served too.\n";
     if s.consulate_is_default() {
         return format!("{doc}# [consulate]\n# rest = false\n# mcp = false\n# bind = \"127.0.0.1\"\n# port = 4050\n");
     }

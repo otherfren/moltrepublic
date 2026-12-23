@@ -811,6 +811,7 @@ impl State {
             },
             sealed_restores: self.chain.sealed_restores.iter().cloned().collect(),
             rekeyed_anchors: books.5.iter().cloned().collect(),
+            rekeyed_before_join: self.recovery.rekeyed_before_join.clone().into_iter().collect(),
             restore_owed: books
                 .4
                 .iter()
@@ -968,6 +969,7 @@ impl State {
         self.recovery.rekey_ahead_for.extend(dump.rekey_ahead_for.iter().map(|(m, a, h)| ((m.clone(), a.clone()), *h)));
         self.recovery.rekey_provisional.extend(dump.rekey_provisional.iter().cloned());
         self.recovery.rekeyed_anchors.extend(dump.rekeyed_anchors.iter().cloned());
+        self.recovery.rekeyed_before_join.extend(dump.rekeyed_before_join.iter().cloned());
         for (m, count, anchors, tainted) in &dump.restore_owed {
             let anchors = anchors.iter().cloned().collect();
             self.recovery.owed.insert(m.clone(), crate::OwedRekeys { count: *count, anchors, tainted: *tainted });
@@ -1286,6 +1288,7 @@ impl State {
         self.recovery.rekey_ahead_for.clear();
         self.recovery.rekey_provisional.clear();
         self.recovery.rekeyed_anchors.clear();
+        self.recovery.rekeyed_before_join.clear();
         self.recovery.owed.clear();
         self.recovery.merge_steps.clear();
         self.recovery.interrupted.clear();

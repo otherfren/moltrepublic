@@ -170,6 +170,21 @@ encrypted group — it can decrypt live traffic again. No wait has a
 deadline (B4): a step ends on the Welcome, a refusal or `recover_cancel`,
 and says what it waits for and since when at least every 30 s.
 
+**The Welcome names the seats already re-keyed (gap 17, v0.2.0,
+Nostr).** `R` joins past every earlier re-key and never merges those
+commits, while the catch-up can bring their `Restored` blocks after its
+own. So the Welcome carries `rekeyed`: each other seat with a `Restored`
+block whose re-key merged at `S`, with its working anchor; a seat `S`
+itself holds `restore_unfinished` is not named. `R` keeps at most one
+well-formed anchor per other roster seat and raises no flag for exactly
+those restores; a later restore of the seat has a new anchor and is owed
+its own re-key. `R` takes the coordinator's word for this list: it
+decides the flag on this device (and so whether the seat's capability
+declarations count), never the C.10 proof. The field is optional and
+unsigned, like `block_v2`; without it (an older `S`) the flag appears.
+A device flagged before this keeps the flag until that seat is re-keyed
+again.
+
 **Anchor first, then seal (B4, 2026-11-21, Nostr).** A request carrying
 `anchor_first` changes the order of ❹-❽ so a failed attempt leaves no
 block and no key behind:
@@ -317,9 +332,9 @@ reachable: the old leaf leaves within seconds of the seal.
   (possibly a stolen one, which N3 does not stop if its build is
   modified) is a full group member again; the coordinator shows
   `restore-rekey-lost`, the survivors `restore_unfinished`, the stranded
-  device nothing. Open candidates: a device-side rule (no group frame
-  opened since the join while live ones keep arriving) and an eviction
-  commit justified by the chain's anchor (`docs/01_c3_unanchored_device.md`).
+  device `mls_behind` (`delivery_guarantee.md` §11); it never runs the
+  link again by itself. Open candidate: an eviction commit justified by
+  the chain's anchor (`docs/01_c3_unanchored_device.md`).
 - *Never a silent wait.* A repeated request or Ready of the run a
   sealed restore holds or re-keyed for is answered with the sealed
   report, and a re-keyed run whose Welcome a relay took but lost gets it

@@ -1873,13 +1873,17 @@ pub const STORAGE_VERSION_DIPLOMACY: u32 = 10;
 
 /// The highest manifest version this build opens: a chain its walk refuses
 /// for a feature switched off stays closed.
-pub const STORAGE_VERSION_NEWEST: u32 = if diplomacy::DIPLOMACY_READY {
-    STORAGE_VERSION_DIPLOMACY
-} else if chain::CONSULATE_READY {
-    STORAGE_VERSION_CONSULATE
-} else {
-    STORAGE_VERSION_FINAL_HOLD
-};
+pub const STORAGE_VERSION_NEWEST: u32 = storage_version_newest(chain::CONSULATE_READY, diplomacy::DIPLOMACY_READY);
+
+const fn storage_version_newest(consulate: bool, diplomacy: bool) -> u32 {
+    if diplomacy {
+        STORAGE_VERSION_DIPLOMACY
+    } else if consulate {
+        STORAGE_VERSION_CONSULATE
+    } else {
+        STORAGE_VERSION_FINAL_HOLD
+    }
+}
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +
@@ -2933,6 +2937,9 @@ pub struct PendingRekeyWelcome {
     /// The coordinator's chain runs the new block format.
     #[serde(default)]
     pub block_v2: bool,
+    /// [`Self::block_v2`]'s sibling: the seats its epoch already re-keyed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed: Vec<(MemberId, String)>,
 }
 
 /// One relay's unfinished stored-replay walk: valid only for the same
@@ -4127,6 +4134,9 @@ pub struct EngineStateDump {
     /// first: the evidence a returned restore re-seals on (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekeyed_anchors: Vec<(MemberId, String)>,
+    /// Restores this device's Welcome already held the re-key of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed_before_join: Vec<(MemberId, String)>,
     /// `(seat, re-keys owed, anchors, tainted)` of each seat whose applied
     /// restores still owe a re-key here (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -7688,6 +7698,9 @@ pub enum Command {
         /// the manifest wall; false from an older coordinator.
         #[serde(default)]
         block_v2: bool,
+        /// Restored seats the Welcome's epoch already re-keyed, by anchor.
+        #[serde(default)]
+        rekeyed: Vec<(MemberId, String)>,
         /// Recovery incarnation (a superseded recovery drops stale results).
         #[serde(default)]
         generation: Option<u64>,
@@ -11658,6 +11671,7 @@ mod tests {
                 link_relays: vec!["ws://a.example".to_string()],
                 founded_ts: 1,
                 block_v2: true,
+                rekeyed: Vec::new(),
             }],
             ..TransportState::default()
         };
@@ -12269,12 +12283,9 @@ mod tests {
     /// A build whose walk refuses a feature's chain must not open the folder.
     #[test]
     fn the_newest_version_follows_the_switches() {
-        let want = match (crate::diplomacy::DIPLOMACY_READY, crate::chain::CONSULATE_READY) {
-            (true, _) => 10,
-            (false, true) => 9,
-            (false, false) => 8,
-        };
-        assert_eq!(STORAGE_VERSION_NEWEST, want);
+        let of = |consulate, diplomacy| storage_version_newest(consulate, diplomacy);
+        assert_eq!([of(false, false), of(true, false), of(false, true), of(true, true)], [8, 9, 10, 10]);
+        assert_eq!(STORAGE_VERSION_NEWEST, of(crate::chain::CONSULATE_READY, crate::diplomacy::DIPLOMACY_READY));
     }
 
     /// Shared Files is the seventh surface and a CORE one: never a feature

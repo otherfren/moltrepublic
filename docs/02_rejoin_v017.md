@@ -55,10 +55,19 @@ binding. The operator's override (gap 6) stays the answer. Pinned,
 ignored: `a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_flag`.
 
 - **Stale `restore_unfinished`** after the re-seal, on a survivor that
-  merged the re-key ahead of the block and on the other seat's new
-  device. Options: (a) a consumed token keyed by exactly the block's
-  anchor; (b) a device does not flag a restore sealed above its own
-  whose seat it hears at its own epoch; (c) the KeyPackage binding.
+  merged the re-key ahead of the block. Options: (a) a consumed token
+  keyed by exactly the block's anchor; (b) the KeyPackage binding.
+  Fixed for a device welcomed past the other seat's re-key: the Welcome
+  names the seats already re-keyed (`recovery_ritual.md` §4, ❻; case 6,
+  `a_device_welcomed_past_another_seats_rekey_keeps_no_flag`). Open there:
+  - An older coordinator names none, so the flag still appears.
+  - A device flagged earlier stays flagged until that seat is re-keyed.
+  - Not chosen: clearing the flag when the seat is heard at the own
+    epoch. Without a re-key its old device shares that epoch.
+- **What a flag costs its device.** It takes no capabilities of the
+  flagged seat, so it neither proposes nor signs a feature that needs
+  every seat's, and sets no task mark. Finality, cuts and vault answers
+  do not read it.
 - **Two re-keys at one epoch** (case 5,
   `a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link`):
   reported as `restore-rekey-lost:<seat>` and healed by the same link.
@@ -66,17 +75,15 @@ ignored: `a_displaced_restore_reseals_under_the_production_gate_and_leaves_no_fl
   - **SECURITY residual.** After a lost restore re-key the seat's old
     device (possibly stolen, which N3 does not stop on a modified build)
     is a full group member until an operator runs the same link again.
-    The stranded device shows nothing. Candidates: (a) a device-side
-    rule (no group frame opened since the join while live ones keep
-    arriving, for one resend round; also gives the device its R3 line);
-    (b) an eviction commit justified by the chain's anchor (C.3).
-  - The stranded device says nothing (R3). Besides (a): the coordinator
-    tells the run over its gift-wrap channel (a `RecoverProgress` field,
-    a wire change).
+    Candidate: an eviction commit justified by the chain's anchor (C.3).
+  - The stranded device reports `mls_behind` (R3) once an own frame goes
+    unacked; one that sent nothing since waits for its next beacon
+    (300 s). It does not run the link again by itself: that would keep
+    the ticket on disk, and unreadable frames prove nothing about who
+    sent them.
   - After a coordinator restart a spent marker cannot reopen (memory
     only): the link answers `link outdated`, no notice.
   - Peers count the dead-epoch frames as unreadable until a restart.
-  - The healed device keeps the other restored seat `restore_unfinished`.
 
 ## Reopen and catch-up
 
@@ -162,7 +169,8 @@ owner decision; what stage 1 leaves open:
 - No winner echo for a contest slot armed before a restart.
 - Two own re-keys before any relay OK, then a kill (R10); a coordinator
   behind its own commit with nothing of the epoch reachable (R11).
-- `mls_behind` misses a quiet seat.
+- `mls_behind` misses a quiet seat, and one unreadable frame raises it on
+  a seat whose peers are all away while its own frames wait.
 - A lost restore re-key is not re-issued by itself (needs a fresh
   KeyPackage; the coordinator cannot tell a joined device from one the
   Welcome never reached).

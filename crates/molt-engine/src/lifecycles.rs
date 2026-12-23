@@ -1895,6 +1895,7 @@ impl State {
         rotation_seed: String,
         founded_ts: u64,
         block_v2: bool,
+        rekeyed: Vec<(String, String)>,
         generation: Option<u64>,
     ) -> Result<Reply, MoltError> {
         // a cancelled/restarted recovery bumped the generation — drop stale results
@@ -2112,6 +2113,9 @@ impl State {
             Ok(id) => id,
             Err(e) => return self.cmd_net_recover_failed(e.to_string(), generation),
         };
+        // the catch-up brings those restores' blocks, never their re-keys
+        self.recovery.rekeyed_before_join = crate::net::recovery::told_rekeyed(rekeyed, &sealed.roster, &member);
+        self.snapshot_to_disk();
         // the recovery is done — advance the incarnation so a late result from
         // the (finished) rejoin task can't touch the recovered state
         self.recovery.generation += 1;

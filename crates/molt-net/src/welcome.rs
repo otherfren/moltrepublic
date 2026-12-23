@@ -95,6 +95,9 @@ pub struct WelcomePayload {
     /// anchor lies below the switch raises its manifest wall on this word.
     /// Absent (false) on an older wire.
     pub block_v2: bool,
+    /// The seats restored before this Welcome whose re-key its epoch holds,
+    /// with their restored anchors. Empty on an older wire.
+    pub rekeyed: Vec<(String, String)>,
 }
 
 /// The wire form of [`WelcomePayload`] — versioned, hex-encoded byte fields.
@@ -108,6 +111,8 @@ struct WelcomeWire {
     founded_ts: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     block_v2: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rekeyed: Vec<(String, String)>,
 }
 
 const WELCOME_PAYLOAD_VERSION: u8 = 2;
@@ -130,6 +135,7 @@ impl WelcomePayload {
             relays: self.relays.clone(),
             founded_ts: self.founded_ts,
             block_v2: self.block_v2,
+            rekeyed: self.rekeyed.clone(),
         };
         serde_json::to_string(&wire).map_err(|e| WelcomeError::Payload(e.to_string()))
     }
@@ -165,6 +171,7 @@ impl WelcomePayload {
             relays: wire.relays,
             founded_ts: wire.founded_ts,
             block_v2: wire.block_v2,
+            rekeyed: wire.rekeyed,
         })
     }
 }
@@ -228,6 +235,12 @@ mod tests {
         let again = WelcomePayload::decode(&roundtrip.encode().expect("encodes")).expect("decodes");
         assert_eq!(again.founded_ts, 1_700_000_000);
         assert!(!again.block_v2, "an older coordinator says nothing");
+        assert!(again.rekeyed.is_empty(), "nor which seats it re-keyed");
+        assert!(!again.encode().expect("encodes").contains("rekeyed"), "an empty list stays off the wire");
+        let told = vec![("dora".to_string(), "aa".repeat(32))];
+        let named = WelcomePayload { rekeyed: told.clone(), ..again.clone() };
+        let named = WelcomePayload::decode(&named.encode().expect("encodes")).expect("decodes");
+        assert_eq!(named.rekeyed, told);
         let switched = WelcomePayload { block_v2: true, ..again };
         let wire = switched.encode().expect("encodes");
         assert!(WelcomePayload::decode(&wire).expect("decodes").block_v2, "the word rides the same version");

@@ -135,6 +135,7 @@ fn recovery_materializes_the_workspace_from_the_full_verified_chain() {
             rotation_seed: String::new(),
             founded_ts: 0,
             block_v2: false,
+            rekeyed: Vec::new(),
             generation: Some(999),
         })
         .await
@@ -152,6 +153,7 @@ fn recovery_materializes_the_workspace_from_the_full_verified_chain() {
             rotation_seed: String::new(),
             founded_ts: 1_700_000_000,
             block_v2: false,
+            rekeyed: Vec::new(),
             generation: Some(1),
         })
         .await
@@ -216,6 +218,7 @@ fn a_rejoiner_raises_the_wall_on_the_coordinators_word() {
             "5a".repeat(32),
             0,
             claimed,
+            Vec::new(),
             Some(1),
         )
         .expect("the handler never errors");
@@ -267,6 +270,7 @@ fn recovery_materializes_the_nostr_shape_and_the_new_anchor() {
         "5a".repeat(32),
         0,
         false,
+        Vec::new(),
         Some(1),
     )
     .expect("the handler never errors");
@@ -321,6 +325,7 @@ fn an_anchor_first_restore_runs_its_group_as_restored_from_the_start() {
         "5a".repeat(32),
         0,
         false,
+        Vec::new(),
         Some(1),
     )
     .expect("the handler never errors");
@@ -432,6 +437,7 @@ fn recovery_refuses_a_transport_secret_that_is_not_the_seats_own() {
         "5a".repeat(32),
         0,
         false,
+        Vec::new(),
         Some(1),
     )
     .expect("the handler never errors");
@@ -484,6 +490,7 @@ fn a_context_switch_abandons_an_in_flight_recovery() {
         String::new(),
         0,
         false,
+        Vec::new(),
         Some(1),
     )
     .expect("the handler never errors");
@@ -526,6 +533,7 @@ fn recovery_refuses_a_chain_that_re_anchors_the_seat_elsewhere() {
         "5a".repeat(32),
         0,
         false,
+        Vec::new(),
         Some(1),
     )
     .expect("the handler never errors");
@@ -566,6 +574,7 @@ fn recovery_hard_rejects_a_chain_that_does_not_anchor_the_phrase() {
             rotation_seed: String::new(),
             founded_ts: 0,
             block_v2: false,
+            rekeyed: Vec::new(),
             generation: Some(1),
         })
         .await
@@ -692,6 +701,7 @@ fn a_second_recover_start_is_refused_while_one_runs() {
         String::new(),
         0,
         false,
+        Vec::new(),
         Some(gen),
     )
     .expect("the handler never errors");

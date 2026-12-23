@@ -1779,6 +1779,9 @@ pub(crate) struct RecoveryState {
     /// `(seat, anchor)` of the restores whose re-key merged here, oldest
     /// first (C.10). Persisted.
     pub(crate) rekeyed_anchors: std::collections::VecDeque<(String, String)>,
+    /// Restores this device's Welcome already held the re-key of: their
+    /// blocks raise no flag. The coordinator's word, never C.10's proof.
+    pub(crate) rekeyed_before_join: std::collections::BTreeMap<String, String>,
     /// Seat -> the re-keys its applied restores still owe here (C.10).
     /// Persisted.
     pub(crate) owed: std::collections::BTreeMap<String, OwedRekeys>,
@@ -2547,6 +2550,7 @@ impl State {
                 rekey_ahead_for: std::collections::BTreeMap::new(),
                 rekey_provisional: std::collections::BTreeSet::new(),
                 rekeyed_anchors: std::collections::VecDeque::new(),
+                rekeyed_before_join: std::collections::BTreeMap::new(),
                 owed: std::collections::BTreeMap::new(),
                 merge_steps: std::collections::BTreeMap::new(),
                 interrupted: std::collections::BTreeMap::new(),
@@ -3538,6 +3542,7 @@ impl State {
                 rotation_seed,
                 founded_ts,
                 block_v2,
+                rekeyed,
                 generation,
             } => self.cmd_net_recover_sealed(
                 member,
@@ -3548,6 +3553,7 @@ impl State {
                 rotation_seed,
                 founded_ts,
                 block_v2,
+                rekeyed,
                 generation,
             ),
             Command::NetRecoverFailed { error, generation } => {

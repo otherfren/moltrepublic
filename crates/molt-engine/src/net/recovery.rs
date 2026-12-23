@@ -38,6 +38,22 @@ pub(crate) const LINK_OUTDATED: &str = "link outdated";
 /// re-keyed here - a new link finishes it.
 pub(crate) const RECOVER_INTERRUPTED: &str = "recover-interrupted:";
 
+/// What a coordinator's Welcome says it re-keyed: one well-formed anchor
+/// per other roster seat, the first named.
+pub(crate) fn told_rekeyed(
+    told: Vec<(String, String)>,
+    roster: &[String],
+    me: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut kept = std::collections::BTreeMap::new();
+    for (seat, anchor) in told {
+        let canonical = molt_net::canonical_nostr_pk(&anchor).is_ok_and(|c| c == anchor);
+        if canonical && seat != me && roster.contains(&seat) {
+            kept.entry(seat).or_insert(anchor);
+        }
+    }
+    kept
+}
 
 impl State {
     /// A returning member's recovery request reached this coordinator (recovery
@@ -1014,6 +1030,10 @@ impl State {
             self.recovery.rekey_ahead_for.retain(|(m, _), _| m != member);
             return;
         }
+        // gap 17: this device joined past that re-key and merges it never
+        if self.recovery.rekeyed_before_join.get(member) == Some(&anchor) {
+            return;
+        }
         // gap 23: a token keyed by this restore's anchor is its own re-key;
         // it may belong to a later restore of the seat, so it taints
         if let Some(hedged) = self.recovery.rekey_ahead_for.remove(&(member.to_string(), anchor.clone())) {
@@ -1091,6 +1111,24 @@ impl State {
         if moved {
             self.snapshot_to_disk();
         }
+    }
+
+    /// The restored seats whose re-key merged here, by working anchor: what
+    /// a device welcomed now never sees merge.
+    pub(crate) fn rekeyed_seats(&self, except: &str) -> Vec<(String, String)> {
+        let restored = |m: &String, a: &String| {
+            self.chain.blocks.iter().any(|b| {
+                matches!(&b.change, molt_core::ChainChange::Membership {
+                    op: molt_core::MembershipOp::Restored, member, nostr_pk: Some(pk), ..
+                } if member == m && pk == a)
+            })
+        };
+        self.roster()
+            .into_iter()
+            .filter(|m| m != except && !self.recovery.unfinished.contains(m))
+            .map(|m| (m.clone(), self.working_nostr_pk(&m)))
+            .filter(|(m, a)| restored(m, a))
+            .collect()
     }
 
     /// C.10's evidence: the restore of `member` to `anchor` re-keyed here.

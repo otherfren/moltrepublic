@@ -708,3 +708,45 @@ fn a_history_is_searched_sorted_and_opened_at_a_message() {
     let v = list(&mut a, super::Listing { around: Some(first), page: 7, ..q() });
     assert_eq!((v.page, v.pages, v.total), (0, 1, 2));
 }
+
+/// The other seats wait for a first mark: three of them pass each own record
+/// that waits, as in the Consulate's book.
+#[test]
+fn first_marks_go_before_own_records_but_not_all() {
+    use molt_core::ext_store::{DipRecord, DipStatement, Sent};
+    use molt_net::ext_frames::ExtFrame;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = connected();
+    a.pass(70);
+    let (key, now) = (a.view().key.expect("a key"), a.d.now);
+    let st = a.seat();
+    let sig = "0".repeat(128);
+    st.with_ext::<super::Diplomacy, _>(|st, o| {
+        let mut roots = Vec::new();
+        for i in 0..10_u8 {
+            let said = Said::Message { id: format!("{i:064x}"), reply_to: None, content: "0".repeat(64) };
+            let s = Statement::new(&key, Some(&"01".repeat(32)), Some(&"02".repeat(32)), said).expect("message");
+            let rec = DipRecord::Statement(DipStatement { stmt: hex::encode(s.to_bytes()), key: key.clone(), sig: sig.clone() });
+            let hash = o.shelf.name(&rec);
+            roots.push(o.shelf.open_root(rec, "", "", 3, false).expect("room"));
+            if i < 3 {
+                o.broadcast(hash);
+            }
+        }
+        for id in &roots[3..] {
+            st.dip_mark(o, id, Some(Sent { k: 0, at: now }));
+        }
+    });
+    let mut order = String::new();
+    for i in 1..=3 {
+        st.presence.clock_override = Some(now + i);
+        st.dip_tick(now + i);
+        for f in st.dip.ext.sent.replace(Vec::new()).expect("a test wire") {
+            if let Ok(ExtFrame::Part(p)) = ExtFrame::from_frame(&f) {
+                order.push(if matches!(DipRecord::from_bytes(&p.bytes), Ok(DipRecord::Mark(_))) { 'm' } else { 'o' });
+            }
+        }
+    }
+    assert_eq!(order, "mmmommmomo");
+}

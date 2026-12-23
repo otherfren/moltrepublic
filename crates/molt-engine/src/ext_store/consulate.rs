@@ -952,11 +952,14 @@ impl State {
         if old == Some(&mark) {
             return;
         }
+        let own = intakes(e).any(|i| i.via == f.me);
+        let first = old.is_none() && !own && intakes(e).next().is_some();
         mark.n = mark.n.saturating_add(1);
         mark.sig = identity_sign(sk, &mark.signed_bytes(&self.republic_id()));
         let rec = ExtRecord::Mark(mark);
         let hash = o.shelf.name(&rec);
         match o.shelf.put(rec, false) {
+            Ok(()) if first => o.broadcast_mark(hash),
             Ok(()) => o.broadcast(hash),
             Err(why) => tracing::debug!(why, "ext_mark=refused"),
         }

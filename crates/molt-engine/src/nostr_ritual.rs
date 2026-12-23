@@ -1694,6 +1694,7 @@ async fn recovery_rejoin(
             rotation_seed: hex::encode(payload.rotation_seed),
             founded_ts: payload.founded_ts,
             block_v2: payload.block_v2,
+            rekeyed: payload.rekeyed,
             generation,
         },
     )
@@ -2749,7 +2750,7 @@ mod admission_tests {
     }
 
     fn welcome() -> molt_net::welcome::WelcomePayload {
-        molt_net::welcome::WelcomePayload { welcome: vec![1, 2, 3], rotation_seed: [7; 32], relays: Vec::new(), founded_ts: 0, block_v2: false }
+        molt_net::welcome::WelcomePayload { welcome: vec![1, 2, 3], rotation_seed: [7; 32], relays: Vec::new(), founded_ts: 0, block_v2: false, rekeyed: Vec::new() }
     }
 
     /// A piece count no coordinator sends is refused; the largest one it can

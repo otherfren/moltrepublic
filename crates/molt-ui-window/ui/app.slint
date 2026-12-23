@@ -2653,6 +2653,10 @@ export component AppWindow inherits Window {
     in-out property <string> cfg-download-dir;
     in-out property <int> cfg-mcp-port: 4040;
     in-out property <string> cfg-mcp-allow: "127.0.0.1";
+    in-out property <bool> cfg-consulate-rest;
+    in-out property <bool> cfg-consulate-mcp;
+    in-out property <int> cfg-consulate-port: 4050;
+    in-out property <int> cfg-consulate-bind-index; // 127.0.0.1 · ::1
     in-out property <string> cfg-mcp-token;
     in-out property <string> cfg-mcp-read-token;
     // live, not a draft field: the session's value and its index row
@@ -10085,6 +10089,42 @@ export component AppWindow inherits Window {
                                 AppField {
                                     text <=> root.cfg-mcp-allow;
                                     placeholder: "127.0.0.1";
+                                }
+                            }
+                            if Consulate.offered: FieldLabel {
+                                label: Strings.field-consulate-door;
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 14px;
+                                    AppCheck {
+                                        label: Strings.consulate-door-rest;
+                                        checked <=> root.cfg-consulate-rest;
+                                    }
+                                    AppCheck {
+                                        label: Strings.consulate-door-mcp;
+                                        checked <=> root.cfg-consulate-mcp;
+                                    }
+                                }
+                            }
+                            if Consulate.offered: HorizontalLayout {
+                                alignment: start;
+                                spacing: 14px;
+                                FieldLabel {
+                                    label: Strings.field-consulate-port;
+                                    AppStepper {
+                                        width: 200px;
+                                        value <=> root.cfg-consulate-port;
+                                        minimum: 1;
+                                        maximum: 65535;
+                                    }
+                                }
+                                FieldLabel {
+                                    label: Strings.field-consulate-bind;
+                                    AppDropdown {
+                                        width: 200px;
+                                        model: ["127.0.0.1", "::1"];
+                                        current-index <=> root.cfg-consulate-bind-index;
+                                    }
                                 }
                             }
                             FieldLabel {

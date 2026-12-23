@@ -350,6 +350,7 @@ impl State {
             relays: nostr.relays.iter().take(molt_net::welcome::MAX_PAYLOAD_RELAYS).cloned().collect(),
             founded_ts: w.founded_ts,
             block_v2: w.block_v2,
+            rekeyed: w.rekeyed.clone(),
         };
         let mut delivery = crate::nostr_ritual::RekeyDelivery {
             member: w.member.clone(),

@@ -737,6 +737,53 @@ fn refused_frames_slow_the_store_down() {
     assert_eq!(w.open("a").pace, FRAMES_PER_BEAT);
 }
 
+/// While votes and blocks fight for the relays the store sends one frame in
+/// five seconds, and never stops.
+#[test]
+fn the_store_yields_to_the_chain() {
+    let mut w = World::new(&ABC);
+    let of = |w: &mut World, secs: u64| {
+        w.log.clear();
+        w.run(secs);
+        w.frames_of("a").0
+    };
+    for n in 0..9 {
+        w.submit("a", &format!("r{n}"), &"g".repeat(65_000));
+    }
+    assert_eq!(of(&mut w, 1), 8);
+    w.st("a").ext.congested = true;
+    assert_eq!(of(&mut w, 4), 0);
+    assert_eq!(of(&mut w, 50), 10, "one in five seconds");
+    w.st("a").ext.congested = false;
+    assert!(of(&mut w, 2) > 8, "full speed again");
+    w.run(100);
+    assert!(w.same_rows());
+}
+
+/// A client waits for the other seats' marks: they pass the own new records
+/// that wait, but never all of them.
+#[test]
+fn marks_go_before_own_records_but_not_all() {
+    let mut w = World::new(&ABC);
+    for n in 0..6 {
+        w.submit("b", &format!("own{n}"), "text");
+    }
+    for n in 0..9 {
+        let r = w.request(&format!("r{n}"), "text");
+        let intake = w.intake(&r.id, "a", w.now, 0);
+        w.send("a", "b", &[ExtRecord::Request(r), intake]);
+    }
+    w.log.clear();
+    w.run(6);
+    let sent = w.log.iter().filter(|(from, _)| from == "b").filter_map(|(_, f)| match ExtFrame::from_frame(f) {
+        Ok(ExtFrame::Part(p)) => ExtRecord::read(&p.bytes).ok(),
+        _ => None,
+    });
+    let order: String = sent.map(|r| if matches!(r, ExtRecord::Mark(_)) { 'm' } else { 'o' }).collect();
+    assert!(order.starts_with("mmmommmommmooooooooo"), "{order}");
+    assert_eq!(order.matches('o').count(), 12, "{order}");
+}
+
 #[test]
 fn a_frame_flood_is_cut_off() {
     let mut w = World::new(&ABC);

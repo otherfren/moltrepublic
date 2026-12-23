@@ -2923,6 +2923,7 @@ fn a_restore_does_not_welcome_a_device_behind_the_chain() {
             link_relays: Vec::new(),
             founded_ts: 0,
             block_v2: true,
+            rekeyed: Vec::new(),
         });
         let height = b.blocks.last().map_or(0, |x| x.height) + 1;
         coord.receive_block(b.seal(height, change, &["petra", "walter"]));
@@ -5208,4 +5209,55 @@ fn a_returned_restore_re_seals_after_a_restart_while_its_device_is_heard() {
         assert_eq!(walter.chain.head.as_ref().expect("head").height, 2, "re-sealed at 2 (snapshot={with_snapshot})");
         assert!(!unfinished(&walter, "dora"));
     }
+}
+
+/// Gap 17: a Welcome names the seats its epoch re-keyed; only their
+/// restores raise no flag on the device it welcomed, across a reopen.
+#[test]
+fn a_restore_rekeyed_before_the_welcome_raises_no_flag() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let _guard = rt.enter();
+    let mut b = Builder::new(&["petra", "walter", "dora"], 2);
+    let mut petra = chain_signer("petra", &b, b.blocks.clone());
+    let (mut walter, _tmp, dir) = crate::tests::stored_chain_signer(&b, "walter", &["petra", "walter", "dora"]);
+    let first = b.commit(dora_restore(&b, &"aa".repeat(32)), &["petra", "walter"]);
+    assert!(petra.append_committed_block(first.clone()));
+    petra.after_block_applied(&first);
+    assert!(petra.rekeyed_seats("walter").is_empty(), "dora's old leaf is still in the group");
+    petra.rekey_reset("dora");
+    let told = petra.rekeyed_seats("walter");
+    assert_eq!(told, vec![("dora".to_string(), "aa".repeat(32))]);
+    assert!(petra.rekeyed_seats("dora").is_empty(), "never the welcomed seat itself");
+
+    walter.recovery.rekeyed_before_join = told.into_iter().collect();
+    walter.note_restored_block("walter", Some("ee".repeat(32)));
+    walter.snapshot_to_disk();
+    let mut walter = crate::tests::reopen_chain_signer(walter, &dir, &b, "walter", true);
+    walter.note_restored_block("dora", Some("aa".repeat(32)));
+    assert!(!unfinished(&walter, "dora"), "its re-key preceded the Welcome");
+    assert!(!walter.rekeyed_for("dora", &"aa".repeat(32)), "no C.10 proof on another seat's word");
+    walter.note_restored_block("dora", Some("bb".repeat(32)));
+    assert!(unfinished(&walter, "dora"), "a later restore owes its own re-key");
+}
+
+/// The Welcome's list is another device's word: one well-formed anchor per
+/// other roster seat is kept.
+#[test]
+fn a_welcomes_rekeyed_list_keeps_one_anchor_per_other_seat() {
+    let roster = ["petra", "walter", "dora"].map(str::to_string);
+    let key = |i| Builder::seat_keys(i).1;
+    let told = |list: &[(&str, String)]| {
+        let list = list.iter().map(|(m, a)| ((*m).to_string(), a.clone())).collect();
+        crate::net::recovery::told_rekeyed(list, &roster, "walter")
+    };
+    let kept = told(&[
+        ("walter", key(1)),
+        ("zoe", key(2)),
+        ("petra", String::new()),
+        ("petra", "zz".repeat(32)),
+        ("petra", key(3).to_uppercase()),
+        ("dora", key(4)),
+        ("dora", key(5)),
+    ]);
+    assert_eq!(kept.into_iter().collect::<Vec<_>>(), vec![("dora".to_string(), key(4))]);
 }
