@@ -1,20 +1,21 @@
 # Diplomacy: communication between DAOs
 
-**Status: planning draft, 2026-12-22. Built: the surface on the chain
-(`crates/molt-core/src/diplomacy.rs`, `crates/molt-engine/src/chain/diplomacy.rs`),
-which no republic can enable until `DIPLOMACY_READY` is set, once key, contact,
-messages, agents and window work end to end; statement bytes, store records and the DAO key's crypto
-(`crates/molt-daokey`); how seats make the key, from the vote to each seat's
-share (`crates/molt-engine/src/diplomacy/`, frames in
-`crates/molt-net/src/dip_frames.rs`), and sign with it; card, invitation link,
-fingerprint and mutual confirmation over relays; messages with outbox, inbox and
-receipts; taking a message back and ending a connection; size limits; handing
-a renewed key over to partners; the wake reason `external` for partners' news;
-the history with a partner; their MCP tools; the window
-(`crates/molt-ui/src/diplomacy.rs`). Open: fixes from a review.**
+**Status: PARTLY BUILT, 2026-12-23, and off in every build. Built: the surface on
+the chain (`core/diplomacy.rs`, `engine/chain/diplomacy.rs`), which no republic can
+enable until `DIPLOMACY_READY` is set; the DAO key (`daokey/`,
+`storage/dao_key.rs`), how the seats make it and sign with it
+(`engine/diplomacy/{keyrun,drive,sign}.rs`, `net/dip_frames.rs`); card, invitation
+link, fingerprint and mutual confirmation (`engine/diplomacy/contact.rs`);
+messages, receipts, the two folders and the history
+(`engine/diplomacy/{message,book,post}.rs`, `net/dip_lane.rs`); taking back,
+separation, size limits, the hand-over to a new key; the wake reason `external`
+(`engine/diplomacy/news.rs`, `engine/wake/external.rs`); the member tools
+(`mcp/diplomacy.rs`); the window (`ui/diplomacy.rs`, `ui/actions/diplomacy.rs`,
+`ui-window/ui/diplomacy.slint`). Not built: see [Open](#open). Off until
+`DIPLOMACY_READY`.**
 
-A surface of its own, separate from the [Consulate](11_consulate.md) and built
-after it.
+The members of one DAO exchange messages with other DAOs. A surface of its own,
+separate from the [Consulate](11_consulate.md).
 
 ## Decided
 
@@ -43,31 +44,34 @@ needed.
 ### 1.4 Every message by consensus (revised 2026-12-22)
 
 The collectives speak; the sender is the DAO. For every message and reply the
-sending DAO decides content and recipient with its threshold. Only then may the
-outbox send it. Nothing leaves the DAO without this decision.
+sending DAO decides content and recipient with its threshold. Nothing leaves the
+DAO without this decision.
 
-Release (decided 2026-12-22): once the block is final, or about 10 minutes after
-the sending seat applied it, so one offline seat holds nothing back.
+Release (decided 2026-12-22): once the block is final, or after it has stood for
+10 minutes without an open fork, so one offline seat holds nothing back. No
+single member can release a message by hand.
 
 ### 1.5 One chat per partner
 
 All messages with one partner form one chronological history. No topic or reply
-threads.
+threads; a reply names the message it answers.
 
 ### 1.6 Invitation links and contact cards (revised 2026-12-22)
 
 One DAO creates an invitation link the other imports, or both exchange contact
-cards. Either way both DAOs then confirm by consensus. Before that vote the
-fingerprint is compared over a second channel (our default).
+cards, which is a link in each direction. Either way both DAOs then confirm by
+consensus. Before that vote the fingerprint is compared over a second channel
+(our default).
 
 ### 1.7 Visible profile
 
-The partner sees the collective's name, unique id, logo and description.
+The partner sees the DAO's name, description, public key and relays. The key is
+its unique id. It never sees the republic's id, members, threshold or charter.
 
 ### 1.8 Logo and external description
 
-The profile uses the existing DAO logo. A separate description for partners is
-decided by consensus. The charter text stays internal.
+Name and description for partners are decided by consensus. The charter text
+stays internal. The DAO logo is to be shown as well; it is not built.
 
 ### 1.9 One-sided termination
 
@@ -81,7 +85,7 @@ Each DAO decides for itself whether to keep or delete its copy.
 ### 1.11 Sending stops on termination (revised 2026-12-22)
 
 An instance that learns of a decided separation stops sending to that partner.
-Unsent messages, decided ones included, are marked cancelled; no more retries. A
+Undelivered messages, decided ones included, are cancelled; no more retries. A
 network outage does not trigger this. The partner gets a signed notice of the
 separation, so its retries end too.
 
@@ -96,22 +100,21 @@ A DAO's own copy follows its internal chat retention, so partners may differ.
 
 ### 1.14 Retrying delivery
 
-The outbox retries until delivery or separation (1.11). Content and files needed
-for delivery stay in the outbox beyond the history's retention period.
+The outbox retries until delivery, taking back, separation (1.11) or switching
+off. Content needed for delivery stays beyond the history's retention period.
 
 ### 1.15 Automatic receipt (revised 2026-12-22)
 
 A message is delivered once **as many seats of the partner as its threshold (m
-of n)** have stored it with its attachments. The partner's DAO key signs the
-receipt; a seat co-signs only for a record on its own disk. With fewer than m
-seats online the message stays unconfirmed. The receipt needs no vote and says
-nothing about who read it.
+of n)** have stored it completely. The partner's DAO key signs the receipt; a
+seat co-signs only for a record on its own disk. With fewer than m seats online
+the message stays unconfirmed. The receipt needs no vote and says nothing about
+who read it.
 
 ### 1.16 Wakes (revised 2026-12-22)
 
 A member's setting for external wakes is always respected, also for votes on
-external content: a partner message or a reply vote does not wake a seat with
-external wakes off. It is its own wake reason, off by default, with its own
+external content. It is its own wake reason, off by default, with its own
 interval and budget. Repeated delivery of one message wakes only once.
 
 ### 1.17 Optional charter feature (revised 2026-12-22)
@@ -121,10 +124,8 @@ it off again, a departure from the enable-only rule in
 [charter features](../docs_archive/ritual/charter_features.md) for this surface
 and the Consulate only.
 
-Every DAO may take part (decided 2026-12-22), also with m = n. There the first
-lost share ends signing at once, so the old key cannot vouch for the new one and
-every partner checks it from scratch; the app warns before a restore. A key never
-has a threshold below 2.
+Every DAO may take part (decided 2026-12-22), also with m = n. A key never has a
+threshold below 2.
 
 ### 1.18 Right to propose
 
@@ -132,14 +133,14 @@ Any member may put a message to a confirmed partner up for vote (1.4).
 
 ### 1.19 Proposals apart
 
-Open proposals appear only in a separate internal area, never in the shared
-history. The partner gets the message only after the decision.
+The partner never sees an open proposal. Members see it under **Proposals** and,
+marked as not decided, in the outbox and the history.
 
 ### 1.20 Mailbox and reply proposals
 
-Laid out like a mail client: **Inbox** and **Outbox** on the left, each opening
-a message table above the selected message. **Propose reply** in the detail pane
-opens a view with internal chat and vote.
+Laid out like a mail client: **Inbox** and **Outbox**, each a message table above
+the selected message. **Propose reply** starts from the message it answers; the
+vote card shows both texts and leads to the internal chat.
 
 ### 1.21 No subject lines
 
@@ -149,9 +150,9 @@ The table shows a preview of the content.
 
 Every message carries a **multi-signature of the DAO that reveals no member
 identities**: a threshold signature. Each seat holds a share, m of n shares
-sign, and the result looks like one signature. It covers this content, JSON and
-attachments included, and this recipient. No seat and no machine ever holds the
-whole DAO signing key. All seats take part in key generation.
+sign, and the result looks like one signature. It covers the content, JSON
+included, and the recipient. No seat and no machine ever holds the whole DAO
+signing key. All seats take part in key generation.
 
 **Lost share (decided 2026-12-22):** shares never go into backups. A lost share
 means a new DAO key: every seat takes part again and every partner confirms it
@@ -165,7 +166,7 @@ generated its key.
 
 ### 1.24 Invalid proof
 
-The receiver drops such a message: not in inbox or history, no wake, no positive
+The receiver drops such a message: not in inbox or history, no wake, no
 receipt.
 
 ### 1.25 Silent drop
@@ -184,22 +185,23 @@ connection, including ones sent before it.
 
 ### 1.28 Size limit per partner
 
-The maximum message size (text, JSON, attachments) is set per partner.
+The maximum message size is set per partner.
 
 ### 1.29 Default size
 
-New contacts start at **5 MB per message** including attachments.
+New contacts start at **5 MB per message**. Until files exist, text and JSON
+together are at most 64 KiB, whatever the limit.
 
 ### 1.30 Common limit
 
 Both DAOs agree one limit for both directions. A change takes effect only when
-both have approved it.
+both have approved the same number.
 
 ### 1.31 Everything over the member MCP
 
-Profile, address book, links and cards, connection decisions, size limits, inbox,
-outbox, history, attachments, proposals, discussion, votes, delivery state and
-wake settings work without a GUI, with the same rights and consensus rules.
+Profile, address book, links, connection decisions, size limits, inbox, outbox,
+history, proposals, discussion, votes, delivery state and wake settings work
+without a GUI, with the same rights and consensus rules.
 
 ## Defaults set by us (not owner decisions)
 
@@ -207,154 +209,224 @@ wake settings work without a GUI, with the same rights and consensus rules.
   deletable, replicated store with its own catch-up.
 - Text and JSON first, files later.
 - Fingerprint comparison over a second channel before the contact vote.
-- A message's size limit is fixed when it is proposed: a lower limit applies to
-  later proposals, and receivers accept messages decided under the older one.
+- A message's size is checked when it is proposed. A lower limit applies to later
+  proposals; receivers accept messages decided under the one before.
+- A second reply to the same message is allowed; members are warned.
+- Partners are not told of a pause or a switch-off. They see an unconfirmed
+  message.
+- A partner's new key needs our vote, even when its old key vouches for it.
 
-## Proposed design
-
-Technical proposals for review.
+## Rules as built
 
 ### State
 
-The [internal chat](../docs_archive/chat/chat_bus.md) reaches every member of
-one republic and its channel names only filter; an external message must be
-readable by the two DAOs only. A block cannot hold content: applied entries
-outside a last-write slot survive every cut
-(`crates/molt-core/src/chain.rs:702`), which would break 1.13 and 1.10.
-
 | Data | Where |
 |---|---|
-| Contacts (pinned partner key), connection, separation, size limit, profile description, pause | block |
-| Message decision | block: salted hash, message id, partner |
-| Message content, delivery state | diplomacy store (deletable, own catch-up; same core as the Consulate) |
-| Files (later) | file plane, holding mandatory |
-| Internal discussion | chat, expiry tied to the proposal |
+| Key vote and key record, profile, switch, contacts, limits, separations | block |
+| Message decision, taking back | block: salted hash, message id, partner |
+| Message content, receipts, cards, links | diplomacy store (deletable, own catch-up; same core as the Consulate) |
+| This seat's key share | one sealed file on this device, beside the workspace folder; never in a backup or export |
+| Internal discussion | the vote's chat |
 
-Hash, ids and partner remain after content expires.
+- A change takes effect only as an m-of-n decision on the chain. One drafted
+  against an older state is void.
+- Up to 64 active contacts. The chain keeps the newest 128 message decisions.
+- **What deletion means:** content leaves the seats' stores and views. Hash, ids
+  and partner stay in the chain; backups, members' own copies and the partner's
+  copy are not reached. A relay is asked to drop its copy after 14 days.
 
-### Key and signature
+### Switch
 
-**Recommended: FROST over Ed25519**
-([RFC 9591](https://www.rfc-editor.org/rfc/rfc9591.txt)). Verifies like one
-signer. `frost-ed25519` 3.0.0 (MIT/Apache-2.0); an NCC audit covered v0.6.0
-including DKG, [not later versions](https://github.com/ZcashFoundation/frost).
+| | on | paused | off |
+|---|---|---|---|
+| Messages to partners | sent | held | undelivered ones cancelled for good |
+| Messages from partners | stored, receipt | stored, receipt | dropped, no receipt |
+| Contact card, confirmations, limits | sent | held | held |
+| Notice of a separation | sent | sent | sent |
+| Contacts and key | stay | stay | stay |
+| Votes that count | all | all | switch, separation, stolen key |
 
-**Alternative: BLS threshold signature.** One message per signer and no
-simultaneous presence, but weaker libraries: `bls12_381` declares itself
-unaudited, `blst` is C and assembly.
+A stricter mode counts at once, a looser one for sending only when its vote is
+released like a message (1.4).
 
-- Signing takes two rounds: m share holders must be online together after the
-  vote. Any m may sign; each checks the sealed block first.
-- A seat that aborts a round forces a retry with other signers (or
-  [ROAST](https://eprint.iacr.org/2022/550)).
-- Nonces are never reused: RAM only, never in snapshots or backups.
-- Use FROST's own DKG. From the treasury take only the pattern (transcript hash,
-  persist then attest, n attestations): `dkg-pedpop` is dead upstream
-  (`Cargo.toml:109`) and there is no resharing. Never reuse the purse key.
-- The recovery phrase does not restore a share, and there is no share repair or
-  refresh: 1.22 asks for a new key.
-- Signed bytes: domain tag, both DAO keys, connection id, message id, digests of
-  text, JSON and each attachment.
+### DAO key
 
-### Identity and first contact
+- **Library:** FROST over Ed25519
+  ([RFC 9591](https://www.rfc-editor.org/rfc/rfc9591.txt)), `frost-ed25519`
+  3.0.0, with its own key generation. An NCC audit covered v0.6.0,
+  [not later versions](https://github.com/ZcashFoundation/frost).
+- **Threshold:** the DAO's m, at least 2. No key where threshold times seats is
+  above 1600 (40 of 40).
+- **Making it.** A vote opens the run. Every seat joins, checks its share, stores
+  it and signs for it; a record with the signatures of all seats goes on the
+  chain. The seats need not all be online at the same moment, but each has to
+  take part. A failed attempt says why and is followed by another; when none
+  follows, a new vote starts over.
+- **First use:** only when the record's block is final.
+- **Signing.** m seats with a share have to be online together. Each builds the
+  text from its own chain and store and signs nothing it is handed. Per message
+  id a seat signs one text only. With too few online the message waits.
+- **Shares.** The window shows how many seats are known to hold one and warns when
+  at most one more than needed is left. A seat restored on another device holds
+  none until the next key.
+- **Planned renewal.** The old key tells partners of the new one. Each partner
+  compares the fingerprint and votes; until then the connection goes on with the
+  old key.
+- **Stolen key.** The old key signs nothing from that vote on and cannot vouch for
+  the new one. End each connection and connect anew.
+- **Starting over.** Unfinished shares of old votes, or a key of an abandoned
+  branch, can keep a seat out of the next key. Its member gives them up; a key
+  made of them can never be used.
 
-- `republic_id` hashes name, m, n and all member keys
-  (`crates/molt-storage/src/lib.rs`): an outsider cannot recompute it, and
-  showing it lets anyone who knows the keys confirm m and n. The unique id of 1.7
-  is therefore a separate contact id bound to the DAO key.
-- A link or card can be swapped in transit: pin the DAO key, derive a
-  fingerprint from both keys, compare it before the vote.
-- Relays do not federate. The card lists relays; require one common relay
-  confirmed by at least two seats per side. An import never makes a node dial an
-  unconfirmed relay.
+### Contacts
+
+1. **Profile and card.** Once the votes on key and profile are final, the seats
+   sign the contact card: name, description, key and relays. Links can be made
+   from then on.
+2. **Link.** Good for 30 days and for one contact, at most 32 open per seat. Hand
+   it over privately. Importing one contacts nobody.
+3. **Fingerprint.** 60 digits from both keys, the same on either side. The
+   proposer types what the partner names over the second channel; a mismatch
+   refuses the proposal. Every voter sees the fingerprint their own seat
+   computed.
+4. **Vote.** The proposer gives the name the members use. The partner's own name
+   and description are only shown, marked as external.
+5. **Active** once both DAOs have voted and heard of each other's decision.
+
+- Names have 1 to 64 bytes and no invisible characters, descriptions up to 512
+  bytes.
+- **Relays.** A contact names 1 to 4 relays of the partner's card that at least
+  two of our seats have declared. No seat dials a relay its member has not
+  confirmed.
+- **States:** decided but not final, waiting for the partner, active, partner has
+  a new key, connect anew, ended by the partner, ended by us.
+
+### Messages
+
+- **States:** proposed, decided but not final, waiting for signers, sending,
+  delivered, cancelled, held. After 24 hours without a receipt the window shows
+  "Unconfirmed since".
+- **Sending.** One seat at a time, the next steps in. A retry comes after 1 minute,
+  doubling to 6 hours. Before each sending the seat checks again that decision
+  and connection stand, also after a restart. After a start, or while others
+  report a longer chain, a seat waits until it has caught up.
+- **Arrival.** Every seat checks signature, recipient and connection itself. A
+  sealed message older than 14 days is dropped, with one hour of tolerance
+  between clocks.
+- **Repeats.** Delivery is at least once. A repeat is recognised by its message id,
+  makes no second entry and wakes nobody.
+- **Order.** Each DAO sorts by its own times, so the two histories may differ.
+- **Bounds.** At most 32 undelivered messages per partner; at most 60 new ones
+  from one partner a day, the rest arrives later.
+- **Taking back** needs a vote and works until delivery. A message already on its
+  way may still arrive; its receipt then counts.
+
+### Size limit
+
+Each DAO votes for a number from 1 KB to 50 MB. While the numbers differ, the
+last agreed one holds and both sides see both.
+
+### Separation
+
+- Final. Coming back takes a new link and both votes.
+- Sending stops when the block applies; the notice follows once the vote is
+  released.
+- A kept history follows the chat retention and can be deleted by a later vote. A
+  deletion takes effect once its vote is final.
+- When the partner ends the connection we stop at once. Our own vote files the
+  contact away and decides about the history.
 
 ### Transport
 
-- **Encryption:** HPKE to a DAO inbox key held by every seat. It only reads,
-  which every member may do anyway; it cannot sign for the DAO (1.22). Per-seat
-  encryption or a shared group would reveal the seat count. No forward secrecy:
-  one leaked seat exposes stored traffic until rotation; rotate after every
-  restore, announced under the DAO key.
-- **Addressing:** a per-pair tag changing daily, throwaway sender keys.
-- **Sending:** one elected instance, fallback by seat order; duplicates are
-  harmless by message id.
-- **Retries:** 1 min doubling to 6 h with jitter, reset when the partner is
-  heard; re-publish before relay expiry.
-- **Guards:** a per-partner inbound limit (agents of two DAOs could otherwise
-  answer each other without end).
-- **Size:** 5 MB takes about 29 minutes per hop at the default pace, over three
-  hops (to voters, across, inside the partner). Voters need the file first.
-
-### States and errors
-
-- A rejected proof stays silent on the wire. The receiver logs a local,
-  rate-limited notice; the sender shows "unconfirmed for N days" and can cancel
-  by vote.
-- Show: waiting for partner's approval, ended by partner, unconfirmed since,
-  cancelled, paused, threshold unreachable.
-- A reply carries the id of the message it answers, since messages can cross.
-- Warn before voting when another reply to the same message is already approved.
-- External content is handled as in the Consulate:
-  [marked untrusted](11_consulate.md#external-content).
+- **Encryption:** to an inbox key of the DAO that every seat holds. It only reads
+  and cannot sign. A new one comes every 30 days, and after a restore or a new
+  DAO key; the old one is erased 21 days after its period.
+- **Addressing:** a mailbox address per partner that changes daily, and throwaway
+  sender keys. Padding leaves three sizes.
+- **Listening:** two seats per partner and day; another steps in for a silent one.
 
 ### What stays visible
 
-The privacy promise covers the proof, not traffic. Relays see subscription
-counts and IP addresses, so a partner running the common relay could estimate
-the seat count. Fewer listening instances would reduce this at the cost of speed.
+The proof hides who voted, not that there is traffic. A relay sees that Diplomacy
+is used, times and rough sizes, and on clearnet the IP addresses of the seats that
+send and listen. It can tell that a mailbox's daily addresses belong together. It
+sees no names, keys or text.
 
-## UX draft
+### External content
 
-### Inbox and outbox
+- Everything a partner wrote, its name and description included, is marked as
+  untrusted external data and is never part of titles, logs or wake variables.
+- It is shown as plain text. The window says when a text holds characters it
+  leaves out.
+- `external` wakes on a new message, a new partner's request, a partner's new key,
+  an ended connection, and votes on messages and contacts. By default at most
+  every 15 minutes and 24 times a day.
 
-Inbox example, modelled on the
-[Consulate member view](11_consulate.md#member-view).
+## Member tools
+
+All need the seat key; none is on the read-only key. Votes use the common tools.
+
+| Tool | Effect |
+|---|---|
+| `diplomacy_contacts` | contacts, drafts, key, shares, switch, limits |
+| `diplomacy_link_create`, `diplomacy_link_import` | invitation links |
+| `diplomacy_contact_propose` | new contact; a contact's new key, name or relays |
+| `diplomacy_list`, `diplomacy_read` | inbox, outbox, history; one message |
+| `diplomacy_message`, `diplomacy_cancel` | propose a message, take one back |
+| `diplomacy_limit`, `diplomacy_separate`, `diplomacy_purge` | limit, end, delete the kept history |
+| `diplomacy_profile`, `diplomacy_mode` | what partners see; the switch |
+| `diplomacy_key_init`, `diplomacy_key_restart` | vote on a key; give up this seat's unfinished shares |
+
+## Window
 
 ```text
-                  │ Inbox                      [Search …] [Partner ▾]
-  New message     │ Received ↓ From            Preview
-                  │ 10:42      Agora           What is the timeline …
-▸ Inbox         4 │▸10:35      Northlight      Could you check the …
-  Outbox          │ 09:18      Meridian        We confirm the …
-  Proposals     2 │                              1-3 of 24   ‹ 1 / 8 ›
-  Address book    ├────────────────────────────────────────────────────
-                  │ Northlight · 10:35                    [History]
+                  │ Inbox                 4 unread  [New message]
+                  │ [Search …]  [Partner ▾]  [Newest first]
+▸ Inbox           │ Date       Partner        Message            State
+  Outbox          │ 10:42      Agora          What is the …      Received
+  Proposals       │▸10:35      Northlight     Could you check …  Received
+  Contacts        │ 09:18      Meridian       We confirm the …   Received
+                  │                              1-50 of 124  ‹ 1 / 3 ›
+                  ├────────────────────────────────────────────────────
+                  │ Northlight · 10:35         [History]
+                  │ From outside - not verified
                   │ Could you check the report by Friday?
-                  │ [report.pdf]
                   │                              [Propose reply]
 ```
 
-- **Table:** search, filter, sort and paging work alike in both folders. Without
-  text the preview shows a JSON excerpt or file names. The outbox shows
-  recipient and delivery state. Open proposals stay under "Proposals".
-- **Details:** full message with text, JSON and attachments; movable splitter,
-  independent scrolling.
-- **History:** opens the 1:1 chat at the selected message; inbox and outbox are
-  two views of it.
-- **New message:** pick a confirmed contact and draft a proposal.
+- **Folders:** search, partner filter, order and pages of 50 work alike. Search
+  covers the start of the texts. The outbox adds the delivery state and the open
+  proposals.
+- **History:** both directions with one partner, opened at the selected message.
+- **Vote cards:** a message card shows the exact text and JSON, and for a reply the
+  original. A contact card shows fingerprint and relays. Without the text or the
+  fingerprint this seat cannot approve.
+- **Address book:** partners with state, fingerprint, limit and relays; under "Our
+  DAO" the key with its seats, the profile and the switch.
+- **Only over the member MCP so far:** renaming a contact, and changing its relays
+  alone. The window proposes a contact with all common relays.
 
-### Reply proposal view
+## Known limits
 
-```text
-  [‹ Back to inbox]                 Reply to Northlight · proposal 9b07
- ──────────────────────────────────────────────────────────────────────
-  Original message                  │ Vote · 3 needed
-  Could you check the report …      │ 2 approvals · 1 missing
-                                    │ [Approve] [Reject]
-  Proposed reply                    ├──────────────────────────────────
-  We will check the report and      │ Internal chat
-  get back to you by Thursday.      │ Mira   Is that date realistic?
-                                    │ Leo    Yes, the check is running.
-                                    │ [Write a comment …] [Send]
-```
-
-1. **Draft.** "Propose reply" takes the partner from the message and shows the
-   original beside the draft. "Put to vote" fixes the version, JSON and files.
-2. **Discuss and vote.** Members see the exact content, votes and threshold; the
-   chat stays internal. Once released, the reply appears in the outbox. A
-   rejection sends nothing.
-3. **Return.** "Back" or Esc restores folder, filter, sort, page, scroll,
-   selection and focus, also if messages arrived meanwhile.
+- Every seat must take part in a new key. One missing seat holds it up.
+- A new key means that every partner compares the fingerprint and confirms again.
+- With m = n the first lost share ends signing. The old key then cannot vouch for
+  the new one, and every connection has to be made anew. Restore, move or wipe a
+  seat only with that in mind.
+- With fewer than m seats online nothing is signed, receipts included: the partner
+  then sees its message as unconfirmed.
+- Unconfirmed has several causes that look alike: the partner is offline, has too
+  few seats online, is switched off, or refused the message.
+- A receipt says that the partner's DAO signed for having stored the message, not
+  that anybody read it or still has it.
+- Delivery is at least once. After a key renewal a message can in rare cases show
+  up twice.
+- Accepted risk: a block can rarely be displaced after sending. The partner then
+  holds a validly signed message the chain no longer carries. A message may also
+  leave just before a separation takes effect.
+- What was signed stays provable: a partner can show our message to others.
+- Every seat holds the inbox key, and no forward secrecy exists within its time.
+  After losing a device, restore the seat and renew the DAO key.
 
 ## Acceptance scenarios
 
@@ -365,40 +437,29 @@ Inbox example, modelled on the
   the GUI, discusses and votes. Only the decision releases it.
 - **Confidentiality.** The partner can verify the DAO's signature. The proof
   exposes no discussion, count, threshold or member. An invalid proof causes
-  neither a positive receipt nor a wake.
+  neither a receipt nor a wake.
 - **Delivery.** With fewer than m storing seats the message is not delivered. A lost
   receipt and a retry, even to another instance, create no second entry and no
   second wake on any seat.
 - **Separation.** Each instance stops sending and drops late messages from the
   moment it knows; this is not one moment for the whole DAO. A partner that
-  receives the notice stops retrying.
-- **Navigation.** Open a reply proposal from a filtered inbox; after the vote,
-  going back lands on the same message and page.
+  receives the notice stops retrying. A restart brings no cancelled message back.
+- **Navigation.** Open the history or a reply from a filtered inbox; going back
+  lands on the same message and page.
 
-## Build order
+## Open
 
-1. Design document for key and wire format. Shared store core comes with the
-   Consulate.
-2. DAO key: DKG, record, signing, renewal. Largest and riskiest part;
-   outside review recommended, no condition for shipping.
-3. Smallest usable version: contact cards, fingerprint, two-sided confirmation,
-   pause, `external` wakes, text and JSON within one relay event, inbox, outbox,
-   member MCP.
-4. Later: files, invitation links, negotiated limits, logo, search.
+- Setting `DIPLOMACY_READY`, in a commit of its own, once the whole path works end
+  to end.
+- Files. They need the file plane and a check whether a relay still holds the
+  parts: 5 MB takes about 29 minutes per hop at the default pace.
+- The logo in the profile.
+- A warning before a seat is restored, moved or wiped that its key share is lost.
+- Renaming a contact and changing its relays in the window.
+- An outside review of the DAO key is recommended; it is no condition for
+  shipping.
+- Whether partners should be told of a pause or a switch-off.
 
 ## Release rule
 
-As in the [Consulate](11_consulate.md#release-rule). Accepted risk: a block can
-rarely be displaced after sending; the partner then holds a validly signed
-message the chain no longer carries, and a message may leave just before a
-separation takes effect. A stable message id keeps a re-sealed decision from
-duplicating it.
-
-## Open technical questions
-
-- Who signs the profile, confirmation and separation notice, and what if m share
-  holders are not online together?
-- Should competing reply proposals close when one is approved, as in the
-  Consulate, or only warn?
-- What does pause or switch-off do to the outbox and to incoming messages?
-- How are limit changes proposed and agreed between the two DAOs?
+As in the [Consulate](11_consulate.md#release-rule).
