@@ -164,6 +164,9 @@ pub(crate) struct Life {
     /// It came while the store was not caught up: this seat may have signed
     /// on it and forgotten.
     pub(crate) caught: bool,
+    /// It was listed before it came, or came while catching up: this seat
+    /// did not see which intake was first.
+    pub(crate) missed: bool,
     /// Whether it was closed when it came; `None` = not judged yet.
     late: Option<bool>,
     /// Closed here.
@@ -259,10 +262,20 @@ pub(crate) fn is_decision(kind: ClosedKind) -> bool {
     matches!(kind, ClosedKind::Answer | ClosedKind::Discard)
 }
 
+fn epochs(e: &Entry) -> impl Iterator<Item = u32> + '_ {
+    intakes(e).map(|i| i.epoch).chain(messages(e).map(|m| m.epoch))
+}
+
 /// Every seat that took the request in, or signed the message, did so
 /// before the latest `off`.
+fn all_before_off(mode: &Mode, e: &Entry) -> bool {
+    epochs(e).max().is_some_and(|epoch| mode.closes(epoch))
+}
+
+/// The latest `off` closed it, as far as this seat can tell. One it missed
+/// takes no decision from it once any seat had it before.
 pub(crate) fn closed_by_off(mode: &Mode, e: &Entry) -> bool {
-    intakes(e).map(|i| i.epoch).chain(messages(e).map(|m| m.epoch)).max().is_some_and(|epoch| mode.closes(epoch))
+    all_before_off(mode, e) || (e.life.missed && epochs(e).any(|epoch| mode.closes(epoch)))
 }
 
 /// No honest seat takes a request in while the Consulate is off.
@@ -299,6 +312,19 @@ impl Facts {
     /// So many others include an honest one, or are all there are.
     fn vouchers(&self) -> usize {
         self.m.min(self.seats.len().saturating_sub(1)).max(1)
+    }
+
+    /// How the others say `e` ended.
+    fn others<'a>(&'a self, e: &'a Entry) -> impl Iterator<Item = Closed> + 'a {
+        marks(e).filter(|m| m.by != self.me && self.seats.contains(&m.by)).filter_map(|m| m.closed)
+    }
+
+    /// The latest `off` closed it: every intake says so, or one does and
+    /// enough others.
+    fn off(&self, e: &Entry) -> bool {
+        all_before_off(&self.mode, e)
+            || epochs(e).any(|epoch| self.mode.closes(epoch))
+                && self.others(e).filter(|c| c.kind == ClosedKind::Off).count() >= self.vouchers()
     }
 }
 
@@ -483,15 +509,15 @@ impl State {
             match o.shelf.open_root(ExtRecord::Request(r.clone()), &i.via, &r.key, self.roster().len(), local) {
                 Err(why) => verdict = Verdict::Full(why),
                 Ok(id) => {
-                    let caught = !o.shelf.meta.synced;
-                    o.shelf.edit(&id, |life| (life.since, life.caught) = (now, caught));
+                    let (caught, listed) = (!o.shelf.meta.synced, o.sync.lists(&id));
+                    o.shelf.edit(&id, |life| (life.since, life.caught, life.missed) = (now, caught, caught || listed));
                     for i in &found {
                         if let Err(why) = o.shelf.put(ExtRecord::Intake(i.clone()), local) {
                             tracing::debug!(why, "ext_intake=refused");
                         }
                     }
                     // before the next one asks for a place
-                    if o.shelf.root(&id).is_some_and(|e| closed_by_off(&mode, e)) || decided_on(group, &r.id) {
+                    if o.shelf.root(&id).is_some_and(|e| all_before_off(&mode, e)) || decided_on(group, &r.id) {
                         o.shelf.edit(&id, |life| life.late = Some(true));
                     }
                     o.touched.insert(id);
@@ -518,8 +544,8 @@ impl State {
         match o.shelf.open_root(rec, &m.by, &m.key, self.roster().len(), local) {
             Err(why) => Verdict::Full(why),
             Ok(id) => {
-                let caught = !o.shelf.meta.synced;
-                o.shelf.edit(&id, |life| (life.since, life.caught) = (now, caught));
+                let (caught, listed) = (!o.shelf.meta.synced, o.sync.lists(&id));
+                o.shelf.edit(&id, |life| (life.since, life.caught, life.missed) = (now, caught, caught || listed));
                 o.touched.insert(id);
                 Verdict::Took
             }
@@ -559,7 +585,7 @@ impl State {
         if old.is_none() {
             match rec {
                 // a later intake would reopen what an off had closed
-                ExtRecord::Intake(_) | ExtRecord::Message(_) if e.life.closed.is_some() || closed_by_off(&mode, e) => {
+                ExtRecord::Intake(_) | ExtRecord::Message(_) if e.life.closed.is_some() || all_before_off(&mode, e) => {
                     return Verdict::No(CLOSED);
                 }
                 ExtRecord::Message(m) if undecided(&o.shelf, m) >= 2 * MESSAGES_PER_SEAT => return Verdict::No("messages"),
@@ -617,7 +643,7 @@ impl State {
         if let Some((pid, kind, _)) = f.decisions.get(id) {
             return Some((*kind, Some(*pid)));
         }
-        if closed_by_off(&f.mode, e) {
+        if f.off(e) {
             return Some((ClosedKind::Off, None));
         }
         if f.revoked.contains(&e.group) {
@@ -642,7 +668,7 @@ impl State {
         if life.let_out && life.decided.is_some() {
             return Some((ClosedKind::Sent, life.decided));
         }
-        if closed_by_off(&f.mode, e) {
+        if f.off(e) {
             return Some((ClosedKind::Off, None));
         }
         if f.revoked.contains(&e.group) {
@@ -666,7 +692,7 @@ impl State {
             ClosedKind::Answer | ClosedKind::Discard | ClosedKind::Sent => {
                 e.life.decided.map_or(true, |pid| self.applied_at(pid) != AppliedAt::Absent)
             }
-            ClosedKind::Off => closed_by_off(&f.mode, e),
+            ClosedKind::Off => f.off(e),
             ClosedKind::Revoked => f.revoked.contains(&e.group),
             ClosedKind::Withdrawn => true,
             ClosedKind::Dropped => !f.messages.contains_key(name) && f.cards.get(name) != Some(&true),

@@ -228,6 +228,11 @@ impl Sync {
         self.peers.values().filter(|p| p.met).count()
     }
 
+    /// Whether a peer listed `id` as this seat lacked it.
+    pub(crate) fn lists(&self, id: &Hash) -> bool {
+        self.peers.values().any(|p| p.diff.get(id).is_some_and(|r| r.mine == Mine::None))
+    }
+
     /// Whether a peer listed a root this seat does not hold and still asks
     /// for.
     pub(crate) fn lacks_roots(&self) -> bool {
