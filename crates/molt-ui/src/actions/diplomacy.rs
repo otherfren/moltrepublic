@@ -143,6 +143,8 @@ pub(crate) fn render(ui: &AppWindow) {
             1 => l.dp_unread_1.into(),
             n => l.dp_unread_n.replacen("{}", &n.to_string(), 1).into(),
         });
+        sync_strings(&g.get_waits(), &st.waits(), |m| g.set_waits(m));
+        sync_strings(&g.get_key_waits(), &st.key_waits(), |m| g.set_key_waits(m));
         sync_strings(&g.get_settling(), &st.facts.settling, |m| g.set_settling(m));
 
         g.set_history(st.in_history);

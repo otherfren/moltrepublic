@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, ContactState,
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
-    MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS,
+    MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS, WaitReason, WaitView,
 };
 use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
@@ -758,6 +758,23 @@ impl DiplomacyUi {
         .to_string()
     }
 
+    fn wait_lines(&self, of_key: bool) -> Vec<String> {
+        let l = self.lex();
+        let all = self.facts.book.iter().flat_map(|b| &b.waits);
+        let ours = all.filter(|w| matches!(w.why, WaitReason::KeyFinal | WaitReason::KeyStart) == of_key);
+        ours.filter_map(|w| wait_line(&l, w)).collect()
+    }
+
+    /// What this seat waits for, before it signs or at all.
+    pub(crate) fn waits(&self) -> Vec<String> {
+        self.wait_lines(false)
+    }
+
+    /// What the next key waits for.
+    pub(crate) fn key_waits(&self) -> Vec<String> {
+        self.wait_lines(true)
+    }
+
     pub(crate) fn links(&self) -> String {
         let n = self.facts.book.as_ref().map_or(0, |b| b.links);
         if n == 0 { String::new() } else { fill(self.lex().dp_links_open, &n.to_string()) }
@@ -863,6 +880,28 @@ impl DiplomacyUi {
     pub(crate) fn profile_hides(&self) -> bool {
         profile_of(&self.facts.group).is_some_and(|p| hides(&p.desc))
     }
+}
+
+fn wait_line(l: &Lexicon, w: &WaitView) -> Option<String> {
+    let mut line = match w.why {
+        WaitReason::Heads => l.dp_w_heads,
+        WaitReason::Store => l.dp_w_store,
+        WaitReason::Behind => l.dp_w_behind,
+        WaitReason::Fork => l.dp_w_fork,
+        WaitReason::Relay => l.dp_w_relay,
+        WaitReason::KeyFinal => l.dp_w_key_final,
+        WaitReason::KeyStart => l.dp_w_key_start,
+        // the key's own line names them
+        WaitReason::KeySeats => return None,
+    }
+    .to_string();
+    if !w.seats.is_empty() {
+        line = format!("{line} - {}", fill(l.dp_w_seats, &w.seats.join(", ")));
+    }
+    if let Some(secs) = w.secs {
+        line = format!("{line} - {}", fill(l.dp_w_most, &secs.div_ceil(60).max(1).to_string()));
+    }
+    Some(line)
 }
 
 fn too_large(r: &KeyRunView) -> bool {

@@ -769,8 +769,30 @@ impl KeyRuns {
         self.part(self.current?).map(|p| p.start.clone())
     }
 
+    /// The seats this seat's part waits for. `Some` beside them: it only asks
+    /// them what they know, for at most so long, if a relay is there.
+    pub(crate) fn waits(&self, now: u64, heard: Option<u64>) -> Option<(Vec<u16>, Option<Option<u64>>)> {
+        let left = |since: u64| heard.map(|at| at.max(since).saturating_add(REOPEN_SECS).saturating_sub(now));
+        let silent = |told: &dyn Fn(u16) -> bool| (1..=self.n).filter(|s| *s != self.me && !told(*s)).collect::<Vec<_>>();
+        let (seats, start) = match self.current.and_then(|c| self.part(c)) {
+            Some(p) => match (self.missing(), p.reopened.filter(|_| matches!(p.step, Step::Dealing(_)))) {
+                (seats, None) => (seats, None),
+                (seats, Some(_)) if !seats.is_empty() => (seats, None),
+                (_, Some(at)) => (silent(&|s| p.told.contains(&s)), Some(left(at))),
+            },
+            None => {
+                let (_, best) = self.starts.first_key_value()?;
+                // as in `choose`
+                if self.worn || self.full || self.blocked || self.challenge.is_some() || self.mine.contains(&best.run) {
+                    return None;
+                }
+                (silent(&|s| self.rows.contains(&(best.run, s))), Some(left(self.booted)))
+            }
+        };
+        (!seats.is_empty() && start != Some(Some(0))).then_some((seats, start))
+    }
+
     /// The seats a step of the current run still waits for.
-    #[cfg(test)]
     pub(crate) fn missing(&self) -> Vec<u16> {
         let Some(p) = self.current.and_then(|c| self.part(c)) else { return Vec::new() };
         let here = |s: &u16| match &p.step {

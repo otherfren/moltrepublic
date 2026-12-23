@@ -651,6 +651,48 @@ mod on_screen {
         assert!(!shown(&ui, "New attempt by vote"), "not known to be stuck");
     }
 
+    /// A seat that waits by design is not broken, and says so on every page.
+    #[test]
+    fn a_wait_is_said_with_whom_and_how_long() {
+        let wait = |why, seats: &[&str], secs| WaitView { why, seats: seats.iter().map(|s| s.to_string()).collect(), secs };
+        let heads = || wait(WaitReason::Heads, &["bob", "carol"], Some(481));
+        for (lang, line) in [
+            (0, "This seat signs nothing yet - waiting for: bob, carol - at most 9 min"),
+            (1, "Dieser Sitz signiert noch nichts - wartet auf: bob, carol - höchstens 9 min"),
+        ] {
+            for view in ["contacts", "outbox"] {
+                let mut f = facts(vec![], vec![], vec![]);
+                if let Some(b) = f.book.as_mut() {
+                    b.waits = vec![heads()];
+                }
+                let (ui, _shown) = screen_with(view, lang, f.clone());
+                assert!(shown(&ui, line), "{view} {line}");
+                if let Some(b) = f.book.as_mut() {
+                    b.waits.clear();
+                }
+                pane::apply(&ui, &bundle(lang, "w", f));
+                settle();
+                assert!(!shown(&ui, line));
+            }
+        }
+        // the key's own waits stand with the key, whose line names the missing seats
+        let mut f = facts(vec![], vec![], vec![key_init(1, KeyReason::First)]);
+        for (w, want, by_line) in [
+            (wait(WaitReason::KeyFinal, &["bob"], None), "Key decision not final yet - waiting for: bob", false),
+            (wait(WaitReason::KeyStart, &["bob"], Some(300)), "Asking the others about the key - waiting for: bob - at most 5 min", false),
+            (wait(WaitReason::KeySeats, &["bob"], None), "Key being created - missing: bob", true),
+        ] {
+            if let Some(b) = f.book.as_mut() {
+                (b.key, b.waits) = (None, vec![w]);
+            }
+            let (ui, _shown) = screen_with("contacts", 0, f.clone());
+            assert!(!shown(&ui, want));
+            press(&ui, false, "Our DAO");
+            assert!(shown(&ui, want), "{want}");
+            assert_eq!(any(&ui, |l| l.contains("waiting for: bob")), !by_line, "{want}");
+        }
+    }
+
     #[test]
     fn a_stuck_key_says_why_and_offers_a_new_vote() {
         use KeyRunFault::BadShare;

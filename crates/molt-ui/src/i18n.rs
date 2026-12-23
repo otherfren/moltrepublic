@@ -2527,6 +2527,15 @@ lexicon! {
     dp_step_missing: "missing", "fehlt";
     dp_share_none: "This seat holds no share", "Dieser Sitz hält keinen Anteil";
     dp_share_low: "{a} of {n} seats known to hold a share - {b} needed", "{a} von {n} Sitzen halten bekanntermaßen einen Anteil - {b} nötig";
+    dp_w_heads: "This seat signs nothing yet", "Dieser Sitz signiert noch nichts";
+    dp_w_store: "This seat signs nothing yet - messages are loading", "Dieser Sitz signiert noch nichts - Nachrichten laden";
+    dp_w_behind: "This seat lacks blocks and signs nothing", "Diesem Sitz fehlen Blöcke, er signiert nichts";
+    dp_w_fork: "Seats on different branches - this seat signs nothing", "Sitze auf verschiedenen Zweigen - dieser Sitz signiert nichts";
+    dp_w_relay: "No relay connected - nothing is signed", "Kein Relay verbunden - nichts wird signiert";
+    dp_w_key_final: "Key decision not final yet", "Schlüssel-Beschluss noch nicht endgültig";
+    dp_w_key_start: "Asking the others about the key", "Fragt die anderen nach dem Schlüssel";
+    dp_w_seats: "waiting for: {}", "wartet auf: {}";
+    dp_w_most: "at most {} min", "höchstens {} min";
     dp_key_open: "Keep the app open - every seat must be online", "App offen lassen - jeder Sitz muss online sein";
     dp_key_final: "Key made - not final yet", "Schlüssel erstellt - noch nicht endgültig";
     dp_key_given_up: "Old key given up - nothing can be signed", "Alter Schlüssel aufgegeben - nichts kann signiert werden";
