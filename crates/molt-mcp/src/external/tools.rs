@@ -32,7 +32,9 @@ const INSTRUCTIONS: &str = "Send requests to this organisation and read its answ
 together, so an answer takes hours or days: keep the id request_submit returns, ask request_status no more \
 often than poll_after_seconds says, then read request_result. queue_list names unconfirmed entries, \
 including messages sent by the organisation. For queue_confirm, pass the answer_id of the answer you stored \
-or the id of a standalone message.";
+or the id of a standalone message. After a renewal of your API key, repeat a request with the secret you \
+first sent it with: under the new one it can become a second request. An instance that is behind the others \
+answers invalid_key to a key it does not know yet: try another instance.";
 
 pub(super) fn service(ask: Ask, scope: u64) -> Service {
     let config = StreamableHttpServerConfig::default()
@@ -81,7 +83,8 @@ pub(super) async fn answer(service: &Service, mut head: Parts, bytes: Bytes, key
 
 /// `whole` with `{}` for `part`, which is a slice of it.
 fn without(whole: &Bytes, part: &str) -> Bytes {
-    let from = part.as_ptr().addr().saturating_sub(whole.as_ptr().addr());
+    let starts = |i: &usize| whole.get(*i..).is_some_and(|rest| std::ptr::eq(rest.as_ptr(), part.as_ptr()));
+    let from = (0..whole.len()).find(starts).unwrap_or(whole.len());
     let (head, tail) = (whole.get(..from), whole.get(from.saturating_add(part.len())..));
     [head.unwrap_or_default(), b"{}", tail.unwrap_or_default()].concat().into()
 }
