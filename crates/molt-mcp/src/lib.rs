@@ -2932,7 +2932,7 @@ pub fn tools() -> Vec<ToolDef> {
                 schema["properties"]["wiki_semantic"] = json!({ "type": "boolean", "description": "meaning search from the model in wiki_model_dir (default false)" });
                 schema["properties"]["consulate_rest"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over REST on consulate_port (default false)" });
                 schema["properties"]["consulate_mcp"] = json!({ "type": "boolean", "description": "external clients reach the Consulate over MCP on consulate_port (default false)" });
-                schema["properties"]["consulate_bind"] = json!({ "type": "string", "enum": ["127.0.0.1", "::1"], "description": "this machine only; a proxy of the operator's own serves the outside" });
+                schema["properties"]["consulate_bind"] = json!({ "type": "string", "enum": ["127.0.0.1", "::1"], "description": "the loopback address that must be there; the other one is served too where the machine has it. A proxy of the operator's own serves the outside" });
                 schema["properties"]["consulate_port"] = json!({ "type": "integer", "description": "1..65535, not mcp_port (default 4050)" });
                 schema["properties"]["wiki_model_dir"] = json!({ "type": "string", "description": "the folder holding the model; \"\" = none" });
                 schema

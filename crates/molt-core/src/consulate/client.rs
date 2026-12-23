@@ -34,7 +34,8 @@ pub fn default_door_port() -> u16 {
     DOOR_PORT
 }
 
-/// Where the listener may bind: this machine and nothing else.
+/// Where the listener must bind: this machine and nothing else. It takes the
+/// other loopback too where there is one.
 pub fn door_addr(bind: &str, port: u16) -> Result<SocketAddr, &'static str> {
     let ip = match bind {
         "127.0.0.1" => IpAddr::V4(Ipv4Addr::LOCALHOST),

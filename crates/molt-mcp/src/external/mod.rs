@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -28,18 +28,18 @@ use molt_core::{Command, Reply};
 use molt_engine::WalletHandle;
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::log_throttle::LogThrottle;
+use conns::{Conn, Conns, Socket};
 
+mod conns;
 mod rest;
 #[cfg(test)]
 mod tests;
 mod tools;
 
-/// Open connections.
-const CONNECTIONS: usize = 32;
 /// Calls of one key at the same time.
 const CALLS_PER_KEY: usize = 4;
 const HEADERS_MAX: usize = 16 * 1024;
@@ -55,7 +55,7 @@ type Ask = Arc<dyn Fn(ExternalCall) -> Pin<Box<dyn Future<Output = Answered> + S
 
 #[derive(Debug, Clone, Copy)]
 struct Times {
-    /// A connection without a valid key ends after this.
+    /// A connection ends this long after its last good key, or its opening.
     stranger: Duration,
     /// Until a request's headers are here, waiting for them included.
     headers: Duration,
@@ -64,6 +64,8 @@ struct Times {
     life: Duration,
     /// What its last answer then gets.
     drain: Duration,
+    /// A port that did not open is tried again after this.
+    retry: Duration,
 }
 
 const TIMES: Times = Times {
@@ -72,6 +74,7 @@ const TIMES: Times = Times {
     body: Duration::from_secs(30),
     life: Duration::from_secs(300),
     drain: Duration::from_secs(40),
+    retry: Duration::from_secs(5),
 };
 
 /// Serves the clients while the settings, the open republic and its charter
@@ -94,34 +97,39 @@ fn engine(handle: WalletHandle) -> Ask {
 }
 
 async fn serve_door(mut door: watch::Receiver<Door>, ask: Ask, times: Times) {
+    let mut noted = false;
     loop {
         let now = door.borrow_and_update().clone();
-        let mut up = match listener(&now).await {
-            Ok(None) => None,
-            Ok(Some((listener, scope))) => match Acceptor::new(listener, &now, scope, ask.clone(), times) {
-                Ok(up) => {
-                    tracing::info!(bind = %now.bind, port = now.port, rest = now.rest, mcp = now.mcp, "consulate_door=open");
-                    Some(up)
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "consulate_door=closed");
-                    None
-                }
-            },
-            Err(why) => {
-                tracing::warn!(port = now.port, error = %why, "consulate_door=closed");
-                None
-            }
+        let opened = match listener(&now).await {
+            Ok(None) => Ok(None),
+            Ok(Some((ports, scope))) => Acceptor::new(ports, &now, scope, ask.clone(), times).map(Some),
+            Err(e) => Err(e),
         };
+        let failed = opened.is_err();
+        let mut up = opened.unwrap_or_else(|e| {
+            if !noted {
+                tracing::warn!(port = now.port, error = %e, "consulate_door=closed");
+            }
+            None
+        });
+        noted = failed;
         let was_up = up.is_some();
+        if let Some(up) = &up {
+            let both = up.ports.second.is_some();
+            tracing::info!(bind = %now.bind, both, port = now.port, rest = now.rest, mcp = now.mcp, "consulate_door=open");
+        }
+        let again = tokio::time::sleep(times.retry);
+        tokio::pin!(again);
         loop {
             tokio::select! {
                 changed = door.changed() => {
                     if changed.is_err() {
                         return;
                     }
+                    noted = false;
                     break;
                 }
+                () = &mut again, if failed => break,
                 () = async {
                     match up.as_mut() {
                         Some(up) => up.accept_one().await,
@@ -138,30 +146,103 @@ async fn serve_door(mut door: watch::Receiver<Door>, ask: Ask, times: Times) {
     }
 }
 
-/// The bound port and the republic it serves; `None`: nothing to serve.
-async fn listener(door: &Door) -> std::io::Result<Option<(TcpListener, u64)>> {
-    let Some(scope) = door.open.filter(|_| door.rest || door.mcp) else { return Ok(None) };
-    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_string());
-    let at = door_addr(&door.bind, door.port).map_err(refused)?;
-    let listener = TcpListener::bind(at).await?;
-    if listener.local_addr()? != at {
-        return Err(refused("bound elsewhere"));
-    }
-    Ok(Some((listener, scope)))
+/// The port on both loopbacks: a client that says `localhost` may reach
+/// either.
+struct Ports {
+    first: TcpListener,
+    /// `None`: this machine has only one.
+    second: Option<TcpListener>,
 }
 
-/// The bound port and its connections. Dropping it closes all of them.
+impl Ports {
+    /// `at` must be there; the other one only where the machine has it.
+    async fn bind(at: SocketAddr) -> std::io::Result<Self> {
+        let first = bind(at).await?;
+        let other: IpAddr = if at.is_ipv4() { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() };
+        let second = match bind(SocketAddr::new(other, first.local_addr()?.port())).await {
+            Ok(second) => Some(second),
+            Err(e) if not_here(&e) => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self { first, second })
+    }
+
+    /// Cancel-safe.
+    async fn accept(&self) -> std::io::Result<TcpStream> {
+        let second = async {
+            match &self.second {
+                Some(l) => l.accept().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            one = self.first.accept() => one,
+            one = second => one,
+        }
+        .map(|(sock, _)| sock)
+    }
+}
+
+/// Binds `at` and nothing else; an error names it.
+async fn bind(at: SocketAddr) -> std::io::Result<TcpListener> {
+    let named = |e: std::io::Error| Unbound { at, why: e };
+    let listener = TcpListener::bind(at).await.map_err(|e| std::io::Error::new(e.kind(), named(e)))?;
+    let is = listener.local_addr()?;
+    if is.ip() != at.ip() || (at.port() != 0 && is != at) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "bound elsewhere"));
+    }
+    Ok(listener)
+}
+
+#[derive(Debug)]
+struct Unbound {
+    at: SocketAddr,
+    why: std::io::Error,
+}
+
+impl std::fmt::Display for Unbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.at, self.why)
+    }
+}
+
+impl std::error::Error for Unbound {}
+
+/// EAFNOSUPPORT, which has no [`std::io::ErrorKind`].
+const NO_FAMILY: i32 = if cfg!(windows) {
+    10_047
+} else if cfg!(target_os = "linux") {
+    97
+} else {
+    47
+};
+
+/// Whether the machine lacks the address or its whole family; anything else
+/// keeps the door closed.
+fn not_here(e: &std::io::Error) -> bool {
+    let os = e.get_ref().and_then(|e| e.downcast_ref::<Unbound>()).and_then(|u| u.why.raw_os_error());
+    e.kind() == std::io::ErrorKind::AddrNotAvailable || os == Some(NO_FAMILY)
+}
+
+/// The bound ports and the republic they serve; `None`: nothing to serve.
+async fn listener(door: &Door) -> std::io::Result<Option<(Ports, u64)>> {
+    let Some(scope) = door.open.filter(|_| door.rest || door.mcp) else { return Ok(None) };
+    let at = door_addr(&door.bind, door.port).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
+    Ok(Some((Ports::bind(at).await?, scope)))
+}
+
+/// The bound ports and their connections. Dropping it closes all of them.
 struct Acceptor {
-    listener: TcpListener,
+    ports: Ports,
     face: Face,
-    slots: Arc<Semaphore>,
-    conns: JoinSet<()>,
+    conns: Arc<Conns>,
+    tasks: JoinSet<()>,
 }
 
 impl Acceptor {
-    fn new(listener: TcpListener, door: &Door, scope: u64, ask: Ask, times: Times) -> std::io::Result<Self> {
+    fn new(ports: Ports, door: &Door, scope: u64, ask: Ask, times: Times) -> std::io::Result<Self> {
         let face = Face {
-            port: listener.local_addr()?.port(),
+            port: ports.first.local_addr()?.port(),
             rest: door.rest,
             mcp: door.mcp.then(|| tools::service(ask.clone(), scope)),
             scope,
@@ -170,33 +251,28 @@ impl Acceptor {
             throttle: Arc::new(LogThrottle::default()),
             times,
         };
-        Ok(Self { listener, face, slots: Arc::new(Semaphore::new(CONNECTIONS)), conns: JoinSet::new() })
+        Ok(Self { ports, face, conns: Conns::new(times.stranger), tasks: JoinSet::new() })
     }
 
     /// Cancel-safe: its only awaits before the spawn are the accept and a pause.
     async fn accept_one(&mut self) {
-        while let Some(ended) = self.conns.try_join_next() {
+        while let Some(ended) = self.tasks.try_join_next() {
             if ended.is_err_and(|e| e.is_panic()) {
                 tracing::error!("consulate_client=panicked");
             }
         }
-        let (sock, _) = match self.listener.accept().await {
-            Ok(accepted) => accepted,
+        let sock = match self.ports.accept().await {
+            Ok(sock) => sock,
             Err(e) => {
                 tracing::warn!(error = %e, "consulate_accept=failed");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 return;
             }
         };
-        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+        let (face, tasks) = (self.face.clone(), &mut self.tasks);
+        if self.conns.open(|conn| tasks.spawn(face.serve(sock, conn))).is_none() {
             self.face.note("external_full");
-            return;
-        };
-        let face = self.face.clone();
-        self.conns.spawn(async move {
-            let _slot = slot;
-            face.serve(sock).await;
-        });
+        }
     }
 }
 
@@ -254,40 +330,38 @@ struct Face {
 }
 
 impl Face {
-    async fn serve(self, sock: TcpStream) {
-        let known = AtomicBool::new(false);
+    async fn serve(self, sock: TcpStream, place: Conn) {
         let times = self.times;
-        let (face, seen) = (&self, &known);
-        let svc = service_fn(move |req: Request<Incoming>| async move { Ok::<_, Infallible>(face.answer(req, seen).await) });
+        let (face, held) = (&self, &place);
+        let svc = service_fn(move |req: Request<Incoming>| async move { Ok::<_, Infallible>(face.answer(req, held).await) });
+        let io = TokioIo::new(Socket { tcp: sock, conn: place.clone() });
         let conn = hyper::server::conn::http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(times.headers)
             .max_buf_size(HEADERS_MAX)
-            .serve_connection(TokioIo::new(sock), svc);
+            .serve_connection(io, svc);
         tokio::pin!(conn);
         // how a client's connection breaks is no news of this node
         tokio::select! {
             _ = conn.as_mut() => return,
-            () = tokio::time::sleep(times.stranger) => {}
-        }
-        if !known.load(Ordering::Acquire) {
-            return;
-        }
-        tokio::select! {
-            _ = conn.as_mut() => return,
+            () = place.strange() => return,
             () = tokio::time::sleep(times.life) => {}
         }
         conn.as_mut().graceful_shutdown();
         let _ = tokio::time::timeout(times.drain, conn).await;
     }
 
-    async fn answer(&self, req: Request<Incoming>, known: &AtomicBool) -> Response<Body> {
-        self.admit(req, known).await.unwrap_or_else(|e| refusal(&e))
+    async fn answer(&self, req: Request<Incoming>, conn: &Conn) -> Response<Body> {
+        let mut r = self.admit(req, conn).await.unwrap_or_else(|e| refusal(&e));
+        if !conn.answered() {
+            r.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
+        r
     }
 
     /// The order is part of the contract: nothing of a body is read before
     /// the key is good.
-    async fn admit(&self, req: Request<Incoming>, known: &AtomicBool) -> Result<Response<Body>, ExternalError> {
+    async fn admit(&self, req: Request<Incoming>, conn: &Conn) -> Result<Response<Body>, ExternalError> {
         let (mut head, body) = req.into_parts();
         let key = take_key(&mut head.headers);
         if head.method == http::Method::OPTIONS {
@@ -301,6 +375,7 @@ impl Face {
             Err(Miss::Path) => return Err(Code::NotFound.into()),
             Err(Miss::Method(allow)) => return Ok(wrong_method(allow)),
         };
+        conn.asked();
         let id = match self.call(&key, ExternalAsk::Check).await {
             Ok(ExternalAnswer::Checked { key, .. }) => key,
             Ok(_) => return Err(Code::Busy.into()),
@@ -311,7 +386,9 @@ impl Face {
                 return Err(e);
             }
         };
-        known.store(true, Ordering::Release);
+        if !conn.good(&id) {
+            return Err(Code::Busy.into());
+        }
         let _slot = self.calls.take(&id).ok_or(Code::Busy)?;
         if head.uri.query().is_some() {
             return Err(ExternalError::malformed("no query here"));
@@ -432,6 +509,6 @@ fn wrong_method(allow: &'static str) -> Response<Body> {
 
 /// The bound address, for tests.
 #[cfg(test)]
-fn addr_of(a: &Acceptor) -> std::net::SocketAddr {
-    a.listener.local_addr().expect("bound")
+fn addr_of(a: &Acceptor) -> SocketAddr {
+    a.ports.first.local_addr().expect("bound")
 }
