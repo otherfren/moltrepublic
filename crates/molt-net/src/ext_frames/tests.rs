@@ -289,7 +289,7 @@ fn a_bad_frame_is_refused() {
     for (i, f) in bad.iter().enumerate() {
         assert_eq!(ExtFrame::from_frame(f), Err(ExtFrameError::Malformed), "{i}");
     }
-    let foreign = set(&want, EXT_WANT_TAG.len(), 2);
+    let foreign = set(&want, EXT_WANT_TAG.len(), 3);
     assert_eq!(ExtFrame::from_frame(&foreign), Err(ExtFrameError::UnknownBook));
     assert_eq!(ExtFrame::from_frame(b"\x00molt-x"), Err(ExtFrameError::NotThisFrame));
 }

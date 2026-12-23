@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One seat's part in the DAO key (`docs/12_dao_chat.md`): making it and
-//! signing with it, as state machines without I/O, and the driver that runs the
-//! first in the engine.
+//! signing with it, as state machines without I/O, and the driver that runs
+//! them in the engine. And the partners: the store's rules, card, links and
+//! contacts, and the post.
 
+mod book;
+mod contact;
 mod drive;
+mod inbox_key;
 mod keyrun;
-#[cfg_attr(not(test), expect(dead_code, reason = "nothing signs before the store holds its records"))]
+mod post;
 mod sign;
 
+pub(crate) use book::Diplomacy;
 pub(crate) use drive::DaoRt;
+
+/// The partners' place in the engine.
+#[derive(Default)]
+pub(crate) struct DipRt {
+    /// The open workspace's store of Diplomacy's records.
+    pub(crate) ext: crate::ext_store::ExtRuntime<Diplomacy>,
+    drawing: inbox_key::Drawing,
+    post: post::Post,
+}
 
 /// The most `t * n` a key is made for. The dearest step grows with it and runs
 /// on the actor: 0.16 s at 40 of 40 (`crates/molt-daokey/tests/cost.rs`). Not a
@@ -20,6 +34,8 @@ pub(crate) fn key_fits(t: u16, n: u8) -> bool {
     u32::from(t) * u32::from(n) <= KEY_WORK_MAX
 }
 
+#[cfg(test)]
+mod contact_tests;
 #[cfg(test)]
 mod drive_tests;
 #[cfg(test)]

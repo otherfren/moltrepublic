@@ -5040,6 +5040,9 @@ pub enum GatedEffect {
     /// The DAO key's block: its share takes the seed's place, or a stolen key's
     /// share goes; never released.
     DaoKey,
+    /// A partner hears of a decision, at final or after it stood for ten
+    /// minutes; never released.
+    DiplomacySend,
 }
 
 impl GatedEffect {
@@ -5048,7 +5051,10 @@ impl GatedEffect {
     /// its rule.
     #[must_use]
     pub fn releasable(self) -> bool {
-        !matches!(self, Self::Retention | Self::VaultErase | Self::ConsulateRelease | Self::DaoKey)
+        !matches!(
+            self,
+            Self::Retention | Self::VaultErase | Self::ConsulateRelease | Self::DaoKey | Self::DiplomacySend
+        )
     }
 }
 
@@ -6702,6 +6708,90 @@ pub enum Command {
     /// member tool: a member could act as a client.
     ConsulateExternal(consulate::client::ExternalCall),
 
+    // --- Diplomacy (docs/12_dao_chat.md) ---
+    /// The partners, the drafts and the DAO key as this seat sees them.
+    DiplomacyContacts,
+    /// Make an invitation link; it works once.
+    DiplomacyLinkCreate,
+    /// Take a partner's link in as a draft. Dials nothing.
+    DiplomacyLinkImport {
+        /// The link.
+        link: ext_store::MemberSecret,
+    },
+    /// Propose a draft as a contact, or other relays for one.
+    DiplomacyContactPropose {
+        /// The draft, or the contact's `peer`.
+        draft: String,
+        /// As the partner says it over a second channel.
+        fingerprint: String,
+        /// Where to meet it; empty = every relay both DAOs use.
+        #[serde(default)]
+        relays: Vec<String>,
+    },
+    /// Propose what partners see.
+    DiplomacyProfile {
+        /// The name.
+        name: String,
+        /// The description.
+        #[serde(default)]
+        desc: String,
+    },
+    /// Propose switching Diplomacy on, to paused, or off.
+    DiplomacyMode {
+        /// The new value.
+        value: diplomacy::ModeValue,
+    },
+    /// Propose making the DAO key, or a new one.
+    DiplomacyKeyInit {
+        /// Why.
+        reason: diplomacy::KeyReason,
+    },
+    /// An opened envelope from a partner's mailbox (engine-internal).
+    NetDipMail {
+        /// The mailbox it came by.
+        mailbox: String,
+        /// The envelope.
+        envelope: vault::SecretBytes,
+        /// Workspace scope (a closed workspace's reports are dropped).
+        #[serde(default)]
+        scope: Option<u64>,
+    },
+    /// All mail of a mailbox until then is stored (engine-internal).
+    NetDipRead {
+        /// The mailbox.
+        mailbox: String,
+        /// Unix seconds.
+        at: u64,
+        /// Workspace scope.
+        #[serde(default)]
+        scope: Option<u64>,
+    },
+    /// An attempt asks before each envelope whether the DAO still says this
+    /// (engine-internal).
+    NetDipDue {
+        /// The connection.
+        peer: String,
+        /// The statement's root.
+        root: String,
+        /// Workspace scope.
+        #[serde(default)]
+        scope: Option<u64>,
+    },
+    /// An attempt to reach a partner ended (engine-internal).
+    NetDipSent {
+        /// The connection.
+        peer: String,
+        /// The statement's root.
+        root: String,
+        /// The attempt.
+        k: u32,
+        /// A relay took it.
+        ok: bool,
+        /// Workspace scope.
+        #[serde(default)]
+        scope: Option<u64>,
+    },
+
     // --- the purse (docs_archive/chain/wallet_treasury_design.md) ---
     /// Propose the purse's init vote (W4: the only door).
     WalletInit,
@@ -8222,6 +8312,15 @@ pub enum Reply {
         /// The message id.
         id: MessageId,
     },
+    /// The address book ([`Command::DiplomacyContacts`]).
+    DiplomacyContacts(Box<diplomacy::ContactsView>),
+    /// An invitation link; whoever holds it can write to its mailbox.
+    DiplomacyLink {
+        /// The link.
+        link: ext_store::MemberSecret,
+    },
+    /// A link was taken in.
+    DiplomacyDraft(Box<diplomacy::DraftView>),
     /// The Consulate's keys ([`Command::ConsulateKeys`]).
     ConsulateKeys(Box<consulate::KeysView>),
     /// Requests and messages ([`Command::ConsulateList`]).

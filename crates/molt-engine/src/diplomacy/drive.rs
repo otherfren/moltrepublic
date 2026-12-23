@@ -2,19 +2,22 @@
 
 //! The engine's side of the DAO key: it opens the share store, tells the key
 //! runs what is final on the chain, carries out what they ask for in order, and
-//! keeps this seat's shares.
+//! keeps this seat's shares. The signer runs beside them: it signs what
+//! `contact.rs` says is due.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp};
+use molt_core::ext_store::{DipRecord, DipStatement};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
 use molt_daokey::KeyShare;
 use molt_net::dip_frames::DipFrame;
-use molt_storage::{identity_sign, identity_verify, DaoKeyLoss, StorageError, StorageHandle};
+use molt_storage::{identity_sign, identity_verify, DaoKeyLoss, DaoPin, DaoStage, StorageError, StorageHandle};
 use zeroize::Zeroizing;
 
 use super::keyrun::{record_fits, runs_to_keep, Env, Hash, KeyRuns, Out, Past, Vote};
-use super::sign::Pins;
+use super::book::{marks, Diplomacy};
+use super::sign::{Pins, SignEnv, SignOut, Signer, Statement, JOBS_MAX};
 use crate::chain::finality::AppliedAt;
 use crate::State;
 
@@ -52,12 +55,27 @@ pub(crate) struct DaoRt {
     clock: Clock,
     /// Since when a relay is connected.
     heard: Option<u64>,
+    /// The DAO's final key and its generation, also where this seat holds no
+    /// share of it.
+    key: Option<(u32, String)>,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(super) sent: Option<Vec<Vec<u8>>>,
     /// This clock runs ahead by so much.
     #[cfg(test)]
     pub(super) ahead: u64,
+}
+
+impl DaoRt {
+    pub(super) fn key(&self) -> Option<(u32, &str)> {
+        self.key.as_ref().map(|(gen, key)| (*gen, key.as_str()))
+    }
+
+    /// The newest generation this seat holds a share of, 0 for none.
+    pub(super) fn held_gen(&self) -> u32 {
+        let usable = |o: &Open| o.shares.iter().rfind(|(_, s)| s.usable()).map(|(gen, _)| *gen);
+        self.open.as_deref().and_then(usable).unwrap_or(0)
+    }
 }
 
 /// What of the chain the runs have been told.
@@ -79,15 +97,33 @@ struct Facts {
     dropped: Option<u32>,
 }
 
+/// This seat's share of a final key.
+struct Share {
+    run: Hash,
+    stage: DaoStage,
+    key: Box<KeyShare>,
+    /// Whether the final record names its transcript; `None` until the chain
+    /// has that record.
+    fits: Option<bool>,
+}
+
+impl Share {
+    fn usable(&self) -> bool {
+        self.fits == Some(true)
+    }
+}
+
 struct Open {
     table: Vec<MemberIdentity>,
     runs: KeyRuns,
-    /// Read once signing is driven.
-    #[expect(dead_code, reason = "nothing signs yet")]
     pins: Pins,
+    signer: Signer,
+    /// What the signer was asked for.
+    wanted: BTreeSet<(Statement, u32)>,
+    signing: VecDeque<SignOut>,
     told: Told,
     /// The final shares on the disk, by generation.
-    shares: BTreeMap<u32, (Hash, Box<KeyShare>)>,
+    shares: BTreeMap<u32, Share>,
     /// Those on the disk, readable or not.
     finals: BTreeMap<u32, Hash>,
     todo: VecDeque<Out>,
@@ -122,11 +158,18 @@ impl Open {
     }
 }
 
+pub(super) fn key_set_of(group: &[(u64, serde_json::Value)], gen: u32) -> Option<DaoKeySet> {
+    group.iter().filter(|(_, p)| is_key_set(p)).find_map(|(_, p)| match serde_json::from_value(p.clone()) {
+        Ok(DiplomacyOp::KeySet(k)) if k.gen == gen => Some(k),
+        _ => None,
+    })
+}
+
 fn is_key_set(p: &serde_json::Value) -> bool {
     p.get("op").and_then(serde_json::Value::as_str) == Some("key_set")
 }
 
-fn random() -> Option<Zeroizing<Hash>> {
+pub(super) fn random() -> Option<Zeroizing<Hash>> {
     let mut out = Zeroizing::new([0; 32]);
     match getrandom::getrandom(out.as_mut()) {
         Ok(()) => Some(out),
@@ -160,7 +203,7 @@ impl State {
         Some(self.diplomacy_run(k.init, k.gen, nonce)?.hash())
     }
 
-    fn dao_settled(&self, id: u64) -> bool {
+    pub(super) fn dao_settled(&self, id: u64) -> bool {
         match self.applied_at(id) {
             AppliedAt::Held(h) => self.is_final(h),
             AppliedAt::BelowAnchor => true,
@@ -185,7 +228,7 @@ impl State {
         let settled: Vec<_> = keys.iter().rev().filter(|(.., fin)| *fin).map(|(gen, run, _)| (*gen, *run)).collect();
         let current = settled.last().copied();
         // one key back: it signs the handover
-        let handover = settled.iter().rev().nth(1).map(|(_, run)| *run);
+        let handover = settled.iter().rev().nth(1).filter(|_| current.map_or(true, |(gen, _)| self.dip_owes_handover(gen))).map(|(_, run)| *run);
         let vote = match init.as_ref().filter(|(_, i)| i.gen > newest) {
             // the key before it comes first
             _ if newest > current.map_or(0, |(gen, _)| gen) => None,
@@ -280,6 +323,9 @@ impl State {
             table,
             runs,
             pins,
+            signer: Signer::new(me, n),
+            wanted: BTreeSet::new(),
+            signing: VecDeque::new(),
             told: Told { current: facts.past.current, vote: None },
             shares: BTreeMap::new(),
             finals: held,
@@ -319,14 +365,16 @@ impl State {
         }
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return
-            self.dao.open = None;
+            (self.dao.open, self.dao.key) = (None, None);
             return;
         }
         self.dao_open(now);
         self.with_dao(|st, o| {
             st.dao_follow(o, now);
             if !o.stale {
+                st.dao_match(o);
                 st.dao_step(o, now, |runs, env| runs.tick(env));
+                st.dao_sign_tick(o, now);
                 st.dao_send(o);
             }
         });
@@ -335,14 +383,21 @@ impl State {
     /// Tells the runs what became final since.
     fn dao_follow(&mut self, o: &mut Open, now: u64) {
         let facts = self.dao_facts(&|gen, run| {
-            o.told.current == Some((gen, *run)) || o.shares.get(&gen).is_some_and(|(r, _)| r == run)
+            o.told.current == Some((gen, *run)) || o.shares.get(&gen).is_some_and(|s| s.run == *run)
         });
         let current = facts.past.current;
         if o.told.current.is_some() && current.map(|(gen, _)| gen) < o.told.current.map(|(gen, _)| gen) {
             // a human chose another branch
             tracing::warn!("dao_key=displaced");
             o.stale = true;
+            self.dao.key = None;
             return;
+        }
+        if self.dao.key().map(|(gen, _)| gen) != current.map(|(gen, _)| gen) {
+            self.dao.key = current.and_then(|(gen, _)| {
+                let set = key_set_of(&self.chain.diplomacy.group, gen)?;
+                Some((gen, set.key().to_string()))
+            });
         }
         let since = o.told.current;
         let new = facts.keys.iter().filter(|k| Some(k.0) >= since.map(|(gen, _)| gen) && Some(**k) != since);
@@ -368,8 +423,26 @@ impl State {
             o.finals.remove(&gen);
             o.shares.remove(&gen);
             o.runs.ended(&run);
+            o.signer.set_key(gen, None);
             tracing::info!(gen, "dao_key_share=dropped");
             o.todo.push_back(Out::End { run, given_up: true });
+        }
+    }
+
+    /// A share signs once the final record names the transcript it was stored
+    /// under.
+    fn dao_match(&self, o: &mut Open) {
+        for (gen, share) in o.shares.iter_mut().filter(|(_, s)| s.fits.is_none()) {
+            let record = key_set_of(&self.chain.diplomacy.group, *gen);
+            // an open fork may show another key here
+            let Some(record) = record.filter(|r| self.dao_run_of(r) == Some(share.run)) else { continue };
+            let same = matches!(share.stage, DaoStage::Held(t) if hex::encode(t) == record.transcript);
+            share.fits = Some(same);
+            if same {
+                o.signer.set_key(*gen, KeyShare::decode(&share.key.encode()).ok());
+            } else {
+                tracing::error!(gen, "dao_key_share=other_transcript");
+            }
         }
     }
 
@@ -407,10 +480,11 @@ impl State {
                 Out::End { .. } => {}
                 Out::Send(frame) => o.queue(frame),
                 Out::Propose(record) => self.dao_propose(record),
-                Out::Key { gen, run, share } => {
+                Out::Key { gen, run, stage, share: key } => {
                     tracing::info!(gen, "dao_key_share=held");
                     o.finals.insert(gen, run);
-                    o.shares.insert(gen, (run, share));
+                    o.shares.insert(gen, Share { run, stage, key, fits: None });
+                    self.dao_match(o);
                 }
                 Out::Note(note) => {
                     let name = |s: &u16| Some(o.table.get(usize::from(*s).checked_sub(1)?)?.member.as_str());
@@ -418,6 +492,101 @@ impl State {
                     tracing::warn!(run = %hex::encode(&note.run[..4]), why = %note.why, seats = %seats.join(","), "dao_key_run");
                 }
             }
+        }
+    }
+
+    /// The signer takes a step, and what it asks for is carried out.
+    fn dao_sign_step(&mut self, o: &mut Open, now: u64, f: impl FnOnce(&mut Signer, &SignEnv<'_>) -> Vec<SignOut>) {
+        let outs = self.dao_sign_env(o, now, f);
+        o.signing.extend(outs);
+        self.dao_sign_carry(o, now);
+    }
+
+    fn dao_sign_env<T>(&self, o: &mut Open, now: u64, f: impl FnOnce(&mut Signer, &SignEnv<'_>) -> T) -> T {
+        let (table, pins) = (&o.table, &o.pins);
+        let holds = |member: &str, gen: u32| {
+            let store = self.dip.ext.open.as_ref();
+            let said = store.into_iter().flat_map(|s| s.shelf.roots()).flat_map(|(_, e)| marks(e));
+            said.filter(|m| m.by == member).any(|m| m.held_gen >= gen)
+        };
+        let present = |gen: u32| {
+            let here = table.iter().zip(1_u16..).filter(|(r, _)| self.member_online(&r.member) && holds(&r.member, gen));
+            here.map(|(_, seat)| seat).collect()
+        };
+        f(&mut o.signer, &SignEnv {
+            now,
+            statement: &|s| self.dip_truth(s, self.presence_now()),
+            pinned: &|s, newest| pins.look(s, newest),
+            present: &present,
+            random: &random,
+        })
+    }
+
+    /// Asks the signer for what is due, and drops what no longer is.
+    fn dao_sign_tick(&mut self, o: &mut Open, now: u64) {
+        if self.dip_silent() {
+            o.signer.drop_sessions();
+        }
+        let gen = self.dao.key().map(|(gen, _)| gen);
+        let wants = |gen| self.dip_wants(self.presence_now()).into_iter().map(move |s| (s, gen));
+        let due: BTreeSet<_> = gen.into_iter().flat_map(wants).collect();
+        for (s, gen) in o.wanted.difference(&due) {
+            o.signer.done(*s, *gen);
+        }
+        o.wanted.retain(|w| due.contains(w));
+        let room = JOBS_MAX.saturating_sub(o.wanted.len());
+        let new: Vec<_> = due.difference(&o.wanted).take(room).copied().collect();
+        for (s, gen) in new {
+            o.wanted.insert((s, gen));
+            self.dao_sign_step(o, now, |signer, env| signer.want(s, gen, env));
+        }
+        self.dao_sign_step(o, now, |signer, env| signer.tick(env));
+    }
+
+    /// In order, as [`Self::dao_carry`].
+    fn dao_sign_carry(&mut self, o: &mut Open, now: u64) {
+        while let Some(out) = o.signing.pop_front() {
+            match out {
+                SignOut::Send(frame) => o.queue(frame),
+                SignOut::Pin { op, statement, newest, digest } => {
+                    let Some(handle) = self.active.as_ref().map(|a| a.handle.clone()) else { return };
+                    let pin = DaoPin { reference: statement.reference, generation: newest, digest };
+                    match handle.pin_dao_statement_blocking(pin) {
+                        Ok(()) => {
+                            o.pins.add(&statement, digest);
+                            let more = self.dao_sign_env(o, now, |signer, env| signer.pinned(op, true, env));
+                            o.signing.extend(more);
+                        }
+                        Err(StorageError::Busy(_)) => {
+                            o.signing.push_front(SignOut::Pin { op, statement, newest, digest });
+                            return;
+                        }
+                        Err(e) => {
+                            tracing::error!(error = %e, "dao_statement=not_pinned");
+                            o.stale = true;
+                            return;
+                        }
+                    }
+                }
+                SignOut::Signed { statement, gen, message, signature } => {
+                    // whatever is not stored is due again on the next beat
+                    o.wanted.remove(&(statement, gen));
+                    self.dao_signed(gen, &message, hex::encode(signature.as_bytes()));
+                }
+                SignOut::Fault { seat, why } => {
+                    let name = usize::from(seat).checked_sub(1).and_then(|i| o.table.get(i)).map_or("", |r| r.member.as_str());
+                    tracing::warn!(seat = %name, %why, "dao_signing=seat_left_out");
+                }
+            }
+        }
+    }
+
+    fn dao_signed(&mut self, gen: u32, message: &[u8], sig: String) {
+        let Some(key) = self.dao.key().filter(|(g, _)| *g == gen).map(|(_, k)| k.to_string()) else { return };
+        let record = DipStatement { stmt: hex::encode(message), key, sig };
+        match self.ext_put::<Diplomacy>(vec![DipRecord::Statement(record)]) {
+            Ok(()) => tracing::info!(gen, "dao_statement=signed"),
+            Err(e) => tracing::warn!(gen, error = %e, "dao_statement=not_stored"),
         }
     }
 
@@ -483,6 +652,9 @@ impl State {
             let seat = o.table.iter().position(|r| r.member == from).and_then(|i| u16::try_from(i + 1).ok());
             let Some(seat) = seat.filter(|s| o.admits(*s, now)) else { return };
             match DipFrame::from_frame(body) {
+                Ok(frame @ (DipFrame::Ask(_) | DipFrame::Commit(_) | DipFrame::Package(_) | DipFrame::Share(_))) => {
+                    st.dao_sign_step(o, now, |signer, env| signer.frame(seat, frame, env));
+                }
                 Ok(frame) => st.dao_step(o, now, |runs, env| runs.frame(seat, frame, env)),
                 Err(e) => tracing::debug!(%from, error = %e, "dao_key_frame=dropped"),
             }
@@ -500,6 +672,6 @@ impl State {
 
     pub(super) fn dao_shares(&self) -> Vec<KeyShare> {
         let copy = |k: &KeyShare| KeyShare::decode(&k.encode()).expect("a share");
-        self.dao.open.iter().flat_map(|o| o.shares.values().map(|(_, k)| copy(k))).collect()
+        self.dao.open.iter().flat_map(|o| o.shares.values().filter(|s| s.usable()).map(|s| copy(&s.key))).collect()
     }
 }

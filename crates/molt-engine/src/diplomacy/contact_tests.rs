@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Two DAOs get to know each other.
+
+use molt_core::diplomacy::{
+    fingerprint, ContactState, ContactsView, DiplomacyRefusal, DraftView, ModeValue, Said, Statement, VoidReason,
+    DIPLOMACY_FEATURE,
+};
+use molt_core::ext_store::{DipRecord, MemberSecret};
+use molt_core::vault::SecretBytes;
+use molt_core::{Command, GatedEffect, MoltError, Reply};
+use molt_daokey::seal;
+use serde_json::{json, Value};
+
+use super::book::own;
+use super::drive_tests::{found_as, runtime, Desk};
+use super::inbox_key::{first_epoch, held, not_after};
+use super::post::Parcel;
+use crate::ext_store::relay_tests::{common, on};
+use crate::wallet_run::tests::finalize;
+use crate::{State, WalletHandle};
+
+const RELAY: &str = "ws://relay.example";
+const DAY: u64 = 86_400;
+
+/// A DAO with a key, a profile, and what its seats sent so far.
+struct Dao {
+    d: Desk,
+    out: Vec<Parcel>,
+}
+
+impl Dao {
+    fn new(name: &str) -> Self {
+        let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+        d.all(|st| {
+            for seat in super::drive_tests::ABC {
+                st.chain.member_relays.insert(seat.to_string(), vec![RELAY.to_string()]);
+            }
+        });
+        let mut dao = Self { d, out: Vec::new() };
+        dao.decide(json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+        dao.d.pass(400);
+        dao.d.pass(400);
+        let (id, record) = dao.d.record();
+        dao.d.commit(id, record);
+        dao.d.all(finalize);
+        dao.decide(json!({ "op": "profile", "rev": 1, "name": name, "desc": "", "logo": false }));
+        dao.pass(300);
+        dao
+    }
+
+    /// Clear of the ids the seats draw, one past the last.
+    fn next(&self) -> u64 {
+        (self.d.b.blocks.last().expect("tip").height + 1) * 1_000_000
+    }
+
+    fn apply(&mut self, payload: Value) -> u64 {
+        let id = self.next();
+        self.d.commit(id, payload);
+        id
+    }
+
+    fn decide(&mut self, payload: Value) -> u64 {
+        let id = self.apply(payload);
+        self.d.all(finalize);
+        id
+    }
+
+    fn mode(&mut self, value: &str) {
+        let cur = self.seat().diplomacy_mode();
+        let rev = cur.rev + 1;
+        let off_rev = if value == "off" { rev } else { cur.off_rev };
+        self.decide(json!({ "op": "mode", "rev": rev, "value": value, "off_rev": off_rev }));
+    }
+
+    /// Ten seconds at a time.
+    fn pass(&mut self, secs: u64) {
+        self.pass_by(secs, 10, 3);
+    }
+
+    fn pass_by(&mut self, secs: u64, step: u64, beats: usize) {
+        for _ in 0..secs.div_ceil(step) {
+            self.d.now += step;
+            for _ in 0..beats {
+                self.d.beat();
+            }
+            for (st, _) in &mut self.d.seats {
+                self.out.append(st.dip.post.out.as_mut().expect("kept"));
+            }
+        }
+    }
+
+    fn seat(&mut self) -> &mut State {
+        &mut self.d.seats[0].0
+    }
+
+    fn view(&mut self) -> ContactsView {
+        match self.seat().cmd_diplomacy_contacts().expect("view") {
+            Reply::DiplomacyContacts(v) => *v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn state(&mut self) -> ContactState {
+        self.view().contacts[0].state
+    }
+
+    fn link(&mut self) -> MemberSecret {
+        match self.seat().cmd_diplomacy_link_create().expect("a link") {
+            Reply::DiplomacyLink { link } => link,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn import(&mut self, link: &MemberSecret) -> DraftView {
+        match self.seat().cmd_diplomacy_link_import(link).expect("a draft") {
+            Reply::DiplomacyDraft(d) => *d,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Puts the draft up; the block is this DAO's vote.
+    fn propose(&mut self, draft: &DraftView) -> Value {
+        self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Vec::new()).expect("put up");
+        let of = |st: &State| st.proposals.iter().filter(|(_, p)| p.payload["op"] == "contact").max_by_key(|(id, _)| **id).map(|(_, p)| p.payload.clone());
+        of(self.seat()).expect("put up")
+    }
+
+    /// Hands every envelope of `from` to a seat that listens at its mailbox.
+    fn hear(&mut self, from: &mut Dao) -> usize {
+        let parcels = std::mem::take(&mut from.out);
+        for p in &parcels {
+            let st = self.seat();
+            let Some(mailbox) = st.dip_mailbox_of(&p.nonce) else { continue };
+            for e in &p.envelopes {
+                st.cmd_net_dip_mail(&mailbox, &SecretBytes(e.to_vec()), None).expect("stored");
+            }
+        }
+        self.pass(30);
+        parcels.len()
+    }
+}
+
+fn refusal(r: Result<Reply, MoltError>) -> DiplomacyRefusal {
+    match r {
+        Err(MoltError::Diplomacy(r)) => r,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn said(parcel: &Parcel) -> Vec<Statement> {
+    let read = |e: &molt_daokey::SecretBytes| Statement::from_bytes(&seal::Envelope::decode(e).expect("envelope").statement).expect("statement");
+    parcel.envelopes.iter().map(read).collect()
+}
+
+/// `b` takes `a`'s link and both decide.
+fn connected() -> (Dao, Dao) {
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let link = a.link();
+    let draft = b.import(&link);
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(120);
+    a.hear(&mut b);
+    let draft = a.view().drafts.remove(0);
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    a.pass(120);
+    b.hear(&mut a);
+    b.pass(120);
+    a.hear(&mut b);
+    (a, b)
+}
+
+#[test]
+fn nothing_is_sent_before_both_decided() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let link = a.link();
+    let draft = b.import(&link);
+    assert_eq!((draft.external.name.as_str(), draft.imported, draft.common.as_slice()), ("Ada", true, [RELAY.to_string()].as_slice()));
+    let vote = b.propose(&draft);
+    b.pass(700);
+    assert!(b.out.is_empty(), "a link and an open vote send nothing");
+
+    let id = b.apply(vote);
+    b.pass(300);
+    assert!(b.out.is_empty(), "not final");
+    let waits = b.seat().effects_waiting();
+    assert!(waits.iter().any(|w| w.effect == GatedEffect::DiplomacySend && w.id == id.to_string()), "{waits:?}");
+    // no operator hastens it
+    assert!(matches!(b.seat().cmd_release_effects(), Ok(Reply::Released { count: 0 })));
+    b.pass(100);
+    assert!(b.out.is_empty(), "released");
+    b.pass(600);
+    assert!(!b.out.is_empty(), "it stood for ten minutes");
+    assert!(b.out.iter().all(|p| matches!(said(p)[1].said(), Said::Confirm { peer_nonce: None, .. })));
+
+    // the inviting DAO has heard of it and says nothing
+    a.hear(&mut b);
+    a.pass(700);
+    assert!(a.out.is_empty() && a.view().contacts.is_empty());
+    let draft = a.view().drafts.remove(0);
+    assert_eq!((draft.external.name.as_str(), draft.imported), ("Ben", false));
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    a.pass(120);
+    assert_eq!(a.state(), ContactState::WaitingPartner);
+    assert_eq!(b.state(), ContactState::WaitingPartner);
+    assert!(b.hear(&mut a) > 0);
+    assert_eq!(b.state(), ContactState::Active);
+    b.pass(120);
+    assert!(a.hear(&mut b) > 0);
+    assert_eq!(a.state(), ContactState::Active);
+    let (x, y) = (a.view().contacts.remove(0), b.view().contacts.remove(0));
+    assert_eq!(x.fingerprint, y.fingerprint);
+    assert_eq!((x.name.as_str(), y.name.as_str()), ("Ben", "Ada"));
+    // the link is used up on both sides, also on the other seats
+    a.pass(120);
+    assert_eq!(a.view().links, 0);
+    for d in [&mut a, &mut b] {
+        for (st, _) in &mut d.d.seats {
+            assert!(matches!(st.cmd_diplomacy_contacts().expect("view"), Reply::DiplomacyContacts(v) if v.contacts[0].state == ContactState::Active));
+        }
+    }
+}
+
+#[test]
+fn an_old_confirm_activates_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    let mut contact = a.seat().dip_contacts()[0].1.clone();
+    let peer = contact.peer.clone();
+    b.pass(6 * 3_600 + 6_000);
+    let old: Vec<Vec<u8>> = b.out.iter().flat_map(|p| p.envelopes.iter().map(|e| e.to_vec())).collect();
+    assert!(!old.is_empty());
+    a.decide(json!({ "op": "separate", "peer": peer, "history": "delete" }));
+    (contact.peer, contact.nonce, contact.rev) = ("ab".repeat(8), "cd".repeat(32), 1);
+    let mut again = serde_json::to_value(&contact).expect("json");
+    again["op"] = json!("contact");
+    a.decide(again);
+    a.pass(120);
+    for e in old {
+        a.seat().cmd_net_dip_mail(&"ab".repeat(8), &SecretBytes(e), None).expect("ack");
+    }
+    a.pass(60);
+    let v = a.view();
+    let of = |s| v.contacts.iter().filter(|c| c.state == s).count();
+    assert_eq!((of(ContactState::Separated), of(ContactState::WaitingPartner), of(ContactState::Active)), (1, 1, 0));
+}
+
+#[test]
+fn a_wrong_fingerprint_opens_no_card() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let mut wrong = draft.fingerprint.clone();
+    let last = if wrong.ends_with('0') { "1" } else { "0" };
+    wrong.replace_range(wrong.len() - 1.., last);
+    for typed in ["", wrong.as_str(), &draft.fingerprint[..65]] {
+        let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, typed, Vec::new());
+        assert_eq!(refusal(r), DiplomacyRefusal::Fingerprint);
+    }
+    assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "contact"));
+    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, vec!["ws://other.example".into()]);
+    assert_eq!(refusal(r), DiplomacyRefusal::NoCommonRelay);
+    let r = b.seat().cmd_diplomacy_contact_propose(&"0".repeat(64), &draft.fingerprint, Vec::new());
+    assert_eq!(refusal(r), DiplomacyRefusal::UnknownDraft);
+    let (x, y) = (a.view().key.expect("key"), b.view().key.expect("key"));
+    assert_eq!(draft.fingerprint, fingerprint(&x, &y));
+    b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint.replace(' ', ""), Vec::new()).expect("put up");
+}
+
+#[test]
+fn a_link_works_as_it_is_or_not_at_all() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let link = a.link();
+    assert_eq!(refusal(a.seat().cmd_diplomacy_link_import(&link)), DiplomacyRefusal::OwnLink);
+    let mut bad = vec![String::new(), "molt://diplomacy/".into(), link.0.replace("molt", "http"), format!("{}A", link.0)];
+    bad.push(link.0[..link.0.len() - 8].to_string());
+    let mut other = link.0.clone();
+    other.replace_range(60..61, if &link.0[60..61] == "A" { "B" } else { "A" });
+    bad.push(other);
+    for text in bad {
+        assert_eq!(refusal(b.seat().cmd_diplomacy_link_import(&MemberSecret(text))), DiplomacyRefusal::BadLink);
+    }
+    assert!(b.view().drafts.is_empty());
+    b.import(&link);
+    b.pass(60);
+    assert_eq!(b.view().drafts.len(), 1);
+    // the token is in no text a log could take
+    let secret = &link.0[link.0.len() - 20..];
+    assert!(!format!("{:?}", Command::DiplomacyLinkImport { link: link.clone() }).contains(secret));
+    assert!(!format!("{:?}", Reply::DiplomacyLink { link: link.clone() }).contains(secret));
+    // thirty days later it is gone on both sides
+    for d in [&mut a, &mut b] {
+        d.d.now += 31 * DAY;
+        d.pass(120);
+        assert_eq!((d.view().links, d.view().drafts.len()), (0, 0));
+    }
+}
+
+#[test]
+fn a_lower_card_rev_is_refused() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    b.out.clear();
+    let old = b.seat().dip_parcel_of(0).expect("sent before").envelopes.remove(0);
+    b.decide(json!({ "op": "profile", "rev": 2, "name": "Ben II", "desc": "", "logo": false }));
+    b.pass(900);
+    a.hear(&mut b);
+    let named = |a: &mut Dao| a.view().contacts[0].external.clone().expect("a card").name;
+    assert_eq!(named(&mut a), "Ben II");
+    assert_eq!(a.view().contacts[0].name, "Ben", "the voted name stays");
+    let peer = a.view().contacts[0].peer.clone();
+    a.seat().cmd_net_dip_mail(&peer, &SecretBytes(old.to_vec()), None).expect("ack");
+    a.pass(60);
+    assert_eq!(named(&mut a), "Ben II");
+    let cards = |st: &State| super::contact::cards(st.dip.ext.open.as_ref().expect("open")).count();
+    assert!(a.d.seats.iter().all(|(st, _)| cards(st) == 1), "on no seat");
+}
+
+#[test]
+fn the_old_inbox_secret_goes_after_21_days() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let epochs = |a: &Dao, i: usize| -> Vec<u32> {
+        let o = a.d.seats[i].0.dip.ext.open.as_ref().expect("open");
+        held(o).iter().map(|k| k.epoch).collect()
+    };
+    let first = epochs(&a, 0);
+    assert_eq!(first, [first_epoch(a.d.now)]);
+    assert_eq!((epochs(&a, 1), epochs(&a, 2)), (first.clone(), first.clone()), "drawn once, held by all");
+    let end = not_after(first[0]);
+    let rev = |a: &mut Dao| {
+        let now = a.d.now;
+        let st = a.seat();
+        st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), now).expect("a card").card
+    };
+    let card = rev(&mut a);
+    assert_eq!(card.inbox_not_after, end);
+
+    a.d.now = end - 21 * DAY + 10;
+    a.pass(900);
+    let next = first_epoch(a.d.now);
+    assert!(next > first[0]);
+    assert_eq!(epochs(&a, 1), [next, first[0]], "mail to the old card still opens");
+    let new = rev(&mut a);
+    assert!(new.inbox_epoch == next && new.rev > card.rev);
+    a.d.now = end - 60;
+    a.pass(10);
+    assert!(epochs(&a, 0).contains(&first[0]));
+    a.pass(120);
+    for i in 0..3 {
+        assert!(!epochs(&a, i).contains(&first[0]), "seat {i}");
+        let disk = a.d.seats[i].0.active.as_ref().expect("open").handle.load_ext_blocking(molt_core::ext_store::Book::Diplomacy);
+        let body = disk.expect("store").index.expect("index").body;
+        assert!(!String::from_utf8_lossy(&body).contains(&format!("\"epoch\":{},", first[0])), "seat {i}");
+    }
+}
+
+#[test]
+fn a_restored_seat_ends_the_epoch() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let newest = |a: &Dao| held(a.d.seats[1].0.dip.ext.open.as_ref().expect("open"))[0].epoch;
+    let before = newest(&a);
+    let pk = "07".repeat(32);
+    a.d.all(|st| {
+        st.chain.anchors.insert("c".to_string(), pk.clone());
+    });
+    a.pass(200);
+    assert_eq!(newest(&a), before + 1);
+}
+
+/// The vote and the connection are looked at again before every envelope and
+/// every attempt, also after a restart.
+#[test]
+fn a_separation_stops_what_is_under_way() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    let peer = vote["peer"].as_str().expect("peer").to_string();
+    b.decide(vote);
+    b.pass(120);
+    let p = b.seat().dip_parcel_of(0).expect("a parcel");
+    let due = |b: &mut Dao, root: &str| b.seat().cmd_net_dip_due(&peer, root, None).is_ok();
+    assert!(due(&mut b, p.root()) && !due(&mut b, &"0".repeat(64)));
+    b.mode("paused");
+    assert!(!due(&mut b, p.root()), "paused");
+    b.mode("on");
+    b.pass(60);
+    assert!(due(&mut b, p.root()));
+    b.out.clear();
+    b.decide(json!({ "op": "separate", "peer": peer, "history": "delete" }));
+    assert!(!due(&mut b, p.root()), "between two envelopes");
+    b.pass(DAY);
+    b.d.reopen();
+    b.pass(DAY);
+    assert!(b.out.is_empty(), "no attempt after it");
+}
+
+#[test]
+fn a_pause_holds_the_post_and_still_takes_mail() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    a.mode("paused");
+    b.mode("paused");
+    b.pass(900);
+    assert!(b.out.is_empty());
+    let stored = |st: &State| st.dip.ext.open.as_ref().expect("open").shelf.roots().filter(|(_, e)| own(e).is_some()).count();
+    assert_eq!(stored(b.seat()), 1, "the card, and no confirm");
+    assert_eq!(refusal(b.seat().cmd_diplomacy_link_create()), DiplomacyRefusal::NotOn);
+    b.mode("on");
+    b.pass(300);
+    a.hear(&mut b);
+    assert_eq!(a.view().drafts.len(), 1, "taken in while paused");
+
+    a.mode("off");
+    b.decide(json!({ "op": "profile", "rev": 2, "name": "Ben II", "desc": "", "logo": false }));
+    b.pass(900);
+    a.hear(&mut b);
+    assert_eq!(a.view().drafts[0].external.name, "Ben", "dropped while off");
+}
+
+/// Mail counts as read once it is on the disk.
+#[test]
+fn mail_that_is_not_stored_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(120);
+    let parcel = b.out.remove(0);
+    // every write goes through here
+    let dir = find(a.d.seats[0].1.path(), "diplomacy").with_file_name("tmp");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("mode");
+    let st = a.seat();
+    let mailbox = st.dip_mailbox_of(&parcel.nonce).expect("a mailbox");
+    let mail = SecretBytes(parcel.envelopes[0].to_vec());
+    assert_eq!(refusal(st.cmd_net_dip_mail(&mailbox, &mail, None)), DiplomacyRefusal::NotWritten);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    st.cmd_net_dip_mail(&mailbox, &mail, None).expect("stored");
+    // another workspace's mail is not this one's
+    assert!(matches!(st.cmd_net_dip_mail(&mailbox, &mail, Some(u64::MAX)), Ok(Reply::Ack)));
+}
+
+fn find(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).expect("dir").flatten().filter(|e| e.path().is_dir()) {
+            if e.file_name() == name {
+                return e.path();
+            }
+            dirs.push(e.path());
+        }
+    }
+    panic!("no {name}")
+}
+
+/// One seat at a time, the next one in turn, and less and less often.
+#[test]
+fn an_attempt_is_made_by_one_seat() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(100);
+    assert!((1..=2).contains(&b.out.len()), "the second waits a minute");
+    b.pass_by(DAY, 20, 1);
+    let n = b.out.len();
+    let ks: Vec<u32> = b.out.iter().map(Parcel::attempt).collect();
+    assert!((8..=16).contains(&n), "{n} attempts on the first day: {ks:?}");
+    assert!(ks.windows(2).all(|w| w[1] == w[0] + 1), "{ks:?}");
+}
+
+#[test]
+fn only_seats_of_the_dao_vouch() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    b.pass(60);
+    // the partner's card without a link of ours that is open
+    let st = b.seat();
+    let card = super::contact::cards(st.dip.ext.open.as_ref().expect("open")).next().expect("held").1;
+    let rec = DipRecord::Inbound(molt_core::ext_store::Inbound { stmt: card.stmt, sig: card.sig, new_sig: None, text: None, json: None });
+    let st = a.seat();
+    assert!(st.ext_put::<super::Diplomacy>(vec![rec]).is_err(), "nobody vouches, and it is our own");
+    let r = b.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Vec::new());
+    assert!(r.is_ok());
+    assert_eq!(refusal(b.seat().cmd_diplomacy_mode(ModeValue::On)), DiplomacyRefusal::NoChange);
+    assert!(!matches!(refusal(b.seat().cmd_diplomacy_key_init(molt_core::diplomacy::KeyReason::First)), DiplomacyRefusal::Void(VoidReason::Early)));
+}
+
+/// It signs the handover, and only for a partner that knows the old key.
+#[test]
+fn the_old_share_goes_with_the_last_handover() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for partner in [false, true] {
+        let mut a = if partner { connected().0 } else { Dao::new("Ada") };
+        a.decide(json!({ "op": "key_init", "gen": 2, "reason": "planned" }));
+        a.d.pass(400);
+        a.d.pass(400);
+        let record = a.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2);
+        let record = record.expect("put up").payload.clone();
+        a.decide(record);
+        a.pass(60);
+        let old = usize::from(partner);
+        assert_eq!(a.d.held(), [1 + old; 3]);
+        if let Some(c) = a.view().contacts.first().map(|c| c.peer.clone()) {
+            a.decide(json!({ "op": "separate", "peer": c, "history": "delete" }));
+            a.pass(60);
+        }
+        assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);
+    }
+}
+
+const ADA: [&str; 3] = ["dipl-ada", "dipl-ann", "dipl-ali"];
+const BEN: [&str; 3] = ["dipl-ben", "dipl-bea", "dipl-bob"];
+
+async fn with_key(root: &std::path::Path, url: &str, names: &[&'static str; 3], title: &str) -> Vec<WalletHandle> {
+    let seats = found_as(root, url, names).await;
+    for s in *names {
+        on(s, |st| st.dao.ahead = 400).await;
+    }
+    seats[0].execute(Command::DiplomacyKeyInit { reason: molt_core::diplomacy::KeyReason::First }).await.expect("put up");
+    common::approve_op(&seats[1], "key_init").await;
+    common::eventually("the record", 400, || async {
+        on(names[1], |st| st.proposals.values().any(|p| p.payload["op"] == "key_set")).await
+    })
+    .await;
+    common::approve_op(&seats[1], "key_set").await;
+    seats[0].execute(Command::DiplomacyProfile { name: title.into(), desc: String::new() }).await.expect("put up");
+    common::approve_op(&seats[1], "profile").await;
+    common::eventually("a signed card at every seat", 300, || async {
+        let mut all = true;
+        for s in &seats {
+            all &= contacts(s).await.card;
+        }
+        all
+    })
+    .await;
+    seats
+}
+
+async fn contacts(w: &WalletHandle) -> ContactsView {
+    match w.execute(Command::DiplomacyContacts).await.expect("view") {
+        Reply::DiplomacyContacts(v) => *v,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn decide(seats: &[WalletHandle], draft: DraftView) {
+    let propose = Command::DiplomacyContactPropose { draft: draft.draft, fingerprint: draft.fingerprint, relays: Vec::new() };
+    seats[0].execute(propose).await.expect("put up");
+    common::approve_op(&seats[1], "contact").await;
+}
+
+/// Two DAOs of real engines, over a relay: key, card, link, both votes, and
+/// both confirms, each signed by two seats.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_daos_connect_over_a_relay() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (relay, url) = common::relay().await;
+    std::mem::forget(relay);
+    let (x, y) = (tmp.path().join("a"), tmp.path().join("b"));
+    let (a, b) = tokio::join!(with_key(&x, &url, &ADA, "Ada"), with_key(&y, &url, &BEN, "Ben"));
+    let Reply::DiplomacyLink { link } = a[2].execute(Command::DiplomacyLinkCreate).await.expect("a link") else { panic!() };
+    let Reply::DiplomacyDraft(draft) = b[0].execute(Command::DiplomacyLinkImport { link }).await.expect("a draft") else { panic!() };
+    decide(&b, *draft).await;
+    common::eventually("the draft at the inviting DAO", 300, || async { !contacts(&a[0]).await.drafts.is_empty() }).await;
+    decide(&a, contacts(&a[0]).await.drafts.remove(0)).await;
+    common::eventually("active on every seat of both", 400, || async {
+        let mut all = true;
+        for s in a.iter().chain(&b) {
+            all &= contacts(s).await.contacts.first().is_some_and(|c| c.state == ContactState::Active);
+        }
+        all
+    })
+    .await;
+}

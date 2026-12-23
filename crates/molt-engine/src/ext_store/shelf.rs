@@ -64,6 +64,12 @@ pub(crate) trait RootLife: Default + Clone + Serialize + DeserializeOwned {
     fn counts(&self) -> bool;
 }
 
+impl RootLife for () {
+    fn counts(&self) -> bool {
+        false
+    }
+}
+
 /// A record's place under its root.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Slot(pub(crate) u8, pub(crate) String);
@@ -247,6 +253,10 @@ pub(crate) struct Meta {
     /// Roots whose end this seat signed, with the highest height it signed
     /// at; gone once that height is final.
     pub(crate) signed: BTreeMap<String, u64>,
+    /// Until when this seat has read each mailbox; what it had by then is in
+    /// the same index.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) read: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -623,8 +633,9 @@ where
         }
     }
 
-    /// Removes a root and leaves its tombstone.
-    pub(crate) fn bury(&mut self, id: &Hash, tomb: Tomb<K>) {
+    /// Removes a root without a trace: what refuses it here must refuse it
+    /// again.
+    pub(crate) fn discard(&mut self, id: &Hash) {
         if self.roots.get(id).is_some_and(|r| r.life.counts()) {
             self.tally(id, false);
         }
@@ -636,9 +647,17 @@ where
         if let Some(root) = self.roots.remove(id) {
             self.refund(&root.owner, &root.group, root.base);
         }
+        self.dirty = true;
+    }
+
+    /// Removes a root and leaves its tombstone.
+    pub(crate) fn bury(&mut self, id: &Hash, tomb: Tomb<K>) {
+        if !self.roots.contains_key(id) {
+            return;
+        }
+        self.discard(id);
         self.tombs.insert(*id, tomb);
         self.saved_tombs = None;
-        self.dirty = true;
         while self.tombs.len() > TOMBS_MAX {
             self.drop_tomb();
         }

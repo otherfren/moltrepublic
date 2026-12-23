@@ -13,8 +13,8 @@ use molt_net::dip_frames::DipFrame;
 use rand_chacha::rand_core::SeedableRng;
 use serde_json::{json, Value};
 
-use super::drive::DaoRt;
 use super::keyrun::stage_of;
+use crate::chain::membership_tests::heard;
 use crate::chain::test_support::Builder;
 use crate::ext_store::relay_tests::{common, on, trust, trusted};
 use crate::wallet_run::tests::finalize;
@@ -40,16 +40,16 @@ fn store_dir(root: &Path) -> PathBuf {
 }
 
 /// Three seats with their own disks, and frames carried by hand.
-struct Desk {
-    b: Builder,
-    seats: Vec<(State, tempfile::TempDir)>,
-    now: u64,
+pub(super) struct Desk {
+    pub(super) b: Builder,
+    pub(super) seats: Vec<(State, tempfile::TempDir)>,
+    pub(super) now: u64,
 }
 
-const ABC: [&str; 3] = ["a", "b", "c"];
+pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
 
 impl Desk {
-    fn new(features: &[&str]) -> Self {
+    pub(super) fn new(features: &[&str]) -> Self {
         let mut b = Builder::new_with_features(&ABC, 2, &["block-v2"], false);
         for f in features {
             b.commit_org(1, "set_features", f, &["a", "b"]);
@@ -58,7 +58,7 @@ impl Desk {
             .iter()
             .map(|s| {
                 let (mut st, tmp, _) = crate::tests::stored_chain_signer(&b, s, &ABC);
-                st.dao.sent = Some(Vec::new());
+                still(&mut st);
                 (st, tmp)
             })
             .collect();
@@ -67,11 +67,11 @@ impl Desk {
         d
     }
 
-    fn all(&mut self, f: impl Fn(&mut State)) {
+    pub(super) fn all(&mut self, f: impl Fn(&mut State)) {
         self.seats.iter_mut().for_each(|(st, _)| f(st));
     }
 
-    fn commit(&mut self, id: u64, payload: Value) {
+    pub(super) fn commit(&mut self, id: u64, payload: Value) {
         let change = molt_core::ChainChange::Applied { proposal_id: id, surface: Surface::Diplomacy, payload };
         let block = self.b.commit(change, &["a", "b"]);
         self.all(|st| {
@@ -80,17 +80,21 @@ impl Desk {
     }
 
     /// Every seat beats once per `secs`, and all frames arrive.
-    fn pass(&mut self, secs: u64) {
+    pub(super) fn pass(&mut self, secs: u64) {
         self.now += secs;
         for _ in 0..12 {
             self.beat();
         }
     }
 
-    fn beat(&mut self) {
+    pub(super) fn beat(&mut self) {
         let now = self.now;
         self.all(|st| {
-            st.presence.clock_override = Some(now);
+            let me = st.member();
+            for other in ABC.iter().filter(|s| **s != me) {
+                heard(st, other, now, now);
+            }
+            st.dip_tick(now);
             st.dao_tick(now);
         });
         for (from, name) in ABC.iter().enumerate() {
@@ -100,21 +104,27 @@ impl Desk {
                     self.seats[to].0.cmd_net_dip_frame(name, &frame).expect("ack");
                 }
             }
+            let frames = self.seats[from].0.dip.ext.sent.replace(Vec::new()).unwrap_or_default();
+            for frame in frames {
+                for to in (0..self.seats.len()).filter(|to| *to != from) {
+                    self.seats[to].0.cmd_net_ext_frame(name, &frame).expect("ack");
+                }
+            }
         }
     }
 
-    fn reopen(&mut self) {
+    pub(super) fn reopen(&mut self) {
         self.all(|st| {
-            st.dao = DaoRt::default();
-            st.dao.sent = Some(Vec::new());
+            (st.dao, st.dip) = Default::default();
+            still(st);
         });
     }
 
-    fn held(&self) -> Vec<usize> {
+    pub(super) fn held(&self) -> Vec<usize> {
         self.seats.iter().map(|(st, _)| st.dao_shares().len()).collect()
     }
 
-    fn slots(&self) -> Vec<Vec<(u32, bool)>> {
+    pub(super) fn slots(&self) -> Vec<Vec<(u32, bool)>> {
         let of = |st: &State| st.active.as_ref().expect("open").handle.load_dao_keys_blocking().expect("store").slots;
         self.seats.iter().map(|(st, _)| of(st).iter().map(|s| (s.generation, s.is_final)).collect()).collect()
     }
@@ -125,13 +135,20 @@ impl Desk {
     }
 
     /// The record the first seat put up.
-    fn record(&self) -> (u64, Value) {
+    pub(super) fn record(&self) -> (u64, Value) {
         let (id, p) = self.seats[0].0.proposals.iter().find(|(_, p)| p.payload["op"] == "key_set").expect("put up");
         (*id, p.payload.clone())
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+/// Frames and mail stay in the seat until a test takes them.
+fn still(st: &mut State) {
+    st.dao.sent = Some(Vec::new());
+    st.dip.ext.sent = Some(Vec::new());
+    st.dip.post.out = Some(Vec::new());
+}
+
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime")
 }
 
@@ -319,6 +336,31 @@ fn an_unconfirmed_store_is_settled_when_it_is_opened() {
     assert_eq!((keys.loss, keys.lost, keys.confirmed), (None, true, true));
 }
 
+/// The share on the disk came from another transcript than the final record.
+#[test]
+fn a_share_of_another_transcript_does_not_sign() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.held(), [1; 3]);
+    let group = &mut d.seats[2].0.chain.diplomacy.group;
+    group.iter_mut().rfind(|(_, p)| p["op"] == "key_set").expect("a key").1["transcript"] = json!("0".repeat(64));
+    d.reopen();
+    d.pass(1);
+    assert_eq!(d.held(), [1, 1, 0]);
+    let gens: Vec<_> = d.seats.iter().map(|(st, _)| st.dao.held_gen()).collect();
+    assert_eq!(gens, [1, 1, 0]);
+    assert_eq!(d.slots()[2], [(1, true)], "it stays on the disk");
+}
+
 /// Off: no store, no answer, no error.
 #[test]
 fn frames_are_dropped_while_diplomacy_is_off() {
@@ -337,12 +379,16 @@ async fn found(root: &Path) -> Vec<WalletHandle> {
     let (relay, url) = common::relay().await;
     // it serves until the process ends
     std::mem::forget(relay);
-    let (seats, _) = common::found_seats_with(root, &url, &SEATS, 2, &["memory", "block-v2"]).await;
-    for s in SEATS {
+    found_as(root, &url, &SEATS).await
+}
+
+pub(super) async fn found_as(root: &Path, url: &str, names: &[&'static str; 3]) -> Vec<WalletHandle> {
+    let (seats, _) = common::found_seats_with(root, url, names, 2, &["memory", "block-v2"]).await;
+    for s in *names {
         on(s, |st| st.chain.diplomacy_ready_override = Some(true)).await;
         trust(s, DIPLOMACY_CAP).await;
     }
-    let features = on(SEATS[0], |st| st.effective_features()).await;
+    let features = on(names[0], |st| st.effective_features()).await;
     let value = [features, vec![DIPLOMACY_FEATURE.to_string()]].concat().join(" ");
     let payload = json!({ "op": "set_features", "value": value });
     // in one step with the vote, or a seat's own announcement comes between
@@ -350,9 +396,9 @@ async fn found(root: &Path) -> Vec<WalletHandle> {
         trusted(st, DIPLOMACY_CAP);
         st.propose_payload(Surface::Organization, payload).map(drop)
     };
-    on(SEATS[0], put).await.expect("put up");
+    on(names[0], put).await.expect("put up");
     common::eventually("the second voice", 60, || {
-        on(SEATS[1], |st| {
+        on(names[1], |st| {
             trusted(st, DIPLOMACY_CAP);
             let card = st.proposals.iter().find(|(_, p)| p.payload["op"] == "set_features" && p.state == ProposalState::Proposed);
             let id = card.map(|(id, _)| molt_core::ProposalId(*id));
@@ -362,7 +408,7 @@ async fn found(root: &Path) -> Vec<WalletHandle> {
     .await;
     common::eventually("diplomacy everywhere", 120, || async {
         let mut all = true;
-        for s in SEATS {
+        for s in *names {
             trust(s, DIPLOMACY_CAP).await;
             all &= on(s, |st| st.diplomacy_enabled()).await;
         }

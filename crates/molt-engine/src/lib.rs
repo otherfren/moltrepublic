@@ -2229,6 +2229,8 @@ pub(crate) struct State {
     pub(crate) ext: ext_store::ExtRuntime,
     /// This seat's part in the open workspace's DAO key.
     pub(crate) dao: diplomacy::DaoRt,
+    /// The open workspace's partners.
+    pub(crate) dip: diplomacy::DipRt,
     /// The open workspace's `consulate/keys.state`.
     pub(crate) consulate_keys: consulate::keys::KeysRuntime,
     /// The last REAL bucket listing's objects (None until one succeeded, and
@@ -2603,6 +2605,7 @@ impl State {
             purse: wallet::PurseRt::default(),
             ext: Default::default(),
             dao: Default::default(),
+            dip: Default::default(),
             consulate_keys: Default::default(),
             backup_listing: None,
             restore_generation: 0,
@@ -3378,6 +3381,19 @@ impl State {
             Command::ConsulateKeyReveal { key } => self.cmd_consulate_key_reveal(&key),
             Command::ConsulateSettings { limits, retention_secs } => self.cmd_consulate_settings(limits, retention_secs),
             Command::ConsulateMode { value } => self.cmd_consulate_mode(value),
+            Command::DiplomacyContacts => self.cmd_diplomacy_contacts(),
+            Command::DiplomacyLinkCreate => self.cmd_diplomacy_link_create(),
+            Command::DiplomacyLinkImport { link } => self.cmd_diplomacy_link_import(&link),
+            Command::DiplomacyContactPropose { draft, fingerprint, relays } => {
+                self.cmd_diplomacy_contact_propose(&draft, &fingerprint, relays)
+            }
+            Command::DiplomacyProfile { name, desc } => self.cmd_diplomacy_profile(name, desc),
+            Command::DiplomacyMode { value } => self.cmd_diplomacy_mode(value),
+            Command::DiplomacyKeyInit { reason } => self.cmd_diplomacy_key_init(reason),
+            Command::NetDipMail { mailbox, envelope, scope } => self.cmd_net_dip_mail(&mailbox, &envelope, scope),
+            Command::NetDipRead { mailbox, at, scope } => self.cmd_net_dip_read(mailbox, at, scope),
+            Command::NetDipDue { peer, root, scope } => self.cmd_net_dip_due(&peer, &root, scope),
+            Command::NetDipSent { peer, root, k, ok, scope } => self.cmd_net_dip_sent(&peer, &root, k, ok, scope),
             Command::ConsulateList { query } => self.cmd_consulate_list(&query),
             Command::ConsulateRead { id } => self.cmd_consulate_read(&id),
             Command::ConsulateThread { request } => self.cmd_consulate_thread(&request),
@@ -3711,6 +3727,12 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateKeyRevoke { .. }
                 | Command::ConsulateSettings { .. }
                 | Command::ConsulateMode { .. }
+                | Command::DiplomacyLinkCreate
+                | Command::DiplomacyLinkImport { .. }
+                | Command::DiplomacyContactPropose { .. }
+                | Command::DiplomacyProfile { .. }
+                | Command::DiplomacyMode { .. }
+                | Command::DiplomacyKeyInit { .. }
                 | Command::ConsulateAnswer { .. }
                 | Command::ConsulateDiscard { .. }
                 | Command::ConsulateSend { .. }

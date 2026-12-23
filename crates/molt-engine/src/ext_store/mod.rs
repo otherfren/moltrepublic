@@ -31,6 +31,7 @@ use self::shelf::{RootLife, Shelf, StoreRecord};
 use self::sync::{Mine, Sync, SUMMARY_MIN_SECS, SUMMARY_SECS};
 use crate::consulate::client::Calls;
 use crate::consulate::release::Release;
+use crate::diplomacy::Diplomacy;
 use crate::State;
 
 /// Frames sent per beat.
@@ -827,6 +828,7 @@ impl State {
         }
         match ExtFrame::book_of(body) {
             Some(Book::Consulate) => self.ext_landed::<Consulate>(from, body, now),
+            Some(Book::Diplomacy) => self.ext_landed::<Diplomacy>(from, body, now),
             None => tracing::debug!(%from, "ext_frame=dropped"),
         }
         Ok(Reply::Ack)

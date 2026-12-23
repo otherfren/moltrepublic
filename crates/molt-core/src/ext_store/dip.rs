@@ -4,8 +4,6 @@
 //! own: `content` and `mark` mean other fields here than in [`ExtRecord`],
 //! and a frame of the Consulate's book never yields one of these.
 //!
-//! **Not wired in:** no frame carries them yet.
-//!
 //! [`ExtRecord`]: super::ExtRecord
 
 use serde::{Deserialize, Serialize};
@@ -97,6 +95,9 @@ pub struct Arrival {
     pub via: MemberId,
     /// Its clock, unix seconds.
     pub at: u64,
+    /// The [`invite_root`] of the token it came by, before there is a contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
     /// The seat's signature.
     pub sig: String,
 }
@@ -131,19 +132,24 @@ pub struct InboxKey {
     pub epoch: u32,
     /// 32 random bytes, 64 hex.
     pub secret: MemberSecret,
+    /// What the republic looked like, 64 hex: another one needs a new secret.
+    pub basis: String,
     /// The seat that drew it.
     pub by: MemberId,
     /// The seat's signature.
     pub sig: String,
 }
 
-/// The token of an invitation link; immutable.
+/// The token of an invitation link, ours or an imported one; immutable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invite {
     /// 32 random bytes, 64 hex.
     pub token: MemberSecret,
-    /// The inviting seat.
+    /// The digest of the partner's card; `None` on a link of ours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// The seat that made or imported it.
     pub by: MemberId,
     /// Its clock, unix seconds.
     pub at: u64,
@@ -306,6 +312,7 @@ impl Arrival {
         let mut out = tagged("molt-dip-rec-arrival-v1");
         put_all(&mut out, &[rid, &self.digest, &self.via]);
         put_u64(&mut out, self.at);
+        put_bytes(&mut out, self.invite.as_deref().unwrap_or_default().as_bytes());
         out
     }
 
@@ -332,14 +339,14 @@ impl InboxKey {
         let mut out = tagged("molt-dip-rec-inbox-key-v1");
         put_bytes(&mut out, rid.as_bytes());
         put_u64(&mut out, u64::from(self.epoch));
-        put_all(&mut out, &[&self.secret.0, &self.by]);
+        put_all(&mut out, &[&self.secret.0, &self.basis, &self.by]);
         out
     }
 
-    /// Whether it wins over `other` for the same epoch.
+    /// Whether it wins over `other` of the same epoch and seat.
     #[must_use]
     pub fn beats(&self, other: &Self) -> bool {
-        (&self.by, &self.secret.0, &self.sig) < (&other.by, &other.secret.0, &other.sig)
+        (&self.secret.0, &self.sig) < (&other.secret.0, &other.sig)
     }
 }
 
@@ -348,7 +355,7 @@ impl Invite {
     #[must_use]
     pub fn signed_bytes(&self, rid: &str) -> Vec<u8> {
         let mut out = tagged("molt-dip-rec-invite-v1");
-        put_all(&mut out, &[rid, &self.token.0, &self.by]);
+        put_all(&mut out, &[rid, &self.token.0, self.card.as_deref().unwrap_or_default(), &self.by]);
         put_u64(&mut out, self.at);
         out
     }
@@ -447,6 +454,7 @@ impl DipRecord {
             Self::Inbound(i) => check_inbound(i)?,
             Self::Arrival(a) => {
                 hex_ok("digest", &a.digest, 64)?;
+                a.invite.as_ref().map_or(Ok(()), |i| hex_ok("invite", i, 64))?;
                 seat_ok("via", &a.via, &a.sig)?;
             }
             Self::Receipt(r) => {
@@ -455,10 +463,12 @@ impl DipRecord {
             }
             Self::InboxKey(k) => {
                 hex_ok("secret", &k.secret.0, 64)?;
+                hex_ok("basis", &k.basis, 64)?;
                 seat_ok("by", &k.by, &k.sig)?;
             }
             Self::Invite(i) => {
                 hex_ok("token", &i.token.0, 64)?;
+                i.card.as_ref().map_or(Ok(()), |c| hex_ok("card", c, 64))?;
                 seat_ok("by", &i.by, &i.sig)?;
             }
             Self::Mark(m) => {

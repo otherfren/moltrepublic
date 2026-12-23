@@ -35,6 +35,8 @@ pub const RECORD_MAX: usize = 262_144;
 pub enum Book {
     /// Requests from external clients.
     Consulate,
+    /// Contacts and messages with partner DAOs.
+    Diplomacy,
 }
 
 impl Book {
@@ -43,6 +45,7 @@ impl Book {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Consulate => "consulate",
+            Self::Diplomacy => "diplomacy",
         }
     }
 }

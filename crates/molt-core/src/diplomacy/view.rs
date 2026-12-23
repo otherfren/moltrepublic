@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the frontends show of the partners, and the number both DAOs
+//! compare over a second channel.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::ModeValue;
+use crate::ext_store::{put_all, tagged};
+
+const GROUPS: usize = 12;
+
+/// How an invitation link starts.
+pub const LINK_PREFIX: &str = "molt://diplomacy/";
+
+/// The fingerprint of two DAO keys, the same from either side: 12 groups of 5
+/// digits, the first 199 bits of
+/// `SHA-256(L("molt-dip-fp-v1") L(lower key) L(higher key))`. A relay between
+/// them picks a key for each side and needs a collision only, so half of the
+/// bits count.
+#[must_use]
+pub fn fingerprint(a: &str, b: &str) -> String {
+    let mut pre = tagged("molt-dip-fp-v1");
+    put_all(&mut pre, &[a.min(b), a.max(b)]);
+    let hash = Sha256::digest(&pre);
+    // 25 bytes, one bit to the right
+    let mut carry = 0;
+    let mut num: Vec<u8> = Vec::new();
+    for b in hash.iter().take(25) {
+        num.push(carry << 7 | b >> 1);
+        carry = b & 1;
+    }
+    let mut groups: Vec<String> = Vec::new();
+    for _ in 0..GROUPS {
+        let mut rest = 0_u32;
+        for b in &mut num {
+            let v = rest << 8 | u32::from(*b);
+            *b = u8::try_from(v / 100_000).unwrap_or(0);
+            rest = v % 100_000;
+        }
+        groups.push(format!("{rest:05}"));
+    }
+    groups.reverse();
+    groups.join(" ")
+}
+
+/// Whether `typed` is `shown`, however it is spaced.
+#[must_use]
+pub fn same_fingerprint(typed: &str, shown: &str) -> bool {
+    let digits = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect() };
+    digits(typed) == digits(shown)
+}
+
+/// `text` with every invitation link cut to its start; `None` when there is
+/// none.
+#[must_use]
+pub fn redact_links(text: &str) -> Option<String> {
+    let mut parts = text.split(LINK_PREFIX);
+    let mut out = parts.next()?.to_string();
+    for part in parts {
+        let end = part.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(part.len());
+        out.push_str(LINK_PREFIX);
+        out.push_str(if end > 0 { "[redacted]" } else { "" });
+        out.push_str(&part[end..]);
+    }
+    (out != text).then_some(out)
+}
+
+/// What a partner calls itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outside {
+    /// Always true: it is the partner's own text.
+    pub untrusted: bool,
+    /// The name.
+    pub name: String,
+    /// The description.
+    pub desc: String,
+}
+
+/// A partner without a contact of ours yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftView {
+    /// Names it in [`crate::Command::DiplomacyContactPropose`].
+    pub draft: String,
+    /// It came by a link this DAO imported, not by one of ours.
+    pub imported: bool,
+    /// To compare over a second channel.
+    pub fingerprint: String,
+    /// Its relays that two of our seats reach.
+    pub common: Vec<String>,
+    /// Its own words.
+    pub external: Outside,
+}
+
+/// How a connection stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactState {
+    /// Decided here; its block is not final yet.
+    Settling,
+    /// The partner has not confirmed.
+    WaitingPartner,
+    /// Both DAOs decided.
+    Active,
+    /// It has ended.
+    Separated,
+}
+
+/// A contact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactView {
+    /// The connection.
+    pub peer: String,
+    /// The name we voted on.
+    pub name: String,
+    /// Where it stands.
+    pub state: ContactState,
+    /// The fingerprint of both keys.
+    pub fingerprint: String,
+    /// Where the partner is met.
+    pub relays: Vec<String>,
+    /// What it calls itself now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<Outside>,
+}
+
+/// The address book ([`crate::Reply::DiplomacyContacts`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactsView {
+    /// The switch.
+    pub mode: ModeValue,
+    /// The DAO key; `None` until it is final here.
+    pub key: Option<String>,
+    /// The DAO's card is signed: links can be made.
+    pub card: bool,
+    /// Links of ours still open.
+    pub links: usize,
+    /// Partners to decide on.
+    pub drafts: Vec<DraftView>,
+    /// The contacts.
+    pub contacts: Vec<ContactView>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_is_pinned_and_the_same_from_both_sides() {
+        let (a, b) = ("0a".repeat(32), "0b".repeat(32));
+        let f = fingerprint(&a, &b);
+        assert_eq!(f, fingerprint(&b, &a));
+        assert_eq!(f, "54265 97342 98627 43914 78954 04946 14681 88230 67311 97139 54078 77926");
+        assert!(f.split(' ').count() == GROUPS && f.split(' ').all(|g| g.len() == 5));
+        assert!(same_fingerprint(&f.replace(' ', ""), &f) && same_fingerprint(&f.replace(' ', "-\n"), &f));
+        assert!(!same_fingerprint(&f[1..], &f) && !same_fingerprint("", &f));
+        assert_ne!(f, fingerprint(&a, &"0c".repeat(32)));
+    }
+
+    #[test]
+    fn a_link_is_cut_wherever_it_stands() {
+        let cut = format!("{LINK_PREFIX}[redacted]");
+        assert_eq!(redact_links(&format!("a {LINK_PREFIX}Ab-_9, {LINK_PREFIX}x")), Some(format!("a {cut}, {cut}")));
+        for plain in ["", "no link", LINK_PREFIX] {
+            assert_eq!(redact_links(plain), None);
+        }
+    }
+}

@@ -78,7 +78,7 @@ fn inbound() -> Inbound {
 }
 
 fn arrival() -> Arrival {
-    Arrival { digest: told().digest(), via: b(), at: 7, sig: sig("ee") }
+    Arrival { digest: told().digest(), via: b(), at: 7, invite: None, sig: sig("ee") }
 }
 
 fn receipt() -> Receipt {
@@ -86,11 +86,11 @@ fn receipt() -> Receipt {
 }
 
 fn inbox_key() -> InboxKey {
-    InboxKey { epoch: 3, secret: MemberSecret(h("5e")), by: b(), sig: sig("ee") }
+    InboxKey { epoch: 3, secret: MemberSecret(h("5e")), basis: h("ba"), by: b(), sig: sig("ee") }
 }
 
 fn invite() -> Invite {
-    Invite { token: MemberSecret(h("5e")), by: b(), at: 7, sig: sig("ee") }
+    Invite { token: MemberSecret(h("5e")), card: None, by: b(), at: 7, sig: sig("ee") }
 }
 
 fn mark() -> DipMark {
@@ -170,7 +170,7 @@ fn diplomacy_record_bytes_are_pinned() {
         format!("{{\"kind\":\"inbound\",\"stmt\":\"{s}\",\"sig\":\"{e}\",\"text\":\"one\"}}"),
         format!("{{\"kind\":\"arrival\",\"digest\":\"{dig}\",\"via\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"),
         format!("{{\"kind\":\"receipt\",\"digest\":\"{dig}\",\"side\":\"theirs\",\"sig\":\"{e}\"}}"),
-        format!("{{\"kind\":\"inbox_key\",\"epoch\":3,\"secret\":\"{secret}\",\"by\":\"b\",\"sig\":\"{e}\"}}"),
+        format!("{{\"kind\":\"inbox_key\",\"epoch\":3,\"secret\":\"{secret}\",\"basis\":\"{}\",\"by\":\"b\",\"sig\":\"{e}\"}}", h("ba")),
         format!("{{\"kind\":\"invite\",\"token\":\"{secret}\",\"by\":\"b\",\"at\":7,\"sig\":\"{e}\"}}"),
         format!(
             "{{\"kind\":\"mark\",\"root\":\"{d}\",\"by\":\"b\",\"n\":9,\"stored\":true,\"sent\":{{\"k\":2,\"at\":7}},\
@@ -203,16 +203,20 @@ fn diplomacy_signed_bytes_are_pinned() {
     );
     assert_eq!(
         arrival().signed_bytes(RID),
-        [ls(&["molt-dip-rec-arrival-v1", RID, &told().digest(), "b"]), u(7)].concat()
+        [ls(&["molt-dip-rec-arrival-v1", RID, &told().digest(), "b"]), u(7), l("")].concat()
     );
     assert_eq!(
         inbox_key().signed_bytes(RID),
-        [ls(&["molt-dip-rec-inbox-key-v1", RID]), u(3), ls(&[&h("5e"), "b"])].concat()
+        [ls(&["molt-dip-rec-inbox-key-v1", RID]), u(3), ls(&[&h("5e"), &h("ba"), "b"])].concat()
     );
     assert_eq!(
         invite().signed_bytes(RID),
-        [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), "b"]), u(7)].concat()
+        [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), "", "b"]), u(7)].concat()
     );
+    let by_link = Arrival { invite: Some(h("ab")), ..arrival() };
+    assert!(by_link.signed_bytes(RID).ends_with(&[u(7), l(&h("ab"))].concat()));
+    let theirs = Invite { card: Some(h("ca")), ..invite() };
+    assert_eq!(theirs.signed_bytes(RID), [ls(&["molt-dip-rec-invite-v1", RID, &h("5e"), &h("ca"), "b"]), u(7)].concat());
     let head = |n: u8| [ls(&["molt-dip-rec-mark-v1", RID, &h("dd"), "b"]), u(9), vec![1], vec![n, 0, 0, 0]].concat();
     assert_eq!(mark().signed_bytes(RID), [head(1), u(2), u(7), vec![0], u(4)].concat());
     let unsent = DipMark { sent: None, ..mark() };
@@ -285,6 +289,9 @@ fn a_bad_diplomacy_record_is_refused() {
         DipRecord::Arrival(Arrival { via: String::new(), ..arrival() }),
         DipRecord::Receipt(Receipt { sig: String::new(), ..receipt() }),
         DipRecord::InboxKey(InboxKey { secret: MemberSecret(String::new()), ..inbox_key() }),
+        DipRecord::InboxKey(InboxKey { basis: String::new(), ..inbox_key() }),
+        DipRecord::Arrival(Arrival { invite: Some(String::new()), ..arrival() }),
+        DipRecord::Invite(Invite { card: Some(String::new()), ..invite() }),
         DipRecord::Invite(Invite { token: MemberSecret(h("5E")), ..invite() }),
         DipRecord::Mark(DipMark { root: String::new(), ..mark() }),
     ];
@@ -331,12 +338,12 @@ fn diplomacy_merging_does_not_depend_on_the_order() {
     one_wins(&[receipt(), Receipt { sig: low(), ..receipt() }], Receipt::beats);
     let k = [
         inbox_key(),
-        InboxKey { by: "a".to_string(), secret: MemberSecret(h("ff")), ..inbox_key() },
+        InboxKey { basis: h("ff"), secret: MemberSecret(h("ff")), ..inbox_key() },
         InboxKey { secret: MemberSecret(h("00")), ..inbox_key() },
         InboxKey { sig: low(), ..inbox_key() },
     ];
     one_wins(&k, InboxKey::beats);
-    assert!(k[1].beats(&k[0]) && k[1].beats(&k[2]));
+    assert!(k[0].beats(&k[1]) && k[2].beats(&k[0]));
     let m = [
         mark(),
         DipMark { n: 10, sent: None, ..mark() },

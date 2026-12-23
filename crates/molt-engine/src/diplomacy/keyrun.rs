@@ -102,8 +102,8 @@ pub(crate) enum Out {
     End { run: Hash, given_up: bool },
     /// Put this record up, once `diplomacy_refusal` has nothing against it.
     Propose(DaoKeySet),
-    /// This seat's share of a final key.
-    Key { gen: u32, run: Hash, share: Box<KeyShare> },
+    /// This seat's share of a final key, and the stage it was stored at.
+    Key { gen: u32, run: Hash, stage: DaoStage, share: Box<KeyShare> },
     Note(Note),
 }
 
@@ -832,7 +832,7 @@ impl KeyRuns {
             self.finals.insert(run);
             match KeyShare::decode(&slot.bytes) {
                 Ok(share) if share.seat() == self.me => {
-                    self.out.push(Out::Key { gen: slot.generation, run, share: Box::new(share) });
+                    self.out.push(Out::Key { gen: slot.generation, run, stage: slot.stage, share: Box::new(share) });
                 }
                 _ => self.note(run, Why::Unreadable, Vec::new()),
             }
@@ -1034,7 +1034,7 @@ impl KeyRuns {
                     (self.challenge, self.stored_final) = (None, gen);
                 }
                 self.finals.insert(run);
-                self.out.push(Out::Key { gen, run, share: Box::new(key.stored()) });
+                self.out.push(Out::Key { gen, run, stage: part.stage, share: Box::new(key.stored()) });
                 return self.flush(env);
             }
             Write::Dealing(next) => part.step = Step::Dealing(next.stored()),

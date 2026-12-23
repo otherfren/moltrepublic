@@ -133,11 +133,12 @@ impl std::fmt::Debug for RecordPart {
 fn book_code(book: Book) -> u8 {
     match book {
         Book::Consulate => 1,
+        Book::Diplomacy => 2,
     }
 }
 
 fn book_from(code: u8) -> Option<Book> {
-    (code == book_code(Book::Consulate)).then_some(Book::Consulate)
+    [Book::Consulate, Book::Diplomacy].into_iter().find(|b| book_code(*b) == code)
 }
 
 fn small(n: usize) -> Result<u8, ExtFrameError> {

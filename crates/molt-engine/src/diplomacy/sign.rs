@@ -292,6 +292,7 @@ impl Signer {
     }
 
     /// Seats left out now.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
     pub(crate) fn at_fault(&self, now: u64) -> Vec<u16> {
         self.faults.iter().filter(|(_, until)| now < **until).map(|(s, _)| *s).collect()
     }

@@ -35,6 +35,9 @@ pub use crate::consulate::{Mode, ModeValue};
 use crate::ext_store::{put_all, sha256_hex, tagged};
 use crate::put_bytes;
 
+mod view;
+pub use view::*;
+
 /// The feature key, its surface's name.
 pub const DIPLOMACY_FEATURE: &str = "diplomacy";
 /// The capability a seat announces when its build folds Diplomacy's blocks;
@@ -395,6 +398,45 @@ pub enum DiplomacyRefusal {
     /// This build makes no key for so many seats.
     #[error("too many seats for a key")]
     TooManySeats,
+    /// The DAO is paused or off.
+    #[error("paused or switched off")]
+    NotOn,
+    /// The DAO key is not final here.
+    #[error("no DAO key yet")]
+    NoKey,
+    /// The vote on what partners see is missing.
+    #[error("no profile yet")]
+    NoProfile,
+    /// Too few seats have signed the card.
+    #[error("the card is not signed yet")]
+    NoCard,
+    /// This seat's store lacks what the others hold.
+    #[error("still catching up")]
+    StoreBehind,
+    /// The disk did not take it.
+    #[error("not written to disk")]
+    NotWritten,
+    /// The store has no room.
+    #[error("too many open")]
+    Full,
+    /// Not a link, or one that fails its checks.
+    #[error("not a valid link")]
+    BadLink,
+    /// Our own link.
+    #[error("our own link")]
+    OwnLink,
+    /// No such draft.
+    #[error("unknown draft")]
+    UnknownDraft,
+    /// Not what both keys give.
+    #[error("fingerprint does not match")]
+    Fingerprint,
+    /// Fewer than two seats reach any relay of the partner.
+    #[error("no common relay")]
+    NoCommonRelay,
+    /// It is so already.
+    #[error("no change")]
+    NoChange,
 }
 
 impl VoidReason {
