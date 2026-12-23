@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use molt_core::diplomacy::{self as dip, Contact, DiplomacyOp, History, Limit, Message, Mode};
 
-use molt_core::{ChainChange, Surface};
+use molt_core::{ChainBlock, ChainChange, MembershipOp, Surface};
 
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -46,6 +46,8 @@ pub(super) struct Group {
     /// The votes on the mode this chain still has the blocks of, the current
     /// one last; none if that is older.
     pub(super) modes: Vec<(u64, Mode)>,
+    /// The block that last let each seat back in.
+    pub(super) restored: BTreeMap<String, u64>,
     /// Where each decision stands, and its block.
     at: BTreeMap<u64, (AppliedAt, String)>,
 }
@@ -126,7 +128,7 @@ impl State {
     fn dip_read_group(&self) -> Group {
         let list = &self.chain.diplomacy.group;
         let mode: Mode = dip::mode_of(list);
-        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), replies: BTreeMap::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), modes: self.dip_modes(&mode), at: BTreeMap::new() };
+        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), replies: BTreeMap::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), modes: self.dip_modes(&mode), restored: self.dip_restored(), at: BTreeMap::new() };
         let mut cancels = BTreeSet::new();
         let mut ends: BTreeMap<String, (u64, History)> = BTreeMap::new();
         for (id, p) in list {
@@ -169,6 +171,14 @@ impl State {
             })
             .collect();
         g
+    }
+
+    fn dip_restored(&self) -> BTreeMap<String, u64> {
+        let of = |b: &ChainBlock| match &b.change {
+            ChainChange::Membership { op: MembershipOp::Restored, member, .. } => Some((member.clone(), b.height)),
+            _ => None,
+        };
+        self.chain.blocks.iter().filter_map(of).collect()
     }
 
     fn dip_modes(&self, current: &Mode) -> Vec<(u64, Mode)> {

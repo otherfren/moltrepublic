@@ -744,12 +744,14 @@ impl State {
             let row = usize::from(seat).checked_sub(1).and_then(|i| table.get(i));
             row.map_or(u64::MAX, |r| wall.saturating_sub(self.member_last_seen(&r.member)))
         };
+        let able = |seat: u16| usize::from(seat).checked_sub(1).and_then(|i| table.get(i)).is_some_and(|r| self.dip_able(&r.member));
         f(&mut o.signer, &SignEnv {
             now,
             statement: &|s| self.dip_truth(s, self.presence_now()).filter(|_| !waits),
             pinned: &|s, newest| pins.look(s, newest),
             present: &present,
             silence: &silence,
+            able: &able,
             random: &random,
         })
     }

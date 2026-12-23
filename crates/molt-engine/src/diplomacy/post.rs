@@ -50,6 +50,9 @@ const RECEIPT_SECS: u64 = 600;
 /// Repeats of deleted messages of one partner answered at once.
 const ECHOES_PER_PARTNER: usize = 64;
 const LISTENERS: usize = 2;
+/// A seat silent for longer is off: every seat reports its head within
+/// `CHAIN_BEACON_SECS` and a minute, and one report may be lost.
+const OFF_SECS: u64 = 2 * crate::chain::CHAIN_BEACON_SECS + 120;
 const DAY: u64 = 86_400;
 /// After a listener ended or could not start.
 const RETRY_SECS: u64 = 60;
@@ -387,8 +390,18 @@ impl State {
         self.roster().into_iter().filter(|m| self.member_online(m)).collect()
     }
 
+    /// Whether this seat can be expected to do its part now: heard within
+    /// [`OFF_SECS`], and not let back in without having shown that block yet.
+    pub(super) fn dip_able(&self, member: &str) -> bool {
+        let heard = || self.presence_now().saturating_sub(self.member_last_seen(member)) <= OFF_SECS;
+        let level = || self.dip_group().restored.get(member).map_or(true, |at| self.on_branch_height(member).is_some_and(|h| h >= *at));
+        member == self.member() || self.member_online(member) && heard() && level()
+    }
+
+    /// Two that see this differently both act: a partner takes in each statement
+    /// once.
     fn dip_near(&self, relays: &[String]) -> Vec<String> {
-        self.dip_online().into_iter().filter(|m| self.member_relays(m).iter().any(|r| relays.contains(r))).collect()
+        self.roster().into_iter().filter(|m| self.dip_able(m)).filter(|m| self.member_relays(m).iter().any(|r| relays.contains(r))).collect()
     }
 
     /// Diplomacy's beat.
@@ -749,7 +762,7 @@ impl State {
     }
 
     /// Two seats per mailbox and day; the next steps in for a silent one.
-    fn dip_listens(&self, mailbox: &str, relays: &[String], now: u64) -> bool {
+    pub(super) fn dip_listens(&self, mailbox: &str, relays: &[String], now: u64) -> bool {
         let me = self.member();
         order(&format!("{mailbox}/{}", now / DAY), &self.dip_near(relays)).iter().take(LISTENERS).any(|s| *s == me)
     }

@@ -11,7 +11,7 @@
 //!
 //! A nonce lives here only, for one session and at most [`SESSION_SECS`].
 //!
-//! Every seat gets its turn to lead, in one order. In a session it led itself a
+//! Every seat gets its turn to lead, in one order, who cannot sign now last. In a session it led itself a
 //! seat sees who kept a share back, and asks those last: beside at most n-t such
 //! seats, no more than n-t of its sessions in a row fail. Fault and line are each
 //! seat's own view and never sent.
@@ -139,6 +139,8 @@ pub(crate) struct SignEnv<'a> {
     pub(crate) present: &'a dyn Fn(u32) -> Vec<u16>,
     /// Seconds since a seat was heard.
     pub(crate) silence: &'a dyn Fn(u16) -> u64,
+    /// Whether a seat can be expected to sign now.
+    pub(crate) able: &'a dyn Fn(u16) -> bool,
     /// From the operating system; `None` when it fails.
     pub(crate) random: &'a dyn Fn() -> Option<Zeroizing<Hash>>,
 }
@@ -507,7 +509,7 @@ impl Signer {
         let mut seats: Vec<u16> = s.commits.keys().copied().filter(|seat| !self.faulty(*seat, env.now)).collect();
         let prompt = |seat: &u16| !self.late.contains_key(seat) && !self.faulty(*seat, env.now);
         let has = seats.iter().filter(|seat| prompt(seat)).count();
-        let may_come = || (env.present)(s.gen).iter().filter(|seat| prompt(seat) && !s.commits.contains_key(seat)).count();
+        let may_come = || (env.present)(s.gen).iter().filter(|seat| prompt(seat) && (env.able)(**seat) && !s.commits.contains_key(seat)).count();
         if seats.len() < t || has < t && env.now < s.opened.saturating_add(SHARE_SECS) && has + may_come() >= t {
             return;
         }
@@ -712,8 +714,9 @@ impl Signer {
             let mut seats = (env.present)(gen);
             seats.push(self.me);
             seats.retain(|seat| (1..=self.n).contains(seat) && !self.faulty(*seat, env.now));
-            // no view of this seat's own: a place that moves could miss its turn
-            seats.sort_by_key(|seat| rank(&statement, *seat));
+            // a place that moves may miss its turn, and two seats may take one:
+            // either session gives the same text. So only what lasts moves it
+            seats.sort_by_key(|seat| (*seat != self.me && !(env.able)(*seat), rank(&statement, *seat)));
             seats.dedup();
             if seats.len() < t {
                 continue;

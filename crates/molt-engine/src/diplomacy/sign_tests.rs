@@ -81,7 +81,7 @@ impl World {
             .map(|s| {
                 let mut signer = Signer::new(s, n);
                 signer.set_key(GEN, Some(copy(&keys[usize::from(s) - 1])));
-                Node { signer: Some(signer), ..Node::default() }
+                Node { signer: Some(signer), heard: 1_000, ..Node::default() }
             })
             .collect();
         Self { keys, nodes, now: 1_000, rng, loss: 0, stale: false }
@@ -110,6 +110,7 @@ impl World {
             },
             present: &|_| up.clone(),
             silence: &|s| self.now.saturating_sub(heard[usize::from(s) - 1]),
+            able: &|s| self.now.saturating_sub(heard[usize::from(s) - 1]) <= 720,
             random: &|| {
                 let mut out = Zeroizing::new([0; 32]);
                 random.borrow_mut().fill_bytes(out.as_mut());
@@ -278,6 +279,49 @@ fn the_turn_passes_a_seat_that_never_asks() {
     assert!(w.signed().is_empty());
     w.pass(1_000);
     assert_eq!(w.signed().len(), 1);
+}
+
+/// Off for a quarter of an hour, and online by the pills for days.
+#[test]
+fn a_seat_long_silent_costs_no_turn() {
+    for (t, n) in [(3, 5), (2, 3)] {
+        let mut w = World::new(t, n, 2);
+        w.stale = true;
+        let first = w.first_in_line();
+        w.nodes[first - 1].signer = None;
+        w.pass(900);
+        let from = w.now;
+        w.want(1);
+        w.settle();
+        while w.signed().is_empty() && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("{t} of {n}: signed after {} s", w.now - from);
+        assert_eq!(w.now, from, "{t} of {n}");
+    }
+}
+
+/// The seats see each other differently, and each takes the first turn.
+#[test]
+fn seats_that_take_one_turn_give_one_message() {
+    for (t, n) in [(2, 3), (3, 5), (5, 5)] {
+        let mut w = World::new(t, n, 3);
+        for s in 1..=usize::from(n) {
+            w.with(s, |k, env| k.want(what(1), GEN, &SignEnv { able: &|_| false, ..*env }));
+        }
+        let asks = w.nodes.iter().flat_map(|x| &x.sent).filter(|f| matches!(f, DipFrame::Ask(_))).count();
+        assert_eq!(asks, usize::from(n), "all of them lead");
+        w.settle();
+        let from = w.now;
+        while w.signed().is_empty() && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("{t} of {n}, all at once: signed after {} s", w.now - from);
+        w.pass(600);
+        assert_eq!(w.signed(), BTreeSet::from([b"we agree".to_vec()]));
+        assert!(w.nodes.iter().all(|x| x.pins.len() <= 1 && x.faults.is_empty() && x.late.is_empty()));
+        assert!(w.nodes.iter().all(|x| x.signer.as_ref().is_some_and(|k| k.open() == 0)));
+    }
 }
 
 #[test]
