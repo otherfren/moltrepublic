@@ -25,6 +25,8 @@ use crate::chain::RemovedKey;
 use crate::chain::finality::AppliedAt;
 use crate::State;
 
+/// How long fewer than m seats can hold this one up by claiming a longer chain.
+const CLAIM_SECS: u64 = 600;
 /// After a disk that did not answer.
 const RETRY_SECS: u64 = 60;
 /// Frames waiting for the group; every one is said again later.
@@ -44,6 +46,8 @@ pub(crate) struct DaoRt {
     heard: Option<u64>,
     /// None was on the last beat.
     cut: bool,
+    /// This chain's height when a peer first claimed more, and when that was.
+    claimed: Option<(u64, u64)>,
     /// The DAO's final key and its generation, also where this seat holds no
     /// share of it.
     key: Option<(u32, String)>,
@@ -278,6 +282,27 @@ impl State {
         }
     }
 
+    /// This chain may lack a block. A claim is no proof: m seats cannot all lie,
+    /// and for fewer this seat waits only so long at each height of its own.
+    fn dao_behind(&self) -> bool {
+        let m = self.replica.as_ref().map_or(1, |r| usize::from(r.rule_m));
+        match self.peers_ahead() {
+            0 => false,
+            seats if seats >= m => true,
+            _ => {
+                let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+                let since = self.dao.claimed.filter(|(at, _)| *at == head).map(|(_, since)| since);
+                since.map_or(true, |since| self.dao_running() < since.saturating_add(CLAIM_SECS))
+            }
+        }
+    }
+
+    /// No signature stands on a chain that may change.
+    pub(super) fn dao_chain_waits(&self) -> bool {
+        self.dao_behind() || self.heal_open()
+    }
+
+    /// The chain's newest generation, if the store has seen a newer key final:
     /// the members chose a branch without that.
     fn dao_displaced(&self, used: u32) -> Option<u32> {
         let newest = key_of(&self.chain.diplomacy.group).map_or(0, |k| k.gen);
@@ -438,6 +463,10 @@ impl State {
         } else if cut {
             self.dao.heard = None;
         }
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        if self.furthest_peer_ahead().is_some() && self.dao.claimed.map(|(at, _)| at) != Some(head) {
+            self.dao.claimed = Some((head, now));
+        }
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return
             (self.dao.open, self.dao.key) = (None, None);
@@ -485,7 +514,7 @@ impl State {
             }
         }
         // a chain that is behind may show a vote that is long decided
-        let behind = self.furthest_peer_ahead().is_some();
+        let behind = self.dao_behind();
         if let Some(vote) = facts.vote.filter(|v| !behind && Some(*v) != o.told.vote) {
             o.told.vote = Some(vote);
             self.dao_step(o, now, |runs, env| runs.vote(vote, env));
@@ -592,6 +621,7 @@ impl State {
 
     fn dao_sign_env<T>(&self, o: &mut Open, now: u64, f: impl FnOnce(&mut Signer, &SignEnv<'_>) -> T) -> T {
         let (table, pins) = (&o.table, &o.pins);
+        let waits = self.dao_chain_waits();
         let store = self.dip.ext.open.as_ref();
         let held = store.map(|s| super::book::held_gens(s)).unwrap_or_default();
         let holds = |member: &str, gen: u32| held.get(member).is_some_and(|h| *h >= gen);
@@ -601,7 +631,7 @@ impl State {
         };
         f(&mut o.signer, &SignEnv {
             now,
-            statement: &|s| self.dip_truth(s, self.presence_now()),
+            statement: &|s| self.dip_truth(s, self.presence_now()).filter(|_| !waits),
             pinned: &|s, newest| pins.look(s, newest),
             present: &present,
             random: &random,

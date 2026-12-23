@@ -1752,6 +1752,12 @@ impl State {
             .map(|(p, h)| (p.clone(), h))
     }
 
+    /// How many counted peers claim a head above this node's.
+    pub(crate) fn peers_ahead(&self) -> usize {
+        let head = self.chain.head.as_ref().map_or(0, |h| h.height);
+        self.counted_peer_heights().filter(|(_, h)| *h > head).count()
+    }
+
     /// S1: the sync state `status` reports.
     pub(crate) fn chain_sync(&self) -> molt_core::ChainSync {
         let blob_bytes = self.chain.checkpoint_blob.as_ref().map_or(0, |blob| {

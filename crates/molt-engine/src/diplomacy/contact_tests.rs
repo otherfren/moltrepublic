@@ -373,6 +373,28 @@ fn relays_alone_make_one_card_a_day() {
     assert_eq!(rev(&mut a).relays.len(), 1, "after a day");
 }
 
+/// The card changes only once the chain is what the others have.
+#[test]
+fn nothing_is_signed_beside_a_longer_chain() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let name = |a: &mut Dao| {
+        let now = a.d.now;
+        let st = a.seat();
+        st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), now).expect("a card").card.name
+    };
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
+    let head = a.d.b.blocks.last().expect("tip").height;
+    let others = |st: &State| super::drive_tests::ABC.into_iter().filter(|s| *s != st.member()).map(|s| (s.to_string(), head + 1)).collect();
+    a.d.all(|st| st.chain.peer_heights = others(st));
+    a.pass(1_800);
+    assert_eq!(name(&mut a), "Ada");
+    a.d.all(|st| st.chain.peer_heights.clear());
+    a.pass(900);
+    assert_eq!(name(&mut a), "Ada II");
+}
+
 #[test]
 fn a_wrong_fingerprint_opens_no_card() {
     let rt = runtime();

@@ -557,6 +557,42 @@ fn a_gap_without_a_relay_starts_the_listening_anew() {
     }
 }
 
+/// Nothing is signed beside a chain that others say is longer, or in an open
+/// fork; one seat's word for it lasts ten minutes at most.
+#[test]
+fn one_liar_does_not_silence_a_seat() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    let head = d.b.blocks.last().expect("tip").height;
+    let claim = |d: &mut Desk, who: &str, h: u64| d.seats[0].0.chain.peer_heights.extend([(who.to_string(), h)]);
+    let waits = |d: &Desk| d.seats[0].0.dao_chain_waits();
+    assert!(!waits(&d));
+    claim(&mut d, "b", head + 3);
+    d.pass(1);
+    assert!(waits(&d));
+    d.pass(300);
+    // taken back and said again: no new time
+    claim(&mut d, "b", head);
+    d.pass(1);
+    assert!(!waits(&d));
+    claim(&mut d, "b", head + 9);
+    d.pass(1);
+    assert!(waits(&d));
+    d.pass(300);
+    assert!(!waits(&d));
+    claim(&mut d, "c", head + 1);
+    d.pass(1);
+    assert!(waits(&d), "one of the two is honest");
+    d.pass(3_600);
+    assert!(waits(&d));
+    d.seats[0].0.chain.peer_heights.clear();
+    assert!(!waits(&d));
+    let c = molt_core::ChainDivergence { peer: "c".into(), since_height: head, seen_ts: 0 };
+    d.seats[0].0.chain.diverged.insert("c".into(), c);
+    assert!(waits(&d), "an open fork");
+}
+
 /// Off: no store, no answer, no error.
 #[test]
 fn frames_are_dropped_while_diplomacy_is_off() {
