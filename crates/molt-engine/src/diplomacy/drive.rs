@@ -169,18 +169,19 @@ pub(super) fn random() -> Option<Zeroizing<Hash>> {
 
 /// The store, a loss accepted: only runs whose transcript was fixed survive an
 /// older copy, and none a file that is gone. An unconfirmed one is settled, and
-/// the runs still hear of it.
-fn load(handle: &StorageHandle) -> Result<molt_storage::DaoKeys, StorageError> {
+/// the runs still hear of it. `newest` is the newest final generation.
+fn load(handle: &StorageHandle, newest: u32) -> Result<molt_storage::DaoKeys, StorageError> {
     let keys = handle.load_dao_keys_blocking()?;
     let Some(loss) = keys.loss else {
-        if !keys.confirmed {
-            handle.settle_dao_recovery_blocking()?;
+        if keys.confirmed {
+            return Ok(keys);
         }
-        return Ok(keys);
+        handle.settle_dao_recovery_blocking(newest)?;
+        return Ok(molt_storage::DaoKeys { confirmed: false, slots: keys.slots, ..handle.load_dao_keys_blocking()? });
     };
     let keep = if loss == DaoKeyLoss::RolledBack { runs_to_keep(&keys) } else { Vec::new() };
     tracing::error!(?loss, kept = keep.len(), "dao_key_store=lost");
-    handle.accept_dao_key_loss_blocking(keep)?;
+    handle.accept_dao_key_loss_blocking(keep, newest)?;
     handle.load_dao_keys_blocking()
 }
 
@@ -360,7 +361,8 @@ impl State {
         let own = self.member();
         let Some(me) = table.iter().position(|r| r.member == own).and_then(|i| u16::try_from(i + 1).ok()) else { return };
         let Ok(n) = u16::try_from(table.len()) else { return };
-        let keys = match load(&active.handle) {
+        let newest = self.dao_facts(&|_, _| false).past.current.map_or(0, |(gen, _)| gen);
+        let keys = match load(&active.handle, newest) {
             Ok(keys) => keys,
             Err(e) => {
                 tracing::warn!(error = %e, "dao_key_store=unavailable");

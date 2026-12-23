@@ -277,7 +277,7 @@ fn a_crash_between_file_and_mark_loses_nothing() {
     fs::remove_file(mark(&w.ws)).expect("crash");
     let k = keys(&w.ws);
     assert_eq!((k.loss, k.confirmed, k.slots.len()), (None, false, 1));
-    w.ws.settle_dao_recovery().expect("settle");
+    w.ws.settle_dao_recovery(0).expect("settle");
     assert_eq!(held(&w.ws).len(), 1);
     // before a later one
     let old = fs::read(mark(&w.ws)).expect("mark");
@@ -291,7 +291,7 @@ fn a_crash_between_file_and_mark_loses_nothing() {
     assert_eq!((k.loss, k.confirmed), (None, false));
     w.ws.step(R[0], 1, b"three").expect("step");
     assert!(!keys(&w.ws).confirmed);
-    w.ws.settle_dao_recovery().expect("settle");
+    w.ws.settle_dao_recovery(0).expect("settle");
     assert_eq!(held(&w.ws), [slot(0, false, b"three")]);
     // a damaged mark is no loss
     fs::write(mark(&w.ws), b"junk").expect("damage");
@@ -313,11 +313,11 @@ fn an_older_copy_is_noticed() {
     assert!(matches!(w.ws.step(R[1], 2, b"x"), Err(StorageError::DaoKeyLost)));
     assert_eq!(fs::read(file(&w.ws)).expect("file"), copy, "nothing is written");
     // the share still fits the chain, the open run does not go on
-    assert!(w.ws.accept_dao_key_loss(&[R[2]]).is_err());
-    w.ws.accept_dao_key_loss(&[R[0]]).expect("accept");
+    assert!(w.ws.accept_dao_key_loss(&[R[2]], 0).is_err());
+    w.ws.accept_dao_key_loss(&[R[0]], 0).expect("accept");
     assert_eq!(held(&w.ws), [slot(0, true, b"share")]);
     assert!(w.ws.step(R[1], 2, b"x").is_err());
-    assert!(w.ws.accept_dao_key_loss(&[]).is_err(), "nothing is lost now");
+    assert!(w.ws.accept_dao_key_loss(&[], 0).is_err(), "nothing is lost now");
     // the same count with other bytes is a second history
     let ours = fs::read(mark(&w.ws)).expect("mark");
     let count = w.ws.load_dao().expect("load").count;
@@ -355,7 +355,7 @@ fn a_damaged_or_missing_file_is_a_loss_and_never_a_fresh_start() {
             assert!(matches!(r, Err(StorageError::DaoKeyLost)), "{case}");
         }
         assert_eq!(fs::read(file(&ws)).unwrap_or_default(), damaged, "{case}: untouched");
-        ws.accept_dao_key_loss(&[]).expect("accept");
+        ws.accept_dao_key_loss(&[], 0).expect("accept");
         assert_eq!(lost_files(&ws).len(), usize::from(case != 3));
         assert!(keys(&ws).lost && held(&ws).is_empty());
         ws.step(R[1], 2, b"new").expect("a new run");
@@ -375,7 +375,7 @@ fn a_missing_file_is_a_loss_whatever_the_mark_reads() {
         let k = keys(&w.ws);
         assert_eq!((k.loss, k.confirmed), (Some(DaoKeyLoss::Missing), false));
         assert!(matches!(w.ws.step(R[0], 1, b"again"), Err(StorageError::DaoKeyLost)));
-        w.ws.accept_dao_key_loss(&[]).expect("accept");
+        w.ws.accept_dao_key_loss(&[], 0).expect("accept");
         assert_eq!(held(&w.ws), []);
     }
 }
@@ -414,7 +414,7 @@ fn a_load_settles_a_file_ahead_of_its_mark() {
         }
         let k = keys(&w.ws);
         assert_eq!((k.loss, k.confirmed), (None, false));
-        w.ws.settle_dao_recovery().expect("settle");
+        w.ws.settle_dao_recovery(0).expect("settle");
         assert_eq!(held(&w.ws), [slot(0, false, b"three")]);
     }
     // an older one shows
@@ -439,13 +439,13 @@ fn no_run_starts_at_or_below_a_final_generation() {
     let copy = fs::read(file(&w.ws)).expect("copy");
     w.ws.end_dao_run(R[3], false).expect("end");
     fs::write(file(&w.ws), copy).expect("roll back");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     refused("rolled back");
     fs::write(file(&w.ws), b"junk").expect("damage");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     refused("damaged");
     fs::remove_file(file(&w.ws)).expect("gone");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     refused("missing");
     w.ws.step(R[1], 3, b"next").expect("the next generation");
 }
@@ -523,7 +523,7 @@ fn a_share_from_an_older_file_signs_nothing_new() {
     let copy = fs::read(file(&w.ws)).expect("copy");
     w.ws.pin_dao_statement(&pin(2, 2, 1)).expect("forgotten");
     fs::write(file(&w.ws), copy).expect("roll back");
-    w.ws.accept_dao_key_loss(&[R[0], R[1], R[2]]).expect("accept");
+    w.ws.accept_dao_key_loss(&[R[0], R[1], R[2]], 0).expect("accept");
     assert_eq!(keys(&w.ws).silent, 2);
     w.ws.pin_dao_statement(&pin(1, 1, 1)).expect("what it names");
     for p in [pin(1, 1, 2), pin(2, 2, 2), pin(2, 2, 1), pin(3, 1, 1)] {
@@ -543,7 +543,7 @@ fn a_kept_run_that_had_been_final_stays_silent() {
     w.ws.finish(R[0], b"share").expect("final");
     w.ws.pin_dao_statement(&pin(1, 1, 1)).expect("pin");
     fs::write(file(&w.ws), copy).expect("roll back");
-    w.ws.accept_dao_key_loss(&[R[0]]).expect("accept");
+    w.ws.accept_dao_key_loss(&[R[0]], 0).expect("accept");
     w.ws.finish(R[0], b"share").expect("final again");
     assert!(w.ws.pin_dao_statement(&pin(1, 1, 2)).is_err());
 }
@@ -623,7 +623,7 @@ fn a_freed_generation_stays_silent_where_a_pin_may_be_gone() {
     let copy = fs::read(file(&w.ws)).expect("copy");
     w.ws.pin_dao_statement(&pin(1, 2, 1)).expect("forgotten");
     fs::write(file(&w.ws), copy).expect("roll back");
-    w.ws.accept_dao_key_loss(&[R[0], R[1]]).expect("accept");
+    w.ws.accept_dao_key_loss(&[R[0], R[1]], 0).expect("accept");
     w.ws.restart_dao_keys(&[], Some(1)).expect("displaced");
     w.ws.step(R[2], 2, b"new").expect("free");
     w.ws.finish(R[2], b"share").expect("final");
@@ -638,7 +638,7 @@ fn a_freed_generation_ends_no_loss_before_the_old_floor() {
     w.ws.restart_dao_keys(&[], Some(0)).expect("displaced");
     // the file goes, and what it knew of the old floor
     fs::write(file(&w.ws), b"junk").expect("damage");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     assert_eq!(keys(&w.ws).silent, 2);
     for (run, generation, lost) in [([200; 32], 1, true), ([201; 32], 2, true), ([202; 32], 3, false)] {
         w.ws.step(run, generation, b"new").expect("free");
@@ -656,7 +656,7 @@ fn a_kept_run_of_the_final_generation_goes_on() {
     w.ws.step(R[0], 1, b"held").expect("step");
     w.ws.finish(R[0], b"share").expect("final");
     fs::write(file(&w.ws), copy).expect("roll back");
-    w.ws.accept_dao_key_loss(&[R[0]]).expect("accept");
+    w.ws.accept_dao_key_loss(&[R[0]], 0).expect("accept");
     w.ws.step(R[0], 1, b"held").expect("step");
     w.ws.finish(R[0], b"share").expect("final");
     assert_eq!(held(&w.ws), [slot(0, true, b"share")]);
@@ -669,7 +669,7 @@ fn each_loss_keeps_its_file_until_a_key_is_final() {
     let junk = |n: usize| format!("loss {n}").into_bytes();
     for n in 1..=6 {
         fs::write(file(&w.ws), junk(n)).expect("damage");
-        w.ws.accept_dao_key_loss(&[]).expect("accept");
+        w.ws.accept_dao_key_loss(&[], 0).expect("accept");
         w.ws.step([100 + u8::try_from(n).expect("small"); 32], 2, b"new").expect("step");
         // the oldest, which may hold a final share, and this one
         let want: Vec<usize> = if n <= LOST_MAX { (1..=n).collect() } else { vec![1, 2, 3, n] };
@@ -737,7 +737,7 @@ fn a_file_over_its_bound_or_of_a_newer_build() {
     let key = w.ws.local_key(DOMAIN).expect("key");
     fs::write(file(&w.ws), seal_blob(&key, &w.ws.id, b"molt-dao-key-slots-v2", WHAT).expect("seal")).expect("newer");
     assert!(w.ws.load_dao_keys().is_err());
-    assert!(w.ws.accept_dao_key_loss(&[]).is_err());
+    assert!(w.ws.accept_dao_key_loss(&[], 0).is_err());
     fs::write(file(&w.ws), good).expect("back");
     assert_eq!(held(&w.ws).len(), 1);
     // bounds of what is written
@@ -959,13 +959,13 @@ fn the_writer_thread_serves_the_store() {
     for stage in [DaoStage::Fixed(T), DaoStage::Held(T)] {
         s.put_dao_step_blocking(R[0], 1, over, stage, secret(b"step")).expect("step");
     }
-    s.settle_dao_recovery_blocking().expect("nothing to settle");
+    s.settle_dao_recovery_blocking(0).expect("nothing to settle");
     s.finish_dao_key_blocking(R[0], over, secret(b"share")).expect("final");
     s.pin_dao_statement_blocking(pin(7, 1, 1)).expect("pin");
     let k = s.load_dao_keys_blocking().expect("load");
     assert_eq!((k.slots.len(), k.pins), (1, vec![pin(7, 1, 1)]));
     assert!(s.end_dao_run_blocking(R[0], false).is_err());
-    assert!(s.accept_dao_key_loss_blocking(vec![]).is_err());
+    assert!(s.accept_dao_key_loss_blocking(vec![], 0).is_err());
     let after = s.clone();
     s.close(None);
     assert!(after.put_dao_step_blocking(R[1], 1, None, DaoStage::Dealing, secret(b"step")).is_err());
@@ -982,13 +982,13 @@ fn an_open_recovery_is_told_until_it_is_settled() {
     for (run, bytes) in [(R[0], b"early".as_slice()), (R[0], b"more"), (R[1], b"new")] {
         assert!(w.ws.step(run, 1, bytes).is_err(), "nothing is dealt before");
     }
-    w.ws.settle_dao_recovery().expect("settle");
+    w.ws.settle_dao_recovery(0).expect("settle");
     let k = keys(&w.ws);
     assert!(k.confirmed && k.lost && k.slots.is_empty());
     assert_eq!(k.ended, [(R[0], 1)]);
     assert!(w.ws.step(R[0], 1, b"early").is_err());
     w.ws.step(R[1], 1, b"new").expect("a new run");
-    w.ws.settle_dao_recovery().expect("nothing to settle");
+    w.ws.settle_dao_recovery(0).expect("nothing to settle");
     assert_eq!(held(&w.ws).len(), 1);
 }
 
@@ -1002,10 +1002,30 @@ fn a_settled_recovery_keeps_what_had_its_transcript() {
     fs::remove_file(mark(&w.ws)).expect("restore");
     // before anything was loaded, too
     w.ws.step(R[1], 2, b"collected").expect("a later stage goes on");
-    w.ws.settle_dao_recovery().expect("settle");
+    w.ws.settle_dao_recovery(0).expect("settle");
     assert_eq!(held(&w.ws), [slot(0, true, b"share"), slot(1, false, b"collected")]);
     w.ws.finish(R[1], b"share").expect("final");
     assert!(!keys(&w.ws).lost);
+}
+
+/// The file is from before key 1 was final and its mark is gone: only the chain
+/// can say so.
+#[test]
+fn a_settled_recovery_takes_the_chains_newest_key() {
+    let w = make();
+    w.ws.step(R[0], 1, b"step").expect("step");
+    w.ws.hold(R[0]).expect("held");
+    fs::remove_file(mark(&w.ws)).expect("restore");
+    w.ws.settle_dao_recovery(1).expect("settle");
+    assert!(w.ws.step(R[1], 1, b"new").is_err(), "key 1 is final");
+    w.ws.finish(R[0], b"share").expect("its share is here");
+    assert!(keys(&w.ws).lost, "no new key is final");
+    let pin = |generation| w.ws.pin_dao_statement(&DaoPin { reference: [5; 32], generation, digest: [6; 32] });
+    assert!(pin(1).is_err(), "it may have signed there");
+    w.ws.step(R[1], 2, b"new").expect("the next generation");
+    w.ws.finish(R[1], b"share").expect("final");
+    assert!(!keys(&w.ws).lost);
+    pin(2).expect("nothing is forgotten here");
 }
 
 #[test]
@@ -1051,7 +1071,7 @@ fn finishing_a_final_key_again_changes_nothing() {
     let copy = fs::read(file(&w.ws)).expect("copy");
     w.ws.step(R[1], 2, b"step").expect("step");
     fs::write(file(&w.ws), copy).expect("roll back");
-    w.ws.accept_dao_key_loss(&[R[0]]).expect("accept");
+    w.ws.accept_dao_key_loss(&[R[0]], 0).expect("accept");
     let before = fs::read(file(&w.ws)).expect("file");
     w.ws.finish(R[0], b"share").expect("again");
     assert!(keys(&w.ws).lost, "no new key is final");
@@ -1068,7 +1088,7 @@ fn a_left_over_lost_file_goes_at_load_and_hides_no_later_loss() {
     let left = w.ws.dao_dir().expect("dir").join("shares.lost");
     fs::write(&left, b"stale").expect("crash");
     fs::write(file(&w.ws), b"the new loss").expect("damage");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     let kept: Vec<_> = lost_files(&w.ws).iter().map(|p| fs::read(p).expect("lost")).collect();
     assert!(kept.contains(&b"the new loss".to_vec()), "{} kept", kept.len());
 
@@ -1083,7 +1103,7 @@ fn a_huge_file_is_kept_up_to_the_bound() {
     let w = with_keys(&[1]);
     let huge = 3 * u64::try_from(FILE_CAP).expect("cap");
     OpenOptions::new().write(true).open(file(&w.ws)).expect("open").set_len(huge).expect("sparse");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     let kept = lost_files(&w.ws);
     assert_eq!(kept.len(), 1);
     assert!(fs::metadata(&kept[0]).expect("lost").len() <= u64::try_from(FILE_CAP).expect("cap"));
@@ -1105,7 +1125,7 @@ fn no_link_is_followed() {
     // where it is copied to
     symlink(&victim, dir.join("shares.lost.part")).expect("link");
     fs::write(file(&w.ws), b"damaged").expect("damage");
-    w.ws.accept_dao_key_loss(&[]).expect("accept");
+    w.ws.accept_dao_key_loss(&[], 0).expect("accept");
     untouched("written");
     // and the store itself
     fs::write(&victim, fs::read(file(&w.ws)).expect("file")).expect("victim");

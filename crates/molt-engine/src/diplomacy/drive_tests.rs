@@ -382,7 +382,7 @@ fn an_unconfirmed_store_is_settled_when_it_is_opened() {
     d.pass(1);
     assert_eq!(d.held(), [1, 1, 1]);
     let keys = store(&d).load_dao_keys_blocking().expect("store");
-    assert_eq!((keys.loss, keys.lost, keys.confirmed), (None, true, true));
+    assert_eq!((keys.loss, keys.lost, keys.confirmed, keys.silent), (None, true, true, 1));
 }
 
 /// The share on the disk came from another transcript than the final record.

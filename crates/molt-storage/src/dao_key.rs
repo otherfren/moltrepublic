@@ -339,7 +339,9 @@ impl Journal {
     }
 
     /// What this seat dealt or signed up to the floor may be forgotten.
-    fn forget(&mut self) {
+    /// `newest` is final on the chain, which a file without its mark may lack.
+    fn forget(&mut self, newest: u32) {
+        self.floor = self.floor.max(newest);
         // higher only where a restart has lowered the floor
         self.lost_to = self.lost_to.max(self.floor);
         (self.lost, self.silent) = (true, self.lost_to);
@@ -799,12 +801,13 @@ impl OpenedWorkspace {
     /// rolled-back file whose share still fits the chain; every other one
     /// ends. A damaged file is set aside until the next key is final. A kept
     /// run goes on even at the floor, since its key may be the one that set it,
-    /// but no key that was final before the loss signs anything new.
+    /// but no key that was final before the loss signs anything new. `newest` as
+    /// in [`Self::settle_dao_recovery`].
     ///
     /// # Errors
     /// There is no loss, a run of `keep` is not held or before its transcript,
     /// or the write failed.
-    pub fn accept_dao_key_loss(&self, keep: &[Digest]) -> Result<(), StorageError> {
+    pub fn accept_dao_key_loss(&self, keep: &[Digest], newest: u32) -> Result<(), StorageError> {
         let _lock = self.lock_dao()?;
         let Loaded { mut journal, loss, count, .. } = self.load_dao()?;
         let Some(loss) = loss else { return Err(bad("nothing is lost")) };
@@ -812,7 +815,7 @@ impl OpenedWorkspace {
         if !keep.iter().all(kept) {
             return Err(bad("a kept run is not held"));
         }
-        journal.forget();
+        journal.forget(newest);
         journal.end(|s| !keep.contains(&s.run));
         journal.pending = false;
         if loss == DaoKeyLoss::Damaged {
@@ -822,15 +825,16 @@ impl OpenedWorkspace {
     }
 
     /// Ends every run before its transcript, whose later steps an unconfirmed
-    /// file may lack, and confirms the rest, in one write. No such recovery: no
-    /// change.
+    /// file may lack, and confirms the rest, in one write. `newest`, the newest
+    /// final generation on the chain, raises the floor, and up to it nothing is
+    /// signed that the file does not name. No such recovery: no change.
     ///
     /// # Errors
     /// [`StorageError::DaoKeyLost`], or the write failed.
-    pub fn settle_dao_recovery(&self) -> Result<(), StorageError> {
+    pub fn settle_dao_recovery(&self, newest: u32) -> Result<(), StorageError> {
         self.change_dao(|j| {
             if j.pending {
-                j.forget();
+                j.forget(newest);
                 j.end(|s| s.stage == DaoStage::Dealing);
                 j.pending = false;
             }
@@ -949,16 +953,16 @@ impl StorageHandle {
     ///
     /// # Errors
     /// As there, or the writer is gone.
-    pub fn accept_dao_key_loss_blocking(&self, keep: Vec<Digest>) -> Result<(), StorageError> {
-        self.ext_blocking(move |ws| ws.accept_dao_key_loss(&keep))
+    pub fn accept_dao_key_loss_blocking(&self, keep: Vec<Digest>, newest: u32) -> Result<(), StorageError> {
+        self.ext_blocking(move |ws| ws.accept_dao_key_loss(&keep, newest))
     }
 
     /// [`OpenedWorkspace::settle_dao_recovery`].
     ///
     /// # Errors
     /// As there, or the writer is gone.
-    pub fn settle_dao_recovery_blocking(&self) -> Result<(), StorageError> {
-        self.ext_blocking(OpenedWorkspace::settle_dao_recovery)
+    pub fn settle_dao_recovery_blocking(&self, newest: u32) -> Result<(), StorageError> {
+        self.ext_blocking(move |ws| ws.settle_dao_recovery(newest))
     }
 }
 

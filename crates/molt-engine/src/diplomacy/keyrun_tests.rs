@@ -213,11 +213,14 @@ impl World {
 
     fn open(&mut self, seat: usize, past: Past) {
         self.nodes[seat - 1].todo.clear();
-        let keys = self.nodes[seat - 1].disk.load();
         let disk = &mut self.nodes[seat - 1].disk;
+        let mut keys = disk.load();
         if std::mem::take(&mut disk.unconfirmed) {
             disk.end(|s| s.stage == DaoStage::Dealing);
             disk.lost = true;
+            disk.floor = disk.floor.max(past.current.map_or(0, |(gen, _)| gen));
+            (disk.silent, disk.lost_to) = (disk.floor, disk.floor);
+            (keys.floor, keys.silent, keys.lost_to) = (disk.floor, disk.floor, disk.floor);
         }
         let (me, n) = (u16::try_from(seat).expect("small"), u16::try_from(self.nodes.len()).expect("small"));
         self.nodes[seat - 1].machine = Some(KeyRuns::new(me, n));
