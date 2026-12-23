@@ -19,7 +19,7 @@ use super::group::{Group, Party};
 use super::inbox_key;
 use super::index::{Index, Told};
 use crate::ext_store::consulate::preview;
-use crate::ext_store::shelf::{hash_of, RootEntry, RootLife, Slot, StoreRecord, Tomb};
+use crate::ext_store::shelf::{hash_of, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, PARTNER, TEXTS};
 use crate::ext_store::{ExtRuntime, Open, Rules, Verdict};
 use crate::State;
 
@@ -180,9 +180,33 @@ impl StoreRecord for DipRecord {
         }
     }
 
+    fn account(&self, owner: &str) -> String {
+        match self {
+            Self::Content(c) => texts_of(&c.by),
+            _ => self.payer().unwrap_or(owner).to_string(),
+        }
+    }
+
+    fn room(&self, payer: &str) -> Room {
+        match self {
+            _ if payer.starts_with(PARTNER) => Room::Partner,
+            Self::Content(_) => Room::Text,
+            _ => Room::Vital,
+        }
+    }
+
     fn opener(&self) -> Option<&str> {
         None
     }
+}
+
+fn texts_of(seat: &str) -> String {
+    format!("{TEXTS}{seat}")
+}
+
+/// Who pays for what this partner sends.
+pub(super) fn partner(c: &Contact) -> String {
+    format!("{PARTNER}{}", c.peer)
 }
 
 pub(super) fn invite(e: &Entry) -> Option<&Invite> {
@@ -371,7 +395,7 @@ impl State {
                 }
                 let cd = content_digest(c.text.as_ref(), c.json.as_ref(), &c.files);
                 self.dip_content_stands(o, c, &cd, now)?;
-                self.dip_add(o, rec, &c.by, now, local)
+                self.dip_add(o, rec, &texts_of(&c.by), now, local)
             }
             DipRecord::Inbound(i) => {
                 let st = i.statement().map_err(|_| Verdict::No("shape"))?;
@@ -556,6 +580,8 @@ impl State {
         let is = |c: &Contact| self.dip_says(o, c, st.from()) || card && self.dip_announced(o, c).as_deref() == Some(st.from());
         let contact = g.contacts.iter().map(|(_, c)| c).find(|c| is(c));
         let party = g.parties().find(|p| is(p.contact()) && (p.is_live() || self.dip_remembered(o, *p, now)));
+        // what a partner can send without end is its own to pay for
+        let mut payer = None;
         let by = match st.said() {
             Said::Card(c) => {
                 let old = contact::card_of(o, st.from());
@@ -644,6 +670,7 @@ impl State {
                 if local && self.dip_day_full(o, conn, now) {
                     return Err(Verdict::Full("messages of a day"));
                 }
+                payer = Some(partner(c));
                 found.first().ok_or(Verdict::Wait)?
             }
             Said::Separate => {
@@ -679,7 +706,7 @@ impl State {
             }
             Said::Receipt { .. } => return Err(Verdict::No("kind")),
         };
-        let verdict = self.dip_add(o, &rec, &by.via, now, local)?;
+        let verdict = self.dip_add(o, &rec, payer.as_deref().unwrap_or(&by.via), now, local)?;
         for a in found {
             if let Err(why) = o.shelf.put(DipRecord::Arrival(a.clone()), local) {
                 tracing::debug!(why, "diplomacy_arrival=refused");

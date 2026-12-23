@@ -3,7 +3,7 @@
 //! What one partner, or fewer than m seats, cannot do to the others.
 
 use molt_core::diplomacy::{connection, Card, Folder, MessageState, MessageView, Said, Statement};
-use molt_core::ext_store::{content_digest, Arrival, Book, DipRecord, ExtText, Receipt, Side};
+use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipRecord, ExtText, Inbound, Receipt, Side};
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
 use molt_daokey::seal;
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::contact_tests::{said, Dao};
 use super::drive_tests::runtime;
 use super::Diplomacy;
-use crate::ext_store::shelf::hash_of;
+use crate::ext_store::shelf::{hash_of, StoreRecord};
 use crate::State;
 
 const RELAY: &str = "ws://relay.example";
@@ -315,4 +315,108 @@ fn a_receipt_of_another_statement_delivers_nothing() {
     assert_eq!(delivered(&mut a), 0);
     p.mail(a.seat(), &good, None);
     assert_eq!(delivered(&mut a), 1);
+}
+
+/// Puts messages of `p` into a seat's store until one finds no room.
+fn fill(st: &mut State, p: &Ghost, from: u64, since: u64, receipted: bool) -> u64 {
+    let sig = "0".repeat(128);
+    let c = st.dip_contacts().into_iter().map(|(_, c)| c).find(|c| c.peer == p.peer).expect("a contact");
+    let payer = super::book::partner(&c);
+    let filled = st.with_ext::<Diplomacy, _>(|_, o| {
+        for n in from.. {
+            let text = "x".repeat(120);
+            let s = p.message(&format!("{n:064x}"), &text);
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: sig.clone(), new_sig: None, text: Some(ExtText(text)), json: None });
+            let id = StoreRecord::root(&rec);
+            if o.shelf.open_root(rec, &payer, "", 3, true).is_err() {
+                return n - from;
+            }
+            o.shelf.edit(&id, |l| l.since = since);
+            let arr = Arrival { digest: s.digest(), via: "a".into(), at: since, invite: None, sig: sig.clone() };
+            o.shelf.put(DipRecord::Arrival(arr), true).expect("room");
+            if receipted {
+                o.shelf.put(DipRecord::Receipt(Receipt { digest: s.digest(), side: Side::Ours, sig: sig.clone() }), true).expect("room");
+            }
+        }
+        0
+    });
+    filled.expect("open")
+}
+
+/// Fifteen partners took all they get. The sixteenth, the ends of all, our own
+/// texts and the next inbox key find room; what fills the store leaves after
+/// the retention.
+#[test]
+fn a_full_store_hits_only_who_filled_it() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let flood: Vec<Ghost> = (1..16).map(|n| Ghost::new(&mut a, n, "P")).collect();
+    let q = Ghost::new(&mut a, 16, "Q");
+    // the day's share is free again
+    let (p, since) = (&flood[0], a.d.now - 2 * DAY);
+    let mut taken = Vec::new();
+    for (i, g) in flood.iter().enumerate() {
+        taken.push(fill(a.seat(), g, 0, since, i % 2 == 0));
+    }
+    assert!(taken.iter().all(|n| *n > 60 && *n == taken[0]), "one share each");
+    let m = q.message(&"aa".repeat(32), "hello");
+    q.mail(a.seat(), &m, Some("hello"));
+    assert!(holds(a.seat(), &m), "another partner's");
+    let text = "x".repeat(200);
+    let more = p.message(&"ab".repeat(32), &text);
+    p.mail(a.seat(), &more, Some(&text));
+    assert!(!holds(a.seat(), &more), "control: P's share is full");
+    let short = p.card(2, "P", a.d.now + 300 * DAY);
+    p.mail(a.seat(), &short, None);
+    p.mail(a.seat(), &p.confirm(2, &short), None);
+    let gone = p.separate();
+    p.mail(a.seat(), &gone, None);
+    for s in [&short, &p.confirm(2, &short), &gone] {
+        assert!(holds(a.seat(), s), "{:?}", s.said().tag());
+    }
+    a.seat().cmd_diplomacy_message(q.peer.clone(), Some(ExtText("out".into())), None, None).expect("our own text");
+    let newest = |st: &State| super::inbox_key::held(st.dip.ext.open.as_ref().expect("open"))[0].epoch;
+    let before = newest(a.seat());
+    let next = a.d.now + 30 * DAY - a.d.now % (30 * DAY) + 60;
+    let st = a.seat();
+    st.presence.clock_override = Some(next);
+    for i in 0..40 {
+        st.presence.clock_override = Some(next + i * 10);
+        st.dip_draw(next + i * 10);
+    }
+    assert!(newest(st) > before, "a new inbox key");
+    let late = since + 9 * DAY;
+    st.presence.clock_override = Some(late);
+    st.dip_tick(late);
+    let left = st.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
+    assert!(left <= 1, "{left} left after the retention");
+}
+
+/// A hostile seat of ours fills what its texts may take.
+#[test]
+fn a_seats_own_texts_leave_room_for_what_keeps_a_connection() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    for by in ["a", "b", "c"] {
+        a.seat().with_ext::<Diplomacy, _>(|_, o| {
+            for n in 0_u64.. {
+                let c = DipContent {
+                    id: format!("{by}{n:063x}"), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText("x".into())),
+                    json: None, files: Vec::new(), by: by.into(), at: 1, sig: "0".repeat(128),
+                };
+                if o.shelf.open_root(DipRecord::Content(c), &format!("\u{1}{by}"), "", 3, false).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let gone = p.separate();
+    p.mail(a.seat(), &gone, None);
+    assert!(holds(a.seat(), &gone));
+    let m = p.message(&"aa".repeat(32), "hello");
+    p.mail(a.seat(), &m, Some("hello"));
+    assert!(!holds(a.seat(), &m), "control: the connection has ended");
 }

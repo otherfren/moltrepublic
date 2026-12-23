@@ -57,10 +57,44 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     fn stub(&self) -> Option<Self>;
     /// The seat that pays for it; `None`: the root's owner.
     fn payer(&self) -> Option<&str>;
+    /// The account it is charged to in a root of `owner`.
+    fn account(&self, owner: &str) -> String {
+        self.payer().unwrap_or(owner).to_string()
+    }
+    /// Where its room comes from when `payer` pays.
+    fn room(&self, _payer: &str) -> Room {
+        Room::All
+    }
     /// The seat that vouches with it for having the root in; its slot is
     /// that seat's.
     fn opener(&self) -> Option<&str>;
 }
+
+/// Which part of a store a record's room comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// All of it, in shares per payer.
+    All,
+    /// The part of the partners' mail: a payer is a partner, and none gets the
+    /// room of another.
+    Partner,
+    /// The other part, but for a rest that texts leave free.
+    Text,
+    /// All of the other part.
+    Vital,
+}
+
+/// Begins the name of a payer that is a partner; no seat's name has it.
+pub(crate) const PARTNER: char = '\0';
+/// The same of a seat's texts, apart from all else it pays for.
+pub(crate) const TEXTS: char = '\u{1}';
+/// The partners' part of every bound, and what of it texts of our own may take.
+/// An eighth stays for what keeps a connection alive.
+const PARTNERS_PART: (u64, u64) = (1, 2);
+const TEXTS_PART: (u64, u64) = (3, 8);
+/// The partners' part is shared by at least so many, so that one more partner
+/// takes nothing from those that are here.
+const PARTNERS_MIN: u64 = 16;
 
 /// The book's state of a root.
 pub(crate) trait RootLife: Default + Clone + Serialize + DeserializeOwned {
@@ -546,7 +580,10 @@ where
     /// free, so k flooding seats leave 1/(k+1) of every bound to the rest.
     /// `local` keeps a tenth back: what this seat takes from a client, its
     /// peers must have room for.
-    fn fits(&self, seat: &str, group: &str, add: Load, local: bool) -> Result<(), Full> {
+    fn fits(&self, seat: &str, group: &str, add: Load, local: bool, room: Room) -> Result<(), Full> {
+        if room != Room::All {
+            return self.fits_part(seat, add, local, room);
+        }
         let own = self.by_seat.get(seat).copied().unwrap_or_default();
         let all = self.total();
         let of_group = self.by_group.get(group);
@@ -566,10 +603,46 @@ where
         Ok(())
     }
 
+    /// The same for a book with partners. Theirs are fixed shares; what the
+    /// seats bring in follows the rule above within its part.
+    fn fits_part(&self, payer: &str, add: Load, local: bool, room: Room) -> Result<(), Full> {
+        if room == Room::Text {
+            self.fits_among(payer, add, local, TEXTS_PART, |p| p.starts_with(TEXTS), None)?;
+        }
+        let (num, den) = PARTNERS_PART;
+        if room == Room::Partner {
+            return self.fits_among(payer, add, local, (num, den), |p| p.starts_with(PARTNER), Some(PARTNERS_MIN));
+        }
+        self.fits_among(payer, add, local, (den - num, den), |p| !p.starts_with(PARTNER), None)
+    }
+
+    /// `part` of each bound is for the payers of `among`: in fixed shares for
+    /// at least so many of them, or none holds more than it leaves free.
+    fn fits_among(&self, payer: &str, add: Load, local: bool, part: (u64, u64), among: impl Fn(&str) -> bool, shares: Option<u64>) -> Result<(), Full> {
+        let own = self.by_seat.get(payer).copied().unwrap_or_default();
+        let held = self.by_seat.iter().filter(|(p, _)| among(p));
+        let (all, payers) = held.fold((Load::default(), 0), |(l, n), (_, x)| (l.plus(*x), n + 1));
+        let payers = payers + u64::from(own == Load::default());
+        for (what, cap, own, all, add) in [
+            ("requests", ROOTS_MAX, own.roots, all.roots, add.roots),
+            ("disk", DISK_MAX, own.disk, all.disk, add.disk),
+            ("index", INDEX_MAX, own.index, all.index, add.index),
+        ] {
+            let cap = cap / part.1 * part.0;
+            let cap = if local { cap - cap / 10 } else { cap };
+            let left = cap.saturating_sub(all + add);
+            let over = shares.map_or(own + add > left, |n| all + add > cap || own + add > cap / payers.max(n));
+            if add > 0 && over {
+                return Err(what);
+            }
+        }
+        Ok(())
+    }
+
     fn place(&mut self, id: Hash, held: Held<R>) {
         let Some(root) = self.roots.get_mut(&id) else { return };
         let (slot, hash) = (held.rec.slot(), held.hash);
-        let payer = held.rec.payer().unwrap_or(&root.owner).to_string();
+        let payer = held.rec.account(&root.owner);
         let group = root.group.clone();
         self.names.insert(held.hash, id);
         let cost = held.cost;
@@ -592,7 +665,7 @@ where
     /// Gives a record's room back; its slot is taken already.
     fn forget(&mut self, old: &Held<R>, id: &Hash) {
         let Some(root) = self.roots.get(id) else { return };
-        let (payer, group) = (old.rec.payer().unwrap_or(&root.owner).to_string(), root.group.clone());
+        let (payer, group) = (old.rec.account(&root.owner), root.group.clone());
         self.names.remove(&old.hash);
         self.fresh.remove(&old.hash);
         self.refund(&payer, &group, old.cost);
@@ -608,7 +681,7 @@ where
     pub(crate) fn open_root(&mut self, rec: R, owner: &str, group: &str, seats: usize, local: bool) -> Result<Hash, Full> {
         let id = rec.root();
         let base = Load { roots: 1, disk: 0, index: ENTRY_COST * 2 + MARK_COST * len64(seats) };
-        self.fits(owner, group, base.plus(Self::cost_of(&rec)), local)?;
+        self.fits(owner, group, base.plus(Self::cost_of(&rec)), local, rec.room(owner))?;
         self.pay(owner, group, base);
         self.roots.insert(id, RootEntry {
             owner: owner.to_string(),
@@ -631,9 +704,9 @@ where
     pub(crate) fn put(&mut self, rec: R, local: bool) -> Result<(), Full> {
         let id = rec.root();
         let Some(root) = self.roots.get(&id) else { return Err("root") };
-        let payer = rec.payer().unwrap_or(&root.owner);
+        let payer = rec.account(&root.owner);
         let freed = root.at(&rec.slot()).filter(|h| h.rec.payer() == rec.payer()).map(|h| h.cost).unwrap_or_default();
-        self.fits(payer, &root.group, Self::cost_of(&rec).minus(freed), local)?;
+        self.fits(&payer, &root.group, Self::cost_of(&rec).minus(freed), local, rec.room(&payer))?;
         self.hold(rec);
         Ok(())
     }
@@ -818,7 +891,7 @@ where
             let l = out.entry(r.owner.clone()).or_default();
             *l = l.plus(r.base);
             for h in r.records() {
-                let l = out.entry(h.rec.payer().unwrap_or(&r.owner).to_string()).or_default();
+                let l = out.entry(h.rec.account(&r.owner)).or_default();
                 *l = l.plus(h.cost);
             }
         }
