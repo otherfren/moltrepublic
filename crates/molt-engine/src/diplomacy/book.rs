@@ -20,7 +20,7 @@ use super::inbox_key;
 use super::index::{Index, Told};
 use super::message::Votes;
 use crate::ext_store::consulate::preview;
-use crate::ext_store::shelf::{hash_of, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, PARTNER, TEXTS};
+use crate::ext_store::shelf::{hash_of, json_len, len64, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST, MARK_COST, PARTNER, TEXTS};
 use crate::ext_store::{ExtRuntime, Open, Rules, Verdict};
 use crate::State;
 
@@ -145,7 +145,7 @@ impl StoreRecord for DipRecord {
             Self::Content(_) => CONTENT,
             Self::Statement(s) => Slot(1, s.key.clone()),
             Self::Inbound(_) => INBOUND,
-            // one per seat, [`FEW`] of them
+            // one per seat, as many as there are [`places`]
             Self::Arrival(a) => Slot(ARRIVAL, a.via.clone()),
             Self::Receipt(r) => receipt_slot(r.side),
             // one per seat: a card may name any of them
@@ -157,6 +157,7 @@ impl StoreRecord for DipRecord {
 
     fn beats(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Content(a), Self::Content(b)) => a.beats(b),
             (Self::Statement(a), Self::Statement(b)) => a.beats(b),
             (Self::Inbound(a), Self::Inbound(b)) => a.beats(b),
             (Self::Arrival(a), Self::Arrival(b)) => a.beats(b),
@@ -196,6 +197,15 @@ impl StoreRecord for DipRecord {
         }
     }
 
+    fn prepaid(&self) -> u64 {
+        match self {
+            Self::Arrival(a) => small_cost(json_len(&a.via)),
+            Self::InboxKey(k) => small_cost(json_len(&k.by)),
+            Self::Mark(m) => small_cost(json_len(&m.by)),
+            _ => MARK_COST,
+        }
+    }
+
     fn room(&self, payer: &str) -> Room {
         match self {
             _ if payer.starts_with(PARTNER) => Room::Partner,
@@ -213,20 +223,30 @@ fn texts_of(seat: &str) -> String {
     format!("{TEXTS}{seat}")
 }
 
-/// The arrivals a root holds, and the marks: any more would make it dearer the
-/// more seats there are.
-const FEW: usize = 3;
+/// The arrivals a root holds, and the marks. With m of them fewer than m hostile
+/// seats push out no honest one; more than eight would make a root too dear.
+fn places(m: usize) -> usize {
+    m.clamp(3, 8)
+}
 
-/// The small records a root opened by `rec` can come to hold.
-pub(super) fn spots(rec: &DipRecord, seats: usize) -> usize {
+/// An arrival, a mark or an inbox secret at its longest; `name`: its seat's, as
+/// JSON.
+fn small_cost(name: u64) -> u64 {
+    351 + ENTRY_COST + name
+}
+
+/// What the small records may cost that a root opened by `rec` can come to
+/// hold; `name`: the longest of a seat, as JSON.
+pub(super) fn reserve(rec: &DipRecord, seats: usize, m: usize, name: u64) -> u64 {
+    let small = |n: usize| small_cost(name) * len64(n);
     match rec {
         // its receipt as well
-        DipRecord::Inbound(_) => 2 * FEW + 1,
+        DipRecord::Inbound(_) => small(2 * places(m)) + MARK_COST,
         // the signature of a second key
-        DipRecord::Statement(_) => FEW + 2,
+        DipRecord::Statement(_) => small(places(m)) + 2 * MARK_COST,
         // a secret and a mark of each seat
-        DipRecord::InboxKey(_) => 2 * seats + 1,
-        _ => 1,
+        DipRecord::InboxKey(_) => small(2 * seats) + MARK_COST,
+        _ => MARK_COST,
     }
 }
 
@@ -291,17 +311,6 @@ pub(super) fn arrivals(e: &Entry) -> impl Iterator<Item = &Arrival> {
 
 pub(super) fn marks(e: &Entry) -> impl Iterator<Item = &DipMark> {
     e.records().filter_map(|h| if let DipRecord::Mark(m) = &h.rec { Some(m) } else { None })
-}
-
-/// The newest generation each seat says it holds a share of. A mark on what is
-/// sent says it too, but the one beside the inbox secret is never missing.
-pub(super) fn held_gens(o: &Open<Diplomacy>) -> BTreeMap<String, u32> {
-    let mut out = BTreeMap::new();
-    for m in o.shelf.index().inbox_keys.iter().filter_map(|id| o.shelf.root(id)).flat_map(marks) {
-        let gen = out.entry(m.by.clone()).or_default();
-        *gen = m.held_gen.max(*gen);
-    }
-    out
 }
 
 /// What each seat said last of the share it holds: beside the newest inbox
@@ -452,6 +461,8 @@ impl State {
                 let held = o.shelf.root(&id).and_then(|e| Some((content(e)?, e.life.cd.as_deref()?)));
                 if held.is_some_and(|(h, old)| !fits(h, old)) && fits(c, &cd) {
                     o.shelf.discard(&id);
+                } else if held.is_some_and(|(h, old)| h.derived_version_of(&rid, old) != c.derived_version_of(&rid, &cd)) {
+                    return Ok(Verdict::Known);
                 }
                 self.dip_add(o, rec, &texts_of(&c.by), now, local)
             }
@@ -714,6 +725,9 @@ impl State {
                 }
                 let ix = o.shelf.index();
                 let rival = ix.message(conn, m).copied().filter(|r| ix.is_receipted(r) || *r < id);
+                if !receipted && rival.is_some_and(|r| ix.is_receipted(&r)) {
+                    return Err(if local { Verdict::No("another text under this id") } else { Verdict::Wait });
+                }
                 if rival.is_some() && local {
                     return Err(Verdict::No("another text under this id"));
                 }
@@ -794,7 +808,7 @@ impl State {
         held.filter(|e| e.life.since > now.saturating_sub(86_400)).count() >= DAY_MESSAGES
     }
 
-    /// Puts an arrival or a mark into its root. The [`FEW`] of the highest rank
+    /// Puts an arrival or a mark into its root. Those of the highest rank
     /// stay, whatever order they come in; the secrets' marks say who holds a
     /// share, one per seat.
     fn dip_add_few(&self, o: &mut Open<Diplomacy>, rec: &DipRecord, now: u64, local: bool) -> Result<Verdict, Verdict> {
@@ -804,7 +818,8 @@ impl State {
             return Err(Verdict::No("kind"));
         }
         let e = o.shelf.root(&id).filter(|e| !ix.inbox_keys.contains(&id) && e.at(&slot).is_none());
-        let least = |n: usize, least: Option<(Slot, bool)>| least.filter(|_| n >= FEW);
+        let places = places(self.threshold());
+        let least = |n: usize, least: Option<(Slot, bool)>| least.filter(|_| n >= places);
         let out = e.and_then(|e| match rec {
             DipRecord::Arrival(a) => {
                 let last = arrivals(e).min_by(|x, y| x.rank().cmp(&y.rank()));
@@ -834,7 +849,9 @@ impl State {
             }
             o.shelf.put(rec.clone(), local).map_err(Verdict::Full)?;
         } else {
-            o.shelf.open_root(rec.clone(), owner, "", spots(rec, self.roster().len()), local).map_err(Verdict::Full)?;
+            let seats = self.roster();
+            let name = seats.iter().map(json_len).max().unwrap_or_default();
+            o.shelf.open_paid(rec.clone(), owner, "", reserve(rec, seats.len(), self.threshold(), name), local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
             let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });
@@ -953,7 +970,12 @@ impl State {
                 let receipt = receipt(e, Side::Ours).map(|r| r.sig.clone());
                 if receipt.is_none() {
                     // no trace: the partner may say it again
-                    let counts = ix.message(t.said.conn().unwrap_or_default(), m) == Some(id);
+                    let first = ix.message(t.said.conn().unwrap_or_default(), m);
+                    if first.is_some_and(|r| ix.is_receipted(r)) {
+                        // decided: no arrival, true or false, keeps the other one
+                        return Fate::Goes;
+                    }
+                    let counts = first == Some(id);
                     let to = t.said.to().unwrap_or_default();
                     if counts && !f.group.own_keys.contains(to) && self.dao_is_ours(to) {
                         // the key may come back, and with it the receipt

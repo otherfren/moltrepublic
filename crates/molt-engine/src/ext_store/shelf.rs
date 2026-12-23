@@ -27,9 +27,9 @@ pub(crate) const TOMBS_MAX: usize = 10_000;
 /// How long a tombstone stays.
 pub(crate) const TOMB_SECS: u64 = 400 * 86_400;
 /// Room kept per seat of the roster for its mark, paid by the root.
-const MARK_COST: u64 = 480;
+pub(crate) const MARK_COST: u64 = 480;
 /// What an index entry costs beside its record.
-const ENTRY_COST: u64 = 96;
+pub(crate) const ENTRY_COST: u64 = 96;
 
 // a full store still fits one summary
 #[allow(clippy::as_conversions)]
@@ -60,6 +60,10 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     /// The account it is charged to in a root of `owner`.
     fn account(&self, owner: &str) -> String {
         self.payer().unwrap_or(owner).to_string()
+    }
+    /// What its root has paid for it in advance, if it is small.
+    fn prepaid(&self) -> u64 {
+        MARK_COST
     }
     /// Where its room comes from when `payer` pays.
     fn room(&self, _payer: &str) -> Room {
@@ -125,11 +129,11 @@ fn under<'a, V>(map: &'a BTreeMap<Hash, V>, half: &[u8; 16]) -> Option<&'a V> {
     map.range(from..).next().filter(|(id, _)| id.starts_with(half)).map(|(_, v)| v)
 }
 
-fn len64(n: usize) -> u64 {
+pub(crate) fn len64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn json_len<T: Serialize>(v: &T) -> u64 {
+pub(crate) fn json_len<T: Serialize>(v: &T) -> u64 {
     serde_json::to_vec(v).map_or(u64::MAX / 4, |b| len64(b.len()))
 }
 
@@ -538,8 +542,7 @@ where
 
     fn cost(rec: &R, file: Option<u64>) -> Load {
         let index = json_len(rec) + ENTRY_COST;
-        // the root has paid for a mark's worth of every seat
-        let index = if file.is_none() { index.saturating_sub(MARK_COST) } else { index };
+        let index = if file.is_none() { index.saturating_sub(rec.prepaid()) } else { index };
         Load { roots: 0, disk: file.unwrap_or(0), index }
     }
 
@@ -685,8 +688,16 @@ where
     /// # Errors
     /// No room for it.
     pub(crate) fn open_root(&mut self, rec: R, owner: &str, group: &str, seats: usize, local: bool) -> Result<Hash, Full> {
+        self.open_paid(rec, owner, group, MARK_COST * len64(seats), local)
+    }
+
+    /// [`Self::open_root`], with what the small records may cost together.
+    ///
+    /// # Errors
+    /// No room for it.
+    pub(crate) fn open_paid(&mut self, rec: R, owner: &str, group: &str, small: u64, local: bool) -> Result<Hash, Full> {
         let id = rec.root();
-        let base = Load { roots: 1, disk: 0, index: ENTRY_COST * 2 + MARK_COST * len64(seats) };
+        let base = Load { roots: 1, disk: 0, index: ENTRY_COST * 2 + small };
         self.fits(owner, group, base.plus(Self::cost_of(&rec)), local, rec.room(owner))?;
         self.pay(owner, group, base);
         self.roots.insert(id, RootEntry {

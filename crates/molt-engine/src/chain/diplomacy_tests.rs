@@ -162,7 +162,7 @@ pub(super) fn shown(st: &crate::State, ids: std::ops::RangeInclusive<u64>) -> (V
 }
 
 /// A cut over `b`'s head in the kind its republic needs, by every seat.
-pub(super) fn cut_of(b: &Builder) -> (molt_core::CheckpointState, ChainBlock) {
+pub(crate) fn cut_of(b: &Builder) -> (molt_core::CheckpointState, ChainBlock) {
     let seats: Vec<&str> = b.keys.iter().map(|(m, _)| m.as_str()).collect();
     let st = genesis_seat(seats[0], b, b.blocks.clone());
     let kind = st.cut_kind(false);

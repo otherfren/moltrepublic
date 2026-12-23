@@ -54,7 +54,7 @@ const HEAL_BACKOFF_MAX_SECS: u64 = 600;
 /// S4: an unhealed divergence goes loud after this long.
 const HEAL_STUCK_SECS: u64 = 900;
 /// S4: the head beacon's period (plus a per-seat offset below a minute).
-const CHAIN_BEACON_SECS: u64 = 300;
+pub(crate) const CHAIN_BEACON_SECS: u64 = 300;
 
 /// Log positions after an own ackable envelope at which the next one is
 /// due: two gaps (one keepalive lost) plus the envelope in flight stay

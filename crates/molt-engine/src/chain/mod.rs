@@ -132,6 +132,7 @@ mod vault_founding_tests;
 pub use verify::{block_identities, verify_chain, verify_wiki_export, ChainHead, WikiExportReport};
 pub use governance::{FALLBACK_ASK_SECS, SEALER_GRACE_SECS};
 pub use sync::SILENT_AFTER_SECS;
+pub(crate) use sync::CHAIN_BEACON_SECS;
 
 /// `(height, first held height, held blocks, head id, head signers)`: the
 /// key of [`crate::ChainProjection::fresh_memo`].

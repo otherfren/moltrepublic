@@ -87,7 +87,7 @@ fn messages(d: &Dao) -> usize {
 }
 
 /// Every write of a seat goes through this folder.
-fn disk(d: &Dao, seat: usize, works: bool) {
+pub(super) fn disk(d: &Dao, seat: usize, works: bool) {
     let dir = find(d.d.seats[seat].1.path(), "diplomacy").with_file_name("tmp");
     let mode = if works { 0o700 } else { 0o500 };
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("mode");

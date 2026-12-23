@@ -176,8 +176,7 @@ impl State {
         for b in &self.chain.blocks {
             let ChainChange::Applied { proposal_id, surface: Surface::Diplomacy, payload } = &b.change else { continue };
             let Ok(DiplomacyOp::Mode(m)) = serde_json::from_value(payload.clone()) else { continue };
-            // one of another number was void
-            if out.last().map_or(true, |(_, last)| last.rev.checked_add(1) == Some(m.rev)) {
+            if self.diplomacy_effect(*proposal_id) == Some(dip::Effect::Took) {
                 out.push((*proposal_id, m));
             }
         }
