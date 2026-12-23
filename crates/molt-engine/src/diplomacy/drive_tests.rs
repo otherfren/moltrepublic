@@ -49,6 +49,8 @@ pub(super) struct Desk {
     m: u8,
     /// Seats that have not heard where the others stand.
     pub(super) unsure: Vec<usize>,
+    /// Seats that are off.
+    pub(super) away: Vec<usize>,
 }
 
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
@@ -77,7 +79,7 @@ impl Desk {
                 (st, tmp)
             })
             .collect();
-        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new() };
+        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new(), away: Vec::new() };
         d.pass(1);
         d
     }
@@ -115,10 +117,11 @@ impl Desk {
 
     pub(super) fn beat(&mut self) {
         let (now, names) = (self.now, self.names.clone());
-        let unsure = self.unsure.clone();
-        for (i, (st, _)) in self.seats.iter_mut().enumerate() {
+        let (unsure, away) = (self.unsure.clone(), self.away.clone());
+        let on = |i: &usize| !away.contains(i);
+        for (i, (st, _)) in self.seats.iter_mut().enumerate().filter(|(i, _)| on(i)) {
             let me = st.member();
-            for other in names.iter().filter(|s| **s != me) {
+            for (_, other) in names.iter().enumerate().filter(|(k, s)| **s != me && on(k)) {
                 heard(st, other, now, now);
                 if !unsure.contains(&i) {
                     st.chain.head_reports += 1;
@@ -129,16 +132,16 @@ impl Desk {
             st.dao_tick();
             st.ext_send(now);
         }
-        for (from, name) in names.iter().enumerate() {
+        for (from, name) in names.iter().enumerate().filter(|(i, _)| on(i)) {
             let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
             for frame in frames {
-                for to in (0..self.seats.len()).filter(|to| *to != from) {
+                for to in (0..self.seats.len()).filter(|to| *to != from && on(to)) {
                     self.seats[to].0.cmd_net_dip_frame(name, &frame).expect("ack");
                 }
             }
             let frames = self.seats[from].0.dip.ext.sent.replace(Vec::new()).unwrap_or_default();
             for frame in frames {
-                for to in (0..self.seats.len()).filter(|to| *to != from) {
+                for to in (0..self.seats.len()).filter(|to| *to != from && on(to)) {
                     self.seats[to].0.cmd_net_ext_frame(name, &frame).expect("ack");
                 }
             }

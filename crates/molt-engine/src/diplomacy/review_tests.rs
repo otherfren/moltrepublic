@@ -2,7 +2,7 @@
 
 //! What one partner, or fewer than m seats, cannot do to the others.
 
-use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
+use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement, CONTACTS_MAX, MESSAGES_KEPT, SEPARATED_KEPT};
 use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, ExtText, Inbound, InboxKey, Invite, MemberSecret, Receipt, Sent, Side};
 use molt_core::consulate::ModeValue;
 use molt_core::vault::SecretBytes;
@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use super::contact_tests::{refusal, said, Dao};
 use super::drive_tests::runtime;
 use super::Diplomacy;
-use crate::ext_store::shelf::{hash_of, len64, StoreRecord, Tomb, INDEX_MAX, TOMBS_MAX};
+use crate::ext_store::shelf::{hash_of, len64, Stood, StoreRecord, Tomb, INDEX_MAX, TOMBS_MAX};
 use crate::wallet_run::tests::finalize;
 use crate::State;
 
@@ -1123,6 +1123,9 @@ fn full_and_written(sizes: &[usize]) {
                 refused = if laden(o, &p, n, &names) { 0 } else { refused + 1 };
                 n += 1;
             }
+            // contacts and their limits, separations, messages; votes on the mode have no bound
+            let decisions = len64(2 * CONTACTS_MAX + SEPARATED_KEPT + MESSAGES_KEPT) + 10_000;
+            o.shelf.meta.stood = (0..decisions).map(|n| (u64::MAX - n, Stood { block: "f".repeat(64), secs: 600 })).collect();
             o.shelf.meta.read = (0..1_000).map(|n| (format!("{n:064x}"), u64::MAX)).collect();
             let (roots, counts) = (o.shelf.roots().count(), o.shelf.total().index);
             let writes = written(o);
@@ -1133,4 +1136,94 @@ fn full_and_written(sizes: &[usize]) {
             assert!(st.ext_write(o, now));
         }).expect("open");
     }
+}
+
+/// Two seats hear a message. The word of the second reaches the others in the
+/// middle of signing the receipt, and is not on their disks yet.
+#[test]
+fn anothers_arrival_holds_up_no_receipt() {
+    use super::hostile_tests::{arrival, dao};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = dao(3, 3);
+    let p = Ghost::new(&mut a, 1, "P");
+    let mut took = Vec::new();
+    for (later, to) in (0..5_u32).flat_map(|later| [(later, 0), (later, 2)]) {
+        let said = p.message(&format!("{:064x}", 200 + 10 * later + u32::try_from(to).expect("small")), "Hello");
+        let id = hash_of(&said.digest());
+        let signed = |a: &Dao| a.d.seats.iter().all(|(st, _)| st.dip.ext.open.as_ref().and_then(|o| o.shelf.root(&id)).is_some_and(|e| super::book::receipt(e, Side::Ours).is_some()));
+        a.pass_by(1, 1, 1);
+        p.mail(&mut a.d.seats[0].0, &said, Some("Hello"));
+        let from = a.d.now;
+        // the disk writes once a second, and frames come faster
+        for beat in 0..5_u32 {
+            a.d.beat();
+            if beat == later {
+                let rec = arrival(&mut a, &said.digest(), "b", from, None);
+                hand(&mut a.d.seats[to].0, "b", &rec);
+            }
+        }
+        while !signed(&a) && a.d.now < from + 400 {
+            a.pass_by(1, 1, 5);
+        }
+        took.push(a.d.now - from);
+    }
+    println!("receipts signed after {took:?} s");
+    assert!(took.iter().all(|s| *s <= 5), "{took:?}");
+}
+
+/// One of five has been off for a quarter of an hour. It gets no turn to sign
+/// and none to send, and no place at a mailbox.
+#[test]
+fn a_seat_that_is_off_costs_no_turn() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = super::hostile_tests::dao(5, 3);
+    let p = Ghost::new(&mut a, 1, "P");
+    a.d.away = vec![4];
+    a.pass_by(900, 60, 1);
+    let hears: Vec<usize> = (0..10).map(|day| (0..4).filter(|i| a.d.seats[*i].0.dip_listens(&p.peer, &[RELAY.into()], a.d.now + day * DAY)).count()).collect();
+    let (mut signed, mut sent) = (Vec::new(), Vec::new());
+    for i in 0..16 {
+        let card = put_up(&mut a, &p.peer, &format!("Hello {i}"));
+        let id = card["id"].as_str().expect("id").to_string();
+        a.decide(card);
+        a.out.clear();
+        let (from, mut at) = (a.d.now, None);
+        let left = |a: &Dao| a.out.iter().any(|p| said(p).iter().any(|s| matches!(s.said(), Said::Message { id: of, .. } if *of == id)));
+        while !left(&a) && a.d.now < from + 1_000 {
+            a.pass_by(1, 1, 3);
+            let o = a.d.seats[0].0.dip.ext.open.as_ref().expect("open");
+            if at.is_none() && o.shelf.index().own_message(&id).is_some() {
+                at = Some(a.d.now - from);
+            }
+        }
+        signed.push(at.unwrap_or(u64::MAX));
+        sent.push(a.d.now - from);
+    }
+    println!("signed after {signed:?} s, sent after {sent:?} s, listeners {hears:?}");
+    assert!(signed.iter().all(|s| *s <= 5), "{signed:?}");
+    assert!(hears.iter().all(|n| *n == 2), "{hears:?}");
+}
+
+/// Let back in, a seat gets its turns once it has shown that block.
+#[test]
+fn a_seat_that_was_let_back_in_waits_until_it_is_level() {
+    use molt_core::{ChainChange, MembershipOp};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = super::hostile_tests::dao(5, 3);
+    let turns = |a: &Dao| a.d.seats[0].0.roster().iter().filter(|m| a.d.seats[0].0.dip_able(m)).cloned().collect::<Vec<_>>();
+    assert_eq!(turns(&a), ["a", "b", "c", "d", "e"]);
+    let back = ChainChange::Membership {
+        op: MembershipOp::Restored, member: "e".into(), identity_pk: a.d.b.pk("e"), nostr_pk: Some("dd".repeat(32)), relays: Vec::new(), consent: None,
+    };
+    let block = a.d.b.commit(back, &["a", "b", "c"]);
+    a.d.all(|st| {
+        st.receive_block(block.clone());
+    });
+    a.pass(10);
+    assert_eq!(turns(&a), ["a", "b", "c", "d"], "heard, and still behind");
+    a.d.all(finalize);
+    assert_eq!(turns(&a), ["a", "b", "c", "d", "e"]);
 }

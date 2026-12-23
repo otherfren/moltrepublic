@@ -48,6 +48,8 @@ struct Node {
     sent: Vec<DipFrame>,
     /// Sends no shares.
     mute: bool,
+    /// When it was last there.
+    heard: u64,
 }
 
 type Turn<'a> = Box<dyn FnOnce(&mut Signer, &SignEnv<'_>) -> Vec<SignOut> + 'a>;
@@ -79,7 +81,7 @@ impl World {
             .map(|s| {
                 let mut signer = Signer::new(s, n);
                 signer.set_key(GEN, Some(copy(&keys[usize::from(s) - 1])));
-                Node { signer: Some(signer), ..Node::default() }
+                Node { signer: Some(signer), heard: 1_000, ..Node::default() }
             })
             .collect();
         Self { keys, nodes, now: 1_000, rng, loss: 0, stale: false }
@@ -95,6 +97,7 @@ impl World {
             .filter(|s| *s == seat || self.stale || self.nodes[s - 1].signer.is_some())
             .map(|s| u16::try_from(s).expect("small"))
             .collect();
+        let heard: Vec<u64> = self.nodes.iter().map(|n| n.heard).collect();
         let random = std::cell::RefCell::new(&mut self.rng);
         let node = &self.nodes[seat - 1];
         let env = SignEnv {
@@ -106,6 +109,8 @@ impl World {
                 None => Pinned::Nothing,
             },
             present: &|_| up.clone(),
+            silence: &|s| self.now.saturating_sub(heard[usize::from(s) - 1]),
+            able: &|s| self.now.saturating_sub(heard[usize::from(s) - 1]) <= 720,
             random: &|| {
                 let mut out = Zeroizing::new([0; 32]);
                 random.borrow_mut().fill_bytes(out.as_mut());
@@ -171,6 +176,8 @@ impl World {
     fn pass(&mut self, secs: u64) {
         for _ in 0..secs.div_ceil(5) {
             self.now += 5;
+            let now = self.now;
+            self.nodes.iter_mut().filter(|n| n.signer.is_some()).for_each(|n| n.heard = now);
             (1..=self.nodes.len()).for_each(|s| self.with(s, |k, env| k.tick(env)));
             self.settle();
         }
@@ -274,6 +281,49 @@ fn the_turn_passes_a_seat_that_never_asks() {
     assert_eq!(w.signed().len(), 1);
 }
 
+/// Off for a quarter of an hour, and online by the pills for days.
+#[test]
+fn a_seat_long_silent_costs_no_turn() {
+    for (t, n) in [(3, 5), (2, 3)] {
+        let mut w = World::new(t, n, 2);
+        w.stale = true;
+        let first = w.first_in_line();
+        w.nodes[first - 1].signer = None;
+        w.pass(900);
+        let from = w.now;
+        w.want(1);
+        w.settle();
+        while w.signed().is_empty() && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("{t} of {n}: signed after {} s", w.now - from);
+        assert_eq!(w.now, from, "{t} of {n}");
+    }
+}
+
+/// The seats see each other differently, and each takes the first turn.
+#[test]
+fn seats_that_take_one_turn_give_one_message() {
+    for (t, n) in [(2, 3), (3, 5), (5, 5)] {
+        let mut w = World::new(t, n, 3);
+        for s in 1..=usize::from(n) {
+            w.with(s, |k, env| k.want(what(1), GEN, &SignEnv { able: &|_| false, ..*env }));
+        }
+        let asks = w.nodes.iter().flat_map(|x| &x.sent).filter(|f| matches!(f, DipFrame::Ask(_))).count();
+        assert_eq!(asks, usize::from(n), "all of them lead");
+        w.settle();
+        let from = w.now;
+        while w.signed().is_empty() && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("{t} of {n}, all at once: signed after {} s", w.now - from);
+        w.pass(600);
+        assert_eq!(w.signed(), BTreeSet::from([b"we agree".to_vec()]));
+        assert!(w.nodes.iter().all(|x| x.pins.len() <= 1 && x.faults.is_empty() && x.late.is_empty()));
+        assert!(w.nodes.iter().all(|x| x.signer.as_ref().is_some_and(|k| k.open() == 0)));
+    }
+}
+
 #[test]
 fn two_coordinators_give_one_message() {
     let mut w = World::new(2, 3, 3);
@@ -313,7 +363,7 @@ fn a_signer_refuses_what_its_chain_lacks() {
 /// The ask outran the record it speaks of: it waits, and no turn is lost.
 #[test]
 fn an_early_ask_is_answered_once_the_record_is_here() {
-    for (late, signed) in [(100, 1), (130, 0)] {
+    for (late, signed) in [(100, 1), (140, 0)] {
         let mut w = World::new(3, 3, 4);
         let first = w.first_in_line();
         let slow = first % 3 + 1;
@@ -338,6 +388,49 @@ fn what_no_longer_holds_gets_no_share() {
     w.deliver(1, 2, DipFrame::Package(Package::new(&named).expect("a package").encode()));
     assert_eq!(w.shares_sent(1), 0);
     assert!(w.nodes[0].pins.is_empty());
+}
+
+/// The write that makes it true was still under way when the package came. One
+/// nonce, one package, one share.
+#[test]
+fn a_package_that_came_early_is_answered_once() {
+    for (wait, shares) in [(10, 1), (110, 1), (125, 0)] {
+        let mut w = World::new(2, 2, 5);
+        let (_, _, own, ask) = w.rogue(2);
+        w.deliver(1, 2, ask);
+        let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+        let package = DipFrame::Package(Package::new(&named).expect("a package").encode());
+        w.nodes[0].knows.clear();
+        w.deliver(1, 2, package.clone());
+        w.pass(wait);
+        assert_eq!(w.shares_sent(1), 0);
+        w.nodes[0].knows.insert(what(1), b"we agree".to_vec());
+        w.pass(5);
+        assert_eq!(w.shares_sent(1), shares, "after {wait} s");
+        w.deliver(1, 2, package);
+        w.pass(60);
+        assert_eq!(w.shares_sent(1), shares, "never twice");
+    }
+}
+
+/// While it waits, a second package is still a fault.
+#[test]
+fn a_second_package_ends_the_wait() {
+    let mut w = World::new(2, 3, 5);
+    let (session, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let (_, third) = commit(&w.keys[2], session, b"we agree", &mut w.rng).expect("commits");
+    let (_, other) = commit(&w.keys[1], session, b"we agree", &mut w.rng).expect("commits");
+    let mine = w.commit_of(1);
+    let pack = |b: (u16, Commitment)| DipFrame::Package(Package::new(&BTreeMap::from([(1, mine.clone()), b])).expect("a package").encode());
+    w.nodes[0].knows.clear();
+    w.deliver(1, 2, pack((2, own)));
+    w.deliver(1, 2, pack((3, third)));
+    assert_eq!(w.nodes[0].faults, [(2, SignFault::TwoPackages)]);
+    w.nodes[0].knows.insert(what(1), b"we agree".to_vec());
+    w.deliver(1, 2, pack((2, other)));
+    w.pass(60);
+    assert_eq!(w.shares_sent(1), 0);
 }
 
 #[test]
@@ -551,6 +644,58 @@ fn a_silent_seat_is_named_only_when_no_other_is_left() {
     w.with(lead, |k, env| k.tick(env));
     assert_eq!(answer(&mut w, silent), [true], "it waits for another");
     assert_eq!(answer(&mut w, other), [true, false]);
+}
+
+/// Two of two: the other kept a share back once. Nobody else could answer, so
+/// nothing is waited for the next time.
+#[test]
+fn a_late_seat_that_is_the_only_other_is_named_at_once() {
+    for (t, n) in [(2, 2), (3, 3)] {
+        let mut w = World::new(t, n, 18);
+        let lead = w.first_in_line();
+        let other = lead % usize::from(n) + 1;
+        w.nodes[other - 1].mute = true;
+        w.want(1);
+        w.pass(130);
+        assert!(w.nodes[lead - 1].late.iter().any(|(s, _)| usize::from(*s) == other));
+        w.nodes[other - 1].mute = false;
+        let i = (2..50).find(|i| usize::from((1..=n).min_by_key(|s| rank(&what(*i), *s)).expect("seats")) == lead).expect("one it leads");
+        w.nodes.iter_mut().for_each(|n| drop(n.knows.insert(what(i), b"we agree".to_vec())));
+        let from = w.now;
+        w.want(i);
+        w.settle();
+        while !w.nodes[lead - 1].signed.iter().any(|(s, _)| *s == what(i)) && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("{t} of {n}: signed after {} s", w.now - from);
+        assert!(w.now - from <= 5, "{t} of {n}");
+    }
+}
+
+/// Two of two, and the other starts a minute after the ask.
+#[test]
+fn a_seat_that_comes_back_is_asked_again() {
+    let mut w = World::new(2, 2, 18);
+    let lead = w.first_in_line();
+    let other = 3 - lead;
+    w.nodes[other - 1].signer = None;
+    w.stale = true;
+    w.want(1);
+    w.pass(60);
+    let asks = |w: &World| w.nodes[lead - 1].sent.iter().filter(|f| matches!(f, DipFrame::Ask(_))).count();
+    assert_eq!(asks(&w), 1, "nobody is there to hear another");
+    let mut signer = Signer::new(u16::try_from(other).expect("small"), 2);
+    signer.set_key(GEN, Some(copy(&w.keys[other - 1])));
+    w.nodes[other - 1].signer = Some(signer);
+    w.want(1);
+    let back = w.now;
+    while w.signed().is_empty() && w.now < back + 1_000 {
+        w.pass(5);
+    }
+    println!("signed {} s after it is back", w.now - back);
+    assert!(w.now - back <= 10);
+    assert_eq!(asks(&w), 2);
+    assert!(w.nodes.iter().all(|n| n.faults.is_empty()));
 }
 
 #[test]
