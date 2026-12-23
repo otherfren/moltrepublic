@@ -3,14 +3,20 @@
 //! What both DAOs of a connection have to agree on after it began: the size
 //! limit, and a new key.
 
+use std::collections::BTreeMap;
+
 use molt_core::diplomacy::{
     fingerprint, Contact, ContactState, ContactView, DiplomacyRefusal, Folder, History, MessageState, Said, Statement, LIMIT_DEFAULT,
 };
 use molt_core::ext_store::{DipRecord, ExtText, Inbound, Invite, MemberSecret};
+use molt_core::vault::SecretBytes;
+use molt_core::Reply;
+use molt_daokey::{aggregate, commit, seal, KeyShare, Package};
+use rand_chacha::rand_core::SeedableRng;
 use serde_json::{json, Value};
 
 use super::book::End;
-use super::contact_tests::{connected, next_key, refusal, said, Dao};
+use super::contact_tests::{connected, find, next_key, refusal, said, Dao};
 use super::drive_tests::runtime;
 use super::group::{Ended, Party};
 use super::message_tests::{peer, rows_of, say, state, talk};
@@ -81,6 +87,70 @@ fn verify(d: &mut Dao) {
     of(&new, d).expect("put up");
     let vote = card(d, "contact");
     d.decide(vote);
+}
+
+/// Every seat's share of the oldest key it holds, as a thief copies them.
+fn shares_of(d: &Dao) -> Vec<KeyShare> {
+    d.d.seats.iter().map(|(st, _)| st.dao_shares().remove(0)).collect()
+}
+
+fn forge(shares: &[KeyShare], s: &Statement) -> [u8; 64] {
+    let text = s.to_bytes();
+    let mut rng = rand_chacha::ChaCha20Rng::from_entropy();
+    let (mut nonces, mut commits) = (Vec::new(), BTreeMap::new());
+    for k in &shares[..2] {
+        let (nonce, own) = commit(k, [3; 32], &text, &mut rng).expect("commits");
+        nonces.push((k, nonce));
+        commits.insert(k.seat(), own);
+    }
+    let package = Package::new(&commits).expect("package");
+    let signed = nonces.into_iter().map(|(k, n)| (k.seat(), n.sign(k, &text, &package).expect("share"))).collect();
+    *aggregate(shares[0].group(), &text, &package, &signed).expect("signature").as_bytes()
+}
+
+fn conn(d: &mut Dao) -> String {
+    let st = d.seat();
+    let c = st.dip_contacts()[0].1.clone();
+    st.dip_conn(st.dip.ext.open.as_ref().expect("open"), &c).expect("connected")
+}
+
+/// `from`'s newest or an older key as a statement's signer.
+fn says(d: &mut Dao, from: &str, said: Said) -> Statement {
+    let conn = conn(d);
+    let to = d.seat().dao.key().expect("a key").1.to_string();
+    Statement::new(from, Some(&to), Some(&conn), said).expect("a statement")
+}
+
+fn key_hex(shares: &[KeyShare]) -> String {
+    hex::encode(shares[0].group().key())
+}
+
+fn new_key(i: u8) -> (impl Fn(&[u8]) -> String, String) {
+    let (sk, pk) = molt_storage::derive_identity_key(&[i; 32], "review");
+    (move |m: &[u8]| molt_storage::identity_sign(&sk, m), pk)
+}
+
+fn mail(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>, text: &str) {
+    let second = second.map(|s| {
+        let mut out = [0; 64];
+        hex::decode_to_slice(s, &mut out).expect("hex");
+        out
+    });
+    let e = seal::Envelope { statement: s.to_bytes(), signature: sig, text: text.as_bytes().to_vec(), json: Vec::new(), second };
+    let to = peer(d);
+    d.seat().cmd_net_dip_mail(&to, &SecretBytes(e.encode().expect("fits").to_vec()), None).expect("ack");
+}
+
+/// A dishonest seat of `d` brings it to the others past its own mailbox check.
+fn hand_on(d: &mut Dao, s: &Statement, sig: [u8; 64], second: Option<String>) {
+    let now = d.d.now;
+    let st = &mut d.d.seats[1].0;
+    let arrival = st.dip_arrival(s.digest(), None, now).expect("a seat");
+    let i = Inbound { stmt: hex::encode(s.to_bytes()), sig: hex::encode(sig), new_sig: second, text: None, json: None };
+    if let Err(e) = st.ext_put::<super::Diplomacy>(vec![DipRecord::Inbound(i), DipRecord::Arrival(arrival)]) {
+        eprintln!("not taken: {e}");
+    }
+    d.pass(60);
 }
 
 #[test]
@@ -396,6 +466,99 @@ fn an_unanswered_contact_ends_visibly() {
     a.pass(120);
     b.hear(&mut a);
     assert_eq!(contact(&mut b).state, ContactState::Relink);
+}
+
+/// `b` has a new key and `a` voted on it 20 days ago; the old one is stolen.
+fn after_the_grace() -> (Dao, Dao, Vec<KeyShare>) {
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 2);
+    verify(&mut a);
+    talk(&mut a, &mut b, 6);
+    for _ in 0..4 {
+        a.d.now += 5 * DAY;
+        b.d.now += 5 * DAY;
+        a.pass(120);
+        b.pass(120);
+        talk(&mut a, &mut b, 2);
+    }
+    assert_eq!((contact(&mut a).state, b.d.held()), (ContactState::Active, vec![1; 3]));
+    (a, b, old)
+}
+
+/// Whichever seat brings it.
+#[test]
+fn a_key_before_says_nothing_after_its_time() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b, old) = after_the_grace();
+    let from = key_hex(&old);
+    let (sign, key) = new_key(7);
+    let told = says(&mut a, &from, Said::Rekey { gen: u32::MAX, key });
+    let second = sign(&told.to_bytes());
+    hand_on(&mut a, &told, forge(&old, &told), Some(second));
+    for said in [Said::Separate, Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 }] {
+        let s = says(&mut a, &from, said);
+        hand_on(&mut a, &s, forge(&old, &s), None);
+    }
+    let c = contact(&mut a);
+    assert_eq!((c.state, c.limit, c.limit_theirs), (ContactState::Active, LIMIT_DEFAULT, None));
+    renew(&mut b, 3);
+    talk(&mut a, &mut b, 4);
+    assert_eq!(contact(&mut a).state, ContactState::VerifyAgain, "the third key is told");
+}
+
+/// What it said in its time and we signed for stays, also for a new store.
+#[test]
+fn a_new_store_takes_what_a_key_before_said_in_time() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    vote_limit(&mut b, 2_000);
+    talk(&mut a, &mut b, 3);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 2);
+    verify(&mut a);
+    talk(&mut a, &mut b, 6);
+    a.d.now += 20 * DAY;
+    b.d.now += 20 * DAY;
+    talk(&mut a, &mut b, 2);
+    std::fs::remove_dir_all(find(a.d.seats[2].1.path(), "diplomacy")).expect("lost");
+    a.d.reopen();
+    a.pass(600);
+    for i in [0, 2] {
+        let v = match a.d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
+            Reply::DiplomacyContacts(v) => *v,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((v.contacts[0].state, v.contacts[0].limit_theirs), (ContactState::Active, Some(2_000)), "seat {i}");
+    }
+}
+
+/// A false limit of the old key ends with the partner's next vote.
+#[test]
+fn a_limit_of_the_current_key_beats_an_older_one() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 2);
+    verify(&mut a);
+    talk(&mut a, &mut b, 6);
+    let s = says(&mut a, &key_hex(&old), Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 });
+    mail(&mut a, &s, forge(&old, &s), None, "");
+    a.pass(60);
+    assert_eq!(contact(&mut a).limit_theirs, Some(1_024), "it is heard");
+    vote_limit(&mut b, 3_000_000);
+    talk(&mut a, &mut b, 3);
+    vote_limit(&mut a, 3_000_000);
+    talk(&mut a, &mut b, 3);
+    assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (3_000_000, 3_000_000));
 }
 
 /// An old key given up as compromised tells nobody of the new one.

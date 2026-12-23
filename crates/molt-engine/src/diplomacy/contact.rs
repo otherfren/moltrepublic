@@ -42,6 +42,8 @@ const TURN_SECS: u64 = 1_800;
 /// How long the key before is still heard and still signs, after a partner
 /// took the new one: something may be under way.
 const GRACE_SECS: u64 = 14 * 86_400;
+/// So many keys before are followed back.
+const PATH_MAX: usize = 16;
 const LINK_MAX: usize = 4_096;
 const TOKEN_LEN: usize = 32;
 const SIG_LEN: usize = 64;
@@ -240,11 +242,34 @@ impl State {
         }
     }
 
-    /// The keys this partner had before: those we once confirmed to.
+    /// The keys this partner had before, the last one first: each told us of
+    /// the next, and that one signed it too.
+    fn dip_path(&self, o: &Open<Diplomacy>, c: &Contact) -> Vec<String> {
+        let ix = o.shelf.index();
+        let conn = self.dip_conn(o, c).unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        while out.len() < PATH_MAX {
+            let to = out.last().unwrap_or(&c.pk);
+            let leads = |s: &&Statement| matches!(s.said(), Said::Rekey { key, .. } if key == to) && s.from() != c.pk && !out.iter().any(|k| k == s.from());
+            let Some(s) = ix.rekeys_of(&conn).filter_map(|id| ix.inbound(id)).map(|t| &t.said).find(leads) else { break };
+            out.push(s.from().to_string());
+        }
+        out
+    }
+
+    /// The same, and those we once confirmed to.
     pub(super) fn dip_priors(&self, o: &Open<Diplomacy>, c: &Contact) -> BTreeSet<String> {
         let ix = o.shelf.index();
-        let told = ix.own_about(&c.nonce).filter_map(|id| ix.own(id)?.said.to());
-        told.filter(|to| *to != c.pk).map(str::to_string).collect()
+        let told = ix.own_about(&c.nonce).filter_map(|id| ix.own(id)?.said.to()).map(str::to_string);
+        told.filter(|to| *to != c.pk).chain(self.dip_path(o, c)).collect()
+    }
+
+    /// The key before is still heard: something may have been under way when we
+    /// confirmed to the new one. The time is in that confirm, so every seat
+    /// ends it alike, a new store too.
+    pub(super) fn dip_prior_counts(&self, o: &Open<Diplomacy>, c: &Contact, from: &str, now: u64) -> bool {
+        let since = first_confirm(o, &c.nonce, Some(&c.pk)).map(|s| card_time(rev_of(s)));
+        self.dip_path(o, c).first().is_some_and(|k| k == from) && in_grace(since, now)
     }
 
     /// Whether `from` is this partner, by the key we voted on or one before.
@@ -369,31 +394,30 @@ impl State {
         if matches!(said.said(), Said::Card(_)) {
             return self.dip_announced(o, c).as_deref() == Some(from);
         }
-        // only the key that told us of this one
-        let (ix, conn) = (o.shelf.index(), self.dip_conn(o, c).unwrap_or_default());
-        let told = |id: &&Hash| {
-            ix.inbound(id).is_some_and(|t| t.said.from() == from && matches!(t.said.said(), Said::Rekey { key, .. } if *key == c.pk))
-        };
-        let word = ix.rekeys_of(&conn).find(told).and_then(|id| o.shelf.root(id));
-        !matches!(said.said(), Said::Rekey { .. }) && word.is_some_and(|e| in_grace(e.life.taken, now))
+        !matches!(said.said(), Said::Rekey { .. }) && self.dip_prior_counts(o, c, from, now)
     }
 
-    /// The new key this record tells of is in use: we voted on the partner's,
-    /// or the partner confirmed ours.
+    /// The partner has confirmed the new key of ours this record tells of.
     pub(super) fn dip_taken(&self, o: &Open<Diplomacy>, id: &Hash) -> bool {
-        let ix = o.shelf.index();
-        let Some(t) = ix.told(id) else { return false };
+        let Some(t) = o.shelf.index().own(id) else { return false };
         let Said::Rekey { key, .. } = t.said.said() else { return false };
         let g = self.dip_group();
-        let Some((_, c)) = g.contacts.iter().find(|(_, c)| self.dip_conn(o, c).as_deref() == t.said.conn()) else { return false };
-        if ix.own(id).is_some() { self.dip_known_as(o, c).as_ref() == Some(key) } else { c.pk == *key }
+        g.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == t.said.conn() && self.dip_known_as(o, c).as_ref() == Some(key))
+    }
+
+    /// The partner's newest limit: of the key we voted on, whatever number one
+    /// of a key before has.
+    fn dip_their_limit<'a>(&self, o: &'a Open<Diplomacy>, c: &Contact) -> Option<&'a Statement> {
+        let ix = o.shelf.index();
+        let conn = self.dip_conn(o, c)?;
+        let keys = std::iter::once(c.pk.clone()).chain(self.dip_path(o, c)).chain(self.dip_priors(o, c));
+        keys.into_iter().find_map(|k| ix.inbound(ix.limit_of(&conn, &k)?)).map(|t| &t.said)
     }
 
     fn dip_terms(&self, o: &Open<Diplomacy>, c: &Contact) -> [Option<LimitTerms>; 2] {
         let g = self.dip_group();
         let ours = g.limit(&c.peer).map(|(_, l)| LimitTerms { rev: l.rev, bytes: l.bytes, was: l.was, saw: l.saw });
-        let ix = o.shelf.index();
-        let theirs = self.dip_conn(o, c).and_then(|conn| ix.inbound(ix.limit_of(&conn)?)).and_then(|t| match t.said.said() {
+        let theirs = self.dip_their_limit(o, c).and_then(|s| match s.said() {
             Said::Limit { rev, bytes, was, saw } => Some(LimitTerms { rev: *rev, bytes: *bytes, was: *was, saw: *saw }),
             _ => None,
         });

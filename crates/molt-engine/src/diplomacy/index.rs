@@ -241,9 +241,9 @@ impl Index {
         self.separates.get(conn).into_iter().flatten()
     }
 
-    /// The partner's newest limit.
-    pub(super) fn limit_of(&self, conn: &str) -> Option<&Hash> {
-        self.limits.get(conn)?.last().map(|(_, id)| id)
+    /// The newest limit that this key of the partner's said.
+    pub(super) fn limit_of(&self, conn: &str, from: &str) -> Option<&Hash> {
+        self.limits.get(conn)?.iter().rev().map(|(_, id)| id).find(|id| self.inbound(id).is_some_and(|t| t.said.from() == from))
     }
 
     /// The partner's newest word on a new key.
