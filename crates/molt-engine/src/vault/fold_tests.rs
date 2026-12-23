@@ -153,6 +153,26 @@ fn a_cut_folds_the_vault_to_one_base_entry() {
     assert!(!fresh.vault_base_pending(), "the empty base needs no fetch");
 }
 
+/// A second cut above the anchor folds onto the first one's base: a stored
+/// chain without it says what is missing.
+#[test]
+fn a_walk_without_its_base_names_it() {
+    let rt = runtime();
+    let _g = rt.enter();
+    let (b, mut st, ..) = cut_with_x();
+    let blob = st.chain.checkpoint_blob.clone().expect("blob");
+    let base = vault_base_canonical_bytes(st.chain.vault_base.as_ref().expect("held"));
+    let mut chain = st.chain.blocks.clone();
+    seal_cut(&mut st, &b, false);
+    chain.push(st.chain.blocks.last().expect("the cut").clone());
+    let walk = |base: Option<&[u8]>| crate::chain::walk_stored(&b.republic_id, Some(&blob), &chain, None, base).map(|_| ());
+    assert_eq!(walk(Some(&base)), Ok(()));
+    for bad in [None, Some(&b"junk"[..])] {
+        let e = walk(bad).expect_err("no base");
+        assert!(e.contains("the vault base on this device is missing or damaged"), "{e}");
+    }
+}
+
 /// D16 through the engine: the replaced version and its grant are gone.
 #[test]
 fn the_fold_keeps_only_the_current_version_and_its_grants() {

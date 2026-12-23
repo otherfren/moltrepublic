@@ -74,7 +74,7 @@ pub(crate) fn summarize(
             }
             seeded = true;
             let Some(base) = held.filter(|b| commitment(b).0 == want) else {
-                return Err(format!("the vault base this node holds is not the committed one ({want})"));
+                return Err(format!("the vault base on this device is missing or damaged ({want})"));
             };
             seed(&mut slots, base);
             continue;

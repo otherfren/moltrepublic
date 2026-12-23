@@ -93,6 +93,9 @@ fn a_cut_kept_unpruned_opens_with_its_stored_base() {
     b.commit_wiki(2, "b.md", "two", &["a", "b"]);
     st.receive_block(b.blocks[3].clone());
     cut(&mut b, &mut st);
+    let (tmp, _dir) = stored(&b, Some(blob.clone()), b.blocks[2..].to_vec(), None);
+    let e = open(tmp.path()).1.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("the shared memory base on this device is missing or damaged"), "{e}");
     let (tmp, _dir) = stored(&b, Some(blob), b.blocks[2..].to_vec(), tree.as_ref());
     let (back, opened) = open(tmp.path());
     opened.expect("opens");

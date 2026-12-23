@@ -98,9 +98,7 @@ pub(crate) fn summarize(
                 let want = payload.get("hash").and_then(Value::as_str).unwrap_or_default();
                 let (have, _) = commitment(base);
                 if have != want {
-                    return Err(format!(
-                        "the shared memory base this node holds ({have}) is not the committed one ({want})"
-                    ));
+                    return Err(format!("the shared memory base on this device is missing or damaged ({want})"));
                 }
                 tree.clone_from(base);
                 rev = rev_at_cut_of(payload).unwrap_or(0);
