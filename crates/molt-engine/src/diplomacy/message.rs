@@ -81,6 +81,9 @@ impl State {
         if self.dip_ended_by_partner(o, c) {
             return Err(refused(DiplomacyRefusal::EndedByPartner));
         }
+        if self.dip_lost(o, c) {
+            return Err(refused(DiplomacyRefusal::Relink));
+        }
         if !self.dip_link(o, c).active {
             return Err(refused(DiplomacyRefusal::NotActive));
         }

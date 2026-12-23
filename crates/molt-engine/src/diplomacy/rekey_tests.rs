@@ -252,11 +252,33 @@ fn a_compromised_key_needs_a_new_link() {
     let set = b.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2).expect("put up").payload.clone();
     b.decide(set);
     b.pass(300);
-    assert_eq!(contact(&mut b).state, ContactState::Relink);
+    let c = contact(&mut b);
+    assert_eq!(c.state, ContactState::Relink);
     b.out.clear();
     b.pass(900);
     let from: Vec<_> = b.out.iter().flat_map(said).map(|s| s.said().tag()).collect();
     assert!(from.is_empty(), "{from:?}");
+    // nothing would ever sign it
+    let r = b.seat().cmd_diplomacy_message(c.peer.clone(), Some(ExtText("Hello".into())), None, None);
+    assert_eq!(refusal(r), DiplomacyRefusal::Relink);
+    assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "message"));
+
+    // the way out: end it, then a new link
+    b.decide(json!({ "op": "separate", "peer": c.peer, "history": "keep" }));
+    b.pass(300);
+    let draft = a.import(&b.link());
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    a.pass(120);
+    b.hear(&mut a);
+    let draft = b.view().drafts.remove(0);
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    talk(&mut a, &mut b, 3);
+    let live = |d: &mut Dao| d.view().contacts.iter().filter(|c| c.state == ContactState::Active).count();
+    assert_eq!(live(&mut b), 1);
+    let to = b.view().contacts.into_iter().find(|c| c.state == ContactState::Active).expect("anew").peer;
+    b.seat().cmd_diplomacy_message(to, Some(ExtText("Hello again".into())), None, None).expect("put up");
 }
 
 /// The partner writes to the first key while the third has pushed that out in a

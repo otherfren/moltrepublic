@@ -276,7 +276,8 @@ released like a message (1.4).
   compares the new key's number and votes; until then the connection goes on with the
   old key.
 - **Stolen key.** The old key signs nothing from that vote on and cannot vouch for
-  the new one. End each connection and connect anew.
+  the new one. The contact says so: end the connection, then connect anew. Until
+  then a message to that partner cannot be proposed.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.

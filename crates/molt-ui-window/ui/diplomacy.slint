@@ -438,6 +438,7 @@ component PartnerDetails inherits VerticalLayout {
         }
         if Diplomacy.can-end: AppButton {
             label: Strings.dp-end;
+            primary: Diplomacy.must-end;
             clicked => { Diplomacy.open-form(5, Diplomacy.partner.id); }
         }
         if Diplomacy.can-purge: AppButton {

@@ -429,6 +429,7 @@ pub(crate) struct Chosen {
     pub(crate) can_verify: bool,
     pub(crate) can_limit: bool,
     pub(crate) can_end: bool,
+    pub(crate) must_end: bool,
     pub(crate) can_purge: bool,
 }
 
@@ -714,7 +715,8 @@ impl DiplomacyUi {
         let mut prints: Vec<_> = Some(&c.fingerprint).filter(|f| !f.is_empty()).map(|f| print(l.dp_fp, f)).into_iter().collect();
         prints.extend(c.new_fingerprint.iter().map(|f| print(l.dp_fp_new, f)));
         let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
-        let mut notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
+        let mut notes: Vec<String> = (c.state == ContactState::Relink).then(|| l.dp_c_relink_why.to_string()).into_iter().collect();
+        notes.extend(c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))));
         notes.extend(c.limit_theirs.iter().map(|b| {
             l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))
         }));
@@ -735,6 +737,7 @@ impl DiplomacyUi {
             can_verify: self.is_on() && c.state == ContactState::VerifyAgain,
             can_limit: self.is_on() && live,
             can_end: c.state != ContactState::Separated,
+            must_end: c.state == ContactState::Relink,
             can_purge: c.state == ContactState::Separated && kept && !purged,
         })
     }

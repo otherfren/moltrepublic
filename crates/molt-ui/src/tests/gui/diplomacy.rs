@@ -602,6 +602,25 @@ mod on_screen {
     }
 
     #[test]
+    fn a_partner_that_lost_our_key_says_the_way_out() {
+        for (lang, word, why, end) in [
+            (0, "End this connection, then connect anew", "Partner does not know our new key", "End connection"),
+            (1, "Diese Verbindung beenden, dann neu verbinden", "Partner kennt unseren neuen Schlüssel nicht", "Verbindung beenden"),
+        ] {
+            let (ui, _shown) = screen_with("contacts", lang, facts(vec![contact(PEER, "Harbour", ContactState::Relink)], vec![], vec![]));
+            press(&ui, true, "Harbour");
+            assert_eq!(Handle::find_by_accessible_label(&ui, word).count(), 2, "row and details");
+            assert!(shown(&ui, why));
+            assert!(ui.global::<Diplomacy>().get_must_end());
+            press(&ui, false, end);
+            assert_eq!(ui.global::<Diplomacy>().get_form(), 5);
+        }
+        let (ui, _shown) = screen("contacts", 0);
+        press(&ui, true, "Harbour");
+        assert!(!ui.global::<Diplomacy>().get_must_end());
+    }
+
+    #[test]
     fn a_draft_is_marked_as_from_outside() {
         let (ui, _shown) = screen("contacts", 0);
         press(&ui, true, "Lighthouse");

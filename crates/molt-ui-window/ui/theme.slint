@@ -2644,6 +2644,7 @@ export global Strings {
     in property <string> dp-c-active;
     in property <string> dp-c-verify;
     in property <string> dp-c-relink;
+    in property <string> dp-c-relink-why;
     in property <string> dp-c-ended;
     in property <string> dp-c-separated;
     in property <string> dp-calls;
@@ -3231,6 +3232,7 @@ export global Diplomacy {
     in-out property <string> key-loss;
     // the number of our key ("" = there is none)
     in-out property <string> own-print;
+    in-out property <bool> must-end; // the chosen connection leads nowhere
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;

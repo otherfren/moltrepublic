@@ -132,6 +132,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::NoChange => "keine Änderung".into(),
         D::NotActive => "der Partner hat noch nicht zugestimmt".into(),
         D::EndedByPartner => "vom Partner beendet".into(),
+        D::Relink => "der Partner kennt unseren neuen Schlüssel nicht: diese Verbindung beenden, dann neu verbinden".into(),
         D::NoContent => "der Text ist noch nicht hier".into(),
         D::Undelivered => "zu viele unzugestellte Nachrichten".into(),
         D::OverLimit(n) => format!("über den vereinbarten {n} Bytes"),
@@ -2448,7 +2449,8 @@ lexicon! {
     dp_c_waiting: "Waiting for the partner's approval", "Wartet auf Zustimmung des Partners";
     dp_c_active: "Active", "Aktiv";
     dp_c_verify: "Partner has a new key - verify again", "Partner hat neuen Schlüssel - neu prüfen";
-    dp_c_relink: "Partner does not know our new key - connect anew", "Partner kennt unseren neuen Schlüssel nicht - neu verbinden";
+    dp_c_relink: "End this connection, then connect anew", "Diese Verbindung beenden, dann neu verbinden";
+    dp_c_relink_why: "Partner does not know our new key", "Partner kennt unseren neuen Schlüssel nicht";
     dp_c_ended: "Ended by the partner", "Vom Partner beendet";
     dp_c_separated: "Ended by us", "Von uns beendet";
     dp_calls: "Calls itself {}", "Nennt sich {}";

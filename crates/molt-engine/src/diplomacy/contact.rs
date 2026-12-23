@@ -287,7 +287,7 @@ impl State {
     }
 
     /// It knows us by a key that will not speak again.
-    fn dip_lost(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
+    pub(super) fn dip_lost(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
         self.dao.key().is_some() && self.dip_key_for(o, c).is_none() && !self.dip_named(o, c).is_some_and(|k| self.dao_is_ours(&k))
     }
 

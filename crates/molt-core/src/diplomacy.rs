@@ -498,6 +498,9 @@ pub enum DiplomacyRefusal {
     /// The partner ended the connection.
     #[error("ended by the partner")]
     EndedByPartner,
+    /// The partner cannot learn our new key.
+    #[error("the partner does not know our new key: end this connection, then connect anew")]
+    Relink,
     /// The text of the message is not on this seat.
     #[error("the text is not here yet")]
     NoContent,
