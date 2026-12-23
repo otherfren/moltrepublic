@@ -444,6 +444,11 @@ where
         self.names.contains_key(hash) && !self.fresh.contains_key(hash)
     }
 
+    /// Whether this record is here and a crash now would lose it.
+    pub(crate) fn is_fresh(&self, hash: &Hash) -> bool {
+        self.fresh.contains_key(hash)
+    }
+
     /// The hash `rec` is held and named under.
     pub(crate) fn name(&self, rec: &R) -> Hash {
         Sha256::digest(record_hash_bytes(&self.rid, &rec.write())).into()

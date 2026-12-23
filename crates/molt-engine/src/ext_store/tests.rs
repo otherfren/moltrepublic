@@ -1029,6 +1029,28 @@ fn a_seat_that_cannot_write_says_and_takes_nothing() {
     assert!(w.same_rows());
 }
 
+/// Nor does a seat that asks for it get it.
+#[test]
+fn a_seat_serves_only_what_is_on_its_disk() {
+    let mut w = World::new(&ABC);
+    let i = w.at("a");
+    let store = w.seats[i].dir.join("consulate");
+    std::fs::remove_dir_all(&store).expect("removed");
+    std::fs::write(&store, b"in the way").expect("blocked");
+    let id = hash_of(&w.submit("b", "one", "text"));
+    w.run(5);
+    assert!(w.open("a").shelf.root(&id).is_some(), "in memory");
+    w.log.clear();
+    let ask = want_frame(BOOK, &BTreeSet::from([id]), &BTreeSet::new()).expect("fits");
+    w.st("a").cmd_net_ext_frame("c", &ask).expect("acks");
+    w.run(30);
+    assert_eq!(w.frames_of("a"), (0, 0));
+    std::fs::remove_file(&store).expect("out of the way");
+    w.run(5);
+    let parts = w.log.iter().filter(|(from, f)| from == "a" && matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Part(_))));
+    assert!(parts.count() >= 2, "the request and its intake, once they are");
+}
+
 // --- closing and deleting ----------------------------------------------------
 
 #[test]

@@ -513,6 +513,58 @@ fn the_old_inbox_secret_goes_after_21_days() {
     }
 }
 
+/// Partners seal to the secret a card names: it must outlive a crash.
+#[test]
+fn no_card_names_a_secret_that_is_not_on_disk() {
+    use molt_net::ext_frames::ExtFrame;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let book = |root: &std::path::Path| {
+        let all = std::fs::read_dir(root.parent().expect("root")).expect("root").flatten().map(|e| e.path().join("diplomacy"));
+        all.filter(|p| p.is_dir()).collect::<Vec<_>>()
+    };
+    let stores: Vec<_> = a.d.seats.iter().flat_map(|(_, tmp)| book(&super::drive_tests::store_dir(tmp.path()))).collect();
+    assert_eq!(stores.len(), 3);
+    for s in &stores {
+        std::fs::rename(s, s.with_extension("aside")).expect("moved");
+        std::fs::write(s, b"in the way").expect("blocked");
+    }
+    let next = not_after(first_epoch(a.d.now)) - 21 * DAY + 10;
+    a.d.now = next;
+    let drawn = |st: &State| held(st.dip.ext.open.as_ref().expect("open")).iter().any(|k| k.epoch == first_epoch(next));
+    let wants_card = |st: &State, now: u64| st.dip_wants(now).iter().any(|(s, _)| s.kind == molt_net::dip_frames::SignKind::Card);
+    for _ in 0..30 {
+        a.d.now += 10;
+        a.d.beat();
+        for (st, _) in &a.d.seats {
+            assert!(!wants_card(st, a.d.now));
+        }
+    }
+    let i = a.d.seats.iter().position(|(st, _)| drawn(st)).expect("in memory");
+    // nor does another seat get it for the asking
+    let root = crate::ext_store::shelf::hash_of(&molt_core::ext_store::inbox_root(first_epoch(next)));
+    let ask = molt_net::ext_frames::want_frame(molt_core::ext_store::Book::Diplomacy, &[root].into(), &Default::default()).expect("fits");
+    let (now, asker) = (a.d.now, super::drive_tests::ABC[(i + 1) % 3]);
+    let st = &mut a.d.seats[i].0;
+    st.cmd_net_ext_frame(asker, &ask).expect("ack");
+    for s in 1..30 {
+        st.dip_tick(now + s);
+        st.ext_send(now + s);
+    }
+    let sent = st.dip.ext.sent.replace(Vec::new()).expect("a test wire");
+    assert!(!sent.iter().any(|f| matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Part(_)))));
+    for s in &stores {
+        std::fs::remove_file(s).expect("out of the way");
+        std::fs::rename(s.with_extension("aside"), s).expect("back");
+    }
+    a.pass(900);
+    let now = a.d.now;
+    let st = a.seat();
+    let card = st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), now).expect("a card").card;
+    assert_eq!(card.inbox_epoch, first_epoch(next));
+}
+
 #[test]
 fn a_restored_seat_ends_the_epoch() {
     let rt = runtime();

@@ -888,7 +888,8 @@ impl State {
     }
 
     fn ext_next_serve<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
-        while let Some(hash) = o.sync.next_serve(now) {
+        // what others hear of must survive a crash here
+        while let Some(hash) = o.sync.next_serve(now, |h| o.shelf.is_fresh(h)) {
             let Some(bytes) = self.ext_bytes(o, &hash) else {
                 o.sync.forget(&hash);
                 continue;

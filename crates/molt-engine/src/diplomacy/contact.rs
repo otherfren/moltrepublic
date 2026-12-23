@@ -447,7 +447,11 @@ impl State {
         // it goes to strangers: a name another branch could still replace waits
         let profile = profile_of(group).filter(|_| self.dao_settled(id))?;
         let epoch = self.dip_epoch(o, now)?;
+        // partners seal to it: it must survive a crash here
         let secret = held(o).into_iter().find(|k| k.epoch == epoch)?;
+        if !o.shelf.on_disk(&o.shelf.name(&DipRecord::InboxKey(secret.clone()))) {
+            return None;
+        }
         let card = Card {
             rev,
             name: profile.name,

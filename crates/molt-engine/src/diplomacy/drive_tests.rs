@@ -36,7 +36,7 @@ fn find_store(root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn store_dir(root: &Path) -> PathBuf {
+pub(super) fn store_dir(root: &Path) -> PathBuf {
     find_store(root).expect("a share store")
 }
 
