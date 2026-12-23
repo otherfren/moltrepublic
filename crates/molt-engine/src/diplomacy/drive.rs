@@ -28,11 +28,30 @@ const QUEUE_RESERVE: usize = 24;
 /// Frames of one seat looked at per minute.
 const FRAMES_PER_MIN: u32 = 240;
 
+/// The time that passed by the wall clock. One that is set back stands still
+/// for a beat: no wait starts over and no nonce lives longer.
+#[derive(Default)]
+struct Clock {
+    wall: u64,
+    run: u64,
+}
+
+impl Clock {
+    fn at(&mut self, wall: u64) -> u64 {
+        self.run = if self.run == 0 { wall } else { self.run.saturating_add(wall.saturating_sub(self.wall)) };
+        self.wall = wall;
+        self.run
+    }
+}
+
 /// The DAO key's place in the engine.
 #[derive(Default)]
 pub(crate) struct DaoRt {
     open: Option<Box<Open>>,
     retry_at: u64,
+    clock: Clock,
+    /// Since when a relay is connected.
+    heard: Option<u64>,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(super) sent: Option<Vec<Vec<u8>>>,
@@ -52,6 +71,8 @@ struct Told {
 /// What the chain says, as far as it is final.
 struct Facts {
     past: Past,
+    /// Every final key, the oldest first.
+    keys: Vec<(u32, Hash)>,
     /// `None`: undecided, the vote told before goes on.
     vote: Option<Option<Vote>>,
     /// Every key below this generation was given up.
@@ -67,6 +88,8 @@ struct Open {
     told: Told,
     /// The final shares on the disk, by generation.
     shares: BTreeMap<u32, (Hash, Box<KeyShare>)>,
+    /// Those on the disk, readable or not.
+    finals: BTreeMap<u32, Hash>,
     todo: VecDeque<Out>,
     tx: VecDeque<DipFrame>,
     /// Frames seen of each seat in this minute.
@@ -153,10 +176,10 @@ impl State {
         }
         keys.sort_by_key(|(gen, ..)| std::cmp::Reverse(*gen));
         let newest = keys.first().map_or(0, |(gen, ..)| *gen);
-        let mut settled = keys.iter().filter(|(.., fin)| *fin).map(|(gen, run, _)| (*gen, *run));
-        let current = settled.next();
+        let settled: Vec<_> = keys.iter().rev().filter(|(.., fin)| *fin).map(|(gen, run, _)| (*gen, *run)).collect();
+        let current = settled.last().copied();
         // one key back: it signs the handover
-        let handover = settled.next().map(|(_, run)| run);
+        let handover = settled.iter().rev().nth(1).map(|(_, run)| *run);
         let vote = match init.as_ref().filter(|(_, i)| i.gen > newest) {
             // the key before it comes first
             _ if newest > current.map_or(0, |(gen, _)| gen) => None,
@@ -168,7 +191,7 @@ impl State {
             Some(Some(v)) if given_up => Some(v.gen),
             _ => None,
         };
-        Facts { past: Past { current, handover }, vote, dropped }
+        Facts { past: Past { current, handover }, keys: settled, vote, dropped }
     }
 
     /// The block an irreversible step of the DAO key waits for: its record's,
@@ -211,6 +234,7 @@ impl State {
         };
         Some(f(&Env {
             now,
+            heard: self.dao.heard,
             run: &|v, nonce| self.diplomacy_run(v.init, v.gen, nonce),
             sign: &sign,
             verify: &verify,
@@ -252,6 +276,7 @@ impl State {
             pins,
             told: Told { current: facts.past.current, vote: None },
             shares: BTreeMap::new(),
+            finals: held,
             todo: todo.into(),
             tx: VecDeque::new(),
             seen: (0, BTreeMap::new()),
@@ -264,7 +289,7 @@ impl State {
         let Some(mut o) = self.dao.open.take() else { return };
         f(self, &mut o);
         if o.stale {
-            self.dao.retry_at = self.presence_now().saturating_add(RETRY_SECS);
+            self.dao.retry_at = self.dao.clock.run.saturating_add(RETRY_SECS);
         } else {
             self.dao.open = Some(o);
         }
@@ -282,6 +307,10 @@ impl State {
     pub(crate) fn dao_tick(&mut self, now: u64) {
         #[cfg(test)]
         let now = now + self.dao.ahead;
+        let now = self.dao.clock.at(now);
+        if self.dao.heard.is_none() && self.dao_hears() {
+            self.dao.heard = Some(now);
+        }
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return
             self.dao.open = None;
@@ -309,11 +338,18 @@ impl State {
             o.stale = true;
             return;
         }
-        if let Some((gen, run)) = current.filter(|c| o.told.current != Some(*c)) {
-            o.told.current = current;
+        let since = o.told.current;
+        let new = facts.keys.iter().filter(|k| Some(k.0) >= since.map(|(gen, _)| gen) && Some(**k) != since);
+        for (gen, run) in new.copied() {
+            o.told.current = Some((gen, run));
             self.dao_step(o, now, |runs, env| runs.key_final(gen, run, env));
+            if o.stale {
+                return;
+            }
         }
-        if let Some(vote) = facts.vote.filter(|v| Some(*v) != o.told.vote) {
+        // a chain that is behind may show a vote that is long decided
+        let behind = self.furthest_peer_ahead().is_some();
+        if let Some(vote) = facts.vote.filter(|v| !behind && Some(*v) != o.told.vote) {
             o.told.vote = Some(vote);
             self.dao_step(o, now, |runs, env| runs.vote(vote, env));
         }
@@ -321,12 +357,13 @@ impl State {
             facts.dropped.is_some_and(|d| gen < d)
                 || current.is_some_and(|(g, r)| gen < g && *run != r) && facts.past.handover != Some(*run)
         };
-        let gone: Vec<u32> = o.shares.iter().filter(|(gen, (run, _))| over(**gen, run)).map(|(gen, _)| *gen).collect();
-        for gen in gone {
-            if let Some((run, _)) = o.shares.remove(&gen) {
-                tracing::info!(gen, "dao_key_share=dropped");
-                o.todo.push_back(Out::End { run, given_up: true });
-            }
+        let gone: Vec<(u32, Hash)> = o.finals.iter().filter(|(gen, run)| over(**gen, run)).map(|(g, r)| (*g, *r)).collect();
+        for (gen, run) in gone {
+            o.finals.remove(&gen);
+            o.shares.remove(&gen);
+            o.runs.ended(&run);
+            tracing::info!(gen, "dao_key_share=dropped");
+            o.todo.push_back(Out::End { run, given_up: true });
         }
     }
 
@@ -364,6 +401,7 @@ impl State {
                 Out::Propose(record) => self.dao_propose(record),
                 Out::Key { gen, run, share } => {
                     tracing::info!(gen, "dao_key_share=held");
+                    o.finals.insert(gen, run);
                     o.shares.insert(gen, (run, share));
                 }
                 Out::Note(note) => {
@@ -398,6 +436,14 @@ impl State {
         }
     }
 
+    fn dao_hears(&self) -> bool {
+        #[cfg(test)]
+        if self.dao.sent.is_some() {
+            return true;
+        }
+        self.group_net.as_ref().is_some_and(|g| g.health.borrow().subscribed)
+    }
+
     fn dao_room(&self) -> bool {
         #[cfg(test)]
         if self.dao.sent.is_some() {
@@ -424,6 +470,7 @@ impl State {
         let now = self.presence_now();
         #[cfg(test)]
         let now = now + self.dao.ahead;
+        let now = self.dao.clock.at(now);
         self.with_dao(|st, o| {
             let seat = o.table.iter().position(|r| r.member == from).and_then(|i| u16::try_from(i + 1).ok());
             let Some(seat) = seat.filter(|s| o.admits(*s, now)) else { return };

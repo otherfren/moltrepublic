@@ -25,7 +25,7 @@ use molt_daokey::dkg::{Dealing, Fixed, Held, Round1, Round2, Run, Stage, Unstore
 use molt_daokey::rand_core::SeedableRng;
 use molt_daokey::{DaoKeyError, KeyShare};
 use molt_net::dip_frames::{DipFrame, KeyBeat, KeyStart, Seen, SeenRow, CLOSED_MAX, ROUND1_MAX};
-use molt_storage::{DaoKeys, DaoSlot};
+use molt_storage::{DaoKeys, DaoSlot, DAO_SLOTS_MAX};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -38,8 +38,9 @@ const ANSWER_SECS: u64 = 30;
 /// A seat read back at its first step gives the peers that are there this long
 /// to tell it of a later one.
 const REOPEN_SECS: u64 = 300;
-/// How often a better start may displace a run that still runs.
-const FOLLOW_MAX: u8 = 6;
+/// How often a better start may displace a run that still runs, or once per
+/// seat: each may have started its own.
+const FOLLOW_MAX: u16 = 6;
 /// Runs of one generation a seat joins freely; then one per [`REPEAT_SECS`], and
 /// none past the end, since the store never forgets one and refuses at 1024.
 const RUNS_FREE: usize = 32;
@@ -48,9 +49,9 @@ const RUNS_MAX: usize = 512;
 const STEP_SECS: u64 = 60;
 /// Runs known at once.
 const STARTS_MAX: usize = 64;
-/// Runs one seat may tell of under one vote.
+/// Runs one seat may tell of until one closes.
 const TOLD_MAX: u8 = 8;
-/// Attested runs kept beside each other.
+/// Attested runs of one vote kept beside each other.
 const KEPT_MAX: usize = 4;
 
 const NONCE_TAG: &[u8] = b"molt-dao-dkg-nonce-v1";
@@ -76,7 +77,9 @@ pub(crate) struct Past {
 /// What the machine needs from the seat.
 pub(crate) struct Env<'a> {
     pub(crate) now: u64,
-    /// `State::diplomacy_run`.
+    /// Since when a relay is connected.
+    pub(crate) heard: Option<u64>,
+    /// `State::diplomacy_run`; `None` also while the chain cannot name it yet.
     pub(crate) run: &'a dyn Fn(Vote, Hash) -> Option<Run>,
     /// With this seat's roster key.
     pub(crate) sign: &'a dyn Fn(&[u8]) -> [u8; 64],
@@ -130,6 +133,8 @@ pub(crate) enum Why {
     TooManyStarts,
     TooManyRuns,
     Unconfirmed,
+    NoRoom,
+    Carded,
 }
 
 impl std::fmt::Display for Why {
@@ -150,6 +155,8 @@ impl std::fmt::Display for Why {
             Self::TooManyStarts => "too many new starts",
             Self::TooManyRuns => "too many runs of this key",
             Self::Unconfirmed => "store restored, open runs given up",
+            Self::NoRoom => "too many shares held for a new run",
+            Self::Carded => "a finished key is up for a vote",
         })
     }
 }
@@ -187,7 +194,10 @@ pub(crate) fn record_fits(t: u16, roster: &[MemberId], strict_order: bool) -> bo
 /// The runs that survive a rolled-back store: their transcript is fixed, so
 /// they cannot deal under a second one.
 pub(crate) fn runs_to_keep(keys: &DaoKeys) -> Vec<Hash> {
-    let past = |s: &&DaoSlot| s.is_final || matches!(stage_of(&s.bytes), Some(Stage::Fixed(_) | Stage::Held(_)));
+    let share = |s: &DaoSlot| Slot::decode(&s.bytes).is_some_and(|slot| Stage::stored_share(&slot.step).is_ok());
+    let past = |s: &&DaoSlot| {
+        s.is_final || matches!(stage_of(&s.bytes), Some(Stage::Fixed(_) | Stage::Held(_))) || share(s)
+    };
     keys.slots.iter().filter(past).map(|s| s.run).collect()
 }
 
@@ -253,6 +263,15 @@ impl Slot {
     }
 }
 
+/// The same step as a build would store it that computes other frames.
+#[cfg(test)]
+pub(super) fn other_seed(slot: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut s = Slot::decode(slot).expect("a slot");
+    let at = s.step.len() - 36 - 1;
+    s.step[at] ^= 1;
+    Slot::encode(s.vote, &s.start, &s.step, &s.inbox)
+}
+
 /// Where this seat stands in a run.
 enum Step {
     /// The next step is being written.
@@ -301,6 +320,8 @@ struct Part {
     complete_at: Option<u64>,
     proposed_at: Option<u64>,
     is_final: bool,
+    /// The share was written once, whatever a later write did.
+    kept: bool,
     /// A fault of this attested run is in the log already.
     noted: bool,
 }
@@ -318,6 +339,11 @@ fn half(hash: &Hash) -> [u8; 16] {
     let mut out = [0; 16];
     out.copy_from_slice(&hash[..16]);
     out
+}
+
+/// The peers had their time to tell what the disk may have forgotten.
+fn listened(since: u64, env: &Env<'_>) -> bool {
+    env.heard.is_some_and(|at| env.now >= at.max(since).saturating_add(REOPEN_SECS))
 }
 
 /// Why a run is over.
@@ -348,13 +374,14 @@ impl Part {
             complete_at: None,
             proposed_at: None,
             is_final: false,
+            kept: false,
             noted: false,
         }
     }
 
     /// The share is on disk, or on its way there.
     fn attested(&self) -> bool {
-        matches!(self.step, Step::Held(_)) || matches!(self.write, Some((_, Write::Held(_) | Write::Key(_))))
+        self.kept || matches!(self.step, Step::Held(_)) || matches!(self.write, Some((_, Write::Held(_) | Write::Key(_))))
     }
 
     fn others(&self) -> usize {
@@ -464,7 +491,8 @@ impl Part {
         let nothing = [0; 16];
         let differs = row.round1 != nothing && row.round1 != own.round1
             || row.transcript != nothing && row.transcript != own.transcript
-            || row.attested && !own.attested;
+            // over a fixed transcript the step comes out the same again
+            || row.attested && own.transcript == nothing;
         if differs {
             return Some((Why::Forgotten, Vec::new()));
         }
@@ -473,20 +501,16 @@ impl Part {
     }
 
     /// Takes the next step if everything for it is here.
-    fn advance(&mut self, now: u64, op: &mut u64, out: &mut Vec<Out>) -> Option<Dead> {
+    fn advance(&mut self, env: &Env<'_>, op: &mut u64, out: &mut Vec<Out>) -> Option<Dead> {
         if self.write.is_some() {
             return None;
         }
         let others = self.others();
         let heard = self.told.len() >= others;
-        let settled = heard || self.reopened.map_or(true, |at| now >= at.saturating_add(REOPEN_SECS));
+        let settled = heard || self.reopened.map_or(true, |at| listened(at, env));
         let write = match std::mem::replace(&mut self.step, Step::Writing) {
             Step::Held(h) if self.is_final => {
-                let key = h.finish();
-                *op += 1;
-                let bytes = Zeroizing::new(key.bytes().to_vec());
-                out.push(Out::Finish { op: *op, run: self.hash, bytes });
-                self.write = Some((*op, Write::Key(key)));
+                self.finish(h.finish(), op, out);
                 return None;
             }
             Step::Dealing(d) if self.round1.len() == others && settled => match d.fix(&self.round1) {
@@ -530,8 +554,16 @@ impl Part {
         None
     }
 
+    fn finish(&mut self, key: Unstored<KeyShare>, op: &mut u64, out: &mut Vec<Out>) {
+        *op += 1;
+        let bytes = Zeroizing::new(key.bytes().to_vec());
+        out.push(Out::Finish { op: *op, run: self.hash, bytes });
+        self.write = Some((*op, Write::Key(key)));
+    }
+
     fn save(&mut self, write: Write, op: &mut u64, out: &mut Vec<Out>) {
         *op += 1;
+        self.kept |= matches!(write, Write::Held(_));
         let bytes = Slot::encode(self.vote, &self.start, &self.bytes, &self.inbox);
         out.push(Out::Store { op: *op, run: self.hash, gen: self.vote.gen, bytes });
         self.write = Some((*op, write));
@@ -596,6 +628,13 @@ pub(crate) struct KeyRuns {
     left: BTreeMap<Hash, u32>,
     current: Option<Hash>,
     parts: Vec<Part>,
+    /// Stored steps this build cannot read, or this chain cannot name yet.
+    unread: Vec<DaoSlot>,
+    /// Final shares on the disk.
+    finals: BTreeSet<Hash>,
+    /// A step of these at which this seat dealt may not be the last one it took.
+    unconfirmed: bool,
+    share_gone: bool,
     /// Runs this seat started since it is up.
     mine: BTreeSet<Hash>,
     /// Who has told what it has of a run, so an old frame of ours would be known.
@@ -604,7 +643,9 @@ pub(crate) struct KeyRuns {
     /// The newest generation with a final key.
     floor: Option<u32>,
     joined_at: u64,
-    followed: u8,
+    followed: u16,
+    /// The store has no place for one more run; said once.
+    full: bool,
     /// The vote carried its last run.
     worn: bool,
     op: u64,
@@ -634,12 +675,17 @@ impl KeyRuns {
             left: BTreeMap::new(),
             current: None,
             parts: Vec::new(),
+            unread: Vec::new(),
+            finals: BTreeSet::new(),
+            unconfirmed: false,
+            share_gone: false,
             mine: BTreeSet::new(),
             rows: BTreeSet::new(),
             booted: 0,
             floor: None,
             joined_at: 0,
             followed: 0,
+            full: false,
             worn: false,
             op: 0,
             beat_at: None,
@@ -706,26 +752,16 @@ impl KeyRuns {
         for slot in keys.slots {
             self.load(slot, past, env);
         }
-        let missing = missing.filter(|(gen, run)| {
-            let key = |o: &Out| matches!(o, Out::Key { gen: g, .. } if g == gen);
-            !self.parts.iter().any(|p| p.hash == *run) && !self.out.iter().any(key)
+        let missing = missing.filter(|(_, run)| {
+            self.part(*run).is_none() && !self.finals.contains(run) && !self.is_unread(run)
         });
         if let Some((_, run)) = missing {
             if !self.left.contains_key(&run) {
                 self.note(run, Why::NoShare, Vec::new());
             }
         }
-        let early = |p: &Part| matches!(p.step, Step::Dealing(_));
-        // what this seat dealt in these runs is unknown
-        if !keys.confirmed {
-            if self.parts.iter().any(early) {
-                self.note([0; 32], Why::Unconfirmed, Vec::new());
-            }
-            self.drop_parts(|p| !early(p));
-        } else if missing.is_some() {
-            let me = self.me;
-            self.drop_parts(|p| !early(p) || p.start.fresh.contains_key(&me));
-        }
+        (self.unconfirmed, self.share_gone) = (!keys.confirmed, missing.is_some());
+        self.drop_doubted();
         if keys.lost || missing.is_some() || !keys.confirmed {
             self.challenge = (env.random)().map(|c| *c);
             if self.challenge.is_none() {
@@ -734,6 +770,34 @@ impl KeyRuns {
             }
         }
         std::mem::take(&mut self.out)
+    }
+
+    /// What this seat dealt in these runs is unknown.
+    fn drop_doubted(&mut self) {
+        let (me, unconfirmed, share_gone) = (self.me, self.unconfirmed, self.share_gone);
+        let doubted = |p: &Part| {
+            let early = matches!(p.step, Step::Dealing(_)) && p.reopened.is_some();
+            early && (unconfirmed || share_gone && !p.start.fresh.contains_key(&me))
+        };
+        if unconfirmed && self.parts.iter().any(doubted) {
+            self.note([0; 32], Why::Unconfirmed, Vec::new());
+        }
+        self.drop_parts(|p| !doubted(p));
+    }
+
+    fn is_unread(&self, run: &Hash) -> bool {
+        self.unread.iter().any(|s| s.run == *run)
+    }
+
+    /// The chain moved on: it may name a run now that it could not before.
+    fn read_again(&mut self, env: &Env<'_>) {
+        for slot in std::mem::take(&mut self.unread) {
+            match self.read(&slot, env) {
+                Some(part) => self.parts.push(part),
+                None => self.unread.push(slot),
+            }
+        }
+        self.drop_doubted();
     }
 
     fn load(&mut self, slot: DaoSlot, past: Past, env: &Env<'_>) {
@@ -747,6 +811,7 @@ impl KeyRuns {
             return;
         }
         if slot.is_final {
+            self.finals.insert(run);
             match KeyShare::decode(&slot.bytes) {
                 Ok(share) if share.seat() == self.me => {
                     self.out.push(Out::Key { gen: slot.generation, run, share: Box::new(share) });
@@ -755,23 +820,43 @@ impl KeyRuns {
             }
             return;
         }
-        let part = self.read(&slot, env).ok_or(Why::Unreadable);
-        // the others have erased what it would still take
-        let part = part.and_then(|p| if needed && !p.attested() { Err(Why::NoShare) } else { Ok(p) });
-        let mut part = match part {
-            Ok(part) => part,
-            Err(why) => {
-                self.note(run, why, Vec::new());
+        match self.read(&slot, env) {
+            // the others have erased what it would still take
+            Some(p) if needed && !p.attested() => {
+                self.note(run, Why::NoShare, Vec::new());
                 self.out.push(Out::End { run, given_up: false });
                 self.left.insert(run, slot.generation);
-                return;
             }
-        };
-        if needed {
-            part.is_final = true;
-            part.advance(env.now, &mut self.op, &mut self.out);
+            Some(mut part) => {
+                if needed {
+                    part.is_final = true;
+                    part.advance(env, &mut self.op, &mut self.out);
+                }
+                self.parts.push(part);
+            }
+            None if needed && self.finish_unread(&slot, env) => {}
+            None => {
+                self.note(run, Why::Unreadable, Vec::new());
+                self.unread.push(slot);
+            }
         }
+    }
+
+    /// The key is final, so its share is all that counts.
+    fn finish_unread(&mut self, slot: &DaoSlot, env: &Env<'_>) -> bool {
+        let share = || {
+            let Slot { vote, start, step, .. } = Slot::decode(&slot.bytes)?;
+            let nonce = run_nonce(vote, &start);
+            let run = (env.run)(vote, nonce)?;
+            let (stored, seat, key) = Stage::stored_share(&step).ok()?;
+            let fits = stored == run && seat == self.me && run.hash() == slot.run && vote.gen == slot.generation;
+            fits.then(|| (Part::new(vote, start, nonce, run), key))
+        };
+        let Some((mut part, key)) = share() else { return false };
+        part.is_final = true;
+        part.finish(key, &mut self.op, &mut self.out);
         self.parts.push(part);
+        true
     }
 
     fn read(&self, slot: &DaoSlot, env: &Env<'_>) -> Option<Part> {
@@ -796,7 +881,10 @@ impl KeyRuns {
                 Step::Dealing(d)
             }
             Stage::Fixed(f) => Step::Fixed(f),
-            Stage::Held(h) => Step::Held(h),
+            Stage::Held(h) => {
+                part.kept = true;
+                Step::Held(h)
+            }
         };
         for (from, bytes) in inbox.into_iter().filter(|(s, _)| *s != self.me && (1..=self.n).contains(s)) {
             match part.step {
@@ -828,14 +916,16 @@ impl KeyRuns {
         self.fresh.clear();
         self.rows.clear();
         self.followed = 0;
+        self.full = false;
         self.beat_now = vote.is_some();
         if vote.is_some() && !self.fits {
             self.note([0; 32], Why::TooLarge, Vec::new());
         }
-        // a run of a replaced vote makes no key on any branch
-        self.drop_parts(|p| p.is_final || Some(p.vote) == vote || vote.is_none() && p.attested());
+        self.read_again(env);
+        // the chain may be behind the share store: only a final key ends a share
+        self.drop_parts(|p| p.is_final || Some(p.vote) == vote || p.attested());
         for p in &self.parts {
-            if !p.is_final {
+            if !p.is_final && Some(p.vote) == vote {
                 self.starts.insert((p.start.starter, p.nonce), Known { start: p.start.clone(), run: p.hash });
             }
         }
@@ -861,18 +951,43 @@ impl KeyRuns {
             self.current = None;
             self.starts.clear();
         }
-        self.drop_parts(|p| p.vote.gen > gen || p.hash == run && p.attested());
+        self.full = false;
+        self.read_again(env);
+        // the share of the key before may still be on its way to the disk
+        self.drop_parts(|p| p.vote.gen > gen || p.is_final || p.hash == run && p.attested());
+        let (own, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unread).into_iter().partition(|s| s.run == run);
+        for slot in own {
+            if !self.finish_unread(&slot, env) {
+                self.note(run, Why::Unreadable, Vec::new());
+                self.unread.push(slot);
+            }
+        }
+        for slot in rest {
+            if slot.generation > gen {
+                self.unread.push(slot);
+            } else {
+                self.out.push(Out::End { run: slot.run, given_up: false });
+                self.left.insert(slot.run, slot.generation);
+            }
+        }
+        let held = self.finals.contains(&run) || self.is_unread(&run);
         match self.parts.iter_mut().find(|p| p.hash == run) {
             Some(p) => {
                 p.is_final = true;
                 if matches!(p.write, Some((_, Write::Frames))) {
                     p.write = None;
                 }
-                p.advance(env.now, &mut self.op, &mut self.out);
+                p.advance(env, &mut self.op, &mut self.out);
             }
+            None if held => {}
             None => self.note(run, Why::NoShare, Vec::new()),
         }
         self.flush(env)
+    }
+
+    /// The share of an old key went from the disk.
+    pub(crate) fn ended(&mut self, run: &Hash) {
+        self.finals.remove(run);
     }
 
     /// The write `op` is durable, or failed.
@@ -895,6 +1010,7 @@ impl KeyRuns {
             Write::Key(key) => {
                 let part = self.parts.remove(at);
                 self.challenge = None;
+                self.finals.insert(run);
                 self.out.push(Out::Key { gen: part.vote.gen, run, share: Box::new(key.stored()) });
                 return self.flush(env);
             }
@@ -1047,6 +1163,9 @@ impl KeyRuns {
         }
         self.closed.insert(run);
         self.starts.retain(|_, k| k.run != run);
+        // closed runs are bounded, so these are too
+        self.told_by.clear();
+        self.followed = 0;
         self.since = env.now;
         self.beat_now = true;
         if self.current == Some(run) {
@@ -1067,9 +1186,15 @@ impl KeyRuns {
         }
     }
 
-    /// A member wants a new run.
+    /// A member wants a new run. Not while the key of a finished one can still
+    /// be voted for.
     #[cfg_attr(not(test), expect(dead_code, reason = "for the pane"))]
     pub(crate) fn start_over(&mut self, env: &Env<'_>) -> Vec<Out> {
+        let done = |p: &&Part| Some(p.vote) == self.vote && p.attests.len() == p.others() && (env.carded)(&p.nonce);
+        if let Some(run) = self.parts.iter().find(done).map(|p| p.hash) {
+            self.note(run, Why::Carded, Vec::new());
+            return self.flush(env);
+        }
         if let Some(run) = self.current {
             self.close(run, env);
         }
@@ -1104,7 +1229,7 @@ impl KeyRuns {
             self.choose(env);
             let mut dead = Vec::new();
             for p in &mut self.parts {
-                if let Some(d) = p.advance(env.now, &mut self.op, &mut self.out) {
+                if let Some(d) = p.advance(env, &mut self.op, &mut self.out) {
                     dead.push((p.hash, d));
                 }
             }
@@ -1139,25 +1264,31 @@ impl KeyRuns {
                 self.current = Some(run);
                 return;
             }
-            if self.current.is_some() && self.followed >= FOLLOW_MAX {
-                if self.followed == FOLLOW_MAX {
+            let most = FOLLOW_MAX.max(self.n);
+            if self.current.is_some() && self.followed >= most {
+                if self.followed == most {
                     self.followed += 1;
                     self.note(run, Why::TooManyStarts, Vec::new());
                 }
                 return;
             }
             let known_new = self.challenge.map_or(true, |c| start.fresh.get(&self.me) == Some(&c));
-            if self.left.contains_key(&run) || !known_new {
+            let unread = self.is_unread(&run);
+            if unread && (env.carded)(&nonce) {
+                // it no longer needs this seat
+                return;
+            }
+            if unread || self.left.contains_key(&run) || !known_new {
                 self.close(run, env);
                 continue;
             }
-            if self.parts.iter().filter(|p| p.attested() && !p.is_final).count() >= KEPT_MAX {
+            if self.parts.iter().filter(|p| p.attested() && !p.is_final && p.vote == vote).count() >= KEPT_MAX {
                 self.wear_out();
                 return;
             }
             // the disk may have forgotten a first round the others still have
             let told = self.rows.range((run, 0)..=(run, u16::MAX)).count() >= usize::from(self.n).saturating_sub(1);
-            let listened = told || env.now >= self.booted.saturating_add(REOPEN_SECS);
+            let listened = told || listened(self.booted, env);
             if !listened && self.challenge.is_none() && !self.mine.contains(&run) {
                 return;
             }
@@ -1170,7 +1301,15 @@ impl KeyRuns {
             if spent >= RUNS_FREE && env.now < self.joined_at.saturating_add(REPEAT_SECS) {
                 return;
             }
-            self.followed += u8::from(self.current.is_some());
+            // no share is ended to make room
+            let stay = self.parts.iter().filter(|p| Some(p.hash) != self.current || p.attested()).count();
+            if stay + self.unread.len() + self.finals.len() >= DAO_SLOTS_MAX {
+                if !std::mem::replace(&mut self.full, true) {
+                    self.note(run, Why::NoRoom, Vec::new());
+                }
+                return;
+            }
+            self.followed += u16::from(self.current.is_some());
             self.leave();
             self.join(vote, start, nonce, env);
             return;
@@ -1214,7 +1353,8 @@ impl KeyRuns {
             let wait = if owes { ANSWER_SECS } else { REPEAT_SECS };
             at.map_or(true, |at| now >= at.saturating_add(wait))
         };
-        for p in &mut self.parts {
+        let vote = self.vote;
+        for p in self.parts.iter_mut().filter(|p| vote.map_or(true, |v| v == p.vote)) {
             if !matches!(p.step, Step::Writing | Step::Resting) && due(p.sent_at, p.owes) {
                 self.out.extend(p.frames(env).into_iter().map(Out::Send));
                 (p.sent_at, p.owes) = (Some(now), false);
@@ -1239,7 +1379,7 @@ impl KeyRuns {
         };
         let current = self.current.and_then(|c| self.part(c));
         let mut out = vec![beat(current.map(|p| p.start.clone()), current.map(|p| p.seen(self.me)))];
-        let aside = self.parts.iter().filter(|p| Some(p.hash) != self.current && !p.is_final);
+        let aside = self.parts.iter().filter(|p| Some(p.hash) != self.current && !p.is_final && p.vote == vote);
         out.extend(aside.filter(|_| due).map(|p| beat(current.map(|c| c.start.clone()), Some(p.seen(self.me)))));
         self.out.extend(out);
         (self.beat_at, self.owes_beat, self.beat_now) = (Some(env.now), false, false);
@@ -1247,8 +1387,9 @@ impl KeyRuns {
 
     fn propose(&mut self, env: &Env<'_>) {
         let wait = u64::from(self.me.saturating_sub(1)) * STEP_SECS;
-        let closed = &self.closed;
-        let ready = |p: &&mut Part| !p.is_final && p.attests.len() == p.others() && !closed.contains(&p.hash);
+        let (closed, vote) = (&self.closed, self.vote);
+        let open = |p: &Part| !p.is_final && Some(p.vote) == vote;
+        let ready = |p: &&mut Part| open(p) && p.attests.len() == p.others() && !closed.contains(&p.hash);
         for p in self.parts.iter_mut().filter(ready) {
             let since = *p.complete_at.get_or_insert(env.now);
             let again = p.proposed_at.map_or(true, |at| env.now >= at.saturating_add(REPEAT_SECS));

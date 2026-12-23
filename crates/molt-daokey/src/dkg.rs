@@ -884,6 +884,19 @@ impl Stage {
     /// computes other frames from the seed than were sent. The seats'
     /// signatures are not checked again.
     pub fn decode(bytes: &[u8]) -> Result<Self, DaoKeyError> {
+        Self::read(bytes, true)
+    }
+
+    /// The share in the bytes of step 3, with its run and seat. It needs no
+    /// frame again, so [`DaoKeyError::Recomputed`] does not stop it.
+    pub fn stored_share(bytes: &[u8]) -> Result<(Run, u16, Unstored<KeyShare>), DaoKeyError> {
+        match Self::read(bytes, false)? {
+            Self::Held(h) => Ok((h.run().clone(), h.seat(), h.finish())),
+            _ => Err(DaoKeyError::Layout("tag")),
+        }
+    }
+
+    fn read(bytes: &[u8], recompute: bool) -> Result<Self, DaoKeyError> {
         let mut r = Reader(bytes);
         let tag = r.any()?;
         let (all, extra) = match tag {
@@ -903,7 +916,9 @@ impl Stage {
         }
         let me = Seat { run, seat, seed: secret(r.any()?)? };
         let own = frames.get(&seat).ok_or(DaoKeyError::MissingFrame(seat))?;
-        me.recomputes(own)?;
+        if recompute {
+            me.recomputes(own)?;
+        }
         if !all {
             return Ok(Self::Dealing(Dealing { own: own.clone(), me }));
         }

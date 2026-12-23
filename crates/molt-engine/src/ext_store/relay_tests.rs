@@ -92,12 +92,6 @@ async fn shapes(seats: &[&str]) {
     }
 }
 
-pub(crate) async fn vote(a: &WalletHandle, b: &WalletHandle, surface: Surface, payload: serde_json::Value) {
-    let op = payload["op"].as_str().expect("op").to_string();
-    a.execute(Command::Propose { surface, payload }).await.expect("propose");
-    common::approve_op(b, &op).await;
-}
-
 fn less(a: (usize, usize), b: (usize, usize)) -> (usize, usize) {
     (a.0 - b.0, a.1 - b.1)
 }

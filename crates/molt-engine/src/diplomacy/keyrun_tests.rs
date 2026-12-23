@@ -49,7 +49,9 @@ pub(super) fn deal(t: u16, n: u16, rng: &mut ChaCha20Rng) -> Vec<molt_daokey::Ke
     fixed.into_iter().map(hold).collect()
 }
 
-const NAMES: [&str; 5] = ["a", "b", "c", "d", "e"];
+mod review;
+
+const NAMES: [&str; 9] = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
 const VOTE: Vote = Vote { init: 2, gen: 1 };
 
 fn republic(n: usize, m: u8) -> Builder {
@@ -124,6 +126,8 @@ struct Node {
     writes: u32,
     /// Power goes at this write: before it, or after it and before anyone is told.
     crash: Option<(u32, bool)>,
+    /// This write reports a failure, and whether it is on the disk anyway.
+    fail: Option<(u32, bool)>,
 }
 
 struct World {
@@ -137,6 +141,10 @@ struct World {
     double: u32,
     /// Percent of store calls that find the store busy.
     busy: u32,
+    /// Frames wait for a seat that is away.
+    mailbox: bool,
+    /// No relay until then.
+    heard: Option<u64>,
 }
 
 impl World {
@@ -144,7 +152,7 @@ impl World {
         let b = republic(n, m);
         let chain = chain_peer("a", &b, b.blocks.clone());
         let nodes = (0..n).map(|_| Node::default()).collect();
-        let mut w = Self { b, chain, nodes, now: 1_000, rng: ChaCha20Rng::from_seed([seed; 32]), loss: 0, double: 0, busy: 0 };
+        let mut w = Self { b, chain, nodes, now: 1_000, rng: ChaCha20Rng::from_seed([seed; 32]), loss: 0, double: 0, busy: 0, mailbox: false, heard: Some(0) };
         (1..=n).for_each(|s| w.open(s, Past::default()));
         // up long enough to have heard what the others know
         w.now += 300;
@@ -160,6 +168,7 @@ impl World {
         let records = &self.nodes;
         let env = Env {
             now: self.now,
+            heard: self.heard,
             run: &|vote, nonce| self.chain.diplomacy_run(vote.init, vote.gen, nonce),
             sign: &|m| hex::decode(molt_storage::identity_sign(&sk, m)).expect("hex").try_into().expect("64 bytes"),
             verify: &|seat, m, sig| {
@@ -255,7 +264,8 @@ impl World {
             };
             node.writes += 1;
             let crash = node.crash.filter(|(at, _)| *at == node.writes);
-            if !matches!(crash, Some((_, false))) {
+            let failed = node.fail.filter(|(at, _)| *at == node.writes);
+            if !matches!(crash, Some((_, false))) && !matches!(failed, Some((_, false))) {
                 let slot = written.1;
                 if slot.is_final {
                     node.disk.end(|s| !s.is_final && s.run != slot.run && s.generation <= slot.generation);
@@ -268,7 +278,7 @@ impl World {
                 self.down(seat);
                 return;
             }
-            let more = self.with(seat, |k, env| k.stored(written.0, true, env)).unwrap_or_default();
+            let more = self.with(seat, |k, env| k.stored(written.0, failed.is_none(), env)).unwrap_or_default();
             self.nodes[seat - 1].todo.extend(more);
         }
     }
@@ -294,7 +304,7 @@ impl World {
         for to in (1..=self.nodes.len()).filter(|to| *to != seat) {
             let times = if self.chance(self.loss) { 0 } else { 1 + u32::from(self.chance(self.double)) };
             // no machine: the seat is away and hears nothing
-            let times = if self.up(to) { times } else { 0 };
+            let times = if self.up(to) || self.mailbox { times } else { 0 };
             for _ in 0..times {
                 self.nodes[to - 1].inbox.push_back((u16::try_from(seat).expect("small"), bytes.clone()));
             }
@@ -314,7 +324,8 @@ impl World {
     /// Delivers all there is, in any order when frames get lost.
     fn settle(&mut self) {
         for _ in 0..20_000 {
-            let waiting: Vec<usize> = (1..=self.nodes.len()).filter(|s| !self.nodes[s - 1].inbox.is_empty()).collect();
+            let hears = |s: &usize| !self.nodes[s - 1].inbox.is_empty() && (self.up(*s) || !self.mailbox);
+            let waiting: Vec<usize> = (1..=self.nodes.len()).filter(hears).collect();
             if waiting.is_empty() {
                 return;
             }
@@ -605,10 +616,13 @@ fn a_given_up_run_is_replaced() {
 #[test]
 fn a_vote_carries_a_bounded_number_of_runs() {
     let mut w = World::new(3, 2, 9);
-    for _ in 0..=CLOSED_MAX {
+    w.down(3);
+    // the first start has none to close
+    for _ in 0..=CLOSED_MAX + 1 {
         let outs = w.with(2, |k, env| k.start_over(env)).expect("up");
         w.carry(2, outs);
-        w.pass(60);
+        // past the first runs it is one an hour
+        w.pass(4_000);
     }
     assert_eq!(w.current(2), None);
     assert!(w.nodes[1].notes.iter().any(|n| n.why == Why::NewVote));

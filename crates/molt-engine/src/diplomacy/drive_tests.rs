@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use molt_core::diplomacy::{key_of, DIPLOMACY_CAP, DIPLOMACY_FEATURE};
-use molt_core::{Command, Surface};
+use molt_core::{Command, ProposalState, Surface};
 use molt_daokey::{aggregate, commit, verify, Package};
 use molt_net::dip_frames::DipFrame;
 use rand_chacha::rand_core::SeedableRng;
@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use super::drive::DaoRt;
 use super::keyrun::stage_of;
 use crate::chain::test_support::Builder;
-use crate::ext_store::relay_tests::{common, on, trust, vote};
+use crate::ext_store::relay_tests::{common, on, trust, trusted};
 use crate::wallet_run::tests::finalize;
 use crate::{State, WalletHandle};
 
@@ -246,6 +246,29 @@ fn a_run_without_its_vote_ends_after_a_restart() {
     assert_eq!(d.slots(), vec![vec![]; 3]);
 }
 
+/// A clock that is set back, and a chain that is behind its peers'.
+#[test]
+fn a_run_waits_for_the_chain_and_not_for_the_clock() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.pass(400);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    let head = d.b.blocks.last().expect("tip").height;
+    d.seats[2].0.chain.peer_heights.insert("a".into(), head + 3);
+    d.pass(1);
+    assert_eq!(d.seats.iter().map(|(st, _)| st.dao_shape().0).collect::<Vec<_>>(), [1, 1, 0]);
+    d.seats[2].0.chain.peer_heights.insert("a".into(), head);
+    d.now -= 86_400;
+    d.pass(1);
+    // it hears of the run in seconds, not after that day
+    d.pass(40);
+    assert_eq!(d.seats[2].0.dao_shape().0, 1);
+    d.pass(400);
+    d.record();
+}
+
 /// Lost on one seat after the key was final: it says so and holds no share.
 #[test]
 fn a_damaged_store_is_a_loss_and_not_a_stop() {
@@ -293,7 +316,22 @@ async fn found(root: &Path) -> Vec<WalletHandle> {
     }
     let features = on(SEATS[0], |st| st.effective_features()).await;
     let value = [features, vec![DIPLOMACY_FEATURE.to_string()]].concat().join(" ");
-    vote(&seats[0], &seats[1], Surface::Organization, json!({ "op": "set_features", "value": value })).await;
+    let payload = json!({ "op": "set_features", "value": value });
+    // in one step with the vote, or a seat's own announcement comes between
+    let put = move |st: &mut State| {
+        trusted(st, DIPLOMACY_CAP);
+        st.propose_payload(Surface::Organization, payload).map(drop)
+    };
+    on(SEATS[0], put).await.expect("put up");
+    common::eventually("the second voice", 60, || {
+        on(SEATS[1], |st| {
+            trusted(st, DIPLOMACY_CAP);
+            let card = st.proposals.iter().find(|(_, p)| p.payload["op"] == "set_features" && p.state == ProposalState::Proposed);
+            let id = card.map(|(id, _)| molt_core::ProposalId(*id));
+            id.is_some_and(|id| st.cmd_approve(id, None).is_ok())
+        })
+    })
+    .await;
     common::eventually("diplomacy everywhere", 120, || async {
         let mut all = true;
         for s in SEATS {
