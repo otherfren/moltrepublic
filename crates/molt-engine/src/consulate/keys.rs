@@ -247,6 +247,7 @@ impl crate::State {
             let of = |f: &str, p: &Value| p.get(f).and_then(Value::as_str).unwrap_or_default().to_string();
             group.iter().filter(|(_, p)| of("op", p) == op).map(|(_, p)| of("key", p)).collect()
         };
+        let open = self.open_per_key();
         let keys = ids("key_set")
             .iter()
             .filter_map(|id| key_of(group, id))
@@ -254,6 +255,7 @@ impl crate::State {
                 effective: k.limits.over(&settings.limits),
                 stopped: self.consulate_accepts(&k.key, now).is_none(),
                 overlap_until: self.overlap_until(&k, now),
+                open: open.get(&k.key).copied().unwrap_or_default(),
                 to_reveal: self.consulate_keys.file.sealed.iter().any(|s| s.pk == k.pk),
                 key: k.key,
                 desc: k.desc,
@@ -267,7 +269,7 @@ impl crate::State {
     }
 
     /// The current record; what is no key id is not echoed.
-    fn consulate_key(&self, key: &str) -> Result<KeySet, MoltError> {
+    pub(super) fn consulate_key(&self, key: &str) -> Result<KeySet, MoltError> {
         let group = &self.chain.consulate.group;
         let why = if molt_core::consulate::is_revoked(group, key) { VoidReason::Revoked } else { VoidReason::UnknownKey };
         key_of(group, key).filter(|_| is_key_id(key)).ok_or(refused(ConsulateRefusal::Void(why)))

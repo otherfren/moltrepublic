@@ -669,3 +669,55 @@ fn a_key_in_a_text_loses_its_secret() {
     }
     assert_eq!(format!("{:?}", KeyText(key)), "<64 bytes>");
 }
+
+/// The bodies both doors send, field by field.
+#[test]
+fn client_bodies_are_pinned() {
+    use client::*;
+    let status = RequestStatus {
+        id: "a".to_string(),
+        status: ExternalStatus::CancelRequested,
+        intake: Some(IntakeState::Replicated),
+        received_at: Some(7),
+        poll_after_seconds: Some(60),
+        revised: false,
+        expired: false,
+    };
+    let bare = json!({ "id": "a", "status": "cancel_requested", "intake": "replicated", "received_at": 7, "poll_after_seconds": 60 });
+    assert_eq!(ExternalAnswer::Request { status: status.clone(), created: true }.body(), bare);
+    let open = RequestResult {
+        status: status.clone(),
+        answer_id: None,
+        text: None,
+        json: None,
+        replaces: vec![],
+        available_until: None,
+    };
+    assert_eq!(ExternalAnswer::Result(Box::new(open.clone())).body(), bare, "nothing but the status before the release");
+    let answered = RequestResult {
+        status: RequestStatus { status: ExternalStatus::Answered, poll_after_seconds: None, ..status },
+        answer_id: Some("v".to_string()),
+        text: Some(crate::ext_store::ExtText("t".to_string())),
+        json: Some(JsonPart("{\"n\":18446744073709551615}".to_string())),
+        replaces: vec!["w".to_string()],
+        available_until: Some(9),
+    };
+    let body = json!({
+        "id": "a", "status": "answered", "intake": "replicated", "received_at": 7, "answer_id": "v", "text": "t",
+        "json": { "n": u64::MAX }, "replaces": ["w"], "available_until": 9,
+    });
+    assert_eq!(ExternalAnswer::Result(Box::new(answered.clone())).body(), body);
+    assert!(!format!("{answered:?}").contains("18446744073709551615"));
+    let entry = QueueEntry { kind: QueueKind::Answer, id: "a".to_string(), answer_id: Some("v".to_string()), about: None, available_until: 9 };
+    assert_eq!(
+        ExternalAnswer::Queue { entries: vec![entry], poll_after_seconds: 60 }.body(),
+        json!({ "entries": [{ "type": "answer", "id": "a", "answer_id": "v", "available_until": 9 }], "poll_after_seconds": 60 })
+    );
+    assert_eq!(ExternalAnswer::Confirmed { id: "a".to_string() }.body(), json!({ "id": "a" }));
+    let refused = |e: ExternalError| serde_json::to_value(e).expect("json");
+    assert_eq!(refused(ExternalCode::NotFound.into()), json!({ "error": "not_found", "message": "not found" }));
+    assert_eq!(
+        refused(ExternalError::rate_limited(0)),
+        json!({ "error": "rate_limited", "message": "too many calls", "retry_after_seconds": 1 })
+    );
+}

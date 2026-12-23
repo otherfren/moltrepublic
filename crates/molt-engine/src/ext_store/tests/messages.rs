@@ -9,7 +9,7 @@ use super::*;
 use molt_core::consulate::MESSAGES_KEPT;
 
 impl World {
-    fn message(&self, by: &str, n: usize, about: Option<&str>, epoch: u32) -> Message {
+    pub(super) fn message(&self, by: &str, n: usize, about: Option<&str>, epoch: u32) -> Message {
         let (rid, key) = (self.rid(), self.key.id().to_string());
         let salt = format!("{n:064x}");
         let text = Some(ExtText("news".to_string()));
@@ -35,7 +35,7 @@ impl World {
     }
 
     /// A message `by` writes; its id.
-    fn write(&mut self, by: &str, n: usize) -> String {
+    pub(super) fn write(&mut self, by: &str, n: usize) -> String {
         let epoch = self.st(by).consulate_mode().rev;
         let m = self.message(by, n, None, epoch);
         let id = m.id.clone();
@@ -58,19 +58,19 @@ impl World {
         c
     }
 
-    fn confirms(&mut self, name: &str, id: &str) -> Vec<Confirm> {
+    pub(super) fn confirms(&mut self, name: &str, id: &str) -> Vec<Confirm> {
         let Some(e) = self.open(name).shelf.root(&hash_of(id)) else { return vec![] };
         e.records().filter_map(|h| if let ExtRecord::Confirm(c) = &h.rec { Some(c.clone()) } else { None }).collect()
     }
 
     fn sent(&mut self, id: &str) {
         for name in ABC {
-            self.st(name).ext_note_released(id, Some(id));
+            self.st(name).note_released(id, Some(id));
         }
     }
 }
 
-fn send(w: &World, id: &str) -> Value {
+pub(super) fn send(w: &World, id: &str) -> Value {
     json!({ "op": "message", "id": id, "key": w.key.id() })
 }
 
@@ -163,7 +163,7 @@ fn a_message_takes_no_request_records() {
     w.send("c", "a", &records);
     assert_eq!(w.open("a").shelf.rows(), before);
     let vote = answer(&w, &id, &"11".repeat(32));
-    assert_eq!(w.st("a").ext_sign_blocker(&vote), Some("request not held"));
+    assert_eq!(w.st("a").ext_sign_blocker(&vote), Some(Why::RequestUnknown));
 }
 
 /// The id binds neither writer nor epoch, so any seat can sign a copy: it
@@ -197,7 +197,7 @@ fn undecided_messages_are_bounded_per_seat() {
         w.write("a", n);
     }
     let more = w.message("a", 99, None, 0);
-    assert_eq!(w.st("a").ext_put_local(vec![ExtRecord::Message(more.clone())]), Err("undecided messages".to_string()));
+    assert_eq!(w.st("a").ext_put_local(vec![ExtRecord::Message(more.clone())]), Err(Why::TooManyDrafts));
     w.run(8);
     // a seat behind on the chain still sees decided ones as undecided
     for n in 100..100 + 3 * MESSAGES_PER_SEAT {
@@ -228,15 +228,15 @@ fn a_seat_signs_only_a_message_it_holds() {
     let vote = send(&w, &id);
     assert_eq!(w.st("b").ext_sign_blocker(&vote), None);
     let foreign = json!({ "op": "message", "id": id, "key": "00000000000000ab" });
-    assert_eq!(w.st("b").ext_sign_blocker(&foreign), Some("message not held"));
+    assert_eq!(w.st("b").ext_sign_blocker(&foreign), Some(Why::MessageUnknown));
     let request = w.submit("a", "one", "t");
     w.run(6);
     let other = send(&w, &request);
-    assert_eq!(w.st("b").ext_sign_blocker(&other), Some("message not held"));
+    assert_eq!(w.st("b").ext_sign_blocker(&other), Some(Why::MessageUnknown));
     w.lose_store("c");
-    assert_eq!(w.st("c").ext_sign_blocker(&vote), Some("store not caught up"));
+    assert_eq!(w.st("c").ext_sign_blocker(&vote), Some(Why::StoreBehind));
     w.commit(mode(1, "off", 1));
-    assert_eq!(w.st("b").ext_sign_blocker(&vote), Some("message closed"));
+    assert_eq!(w.st("b").ext_sign_blocker(&vote), Some(Why::MessageClosed));
 }
 
 /// The time runs from the release, never before; a pause does not end it.
@@ -245,6 +245,8 @@ fn a_message_goes_some_time_after_its_release() {
     let mut w = World::new(&ABC);
     let (one, two) = (w.write("a", 1), w.write("a", 2));
     w.run(6);
+    let vote = send(&w, &two);
+    w.card("a", 70, &vote);
     w.commit(send(&w, &one));
     w.commit(mode(1, "paused", 0));
     w.skip(RETENTION + 100);
@@ -253,7 +255,7 @@ fn a_message_goes_some_time_after_its_release() {
     w.sent(&one);
     w.run(3);
     let closed = w.closed("a", &one).expect("sent");
-    assert_eq!((closed.kind, closed.at), (ClosedKind::Sent, w.now - 2));
+    assert_eq!((closed.kind, closed.at), (ClosedKind::Sent, w.now - 3));
     let mark = w.mark("b", &one, "a").expect("a mark");
     assert_eq!((mark.closed, mark.released), (Some(closed), vec![one.clone()]));
     // an off takes no message back that left
@@ -359,13 +361,13 @@ fn about_names_something_of_the_same_key() {
     };
     for about in [&gone, &request] {
         let bad = ask(&w, "two", about);
-        assert_eq!(w.st("a").ext_put_local(bad), Err("about: not found".to_string()));
+        assert_eq!(w.st("a").ext_put_local(bad), Err(Why::AboutUnknown));
     }
     let good = ask(&w, "two", &note);
     w.st("a").ext_put_local(good).expect("a reply");
     for about in [&gone, &note] {
         let bad = w.message("a", 5, Some(about), 0);
-        assert_eq!(w.st("a").ext_put_local(vec![ExtRecord::Message(bad)]), Err("about: not found".to_string()));
+        assert_eq!(w.st("a").ext_put_local(vec![ExtRecord::Message(bad)]), Err(Why::AboutUnknown));
     }
     let good = w.message("a", 5, Some(&request), 0);
     w.st("a").ext_put_local(vec![ExtRecord::Message(good)]).expect("a follow-up");

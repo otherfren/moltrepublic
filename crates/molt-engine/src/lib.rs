@@ -3355,6 +3355,12 @@ impl State {
             Command::ConsulateKeyReveal { key } => self.cmd_consulate_key_reveal(&key),
             Command::ConsulateSettings { limits, retention_secs } => self.cmd_consulate_settings(limits, retention_secs),
             Command::ConsulateMode { value } => self.cmd_consulate_mode(value),
+            Command::ConsulateList { query } => self.cmd_consulate_list(&query),
+            Command::ConsulateRead { id } => self.cmd_consulate_read(&id),
+            Command::ConsulateAnswer { request, role, text, json } => self.cmd_consulate_answer(request, role, text, json),
+            Command::ConsulateDiscard { request } => self.cmd_consulate_discard(request),
+            Command::ConsulateSend { key, about, text, json } => self.cmd_consulate_send(key, about, text, json),
+            Command::ConsulateExternal(call) => self.cmd_consulate_external(&call),
             Command::NetVaultPayloadFetched { hash, bytes, generation } => {
                 if !self.net_scope_current(generation) {
                     return Ok(Reply::Ack);
@@ -3675,6 +3681,9 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::ConsulateKeyRevoke { .. }
                 | Command::ConsulateSettings { .. }
                 | Command::ConsulateMode { .. }
+                | Command::ConsulateAnswer { .. }
+                | Command::ConsulateDiscard { .. }
+                | Command::ConsulateSend { .. }
                 | Command::WalletInit
                 | Command::WalletConsent { .. }
                 | Command::WalletRetry

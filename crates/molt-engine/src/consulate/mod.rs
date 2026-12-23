@@ -9,7 +9,10 @@ use molt_core::consulate::{
 use molt_core::{MoltError, Reply, Surface};
 use serde_json::Value;
 
+pub(crate) mod client;
 pub(crate) mod keys;
+pub(crate) mod members;
+pub(crate) mod release;
 
 fn refused(r: ConsulateRefusal) -> MoltError {
     MoltError::Consulate(r)

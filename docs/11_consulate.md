@@ -6,8 +6,10 @@ until `CONSULATE_READY` is set; API keys, settings and the switch as votes
 (`engine/consulate/`, `mcp/consulate.rs`); ids and record types, key
 derivation, files at rest, frames (`core/ext_store.rs`,
 `storage/consulate_key.rs`, `storage/ext_files.rs`, `net/ext_frames.rs`); the
-replicated store (`engine/ext_store/`), messages without a request included,
-which no command feeds yet.**
+replicated store (`engine/ext_store/`); the life of requests and messages from
+the client's call to the released result, with the members' commands and tools
+(`engine/consulate/`). Missing: threads and wake reason, the external listener,
+the pane.**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any

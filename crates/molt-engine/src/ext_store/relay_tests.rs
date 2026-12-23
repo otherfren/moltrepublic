@@ -114,7 +114,7 @@ fn submit(key: &ConsulateKey, idem: &str, bytes: usize) -> impl FnOnce(&mut Stat
         let r = Request {
             id, key: key_id, gen: 1, idem: ExtText(idem), about: None, salt, text, json: None, files: vec![], key_sig,
         };
-        st.ext_put_local(vec![ExtRecord::Request(r), ExtRecord::Intake(i)])
+        st.ext_put_local(vec![ExtRecord::Request(r), ExtRecord::Intake(i)]).map_err(|e| e.to_string())
     }
 }
 

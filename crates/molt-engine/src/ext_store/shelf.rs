@@ -146,6 +146,8 @@ impl<R, X> RootEntry<R, X> {
 pub(crate) struct Tomb<K> {
     pub(crate) id: String,
     pub(crate) owner: String,
+    /// The group its bytes counted against.
+    pub(crate) group: String,
     /// What a late retry is found by.
     pub(crate) retry: String,
     pub(crate) kind: K,
@@ -302,6 +304,10 @@ where
 
     pub(crate) fn tomb(&self, id: &Hash) -> Option<&Tomb<K>> {
         self.tombs.get(id)
+    }
+
+    pub(crate) fn tombs(&self) -> impl Iterator<Item = &Tomb<K>> {
+        self.tombs.values()
     }
 
     /// Whether a record of this hash is here.

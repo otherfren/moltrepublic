@@ -13,6 +13,7 @@ pub(crate) mod sync;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use molt_core::consulate::ConsulateRefusal;
 use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::{
@@ -21,9 +22,11 @@ use molt_net::ext_frames::{
 };
 use molt_storage::StorageError;
 
-use self::consulate::Life;
+use self::consulate::{refusal, Life};
 use self::shelf::{Shelf, StoreRecord};
 use self::sync::{Mine, Sync, SUMMARY_MIN_SECS, SUMMARY_SECS};
+use crate::consulate::client::Calls;
+use crate::consulate::release::Release;
 use crate::State;
 
 const BOOK: Book = Book::Consulate;
@@ -120,7 +123,7 @@ impl Waiting {
 /// The store of the open workspace.
 pub(crate) struct Open {
     pub(crate) shelf: Store,
-    sync: Sync,
+    pub(crate) sync: Sync,
     frames: Assembler,
     pub(crate) waiting: Waiting,
     /// Roots to judge on the next beat.
@@ -133,7 +136,7 @@ pub(crate) struct Open {
     tx: VecDeque<Vec<u8>>,
     /// The head the roots were judged on.
     head: Option<String>,
-    swept_at: u64,
+    pub(crate) swept_at: u64,
     written_at: u64,
     write_failed: bool,
     /// Frames per beat the relays take, since when, and the refusals seen.
@@ -144,6 +147,12 @@ pub(crate) struct Open {
     summary_sent: u64,
     online: BTreeSet<String>,
     noted_at: u64,
+    /// The decisions waiting to leave.
+    pub(crate) release: Release,
+    /// Calls per API key.
+    pub(crate) calls: Calls,
+    /// The frontends show something else now.
+    pub(crate) changed: bool,
 }
 
 impl Open {
@@ -168,6 +177,9 @@ impl Open {
             summary_sent: 0,
             online: BTreeSet::new(),
             noted_at: 0,
+            release: Release::default(),
+            calls: Calls::default(),
+            changed: false,
         }
     }
 
@@ -232,13 +244,12 @@ pub(crate) struct ExtRuntime {
 
 impl State {
     /// The store is open and holds what the others listed.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn ext_synced(&self) -> bool {
         self.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced)
     }
 
     /// Runs `f` on the open store with the state beside it.
-    fn with_ext<T>(&mut self, f: impl FnOnce(&mut Self, &mut Open) -> T) -> Option<T> {
+    pub(crate) fn with_ext<T>(&mut self, f: impl FnOnce(&mut Self, &mut Open) -> T) -> Option<T> {
         let mut o = self.ext.open.take()?;
         let out = f(self, &mut o);
         self.ext.open = Some(o);
@@ -290,11 +301,16 @@ impl State {
             o.waiting.list.retain(|w| now.saturating_sub(w.at) < Waiting::SECS);
             o.refused.retain(|_, until| now < *until);
             st.ext_sweep(o, now);
+            st.ext_release(o, now);
             st.ext_settle(o, now);
             st.ext_write_if_due(o, now);
             st.ext_plan_summary(o, now);
             st.ext_send(o, now);
         });
+        let cards = self.settle_request_cards();
+        if self.ext.open.as_mut().is_some_and(|o| std::mem::take(&mut o.changed)) || cards {
+            self.emit_session(crate::SessionScope::Full);
+        }
     }
 
     /// Judges the touched requests, and all of them after a new head or a
@@ -342,7 +358,7 @@ impl State {
     }
 
     /// Makes the disk match. `false`: it does not.
-    fn ext_write(&self, o: &mut Open, now: u64) -> bool {
+    pub(crate) fn ext_write(&self, o: &mut Open, now: u64) -> bool {
         if !o.shelf.dirty() {
             return true;
         }
@@ -459,7 +475,7 @@ impl State {
         self.ext_next_want(o, now) || self.ext_next_summary(o, now) || self.ext_next_serve(o, now)
     }
 
-    fn ext_bytes(&self, o: &Open, hash: &Hash) -> Option<Vec<u8>> {
+    pub(crate) fn ext_bytes(&self, o: &Open, hash: &Hash) -> Option<Vec<u8>> {
         if let Ok(bytes) = o.shelf.bytes(hash)? {
             return Some(bytes);
         }
@@ -610,6 +626,7 @@ impl State {
         match verdict {
             Verdict::Took => {
                 o.sync.took(now);
+                o.changed = true;
                 if opens {
                     for next in o.waiting.take(Some(&w.root)) {
                         self.ext_take(o, next, now, local);
@@ -640,8 +657,7 @@ impl State {
     ///
     /// # Errors
     /// Why one of them may not stay, or the disk did not take it.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn ext_put_local(&mut self, records: Vec<ExtRecord>) -> Result<(), String> {
+    pub(crate) fn ext_put_local(&mut self, records: Vec<ExtRecord>) -> Result<(), ConsulateRefusal> {
         let now = self.presence_now();
         let from = self.member();
         self.with_ext(|st, o| {
@@ -649,23 +665,24 @@ impl State {
             for rec in records {
                 let w = Waits { from: from.clone(), at: now, root: rec.root(), len: rec.write().len(), rec };
                 let root = w.root;
-                if let Verdict::No(why) | Verdict::Full(why) | Verdict::Never(why) = st.ext_take(o, w, now, true) {
+                let verdict = st.ext_take(o, w, now, true);
+                if let Verdict::No(why) | Verdict::Full(why) | Verdict::Never(why) = verdict {
                     o.waiting.take(Some(&root));
-                    return Err(why.to_string());
+                    return Err(refusal(why, matches!(verdict, Verdict::Full(_))));
                 }
             }
             if names.iter().any(|h| !o.shelf.holds(h)) {
-                return Err("incomplete".to_string());
+                return Err(ConsulateRefusal::Malformed("incomplete".to_string()));
             }
             if !st.ext_write(o, now) {
-                return Err("disk".to_string());
+                return Err(ConsulateRefusal::NotWritten);
             }
             for hash in names {
                 o.broadcast(hash);
             }
             Ok(())
         })
-        .unwrap_or_else(|| Err("store not open".to_string()))
+        .unwrap_or(Err(ConsulateRefusal::StoreBehind))
     }
 }
 

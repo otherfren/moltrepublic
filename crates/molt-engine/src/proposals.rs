@@ -877,7 +877,7 @@ impl State {
             self.require_op(surface, &payload)?;
         }
         if surface == Surface::Consulate {
-            if let Some(r) = self.consulate_refusal(&payload) {
+            if let Some(r) = self.consulate_refusal(&payload).or_else(|| self.ext_sign_blocker(&payload)) {
                 return Err(MoltError::Consulate(r));
             }
         }

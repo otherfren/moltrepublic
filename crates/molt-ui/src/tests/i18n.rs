@@ -260,7 +260,26 @@ fn consulate_refusals_render_in_german() {
         V::Off,
         V::Decided,
     ];
-    for r in voids.into_iter().map(C::Void).chain([C::UseConsulate, C::NoChange, C::VoteOpen, C::NoSecret, C::KeysFile]) {
+    let others = [
+        C::UseConsulate,
+        C::NoChange,
+        C::VoteOpen,
+        C::NoSecret,
+        C::KeysFile,
+        C::StoreBehind,
+        C::RequestUnknown,
+        C::MessageUnknown,
+        C::Withdrawing,
+        C::RequestClosed,
+        C::MessageClosed,
+        C::VersionUnknown,
+        C::KeyStopped,
+        C::AboutUnknown,
+        C::TooManyDrafts,
+        C::StoreFull,
+        C::NotWritten,
+    ];
+    for r in voids.into_iter().map(C::Void).chain(others) {
         let english = r.to_string();
         let e = molt_core::MoltError::Consulate(r);
         assert_eq!(super::localize_error(0, &e), format!("consulate: {english}"));

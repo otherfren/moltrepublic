@@ -47,6 +47,7 @@ impl crate::State {
         out.extend(forgets.into_iter().map(|(id, h)| row(GatedEffect::FileForget, id.to_string(), h)));
         out.extend(drops.into_iter().map(|(id, h)| row(GatedEffect::MirrorDrop, id.to_string(), h)));
         out.extend(self.retention_waiting().into_iter().map(|(id, h)| row(GatedEffect::Retention, id.to_string(), h)));
+        out.extend(self.consulate_waiting().into_iter().map(|(id, h)| row(GatedEffect::ConsulateRelease, id, h)));
         out.sort_by(|a, b| a.height.cmp(&b.height).then(a.effect.cmp(&b.effect)).then(a.id.cmp(&b.id)));
         out
     }
@@ -103,6 +104,7 @@ impl crate::State {
             ("purse", self.wallet_release_purse()),
             ("file_forget", forgot),
             ("mirror_drop", dropped),
+            ("consulate_release", self.consulate_release()),
         ];
         let count: usize = released.iter().map(|(_, n)| n).sum();
         let by: Vec<String> = released.iter().filter(|(_, n)| *n > 0).map(|(e, n)| format!("{e}:{n}")).collect();

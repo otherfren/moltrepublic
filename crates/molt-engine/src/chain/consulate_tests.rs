@@ -500,7 +500,8 @@ fn mode_votes_pass_while_off() {
     assert_eq!(a.status().consulate_mode, Some(ModeValue::Paused));
     assert!(a.feature_on(Surface::Consulate));
     a.propose_payload(Surface::Consulate, key(2, 1, "two")).expect("paused: a key");
-    a.propose_payload(Surface::Consulate, vote("answer", 7, 1)).expect("paused: an answer");
+    let behind = a.propose_payload(Surface::Consulate, vote("answer", 7, 1)).expect_err("no store here");
+    assert_eq!(behind.to_string(), "consulate: store not caught up", "paused is not what stops it");
     a.cmd_select_surface(Surface::Consulate).expect("shown");
 
     let off = b.commit(change(4, mode(2, "off", 2)), &BOTH);
@@ -516,7 +517,7 @@ fn mode_votes_pass_while_off() {
         assert!(matches!(e, MoltError::FeatureDisabled(_)), "{e}");
     }
     let open: Vec<u64> = a.proposals.iter().filter(|(_, p)| p.state == ProposalState::Proposed).map(|(id, _)| *id).collect();
-    assert_eq!(open.len(), 2, "the open cards stay");
+    assert_eq!(open.len(), 1, "the open card stays");
     for id in open {
         assert_eq!(a.sign_blocker(id).as_deref(), Some("consulate: switched off"));
         assert_eq!(a.view(id, &a.proposals[&id]).moot, None, "switched on again it can pass");

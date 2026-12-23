@@ -549,7 +549,7 @@ impl State {
     /// WP2: a peer may have dropped this seat's standing signatures while
     /// the two chains differed: re-send each one that stands, once per
     /// (card, head+1), and sign the rest.
-    pub(super) fn resend_standing_approvals(&mut self) {
+    pub(crate) fn resend_standing_approvals(&mut self) {
         let Some(target) = self.chain.head.as_ref().map(|h| h.height + 1) else {
             return;
         };
@@ -567,6 +567,7 @@ impl State {
         let standing: Vec<u64> = open
             .into_iter()
             .filter(|id| self.own_signature_stands(*id) && self.chain.resent_at.get(id) != Some(&target))
+            .filter(|id| !self.ext_card_withdrawing(*id))
             .collect();
         for id in standing {
             self.chain.resent_at.insert(id, target);

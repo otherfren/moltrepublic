@@ -220,6 +220,12 @@ impl Sync {
         self.peers.values().filter(|p| p.met).count()
     }
 
+    /// Whether a peer listed a root this seat does not hold and still asks
+    /// for.
+    pub(crate) fn lacks_roots(&self) -> bool {
+        self.peers.values().flat_map(|p| p.diff.values()).any(|r| r.mine == Mine::None && r.tries < self.tries(r.mine))
+    }
+
     /// The roots to ask for next, all from one peer's listing; at most
     /// `max`, and no more than the `room` hashes their records take.
     pub(crate) fn next_want(

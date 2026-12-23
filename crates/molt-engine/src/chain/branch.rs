@@ -57,6 +57,9 @@ pub(crate) fn stopped_when_abandoned(cmd: &molt_core::Command) -> bool {
             | Command::ConsulateKeyRevoke { .. }
             | Command::ConsulateSettings { .. }
             | Command::ConsulateMode { .. }
+            | Command::ConsulateAnswer { .. }
+            | Command::ConsulateDiscard { .. }
+            | Command::ConsulateSend { .. }
     )
 }
 

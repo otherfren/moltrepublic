@@ -18,6 +18,8 @@ use molt_storage::ext_files::{ExtChange, ExtIndex};
 use molt_storage::identity_sign;
 use serde_json::{json, Value};
 
+use molt_core::consulate::ConsulateRefusal as Why;
+
 use super::consulate::Life;
 use super::shelf::{hash_of, Load, Tomb, INDEX_MAX, ROOTS_MAX, TOMBS_MAX};
 use super::sync::{FRAMES_BURST, SERVE_BYTES, SUMMARY_SECS, WANTS_PER_HOUR};
@@ -25,6 +27,7 @@ use super::*;
 use crate::chain::membership_tests::heard;
 use crate::chain::test_support::{wire, Builder};
 
+mod life;
 mod messages;
 
 const T0: u64 = 1_800_000_000;
@@ -36,6 +39,13 @@ struct Seat {
     _tmp: tempfile::TempDir,
     dir: PathBuf,
     up: bool,
+}
+
+impl State {
+    fn note_released(&mut self, id: &str, version: Option<&str>) {
+        let now = self.presence_now();
+        self.with_ext(|_, o| Self::ext_note_released(o, hash_of(id), version, now));
+    }
 }
 
 /// Seats on one wire.
@@ -119,6 +129,10 @@ impl World {
             _ => None,
         });
         found
+    }
+
+    fn card(&mut self, name: &str, id: u64, payload: &Value) {
+        self.st(name).proposals.insert(id, ProposalRecord::new(Surface::Consulate, payload.clone(), "b".into()));
     }
 
     /// Everybody's presence as the wire would show it.
@@ -802,7 +816,7 @@ fn an_empty_store_neither_signs_nor_acks() {
     w.run(6);
     assert_eq!(w.st("c").ext_sign_blocker(&vote), None);
     w.lose_store("c");
-    assert_eq!(w.st("c").ext_sign_blocker(&vote), Some("store not caught up"));
+    assert_eq!(w.st("c").ext_sign_blocker(&vote), Some(Why::StoreBehind));
     let cancel = w.cancel(&id, "a");
     w.st("a").ext_put_local(vec![cancel]).expect("kept");
     // c hears new records, no listing yet
@@ -811,7 +825,7 @@ fn an_empty_store_neither_signs_nor_acks() {
     for _ in 0..30 {
         w.beat_with(|from, to, f| to != "c" && from != "c" || !matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Summary(_))));
         assert!(!w.st("c").ext_synced());
-        assert_eq!(w.st("c").ext_sign_blocker(&vote), Some("store not caught up"));
+        assert_eq!(w.st("c").ext_sign_blocker(&vote), Some(Why::StoreBehind));
     }
     let spoke = w.log.iter().any(|(from, f)| from == "c" && matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Part(_))));
     assert!(!spoke, "no mark");
@@ -819,7 +833,7 @@ fn an_empty_store_neither_signs_nor_acks() {
     // live until a later block is final
     w.run(200);
     assert!(w.st("c").ext_synced());
-    assert_eq!(w.st("c").ext_sign_blocker(&vote), Some("withdrawal requested"));
+    assert_eq!(w.st("c").ext_sign_blocker(&vote), Some(Why::Withdrawing));
     // two of three acks are enough, so the request is closed by then
     assert!(!w.mark("c", &id, "c").expect("a mark").ack);
     assert_eq!(w.closed("a", &id).map(|c| c.kind), Some(ClosedKind::Withdrawn));
@@ -861,7 +875,7 @@ fn a_mark_counts_on_after_a_restore() {
     w.run(6);
     let cancel = w.cancel(&id, "a");
     w.st("a").ext_put_local(vec![cancel]).expect("kept");
-    w.st("c").ext_note_released(&id, Some(&"ab".repeat(32)));
+    w.st("c").note_released(&id, Some(&"ab".repeat(32)));
     w.run(10);
     let before = w.mark("a", &id, "c").expect("a mark");
     assert!(before.n >= 2 && before.ack && before.released.len() == 1);
@@ -870,7 +884,7 @@ fn a_mark_counts_on_after_a_restore() {
     let back = w.mark("c", &id, "c").expect("served back");
     assert!(back.n >= before.n && back.ack, "a promise stays: {back:?}");
     assert_eq!(back.released, before.released);
-    w.st("c").ext_note_released(&id, Some(&"cd".repeat(32)));
+    w.st("c").note_released(&id, Some(&"cd".repeat(32)));
     w.run(5);
     let after = w.mark("a", &id, "c").expect("a mark");
     assert!(after.n > before.n && after.released.len() == 2, "peers take it: {after:?}");
@@ -953,7 +967,7 @@ fn a_seat_that_cannot_write_says_and_takes_nothing() {
     let r = w.request("one", "text");
     let intake = w.intake(&r.id, "a", w.now, 0);
     let refused = w.st("a").ext_put_local(vec![ExtRecord::Request(r), intake]);
-    assert_eq!(refused, Err("disk".to_string()));
+    assert_eq!(refused, Err(Why::NotWritten));
     w.submit("b", "two", "text");
     w.run(5);
     assert_eq!(w.frames_of("a"), (0, 0));
@@ -1009,6 +1023,7 @@ fn a_flood_of_tombstones_displaces_its_own() {
             owner: owner.to_string(),
             retry: String::new(),
             kind: ClosedKind::Off,
+            group: "k".to_string(),
             closed_at: n,
             deleted_at: n,
         };
@@ -1050,7 +1065,7 @@ fn off_and_a_revoked_key_close_what_is_open() {
     let c = w.content(&old, "b", 1, "late");
     let vote = answer(&w, &old, &c.version);
     w.send("b", "a", &[ExtRecord::Content(c)]);
-    assert_eq!(w.st("a").ext_sign_blocker(&vote), Some("request closed"));
+    assert_eq!(w.st("a").ext_sign_blocker(&vote), Some(Why::RequestClosed));
     w.commit(json!({ "op": "key_revoke", "key": w.key.id() }));
     w.run(2);
     assert_eq!(w.closed("a", &new).map(|c| c.kind), Some(ClosedKind::Revoked));
@@ -1090,9 +1105,11 @@ fn a_decision_waits_for_its_release() {
     assert_eq!(w.closed("a", &two).map(|c| c.kind), Some(ClosedKind::Discard));
     w.skip(RETENTION + 100);
     assert_eq!(w.open("a").shelf.roots().count(), 3, "held back");
-    w.st("a").ext_note_released(&one, Some(&version));
-    w.st("a").ext_note_released(&two, None);
+    w.st("a").note_released(&one, Some(&version));
+    w.st("a").note_released(&two, None);
     w.run(2);
+    assert_eq!(w.open("a").shelf.roots().count(), 3, "the time runs from the release");
+    w.skip(RETENTION + 10);
     assert_eq!(w.open("a").shelf.roots().map(|(id, _)| *id).collect::<Vec<_>>(), [hash_of(&three)]);
     w.commit(mode(2, "off", 2));
     w.run(2);

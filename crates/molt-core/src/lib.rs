@@ -4983,6 +4983,8 @@ pub enum GatedEffect {
     Retention,
     /// The undelivered shares of a deposit whose card ended; never released.
     VaultErase,
+    /// A decision the Consulate's clients can read.
+    ConsulateRelease,
 }
 
 impl GatedEffect {
@@ -4999,8 +5001,8 @@ impl GatedEffect {
 pub struct EffectWaiting {
     /// Its kind.
     pub effect: GatedEffect,
-    /// The grant id, the share id, the deposit's `secret_id`, or the
-    /// purse's or retention's proposal id.
+    /// The grant id, the share id, the deposit's `secret_id`, the request or
+    /// message id, or the purse's or retention's proposal id.
     pub id: String,
     /// The height that must be final.
     pub height: u64,
@@ -6591,6 +6593,52 @@ pub enum Command {
         /// The new value.
         value: consulate::ModeValue,
     },
+    /// The requests and messages on this seat, one page.
+    ConsulateList {
+        /// What to show.
+        #[serde(default)]
+        query: consulate::view::ListQuery,
+    },
+    /// One request or message in full.
+    ConsulateRead {
+        /// Its id.
+        id: String,
+    },
+    /// Store a version of an answer or an approach and propose it.
+    ConsulateAnswer {
+        /// The request.
+        request: String,
+        /// Answer or approach.
+        role: ext_store::Role,
+        /// The text part.
+        #[serde(default)]
+        text: Option<String>,
+        /// The JSON part, as text.
+        #[serde(default)]
+        json: Option<String>,
+    },
+    /// Propose that a request gets no answer.
+    ConsulateDiscard {
+        /// The request.
+        request: String,
+    },
+    /// Store a message to a client and propose sending it.
+    ConsulateSend {
+        /// The API key it goes to.
+        key: String,
+        /// The request it follows up.
+        #[serde(default)]
+        about: Option<String>,
+        /// The text part.
+        #[serde(default)]
+        text: Option<String>,
+        /// The JSON part, as text.
+        #[serde(default)]
+        json: Option<String>,
+    },
+    /// A client's call. The external listener's only door, and never a
+    /// member tool: a member could act as a client.
+    ConsulateExternal(consulate::client::ExternalCall),
 
     // --- the purse (docs_archive/chain/wallet_treasury_design.md) ---
     /// Propose the purse's init vote (W4: the only door).
@@ -8103,6 +8151,15 @@ pub enum Reply {
     },
     /// The Consulate's keys ([`Command::ConsulateKeys`]).
     ConsulateKeys(Box<consulate::KeysView>),
+    /// Requests and messages ([`Command::ConsulateList`]).
+    ConsulateList(Box<consulate::view::ListView>),
+    /// One of them ([`Command::ConsulateRead`]).
+    ConsulateItem(Box<consulate::view::ItemView>),
+    /// What a client's call gave ([`Command::ConsulateExternal`]).
+    ConsulateExternal {
+        /// Its body, or why it failed.
+        result: Box<Result<consulate::client::ExternalAnswer, consulate::client::ExternalError>>,
+    },
     /// An API key's secret, erased here before this answer left.
     ConsulateKey {
         /// The key id.

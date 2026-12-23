@@ -39,7 +39,8 @@ pub(crate) const REDACT: &[(&str, &str)] = &[
 
 /// `(reply, field)`: the answer field never reaches the log; the `"*"`
 /// argument rules apply to answers as well.
-const REDACT_ANSWER: &[(&str, &str)] = &[("vault_text", "text"), ("session", "notice")];
+const REDACT_ANSWER: &[(&str, &str)] =
+    &[("vault_text", "text"), ("session", "notice"), ("consulate_list", "external"), ("consulate_item", "external")];
 
 /// Answer fields that hold user documents or proposal payloads: their keys
 /// are content (a header key named `token`), so no rule applies inside.

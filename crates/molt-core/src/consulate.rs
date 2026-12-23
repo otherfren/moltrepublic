@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use crate::ext_store::ClosedKind;
 
+pub mod client;
+pub mod view;
+
 /// The longest key description, bytes.
 pub const DESC_MAX: usize = 512;
 /// The most earlier public keys a key record carries.
@@ -293,6 +296,42 @@ pub enum ConsulateRefusal {
     /// The sealed secrets can be neither read nor written.
     #[error("keys file unavailable")]
     KeysFile,
+    /// This seat does not hold yet what the others hold.
+    #[error("store not caught up")]
+    StoreBehind,
+    /// No such request here, or another key's.
+    #[error("request not held")]
+    RequestUnknown,
+    /// No such message here, or another key's.
+    #[error("message not held")]
+    MessageUnknown,
+    /// The client withdraws it.
+    #[error("withdrawal requested")]
+    Withdrawing,
+    /// It has an end already.
+    #[error("request closed")]
+    RequestClosed,
+    /// The same of a message.
+    #[error("message closed")]
+    MessageClosed,
+    /// The text to vote on is not here.
+    #[error("version not held")]
+    VersionUnknown,
+    /// This seat approved the key's revocation.
+    #[error("key stopped here")]
+    KeyStopped,
+    /// What it refers to is not here.
+    #[error("about: not found")]
+    AboutUnknown,
+    /// This seat has put up as many as it may.
+    #[error("too many open drafts")]
+    TooManyDrafts,
+    /// The store is full.
+    #[error("store full")]
+    StoreFull,
+    /// The disk did not take it.
+    #[error("store not written")]
+    NotWritten,
 }
 
 /// An API key as the client gets it. `Debug` prints only its length; wiped
@@ -357,6 +396,9 @@ pub struct KeyView {
     pub overlap_until: Option<u64>,
     /// Its new secret waits here to be shown once.
     pub to_reveal: bool,
+    /// Its open requests, against `effective.open`.
+    #[serde(default)]
+    pub open: u32,
 }
 
 /// The keys, settings and switch as this seat sees them.

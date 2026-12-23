@@ -5,12 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use molt_core::consulate::{self, ConsulateOp, Mode, DECISIONS_KEPT, MESSAGES_KEPT};
+use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal, Effect, Mode, DECISIONS_KEPT, MESSAGES_KEPT};
 use molt_core::ext_store::{
-    key_cancel_bytes, key_confirm_bytes, key_request_bytes, Closed, ClosedKind, ExtRecord, Intake, Mark, Message,
-    Request, Role, RELEASED_MAX,
+    key_cancel_bytes, key_confirm_bytes, key_request_bytes, Closed, ClosedKind, Confirm, Content, ExtRecord, ExtText,
+    Intake, Mark, Message, Request, Role, RELEASED_MAX,
 };
-use molt_core::{ChainChange, Surface};
+use molt_core::{ChainChange, ProposalState, SupersededKind, Surface};
 use molt_net::ext_frames::Hash;
 use molt_storage::{identity_sign, identity_verify};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,26 @@ const CONTENTS_PER_SEAT: usize = 8;
 pub(super) const MESSAGES_PER_SEAT: usize = 8;
 /// A request that arrives closed waits this long for the others' marks.
 const LATE_SECS: u64 = 60;
+/// A message whose card never came is dropped after this.
+const CARDLESS_SECS: u64 = 86_400;
+/// How much of a text stays in the index.
+const PREVIEW_CHARS: usize = 120;
+
+pub(super) const ABOUT_UNKNOWN: &str = "about: not found";
+const VERSIONS: &str = "versions";
+const UNDECIDED: &str = "undecided messages";
+const CLOSED: &str = "closed";
+
+/// What a member or a client is told of a record that may not stay.
+pub(super) fn refusal(why: &str, full: bool) -> ConsulateRefusal {
+    match why {
+        ABOUT_UNKNOWN => ConsulateRefusal::AboutUnknown,
+        VERSIONS | UNDECIDED => ConsulateRefusal::TooManyDrafts,
+        CLOSED => ConsulateRefusal::RequestClosed,
+        _ if full => ConsulateRefusal::StoreFull,
+        _ => ConsulateRefusal::Malformed(why.to_string()),
+    }
+}
 
 const REQUEST: Slot = Slot(0, String::new());
 const CANCEL: Slot = Slot(2, String::new());
@@ -91,9 +111,9 @@ impl StoreRecord for ExtRecord {
     fn stub(&self) -> Option<Self> {
         let mut stub = self.clone();
         match &mut stub {
-            Self::Request(r) => (r.text, r.json) = (None, None),
+            Self::Request(r) => (r.text, r.json) = preview(r.text.take(), r.json.take()),
             Self::Content(c) => (c.text, c.json) = (None, None),
-            Self::Message(m) => (m.text, m.json) = (None, None),
+            Self::Message(m) => (m.text, m.json) = preview(m.text.take(), m.json.take()),
             _ => return None,
         }
         Some(stub)
@@ -112,6 +132,22 @@ impl StoreRecord for ExtRecord {
     }
 }
 
+/// The start of the text, else of the JSON, for the lists.
+fn preview(text: Option<ExtText>, json: Option<ExtText>) -> (Option<ExtText>, Option<ExtText>) {
+    let cut = |t: ExtText| ExtText(t.0.chars().take(PREVIEW_CHARS).collect());
+    match text {
+        Some(t) => (Some(cut(t)), None),
+        None => (None, json.map(cut)),
+    }
+}
+
+/// How long the decision in `block` has waited here to become final.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Waited {
+    pub(crate) block: String,
+    pub(crate) secs: u64,
+}
+
 /// What this seat knows of a request beside its records.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct Life {
@@ -125,48 +161,75 @@ pub(crate) struct Life {
     /// Closed here.
     pub(crate) closed: Option<Closed>,
     /// The deciding proposal; `None` on a decision known by marks alone.
-    decided: Option<u64>,
+    pub(crate) decided: Option<u64>,
+    /// The version it decided on.
+    pub(crate) version: Option<String>,
     /// This seat agreed to the withdrawal; never taken back.
     acked: bool,
     /// The versions it released.
-    released: Vec<String>,
+    pub(crate) released: Vec<String>,
     /// The decision left through the release gate.
     pub(crate) let_out: bool,
+    /// One that had left was displaced.
+    pub(crate) revised: bool,
+    pub(crate) waited: Option<Waited>,
 }
 
-type Entry = RootEntry<ExtRecord, Life>;
+pub(crate) type Entry = RootEntry<ExtRecord, Life>;
 
-pub(super) fn request_of(e: &Entry) -> Option<&Request> {
+pub(crate) fn request_of(e: &Entry) -> Option<&Request> {
     match &e.at(&REQUEST)?.rec {
         ExtRecord::Request(r) => Some(r),
         _ => None,
     }
 }
 
-fn intakes(e: &Entry) -> impl Iterator<Item = &Intake> {
+pub(crate) fn intakes(e: &Entry) -> impl Iterator<Item = &Intake> {
     e.records().filter_map(|h| if let ExtRecord::Intake(i) = &h.rec { Some(i) } else { None })
 }
 
 /// The copies of a message, one per seat that signed one; none in a request.
-fn messages(e: &Entry) -> impl Iterator<Item = &Message> {
+pub(crate) fn messages(e: &Entry) -> impl Iterator<Item = &Message> {
     e.records().filter_map(|h| if let ExtRecord::Message(m) = &h.rec { Some(m) } else { None })
 }
 
-fn is_message(e: &Entry) -> bool {
+pub(crate) fn is_message(e: &Entry) -> bool {
     messages(e).next().is_some()
 }
 
-fn marks(e: &Entry) -> impl Iterator<Item = &Mark> {
+pub(crate) fn marks(e: &Entry) -> impl Iterator<Item = &Mark> {
     e.records().filter_map(|h| if let ExtRecord::Mark(m) = &h.rec { Some(m) } else { None })
 }
 
-fn is_decision(kind: ClosedKind) -> bool {
+/// The versions put up, without their text.
+pub(crate) fn contents(e: &Entry) -> impl Iterator<Item = &Content> {
+    e.records().filter_map(|h| if let ExtRecord::Content(c) = &h.rec { Some(c) } else { None })
+}
+
+pub(crate) fn has_cancel(e: &Entry) -> bool {
+    e.at(&CANCEL).is_some()
+}
+
+/// The client has confirmed `version`; a message has the empty one.
+pub(crate) fn confirmed<'a>(e: &'a Entry, version: &str) -> Option<&'a Confirm> {
+    match &e.at(&Slot(CONFIRM_KIND, version.to_string()))?.rec {
+        ExtRecord::Confirm(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// Whether `version` can be put to the vote, or sent, as `role`.
+pub(crate) fn holds_version(e: &Entry, role: Role, version: &str) -> bool {
+    contents(e).any(|c| c.role == role && c.version == version)
+}
+
+pub(crate) fn is_decision(kind: ClosedKind) -> bool {
     matches!(kind, ClosedKind::Answer | ClosedKind::Discard)
 }
 
 /// Every seat that took the request in, or signed the message, did so
 /// before the latest `off`.
-fn closed_by_off(mode: &Mode, e: &Entry) -> bool {
+pub(crate) fn closed_by_off(mode: &Mode, e: &Entry) -> bool {
     intakes(e).map(|i| i.epoch).chain(messages(e).map(|m| m.epoch)).max().is_some_and(|epoch| mode.closes(epoch))
 }
 
@@ -182,8 +245,10 @@ pub(crate) struct Facts {
     seats: BTreeSet<String>,
     m: usize,
     mode: Mode,
-    decisions: BTreeMap<String, (u64, ClosedKind)>,
+    decisions: BTreeMap<String, (u64, ClosedKind, Option<String>)>,
     messages: BTreeMap<String, u64>,
+    /// Messages with a card here; true while one may still pass.
+    cards: BTreeMap<String, bool>,
     revoked: BTreeSet<String>,
     /// Requests with an answer or discard this seat signed that can still
     /// seal.
@@ -214,8 +279,10 @@ impl State {
         let mut revoked = BTreeSet::new();
         for (id, p) in group {
             match p.get("op").and_then(Value::as_str) {
-                Some("answer") => drop(decisions.insert(text(p, "request"), (*id, ClosedKind::Answer))),
-                Some("discard") => drop(decisions.insert(text(p, "request"), (*id, ClosedKind::Discard))),
+                Some("answer") => {
+                    drop(decisions.insert(text(p, "request"), (*id, ClosedKind::Answer, Some(text(p, "version")))));
+                }
+                Some("discard") => drop(decisions.insert(text(p, "request"), (*id, ClosedKind::Discard, None))),
                 Some("message") => drop(messages.insert(text(p, "id"), *id)),
                 Some("key_revoke") => drop(revoked.insert(text(p, "key"))),
                 _ => {}
@@ -234,11 +301,35 @@ impl State {
             mode: self.consulate_mode(),
             decisions,
             messages,
+            cards: self.message_cards(),
             revoked,
             signed: o.shelf.meta.signed.keys().cloned().collect(),
             settled: fire > o.shelf.meta.settle_above,
             retention: self.ext_retention(o),
         }
+    }
+
+    fn message_cards(&self) -> BTreeMap<String, bool> {
+        let mut out: BTreeMap<String, bool> = BTreeMap::new();
+        for (id, p) in self.proposals.iter().filter(|(_, p)| p.surface == Surface::Consulate) {
+            if p.payload.get("op").and_then(Value::as_str) != Some("message") {
+                continue;
+            }
+            let open = match p.state {
+                ProposalState::Proposed => self.consulate_moot(&p.payload).is_none(),
+                ProposalState::Applied => !matches!(self.consulate_effect(*id), Some(Effect::Void(_))),
+                // closed with its message: open again when that is displaced
+                ProposalState::Rejected => {
+                    p.superseded
+                        && p.superseded_kind == Some(SupersededKind::Conflict)
+                        && self.consulate_moot(&p.payload).is_none()
+                }
+            };
+            if let Some(m) = p.payload.get("id").and_then(Value::as_str) {
+                *out.entry(m.to_string()).or_default() |= open;
+            }
+        }
+        out
     }
 
     /// A shorter retention holds once its block is final.
@@ -323,7 +414,7 @@ impl State {
         }
         if o.shelf.root(&id).is_none() {
             if local && !about_found(&o.shelf, rec) {
-                return Verdict::No("about: not found");
+                return Verdict::No(ABOUT_UNKNOWN);
             }
             return match rec {
                 ExtRecord::Message(m) => self.ext_open_message(o, m, now, local),
@@ -388,7 +479,7 @@ impl State {
             return Verdict::No("switched off");
         }
         if undecided(&o.shelf, m) >= if local { MESSAGES_PER_SEAT } else { 2 * MESSAGES_PER_SEAT } {
-            return Verdict::Full("undecided messages");
+            return Verdict::Full(UNDECIDED);
         }
         let rec = ExtRecord::Message(m.clone());
         match o.shelf.open_root(rec, &m.by, &m.key, self.roster().len(), local) {
@@ -438,14 +529,14 @@ impl State {
             match rec {
                 // a later intake would reopen what an off had closed
                 ExtRecord::Intake(_) | ExtRecord::Message(_) if e.life.closed.is_some() || closed_by_off(&mode, e) => {
-                    return Verdict::No("closed");
+                    return Verdict::No(CLOSED);
                 }
                 ExtRecord::Message(m) if undecided(&o.shelf, m) >= 2 * MESSAGES_PER_SEAT => return Verdict::No("messages"),
-                ExtRecord::Content(_) if e.life.closed.is_some() && !decided => return Verdict::No("closed"),
+                ExtRecord::Content(_) if e.life.closed.is_some() && !decided => return Verdict::No(CLOSED),
                 ExtRecord::Content(c) => {
                     let of_seat = e.records().filter(|h| matches!(&h.rec, ExtRecord::Content(x) if x.by == c.by)).count();
                     if of_seat >= CONTENTS_PER_SEAT && !decided {
-                        return Verdict::No("versions");
+                        return Verdict::No(VERSIONS);
                     }
                 }
                 _ => {}
@@ -492,7 +583,7 @@ impl State {
 
     /// Why the request is closed by what is known now.
     fn ext_reason(f: &Facts, e: &Entry, id: &str) -> Option<(ClosedKind, Option<u64>)> {
-        if let Some((pid, kind)) = f.decisions.get(id) {
+        if let Some((pid, kind, _)) = f.decisions.get(id) {
             return Some((*kind, Some(*pid)));
         }
         if closed_by_off(&f.mode, e) {
@@ -516,7 +607,7 @@ impl State {
     }
 
     /// The same for a message; a decision alone closes none.
-    fn ext_message_reason(f: &Facts, e: &Entry, life: &Life) -> Option<(ClosedKind, Option<u64>)> {
+    fn ext_message_reason(f: &Facts, e: &Entry, name: &str, life: &Life) -> Option<(ClosedKind, Option<u64>)> {
         if life.let_out && life.decided.is_some() {
             return Some((ClosedKind::Sent, life.decided));
         }
@@ -527,19 +618,27 @@ impl State {
             return Some((ClosedKind::Revoked, None));
         }
         let sent = |m: &&Mark| m.by != f.me && f.seats.contains(&m.by) && m.closed.is_some_and(|c| c.kind == ClosedKind::Sent);
-        let dropped = f.messages.len() >= MESSAGES_KEPT && life.decided.is_none();
-        (dropped && marks(e).filter(sent).count() >= f.quorum().max(f.vouchers())).then_some((ClosedKind::Sent, None))
+        let forgotten = f.messages.len() >= MESSAGES_KEPT && life.decided.is_none();
+        if forgotten && marks(e).filter(sent).count() >= f.quorum().max(f.vouchers()) {
+            return Some((ClosedKind::Sent, None));
+        }
+        let lost = match f.cards.get(name) {
+            Some(open) => !open,
+            None => f.now >= life.since.saturating_add(CARDLESS_SECS),
+        };
+        (life.decided.is_none() && lost).then_some((ClosedKind::Dropped, None))
     }
 
     /// Whether what closed the request still holds.
-    fn ext_stands(&self, f: &Facts, e: &Entry, c: Closed) -> bool {
+    fn ext_stands(&self, f: &Facts, e: &Entry, name: &str, c: Closed) -> bool {
         match c.kind {
             ClosedKind::Answer | ClosedKind::Discard | ClosedKind::Sent => {
                 e.life.decided.map_or(true, |pid| self.applied_at(pid) != AppliedAt::Absent)
             }
             ClosedKind::Off => closed_by_off(&f.mode, e),
             ClosedKind::Revoked => f.revoked.contains(&e.group),
-            ClosedKind::Withdrawn | ClosedKind::Dropped => true,
+            ClosedKind::Withdrawn => true,
+            ClosedKind::Dropped => !f.messages.contains_key(name) && f.cards.get(name) != Some(&true),
         }
     }
 
@@ -549,15 +648,16 @@ impl State {
         let Some(e) = o.shelf.root(id) else { return };
         let name = hex::encode(id);
         let mut life = e.life.clone();
-        let stands = life.closed.is_some_and(|c| self.ext_stands(f, e, c));
+        let stands = life.closed.is_some_and(|c| self.ext_stands(f, e, &name, c));
         if life.closed.is_some() && !stands {
-            (life.closed, life.decided, life.let_out) = (None, None, false);
+            life.revised |= life.let_out;
+            (life.closed, life.decided, life.version, life.let_out) = (None, None, None, false);
         }
         let reason = if is_message(e) {
             let held = life.decided.filter(|pid| self.applied_at(*pid) != AppliedAt::Absent);
             life.decided = f.messages.get(&name).copied().or(held);
             life.let_out &= life.decided.is_some();
-            Self::ext_message_reason(f, e, &life)
+            Self::ext_message_reason(f, e, &name, &life)
         } else {
             Self::ext_reason(f, e, &name)
         };
@@ -571,6 +671,7 @@ impl State {
             }
             if life.closed.is_some_and(|c| c.kind == kind) && pid.is_some() {
                 life.decided = pid;
+                life.version = f.decisions.get(&name).and_then(|d| d.2.clone());
             }
         }
         let gone = life.closed.filter(|c| {
@@ -583,9 +684,19 @@ impl State {
         });
         if let Some(c) = gone {
             let retry = request_of(e).map(|r| retry_hash(&r.key, &r.idem.0)).unwrap_or_default();
-            let tomb =
-                Tomb { id: name, owner: e.owner.clone(), retry, kind: c.kind, closed_at: c.at, deleted_at: f.now };
+            // decided, but the off came before it left
+            let kind = if is_decision(c.kind) && life.decided.is_some() && !life.let_out { ClosedKind::Off } else { c.kind };
+            let tomb = Tomb {
+                id: name,
+                owner: e.owner.clone(),
+                group: e.group.clone(),
+                retry,
+                kind,
+                closed_at: c.at,
+                deleted_at: f.now,
+            };
             o.shelf.bury(id, tomb);
+            o.changed = true;
             return;
         }
         if e.at(&CANCEL).is_some() && o.shelf.meta.synced && life.closed.is_none() {
@@ -596,6 +707,7 @@ impl State {
             if let Some(l) = o.shelf.life_mut(id) {
                 *l = life;
             }
+            o.changed = true;
         }
         self.ext_mark(o, f, id);
     }
@@ -644,14 +756,19 @@ impl State {
         }
     }
 
-    /// Notes that the decision on `request` left through the release gate,
-    /// with the released version of an answer. For a message both are its id.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn ext_note_released(&mut self, request: &str, version: Option<&str>) {
-        let Some(o) = self.ext.open.as_mut() else { return };
-        let id = hash_of(request);
+    /// Notes that the decision on `id` left through the release gate, with
+    /// the released version of an answer; for a message that is its id. What
+    /// waited long is kept as long as what left at once.
+    pub(crate) fn ext_note_released(o: &mut Open, id: Hash, version: Option<&str>, now: u64) {
+        let message = o.shelf.root(&id).is_some_and(is_message);
         let Some(life) = o.shelf.life_mut(&id) else { return };
         life.let_out = true;
+        life.waited = None;
+        if message {
+            life.closed = Some(Closed { kind: ClosedKind::Sent, at: now });
+        } else if let Some(c) = life.closed.as_mut() {
+            c.at = c.at.max(now);
+        }
         if let Some(v) = version.filter(|v| !life.released.iter().any(|r| r == v)) {
             if life.released.len() >= RELEASED_MAX {
                 life.released.remove(0);
@@ -688,40 +805,62 @@ impl State {
         noted == Some(true)
     }
 
-    fn ext_caught_up(&self) -> Option<&Store> {
+    pub(crate) fn ext_caught_up(&self) -> Option<&Store> {
         self.ext.open.as_ref().map(|o| &o.shelf).filter(|s| s.meta.synced)
     }
 
-    fn ext_message_blocker(&self, id: &str, key: &str) -> Option<&'static str> {
-        let Some(shelf) = self.ext_caught_up() else { return Some("store not caught up") };
+    fn ext_message_blocker(&self, id: &str, key: &str) -> Option<ConsulateRefusal> {
+        let Some(shelf) = self.ext_caught_up() else { return Some(ConsulateRefusal::StoreBehind) };
         let Some(e) = shelf.root(&hash_of(id)).filter(|e| is_message(e) && e.group == key) else {
-            return Some("message not held");
+            return Some(ConsulateRefusal::MessageUnknown);
         };
-        (e.life.closed.is_some() || closed_by_off(&self.consulate_mode(), e)).then_some("message closed")
+        if self.consulate_accepts(key, molt_storage::now_secs()).is_none() {
+            return Some(ConsulateRefusal::KeyStopped);
+        }
+        (e.life.closed.is_some() || closed_by_off(&self.consulate_mode(), e)).then_some(ConsulateRefusal::MessageClosed)
     }
 
-    /// Why this seat signs no approach, answer or discard or message now, going by its
-    /// store.
-    pub(crate) fn ext_sign_blocker(&self, payload: &Value) -> Option<&'static str> {
-        let (request, version) = match consulate::check(payload) {
-            Ok(ConsulateOp::Approach(v) | ConsulateOp::Answer(v)) => (v.request, Some(v.version)),
-            Ok(ConsulateOp::Discard(d)) => (d.request, None),
+    /// Whether the client of `request` wants it withdrawn.
+    fn ext_withdrawing(&self, request: &str) -> bool {
+        let e = self.ext.open.as_ref().and_then(|o| o.shelf.root(&hash_of(request)));
+        e.is_some_and(has_cancel)
+    }
+
+    /// Card `id` decides on a request being withdrawn: this seat's
+    /// signature is not sent again.
+    pub(crate) fn ext_card_withdrawing(&self, id: u64) -> bool {
+        let card = self.proposals.get(&id).filter(|p| p.surface == Surface::Consulate);
+        card.and_then(|p| p.payload.get("request")).and_then(Value::as_str).is_some_and(|r| self.ext_withdrawing(r))
+    }
+
+    /// Why request `request` of `key` takes no decision now.
+    pub(crate) fn ext_request_blocker(&self, request: &str, key: &str) -> Option<ConsulateRefusal> {
+        let Some(shelf) = self.ext_caught_up() else { return Some(ConsulateRefusal::StoreBehind) };
+        let Some(e) = shelf.root(&hash_of(request)).filter(|e| !is_message(e) && e.group == key) else {
+            return Some(ConsulateRefusal::RequestUnknown);
+        };
+        if has_cancel(e) {
+            return Some(ConsulateRefusal::Withdrawing);
+        }
+        (e.life.closed.is_some() || closed_by_off(&self.consulate_mode(), e)).then_some(ConsulateRefusal::RequestClosed)
+    }
+
+    /// Why this seat signs no approach, answer, discard or message now,
+    /// going by its store.
+    pub(crate) fn ext_sign_blocker(&self, payload: &Value) -> Option<ConsulateRefusal> {
+        let (request, key, version) = match consulate::check(payload) {
+            Ok(ConsulateOp::Approach(v)) => (v.request, v.key, Some((Role::Approach, v.version))),
+            Ok(ConsulateOp::Answer(v)) => (v.request, v.key, Some((Role::Answer, v.version))),
+            Ok(ConsulateOp::Discard(d)) => (d.request, d.key, None),
             Ok(ConsulateOp::Message(m)) => return self.ext_message_blocker(&m.id, &m.key),
             _ => return None,
         };
-        let Some(shelf) = self.ext_caught_up() else { return Some("store not caught up") };
-        let Some(e) = shelf.root(&hash_of(&request)).filter(|e| !is_message(e)) else { return Some("request not held") };
-        if e.at(&CANCEL).is_some() {
-            return Some("withdrawal requested");
+        if let Some(why) = self.ext_request_blocker(&request, &key) {
+            return Some(why);
         }
-        if e.life.closed.is_some() || closed_by_off(&self.consulate_mode(), e) {
-            return Some("request closed");
-        }
-        let held = |v: &String| e.records().any(|h| matches!(&h.rec, ExtRecord::Content(c) if c.version == *v));
-        if version.is_some_and(|v| !held(&v)) {
-            return Some("version not held");
-        }
-        None
+        let (role, version) = version?;
+        let held = self.ext_caught_up()?.root(&hash_of(&request)).is_some_and(|e| holds_version(e, role, &version));
+        (!held).then_some(ConsulateRefusal::VersionUnknown)
     }
 }
 
