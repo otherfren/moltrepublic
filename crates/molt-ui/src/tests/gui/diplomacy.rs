@@ -529,6 +529,31 @@ mod on_screen {
         ] {
             assert!(shown(&ui, want), "{want}");
         }
+        assert!(!shown(&ui, "New attempt by vote"), "not known to be stuck");
+    }
+
+    #[test]
+    fn a_stuck_key_says_why_and_offers_a_new_vote() {
+        use KeyRunFault::BadShare;
+        let (ui, _shown) = screen_with("contacts", 0, making(run(&["alice"], &[], Some((BadShare, &["bob"])), false)));
+        press(&ui, false, "Our DAO");
+        for want in [
+            "Key being created - missing: bob",
+            "Last attempt failed: invalid share - bob",
+            "alice · online · joined",
+            "bob · offline · missing",
+        ] {
+            assert!(shown(&ui, want), "{want}");
+        }
+        assert!(!shown(&ui, "New attempt by vote"));
+        let mut f = making(run(&[], &[], Some((BadShare, &["bob"])), true));
+        if let Some(b) = f.book.as_mut() {
+            b.key_shares = Some(KeyShares { own: false, known: 1, needed: 2 });
+        }
+        pane::apply(&ui, &bundle(0, "w", f));
+        settle();
+        assert!(shown(&ui, "Key not created"));
+        assert!(shown(&ui, "This seat holds no share\n1 of 2 seats known to hold a share - 2 needed"));
         press(&ui, false, "New attempt by vote");
         let g = ui.global::<Diplomacy>();
         assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacyKeyInit { reason: KeyReason::First })));

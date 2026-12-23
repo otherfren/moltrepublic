@@ -18,7 +18,7 @@ use crate::i18n::error_toast;
 use crate::labels::unix_now;
 use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
 use crate::surfaces::{to_proposal_row, SurfacesBundle};
-use crate::{AppWindow, Diplomacy, DiplomacySeat, Strings, Theme};
+use crate::{AppWindow, Diplomacy, Strings, Theme};
 
 /// A list row's height, as `diplomacy.slint` draws it.
 const ROW: f32 = 32.0;
@@ -203,8 +203,9 @@ pub(crate) fn render(ui: &AppWindow) {
         g.set_key_trouble(key.trouble.into());
         g.set_key_create(key.create.is_some());
         g.set_key_renew(key.can_renew);
-        let seats = st.seats.all.iter().map(|(name, online)| DiplomacySeat { name: name.as_str().into(), online: *online }).collect();
-        sync_rows(&g.get_seats(), seats, |m| g.set_seats(m));
+        g.set_key_fault(key.fault.into());
+        g.set_key_shares(key.shares.into());
+        sync_rows(&g.get_seats(), st.seat_rows(), |m| g.set_seats(m));
         let (name, desc) = st.profile();
         g.set_profile_name(name.into());
         g.set_profile_desc(desc.into());

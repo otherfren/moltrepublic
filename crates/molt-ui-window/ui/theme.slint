@@ -2696,6 +2696,26 @@ export global Strings {
     in property <string> dp-key-no;
     in property <string> dp-key-run;
     in property <string> dp-key-missing;
+    in property <string> dp-key-unsigned;
+    in property <string> dp-key-stuck;
+    in property <string> dp-key-failed;
+    in property <string> dp-key-failed-next;
+    in property <string> dp-kf-two-first-steps;
+    in property <string> dp-kf-bad-first-step;
+    in property <string> dp-kf-bad-share;
+    in property <string> dp-kf-disagree;
+    in property <string> dp-kf-void;
+    in property <string> dp-kf-forgotten;
+    in property <string> dp-kf-no-random;
+    in property <string> dp-kf-too-large;
+    in property <string> dp-kf-too-many-runs;
+    in property <string> dp-kf-no-room;
+    in property <string> dp-kf-displaced;
+    in property <string> dp-step-joined;
+    in property <string> dp-step-attested;
+    in property <string> dp-step-missing;
+    in property <string> dp-share-none;
+    in property <string> dp-share-low;
     in property <string> dp-key-open;
     in property <string> dp-key-final;
     in property <string> dp-key-given-up;
@@ -3196,6 +3216,8 @@ export struct DiplomacyPrint {
 export struct DiplomacySeat {
     name: string,
     online: bool,
+    step: string, // of the key being made ("" = none runs)
+    tone: int,
 }
 
 export global Diplomacy {
@@ -3271,6 +3293,8 @@ export global Diplomacy {
     in-out property <bool> key-bad;
     in-out property <bool> key-running;
     in-out property <string> key-trouble;
+    in-out property <string> key-fault;
+    in-out property <string> key-shares;
     in-out property <bool> key-create;
     in-out property <bool> key-renew;
     in-out property <[DiplomacySeat]> seats;

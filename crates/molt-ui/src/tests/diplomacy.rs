@@ -80,7 +80,7 @@ pub(super) fn draft(id: &str, name: &str) -> DraftView {
 }
 
 pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
-    ContactsView { mode: ModeValue::On, key: Some(hex(1)), key_trouble: None, card: true, links: 0, drafts, contacts }
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), key_trouble: None, key_shares: None, key_run: None, card: true, links: 0, drafts, contacts }
 }
 
 /// A message of the partner's.
@@ -92,6 +92,8 @@ pub(super) fn inbound(n: u32, text: &str) -> MessageView {
         at: 1_700_000_000,
         by: None,
         reply_to: None,
+        answered: false,
+        other_reply: false,
         unconfirmed_since: None,
         text: None,
         json: None,
@@ -413,12 +415,113 @@ fn the_key_says_whom_it_waits_for() {
     st.facts.open.clear();
     st.facts.group.push((9, key_init(1, KeyReason::First)));
     let k = st.key();
-    assert_eq!((k.line.as_str(), k.create), ("Key being created - missing: bob, carol", Some(KeyReason::First)));
+    assert_eq!((k.line.as_str(), k.create), ("Key being created - missing: bob, carol", None), "offline");
     assert!(k.running && !k.can_renew);
     if let Some(b) = st.facts.book.as_mut() {
         b.key_trouble = Some(KeyTrouble::NoRoom);
     }
     assert_eq!(st.key().trouble, "Old unfinished keys take all the room");
+}
+
+/// A key vote is decided and this is how far its key is.
+pub(super) fn making(run: KeyRunView) -> Facts {
+    let mut f = facts(vec![], vec![], vec![key_init(1, KeyReason::First)]);
+    if let Some(b) = f.book.as_mut() {
+        (b.key, b.key_run) = (None, Some(run));
+    }
+    f
+}
+
+pub(super) fn run(joined: &[&str], attested: &[&str], failed: Option<(KeyRunFault, &[&str])>, stuck: bool) -> KeyRunView {
+    let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect();
+    let failed = failed.map(|(why, seats)| KeyRunFailure { why, seats: names(seats) });
+    KeyRunView { gen: 1, joined: names(joined), attested: names(attested), failed, stuck }
+}
+
+#[test]
+fn the_key_run_names_who_is_missing_and_who_was_at_fault() {
+    use KeyRunFault as K;
+    let bad = Some((K::BadShare, &["bob"][..]));
+    for (r, line, fault, again) in [
+        (run(&["alice"], &[], None, false), "Key being created - missing: bob, carol", "", false),
+        (run(&["alice", "bob", "carol"], &["carol"], None, false), "Key being created - not confirmed by: alice, bob", "", false),
+        (run(&["alice", "bob", "carol"], &["alice", "bob", "carol"], None, false), "Key being created", "", false),
+        (run(&[], &[], None, false), "Key being created", "", false),
+        (run(&[], &[], bad, false), "Key being created", "Last attempt failed, another follows: invalid share - bob", false),
+        (run(&["alice"], &[], bad, false), "Key being created - missing: bob, carol", "Last attempt failed: invalid share - bob", false),
+        (run(&[], &[], bad, true), "Key not created", "Last attempt failed: invalid share - bob", true),
+        (run(&[], &[], None, true), "Key not created", "", true),
+        (run(&[], &[], Some((K::TooLarge, &[])), true), "Key not created", "Last attempt failed: too many seats for one key", false),
+    ] {
+        let mut st = state(making(r.clone()));
+        let k = st.key();
+        assert_eq!((k.line.as_str(), k.fault.as_str(), k.create.is_some()), (line, fault, again), "{r:?}");
+        assert!(k.running);
+        // what this seat has to end first is no matter for a vote
+        if let Some(b) = st.facts.book.as_mut() {
+            b.key_trouble = Some(KeyTrouble::NoRoom);
+        }
+        let k = st.key();
+        assert_eq!((k.fault.as_str(), k.create), (fault, None));
+    }
+    let mut full = making(run(&[], &[], Some((K::NoRoom, &[])), true));
+    if let Some(b) = full.book.as_mut() {
+        b.key_trouble = Some(KeyTrouble::NoRoom);
+    }
+    assert_eq!(state(full).key().fault, "", "said once");
+    let mut old = run(&["alice"], &[], bad, true);
+    old.gen = 7;
+    assert_eq!(state(making(old)).key().line, "Key being created - missing: bob, carol", "another vote's");
+}
+
+#[test]
+fn each_seat_shows_its_step() {
+    let steps = |r: KeyRunView| -> Vec<(String, i32)> {
+        state(making(r)).seat_rows().iter().map(|s| (s.step.to_string(), s.tone)).collect()
+    };
+    let s = |t: &str, n| (t.to_string(), n);
+    assert_eq!(steps(run(&["alice", "bob"], &["alice"], None, false)), [s("confirmed", 3), s("joined", 2), s("missing", 1)]);
+    assert_eq!(steps(run(&[], &[], None, false)), [s("", 3), s("", 1), s("", 1)], "between two attempts");
+}
+
+#[test]
+fn every_reason_reads_in_both_languages() {
+    use KeyRunFault as K;
+    let all = [
+        K::TwoFirstSteps, K::BadFirstStep, K::BadShare, K::Disagree, K::Void, K::Forgotten, K::NoRandom, K::TooLarge,
+        K::TooManyRuns, K::NoRoom, K::Displaced,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for lang in [0, 1] {
+        for why in all {
+            let mut st = state(making(run(&[], &[], Some((why, &[])), true)));
+            st.lang = lang;
+            let line = st.key().fault;
+            let start = ["Last attempt failed: ", "Letzter Versuch gescheitert: "][usize::from(lang == 1)];
+            assert!(line.strip_prefix(start).is_some_and(|w| w.len() > 8), "{line}");
+            assert!(seen.insert(line), "{why:?} twice");
+        }
+    }
+}
+
+#[test]
+fn few_known_shares_are_warned_about() {
+    let shares = |own, known, needed| {
+        let mut f = facts(vec![], vec![], vec![]);
+        if let Some(b) = f.book.as_mut() {
+            b.key_shares = Some(KeyShares { own, known, needed });
+        }
+        let mut st = state(f);
+        st.seats.all = ["alice", "bob", "carol", "dave", "erin"].map(|n| (n.to_string(), false)).to_vec();
+        st.key().shares
+    };
+    assert_eq!(shares(true, 5, 3), "");
+    assert_eq!(shares(true, 5, 5), "", "every seat has one");
+    assert_eq!(shares(true, 4, 2), "");
+    assert_eq!(shares(true, 4, 3), "4 of 5 seats known to hold a share - 3 needed");
+    assert_eq!(shares(true, 2, 3), "2 of 5 seats known to hold a share - 3 needed");
+    assert_eq!(shares(false, 4, 2), "This seat holds no share");
+    assert_eq!(shares(false, 1, 2), "This seat holds no share\n1 of 5 seats known to hold a share - 2 needed");
 }
 
 #[test]

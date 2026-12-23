@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
     self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, threshold, ContactState,
-    ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyTrouble, Message, MessageState,
+    ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Message, MessageState,
     MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS,
 };
 use molt_core::{Command, MoltError, ProposalView, Reply, SurfaceSnapshot};
@@ -18,7 +18,7 @@ use crate::consulate::{hides, one_line, plain, short};
 use crate::i18n::Lexicon;
 use crate::labels::stamp_label;
 use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
-use crate::{DiplomacyContactRow, DiplomacyPrint, DiplomacyRow};
+use crate::{DiplomacyContactRow, DiplomacyPrint, DiplomacyRow, DiplomacySeat};
 
 /// How long a message may be under way before its row says since when.
 const PATIENCE_SECS: u64 = 86_400;
@@ -426,8 +426,12 @@ pub(crate) struct KeyShown {
     pub(crate) bad: bool,
     pub(crate) running: bool,
     pub(crate) trouble: String,
+    /// Why the last attempt failed.
+    pub(crate) fault: String,
+    /// What is wrong with the current key's shares.
+    pub(crate) shares: String,
     /// The reason a new vote on the key would have: none yet, or what the
-    /// open run was voted for.
+    /// stuck run was voted for.
     pub(crate) create: Option<KeyReason>,
     pub(crate) can_renew: bool,
 }
@@ -738,15 +742,63 @@ impl DiplomacyUi {
         if n == 0 { String::new() } else { fill(self.lex().dp_links_open, &n.to_string()) }
     }
 
+    /// The generation and reason of the vote whose key is not there yet.
+    fn open_run(&self) -> Option<(u32, KeyReason)> {
+        let gen = key_of(&self.facts.group).map_or(0, |k| k.gen);
+        key_init_of(&self.facts.group).filter(|(_, k)| k.gen > gen).map(|(_, k)| (k.gen, k.reason))
+    }
+
+    /// How far it is; `None` also where this seat has not begun.
+    fn key_run(&self) -> Option<&KeyRunView> {
+        let (gen, _) = self.open_run()?;
+        self.facts.book.as_ref()?.key_run.as_ref().filter(|r| r.gen == gen)
+    }
+
+    pub(crate) fn seat_rows(&self) -> Vec<DiplomacySeat> {
+        let l = self.lex();
+        // between two attempts nobody has taken a step
+        let run = self.key_run().filter(|r| !r.joined.is_empty() || !r.attested.is_empty());
+        let row = |(name, online): &(String, bool)| {
+            let (step, tone) = match run {
+                None => ("", if *online { 3 } else { 1 }),
+                Some(r) if r.attested.contains(name) => (l.dp_step_attested, 3),
+                Some(r) if r.joined.contains(name) => (l.dp_step_joined, 2),
+                Some(_) => (l.dp_step_missing, 1),
+            };
+            DiplomacySeat { name: name.as_str().into(), online: *online, step: step.into(), tone }
+        };
+        self.seats.all.iter().map(row).collect()
+    }
+
     pub(crate) fn key(&self) -> KeyShown {
         let l = self.lex();
         let Some(book) = self.facts.book.as_ref() else { return KeyShown::default() };
         let group = &self.facts.group;
         let set = key_of(group);
         let gen = set.as_ref().map_or(0, |k| k.gen);
-        let run = key_init_of(group).filter(|(_, k)| k.gen > gen).map(|(_, k)| k.reason);
+        let run = self.open_run();
         let running = run.is_some();
-        let missing = self.seats.missing();
+        let far = self.key_run();
+        let stuck = far.is_some_and(|r| r.stuck);
+        let ours = |f: &KeyRunFailure| matches!(f.why, KeyRunFault::NoRoom | KeyRunFault::Displaced);
+        let same_as_trouble = book.key_trouble.is_some() && far.and_then(|r| r.failed.as_ref()).is_some_and(ours);
+        let line_of_run = || {
+            // before the first step nobody is late: only who is offline
+            let Some(r) = far.filter(|r| !r.joined.is_empty()) else {
+                let offline = if far.is_none() { self.seats.missing() } else { String::new() };
+                return if offline.is_empty() { l.dp_key_run.to_string() } else { fill(l.dp_key_missing, &offline) };
+            };
+            let without = |have: &[String]| {
+                let names = self.seats.all.iter().map(|(n, _)| n).filter(|n| !have.contains(n));
+                names.map(String::as_str).collect::<Vec<_>>().join(", ")
+            };
+            let (late, unsigned) = (without(&r.joined), without(&r.attested));
+            match (late.is_empty(), unsigned.is_empty()) {
+                (false, _) => fill(l.dp_key_missing, &late),
+                (_, false) => fill(l.dp_key_unsigned, &unsigned),
+                _ => l.dp_key_run.to_string(),
+            }
+        };
         let trouble = match book.key_trouble {
             Some(KeyTrouble::Displaced) => l.dp_key_displaced,
             Some(KeyTrouble::NoRoom) => l.dp_key_no_room,
@@ -754,8 +806,8 @@ impl DiplomacyUi {
         };
         let given_up = dip::is_compromised(group);
         let mut line = match (&book.key, &set) {
-            _ if running && missing.is_empty() => l.dp_key_run.to_string(),
-            _ if running => fill(l.dp_key_missing, &missing),
+            _ if stuck => l.dp_key_stuck.to_string(),
+            _ if running => line_of_run(),
             (Some(k), _) => l.dp_key_no.replace("{a}", &gen.to_string()).replace("{b}", k.get(..8).unwrap_or(k)),
             (None, Some(_)) => l.dp_key_final.to_string(),
             (None, None) => l.dp_key_none.to_string(),
@@ -770,7 +822,14 @@ impl DiplomacyUi {
             bad: given_up,
             running,
             trouble: trouble.to_string(),
-            create: run.or(set.is_none().then_some(KeyReason::First)).filter(|_| free),
+            fault: far.map(|r| fault_line(&l, r)).filter(|_| !same_as_trouble).unwrap_or_default(),
+            shares: book.key_shares.map(|s| shares_line(&l, s, self.seats.all.len())).unwrap_or_default(),
+            create: match run {
+                // where this seat is in the way, or no key fits, a vote ends the same
+                Some((_, why)) => (stuck && trouble.is_empty() && !far.is_some_and(too_large)).then_some(why),
+                None => set.is_none().then_some(KeyReason::First),
+            }
+            .filter(|_| free),
             can_renew: set.is_some() && !running && free,
         }
     }
@@ -783,6 +842,45 @@ impl DiplomacyUi {
     pub(crate) fn profile_hides(&self) -> bool {
         profile_of(&self.facts.group).is_some_and(|p| hides(&p.desc))
     }
+}
+
+fn too_large(r: &KeyRunView) -> bool {
+    r.failed.as_ref().is_some_and(|f| f.why == KeyRunFault::TooLarge)
+}
+
+/// The last failure and the seats at fault ("" = none known here).
+fn fault_line(l: &Lexicon, r: &KeyRunView) -> String {
+    let Some(f) = &r.failed else { return String::new() };
+    let why = match f.why {
+        KeyRunFault::TwoFirstSteps => l.dp_kf_two_first_steps,
+        KeyRunFault::BadFirstStep => l.dp_kf_bad_first_step,
+        KeyRunFault::BadShare => l.dp_kf_bad_share,
+        KeyRunFault::Disagree => l.dp_kf_disagree,
+        KeyRunFault::Void => l.dp_kf_void,
+        KeyRunFault::Forgotten => l.dp_kf_forgotten,
+        KeyRunFault::NoRandom => l.dp_kf_no_random,
+        KeyRunFault::TooLarge => l.dp_kf_too_large,
+        KeyRunFault::TooManyRuns => l.dp_kf_too_many_runs,
+        KeyRunFault::NoRoom => l.dp_kf_no_room,
+        KeyRunFault::Displaced => l.dp_kf_displaced,
+    };
+    let why = if f.seats.is_empty() { why.to_string() } else { format!("{why} - {}", f.seats.join(", ")) };
+    // the failure stays on record while the next attempt runs
+    let waits = !r.stuck && r.joined.is_empty();
+    fill(if waits { l.dp_key_failed_next } else { l.dp_key_failed }, &why)
+}
+
+/// Warns from one share above what signing takes, unless every seat has one.
+fn shares_line(l: &Lexicon, s: KeyShares, seats: usize) -> String {
+    let mut lines = Vec::new();
+    if !s.own {
+        lines.push(l.dp_share_none.to_string());
+    }
+    if s.known < s.needed || (s.known < seats && s.known <= s.needed + 1) {
+        let n = |n: usize| n.to_string();
+        lines.push(l.dp_share_low.replace("{a}", &n(s.known)).replace("{n}", &n(seats)).replace("{b}", &n(s.needed)));
+    }
+    lines.join("\n")
 }
 
 fn print(label: &str, digits: &str) -> DiplomacyPrint {

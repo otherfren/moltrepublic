@@ -555,14 +555,16 @@ component OurPane inherits PanePanel {
             spacing: 4px;
             for s in Diplomacy.seats: HorizontalLayout {
                 spacing: 8px;
-                Dot { tone: s.online ? 3 : 1; }
+                Dot { tone: s.tone; }
                 Cell {
-                    text: s.name + " · " + (s.online ? Strings.dp-online : Strings.dp-offline);
+                    text: s.name + " · " + (s.online ? Strings.dp-online : Strings.dp-offline) + (s.step == "" ? "" : " · " + s.step);
                     color: s.online ? Theme.text : Theme.warn;
                 }
             }
         }
         if Diplomacy.key-trouble != "": Banner { text: Diplomacy.key-trouble; }
+        if Diplomacy.key-fault != "": Banner { text: Diplomacy.key-fault; }
+        if Diplomacy.key-shares != "": Banner { text: Diplomacy.key-shares; }
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
