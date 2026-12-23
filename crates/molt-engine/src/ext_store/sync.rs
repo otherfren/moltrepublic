@@ -30,6 +30,8 @@ const ASKED_MAX: usize = 128;
 pub(crate) const STEP_SECS: u64 = 15;
 /// A record just sent answers every want for it.
 const RESENT_SECS: u64 = 30;
+/// Records per asker whose senders are remembered.
+const TRIED_MAX: usize = 8_192;
 /// Roots queued for one asker.
 pub(crate) const SERVE_ROOTS_MAX: usize = 256;
 /// Bytes one asker can draw per hour, beside the size of the store.
@@ -111,6 +113,9 @@ struct Item {
 struct Serve {
     items: BTreeMap<Hash, Item>,
     spent: Bucket,
+    /// Which seats sent it a record, and when: asked for again, it did not
+    /// get there.
+    tried: BTreeMap<Hash, (u64, BTreeSet<String>)>,
 }
 
 /// A record others may be serving: its parts, and which went by.
@@ -294,7 +299,12 @@ impl Sync {
         self.sent.retain(|_, at| now.saturating_sub(*at) < RESENT_SECS);
         let lacks: VecDeque<Hash> = lacks.into_iter().filter(|h| !self.sent.contains_key(h)).collect();
         let serve =
-            self.serves.entry(asker.to_string()).or_insert_with(|| Serve { items: BTreeMap::new(), spent: Bucket::new(now) });
+            self.serves.entry(asker.to_string()).or_insert_with(|| Serve {
+                items: BTreeMap::new(),
+                spent: Bucket::new(now),
+                tried: BTreeMap::new(),
+            });
+        serve.tried.retain(|_, (at, _)| now.saturating_sub(*at) < TRIES_RESET_SECS);
         if lacks.is_empty() {
             serve.items.remove(&root);
             return;
@@ -328,12 +338,16 @@ impl Sync {
     }
 
     /// `hash` went out whole, from here or `by` another seat: nobody needs
-    /// it twice. Whoever asked for it is charged. `false`: every asker has
+    /// it twice, but an asker that asks again after `by` sent it waits for
+    /// another. Whoever asked for it is charged. `false`: every asker has
     /// spent its share, so it is not to be sent.
     pub(crate) fn served(&mut self, hash: &Hash, by: Option<&str>, (len, store): (u64, u64), now: u64) -> bool {
         let cap = SERVE_BYTES.saturating_add(store);
         let mut paid = false;
         for serve in self.serves.values_mut() {
+            if by.is_some_and(|by| serve.tried.get(hash).is_some_and(|(_, seats)| seats.contains(by))) {
+                continue;
+            }
             let mut asked = false;
             for item in serve.items.values_mut() {
                 let before = item.lacks.len();
@@ -342,6 +356,11 @@ impl Sync {
             }
             if asked {
                 paid |= serve.spent.take(now, len, cap, 3_600);
+                if let Some(by) = by.filter(|_| serve.tried.len() < TRIED_MAX || serve.tried.contains_key(hash)) {
+                    let tried = serve.tried.entry(*hash).or_insert((now, BTreeSet::new()));
+                    tried.0 = now;
+                    tried.1.insert(by.to_string());
+                }
             }
             serve.items.retain(|_, i| !i.lacks.is_empty());
             for item in serve.items.values_mut().filter(|i| asked && by == Some(i.first.as_str())) {
