@@ -118,6 +118,48 @@ fn text_from_outside_loses_what_hides_or_reorders_it() {
 }
 
 #[test]
+fn line_ends_and_joined_emoji_are_no_hidden_text() {
+    use crate::consulate::hides;
+    for fine in [
+        "one\r\ntwo\r\n",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",
+        "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "\u{2764}\u{FE0F}\u{200D}\u{1F525}",
+        "\u{1F43B}\u{200D}\u{2744}\u{FE0F}",
+        "\u{1F642}\u{200D}\u{2194}\u{FE0F}",
+        "tab\tand\nline",
+    ] {
+        assert!(!hides(fine), "{fine:?}");
+    }
+    for hidden in [
+        "a\rb",
+        "a\r\r\nb",
+        "a\r",
+        "a\u{200D}b",
+        "1\u{200D}2",
+        "\u{1F468}\u{200D}b",
+        "b\u{200D}\u{1F468}",
+        "\u{1F468}\u{200D}",
+        "\u{200D}\u{1F468}",
+        "\u{1F468}\u{200D}\u{200D}\u{1F469}",
+        "\u{1F468} \u{200D}\u{1F469}",
+        "b\u{FE0F}\u{200D}\u{1F469}",
+        "b\u{1F3FD}\u{200D}\u{1F469}",
+        "\u{1F1E9}\u{200D}\u{1F1EA}",
+        "\u{1F468}\u{200B}\u{1F469}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200B}",
+        "a\u{202E}b",
+        "a\u{2066}b",
+        "\u{1F3F4}\u{E0067}\u{E007F}",
+        "\u{FEFF}a",
+        "a\u{0}b",
+    ] {
+        assert!(hides(hidden), "{hidden:?}");
+    }
+}
+
+#[test]
 fn an_older_answer_or_one_to_another_question_does_not_land() {
     let mut st = ConsulateUi::default();
     let q = st.query.clone();

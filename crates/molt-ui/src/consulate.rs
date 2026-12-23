@@ -65,7 +65,33 @@ pub(crate) fn plain(text: &str) -> String {
 
 /// Whether [`plain`] would show less than the text holds.
 pub(crate) fn hides(text: &str) -> bool {
-    text.chars().any(hidden)
+    let all: Vec<char> = text.chars().collect();
+    all.iter().enumerate().any(|(i, c)| hidden(*c) && !harmless(&all, i))
+}
+
+/// A Windows line end, or the joiner inside one emoji: a warning about
+/// these would teach to ignore it.
+fn harmless(all: &[char], i: usize) -> bool {
+    let next = all.get(i + 1).copied();
+    match all[i] {
+        '\r' => next == Some('\n'),
+        '\u{200D}' => {
+            let before = match &all[..i] {
+                [rest @ .., '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}'] => rest,
+                before => before,
+            };
+            before.last().copied().is_some_and(emoji) && next.is_some_and(emoji)
+        }
+        _ => false,
+    }
+}
+
+/// The blocks joined emoji are made of, without skin tones, digits and
+/// flag letters.
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{2194}' | '\u{2195}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{1F300}'..='\u{1F3FA}'
+        | '\u{1F400}'..='\u{1F64F}' | '\u{1F680}'..='\u{1F6FF}' | '\u{1F7E0}'..='\u{1F7EB}' | '\u{1F900}'..='\u{1F9FF}'
+        | '\u{1FA70}'..='\u{1FAFF}')
 }
 
 fn hidden(c: char) -> bool {
