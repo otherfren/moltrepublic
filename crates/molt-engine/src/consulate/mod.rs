@@ -4,8 +4,9 @@
 //! ordinary card; what a block does is `chain/consulate.rs`.
 
 use molt_core::consulate::{
-    key_of, settings_of, ConsulateOp, ConsulateRefusal, Limits, Mode, ModeValue, Settings, VoidReason,
+    key_of, settings_of, ConsulateOp, ConsulateRefusal, Limits, Mode, ModeValue, Settings, VoidReason, BYTES_MIN,
 };
+use molt_core::ext_store::CONTENT_MAX;
 use molt_core::{MoltError, Reply, Surface};
 use serde_json::Value;
 
@@ -39,6 +40,16 @@ fn payload(op: &ConsulateOp) -> Result<Value, MoltError> {
 }
 
 impl crate::State {
+    /// The chain takes more than this build can send; no card of ours asks
+    /// for it.
+    fn sendable(bytes: Option<u32>) -> Result<(), MoltError> {
+        if bytes.is_some_and(|b| b > CONTENT_MAX) {
+            let why = format!("bytes: {BYTES_MIN} to {CONTENT_MAX}");
+            return Err(refused(ConsulateRefusal::Malformed(why)));
+        }
+        Ok(())
+    }
+
     fn propose_consulate(&mut self, op: &ConsulateOp) -> Result<Reply, MoltError> {
         self.propose_payload(Surface::Consulate, payload(op)?)
     }
@@ -57,6 +68,7 @@ impl crate::State {
         retention_secs: Option<u32>,
     ) -> Result<Reply, MoltError> {
         self.require_feature(Surface::Consulate)?;
+        Self::sendable(limits.map(|l| l.bytes))?;
         let cur = settings_of(&self.chain.consulate.group);
         let new = Settings {
             rev: next(cur.rev)?,

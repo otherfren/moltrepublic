@@ -16,6 +16,7 @@ use super::book::own;
 use super::drive_tests::{found_as, runtime, Desk};
 use super::inbox_key::{first_epoch, held, not_after};
 use super::post::Parcel;
+use crate::chain::membership_tests::heard;
 use crate::ext_store::relay_tests::{common, on};
 use crate::wallet_run::tests::finalize;
 use crate::{State, WalletHandle};
@@ -511,6 +512,35 @@ fn the_old_inbox_secret_goes_after_21_days() {
         let body = disk.expect("store").index.expect("index").body;
         assert!(!String::from_utf8_lossy(&body).contains(&format!("\"epoch\":{},", first[0])), "seat {i}");
     }
+}
+
+/// What no relay took is told again a minute after they are back.
+#[test]
+fn a_link_from_an_outage_is_not_left_to_the_next_summary() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.pass(200);
+    let later = a.d.now + 900;
+    a.d.all(|st| st.dip.ext.open.as_mut().expect("open").summary_due = later);
+    a.link();
+    for _ in 0..30 {
+        a.d.now += 1;
+        let now = a.d.now;
+        for (st, _) in &mut a.d.seats {
+            let me = st.member();
+            // one that comes back online is told by itself
+            super::drive_tests::ABC.iter().filter(|s| **s != me).for_each(|other| heard(st, other, now, now));
+            st.dip_tick(now);
+            st.ext_send(now);
+            let lost = st.dip.ext.sent.replace(Vec::new()).expect("a test wire").len();
+            st.dip.ext.failed += u64::try_from(lost).expect("fits");
+        }
+    }
+    let links = |a: &Dao, i: usize| a.d.seats[i].0.dip.ext.open.as_ref().expect("open").shelf.index().links.len();
+    assert_eq!((links(&a, 0), links(&a, 1), links(&a, 2)), (1, 0, 0));
+    a.pass(120);
+    assert_eq!((links(&a, 1), links(&a, 2)), (1, 1));
 }
 
 /// A seat that lost its share no longer counts, whatever it said before.

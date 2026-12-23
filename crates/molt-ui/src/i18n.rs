@@ -74,6 +74,7 @@ fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
         C::Withdrawing => "Rückzug angefragt".into(),
         C::RequestClosed => "Anfrage geschlossen".into(),
         C::MessageClosed => "Nachricht geschlossen".into(),
+        C::ContentAwaited => "Inhalt noch unterwegs".into(),
         C::VersionUnknown => "Fassung nicht hier".into(),
         C::KeyStopped => "Schlüssel hier gesperrt".into(),
         C::AboutUnknown => "Bezug nicht gefunden".into(),

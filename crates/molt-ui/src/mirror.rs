@@ -450,13 +450,15 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
             ui.get_vault_deposits().row_count() + ui.get_vault_grants().row_count(),
         )
         .unwrap_or(u32::MAX),
+        consulate_rows: u32::try_from(ui.global::<crate::Consulate>().get_rows().row_count()).unwrap_or(u32::MAX),
+        consulate_keys: u32::try_from(ui.global::<crate::Consulate>().get_keys().row_count()).unwrap_or(u32::MAX),
     }
 }
 
 /// Build the snapshot on the UI thread and hand it to the engine — the
 /// publish half of `gui_over_mcp.md`, run at the end of every mirror pass
 /// (what it publishes is what it just rendered).
-async fn publish_ui_state(wallet: &WalletHandle, weak: &slint::Weak<AppWindow>) {
+pub(crate) async fn publish_ui_state(wallet: &WalletHandle, weak: &slint::Weak<AppWindow>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let weak = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {

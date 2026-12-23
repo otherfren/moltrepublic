@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use super::shelf::{hash_of, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb};
 use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
+use crate::consulate::release::TEXTLESS_SECS;
 use crate::State;
 
 /// Versions one seat may put to one request.
@@ -170,7 +171,7 @@ pub(crate) struct Life {
     /// did not see which intake was first.
     pub(crate) missed: bool,
     /// Whether it was closed when it came; `None` = not judged yet.
-    late: Option<bool>,
+    pub(crate) late: Option<bool>,
     /// Closed here.
     pub(crate) closed: Option<Closed>,
     /// The deciding proposal; `None` on a decision known by marks alone.
@@ -380,15 +381,19 @@ pub(crate) struct Facts {
     retention: u64,
 }
 
+/// So many others include an honest one, or are all there are.
+pub(crate) fn vouchers(m: usize, seats: usize) -> usize {
+    m.min(seats.saturating_sub(1)).max(1)
+}
+
 impl Facts {
     /// Seats that settle a question no block settles.
     fn quorum(&self) -> usize {
         (self.seats.len() + 1).saturating_sub(self.m).max(1)
     }
 
-    /// So many others include an honest one, or are all there are.
     fn vouchers(&self) -> usize {
-        self.m.min(self.seats.len().saturating_sub(1)).max(1)
+        vouchers(self.m, self.seats.len())
     }
 
     /// How the others say `e` ended.
@@ -876,18 +881,22 @@ impl State {
                 life.version = f.decisions.get(&name).and_then(|d| d.2.clone());
             }
         }
+        let over = |c: &Closed| f.now >= c.at.saturating_add(f.retention);
+        // it cannot leave here any more
+        let textless = self.lacks_its_text(o, id, TEXTLESS_SECS);
         let gone = life.closed.filter(|c| {
-            let held_back = is_decision(c.kind)
+            let held_back = !textless
+                && is_decision(c.kind)
                 && life.decided.is_some()
                 && !life.let_out
                 && f.mode.value != consulate::ModeValue::Off
                 && !f.revoked.contains(&e.group);
-            f.now >= c.at.saturating_add(f.retention) && !held_back
+            over(c) && !held_back
         });
         if let Some(c) = gone {
             let retry = request_of(e).map(|r| retry_hash(&r.key, &r.idem.0)).unwrap_or_default();
             // decided, but the off came before it left
-            let kind = if is_decision(c.kind) && life.decided.is_some() && !life.let_out { ClosedKind::Off } else { c.kind };
+            let kind = if is_decision(c.kind) && life.decided.is_some() && !life.let_out && !textless { ClosedKind::Off } else { c.kind };
             let tomb = Tomb {
                 id: name,
                 owner: e.owner.clone(),
@@ -968,15 +977,15 @@ impl State {
     /// Notes that the decision on `id` left through the release gate, with
     /// the released version of an answer; for a message that is its id. What
     /// waited long is kept as long as what left at once.
-    pub(crate) fn ext_note_released(o: &mut Open, id: Hash, version: Option<&str>, now: u64) {
+    pub(crate) fn ext_note_released(o: &mut Open, id: Hash, version: Option<&str>, at: u64) {
         let Some(message) = o.shelf.root(&id).map(is_message) else { return };
         o.shelf.edit(&id, |life| {
             life.let_out = true;
             life.waited = None;
             if message {
-                life.closed = Some(Closed { kind: ClosedKind::Sent, at: now });
+                life.closed = Some(Closed { kind: ClosedKind::Sent, at });
             } else if let Some(c) = life.closed.as_mut() {
-                c.at = c.at.max(now);
+                c.at = c.at.max(at);
             }
             if let Some(v) = version.filter(|v| !life.released.iter().any(|r| r == v)) {
                 if life.released.len() >= RELEASED_MAX {
@@ -1076,15 +1085,27 @@ impl State {
             Ok(ConsulateOp::Approach(v)) => (v.request, v.key, Some((Role::Approach, v.version))),
             Ok(ConsulateOp::Answer(v)) => (v.request, v.key, Some((Role::Answer, v.version))),
             Ok(ConsulateOp::Discard(d)) => (d.request, d.key, None),
-            Ok(ConsulateOp::Message(m)) => return self.ext_message_blocker(&m.id, &m.key),
+            Ok(ConsulateOp::Message(m)) => {
+                let why = self.ext_message_blocker(&m.id, &m.key)?;
+                return Some(if self.ext_awaits(&m.id) { ConsulateRefusal::ContentAwaited } else { why });
+            }
             _ => return None,
         };
         if let Some(why) = self.ext_request_blocker(&request, &key) {
-            return Some(why);
+            return Some(if self.ext_awaits(&request) { ConsulateRefusal::ContentAwaited } else { why });
         }
         let (role, version) = version?;
-        let held = self.ext_caught_up()?.root(&hash_of(&request)).is_some_and(|e| holds_version(e, role, &version));
-        (!held).then_some(ConsulateRefusal::VersionUnknown)
+        let held = self.ext_caught_up()?.root(&hash_of(&request))?;
+        if holds_version(held, role, &version) {
+            return None;
+        }
+        let otherwise = contents(held).any(|(_, c)| c.version == version);
+        Some(if otherwise { ConsulateRefusal::VersionUnknown } else { ConsulateRefusal::ContentAwaited })
+    }
+
+    /// Whether nothing of `id` came here yet, though the store has caught up.
+    fn ext_awaits(&self, id: &str) -> bool {
+        self.ext_caught_up().is_some_and(|s| s.root(&hash_of(id)).is_none() && s.tomb(&hash_of(id)).is_none())
     }
 }
 

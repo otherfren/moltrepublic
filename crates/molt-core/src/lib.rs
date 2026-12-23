@@ -8372,6 +8372,12 @@ pub struct UiSnapshot {
     /// Vault rows the pane's models hold (deposits + grants).
     #[serde(default)]
     pub vault_rows: u32,
+    /// Requests and messages on the Consulate pane's page.
+    #[serde(default)]
+    pub consulate_rows: u32,
+    /// API keys the Consulate pane lists.
+    #[serde(default)]
+    pub consulate_keys: u32,
     /// The GUI's own monotonically increasing publish counter — lets an
     /// agent await "the click landed" (`ui_action` bumps it on perform).
     #[serde(default)]

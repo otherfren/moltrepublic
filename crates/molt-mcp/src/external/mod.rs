@@ -59,6 +59,8 @@ struct Times {
     stranger: Duration,
     /// Until a request's headers are here, waiting for them included.
     headers: Duration,
+    /// A connection that says nothing keeps its place at least this long.
+    quiet: Duration,
     body: Duration,
     /// A connection takes no new request after this.
     life: Duration,
@@ -71,6 +73,7 @@ struct Times {
 const TIMES: Times = Times {
     stranger: Duration::from_secs(10),
     headers: Duration::from_secs(10),
+    quiet: Duration::from_millis(50),
     body: Duration::from_secs(30),
     life: Duration::from_secs(300),
     drain: Duration::from_secs(40),
@@ -251,10 +254,11 @@ impl Acceptor {
             throttle: Arc::new(LogThrottle::default()),
             times,
         };
-        Ok(Self { ports, face, conns: Conns::new(times.stranger), tasks: JoinSet::new() })
+        Ok(Self { ports, face, conns: Conns::new(times.stranger, times.quiet), tasks: JoinSet::new() })
     }
 
-    /// Cancel-safe: its only awaits before the spawn are the accept and a pause.
+    /// Dropped while it waits for a place, it closes the connection it holds:
+    /// only the end of the acceptor does that.
     async fn accept_one(&mut self) {
         while let Some(ended) = self.tasks.try_join_next() {
             if ended.is_err_and(|e| e.is_panic()) {
@@ -270,8 +274,10 @@ impl Acceptor {
             }
         };
         let (face, tasks) = (self.face.clone(), &mut self.tasks);
-        if self.conns.open(|conn| tasks.spawn(face.serve(sock, conn))).is_none() {
-            self.face.note("external_full");
+        if self.conns.room().await {
+            self.conns.open(|conn| tasks.spawn(face.serve(sock, conn)));
+        } else {
+            face.note("external_full");
         }
     }
 }

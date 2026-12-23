@@ -97,8 +97,9 @@ fn payload_bytes_are_pinned() {
              \"past\":[\"{z63}2\"],\"pk\":\"{z63}3\",\"rev\":2}}"
         )
     );
+    let limits = Limits { bytes: 5_000_000, ..Limits::default() };
     assert_eq!(
-        val(ConsulateOp::Settings(Settings { rev: 1, ..Settings::default() })).to_string(),
+        val(ConsulateOp::Settings(Settings { rev: 1, limits, ..Settings::default() })).to_string(),
         "{\"limits\":{\"bytes\":5000000,\"open\":5,\"per_hour\":20,\"per_min\":5,\"polls_per_min\":60},\
          \"op\":\"settings\",\"retention_secs\":259200,\"rev\":1}"
     );
@@ -153,6 +154,10 @@ fn a_bad_shape_is_rejected() {
         with(&k, "/past", Value::Null),
         with(&k, "/overlap_secs", json!(604_801)),
         with(&k, "/desc", json!("é".repeat(257))),
+        with(&k, "/desc", json!("\u{202e}one")),
+        with(&k, "/desc", json!("on\u{200b}e")),
+        with(&k, "/desc", json!("on\u{e0041}e")),
+        with(&k, "/desc", json!("on\te")),
         with(&k, "/limits", Value::Null),
         with(&k, "/limits", json!({})),
         with(&k, "/limits/open", json!(0)),

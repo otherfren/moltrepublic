@@ -30,6 +30,8 @@ use crate::State;
 /// A head report older than this says nothing about now: two beacons, so
 /// one lost frame does not stop the service.
 const HEAD_FRESH_SECS: u64 = 720;
+/// When to ask again if only the others' word on a new block is missing.
+const NEXT_REPORT_SECS: u64 = 5;
 const MINUTE: u64 = 60;
 const HOUR: u64 = 3_600;
 
@@ -134,12 +136,6 @@ fn is_open(s: ExternalStatus) -> bool {
     matches!(s, ExternalStatus::Open | ExternalStatus::CancelRequested)
 }
 
-/// Whether the client is told that its request is open: what its limit
-/// counts.
-pub(super) fn client_open(mode: &Mode, e: &Entry) -> bool {
-    !is_message(e) && status_of(e, closed_by_off(mode, e)).is_some_and(is_open)
-}
-
 /// When it was taken in; a time ahead of this seat's counts as the moment
 /// it came here.
 fn taken_in(e: &Entry) -> impl Iterator<Item = u64> + '_ {
@@ -161,7 +157,11 @@ impl State {
         // first: a stranger learns nothing of how this instance stands
         let caller = self.caller(call)?;
         if !self.consulate_serves(now) {
-            return Err(Code::NotSynced.into());
+            let mut e = ExternalError::from(Code::NotSynced);
+            if self.seats_meet(now, 1) {
+                e.retry_after_seconds = Some(NEXT_REPORT_SECS);
+            }
+            return Err(e);
         }
         let ask = &call.ask;
         if matches!(ask, ExternalAsk::Check) {
@@ -216,6 +216,12 @@ impl State {
     /// Whether this instance may speak for the DAO: with itself, the seats
     /// at this head meet every set that could have decided something else.
     pub(crate) fn consulate_serves(&self, now: u64) -> bool {
+        self.seats_meet(now, 0)
+    }
+
+    /// [`Self::consulate_serves`], the others at most `behind` blocks below
+    /// this head: with 1, only their word on the newest block is missing.
+    fn seats_meet(&self, now: u64, behind: u64) -> bool {
         if !self.consulate_enabled()
             || self.seat_stop_error().is_some()
             || self.branch_abandoned()
@@ -232,7 +238,7 @@ impl State {
         let roster = self.roster();
         let here = |m: &String| {
             let fresh = self.chain.peer_on_branch.get(m).is_some_and(|(_, _, _, at)| now.abs_diff(*at) <= HEAD_FRESH_SECS);
-            fresh && self.on_branch_height(m) == Some(head)
+            fresh && self.on_branch_height(m).is_some_and(|h| h <= head && head - h <= behind)
         };
         let with = roster.iter().filter(|m| **m != me && here(m)).count();
         with >= roster.len().saturating_sub(self.threshold()).max(1)
@@ -318,7 +324,7 @@ impl State {
             hash_of(&request_id(&rid, &key, &idem.0, about.as_deref(), &r.salt, &digest)) == **id
         });
         if let Some((id, e, _)) = again {
-            return Ok(ExternalAnswer::Request { status: self.held_status(id, e)?, created: false });
+            return Ok(ExternalAnswer::Request { status: self.held_status(o, id, e)?, created: false });
         }
         if !same.is_empty() {
             return Err(Code::Conflict.into());
@@ -344,7 +350,7 @@ impl State {
         }
         let own = || o.shelf.roots().map(|(_, e)| e).filter(|e| caller.owns(e) && !is_message(e));
         let mode = self.consulate_mode();
-        let open = own().filter(|e| client_open(&mode, e)).count();
+        let open = o.shelf.roots().filter(|(id, e)| caller.owns(e) && self.client_open(o, &mode, id, e)).count();
         if open >= usize::try_from(caller.limits.open).unwrap_or(usize::MAX) {
             return Err(Code::LimitOpen.into());
         }
@@ -383,9 +389,18 @@ impl State {
         Ok(ExternalAnswer::Request { status, created: true })
     }
 
+    /// Whether the client is told that its request is open: what its limit
+    /// counts.
+    pub(super) fn client_open(&self, o: &Open, mode: &Mode, id: &Hash, e: &Entry) -> bool {
+        !is_message(e) && status_of(e, closed_by_off(mode, e)).is_some_and(is_open) && !self.behind(o, id, e)
+    }
+
     /// The status of a held request.
-    fn held_status(&self, id: &Hash, e: &Entry) -> Door<RequestStatus> {
+    fn held_status(&self, o: &Open, id: &Hash, e: &Entry) -> Door<RequestStatus> {
         let status = status_of(e, closed_by_off(&self.consulate_mode(), e)).ok_or(Code::NotSynced)?;
+        if is_open(status) && self.behind(o, id, e) {
+            return Err(Code::NotSynced.into());
+        }
         let roster = self.roster();
         let me = self.member();
         let elsewhere = marks(e).any(|m| m.stored && m.by != me && roster.contains(&m.by));
@@ -413,7 +428,7 @@ impl State {
             return Ok(tomb_status(&t.id, t.kind));
         }
         let (id, e) = self.own(o, caller, id, false)?;
-        self.held_status(&id, e)
+        self.held_status(o, &id, e)
     }
 
     fn external_cancel(&mut self, caller: &Caller, id: &ExtText, now: u64) -> Door<ExternalAnswer> {
@@ -567,8 +582,8 @@ impl State {
     }
 
     /// What this seat tells the client of `id` now, for the members.
-    pub(super) fn client_sees(&self, id: &Hash, e: &Entry) -> Option<ExternalAnswer> {
-        let status = self.held_status(id, e).ok()?;
+    pub(super) fn client_sees(&self, o: &Open, id: &Hash, e: &Entry) -> Option<ExternalAnswer> {
+        let status = self.held_status(o, id, e).ok()?;
         let version = e.life.version.clone().filter(|_| status.status == ExternalStatus::Answered);
         let content = version.as_ref().and_then(|v| contents(e).find(|(_, c)| c.version == *v));
         Some(ExternalAnswer::Result(Box::new(RequestResult {

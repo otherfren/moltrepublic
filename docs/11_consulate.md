@@ -107,6 +107,7 @@ Consulate is built first.
   *(revised 2026-12-22)*
 - **Request size** (text, JSON, files) is set per key. The DAO changes the
   defaults by consensus: **5 open requests per key**, **5 MB per request**.
+  Until files exist the most, and the default, is 64 KiB.
 - **Rate limits** are configured by consensus: a DAO default, overridable per key.
 - **Retention:** one DAO-wide period for closed requests and results, default
   **3 days** from answer, discard or withdrawal. Open requests are unaffected.
@@ -206,7 +207,14 @@ The DAO may combine the votes.
   has none and applies at once, without waiting for finality.
 - An instance serves a key only if it recently matched heads with n-m other
   seats, otherwise `not_synced`. With itself that set overlaps the m signers of
-  a revocation. An isolated instance therefore serves nobody.
+  a revocation. An isolated instance therefore serves nobody. Right after a
+  block only the others' reports on it are missing: `Retry-After` is then 5
+  seconds, otherwise 60.
+- A synchronised instance says `not_synced` for a single request when the DAO
+  has released its decision and the instance itself has not: after a rejoin, or
+  when enough others released it a minute ago. A decision that still waits for
+  finality reads `open` everywhere. An answer whose text no instance holds any
+  more reads as answered and expired after the retention period.
 - The **API keys** view lists short id, status, description and load ("3 of 5
   open"), linking to the key's open requests. The secret never appears in queue
   or vote history.
@@ -222,13 +230,15 @@ The DAO may combine the votes.
   `conflict`. New requests use the new secret.
 - Eight connections per key; one more closes the oldest idle one, so be ready to
   connect again. A connection without a good key for ten seconds ends.
+- 32 connections in all. With every place taken a new one waits until one
+  without a good key has been silent for 50 ms and gives way.
 
 ### Limits
 
 | Setting | DAO default |
 |---|---:|
 | Open requests per key | 5 |
-| Request size including files | 5 MB |
+| Request size | 64 KiB (5 MB once files exist) |
 | New requests per 60 seconds | 5 |
 | New requests per 60 minutes | 20 |
 | Status and result polls per 60 seconds | 60 |
@@ -363,7 +373,9 @@ Sample data:
   at B, confirms it at A, and B no longer lists it. Another key never sees it.
 - **Retention.** Each seat drops request, result, discussion and votes from view
   and store together, 3 days after its recorded close time. Hash and ids remain.
-  An equally old open request stays.
+  An equally old open request stays. Known limit: an instance that slept from
+  before a decision until after its retention period releases it on waking and
+  keeps it for one more period.
 
 ## Build order
 
