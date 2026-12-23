@@ -114,6 +114,11 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::Fingerprint => "Fingerabdruck stimmt nicht".into(),
         D::NoCommonRelay => "kein gemeinsames Relay".into(),
         D::NoChange => "keine Änderung".into(),
+        D::NotActive => "der Partner hat noch nicht zugestimmt".into(),
+        D::EndedByPartner => "vom Partner beendet".into(),
+        D::NoContent => "der Text ist noch nicht hier".into(),
+        D::Undelivered => "zu viele unzugestellte Nachrichten".into(),
+        D::ConfirmRestart => "ein Schlüssel aus den aufgegebenen Anteilen ist nie nutzbar: bestätigen".into(),
         D::Malformed(t) => format!("ungültig: {t}"),
         D::Void(v) => match v {
             V::Stale => "überholt",

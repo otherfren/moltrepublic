@@ -38,6 +38,10 @@ const _: () = assert!(ROOTS_MAX < SUMMARY_ROWS_MAX as u64);
 /// A record type a store can hold. Arrival rules and the closing rule are
 /// the book's driver's.
 pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
+    /// What the book looks its records up by.
+    type Index: Default;
+    /// A root holds these records now; none: it is gone.
+    fn index(_: &mut Self::Index, _: &Hash, _: &mut dyn Iterator<Item = &Self>) {}
     /// The canonical bytes and nothing else.
     fn read(bytes: &[u8]) -> Result<Self, String>;
     /// The canonical bytes.
@@ -291,7 +295,7 @@ struct SavedBody<R, X, K> {
 const BODY_V: u32 = 1;
 
 /// The contents. `X` is the book's state of a root, `K` why one closed.
-pub(crate) struct Shelf<R, X, K> {
+pub(crate) struct Shelf<R: StoreRecord, X, K> {
     rid: String,
     pub(crate) meta: Meta,
     roots: BTreeMap<Hash, RootEntry<R, X>>,
@@ -308,6 +312,9 @@ pub(crate) struct Shelf<R, X, K> {
     dirty: bool,
     /// The step on its way: what it writes and removes.
     flight: Option<(Files, BTreeSet<Hash>)>,
+    index: R::Index,
+    /// Records that may not be on the disk yet, by the step that puts them there.
+    fresh: BTreeMap<Hash, u64>,
     /// Steps taken, and the last durable one.
     steps: u64,
     durable: u64,
@@ -338,6 +345,8 @@ where
             gone: BTreeSet::new(),
             dirty: false,
             flight: None,
+            index: R::Index::default(),
+            fresh: BTreeMap::new(),
             steps: 0,
             durable: 0,
             saved_tombs: None,
@@ -383,7 +392,22 @@ where
                 s.place(id, Held { hash: hash_of(&r.hash), inert: r.inert, file: r.file.is_some(), rec: r.rec, cost });
             }
         }
+        s.fresh.clear();
         Ok(s)
+    }
+
+    pub(crate) fn index(&self) -> &R::Index {
+        &self.index
+    }
+
+    fn reindex(&mut self, id: &Hash) {
+        let records = self.roots.get(id).into_iter().flat_map(|r| r.slots.values()).map(|h| &h.rec);
+        R::index(&mut self.index, id, &mut { records });
+    }
+
+    /// Whether this record is here and survives a crash.
+    pub(crate) fn on_disk(&self, hash: &Hash) -> bool {
+        self.names.contains_key(hash) && !self.fresh.contains_key(hash)
     }
 
     /// The hash `rec` is held and named under.
@@ -544,7 +568,7 @@ where
 
     fn place(&mut self, id: Hash, held: Held<R>) {
         let Some(root) = self.roots.get_mut(&id) else { return };
-        let slot = held.rec.slot();
+        let (slot, hash) = (held.rec.slot(), held.hash);
         let payer = held.rec.payer().unwrap_or(&root.owner).to_string();
         let group = root.group.clone();
         self.names.insert(held.hash, id);
@@ -561,6 +585,8 @@ where
             self.forget(&old, &id);
         }
         self.dirty = true;
+        self.fresh.insert(hash, self.stamp());
+        self.reindex(&id);
     }
 
     /// Gives a record's room back; its slot is taken already.
@@ -568,6 +594,7 @@ where
         let Some(root) = self.roots.get(id) else { return };
         let (payer, group) = (old.rec.payer().unwrap_or(&root.owner).to_string(), root.group.clone());
         self.names.remove(&old.hash);
+        self.fresh.remove(&old.hash);
         self.refund(&payer, &group, old.cost);
         if old.file && self.put.remove(&old.hash).is_none() {
             self.gone.insert(old.hash);
@@ -647,6 +674,7 @@ where
         if let Some(root) = self.roots.remove(id) {
             self.refund(&root.owner, &root.group, root.base);
         }
+        self.reindex(id);
         self.dirty = true;
     }
 
@@ -756,6 +784,7 @@ where
         let Some((put, gone)) = self.flight.take() else { return };
         if durable {
             self.durable = self.steps;
+            self.fresh.retain(|_, step| *step > self.steps);
             return;
         }
         self.dirty = true;

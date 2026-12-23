@@ -3390,6 +3390,13 @@ impl State {
             Command::DiplomacyProfile { name, desc } => self.cmd_diplomacy_profile(name, desc),
             Command::DiplomacyMode { value } => self.cmd_diplomacy_mode(value),
             Command::DiplomacyKeyInit { reason } => self.cmd_diplomacy_key_init(reason),
+            Command::DiplomacyKeyRestart { confirm } => self.cmd_diplomacy_key_restart(confirm),
+            Command::DiplomacyMessage { peer, text, json, reply_to } => self.cmd_diplomacy_message(peer, text, json, reply_to.as_deref()),
+            Command::DiplomacyCancel { id } => self.cmd_diplomacy_cancel(id),
+            Command::DiplomacySeparate { peer, history } => self.cmd_diplomacy_separate(peer, history),
+            Command::DiplomacyPurge { peer } => self.cmd_diplomacy_purge(peer),
+            Command::DiplomacyList { folder, peer, page } => self.cmd_diplomacy_list(folder, peer.as_deref(), page),
+            Command::DiplomacyRead { id } => self.cmd_diplomacy_read(&id),
             Command::NetDipMail { mailbox, envelope, scope } => self.cmd_net_dip_mail(&mailbox, &envelope, scope),
             Command::NetDipRead { mailbox, at, scope } => self.cmd_net_dip_read(mailbox, at, scope),
             Command::NetDipDue { peer, root, scope } => self.cmd_net_dip_due(&peer, &root, scope),
@@ -3733,6 +3740,10 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::DiplomacyProfile { .. }
                 | Command::DiplomacyMode { .. }
                 | Command::DiplomacyKeyInit { .. }
+                | Command::DiplomacyMessage { .. }
+                | Command::DiplomacyCancel { .. }
+                | Command::DiplomacySeparate { .. }
+                | Command::DiplomacyPurge { .. }
                 | Command::ConsulateAnswer { .. }
                 | Command::ConsulateDiscard { .. }
                 | Command::ConsulateSend { .. }

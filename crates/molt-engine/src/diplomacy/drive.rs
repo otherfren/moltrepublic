@@ -7,16 +7,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use molt_core::diplomacy::{is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp};
-use molt_core::ext_store::{DipRecord, DipStatement};
+use molt_core::diplomacy::{
+    is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyTrouble, Said, Statement as DaoStatement,
+};
+use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
 use molt_daokey::KeyShare;
 use molt_net::dip_frames::DipFrame;
 use molt_storage::{identity_sign, identity_verify, DaoKeyLoss, DaoPin, DaoStage, StorageError, StorageHandle};
 use zeroize::Zeroizing;
 
-use super::keyrun::{record_fits, runs_to_keep, Env, Hash, KeyRuns, Out, Past, Vote};
-use super::book::{marks, Diplomacy};
+use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, KeyRuns, Out, Past, Vote};
+use super::book::Diplomacy;
+use super::contact::refused;
 use super::sign::{Pins, SignEnv, SignOut, Signer, Statement, JOBS_MAX};
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -241,6 +244,53 @@ impl State {
             AppliedAt::Held(h) if !self.is_final(h) => Some((id, h)),
             _ => None,
         }
+    }
+
+    /// The chain has no such key: the members chose another branch.
+    fn dao_displaced(&self, gen: u32, run: &Hash) -> bool {
+        key_set_of(&self.chain.diplomacy.group, gen).map_or(true, |k| self.dao_run_of(&k) != Some(*run))
+            && gen > key_of(&self.chain.diplomacy.group).map_or(0, |k| k.gen)
+    }
+
+    /// What keeps this seat out of the next key until its member acts.
+    pub(super) fn dao_key_trouble(&self) -> Option<KeyTrouble> {
+        let o = self.dao.open.as_ref()?;
+        if !self.chain_behind() && o.finals.iter().any(|(gen, run)| self.dao_displaced(*gen, run)) {
+            return Some(KeyTrouble::Displaced);
+        }
+        o.runs.is_full().then_some(KeyTrouble::NoRoom)
+    }
+
+    /// [`molt_core::Command::DiplomacyKeyRestart`]. A share goes only where no
+    /// later block can make its key final: another vote is, or the members
+    /// chose a branch without it.
+    pub(crate) fn cmd_diplomacy_key_restart(&mut self, confirm: bool) -> Result<Reply, MoltError> {
+        self.dip_require()?;
+        let behind = || refused(DiplomacyRefusal::StoreBehind);
+        if self.chain_behind() || self.effects_fork_open(&self.fire_wait()) {
+            return Err(behind());
+        }
+        let handle = self.active.as_ref().map(|a| a.handle.clone()).ok_or_else(behind)?;
+        let keys = handle.load_dao_keys_blocking().map_err(|e| MoltError::Engine(e.to_string()))?;
+        let vote = self.dao_facts(&|_, _| false).vote.flatten();
+        let old = |s: &&molt_storage::DaoSlot| {
+            !s.is_final && vote.zip(vote_of(&s.bytes)).is_some_and(|(now, then)| now.init != then.init)
+        };
+        let over: Vec<Hash> = keys.slots.iter().filter(old).map(|s| s.run).collect();
+        let displaced = keys.slots.iter().any(|s| s.is_final && self.dao_displaced(s.generation, &s.run));
+        if over.is_empty() && !displaced {
+            return Err(refused(DiplomacyRefusal::NoChange));
+        }
+        if !confirm {
+            return Err(refused(DiplomacyRefusal::ConfirmRestart));
+        }
+        let newest = displaced.then(|| key_of(&self.chain.diplomacy.group).map_or(0, |k| k.gen));
+        let ended = over.len();
+        handle.restart_dao_keys_blocking(over, newest).map_err(|e| MoltError::Engine(e.to_string()))?;
+        tracing::warn!(ended, displaced, "dao_key=restarted");
+        // read again from the disk on the next beat
+        (self.dao.open, self.dao.retry_at) = (None, 0);
+        Ok(Reply::Ack)
     }
 
     /// Runs `f` on the runs with what they need of this seat.
@@ -493,11 +543,9 @@ impl State {
 
     fn dao_sign_env<T>(&self, o: &mut Open, now: u64, f: impl FnOnce(&mut Signer, &SignEnv<'_>) -> T) -> T {
         let (table, pins) = (&o.table, &o.pins);
-        let holds = |member: &str, gen: u32| {
-            let store = self.dip.ext.open.as_ref();
-            let said = store.into_iter().flat_map(|s| s.shelf.roots()).flat_map(|(_, e)| marks(e));
-            said.filter(|m| m.by == member).any(|m| m.held_gen >= gen)
-        };
+        let store = self.dip.ext.open.as_ref();
+        let held = store.map(|s| super::book::held_gens(s)).unwrap_or_default();
+        let holds = |member: &str, gen: u32| held.get(member).is_some_and(|h| *h >= gen);
         let present = |gen: u32| {
             let here = table.iter().zip(1_u16..).filter(|(r, _)| self.member_online(&r.member) && holds(&r.member, gen));
             here.map(|(_, seat)| seat).collect()
@@ -513,7 +561,7 @@ impl State {
 
     /// Asks the signer for what is due, and drops what no longer is.
     fn dao_sign_tick(&mut self, o: &mut Open, now: u64) {
-        if self.dip_silent() {
+        if self.dip_mute() {
             o.signer.drop_sessions();
         }
         let gen = self.dao.key().map(|(gen, _)| gen);
@@ -572,8 +620,12 @@ impl State {
 
     fn dao_signed(&mut self, gen: u32, message: &[u8], sig: String) {
         let Some(key) = self.dao.key().filter(|(g, _)| *g == gen).map(|(_, k)| k.to_string()) else { return };
-        let record = DipStatement { stmt: hex::encode(message), key, sig };
-        match self.ext_put::<Diplomacy>(vec![DipRecord::Statement(record)]) {
+        let Ok(said) = DaoStatement::from_bytes(message) else { return };
+        let record = match said.said() {
+            Said::Receipt { digest } => DipRecord::Receipt(Receipt { digest: digest.clone(), side: Side::Ours, sig }),
+            _ => DipRecord::Statement(DipStatement { stmt: hex::encode(message), key, sig }),
+        };
+        match self.ext_put::<Diplomacy>(vec![record]) {
             Ok(()) => tracing::info!(gen, "dao_statement=signed"),
             Err(e) => tracing::warn!(gen, error = %e, "dao_statement=not_stored"),
         }

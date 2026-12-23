@@ -2,6 +2,7 @@
 
 //! Real engines make a DAO key over a relay.
 
+use molt_core::diplomacy::{DiplomacyRefusal, KeyTrouble};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -74,6 +75,13 @@ impl Desk {
     pub(super) fn commit(&mut self, id: u64, payload: Value) {
         let change = molt_core::ChainChange::Applied { proposal_id: id, surface: Surface::Diplomacy, payload };
         let block = self.b.commit(change, &["a", "b"]);
+        self.all(|st| {
+            st.receive_block(block.clone());
+        });
+    }
+
+    pub(super) fn org(&mut self, id: u64, op: &str, value: &str) {
+        let block = self.b.commit_org_block(id, op, value, &["a", "b"]);
         self.all(|st| {
             st.receive_block(block.clone());
         });
@@ -364,6 +372,95 @@ fn a_share_of_another_transcript_does_not_sign() {
     let gens: Vec<_> = d.seats.iter().map(|(st, _)| st.dao.held_gen()).collect();
     assert_eq!(gens, [1, 1, 0]);
     assert_eq!(d.slots()[2], [(1, true)], "it stays on the disk");
+}
+
+fn restart(st: &mut State, confirm: bool) -> Result<(), DiplomacyRefusal> {
+    match st.cmd_diplomacy_key_restart(confirm) {
+        Ok(_) => Ok(()),
+        Err(molt_core::MoltError::Diplomacy(r)) => Err(r),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Shares of votes that are over take all the room: only its member ends
+/// them, and only those.
+#[test]
+fn a_seat_full_of_old_shares_starts_over() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    d.record();
+    assert_eq!(restart(&mut d.seats[2].0, true), Err(DiplomacyRefusal::NoChange), "this vote can still make its key");
+    let handle = d.seats[2].0.active.as_ref().expect("open").handle.clone();
+    let slot = handle.load_dao_keys_blocking().expect("store").slots.remove(0);
+    for i in 0..7 {
+        let bytes = super::keyrun::of_vote(&slot.bytes, 900 + u64::from(i));
+        handle.put_dao_step_blocking([i; 32], 1, None, molt_storage::DaoStage::Dealing, bytes).expect("room");
+    }
+    d.reopen();
+    d.pass(1);
+    let next = d.b.blocks.last().expect("tip").height + 100;
+    d.commit(next, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    let cards = |d: &Desk| d.seats[0].0.proposals.values().filter(|p| p.payload["op"] == "key_set" && p.payload["init"] == json!(next)).count();
+    for _ in 0..4 {
+        d.pass(400);
+    }
+    let st = &mut d.seats[2].0;
+    assert_eq!(st.dao_key_trouble(), Some(KeyTrouble::NoRoom));
+    assert_eq!(restart(st, false), Err(DiplomacyRefusal::ConfirmRestart));
+    assert_eq!((d.slots()[2].len(), cards(&d)), (8, 0), "never by itself");
+    restart(&mut d.seats[2].0, true).expect("room");
+    assert!(d.slots()[2].is_empty());
+    for _ in 0..4 {
+        d.pass(400);
+    }
+    assert!(cards(&d) > 0, "it takes part again");
+    assert_eq!(d.seats[2].0.dao_key_trouble(), None);
+}
+
+/// The members chose a branch without the key: its share is of no use, and
+/// its generation is free again once each member says so.
+#[test]
+fn a_displaced_key_makes_way_for_a_new_vote() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!((d.held(), d.seats[0].0.dao_key_trouble()), (vec![1; 3], None));
+    assert_eq!(restart(&mut d.seats[0].0, true), Err(DiplomacyRefusal::NoChange));
+    d.all(|st| st.chain.diplomacy.group.clear());
+    d.pass(1);
+    d.pass(61);
+    for (st, _) in &mut d.seats {
+        assert_eq!(st.dao_key_trouble(), Some(KeyTrouble::Displaced));
+        restart(st, true).expect("given up");
+    }
+    assert_eq!(d.slots(), vec![vec![]; 3]);
+    d.all(|st| st.proposals.clear());
+    let next = d.b.blocks.last().expect("tip").height + 100;
+    d.all(|st| st.chain.diplomacy.group.push((next, json!({ "op": "key_init", "gen": 1, "reason": "first" }))));
+    d.all(|st| st.chain.blocks.iter_mut().for_each(|b| {
+        if let molt_core::ChainChange::Applied { proposal_id, .. } = &mut b.change {
+            *proposal_id = if *proposal_id == 2 { next } else { *proposal_id };
+        }
+    }));
+    for _ in 0..4 {
+        d.pass(400);
+    }
+    let made = d.seats[0].0.proposals.values().filter(|p| p.payload["op"] == "key_set").count();
+    assert!(made > 0, "a new key under the same number");
 }
 
 /// Off: no store, no answer, no error.

@@ -66,6 +66,10 @@ pub(crate) fn stopped_when_abandoned(cmd: &molt_core::Command) -> bool {
             | Command::DiplomacyProfile { .. }
             | Command::DiplomacyMode { .. }
             | Command::DiplomacyKeyInit { .. }
+            | Command::DiplomacyMessage { .. }
+            | Command::DiplomacyCancel { .. }
+            | Command::DiplomacySeparate { .. }
+            | Command::DiplomacyPurge { .. }
     )
 }
 

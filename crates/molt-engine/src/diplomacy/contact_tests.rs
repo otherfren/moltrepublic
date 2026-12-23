@@ -24,13 +24,13 @@ const RELAY: &str = "ws://relay.example";
 const DAY: u64 = 86_400;
 
 /// A DAO with a key, a profile, and what its seats sent so far.
-struct Dao {
-    d: Desk,
-    out: Vec<Parcel>,
+pub(super) struct Dao {
+    pub(super) d: Desk,
+    pub(super) out: Vec<Parcel>,
 }
 
 impl Dao {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
         d.all(|st| {
             for seat in super::drive_tests::ABC {
@@ -50,23 +50,23 @@ impl Dao {
     }
 
     /// Clear of the ids the seats draw, one past the last.
-    fn next(&self) -> u64 {
+    pub(super) fn next(&self) -> u64 {
         (self.d.b.blocks.last().expect("tip").height + 1) * 1_000_000
     }
 
-    fn apply(&mut self, payload: Value) -> u64 {
+    pub(super) fn apply(&mut self, payload: Value) -> u64 {
         let id = self.next();
         self.d.commit(id, payload);
         id
     }
 
-    fn decide(&mut self, payload: Value) -> u64 {
+    pub(super) fn decide(&mut self, payload: Value) -> u64 {
         let id = self.apply(payload);
         self.d.all(finalize);
         id
     }
 
-    fn mode(&mut self, value: &str) {
+    pub(super) fn mode(&mut self, value: &str) {
         let cur = self.seat().diplomacy_mode();
         let rev = cur.rev + 1;
         let off_rev = if value == "off" { rev } else { cur.off_rev };
@@ -74,11 +74,11 @@ impl Dao {
     }
 
     /// Ten seconds at a time.
-    fn pass(&mut self, secs: u64) {
+    pub(super) fn pass(&mut self, secs: u64) {
         self.pass_by(secs, 10, 3);
     }
 
-    fn pass_by(&mut self, secs: u64, step: u64, beats: usize) {
+    pub(super) fn pass_by(&mut self, secs: u64, step: u64, beats: usize) {
         for _ in 0..secs.div_ceil(step) {
             self.d.now += step;
             for _ in 0..beats {
@@ -90,29 +90,29 @@ impl Dao {
         }
     }
 
-    fn seat(&mut self) -> &mut State {
+    pub(super) fn seat(&mut self) -> &mut State {
         &mut self.d.seats[0].0
     }
 
-    fn view(&mut self) -> ContactsView {
+    pub(super) fn view(&mut self) -> ContactsView {
         match self.seat().cmd_diplomacy_contacts().expect("view") {
             Reply::DiplomacyContacts(v) => *v,
             other => panic!("{other:?}"),
         }
     }
 
-    fn state(&mut self) -> ContactState {
+    pub(super) fn state(&mut self) -> ContactState {
         self.view().contacts[0].state
     }
 
-    fn link(&mut self) -> MemberSecret {
+    pub(super) fn link(&mut self) -> MemberSecret {
         match self.seat().cmd_diplomacy_link_create().expect("a link") {
             Reply::DiplomacyLink { link } => link,
             other => panic!("{other:?}"),
         }
     }
 
-    fn import(&mut self, link: &MemberSecret) -> DraftView {
+    pub(super) fn import(&mut self, link: &MemberSecret) -> DraftView {
         match self.seat().cmd_diplomacy_link_import(link).expect("a draft") {
             Reply::DiplomacyDraft(d) => *d,
             other => panic!("{other:?}"),
@@ -120,14 +120,14 @@ impl Dao {
     }
 
     /// Puts the draft up; the block is this DAO's vote.
-    fn propose(&mut self, draft: &DraftView) -> Value {
+    pub(super) fn propose(&mut self, draft: &DraftView) -> Value {
         self.seat().cmd_diplomacy_contact_propose(&draft.draft, &draft.fingerprint, Vec::new()).expect("put up");
         let of = |st: &State| st.proposals.iter().filter(|(_, p)| p.payload["op"] == "contact").max_by_key(|(id, _)| **id).map(|(_, p)| p.payload.clone());
         of(self.seat()).expect("put up")
     }
 
     /// Hands every envelope of `from` to a seat that listens at its mailbox.
-    fn hear(&mut self, from: &mut Dao) -> usize {
+    pub(super) fn hear(&mut self, from: &mut Dao) -> usize {
         let parcels = std::mem::take(&mut from.out);
         for p in &parcels {
             let st = self.seat();
@@ -141,20 +141,20 @@ impl Dao {
     }
 }
 
-fn refusal(r: Result<Reply, MoltError>) -> DiplomacyRefusal {
+pub(super) fn refusal(r: Result<Reply, MoltError>) -> DiplomacyRefusal {
     match r {
         Err(MoltError::Diplomacy(r)) => r,
         other => panic!("{other:?}"),
     }
 }
 
-fn said(parcel: &Parcel) -> Vec<Statement> {
+pub(super) fn said(parcel: &Parcel) -> Vec<Statement> {
     let read = |e: &molt_daokey::SecretBytes| Statement::from_bytes(&seal::Envelope::decode(e).expect("envelope").statement).expect("statement");
     parcel.envelopes.iter().map(read).collect()
 }
 
 /// `b` takes `a`'s link and both decide.
-fn connected() -> (Dao, Dao) {
+pub(super) fn connected() -> (Dao, Dao) {
     let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
     let link = a.link();
     let draft = b.import(&link);
@@ -250,6 +250,7 @@ fn a_decision_waits_for_its_own_block_and_time_that_passed() {
     assert_eq!(b.seat().dip_gate(id), super::contact::Gate::Due);
     let st = b.seat();
     st.chain.blocks.last_mut().expect("tip").prev = "00".repeat(32);
+    st.chain.head.as_mut().expect("head").hash = "00".repeat(32);
     assert!(matches!(st.dip_gate(id), super::contact::Gate::Wait(_)), "another block under that number");
 }
 
@@ -276,6 +277,100 @@ fn an_old_confirm_activates_nothing() {
     let v = a.view();
     let of = |s| v.contacts.iter().filter(|c| c.state == s).count();
     assert_eq!((of(ContactState::Separated), of(ContactState::WaitingPartner), of(ContactState::Active)), (1, 1, 0));
+}
+
+/// What an old confirm says stays old, however late it comes and whichever
+/// seat hands it on.
+#[test]
+fn an_older_confirm_that_comes_last_changes_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    let confirm = |d: &Dao, i: usize| {
+        let o = d.d.seats[i].0.dip.ext.open.as_ref().expect("open");
+        let pk = d.d.seats[i].0.dip_contacts()[0].1.pk.clone();
+        let all: Vec<Statement> = o.shelf.index().confirms_of(&pk).filter_map(|r| o.shelf.index().inbound(r)).map(|t| t.said.clone()).collect();
+        assert_eq!(all.len(), 1, "the newest alone is kept");
+        all[0].clone()
+    };
+    let old = confirm(&a, 0);
+    let st = b.seat();
+    let mine = st.dip.ext.open.as_ref().expect("open").shelf.index().own_said(&old.digest()).copied();
+    let envelope = |st: &State, root: Option<molt_net::ext_frames::Hash>| {
+        let o = st.dip.ext.open.as_ref().expect("open");
+        let s = own(o.shelf.root(&root.expect("ours")).expect("held")).expect("a statement");
+        let mut signature = [0; 64];
+        hex::decode_to_slice(&s.sig, &mut signature).expect("hex");
+        let e = seal::Envelope { statement: hex::decode(&s.stmt).expect("hex"), signature, text: Vec::new(), json: Vec::new(), second: None };
+        e.encode().expect("fits").to_vec()
+    };
+    let old_mail = envelope(st, mine);
+    b.decide(json!({ "op": "profile", "rev": 2, "name": "Ben II", "desc": "", "logo": false }));
+    b.pass(900);
+    a.hear(&mut b);
+    let new = confirm(&a, 0);
+    assert!(super::contact::rev_of(&new) > super::contact::rev_of(&old), "{new:?}");
+    a.pass(DAY);
+    let peer = a.view().contacts[0].peer.clone();
+    for i in [0, 1] {
+        a.d.seats[i].0.cmd_net_dip_mail(&peer, &SecretBytes(old_mail.clone()), None).expect("ack");
+        a.pass(60);
+    }
+    for i in 0..3 {
+        assert_eq!(confirm(&a, i), new, "seat {i}");
+    }
+    assert_eq!(a.state(), ContactState::Active);
+}
+
+/// A secret far up in its period would leave no number for the next one.
+#[test]
+fn an_epoch_follows_the_last_one() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let first = first_epoch(a.d.now);
+    let far = |st: &State, epoch: u32| {
+        let mut k = held(st.dip.ext.open.as_ref().expect("open"))[0].clone();
+        (k.epoch, k.by) = (epoch, st.member());
+        k.sig = molt_storage::identity_sign(st.identity_sk.as_ref().expect("key"), &k.signed_bytes(&st.republic_id()));
+        DipRecord::InboxKey(k)
+    };
+    let rec = far(&a.d.seats[1].0, first + 4_000);
+    assert!(a.seat().ext_put::<super::Diplomacy>(vec![rec]).is_err());
+    let rec = far(&a.d.seats[1].0, first + 1);
+    a.seat().ext_put::<super::Diplomacy>(vec![rec]).expect("the next one");
+}
+
+/// Relays come and go; each card is a confirm to every partner.
+#[test]
+fn relays_alone_make_one_card_a_day() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let rev = |a: &mut Dao| {
+        let now = a.d.now;
+        let st = a.seat();
+        st.dip_own_card(st.dip.ext.open.as_ref().expect("open"), now).expect("a card").card
+    };
+    let first = rev(&mut a);
+    a.d.all(|st| {
+        for seat in super::drive_tests::ABC {
+            st.chain.member_relays.insert(seat.to_string(), vec![RELAY.to_string(), "ws://second.example".to_string()]);
+        }
+    });
+    a.pass(3 * 3_600);
+    assert_eq!(rev(&mut a), first, "not for the relays alone");
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada II", "desc": "", "logo": false }));
+    a.pass(900);
+    let second = rev(&mut a);
+    assert_eq!((second.name.as_str(), second.relays.len()), ("Ada II", 2), "a new name takes them along");
+    a.d.all(|st| {
+        for seat in super::drive_tests::ABC {
+            st.chain.member_relays.insert(seat.to_string(), vec![RELAY.to_string()]);
+        }
+    });
+    a.pass_by(DAY + 1_200, 20, 1);
+    assert_eq!(rev(&mut a).relays.len(), 1, "after a day");
 }
 
 #[test]
@@ -489,7 +584,7 @@ fn mail_that_is_not_stored_is_not_read() {
     assert!(matches!(st.cmd_net_dip_mail(&mailbox, &mail, Some(u64::MAX)), Ok(Reply::Ack)));
 }
 
-fn find(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+pub(super) fn find(root: &std::path::Path, name: &str) -> std::path::PathBuf {
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         for e in std::fs::read_dir(dir).expect("dir").flatten().filter(|e| e.path().is_dir()) {

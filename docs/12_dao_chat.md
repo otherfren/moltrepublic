@@ -7,8 +7,10 @@ messages, agents and window work end to end; statement bytes, store records and 
 (`crates/molt-daokey`); how seats make the key, from the vote to each seat's
 share (`crates/molt-engine/src/diplomacy/`, frames in
 `crates/molt-net/src/dip_frames.rs`), and sign with it; card, invitation link,
-fingerprint and mutual confirmation over relays, with their MCP tools. Open:
-messages and receipts, renewing the key and separating, agents, the window.**
+fingerprint and mutual confirmation over relays; messages with outbox, inbox and
+receipts; taking a message back and ending a connection; their MCP tools. Open:
+size limits, handing a renewed key over to partners, waking agents and
+threads, the window.**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
 after it.

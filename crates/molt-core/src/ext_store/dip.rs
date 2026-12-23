@@ -262,8 +262,13 @@ impl DipContent {
     /// The version its fields give; the message block names it.
     #[must_use]
     pub fn derived_version(&self, rid: &str) -> String {
-        let digest = content_digest(self.text.as_ref(), self.json.as_ref(), &self.files);
-        message_version(rid, &self.peer, &self.id, self.reply_to.as_deref(), &self.salt, &digest)
+        self.derived_version_of(rid, &content_digest(self.text.as_ref(), self.json.as_ref(), &self.files))
+    }
+
+    /// The same for a cut copy, whose parts have this [`content_digest`].
+    #[must_use]
+    pub fn derived_version_of(&self, rid: &str, digest: &str) -> String {
+        message_version(rid, &self.peer, &self.id, self.reply_to.as_deref(), &self.salt, digest)
     }
 
     /// What the seat signs.

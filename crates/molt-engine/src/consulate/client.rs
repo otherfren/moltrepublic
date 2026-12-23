@@ -81,7 +81,7 @@ impl Caller {
 }
 
 /// Text and JSON as they are stored.
-pub(super) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> Result<(Option<ExtText>, Option<ExtText>), Parts> {
+pub(crate) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> Result<(Option<ExtText>, Option<ExtText>), Parts> {
     let len = |p: Option<&ExtText>| p.map_or(0, |p| p.0.len());
     let max = usize::try_from(max.min(CONTENT_MAX)).unwrap_or(usize::MAX);
     let text = text.filter(|t| !t.0.is_empty());
@@ -99,7 +99,7 @@ pub(super) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> R
     Ok((text, json))
 }
 
-pub(super) enum Parts {
+pub(crate) enum Parts {
     TooLarge,
     Malformed(String),
 }

@@ -849,7 +849,7 @@ fn stmt(said: Said) -> Statement {
 }
 
 fn confirm(peer_nonce: Option<u64>) -> Said {
-    Said::Confirm { nonce: h(1), peer_nonce: peer_nonce.map(h), card: h(8) }
+    Said::Confirm { rev: 7, nonce: h(1), peer_nonce: peer_nonce.map(h), card: h(8) }
 }
 
 fn told(reply_to: Option<u64>) -> Said {
@@ -895,8 +895,8 @@ fn statement_bytes_are_pinned() {
     let want = [
         framed("molt-dip-card-v1", "", "", card_body("two", &h(4))),
         framed("molt-dip-card-v1", "", "", card_body("", "")),
-        framed("molt-dip-confirm-v1", &to, "", ls(&[&h(1), "", &h(8)])),
-        framed("molt-dip-confirm-v1", &to, &c, ls(&[&h(1), &h(2), &h(8)])),
+        framed("molt-dip-confirm-v1", &to, "", [le(7), ls(&[&h(1), "", &h(8)])].concat()),
+        framed("molt-dip-confirm-v1", &to, &c, [le(7), ls(&[&h(1), &h(2), &h(8)])].concat()),
         framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), "", &h(3)])),
         framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), &h(2), &h(3)])),
         framed("molt-dip-limit-v1", &to, &c, [le(1), le(5_000_000)].concat()),
@@ -976,6 +976,7 @@ fn every_part_moves_the_bytes() {
             new(FROM, TO, &h(5), Said::Separate),
             new(TO, FROM, &conn(), Said::Separate),
             stmt(Said::Message { id: h(1), reply_to: None, content: h(4) }),
+            stmt(Said::Confirm { rev: 8, nonce: h(1), peer_nonce: None, card: h(8) }),
             stmt(Said::Limit { rev: 2, bytes: 5_000_000 }),
             stmt(Said::Limit { rev: 1, bytes: 5_000_001 }),
             stmt(Said::Card(Card { name: "onet".to_string(), desc: "wo".to_string(), ..card() })),
@@ -1009,6 +1010,7 @@ fn a_statement_that_binds_too_little_is_refused() {
         (&a, Some(&b), Some(&c), confirm(None)),
         (&a, Some(&b), Some(&c), confirm(Some(3))),
         (&a, Some(&b), Some(&connection(&h(1), &h(1))), confirm(Some(1))),
+        (&a, Some(&b), None, Said::Confirm { rev: 0, nonce: h(1), peer_nonce: None, card: h(8) }),
         (&a, Some(&b), Some(&c), told(Some(1))),
         (&a, Some(&b), Some(&c), Said::Rekey { gen: 2, key: a.clone() }),
         (&a, Some(&b), Some(&c), Said::Rekey { gen: 2, key: b.clone() }),
@@ -1046,7 +1048,8 @@ fn a_reference_is_what_is_said_once() {
     assert!(same(Said::Rekey { gen: 2, key: h(5) }, Said::Rekey { gen: 2, key: h(6) }));
     assert!(same(Said::Card(card()), Said::Card(Card { inbox_pk: h(9), ..card() })));
     assert!(!same(Said::Limit { rev: 1, bytes: 5_000 }, Said::Limit { rev: 2, bytes: 5_000 }));
-    assert!(!same(confirm(Some(2)), Said::Confirm { nonce: h(1), peer_nonce: Some(h(2)), card: h(9) }));
+    assert!(!same(confirm(Some(2)), Said::Confirm { rev: 7, nonce: h(1), peer_nonce: Some(h(2)), card: h(9) }));
+    assert!(!same(confirm(Some(2)), Said::Confirm { rev: 8, nonce: h(1), peer_nonce: Some(h(2)), card: h(8) }));
     let refs: BTreeSet<String> = all_statements().iter().map(Statement::reference).collect();
     // the two cards and the two messages share theirs
     assert_eq!(refs.len(), all_statements().len() - 2);

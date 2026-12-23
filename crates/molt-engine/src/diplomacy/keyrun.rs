@@ -201,6 +201,11 @@ pub(crate) fn runs_to_keep(keys: &DaoKeys) -> Vec<Hash> {
     keys.slots.iter().filter(past).map(|s| s.run).collect()
 }
 
+/// The vote a stored step was made for.
+pub(super) fn vote_of(slot: &[u8]) -> Option<Vote> {
+    Slot::decode(slot).map(|s| s.vote)
+}
+
 /// The step in a slot of this machine.
 pub(crate) fn stage_of(slot: &[u8]) -> Option<Stage> {
     Stage::decode(&Slot::decode(slot)?.step).ok()
@@ -261,6 +266,13 @@ impl Slot {
         }
         r.is_empty().then_some(Self { vote, start, step, inbox })
     }
+}
+
+/// The same step under another vote.
+#[cfg(test)]
+pub(super) fn of_vote(slot: &[u8], init: u64) -> Zeroizing<Vec<u8>> {
+    let s = Slot::decode(slot).expect("a slot");
+    Slot::encode(Vote { init, ..s.vote }, &s.start, &s.step, &s.inbox)
 }
 
 /// The same step as a build would store it that computes other frames.
@@ -715,6 +727,11 @@ impl KeyRuns {
     /// [`record_fits`] for this republic; without it no run starts.
     pub(crate) fn set_fits(&mut self, fits: bool) {
         self.fits = fits;
+    }
+
+    /// The store has no place for one more run.
+    pub(crate) fn is_full(&self) -> bool {
+        self.full
     }
 
     /// The run this seat is in.

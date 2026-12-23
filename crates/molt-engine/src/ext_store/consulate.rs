@@ -59,6 +59,8 @@ const MESSAGE_KIND: u8 = 5;
 const CONFIRM_KIND: u8 = 6;
 
 impl StoreRecord for ExtRecord {
+    type Index = ();
+
     fn read(bytes: &[u8]) -> Result<Self, String> {
         Self::from_bytes(bytes)
     }
@@ -141,7 +143,7 @@ impl StoreRecord for ExtRecord {
 }
 
 /// The start of the text, else of the JSON, for the lists.
-fn preview(text: Option<ExtText>, json: Option<ExtText>) -> (Option<ExtText>, Option<ExtText>) {
+pub(crate) fn preview(text: Option<ExtText>, json: Option<ExtText>) -> (Option<ExtText>, Option<ExtText>) {
     let cut = |t: ExtText| ExtText(t.0.chars().take(PREVIEW_CHARS).collect());
     match text {
         Some(t) => (Some(cut(t)), None),

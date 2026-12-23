@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::ModeValue;
-use crate::ext_store::{put_all, tagged};
+use crate::ext_store::{put_all, tagged, ExtText};
 
 const GROUPS: usize = 12;
 
@@ -110,7 +110,9 @@ pub enum ContactState {
     WaitingPartner,
     /// Both DAOs decided.
     Active,
-    /// It has ended.
+    /// The partner ended it; a vote of ours files it away.
+    EndedByPartner,
+    /// We ended it.
     Separated,
 }
 
@@ -146,6 +148,10 @@ pub struct ContactsView {
     pub mode: ModeValue,
     /// The DAO key; `None` until it is final here.
     pub key: Option<String>,
+    /// What keeps this seat out of the next key, until its member ends it
+    /// ([`crate::Command::DiplomacyKeyRestart`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_trouble: Option<KeyTrouble>,
     /// The DAO's card is signed: links can be made.
     pub card: bool,
     /// Links of ours still open.
@@ -155,6 +161,112 @@ pub struct ContactsView {
     /// The contacts.
     pub contacts: Vec<ContactView>,
 }
+
+/// Why this seat can take part in no new key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyTrouble {
+    /// The branch the members chose does not have the key of its share.
+    Displaced,
+    /// Shares of old votes take all the room.
+    NoRoom,
+}
+
+/// The two folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Folder {
+    /// What partners said.
+    Inbox,
+    /// What this DAO says, open proposals too.
+    Outbox,
+}
+
+/// How a message stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageState {
+    /// A partner's.
+    Received,
+    /// Not decided.
+    Proposed,
+    /// Its block is not final yet.
+    Settling,
+    /// Waits for enough seats with a key share.
+    Signing,
+    /// Under way until the partner acknowledges it.
+    Sending,
+    /// m of the partner's seats say they stored it.
+    Delivered,
+    /// It never goes out, or no more.
+    Cancelled,
+    /// Held up by the pause.
+    Held,
+}
+
+/// A partner's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideText {
+    /// Always true.
+    pub untrusted: bool,
+    /// The text part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ExtText>,
+    /// The JSON part, as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<ExtText>,
+}
+
+/// A message; in a list only the start of its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageView {
+    /// Names it in [`crate::Command::DiplomacyRead`] and as `reply_to`.
+    pub id: String,
+    /// The connection.
+    pub peer: String,
+    /// How it stands.
+    pub state: MessageState,
+    /// When it came here, unix seconds.
+    pub at: u64,
+    /// The seat that wrote it, on one of ours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The message it answers, where that is here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// Since when it is under way without a receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_since: Option<u64>,
+    /// Our text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ExtText>,
+    /// Our JSON, as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<ExtText>,
+    /// The partner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<OutsideText>,
+}
+
+/// One page of a folder ([`crate::Reply::DiplomacyList`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagesView {
+    /// The switch.
+    pub mode: ModeValue,
+    /// This seat holds what the others hold.
+    pub synced: bool,
+    /// Rows on all pages.
+    pub total: usize,
+    /// This page, from 0.
+    pub page: usize,
+    /// Pages.
+    pub pages: usize,
+    /// The newest first.
+    pub rows: Vec<MessageView>,
+}
+
+/// Rows of a page.
+pub const PAGE_ROWS: usize = 50;
 
 #[cfg(test)]
 mod tests {

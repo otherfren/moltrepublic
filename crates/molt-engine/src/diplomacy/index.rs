@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What Diplomacy looks its records up by. A beat asks for every partner's
+//! card and every message's receipt; walking the store for each would read
+//! thousands of statements a second.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use molt_core::diplomacy::{Said, Statement};
+use molt_core::ext_store::{DipRecord, Side};
+use molt_net::ext_frames::Hash;
+
+use crate::ext_store::shelf::hash_of;
+
+/// Roots by a number that grows, and the root where two share one.
+type Newest = BTreeSet<(u32, Hash)>;
+
+/// A statement as held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Told {
+    pub(super) said: Statement,
+    pub(super) digest: String,
+    ours: bool,
+    hex: String,
+    /// It has our receipt, and a seat says it sent that.
+    receipted: bool,
+    answered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Row {
+    Told(Box<Told>),
+    /// The parts of one of our messages.
+    Content,
+    InboxKey,
+    /// A link's token; ours, or one we took in.
+    Invite(bool),
+}
+
+#[derive(Default)]
+pub(crate) struct Index {
+    rows: BTreeMap<Hash, Row>,
+    cards: BTreeMap<String, Newest>,
+    confirms: BTreeMap<String, Newest>,
+    separates: BTreeMap<String, BTreeSet<Hash>>,
+    messages: BTreeMap<String, BTreeMap<String, Hash>>,
+    own_cards: BTreeMap<String, Newest>,
+    own_confirms: BTreeMap<(String, String), Newest>,
+    own_messages: BTreeMap<String, Hash>,
+    own_digests: BTreeMap<String, Hash>,
+    contents: BTreeSet<Hash>,
+    pub(super) inbox_keys: BTreeSet<Hash>,
+    pub(super) links: BTreeSet<Hash>,
+    pub(super) taken: BTreeSet<Hash>,
+    /// A partner's statements by the reference of their receipt.
+    receipts: BTreeMap<Hash, Hash>,
+    /// Those without our receipt, and those whose receipt nobody sent.
+    pub(super) owed: BTreeSet<Hash>,
+    pub(super) unsaid: BTreeSet<Hash>,
+}
+
+fn cut<K: Ord, S, T>(map: &mut BTreeMap<K, S>, key: &K, f: impl FnOnce(&mut S) -> T, empty: impl Fn(&S) -> bool) {
+    if let Some(set) = map.get_mut(key) {
+        f(set);
+        if empty(set) {
+            map.remove(key);
+        }
+    }
+}
+
+fn read(old: Option<&Row>, records: &mut dyn Iterator<Item = &DipRecord>) -> Option<Row> {
+    let (mut told, mut receipted, mut answered) = (None, false, false);
+    for r in records {
+        match r {
+            DipRecord::Content(_) => return Some(Row::Content),
+            DipRecord::InboxKey(_) => return Some(Row::InboxKey),
+            DipRecord::Invite(i) => return Some(Row::Invite(i.card.is_none())),
+            DipRecord::Statement(s) => told = Some((true, &s.stmt)),
+            DipRecord::Inbound(i) => told = Some((false, &i.stmt)),
+            DipRecord::Receipt(r) => receipted |= r.side == Side::Ours,
+            DipRecord::Mark(m) => answered |= m.sent.is_some(),
+            DipRecord::Arrival(_) => {}
+        }
+    }
+    let (ours, hex) = told?;
+    if let Some(Row::Told(t)) = old.filter(|o| matches!(o, Row::Told(t) if t.hex == *hex)) {
+        return Some(Row::Told(Box::new(Told { receipted, answered, ..(**t).clone() })));
+    }
+    let said = Statement::from_bytes(&hex::decode(hex).ok()?).ok()?;
+    Some(Row::Told(Box::new(Told { digest: said.digest(), said, ours, hex: hex.clone(), receipted, answered })))
+}
+
+impl Index {
+    pub(super) fn set(&mut self, id: &Hash, records: &mut dyn Iterator<Item = &DipRecord>) {
+        let new = read(self.rows.get(id), records);
+        if self.rows.get(id) == new.as_ref() {
+            return;
+        }
+        if let Some(old) = self.rows.remove(id) {
+            self.change(id, &old, false);
+        }
+        if let Some(new) = new {
+            self.change(id, &new, true);
+            self.rows.insert(*id, new);
+        }
+    }
+
+    fn change(&mut self, id: &Hash, row: &Row, add: bool) {
+        let flip = |set: &mut BTreeSet<Hash>, yes: bool| {
+            if add && yes { set.insert(*id) } else { set.remove(id) };
+        };
+        match row {
+            Row::Content => flip(&mut self.contents, true),
+            Row::InboxKey => flip(&mut self.inbox_keys, true),
+            Row::Invite(ours) => {
+                flip(&mut self.links, *ours);
+                flip(&mut self.taken, !*ours);
+            }
+            Row::Told(t) => self.tell(id, t, add),
+        }
+    }
+
+    fn tell(&mut self, id: &Hash, t: &Told, add: bool) {
+        let newest = |map: &mut BTreeMap<String, Newest>, key: &str, rev: u32| {
+            if add {
+                map.entry(key.to_string()).or_default().insert((rev, *id));
+            } else {
+                cut(map, &key.to_string(), |s| s.remove(&(rev, *id)), BTreeSet::is_empty);
+            }
+        };
+        let (from, to) = (t.said.from(), t.said.to().unwrap_or_default());
+        if t.ours {
+            if add {
+                self.own_digests.insert(t.digest.clone(), *id);
+            } else {
+                self.own_digests.remove(&t.digest);
+            }
+            match t.said.said() {
+                Said::Card(c) => newest(&mut self.own_cards, from, c.rev),
+                Said::Confirm { rev, .. } => {
+                    let key = (from.to_string(), to.to_string());
+                    if add {
+                        self.own_confirms.entry(key).or_default().insert((*rev, *id));
+                    } else {
+                        cut(&mut self.own_confirms, &key, |s| s.remove(&(*rev, *id)), BTreeSet::is_empty);
+                    }
+                }
+                Said::Message { id: m, .. } if add => drop(self.own_messages.insert(m.clone(), *id)),
+                Said::Message { id: m, .. } => drop(self.own_messages.remove(m)),
+                _ => {}
+            }
+            return;
+        }
+        match t.said.said() {
+            Said::Card(c) => newest(&mut self.cards, from, c.rev),
+            Said::Confirm { rev, .. } => newest(&mut self.confirms, from, *rev),
+            Said::Separate if add => drop(self.separates.entry(from.to_string()).or_default().insert(*id)),
+            Said::Separate => cut(&mut self.separates, &from.to_string(), |s| s.remove(id), BTreeSet::is_empty),
+            Said::Message { id: m, .. } if add => {
+                self.messages.entry(from.to_string()).or_default().insert(m.clone(), *id);
+            }
+            Said::Message { id: m, .. } => cut(&mut self.messages, &from.to_string(), |s| s.remove(m), BTreeMap::is_empty),
+            _ => {}
+        }
+        let Some(receipt) = t.said.receipt().map(|r| hash_of(&r.reference())) else { return };
+        if !add {
+            self.receipts.remove(&receipt);
+            self.owed.remove(id);
+            self.unsaid.remove(id);
+            return;
+        }
+        self.receipts.insert(receipt, *id);
+        if !t.receipted {
+            self.owed.insert(*id);
+        } else if !t.answered {
+            self.unsaid.insert(*id);
+        }
+    }
+
+    pub(super) fn told(&self, id: &Hash) -> Option<&Told> {
+        match self.rows.get(id)? {
+            Row::Told(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// A partner's statement.
+    pub(super) fn inbound(&self, id: &Hash) -> Option<&Told> {
+        self.told(id).filter(|t| !t.ours)
+    }
+
+    /// One of ours.
+    pub(super) fn own(&self, id: &Hash) -> Option<&Told> {
+        self.told(id).filter(|t| t.ours)
+    }
+
+    /// The keys that sent a card.
+    pub(super) fn carded(&self) -> impl Iterator<Item = &String> {
+        self.cards.keys()
+    }
+
+    pub(super) fn cards_of(&self, pk: &str) -> impl DoubleEndedIterator<Item = &Hash> {
+        self.cards.get(pk).into_iter().flatten().map(|(_, id)| id)
+    }
+
+    pub(super) fn confirms_of(&self, pk: &str) -> impl DoubleEndedIterator<Item = &Hash> {
+        self.confirms.get(pk).into_iter().flatten().map(|(_, id)| id)
+    }
+
+    pub(super) fn separates_of(&self, pk: &str) -> impl Iterator<Item = &Hash> {
+        self.separates.get(pk).into_iter().flatten()
+    }
+
+    pub(super) fn message(&self, pk: &str, id: &str) -> Option<&Hash> {
+        self.messages.get(pk)?.get(id)
+    }
+
+    pub(super) fn messages_of(&self, pk: &str) -> impl Iterator<Item = &Hash> {
+        self.messages.get(pk).into_iter().flat_map(BTreeMap::values)
+    }
+
+    pub(super) fn all_messages(&self) -> impl Iterator<Item = &Hash> {
+        self.messages.values().flat_map(BTreeMap::values)
+    }
+
+    pub(super) fn all_contents(&self) -> impl Iterator<Item = &Hash> {
+        self.contents.iter()
+    }
+
+    pub(super) fn own_cards_of(&self, key: &str) -> impl DoubleEndedIterator<Item = &Hash> {
+        self.own_cards.get(key).into_iter().flatten().map(|(_, id)| id)
+    }
+
+    /// Our confirms from `key` for `pk`: the newest of each connection.
+    pub(super) fn own_confirms_of(&self, key: &str, pk: &str) -> impl DoubleEndedIterator<Item = &Hash> {
+        self.own_confirms.get(&(key.to_string(), pk.to_string())).into_iter().flatten().map(|(_, id)| id)
+    }
+
+    /// Our message as signed.
+    pub(super) fn own_message(&self, id: &str) -> Option<&Hash> {
+        self.own_messages.get(id)
+    }
+
+    /// Our statement of this digest.
+    pub(super) fn own_said(&self, digest: &str) -> Option<&Hash> {
+        self.own_digests.get(digest)
+    }
+
+    /// The statement that the receipt of this reference acknowledges.
+    pub(super) fn receipted_by(&self, reference: &Hash) -> Option<&Hash> {
+        self.receipts.get(reference)
+    }
+}

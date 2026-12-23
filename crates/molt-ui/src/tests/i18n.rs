@@ -330,6 +330,11 @@ fn diplomacy_refusals_render_in_german() {
         D::Fingerprint,
         D::NoCommonRelay,
         D::NoChange,
+        D::NotActive,
+        D::EndedByPartner,
+        D::NoContent,
+        D::Undelivered,
+        D::ConfirmRestart,
     ];
     for r in voids.into_iter().map(D::Void).chain(plain) {
         let english = r.to_string();

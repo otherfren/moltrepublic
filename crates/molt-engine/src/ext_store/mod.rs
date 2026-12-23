@@ -137,6 +137,10 @@ impl<R: PartialEq> Waiting<R> {
         self.list.iter().filter(move |w| w.root == *root).map(|w| &w.rec)
     }
 
+    pub(crate) fn all(&self) -> impl Iterator<Item = &R> {
+        self.list.iter().map(|w| &w.rec)
+    }
+
     fn bytes(&self) -> usize {
         self.list.iter().map(|w| w.len).sum()
     }
@@ -253,6 +257,10 @@ impl<B: Rules> Open<B> {
             news: BTreeSet::new(),
             gone: false,
         }
+    }
+
+    pub(crate) fn take_news(&mut self) -> BTreeSet<Hash> {
+        std::mem::take(&mut self.news)
     }
 
     /// Queues an own record for the peers.

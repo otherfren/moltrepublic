@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use super::book::Diplomacy;
 use super::post::order;
 use crate::ext_store::shelf::hash_of;
-use crate::ext_store::Open;
+use crate::ext_store::{Open, Verdict};
 use crate::State;
 
 const PERIOD_SECS: u64 = 30 * 86_400;
@@ -27,7 +27,7 @@ pub(super) const KEEP_SECS: u64 = 21 * 86_400;
 const STEP_SECS: u64 = 60;
 /// A clock this much ahead may open the next period.
 const SKEW_SECS: u64 = 3_600;
-/// Secrets one seat may draw in a period.
+/// Secrets one seat may draw in a period: 255 seats leave half of it free.
 const PER_SEAT: usize = 8;
 
 /// The first epoch of the period at `now`.
@@ -55,12 +55,9 @@ pub(super) fn public(k: &InboxKey) -> Option<String> {
 
 /// The secrets held, newest epoch first and the seats in order.
 pub(super) fn held(o: &Open<Diplomacy>) -> Vec<&InboxKey> {
-    let mut all: Vec<&InboxKey> = o
-        .shelf
-        .roots()
-        .flat_map(|(_, e)| e.records())
-        .filter_map(|h| if let DipRecord::InboxKey(k) = &h.rec { Some(k) } else { None })
-        .collect();
+    let roots = o.shelf.index().inbox_keys.iter().filter_map(|id| o.shelf.root(id));
+    let keys = roots.flat_map(|e| e.records()).filter_map(|h| if let DipRecord::InboxKey(k) = &h.rec { Some(k) } else { None });
+    let mut all: Vec<&InboxKey> = keys.collect();
     all.sort_by(|a, b| b.epoch.cmp(&a.epoch).then(a.by.cmp(&b.by)));
     all
 }
@@ -91,17 +88,26 @@ impl State {
         (newest.epoch >= first && Some(&newest.basis) == self.dip_basis().as_ref()).then_some(newest.epoch)
     }
 
-    /// Why a peer's secret is not taken.
-    pub(super) fn dip_inbox_refusal(o: &Open<Diplomacy>, k: &InboxKey, now: u64) -> Option<&'static str> {
+    /// Whether a peer's secret is taken. One far up in its period would leave
+    /// no number for the next: it waits for those before it.
+    pub(super) fn dip_inbox_fits(o: &Open<Diplomacy>, k: &InboxKey, now: u64) -> Result<(), Verdict> {
         if now >= not_after(k.epoch) {
-            return Some("epoch over");
+            return Err(Verdict::No("epoch over"));
         }
         if k.epoch >= first_epoch(now.saturating_add(SKEW_SECS)).saturating_add(PER_PERIOD) {
-            return Some("epoch ahead");
+            return Err(Verdict::No("epoch ahead"));
         }
-        let period = k.epoch / PER_PERIOD;
-        let of_seat = held(o).iter().filter(|h| h.by == k.by && h.epoch != k.epoch && h.epoch / PER_PERIOD == period).count();
-        (of_seat >= PER_SEAT).then_some("epochs of one seat")
+        let first = k.epoch - k.epoch % PER_PERIOD;
+        let all = held(o);
+        let of_period = || all.iter().filter(|h| h.epoch >= first && h.epoch - first < PER_PERIOD);
+        let next = of_period().map(|h| h.epoch.saturating_add(1)).max().unwrap_or(first);
+        if k.epoch > next {
+            return Err(Verdict::Wait);
+        }
+        if of_period().filter(|h| h.by == k.by && h.epoch != k.epoch).count() >= PER_SEAT {
+            return Err(Verdict::No("epochs of one seat"));
+        }
+        Ok(())
     }
 
     /// Draws the epoch's secret when it is due and this seat's turn.

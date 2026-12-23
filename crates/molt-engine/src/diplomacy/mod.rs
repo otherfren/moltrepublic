@@ -8,8 +8,11 @@
 mod book;
 mod contact;
 mod drive;
+mod group;
 mod inbox_key;
+mod index;
 mod keyrun;
+mod message;
 mod post;
 mod sign;
 
@@ -23,6 +26,7 @@ pub(crate) struct DipRt {
     pub(crate) ext: crate::ext_store::ExtRuntime<Diplomacy>,
     drawing: inbox_key::Drawing,
     post: post::Post,
+    group: group::Read,
 }
 
 /// The most `t * n` a key is made for. The dearest step grows with it and runs
@@ -40,5 +44,7 @@ mod contact_tests;
 mod drive_tests;
 #[cfg(test)]
 mod keyrun_tests;
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod sign_tests;

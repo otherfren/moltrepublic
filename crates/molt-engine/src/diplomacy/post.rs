@@ -4,15 +4,15 @@
 //! two seats listen at each mailbox, and what they hear is stored before it
 //! counts as read. Sealing, opening and the sockets are off the actor.
 //!
-//! Sending repeats until the DAO has nothing to say to that partner any more:
-//! a relay may drop what it took.
+//! A statement is sent until the partner acknowledges it: a relay may drop
+//! what it took. A receipt goes once, and again when the partner repeats.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use molt_core::diplomacy::{Contact, ModeValue, RELAYS_MAX};
-use molt_core::ext_store::{DipRecord, ExtText, Inbound, MemberSecret, Sent};
+use molt_core::diplomacy::{DiplomacyRefusal, ModeValue, Said, Statement, RELAYS_MAX};
+use molt_core::ext_store::{DipRecord, ExtText, Inbound, MemberSecret, Receipt, Sent, Side};
 use molt_core::vault::SecretBytes;
 use molt_core::{put_bytes, Command, MoltError, Reply};
 use molt_daokey::rand_core::SeedableRng;
@@ -22,8 +22,9 @@ use molt_net::dip_lane::{DipLane, Mail, Partner};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::book::{invite, marks, own, Diplomacy};
-use super::contact::{card_of, link_of, token_to, Gate};
+use super::book::{content_hash, invite, marks, own, receipt, Diplomacy, End};
+use super::contact::{card_of, is_acknowledged, refused, token_to, Gate};
+use super::group::Party;
 use super::inbox_key::{self, held};
 use crate::chain::finality::AppliedAt;
 use crate::ext_store::shelf::hash_of;
@@ -40,8 +41,12 @@ const WAIT_FIRST_SECS: u64 = 60;
 const WAIT_LAST_SECS: u64 = 6 * 3_600;
 /// A seat tries itself after this, whatever the others say they did.
 const OWN_SECS: u64 = 7 * 86_400;
-/// A partner that repeats itself lacks our answer; answered this often.
+/// A partner that is heard is there: it gets what it lacks this soon.
 const AGAIN_SECS: u64 = 3_600;
+/// One that repeats itself lacks our receipt; it goes out again this often.
+const RECEIPT_SECS: u64 = 600;
+/// Repeats of deleted messages answered at once.
+const ECHOES_MAX: usize = 256;
 const LISTENERS: usize = 2;
 const DAY: u64 = 86_400;
 /// After a listener ended or could not start.
@@ -110,11 +115,52 @@ impl Drop for Ear {
     }
 }
 
+/// One thing a partner is to hear.
+enum What {
+    /// The card, and the confirm that names it.
+    Confirm,
+    /// One of our statements, alone.
+    Notice,
+    /// Our message of this id.
+    Message(String),
+    /// The receipt for the partner's statement under this root.
+    Receipt,
+    /// The same for a deleted one.
+    Echo,
+}
+
+/// What is due, and how often it was tried.
+struct Due {
+    peer: String,
+    relays: Vec<String>,
+    /// The mailbox's nonce, or the link's token.
+    nonce: MemberSecret,
+    inbox: (u32, String),
+    root: String,
+    what: What,
+    last: Option<Sent>,
+    mine: Option<Sent>,
+}
+
+impl Due {
+    fn k(&self) -> u32 {
+        self.last.map_or(0, |s| s.k.saturating_add(1))
+    }
+}
+
+/// A repeat of a deleted message, and the receipt for it.
+struct Echo {
+    peer: String,
+    said: Statement,
+    sig: String,
+    heard: bool,
+    sent: Option<u64>,
+}
+
 /// What leaves in one attempt.
 pub(super) struct Parcel {
     pub(super) peer: String,
     pub(super) relays: Vec<String>,
-    /// The mailbox's nonce, or the link's token.
     pub(super) nonce: MemberSecret,
     inbox: InboxPublic,
     /// In this order, each with a time of its own.
@@ -139,10 +185,13 @@ pub(super) struct Post {
     /// The latest attempt of anybody, and this seat's.
     tried: BTreeMap<(String, bool), Tried>,
     failed: BTreeMap<String, u64>,
-    /// Attempts under way.
-    busy: BTreeMap<String, Attempting>,
-    /// Partners that repeated themselves.
-    again: BTreeSet<String>,
+    /// Attempts under way, one per partner, and what each sends.
+    busy: BTreeMap<String, (String, Attempting)>,
+    /// When a partner was heard last.
+    heard: BTreeMap<String, u64>,
+    /// Statements of partners that came again, and when.
+    again: BTreeMap<String, u64>,
+    echoes: BTreeMap<String, Echo>,
     ears: BTreeMap<String, Ear>,
     ears_at: BTreeMap<String, u64>,
     /// Instead of the lane.
@@ -168,6 +217,12 @@ impl Drop for Attempting {
     }
 }
 
+impl Parcel {
+    fn mailbox(&self) -> Result<Mailbox, &'static str> {
+        inbox_key::bytes(&self.nonce).map(|n| Mailbox::new(&n)).ok_or("no mailbox")
+    }
+}
+
 struct Attempt {
     lane: DipLane,
     parcel: Parcel,
@@ -187,12 +242,12 @@ impl Attempt {
 
     async fn send(&self) -> Result<(), String> {
         let p = &self.parcel;
-        let mailbox = Mailbox::new(&hash_of(&p.nonce.0));
+        let mailbox = p.mailbox()?;
         let partner = Partner { id: p.peer.clone(), relays: p.relays.clone() };
         let seed = super::drive::random().ok_or("no random numbers")?;
         let mut rng = rand_chacha::ChaCha20Rng::from_seed(*seed);
         let prove = move |tag: &Hash, author: &Hash, event: &[u8]| mailbox.prove(tag, author, event).ok();
-        let tags = Mailbox::new(&hash_of(&p.nonce.0));
+        let tags = p.mailbox()?;
         for (i, envelope) in p.envelopes.iter().enumerate() {
             if i > 0 {
                 // a relay hands out one second's events in any order
@@ -234,7 +289,8 @@ impl Listening {
     /// Ends when something was not stored: whoever comes next reads from the
     /// last time all was.
     async fn run(self) {
-        let mailbox = Arc::new(Mailbox::new(&hash_of(&self.at.nonce.0)));
+        let Some(nonce) = inbox_key::bytes(&self.at.nonce) else { return };
+        let mailbox = Arc::new(Mailbox::new(&nonce));
         let (tags, proves) = (mailbox.clone(), mailbox);
         let (tx, mut rx) = mpsc::channel(1);
         let partner = Partner { id: self.mailbox.clone(), relays: self.at.relays.clone() };
@@ -283,7 +339,7 @@ impl Listening {
     /// `false`: not stored.
     async fn take(&self, assembly: &mut Assembly, mail: Mail) -> bool {
         let secrets = self.secrets.borrow().clone();
-        let held = secrets.iter().filter_map(|(epoch, s)| Some(InboxSecret::new(*epoch, &hash_of_secret(s)?))).collect::<Vec<_>>();
+        let held = secrets.iter().filter_map(|(epoch, s)| Some(InboxSecret::new(*epoch, &*inbox_key::bytes(s)?))).collect::<Vec<_>>();
         let part = held.chunks(MAX_SECRETS).find_map(|some| seal::open(some, &mail.tag, &mail.event).ok());
         let Some(part) = part else {
             tracing::debug!("diplomacy_mail=unopened");
@@ -309,15 +365,11 @@ impl Listening {
     }
 }
 
-fn hash_of_secret(s: &MemberSecret) -> Option<Hash> {
-    inbox_key::bytes(s).map(|b| *b)
-}
-
-fn envelope(stmt: &str, sig: &str) -> Option<molt_daokey::SecretBytes> {
+fn envelope(stmt: Vec<u8>, sig: &str, text: Option<ExtText>, json: Option<ExtText>) -> Option<molt_daokey::SecretBytes> {
     let mut signature = [0; 64];
     hex::decode_to_slice(sig, &mut signature).ok()?;
-    let e = seal::Envelope { statement: hex::decode(stmt).ok()?, signature, text: Vec::new(), json: Vec::new(), second: None };
-    e.encode().ok()
+    let bytes = |t: Option<ExtText>| t.map(|t| t.0.into_bytes()).unwrap_or_default();
+    seal::Envelope { statement: stmt, signature, text: bytes(text), json: bytes(json), second: None }.encode().ok()
 }
 
 impl State {
@@ -349,140 +401,248 @@ impl State {
         }
         self.dip_draw(now);
         self.dip_count();
-        self.dip_stop();
+        self.dip_stop(now);
         self.dip_send_due(now);
         self.dip_ears(now);
+        let news = self.dip.ext.open.as_mut().map(|o| o.take_news()).unwrap_or_default();
+        if !news.is_empty() {
+            self.emit_session(crate::SessionScope::Full);
+        }
     }
 
     /// How long each decision that is not final has stood here.
     fn dip_count(&mut self) {
         let passed = self.dip_running();
         let step = self.dip.post.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
-        let open: BTreeMap<u64, String> = self
-            .dip_contacts()
-            .iter()
-            .filter_map(|(id, _)| match self.applied_at(*id) {
-                AppliedAt::Held(h) if !self.is_final(h) => Some((*id, self.dip_block(h))),
+        let decisions = self.dip_decisions();
+        let open: BTreeMap<u64, (String, bool)> = decisions
+            .into_iter()
+            .filter_map(|(id, ends)| match self.dip_applied(id) {
+                (AppliedAt::Held(h), block) if !self.is_final(h) => Some((id, (block, ends))),
                 _ => None,
             })
             .collect();
-        self.dip.post.stood.retain(|id, s| open.get(id) == Some(&s.block));
+        self.dip.post.stood.retain(|id, s| open.get(id).is_some_and(|(block, _)| *block == s.block));
         self.dip.post.fork = !open.is_empty() && self.effects_fork_open(&self.fire_wait());
-        let step = if self.dip.post.fork || self.dip_silent() { 0 } else { step };
-        for (id, block) in open {
+        let step = if self.dip.post.fork || self.dip_mute() { 0 } else { step };
+        let paused = self.dip_silent();
+        for (id, (block, ends)) in open {
+            // an end is told in every mode
+            let step = if paused && !ends { 0 } else { step };
             let s = self.dip.post.stood.entry(id);
             // the beat before did not see a new one
             s.and_modify(|s| s.secs = s.secs.saturating_add(step)).or_insert(Stood { block, secs: 0 });
         }
     }
 
-    /// What to say to `c` now, and the attempt it is at.
-    fn dip_parcel(&self, o: &Open<Diplomacy>, c: &Contact, now: u64) -> Option<(Parcel, Option<Sent>, Option<Sent>)> {
-        let theirs = card_of(o, &c.pk).filter(|t| now < t.card.inbox_not_after)?;
-        let said = self.dip_confirm(o, c, now)?;
-        let root = said.reference();
-        let entry = o.shelf.root(&hash_of(&root))?;
-        let (confirm, _) = own(entry)?;
-        let card = self.dip_own_card(o, now)?;
-        let nonce = link_of(o, c).peer_nonce.map(MemberSecret).or_else(|| token_to(o, &c.pk))?;
-        let sent = |m: &molt_core::ext_store::DipMark| m.sent;
-        let last = marks(entry).filter_map(sent).max_by_key(|s| (s.k, s.at));
-        let mine = marks(entry).find(|m| m.by == self.member()).and_then(sent);
-        let parcel = Parcel {
-            peer: c.peer.clone(),
-            relays: c.relays.clone(),
-            nonce,
-            inbox: InboxPublic::new(theirs.card.inbox_epoch, hash_of(&theirs.card.inbox_pk)).ok()?,
-            envelopes: vec![envelope(&card.stmt, &card.sig)?, envelope(&confirm.stmt, &confirm.sig)?],
-            root,
-            k: last.map_or(0, |s| s.k.saturating_add(1)),
-        };
-        Some((parcel, last, mine))
+    /// What each partner is to hear now, the first thing first. Built from
+    /// the chain and the store alone, so a taken-back vote or an ended
+    /// connection is gone from it at once.
+    fn dip_dues(&self, o: &Open<Diplomacy>, now: u64, only: Option<&str>) -> Vec<Due> {
+        let mut out = Vec::new();
+        if self.dip_mute() {
+            return out;
+        }
+        let (g, ix, mode) = (self.dip_group(), o.shelf.index(), self.diplomacy_mode().value);
+        let mut receipts: BTreeMap<&str, Vec<(String, What)>> = BTreeMap::new();
+        let again = self.dip.post.again.keys().map(|r| hash_of(r)).filter(|r| !ix.unsaid.contains(r));
+        for root in ix.unsaid.iter().copied().chain(again) {
+            let signed = o.shelf.root(&root).is_some_and(|e| receipt(e, Side::Ours).is_some());
+            let Some(t) = ix.inbound(&root).filter(|t| signed && (mode != ModeValue::Off || matches!(t.said.said(), Said::Separate))) else { continue };
+            receipts.entry(t.said.from()).or_default().push((hex::encode(root), What::Receipt));
+        }
+        for p in g.parties().filter(|p| only.map_or(true, |peer| p.contact().peer == peer)) {
+            let c = p.contact();
+            let heard = match p {
+                Party::Live(id, _) => self.dip_gate(id) == Gate::Due,
+                Party::Ended(_) => self.dip_lingers(o, p, now),
+            };
+            let Some(theirs) = card_of(o, &c.pk).filter(|t| heard && now < t.card.inbox_not_after) else { continue };
+            let link = self.dip_link(o, c);
+            let Some(nonce) = link.peer_nonce.clone().map(MemberSecret).or_else(|| token_to(o, &c.pk).filter(|_| p.is_live())) else {
+                continue;
+            };
+            // signed, and the partner does not say it has it
+            let open = |s: &Statement| {
+                let root = s.reference();
+                (o.shelf.root(&hash_of(&root)).is_some() && !is_acknowledged(o, &s.digest())).then_some(root)
+            };
+            let mut items: Vec<(String, What)> = Vec::new();
+            if let Party::Ended(e) = p {
+                let notice = self.dip_notice(o, c).filter(|_| self.dip_gate(e.id) == Gate::Due);
+                items.extend(notice.and_then(|s| open(&s)).map(|root| (root, What::Notice)));
+            } else if mode == ModeValue::On && !self.dip_ended_by_partner(o, c) {
+                let said = self.dip_confirm(o, c, now).map(|s| (s.reference(), is_acknowledged(o, &s.digest())));
+                let said = said.filter(|(root, known)| o.shelf.root(&hash_of(root)).is_some() && !(*known && link.active));
+                items.extend(said.map(|(root, _)| (root, What::Confirm)));
+            }
+            items.extend(receipts.remove(c.pk.as_str()).unwrap_or_default());
+            let echoes = self.dip.post.echoes.iter().filter(|(_, e)| e.peer == c.peer && e.heard && mode != ModeValue::Off);
+            items.extend(echoes.map(|(root, _)| (root.clone(), What::Echo)));
+            if mode == ModeValue::On && p.is_live() {
+                let to = g.messages.iter().filter(|d| d.message.peer == c.peer);
+                let said = to.filter_map(|d| Some((self.dip_message_due(o, &g, d)?, d)));
+                items.extend(said.filter_map(|(s, d)| Some((open(&s)?, What::Message(d.message.id.clone())))));
+            }
+            for (root, what) in items {
+                let sent = |m: &molt_core::ext_store::DipMark| m.sent;
+                let e = o.shelf.root(&hash_of(&root));
+                out.push(Due {
+                    peer: c.peer.clone(),
+                    relays: c.relays.clone(),
+                    nonce: nonce.clone(),
+                    inbox: (theirs.card.inbox_epoch, theirs.card.inbox_pk.clone()),
+                    last: e.into_iter().flat_map(marks).filter_map(sent).max_by_key(|s| (s.k, s.at)),
+                    mine: e.into_iter().flat_map(marks).find(|m| m.by == self.member()).and_then(sent),
+                    root,
+                    what,
+                });
+            }
+        }
+        out
     }
 
-    /// Ends attempts whose vote is gone or that a pause holds up.
-    fn dip_stop(&mut self) {
-        let mut said = BTreeSet::new();
-        if !self.dip_silent() {
-            said.extend(self.dip_contacts().into_iter().filter(|(id, _)| self.dip_gate(*id) == Gate::Due).map(|(_, c)| c.peer));
+    fn dip_parcel(&self, o: &Open<Diplomacy>, due: &Due, now: u64) -> Option<Parcel> {
+        let root = hash_of(&due.root);
+        let ours = || {
+            let s = own(o.shelf.root(&root)?)?;
+            Some((hex::decode(&s.stmt).ok()?, s.sig.clone()))
+        };
+        let alone = |(stmt, sig): (Vec<u8>, String)| Some(vec![envelope(stmt, &sig, None, None)?]);
+        let envelopes = match &due.what {
+            What::Notice => alone(ours()?)?,
+            What::Confirm => {
+                let card = self.dip_own_card(o, now)?;
+                let mut both = vec![envelope(hex::decode(&card.stmt).ok()?, &card.sig, None, None)?];
+                both.extend(alone(ours()?)?);
+                both
+            }
+            What::Message(id) => {
+                let bytes = self.ext_bytes(o, &content_hash(o.shelf.root(&hash_of(id))?)?)?;
+                let DipRecord::Content(c) = DipRecord::from_bytes(&bytes).ok()? else { return None };
+                let (stmt, sig) = ours()?;
+                vec![envelope(stmt, &sig, c.text, c.json)?]
+            }
+            What::Receipt => {
+                let sig = receipt(o.shelf.root(&root)?, Side::Ours)?.sig.clone();
+                alone((o.shelf.index().inbound(&root)?.said.receipt()?.to_bytes(), sig))?
+            }
+            What::Echo => {
+                let e = self.dip.post.echoes.get(&due.root)?;
+                alone((e.said.to_bytes(), e.sig.clone()))?
+            }
+        };
+        Some(Parcel {
+            peer: due.peer.clone(),
+            relays: due.relays.clone(),
+            nonce: due.nonce.clone(),
+            inbox: InboxPublic::new(due.inbox.0, hash_of(&due.inbox.1)).ok()?,
+            envelopes,
+            root: due.root.clone(),
+            k: due.k(),
+        })
+    }
+
+    /// Ends attempts whose vote or connection is gone, or that a pause holds
+    /// up.
+    fn dip_stop(&mut self, now: u64) {
+        if self.dip.post.busy.is_empty() {
+            return;
         }
-        self.dip.post.busy.retain(|peer, _| said.contains(peer));
+        let dues = self.dip.ext.open.as_ref().map(|o| self.dip_dues(o, now, None)).unwrap_or_default();
+        self.dip.post.busy.retain(|peer, (root, _)| dues.iter().any(|d| d.peer == *peer && d.root == *root));
     }
 
     /// [`Command::NetDipDue`]: whether this statement is still what this
     /// partner is to hear.
     pub(crate) fn cmd_net_dip_due(&mut self, peer: &str, root: &str, scope: Option<u64>) -> Result<Reply, MoltError> {
         let now = self.presence_now();
-        let said = || {
-            let o = self.dip.ext.open.as_ref()?;
-            let (_, c) = self.dip_contacts().into_iter().find(|(id, c)| c.peer == peer && self.dip_gate(*id) == Gate::Due)?;
-            self.dip_parcel(o, &c, now)
-        };
-        let due = self.net_scope_current(scope) && !self.dip_silent() && said().is_some_and(|(p, ..)| p.root == root);
-        if due { Ok(Reply::Ack) } else { Err(MoltError::Diplomacy(molt_core::diplomacy::DiplomacyRefusal::NoChange)) }
+        let said = || self.dip.ext.open.as_ref().is_some_and(|o| self.dip_dues(o, now, Some(peer)).iter().any(|d| d.root == root));
+        if self.net_scope_current(scope) && said() { Ok(Reply::Ack) } else { Err(refused(DiplomacyRefusal::NoChange)) }
     }
 
     fn dip_send_due(&mut self, now: u64) {
-        if self.dip_silent() {
-            return;
-        }
+        let Some(o) = self.dip.ext.open.as_ref() else { return };
         let (me, passed) = (self.member(), self.dip_running());
-        let mut due = Vec::new();
-        let mut tried = BTreeMap::new();
-        let mut roots = BTreeSet::new();
-        for (id, c) in self.dip_contacts() {
-            let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dip_gate(id) == Gate::Due) else { continue };
-            let Some((parcel, last, mine)) = self.dip_parcel(o, &c, now) else { continue };
-            roots.insert(parcel.root.clone());
-            let post = &self.dip.post;
-            let first = post.first.get(&parcel.root).copied().unwrap_or(passed);
+        let (mut parcels, mut tried, mut roots) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+        let post = &self.dip.post;
+        let mut near: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for due in self.dip_dues(o, now, None) {
+            roots.insert(due.root.clone());
+            let first = post.first.get(&due.root).copied().unwrap_or(passed);
             let mut note = |sent: Option<Sent>, own: bool| {
-                let key = (parcel.root.clone(), own);
+                let key = (due.root.clone(), own);
                 let t = Tried::note(post.tried.get(&key).copied(), sent?, now, passed);
                 tried.insert(key, t);
                 Some(t.passed)
             };
-            let (last_at, mine_at) = (note(last, false), note(mine, true));
-            let seats = order(&parcel.root, &self.dip_near(&c.relays));
+            let (last_at, mine_at) = (note(due.last, false), note(due.mine, true));
+            let failed = post.failed.get(&due.root).is_some_and(|until| passed < *until);
+            if failed || post.busy.contains_key(&due.peer) || parcels.contains_key(&due.peer) {
+                continue;
+            }
+            let near = near.entry(due.peer.clone()).or_insert_with(|| self.dip_near(&due.relays));
+            let seats = order(&due.root, near);
             let Some(at) = seats.iter().position(|s| *s == me) else { continue };
-            let turn = usize::try_from(parcel.k).unwrap_or(0) % seats.len();
-            let place = u64::try_from((at + seats.len() - turn) % seats.len()).unwrap_or(0);
-            let base = last.zip(last_at).map_or(first, |(s, at)| at.saturating_add(pause(&parcel.root, s.k)));
-            let asked = post.again.contains(&c.peer) && last_at.map_or(true, |at| passed >= at.saturating_add(AGAIN_SECS));
-            let ready = passed >= base.saturating_add(place * STEP_SECS)
-                || passed >= mine_at.unwrap_or(first).saturating_add(OWN_SECS)
-                || asked;
-            let held_up = post.busy.contains_key(&c.peer) || post.failed.get(&parcel.root).is_some_and(|until| passed < *until);
-            if ready && !held_up {
-                due.push(parcel);
+            let turn = usize::try_from(due.k()).unwrap_or(0) % seats.len();
+            let later = u64::try_from((at + seats.len() - turn) % seats.len()).unwrap_or(0) * STEP_SECS;
+            let ready = match due.what {
+                What::Echo => post.echoes.get(&due.root).is_some_and(|e| e.sent.map_or(true, |at| passed >= at.saturating_add(RECEIPT_SECS))),
+                What::Receipt => {
+                    let from = match (last_at, post.again.get(&due.root)) {
+                        (None, _) => Some(first),
+                        (Some(last), Some(heard)) if *heard > last => Some(last.saturating_add(RECEIPT_SECS).max(*heard)),
+                        _ => None,
+                    };
+                    from.is_some_and(|from| passed >= from.saturating_add(later))
+                }
+                _ => {
+                    let base = due.last.zip(last_at).map_or(first, |(s, at)| at.saturating_add(pause(&due.root, s.k)));
+                    let there = post.heard.get(&due.peer).zip(last_at).filter(|(heard, last)| *heard >= last);
+                    passed >= base.saturating_add(later)
+                        || passed >= mine_at.unwrap_or(first).saturating_add(OWN_SECS)
+                        || there.is_some_and(|(_, last)| passed >= last.saturating_add(AGAIN_SECS).saturating_add(later))
+                }
+            };
+            if ready {
+                match self.dip_parcel(o, &due, now) {
+                    Some(parcel) => drop(parcels.insert(due.peer.clone(), parcel)),
+                    None => tracing::warn!(peer = %due.peer, "diplomacy_post=not_built"),
+                }
             }
         }
+        let answered = |root: &String, heard: &u64| {
+            let last = tried.get(&(root.clone(), false)).map(|t: &Tried| t.passed);
+            last.map_or(roots.contains(root), |last| *heard > last)
+        };
+        let again: BTreeMap<String, u64> = post.again.iter().filter(|(r, h)| answered(r, h)).map(|(r, h)| (r.clone(), *h)).collect();
         let post = &mut self.dip.post;
-        post.again.clear();
+        post.again = again;
+        post.echoes.retain(|_, e| e.heard || e.sent.is_some_and(|at| passed < at.saturating_add(RECEIPT_SECS)));
         post.tried = tried;
         post.first.retain(|r, _| roots.contains(r));
         post.failed.retain(|r, _| roots.contains(r));
         for r in roots {
             post.first.entry(r).or_insert(passed);
         }
-        for parcel in due {
+        for parcel in parcels.into_values() {
             self.dip_send(parcel);
         }
     }
 
     fn dip_send(&mut self, parcel: Parcel) {
+        let (peer, root) = (parcel.peer.clone(), parcel.root.clone());
         #[cfg(test)]
         if let Some(out) = self.dip.post.out.as_mut() {
-            let (peer, root, k) = (parcel.peer.clone(), parcel.root.clone(), parcel.k);
+            let k = parcel.k;
             out.push(parcel);
-            self.dip.post.busy.insert(peer.clone(), Attempting::default());
+            self.dip.post.busy.insert(peer.clone(), (root.clone(), Attempting::default()));
             let _ = self.cmd_net_dip_sent(&peer, &root, k, true, None);
             return;
         }
         let (Ok(lane), Some(cmd_tx)) = (self.dip_lane(), self.cmd_tx.upgrade()) else { return };
-        let peer = parcel.peer.clone();
         let task = tokio::spawn(Attempt { lane, parcel, scope: self.net_scope, cmd_tx }.run());
-        self.dip.post.busy.insert(peer, Attempting(Some(task)));
+        self.dip.post.busy.insert(peer, (root, Attempting(Some(task))));
     }
 
     fn dip_lane(&self) -> Result<DipLane, molt_net::NetError> {
@@ -495,34 +655,48 @@ impl State {
             return Ok(Reply::Ack);
         }
         let now = self.presence_now();
-        self.dip.post.busy.remove(peer);
-        if ok {
+        let passed = self.dip_running();
+        if self.dip.post.busy.get(peer).is_some_and(|(r, _)| r == root) {
+            self.dip.post.busy.remove(peer);
+        }
+        if let Some(e) = self.dip.post.echoes.get_mut(root) {
+            (e.heard, e.sent) = (false, Some(passed));
+        } else if ok {
             tracing::info!(%peer, k, "diplomacy_post=sent");
             self.with_ext::<Diplomacy, _>(|st, o| st.dip_mark(o, &hash_of(root), Some(Sent { k, at: now })));
         } else {
             let wait = pause(root, k.saturating_add(2));
-            self.dip.post.failed.insert(root.to_string(), self.dip_running().saturating_add(wait));
+            self.dip.post.failed.insert(root.to_string(), passed.saturating_add(wait));
         }
         Ok(Reply::Ack)
     }
 
     // --- listening ----------------------------------------------------------
 
-    /// The DAO's mailboxes: one per contact, and one per open link of ours.
+    /// The DAO's mailboxes: one per contact, also of one that may not know
+    /// yet that it ended, and one per open link of ours.
     fn dip_mailboxes(&self, o: &Open<Diplomacy>, now: u64) -> BTreeMap<String, Spot> {
         let card = self.dip_own_card(o, now).map(|c| c.card.relays).unwrap_or_default();
         let mut out = BTreeMap::new();
-        for (id, c) in self.dip_contacts() {
-            if self.dip_gate(id) == Gate::Due {
+        for p in self.dip_group().parties() {
+            let hears = match p {
+                Party::Live(id, _) => self.dip_gate(id) == Gate::Due,
+                Party::Ended(_) => self.dip_lingers(o, p, now),
+            };
+            if hears {
+                let c = p.contact();
                 // it sends to what our card says; an older card may be all it has
                 let mut relays = card.clone();
-                relays.extend(c.relays.into_iter().filter(|r| !card.contains(r)));
+                relays.extend(c.relays.iter().filter(|r| !card.contains(r)).cloned());
                 relays.truncate(RELAYS_MAX);
-                out.insert(c.peer, Spot { nonce: MemberSecret(c.nonce), relays });
+                out.insert(c.peer.clone(), Spot { nonce: MemberSecret(c.nonce.clone()), relays });
             }
         }
-        for (id, e) in o.shelf.roots() {
-            if let Some(i) = invite(e).filter(|i| i.card.is_none() && !card.is_empty()) {
+        if self.diplomacy_mode().value == ModeValue::Off || card.is_empty() {
+            return out;
+        }
+        for id in &o.shelf.index().links {
+            if let Some(i) = o.shelf.root(id).and_then(invite) {
                 out.insert(hex::encode(id), Spot { nonce: i.token.clone(), relays: card.clone() });
             }
         }
@@ -535,14 +709,13 @@ impl State {
         order(&format!("{mailbox}/{}", now / DAY), &self.dip_near(relays)).iter().take(LISTENERS).any(|s| *s == me)
     }
 
-    /// Paused, mail is still taken in; off, it is not.
+    /// Paused, mail is still taken in; off, an end and receipts are.
     fn dip_ears(&mut self, now: u64) {
         #[cfg(test)]
         if self.dip.post.out.is_some() {
             return;
         }
-        let ready = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced);
-        let Some(o) = ready.filter(|_| self.diplomacy_mode().value != ModeValue::Off && !self.branch_abandoned()) else {
+        let Some(o) = self.dip.ext.open.as_ref().filter(|_| !self.dip_mute()) else {
             self.dip.post.ears.clear();
             return;
         };
@@ -612,11 +785,11 @@ impl State {
     /// [`Command::NetDipMail`]. An error means it was not stored and has to
     /// be read again; what is refused is done with.
     pub(crate) fn cmd_net_dip_mail(&mut self, mailbox: &str, envelope: &SecretBytes, scope: Option<u64>) -> Result<Reply, MoltError> {
-        if !self.net_scope_current(scope) || self.diplomacy_mode().value == ModeValue::Off {
+        if !self.net_scope_current(scope) {
             return Ok(Reply::Ack);
         }
         let now = self.presence_now();
-        let behind = MoltError::Diplomacy(molt_core::diplomacy::DiplomacyRefusal::StoreBehind);
+        let behind = refused(DiplomacyRefusal::StoreBehind);
         let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return Err(behind) };
         let text = |b: Vec<u8>| if b.is_empty() { Ok(None) } else { String::from_utf8(b).map(|t| Some(ExtText(t))) };
         let read = seal::Envelope::decode(&envelope.0).ok().and_then(|e| {
@@ -632,24 +805,61 @@ impl State {
             tracing::debug!("diplomacy_mail=malformed");
             return Ok(Reply::Ack);
         };
-        let contact = self.dip_contacts().into_iter().map(|(_, c)| c).find(|c| c.peer == mailbox);
-        let link = o.shelf.root(&hash_of(mailbox)).and_then(invite).is_some();
-        if contact.as_ref().is_some_and(|c| c.pk != said.from()) || contact.is_none() && !link {
+        let off = self.diplomacy_mode().value == ModeValue::Off;
+        if off && !matches!(said.said(), Said::Separate | Said::Receipt { .. }) {
+            return Ok(Reply::Ack);
+        }
+        let g = self.dip_group();
+        let contact = g.peer(mailbox).map(|p| p.contact());
+        let link = o.shelf.index().links.contains(&hash_of(mailbox));
+        if contact.is_some_and(|c| c.pk != said.from()) || contact.is_none() && !link {
             tracing::debug!("diplomacy_mail=another_sender");
             return Ok(Reply::Ack);
         }
         let digest = said.digest();
-        if o.shelf.root(&hash_of(&digest)).is_some() {
-            if let Some(c) = contact.filter(|_| said.to().is_some()) {
-                self.dip.post.again.insert(c.peer);
+        let root = hash_of(&digest);
+        let repeated = o.shelf.index().inbound(&root).is_some();
+        let deleted = o.shelf.tomb(&root).map(|t| t.kind.clone());
+        let passed = self.dip_running();
+        if let Some(c) = contact {
+            self.dip.post.heard.insert(c.peer.clone(), passed);
+            if let (Some(End::Heard { receipt: Some(sig), .. }), Some(receipt)) = (&deleted, said.receipt()) {
+                let echoes = &mut self.dip.post.echoes;
+                if echoes.len() < ECHOES_MAX || echoes.contains_key(&digest) {
+                    let e = echoes.entry(digest.clone());
+                    e.or_insert_with(|| Echo { peer: c.peer.clone(), said: receipt, sig: sig.clone(), heard: true, sent: None }).heard = true;
+                }
+            }
+        }
+        if deleted.is_some() {
+            return Ok(Reply::Ack);
+        }
+        if repeated {
+            if contact.is_some() && said.to().is_some() {
+                self.dip.post.again.insert(digest, passed);
             }
             return Ok(Reply::Ack);
+        }
+        if let Said::Receipt { digest: of } = said.said() {
+            let r = Receipt { digest: of.clone(), side: Side::Theirs, sig: inbound.sig };
+            return match self.ext_put::<Diplomacy>(vec![DipRecord::Receipt(r)]) {
+                Ok(()) => {
+                    tracing::info!(%mailbox, statement = %&of[..8], "diplomacy_post=acknowledged");
+                    Ok(Reply::Ack)
+                }
+                Err(NotPut::Disk) => Err(refused(DiplomacyRefusal::NotWritten)),
+                Err(NotPut::NotOpen) => Err(behind),
+                Err(why) => {
+                    tracing::debug!(statement = %&of[..8], %why, "diplomacy_receipt=refused");
+                    Ok(Reply::Ack)
+                }
+            };
         }
         let from_link = if link { Some(mailbox.to_string()) } else { None };
         let Some(arrival) = self.dip_arrival(digest.clone(), from_link, now) else { return Err(behind) };
         match self.ext_put::<Diplomacy>(vec![DipRecord::Inbound(inbound), DipRecord::Arrival(arrival)]) {
             Ok(()) => tracing::info!(statement = %&digest[..8], "diplomacy_mail=stored"),
-            Err(NotPut::Disk) => return Err(MoltError::Diplomacy(molt_core::diplomacy::DiplomacyRefusal::NotWritten)),
+            Err(NotPut::Disk) => return Err(refused(DiplomacyRefusal::NotWritten)),
             Err(NotPut::NotOpen) => return Err(behind),
             // the partner says it again
             Err(why) => tracing::info!(statement = %&digest[..8], %why, "diplomacy_mail=refused"),
@@ -676,8 +886,10 @@ impl State {
         self.dip_mailboxes(o, self.presence_now()).into_iter().find(|(_, at)| at.nonce == *nonce).map(|(m, _)| m)
     }
 
+    /// What contact number `contact` is to hear first.
     pub(super) fn dip_parcel_of(&self, contact: usize) -> Option<Parcel> {
         let c = self.dip_contacts().into_iter().nth(contact)?.1;
-        self.dip_parcel(self.dip.ext.open.as_ref()?, &c, self.presence_now()).map(|(p, ..)| p)
+        let (o, now) = (self.dip.ext.open.as_ref()?, self.presence_now());
+        self.dip_parcel(o, self.dip_dues(o, now, Some(&c.peer)).first()?, now)
     }
 }

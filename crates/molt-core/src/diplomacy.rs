@@ -11,7 +11,7 @@
 //! statement  = L(tag) L(from key) L(to key or "") L(connection or "") L(body)
 //! card       = le32(rev) L(name) L(desc) L(logo or "") L(from key) le32(inbox epoch) L(inbox key)
 //!              le64(inbox not_after) le16(count) count * L(relay)
-//! confirm    = L(nonce) L(peer's nonce or "") L(card statement's digest)
+//! confirm    = le32(rev) L(nonce) L(peer's nonce or "") L(card statement's digest)
 //! message    = L(id) L(reply_to or "") L(content digest)
 //! limit      = le32(rev) le32(bytes)
 //! separate   = nothing
@@ -451,6 +451,21 @@ pub enum DiplomacyRefusal {
     /// It is so already.
     #[error("no change")]
     NoChange,
+    /// The partner has not decided yet.
+    #[error("the partner has not confirmed yet")]
+    NotActive,
+    /// The partner ended the connection.
+    #[error("ended by the partner")]
+    EndedByPartner,
+    /// The text of the message is not on this seat.
+    #[error("the text is not here yet")]
+    NoContent,
+    /// Too many undelivered ones for this partner.
+    #[error("too many undelivered messages")]
+    Undelivered,
+    /// Starting over without the word that says what it costs.
+    #[error("a key made of the shares given up can never be used: confirm")]
+    ConfirmRestart,
 }
 
 impl VoidReason {
@@ -954,6 +969,9 @@ pub enum Said {
     Card(Card),
     /// It accepts the connection.
     Confirm {
+        /// Counts the confirms for this recipient: a higher one is newer,
+        /// whenever it arrives.
+        rev: u32,
         /// Its own nonce.
         nonce: String,
         /// The recipient's, once known.
@@ -1068,7 +1086,8 @@ impl Statement {
                 hex_field("inbox_pk", &c.inbox_pk, 64)?;
                 relays_ok(&c.relays)?;
             }
-            Said::Confirm { nonce, peer_nonce, card } => {
+            Said::Confirm { rev, nonce, peer_nonce, card } => {
+                from_one("rev", *rev)?;
                 hex_field("nonce", nonce, 64)?;
                 peer_nonce.as_ref().map_or(Ok(()), |n| hex_field("peer_nonce", n, 64))?;
                 if peer_nonce.as_ref() == Some(nonce) {
@@ -1146,7 +1165,8 @@ impl Statement {
                     put_bytes(&mut out, r.as_bytes());
                 }
             }
-            Said::Confirm { nonce, peer_nonce, card } => {
+            Said::Confirm { rev, nonce, peer_nonce, card } => {
+                out.extend_from_slice(&rev.to_le_bytes());
                 put_bytes(&mut out, nonce.as_bytes());
                 put_opt(&mut out, peer_nonce.as_deref());
                 put_bytes(&mut out, card.as_bytes());
@@ -1300,7 +1320,7 @@ impl<'a> Reader<'a> {
                     relays: (0..u16::from_le_bytes(self.array()?)).map(|_| self.string()).collect::<Option<_>>()?,
                 })
             }
-            1 => Said::Confirm { nonce: self.string()?, peer_nonce: owned(self.opt()?), card: self.string()? },
+            1 => Said::Confirm { rev: self.u32()?, nonce: self.string()?, peer_nonce: owned(self.opt()?), card: self.string()? },
             2 => Said::Message { id: self.string()?, reply_to: owned(self.opt()?), content: self.string()? },
             3 => Said::Limit { rev: self.u32()?, bytes: self.u32()? },
             4 => Said::Separate,

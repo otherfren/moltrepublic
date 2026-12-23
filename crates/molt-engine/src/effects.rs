@@ -49,6 +49,7 @@ impl crate::State {
         out.extend(drops.into_iter().map(|(id, h)| row(GatedEffect::MirrorDrop, id.to_string(), h)));
         out.extend(self.dao_key_waiting().into_iter().map(|(id, h)| row(GatedEffect::DaoKey, id.to_string(), h)));
         out.extend(self.dip_waiting().into_iter().map(|(id, h)| row(GatedEffect::DiplomacySend, id.to_string(), h)));
+        out.extend(self.dip_erasures_waiting().into_iter().map(|(id, h)| row(GatedEffect::DiplomacyErase, id.to_string(), h)));
         out.extend(self.retention_waiting().into_iter().map(|(id, h)| row(GatedEffect::Retention, id.to_string(), h)));
         out.extend(self.consulate_waiting().into_iter().map(|(id, h)| row(GatedEffect::ConsulateRelease, id, h)));
         out.sort_by(|a, b| a.height.cmp(&b.height).then(a.effect.cmp(&b.effect)).then(a.id.cmp(&b.id)));

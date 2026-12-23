@@ -296,7 +296,8 @@ impl State {
         if !self.diplomacy_enabled() {
             return Some(molt_core::MoltError::FeatureDisabled(DIPLOMACY_FEATURE).to_string());
         }
-        self.diplomacy_refusal(payload).map(|r| molt_core::MoltError::Diplomacy(r).to_string())
+        let why = self.diplomacy_refusal(payload).or_else(|| self.dip_text_missing(payload));
+        why.map(|r| molt_core::MoltError::Diplomacy(r).to_string())
     }
 
     /// The walk would refuse `change` on this head: sealing it pins the

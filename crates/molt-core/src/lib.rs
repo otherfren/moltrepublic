@@ -5043,6 +5043,8 @@ pub enum GatedEffect {
     /// A partner hears of a decision, at final or after it stood for ten
     /// minutes; never released.
     DiplomacySend,
+    /// The history of an ended connection deleted; never released.
+    DiplomacyErase,
 }
 
 impl GatedEffect {
@@ -5053,7 +5055,7 @@ impl GatedEffect {
     pub fn releasable(self) -> bool {
         !matches!(
             self,
-            Self::Retention | Self::VaultErase | Self::ConsulateRelease | Self::DaoKey | Self::DiplomacySend
+            Self::Retention | Self::VaultErase | Self::ConsulateRelease | Self::DaoKey | Self::DiplomacySend | Self::DiplomacyErase
         )
     }
 }
@@ -6746,6 +6748,59 @@ pub enum Command {
         /// Why.
         reason: diplomacy::KeyReason,
     },
+    /// Give up what this seat holds of unfinished keys and start over. A key
+    /// made of what it gave up never comes to be.
+    DiplomacyKeyRestart {
+        /// The member knows that.
+        confirm: bool,
+    },
+    /// Propose a message to a partner.
+    DiplomacyMessage {
+        /// The connection.
+        peer: String,
+        /// The text part.
+        #[serde(default)]
+        text: Option<ext_store::ExtText>,
+        /// The JSON part, as text.
+        #[serde(default)]
+        json: Option<ext_store::ExtText>,
+        /// The message it answers, as the lists name it.
+        #[serde(default)]
+        reply_to: Option<String>,
+    },
+    /// Propose to stop a message that is not delivered.
+    DiplomacyCancel {
+        /// The message.
+        id: String,
+    },
+    /// Propose to end a connection for good; the partner is told.
+    DiplomacySeparate {
+        /// The connection.
+        peer: String,
+        /// Whether this DAO keeps its copy.
+        history: diplomacy::History,
+    },
+    /// Propose to delete the kept copy of an ended connection.
+    DiplomacyPurge {
+        /// The connection.
+        peer: String,
+    },
+    /// One page of a folder.
+    DiplomacyList {
+        /// Which.
+        folder: diplomacy::Folder,
+        /// One connection only.
+        #[serde(default)]
+        peer: Option<String>,
+        /// From 0.
+        #[serde(default)]
+        page: usize,
+    },
+    /// One message in full.
+    DiplomacyRead {
+        /// As the lists name it.
+        id: String,
+    },
     /// An opened envelope from a partner's mailbox (engine-internal).
     NetDipMail {
         /// The mailbox it came by.
@@ -8321,6 +8376,10 @@ pub enum Reply {
     },
     /// A link was taken in.
     DiplomacyDraft(Box<diplomacy::DraftView>),
+    /// Messages ([`Command::DiplomacyList`]).
+    DiplomacyList(Box<diplomacy::MessagesView>),
+    /// One of them ([`Command::DiplomacyRead`]).
+    DiplomacyMessage(Box<diplomacy::MessageView>),
     /// The Consulate's keys ([`Command::ConsulateKeys`]).
     ConsulateKeys(Box<consulate::KeysView>),
     /// Requests and messages ([`Command::ConsulateList`]).

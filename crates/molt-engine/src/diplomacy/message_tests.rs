@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Messages between two connected DAOs, and the end of the connection.
+
+use std::os::unix::fs::PermissionsExt;
+
+use molt_core::diplomacy::{ContactState, DiplomacyRefusal, Folder, History, MessageState, MessageView, Said, Statement, VoidReason};
+use molt_core::ext_store::ExtText;
+use molt_core::vault::SecretBytes;
+use molt_core::{GatedEffect, Reply};
+use serde_json::{json, Value};
+
+use super::contact_tests::{connected, find, refusal, said, Dao};
+use super::drive_tests::runtime;
+use super::post::Parcel;
+use crate::ext_store::shelf::hash_of;
+
+const DAY: u64 = 86_400;
+
+fn peer(d: &mut Dao) -> String {
+    d.view().contacts[0].peer.clone()
+}
+
+/// Puts a text up; the payload of its card.
+fn put_up(d: &mut Dao, text: &str, reply_to: Option<&str>) -> Value {
+    let to = peer(d);
+    d.seat().cmd_diplomacy_message(to, Some(ExtText(text.into())), None, reply_to).expect("put up");
+    let cards = d.seat().proposals.iter().filter(|(_, p)| p.payload["op"] == "message");
+    let card = cards.max_by_key(|(id, _)| **id).expect("a card").1.payload.clone();
+    d.pass(10);
+    card
+}
+
+fn say(d: &mut Dao, text: &str) -> String {
+    let card = put_up(d, text, None);
+    d.decide(card.clone());
+    card["id"].as_str().expect("id").to_string()
+}
+
+fn rows_of(d: &Dao, seat: usize, folder: Folder) -> Vec<MessageView> {
+    match d.d.seats[seat].0.cmd_diplomacy_list(folder, None, 0).expect("a page") {
+        Reply::DiplomacyList(v) => v.rows,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn state(d: &Dao, id: &str) -> MessageState {
+    rows_of(d, 0, Folder::Outbox).iter().find(|r| r.id == id).expect("listed").state
+}
+
+fn read(d: &mut Dao, id: &str) -> MessageView {
+    match d.seat().cmd_diplomacy_read(id).expect("held") {
+        Reply::DiplomacyMessage(m) => *m,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Both send what is due and hear each other, `rounds` times.
+fn talk(a: &mut Dao, b: &mut Dao, rounds: usize) {
+    for _ in 0..rounds {
+        a.pass(70);
+        b.hear(a);
+        b.pass(70);
+        a.hear(b);
+    }
+}
+
+/// A repeat that crossed a receipt gets one more; then all is said.
+fn settle(a: &mut Dao, b: &mut Dao) {
+    a.pass(900);
+    b.pass(900);
+    talk(a, b, 2);
+    (a.out, b.out) = (Vec::new(), Vec::new());
+}
+
+fn kind(p: &Parcel) -> &'static str {
+    said(p).last().expect("said").said().tag()
+}
+
+fn messages(d: &Dao) -> usize {
+    d.out.iter().filter(|p| kind(p) == "molt-dip-message-v1").count()
+}
+
+/// Every write of a seat goes through this folder.
+fn disk(d: &Dao, seat: usize, works: bool) {
+    let dir = find(d.d.seats[seat].1.path(), "diplomacy").with_file_name("tmp");
+    let mode = if works { 0o700 } else { 0o500 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+#[test]
+fn a_message_arrives_and_is_answered() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let long = "Good day. ".repeat(3_000);
+    let card = put_up(&mut a, &long, None);
+    let id = card["id"].as_str().expect("id").to_string();
+    assert_eq!(state(&a, &id), MessageState::Proposed);
+    a.pass(700);
+    assert_eq!(messages(&a), 0, "nobody decided");
+    a.decide(card);
+    assert_eq!(state(&a, &id), MessageState::Signing);
+    talk(&mut a, &mut b, 3);
+    assert_eq!(state(&a, &id), MessageState::Delivered);
+    for seat in 0..3 {
+        let rows = rows_of(&b, seat, Folder::Inbox);
+        assert_eq!(rows.len(), 1, "seat {seat}");
+        let theirs = rows[0].external.as_ref().expect("a partner's");
+        assert!(theirs.untrusted && theirs.text.as_ref().expect("text").0.len() < 1_000, "the start of it");
+        assert!(rows[0].text.is_none() && !format!("{:?}", rows[0]).contains("Good day"));
+    }
+    let row = rows_of(&b, 0, Folder::Inbox).remove(0);
+    let full = read(&mut b, &row.id).external.expect("a partner's").text.expect("text");
+    assert_eq!(full.0, long);
+
+    let answer = put_up(&mut b, "Thanks.", Some(&row.id));
+    assert_eq!(answer["reply_to"], json!(id));
+    b.decide(answer);
+    talk(&mut a, &mut b, 3);
+    let got = rows_of(&a, 0, Folder::Inbox).remove(0);
+    assert_eq!(got.reply_to.as_deref(), Some(id.as_str()), "named as the outbox names it");
+    // delivered: nothing more is said
+    settle(&mut a, &mut b);
+    a.pass_by(DAY, 60, 1);
+    b.pass_by(DAY, 60, 1);
+    let kinds = |d: &Dao| d.out.iter().map(kind).collect::<Vec<_>>();
+    assert_eq!((kinds(&a), kinds(&b)), (vec![], vec![]));
+}
+
+#[test]
+fn a_decided_message_waits_and_no_operator_hastens_it() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let card = put_up(&mut a, "Hello", None);
+    let id = card["id"].as_str().expect("id").to_string();
+    let block = a.apply(card);
+    a.pass(300);
+    let waits = a.seat().effects_waiting();
+    assert!(waits.iter().any(|w| w.effect == GatedEffect::DiplomacySend && w.id == block.to_string()), "{waits:?}");
+    assert!(matches!(a.seat().cmd_release_effects(), Ok(Reply::Released { count: 0 })));
+    a.pass(120);
+    assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Settling));
+    a.pass(500);
+    assert!(messages(&a) > 0, "ten minutes");
+}
+
+/// A seat that holds it in memory alone does not count.
+#[test]
+fn fewer_than_m_storing_seats_are_not_delivered() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let id = say(&mut a, "Hello");
+    disk(&b, 1, false);
+    disk(&b, 2, false);
+    talk(&mut a, &mut b, 4);
+    assert_eq!(state(&a, &id), MessageState::Sending, "one of three has it");
+    let owed = |d: &Dao, seat: usize| d.d.seats[seat].0.dip.ext.open.as_ref().map(|o| o.shelf.index().owed.len());
+    assert_eq!(owed(&b, 0), Some(1));
+    // it comes again, and is still the one copy
+    a.pass_by(3 * 3_600, 20, 1);
+    assert!(messages(&a) > 0);
+    b.hear(&mut a);
+    b.pass(120);
+    a.hear(&mut b);
+    assert_eq!(state(&a, &id), MessageState::Sending);
+    // a restart loses what was in memory
+    disk(&b, 1, true);
+    disk(&b, 2, true);
+    b.d.reopen();
+    b.pass(10);
+    talk(&mut a, &mut b, 6);
+    a.pass_by(7 * 3_600, 20, 1);
+    talk(&mut a, &mut b, 3);
+    assert_eq!(state(&a, &id), MessageState::Delivered);
+    assert!((0..3).all(|s| rows_of(&b, s, Folder::Inbox).len() == 1));
+}
+
+#[test]
+fn a_lost_receipt_makes_no_second_entry() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let id = say(&mut a, "Hello");
+    a.pass(70);
+    b.hear(&mut a);
+    b.pass(400);
+    let receipts = |d: &Dao| d.out.iter().filter(|p| kind(p) == "molt-dip-receipt-v1").count();
+    assert_eq!(receipts(&b), 1, "by one seat, once");
+    b.out.clear();
+    b.pass_by(DAY, 60, 1);
+    assert_eq!(b.out.len(), 0, "not before it is asked again");
+    a.out.clear();
+    a.pass_by(7 * 3_600, 20, 1);
+    assert!(messages(&a) > 0, "it lacks the receipt");
+    b.hear(&mut a);
+    b.pass(400);
+    assert!(receipts(&b) >= 1);
+    a.hear(&mut b);
+    assert_eq!(state(&a, &id), MessageState::Delivered);
+    assert_eq!(rows_of(&b, 0, Folder::Inbox).len(), 1);
+}
+
+/// Undelivered, it outlives the history here; deleted there, it is still
+/// acknowledged and never comes back.
+#[test]
+fn a_deleted_message_is_still_acknowledged() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let id = say(&mut a, "Hello");
+    a.pass(70);
+    let mail = a.out.iter().find(|p| kind(p) == "molt-dip-message-v1").expect("sent").envelopes[0].to_vec();
+    b.hear(&mut a);
+    b.pass(400);
+    b.out.clear();
+    let days = a.seat().compaction_windows().0;
+    for d in [&mut a, &mut b] {
+        d.d.now += (days + 1) * DAY;
+        d.pass(400);
+    }
+    assert_eq!(state(&a, &id), MessageState::Sending);
+    assert!(rows_of(&b, 0, Folder::Inbox).is_empty(), "over its time");
+    b.out.clear();
+    let to = peer(&mut b);
+    b.seat().cmd_net_dip_mail(&to, &SecretBytes(mail), None).expect("ack");
+    b.pass(400);
+    assert!(rows_of(&b, 0, Folder::Inbox).is_empty());
+    // whatever the partner's card is by now, the receipt was built
+    assert!(b.out.iter().any(|p| kind(p) == "molt-dip-receipt-v1"), "{:?}", b.out.iter().map(kind).collect::<Vec<_>>());
+    a.hear(&mut b);
+    assert!(rows_of(&a, 0, Folder::Outbox).is_empty(), "delivered, it follows the history");
+}
+
+/// The connection is looked at again before every envelope, every attempt
+/// and after a restart.
+#[test]
+fn a_separation_stops_a_message_under_way() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let id = say(&mut a, "Hello");
+    a.pass(70);
+    let sent = a.out.iter().find(|p| kind(p) == "molt-dip-message-v1").expect("sent");
+    let (root, late) = (sent.root().to_string(), sent.envelopes[0].to_vec());
+    let to = peer(&mut a);
+    let due = |a: &mut Dao| a.seat().cmd_net_dip_due(&to, &root, None).is_ok();
+    assert!(due(&mut a));
+    a.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    assert!(!due(&mut a), "between two envelopes");
+    a.out.clear();
+    a.d.reopen();
+    a.pass(120);
+    assert!(!due(&mut a), "after a restart");
+    a.pass(3 * 3_600);
+    assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Cancelled));
+    assert!(a.out.iter().any(|p| kind(p) == "molt-dip-separate-v1"), "the partner is told");
+    b.hear(&mut a);
+    assert_eq!(b.state(), ContactState::EndedByPartner);
+    // what was under way comes after the end
+    let from = peer(&mut b);
+    b.seat().cmd_net_dip_mail(&from, &SecretBytes(late), None).expect("ack");
+    b.pass(60);
+    assert!(rows_of(&b, 0, Folder::Inbox).is_empty());
+    let r = b.seat().cmd_diplomacy_message(from, Some(ExtText("Why?".into())), None, None);
+    assert_eq!(refusal(r), DiplomacyRefusal::EndedByPartner);
+    b.pass(120);
+    a.hear(&mut b);
+    a.out.clear();
+    a.pass_by(DAY, 60, 1);
+    assert!(a.out.is_empty(), "the notice was acknowledged");
+}
+
+#[test]
+fn both_sides_separate_at_once() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let id = say(&mut a, "Hello");
+    talk(&mut a, &mut b, 3);
+    assert_eq!(state(&a, &id), MessageState::Delivered);
+    a.mode("off");
+    for d in [&mut a, &mut b] {
+        let to = peer(d);
+        d.decide(json!({ "op": "separate", "peer": to, "history": "delete" }));
+    }
+    talk(&mut a, &mut b, 4);
+    assert!(rows_of(&a, 0, Folder::Outbox).is_empty() && rows_of(&b, 0, Folder::Inbox).is_empty(), "deleted on both sides");
+    settle(&mut a, &mut b);
+    a.pass_by(DAY, 60, 1);
+    b.pass_by(DAY, 60, 1);
+    let kinds = |d: &Dao| d.out.iter().map(kind).collect::<Vec<_>>();
+    assert_eq!((kinds(&a), kinds(&b)), (vec![], vec![]), "each knows, also with the switch off");
+    let to = peer(&mut b);
+    assert_eq!(refusal(b.seat().cmd_diplomacy_purge(to)), DiplomacyRefusal::Void(VoidReason::Deleted));
+}
+
+/// What was kept is for every member, also one whose store is new, and long
+/// after the end.
+#[test]
+fn a_seat_that_catches_up_gets_the_kept_history() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "Hello");
+    talk(&mut a, &mut b, 3);
+    let to = peer(&mut b);
+    let id = b.next();
+    b.d.org(id, "set_chat_retention", "365");
+    b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    b.pass(60);
+    for wait in [0, 31 * DAY] {
+        b.d.now += wait;
+        b.pass(120);
+        let held = rows_of(&b, 0, Folder::Inbox).len();
+        std::fs::remove_dir_all(find(b.d.seats[2].1.path(), "diplomacy")).expect("lost");
+        b.d.reopen();
+        b.pass(300);
+        assert_eq!((held, rows_of(&b, 2, Folder::Inbox).len()), (1, 1), "after {wait}");
+    }
+}
+
+/// Deleting is for final blocks only.
+#[test]
+fn a_history_goes_once_its_vote_is_final() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "Hello");
+    talk(&mut a, &mut b, 3);
+    let to = peer(&mut b);
+    b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    b.pass(60);
+    assert_eq!(rows_of(&b, 0, Folder::Inbox).len(), 1, "kept");
+    let id = b.apply(json!({ "op": "purge", "peer": to }));
+    b.pass(900);
+    assert_eq!(rows_of(&b, 0, Folder::Inbox).len(), 1, "not final");
+    let waits = b.seat().effects_waiting();
+    assert!(waits.iter().any(|w| w.effect == GatedEffect::DiplomacyErase && w.id == id.to_string()), "{waits:?}");
+    b.d.all(crate::wallet_run::tests::finalize);
+    b.pass(60);
+    assert!((0..3).all(|s| rows_of(&b, s, Folder::Inbox).is_empty()));
+}
+
+#[test]
+fn a_message_is_taken_back_until_it_is_delivered() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let (first, second) = (say(&mut a, "One"), put_up(&mut a, "Two", None));
+    talk(&mut a, &mut b, 3);
+    assert_eq!(refusal(a.seat().cmd_diplomacy_cancel(first)), DiplomacyRefusal::NoChange);
+    let id = second["id"].as_str().expect("id").to_string();
+    a.decide(second);
+    a.decide(json!({ "op": "cancel", "id": id }));
+    a.pass(3 * 3_600);
+    assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Cancelled));
+}
+
+/// A pause holds messages up; switching off ends them.
+#[test]
+fn the_switch_holds_messages_up_or_ends_them() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    a.mode("paused");
+    let id = {
+        a.mode("on");
+        let card = put_up(&mut a, "Hello", None);
+        a.mode("paused");
+        a.decide(card.clone());
+        card["id"].as_str().expect("id").to_string()
+    };
+    a.pass(900);
+    assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Held));
+    a.mode("off");
+    a.mode("on");
+    a.pass(900);
+    assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Cancelled));
+}
+
+#[test]
+fn a_seat_approves_only_a_text_it_holds() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = connected();
+    let card = put_up(&mut a, "Hello", None);
+    assert_eq!(a.d.seats[1].0.dip_text_missing(&card), None);
+    let mut other = card.clone();
+    other["version"] = json!("0".repeat(64));
+    assert_eq!(a.seat().dip_text_missing(&other), Some(DiplomacyRefusal::NoContent));
+    other = card;
+    other["id"] = json!("0".repeat(64));
+    assert_eq!(a.seat().dip_text_missing(&other), Some(DiplomacyRefusal::NoContent));
+}
+
+/// A partner has its share of a day; what is over it comes with a retry.
+#[test]
+fn a_partner_says_so_much_a_day() {
+    use crate::ext_store::shelf::StoreRecord;
+    use molt_core::ext_store::{DipRecord, Inbound};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "Hello");
+    a.pass(70);
+    let sent = a.out.iter().find(|p| kind(p) == "molt-dip-message-v1").expect("sent");
+    let (mail, real) = (sent.envelopes[0].to_vec(), said(sent).remove(0));
+    let since = b.d.now;
+    b.seat().with_ext::<super::Diplomacy, _>(|_, o| {
+        for i in 0..60 {
+            let said = Said::Message { id: format!("{i:064x}"), reply_to: None, content: "0".repeat(64) };
+            let s = Statement::new(real.from(), real.to(), real.conn(), said).expect("a message");
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: None, json: None });
+            let id = StoreRecord::root(&rec);
+            o.shelf.open_root(rec, "a", "", 3, true).expect("room");
+            o.shelf.edit(&id, |l| l.since = since);
+        }
+    });
+    let to = peer(&mut b);
+    let hear = |b: &mut Dao| b.seat().cmd_net_dip_mail(&to, &SecretBytes(mail.clone()), None).expect("ack");
+    let has = |b: &Dao| b.d.seats[0].0.dip.ext.open.as_ref().expect("open").shelf.index().inbound(&hash_of(&real.digest())).is_some();
+    hear(&mut b);
+    assert!(!has(&b), "over the day's share");
+    b.d.now += DAY + 1;
+    hear(&mut b);
+    assert!(has(&b), "the next day");
+}
+
+/// Mail that fails its checks leaves no trace and gets no answer.
+#[test]
+fn an_invalid_message_is_silent() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "Hello");
+    a.pass(70);
+    let mail = a.out.iter().find(|p| kind(p) == "molt-dip-message-v1").expect("sent").envelopes[0].to_vec();
+    let e = molt_daokey::seal::Envelope::decode(&mail).expect("an envelope");
+    b.out.clear();
+    let to = peer(&mut b);
+    let other_text = molt_daokey::seal::Envelope { text: b"Bye".to_vec(), ..e.clone() };
+    let mut signature = e.signature;
+    signature[0] ^= 1;
+    let other_sig = molt_daokey::seal::Envelope { signature, ..e };
+    for bad in [other_text, other_sig] {
+        let bad = bad.encode().expect("fits").to_vec();
+        b.seat().cmd_net_dip_mail(&to, &SecretBytes(bad), None).expect("ack");
+    }
+    b.pass(900);
+    assert!(rows_of(&b, 0, Folder::Inbox).is_empty() && b.out.is_empty());
+}
+
+#[test]
+fn a_message_needs_a_partner_that_decided() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    let to = vote["peer"].as_str().expect("peer").to_string();
+    let hi = || Some(ExtText("Hi".into()));
+    assert_eq!(refusal(b.seat().cmd_diplomacy_message(to.clone(), hi(), None, None)), DiplomacyRefusal::Void(VoidReason::UnknownContact));
+    b.decide(vote);
+    b.pass(60);
+    assert_eq!(refusal(b.seat().cmd_diplomacy_message(to.clone(), hi(), None, None)), DiplomacyRefusal::NotActive);
+    b.seat().cmd_diplomacy_separate(to, History::Keep).expect("put up");
+}
+
+#[test]
+fn a_receipt_names_what_it_acknowledges() {
+    let (x, y, c) = ("01".repeat(32), "02".repeat(32), "03".repeat(32));
+    let s = Statement::new(&x, Some(&y), Some(&c), Said::Separate).expect("a notice");
+    let r = s.receipt().expect("a receipt");
+    assert_eq!((r.from(), r.to(), r.conn()), (y.as_str(), Some(x.as_str()), Some(c.as_str())));
+}
+
+/// What a beat costs with a full book. Run it in release too.
+#[test]
+#[ignore = "a measurement"]
+fn one_beat_with_thirty_partners_and_five_thousand_messages() {
+    use crate::ext_store::shelf::StoreRecord;
+    use molt_core::diplomacy::{connection, Card};
+    use molt_core::ext_store::{Arrival, DipRecord, DipStatement, Inbound, Receipt, Side};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, _b) = connected();
+    let key = a.view().key.expect("a key");
+    let hex_of = |kind: u8, i: usize| format!("{kind:02x}{i:062x}");
+    let mut said = Vec::new();
+    for i in 0..29_usize {
+        let (pk, ours, theirs) = (hex_of(1, i), hex_of(2, i), hex_of(3, i));
+        a.apply(json!({ "op": "contact", "peer": format!("{i:016x}"), "rev": 1, "pk": pk, "name": "P", "nonce": ours, "relays": ["ws://relay.example"] }));
+        let card = Card {
+            rev: 1, name: "P".into(), desc: String::new(), logo: None, inbox_epoch: 1, inbox_pk: hex_of(4, i),
+            inbox_not_after: a.d.now + 30 * DAY, relays: vec!["ws://relay.example".into()],
+        };
+        let card = Statement::new(&pk, None, None, Said::Card(card)).expect("card");
+        let conn = connection(&ours, &theirs);
+        let confirm = |from: &str, to: &str, nonce: &str, other: &str| {
+            let said = Said::Confirm { rev: 1, nonce: nonce.into(), peer_nonce: Some(other.into()), card: card.digest() };
+            Statement::new(from, Some(to), Some(&conn), said).expect("confirm")
+        };
+        said.push((confirm(&key, &pk, &ours, &theirs), None));
+        said.push((confirm(&pk, &key, &theirs, &ours), Some(None)));
+        said.push((card.clone(), Some(None)));
+        for m in 0..173 {
+            let text = ExtText(format!("message {m}"));
+            let content = molt_core::ext_store::content_digest(Some(&text), None, &[]);
+            let s = Said::Message { id: hex_of(5, i * 1_000 + m), reply_to: None, content };
+            said.push((Statement::new(&pk, Some(&key), Some(&conn), s).expect("message"), Some(Some(text))));
+        }
+    }
+    a.d.all(crate::wallet_run::tests::finalize);
+    let now = a.d.now;
+    let st = a.seat();
+    let sig = "0".repeat(128);
+    st.with_ext::<super::Diplomacy, _>(|_, o| {
+        for (s, from) in said {
+            let stmt = hex::encode(s.to_bytes());
+            let Some(text) = from else {
+                let rec = DipRecord::Statement(DipStatement { stmt, key: key.clone(), sig: sig.clone() });
+                o.shelf.open_root(rec, "", "", 3, true).expect("room");
+                continue;
+            };
+            let rec = DipRecord::Inbound(Inbound { stmt, sig: sig.clone(), new_sig: None, text, json: None });
+            let id = StoreRecord::root(&rec);
+            o.shelf.open_root(rec, "a", "", 3, true).expect("room");
+            o.shelf.edit(&id, |l| l.since = now);
+            o.shelf.put(DipRecord::Arrival(Arrival { digest: s.digest(), via: "a".into(), at: now, invite: None, sig: sig.clone() }), true).expect("room");
+            if s.receipt().is_some() {
+                o.shelf.put(DipRecord::Receipt(Receipt { digest: s.digest(), side: Side::Ours, sig: sig.clone() }), true).expect("room");
+            }
+        }
+    });
+    st.dip.post.out = None;
+    let beats = 20;
+    let (mut worst, start) = (std::time::Duration::ZERO, std::time::Instant::now());
+    for i in 0..beats {
+        let one = std::time::Instant::now();
+        st.presence.clock_override = Some(now + i);
+        st.dip_tick(now + i);
+        st.dao_tick();
+        worst = worst.max(one.elapsed());
+    }
+    let all = start.elapsed();
+    let held = st.dip.ext.open.as_ref().expect("open").shelf.index().all_messages().count();
+    assert!(held >= 5_000, "{held}");
+    println!("beat: mean {:?}, worst {worst:?}, {held} messages", all / u32::try_from(beats).expect("few"));
+    let one = std::time::Instant::now();
+    st.cmd_diplomacy_list(Folder::Inbox, None, 0).expect("a page");
+    println!("a page of the inbox: {:?}", one.elapsed());
+}
