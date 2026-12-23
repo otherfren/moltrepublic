@@ -187,6 +187,11 @@ pub(crate) struct Life {
 }
 
 impl Life {
+    /// Decided and never let out here, and the group no longer names it.
+    pub(crate) fn forgotten(&self) -> bool {
+        self.closed.is_some_and(|c| is_decision(c.kind) || c.kind == ClosedKind::Sent) && self.decided.is_none() && !self.let_out
+    }
+
     /// Open, and not waiting to be closed for having come so.
     fn is_open(&self, now: u64) -> bool {
         self.closed.is_none() && (self.late != Some(true) || now >= self.since.saturating_add(LATE_SECS))
@@ -200,7 +205,6 @@ pub(crate) struct OpenRequest {
     /// Its sender wants it withdrawn.
     pub(crate) cancel: bool,
 }
-
 
 impl RootLife for Life {
     /// Open and undecided. One that came closed only waits for the others'
@@ -242,8 +246,8 @@ pub(crate) fn marks(e: &Entry) -> impl Iterator<Item = &Mark> {
 }
 
 /// The versions put up, without their text.
-pub(crate) fn contents(e: &Entry) -> impl Iterator<Item = &Content> {
-    live(e).filter_map(|h| if let ExtRecord::Content(c) = &h.rec { Some(c) } else { None })
+pub(crate) fn contents(e: &Entry) -> impl Iterator<Item = (&Hash, &Content)> {
+    live(e).filter_map(|h| if let ExtRecord::Content(c) = &h.rec { Some((&h.hash, c)) } else { None })
 }
 
 pub(crate) fn has_cancel(e: &Entry) -> bool {
@@ -260,7 +264,7 @@ pub(crate) fn confirmed<'a>(e: &'a Entry, version: &str) -> Option<&'a Confirm> 
 
 /// Whether `version` can be put to the vote, or sent, as `role`.
 pub(crate) fn holds_version(e: &Entry, role: Role, version: &str) -> bool {
-    contents(e).any(|c| c.role == role && c.version == version)
+    contents(e).any(|(_, c)| c.role == role && c.version == version)
 }
 
 /// Which end holds where several apply, whatever came first here: the
@@ -298,6 +302,15 @@ pub(crate) fn closed_by_off(mode: &Mode, e: &Entry) -> bool {
 /// No honest seat takes a request in while the Consulate is off.
 fn while_off(mode: &Mode, epoch: u32) -> bool {
     mode.off_rev > 0 && epoch == mode.off_rev
+}
+
+/// What the chain says of a decision noted here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decided {
+    Stands,
+    /// It was so, as far as this seat can still tell.
+    Forgotten,
+    No,
 }
 
 /// The chain and the roster as one sweep needs them.
@@ -717,11 +730,49 @@ impl State {
         (life.decided.is_none() && lost).then_some((ClosedKind::Dropped, None))
     }
 
+    /// Whether the chain decided `name` as noted here. The group names every
+    /// decision until it is full; one it no longer names must have its block,
+    /// or be below the anchor.
+    fn ext_decided(&self, f: &Facts, e: &Entry, name: &str) -> Decided {
+        let Some(pid) = e.life.decided else { return Decided::Forgotten };
+        let message = is_message(e);
+        let named = if message {
+            f.messages.get(name).map(|id| *id == pid)
+        } else {
+            let life = &e.life;
+            f.decisions.get(name).map(|(id, kind, version)| {
+                *id == pid && life.closed.is_some_and(|c| c.kind == *kind) && life.version == *version
+            })
+        };
+        let full = if message { f.messages.len() >= MESSAGES_KEPT } else { f.decisions.len() >= DECISIONS_KEPT };
+        match named {
+            Some(true) => Decided::Stands,
+            None if full && self.ext_block_decides(e, name, pid) => Decided::Forgotten,
+            _ => Decided::No,
+        }
+    }
+
+    /// The held block of `pid` decides `name` as noted, or there is none any
+    /// more.
+    fn ext_block_decides(&self, e: &Entry, name: &str, pid: u64) -> bool {
+        let AppliedAt::Held(h) = self.applied_at(pid) else { return self.applied_at(pid) == AppliedAt::BelowAnchor };
+        let block = self.chain.blocks.iter().find(|b| b.height == h);
+        let Some(ChainChange::Applied { surface: Surface::Consulate, payload, .. }) = block.map(|b| &b.change) else {
+            return false;
+        };
+        match consulate::check(payload) {
+            Ok(ConsulateOp::Answer(v)) => v.request == name && e.life.version.as_ref() == Some(&v.version),
+            Ok(ConsulateOp::Discard(d)) => d.request == name && e.life.version.is_none(),
+            Ok(ConsulateOp::Message(m)) => m.id == name,
+            _ => false,
+        }
+    }
+
     /// Whether what closed the request still holds.
     fn ext_stands(&self, f: &Facts, e: &Entry, name: &str, c: Closed) -> bool {
         match c.kind {
             ClosedKind::Answer | ClosedKind::Discard | ClosedKind::Sent => {
-                e.life.decided.map_or(true, |pid| self.applied_at(pid) != AppliedAt::Absent)
+                e.life.decided.is_none() || self.ext_decided(f, e, name) != Decided::No
             }
             ClosedKind::Off => f.off(e),
             ClosedKind::Revoked => f.revoked.contains(&e.group),
@@ -741,8 +792,14 @@ impl State {
             life.revised |= life.let_out;
             (life.closed, life.decided, life.version, life.let_out) = (None, None, None, false);
         }
+        if life.decided.is_some() && !life.let_out && self.ext_decided(f, e, &name) == Decided::Forgotten {
+            life.decided = None;
+            if is_message(e) {
+                life.closed.get_or_insert(Closed { kind: ClosedKind::Sent, at: f.now });
+            }
+        }
         let reason = if is_message(e) {
-            let held = life.decided.filter(|pid| self.applied_at(*pid) != AppliedAt::Absent);
+            let held = life.decided.filter(|_| self.ext_decided(f, e, &name) != Decided::No);
             life.decided = f.messages.get(&name).copied().or(held);
             life.let_out &= life.decided.is_some();
             Self::ext_message_reason(f, e, &name, &life)

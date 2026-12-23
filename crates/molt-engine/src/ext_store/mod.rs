@@ -13,6 +13,7 @@ pub(crate) mod sync;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
 
 use molt_core::consulate::ConsulateRefusal;
 use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
@@ -282,15 +283,30 @@ fn mine(shelf: &Store, refused: &BTreeMap<Hash, u64>, id: &Hash) -> Mine {
 pub(crate) struct ExtRuntime {
     pub(crate) open: Option<Box<Open>>,
     retry_at: u64,
+    /// Where the running clock starts.
+    started: Option<Instant>,
     /// Without a transport: what would have gone out.
     #[cfg(test)]
     pub(crate) sent: Option<Vec<Vec<u8>>>,
+    /// The running clock.
+    #[cfg(test)]
+    pub(crate) mono: Option<u64>,
     /// And how much of it was refused.
     #[cfg(test)]
     pub(crate) failed: u64,
 }
 
 impl State {
+    /// Seconds on a clock nobody sets. Only differences count; it starts
+    /// again with the program.
+    pub(crate) fn passed_secs(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(secs) = self.ext.mono.or(self.presence.clock_override) {
+            return secs;
+        }
+        self.ext.started.map_or(0, |at| at.elapsed().as_secs())
+    }
+
     /// The store is open and holds what the others listed.
     pub(crate) fn ext_synced(&self) -> bool {
         self.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced)
@@ -325,7 +341,10 @@ impl State {
             Err(e) => Err(e),
         };
         match shelf {
-            Ok(shelf) => self.ext.open = Some(Box::new(Open::new(&rid, shelf))),
+            Ok(shelf) => {
+                self.ext.started.get_or_insert_with(Instant::now);
+                self.ext.open = Some(Box::new(Open::new(&rid, shelf)));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "ext_store=unavailable");
                 self.ext.retry_at = now.saturating_add(SWEEP_SECS);

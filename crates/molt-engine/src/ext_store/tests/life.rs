@@ -285,11 +285,13 @@ fn an_id_that_may_be_on_its_way_is_not_unknown() {
     w.restart("a");
     for _ in 0..70 {
         w.beat_with(|_, to, f| to != "b" || own_rows(f));
-        if w.open("b").sync.lacks_roots() {
+        if w.open("b").sync.lacks(&hash_of(&id)) {
             break;
         }
     }
     assert_eq!(code(w.call("b", ExternalAsk::Status { id: x(&id) })), Code::NotSynced);
+    let gone = "77".repeat(32);
+    assert_eq!(code(w.call("b", ExternalAsk::Status { id: x(&gone) })), Code::NotFound, "nor does it tell of another");
     w.run(130);
     assert_eq!(w.status("b", &id), Status::Open);
     assert_eq!(code(w.call("b", ExternalAsk::Status { id: x("no id") })), Code::NotFound);
@@ -302,8 +304,7 @@ fn an_isolated_instance_serves_nobody() {
     let other = ConsulateKey::draw().expect("random");
     let refused = |w: &mut World, name: &str, why: &str| {
         assert_eq!(code(w.call(name, ExternalAsk::Status { id: x(&id) })), Code::NotSynced, "{why}");
-        // before the key: nothing is said about one
-        assert_eq!(code(w.call_as(&other, name, ExternalAsk::Check)), Code::NotSynced, "{why}");
+        assert_eq!(code(w.call_as(&other, name, ExternalAsk::Check)), Code::InvalidKey, "nothing is said to a stranger");
     };
     w.now += 700;
     w.run(1);
@@ -1174,3 +1175,5 @@ fn an_answer_is_not_read_from_a_displaced_head_between_beats() {
         _ => false,
     });
 }
+
+mod bounds;

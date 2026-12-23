@@ -20,7 +20,7 @@ use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
-use super::client::{parts, Parts};
+use super::client::{client_open, parts, Parts};
 use super::*;
 use crate::ext_store::consulate::{
     closed_by_off, confirmed, contents, has_cancel, intakes, is_message, marks, messages, request_of, Entry,
@@ -180,7 +180,7 @@ impl State {
         let mode = self.consulate_mode();
         let mut out: BTreeMap<String, u32> = BTreeMap::new();
         for (_, e) in self.ext.open.iter().flat_map(|o| o.shelf.roots()) {
-            if !is_message(e) && e.life.closed.is_none() && !closed_by_off(&mode, e) {
+            if client_open(&mode, e) {
                 *out.entry(e.group.clone()).or_default() += 1;
             }
         }
@@ -234,10 +234,9 @@ impl State {
         Ok(Reply::ConsulateList(Box::new(view)))
     }
 
-    /// The stored record of `e` that `pick` names, with its text.
-    fn full_record(&self, o: &Open, e: &Entry, pick: impl Fn(&ExtRecord) -> bool) -> Option<ExtRecord> {
-        let hash = e.records().find(|h| pick(&h.rec)).map(|h| h.hash)?;
-        ExtRecord::from_bytes(&self.ext_bytes(o, &hash)?).ok()
+    /// A stored record with its text.
+    fn full_record(&self, o: &Open, hash: &Hash) -> Option<ExtRecord> {
+        ExtRecord::from_bytes(&self.ext_bytes(o, hash)?).ok()
     }
 
     /// [`molt_core::Command::ConsulateRead`].
@@ -251,7 +250,8 @@ impl State {
         let mut row = look.row(&hash, e);
         let raw = |t: Option<ExtText>| t.map(|t| t.0);
         let (mut text, mut json) = (None, None);
-        match self.full_record(o, e, |r| matches!(r, ExtRecord::Request(_) | ExtRecord::Message(_))) {
+        let main = e.records().find(|h| matches!(h.rec, ExtRecord::Request(_) | ExtRecord::Message(_)));
+        match main.and_then(|h| self.full_record(o, &h.hash)) {
             Some(ExtRecord::Request(r)) => {
                 if let Some(x) = row.external.as_mut() {
                     (x.text, x.json) = (raw(r.text), raw(r.json));
@@ -262,8 +262,8 @@ impl State {
         }
         let decided = e.life.decided.and(e.life.version.as_ref());
         let mut versions: Vec<VersionView> = contents(e)
-            .map(|c| {
-                let full = self.full_record(o, e, |r| matches!(r, ExtRecord::Content(x) if x.version == c.version));
+            .map(|(hash, c)| {
+                let full = self.full_record(o, hash);
                 let (text, json) = match full {
                     Some(ExtRecord::Content(c)) => (raw(c.text), raw(c.json)),
                     _ => (None, None),

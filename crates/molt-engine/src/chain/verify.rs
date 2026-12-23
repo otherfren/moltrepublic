@@ -900,6 +900,25 @@ fn genesis_base(
     }
 }
 
+/// What `chain` from its founding amounts to.
+#[cfg(test)]
+pub(crate) fn state_of(chain: &[ChainBlock]) -> molt_core::CheckpointState {
+    let mut consumed: Vec<u64> = Vec::new();
+    let mut state = None;
+    for b in chain {
+        match &b.change {
+            ChainChange::Genesis { name, rule_m, rule_n, identities, agenda, republic_id, relays, features, .. } => {
+                state = Some(genesis_base(name, *rule_m, *rule_n, identities, agenda, republic_id, relays, features.as_deref()));
+            }
+            ChainChange::Applied { proposal_id, .. } => consumed.push(*proposal_id),
+            _ => {}
+        }
+    }
+    let mut state = state.expect("a founding");
+    state.consumed_ids = consumed;
+    state
+}
+
 /// The index of `surface`'s group. One outside the frozen set is born here,
 /// at its [`Surface::ALL`] position, for the entry the caller adds.
 fn group_at(state: &mut molt_core::CheckpointState, surface: Surface) -> usize {

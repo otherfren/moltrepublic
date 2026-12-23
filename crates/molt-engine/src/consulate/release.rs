@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::view::ReleaseView;
-use molt_core::consulate::ModeValue;
-use molt_core::ext_store::Role;
-use molt_core::{ProposalState, SupersededKind, Surface};
+use molt_core::consulate::{decision_of, message_of, ModeValue};
+use molt_core::ext_store::{ClosedKind, Role};
+use molt_core::{ChainBlock, ChainChange, ProposalState, SupersededKind, Surface};
 use molt_net::ext_frames::Hash;
+use serde_json::Value;
 
-use crate::chain::finality::AppliedAt;
 use crate::ext_store::consulate::{closed_by_off, holds_version, is_decision, is_message, Entry, Waited};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
@@ -26,9 +26,14 @@ const BEAT_MAX_SECS: u64 = 60;
 /// The waiting reaches the disk every so often: the index is written whole.
 const SAVE_SECS: u64 = 60;
 
+/// Why a decision never leaves here: the group keeps the newest only, so
+/// nothing says any more that this block decided it.
+const FORGOTTEN: &str = "no longer on record";
+
 /// What waits to leave.
 #[derive(Default)]
 pub(crate) struct Release {
+    /// The last beat, on the running clock.
     beat: Option<u64>,
     waits: BTreeMap<Hash, Waited>,
     /// Open cards on requests and messages.
@@ -48,7 +53,6 @@ enum Gate {
     Due,
     /// Its block at this height is not final.
     Wait(u64),
-    Gone,
 }
 
 impl State {
@@ -65,9 +69,24 @@ impl State {
         self.effects_fork_open(&self.fire_wait()).then_some(crate::effects::FORK_OPEN)
     }
 
-    /// The decided proposal of `e`, while it has not left and still may.
-    fn unreleased(&self, e: &Entry) -> Option<u64> {
-        let pid = e.life.decided.filter(|_| !e.life.let_out)?;
+    /// The proposal the group names for what is noted as decided on `id`; a
+    /// proposal's number alone says nothing, another branch gives it to
+    /// another vote.
+    fn deciding(&self, id: &Hash, e: &Entry) -> Option<u64> {
+        let (group, name) = (&self.chain.consulate.group, hex::encode(id));
+        if is_message(e) {
+            return message_of(group, &name).map(|(pid, _)| *pid).filter(|pid| e.life.decided == Some(*pid));
+        }
+        let (pid, p) = decision_of(group, &name)?;
+        let text = |f: &str| p.get(f).and_then(Value::as_str);
+        let kind = if text("op") == Some("answer") { ClosedKind::Answer } else { ClosedKind::Discard };
+        let same = e.life.closed.is_some_and(|c| c.kind == kind) && e.life.version.as_deref() == text("version");
+        (same && e.life.decided == Some(*pid)).then_some(*pid)
+    }
+
+    /// The proposal that decided `id`, while it has not left and still may.
+    fn unreleased(&self, id: &Hash, e: &Entry) -> Option<u64> {
+        let pid = self.deciding(id, e).filter(|_| !e.life.let_out)?;
         let group = &self.chain.consulate.group;
         if molt_core::consulate::is_revoked(group, &e.group) {
             return None;
@@ -78,12 +97,24 @@ impl State {
         e.life.closed.filter(|c| is_decision(c.kind)).map(|_| pid)
     }
 
-    fn release_gate(&self, pid: u64, fire: u64) -> Gate {
-        match self.applied_at(pid) {
-            AppliedAt::Absent => Gate::Gone,
-            AppliedAt::BelowAnchor => Gate::Due,
-            AppliedAt::Held(h) if h <= fire => Gate::Due,
-            AppliedAt::Held(h) => Gate::Wait(h),
+    /// The height of each held block that applied one of `pids`, in one pass.
+    pub(super) fn heights(&self, pids: BTreeSet<u64>) -> BTreeMap<u64, u64> {
+        if pids.is_empty() {
+            return BTreeMap::new();
+        }
+        let of = |b: &ChainBlock| match &b.change {
+            ChainChange::Applied { proposal_id, .. } => pids.contains(proposal_id).then_some((*proposal_id, b.height)),
+            _ => None,
+        };
+        self.chain.blocks.iter().filter_map(of).collect()
+    }
+
+    /// `pid` is one the group names, so without a held block it is below the
+    /// anchor.
+    fn release_gate(pid: u64, heights: &BTreeMap<u64, u64>, fire: u64) -> Gate {
+        match heights.get(&pid) {
+            Some(h) if *h > fire => Gate::Wait(*h),
+            _ => Gate::Due,
         }
     }
 
@@ -97,19 +128,19 @@ impl State {
         if !o.shelf.meta.synced {
             return;
         }
-        let found: Vec<(Hash, u64)> = o.shelf.roots().filter_map(|(id, e)| Some((*id, self.unreleased(e)?))).collect();
+        let found: Vec<(Hash, u64)> = o.shelf.roots().filter_map(|(id, e)| Some((*id, self.unreleased(id, e)?))).collect();
         let ids: BTreeSet<Hash> = found.iter().map(|(id, _)| *id).collect();
         o.release.waits.retain(|id, _| ids.contains(id));
-        let step = o.release.beat.replace(now).map_or(0, |at| now.saturating_sub(at).min(BEAT_MAX_SECS));
+        let passed = self.passed_secs();
+        let step = o.release.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
         if found.is_empty() || self.release_held().is_some() {
             return;
         }
-        let fire = self.fire_height();
+        let (fire, heights) = (self.fire_height(), self.heights(found.iter().map(|(_, pid)| *pid).collect()));
         let mut due = Vec::new();
         for (id, pid) in found {
-            match self.release_gate(pid, fire) {
+            match Self::release_gate(pid, &heights, fire) {
                 Gate::Due => due.push(id),
-                Gate::Gone => {}
                 Gate::Wait(h) => {
                     if self.count_wait(o, id, h, step) >= RELEASE_WAIT_SECS {
                         due.push(id);
@@ -165,23 +196,27 @@ impl State {
     /// `(id, height)` of every decision waiting for its block to be final.
     pub(crate) fn consulate_waiting(&self) -> Vec<(String, u64)> {
         let Some(shelf) = self.ext_caught_up() else { return Vec::new() };
-        let found: Vec<(Hash, u64)> = shelf.roots().filter_map(|(id, e)| Some((*id, self.unreleased(e)?))).collect();
+        let found: Vec<(Hash, u64)> = shelf.roots().filter_map(|(id, e)| Some((*id, self.unreleased(id, e)?))).collect();
         if found.is_empty() || self.consulate_mode().value != ModeValue::On {
             return Vec::new();
         }
-        let fire = self.fire_height();
-        let wait = |pid| if let Gate::Wait(h) = self.release_gate(pid, fire) { Some(h) } else { None };
+        let (fire, heights) = (self.fire_height(), self.heights(found.iter().map(|(_, pid)| *pid).collect()));
+        let wait = |pid| if let Gate::Wait(h) = Self::release_gate(pid, &heights, fire) { Some(h) } else { None };
         found.into_iter().filter_map(|(id, pid)| Some((hex::encode(id), wait(pid)?))).collect()
     }
 
     /// What holds the decision on `id`, for the members.
     pub(crate) fn release_view(&self, id: &Hash) -> Option<ReleaseView> {
         let o = self.ext.open.as_ref()?;
-        let pid = self.unreleased(o.shelf.root(id)?)?;
+        let e = o.shelf.root(id)?;
+        if e.life.forgotten() {
+            return Some(ReleaseView { secs: 0, held: Some(FORGOTTEN.to_string()) });
+        }
+        let pid = self.unreleased(id, e)?;
         let waited = o.release.waits.get(id).map_or(0, |w| w.secs);
-        let secs = match self.release_gate(pid, self.fire_height()) {
+        let secs = match Self::release_gate(pid, &self.heights(BTreeSet::from([pid])), self.fire_height()) {
             Gate::Wait(_) => RELEASE_WAIT_SECS.saturating_sub(waited),
-            _ => 0,
+            Gate::Due => 0,
         };
         Some(ReleaseView { secs, held: self.release_held().map(str::to_string) })
     }

@@ -3,23 +3,22 @@
 //! The client door: every call of an external client comes in here, over
 //! whichever listener, and reads nothing but its own requests and messages.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::consulate::client::{
     ExternalAnswer, ExternalAsk, ExternalCall, ExternalCode as Code, ExternalError, ExternalStatus, IntakeState,
     JsonPart, QueueEntry, QueueKind, RequestResult, RequestStatus, POLL_AFTER_CANCEL_SECS, POLL_AFTER_SECS, QUEUE_MAX,
 };
-use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, ModeValue};
+use molt_core::consulate::{key_of, settings_of, ConsulateRefusal, Limits, Mode, ModeValue};
 use molt_core::ext_store::{
     canonical_json, content_digest, idem_ok, request_id, Cancel, ClosedKind, Confirm, ExtRecord, ExtText, Intake,
-    Request, CONTENT_MAX, IDEM_MAX,
+    Request, Role, CONTENT_MAX, IDEM_MAX,
 };
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 use molt_storage::consulate_key::{check_key, ConsulateKey, KeyMatch};
 use molt_storage::identity_sign;
 
-use crate::chain::finality::AppliedAt;
 use crate::ext_store::consulate::{
     closed_by_off, confirmed, contents, has_cancel, holds_version, intakes, is_message, marks, messages, request_of,
     retry_hash, Entry,
@@ -44,12 +43,17 @@ pub(crate) struct Calls {
     confirms: BTreeMap<String, VecDeque<u64>>,
 }
 
-/// Counts a call at `now`, or says when the next one passes.
-fn admit(seen: &mut BTreeMap<String, VecDeque<u64>>, key: &str, max: u32, now: u64) -> Door<()> {
+/// Counts a call at `at` on the running clock, or says when the next passes.
+fn admit(seen: &mut BTreeMap<String, VecDeque<u64>>, key: &str, max: u32, at: u64) -> Door<()> {
     let q = seen.entry(key.to_string()).or_default();
-    q.retain(|at| *at <= now && now - *at < MINUTE);
-    wait_for(q.iter().copied().collect(), max, MINUTE, now)?;
-    q.push_back(now);
+    while q.front().is_some_and(|first| at.saturating_sub(*first) >= MINUTE) {
+        q.pop_front();
+    }
+    if let Some(over) = q.len().checked_sub(usize::try_from(max).unwrap_or(usize::MAX)) {
+        let frees = q.get(over).map_or(1, |first| first.saturating_add(MINUTE).saturating_sub(at));
+        return Err(ExternalError::rate_limited(frees));
+    }
+    q.push_back(at);
     Ok(())
 }
 
@@ -130,23 +134,35 @@ fn is_open(s: ExternalStatus) -> bool {
     matches!(s, ExternalStatus::Open | ExternalStatus::CancelRequested)
 }
 
+/// Whether the client is told that its request is open: what its limit
+/// counts.
+pub(super) fn client_open(mode: &Mode, e: &Entry) -> bool {
+    !is_message(e) && status_of(e, closed_by_off(mode, e)).is_some_and(is_open)
+}
+
+/// When it was taken in; a time ahead of this seat's counts as the moment
+/// it came here.
+fn taken_in(e: &Entry) -> impl Iterator<Item = u64> + '_ {
+    intakes(e).map(|i| i.at.min(e.life.since))
+}
+
 impl State {
     /// [`molt_core::Command::ConsulateExternal`].
     pub(crate) fn cmd_consulate_external(&mut self, call: &ExternalCall) -> Result<Reply, MoltError> {
         Ok(Reply::ConsulateExternal { result: Box::new(self.external(call)) })
     }
 
-    /// The order of the checks is part of the contract: what an instance
-    /// behind the others says about a key would be a guess.
+    /// The order of the checks is part of the contract.
     fn external(&mut self, call: &ExternalCall) -> Door<ExternalAnswer> {
         if !self.net_scope_current(call.scope) {
             return Err(Code::Busy.into());
         }
         let now = self.presence_now();
+        // first: a stranger learns nothing of how this instance stands
+        let caller = self.caller(call)?;
         if !self.consulate_serves(now) {
             return Err(Code::NotSynced.into());
         }
-        let caller = self.caller(call)?;
         let ask = &call.ask;
         if matches!(ask, ExternalAsk::Check) {
             return Ok(ExternalAnswer::Checked {
@@ -162,17 +178,17 @@ impl State {
         if !self.ext_ready_for_client(now) {
             return Err(Code::Busy.into());
         }
-        let max = caller.limits.polls_per_min;
+        let (max, at) = (caller.limits.polls_per_min, self.passed_secs());
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
         match ask {
             ExternalAsk::Cancel { .. } => {}
             ExternalAsk::Submit { .. } => {
                 // A separate local budget bounds retries and malformed submissions.
                 // New requests also pass both intake windows in external_submit.
-                admit(&mut calls.submissions, caller.key.id(), max.max(caller.limits.per_min), now)?;
+                admit(&mut calls.submissions, caller.key.id(), max.max(caller.limits.per_min), at)?;
             }
-            ExternalAsk::Confirm { .. } => admit(&mut calls.confirms, caller.key.id(), max, now)?,
-            _ => admit(&mut calls.polls, caller.key.id(), max, now)?,
+            ExternalAsk::Confirm { .. } => admit(&mut calls.confirms, caller.key.id(), max, at)?,
+            _ => admit(&mut calls.polls, caller.key.id(), max, at)?,
         }
         let answer = match ask {
             ExternalAsk::Check => Err(Code::BadRequest.into()),
@@ -238,12 +254,14 @@ impl State {
     /// The caller's own root `id`. Unknown and foreign give one answer.
     fn own<'a>(&self, o: &'a Open, caller: &Caller, id: &ExtText, message: bool) -> Door<(Hash, &'a Entry)> {
         let found = id_of(id).and_then(|h| o.shelf.root(&h).map(|e| (h, e)));
-        found.filter(|(_, e)| caller.owns(e) && is_message(e) == message).ok_or_else(|| Self::not_here(o))
+        found.filter(|(_, e)| caller.owns(e) && is_message(e) == message).ok_or_else(|| Self::not_here(o, id))
     }
 
-    /// It may be one of those the others listed.
-    fn not_here(o: &Open) -> ExternalError {
-        if o.sync.lacks_roots() { Code::NotSynced.into() } else { Code::NotFound.into() }
+    /// One another seat listed is on its way; of anything else that is
+    /// missing here the caller learns nothing.
+    fn not_here(o: &Open, id: &ExtText) -> ExternalError {
+        let listed = id_of(id).is_some_and(|h| o.shelf.root(&h).is_none() && o.sync.lacks(&h));
+        if listed { Code::NotSynced.into() } else { Code::NotFound.into() }
     }
 
     fn opened(&self) -> Door<&Open> {
@@ -279,6 +297,7 @@ impl State {
             return Err(ExternalError::malformed(&format!("idempotency_key: 1 to {IDEM_MAX} printable ASCII characters")));
         }
         let (rid, key) = (self.republic_id(), caller.key.id().to_string());
+        let named = about;
         let about = about.map(|a| id_of(a).map(hex::encode).ok_or(Code::NotFound)).transpose()?;
         // over the key's own size only once it is known to be new
         let parts = parts(text, json, CONTENT_MAX);
@@ -306,16 +325,17 @@ impl State {
         }
         let retry = retry_hash(&key, &idem.0);
         if let Some(t) = o.shelf.tombs().find(|t| t.group == key && t.retry == retry) {
+            // its salt went with it: only the same secret shows the same content
+            let salt = caller.key.request_salt(&rid, &idem.0);
+            if request_id(&rid, &key, &idem.0, about.as_deref(), &salt, &digest) != t.id {
+                return Err(Code::Conflict.into());
+            }
             return Ok(ExternalAnswer::Request { status: tomb_status(&t.id, t.kind), created: false });
         }
         // after the repeats: the message may be deleted before its reply
-        if let Some(parent) = about.as_deref() {
-            let visible = o.shelf.root(&hash_of(parent)).is_some_and(|e| {
-                caller.owns(e) && is_message(e) && Self::to_confirm(e).is_some()
-            });
-            if !visible {
-                return Err(Self::not_here(o));
-            }
+        if let Some(parent) = named {
+            let (_, e) = self.own(o, caller, parent, true)?;
+            Self::to_confirm(e).ok_or_else(|| Self::not_here(o, parent))?;
         }
         if text.as_ref().map_or(0, |t| t.0.len()) + json.as_ref().map_or(0, |j| j.0.len())
             > usize::try_from(caller.limits.bytes).unwrap_or(usize::MAX)
@@ -323,12 +343,12 @@ impl State {
             return Err(Code::TooLarge.into());
         }
         let own = || o.shelf.roots().map(|(_, e)| e).filter(|e| caller.owns(e) && !is_message(e));
-        let off = self.consulate_mode();
-        let open = own().filter(|e| e.life.closed.is_none() && !closed_by_off(&off, e)).count();
+        let mode = self.consulate_mode();
+        let open = own().filter(|e| client_open(&mode, e)).count();
         if open >= usize::try_from(caller.limits.open).unwrap_or(usize::MAX) {
             return Err(Code::LimitOpen.into());
         }
-        let times: Vec<u64> = own().filter_map(|e| intakes(e).map(|i| i.at.min(now)).max()).collect();
+        let times: Vec<u64> = own().filter_map(|e| taken_in(e).max()).collect();
         wait_for(times.clone(), caller.limits.per_min, MINUTE, now)?;
         wait_for(times, caller.limits.per_hour, HOUR, now)?;
 
@@ -349,11 +369,7 @@ impl State {
         let mut intake =
             Intake { request: id.clone(), via: self.member(), at: now, epoch: self.consulate_mode().rev, sig: String::new() };
         intake.sig = self.seat_sig(&intake.signed_bytes(&rid));
-        let lacks = o.sync.lacks_roots();
-        self.put_external(vec![ExtRecord::Request(request), ExtRecord::Intake(intake)]).map_err(|e| {
-            // the message it answers may be on its way
-            if e.code == Code::NotFound && lacks { Code::NotSynced.into() } else { e }
-        })?;
+        self.put_external(vec![ExtRecord::Request(request), ExtRecord::Intake(intake)])?;
         tracing::info!(request = %id, "consulate=request");
         let status = RequestStatus {
             id,
@@ -373,7 +389,7 @@ impl State {
         let roster = self.roster();
         let me = self.member();
         let elsewhere = marks(e).any(|m| m.stored && m.by != me && roster.contains(&m.by));
-        let received = intakes(e).map(|i| i.at.min(self.presence_now())).min();
+        let received = taken_in(e).min();
         Ok(RequestStatus {
             id: hex::encode(id),
             status,
@@ -445,15 +461,14 @@ impl State {
         let version = e.life.version.clone().ok_or(Code::NotSynced)?;
         let (text, json) = self.stored_parts(o, e, |r| matches!(r, ExtRecord::Content(c) if c.version == version))?;
         let roster = self.roster();
-        let mut replaces: Vec<String> = marks(e)
-            .filter(|m| roster.contains(&m.by))
-            .flat_map(|m| m.released.iter())
-            .chain(&e.life.released)
-            .filter(|v| **v != version && holds_version(e, molt_core::ext_store::Role::Answer, v))
-            .cloned()
-            .collect();
-        replaces.sort();
-        replaces.dedup();
+        // one seat alone could name a draft
+        let mut said: BTreeMap<&String, usize> = BTreeMap::new();
+        for v in marks(e).filter(|m| roster.contains(&m.by)).flat_map(|m| m.released.iter().collect::<BTreeSet<_>>()) {
+            *said.entry(v).or_default() += 1;
+        }
+        let sure = said.into_iter().filter(|(_, n)| *n >= self.threshold()).map(|(v, _)| v);
+        let replaces: BTreeSet<&String> = sure.chain(&e.life.released).filter(|v| **v != version).collect();
+        let replaces = replaces.into_iter().filter(|v| holds_version(e, Role::Answer, v)).cloned().collect();
         out.available_until = self.kept_until(e);
         (out.text, out.json) = (text, json.map(|j| JsonPart(j.0)));
         (out.answer_id, out.replaces) = (Some(version), replaces);
@@ -484,12 +499,11 @@ impl State {
     fn external_queue(&self, caller: &Caller) -> Door<ExternalAnswer> {
         let o = self.opened()?;
         let mut found: Vec<(u64, QueueEntry)> = Vec::new();
-        for (id, e) in o.shelf.roots().filter(|(_, e)| caller.owns(e)) {
+        let own = || o.shelf.roots().filter(|(_, e)| caller.owns(e));
+        let heights = self.heights(own().filter_map(|(_, e)| e.life.decided).collect());
+        for (id, e) in own() {
             let Some(version) = Self::to_confirm(e).filter(|v| confirmed(e, v).is_none()) else { continue };
-            let height = match e.life.decided.map(|pid| self.applied_at(pid)) {
-                Some(AppliedAt::Held(h)) => h,
-                _ => 0,
-            };
+            let height = e.life.decided.and_then(|pid| heights.get(&pid)).copied().unwrap_or(0);
             let message = is_message(e);
             let about = if message { messages(e).next().and_then(|m| m.about.clone()) } else { None };
             found.push((height, QueueEntry {
@@ -509,7 +523,7 @@ impl State {
         let o = self.opened()?;
         let (id, e) = self.own(o, caller, id, true)?;
         if Self::to_confirm(e).is_none() {
-            return Err(Self::not_here(o));
+            return Err(Code::NotFound.into());
         }
         let (text, json) = self.stored_parts(o, e, |r| matches!(r, ExtRecord::Message(_)))?;
         Ok(ExternalAnswer::Message {
@@ -524,15 +538,15 @@ impl State {
     fn external_confirm(&mut self, caller: &Caller, id: &ExtText, now: u64) -> Door<ExternalAnswer> {
         let o = self.opened()?;
         // the answer by its own id: another may have taken its place since
-        let token = id_of(id).ok_or_else(|| Self::not_here(o))?;
+        let token = id_of(id).ok_or(Code::NotFound)?;
         let direct = o.shelf.root(&token).filter(|e| caller.owns(e) && is_message(e)).map(|e| (token, e));
         let answer = || {
             o.shelf.roots().find_map(|(root, e)| {
                 (caller.owns(e) && !is_message(e) && e.life.version.as_ref() == Some(&id.0)).then_some((*root, e))
             })
         };
-        let (root, entry) = direct.or_else(answer).ok_or_else(|| Self::not_here(o))?;
-        let version = Self::to_confirm(entry).ok_or_else(|| Self::not_here(o))?;
+        let (root, entry) = direct.or_else(answer).ok_or_else(|| Self::not_here(o, id))?;
+        let version = Self::to_confirm(entry).ok_or_else(|| Self::not_here(o, id))?;
         if confirmed(entry, &version).is_none() {
             let target = hex::encode(root);
             let rid = self.republic_id();
@@ -556,10 +570,10 @@ impl State {
     pub(super) fn client_sees(&self, id: &Hash, e: &Entry) -> Option<ExternalAnswer> {
         let status = self.held_status(id, e).ok()?;
         let version = e.life.version.clone().filter(|_| status.status == ExternalStatus::Answered);
-        let content = version.as_ref().and_then(|v| contents(e).find(|c| c.version == *v));
+        let content = version.as_ref().and_then(|v| contents(e).find(|(_, c)| c.version == *v));
         Some(ExternalAnswer::Result(Box::new(RequestResult {
             status,
-            answer_id: content.map(|c| c.version.clone()),
+            answer_id: content.map(|(_, c)| c.version.clone()),
             text: None,
             json: None,
             replaces: Vec::new(),

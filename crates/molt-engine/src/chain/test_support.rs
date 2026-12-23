@@ -524,3 +524,8 @@ pub(crate) fn consent_v2_for(
         &sig,
     )
 }
+
+/// What `chain` from its founding amounts to, without its groups.
+pub(crate) fn state_of(chain: &[ChainBlock]) -> molt_core::CheckpointState {
+    super::verify::state_of(chain)
+}

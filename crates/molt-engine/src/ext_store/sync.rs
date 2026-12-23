@@ -261,10 +261,11 @@ impl Sync {
         self.peers.values().any(|p| p.diff.get(id).is_some_and(|r| r.mine == Mine::None))
     }
 
-    /// Whether a peer listed a root this seat does not hold and still asks
-    /// for.
-    pub(crate) fn lacks_roots(&self) -> bool {
-        self.peers.values().flat_map(|p| p.diff.values()).any(|r| r.mine == Mine::None && r.tries < self.tries(r.mine))
+    /// Whether a peer listed `id`, which this seat does not hold and still
+    /// asks for.
+    pub(crate) fn lacks(&self, id: &Hash) -> bool {
+        let row = |p: &Peer| p.diff.get(id).is_some_and(|r| r.mine == Mine::None && r.tries < self.tries(r.mine));
+        self.peers.values().any(row)
     }
 
     /// The roots to ask for next, all from one peer's listing; at most
