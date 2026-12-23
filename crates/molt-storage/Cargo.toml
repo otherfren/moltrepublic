@@ -13,7 +13,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# A blob forger for other crates' tests.
+# For other crates' tests: a blob forger, and every known version opens.
 test-forge = []
 
 [dependencies]
@@ -31,6 +31,7 @@ argon2.workspace = true
 unicode-normalization.workspace = true
 zeroize.workspace = true
 ed25519-dalek = { workspace = true, features = ["zeroize"] } # wipes a signing key on drop
+curve25519-dalek.workspace = true # unused: named to pin what ed25519-dalek computes with
 hkdf.workspace = true
 hmac.workspace = true # the request salt (consulate_key.rs)
 subtle = "2" # constant-time key comparison (consulate_key.rs)
