@@ -1871,8 +1871,15 @@ pub const STORAGE_VERSION_CONSULATE: u32 = 9;
 /// enables [`diplomacy::DIPLOMACY_FEATURE`], like the Consulate's.
 pub const STORAGE_VERSION_DIPLOMACY: u32 = 10;
 
-/// The highest manifest version this build opens.
-pub const STORAGE_VERSION_NEWEST: u32 = STORAGE_VERSION_DIPLOMACY;
+/// The highest manifest version this build opens: a chain its walk refuses
+/// for a feature switched off stays closed.
+pub const STORAGE_VERSION_NEWEST: u32 = if diplomacy::DIPLOMACY_READY {
+    STORAGE_VERSION_DIPLOMACY
+} else if chain::CONSULATE_READY {
+    STORAGE_VERSION_CONSULATE
+} else {
+    STORAGE_VERSION_FINAL_HOLD
+};
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +
@@ -12236,6 +12243,17 @@ mod tests {
         let refused = Err("diplomacy: enable it by a later vote".to_string());
         assert_eq!(canonical_features(&keys), refused.clone());
         assert_eq!(verify_canonical_features(&keys), refused.map(|_: Vec<String>| ()));
+    }
+
+    /// A build whose walk refuses a feature's chain must not open the folder.
+    #[test]
+    fn the_newest_version_follows_the_switches() {
+        let want = match (crate::diplomacy::DIPLOMACY_READY, crate::chain::CONSULATE_READY) {
+            (true, _) => 10,
+            (false, true) => 9,
+            (false, false) => 8,
+        };
+        assert_eq!(STORAGE_VERSION_NEWEST, want);
     }
 
     /// Shared Files is the seventh surface and a CORE one: never a feature
