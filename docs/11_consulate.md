@@ -210,6 +210,11 @@ The DAO may combine the votes.
   a revocation. An isolated instance therefore serves nobody. Right after a
   block only the others' reports on it are missing: `Retry-After` is then 5
   seconds, otherwise 60.
+- A synchronised instance says `not_synced` for a single request when the DAO
+  has released its decision and the instance itself has not: after a rejoin, or
+  when enough others released it a minute ago. A decision that still waits for
+  finality reads `open` everywhere. An answer whose text no instance holds any
+  more reads as answered and expired after the retention period.
 - The **API keys** view lists short id, status, description and load ("3 of 5
   open"), linking to the key's open requests. The secret never appears in queue
   or vote history.
@@ -368,7 +373,9 @@ Sample data:
   at B, confirms it at A, and B no longer lists it. Another key never sees it.
 - **Retention.** Each seat drops request, result, discussion and votes from view
   and store together, 3 days after its recorded close time. Hash and ids remain.
-  An equally old open request stays.
+  An equally old open request stays. Known limit: an instance that slept from
+  before a decision until after its retention period releases it on waking and
+  keeps it for one more period.
 
 ## Build order
 

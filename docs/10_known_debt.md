@@ -15,6 +15,17 @@ frames) and this seat's own file-series stamps (`files.series`, from
 re-announcing it. Display and efficiency only. Fix direction: the same
 as the votes - carry them in `EngineStateDump`, additive.
 
+## A relay a member rejoined over cannot be voted out (2026-12-23)
+
+`set_relays` is refused with "{m} reaches only {relay} - keep it or bridge
+it" (`proposals.rs`, `propose_checked`) for a pool without any relay `m` declared.
+Cause: only the block that restores a seat writes what it declares
+(`chain.member_relays`), and nothing updates it when the member adds relays
+later. So the relay of a rejoin stays in the pool until that member rejoins
+again. A fix must let a member renew its own declaration, signed and in the
+chain; a seat that really reaches only the old relay must stay protected, so
+neither dropping the check nor letting others speak for the member will do.
+
 ## Story 14 remainder - the Wallet's Stage 2
 
 From `docs_archive/ui/mock_todo.md` §14. Memory, Vault, Kanban and the
