@@ -45,6 +45,8 @@ const CONGESTED_SECS: u64 = 10;
 const QUEUE_RESERVE: usize = 24;
 /// Own records waiting to go out; a summary repairs what falls off.
 const OUTBOX_MAX: usize = 1_024;
+/// This many first marks go before one own record that waits.
+const MARKS_FIRST: u8 = 3;
 /// Record bytes that go to the disk without waiting.
 const OWED_MAX: usize = 4 * 1024 * 1024;
 /// Bytes of an index whose write takes no longer than a beat may.
@@ -150,6 +152,10 @@ pub(crate) struct Open {
     full: BTreeMap<(Hash, String), u64>,
     /// Own records to broadcast, and the step that makes each durable.
     outbox: VecDeque<(Hash, u64)>,
+    /// The same for the first marks on others' requests, and how many went
+    /// in a row.
+    marks: VecDeque<(Hash, u64)>,
+    marks_run: u8,
     /// The step on its way to the disk.
     writing: Option<Receiver<Result<(), StorageError>>>,
     /// The step that makes the next summary's number durable.
@@ -201,6 +207,8 @@ impl Open {
             refused: BTreeMap::new(),
             full: BTreeMap::new(),
             outbox: VecDeque::new(),
+            marks: VecDeque::new(),
+            marks_run: 0,
             writing: None,
             summary_step: None,
             tx: VecDeque::new(),
@@ -234,6 +242,27 @@ impl Open {
         if self.outbox.len() > OUTBOX_MAX {
             self.outbox.pop_front();
         }
+    }
+
+    /// Queues a first mark: a client waits for it.
+    pub(crate) fn broadcast_mark(&mut self, hash: Hash) {
+        self.marks.push_back((hash, self.shelf.stamp()));
+        if self.marks.len() > OUTBOX_MAX {
+            self.marks.pop_front();
+        }
+    }
+
+    /// The next own record to go out. What others hear of must survive a
+    /// crash here.
+    fn next_own(&mut self) -> Option<Hash> {
+        let durable = |q: &VecDeque<(Hash, u64)>| q.front().is_some_and(|(_, step)| self.shelf.is_durable(*step));
+        let (mark, own) = (durable(&self.marks), durable(&self.outbox));
+        if mark && (self.marks_run < MARKS_FIRST || !own) {
+            self.marks_run = self.marks_run.saturating_add(1);
+            return self.marks.pop_front().map(|(hash, _)| hash);
+        }
+        self.marks_run = 0;
+        if own { self.outbox.pop_front().map(|(hash, _)| hash) } else { None }
     }
 
     fn note(&mut self, now: u64, from: &str, why: &str) {
@@ -643,7 +672,7 @@ impl State {
         self.group_net.as_ref().is_some_and(|g| g.handle.publish_bulk(frame))
     }
 
-    /// Sends the beat's frames, one item after the other: own records, a
+    /// Sends the beat's frames, one item after the other: marks, own records, a
     /// want, the summary, then what others lack.
     fn ext_send(&mut self, o: &mut Open, now: u64) {
         for _ in 0..self.ext_pace(o, now) {
@@ -661,12 +690,7 @@ impl State {
 
     /// Fills the send queue with the next item. `false`: nothing to say.
     fn ext_next(&self, o: &mut Open, now: u64) -> bool {
-        // what others hear of must survive a crash here
-        while let Some((hash, step)) = o.outbox.front().copied() {
-            if !o.shelf.is_durable(step) {
-                break;
-            }
-            o.outbox.pop_front();
+        while let Some(hash) = o.next_own() {
             if self.ext_record_frames(o, &hash) {
                 return true;
             }
