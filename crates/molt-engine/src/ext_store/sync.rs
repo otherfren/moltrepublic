@@ -76,7 +76,7 @@ pub(crate) enum Mine {
     Digest(RowDigest),
     /// Nothing.
     None,
-    /// Deleted or refused for good.
+    /// Deleted or refused for good; never for want of room.
     Settled,
 }
 
@@ -202,10 +202,12 @@ impl Sync {
     }
 
     /// Drops the rows that are settled by now and counts the peers whose
-    /// listing is met.
-    pub(crate) fn settle(&mut self, now: u64, mine: impl Fn(&Hash) -> Mine) -> usize {
+    /// listing is met: a row that is not has been asked for in vain, and
+    /// will not be again soon. `full` says there was no room for a root as
+    /// a peer sent it.
+    pub(crate) fn settle(&mut self, now: u64, mine: impl Fn(&Hash) -> Mine, full: impl Fn(&Hash, &str) -> bool) -> usize {
         let mut peers = std::mem::take(&mut self.peers);
-        for p in peers.values_mut() {
+        for (from, p) in &mut peers {
             p.diff.retain(|id, row| {
                 let here = mine(id);
                 if here != row.mine {
@@ -214,7 +216,8 @@ impl Sync {
                 }
                 here != Mine::Settled && here != Mine::Digest(row.theirs)
             });
-            p.met |= p.diff.values().all(|row| row.tries >= self.tries(row.mine) && !self.waits(row, now));
+            let given_up = |id: &Hash, row: &Row| row.tries >= self.tries(row.mine) && !self.waits(row, now) && !full(id, from);
+            p.met |= p.diff.iter().all(|(id, row)| given_up(id, row));
         }
         self.peers = peers;
         self.peers.values().filter(|p| p.met).count()
@@ -234,6 +237,7 @@ impl Sync {
         max: usize,
         records: impl Fn(&Hash) -> usize,
         room: usize,
+        full: impl Fn(&Hash, &str) -> bool,
     ) -> BTreeSet<Hash> {
         let mut busy = BTreeSet::new();
         for p in self.peers.values() {
@@ -250,7 +254,7 @@ impl Sync {
                 if ids.len() >= max || busy.len() + ids.len() >= ASKED_MAX {
                     break;
                 }
-                if row.tries >= self.tries(row.mine) || busy.contains(id) {
+                if row.tries >= self.tries(row.mine) || busy.contains(id) || full(id, &member) {
                     continue;
                 }
                 let n = records(id);

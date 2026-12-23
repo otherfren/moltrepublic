@@ -200,9 +200,10 @@ pub(crate) struct OpenRequest {
 
 
 impl RootLife for Life {
-    /// Open and undecided.
+    /// Open and undecided. One that came closed only waits for the others'
+    /// marks.
     fn counts(&self) -> bool {
-        self.closed.is_none() && self.decided.is_none()
+        self.closed.is_none() && self.decided.is_none() && self.late != Some(true)
     }
 }
 
@@ -489,6 +490,10 @@ impl State {
                             tracing::debug!(why, "ext_intake=refused");
                         }
                     }
+                    // before the next one asks for a place
+                    if o.shelf.root(&id).is_some_and(|e| closed_by_off(&mode, e)) || decided_on(group, &r.id) {
+                        o.shelf.edit(&id, |life| life.late = Some(true));
+                    }
                     o.touched.insert(id);
                     return Verdict::Took;
                 }
@@ -688,6 +693,9 @@ impl State {
             Self::ext_reason(f, e, &name)
         };
         let late = *life.late.get_or_insert(reason.is_some());
+        if late && reason.is_none() && life.closed.is_none() {
+            life.late = Some(false);
+        }
         if let Some((kind, pid)) = reason {
             let over = life.closed.is_some_and(|c| is_decision(kind) && !is_decision(c.kind));
             let waits = late && f.now < life.since.saturating_add(LATE_SECS);
@@ -902,6 +910,12 @@ impl State {
         let held = self.ext_caught_up()?.root(&hash_of(&request)).is_some_and(|e| holds_version(e, role, &version));
         (!held).then_some(ConsulateRefusal::VersionUnknown)
     }
+}
+
+/// Whether the chain answered or discarded `request`.
+fn decided_on(group: &[(u64, Value)], request: &str) -> bool {
+    let of = |p: &Value| p.get("request").and_then(Value::as_str) == Some(request);
+    group.iter().any(|(_, p)| of(p) && matches!(p.get("op").and_then(Value::as_str), Some("answer" | "discard")))
 }
 
 /// Messages of this one's writer and key that have neither a decision nor

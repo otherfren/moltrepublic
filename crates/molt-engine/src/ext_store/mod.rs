@@ -43,11 +43,17 @@ const OUTBOX_MAX: usize = 1_024;
 const OWED_MAX: usize = 4 * 1024 * 1024;
 /// The full sweep and the retry after a failed read.
 const SWEEP_SECS: u64 = 60;
-/// How long a request is not asked for: refused for good, or for want of
-/// room.
+/// How long a request refused for good is not asked for.
 const REFUSED_SECS: u64 = 86_400;
+/// How long one there was no room for is not asked for on the word of the
+/// seat it came from; shorter while catching up.
 const FULL_SECS: u64 = 3_600;
+const FULL_AGAIN_SECS: u64 = 300;
 const REFUSED_MAX: usize = 4_096;
+/// This seat was away when a beat is this late.
+const AWAY_SECS: u64 = 30;
+/// Its first summaries follow each other soon: one may get lost.
+const AGAIN: u8 = 3;
 
 pub(crate) type Store = Shelf<ExtRecord, Life, ClosedKind>;
 
@@ -130,6 +136,8 @@ pub(crate) struct Open {
     pub(crate) touched: BTreeSet<Hash>,
     /// Roots refused, until when.
     refused: BTreeMap<Hash, u64>,
+    /// The same for want of room, by the seat they came from.
+    full: BTreeMap<(Hash, String), u64>,
     /// Own records to broadcast once durable.
     outbox: VecDeque<Hash>,
     /// Frames of the item being sent.
@@ -137,6 +145,11 @@ pub(crate) struct Open {
     /// The head the roots were judged on.
     head: Option<String>,
     pub(crate) swept_at: u64,
+    beat_at: u64,
+    /// Summaries still to come soon after a start or an absence, and who
+    /// has answered since.
+    again: u8,
+    heard: BTreeSet<String>,
     written_at: u64,
     write_failed: bool,
     /// Frames per beat the relays take, since when, and the refusals seen.
@@ -168,10 +181,14 @@ impl Open {
             waiting: Waiting::default(),
             touched: BTreeSet::new(),
             refused: BTreeMap::new(),
+            full: BTreeMap::new(),
             outbox: VecDeque::new(),
             tx: VecDeque::new(),
             head: None,
             swept_at: 0,
+            beat_at: 0,
+            again: AGAIN,
+            heard: BTreeSet::new(),
             written_at: 0,
             write_failed: false,
             pace: FRAMES_PER_BEAT,
@@ -208,17 +225,28 @@ impl Open {
         if self.shelf.tomb(&id).is_some() {
             return;
         }
-        if self.refused.len() >= REFUSED_MAX {
-            if let Some(oldest) = self.refused.iter().min_by_key(|(_, until)| **until).map(|(id, _)| *id) {
-                self.refused.remove(&oldest);
-            }
-        }
-        self.refused.insert(id, until);
+        keep(&mut self.refused, id, until);
+    }
+
+    /// There was no room for `id` as `from` sent it.
+    fn no_room(&mut self, id: Hash, from: &str, now: u64) {
+        let secs = if self.shelf.meta.synced { FULL_SECS } else { FULL_AGAIN_SECS };
+        keep(&mut self.full, (id, from.to_string()), now.saturating_add(secs));
     }
 
     fn held_of(&self, id: &Hash) -> impl Iterator<Item = Hash> + '_ {
         self.shelf.root(id).into_iter().flat_map(|e| e.records().map(|h| h.hash))
     }
+}
+
+/// Adds a refusal; over the bound the one that ends first goes.
+fn keep<K: Ord + Clone>(map: &mut BTreeMap<K, u64>, key: K, until: u64) {
+    if map.len() >= REFUSED_MAX {
+        if let Some(first) = map.iter().min_by_key(|(_, until)| **until).map(|(k, _)| k.clone()) {
+            map.remove(&first);
+        }
+    }
+    map.insert(key, until);
 }
 
 /// An odd summary number: its sender has not caught up and wants an answer
@@ -306,6 +334,13 @@ impl State {
             o.sync.prune();
             o.waiting.list.retain(|w| now.saturating_sub(w.at) < Waiting::SECS);
             o.refused.retain(|_, until| now < *until);
+            o.full.retain(|_, until| now < *until);
+            if o.beat_at > 0 && now.saturating_sub(o.beat_at) > AWAY_SECS {
+                // who was away asks what it missed
+                (o.summary_due, o.again) = (now, AGAIN);
+                o.heard.clear();
+            }
+            o.beat_at = now;
             st.ext_sweep(o, now);
             st.ext_release(o, now);
             st.ext_settle(o, now);
@@ -361,8 +396,8 @@ impl State {
     /// Whether the store has caught up: what enough others listed is here.
     fn ext_settle(&self, o: &mut Open, now: u64) {
         o.sync.catching_up = !o.shelf.meta.synced;
-        let (shelf, refused) = (&o.shelf, &o.refused);
-        let met = o.sync.settle(now, |id| mine(shelf, refused, id));
+        let (shelf, refused, full) = (&o.shelf, &o.refused, &o.full);
+        let met = o.sync.settle(now, |id| mine(shelf, refused, id), |id, from| full.contains_key(&(*id, from.to_string())));
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
         if o.shelf.meta.synced || met < need || self.chain_behind() {
             return;
@@ -415,7 +450,8 @@ impl State {
             // the clock went back
             (o.summary_sent, o.summary_due) = (0, now);
         }
-        if !o.shelf.meta.synced {
+        let need = self.threshold().min(self.roster().len().saturating_sub(1));
+        if !o.shelf.meta.synced || (o.again > 0 && o.heard.len() < need) {
             o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS));
         }
     }
@@ -519,7 +555,9 @@ impl State {
         }
         let shelf = &o.shelf;
         let records = |id: &Hash| shelf.root(id).map_or(0, |e| e.records().count());
-        let ids = o.sync.next_want(now, WANT_IDS_MAX, records, WANT_HELD_MAX);
+        let full = &o.full;
+        let ids =
+            o.sync.next_want(now, WANT_IDS_MAX, records, WANT_HELD_MAX, |id, from| full.contains_key(&(*id, from.to_string())));
         if ids.is_empty() {
             return false;
         }
@@ -534,6 +572,7 @@ impl State {
         }
         o.summary_due = now.saturating_add(SUMMARY_SECS);
         o.summary_sent = now;
+        o.again = o.again.saturating_sub(1);
         // peers ignore a number that does not grow, also after a restart
         let gen = now.max(o.shelf.meta.gen.saturating_add(1));
         o.shelf.meta.gen = if asks(gen) == o.shelf.meta.synced { gen.saturating_add(1) } else { gen };
@@ -606,6 +645,7 @@ impl State {
                 Err(_) => o.note(now, from, "form"),
             },
             Accepted::Summary { gen, rows, .. } => {
+                o.heard.insert(from.to_string());
                 let (shelf, refused) = (&o.shelf, &o.refused);
                 let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
                 let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine(shelf, refused, id));
@@ -662,7 +702,7 @@ impl State {
                 if opens {
                     // its other half need not wait
                     o.waiting.list.retain(|x| x.root != w.root || x.from != w.from);
-                    o.refuse(w.root, now.saturating_add(FULL_SECS));
+                    o.no_room(w.root, &w.from, now);
                 }
             }
             Verdict::Never(why) => {
