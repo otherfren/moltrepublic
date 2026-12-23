@@ -128,12 +128,12 @@ pub(super) fn cards(o: &Open<Diplomacy>) -> impl Iterator<Item = (String, Signed
 
 /// The newest card of `pk`.
 pub(super) fn card_of(o: &Open<Diplomacy>, pk: &str) -> Option<Signed> {
-    signed_card(o, o.shelf.index().cards_of(pk).next_back()?)
+    signed_card(o, &o.shelf.index().cards_of(pk).next_back()?)
 }
 
 /// Whether a card of `pk` came by the link of this root.
 pub(super) fn came_by(o: &Open<Diplomacy>, pk: &str, root: &str) -> bool {
-    let cards = o.shelf.index().cards_of(pk).filter_map(|id| o.shelf.root(id));
+    let cards = o.shelf.index().cards_of(pk).filter_map(|id| o.shelf.root(&id));
     cards.flat_map(arrivals).any(|a| a.invite.as_deref() == Some(root))
 }
 

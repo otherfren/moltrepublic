@@ -346,7 +346,7 @@ impl State {
         let ix = o.shelf.index();
         let mut used = BTreeSet::new();
         for (_, c) in group.contacts.iter().filter(|(id, _)| self.dao_settled(*id)) {
-            let roots = ix.cards_of(&c.pk).filter_map(|id| o.shelf.root(id));
+            let roots = ix.cards_of(&c.pk).filter_map(|id| o.shelf.root(&id));
             for link in roots.flat_map(arrivals).filter_map(|a| a.invite.clone()) {
                 // the token stays the way there until the partner's nonce is known
                 let taken = ix.taken.contains(&hash_of(&link));
@@ -590,8 +590,11 @@ impl State {
                 let old = contact::card_of(o, st.from());
                 match old {
                     Some(old) if c.rev < old.card.rev => return Err(Verdict::Never("an older card")),
-                    Some(old) if c.rev == old.card.rev => return Err(Verdict::Never("another card of that number")),
-                    _ => {}
+                    Some(old) if c.rev == old.card.rev && hash_of(&old.digest) < id => {
+                        return Err(Verdict::Never("another card of that number"));
+                    }
+                    Some(old) => drop(o.touched.insert(hash_of(&old.digest))),
+                    None => {}
                 }
                 if c.inbox_not_after <= now {
                     return Err(Verdict::Never("card over"));
@@ -846,7 +849,7 @@ impl State {
             Said::Card(_) => {
                 let link = |r: &String| ix.links.contains(&hash_of(r)) || ix.taken.contains(&hash_of(r));
                 let linked = || arrivals(e).filter_map(|a| a.invite.as_ref()).any(link);
-                goes(ix.cards_of(pk).next_back() != Some(id) || live.is_none() && !linked() && !lingers())
+                goes(ix.cards_of(pk).next_back() != Some(*id) || live.is_none() && !linked() && !lingers())
             }
             Said::Confirm { nonce, peer_nonce, .. } => {
                 let other = live.is_some_and(|c| {

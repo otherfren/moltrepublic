@@ -15,6 +15,11 @@ use crate::ext_store::shelf::hash_of;
 /// Roots by a number that grows, and the root where two share one.
 type Newest = BTreeSet<(u32, Hash)>;
 
+/// The order of these is the other way round.
+fn turned(id: &Hash) -> Hash {
+    id.map(|b| !b)
+}
+
 /// A statement as held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Told {
@@ -40,6 +45,7 @@ enum Row {
 #[derive(Default)]
 pub(crate) struct Index {
     rows: BTreeMap<Hash, Row>,
+    /// Each root [`turned`].
     cards: BTreeMap<String, Newest>,
     confirms: BTreeMap<String, Newest>,
     /// These by their connection: the partner's key can change.
@@ -163,7 +169,14 @@ impl Index {
             return;
         }
         match t.said.said() {
-            Said::Card(c) => newest(&mut self.cards, from, c.rev),
+            Said::Card(c) => {
+                let at = (c.rev, turned(id));
+                if add {
+                    self.cards.entry(from.to_string()).or_default().insert(at);
+                } else {
+                    cut(&mut self.cards, &from.to_string(), |s| s.remove(&at), BTreeSet::is_empty);
+                }
+            }
             Said::Confirm { rev, .. } => newest(&mut self.confirms, from, *rev),
             Said::Limit { rev, .. } => newest(&mut self.limits, conn, *rev),
             Said::Rekey { gen, .. } => newest(&mut self.rekeys, conn, *gen),
@@ -214,8 +227,9 @@ impl Index {
         self.cards.keys()
     }
 
-    pub(super) fn cards_of(&self, pk: &str) -> impl DoubleEndedIterator<Item = &Hash> {
-        self.cards.get(pk).into_iter().flatten().map(|(_, id)| id)
+    /// The newest last, and of two with one number the lowest digest.
+    pub(super) fn cards_of(&self, pk: &str) -> impl DoubleEndedIterator<Item = Hash> + '_ {
+        self.cards.get(pk).into_iter().flatten().map(|(_, id)| turned(id))
     }
 
     pub(super) fn confirms_of(&self, pk: &str) -> impl DoubleEndedIterator<Item = &Hash> {

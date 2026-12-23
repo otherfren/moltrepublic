@@ -302,6 +302,26 @@ fn a_vote_shows_the_text_it_is_about() {
     assert_eq!(shown(&mut a), ["We accept.", "We accept."]);
 }
 
+/// Two cards of one number.
+#[test]
+fn two_cards_of_one_number_end_as_one() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    for (seat, name) in [(0, "Good"), (1, "Bad")] {
+        let c = p.card(2, name, a.d.now + 300 * DAY);
+        p.mail(&mut a.d.seats[seat].0, &c, None);
+    }
+    a.pass_by(3 * DAY, 60, 1);
+    let of = |st: &State| match st.cmd_diplomacy_contacts().expect("view") {
+        Reply::DiplomacyContacts(v) => v.contacts[0].external.as_ref().map(|e| e.name.clone()),
+        other => panic!("{other:?}"),
+    };
+    let names: Vec<_> = a.d.seats.iter().map(|(st, _)| of(st)).collect();
+    assert!(names.iter().all(|n| *n == names[0]), "{names:?}");
+}
+
 /// A hostile seat of ours with a partner: the partner's share of a day.
 #[test]
 fn a_false_arrival_time_lifts_no_daily_share() {
