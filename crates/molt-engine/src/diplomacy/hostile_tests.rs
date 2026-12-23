@@ -3,7 +3,7 @@
 //! What up to m-1 hostile seats of ours cannot do with false small records.
 
 use molt_core::consulate::ModeValue;
-use molt_core::diplomacy::DIPLOMACY_FEATURE;
+use molt_core::diplomacy::{Folder, Statement, DIPLOMACY_FEATURE};
 use molt_core::ext_store::{Arrival, DipMark, DipRecord, Sent};
 use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::contact_tests::Dao;
 use super::drive_tests::{runtime, Desk};
-use super::review_tests::{hand, kind, put_up, Ghost, DAY, MESSAGE};
+use super::review_tests::{hand, holds, kind, put_up, rows, Ghost, DAY, MESSAGE};
 use crate::ext_store::shelf::hash_of;
 use crate::wallet_run::tests::finalize;
 use crate::State;
@@ -253,6 +253,33 @@ fn a_void_vote_of_the_next_number_loosens_nothing() {
     a.apply(json!({ "op": "mode", "rev": 2, "value": "on", "off_rev": 1 }));
     a.pass(30);
     assert_eq!((a.seat().diplomacy_mode().value, a.seat().dip_mode()), (ModeValue::On, ModeValue::Off));
+}
+
+/// One of two texts of an id has our receipt. A seat says again and again that
+/// the other just came.
+#[test]
+fn one_seat_keeps_no_rival_text() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let id = "aa".repeat(32);
+    let mut two = [("one", p.message(&id, "one")), ("two", p.message(&id, "two"))];
+    two.sort_by_key(|(_, s)| Statement::digest(s));
+    // the seat takes the higher no more once it has the lower
+    for (text, s) in two.iter().rev() {
+        p.mail(a.seat(), s, Some(text));
+    }
+    let (low, high) = (&two[0].1, &two[1].1);
+    assert!(holds(a.seat(), low) && holds(a.seat(), high), "control");
+    for _ in 0..12 {
+        let now = a.d.now;
+        let rec = arrival(&mut a, &high.digest(), "c", now, None);
+        to_all(&mut a, "c", &rec);
+        a.pass_by(1_800, 60, 1);
+    }
+    assert!(!holds(a.seat(), high) && holds(a.seat(), low));
+    assert_eq!(rows(a.seat(), Folder::Inbox).len(), 1);
 }
 
 /// Seconds after a start until a seat speaks that no other tells a head: with

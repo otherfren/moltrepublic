@@ -704,6 +704,9 @@ impl State {
                 }
                 let ix = o.shelf.index();
                 let rival = ix.message(conn, m).copied().filter(|r| ix.is_receipted(r) || *r < id);
+                if !receipted && rival.is_some_and(|r| ix.is_receipted(&r)) {
+                    return Err(if local { Verdict::No("another text under this id") } else { Verdict::Wait });
+                }
                 if rival.is_some() && local {
                     return Err(Verdict::No("another text under this id"));
                 }
@@ -944,7 +947,12 @@ impl State {
                 let receipt = receipt(e, Side::Ours).map(|r| r.sig.clone());
                 if receipt.is_none() {
                     // no trace: the partner may say it again
-                    let counts = ix.message(t.said.conn().unwrap_or_default(), m) == Some(id);
+                    let first = ix.message(t.said.conn().unwrap_or_default(), m);
+                    if first.is_some_and(|r| ix.is_receipted(r)) {
+                        // decided: no arrival, true or false, keeps the other one
+                        return Fate::Goes;
+                    }
+                    let counts = first == Some(id);
                     let to = t.said.to().unwrap_or_default();
                     if counts && !f.group.own_keys.contains(to) && self.dao_is_ours(to) {
                         // the key may come back, and with it the receipt
