@@ -9,7 +9,7 @@ use molt_core::wake::{PartnerNews, WakeAction};
 use molt_core::diplomacy::{
     fingerprint, Contact, ContactState, ContactView, DiplomacyRefusal, Folder, History, MessageState, Said, Statement, LIMIT_DEFAULT,
 };
-use molt_core::ext_store::{DipRecord, ExtText, Inbound, Invite, MemberSecret};
+use molt_core::ext_store::{content_digest, DipRecord, ExtText, Inbound, Invite, MemberSecret};
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
 use molt_daokey::{aggregate, commit, seal, KeyShare, Package};
@@ -619,6 +619,45 @@ fn a_false_announcement_stands_beside_the_true_one() {
     assert_eq!((c.state, c.fingerprint), (ContactState::Active, want));
     assert_eq!(held(&a.d.seats[2].0).len(), 1, "the way to it is left");
     delivers(&mut a, &mut b, "after");
+}
+
+/// A partner that keeps to no agreement.
+#[test]
+fn a_partner_alone_moves_no_limit() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let theirs = shares_of(&b);
+    let from = key_hex(&theirs);
+    let s = says(&mut a, &from, Said::Limit { rev: 1, bytes: 1_025, was: 50_000_000, saw: 0 });
+    mail(&mut a, &s, forge(&theirs, &s), None, "");
+    a.pass(60);
+    assert_eq!(contact(&mut a).limit, LIMIT_DEFAULT);
+
+    vote_limit(&mut b, 3_000);
+    vote_limit(&mut b, 2_000);
+    vote_limit(&mut a, 2_000);
+    talk(&mut a, &mut b, 3);
+    assert_eq!(contact(&mut a).limit, 2_000);
+    let mut send = |a: &mut Dao, id: &str, len: usize| {
+        let text = "x".repeat(len);
+        let content = content_digest(Some(&ExtText(text.clone())), None, &[]);
+        let s = says(a, &from, Said::Message { id: id.repeat(32), reply_to: None, content });
+        mail(a, &s, forge(&theirs, &s), None, &text);
+        a.pass(60);
+        rows_of(a, 0, Folder::Inbox).len()
+    };
+    assert_eq!(send(&mut a, "ab", 60_000), 1, "decided before, perhaps");
+    a.d.now += 15 * DAY;
+    a.pass(60);
+    // another vote of the partner's starts no new time
+    let s = says(&mut a, &from, Said::Limit { rev: 9, bytes: 50_000_000, was: 2_000, saw: 1 });
+    mail(&mut a, &s, forge(&theirs, &s), None, "");
+    a.pass(60);
+    let held = rows_of(&a, 0, Folder::Inbox).len();
+    assert_eq!(send(&mut a, "cd", 2_001), held);
+    assert_eq!(send(&mut a, "ef", 2_000), held + 1);
 }
 
 /// An old key given up as compromised tells nobody of the new one.

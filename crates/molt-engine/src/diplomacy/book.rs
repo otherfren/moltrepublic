@@ -64,8 +64,8 @@ pub(crate) struct Life {
     /// The digest of the parts of our message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cd: Option<String>,
-    /// When this seat first saw our new key in use by a partner: the one before
-    /// ends some time after that.
+    /// When this seat first saw a partner use our new key, or agree to our
+    /// limit: what was before ends some time after that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) taken: Option<u64>,
     /// A partner's message this seat has not read; one it caught up on is
@@ -765,7 +765,7 @@ impl State {
                     return Err(Verdict::Wait);
                 }
                 let bytes = [&i.text, &i.json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>();
-                if local && u32::try_from(bytes).map_or(true, |b| b > self.dip_takes(o, c)) {
+                if local && u32::try_from(bytes).map_or(true, |b| b > self.dip_takes(o, c, now)) {
                     return Err(Verdict::Never("over the limit"));
                 }
                 if local && self.dip_day_full(o, conn, now) {

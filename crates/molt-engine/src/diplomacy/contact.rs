@@ -443,12 +443,19 @@ impl State {
         !matches!(said.said(), Said::Rekey { .. }) && self.dip_prior_counts(o, c, from, now)
     }
 
-    /// The partner has confirmed the new key of ours this record tells of.
+    /// The partner has confirmed the new key of ours this record tells of, or
+    /// voted for the same limit.
     pub(super) fn dip_taken(&self, o: &Open<Diplomacy>, id: &Hash) -> bool {
         let Some(t) = o.shelf.index().own(id) else { return false };
-        let Said::Rekey { key, .. } = t.said.said() else { return false };
         let g = self.dip_group();
-        g.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == t.said.conn() && self.dip_known_as(o, c).as_ref() == Some(key))
+        let Some((_, c)) = g.contacts.iter().find(|(_, c)| self.dip_conn(o, c).as_deref() == t.said.conn()) else { return false };
+        match t.said.said() {
+            Said::Rekey { key, .. } => self.dip_known_as(o, c).as_ref() == Some(key),
+            Said::Limit { rev, bytes, .. } => {
+                matches!(self.dip_terms(o, c), [Some(ours), Some(theirs)] if ours.rev == *rev && theirs.bytes == *bytes)
+            }
+            _ => false,
+        }
     }
 
     /// The partner's newest limit: of the key we voted on, whatever number one
@@ -476,11 +483,17 @@ impl State {
         agreed_limit(ours, theirs)
     }
 
-    /// The most a message of this partner may have: it can have been decided
-    /// under any number that was up lately.
-    pub(super) fn dip_takes(&self, o: &Open<Diplomacy>, c: &Contact) -> u32 {
-        let of = |t: LimitTerms| [t.bytes, t.was];
-        self.dip_terms(o, c).into_iter().flatten().flat_map(of).max().unwrap_or(LIMIT_DEFAULT)
+    /// The most a message of this partner may have: what is agreed, and for a
+    /// while what it can still have been decided under.
+    pub(super) fn dip_takes(&self, o: &Open<Diplomacy>, c: &Contact, now: u64) -> u32 {
+        let [ours, theirs] = self.dip_terms(o, c);
+        let agreed = agreed_limit(ours, theirs);
+        let e = self.dip_conn(o, c).and_then(|conn| o.shelf.root(o.shelf.index().own_limit(&conn)?));
+        let of_vote = |t: &LimitTerms| e.and_then(|e| Some((e.life.taken?, own(e)?.statement().ok()?))).filter(|(_, s)| rev_of(s) == t.rev);
+        match ours {
+            Some(t) if of_vote(&t).map_or(true, |(at, _)| in_grace(Some(at), now)) => agreed.max(t.bytes).max(t.was),
+            _ => agreed,
+        }
     }
 
     /// A vote rests on something of the partner's this seat does not see: a

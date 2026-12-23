@@ -256,9 +256,22 @@ pub struct LimitTerms {
 }
 
 /// The limit in force, the same from either side: the number both last agreed
-/// on.
+/// on. What one side alone says was in force counts for nothing: it is always
+/// one that each voted for or rested a vote on, or the default.
 #[must_use]
 pub fn agreed_limit(ours: Option<LimitTerms>, theirs: Option<LimitTerms>) -> u32 {
+    let knows = |t: Option<LimitTerms>, n: u32| n == LIMIT_DEFAULT || t.is_some_and(|t| t.bytes == n || t.was == n);
+    let both = |n: &u32| knows(ours, *n) && knows(theirs, *n);
+    let last = last_agreed(ours, theirs);
+    if both(&last) {
+        return last;
+    }
+    // votes that crossed more than once
+    let all = [ours, theirs].into_iter().flatten().flat_map(|t| [t.bytes, t.was]);
+    all.filter(both).min().unwrap_or(LIMIT_DEFAULT)
+}
+
+fn last_agreed(ours: Option<LimitTerms>, theirs: Option<LimitTerms>) -> u32 {
     let rev = |t: Option<LimitTerms>| t.map_or(0, |t| t.rev);
     if let (Some(a), Some(b)) = (ours, theirs) {
         if a.bytes == b.bytes {
