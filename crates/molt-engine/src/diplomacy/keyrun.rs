@@ -631,6 +631,9 @@ pub(crate) struct KeyRuns {
     since: u64,
     /// The store was lost and no key is final since.
     challenge: Option<Hash>,
+    /// The newest generation that was final in the store; only one above it
+    /// ends the loss there.
+    stored_final: u32,
     fresh: BTreeMap<u16, Hash>,
     /// By rank: starter, then nonce.
     starts: BTreeMap<(u16, Hash), Known>,
@@ -680,6 +683,7 @@ impl KeyRuns {
             voted: false,
             since: 0,
             challenge: None,
+            stored_final: 0,
             fresh: BTreeMap::new(),
             starts: BTreeMap::new(),
             told_by: BTreeMap::new(),
@@ -759,6 +763,8 @@ impl KeyRuns {
         (self.booted, self.joined_at) = (env.now, env.now);
         self.floor = past.current.map(|(gen, _)| gen);
         self.left = keys.ended.iter().copied().collect();
+        let finals = keys.slots.iter().filter(|s| s.is_final).map(|s| s.generation);
+        self.stored_final = finals.fold(keys.silent, u32::max);
         // every seat attests a key before it is final
         let missing = past.current.filter(|(_, run)| !self.left.contains_key(run));
         for slot in keys.slots {
@@ -1023,9 +1029,12 @@ impl KeyRuns {
             Write::Frames => {}
             Write::Key(key) => {
                 let part = self.parts.remove(at);
-                self.challenge = None;
+                let gen = part.vote.gen;
+                if gen > self.stored_final {
+                    (self.challenge, self.stored_final) = (None, gen);
+                }
                 self.finals.insert(run);
-                self.out.push(Out::Key { gen: part.vote.gen, run, share: Box::new(key.stored()) });
+                self.out.push(Out::Key { gen, run, share: Box::new(key.stored()) });
                 return self.flush(env);
             }
             Write::Dealing(next) => part.step = Step::Dealing(next.stored()),

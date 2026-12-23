@@ -72,6 +72,9 @@ struct Disk {
     slots: BTreeMap<Hash, DaoSlot>,
     ended: Vec<(Hash, u32)>,
     lost: bool,
+    /// The newest final generation, and that at the last loss.
+    floor: u32,
+    silent: u32,
     /// The mark does not confirm the file, until that is settled.
     unconfirmed: bool,
 }
@@ -82,7 +85,7 @@ impl Disk {
             slots: self.slots.values().cloned().collect(),
             ended: self.ended.clone(),
             pins: Vec::new(),
-            silent: 0,
+            silent: self.silent,
             loss: None,
             lost: self.lost,
             confirmed: !self.unconfirmed,
@@ -280,7 +283,8 @@ impl World {
                 let slot = written.1;
                 if slot.is_final {
                     node.disk.end(|s| !s.is_final && s.run != slot.run && s.generation <= slot.generation);
-                    node.disk.lost = false;
+                    node.disk.lost &= slot.generation <= node.disk.floor;
+                    node.disk.floor = node.disk.floor.max(slot.generation);
                 }
                 node.disk.slots.insert(slot.run, slot);
                 assert!(node.disk.slots.len() <= 8, "the store is full");
@@ -831,6 +835,23 @@ fn an_empty_store_beside_a_final_key_is_a_loss() {
     };
     assert_eq!(asks(&mut w, Disk::default()), (true, true));
     assert_eq!(asks(&mut w, Disk { ended: vec![(run, 1)], ..Disk::default() }), (false, false));
+}
+
+/// The key was final before the loss: its kept share comes back, and the store
+/// and the seat both stay marked until a newer one.
+#[test]
+fn an_old_key_does_not_end_a_loss() {
+    let mut w = World::new(3, 2, 23);
+    let r = w.finish(1);
+    let run = w.run_of(&r).hash();
+    let held = w.nodes[0].disk.clone();
+    for (floor, marked) in [(1, true), (0, false)] {
+        w.nodes[0] = Node { disk: Disk { lost: true, floor, silent: floor, ..held.clone() }, ..Node::default() };
+        w.boot(1, Past { current: Some((0, run)), handover: None });
+        assert!(w.nodes[0].disk.slots[&run].is_final && w.nodes[0].shares.contains_key(&1));
+        let Some(Ok(DipFrame::Beat(beat))) = w.nodes[1].inbox.back().map(|(_, b)| DipFrame::from_frame(b)) else { panic!("a beat") };
+        assert_eq!((w.nodes[0].disk.lost, beat.challenge.is_some()), (marked, marked));
+    }
 }
 
 /// The store cannot say that its file is the newest: a run before its transcript
