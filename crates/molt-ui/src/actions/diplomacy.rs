@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Diplomacy pane's wiring: its UI-local state lives here on the UI
+//! thread; every push and every answer re-renders the `Diplomacy` global.
+
+use std::cell::RefCell;
+
+use molt_core::diplomacy::{History, KeyReason, ModeValue, LIMIT_BYTES};
+use molt_core::ext_store::{ExtText, MemberSecret};
+use molt_core::wake::{PartnerNews, WakeAction};
+use molt_core::{Command, MoltError, Reply};
+use molt_engine::WalletHandle;
+use slint::ComponentHandle;
+
+use crate::app::Ctx;
+use crate::consulate::{mode_index, number};
+use crate::diplomacy::{DiplomacyUi, Query, Seats, Spot, Views, HISTORY, OUTBOX};
+use crate::i18n::error_toast;
+use crate::labels::unix_now;
+use crate::models::{proposal_row_eq, sync_model, sync_rows, sync_strings};
+use crate::surfaces::{to_proposal_row, SurfacesBundle};
+use crate::{AppWindow, Diplomacy, DiplomacySeat, Strings, Theme};
+
+/// A list row's height, as `diplomacy.slint` draws it.
+const ROW: f32 = 32.0;
+
+thread_local! {
+    static STATE: RefCell<DiplomacyUi> = RefCell::new(DiplomacyUi::default());
+}
+
+/// Run `f` on the pane's state.
+pub(crate) fn with<R>(f: impl FnOnce(&mut DiplomacyUi) -> R) -> R {
+    STATE.with_borrow_mut(f)
+}
+
+/// What a refresh asks for.
+pub(crate) struct Ask {
+    gen: u64,
+    workspace: String,
+    at: Option<usize>,
+    query: Query,
+    selected: String,
+}
+
+/// The mirror's entry: the switch, the partners, the open cards and who can
+/// be reached.
+pub(crate) fn apply(ui: &AppWindow, b: &SurfacesBundle) {
+    let g = ui.global::<Diplomacy>();
+    g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
+    let entered = with(|st| {
+        st.lang = b.lang;
+        let entered = st.enter(&b.workspace);
+        st.facts = b.diplomacy.clone();
+        st.seats = Seats {
+            m: b.org_stats.threshold,
+            all: b.members.iter().map(|m| (m.name.clone(), m.name == b.member || m.state == 0)).collect(),
+        };
+        st.pending = b.surfaces.iter().find(|s| s.key == "diplomacy").map(|s| s.pending.clone()).unwrap_or_default();
+        entered
+    });
+    if entered {
+        reset(ui);
+    }
+    let shown = ui.get_selected_surface() == "diplomacy";
+    if shown {
+        enter_view(ui, &ui.get_selected_view());
+    }
+    render(ui);
+    if shown && b.diplomacy.mode.is_some_and(|m| m != ModeValue::Off) {
+        g.invoke_refresh();
+    }
+}
+
+/// Another republic: nothing typed or filtered here belongs to it. A link on
+/// screen stays - it cannot be shown again.
+fn reset(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    g.set_tab(0);
+    g.set_book_y(0.0);
+    g.set_partner_y(0.0);
+    g.set_channel("".into());
+    g.set_busy(false);
+    close_form(&g);
+    show_spot(&g);
+}
+
+/// Remembers where the list on screen stands.
+fn leave(g: &Diplomacy<'_>) {
+    with(|st| {
+        if let Some(s) = st.spot_mut() {
+            (s.list_y, s.detail_y) = (g.get_list_y(), g.get_detail_y());
+        }
+    });
+}
+
+/// Puts the filter and the scroll of the list now on screen there.
+fn show_spot(g: &Diplomacy<'_>) {
+    with(|st| {
+        let none = Spot::default();
+        let s = st.spot().unwrap_or(&none);
+        g.set_search(s.query.search.as_str().into());
+        g.set_oldest_first(s.query.oldest_first);
+        g.set_list_y(s.list_y);
+        g.set_detail_y(s.detail_y);
+    });
+}
+
+/// The nav shows `view`; a history lies only over the view it came from.
+fn enter_view(ui: &AppWindow, view: &str) -> bool {
+    if with(|st| st.view == view) {
+        return false;
+    }
+    let g = ui.global::<Diplomacy>();
+    leave(&g);
+    with(|st| {
+        st.view = view.to_string();
+        st.in_history = false;
+    });
+    show_spot(&g);
+    true
+}
+
+pub(crate) fn entered(ui: &AppWindow, view: &str) {
+    // the pane on its way out sees the next surface's view
+    if ui.get_selected_surface() == "diplomacy" && enter_view(ui, view) {
+        render(ui);
+        ui.global::<Diplomacy>().invoke_refresh();
+    }
+}
+
+/// Re-render the global from the state.
+pub(crate) fn render(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    let now = unix_now();
+    with(|st| {
+        let l = st.lex();
+        let n = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+        g.set_mode(mode_index(st.facts.mode));
+        g.set_synced(st.synced());
+        g.set_writable(st.facts.book.iter().flat_map(|b| &b.contacts).any(|c| st.can_write(&c.peer)));
+        g.set_unread(match st.unread.len() {
+            0 => "".into(),
+            1 => l.dp_unread_1.into(),
+            n => l.dp_unread_n.replacen("{}", &n.to_string(), 1).into(),
+        });
+        sync_strings(&g.get_settling(), &st.facts.settling, |m| g.set_settling(m));
+
+        g.set_history(st.in_history);
+        let peer = st.spots[HISTORY].query.peer.as_deref().unwrap_or_default();
+        g.set_history_title(l.dp_history_with.replacen("{}", &st.facts.name_of(peer), 1).into());
+        let (names, _, at) = st.partners();
+        sync_strings(&g.get_partner_names(), &names, |m| g.set_partner_names(m));
+        g.set_partner_index(n(at));
+        let list = st.spot().and_then(|s| s.list.as_ref());
+        g.set_loaded(list.is_some());
+        let rows = list.iter().flat_map(|v| &v.rows).map(|m| st.row(m, now)).collect();
+        sync_rows(&g.get_rows(), rows, |m| g.set_rows(m));
+        g.set_page(list.map_or(1, |v| n(v.page).saturating_add(1)));
+        g.set_pages(list.map_or(1, |v| n(v.pages)));
+        g.set_range(st.range().into());
+
+        let spot = st.spot();
+        let item = spot.and_then(|s| s.item.as_ref());
+        g.set_selected(spot.map(|s| s.selected.as_str()).unwrap_or_default().into());
+        g.set_present(item.is_some());
+        g.set_trouble(spot.map(|s| s.trouble.as_str()).unwrap_or_default().into());
+        g.set_item(item.map(|m| st.row(m, now)).unwrap_or_default());
+        g.set_by(item.and_then(|m| m.by.as_deref()).unwrap_or_default().into());
+        g.set_answers(item.and_then(|m| m.reply_to.as_deref()).unwrap_or_default().into());
+        let (text, json) = st.body();
+        g.set_text(text.into());
+        g.set_json(json.into());
+        g.set_can_reply(st.can_reply());
+        g.set_can_cancel(st.can_cancel());
+        let cards = st.cards().iter().map(to_proposal_row).collect();
+        sync_model(&g.get_cards(), cards, proposal_row_eq, |m| g.set_cards(m));
+
+        sync_rows(&g.get_contacts(), st.contacts(), |m| g.set_contacts(m));
+        g.set_setup(st.setup().into());
+        g.set_links(st.links().into());
+        let chosen = st.chosen();
+        g.set_chosen(st.chosen.as_str().into());
+        g.set_chosen_present(chosen.is_some());
+        let c = chosen.unwrap_or_default();
+        g.set_partner(c.row);
+        g.set_claims(c.claims.into());
+        sync_rows(&g.get_prints(), c.prints, |m| g.set_prints(m));
+        sync_strings(&g.get_notes(), &c.notes, |m| g.set_notes(m));
+        g.set_relays(c.relays.into());
+        g.set_no_relay(c.no_relay);
+        g.set_limit(c.limit.into());
+        g.set_can_write(c.can_write);
+        g.set_can_verify(c.can_verify);
+        g.set_can_limit(c.can_limit);
+        g.set_can_end(c.can_end);
+        g.set_can_purge(c.can_purge);
+
+        let key = st.key();
+        g.set_key_line(key.line.into());
+        g.set_key_bad(key.bad);
+        g.set_key_running(key.running);
+        g.set_key_trouble(key.trouble.into());
+        g.set_key_create(key.create.is_some());
+        g.set_key_renew(key.can_renew);
+        let seats = st.seats.all.iter().map(|(name, online)| DiplomacySeat { name: name.as_str().into(), online: *online }).collect();
+        sync_rows(&g.get_seats(), seats, |m| g.set_seats(m));
+        let (name, desc) = st.profile();
+        g.set_profile_name(name.into());
+        g.set_profile_desc(desc.into());
+    });
+}
+
+/// The next refresh's question.
+pub(crate) fn ask() -> Ask {
+    with(|st| {
+        st.asked += 1;
+        let (query, selected) = st.spot().map(|s| (s.query.clone(), s.selected.clone())).unwrap_or_default();
+        Ask { gen: st.asked, workspace: st.workspace.clone(), at: st.at(), query, selected }
+    })
+}
+
+/// Take a refresh's answer and render it.
+pub(crate) fn land(ui: &AppWindow, a: &Ask, v: Views) {
+    let (landed, jump) = with(|st| if st.workspace == a.workspace { st.land(a.gen, a.at, &a.query, &a.selected, v) } else { (false, false) });
+    if !landed {
+        return;
+    }
+    render(ui);
+    if jump {
+        reveal(ui);
+    }
+}
+
+/// Scrolls the selected row into view.
+fn reveal(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    let found = with(|st| {
+        let s = st.spot()?;
+        let rows = &s.list.as_ref()?.rows;
+        Some((rows.iter().position(|m| m.id == s.selected)?, rows.len()))
+    });
+    let Some((at, rows)) = found else { return };
+    let row = ROW * ui.global::<Theme>().get_ui_scale();
+    // no list has 2^24 rows
+    #[allow(clippy::cast_precision_loss)]
+    let (top, all) = (at.saturating_sub(2) as f32 * row, rows as f32 * row);
+    g.set_list_y(-top.min((all - g.get_list_room()).max(0.0)));
+}
+
+async fn read(w: &WalletHandle, a: &Ask) -> Views {
+    let mut v = Views::default();
+    if let Some(at) = a.at {
+        // first: reading it takes its mark off
+        if !a.selected.is_empty() {
+            v.item = match w.execute(Command::DiplomacyRead { id: a.selected.clone() }).await {
+                Ok(Reply::DiplomacyMessage(m)) => Some(Ok(*m)),
+                Err(e) => Some(Err(e)),
+                _ => None,
+            };
+        }
+        let q = a.query.clone();
+        let list = Command::DiplomacyList {
+            folder: DiplomacyUi::folder(at),
+            peer: q.peer,
+            search: q.search,
+            oldest_first: q.oldest_first,
+            around: q.around,
+            page: q.page,
+        };
+        if let Ok(Reply::DiplomacyList(m)) = w.execute(list).await {
+            v.list = Some(*m);
+        }
+    }
+    if let Ok(Reply::Actions { actions }) = w.execute(Command::ReadActions).await {
+        let id = |a| match a {
+            WakeAction::Partner { news: PartnerNews::Message, id, .. } => Some(id),
+            _ => None,
+        };
+        v.unread = Some(actions.into_iter().filter_map(id).collect());
+    }
+    v
+}
+
+/// The filter row changed: the first page of the new question.
+pub(crate) fn asked(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    with(|st| {
+        let (_, ids, _) = st.partners();
+        let picked = usize::try_from(g.get_partner_index()).ok().and_then(|i| ids.get(i)).filter(|p| !p.is_empty()).cloned();
+        let history = st.in_history;
+        if let Some(s) = st.spot_mut() {
+            s.query = Query {
+                peer: if history { s.query.peer.take() } else { picked },
+                search: g.get_search().to_string(),
+                oldest_first: g.get_oldest_first(),
+                around: None,
+                page: 0,
+            };
+        }
+    });
+    g.set_list_y(0.0);
+    render(ui);
+    g.invoke_refresh();
+}
+
+/// Turn the page by `by`.
+pub(crate) fn turn(ui: &AppWindow, by: i32) {
+    let moved = with(|st| {
+        let Some(s) = st.spot_mut() else { return false };
+        // from the page on screen: the engine clamps one past the end
+        let (at, last) = s.list.as_ref().map_or((0, 0), |v| (v.page, v.pages.saturating_sub(1)));
+        let to = if by < 0 { at.saturating_sub(1) } else { (at + 1).min(last) };
+        s.query.around = None;
+        std::mem::replace(&mut s.query.page, to) != to
+    });
+    if moved {
+        let g = ui.global::<Diplomacy>();
+        g.set_list_y(0.0);
+        g.invoke_refresh();
+    }
+}
+
+fn choose(s: &mut Spot, id: &str) {
+    s.selected = id.to_string();
+    (s.item, s.trouble) = (None, String::new());
+}
+
+pub(crate) fn select(ui: &AppWindow, id: &str) {
+    let changed = with(|st| {
+        let Some(s) = st.spot_mut().filter(|s| s.selected != id) else { return false };
+        choose(s, id);
+        true
+    });
+    if changed {
+        let g = ui.global::<Diplomacy>();
+        g.set_detail_y(0.0);
+        render(ui);
+        g.invoke_refresh();
+    }
+}
+
+/// The conversation with `peer`, at a message of it.
+pub(crate) fn open_history(ui: &AppWindow, peer: &str, at: &str) {
+    let g = ui.global::<Diplomacy>();
+    leave(&g);
+    with(|st| {
+        let peer = if peer.is_empty() { st.spot().and_then(|s| s.item.as_ref()).map(|m| m.peer.clone()) } else { Some(peer.to_string()) };
+        let Some(peer) = peer else { return };
+        let around = (!at.is_empty()).then(|| at.to_string());
+        let mut s = Spot { query: Query { peer: Some(peer), around, ..Query::default() }, ..Spot::default() };
+        choose(&mut s, at);
+        st.spots[HISTORY] = s;
+        st.in_history = true;
+    });
+    show_spot(&g);
+    render(ui);
+    g.invoke_refresh();
+}
+
+/// Back to the list, or the address book, as it was left.
+pub(crate) fn close_history(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    with(|st| st.in_history = false);
+    show_spot(&g);
+    render(ui);
+    g.invoke_refresh();
+}
+
+/// A vote's message in the outbox.
+pub(crate) fn open_card(ui: &AppWindow, id: &str) {
+    enter_view(ui, "outbox");
+    with(|st| {
+        st.in_history = false;
+        let s = &mut st.spots[OUTBOX];
+        s.query = Query { around: Some(id.to_string()), ..Query::default() };
+        choose(s, id);
+    });
+    show_spot(&ui.global::<Diplomacy>());
+    render(ui);
+    ui.invoke_select_view("diplomacy".into(), "outbox".into());
+    ui.global::<Diplomacy>().invoke_refresh();
+}
+
+/// The vote's chat; it offers the way back.
+fn discuss(ui: &AppWindow, id: i32) {
+    let channel = format!("patch:{id}");
+    ui.global::<Diplomacy>().set_channel(channel.as_str().into());
+    ui.invoke_select_view("chat".into(), "today".into());
+    ui.invoke_select_channel(channel.into());
+}
+
+/// Back from the chat to where it was opened.
+pub(crate) fn back(ui: &AppWindow) {
+    ui.global::<Diplomacy>().set_channel("".into());
+    ui.invoke_select_view("diplomacy".into(), with(|st| st.view.clone()).into());
+}
+
+pub(crate) fn pick(ui: &AppWindow, id: &str) {
+    if with(|st| std::mem::replace(&mut st.chosen, id.to_string()) != id) {
+        ui.global::<Diplomacy>().set_partner_y(0.0);
+        render(ui);
+    }
+}
+
+fn close_form(g: &Diplomacy<'_>) {
+    g.set_form(0);
+    for set in [
+        Diplomacy::set_form_title,
+        Diplomacy::set_form_body,
+        Diplomacy::set_form_claims,
+        Diplomacy::set_form_name,
+        Diplomacy::set_form_print,
+        Diplomacy::set_form_text,
+        Diplomacy::set_form_json,
+        Diplomacy::set_form_number,
+    ] {
+        set(g, "".into());
+    }
+    g.set_form_pick(0);
+    g.set_form_bad(false);
+    with(|st| st.about.clear());
+}
+
+/// Fill a dialog and open it; `about` is a partner, a draft or a message.
+pub(crate) fn open_form(ui: &AppWindow, form: i32, about: &str) {
+    let g = ui.global::<Diplomacy>();
+    if g.get_form() != 0 {
+        return;
+    }
+    close_form(&g);
+    let ready = with(|st| {
+        let l = st.lex();
+        let name = st.facts.name_of(about);
+        let set = |title: &str, body: &str| {
+            g.set_form_title(title.into());
+            g.set_form_body(body.into());
+        };
+        match form {
+            1 => set(l.dp_link_import, ""),
+            2 => {
+                let Some(d) = st.draft(about) else { return false };
+                set(l.dp_propose_contact, "");
+                g.set_form_claims(l.dp_calls.replacen("{}", &crate::consulate::one_line(&d.external.name), 1).into());
+            }
+            3 => set(l.dp_verify, &name),
+            4 => set(l.dp_limit, &name),
+            5 => set(&format!("{} - {name}", l.dp_end), l.dp_end_body),
+            6 => set(&format!("{} - {name}", l.dp_delete), l.dp_delete_body),
+            7 => {
+                set(l.dp_profile, "");
+                let (name, desc) = st.profile();
+                g.set_form_name(name.into());
+                g.set_form_text(desc.into());
+            }
+            8 => set(if st.key().running { l.dp_key_again } else { l.dp_key_create }, l.dp_key_open),
+            9 => set(l.dp_key_renew, l.dp_key_open),
+            10 => set(l.dp_key_stolen, l.dp_key_stolen_body),
+            11 => set(l.dp_key_restart, l.dp_key_restart_body),
+            12 => set(l.dp_t_off, l.dp_off_body),
+            13 => {
+                // `about`: "" = a new message, a partner, or the message answered
+                let answered = st.spot().and_then(|s| s.item.as_ref()).filter(|m| m.id == about).map(|m| m.peer.clone());
+                let known = st.facts.book.iter().flat_map(|b| &b.contacts).map(|c| c.peer.clone());
+                st.write_to = known.filter(|p| st.can_write(p)).collect();
+                let to = answered.as_deref().unwrap_or(about);
+                let Some(at) = (if to.is_empty() { Some(0) } else { st.write_to.iter().position(|p| p == to) }) else { return false };
+                if st.write_to.is_empty() {
+                    return false;
+                }
+                let names: Vec<String> = st.write_to.iter().map(|p| st.facts.name_of(p)).collect();
+                sync_strings(&g.get_form_names(), &names, |m| g.set_form_names(m));
+                g.set_form_pick(i32::try_from(at).unwrap_or(0));
+                if answered.is_some() {
+                    set(l.dp_reply, names.get(at).map(String::as_str).unwrap_or_default());
+                    let said = st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default();
+                    g.set_form_claims(format!("{}: {said}", l.dp_partner_wrote).into());
+                } else {
+                    set(l.dp_new_message, "");
+                }
+            }
+            14 => set(l.dp_take_back, st.spot().and_then(|s| s.item.as_ref()).map(crate::diplomacy::start_of).unwrap_or_default().as_str()),
+            _ => return false,
+        }
+        st.about = about.to_string();
+        true
+    });
+    if ready {
+        g.set_form(form);
+    }
+}
+
+/// The dialog as a command; `Err` = a field is no usable number.
+pub(crate) fn form_command(g: &Diplomacy<'_>) -> Result<Command, ()> {
+    let part = |t: slint::SharedString| (!t.trim().is_empty()).then(|| ExtText(t.to_string()));
+    with(|st| {
+        let about = st.about.clone();
+        Ok(match g.get_form() {
+            1 => Command::DiplomacyLinkImport { link: MemberSecret(g.get_form_text().trim().to_string()) },
+            2 => Command::DiplomacyContactPropose {
+                draft: about,
+                fingerprint: g.get_form_print().to_string(),
+                name: Some(g.get_form_name().trim().to_string()),
+                relays: Vec::new(),
+            },
+            3 => Command::DiplomacyContactPropose {
+                draft: about,
+                fingerprint: g.get_form_print().to_string(),
+                name: None,
+                relays: Vec::new(),
+            },
+            4 => {
+                let kb = number(&g.get_form_number())?.ok_or(())?;
+                let bytes = kb.checked_mul(1_000).filter(|b| LIMIT_BYTES.contains(b)).ok_or(())?;
+                Command::DiplomacyLimit { peer: about, bytes }
+            }
+            5 => {
+                let history = if g.get_form_pick() == 1 { History::Delete } else { History::Keep };
+                Command::DiplomacySeparate { peer: about, history }
+            }
+            6 => Command::DiplomacyPurge { peer: about },
+            7 => Command::DiplomacyProfile { name: g.get_form_name().trim().to_string(), desc: g.get_form_text().trim().to_string() },
+            8 => Command::DiplomacyKeyInit { reason: st.key().create.ok_or(())? },
+            9 => Command::DiplomacyKeyInit { reason: KeyReason::Planned },
+            10 => Command::DiplomacyKeyInit { reason: KeyReason::Compromise },
+            11 => Command::DiplomacyKeyRestart { confirm: true },
+            12 => Command::DiplomacyMode { value: ModeValue::Off },
+            13 => {
+                let peer = usize::try_from(g.get_form_pick()).ok().and_then(|i| st.write_to.get(i)).ok_or(())?.clone();
+                let reply_to = (!about.is_empty() && !st.write_to.contains(&about)).then_some(about);
+                Command::DiplomacyMessage { peer, text: part(g.get_form_text()), json: part(g.get_form_json()), reply_to }
+            }
+            14 => Command::DiplomacyCancel { id: about },
+            _ => return Err(()),
+        })
+    })
+}
+
+/// The engine's word on a dialog of `workspace`: accepted closes it, a
+/// refusal keeps what was typed.
+pub(crate) fn settled(ui: &AppWindow, workspace: &str, sent: i32, res: Result<Reply, MoltError>) {
+    let g = ui.global::<Diplomacy>();
+    if with(|st| st.workspace != workspace) {
+        return;
+    }
+    g.set_busy(false);
+    match res {
+        Ok(reply) => {
+            // only the dialog that asked, not one opened since
+            if g.get_form() == sent {
+                close_form(&g);
+            }
+            match reply {
+                Reply::DiplomacyDraft(d) => {
+                    with(|st| st.chosen = d.draft);
+                    g.set_tab(0);
+                }
+                _ if sent == 11 => {}
+                _ => ui.invoke_show_toast(ui.global::<Strings>().get_toast_proposed()),
+            }
+            render(ui);
+        }
+        Err(e) => ui.invoke_show_toast_error(error_toast(ui, &e)),
+    }
+}
+
+/// The one-time link; what is no link changes nothing.
+pub(crate) fn show_link(ui: &AppWindow, reply: Reply) {
+    if let Reply::DiplomacyLink { link } = reply {
+        ui.global::<Diplomacy>().set_link(link.0.as_str().into());
+    }
+}
+
+/// Send a dialog's command; one at a time.
+fn send(cx: &Ctx, ui: &AppWindow, cmd: Command) {
+    let g = ui.global::<Diplomacy>();
+    if g.get_busy() {
+        return;
+    }
+    g.set_busy(true);
+    let sent = g.get_form();
+    let (w, weak, workspace) = (cx.wallet.clone(), cx.weak.clone(), with(|st| st.workspace.clone()));
+    cx.rt.spawn(async move {
+        let res = w.execute(cmd).await;
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                settled(&ui, &workspace, sent, res);
+            }
+        });
+    });
+}
+
+/// The callbacks that stay in the window.
+pub(crate) fn wire_local(ui: &AppWindow) {
+    let g = ui.global::<Diplomacy>();
+    fn on<A>(ui: &AppWindow, f: impl Fn(&AppWindow, A) + 'static) -> impl Fn(A) + 'static {
+        let weak = ui.as_weak();
+        move |a| {
+            if let Some(ui) = weak.upgrade() {
+                f(&ui, a);
+            }
+        }
+    }
+    let f = on(ui, |ui, ()| asked(ui));
+    g.on_asked(move || f(()));
+    let f = on(ui, |ui, ()| back(ui));
+    g.on_back(move || f(()));
+    let f = on(ui, |ui, ()| close_history(ui));
+    g.on_close_history(move || f(()));
+    let f = on(ui, |ui, ()| close_form(&ui.global::<Diplomacy>()));
+    g.on_close_form(move || f(()));
+    let f = on(ui, |ui, ()| ui.global::<Diplomacy>().set_link("".into()));
+    g.on_close_link(move || f(()));
+    g.on_turn(on(ui, turn));
+    g.on_discuss_card(on(ui, discuss));
+    g.on_entered(on(ui, |ui, view: slint::SharedString| entered(ui, &view)));
+    g.on_select(on(ui, |ui, id: slint::SharedString| select(ui, &id)));
+    g.on_open_card(on(ui, |ui, id: slint::SharedString| open_card(ui, &id)));
+    g.on_pick(on(ui, |ui, id: slint::SharedString| pick(ui, &id)));
+    let f = on(ui, |ui, (peer, at): (slint::SharedString, slint::SharedString)| open_history(ui, &peer, &at));
+    g.on_open_history(move |peer, at| f((peer, at)));
+    let f = on(ui, |ui, (form, about): (i32, slint::SharedString)| open_form(ui, form, &about));
+    g.on_open_form(move |form, about| f((form, about)));
+}
+
+pub(crate) fn wire(ui: &AppWindow, ctx: &Ctx) {
+    wire_local(ui);
+    let g = ui.global::<Diplomacy>();
+    g.set_offered(molt_core::diplomacy::DIPLOMACY_READY);
+    let cx = ctx.clone();
+    g.on_refresh(move || {
+        let (a, w, weak) = (ask(), cx.wallet.clone(), cx.weak.clone());
+        cx.rt.spawn(async move {
+            let v = read(&w, &a).await;
+            let to = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = to.upgrade() {
+                    land(&ui, &a, v);
+                }
+            });
+            // the pass before published the rows as they were
+            crate::mirror::publish_ui_state(&w, &weak).await;
+        });
+    });
+    let cx = ctx.clone();
+    g.on_confirm_form(move || {
+        let Some(ui) = cx.weak.upgrade() else { return };
+        let g = ui.global::<Diplomacy>();
+        match form_command(&g) {
+            Ok(cmd) => send(&cx, &ui, cmd),
+            Err(()) => g.set_form_bad(true),
+        }
+    });
+    let cx = ctx.clone();
+    g.on_set_mode(move |to| {
+        let Some(ui) = cx.weak.upgrade() else { return };
+        send(&cx, &ui, Command::DiplomacyMode { value: if to == 2 { ModeValue::Paused } else { ModeValue::On } });
+    });
+    let cx = ctx.clone();
+    g.on_make_link(move || {
+        let (w, weak) = (cx.wallet.clone(), cx.weak.clone());
+        cx.rt.spawn(async move {
+            let res = w.execute(Command::DiplomacyLinkCreate).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                match res {
+                    Ok(reply) => show_link(&ui, reply),
+                    Err(e) => ui.invoke_show_toast_error(error_toast(&ui, &e)),
+                }
+            });
+        });
+    });
+}

@@ -58,6 +58,20 @@ pub(crate) fn localize_consulate_moot(lang: i32, why: &str) -> String {
     }
 }
 
+/// Why an open Diplomacy vote can no longer pass.
+pub(crate) fn localize_diplomacy_moot(lang: i32, why: &str) -> String {
+    use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
+    let all = [
+        V::Stale, V::Early, V::Off, V::BeforeOff, V::ModeChange, V::Compromised, V::OtherRun, V::KeyProof, V::KeyReused,
+        V::UnknownContact, V::Separated, V::ContactChange, V::KeyTaken, V::TooManyContacts, V::Decided, V::UnknownMessage,
+        V::Cancelled, V::NotSeparated, V::Deleted,
+    ];
+    match all.into_iter().map(D::Void).find(|r| lang == 1 && r.to_string() == why) {
+        Some(r) => diplomacy_refusal_de(&r),
+        None => why.to_string(),
+    }
+}
+
 /// One Consulate refusal in German; a malformed payload keeps its field name.
 fn consulate_refusal_de(r: &molt_core::consulate::ConsulateRefusal) -> String {
     use molt_core::consulate::{ConsulateRefusal as C, VoidReason as V};
@@ -2405,4 +2419,124 @@ lexicon! {
     cs_t_discard: "Discard request {}", "Anfrage verwerfen: {}";
     cs_t_message: "Message {}", "Nachricht {}";
     cs_n_secret: "New secret - the old one works for {} h", "Neues Geheimnis - das alte gilt noch {} h";
+    // Diplomacy
+    feat_diplomacy: "Diplomacy", "Diplomatie";
+    dp_new_message: "New message", "Neue Nachricht";
+    dp_reply: "Propose reply", "Antwort vorschlagen";
+    dp_other_reply: "Another reply is already approved", "Eine andere Antwort ist schon angenommen";
+    dp_all_partners: "All partners", "Alle Partner";
+    dp_newest: "Newest first", "Neueste zuerst";
+    dp_oldest: "Oldest first", "Älteste zuerst";
+    dp_col_when: "Date", "Datum";
+    dp_col_partner: "Partner", "Partner";
+    dp_col_message: "Message", "Nachricht";
+    dp_unread: "Unread", "Ungelesen";
+    dp_unread_n: "{} unread", "{} ungelesen";
+    dp_unread_1: "1 unread", "1 ungelesen";
+    dp_ours: "Ours", "Von uns";
+    dp_st_received: "Received", "Empfangen";
+    dp_st_settling: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
+    dp_st_signing: "Waiting for signers - {a} of {b} online", "Wartet auf Unterzeichner - {a} von {b} online";
+    dp_st_sending: "Sending", "Wird zugestellt";
+    dp_st_unconfirmed: "Unconfirmed since {}", "Unbestätigt seit {}";
+    dp_st_delivered: "Delivered", "Zugestellt";
+    dp_st_cancelled: "Cancelled", "Abgebrochen";
+    dp_st_held: "Held - paused", "Angehalten - pausiert";
+    dp_c_new: "New - not decided", "Neu - nicht entschieden";
+    dp_c_waiting: "Waiting for the partner's approval", "Wartet auf Zustimmung des Partners";
+    dp_c_active: "Active", "Aktiv";
+    dp_c_verify: "Partner has a new key - verify again", "Partner hat neuen Schlüssel - neu prüfen";
+    dp_c_relink: "Partner does not know our new key - connect anew", "Partner kennt unseren neuen Schlüssel nicht - neu verbinden";
+    dp_c_ended: "Ended by the partner", "Vom Partner beendet";
+    dp_c_separated: "Ended by us", "Von uns beendet";
+    dp_calls: "Calls itself {}", "Nennt sich {}";
+    dp_calls_now: "Now calls itself {}", "Nennt sich jetzt {}";
+    dp_fp: "Fingerprint", "Fingerabdruck";
+    dp_fp_new: "Fingerprint with the new key", "Fingerabdruck mit dem neuen Schlüssel";
+    dp_fp_compare: "Compare with the partner over a second channel before approving", "Vor dem Zustimmen mit dem Partner über einen zweiten Kanal vergleichen";
+    dp_fp_how: "Compare with the partner over a second channel", "Mit dem Partner über einen zweiten Kanal vergleichen";
+    dp_fp_enter: "Enter the fingerprint you got from the partner", "Fingerabdruck eingeben, den der Partner nennt";
+    dp_fp_none: "No DAO key here - fingerprint unknown", "Kein DAO-Schlüssel hier - Fingerabdruck unbekannt";
+    dp_key_unknown: "This seat knows no partner with this key", "Dieser Sitz kennt keinen Partner mit diesem Schlüssel";
+    dp_no_relay: "No common relay", "Kein gemeinsames Relay";
+    dp_relays: "Relays", "Relays";
+    dp_text_missing: "Text not here yet", "Text noch nicht hier";
+    dp_partner_wrote: "Partner wrote", "Partner schrieb";
+    dp_original_missing: "The message it answers is not here", "Die beantwortete Nachricht ist nicht hier";
+    dp_show_original: "Show original", "Original zeigen";
+    dp_history: "History", "Verlauf";
+    dp_history_with: "History with {}", "Verlauf mit {}";
+    dp_take_back: "Take back", "Zurücknehmen";
+    dp_paused: "Paused - nothing is sent", "Pausiert - nichts wird gesendet";
+    dp_gone: "No longer here", "Nicht mehr hier";
+    dp_waits_final: "Decided - not final yet", "Beschlossen - noch nicht endgültig";
+    dp_open: "Open", "Öffnen";
+    dp_tab_book: "Partners", "Partner";
+    dp_tab_dao: "Our DAO", "Unsere DAO";
+    dp_link_new: "Create link - works once", "Link erstellen - gilt einmal";
+    dp_link_import: "Import link", "Link einlesen";
+    dp_link_title: "Invitation link", "Einladungslink";
+    dp_link_paste: "Link from the partner", "Link des Partners";
+    dp_links_open: "Open links: {}", "Offene Links: {}";
+    dp_no_partners: "No partners yet", "Noch keine Partner";
+    dp_need_key: "No DAO key yet", "Noch kein DAO-Schlüssel";
+    dp_need_profile: "No profile yet", "Noch kein Profil";
+    dp_need_card: "Contact card not signed yet", "Kontaktkarte noch nicht signiert";
+    dp_propose_contact: "Propose contact", "Kontakt vorschlagen";
+    dp_verify: "Verify new key", "Neuen Schlüssel prüfen";
+    dp_name: "Our name for the partner", "Unser Name für den Partner";
+    dp_limit: "Size limit", "Größenlimit";
+    dp_limit_kb: "Limit per message, KB", "Limit pro Nachricht, KB";
+    dp_limit_ours: "We proposed {}", "Wir schlagen {} vor";
+    dp_limit_theirs: "{a} proposes a limit of {b}", "{a} schlägt ein Limit von {b} vor";
+    dp_limit_now: "Now {}", "Jetzt {}";
+    dp_end: "End connection", "Verbindung beenden";
+    dp_end_body: "Final. Unsent messages are cancelled.", "Endgültig. Nicht gesendete Nachrichten werden abgebrochen.";
+    dp_keep: "Keep history", "Verlauf behalten";
+    dp_delete: "Delete history", "Verlauf löschen";
+    dp_delete_body: "Cannot be undone", "Nicht rückgängig zu machen";
+    dp_key: "DAO key", "DAO-Schlüssel";
+    dp_key_none: "No key yet", "Noch kein Schlüssel";
+    dp_key_no: "Key {a} - {b}", "Schlüssel {a} - {b}";
+    dp_key_run: "Key being created", "Schlüssel entsteht";
+    dp_key_missing: "Key being created - missing: {}", "Schlüssel entsteht - es fehlen: {}";
+    dp_key_open: "Keep the app open - every seat must be online", "App offen lassen - jeder Sitz muss online sein";
+    dp_key_final: "Key made - not final yet", "Schlüssel erstellt - noch nicht endgültig";
+    dp_key_given_up: "Old key given up - nothing can be signed", "Alter Schlüssel aufgegeben - nichts kann signiert werden";
+    dp_key_displaced: "The key here belongs to an abandoned branch", "Der Schlüssel hier gehört zu einem verworfenen Zweig";
+    dp_key_no_room: "Old unfinished keys take all the room", "Alte unfertige Schlüssel belegen allen Platz";
+    dp_key_create: "Create key", "Schlüssel erstellen";
+    dp_key_renew: "Renew key", "Schlüssel erneuern";
+    dp_key_stolen: "Key stolen", "Schlüssel gestohlen";
+    dp_key_stolen_body: "The old key stops signing at once. Every partner must verify the new one.", "Der alte Schlüssel signiert ab sofort nichts mehr. Jeder Partner muss den neuen prüfen.";
+    dp_key_again: "New attempt by vote", "Neuer Versuch per Abstimmung";
+    dp_online: "online", "online";
+    dp_offline: "offline", "offline";
+    dp_book: "Address book", "Adressbuch";
+    dp_inbox: "Inbox", "Eingang";
+    dp_outbox: "Outbox", "Ausgang";
+    dp_key_restart: "Start over", "Neu beginnen";
+    dp_key_restart_body: "This seat gives up its unfinished shares. A key made of them can never be used.", "Dieser Sitz gibt seine unfertigen Anteile auf. Ein Schlüssel daraus ist nie nutzbar.";
+    dp_profile: "Profile for partners", "Profil für Partner";
+    dp_profile_edit: "Edit profile", "Profil ändern";
+    dp_profile_name: "Name", "Name";
+    dp_profile_desc: "Description", "Beschreibung";
+    dp_switch: "Switch", "Schalter";
+    dp_off_body: "Undelivered messages are cancelled", "Nicht zugestellte Nachrichten werden abgebrochen";
+    dp_t_key_new: "Create the DAO key", "DAO-Schlüssel erstellen";
+    dp_t_key_renew: "Renew the DAO key", "DAO-Schlüssel erneuern";
+    dp_t_key_stolen: "DAO key stolen - make a new one", "DAO-Schlüssel gestohlen - neuen erstellen";
+    dp_t_key_set: "DAO key {}", "DAO-Schlüssel {}";
+    dp_t_on: "Diplomacy: switch on", "Diplomatie: einschalten";
+    dp_t_paused: "Diplomacy: pause", "Diplomatie: pausieren";
+    dp_t_off: "Diplomacy: switch off", "Diplomatie: abschalten";
+    dp_t_contact: "Contact {}", "Kontakt {}";
+    dp_t_limit: "Limit with {}", "Limit mit {}";
+    dp_t_message: "Message to {}", "Nachricht an {}";
+    dp_t_reply: "Reply to {}", "Antwort an {}";
+    dp_t_cancel: "Take back the message to {}", "Nachricht an {} zurücknehmen";
+    dp_t_separate: "End the connection with {}", "Verbindung mit {} beenden";
+    dp_t_purge: "Delete the history with {}", "Verlauf mit {} löschen";
+    dp_n_new_key: "New key of a known partner", "Neuer Schlüssel eines bekannten Partners";
+    dp_n_unsent: "Unsent messages are cancelled", "Nicht gesendete Nachrichten werden abgebrochen";
 }

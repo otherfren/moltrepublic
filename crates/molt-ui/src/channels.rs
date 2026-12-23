@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use molt_core::{ChannelInfo, ChannelRef, Command, ProposalId, ProposalView, Surface};
 
-use crate::surfaces::{display_title, ChannelRowData};
+use crate::surfaces::{title_on, ChannelRowData};
 
 /// The stable string form of a channel across the Rust↔Slint boundary:
 /// `"group"`, `"patch:<id>"`, `"topic:<name>"`. Sidebar rows carry it; the
@@ -109,7 +109,7 @@ pub(crate) fn derive_channels(
         Some(ChannelRowData {
             unread: unread_of(&key),
             key,
-            label: display_title(lang, &k.payload),
+            label: title_on(lang, k.surface.as_str(), &k.payload),
             icon: "🗳️".to_string(),
             kind: k.surface.as_str().to_string(),
             ..ChannelRowData::default()
@@ -318,7 +318,7 @@ pub(crate) struct KnownProposal {
     /// The full payload; the fate probe matches it against the applied log.
     /// Titles are NOT cached: they render from the payload's machine
     /// placeholder in the active language at display time
-    /// ([`display_title`]) — a cached rendered string would freeze the
+    /// ([`title_on`]) — a cached rendered string would freeze the
     /// language of the moment it was seen.
     pub(crate) payload: serde_json::Value,
     /// The gated surface the proposal targets (whose applied log to probe).
@@ -414,6 +414,6 @@ pub(crate) fn update_known_proposals(
 pub(crate) fn known_titles(lang: i32, known: &HashMap<u64, KnownProposal>) -> HashMap<u64, String> {
     known
         .iter()
-        .map(|(id, k)| (*id, display_title(lang, &k.payload)))
+        .map(|(id, k)| (*id, title_on(lang, k.surface.as_str(), &k.payload)))
         .collect()
 }

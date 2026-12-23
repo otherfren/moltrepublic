@@ -68,7 +68,7 @@ pub(crate) fn plain(text: &str) -> String {
     text.chars().filter(|c| !hidden(*c)).collect()
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let start: String = text.chars().take(ROW_TEXT * 2).collect();
     plain(&start).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(ROW_TEXT).collect()
 }

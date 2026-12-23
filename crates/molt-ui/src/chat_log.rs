@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::labels::{file_date_label, file_size_label, when_label};
 use crate::channels::{KnownFate, KnownProposal};
 use crate::surfaces::{
-    display_title, one_line, ChatSegData, LogLineData, ReactionData, ReceiptData, TalkLineData,
+    title_on, one_line, ChatSegData, LogLineData, ReactionData, ReceiptData, TalkLineData,
 };
 
 /// One quotable message, as the teaser renderer needs it — built over the
@@ -369,7 +369,7 @@ pub(crate) fn patch_system_lines(
     let text = match pending.iter().find(|p| p.id.0 == patch) {
         Some(p) => format!(
             "⚖ #{patch} · {} - {}/{}",
-            display_title(lang, &p.payload),
+            title_on(lang, p.surface.as_str(), &p.payload),
             p.approvals,
             p.threshold
         ),
@@ -380,7 +380,7 @@ pub(crate) fn patch_system_lines(
                     KnownFate::Closed => "⊘".to_string(),
                     KnownFate::Pending => format!("{}/{}", k.approvals, k.threshold),
                 };
-                format!("⚖ #{patch} · {} - {progress}", display_title(lang, &k.payload))
+                format!("⚖ #{patch} · {} - {progress}", title_on(lang, k.surface.as_str(), &k.payload))
             }
             None => format!("⚖ #{patch}"),
         },
@@ -468,7 +468,7 @@ pub(crate) fn talk_feed(
             .find(|p| p.id.0 == vote && !p.approved_by_me && !p.declined_by_me);
         if let Some(p) = open.filter(|_| on_screen != Some(&m.channel)) {
             let l = crate::i18n::Lexicon::of(lang);
-            let title = display_title(lang, &p.payload);
+            let title = title_on(lang, p.surface.as_str(), &p.payload);
             feed.toasts.push((m.id, format!("{} {} {title}", m.from, l.toast_talk_on)));
         }
     }

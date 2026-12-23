@@ -9,7 +9,7 @@ import { AppButton, AppField, AppArea, AppDropdown, AppCheck, ScrollHint, CodeBl
 import { StatusPill, ProposalCard, PagerRow, SortHeader } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 
-global Tone {
+export global Tone {
     pure public function of(t: int) -> color {
         return t == 1 ? Theme.warn : t == 2 ? Theme.accent : t == 3 ? Theme.good : t == 4 ? Theme.bad : Theme.faint;
     }
@@ -165,7 +165,7 @@ component Row inherits Rectangle {
 }
 
 // A scrolling body whose position lives in the global: it survives the pane.
-component Kept inherits Rectangle {
+export component Kept inherits Rectangle {
     in-out property <length> at;
     in property <length> pad: 0px;
     clip: true;
@@ -189,7 +189,7 @@ component Kept inherits Rectangle {
     }
 }
 
-component Banner inherits Text {
+export component Banner inherits Text {
     color: Theme.warn;
     font-size: Theme.fs-body;
     font-weight: 600;
@@ -197,7 +197,7 @@ component Banner inherits Text {
 }
 
 // A text and its JSON, one above the other.
-component Content inherits VerticalLayout {
+export component Content inherits VerticalLayout {
     in property <string> text;
     in property <string> json;
     spacing: 8px;
@@ -725,7 +725,7 @@ export component ConsulatePane inherits VerticalLayout {
     }
 }
 
-component Labeled inherits VerticalLayout {
+export component Labeled inherits VerticalLayout {
     in property <string> label;
     spacing: 4px;
     Text {

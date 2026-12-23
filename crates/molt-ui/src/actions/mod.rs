@@ -6,6 +6,7 @@
 
 pub(crate) mod board;
 pub(crate) mod consulate;
+pub(crate) mod diplomacy;
 pub(crate) mod chat;
 pub(crate) mod org;
 pub(crate) mod relays;

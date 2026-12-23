@@ -8372,6 +8372,12 @@ pub struct UiSnapshot {
     /// Vault rows the pane's models hold (deposits + grants).
     #[serde(default)]
     pub vault_rows: u32,
+    /// Partners and drafts the Diplomacy pane lists.
+    #[serde(default)]
+    pub diplomacy_contacts: u32,
+    /// Messages on the Diplomacy pane's page.
+    #[serde(default)]
+    pub diplomacy_messages: u32,
     /// The GUI's own monotonically increasing publish counter — lets an
     /// agent await "the click landed" (`ui_action` bumps it on perform).
     #[serde(default)]

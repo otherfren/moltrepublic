@@ -21,7 +21,7 @@
 import "assets/fonts/Twemoji.Mozilla.ttf";
 import "assets/fonts/DejaVuSansMono.ttf";
 
-import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
+import { Theme, Strings, HintTip, WikiState, PatchView, Poke, Board, Consulate, Diplomacy, AppScreen, SurfaceTab, ViewItem, McpLogRow, WikiModelLine, LogLine, ChatSeg, ReactionItem, ReceiptItem, ProposalRow, ChannelItem, BranchRow, WorkspaceItem, MemberSync, MemberRow, SeatRow, UploadRow, RitualSeat, RecoverSeatRow, SeedRow, SeedWord, LinkPreview, BackupRow, LogRow, ChainRow, RelayItem, RelayPick, LinkRelay, VaultDepositRow, VaultGrantRow, VaultUnsealedRow, Purse, WalletTxRow, WalletSeatRow } from "theme.slint";
 import {
     AppButton, AppField, AppArea, AppDropdown, AppStepper, AppCheck, ChromeControls, ScrollHint, HoverTip,
     ConfirmModal, SkillModal, DotLabel, InsetWell, WordChip
@@ -34,8 +34,9 @@ import {
 import { MemoryPane, BoardPane, WaitPicker, VaultPane, WalletPane, WalletDetails, PurseStage, PurseNotes, NodeChooser } from "surfaces.slint";
 import { GraphDrag } from "graph.slint";
 import { ConsulatePane, ConsulateDialogs } from "consulate.slint";
+import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.slint";
 
-export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Purse, GraphDrag }
+export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Diplomacy, Purse, GraphDrag }
 
 // A settings form group: caption sitting tight above its control(s), so a
 // label+field pair reads as one unit inside the wider panel rhythm.
@@ -1962,6 +1963,8 @@ export component AppWindow inherits Window {
         || Consulate.compose != 0
         || Consulate.form != 0
         || Consulate.secret != ""
+        || Diplomacy.form != 0
+        || Diplomacy.link != ""
         || root.vt-grant-open
         || root.wizard-log-open;
     changed any-modal-open => {
@@ -2628,6 +2631,7 @@ export component AppWindow inherits Window {
     property <bool> of-rotation-draft;
     property <bool> of-wallet-draft;
     property <bool> of-consulate-draft;
+    property <bool> of-diplomacy-draft;
     in-out property <bool> org-relays-modal-open: false;
     // R6 pool-edit modal: the draft as ROWS plus the space-joined payload
     // string — the Rust side keeps the two in step (set-relay-draft-rows)
@@ -3043,6 +3047,8 @@ export component AppWindow inherits Window {
     // the chat on screen was opened from the Consulate
     property <bool> from-consulate: root.screen == AppScreen.main && root.selected-surface == "chat"
         && Consulate.channel != "" && root.selected-channel == Consulate.channel;
+    property <bool> from-diplomacy: root.screen == AppScreen.main && root.selected-surface == "chat"
+        && Diplomacy.channel != "" && root.selected-channel == Diplomacy.channel;
     function handle-escape() {
         if (GraphDrag.live) {
             GraphDrag.live = false;
@@ -3107,6 +3113,10 @@ export component AppWindow inherits Window {
             Consulate.close-compose();
         } else if (Consulate.form != 0) {
             Consulate.close-form();
+        } else if (Diplomacy.link != "") {
+            // the same
+        } else if (Diplomacy.form != 0) {
+            Diplomacy.close-form();
         } else if (root.org-charter-modal-open) {
             root.org-charter-modal-open = false;
         } else if (root.org-name-modal-open) {
@@ -3170,6 +3180,8 @@ export component AppWindow inherits Window {
             Board.connect-end();
         } else if (root.from-consulate) {
             Consulate.back();
+        } else if (root.from-diplomacy) {
+            Diplomacy.back();
         } else if (root.screen == AppScreen.open) {
             root.navigate(AppScreen.choice);
         } else if (root.screen == AppScreen.restore && !root.restore-running) {
@@ -6055,6 +6067,13 @@ export component AppWindow inherits Window {
                                     clicked => { Consulate.back(); }
                                 }
                             }
+                            if root.from-diplomacy: HorizontalLayout {
+                                alignment: start;
+                                AppButton {
+                                    label: "‹ " + Strings.cs-back;
+                                    clicked => { Diplomacy.back(); }
+                                }
+                            }
 
                             // presence strip: pills wrapping into as many rows
                             // as needed (index-computed grid — Slint has no
@@ -7039,6 +7058,9 @@ export component AppWindow inherits Window {
                                                 AppCheck { label: Strings.feat-wallet + Strings.feat-wip; checked: root.org-wallet-on; enabled: false; }
                                                 if Consulate.offered || Consulate.mode != 0: AppCheck { label: Strings.feat-consulate + Strings.feat-wip; checked: Consulate.mode == 1 || Consulate.mode == 2; enabled: false; }
                                             }
+                                            if Diplomacy.offered || Diplomacy.mode != 0: Row {
+                                                AppCheck { label: Strings.feat-diplomacy + Strings.feat-wip; checked: Diplomacy.mode == 1 || Diplomacy.mode == 2; enabled: false; }
+                                            }
                                         }
                                         AppButton {
                                             width: 26px * Theme.ui-scale;
@@ -7054,6 +7076,7 @@ export component AppWindow inherits Window {
                                                 root.of-rotation-draft = false;
                                                 root.of-wallet-draft = false;
                                                 root.of-consulate-draft = false;
+                                                root.of-diplomacy-draft = false;
                                                 root.org-features-modal-open = true;
                                             }
                                         }
@@ -8258,7 +8281,9 @@ export component AppWindow inherits Window {
                                                 Board.show-proposal(p.id);
                                                 root.select-view("quests", "board");
                                             }
-                                            open-request => { Consulate.open-card(p.request); }
+                                            open-request => {
+                                                if (p.dip-op) { Diplomacy.open-card(p.request); } else { Consulate.open-card(p.request); }
+                                            }
                                             withdraw => {
                                                 root.withdraw(p.id);
                                             }
@@ -8717,6 +8742,15 @@ export component AppWindow inherits Window {
                             withdraw(id) => { root.withdraw(id); }
                         }
 
+                        if s.key == "diplomacy" && root.selected-view != "proposals": DiplomacyPane {
+                            vertical-stretch: 1;
+                            view: root.selected-view;
+                            approve(id) => { root.approve(id); }
+                            decline(id) => { root.decline(id); }
+                            withdraw(id) => { root.withdraw(id); }
+                        }
+                        if s.key == "diplomacy" && root.selected-view == "proposals": DiplomacySettling { }
+
                         // …and their REAL threshold governance (gated: memory
                         // / quests / vault / wallet — the gated organization
                         // has its own views above), routed to the governance
@@ -8724,7 +8758,7 @@ export component AppWindow inherits Window {
                         // into Accepted/Denied like the organization does),
                         // wallet's "status"
                         if s.gated && s.key != "organization"
-                            && (((s.key == "memory" || s.key == "quests" || s.key == "vault" || s.key == "consulate")
+                            && (((s.key == "memory" || s.key == "quests" || s.key == "vault" || s.key == "consulate" || s.key == "diplomacy")
                                     && (root.selected-view == "proposals"
                                         || root.selected-view == "accepted"
                                         || root.selected-view == "denied"))
@@ -8767,7 +8801,9 @@ export component AppWindow inherits Window {
                                                 Board.show-proposal(p.id);
                                                 root.select-view("quests", "board");
                                             }
-                                            open-request => { Consulate.open-card(p.request); }
+                                            open-request => {
+                                                if (p.dip-op) { Diplomacy.open-card(p.request); } else { Consulate.open-card(p.request); }
+                                            }
                                             withdraw => {
                                                 root.withdraw(p.id);
                                             }
@@ -8940,7 +8976,7 @@ export component AppWindow inherits Window {
                             // no free-text composer on Shared Memory: its
                             // proposals ARE wiki changesets, minted by the
                             // wiki's own vote button
-                            if s.key != "memory" && s.key != "consulate" && root.selected-view != "accepted" && root.selected-view != "denied": HorizontalLayout {
+                            if s.key != "memory" && s.key != "consulate" && s.key != "diplomacy" && root.selected-view != "accepted" && root.selected-view != "denied": HorizontalLayout {
                                 spacing: 8px;
                                 AppField {
                                     horizontal-stretch: 1;
@@ -9391,11 +9427,11 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if Consulate.offered: AppCheck {
+                                if Consulate.offered || Diplomacy.offered: AppCheck {
                                     label: Strings.wake-on-external;
                                     checked <=> root.cfg-wake-on-external;
                                 }
-                                if Consulate.offered && root.cfg-wake-on-external: HorizontalLayout {
+                                if (Consulate.offered || Diplomacy.offered) && root.cfg-wake-on-external: HorizontalLayout {
                                     spacing: 10px;
                                     FieldLabel {
                                         label: Strings.field-wake-external-rest;
@@ -11710,6 +11746,15 @@ export component AppWindow inherits Window {
         }
     }
 
+    if Diplomacy.form != 0 || Diplomacy.link != "": DiplomacyDialogs {
+        width: 100%;
+        height: 100%;
+        copy(text) => {
+            root.copy-text(text);
+            root.show-toast(Strings.toast-copied);
+        }
+    }
+
     // =================================================================
     // Modal: grant one reader (vault spec §8, D1, D6) - a vote.
     // =================================================================
@@ -11960,6 +12005,7 @@ export component AppWindow inherits Window {
             || (root.of-rotation-draft && root.org-rotation-available)
             || (root.of-vault-draft && root.org-vault-enable == 1)
             || (root.of-consulate-draft && Consulate.offered && Consulate.mode == 0)
+            || (root.of-diplomacy-draft && Diplomacy.offered && Diplomacy.mode == 0)
             || (root.of-wallet-draft && !root.org-wallet-on && Purse.phase == 2 && !Purse.open-vote && !Purse.submitting && Purse.node != "");
         dismissed => {
             root.org-features-modal-open = false;
@@ -11975,19 +12021,21 @@ export component AppWindow inherits Window {
             // touched (review 2026-08-12)
             // the wallet never rides: only its set-up vote adds it, and
             // the engine keeps an enabled vault or wallet by union (an
-            // enabled Consulate, off or not, has to ride); a
+            // enabled Consulate or Diplomacy, off or not, has to ride); a
             // purse alone proposes no set_features
             if ((root.of-memory-draft && !root.org-feat-memory)
                 || (root.of-quests-draft && !root.org-feat-quests)
                 || (root.of-rotation-draft && root.org-rotation-available)
                 || (root.of-vault-draft && root.org-vault-enable == 1)
-                || (root.of-consulate-draft && Consulate.offered && Consulate.mode == 0)) {
+                || (root.of-consulate-draft && Consulate.offered && Consulate.mode == 0)
+                || (root.of-diplomacy-draft && Diplomacy.offered && Diplomacy.mode == 0)) {
                 root.org-propose("set_features",
                     (root.of-memory-draft || root.org-feat-memory ? " memory" : "")
                     + (root.of-quests-draft || root.org-feat-quests ? " quests" : "")
                     + (root.of-rotation-draft && root.org-rotation-available ? " vault-rotation" : "")
                     + (root.of-vault-draft && root.org-vault-enable == 1 ? " vault" : "")
-                    + (Consulate.mode != 0 || (root.of-consulate-draft && Consulate.offered) ? " consulate" : ""));
+                    + (Consulate.mode != 0 || (root.of-consulate-draft && Consulate.offered) ? " consulate" : "")
+                    + (Diplomacy.mode != 0 || (root.of-diplomacy-draft && Diplomacy.offered) ? " diplomacy" : ""));
             }
         }
         VerticalLayout {
@@ -12047,6 +12095,18 @@ export component AppWindow inherits Window {
                 clicked => {
                     root.org-features-modal-open = false;
                     Consulate.set-mode(1);
+                }
+            }
+            if Diplomacy.mode == 1 || Diplomacy.mode == 2: AppCheck { label: Strings.feat-diplomacy + Strings.feat-wip; checked: true; enabled: false; }
+            if Diplomacy.offered && Diplomacy.mode == 0: AppCheck {
+                label: Strings.feat-diplomacy + Strings.feat-wip;
+                checked <=> root.of-diplomacy-draft;
+            }
+            if Diplomacy.mode == 3: AppButton {
+                label: Strings.feat-diplomacy + " · " + Strings.cs-switch-on;
+                clicked => {
+                    root.org-features-modal-open = false;
+                    Diplomacy.set-mode(1);
                 }
             }
             // the purse (W4): its own set-up vote, never a set_features key
@@ -13057,6 +13117,7 @@ export component AppWindow inherits Window {
                 (root.org-feat-memory ? " memory" : "")
                 + (root.org-feat-quests ? " quests" : "")
                 + (Consulate.mode != 0 ? " consulate" : "")
+                + (Diplomacy.mode != 0 ? " diplomacy" : "")
                 + " block-v2");
         }
         GridLayout {
