@@ -400,6 +400,36 @@ fn a_cut_works_beside_every_other_feature() {
     }
 }
 
+/// Enough signatures do not carry a group no fold makes.
+#[test]
+fn a_cut_with_a_group_no_fold_makes_is_refused() {
+    let b = enabled();
+    let anchored = |list: Vec<(u64, Value)>| {
+        let mut blob = checkpoint_state(&b.blocks, 1).expect("state");
+        blob.applied.push((Surface::Consulate, list));
+        let cut = b.seal(2, ChainChange::Checkpoint { upto: 1, state_hash: checkpoint_state_hash(&blob) }, &SEATS);
+        verify_suffix_chain(&blob, &[cut], &b.republic_id, None)
+    };
+    anchored(vec![(5, key(1, 1, "one"))]).expect("a sound one");
+    for bad in [vec![], vec![(5, json!({ "op": "nonsense" }))], vec![(5, mode(1, "on", 0)), (6, mode(2, "on", 0))]] {
+        assert!(anchored(bad.clone()).is_err(), "{bad:?}");
+    }
+}
+
+/// The refusal of a build with the switch off names the build.
+#[test]
+fn a_switched_off_build_says_so() {
+    let b = with_history(enabled());
+    let (blob, cut) = cut_of(&b);
+    super::consulate::NOT_FOLLOWED.with(|o| o.set(true));
+    let whole = verify_chain(&b.blocks).map(|_| ());
+    let suffix = verify_suffix_chain(&blob, &[cut], &b.republic_id, None).map(|_| ());
+    super::consulate::NOT_FOLLOWED.with(|o| o.set(false));
+    for e in [whole, suffix] {
+        assert!(e.as_ref().is_err_and(|e| e.ends_with("consulate: not in this build")), "{e:?}");
+    }
+}
+
 // --- checks before a signature ----------------------------------------------
 
 /// A malformed payload rejects the chain, so it is stopped at every door.
@@ -638,6 +668,7 @@ fn folds_alike(rounds: usize) {
             let p = if molt_core::consulate::check(&p).is_err() { discard(h + 1000) } else { p };
             b.commit(change(h, p), &BOTH);
             model = checkpoint_state(&b.blocks, h).expect("folds");
+            super::consulate::check_blob(&model).expect("an honest cut is never refused");
         }
         let top = head(&b);
         let full = checkpoint_state(&b.blocks, top).expect("state");

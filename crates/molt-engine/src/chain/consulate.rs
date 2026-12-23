@@ -23,16 +23,31 @@ pub(crate) struct ConsulateLive {
     pub(crate) renewals: BTreeSet<u64>,
 }
 
+#[cfg(test)]
+thread_local!(pub(super) static NOT_FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 /// This build follows a chain that enabled the feature.
 fn followed() -> bool {
+    #[cfg(test)]
+    if NOT_FOLLOWED.with(std::cell::Cell::get) {
+        return false;
+    }
     CONSULATE_READY || cfg!(test)
 }
+
+/// The refusal of a chain that enabled the feature, with the switch off.
+const NOT_IN_THIS_BUILD: &str = "consulate: not in this build";
 
 /// Checks a block of a walk before anything folds: the enabling vote needs
 /// `block-v2`, an operation the enabled feature and a well-formed payload.
 pub(super) fn check_walk(state: &molt_core::CheckpointState, change: &ChainChange) -> Result<(), String> {
-    if sets_feature(change, CONSULATE_FEATURE) && !(followed() && blob_block_v2(state)) {
-        return Err("the consulate requires block-v2".into());
+    if sets_feature(change, CONSULATE_FEATURE) {
+        if !followed() {
+            return Err(NOT_IN_THIS_BUILD.into());
+        }
+        if !blob_block_v2(state) {
+            return Err("the consulate requires block-v2".into());
+        }
     }
     let ChainChange::Applied { surface: Surface::Consulate, payload, .. } = change else {
         return Ok(());
@@ -43,16 +58,19 @@ pub(super) fn check_walk(state: &molt_core::CheckpointState, change: &ChainChang
     consulate::check(payload).map(|_| ()).map_err(|e| format!("consulate {e}"))
 }
 
-/// Checks a served cut state: a founding never ratifies the feature, and a
-/// group needs it enabled.
+/// Checks a served cut state: a founding never ratifies the feature, a group
+/// needs it enabled, and a fold can have made it.
 pub(super) fn check_blob(blob: &molt_core::CheckpointState) -> Result<(), String> {
     let founded = blob.founding_features.as_ref().is_some_and(|f| f.iter().any(|k| k == CONSULATE_FEATURE));
     let on = rank::blob_enables(blob, CONSULATE_FEATURE);
-    let group = blob.applied.iter().any(|(s, _)| *s == Surface::Consulate);
-    if founded || (on && !(followed() && blob_block_v2(blob))) || (group && !on) {
+    let group = blob.applied.iter().find(|(s, _)| *s == Surface::Consulate);
+    if on && !followed() {
+        return Err(NOT_IN_THIS_BUILD.into());
+    }
+    if founded || (on && !blob_block_v2(blob)) || (group.is_some() && !on) {
         return Err("the consulate requires an enabling vote and block-v2".into());
     }
-    Ok(())
+    group.map_or(Ok(()), |(_, list)| consulate::check_group(list)).map_err(|e| format!("consulate {e}"))
 }
 
 impl State {

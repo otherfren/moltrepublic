@@ -721,3 +721,60 @@ fn client_bodies_are_pinned() {
         json!({ "error": "rate_limited", "message": "too many calls", "retry_after_seconds": 1 })
     );
 }
+
+/// Everything a fold can keep passes, at every step on the way to the full
+/// group, and one entry over any bound does not.
+#[test]
+fn a_group_a_fold_made_always_passes() {
+    let hex = |n: u64, w: usize| format!("{n:0w$x}");
+    let key = |n: u64| {
+        json!({ "op": "key_set", "key": hex(n, 16), "rev": 1, "gen": 1, "pk": hex(n, 64), "past": [], "overlap_secs": 0, "desc": "",
+            "limits": { "open": null, "bytes": null, "per_min": null, "per_hour": null, "polls_per_min": null } })
+    };
+    let on_request = |op: &str, n: u64| json!({ "op": op, "request": hex(n, 64), "key": hex(1, 16), "version": hex(n, 64) });
+    let mut list = Vec::new();
+    let mut id = 0;
+    let mut put = |list: &mut Vec<(u64, Value)>, p: Value| {
+        id += 1;
+        let took = fold(list, id, &p).expect("well-formed") == Effect::Took;
+        check_group(list).unwrap_or_else(|e| panic!("after {p}: {e}"));
+        took
+    };
+    // revoked ones stay without a bound
+    for n in 100..180 {
+        assert!(put(&mut list, key(n)) && put(&mut list, json!({ "op": "key_revoke", "key": hex(n, 16) })));
+    }
+    for n in 1..=33 {
+        assert_eq!(put(&mut list, key(n)), n <= 32);
+    }
+    let limits = serde_json::to_value(Limits::default()).expect("json");
+    put(&mut list, json!({ "op": "settings", "rev": 1, "limits": limits, "retention_secs": RETENTION_DEFAULT_SECS }));
+    put(&mut list, json!({ "op": "mode", "rev": 1, "value": "paused", "off_rev": 0 }));
+    for n in 0..200 {
+        put(&mut list, on_request("approach", n));
+        put(&mut list, on_request("answer", 1000 + n));
+        put(&mut list, json!({ "op": "discard", "request": hex(2000 + n, 64), "key": hex(1, 16) }));
+        put(&mut list, json!({ "op": "message", "id": hex(n, 64), "key": hex(1, 16) }));
+    }
+    put(&mut list, json!({ "op": "mode", "rev": 2, "value": "off", "off_rev": 2 }));
+    assert_eq!(list.len(), 80 + KEYS_MAX + 2 + APPROACHES_KEPT + DECISIONS_KEPT + MESSAGES_KEPT, "full");
+
+    let over = [
+        key(40),
+        key(1),
+        list.iter().find(|(_, p)| p["op"] == "settings").expect("settings").1.clone(),
+        json!({ "op": "mode", "rev": 3, "value": "on", "off_rev": 2 }),
+        on_request("approach", 5000),
+        on_request("answer", 5000),
+        json!({ "op": "message", "id": hex(5000, 64), "key": hex(1, 16) }),
+        json!({ "op": "key_revoke", "key": hex(100, 16) }),
+        json!({ "op": "nonsense" }),
+        json!({ "op": "mode", "rev": "x" }),
+    ];
+    for p in over {
+        let mut bad = list.clone();
+        bad.push((9999, p.clone()));
+        assert!(check_group(&bad).is_err(), "{p}");
+    }
+    assert!(check_group(&[]).is_err(), "a fold leaves no empty group");
+}
