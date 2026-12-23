@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use molt_core::diplomacy::{
-    agreed_limit, connection, contact_of, fingerprint, is_compromised, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
+    agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
     ContactState, ContactView, ContactsView, DiplomacyOp, DiplomacyRefusal, DraftView, History, KeyInit, KeyReason, Limit, LimitTerms, Message,
     Mode, ModeValue, Outside, Profile, Said, Statement, VoidReason, LIMIT_DEFAULT, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
@@ -527,7 +527,7 @@ impl State {
     /// Nothing at all is signed or sent: no key, no store, or a branch left.
     pub(super) fn dip_mute(&self) -> bool {
         let caught_up = self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.meta.synced);
-        is_compromised(&self.chain.diplomacy.group) || self.branch_abandoned() || !caught_up
+        self.dao_given_up() || self.branch_abandoned() || !caught_up
     }
 
     /// Nothing of what a pause holds up is signed or sent.
@@ -689,10 +689,6 @@ impl State {
     pub(super) fn dip_owes_handover(&self, gen: u32) -> bool {
         let Some(o) = self.dip.ext.open.as_ref().filter(|o| o.shelf.meta.synced) else { return true };
         let Some(set) = super::drive::key_set_of(&self.chain.diplomacy.group, gen) else { return true };
-        // its vote is out of the group at once, its share stays until that is final
-        if self.chain.diplomacy.late_loss.as_ref().is_some_and(|(id, _)| !self.dao_settled(*id)) {
-            return true;
-        }
         let now = self.presence_now();
         let Some((_, before)) = self.dip_before(set.gen) else { return false };
         self.dip_group().contacts.iter().any(|(_, c)| {

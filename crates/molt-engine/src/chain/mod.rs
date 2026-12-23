@@ -38,7 +38,7 @@ mod checkpoint;
 mod consulate;
 pub(crate) use consulate::ConsulateLive;
 mod diplomacy;
-pub(crate) use diplomacy::DiplomacyLive;
+pub(crate) use diplomacy::{DiplomacyLive, RemovedKey};
 mod final_claims;
 pub(crate) mod finality;
 mod governance;
@@ -81,7 +81,7 @@ mod consulate_tests;
 #[cfg(test)]
 mod diplomacy_random_tests;
 #[cfg(test)]
-mod diplomacy_tests;
+pub(crate) mod diplomacy_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]

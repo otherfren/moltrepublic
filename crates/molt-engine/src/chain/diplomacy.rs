@@ -24,9 +24,20 @@ pub(crate) struct DiplomacyLive {
     pub(crate) group: Vec<(u64, Value)>,
     /// What each block above the anchor did, by proposal id.
     effects: BTreeMap<u64, Effect>,
-    /// The compromise vote that came behind the next key, and the older key's
-    /// entry it removed.
-    pub(crate) late_loss: Option<(u64, (u64, Value))>,
+    /// The keys that blocks above the anchor took out of the group.
+    pub(crate) removed: Vec<RemovedKey>,
+}
+
+/// A key the group no longer names; until the block that removed it is final,
+/// a branch choice may bring it back.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RemovedKey {
+    /// The proposal whose block removed it.
+    pub(crate) by: u64,
+    /// Its entry.
+    pub(crate) entry: (u64, Value),
+    /// The compromise vote it was given up by, where its successor removed it.
+    pub(crate) given_up: Option<u64>,
 }
 
 /// Verdicts kept. A check costs milliseconds and every look at a card asks.
@@ -227,12 +238,13 @@ impl State {
             return;
         };
         let is = |p: &Value, op: &str| p.get("op").and_then(Value::as_str) == Some(op);
-        let older = live.group.iter().find(|(_, p)| is(payload, "key_init") && is(p, "key_set")).cloned();
+        let keyed = is(payload, "key_init") || is(payload, "key_set");
+        let keys: Vec<_> = live.group.iter().filter(|(_, p)| keyed && is(p, "key_set")).cloned().collect();
+        let given_up = diplomacy::key_init_of(&live.group).filter(|_| diplomacy::is_compromised(&live.group)).map(|(vote, _)| vote);
         match founding.with_rule(|rule| diplomacy::fold(&mut live.group, rule, id, payload)) {
             Ok(effect) => {
-                if let Some(older) = older.filter(|(key, _)| live.group.iter().all(|(i, _)| i != key)) {
-                    live.late_loss = Some((id, older));
-                }
+                let gone = keys.into_iter().filter(|(key, _)| live.group.iter().all(|(i, _)| i != key));
+                live.removed.extend(gone.map(|entry| RemovedKey { by: id, entry, given_up }));
                 live.effects.insert(id, effect);
             }
             // the walk refuses such a block
@@ -257,7 +269,7 @@ impl State {
     pub(super) fn diplomacy_seed(&self) -> DiplomacyLive {
         let blob = self.chain.checkpoint_blob.as_ref();
         let group = blob.and_then(|b| b.applied.iter().find(|(s, _)| *s == Surface::Diplomacy));
-        DiplomacyLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new(), late_loss: None }
+        DiplomacyLive { group: group.map(|(_, list)| list.clone()).unwrap_or_default(), effects: BTreeMap::new(), removed: Vec::new() }
     }
 
     /// What the applied operation `id` did. `None`: not applied here, or

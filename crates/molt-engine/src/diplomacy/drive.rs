@@ -21,6 +21,7 @@ use super::keyrun::{record_fits, runs_to_keep, vote_of, Env, Hash, KeyRuns, Out,
 use super::book::Diplomacy;
 use super::contact::refused;
 use super::sign::{Pins, SignEnv, SignOut, Signer, Statement, JOBS_MAX};
+use crate::chain::RemovedKey;
 use crate::chain::finality::AppliedAt;
 use crate::State;
 
@@ -204,9 +205,8 @@ impl State {
         let init = key_init_of(group);
         let given_up = is_compromised(group);
         let mut keys = Vec::new();
-        // until its block is final, a late loss gives nothing up
-        let still = self.dao_late_loss().map(|(_, older)| older);
-        for (id, p) in group.iter().filter(|(_, p)| is_key_set(p)).chain(still) {
+        let still: Vec<_> = self.dao_removed().map(|r| (r, self.dao_entry_run(&r.entry.1))).collect();
+        for (id, p) in group.iter().filter(|(_, p)| is_key_set(p)).chain(still.iter().map(|(r, _)| &r.entry)) {
             let Ok(DiplomacyOp::KeySet(k)) = serde_json::from_value(p.clone()) else { continue };
             let Some(run) = self.dao_run_of(&k) else { continue };
             keys.push((k.gen, run, held(k.gen, &run) || self.dao_settled(*id)));
@@ -215,8 +215,9 @@ impl State {
         let newest = keys.first().map_or(0, |(gen, ..)| *gen);
         let settled: Vec<_> = keys.iter().rev().filter(|(.., fin)| *fin).map(|(gen, run, _)| (*gen, *run)).collect();
         let current = settled.last().copied();
-        // one key back: it signs the handover
-        let handover = settled.iter().rev().nth(1).filter(|_| current.map_or(true, |(gen, _)| self.dip_owes_handover(gen))).map(|(_, run)| *run);
+        // one key back: it signs the handover, or its removal is not final
+        let owed = |run: &Hash| still.iter().any(|(_, r)| *r == Some(*run)) || current.map_or(true, |(gen, _)| self.dip_owes_handover(gen));
+        let handover = settled.iter().rev().nth(1).map(|(_, run)| *run).filter(owed);
         let vote = match init.as_ref().filter(|(_, i)| i.gen > newest) {
             // the key before it comes first
             _ if newest > current.map_or(0, |(gen, _)| gen) => None,
@@ -226,13 +227,31 @@ impl State {
         };
         let dropped = match &vote {
             Some(Some(v)) if given_up => Some(v.gen),
-            _ => None,
+            // the next key is here, and only the vote before it is final
+            _ => {
+                let lost = still.iter().filter(|(r, _)| r.given_up.is_some_and(|vote| self.dao_settled(vote)));
+                lost.filter_map(|(_, run)| keys.iter().find(|(_, k, _)| Some(*k) == *run)).map(|(gen, ..)| gen + 1).max()
+            }
         };
         Facts { past: Past { current, handover }, keys: settled, vote, dropped }
     }
 
-    fn dao_late_loss(&self) -> Option<&(u64, (u64, serde_json::Value))> {
-        self.chain.diplomacy.late_loss.as_ref().filter(|(id, _)| !self.dao_settled(*id))
+    /// The keys whose removal is not final: their shares stay, and sign
+    /// nothing.
+    fn dao_removed(&self) -> impl Iterator<Item = &RemovedKey> {
+        self.chain.diplomacy.removed.iter().filter(|r| !self.dao_settled(r.by))
+    }
+
+    fn dao_entry_run(&self, p: &serde_json::Value) -> Option<Hash> {
+        match serde_json::from_value(p.clone()) {
+            Ok(DiplomacyOp::KeySet(k)) => self.dao_run_of(&k),
+            _ => None,
+        }
+    }
+
+    /// The DAO's key was given up, and no final block names another.
+    pub(super) fn dao_given_up(&self) -> bool {
+        is_compromised(&self.chain.diplomacy.group) || self.dao_removed().any(|r| r.given_up.is_some())
     }
 
     /// The block an irreversible step of the DAO key waits for: its record's,
@@ -245,7 +264,7 @@ impl State {
         } else {
             let gen = key_of(group)?.gen;
             let record = group.iter().rfind(|(_, p)| is_key_set(p)).filter(|_| told.current.map_or(true, |(g, _)| g < gen));
-            record.map(|(id, _)| *id).or_else(|| self.dao_late_loss().map(|(id, _)| *id))?
+            record.map(|(id, _)| *id).or_else(|| self.dao_removed().next().map(|r| r.by))?
         };
         match self.applied_at(id) {
             AppliedAt::Held(h) if !self.is_final(h) => Some((id, h)),
@@ -439,7 +458,7 @@ impl State {
             self.dao.key = None;
             return;
         }
-        if self.dao.key().map(|(gen, _)| gen) != current.map(|(gen, _)| gen) {
+        if self.dao.key().map(|(gen, _)| gen) != current.map(|(gen, _)| gen) || self.dao_removed().next().is_some() {
             self.dao.key = current.and_then(|(gen, _)| {
                 let set = key_set_of(&self.chain.diplomacy.group, gen)?;
                 Some((gen, set.key().to_string()))
@@ -478,6 +497,12 @@ impl State {
     /// A share signs once the final record names the transcript it was stored
     /// under.
     fn dao_match(&self, o: &mut Open) {
+        for run in self.dao_removed().filter_map(|r| self.dao_entry_run(&r.entry.1)) {
+            if let Some((gen, share)) = o.shares.iter_mut().find(|(_, s)| s.run == run && s.usable()) {
+                share.fits = None;
+                o.signer.set_key(*gen, None);
+            }
+        }
         for (gen, share) in o.shares.iter_mut().filter(|(_, s)| s.fits.is_none()) {
             let record = key_set_of(&self.chain.diplomacy.group, *gen);
             // an open fork may show another key here

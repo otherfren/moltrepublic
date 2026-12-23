@@ -90,7 +90,7 @@ fn record_over(b: &Builder, gen: u32, init: u64, t: u16, altered: &dyn Fn(Vec<u8
     record_at(b, gen, init, t, [9; 32], altered)
 }
 
-pub(super) fn record_at(b: &Builder, gen: u32, init: u64, t: u16, nonce: [u8; 32], altered: &dyn Fn(Vec<u8>) -> Vec<u8>) -> Value {
+pub(crate) fn record_at(b: &Builder, gen: u32, init: u64, t: u16, nonce: [u8; 32], altered: &dyn Fn(Vec<u8>) -> Vec<u8>) -> Value {
     let points: Vec<String> = (0..t)
         .map(|i| molt_storage::derive_identity_key(&[u8::try_from(i).expect("few"); 32], &format!("{gen}/{init}")).1)
         .collect();

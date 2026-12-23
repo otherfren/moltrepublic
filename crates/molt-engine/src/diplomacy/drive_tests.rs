@@ -255,6 +255,42 @@ fn a_failed_write_is_made_up_for() {
     assert!(d.slots().iter().flatten().all(|(gen, _)| *gen == 2), "erased after all");
 }
 
+/// The key after a stolen one takes that out of the group. Before the blocks
+/// are final the share stays, and the seat still signs nothing with it.
+#[test]
+fn a_stolen_key_stays_unusable_behind_its_successor() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.held(), [1; 3]);
+
+    let vote = d.b.blocks.last().expect("tip").height + 100;
+    d.commit(vote, json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    let next = crate::chain::diplomacy_tests::record_at(&d.b, 2, vote, 2, [7; 32], &|m| m);
+    d.commit(vote + 1, next);
+    for restart in [false, true] {
+        if restart {
+            d.reopen();
+        }
+        d.pass(1);
+        assert_eq!(d.slots(), vec![vec![(1, true)]; 3], "neither block is final");
+        assert_eq!((d.held(), d.waiting()), (vec![0; 3], vec![(vote + 1).to_string()]));
+        assert!(d.seats.iter().all(|(st, _)| st.dao.key().is_none() && st.dip_mute()));
+    }
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.slots(), vec![vec![]; 3]);
+    assert!(d.seats.iter().all(|(st, _)| st.dao.key().map(|(gen, _)| gen) == Some(2)));
+}
+
 /// A run of a vote that a restart no longer finds ends, seed and all.
 #[test]
 fn a_run_without_its_vote_ends_after_a_restart() {

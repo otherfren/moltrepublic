@@ -658,6 +658,53 @@ fn the_old_share_goes_with_the_last_handover() {
     }
 }
 
+/// Votes for the planned key `gen` and returns the record its run put up.
+fn next_key(a: &mut Dao, gen: u32) -> Value {
+    a.decide(json!({ "op": "key_init", "gen": gen, "reason": "planned" }));
+    a.d.pass(400);
+    a.d.pass(400);
+    let is = |p: &Value| p["op"] == "key_set" && p["gen"] == gen;
+    let record = a.seat().proposals.values().find(|p| is(&p.payload)).expect("put up");
+    record.payload.clone()
+}
+
+/// The third key pushes the first out of the group. Its share waits for that
+/// block to be final, as a branch choice may take the block back.
+#[test]
+fn a_displaced_key_brings_the_older_share_back() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = connected().0;
+    let record = next_key(&mut a, 2);
+    a.decide(record);
+    a.pass(60);
+    let record = next_key(&mut a, 3);
+    let before = a.d.b.clone();
+    assert_eq!(a.d.held(), [2; 3]);
+
+    let stored = vec![vec![(1, true), (2, true), (3, false)]; 3];
+    let id = a.apply(record.clone());
+    a.pass(60);
+    assert_eq!((a.d.slots(), a.d.waiting()), (stored.clone(), vec![id.to_string()]), "not final");
+    assert_eq!(a.d.held(), [1; 3], "kept, but not to sign with");
+    a.d.reopen();
+    a.pass(60);
+    assert_eq!((a.d.slots(), a.d.waiting()), (stored, vec![id.to_string()]), "over a restart too");
+    assert_eq!(a.d.held(), [1; 3]);
+
+    a.d.b = before;
+    let chosen = a.d.b.blocks.clone();
+    a.d.all(|st| st.adopt_chain(chosen.clone()));
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "", "logo": false }));
+    a.pass(60);
+    assert_eq!((a.d.held(), a.d.waiting()), (vec![2; 3], vec![]), "both sign again");
+
+    a.decide(record);
+    a.pass(60);
+    assert_eq!((a.d.slots(), a.d.waiting()), (vec![vec![(2, true), (3, true)]; 3], vec![]));
+    assert_eq!(a.d.held(), [2; 3]);
+}
+
 /// The vote on the older key came behind the next key: its share goes with that
 /// vote's final block, whoever still knows us by it, and not before.
 #[test]
@@ -665,11 +712,7 @@ fn a_late_loss_drops_the_old_share() {
     let rt = runtime();
     let _guard = rt.enter();
     let mut a = connected().0;
-    a.decide(json!({ "op": "key_init", "gen": 2, "reason": "planned" }));
-    a.d.pass(400);
-    a.d.pass(400);
-    let record = a.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2);
-    let record = record.expect("put up").payload.clone();
+    let record = next_key(&mut a, 2);
     a.decide(record);
     a.pass(60);
     let both = vec![vec![(1, true), (2, true)]; 3];
@@ -678,6 +721,7 @@ fn a_late_loss_drops_the_old_share() {
     let id = a.apply(json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
     a.pass(60);
     assert_eq!((a.d.slots(), a.d.waiting()), (both.clone(), vec![id.to_string()]), "not final");
+    assert_eq!(a.d.held(), [1; 3], "a stolen key signs nothing");
     a.d.reopen();
     a.pass(60);
     assert_eq!((a.d.slots(), a.d.waiting()), (both, vec![id.to_string()]), "over a restart too");
