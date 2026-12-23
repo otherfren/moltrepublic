@@ -133,6 +133,7 @@ pub(crate) enum Why {
     TooManyRuns,
     Unconfirmed,
     NoRoom,
+    Used,
     Carded,
 }
 
@@ -154,6 +155,7 @@ impl std::fmt::Display for Why {
             Self::TooManyRuns => "too many runs of this key",
             Self::Unconfirmed => "store restored, open runs given up",
             Self::NoRoom => "too many shares held for a new run",
+            Self::Used => "a key of this generation was final here",
             Self::Carded => "a finished key is up for a vote",
         })
     }
@@ -643,6 +645,10 @@ pub(crate) struct KeyRuns {
     challenge: Option<Hash>,
     /// Only a final key above this generation ends the loss in the store.
     lost_to: u32,
+    /// The store starts no run at or below this generation.
+    used: u32,
+    /// The open vote is for one of those; said once.
+    blocked: bool,
     fresh: BTreeMap<u16, Hash>,
     /// By rank: starter, then nonce.
     starts: BTreeMap<(u16, Hash), Known>,
@@ -693,6 +699,8 @@ impl KeyRuns {
             since: 0,
             challenge: None,
             lost_to: 0,
+            used: 0,
+            blocked: false,
             fresh: BTreeMap::new(),
             starts: BTreeMap::new(),
             told_by: BTreeMap::new(),
@@ -729,6 +737,11 @@ impl KeyRuns {
     /// The store has no place for one more run.
     pub(crate) fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// The newest generation that was final in the store.
+    pub(crate) fn used(&self) -> u32 {
+        self.used
     }
 
     /// The run this seat is in.
@@ -777,7 +790,7 @@ impl KeyRuns {
         (self.booted, self.joined_at) = (env.now, env.now);
         self.floor = past.current.map(|(gen, _)| gen);
         self.left = keys.ended.iter().copied().collect();
-        self.lost_to = keys.lost_to;
+        (self.lost_to, self.used) = (keys.lost_to, keys.floor);
         // every seat attests a key before it is final
         let missing = past.current.filter(|(_, run)| !self.left.contains_key(run));
         for slot in keys.slots {
@@ -949,7 +962,7 @@ impl KeyRuns {
         self.fresh.clear();
         self.rows.clear();
         self.followed = 0;
-        self.full = false;
+        (self.full, self.blocked) = (false, false);
         self.beat_now = vote.is_some();
         if vote.is_some() && !self.fits {
             self.note([0; 32], Why::TooLarge, Vec::new());
@@ -1042,6 +1055,7 @@ impl KeyRuns {
                 if gen > self.lost_to {
                     self.challenge = None;
                 }
+                self.used = self.used.max(gen);
                 self.finals.insert(run);
                 self.out.push(Out::Key { gen, run, stage: part.stage, share: Box::new(key.stored()) });
                 return self.flush(env);
@@ -1277,10 +1291,22 @@ impl KeyRuns {
         }
     }
 
+    /// The chain has lost a key this store saw final.
+    fn is_blocked(&mut self, vote: Vote) -> bool {
+        let blocked = vote.gen <= self.used;
+        if blocked && !std::mem::replace(&mut self.blocked, true) {
+            self.note([0; 32], Why::Used, Vec::new());
+        }
+        blocked
+    }
+
     fn choose(&mut self, env: &Env<'_>) {
         let Some(vote) = self.vote.filter(|_| self.fits) else { return };
         while !self.worn {
             let Some((rank, best)) = self.starts.first_key_value() else {
+                if self.is_blocked(vote) {
+                    return;
+                }
                 let wait = u64::from(self.me.saturating_sub(1)) * STEP_SECS;
                 if env.now < self.since.saturating_add(wait) || !self.start_new(vote, env) {
                     return;
@@ -1294,6 +1320,9 @@ impl KeyRuns {
             if self.part(run).is_some() {
                 self.leave();
                 self.current = Some(run);
+                return;
+            }
+            if self.is_blocked(vote) {
                 return;
             }
             let most = FOLLOW_MAX.max(self.n);

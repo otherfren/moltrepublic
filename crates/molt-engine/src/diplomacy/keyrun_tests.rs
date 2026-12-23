@@ -274,6 +274,7 @@ impl World {
                 Out::Store { op, run, gen, over, stage, bytes } => {
                     assert!(!node.disk.has_ended(&run), "an ended run starts again");
                     assert_eq!(over, node.disk.digest(&run), "another step is held");
+                    assert!(over.is_some() || gen > node.disk.floor, "a key of this generation is final");
                     (op, DaoSlot { run, generation: gen, is_final: false, stage, bytes: bytes.into() })
                 }
                 Out::Finish { op, run, over, bytes } => {
@@ -838,6 +839,17 @@ fn an_old_key_does_not_end_a_loss() {
         let Some(Ok(DipFrame::Beat(beat))) = w.nodes[1].inbox.back().map(|(_, b)| DipFrame::from_frame(b)) else { panic!("a beat") };
         assert_eq!((w.nodes[0].disk.lost, beat.challenge.is_some()), (marked, marked));
     }
+}
+
+/// The chain shows no key, but the store knows that one was final: a chosen
+/// branch dropped it. The vote for it waits, and nothing is asked of the store.
+#[test]
+fn no_run_starts_at_the_stores_floor() {
+    let mut w = World::new(3, 2, 23);
+    w.nodes[0] = Node { disk: Disk { floor: 1, ..Disk::default() }, ..Node::default() };
+    w.boot(1, Past::default());
+    w.pass(3_600);
+    assert_eq!((w.current(1), w.nodes[0].writes), (None, 0));
 }
 
 /// The store cannot say that its file is the newest: a run before its transcript

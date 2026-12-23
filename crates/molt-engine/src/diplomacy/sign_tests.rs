@@ -479,9 +479,36 @@ fn the_pins_of_a_loaded_store() {
     let mut pins = Pins::new(&keys(1));
     assert_eq!(pins.look(&what(1), 1), Pinned::To([9; 32]));
     assert_eq!((pins.look(&what(2), 1), pins.look(&what(2), 2)), (Pinned::Unknown, Pinned::Nothing));
-    pins.add(&what(2), [8; 32]);
+    pins.add(&what(2), 2, [8; 32]);
     assert_eq!(pins.look(&what(2), 2), Pinned::To([8; 32]));
     assert_eq!(Pins::new(&keys(0)).look(&what(2), 1), Pinned::Nothing);
+}
+
+/// The store takes no more: nothing new is even asked of it, until the share of
+/// an old key is gone.
+#[test]
+fn a_full_store_of_pins_signs_nothing_new() {
+    let pin = |i: usize| {
+        let mut reference = [0; 32];
+        reference[..8].copy_from_slice(&u64::try_from(i).expect("fits").to_le_bytes());
+        molt_storage::DaoPin { reference, generation: 1, digest: [9; 32] }
+    };
+    let keys = molt_storage::DaoKeys {
+        slots: Vec::new(),
+        ended: Vec::new(),
+        pins: (0..molt_storage::DAO_PINS_MAX).map(pin).collect(),
+        silent: 0,
+        floor: 1,
+        lost_to: 0,
+        loss: None,
+        lost: false,
+        confirmed: true,
+    };
+    let mut pins = Pins::new(&keys);
+    let old = Statement { kind: SignKind::Message, reference: pin(3).reference };
+    assert_eq!((pins.look(&old, 1), pins.look(&what(2), 2)), (Pinned::To([9; 32]), Pinned::Unknown));
+    pins.keep_from(2);
+    assert_eq!(pins.look(&what(2), 2), Pinned::Nothing);
 }
 
 #[test]

@@ -54,7 +54,7 @@ pub mod ext_files;
 pub mod import;
 mod segkeys;
 mod vault_epoch;
-pub use dao_key::{dao_step_digest, DaoKeyLoss, DaoKeys, DaoPin, DaoSecret, DaoSlot, DaoStage, SLOTS_MAX as DAO_SLOTS_MAX};
+pub use dao_key::{dao_step_digest, DaoKeyLoss, DaoKeys, DaoPin, DaoSecret, DaoSlot, DaoStage, PINS_MAX as DAO_PINS_MAX, SLOTS_MAX as DAO_SLOTS_MAX};
 pub use vault_epoch::VaultCustody;
 
 use std::collections::BTreeMap;

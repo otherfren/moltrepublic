@@ -273,16 +273,16 @@ impl State {
         }
     }
 
-    /// The chain has no such key: the members chose another branch.
-    fn dao_displaced(&self, gen: u32, run: &Hash) -> bool {
-        key_set_of(&self.chain.diplomacy.group, gen).map_or(true, |k| self.dao_run_of(&k) != Some(*run))
-            && gen > key_of(&self.chain.diplomacy.group).map_or(0, |k| k.gen)
+    /// the members chose a branch without that.
+    fn dao_displaced(&self, used: u32) -> Option<u32> {
+        let newest = key_of(&self.chain.diplomacy.group).map_or(0, |k| k.gen);
+        (used > newest).then_some(newest)
     }
 
     /// What keeps this seat out of the next key until its member acts.
     pub(super) fn dao_key_trouble(&self) -> Option<KeyTrouble> {
         let o = self.dao.open.as_ref()?;
-        if !self.chain_behind() && o.finals.iter().any(|(gen, run)| self.dao_displaced(*gen, run)) {
+        if !self.chain_behind() && self.dao_displaced(o.runs.used()).is_some() {
             return Some(KeyTrouble::Displaced);
         }
         o.runs.is_full().then_some(KeyTrouble::NoRoom)
@@ -304,17 +304,16 @@ impl State {
             !s.is_final && vote.zip(vote_of(&s.bytes)).is_some_and(|(now, then)| now.init != then.init)
         };
         let over: Vec<Hash> = keys.slots.iter().filter(old).map(|s| s.run).collect();
-        let displaced = keys.slots.iter().any(|s| s.is_final && self.dao_displaced(s.generation, &s.run));
-        if over.is_empty() && !displaced {
+        let newest = self.dao_displaced(keys.floor);
+        if over.is_empty() && newest.is_none() {
             return Err(refused(DiplomacyRefusal::NoChange));
         }
         if !confirm {
             return Err(refused(DiplomacyRefusal::ConfirmRestart));
         }
-        let newest = displaced.then(|| key_of(&self.chain.diplomacy.group).map_or(0, |k| k.gen));
         let ended = over.len();
         handle.restart_dao_keys_blocking(over, newest).map_err(|e| MoltError::Engine(e.to_string()))?;
-        tracing::warn!(ended, displaced, "dao_key=restarted");
+        tracing::warn!(ended, displaced = newest.is_some(), "dao_key=restarted");
         // read again from the disk on the next beat
         (self.dao.open, self.dao.retry_at) = (None, 0);
         Ok(Reply::Ack)
@@ -550,7 +549,11 @@ impl State {
                     let more = self.dao_env(&o.table, now, |env| o.runs.stored(op, env));
                     o.todo.extend(more.into_iter().flatten());
                 }
-                Out::End { .. } => {}
+                Out::End { .. } => {
+                    if let Some(oldest) = o.finals.keys().next() {
+                        o.pins.keep_from(*oldest);
+                    }
+                }
                 Out::Send(frame) => o.queue(frame),
                 Out::Propose(record) => self.dao_propose(record),
                 Out::Key { gen, run, stage, share: key } => {
@@ -622,7 +625,7 @@ impl State {
                     let pin = DaoPin { reference: statement.reference, generation: newest, digest };
                     match handle.pin_dao_statement_blocking(pin) {
                         Ok(()) => {
-                            o.pins.add(&statement, digest);
+                            o.pins.add(&statement, newest, digest);
                             let more = self.dao_sign_env(o, now, |signer, env| signer.pinned(op, true, env));
                             o.signing.extend(more);
                         }
@@ -735,6 +738,10 @@ impl State {
 
 #[cfg(test)]
 impl State {
+    pub(super) fn dao_is_open(&self) -> bool {
+        self.dao.open.is_some()
+    }
+
     /// Runs this seat is in, and steps that wait for the store.
     pub(super) fn dao_shape(&self) -> (usize, usize) {
         self.dao.open.as_ref().map_or((0, 0), |o| (usize::from(o.runs.current().is_some()), o.todo.len()))

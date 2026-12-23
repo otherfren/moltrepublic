@@ -21,7 +21,7 @@ use molt_core::put_bytes;
 use molt_daokey::rand_core::SeedableRng;
 use molt_daokey::{aggregate, check_share, commit, digest, Commitment, KeyShare, OnceNonce, Package, SigShare, Signature};
 use molt_net::dip_frames::{DipFrame, Hash, SignAsk, SignKind};
-use molt_storage::DaoKeys;
+use molt_storage::{DaoKeys, DAO_PINS_MAX};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -57,34 +57,42 @@ pub(crate) struct Statement {
 pub(crate) enum Pinned {
     Nothing,
     To(Hash),
-    /// Its store was lost since, so perhaps something.
+    /// Perhaps something, or no more can be stored.
     Unknown,
 }
 
 /// The store's pins, kept in memory beside it.
 #[derive(Debug, Default)]
 pub(crate) struct Pins {
-    digests: BTreeMap<Hash, Hash>,
+    /// With the newest generation that can sign each.
+    digests: BTreeMap<Hash, (Hash, u32)>,
     silent: u32,
 }
 
 impl Pins {
     pub(crate) fn new(keys: &DaoKeys) -> Self {
-        Self { digests: keys.pins.iter().map(|p| (p.reference, p.digest)).collect(), silent: keys.silent }
+        Self { digests: keys.pins.iter().map(|p| (p.reference, (p.digest, p.generation))).collect(), silent: keys.silent }
     }
 
     /// `newest`: as [`SignOut::Pin`] has it.
     pub(crate) fn look(&self, statement: &Statement, newest: u32) -> Pinned {
         match self.digests.get(&statement.reference) {
-            Some(digest) => Pinned::To(*digest),
-            None if newest <= self.silent => Pinned::Unknown,
+            Some((digest, _)) => Pinned::To(*digest),
+            // a full store takes no other
+            None if newest <= self.silent || self.digests.len() >= DAO_PINS_MAX => Pinned::Unknown,
             None => Pinned::Nothing,
         }
     }
 
     /// The store has it.
-    pub(crate) fn add(&mut self, statement: &Statement, digest: Hash) {
-        self.digests.insert(statement.reference, digest);
+    pub(crate) fn add(&mut self, statement: &Statement, newest: u32, digest: Hash) {
+        let gen = &mut self.digests.entry(statement.reference).or_insert((digest, newest)).1;
+        *gen = newest.max(*gen);
+    }
+
+    /// As the store does once `oldest` is the oldest share left.
+    pub(crate) fn keep_from(&mut self, oldest: u32) {
+        self.digests.retain(|_, (_, gen)| oldest <= *gen);
     }
 }
 

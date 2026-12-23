@@ -476,9 +476,20 @@ fn a_displaced_key_makes_way_for_a_new_vote() {
     d.pass(1);
     assert_eq!((d.held(), d.seats[0].0.dao_key_trouble()), (vec![1; 3], None));
     assert_eq!(restart(&mut d.seats[0].0, true), Err(DiplomacyRefusal::NoChange));
-    d.all(|st| st.chain.diplomacy.group.clear());
+    // one has lost its share; its store still knows that the key was final
+    std::fs::write(store_dir(d.seats[2].1.path()).join("shares.state"), b"junk").expect("damage");
+    d.seats[2].0.dao = Default::default();
+    still(&mut d.seats[2].0);
+    d.pass(1);
+    assert_eq!(d.held(), [1, 1, 0]);
+    d.all(|st| st.chain.diplomacy.group.retain(|(_, p)| p["op"] == "key_init"));
     d.pass(1);
     d.pass(61);
+    for _ in 0..200 {
+        d.pass(3);
+        assert!(d.seats.iter().all(|(st, _)| st.dao_is_open()), "the store is asked for what it refuses");
+    }
+    d.all(|st| st.chain.diplomacy.group.clear());
     for (st, _) in &mut d.seats {
         assert_eq!(st.dao_key_trouble(), Some(KeyTrouble::Displaced));
         restart(st, true).expect("given up");
