@@ -18,6 +18,7 @@ use super::contact::{self, INVITE_SECS};
 use super::group::{Group, Party};
 use super::inbox_key;
 use super::index::{Index, Told};
+use super::message::Votes;
 use crate::ext_store::consulate::preview;
 use crate::ext_store::shelf::{hash_of, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, PARTNER, TEXTS};
 use crate::ext_store::{ExtRuntime, Open, Rules, Verdict};
@@ -299,7 +300,7 @@ pub(crate) struct Facts {
     epoch: Option<u32>,
     retention: u64,
     /// Messages up for a vote.
-    open: BTreeSet<String>,
+    open: Votes,
 }
 
 impl Rules for Diplomacy {
@@ -395,6 +396,13 @@ impl State {
                 }
                 let cd = content_digest(c.text.as_ref(), c.json.as_ref(), &c.files);
                 self.dip_content_stands(o, c, &cd, now)?;
+                // the slot belongs to what was voted on, whoever came first
+                let open = self.dip_open_votes();
+                let fits = |c, cd: &str| self.dip_content_fits(o, &open, c, cd) == Some(true);
+                let held = o.shelf.root(&id).and_then(|e| Some((content(e)?, e.life.cd.as_deref()?)));
+                if held.is_some_and(|(h, old)| old != cd && !fits(h, old)) && fits(c, &cd) {
+                    o.shelf.discard(&id);
+                }
                 self.dip_add(o, rec, &texts_of(&c.by), now, local)
             }
             DipRecord::Inbound(i) => {
@@ -533,17 +541,12 @@ impl State {
         if self.dip_erased(party) {
             return Err(Verdict::No("connection ended"));
         }
-        if let Some(d) = f.group.message(&c.id) {
-            let m = &d.message;
-            let same = m.peer == c.peer && m.version == c.derived_version(&self.republic_id());
-            return if same { Ok(()) } else { Err(Verdict::No("another text")) };
+        if let Some(fits) = self.dip_content_fits(o, &f.open, c, cd) {
+            return if fits { Ok(()) } else { Err(Verdict::No("another text")) };
         }
         let signed = |s: &Statement| matches!(s.said(), Said::Message { id, content, .. } if *id == c.id && content == cd);
-        if let Some(t) = o.shelf.index().own_message(&c.id).and_then(|root| o.shelf.index().own(root)) {
-            return if signed(&t.said) { Ok(()) } else { Err(Verdict::No("another text")) };
-        }
         let waits = o.waiting.all().filter_map(|w| if let DipRecord::Statement(s) = w { s.statement().ok() } else { None });
-        if f.open.contains(&c.id) || now < c.at.saturating_add(UNDECIDED_SECS) || waits.into_iter().any(|s| signed(&s)) {
+        if now < c.at.saturating_add(UNDECIDED_SECS) || waits.into_iter().any(|s| signed(&s)) {
             return Ok(());
         }
         Err(Verdict::Wait)
@@ -815,10 +818,13 @@ impl State {
         if self.dip_erased(party) {
             return Fate::Goes;
         }
+        if e.life.cd.as_deref().is_some_and(|cd| self.dip_content_fits(o, &f.open, c, cd) == Some(false)) {
+            return Fate::Goes;
+        }
         let decided = f.group.message(&c.id);
         let signed = o.shelf.index().own_message(&c.id).is_some();
         if decided.is_none() && !signed {
-            return goes(!f.open.contains(&c.id) && f.now >= c.at.saturating_add(UNDECIDED_SECS));
+            return goes(!f.open.contains_key(&c.id) && f.now >= c.at.saturating_add(UNDECIDED_SECS));
         }
         // one the partner has not got outlives the history
         let stands = decided.is_some_and(|d| !d.cancelled) && !self.dip_ended_by_partner(o, party.contact());

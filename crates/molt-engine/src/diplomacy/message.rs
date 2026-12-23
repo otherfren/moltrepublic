@@ -3,7 +3,7 @@
 //! Messages as members see them: writing, taking back, the two folders, and
 //! the end of a connection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
@@ -27,6 +27,9 @@ use crate::State;
 /// Undelivered messages to one partner: the chain keeps
 /// [`molt_core::diplomacy::MESSAGES_KEPT`] of all, and drops the oldest.
 const UNDELIVERED_MAX: usize = 32;
+
+/// Message ids and the versions named for each.
+pub(super) type Votes = BTreeMap<String, BTreeSet<String>>;
 
 fn void(why: VoidReason) -> MoltError {
     refused(DiplomacyRefusal::Void(why))
@@ -164,15 +167,22 @@ impl State {
         })
     }
 
+    /// The text of `root` is the one voted on, and no other vote names it.
+    fn dip_shows(&self, o: &Open<Diplomacy>, root: &Hash, open: &Votes) -> bool {
+        let Some((c, cd)) = o.shelf.root(root).and_then(|e| Some((content(e)?, e.life.cd.as_deref()?))) else { return true };
+        let one = self.dip_group().message(&c.id).is_some() || open.get(&c.id).map_or(true, |v| v.len() == 1);
+        one && self.dip_content_fits(o, open, c, cd) != Some(false)
+    }
+
     /// `open`: the messages up for a vote.
-    fn dip_outbox_row(&self, o: &Open<Diplomacy>, root: &Hash, open: &BTreeSet<String>) -> Option<MessageView> {
+    fn dip_outbox_row(&self, o: &Open<Diplomacy>, root: &Hash, open: &Votes) -> Option<MessageView> {
         let c = content(o.shelf.root(root)?)?;
         let g = self.dip_group();
         let party = g.peer(&c.peer)?;
         let signed = o.shelf.index().own_message(&c.id);
         let state = match g.message(&c.id) {
             _ if is_delivered(o, &c.id) => MessageState::Delivered,
-            None if open.contains(&c.id) => MessageState::Proposed,
+            None if open.contains_key(&c.id) => MessageState::Proposed,
             // the chain no longer keeps it
             None if signed.is_some() => MessageState::Cancelled,
             None => return None,
@@ -183,7 +193,7 @@ impl State {
             Some(_) => MessageState::Signing,
         };
         let since = signed.filter(|_| state == MessageState::Sending).and_then(|r| o.shelf.root(r)).map(|e| e.life.since);
-        let (text, json) = preview(c.text.clone(), c.json.clone());
+        let (text, json) = if self.dip_shows(o, root, open) { preview(c.text.clone(), c.json.clone()) } else { (None, None) };
         Some(MessageView {
             id: c.id.clone(),
             peer: c.peer.clone(),
@@ -198,10 +208,31 @@ impl State {
         })
     }
 
-    pub(super) fn dip_open_votes(&self) -> BTreeSet<String> {
+    /// Whether these parts are what was decided, or else signed, or else what is
+    /// up for a vote. `None`: nothing says what the message is to be.
+    pub(super) fn dip_content_fits(&self, o: &Open<Diplomacy>, votes: &Votes, c: &DipContent, cd: &str) -> Option<bool> {
+        let version = || c.derived_version_of(&self.republic_id(), cd);
+        if let Some(d) = self.dip_group().message(&c.id) {
+            return Some(d.message.peer == c.peer && d.message.version == version());
+        }
+        if let Some(t) = o.shelf.index().own_message(&c.id).and_then(|root| o.shelf.index().own(root)) {
+            return Some(matches!(t.said.said(), Said::Message { content, .. } if content == cd));
+        }
+        votes.get(&c.id).map(|v| v.contains(&version()))
+    }
+
+    /// The versions up for a vote, by message.
+    pub(super) fn dip_open_votes(&self) -> Votes {
         let open = self.proposals.values().filter(|p| p.surface == Surface::Diplomacy && p.state == ProposalState::Proposed);
         let open = open.filter(|p| p.payload.get("op").and_then(Value::as_str) == Some("message"));
-        open.filter_map(|p| p.payload.get("id")?.as_str().map(str::to_string)).collect()
+        let mut out = Votes::new();
+        for p in open {
+            let of = |field| p.payload.get(field).and_then(Value::as_str).map(str::to_string);
+            if let (Some(id), Some(version)) = (of("id"), of("version")) {
+                out.entry(id).or_default().insert(version);
+            }
+        }
+        out
     }
 
     /// [`molt_core::Command::DiplomacyList`].
@@ -233,6 +264,9 @@ impl State {
         let e = o.shelf.root(&root).filter(|_| hex::encode(root) == id).ok_or_else(unknown)?;
         let row = self.dip_inbox_row(o, &root).or_else(|| self.dip_outbox_row(o, &root, &self.dip_open_votes()));
         let mut row = row.ok_or_else(unknown)?;
+        if !self.dip_shows(o, &root, &self.dip_open_votes()) {
+            return Err(refused(DiplomacyRefusal::NoContent));
+        }
         let bytes = content_hash(e).or_else(|| inbound_hash(e)).and_then(|h| self.ext_bytes(o, &h));
         match bytes.and_then(|b| DipRecord::from_bytes(&b).ok()) {
             Some(DipRecord::Content(c)) => (row.text, row.json) = (c.text, c.json),

@@ -241,6 +241,67 @@ fn a_partner_with_two_texts_blocks_no_other_partners_receipts() {
     assert_eq!(a.d.seats.iter().map(|(st, _)| held(st)).collect::<Vec<_>>(), [13; 3]);
 }
 
+/// Up to m-1 seats are hostile: one writes two texts under one id.
+#[test]
+fn a_seat_shows_the_text_that_was_decided() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let (rid, now) = (a.seat().republic_id(), a.d.now);
+    let write = |text: &str| {
+        let mut c = DipContent {
+            id: "ee".repeat(32), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText(text.into())), json: None,
+            files: Vec::new(), by: "c".into(), at: now, sig: String::new(),
+        };
+        c.sig = identity_sign(a.d.b.key("c"), &c.signed_bytes(&rid));
+        c
+    };
+    let (shown, decided) = (write("We decline."), write("We accept."));
+    hand(&mut a.d.seats[0].0, "c", &DipRecord::Content(shown));
+    for i in [1, 2] {
+        let from = if i == 2 { "b" } else { "c" };
+        hand(&mut a.d.seats[i].0, from, &DipRecord::Content(decided.clone()));
+    }
+    a.decide(json!({ "op": "message", "id": decided.id, "peer": p.peer, "reply_to": null, "version": decided.derived_version(&rid), "epoch": 0 }));
+    a.pass_by(2 * 3_600, 20, 2);
+    let of = |s: usize| rows(&a.d.seats[s].0, Folder::Outbox).into_iter().map(|r| (r.state, r.text.map(|t| t.0))).collect::<Vec<_>>();
+    assert!(of(0).iter().all(|(_, t)| t.as_deref() != Some("We decline.")), "a text nobody decided, as the DAO's message");
+}
+
+/// The vote card shows what is voted on, or nothing.
+#[test]
+fn a_vote_shows_the_text_it_is_about() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let (rid, now) = (a.seat().republic_id(), a.d.now);
+    let [other, meant] = ["We decline.", "We accept."].map(|text| {
+        let mut c = DipContent {
+            id: "ee".repeat(32), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText(text.into())), json: None,
+            files: Vec::new(), by: "c".into(), at: now, sig: String::new(),
+        };
+        c.sig = identity_sign(a.d.b.key("c"), &c.signed_bytes(&rid));
+        c
+    });
+    hand(a.seat(), "c", &DipRecord::Content(other));
+    let vote = json!({ "op": "message", "id": meant.id, "peer": p.peer, "reply_to": null, "version": meant.derived_version(&rid), "epoch": 0 });
+    a.seat().propose_payload(molt_core::Surface::Diplomacy, vote).expect("put up");
+    let shown = |a: &mut Dao| {
+        let read = match a.seat().cmd_diplomacy_read(&"ee".repeat(32)) {
+            Ok(Reply::DiplomacyMessage(m)) => m.text.map(|t| t.0),
+            _ => None,
+        };
+        rows(a.seat(), Folder::Outbox).into_iter().filter_map(|r| Some(r.text?.0)).chain(read).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut a), Vec::<String>::new(), "another text on the card");
+    a.pass(60);
+    hand(a.seat(), "b", &DipRecord::Content(meant));
+    a.pass(60);
+    assert_eq!(shown(&mut a), ["We accept.", "We accept."]);
+}
+
 /// A hostile seat of ours with a partner: the partner's share of a day.
 #[test]
 fn a_false_arrival_time_lifts_no_daily_share() {
