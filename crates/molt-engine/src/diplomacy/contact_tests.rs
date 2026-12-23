@@ -513,6 +513,34 @@ fn the_old_inbox_secret_goes_after_21_days() {
     }
 }
 
+/// A seat that lost its share no longer counts, whatever it said before.
+#[test]
+fn members_see_who_can_sign() {
+    use molt_core::diplomacy::KeyShares;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let shares = |a: &Dao, i: usize| match a.d.seats[i].0.cmd_diplomacy_contacts().expect("view") {
+        Reply::DiplomacyContacts(v) => v.key_shares,
+        other => panic!("{other:?}"),
+    };
+    for i in 0..3 {
+        assert_eq!(shares(&a, i), Some(KeyShares { own: true, known: 3, needed: 2 }), "seat {i}");
+    }
+    let lose = |a: &mut Dao| {
+        let file = super::drive_tests::store_dir(a.d.seats[2].1.path()).join("shares.state");
+        std::fs::write(file, b"junk").expect("damage");
+        a.d.reopen_seat(2);
+        a.pass(200);
+    };
+    // it said so beside the secret of the period before
+    a.d.now = not_after(first_epoch(a.d.now)) - 21 * DAY + 10;
+    a.pass(900);
+    lose(&mut a);
+    assert_eq!(shares(&a, 0), Some(KeyShares { own: true, known: 2, needed: 2 }));
+    assert_eq!(shares(&a, 2), Some(KeyShares { own: false, known: 2, needed: 2 }));
+}
+
 /// Partners seal to the secret a card names: it must outlive a crash.
 #[test]
 fn no_card_names_a_secret_that_is_not_on_disk() {

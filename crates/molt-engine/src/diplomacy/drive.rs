@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyTrouble, Said, Statement as DaoStatement,
+    is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -387,6 +387,16 @@ impl State {
             return Some(KeyTrouble::Displaced);
         }
         o.runs.is_full().then_some(KeyTrouble::NoRoom)
+    }
+
+    /// Who can sign with the current key.
+    pub(super) fn dao_key_shares(&self) -> Option<KeyShares> {
+        let (gen, _) = self.dao.key()?;
+        let needed = key_set_of(&self.chain.diplomacy.group, gen)?.dao.len();
+        let said = super::book::held_last(self.dip.ext.open.as_ref()?);
+        let (me, own) = (self.member(), self.dao.held_gen() >= gen);
+        let others = self.roster().into_iter().filter(|m| *m != me && said.get(m.as_str()).is_some_and(|g| *g >= gen));
+        Some(KeyShares { own, known: others.count() + usize::from(own), needed })
     }
 
     /// How far the open vote's key is.

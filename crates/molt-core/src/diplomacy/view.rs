@@ -169,6 +169,9 @@ pub struct ContactsView {
     /// ([`crate::Command::DiplomacyKeyRestart`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_trouble: Option<KeyTrouble>,
+    /// Who can sign with the key; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_shares: Option<KeyShares>,
     /// How far the key of the open vote is; `None` without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_run: Option<KeyRunView>,
@@ -180,6 +183,17 @@ pub struct ContactsView {
     pub drafts: Vec<DraftView>,
     /// The contacts.
     pub contacts: Vec<ContactView>,
+}
+
+/// The shares of the current key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyShares {
+    /// This seat holds one.
+    pub own: bool,
+    /// Seats whose last word is that they hold one, this one too.
+    pub known: usize,
+    /// Seats it takes to sign.
+    pub needed: usize,
 }
 
 /// How far a new DAO key is, as this seat sees it. It needs every seat.

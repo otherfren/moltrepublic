@@ -304,6 +304,18 @@ pub(super) fn held_gens(o: &Open<Diplomacy>) -> BTreeMap<String, u32> {
     out
 }
 
+/// What each seat said last of the share it holds: beside the newest inbox
+/// secret it has marked. An older one may still name a share it lost.
+pub(super) fn held_last(o: &Open<Diplomacy>) -> BTreeMap<String, u32> {
+    let mut out = BTreeMap::new();
+    for k in super::inbox_key::held(o) {
+        for m in o.shelf.root(&hash_of(&inbox_root(k.epoch))).into_iter().flat_map(marks) {
+            out.entry(m.by.clone()).or_insert(m.held_gen);
+        }
+    }
+    out
+}
+
 /// When it reached the DAO, as its seats say, for the eye alone: one of them
 /// could say anything.
 pub(super) fn arrived(e: &Entry) -> u64 {

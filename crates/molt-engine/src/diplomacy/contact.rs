@@ -887,7 +887,7 @@ impl State {
         let links = o.map_or(0, |o| o.shelf.index().links.len());
         let card = o.is_some_and(|o| self.dip_own_card(o, now).is_some());
         let mode = self.diplomacy_mode().value;
-        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), card, links, drafts, contacts })))
+        Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, key, key_trouble: self.dao_key_trouble(), key_run: self.dao_key_run(), key_shares: self.dao_key_shares(), card, links, drafts, contacts })))
     }
 
     fn dip_invite(&self, token: MemberSecret, card: Option<String>, now: u64) -> Result<Invite, MoltError> {
