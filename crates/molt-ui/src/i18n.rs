@@ -127,7 +127,7 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::OwnLink => "eigener Link".into(),
         D::UnknownDraft => "unbekannter Entwurf".into(),
         D::NameNeeded => "dem Partner einen Namen geben".into(),
-        D::Fingerprint => "Fingerabdruck stimmt nicht".into(),
+        D::Fingerprint => "nicht die Nummer des Partner-Schlüssels".into(),
         D::NoCommonRelay => "kein gemeinsames Relay".into(),
         D::NoChange => "keine Änderung".into(),
         D::NotActive => "der Partner hat noch nicht zugestimmt".into(),
@@ -2453,11 +2453,13 @@ lexicon! {
     dp_c_separated: "Ended by us", "Von uns beendet";
     dp_calls: "Calls itself {}", "Nennt sich {}";
     dp_calls_now: "Now calls itself {}", "Nennt sich jetzt {}";
-    dp_fp: "Fingerprint", "Fingerabdruck";
-    dp_fp_new: "Fingerprint with the new key", "Fingerabdruck mit dem neuen Schlüssel";
-    dp_fp_compare: "Compare with the partner over a second channel before approving", "Vor dem Zustimmen mit dem Partner über einen zweiten Kanal vergleichen";
-    dp_fp_how: "Compare with the partner over a second channel", "Mit dem Partner über einen zweiten Kanal vergleichen";
-    dp_fp_enter: "Enter the fingerprint you got from the partner", "Fingerabdruck eingeben, den der Partner nennt";
+    dp_fp: "Number of its key", "Nummer seines Schlüssels";
+    dp_fp_new: "Number of its new key", "Nummer seines neuen Schlüssels";
+    dp_fp_own: "Number of our key", "Nummer unseres Schlüssels";
+    dp_fp_tell: "Tell the partner this number over another channel than the link", "Dem Partner diese Nummer über einen anderen Kanal als den Link nennen";
+    dp_fp_copy: "Copy number", "Nummer kopieren";
+    dp_fp_compare: "Compare with the number the partner sees under Our DAO", "Mit der Nummer vergleichen, die der Partner unter Unsere DAO sieht";
+    dp_fp_enter: "Ask the partner for the number of its key", "Den Partner nach der Nummer seines Schlüssels fragen";
     dp_key_unknown: "This seat knows no partner with this key", "Dieser Sitz kennt keinen Partner mit diesem Schlüssel";
     dp_no_relay: "No common relay", "Kein gemeinsames Relay";
     dp_relays: "Relays", "Relays";

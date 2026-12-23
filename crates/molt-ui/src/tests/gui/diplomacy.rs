@@ -347,8 +347,8 @@ mod on_screen {
     #[test]
     fn a_contact_vote_shows_the_fingerprint_and_takes_the_vote() {
         for (lang, hint, approve) in [
-            (0, "Compare with the partner over a second channel before approving", "Approve"),
-            (1, "Vor dem Zustimmen mit dem Partner über einen zweiten Kanal vergleichen", "Zustimmen"),
+            (0, "Compare with the number the partner sees under Our DAO", "Approve"),
+            (1, "Mit der Nummer vergleichen, die der Partner unter Unsere DAO sieht", "Zustimmen"),
         ] {
             let (ui, _shown) = screen("proposals", lang);
             let b = voting(lang, known(), vec![vote(5, contact_op("cccccccccccccccc", 1, 3, "Tower"))]);
@@ -566,6 +566,41 @@ mod on_screen {
         }
     }
 
+    /// The partner is told the number before it knows us, and before we know it.
+    #[test]
+    fn our_number_stands_under_our_dao_and_beside_the_link() {
+        for (lang, tab, how, copy) in [
+            (0, "Our DAO", "Tell the partner this number over another channel than the link", "Copy number"),
+            (1, "Unsere DAO", "Dem Partner diese Nummer über einen anderen Kanal als den Link nennen", "Nummer kopieren"),
+        ] {
+            let (ui, _shown) = screen_with("contacts", lang, facts(vec![], vec![], vec![]));
+            let copied = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let c = copied.clone();
+            ui.on_copy_text(move |t| c.borrow_mut().push(t.to_string()));
+            let number = fingerprint(&hex(1));
+            assert!(!shown(&ui, &number));
+            press(&ui, false, tab);
+            assert!(shown(&ui, &number) && shown(&ui, how));
+            press(&ui, false, copy);
+            ui.global::<Diplomacy>().set_tab(0);
+            settle();
+            assert!(!shown(&ui, &number));
+            pane::show_link(&ui, Reply::DiplomacyLink { link: MemberSecret("invented".into()) });
+            settle();
+            assert!(shown(&ui, &number) && shown(&ui, how));
+            press(&ui, false, copy);
+            assert_eq!(*copied.borrow(), [number.clone(), number.clone()]);
+            ui.global::<Diplomacy>().invoke_close_link();
+        }
+        let mut f = facts(vec![], vec![], vec![]);
+        if let Some(b) = f.book.as_mut() {
+            (b.key, b.own_fingerprint) = (None, None);
+        }
+        let (ui, _shown) = screen_with("contacts", 0, f);
+        press(&ui, false, "Our DAO");
+        assert!(!shown(&ui, "Copy number"), "no key, no number");
+    }
+
     #[test]
     fn a_draft_is_marked_as_from_outside() {
         let (ui, _shown) = screen("contacts", 0);
@@ -574,7 +609,7 @@ mod on_screen {
         assert!(any(&ui, |l| l == "Calls itself Lighthouse\nwe trade"));
         press(&ui, false, "Propose contact");
         assert_eq!(ui.global::<Diplomacy>().get_form(), 2);
-        assert!(shown(&ui, "Enter the fingerprint you got from the partner"));
+        assert!(shown(&ui, "Ask the partner for the number of its key"));
     }
 
     #[test]
@@ -685,7 +720,7 @@ mod on_screen {
     fn german_is_complete() {
         let english = [
             "Inbox", "New message", "Newest first", "All partners", "Date", "Message", "Received", "Propose reply", "History",
-            "Unread", "Partners", "Our DAO", "Create link - works once", "Import link", "Active", "Fingerprint", "Size limit",
+            "Unread", "Partners", "Our DAO", "Create link - works once", "Import link", "Active", "Number of its key", "Size limit",
             "End connection", "DAO key", "Renew key", "Key stolen", "Edit profile", "Pause", "Switch off", "Address book",
         ];
         let (ui, _shown) = screen("inbox", 1);
@@ -698,7 +733,7 @@ mod on_screen {
         ui.invoke_select_view("diplomacy".into(), "contacts".into());
         settle();
         press(&ui, true, "Harbour");
-        assert!(shown(&ui, "Verbindung beenden") && shown(&ui, "Fingerabdruck"));
+        assert!(shown(&ui, "Verbindung beenden") && shown(&ui, "Nummer seines Schlüssels"));
         assert!(!any(&ui, move |l| english.contains(&l)));
         press(&ui, false, "Unsere DAO");
         assert!(shown(&ui, "Schlüssel gestohlen") || shown(&ui, "Schlüssel erstellen"));

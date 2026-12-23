@@ -358,7 +358,7 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     let mut st = state(facts(vec![c], vec![], vec![]));
     st.chosen = PEER.into();
     let c = st.chosen().expect("chosen");
-    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Fingerprint", "Fingerprint with the new key"]);
+    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Number of its key", "Number of its new key"]);
     assert_eq!(c.notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
     assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
 }

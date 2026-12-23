@@ -484,7 +484,7 @@ pub enum DiplomacyRefusal {
     #[error("name the partner")]
     NameNeeded,
     /// Not the number of the partner's key.
-    #[error("fingerprint does not match")]
+    #[error("not the number of the partner's key")]
     Fingerprint,
     /// Fewer than two seats reach any relay of the partner.
     #[error("no common relay")]
