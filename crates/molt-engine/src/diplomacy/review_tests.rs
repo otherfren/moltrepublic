@@ -901,3 +901,39 @@ fn a_partner_has_room_for_its_mail_in_a_dao_of_any_size() {
     });
     assert!(room.iter().all(|n| *n >= 70), "ten a day: {room:?}");
 }
+
+/// Half the seats fill the room of our texts, which needs no vote; 64 contacts
+/// need about 600 roots.
+#[test]
+fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    // found by one seat alone, or by all in turn
+    for finders in [1, usize::MAX] {
+        let held = SIZES.map(|seats| {
+            let n = a.seat().with_ext::<Diplomacy, _>(|_, o| {
+                let mut ids = Vec::new();
+                for by in 0..seats / 2 {
+                    ids.extend((0_u64..).map_while(|n| {
+                        let c = DipContent {
+                            id: format!("{by:04x}{n:060x}"), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText("x".into())),
+                            json: None, files: Vec::new(), by: format!("s{by}"), at: 1, sig: "0".repeat(128),
+                        };
+                        open(o, DipRecord::Content(c), &format!("\u{1}s{by}"), seats)
+                    }));
+                }
+                let texts = ids.len();
+                ids.extend((0..600_u64).map_while(|n| {
+                    let by = usize::try_from(n).expect("small") % seats.min(finders);
+                    open(o, told_by(&p, n, "x").1, &format!("s{by}"), seats)
+                }));
+                ids.iter().for_each(|id| o.shelf.discard(id));
+                ids.len() - texts
+            });
+            n.expect("open")
+        });
+        assert_eq!(held, [600; 5], "at {SIZES:?} seats");
+    }
+}

@@ -88,10 +88,10 @@ pub(crate) enum Room {
 pub(crate) const PARTNER: char = '\0';
 /// The same of a seat's texts, apart from all else it pays for.
 pub(crate) const TEXTS: char = '\u{1}';
-/// The partners' part of every bound, and what of it texts of our own may take.
-/// An eighth stays for what keeps a connection alive.
+/// The partners' part of every bound, and what texts of our own may take.
+/// A quarter stays for what keeps a connection alive.
 const PARTNERS_PART: (u64, u64) = (1, 2);
-const TEXTS_PART: (u64, u64) = (3, 8);
+const TEXTS_PART: (u64, u64) = (1, 4);
 /// The partners' part is shared by at least so many, so that one more partner
 /// takes nothing from those that are here.
 const PARTNERS_MIN: u64 = 16;
