@@ -1029,15 +1029,27 @@ impl State {
             Ok(ConsulateOp::Approach(v)) => (v.request, v.key, Some((Role::Approach, v.version))),
             Ok(ConsulateOp::Answer(v)) => (v.request, v.key, Some((Role::Answer, v.version))),
             Ok(ConsulateOp::Discard(d)) => (d.request, d.key, None),
-            Ok(ConsulateOp::Message(m)) => return self.ext_message_blocker(&m.id, &m.key),
+            Ok(ConsulateOp::Message(m)) => {
+                let why = self.ext_message_blocker(&m.id, &m.key)?;
+                return Some(if self.ext_awaits(&m.id) { ConsulateRefusal::ContentAwaited } else { why });
+            }
             _ => return None,
         };
         if let Some(why) = self.ext_request_blocker(&request, &key) {
-            return Some(why);
+            return Some(if self.ext_awaits(&request) { ConsulateRefusal::ContentAwaited } else { why });
         }
         let (role, version) = version?;
-        let held = self.ext_caught_up()?.root(&hash_of(&request)).is_some_and(|e| holds_version(e, role, &version));
-        (!held).then_some(ConsulateRefusal::VersionUnknown)
+        let held = self.ext_caught_up()?.root(&hash_of(&request))?;
+        if holds_version(held, role, &version) {
+            return None;
+        }
+        let otherwise = contents(held).any(|(_, c)| c.version == version);
+        Some(if otherwise { ConsulateRefusal::VersionUnknown } else { ConsulateRefusal::ContentAwaited })
+    }
+
+    /// Whether nothing of `id` came here yet, though the store has caught up.
+    fn ext_awaits(&self, id: &str) -> bool {
+        self.ext_caught_up().is_some_and(|s| s.root(&hash_of(id)).is_none() && s.tomb(&hash_of(id)).is_none())
     }
 }
 

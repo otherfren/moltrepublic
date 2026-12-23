@@ -317,7 +317,10 @@ pub enum ConsulateRefusal {
     /// The same of a message.
     #[error("message closed")]
     MessageClosed,
-    /// The text to vote on is not here.
+    /// The card came before what it names.
+    #[error("content still on its way")]
+    ContentAwaited,
+    /// No such text to vote on, of that kind.
     #[error("version not held")]
     VersionUnknown,
     /// This seat approved the key's revocation.

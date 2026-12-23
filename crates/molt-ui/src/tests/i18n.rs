@@ -272,6 +272,7 @@ fn consulate_refusals_render_in_german() {
         C::Withdrawing,
         C::RequestClosed,
         C::MessageClosed,
+        C::ContentAwaited,
         C::VersionUnknown,
         C::KeyStopped,
         C::AboutUnknown,

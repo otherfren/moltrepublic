@@ -970,6 +970,28 @@ fn a_member_answers_and_discards() {
     assert!(view.row.revised);
 }
 
+/// A card may come before what it names: that is no fault.
+#[test]
+fn a_card_ahead_of_its_content_says_so() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    let c = w.content(&id, "a", 1, "answer");
+    let (vote, drop) = (answer(&w, &id, &c.version), discard(&w, &id));
+    let note = w.message("a", 1, None, 0);
+    let tell = send(&w, &note.id);
+    let why = |w: &mut World, p: &Value| w.st("b").ext_sign_blocker(p).map(|r| r.to_string());
+    let coming = Some("content still on its way".to_string());
+    for p in [&vote, &drop, &tell] {
+        assert_eq!(why(&mut w, p), coming, "{p}");
+    }
+    w.run(6);
+    assert_eq!(why(&mut w, &drop), None);
+    assert_eq!(why(&mut w, &vote), coming, "the request is here, the answer is not");
+    w.st("a").ext_put_local(vec![ExtRecord::Content(c), ExtRecord::Message(note)]).expect("kept");
+    w.run(6);
+    assert_eq!((why(&mut w, &vote), why(&mut w, &tell)), (None, None));
+}
+
 #[test]
 fn a_member_command_needs_the_consulate_on() {
     let mut w = World::serving(&ABC);
