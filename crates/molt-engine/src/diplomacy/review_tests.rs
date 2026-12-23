@@ -965,3 +965,26 @@ fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
         assert!(held.iter().all(|n| *n >= 64), "{held:?} contacts at {SIZES:?} seats");
     }
 }
+
+/// A seat that lost its share gets no turn to lead a signature, whatever it said
+/// beside the inbox secret of the period before.
+#[test]
+fn a_lost_share_holds_up_no_signature() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    a.d.now = super::inbox_key::not_after(super::inbox_key::first_epoch(a.d.now)) - 21 * DAY + 10;
+    a.pass(900);
+    std::fs::write(super::drive_tests::store_dir(a.d.seats[2].1.path()).join("shares.state"), b"junk").expect("damage");
+    a.d.reopen_seat(2);
+    a.pass(200);
+    let all: Vec<_> = (0..8).map(|n| p.message(&format!("{n:064x}"), "hello")).collect();
+    for s in &all {
+        p.mail(a.seat(), s, Some("hello"));
+    }
+    a.pass(100);
+    let o = a.seat().dip.ext.open.as_ref().expect("open");
+    let signed = all.iter().filter(|s| o.shelf.index().is_receipted(&hash_of(&s.digest()))).count();
+    assert_eq!(signed, all.len(), "the others waited for its turn");
+}

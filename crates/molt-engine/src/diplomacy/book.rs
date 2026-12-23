@@ -313,13 +313,14 @@ pub(super) fn marks(e: &Entry) -> impl Iterator<Item = &DipMark> {
     e.records().filter_map(|h| if let DipRecord::Mark(m) = &h.rec { Some(m) } else { None })
 }
 
-/// The newest generation each seat says it holds a share of. A mark on what is
-/// sent says it too, but the one beside the inbox secret is never missing.
-pub(super) fn held_gens(o: &Open<Diplomacy>) -> BTreeMap<String, u32> {
+/// What each seat said last of the share it holds: beside the newest inbox
+/// secret it has marked. An older one may still name a share it lost.
+pub(super) fn held_last(o: &Open<Diplomacy>) -> BTreeMap<String, u32> {
     let mut out = BTreeMap::new();
-    for m in o.shelf.index().inbox_keys.iter().filter_map(|id| o.shelf.root(id)).flat_map(marks) {
-        let gen = out.entry(m.by.clone()).or_default();
-        *gen = m.held_gen.max(*gen);
+    for k in super::inbox_key::held(o) {
+        for m in o.shelf.root(&hash_of(&inbox_root(k.epoch))).into_iter().flat_map(marks) {
+            out.entry(m.by.clone()).or_insert(m.held_gen);
+        }
     }
     out
 }

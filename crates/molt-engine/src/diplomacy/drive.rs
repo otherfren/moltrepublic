@@ -692,7 +692,7 @@ impl State {
         let (table, pins) = (&o.table, &o.pins);
         let waits = self.dao_chain_waits();
         let store = self.dip.ext.open.as_ref();
-        let held = store.map(|s| super::book::held_gens(s)).unwrap_or_default();
+        let held = store.map(|s| super::book::held_last(s)).unwrap_or_default();
         let holds = |member: &str, gen: u32| held.get(member).is_some_and(|h| *h >= gen);
         let present = |gen: u32| {
             let here = table.iter().zip(1_u16..).filter(|(r, _)| self.member_online(&r.member) && holds(&r.member, gen));
