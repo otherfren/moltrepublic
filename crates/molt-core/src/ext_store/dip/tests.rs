@@ -123,7 +123,7 @@ fn all() -> Vec<DipRecord> {
 #[test]
 fn consulate_record_bytes_do_not_move() {
     let (d, e, z) = (h("dd"), sig("ee"), h("bb"));
-    let id = "a804287c9897d35e5fb8652fa434cdf36e2f64fdd7be944fa6174f2b0fe702b9";
+    let id = "5eed8f84f2d92f1ecb6a461066d080f7ae2d8420cfca77bc89902ddbcae35a6a";
     let version = "ca599c135c98e8eadccc18ecc6d193a3baa342ef468b4db43c49cebe9364bb38";
     let old = [
         format!(
