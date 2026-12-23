@@ -3521,11 +3521,12 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
     let mut seen = SeenCiphertexts::new();
     // winners this session already echoed
     let mut echoed = std::collections::HashSet::new();
-    // gap 12: since when live frames stand unreadable, whether a peer's sheet
-    // opened meanwhile, and the epoch a sheet last opened at: only a seat a
-    // peer acked at its own epoch can tell "behind" from junk on the relay
-    let mut behind_since: Option<tokio::time::Instant> = None;
-    let mut heard_ack = false;
+    // gap 12: the first live unreadable frame since a peer's frame last
+    // opened (never cleared by the hold, which may keep junk for good), and
+    // the epoch a sheet last opened at: only a seat a peer acked at its own
+    // epoch, or a restored one at its first, can tell "behind" from junk
+    let mut unread_since: Option<tokio::time::Instant> = None;
+    let joined_epoch = mls.epoch();
     let mut acked_at_epoch: Option<u64> = None;
     loop {
         if walk_changes.has_changed().unwrap_or(false) {
@@ -3542,21 +3543,16 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
             let _ = health.send(state.clone());
         }
         if hold.frames.iter().any(|(_, at)| live(*at)) {
-            let since = *behind_since.get_or_insert_with(|| {
-                heard_ack = false;
-                tokio::time::Instant::now()
-            });
             if !state.mls_behind
-                && !heard_ack
-                && acked_at_epoch == Some(mls.epoch())
-                && since.elapsed() >= resend_after
+                && unread_since.is_some_and(|at| at.elapsed() >= resend_after)
+                && (acked_at_epoch == Some(mls.epoch()) || (joined_at > 0 && joined_epoch == mls.epoch()))
                 && own_frames_unacked(&store).await
             {
                 state.mls_behind = true;
                 let _ = health.send(state.clone());
                 tracing::warn!(me = %me, "mls_behind");
             }
-        } else if behind_since.take().is_some() && state.mls_behind {
+        } else if state.mls_behind {
             state.mls_behind = false;
             let _ = health.send(state.clone());
         }
@@ -3580,6 +3576,9 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                     // one retry after the next commit merges, and that retry
                     // is what tells the two apart.
                     Ingest::Opaque | Ingest::FutureEpoch => {
+                        if live(created_at) {
+                            unread_since.get_or_insert_with(tokio::time::Instant::now);
+                        }
                         // evict the OLDEST held frames, never the new
                         // arrival: a hold saturated with a laggard's
                         // stale frames must not crowd out the one
@@ -3605,6 +3604,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         }
                     }
                     Ingest::EpochAdvanced(readmitted) => {
+                        unread_since = None;
                         // BEFORE the hold retry: the held frames are the new
                         // incarnation's — its window must be gone first
                         for m in &readmitted {
@@ -3627,7 +3627,7 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         ack_wake.notify_one();
                     }
                     Ingest::Acked => {
-                        heard_ack = true;
+                        unread_since = None;
                         acked_at_epoch = Some(mls.epoch());
                         if state.mls_behind {
                             state.mls_behind = false;
@@ -3635,7 +3635,8 @@ async fn inbox_loop<L: OutboxLog, S: StateStore, K: EngineSink>(
                         }
                         ack_wake.notify_one();
                     }
-                    Ingest::Delivered | Ingest::Nothing => {}
+                    Ingest::Delivered => unread_since = None,
+                    Ingest::Nothing => {}
                 }
                 echo_winners(&mls, &channel, created_at, &mut echoed);
             }
@@ -4520,6 +4521,11 @@ mod tests {
     }
 
     fn behind_pair(url: &str) -> BehindPair {
+        behind_pair_with(url, 300, 0)
+    }
+
+    /// `joined_at`: walter's restore join, 0 = not restored.
+    fn behind_pair_with(url: &str, resend_ms: u64, joined_at: u64) -> BehindPair {
         use crate::mls::MlsMember;
         let key = |s: u8| ed25519_dalek::SigningKey::from_bytes(&[s; 32]);
         let mut walter = MlsMember::new(&key(51), "walter").expect("walter");
@@ -4539,7 +4545,8 @@ mod tests {
             crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url.to_string()], [7u8; 32]),
             MlsChannel::new(walter),
             GroupNetConfig::fast("walter".into(), vec!["petra".into(), "zoe".into()])
-                .with_resend(std::time::Duration::from_millis(300), std::time::Duration::from_secs(5)),
+                .joined_at(joined_at)
+                .with_resend(std::time::Duration::from_millis(resend_ms), std::time::Duration::from_secs(5)),
             walter_log.clone(),
             crate::MemStateStore::default(),
             NullSink,
@@ -4687,6 +4694,72 @@ mod tests {
         petra_rt.publish_ack(sheet_at(2_000, 1..=2));
         behind_is(&pair.health, false, 20, "petra's ack never cleared it").await;
         petra_rt.shutdown().await;
+        pair.walter.shutdown().await;
+    }
+
+    /// **One ack is no pass for good:** petra acks while a junk frame
+    /// stands, then goes away; frames walter cannot read keep coming and his
+    /// own go unacked: behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_ack_beside_a_held_frame_does_not_silence_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair(&url);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the first junk frame");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.shutdown().await;
+        assert!(!pair.health.borrow().mls_behind, "petra acked");
+        walter_sends(&pair, 2);
+        chan.publish_frame(&[9u8; 32], &[0x5bu8; 64]).await.expect("the next one");
+        behind_is(&pair.health, true, 15, "the old ack silenced it").await;
+        pair.walter.shutdown().await;
+    }
+
+    /// **A seat that opens a peer's frames is not behind**, though a junk
+    /// frame stands and its own frames go unacked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_seat_that_reads_a_peer_is_not_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair_with(&url, 3_000, 0);
+        let (petra_rt, _pw) = spawn_petra(&url, &pair.petra);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.publish_ack(sheet_at(1_000, 1..=1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        petra_rt.shutdown().await;
+        let chat = MlsChannel::from_shared(pair.petra.clone())
+            .group_frame(&molt_core::EventEnvelope { by: "petra".to_string(), ..walter_event(1) })
+            .expect("chat");
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        walter_sends(&pair, 2);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("the junk frame");
+        chan.publish_frame(&chat.exporter, &chat.ciphertext).await.expect("petra speaks");
+        // past a resend round and the cursor's save interval
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        assert!(!pair.health.borrow().mls_behind, "a seat reading its peer read as behind");
+        pair.walter.shutdown().await;
+    }
+
+    /// **A restored device no peer ever acked** at the epoch it joined says
+    /// so once frames it cannot read stand past a resend round.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_restored_device_never_acked_is_mls_behind() {
+        let relay = nostr_relay_builder::MockRelay::run().await.expect("relay");
+        let url = relay.url().await.to_string();
+        let pair = behind_pair_with(&url, 300, 1);
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        walter_sends(&pair, 1);
+        let chan = crate::ritual_net::GroupChannel::new(crate::dial::Dialer::direct(), vec![url], [7u8; 32]);
+        chan.publish_frame(&[9u8; 32], &[0x5au8; 64]).await.expect("an unreadable frame");
+        behind_is(&pair.health, true, 15, "the stranded device said nothing").await;
         pair.walter.shutdown().await;
     }
 

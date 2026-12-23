@@ -586,6 +586,14 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
         })
         .await;
     }
+    // the stranded device says so itself: its frames go unacked while the
+    // group's stay unreadable
+    for w in [&lost.5, ace] {
+        w.execute(Command::Chat { body: "anyone".to_string(), quote: None, channel: molt_core::ChannelRef::default() })
+            .await
+            .expect("chat");
+    }
+    common::eventually("the stranded device reports it", STEP_SECS, || async { status(&lost.5).await.mls_behind }).await;
     let lost_at = restored_at(ace, m).await;
 
     // the operator restarts the restore on the device, same link

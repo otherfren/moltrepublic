@@ -901,7 +901,13 @@ trusted: every later restore of that seat reaches it as a merge.
   behind the group's key reports `mls_behind` (status, and the health
   line `behind the group's key - restore this seat`) once a peer acked it
   at its current epoch, then live frames stood unreadable past one resend
-  round while its own frames went unacked. It clears on the next peer ack
+  round while its own frames went unacked. Since v0.2.0 the round starts
+  anew with every peer frame that opens, so an ack beside a held frame no
+  longer silences it for good
+  (`an_ack_beside_a_held_frame_does_not_silence_mls_behind`,
+  `a_seat_that_reads_a_peer_is_not_mls_behind`), and a restored device
+  needs no ack at the epoch its runtime started at
+  (`a_restored_device_never_acked_is_mls_behind`). It clears on the next peer ack
   or once the held frames open (`mls_behind_rises_on_a_missed_commit_and_clears_with_it`,
   `a_peer_ack_clears_mls_behind`). A junk frame with no peer heard is no
   lag (`a_junk_frame_alone_online_is_not_mls_behind`); a quiet seat
