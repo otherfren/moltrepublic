@@ -540,8 +540,26 @@ impl State {
     /// The notice that `c` has ended. A partner that never said its nonce has
     /// no connection to end.
     pub(super) fn dip_notice(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<Statement> {
+        let mut said = self.dip_notices(o, c);
+        // what the partner knew us by may have left the store by now
+        let kept = said.iter().position(|(s, _)| is_acknowledged(o, &s.digest())).or_else(|| (!said.is_empty() && self.dip_known_as(o, c).is_none()).then_some(0));
+        if let Some(i) = kept {
+            return Some(said.swap_remove(i).0);
+        }
         let (_, key) = self.dip_key_for(o, c)?;
         Statement::new(&key, Some(&c.pk), Some(&self.dip_conn(o, c)?), Said::Separate).ok()
+    }
+
+    /// The notices for `c` as signed, by whichever key, and since when each is
+    /// here.
+    fn dip_notices(&self, o: &Open<Diplomacy>, c: &Contact) -> Vec<(Statement, u64)> {
+        let Some(conn) = self.dip_conn(o, c) else { return Vec::new() };
+        let of = |(_, key): (u32, String)| {
+            let s = Statement::new(&key, Some(&c.pk), Some(&conn), Said::Separate).ok()?;
+            let since = o.shelf.root(&hash_of(&s.reference()))?.life.since;
+            Some((s, since))
+        };
+        self.dip_signing_keys().into_iter().filter_map(of).collect()
     }
 
     /// The partner of this connection is still heard: it may not know the end.
@@ -558,8 +576,14 @@ impl State {
         if self.dip_lost(o, &e.contact) || self.dip_link(o, &e.contact).peer_nonce.is_none() {
             return false;
         }
-        let notice = self.dip_notice(o, &e.contact).and_then(|s| o.shelf.root(&hash_of(&s.reference())));
-        notice.map_or(true, |e| now < e.life.since.saturating_add(LINGER_SECS))
+        let first = self.dip_notices(o, &e.contact).into_iter().map(|(_, since)| since).min();
+        first.map_or(true, |since| now < since.saturating_add(LINGER_SECS))
+    }
+
+    /// The partner of an ended connection may still get our notice.
+    fn dip_untold(&self, o: &Open<Diplomacy>, party: Party<'_>, now: u64) -> bool {
+        let known = self.dip_notice(o, party.contact()).is_some_and(|s| is_acknowledged(o, &s.digest()));
+        !known && self.dip_remembered(o, party, now)
     }
 
     /// Nothing at all is signed or sent: no key, no store, or a branch left.
@@ -765,7 +789,8 @@ impl State {
         let Some(set) = super::drive::key_set_of(&self.chain.diplomacy.group, gen) else { return true };
         let now = self.presence_now();
         let Some((_, before)) = self.dip_before(set.gen) else { return false };
-        self.dip_group().contacts.iter().any(|(_, c)| {
+        self.dip_group().parties().any(|p| {
+            let c = p.contact();
             let conn = self.dip_conn(o, c).unwrap_or_default();
             let ix = o.shelf.index();
             let told_of = |k: &str| {
@@ -777,7 +802,12 @@ impl State {
             let named = self.dip_named(o, c);
             // a partner told of the key before may vote on it yet
             let may = named.as_deref() != Some(set.key()) && !told_of(&before).is_empty();
-            may || named.as_ref() == Some(&before) || first.is_some_and(|taken| in_grace(taken, now))
+            let asks = may || named.as_ref() == Some(&before);
+            match p {
+                // ended for good: only the notice is still to be said
+                Party::Ended(e) if self.dao_settled(e.id) => asks && self.dip_untold(o, p, now),
+                _ => asks || first.is_some_and(|taken| in_grace(taken, now)),
+            }
         })
     }
 

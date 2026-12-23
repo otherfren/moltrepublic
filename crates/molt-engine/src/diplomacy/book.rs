@@ -566,7 +566,7 @@ impl State {
             }
             Said::Rekey { gen, key } => {
                 let known = facts.group.keys.contains(&(*gen, key.clone()));
-                if !known || !facts.group.contacts.iter().any(|(_, c)| of_conn(c)) {
+                if !known || !facts.group.parties().any(|p| of_conn(p.contact())) {
                     return Err(Verdict::Wait);
                 }
             }
@@ -888,7 +888,7 @@ impl State {
             Said::Rekey { key, .. } => {
                 // of an older one the partner may still vote on it
                 let named = f.group.keys.iter().any(|(_, k)| k == key);
-                !named || !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn())
+                !named || !f.group.parties().any(|p| self.dip_conn(o, p.contact()).as_deref() == s.conn())
             }
             Said::Receipt { .. } => true,
         }
@@ -943,7 +943,8 @@ impl State {
         let pk = t.said.from();
         let is = |c: &Contact| self.dip_says(o, c, pk);
         let live = f.group.contacts.iter().map(|(_, c)| c).find(|c| is(c) || self.dip_announced(o, c).as_deref() == Some(pk));
-        let of_conn = || f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == t.said.conn());
+        // also of one we ended: a branch choice may take that back
+        let of_conn = || f.group.parties().any(|p| self.dip_conn(o, p.contact()).as_deref() == t.said.conn());
         let lingers = || f.group.parties().any(|p| is(p.contact()) && self.dip_remembered(o, p, f.now));
         match t.said.said() {
             Said::Card(_) => {

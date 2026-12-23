@@ -14,6 +14,7 @@ use super::contact_tests::{connected, next_key, refusal, said, Dao};
 use super::drive_tests::runtime;
 use super::group::{Ended, Party};
 use super::message_tests::{peer, rows_of, say, state, talk};
+use crate::chain::test_support::Builder;
 
 const DAY: u64 = 86_400;
 
@@ -37,6 +38,18 @@ fn vote_limit(d: &mut Dao, bytes: u32) {
     d.seat().cmd_diplomacy_limit(to, bytes).expect("put up");
     let vote = card(d, "limit");
     d.decide(vote);
+}
+
+/// The members choose the branch `chain`.
+fn choose(d: &mut Dao, chain: Builder) {
+    d.d.b = chain;
+    let chosen = d.d.b.blocks.clone();
+    d.d.all(|st| {
+        // the desk's relays are in no block
+        let relays = st.chain.member_relays.clone();
+        st.adopt_chain(chosen.clone());
+        st.chain.member_relays = relays;
+    });
 }
 
 fn renew(d: &mut Dao, gen: u32) {
@@ -232,6 +245,45 @@ fn a_message_under_way_survives_the_change() {
     talk(&mut a, &mut b, 4);
     assert_eq!((state(&a, &x), state(&b, &y)), (MessageState::Delivered, MessageState::Delivered));
     assert!((0..3).all(|s| rows_of(&a, s, Folder::Inbox).len() == 1 && rows_of(&b, s, Folder::Inbox).len() == 1));
+}
+
+/// The partner that has not voted on our new key hears of the end by the old.
+#[test]
+fn an_end_is_told_with_the_key_the_partner_knows() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    renew(&mut a, 2);
+    talk(&mut a, &mut b, 2);
+    let to = peer(&mut a);
+    a.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    talk(&mut a, &mut b, 4);
+    assert_eq!(contact(&mut b).state, ContactState::EndedByPartner);
+    a.pass(120);
+    assert_eq!(a.d.held(), [1; 3], "all is said");
+}
+
+/// A branch choice may take the end back.
+#[test]
+fn an_end_that_is_not_final_drops_no_share() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    renew(&mut a, 2);
+    let before = a.d.b.clone();
+    let to = peer(&mut a);
+    a.apply(json!({ "op": "separate", "peer": to, "history": "keep" }));
+    a.pass(120);
+    assert_eq!(a.d.held(), [2; 3]);
+    choose(&mut a, before);
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "", "logo": false }));
+    talk(&mut a, &mut b, 4);
+    verify(&mut b);
+    talk(&mut a, &mut b, 6);
+    assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
+    delivers(&mut a, &mut b, "after");
 }
 
 /// An old key given up as compromised tells nobody of the new one.

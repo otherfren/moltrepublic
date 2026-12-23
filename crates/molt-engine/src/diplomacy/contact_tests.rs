@@ -677,7 +677,17 @@ fn the_old_share_goes_with_the_last_handover() {
         assert_eq!(a.d.held(), [1 + old; 3]);
         if let Some(c) = a.view().contacts.first().map(|c| c.peer.clone()) {
             a.decide(json!({ "op": "separate", "peer": c, "history": "delete" }));
-            a.pass(60);
+            a.pass(600);
+            // the partner may still get the notice, with the key it knows
+            assert_eq!(a.d.slots(), vec![vec![(1, true), (2, true)]; 3]);
+            a.d.now += 31 * 86_400;
+            a.pass(120);
+            // whatever else of the partner has left the store
+            for _ in 0..2 {
+                assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);
+                a.d.now += 10 * 86_400;
+                a.pass(300);
+            }
         }
         assert_eq!(a.d.slots(), vec![vec![(2, true)]; 3]);
     }
