@@ -185,6 +185,15 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// The banner of the open thread: what this seat lacks of it, else when it
+/// ends.
+pub(crate) fn thread_note(lang: i32, i: &ChannelInfo, now: u64) -> String {
+    match i.complete_since {
+        0 => thread_ends_label(lang, i.expires_at, now),
+        t => crate::i18n::Lexicon::of(lang).cs_since.replacen("{}", &crate::labels::stamp_label(t), 1),
+    }
+}
+
 /// A thread's time left, short and ROUNDED to the nearest unit (a fresh
 /// 7-day thread reads "7 d", not the "6 d" a cut-off second would make
 /// it): days from a day on, else hours from an hour on, else minutes

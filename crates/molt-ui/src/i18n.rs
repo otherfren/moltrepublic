@@ -1642,6 +1642,9 @@ lexicon! {
     wake_on_vote: "Pending vote", "Offene Abstimmung";
     wake_on_board: "Board change", "Board-Änderung";
     wake_on_wait: "Time conditional due", "Zeitbedingung fällig";
+    wake_on_external: "Request from outside", "Anfrage von außen";
+    field_wake_external_rest: "Rest between requests from outside, seconds", "Pause zwischen Anfragen von außen, Sekunden";
+    field_wake_external_daily: "Wakes per day by requests from outside", "Weckrufe pro Tag durch Anfragen von außen";
     field_wake_rest: "Minimum rest between wakes, seconds", "Mindestpause zwischen Weckrufen, Sekunden";
     wake_skill_btn: "Show agent skill...", "Agent-Skill zeigen...";
     wake_test_btn: "Test wake", "Weckruf testen";
@@ -2322,6 +2325,7 @@ lexicon! {
     cs_off_short: "Switch off", "Abschalten";
     cs_off: "Switch off - discards open requests", "Abschalten - verwirft offene Anfragen";
     cs_switch_on: "Switch on", "Einschalten";
+    cs_since: "Discussion before {} is not on this seat", "Diskussion vor {} liegt hier nicht vor";
     cs_t_key_new: "New API key: {}", "Neuer API-Schlüssel: {}";
     cs_t_key: "API key: {}", "API-Schlüssel: {}";
     cs_t_revoke: "Revoke API key: {}", "API-Schlüssel sperren: {}";

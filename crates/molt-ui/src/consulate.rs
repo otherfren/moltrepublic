@@ -84,7 +84,7 @@ fn key_short(key: &str) -> &str {
 
 /// The chat channel of a request's or message's thread.
 pub(crate) fn thread_key(id: &str) -> String {
-    format!("topic:request:{}", id.get(..32).unwrap_or(id))
+    format!("topic:{}", molt_core::board_view::request_topic(id))
 }
 
 /// The feature row: 0 not enabled, 1 on, 2 paused, 3 off.

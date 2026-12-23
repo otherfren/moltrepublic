@@ -125,8 +125,17 @@ fn the_wake_group_reads_into_the_settings_draft() {
         ..SessionSettings::default()
     };
     let d = read_settings_draft(&ui, &outside);
-    assert_eq!(d.wake_on, outside.wake_on, "no checkbox, so it stays as stored");
+    assert_ne!(d.wake_on, outside.wake_on, "the box is what counts");
+    apply_settings_fields(&ui, &outside);
+    let d = read_settings_draft(&ui, &stored);
+    assert_eq!(d.wake_on, outside.wake_on);
     assert_eq!((d.wake_external_min_interval_secs, d.wake_external_daily_max), (60, 3));
+    ui.set_cfg_wake_external_rest("999999".into());
+    ui.set_cfg_wake_external_daily("x".into());
+    let d = read_settings_draft(&ui, &stored);
+    assert_eq!((d.wake_external_min_interval_secs, d.wake_external_daily_max), (molt_core::WAKE_MIN_INTERVAL_MAX, 24), "clamped, and not a number keeps it");
+    apply_settings_fields(&ui, &stored);
+    assert!(!ui.get_cfg_wake_on_external(), "off by default");
     assert_eq!(ui.get_cfg_wake_rest().as_str(), "300");
     ui.set_cfg_wake_on_board(false);
     ui.set_cfg_wake_rest("90".into());

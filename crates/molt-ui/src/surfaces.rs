@@ -1760,7 +1760,7 @@ pub(crate) async fn gather_surfaces(
     let (selected_thread_closed, selected_thread_ends) = infos
         .iter()
         .find(|i| i.channel == selected && matches!(i.channel, ChannelRef::Topic { .. }))
-        .map(|i| (i.closed, crate::channels::thread_ends_label(lang, i.expires_at, now)))
+        .map(|i| (i.closed, crate::channels::thread_note(lang, i, now)))
         .unwrap_or_default();
     // the group channel has no sidebar row anymore — its unread count
     // badges the Gruppe nav row instead

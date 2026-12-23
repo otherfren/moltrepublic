@@ -112,15 +112,14 @@ pub(crate) fn number_field(text: &str, stored: u64) -> u64 {
     text.trim().parse().unwrap_or(stored)
 }
 
-/// The `wake_on` checkboxes, in `WAKE_REASONS` order. `external` has none
-/// yet: it stays as stored.
-fn wake_on_draft(ui: &AppWindow, stored: &SessionSettings) -> Vec<String> {
+/// The `wake_on` checkboxes, in `WAKE_REASONS` order.
+fn wake_on_draft(ui: &AppWindow) -> Vec<String> {
     let on = [
         ui.get_cfg_wake_on_poked(),
         ui.get_cfg_wake_on_vote(),
         ui.get_cfg_wake_on_board(),
         ui.get_cfg_wake_on_wait(),
-        stored.wake_on.iter().any(|r| r == molt_core::wake::EXTERNAL_REASON),
+        ui.get_cfg_wake_on_external(),
     ];
     molt_core::wake::WAKE_REASONS
         .iter()
@@ -161,9 +160,14 @@ pub(crate) fn read_settings_draft(ui: &AppWindow, stored: &SessionSettings) -> S
         poke_wake_command: ui.get_cfg_poke_wake().to_string(),
         wake_min_interval_secs: number_field(&ui.get_cfg_wake_rest(), stored.wake_min_interval_secs)
             .min(molt_core::WAKE_MIN_INTERVAL_MAX),
-        wake_on: wake_on_draft(ui, stored),
-        wake_external_min_interval_secs: stored.wake_external_min_interval_secs,
-        wake_external_daily_max: stored.wake_external_daily_max,
+        wake_on: wake_on_draft(ui),
+        wake_external_min_interval_secs: number_field(
+            &ui.get_cfg_wake_external_rest(),
+            stored.wake_external_min_interval_secs,
+        )
+        .min(molt_core::WAKE_MIN_INTERVAL_MAX),
+        wake_external_daily_max: number_field(&ui.get_cfg_wake_external_daily(), stored.wake_external_daily_max)
+            .min(molt_core::WAKE_EXTERNAL_DAILY_MAX),
         wake_timeout_secs: number_field(&ui.get_cfg_wake_timeout(), stored.wake_timeout_secs)
             .clamp(1, molt_core::WAKE_TIMEOUT_MAX),
         wake_chat_lines: ui.get_cfg_wake_chat_lines(),
@@ -276,6 +280,9 @@ pub(crate) fn apply_settings_fields(ui: &AppWindow, s: &SessionSettings) {
     ui.set_cfg_wake_on_vote(on("vote_pending"));
     ui.set_cfg_wake_on_board(on("board"));
     ui.set_cfg_wake_on_wait(on("wait_due"));
+    ui.set_cfg_wake_on_external(on(molt_core::wake::EXTERNAL_REASON));
+    ui.set_cfg_wake_external_rest(s.wake_external_min_interval_secs.to_string().into());
+    ui.set_cfg_wake_external_daily(s.wake_external_daily_max.to_string().into());
     ui.set_cfg_wake_rest(s.wake_min_interval_secs.to_string().into());
     ui.set_cfg_wake_timeout(s.wake_timeout_secs.to_string().into());
     ui.set_cfg_wake_chat_lines(s.wake_chat_lines);

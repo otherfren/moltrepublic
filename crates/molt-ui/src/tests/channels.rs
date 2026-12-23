@@ -573,3 +573,11 @@ fn a_task_topic_lists_under_its_title_with_a_task_mark() {
         ]
     );
 }
+
+#[test]
+fn a_request_thread_says_what_this_seat_lacks() {
+    let i = ChannelInfo { complete_since: 1_700_000_000, ..ChannelInfo::default() };
+    let note = crate::channels::thread_note(1, &i, 0);
+    assert!(note.starts_with("Diskussion vor 2023-11-14") && note.ends_with("liegt hier nicht vor"), "{note}");
+    assert_eq!(crate::channels::thread_note(1, &ChannelInfo::default(), 0), "");
+}

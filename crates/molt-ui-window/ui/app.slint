@@ -2808,6 +2808,9 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-wake-on-vote: true;
     in-out property <bool> cfg-wake-on-board: true;
     in-out property <bool> cfg-wake-on-wait: true;
+    in-out property <bool> cfg-wake-on-external;
+    in-out property <string> cfg-wake-external-rest: "900";
+    in-out property <string> cfg-wake-external-daily: "24";
     in-out property <string> cfg-wake-rest: "300";
     in-out property <string> cfg-wake-timeout: "600";
     in-out property <bool> cfg-wake-chat-lines: true;
@@ -9380,6 +9383,27 @@ export component AppWindow inherits Window {
                                         label: Strings.field-wake-timeout;
                                         AppField {
                                             text <=> root.cfg-wake-timeout;
+                                            numeric: true;
+                                        }
+                                    }
+                                }
+                                if Consulate.offered: AppCheck {
+                                    label: Strings.wake-on-external;
+                                    checked <=> root.cfg-wake-on-external;
+                                }
+                                if Consulate.offered && root.cfg-wake-on-external: HorizontalLayout {
+                                    spacing: 10px;
+                                    FieldLabel {
+                                        label: Strings.field-wake-external-rest;
+                                        AppField {
+                                            text <=> root.cfg-wake-external-rest;
+                                            numeric: true;
+                                        }
+                                    }
+                                    FieldLabel {
+                                        label: Strings.field-wake-external-daily;
+                                        AppField {
+                                            text <=> root.cfg-wake-external-daily;
                                             numeric: true;
                                         }
                                     }

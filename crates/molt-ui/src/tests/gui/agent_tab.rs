@@ -70,6 +70,22 @@ fn the_agent_hooks_have_their_own_tab() {
     assert!(labelled(&ui, "Enable poking").is_empty());
 }
 
+/// The box and its two limits wait for the Consulate.
+#[test]
+fn waking_on_requests_from_outside_waits_for_the_build() {
+    let (ui, _shown) = settings_window();
+    ui.set_set_tab(9);
+    ui.set_cfg_wake_on_external(true);
+    let labels = ["Request from outside", "Rest between requests from outside, seconds", "Wakes per day by requests from outside"];
+    for label in labels {
+        assert!(labelled(&ui, label).is_empty(), "{label}");
+    }
+    ui.global::<crate::Consulate>().set_offered(true);
+    for label in labels {
+        assert_eq!(labelled(&ui, label).len(), 1, "{label}");
+    }
+}
+
 /// One button: it hands the engine the text in the field, saved or not,
 /// and the outcome reads as one line each.
 #[test]
