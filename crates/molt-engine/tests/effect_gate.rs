@@ -898,8 +898,10 @@ async fn a_displaced_purse_never_announces_its_address() {
         wait_wallet(w, "the consent prompt", |v| v.run.as_ref().is_some_and(|r| r.needs_consent)).await;
         w.execute(Command::WalletConsent { accept: true }).await.expect("consent");
     }
+    // b counts its own attestation, and is a stage further with the others'
+    let persisted = |s| matches!(s, RunStage::Attest | RunStage::Sealing);
     for w in all {
-        wait_wallet(w, "every seat persisted", |v| v.run.as_ref().is_some_and(|r| r.stage == RunStage::Attest)).await;
+        wait_wallet(w, "every seat persisted", |v| v.run.as_ref().is_some_and(|r| persisted(r.stage))).await;
     }
     one_way(&c, &d);
     let mut rx = [a.subscribe(), b.subscribe()];

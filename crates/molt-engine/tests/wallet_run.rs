@@ -41,6 +41,12 @@ fn stage(v: &WalletView) -> Option<RunStage> {
     v.run.as_ref().map(|r| r.stage)
 }
 
+/// The seat that withholds its attestation counts it, and is a stage further
+/// as soon as it has the others'.
+fn persisted(v: &WalletView) -> bool {
+    matches!(stage(v), Some(RunStage::Attest | RunStage::Sealing))
+}
+
 fn run(v: &WalletView) -> WalletRunView {
     v.run.clone().expect("a run")
 }
@@ -325,7 +331,7 @@ async fn a_withheld_attestation_cannot_seal_a_run_without_shares() {
     all[2].__wallet_withhold_attestation(true);
     consent(&all[2]).await;
     for w in &all {
-        let v = wait_wallet(w, "every seat persisted", |v| stage(v) == Some(RunStage::Attest)).await;
+        let v = wait_wallet(w, "every seat persisted", persisted).await;
         assert_eq!(v.phase, WalletPhase::Init);
     }
     tokio::time::sleep(Duration::from_secs(DEADLINE / 2)).await;
@@ -337,7 +343,7 @@ async fn a_withheld_attestation_cannot_seal_a_run_without_shares() {
     // a second run while the first is stuck: c still withholds
     all[0].execute(Command::WalletRetry).await.expect("retry beside a kept record");
     for w in &all {
-        wait_wallet(w, "the second run persisted", |v| stage(v) == Some(RunStage::Attest)).await;
+        wait_wallet(w, "the second run persisted", persisted).await;
     }
     all[2].__wallet_withhold_attestation(false);
     for w in &all {
@@ -365,7 +371,7 @@ async fn a_restart_after_persist_re_attests_and_cosigns() {
     all[2].__wallet_withhold_attestation(true);
     consent(&all[2]).await;
     for w in &all {
-        wait_wallet(w, "every seat persisted", |v| stage(v) == Some(RunStage::Attest)).await;
+        wait_wallet(w, "every seat persisted", persisted).await;
     }
     let id = read_session(&all[2]).await.active_workspace.clone();
     all[2].execute(Command::CloseWorkspace).await.expect("close");
