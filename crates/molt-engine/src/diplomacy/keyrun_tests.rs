@@ -289,11 +289,12 @@ impl World {
                 node.disk.slots.insert(slot.run, slot);
                 assert!(node.disk.slots.len() <= 8, "the store is full");
             }
-            if crash.is_some() {
+            // the driver opens the store anew after a failed write
+            if crash.or(failed).is_some() {
                 self.down(seat);
                 return;
             }
-            let more = self.with(seat, |k, env| k.stored(written.0, failed.is_none(), env)).unwrap_or_default();
+            let more = self.with(seat, |k, env| k.stored(written.0, env)).unwrap_or_default();
             self.nodes[seat - 1].todo.extend(more);
         }
     }
@@ -533,28 +534,6 @@ fn a_restart_at_every_stored_step_ends_in_one_key() {
         w.one_transcript_per_run();
         w.seal(&r);
     });
-}
-
-/// A write that failed may or may not be on disk: the seat says nothing more
-/// of this run until it reads the disk again.
-#[test]
-fn after_a_failed_write_the_run_rests() {
-    let mut w = World::new(3, 2, 5);
-    w.nodes[0] = Node::default();
-    let keys = w.nodes[0].disk.load();
-    w.nodes[0].machine = Some(KeyRuns::new(1, 3));
-    w.with(1, |k, env| k.open(keys, Past::default(), env));
-    let outs = w.with(1, |k, env| k.vote(Some(VOTE), env)).expect("up");
-    let op = outs.iter().find_map(|o| if let Out::Store { op, .. } = o { Some(*op) } else { None }).expect("a write");
-    assert!(!outs.iter().any(|o| matches!(o, Out::Send(DipFrame::Round1(..)))));
-    let outs = w.with(1, |k, env| k.stored(op, false, env)).expect("up");
-    assert!(outs.iter().any(|o| matches!(o, Out::Note(Note { why: Why::Store, .. }))));
-    for _ in 0..200 {
-        w.now += 60;
-        let outs = w.with(1, |k, env| k.tick(env)).expect("up");
-        let quiet = |o: &Out| !matches!(o, Out::Send(DipFrame::Round1(..) | DipFrame::Round2(..)) | Out::Store { .. });
-        assert!(outs.iter().all(quiet));
-    }
 }
 
 // --- which run --------------------------------------------------------------

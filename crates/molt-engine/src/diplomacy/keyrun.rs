@@ -124,7 +124,6 @@ pub(crate) enum Why {
     OtherTranscript,
     Void,
     Forgotten,
-    Store,
     Random,
     Unreadable,
     TooLarge,
@@ -146,7 +145,6 @@ impl std::fmt::Display for Why {
             Self::OtherTranscript => "seats disagree on the first round",
             Self::Void => "run void",
             Self::Forgotten => "peers know a step this seat does not",
-            Self::Store => "not stored",
             Self::Random => "no random numbers",
             Self::Unreadable => "stored step unreadable",
             Self::TooLarge => "too many seats for a key",
@@ -1027,19 +1025,15 @@ impl KeyRuns {
         self.finals.remove(run);
     }
 
-    /// The write `op` is durable, or failed.
-    pub(crate) fn stored(&mut self, op: u64, ok: bool, env: &Env<'_>) -> Vec<Out> {
+    /// The write `op` is durable. After one that failed the disk may hold either
+    /// step: the runs are opened anew from it.
+    pub(crate) fn stored(&mut self, op: u64, env: &Env<'_>) -> Vec<Out> {
         let Some(at) = self.parts.iter().position(|p| p.write.as_ref().is_some_and(|(o, _)| *o == op)) else {
             return Vec::new();
         };
         let part = &mut self.parts[at];
         let Some((_, write)) = part.write.take() else { return Vec::new() };
         let run = part.hash;
-        if !ok {
-            part.step = Step::Resting;
-            self.note(run, Why::Store, Vec::new());
-            return self.flush(env);
-        }
         let mut dead = None;
         let moved = !matches!(write, Write::Frames);
         match write {

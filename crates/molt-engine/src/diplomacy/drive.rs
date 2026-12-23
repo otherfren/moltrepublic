@@ -545,7 +545,7 @@ impl State {
             }
             match out {
                 Out::Store { op, .. } | Out::Finish { op, .. } => {
-                    let more = self.dao_env(&o.table, now, |env| o.runs.stored(op, true, env));
+                    let more = self.dao_env(&o.table, now, |env| o.runs.stored(op, env));
                     o.todo.extend(more.into_iter().flatten());
                 }
                 Out::End { .. } => {}

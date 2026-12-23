@@ -33,11 +33,11 @@ fn a_failed_frame_write_keeps_an_attested_share() {
             }
             let Some(r) = w.record() else { continue };
             let run = w.run_of(&r).hash();
-            if w.nodes[0].disk.step(&run) != 3 || !whys(&w, 1).contains(&Why::Store) {
+            if w.nodes[0].disk.step(&run) != 3 || w.up(1) {
                 continue;
             }
             hit = true;
-            call(&mut w, 1, |k, env| k.key_final(1, run, env));
+            w.boot(1, Past { current: Some((1, run)), handover: None });
             let kept = w.nodes[0].disk.slots.contains_key(&run) || w.nodes[0].shares.contains_key(&1);
             assert!(kept, "write {at} failed (on disk: {on_disk}): the share of the final key is erased, notes {:?}", whys(&w, 1));
         }
