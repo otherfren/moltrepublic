@@ -262,6 +262,8 @@ fn a_compromised_key_needs_a_new_link() {
     let r = b.seat().cmd_diplomacy_message(c.peer.clone(), Some(ExtText("Hello".into())), None, None);
     assert_eq!(refusal(r), DiplomacyRefusal::Relink);
     assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "message"));
+    assert_eq!(refusal(b.seat().cmd_diplomacy_limit(c.peer.clone(), LIMIT_DEFAULT * 2)), DiplomacyRefusal::Relink);
+    assert!(b.seat().proposals.values().all(|p| p.payload["op"] != "limit"));
 
     // the way out: end it, then a new link
     b.decide(json!({ "op": "separate", "peer": c.peer, "history": "keep" }));

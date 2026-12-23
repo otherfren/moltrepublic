@@ -992,6 +992,9 @@ impl State {
         let o = self.dip_store()?;
         let g = self.dip_group();
         let c = g.contacts.iter().map(|(_, c)| c).find(|c| c.peer == peer).ok_or(refused(DiplomacyRefusal::Void(VoidReason::UnknownContact)))?;
+        if self.dip_lost(o, c) {
+            return Err(refused(DiplomacyRefusal::Relink));
+        }
         if !self.dip_open(o, c) {
             return Err(refused(DiplomacyRefusal::NotActive));
         }
