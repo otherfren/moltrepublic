@@ -95,12 +95,6 @@ fn less(a: (usize, usize), b: (usize, usize)) -> (usize, usize) {
     (a.0 - b.0, a.1 - b.1)
 }
 
-async fn vote(a: &WalletHandle, b: &WalletHandle, surface: Surface, payload: serde_json::Value) {
-    let op = payload["op"].as_str().expect("op").to_string();
-    a.execute(Command::Propose { surface, payload }).await.expect("propose");
-    common::approve_op(b, &op).await;
-}
-
 fn submit(key: &ConsulateKey, idem: &str, bytes: usize) -> impl FnOnce(&mut State) -> Result<(), String> + Send {
     let (key_id, idem, key) = (key.id().to_string(), idem.to_string(), key.to_text());
     move |st| {
@@ -148,9 +142,24 @@ async fn consulate(root: &std::path::Path, url: &str, names: &[&'static str; 3])
     }
     let features = on(names[0], |st| st.effective_features()).await;
     let value = [features, vec![CONSULATE_FEATURE.to_string()]].concat().join(" ");
-    trust(names[0]).await;
-    trust(names[1]).await;
-    vote(a, b, Surface::Organization, json!({ "op": "set_features", "value": value })).await;
+    let set = json!({ "op": "set_features", "value": value });
+    // a seat's own report may take the trust back at any moment
+    common::eventually("put up", 60, || async {
+        trust(names[0]).await;
+        a.execute(Command::Propose { surface: Surface::Organization, payload: set.clone() }).await.is_ok()
+    })
+    .await;
+    common::eventually("voted", 60, || async {
+        trust(names[1]).await;
+        let open = match b.execute(Command::LIST_ALL_PROPOSALS).await.expect("list") {
+            molt_core::Reply::Proposals { proposals, .. } => proposals,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let ours = open.iter().find(|p| p.state == ProposalState::Proposed && p.payload["op"] == "set_features");
+        let Some(p) = ours else { return false };
+        b.execute(Command::Approve { proposal: p.id, note: None }).await.map_err(|e| eprintln!("{e}")).is_ok()
+    })
+    .await;
     common::eventually("the consulate everywhere", 120, || async {
         let mut all = true;
         for &s in names {
