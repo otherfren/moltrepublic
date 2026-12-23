@@ -132,9 +132,7 @@ impl State {
         };
         let secs = now.secs;
         if saved.map_or(true, |s| secs >= s.secs.saturating_add(SAVE_SECS)) {
-            if let Some(life) = o.shelf.life_mut(&id) {
-                life.waited = Some(now.clone());
-            }
+            o.shelf.edit(&id, |life| life.waited = Some(now.clone()));
         }
         o.release.waits.insert(id, now);
         secs
@@ -154,9 +152,7 @@ impl State {
         }
         if !self.ext_write(o, now) {
             for (id, was) in before {
-                if let Some(life) = o.shelf.life_mut(&id) {
-                    *life = was;
-                }
+                o.shelf.edit(&id, |life| *life = was);
             }
             return 0;
         }

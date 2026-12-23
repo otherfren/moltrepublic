@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::shelf::{hash_of, RootEntry, Slot, StoreRecord, Tomb};
+use super::shelf::{hash_of, RootEntry, RootLife, Slot, StoreRecord, Tomb};
 use super::{Open, Store, Verdict};
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -130,6 +130,14 @@ impl StoreRecord for ExtRecord {
             Self::Confirm(c) => Some(&c.via),
         }
     }
+
+    fn opener(&self) -> Option<&str> {
+        match self {
+            Self::Intake(i) => Some(&i.via),
+            Self::Message(m) => Some(&m.by),
+            _ => None,
+        }
+    }
 }
 
 /// The start of the text, else of the JSON, for the lists.
@@ -188,6 +196,14 @@ pub(crate) struct OpenRequest {
     pub(crate) since: u64,
     /// Its sender wants it withdrawn.
     pub(crate) cancel: bool,
+}
+
+
+impl RootLife for Life {
+    /// Open and undecided.
+    fn counts(&self) -> bool {
+        self.closed.is_none() && self.decided.is_none()
+    }
 }
 
 pub(crate) type Entry = RootEntry<ExtRecord, Life>;
@@ -459,8 +475,7 @@ impl State {
         let limit = usize::try_from(key.limits.over(&consulate::settings_of(group).limits).open).unwrap_or(usize::MAX);
         let mut verdict = Verdict::Wait;
         for i in &found {
-            let open = o.shelf.roots().filter(|(_, e)| e.group == r.key && e.life.closed.is_none());
-            if open.filter(|(_, e)| intakes(e).any(|x| x.via == i.via)).count() >= limit.saturating_mul(2) {
+            if o.shelf.open_of(&r.key, Slot(INTAKE_KIND, i.via.clone())) >= limit.saturating_mul(2) {
                 verdict = Verdict::Full("open requests");
                 continue;
             }
@@ -468,9 +483,7 @@ impl State {
                 Err(why) => verdict = Verdict::Full(why),
                 Ok(id) => {
                     let caught = !o.shelf.meta.synced;
-                    if let Some(life) = o.shelf.life_mut(&id) {
-                        (life.since, life.caught) = (now, caught);
-                    }
+                    o.shelf.edit(&id, |life| (life.since, life.caught) = (now, caught));
                     for i in &found {
                         if let Err(why) = o.shelf.put(ExtRecord::Intake(i.clone()), local) {
                             tracing::debug!(why, "ext_intake=refused");
@@ -501,9 +514,7 @@ impl State {
             Err(why) => Verdict::Full(why),
             Ok(id) => {
                 let caught = !o.shelf.meta.synced;
-                if let Some(life) = o.shelf.life_mut(&id) {
-                    (life.since, life.caught) = (now, caught);
-                }
+                o.shelf.edit(&id, |life| (life.since, life.caught) = (now, caught));
                 o.touched.insert(id);
                 Verdict::Took
             }
@@ -579,14 +590,14 @@ impl State {
         if !newer && !says_more {
             return Verdict::Known;
         }
-        if let Some(life) = o.shelf.life_mut(&id) {
+        o.shelf.edit(&id, |life| {
             life.acked |= m.ack;
             for v in &m.released {
                 if !life.released.contains(v) && life.released.len() < RELEASED_MAX {
                     life.released.push(v.clone());
                 }
             }
-        }
+        });
         if newer {
             if let Err(why) = o.shelf.put(rec, false) {
                 tracing::warn!(why, "ext_own_mark=refused");
@@ -720,9 +731,7 @@ impl State {
             life.acked |= !forgotten && !f.signed.contains(&name);
         }
         if life != e.life {
-            if let Some(l) = o.shelf.life_mut(id) {
-                *l = life;
-            }
+            o.shelf.edit(id, |l| *l = life);
             o.changed = true;
         }
         self.ext_mark(o, f, id);
@@ -776,21 +785,22 @@ impl State {
     /// the released version of an answer; for a message that is its id. What
     /// waited long is kept as long as what left at once.
     pub(crate) fn ext_note_released(o: &mut Open, id: Hash, version: Option<&str>, now: u64) {
-        let message = o.shelf.root(&id).is_some_and(is_message);
-        let Some(life) = o.shelf.life_mut(&id) else { return };
-        life.let_out = true;
-        life.waited = None;
-        if message {
-            life.closed = Some(Closed { kind: ClosedKind::Sent, at: now });
-        } else if let Some(c) = life.closed.as_mut() {
-            c.at = c.at.max(now);
-        }
-        if let Some(v) = version.filter(|v| !life.released.iter().any(|r| r == v)) {
-            if life.released.len() >= RELEASED_MAX {
-                life.released.remove(0);
+        let Some(message) = o.shelf.root(&id).map(is_message) else { return };
+        o.shelf.edit(&id, |life| {
+            life.let_out = true;
+            life.waited = None;
+            if message {
+                life.closed = Some(Closed { kind: ClosedKind::Sent, at: now });
+            } else if let Some(c) = life.closed.as_mut() {
+                c.at = c.at.max(now);
             }
-            life.released.push(v.to_string());
-        }
+            if let Some(v) = version.filter(|v| !life.released.iter().any(|r| r == v)) {
+                if life.released.len() >= RELEASED_MAX {
+                    life.released.remove(0);
+                }
+                life.released.push(v.to_string());
+            }
+        });
         o.touched.insert(id);
     }
 
@@ -897,8 +907,7 @@ impl State {
 /// Messages of this one's writer and key that have neither a decision nor
 /// an end.
 fn undecided(shelf: &Store, m: &Message) -> usize {
-    let open = shelf.roots().filter(|(_, e)| e.group == m.key && e.life.closed.is_none() && e.life.decided.is_none());
-    open.filter(|(_, e)| messages(e).any(|x| x.by == m.by)).count()
+    shelf.open_of(&m.key, Slot(MESSAGE_KIND, m.by.clone()))
 }
 
 /// Whether what `rec` refers to is here, under the same key: a request

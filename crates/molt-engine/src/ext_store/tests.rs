@@ -568,6 +568,8 @@ fn a_flooding_seat_is_bounded_per_key() {
     assert_eq!(versions(&mut w, "b"), 1);
     let o = w.open("a");
     assert_eq!(o.shelf.meters(), o.shelf.recount());
+    let [kept, counted] = o.shelf.open_counts();
+    assert_eq!(kept, counted);
 }
 
 /// Many keys, no limit: the room itself is shared.

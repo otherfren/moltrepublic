@@ -51,6 +51,15 @@ pub(crate) trait StoreRecord: Sized + Clone + Serialize + DeserializeOwned {
     fn stub(&self) -> Option<Self>;
     /// The seat that pays for it; `None`: the root's owner.
     fn payer(&self) -> Option<&str>;
+    /// The seat that vouches with it for having the root in; its slot is
+    /// that seat's.
+    fn opener(&self) -> Option<&str>;
+}
+
+/// The book's state of a root.
+pub(crate) trait RootLife: Default + Clone + Serialize + DeserializeOwned {
+    /// It takes one of the places its openers have.
+    fn counts(&self) -> bool;
 }
 
 /// A record's place under its root.
@@ -216,6 +225,8 @@ pub(crate) struct Shelf<R, X, K> {
     names: BTreeMap<Hash, Hash>,
     by_seat: BTreeMap<String, Load>,
     by_group: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Roots that count, by group and an opener's slot.
+    open: BTreeMap<(String, Slot), usize>,
     /// Record files owed to the disk.
     put: BTreeMap<Hash, Vec<u8>>,
     gone: BTreeSet<Hash>,
@@ -228,7 +239,7 @@ pub(crate) type Full = &'static str;
 impl<R, X, K> Shelf<R, X, K>
 where
     R: StoreRecord,
-    X: Default + Clone + Serialize + DeserializeOwned,
+    X: RootLife,
     K: Clone + Serialize + DeserializeOwned,
 {
     /// An empty store, not caught up.
@@ -241,6 +252,7 @@ where
             names: BTreeMap::new(),
             by_seat: BTreeMap::new(),
             by_group: BTreeMap::new(),
+            open: BTreeMap::new(),
             put: BTreeMap::new(),
             gone: BTreeSet::new(),
             dirty: false,
@@ -297,11 +309,39 @@ where
         self.roots.get(id)
     }
 
-    /// The book's state of a root; the change is owed to the disk.
-    pub(crate) fn life_mut(&mut self, id: &Hash) -> Option<&mut X> {
-        let root = self.roots.get_mut(id)?;
+    /// Changes the book's state of a root; the change is owed to the disk.
+    pub(crate) fn edit(&mut self, id: &Hash, f: impl FnOnce(&mut X)) {
+        let Some(root) = self.roots.get_mut(id) else { return };
+        let before = root.life.counts();
+        f(&mut root.life);
+        let after = root.life.counts();
         self.dirty = true;
-        Some(&mut root.life)
+        if before != after {
+            self.tally(id, after);
+        }
+    }
+
+    /// Counts a root for every seat that vouches for it, or no longer.
+    fn tally(&mut self, id: &Hash, add: bool) {
+        let Some(root) = self.roots.get(id) else { return };
+        let slots: Vec<Slot> = root.records().filter(|h| h.rec.opener().is_some()).map(|h| h.rec.slot()).collect();
+        let group = root.group.clone();
+        for slot in slots {
+            self.tally_one((group.clone(), slot), add);
+        }
+    }
+
+    fn tally_one(&mut self, at: (String, Slot), add: bool) {
+        let n = self.open.entry(at.clone()).or_default();
+        *n = if add { *n + 1 } else { n.saturating_sub(1) };
+        if *n == 0 {
+            self.open.remove(&at);
+        }
+    }
+
+    /// Roots of `group` that count for the seat of `slot`.
+    pub(crate) fn open_of(&self, group: &str, slot: Slot) -> usize {
+        self.open.get(&(group.to_string(), slot)).copied().unwrap_or(0)
     }
 
     pub(crate) fn roots(&self) -> impl Iterator<Item = (&Hash, &RootEntry<R, X>)> {
@@ -422,8 +462,12 @@ where
         let group = root.group.clone();
         self.names.insert(held.hash, id);
         let cost = held.cost;
-        let old = root.slots.insert(slot, held);
+        let vouches = held.rec.opener().is_some() && root.life.counts();
+        let old = root.slots.insert(slot.clone(), held);
         root.redigest();
+        if vouches && old.is_none() {
+            self.tally_one((group.clone(), slot), true);
+        }
         self.pay(&payer, &group, cost);
         if let Some(old) = old {
             self.forget(&old, &id);
@@ -490,6 +534,9 @@ where
 
     /// Removes a root and leaves its tombstone.
     pub(crate) fn bury(&mut self, id: &Hash, tomb: Tomb<K>) {
+        if self.roots.get(id).is_some_and(|r| r.life.counts()) {
+            self.tally(id, false);
+        }
         let Some(root) = self.roots.get_mut(id) else { return };
         let slots = std::mem::take(&mut root.slots);
         for held in slots.values() {
@@ -611,6 +658,18 @@ where
         }
         out.retain(|_, l| *l != Load::default());
         (out, self.roots.values().map(|r| r.slots.len()).sum())
+    }
+
+    /// The counter, and counted afresh.
+    #[cfg(test)]
+    pub(crate) fn open_counts(&self) -> [BTreeMap<(String, Slot), usize>; 2] {
+        let mut out = BTreeMap::new();
+        for r in self.roots.values().filter(|r| r.life.counts()) {
+            for h in r.records().filter(|h| h.rec.opener().is_some()) {
+                *out.entry((r.group.clone(), h.rec.slot())).or_default() += 1;
+            }
+        }
+        [self.open.clone(), out]
     }
 
     /// The meters as kept.
