@@ -168,7 +168,7 @@ pub(crate) struct Life {
     /// did not see which intake was first.
     pub(crate) missed: bool,
     /// Whether it was closed when it came; `None` = not judged yet.
-    late: Option<bool>,
+    pub(crate) late: Option<bool>,
     /// Closed here.
     pub(crate) closed: Option<Closed>,
     /// The deciding proposal; `None` on a decision known by marks alone.
@@ -333,15 +333,19 @@ pub(crate) struct Facts {
     retention: u64,
 }
 
+/// So many others include an honest one, or are all there are.
+pub(crate) fn vouchers(m: usize, seats: usize) -> usize {
+    m.min(seats.saturating_sub(1)).max(1)
+}
+
 impl Facts {
     /// Seats that settle a question no block settles.
     fn quorum(&self) -> usize {
         (self.seats.len() + 1).saturating_sub(self.m).max(1)
     }
 
-    /// So many others include an honest one, or are all there are.
     fn vouchers(&self) -> usize {
-        self.m.min(self.seats.len().saturating_sub(1)).max(1)
+        vouchers(self.m, self.seats.len())
     }
 
     /// How the others say `e` ended.
@@ -921,15 +925,15 @@ impl State {
     /// Notes that the decision on `id` left through the release gate, with
     /// the released version of an answer; for a message that is its id. What
     /// waited long is kept as long as what left at once.
-    pub(crate) fn ext_note_released(o: &mut Open, id: Hash, version: Option<&str>, now: u64) {
+    pub(crate) fn ext_note_released(o: &mut Open, id: Hash, version: Option<&str>, at: u64) {
         let Some(message) = o.shelf.root(&id).map(is_message) else { return };
         o.shelf.edit(&id, |life| {
             life.let_out = true;
             life.waited = None;
             if message {
-                life.closed = Some(Closed { kind: ClosedKind::Sent, at: now });
+                life.closed = Some(Closed { kind: ClosedKind::Sent, at });
             } else if let Some(c) = life.closed.as_mut() {
-                c.at = c.at.max(now);
+                c.at = c.at.max(at);
             }
             if let Some(v) = version.filter(|v| !life.released.iter().any(|r| r == v)) {
                 if life.released.len() >= RELEASED_MAX {

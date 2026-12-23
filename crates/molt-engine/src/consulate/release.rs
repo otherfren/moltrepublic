@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::view::ReleaseView;
 use molt_core::consulate::{decision_of, message_of, ModeValue};
-use molt_core::ext_store::{ClosedKind, Role};
+use molt_core::ext_store::{ClosedKind, Mark, Role};
 use molt_core::{ChainBlock, ChainChange, ProposalState, SupersededKind, Surface};
 use molt_net::ext_frames::Hash;
 use serde_json::Value;
 
-use crate::ext_store::consulate::{closed_by_off, holds_version, is_decision, is_message, Entry, Waited};
+use crate::ext_store::consulate::{closed_by_off, holds_version, is_decision, is_message, marks, vouchers, Entry, Waited};
 use crate::ext_store::shelf::hash_of;
 use crate::ext_store::Open;
 use crate::State;
@@ -169,14 +169,32 @@ impl State {
         secs
     }
 
+    /// When it left the DAO: a seat that comes later goes by the others, or
+    /// it would keep it longer than they do.
+    fn left_at(&self, e: &Entry, version: Option<&str>, now: u64) -> u64 {
+        let (me, roster) = (self.member(), self.roster());
+        let says = |m: &&Mark| match version {
+            Some(v) => m.released.iter().any(|r| r == v),
+            // a mark does not tell that a discard left
+            None => e.life.late == Some(true),
+        };
+        let others = marks(e).filter(|m| m.by != me && roster.contains(&m.by)).filter(says);
+        let at: Vec<u64> = others.filter_map(|m| m.closed).map(|c| c.at).collect();
+        if at.len() < vouchers(self.threshold(), roster.len()) {
+            return now;
+        }
+        at.into_iter().max().unwrap_or(now).min(now)
+    }
+
     /// Lets out what is due and here, durably before anybody reads it.
     fn let_out(&self, o: &mut Open, due: Vec<Hash>, now: u64) {
         let mut before = Vec::new();
         for id in due {
             let Some(e) = o.shelf.root(&id).filter(|e| Self::can_leave(e)) else { continue };
             let version = if is_message(e) { Some(hex::encode(id)) } else { e.life.version.clone() };
+            let at = self.left_at(e, version.as_deref(), now);
             before.push((id, e.life.clone()));
-            Self::ext_note_released(o, id, version.as_deref(), now);
+            Self::ext_note_released(o, id, version.as_deref(), at);
         }
         if before.is_empty() {
             return;

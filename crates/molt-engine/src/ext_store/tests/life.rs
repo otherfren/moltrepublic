@@ -770,6 +770,33 @@ fn an_answer_that_never_left_reads_discarded() {
     assert_eq!((s.status, s.expired), (Status::Discarded, true));
 }
 
+/// A seat that comes later keeps it no longer than the others.
+#[test]
+fn a_late_release_does_not_start_the_retention_again() {
+    let mut w = World::serving(&ABC);
+    let (one, two) = (w.take_in("a", "one"), w.take_in("a", "two"));
+    w.run(6);
+    let version = w.draft(&one, "b", 1, "answer");
+    w.commit(answer(&w, &one, &version));
+    w.commit(discard(&w, &two));
+    w.heads(&ABC);
+    w.run(4);
+    let ends = [w.closed("a", &one).expect("closed").at, w.closed("a", &two).expect("closed").at];
+    w.pass(100_000);
+    w.lose_store("c");
+    w.heads(&ABC);
+    w.run(200);
+    w.heads(&ABC);
+    w.run(5);
+    let r = w.result("c", &one);
+    assert_eq!((r.text, r.available_until), (Some(x("answer")), Some(ends[0] + RETENTION)));
+    assert_eq!(w.closed("c", &two).expect("closed").at, ends[1]);
+    w.skip(ends[0] + RETENTION - w.now);
+    for name in ABC {
+        assert!(w.life(name, &one).is_none(), "{name}");
+    }
+}
+
 /// The retention runs on while off: what is over its time does not come
 /// back with `on`, nor from a seat that slept through it.
 #[test]
