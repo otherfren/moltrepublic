@@ -24,6 +24,10 @@ const TRIES_PART: u8 = 3;
 const TRIES_UNKNOWN: u8 = 5;
 /// A row left alone is asked for again after this.
 const TRIES_RESET_SECS: u64 = 3_600;
+/// A difference brings the next summary forward until it has been asked
+/// for this often, or told this long.
+const TELL_TRIES: u8 = 3;
+const TELL_SECS: u64 = 300;
 /// Roots asked for at one time.
 const ASKED_MAX: usize = 128;
 /// The next holder steps in after this.
@@ -88,6 +92,9 @@ struct Row {
     mine: Mine,
     tries: u8,
     asked: u64,
+    /// Asked for in vain with the same records on both sides: no longer a
+    /// difference to tell anybody of.
+    old: bool,
 }
 
 struct Peer {
@@ -95,6 +102,8 @@ struct Peer {
     heard: u64,
     /// Their rows that differ from this seat's.
     diff: BTreeMap<Hash, Row>,
+    /// The roots it lacks, as one hash, and since when.
+    lacks: (Hash, u64),
     /// Everything it once listed is here or settled.
     met: bool,
     wants: Bucket,
@@ -162,28 +171,40 @@ impl Sync {
             return None;
         }
         // roots only this seat has; the peer asks once it hears so
-        let mut differs = held.iter().any(|id| !rows.contains_key(id));
+        let mut only = Sha256::new();
+        let mut any = false;
+        for id in held.iter().filter(|id| !rows.contains_key(*id)) {
+            only.update(id);
+            any = true;
+        }
+        let only: Hash = only.finalize().into();
+        let lacks = old.map(|p| p.lacks).filter(|(set, _)| *set == only).unwrap_or((only, now));
+        let mut differs = any && now.saturating_sub(lacks.1) < TELL_SECS;
         let mut diff = BTreeMap::new();
         for (id, theirs) in rows {
             let here = mine(&id);
             if here == Mine::Settled || here == Mine::Digest(theirs) {
                 continue;
             }
-            differs = true;
-            let before = old.and_then(|p| p.diff.get(&id)).filter(|r| {
-                r.theirs == theirs && r.mine == here && now.saturating_sub(r.asked) < TRIES_RESET_SECS
-            });
-            diff.insert(id, before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0 }));
+            let before = old.and_then(|p| p.diff.get(&id)).filter(|r| r.theirs == theirs && r.mine == here);
+            let mut row = before.cloned().unwrap_or(Row { theirs, mine: here, tries: 0, asked: 0, old: false });
+            row.old |= row.tries >= TELL_TRIES;
+            if now.saturating_sub(row.asked) >= TRIES_RESET_SECS {
+                row.tries = 0;
+            }
+            differs |= !row.old;
+            diff.insert(id, row);
         }
         let p = self.peers.entry(from.to_string()).or_insert_with(|| Peer {
             gen,
             heard: now,
             diff: BTreeMap::new(),
+            lacks,
             met: false,
             wants: Bucket::new(now),
             turn: 0,
         });
-        (p.gen, p.heard, p.diff) = (gen, now, diff);
+        (p.gen, p.heard, p.diff, p.lacks) = (gen, now, diff, lacks);
         Some(differs)
     }
 

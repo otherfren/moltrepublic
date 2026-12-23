@@ -94,6 +94,9 @@ pub(crate) struct Held<R> {
     pub(crate) rec: R,
     /// Its hash.
     pub(crate) hash: Hash,
+    /// It came after the end of its root: kept so that the stores agree,
+    /// and nothing else.
+    pub(crate) inert: bool,
     /// The bytes are in a file.
     file: bool,
     cost: Load,
@@ -190,6 +193,8 @@ pub(crate) struct Meta {
 struct SavedRecord<R> {
     hash: String,
     file: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inert: bool,
     rec: R,
 }
 
@@ -294,7 +299,7 @@ where
             });
             for r in root.records {
                 let cost = Self::cost(&r.rec, r.file);
-                s.place(id, Held { hash: hash_of(&r.hash), file: r.file.is_some(), rec: r.rec, cost });
+                s.place(id, Held { hash: hash_of(&r.hash), inert: r.inert, file: r.file.is_some(), rec: r.rec, cost });
             }
         }
         Ok(s)
@@ -529,7 +534,18 @@ where
             self.gone.remove(&hash);
             self.put.insert(hash, rec.write());
         }
-        self.place(id, Held { hash, file: stub.is_some(), rec: stub.unwrap_or(rec), cost });
+        let inert = self.roots.get(&id).and_then(|r| r.at(&rec.slot())).is_some_and(|h| h.inert);
+        self.place(id, Held { hash, inert, file: stub.is_some(), rec: stub.unwrap_or(rec), cost });
+    }
+
+    /// Says which records of a root are inert.
+    pub(crate) fn set_inert(&mut self, id: &Hash, inert: impl Fn(&R, bool) -> bool) {
+        let Some(root) = self.roots.get_mut(id) else { return };
+        for h in root.slots.values_mut() {
+            let now = inert(&h.rec, h.inert);
+            self.dirty |= now != h.inert;
+            h.inert = now;
+        }
     }
 
     /// Removes a root and leaves its tombstone.
@@ -609,6 +625,7 @@ where
                         .map(|h| SavedRecord {
                             hash: hex::encode(h.hash),
                             file: h.file.then_some(h.cost.disk),
+                            inert: h.inert,
                             rec: h.rec.clone(),
                         })
                         .collect(),

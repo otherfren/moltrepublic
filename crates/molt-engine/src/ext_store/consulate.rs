@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::shelf::{hash_of, RootEntry, RootLife, Slot, StoreRecord, Tomb};
+use super::shelf::{hash_of, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb};
 use super::{Open, Store, Verdict};
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -219,13 +219,18 @@ pub(crate) fn request_of(e: &Entry) -> Option<&Request> {
     }
 }
 
+/// The records that count.
+fn live(e: &Entry) -> impl Iterator<Item = &Held<ExtRecord>> {
+    e.records().filter(|h| !h.inert)
+}
+
 pub(crate) fn intakes(e: &Entry) -> impl Iterator<Item = &Intake> {
-    e.records().filter_map(|h| if let ExtRecord::Intake(i) = &h.rec { Some(i) } else { None })
+    live(e).filter_map(|h| if let ExtRecord::Intake(i) = &h.rec { Some(i) } else { None })
 }
 
 /// The copies of a message, one per seat that signed one; none in a request.
 pub(crate) fn messages(e: &Entry) -> impl Iterator<Item = &Message> {
-    e.records().filter_map(|h| if let ExtRecord::Message(m) = &h.rec { Some(m) } else { None })
+    live(e).filter_map(|h| if let ExtRecord::Message(m) = &h.rec { Some(m) } else { None })
 }
 
 pub(crate) fn is_message(e: &Entry) -> bool {
@@ -238,7 +243,7 @@ pub(crate) fn marks(e: &Entry) -> impl Iterator<Item = &Mark> {
 
 /// The versions put up, without their text.
 pub(crate) fn contents(e: &Entry) -> impl Iterator<Item = &Content> {
-    e.records().filter_map(|h| if let ExtRecord::Content(c) = &h.rec { Some(c) } else { None })
+    live(e).filter_map(|h| if let ExtRecord::Content(c) = &h.rec { Some(c) } else { None })
 }
 
 pub(crate) fn has_cancel(e: &Entry) -> bool {
@@ -256,6 +261,18 @@ pub(crate) fn confirmed<'a>(e: &'a Entry, version: &str) -> Option<&'a Confirm> 
 /// Whether `version` can be put to the vote, or sent, as `role`.
 pub(crate) fn holds_version(e: &Entry, role: Role, version: &str) -> bool {
     contents(e).any(|c| c.role == role && c.version == version)
+}
+
+/// Which end holds where several apply, whatever came first here: the
+/// reasons are asked for in this order.
+fn rank(kind: ClosedKind) -> u8 {
+    match kind {
+        ClosedKind::Answer | ClosedKind::Discard | ClosedKind::Sent => 4,
+        ClosedKind::Withdrawn => 3,
+        ClosedKind::Off => 2,
+        ClosedKind::Revoked => 1,
+        ClosedKind::Dropped => 0,
+    }
 }
 
 pub(crate) fn is_decision(kind: ClosedKind) -> bool {
@@ -582,14 +599,24 @@ impl State {
         if old.is_some_and(|h| h.hash == o.shelf.name(rec) || !rec.beats(&h.rec)) {
             return Verdict::Known;
         }
-        if old.is_none() {
+        let ended = e.life.closed.is_some() || all_before_off(&mode, e);
+        let new = old.is_none();
+        // the others may have had it before the end: kept, and not counted
+        let inert = new
+            && match rec {
+                // it would reopen what an off had closed
+                ExtRecord::Intake(_) | ExtRecord::Message(_) => ended,
+                ExtRecord::Content(_) => ended && !decided,
+                _ => false,
+            };
+        if inert && local {
+            return Verdict::No(CLOSED);
+        }
+        if new {
             match rec {
-                // a later intake would reopen what an off had closed
-                ExtRecord::Intake(_) | ExtRecord::Message(_) if e.life.closed.is_some() || all_before_off(&mode, e) => {
-                    return Verdict::No(CLOSED);
+                ExtRecord::Message(m) if !inert && undecided(&o.shelf, m) >= 2 * MESSAGES_PER_SEAT => {
+                    return Verdict::No("messages");
                 }
-                ExtRecord::Message(m) if undecided(&o.shelf, m) >= 2 * MESSAGES_PER_SEAT => return Verdict::No("messages"),
-                ExtRecord::Content(_) if e.life.closed.is_some() && !decided => return Verdict::No(CLOSED),
                 ExtRecord::Content(c) => {
                     let of_seat = e.records().filter(|h| matches!(&h.rec, ExtRecord::Content(x) if x.by == c.by)).count();
                     if of_seat >= CONTENTS_PER_SEAT && !decided {
@@ -601,6 +628,9 @@ impl State {
         }
         match o.shelf.put(rec.clone(), local) {
             Ok(()) => {
+                if inert {
+                    o.shelf.set_inert(&id, |r, was| was || r.slot() == rec.slot());
+                }
                 o.touched.insert(id);
                 Verdict::Took
             }
@@ -643,24 +673,19 @@ impl State {
         if let Some((pid, kind, _)) = f.decisions.get(id) {
             return Some((*kind, Some(*pid)));
         }
-        if f.off(e) {
-            return Some((ClosedKind::Off, None));
-        }
-        if f.revoked.contains(&e.group) {
-            return Some((ClosedKind::Revoked, None));
-        }
-        let others = |want: fn(&Mark) -> bool| marks(e).filter(|m| f.seats.contains(&m.by) && want(m)).count();
-        if e.at(&CANCEL).is_some() && others(|m| m.ack) >= f.quorum() {
-            return Some((ClosedKind::Withdrawn, None));
-        }
         // the group may have dropped the decision: the others know
-        let closed = |m: &Mark| m.closed.filter(|c| is_decision(c.kind));
-        let known = marks(e).filter(|m| m.by != f.me && f.seats.contains(&m.by)).filter_map(closed);
-        let known: Vec<Closed> = known.collect();
+        let known: Vec<Closed> = f.others(e).filter(|c| is_decision(c.kind)).collect();
         if f.decisions.len() >= DECISIONS_KEPT && known.len() >= f.quorum().max(f.vouchers()) {
             return known.iter().max_by_key(|c| c.at).map(|c| (c.kind, None));
         }
-        None
+        let acks = marks(e).filter(|m| f.seats.contains(&m.by) && m.ack).count();
+        if e.at(&CANCEL).is_some() && acks >= f.quorum() {
+            return Some((ClosedKind::Withdrawn, None));
+        }
+        if f.off(e) {
+            return Some((ClosedKind::Off, None));
+        }
+        f.revoked.contains(&e.group).then_some((ClosedKind::Revoked, None))
     }
 
     /// The same for a message; a decision alone closes none.
@@ -668,16 +693,16 @@ impl State {
         if life.let_out && life.decided.is_some() {
             return Some((ClosedKind::Sent, life.decided));
         }
+        let sent = f.others(e).filter(|c| c.kind == ClosedKind::Sent).count();
+        let forgotten = f.messages.len() >= MESSAGES_KEPT && life.decided.is_none();
+        if forgotten && sent >= f.quorum().max(f.vouchers()) {
+            return Some((ClosedKind::Sent, None));
+        }
         if f.off(e) {
             return Some((ClosedKind::Off, None));
         }
         if f.revoked.contains(&e.group) {
             return Some((ClosedKind::Revoked, None));
-        }
-        let sent = |m: &&Mark| m.by != f.me && f.seats.contains(&m.by) && m.closed.is_some_and(|c| c.kind == ClosedKind::Sent);
-        let forgotten = f.messages.len() >= MESSAGES_KEPT && life.decided.is_none();
-        if forgotten && marks(e).filter(sent).count() >= f.quorum().max(f.vouchers()) {
-            return Some((ClosedKind::Sent, None));
         }
         let lost = match f.cards.get(name) {
             Some(open) => !open,
@@ -723,10 +748,15 @@ impl State {
             life.late = Some(false);
         }
         if let Some((kind, pid)) = reason {
-            let over = life.closed.is_some_and(|c| is_decision(kind) && !is_decision(c.kind));
+            let over = life.closed.filter(|c| rank(kind) > rank(c.kind));
             let waits = late && f.now < life.since.saturating_add(LATE_SECS);
-            if (life.closed.is_none() || over) && !waits {
-                let at = if late && !over { Self::ext_closed_at(f, e) } else { f.now };
+            if (life.closed.is_none() || over.is_some()) && !waits {
+                let at = match over {
+                    // what a decision leaves is kept from its release
+                    Some(c) if rank(kind) < rank(ClosedKind::Sent) => c.at,
+                    None if late => Self::ext_closed_at(f, e),
+                    _ => f.now,
+                };
                 life.closed = Some(Closed { kind, at });
             }
             if life.closed.is_some_and(|c| c.kind == kind) && pid.is_some() {
@@ -760,6 +790,8 @@ impl State {
             o.gone = true;
             return;
         }
+        let reopened = e.life.closed.is_some() && life.closed.is_none();
+        let version = life.version.clone().filter(|_| life.version != e.life.version);
         if e.at(&CANCEL).is_some() && o.shelf.meta.synced && life.closed.is_none() {
             let forgotten = life.caught && !f.settled;
             life.acked |= !forgotten && !f.signed.contains(&name);
@@ -768,14 +800,17 @@ impl State {
             o.shelf.edit(id, |l| *l = life);
             o.changed = true;
         }
+        if reopened || version.is_some() {
+            let decided = |r: &ExtRecord| matches!(r, ExtRecord::Content(c) if Some(&c.version) == version.as_ref());
+            o.shelf.set_inert(id, |r, was| was && !reopened && !decided(r));
+        }
         self.ext_mark(o, f, id);
     }
 
     /// The latest the others name, so one false mark never hastens the
     /// deletion.
     fn ext_closed_at(f: &Facts, e: &Entry) -> u64 {
-        let others = marks(e).filter(|m| m.by != f.me && f.seats.contains(&m.by));
-        let at: Vec<u64> = others.filter_map(|m| m.closed.map(|c| c.at)).collect();
+        let at: Vec<u64> = f.others(e).map(|c| c.at).collect();
         if at.len() < f.vouchers() {
             return f.now;
         }
