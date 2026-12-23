@@ -45,8 +45,8 @@ const OWN_SECS: u64 = 7 * 86_400;
 const AGAIN_SECS: u64 = 3_600;
 /// One that repeats itself lacks our receipt; it goes out again this often.
 const RECEIPT_SECS: u64 = 600;
-/// Repeats of deleted messages answered at once.
-const ECHOES_MAX: usize = 256;
+/// Repeats of deleted messages of one partner answered at once.
+const ECHOES_PER_PARTNER: usize = 64;
 const LISTENERS: usize = 2;
 const DAY: u64 = 86_400;
 /// After a listener ended or could not start.
@@ -643,9 +643,10 @@ impl State {
             last.map_or(roots.contains(root), |last| *heard > last)
         };
         let again: BTreeMap<String, u64> = post.again.iter().filter(|(r, h)| answered(r, h)).map(|(r, h)| (r.clone(), *h)).collect();
+        let g = self.dip_group();
         let post = &mut self.dip.post;
         post.again = again;
-        post.echoes.retain(|_, e| e.heard || e.sent.is_some_and(|at| passed < at.saturating_add(RECEIPT_SECS)));
+        post.echoes.retain(|_, e| g.peer(&e.peer).is_some() && e.heard || e.sent.is_some_and(|at| passed < at.saturating_add(RECEIPT_SECS)));
         post.tried = tried;
         post.first.retain(|r, _| roots.contains(r));
         post.failed.retain(|r, _| roots.contains(r));
@@ -852,7 +853,8 @@ impl State {
             self.dip.post.heard.insert(c.peer.clone(), passed);
             if let (Some(End::Heard { receipt: Some(sig), .. }), Some(receipt)) = (&deleted, said.receipt()) {
                 let echoes = &mut self.dip.post.echoes;
-                if echoes.len() < ECHOES_MAX || echoes.contains_key(&digest) {
+                let taken = echoes.values().filter(|e| e.peer == c.peer).count();
+                if taken < ECHOES_PER_PARTNER || echoes.contains_key(&digest) {
                     let e = echoes.entry(digest.clone());
                     e.or_insert_with(|| Echo { peer: c.peer.clone(), said: receipt, sig: sig.clone(), heard: true, sent: None }).heard = true;
                 }

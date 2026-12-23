@@ -615,3 +615,45 @@ fn a_seats_own_texts_leave_room_for_what_keeps_a_connection() {
     p.mail(a.seat(), &m, Some("hello"));
     assert!(!holds(a.seat(), &m), "control: the connection has ended");
 }
+
+/// A partner whose receipts for deleted messages can go nowhere.
+fn a_partner_fills_no_other_partners_echoes_when(flood: bool) {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let (p, q) = (Ghost::new(&mut a, 1, "P"), Ghost::new(&mut a, 2, "Q"));
+    let short = p.card(2, "P", a.d.now + 600);
+    p.mail(a.seat(), &short, None);
+    let mails: Vec<Statement> = (0..256_u64).map(|i| p.message(&format!("{i:064x}"), "x")).collect();
+    let last = q.message(&"aa".repeat(32), "x");
+    let now = a.d.now;
+    a.seat().with_ext::<Diplomacy, _>(|_, o| {
+        for (g, s) in mails.iter().map(|s| (&p, s)).chain([(&q, &last)]) {
+            let rec = DipRecord::Inbound(Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText("x".into())), json: None });
+            let id = StoreRecord::root(&rec);
+            o.shelf.open_root(rec, "a", "", 3, true).expect("room");
+            let kind = super::book::End::Heard { peer: g.peer.clone(), receipt: Some("0".repeat(128)) };
+            let tomb = crate::ext_store::shelf::Tomb { id: hex::encode(id), owner: "a".into(), retry: "x".into(), group: String::new(), kind, closed_at: now, deleted_at: now };
+            o.shelf.bury(&id, tomb);
+        }
+    });
+    a.pass(700);
+    for s in mails.iter().filter(|_| flood) {
+        p.mail(a.seat(), s, Some("x"));
+    }
+    a.pass_by(DAY, 60, 1);
+    a.out.clear();
+    q.mail(a.seat(), &last, Some("x"));
+    a.pass(900);
+    assert!(count(&a, &q.peer, RECEIPT) > 0, "Q's repeat stays unanswered");
+}
+
+#[test]
+fn a_partner_fills_no_other_partners_echoes() {
+    a_partner_fills_no_other_partners_echoes_when(true);
+}
+
+#[test]
+fn control_a_partner_fills_no_other_partners_echoes() {
+    a_partner_fills_no_other_partners_echoes_when(false);
+}
