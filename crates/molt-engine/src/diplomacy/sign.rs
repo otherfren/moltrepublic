@@ -201,6 +201,8 @@ pub(crate) struct Signer {
     late: BTreeMap<u16, u64>,
     /// Digests on their way to the disk, or of a failed write.
     pinning: BTreeMap<Statement, Hash>,
+    /// Asks for what this seat does not hold yet, and when each came.
+    early: BTreeMap<Hash, (SignAsk, u64)>,
     op: u64,
     /// A session failed since the last look at who leads.
     failed: bool,
@@ -251,6 +253,7 @@ impl Signer {
             faults: BTreeMap::new(),
             late: BTreeMap::new(),
             pinning: BTreeMap::new(),
+            early: BTreeMap::new(),
             op: 0,
             failed: false,
             out: Vec::new(),
@@ -269,6 +272,7 @@ impl Signer {
     /// The mode changed, or the republic closes: every nonce goes.
     pub(crate) fn drop_sessions(&mut self) {
         self.sessions.clear();
+        self.early.clear();
     }
 
     /// The DAO is to say this, with the key of `gen`. Over [`JOBS_MAX`] it is
@@ -427,6 +431,26 @@ impl Signer {
         let own = coordinator_of(&ask.session) == from && !self.faulty(from, env.now);
         if own && self.enter(ask, env).is_some() {
             self.send_commit(&ask.session);
+        } else if own && !self.holds(ask, env) {
+            // the record it speaks of may still be on its way
+            let of_seat = self.early.keys().filter(|id| coordinator_of(id) == from).count();
+            if of_seat < PER_COORDINATOR {
+                self.early.entry(ask.session).or_insert((ask.clone(), env.now));
+            }
+        }
+    }
+
+    fn holds(&self, ask: &SignAsk, env: &SignEnv<'_>) -> bool {
+        let statement = Statement { kind: ask.kind, reference: ask.reference };
+        (env.statement)(&statement).is_some_and(|m| digest(&m) == Ok(ask.digest))
+    }
+
+    fn on_early(&mut self, env: &SignEnv<'_>) {
+        self.early.retain(|_, (_, at)| env.now < at.saturating_add(SHARE_SECS));
+        let ready: Vec<SignAsk> = self.early.values().filter(|(ask, _)| self.holds(ask, env)).map(|(ask, _)| ask.clone()).collect();
+        for ask in ready {
+            self.early.remove(&ask.session);
+            self.on_ask(coordinator_of(&ask.session), &ask, env);
         }
     }
 
@@ -620,6 +644,7 @@ impl Signer {
     /// Time passes.
     pub(crate) fn tick(&mut self, env: &SignEnv<'_>) -> Vec<SignOut> {
         self.expire(env);
+        self.on_early(env);
         let own: Vec<Hash> = self.sessions.iter().filter(|(_, s)| s.coordinator == self.me).map(|(id, _)| *id).collect();
         for id in own {
             self.pack(id, env);

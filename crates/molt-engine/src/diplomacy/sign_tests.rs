@@ -177,6 +177,11 @@ impl World {
         self.nodes.iter().flat_map(|n| n.signed.iter().map(|(_, m)| m.clone())).collect()
     }
 
+    fn first_in_line(&self) -> usize {
+        let n = u16::try_from(self.nodes.len()).expect("small");
+        usize::from((1..=n).min_by_key(|s| rank(&what(1), *s)).expect("seats"))
+    }
+
     fn leader(&self) -> usize {
         let asked = |n: &Node| n.sent.iter().any(|f| matches!(f, DipFrame::Ask(_)));
         1 + self.nodes.iter().position(asked).expect("somebody asked")
@@ -300,6 +305,23 @@ fn a_signer_refuses_what_its_chain_lacks() {
     w.want(1);
     w.pass(300);
     assert!(w.signed().is_empty());
+}
+
+/// The ask outran the record it speaks of: it waits, and no turn is lost.
+#[test]
+fn an_early_ask_is_answered_once_the_record_is_here() {
+    for (late, signed) in [(100, 1), (130, 0)] {
+        let mut w = World::new(3, 3, 4);
+        let first = w.first_in_line();
+        let slow = first % 3 + 1;
+        w.nodes[slow - 1].knows.clear();
+        w.want(1);
+        w.pass(late);
+        assert!(w.signed().is_empty());
+        w.nodes[slow - 1].knows.insert(what(1), b"we agree".to_vec());
+        w.pass(5);
+        assert_eq!(w.signed().len(), signed, "after {late} s");
+    }
 }
 
 /// Between its commitment and the package the statement stopped to hold.
