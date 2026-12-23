@@ -893,7 +893,7 @@ impl State {
         self.ext_open_store(now);
         let noted = self.with_ext(|st, o| {
             let old = o.shelf.meta.signed.get(&request).copied();
-            if old.is_some_and(|h| h >= height) && !o.shelf.dirty() {
+            if old.is_some_and(|h| h >= height) && o.shelf.is_durable(o.shelf.stamp()) {
                 return true;
             }
             o.shelf.meta.signed.insert(request, old.map_or(height, |h| h.max(height)));

@@ -30,6 +30,7 @@ use crate::chain::test_support::{wire, Builder};
 mod life;
 mod messages;
 mod repair;
+mod size;
 
 const T0: u64 = 1_800_000_000;
 const RETENTION: u64 = 259_200;
@@ -594,7 +595,7 @@ fn a_flooding_seat_leaves_room_in_the_store() {
     assert!(c <= ROOTS_MAX / 2 && b >= c / 2 - 1 && a >= b / 2 - 1, "{c} {b} {a}");
     assert!(shelf.total().index <= INDEX_MAX);
     assert_eq!(shelf.meters(), shelf.recount());
-    let step = shelf.step().expect("serialises");
+    let step = shelf.step().expect("serialises").build();
     assert!(u64::try_from(step.index.body.len()).expect("fits") <= INDEX_MAX, "the estimate covers the bytes");
     // disk: one seat's share ends at half
     let mut shelf = Store::new(&w.rid());
@@ -607,7 +608,8 @@ fn a_flooding_seat_leaves_room_in_the_store() {
             break;
         }
         // written: the memory is free again
-        shelf.stepped();
+        drop(shelf.step().expect("serialises"));
+        shelf.stepped(true);
         n += 1;
     }
     let half = 64 * 1024 * 1024;

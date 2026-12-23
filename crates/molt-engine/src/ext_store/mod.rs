@@ -12,6 +12,7 @@ pub(crate) mod shelf;
 pub(crate) mod sync;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use molt_core::consulate::ConsulateRefusal;
 use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
@@ -41,6 +42,8 @@ const QUEUE_RESERVE: usize = 24;
 const OUTBOX_MAX: usize = 1_024;
 /// Record bytes that go to the disk without waiting.
 const OWED_MAX: usize = 4 * 1024 * 1024;
+/// Bytes of an index whose write takes no longer than a beat may.
+const WAIT_BELOW: u64 = 1024 * 1024;
 /// The full sweep and the retry after a failed read.
 const SWEEP_SECS: u64 = 60;
 /// How long a request refused for good is not asked for.
@@ -140,8 +143,12 @@ pub(crate) struct Open {
     refused: BTreeMap<Hash, u64>,
     /// The same for want of room, by the seat they came from.
     full: BTreeMap<(Hash, String), u64>,
-    /// Own records to broadcast once durable.
-    outbox: VecDeque<Hash>,
+    /// Own records to broadcast, and the step that makes each durable.
+    outbox: VecDeque<(Hash, u64)>,
+    /// The step on its way to the disk.
+    writing: Option<Receiver<Result<(), StorageError>>>,
+    /// The step that makes the next summary's number durable.
+    summary_step: Option<u64>,
     /// Frames of the item being sent.
     tx: VecDeque<Vec<u8>>,
     /// The head the roots were judged on.
@@ -154,6 +161,8 @@ pub(crate) struct Open {
     heard: BTreeSet<String>,
     written_at: u64,
     write_failed: bool,
+    /// An index smaller than this is waited for.
+    wait_below: u64,
     /// Frames per beat the relays take, since when, and the refusals seen.
     pace: usize,
     paced_at: u64,
@@ -185,6 +194,8 @@ impl Open {
             refused: BTreeMap::new(),
             full: BTreeMap::new(),
             outbox: VecDeque::new(),
+            writing: None,
+            summary_step: None,
             tx: VecDeque::new(),
             head: None,
             swept_at: 0,
@@ -193,6 +204,7 @@ impl Open {
             heard: BTreeSet::new(),
             written_at: 0,
             write_failed: false,
+            wait_below: WAIT_BELOW,
             pace: FRAMES_PER_BEAT,
             paced_at: 0,
             failed: 0,
@@ -210,7 +222,7 @@ impl Open {
 
     /// Queues an own record for the peers.
     pub(crate) fn broadcast(&mut self, hash: Hash) {
-        self.outbox.push_back(hash);
+        self.outbox.push_back((hash, self.shelf.stamp()));
         if self.outbox.len() > OUTBOX_MAX {
             self.outbox.pop_front();
         }
@@ -434,33 +446,81 @@ impl State {
         o.shelf.touch();
     }
 
-    /// Makes the disk match. `false`: it does not.
+    /// Notes what came of the step on its way. `wait`: only once it is known.
+    fn ext_written(o: &mut Open, wait: bool) {
+        let Some(rx) = o.writing.as_ref() else { return };
+        let gone = || Err(StorageError::Corrupt("the writer is gone".to_string()));
+        let done = if wait {
+            rx.recv().unwrap_or_else(|_| gone())
+        } else {
+            match rx.try_recv() {
+                Ok(done) => done,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => gone(),
+            }
+        };
+        o.writing = None;
+        o.shelf.stepped(done.is_ok());
+        if let Err(e) = &done {
+            if !o.write_failed {
+                tracing::error!(error = %e, "ext_store=not_written");
+            }
+        }
+        o.write_failed = done.is_err();
+    }
+
+    /// Hands what changed to the writer. One step at a time.
+    fn ext_write_start(&self, o: &mut Open, now: u64) {
+        Self::ext_written(o, false);
+        if o.writing.is_some() || !o.shelf.dirty() {
+            return;
+        }
+        let Some(active) = self.active.as_ref() else { return };
+        o.written_at = now;
+        match o.shelf.step() {
+            Ok(step) => {
+                o.writing = active.handle.apply_ext_later(BOOK, move || Ok(step.build()));
+                if o.writing.is_none() {
+                    o.shelf.stepped(false);
+                    o.write_failed = true;
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "ext_store=not_written");
+                o.write_failed = true;
+            }
+        }
+    }
+
+    /// Makes the disk match and waits for it: for what must not be lost once
+    /// it is answered. `false`: it does not.
     pub(crate) fn ext_write(&self, o: &mut Open, now: u64) -> bool {
+        Self::ext_written(o, true);
         if !o.shelf.dirty() {
             return true;
         }
-        let Some(active) = self.active.as_ref() else { return false };
-        o.written_at = now;
-        let done = o.shelf.step().and_then(|step| active.handle.apply_ext_blocking(BOOK, step).map_err(|e| e.to_string()));
-        match done {
-            Ok(()) => o.shelf.stepped(),
-            Err(e) => {
-                if !o.write_failed {
-                    tracing::error!(error = %e, "ext_store=not_written");
-                }
-                o.write_failed = true;
-                return false;
-            }
+        if self.active.is_none() {
+            return false;
         }
-        o.write_failed = false;
-        true
+        self.ext_write_start(o, now);
+        Self::ext_written(o, true);
+        !o.shelf.dirty()
+    }
+
+    /// The same without waiting, unless there is little to write.
+    fn ext_write_soon(&self, o: &mut Open, now: u64) {
+        self.ext_write_start(o, now);
+        if o.shelf.total().index < o.wait_below {
+            Self::ext_written(o, true);
+        }
     }
 
     /// A large index is written less often: it is written whole.
     fn ext_write_if_due(&self, o: &mut Open, now: u64) {
+        Self::ext_written(o, false);
         let every = 1 + o.shelf.total().index / (1024 * 1024);
         if now >= o.written_at.saturating_add(every) || o.shelf.owed() > OWED_MAX || o.written_at > now {
-            self.ext_write(o, now);
+            self.ext_write_soon(o, now);
         }
     }
 
@@ -544,8 +604,11 @@ impl State {
     /// Fills the send queue with the next item. `false`: nothing to say.
     fn ext_next(&self, o: &mut Open, now: u64) -> bool {
         // what others hear of must survive a crash here
-        while !o.shelf.dirty() {
-            let Some(hash) = o.outbox.pop_front() else { break };
+        while let Some((hash, step)) = o.outbox.front().copied() {
+            if !o.shelf.is_durable(step) {
+                break;
+            }
+            o.outbox.pop_front();
             if self.ext_record_frames(o, &hash) {
                 return true;
             }
@@ -592,6 +655,10 @@ impl State {
     }
 
     fn ext_next_summary(&self, o: &mut Open, now: u64) -> bool {
+        if let Some(step) = o.summary_step {
+            self.ext_write_soon(o, now);
+            return self.ext_say_summary(o, step);
+        }
         if now < o.summary_due {
             return false;
         }
@@ -602,9 +669,18 @@ impl State {
         let gen = now.max(o.shelf.meta.gen.saturating_add(1));
         o.shelf.meta.gen = if asks(gen) == o.shelf.meta.synced { gen.saturating_add(1) } else { gen };
         o.shelf.touch();
-        if !self.ext_write(o, now) {
+        let step = o.shelf.stamp();
+        self.ext_write_soon(o, now);
+        self.ext_say_summary(o, step)
+    }
+
+    /// The summary, once its number is durable by `step`.
+    fn ext_say_summary(&self, o: &mut Open, step: u64) -> bool {
+        if !o.shelf.is_durable(step) {
+            o.summary_step = Some(step).filter(|_| !o.write_failed);
             return false;
         }
+        o.summary_step = None;
         let mut rows = o.shelf.rows();
         if rows.len() > SUMMARY_ROWS_MAX {
             tracing::error!(rows = rows.len(), "ext_summary=truncated");

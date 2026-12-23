@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::mpsc::Receiver;
 
 use molt_core::ext_store::{Book, RECORD_MAX};
 use molt_core::{put_bytes, put_count};
@@ -305,6 +306,21 @@ impl StorageHandle {
     /// As there, or the writer is gone.
     pub fn apply_ext_blocking(&self, book: Book, change: ExtChange) -> Result<(), StorageError> {
         self.ext_blocking(move |ws| ws.apply_ext(book, &change))
+    }
+
+    /// The same with a step that is put together on the writer thread.
+    /// `None` when the writer is gone; otherwise what comes of it.
+    pub fn apply_ext_later(
+        &self,
+        book: Book,
+        step: impl FnOnce() -> Result<ExtChange, StorageError> + Send + 'static,
+    ) -> Option<Receiver<Result<(), StorageError>>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let req = Request(Box::new(move |ws| {
+            let _ = tx.send(step().and_then(|change| ws.apply_ext(book, &change)));
+        }));
+        self.tx.send(WriterMsg::ExtFiles(req)).ok()?;
+        Some(rx)
     }
 
     /// [`OpenedWorkspace::load_ext`].

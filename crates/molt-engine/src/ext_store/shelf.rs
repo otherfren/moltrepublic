@@ -4,10 +4,12 @@
 //! their room, the tombstones, and the disk step owed.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use molt_core::ext_store::record_hash_bytes;
 use molt_net::ext_frames::{row_digest, Hash, RowDigest, SUMMARY_ROWS_MAX};
 use molt_storage::ext_files::{ExtChange, ExtIndex};
+use molt_storage::StorageError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -136,6 +138,57 @@ pub(crate) struct RootEntry<R, X> {
     digest: RowDigest,
     /// Paid by the owner for the root itself.
     base: Load,
+    /// Its part of the index, until it changes.
+    saved: Option<Arc<SavedPart>>,
+}
+
+/// One root as the index has it.
+struct SavedPart {
+    json: Vec<u8>,
+    files: Vec<Hash>,
+}
+
+/// Record files by name.
+type Files = BTreeMap<Hash, Arc<Vec<u8>>>;
+
+/// A step of the disk, cheap to take: [`Self::build`] does the work and
+/// needs nothing of the store.
+pub(crate) struct Step {
+    put: Files,
+    gone: BTreeSet<Hash>,
+    meta: Vec<u8>,
+    roots: Vec<Arc<SavedPart>>,
+    tombs: Arc<Vec<u8>>,
+}
+
+impl Step {
+    /// The change of the files.
+    pub(crate) fn build(self) -> ExtChange {
+        let len: usize = self.roots.iter().map(|r| r.json.len() + 1).sum();
+        // [`SavedBody`], from parts serialised before
+        let mut body = Vec::with_capacity(len + self.meta.len() + self.tombs.len() + 64);
+        body.extend_from_slice(format!("{{\"v\":{BODY_V},\"meta\":").as_bytes());
+        body.extend_from_slice(&self.meta);
+        body.extend_from_slice(b",\"roots\":[");
+        for (i, r) in self.roots.iter().enumerate() {
+            if i > 0 {
+                body.push(b',');
+            }
+            body.extend_from_slice(&r.json);
+        }
+        body.extend_from_slice(b"],\"tombs\":");
+        body.extend_from_slice(&self.tombs);
+        body.push(b'}');
+        ExtChange {
+            put: self.put.iter().map(|(h, b)| (hex::encode(h), b.to_vec())).collect(),
+            index: ExtIndex { records: self.roots.iter().flat_map(|r| &r.files).map(hex::encode).collect(), body },
+            drop: self.gone.iter().map(hex::encode).collect(),
+        }
+    }
+}
+
+fn json<T: Serialize>(v: &T) -> Result<Vec<u8>, StorageError> {
+    serde_json::to_vec(v).map_err(|e| StorageError::Corrupt(e.to_string()))
 }
 
 impl<R, X> RootEntry<R, X> {
@@ -240,9 +293,15 @@ pub(crate) struct Shelf<R, X, K> {
     /// Roots that count, by group and an opener's slot.
     open: BTreeMap<(String, Slot), usize>,
     /// Record files owed to the disk.
-    put: BTreeMap<Hash, Vec<u8>>,
+    put: Files,
     gone: BTreeSet<Hash>,
     dirty: bool,
+    /// The step on its way: what it writes and removes.
+    flight: Option<(Files, BTreeSet<Hash>)>,
+    /// Steps taken, and the last durable one.
+    steps: u64,
+    durable: u64,
+    saved_tombs: Option<Arc<Vec<u8>>>,
 }
 
 /// Why a record finds no room.
@@ -268,6 +327,10 @@ where
             put: BTreeMap::new(),
             gone: BTreeSet::new(),
             dirty: false,
+            flight: None,
+            steps: 0,
+            durable: 0,
+            saved_tombs: None,
         }
     }
 
@@ -303,6 +366,7 @@ where
                 slots: BTreeMap::new(),
                 digest: row_digest(&BTreeSet::new()),
                 base,
+                saved: None,
             });
             for r in root.records {
                 let cost = Self::cost(&r.rec, r.file);
@@ -325,6 +389,7 @@ where
     pub(crate) fn edit(&mut self, id: &Hash, f: impl FnOnce(&mut X)) {
         let Some(root) = self.roots.get_mut(id) else { return };
         let before = root.life.counts();
+        root.saved = None;
         f(&mut root.life);
         let after = root.life.counts();
         self.dirty = true;
@@ -477,6 +542,7 @@ where
         let vouches = held.rec.opener().is_some() && root.life.counts();
         let old = root.slots.insert(slot.clone(), held);
         root.redigest();
+        root.saved = None;
         if vouches && old.is_none() {
             self.tally_one((group.clone(), slot), true);
         }
@@ -514,6 +580,7 @@ where
             slots: BTreeMap::new(),
             digest: row_digest(&BTreeSet::new()),
             base,
+            saved: None,
         });
         self.hold(rec);
         Ok(id)
@@ -539,7 +606,7 @@ where
         let stub = rec.stub();
         if stub.is_some() {
             self.gone.remove(&hash);
-            self.put.insert(hash, rec.write());
+            self.put.insert(hash, Arc::new(rec.write()));
         }
         let inert = self.roots.get(&id).and_then(|r| r.at(&rec.slot())).is_some_and(|h| h.inert);
         self.place(id, Held { hash, inert, file: stub.is_some(), rec: stub.unwrap_or(rec), cost });
@@ -550,8 +617,9 @@ where
         let Some(root) = self.roots.get_mut(id) else { return };
         for h in root.slots.values_mut() {
             let now = inert(&h.rec, h.inert);
-            self.dirty |= now != h.inert;
-            h.inert = now;
+            if now != h.inert {
+                (h.inert, root.saved, self.dirty) = (now, None, true);
+            }
         }
     }
 
@@ -569,6 +637,7 @@ where
             self.refund(&root.owner, &root.group, root.base);
         }
         self.tombs.insert(*id, tomb);
+        self.saved_tombs = None;
         self.dirty = true;
         while self.tombs.len() > TOMBS_MAX {
             self.drop_tomb();
@@ -592,7 +661,9 @@ where
     pub(crate) fn expire_tombs(&mut self, now: u64) {
         let before = self.tombs.len();
         self.tombs.retain(|_, t| now.saturating_sub(t.deleted_at) < TOMB_SECS);
-        self.dirty |= self.tombs.len() != before;
+        if self.tombs.len() != before {
+            (self.saved_tombs, self.dirty) = (None, true);
+        }
     }
 
     /// Something is owed to the disk.
@@ -606,22 +677,28 @@ where
 
     /// Bytes of record files owed to the disk.
     pub(crate) fn owed(&self) -> usize {
-        self.put.values().map(Vec::len).sum()
+        self.put.values().map(|b| b.len()).sum()
     }
 
-    /// The step that makes the disk match. It stays owed until
-    /// [`Self::stepped`].
+    /// The step after which what is here now is durable.
+    pub(crate) fn stamp(&self) -> u64 {
+        self.steps + u64::from(self.dirty)
+    }
+
+    pub(crate) fn is_durable(&self, stamp: u64) -> bool {
+        stamp <= self.durable
+    }
+
+    /// Takes the step that makes the disk match; one at a time, until
+    /// [`Self::stepped`]. Only what changed is serialised.
     ///
     /// # Errors
-    /// The body does not serialise.
-    pub(crate) fn step(&self) -> Result<ExtChange, String> {
-        let body = SavedBody::<R, X, K> {
-            v: BODY_V,
-            meta: self.meta.clone(),
-            roots: self
-                .roots
-                .iter()
-                .map(|(id, r)| SavedRoot {
+    /// It does not serialise.
+    pub(crate) fn step(&mut self) -> Result<Step, StorageError> {
+        let mut roots = Vec::with_capacity(self.roots.len());
+        for (id, r) in &mut self.roots {
+            if r.saved.is_none() {
+                let root = SavedRoot {
                     id: hex::encode(id),
                     owner: r.owner.clone(),
                     group: r.group.clone(),
@@ -636,26 +713,42 @@ where
                             rec: h.rec.clone(),
                         })
                         .collect(),
-                })
-                .collect(),
-            tombs: self.tombs.values().cloned().collect(),
+                };
+                let files = r.records().filter(|h| h.file).map(|h| h.hash).collect();
+                r.saved = Some(Arc::new(SavedPart { json: json(&root)?, files }));
+            }
+            roots.extend(r.saved.clone());
+        }
+        let tombs = match self.saved_tombs.clone() {
+            Some(t) => t,
+            None => Arc::new(json(&self.tombs.values().collect::<Vec<_>>())?),
         };
-        let files = self.roots.values().flat_map(RootEntry::records).filter(|h| h.file);
-        Ok(ExtChange {
-            put: self.put.iter().map(|(h, b)| (hex::encode(h), b.clone())).collect(),
-            index: ExtIndex {
-                records: files.map(|h| hex::encode(h.hash)).collect(),
-                body: serde_json::to_vec(&body).map_err(|e| e.to_string())?,
-            },
-            drop: self.gone.iter().map(hex::encode).collect(),
-        })
+        self.saved_tombs = Some(tombs.clone());
+        let meta = json(&self.meta)?;
+        let (put, gone) = (std::mem::take(&mut self.put), std::mem::take(&mut self.gone));
+        self.flight = Some((put.clone(), gone.clone()));
+        self.steps += 1;
+        self.dirty = false;
+        Ok(Step { put, gone, meta, roots, tombs })
     }
 
-    /// The step is durable.
-    pub(crate) fn stepped(&mut self) {
-        self.put.clear();
-        self.gone.clear();
-        self.dirty = false;
+    /// The step taken last is durable, or is owed again.
+    pub(crate) fn stepped(&mut self, durable: bool) {
+        let Some((put, gone)) = self.flight.take() else { return };
+        if durable {
+            self.durable = self.steps;
+            return;
+        }
+        self.dirty = true;
+        for (hash, bytes) in put {
+            if self.names.contains_key(&hash) {
+                self.put.entry(hash).or_insert(bytes);
+            } else {
+                // some of it may be on the disk
+                self.gone.insert(hash);
+            }
+        }
+        self.gone.extend(gone.into_iter().filter(|h| !self.names.contains_key(h)));
     }
 
     /// A held record's bytes, when they are in memory; `Err` = in its file.
@@ -665,7 +758,8 @@ where
         if !held.file {
             return Some(Ok(held.rec.write()));
         }
-        Some(self.put.get(hash).cloned().ok_or(()))
+        let owed = self.put.get(hash).or_else(|| self.flight.as_ref()?.0.get(hash));
+        Some(owed.map(|b| b.to_vec()).ok_or(()))
     }
 
     /// The meters counted afresh.
