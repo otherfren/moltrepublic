@@ -1,0 +1,904 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Diplomacy on screen (`docs/12_dao_chat.md`): from the engine's lists to
+//! rows, contacts, the DAO key and vote cards. Pure; the window wiring is
+//! `actions/diplomacy.rs`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use molt_core::diplomacy::{
+    self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, threshold, ContactState,
+    ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
+    MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS,
+};
+use molt_core::{Command, MoltError, ProposalView, Reply, SurfaceSnapshot};
+use molt_engine::WalletHandle;
+use serde_json::Value;
+
+use crate::consulate::{hides, one_line, plain, short};
+use crate::i18n::Lexicon;
+use crate::labels::stamp_label;
+use crate::surfaces::{OrgStats, ProposalRowData, SurfaceData};
+use crate::{DiplomacyContactRow, DiplomacyPrint, DiplomacyRow, DiplomacySeat};
+
+/// How long a message may be under way before its row says since when.
+const PATIENCE_SECS: u64 = 86_400;
+
+/// A Diplomacy vote's own part of a card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CardPart {
+    /// This seat's own computation.
+    pub(crate) fingerprint: String,
+    /// The partner's own words: what it calls itself, or what a reply answers.
+    pub(crate) claims: String,
+    pub(crate) original: String,
+    /// The text up for the vote.
+    pub(crate) text: String,
+    pub(crate) json: String,
+    /// The text or JSON holds characters the card does not show.
+    pub(crate) hidden: bool,
+    /// So do the partner's words.
+    pub(crate) outside_hidden: bool,
+}
+
+/// What a message's card shows beside its payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    pub(crate) text: String,
+    pub(crate) json: String,
+    pub(crate) original: String,
+    pub(crate) hidden: bool,
+    pub(crate) original_hidden: bool,
+    /// Another decided reply to the same message stands.
+    pub(crate) other_reply: bool,
+}
+
+impl Said {
+    /// From the message up for the vote and the one it answers.
+    pub(crate) fn of(m: &MessageView, answered: Option<&MessageView>) -> Said {
+        let (text, json) = parts(m);
+        Said {
+            text,
+            json,
+            original: answered.map(start_of).unwrap_or_default(),
+            hidden: hides_any(m),
+            original_hidden: answered.is_some_and(hides_any),
+            other_reply: m.other_reply,
+        }
+    }
+}
+
+/// One mirror pass's facts.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Facts {
+    pub(crate) mode: Option<ModeValue>,
+    pub(crate) book: Option<ContactsView>,
+    /// The decided operations with their proposals.
+    pub(crate) group: Vec<(u64, Value)>,
+    /// By open vote: the text it is about, where this seat has it.
+    pub(crate) said: BTreeMap<u64, Said>,
+    /// The operations up for a vote.
+    pub(crate) open: Vec<Value>,
+    /// Decided, not final yet: the titles.
+    pub(crate) settling: Vec<String>,
+}
+
+impl Facts {
+    /// The decided operations of a surface read.
+    pub(crate) fn group_of(applied: &[Value], ids: &[Option<u64>]) -> Vec<(u64, Value)> {
+        applied.iter().enumerate().map(|(i, v)| (ids.get(i).copied().flatten().unwrap_or_default(), v.clone())).collect()
+    }
+
+    pub(crate) fn name_of(&self, peer: &str) -> String {
+        name_of(&self.group, peer)
+    }
+}
+
+fn name_of(group: &[(u64, Value)], peer: &str) -> String {
+    contact_of(group, peer).map_or_else(|| short(peer), |c| one_line(&c.name))
+}
+
+fn fill(template: &str, value: &str) -> String {
+    template.replacen("{}", value, 1)
+}
+
+/// `5 MB`, `1.5 MB`, `200 KB`, or the exact bytes.
+pub(crate) fn size(bytes: u32) -> String {
+    match bytes {
+        b if b >= 1_000_000 && b % 1_000_000 == 0 => format!("{} MB", b / 1_000_000),
+        b if b >= 1_000_000 && b % 100_000 == 0 => format!("{}.{} MB", b / 1_000_000, b % 1_000_000 / 100_000),
+        b if b % 1_000 == 0 => format!("{} KB", b / 1_000),
+        b => format!("{b} B"),
+    }
+}
+
+/// The message a payload is about.
+pub(crate) fn root_of(v: &Value) -> Option<String> {
+    match check(v).ok()? {
+        DiplomacyOp::Message(m) => Some(m.id),
+        DiplomacyOp::Cancel(c) => Some(c.id),
+        _ => None,
+    }
+}
+
+/// A Diplomacy vote's title; `None` = not one. Without `group` a partner has
+/// only its number.
+pub(crate) fn op_title(lang: i32, v: &Value, group: &[(u64, Value)]) -> Option<String> {
+    let l = Lexicon::of(lang);
+    let with = |template: &str, peer: &str| fill(template, &name_of(group, peer));
+    Some(match check(v).ok()? {
+        DiplomacyOp::KeyInit(k) => match k.reason {
+            KeyReason::First => l.dp_t_key_new,
+            KeyReason::Planned => l.dp_t_key_renew,
+            KeyReason::Compromise => l.dp_t_key_stolen,
+        }
+        .to_string(),
+        DiplomacyOp::KeySet(k) => fill(l.dp_t_key_set, &k.gen.to_string()),
+        DiplomacyOp::Profile(_) => l.dp_profile.to_string(),
+        DiplomacyOp::Mode(m) => match m.value {
+            ModeValue::On => l.dp_t_on,
+            ModeValue::Paused => l.dp_t_paused,
+            ModeValue::Off => l.dp_t_off,
+        }
+        .to_string(),
+        DiplomacyOp::Contact(c) => fill(l.dp_t_contact, &one_line(&c.name)),
+        DiplomacyOp::Limit(x) => with(l.dp_t_limit, &x.peer),
+        DiplomacyOp::Message(m) => with(if m.reply_to.is_some() { l.dp_t_reply } else { l.dp_t_message }, &m.peer),
+        DiplomacyOp::Cancel(c) => {
+            fill(l.dp_t_cancel, &message_of(group, &c.id).map_or_else(|| short(&c.id), |m| name_of(group, &m.peer)))
+        }
+        DiplomacyOp::Separate(s) => with(l.dp_t_separate, &s.peer),
+        DiplomacyOp::Purge(p) => with(l.dp_t_purge, &p.peer),
+    })
+}
+
+/// What a card changes, beyond its title, and whether it warns.
+pub(crate) fn op_notes(lang: i32, v: &Value, group: &[(u64, Value)]) -> (String, bool) {
+    let l = Lexicon::of(lang);
+    let plain_note = |t: &str| (t.to_string(), false);
+    let warning = |t: &str| (t.to_string(), true);
+    match check(v) {
+        Ok(DiplomacyOp::KeyInit(k)) if k.reason == KeyReason::Compromise => {
+            (format!("{}\n{}", l.dp_key_stolen_body, l.dp_key_open), true)
+        }
+        Ok(DiplomacyOp::KeyInit(_)) => plain_note(l.dp_key_open),
+        Ok(DiplomacyOp::Profile(p)) => (plain(&format!("{}\n{}", p.name, p.desc)).trim_end().to_string(), false),
+        Ok(DiplomacyOp::Mode(m)) => match m.value {
+            ModeValue::On => plain_note(""),
+            ModeValue::Paused => plain_note(l.dp_paused),
+            ModeValue::Off => warning(l.dp_off_body),
+        },
+        Ok(DiplomacyOp::Contact(c)) => {
+            let relays = plain(&format!("{}: {}", l.dp_relays, c.relays.join(", ")));
+            match contact_of(group, &c.peer) {
+                Some(was) if was.pk != c.pk => (format!("{}\n{relays}", l.dp_n_new_key), true),
+                _ => (relays, false),
+            }
+        }
+        Ok(DiplomacyOp::Limit(x)) => (format!("{} · {}", size(x.bytes), fill(l.dp_limit_now, &size(x.was))), false),
+        Ok(DiplomacyOp::Separate(s)) => {
+            let copy = if s.history == History::Keep { l.dp_keep } else { l.dp_delete };
+            (format!("{copy}\n{}", l.dp_n_unsent), true)
+        }
+        Ok(DiplomacyOp::Purge(_)) => warning(l.dp_delete_body),
+        _ => plain_note(""),
+    }
+}
+
+/// Completes the card of an open Diplomacy vote. Without the fingerprint or
+/// the text there is nothing to agree to, so this seat cannot approve.
+pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &Facts) {
+    let l = Lexicon::of(lang);
+    let Ok(op) = check(&p.payload) else { return };
+    if let Some(t) = op_title(lang, &p.payload, &f.group) {
+        row.text = t;
+    }
+    (row.notes, row.notes_bad) = op_notes(lang, &p.payload, &f.group);
+    let mut missing = "";
+    match op {
+        DiplomacyOp::Contact(c) => {
+            if let Some(own) = f.book.as_ref().and_then(|b| b.key.as_ref()) {
+                row.dip.fingerprint = dip::fingerprint(own, &c.pk);
+                match claims(&l, f, &row.dip.fingerprint) {
+                    Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
+                    None => {
+                        row.notes = format!("{}\n{}", l.dp_key_unknown, row.notes);
+                        row.notes_bad = true;
+                    }
+                }
+            } else {
+                missing = l.dp_fp_none;
+            }
+        }
+        DiplomacyOp::Message(m) => match f.said.get(&p.id.0) {
+            Some(s) => {
+                (row.dip.text, row.dip.json) = (s.text.clone(), s.json.clone());
+                (row.dip.hidden, row.dip.outside_hidden) = (s.hidden, s.original_hidden);
+                if s.other_reply {
+                    (row.notes, row.notes_bad) = (l.dp_other_reply.to_string(), true);
+                }
+                row.dip.original = match m.reply_to {
+                    Some(_) if s.original.is_empty() => l.dp_original_missing.to_string(),
+                    _ => s.original.clone(),
+                };
+            }
+            None => missing = l.dp_text_missing,
+        },
+        // the engine refuses them in the name
+        DiplomacyOp::Profile(p) => row.dip.hidden = hides(&p.desc),
+        _ => {}
+    }
+    if row.blocked.is_empty() {
+        row.blocked = missing.to_string();
+    }
+}
+
+/// Diplomacy's decisions that wait for their block to be final.
+pub(crate) fn waiting(all: &[molt_core::EffectWaiting]) -> Vec<u64> {
+    use molt_core::GatedEffect as E;
+    let ours = all.iter().filter(|w| matches!(w.effect, E::DaoKey | E::DiplomacySend | E::DiplomacyErase));
+    ours.filter_map(|w| w.id.parse().ok()).collect()
+}
+
+/// Reads what the cards and the address book need beside the surface.
+pub(crate) async fn gather(w: &WalletHandle, lang: i32, org: &OrgStats, snap: &SurfaceSnapshot) -> Facts {
+    let book = match w.execute(Command::DiplomacyContacts).await {
+        Ok(Reply::DiplomacyContacts(v)) => Some(*v),
+        _ => None,
+    };
+    let group = Facts::group_of(&snap.applied, &snap.applied_ids);
+    let mut said = BTreeMap::new();
+    for p in &snap.pending {
+        let Ok(DiplomacyOp::Message(m)) = check(&p.payload) else { continue };
+        // no text of ours is marked read by this; the partner's stays a preview
+        let Ok(Reply::DiplomacyMessage(v)) = w.execute(Command::DiplomacyRead { id: m.id }).await else { continue };
+        let answered = match &v.reply_to {
+            Some(id) => original(w, &m.peer, id).await,
+            None => None,
+        };
+        said.insert(p.id.0, Said::of(&v, answered.as_ref()));
+    }
+    let settling = settling(lang, &org.diplomacy_waiting, &group);
+    Facts { mode: org.diplomacy_mode, book, group, said, open: snap.pending.iter().map(|p| p.payload.clone()).collect(), settling }
+}
+
+/// The titles of the decisions that are not final.
+pub(crate) fn settling(lang: i32, waiting: &[u64], group: &[(u64, Value)]) -> Vec<String> {
+    let title = |id| group.iter().find(|(i, _)| i == id).and_then(|(_, v)| op_title(lang, v, group));
+    waiting.iter().filter_map(title).collect()
+}
+
+async fn original(w: &WalletHandle, peer: &str, id: &str) -> Option<MessageView> {
+    let list = Command::DiplomacyList {
+        folder: Folder::History,
+        peer: Some(peer.to_string()),
+        search: String::new(),
+        oldest_first: false,
+        around: Some(id.to_string()),
+        page: 0,
+    };
+    match w.execute(list).await {
+        Ok(Reply::DiplomacyList(v)) => v.rows.into_iter().find(|m| m.id == id),
+        _ => None,
+    }
+}
+
+/// The surface's cards, wherever they stand: complete while open, with the
+/// partner's name once decided.
+pub(crate) fn dress_tab(lang: i32, tab: &mut SurfaceData, snap: &SurfaceSnapshot, f: &Facts) {
+    let by_id = |id: i32, all: &[ProposalView]| all.iter().position(|p| i64::try_from(p.id.0) == Ok(i64::from(id)));
+    for row in tab.pending.iter_mut().filter(|r| r.dip_op) {
+        if let Some(at) = by_id(row.id, &snap.pending) {
+            dress(lang, row, &snap.pending[at], f);
+        }
+    }
+    for (rows, all) in [(&mut tab.declined, &snap.declined), (&mut tab.accepted, &snap.accepted)] {
+        for row in rows.iter_mut().filter(|r| r.dip_op) {
+            if let Some(t) = by_id(row.id, all).and_then(|at| op_title(lang, &all[at].payload, &f.group)) {
+                row.text = t;
+            }
+        }
+    }
+}
+
+/// What the partner with this fingerprint calls itself, and whether that
+/// leaves characters out.
+/// `None`: this seat has met nobody with that key.
+fn claims(l: &Lexicon, f: &Facts, fingerprint: &str) -> Option<(String, bool)> {
+    let book = f.book.as_ref()?;
+    let draft = book.drafts.iter().find(|d| d.fingerprint == fingerprint).map(|d| Some(&d.external));
+    let known = || {
+        let fits = |c: &&ContactView| c.fingerprint == fingerprint || c.new_fingerprint.as_deref() == Some(fingerprint);
+        book.contacts.iter().find(fits).map(|c| c.external.as_ref())
+    };
+    let o = draft.or_else(known)?;
+    Some(o.map(|o| (outside(l.dp_calls, &o.name, &o.desc), hides(&o.name) || hides(&o.desc))).unwrap_or_default())
+}
+
+fn outside(template: &str, name: &str, desc: &str) -> String {
+    let desc = plain(desc);
+    let name = fill(template, &one_line(name));
+    if desc.trim().is_empty() { name } else { format!("{name}\n{}", desc.trim()) }
+}
+
+/// Who can be reached, for what waits for signers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Seats {
+    pub(crate) m: usize,
+    /// Every seat, and whether it can be reached now.
+    pub(crate) all: Vec<(String, bool)>,
+}
+
+impl Seats {
+    fn online(&self) -> usize {
+        self.all.iter().filter(|(_, on)| *on).count()
+    }
+
+    fn missing(&self) -> String {
+        self.all.iter().filter(|(_, on)| !on).map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// A message state's word and tone (0 quiet, 1 waits, 2 running, 3 good, 4 bad).
+fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String, i32) {
+    let (word, tone) = match m.state {
+        MessageState::Received => (l.dp_st_received, 0),
+        MessageState::Proposed => (l.cs_st_vote, 2),
+        MessageState::Settling => (l.dp_st_settling, 2),
+        MessageState::Signing => {
+            let need = usize::from(threshold(u8::try_from(seats.m).unwrap_or(u8::MAX)));
+            let word = l.dp_st_signing.replace("{a}", &seats.online().to_string()).replace("{b}", &need.to_string());
+            return (word, if seats.online() < need { 1 } else { 2 });
+        }
+        MessageState::Sending => match m.unconfirmed_since {
+            Some(t) if now.saturating_sub(t) >= PATIENCE_SECS => return (fill(l.dp_st_unconfirmed, &stamp_label(t)), 1),
+            _ => (l.dp_st_sending, 2),
+        },
+        MessageState::Delivered => (l.dp_st_delivered, 3),
+        MessageState::Cancelled => (l.dp_st_cancelled, 0),
+        MessageState::Held => (l.dp_st_held, 1),
+    };
+    (word.to_string(), tone)
+}
+
+/// A message's parts as they are signed: ours, or the partner's.
+fn raw_parts(m: &MessageView) -> [Option<&str>; 2] {
+    let ext = m.external.as_ref();
+    let text = m.text.as_ref().or(ext.and_then(|e: &OutsideText| e.text.as_ref()));
+    let json = m.json.as_ref().or(ext.and_then(|e| e.json.as_ref()));
+    [text, json].map(|t| t.map(|t| t.0.as_str()))
+}
+
+/// The parts as the window draws them.
+fn parts(m: &MessageView) -> (String, String) {
+    let [text, json] = raw_parts(m).map(|t| t.map(plain).unwrap_or_default());
+    (text, json)
+}
+
+fn hides_any(m: &MessageView) -> bool {
+    raw_parts(m).into_iter().flatten().any(hides)
+}
+
+/// The start of a message, one line.
+pub(crate) fn start_of(m: &MessageView) -> String {
+    let (text, json) = parts(m);
+    one_line(if text.is_empty() { &json } else { &text })
+}
+
+/// A contact's or draft's line.
+pub(crate) fn contact_word(l: &Lexicon, s: ContactState) -> (&'static str, i32) {
+    match s {
+        ContactState::Settling => (l.dp_st_settling, 2),
+        ContactState::WaitingPartner => (l.dp_c_waiting, 2),
+        ContactState::Active => (l.dp_c_active, 3),
+        ContactState::VerifyAgain => (l.dp_c_verify, 1),
+        ContactState::Relink => (l.dp_c_relink, 4),
+        ContactState::EndedByPartner => (l.dp_c_ended, 1),
+        ContactState::Separated => (l.dp_c_separated, 0),
+    }
+}
+
+/// The chosen partner or draft on screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Chosen {
+    pub(crate) row: DiplomacyContactRow,
+    pub(crate) claims: String,
+    pub(crate) claims_hidden: bool,
+    pub(crate) prints: Vec<DiplomacyPrint>,
+    pub(crate) notes: Vec<String>,
+    pub(crate) relays: String,
+    pub(crate) limit: String,
+    pub(crate) no_relay: bool,
+    pub(crate) can_write: bool,
+    pub(crate) can_verify: bool,
+    pub(crate) can_limit: bool,
+    pub(crate) can_end: bool,
+    pub(crate) can_purge: bool,
+}
+
+/// The DAO key on screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct KeyShown {
+    pub(crate) line: String,
+    pub(crate) bad: bool,
+    pub(crate) running: bool,
+    pub(crate) trouble: String,
+    /// Why the last attempt failed.
+    pub(crate) fault: String,
+    /// What is wrong with the current key's shares.
+    pub(crate) shares: String,
+    /// The reason a new vote on the key would have: none yet, or what the
+    /// stuck run was voted for.
+    pub(crate) create: Option<KeyReason>,
+    pub(crate) can_renew: bool,
+}
+
+/// What a page of messages answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Query {
+    pub(crate) peer: Option<String>,
+    pub(crate) search: String,
+    pub(crate) oldest_first: bool,
+    /// Opens the page with this message; gone once it is here.
+    pub(crate) around: Option<String>,
+    pub(crate) page: usize,
+}
+
+/// One list and where it was left.
+#[derive(Default)]
+pub(crate) struct Spot {
+    pub(crate) query: Query,
+    pub(crate) selected: String,
+    pub(crate) list: Option<MessagesView>,
+    pub(crate) item: Option<MessageView>,
+    /// Why the selected message is not shown ("" = it is, or loads).
+    pub(crate) trouble: String,
+    pub(crate) list_y: f32,
+    pub(crate) detail_y: f32,
+}
+
+/// The answer to one refresh.
+#[derive(Default)]
+pub(crate) struct Views {
+    pub(crate) list: Option<MessagesView>,
+    pub(crate) item: Option<Result<MessageView, MoltError>>,
+    pub(crate) unread: Option<BTreeSet<String>>,
+}
+
+pub(crate) const INBOX: usize = 0;
+pub(crate) const OUTBOX: usize = 1;
+pub(crate) const HISTORY: usize = 2;
+
+/// The pane's UI-local state between pushes.
+#[derive(Default)]
+pub(crate) struct DiplomacyUi {
+    pub(crate) workspace: String,
+    pub(crate) lang: i32,
+    pub(crate) facts: Facts,
+    pub(crate) seats: Seats,
+    /// The open cards of the surface.
+    pub(crate) pending: Vec<ProposalRowData>,
+    pub(crate) view: String,
+    /// A history lies over the view it was opened from.
+    pub(crate) in_history: bool,
+    pub(crate) spots: [Spot; 3],
+    pub(crate) unread: BTreeSet<String>,
+    /// The chosen contact's `peer`, or a draft's id.
+    pub(crate) chosen: String,
+    pub(crate) asked: u64,
+    pub(crate) landed: u64,
+    /// What the open dialog is about: a partner, a draft or a message.
+    pub(crate) about: String,
+    /// The partners the writing dialog offers.
+    pub(crate) write_to: Vec<String>,
+}
+
+impl DiplomacyUi {
+    pub(crate) fn lex(&self) -> Lexicon {
+        Lexicon::of(self.lang)
+    }
+
+    /// Another republic starts over.
+    pub(crate) fn enter(&mut self, workspace: &str) -> bool {
+        if self.workspace == workspace {
+            return false;
+        }
+        *self = DiplomacyUi {
+            workspace: workspace.to_string(),
+            lang: self.lang,
+            asked: self.asked,
+            landed: self.asked,
+            view: std::mem::take(&mut self.view),
+            ..DiplomacyUi::default()
+        };
+        true
+    }
+
+    /// The list on screen; `None` = the address book.
+    pub(crate) fn at(&self) -> Option<usize> {
+        match self.view.as_str() {
+            _ if self.in_history => Some(HISTORY),
+            "inbox" => Some(INBOX),
+            "outbox" => Some(OUTBOX),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn folder(at: usize) -> Folder {
+        match at {
+            INBOX => Folder::Inbox,
+            OUTBOX => Folder::Outbox,
+            _ => Folder::History,
+        }
+    }
+
+    pub(crate) fn spot(&self) -> Option<&Spot> {
+        self.spots.get(self.at()?)
+    }
+
+    pub(crate) fn spot_mut(&mut self) -> Option<&mut Spot> {
+        let at = self.at()?;
+        self.spots.get_mut(at)
+    }
+
+    pub(crate) fn synced(&self) -> bool {
+        !self.spot().and_then(|s| s.list.as_ref()).is_some_and(|v| !v.synced)
+    }
+
+    /// Takes the answer to refresh `gen`, unless a later one is here or the
+    /// question has changed. `true` in the second place: the page came by a
+    /// message, which has to be brought into view.
+    pub(crate) fn land(&mut self, gen: u64, at: Option<usize>, query: &Query, selected: &str, v: Views) -> (bool, bool) {
+        if gen <= self.landed || at != self.at() || self.spot().is_some_and(|s| s.query != *query) {
+            return (false, false);
+        }
+        self.landed = gen;
+        if let Some(unread) = v.unread {
+            self.unread = unread;
+        }
+        let l = self.lex();
+        let lang = self.lang;
+        let Some(s) = self.spot_mut() else { return (true, false) };
+        let mut jump = false;
+        if let Some(list) = v.list {
+            jump = s.query.around.take().is_some();
+            s.query.page = list.page;
+            s.list = Some(list);
+        }
+        if selected == s.selected {
+            match v.item {
+                Some(Ok(item)) => (s.item, s.trouble) = (Some(item), String::new()),
+                // another failure keeps what is on screen
+                Some(Err(MoltError::Diplomacy(r))) => {
+                    use molt_core::diplomacy::{DiplomacyRefusal as D, VoidReason as V};
+                    s.item = None;
+                    s.trouble = match r {
+                        D::NoContent => l.dp_text_missing.to_string(),
+                        D::Void(V::UnknownMessage) => l.dp_gone.to_string(),
+                        r => crate::i18n::localize_error(lang, &MoltError::Diplomacy(r)),
+                    };
+                }
+                _ => {}
+            }
+        }
+        (true, jump)
+    }
+
+    pub(crate) fn row(&self, m: &MessageView, now: u64) -> DiplomacyRow {
+        let l = self.lex();
+        let (state, tone) = state_word(&l, m, &self.seats, now);
+        DiplomacyRow {
+            id: m.id.as_str().into(),
+            outgoing: m.external.is_none(),
+            unread: self.unread.contains(&m.id),
+            partner: self.facts.name_of(&m.peer).into(),
+            text: start_of(m).into(),
+            state: state.into(),
+            tone,
+            at: stamp_label(m.at).into(),
+        }
+    }
+
+    pub(crate) fn range(&self) -> String {
+        let Some(v) = self.spot().and_then(|s| s.list.as_ref()).filter(|v| !v.rows.is_empty()) else { return String::new() };
+        let first = v.page * PAGE_ROWS + 1;
+        let last = first + v.rows.len() - 1;
+        self.lex().cs_range.replace("{a}", &first.to_string()).replace("{b}", &last.to_string()).replace("{n}", &v.total.to_string())
+    }
+
+    /// The selected message, as the pane shows it: its own parts.
+    pub(crate) fn body(&self) -> (String, String) {
+        self.spot().and_then(|s| s.item.as_ref()).map(parts).unwrap_or_default()
+    }
+
+    /// The selected message holds characters [`Self::body`] leaves out.
+    pub(crate) fn body_hides(&self) -> bool {
+        self.spot().and_then(|s| s.item.as_ref()).is_some_and(hides_any)
+    }
+
+    /// The dialog writes a reply to a message that has one already.
+    pub(crate) fn answers_again(&self) -> bool {
+        self.spot().and_then(|s| s.item.as_ref()).is_some_and(|m| m.answered && m.id == self.about)
+    }
+
+    fn is_on(&self) -> bool {
+        self.facts.mode == Some(ModeValue::On)
+    }
+
+    fn contact(&self, peer: &str) -> Option<&ContactView> {
+        self.facts.book.as_ref()?.contacts.iter().find(|c| c.peer == peer)
+    }
+
+    pub(crate) fn draft(&self, id: &str) -> Option<&DraftView> {
+        self.facts.book.as_ref()?.drafts.iter().find(|d| d.draft == id)
+    }
+
+    /// Whether a message to this partner can be proposed now.
+    pub(crate) fn can_write(&self, peer: &str) -> bool {
+        self.is_on() && self.contact(peer).is_some_and(|c| c.state == ContactState::Active)
+    }
+
+    pub(crate) fn can_reply(&self) -> bool {
+        let item = self.spot().and_then(|s| s.item.as_ref());
+        item.is_some_and(|m| m.external.is_some() && self.can_write(&m.peer))
+    }
+
+    pub(crate) fn can_cancel(&self) -> bool {
+        use MessageState as S;
+        let Some(m) = self.spot().and_then(|s| s.item.as_ref()) else { return false };
+        let asked = self.facts.open.iter().any(|v| matches!(check(v), Ok(DiplomacyOp::Cancel(c)) if c.id == m.id));
+        !asked && matches!(m.state, S::Settling | S::Signing | S::Sending | S::Held)
+    }
+
+    /// The open cards about the selected message.
+    pub(crate) fn cards(&self) -> Vec<ProposalRowData> {
+        let Some(s) = self.spot().filter(|s| !s.selected.is_empty()) else { return Vec::new() };
+        self.pending.iter().filter(|p| p.request == s.selected).cloned().collect()
+    }
+
+    /// The partner filter's entries and the current one.
+    pub(crate) fn partners(&self) -> (Vec<String>, Vec<String>, usize) {
+        let (mut names, mut ids) = (vec![self.lex().dp_all_partners.to_string()], vec![String::new()]);
+        for c in self.facts.book.iter().flat_map(|b| &b.contacts) {
+            names.push(one_line(&c.name));
+            ids.push(c.peer.clone());
+        }
+        let Some(want) = self.spot().and_then(|s| s.query.peer.as_ref()) else { return (names, ids, 0) };
+        let at = ids.iter().position(|p| p == want).unwrap_or_else(|| {
+            names.push(self.facts.name_of(want));
+            ids.push(want.clone());
+            ids.len() - 1
+        });
+        (names, ids, at)
+    }
+
+    /// Partners to decide on first, then the contacts.
+    pub(crate) fn contacts(&self) -> Vec<DiplomacyContactRow> {
+        let l = self.lex();
+        let Some(book) = self.facts.book.as_ref() else { return Vec::new() };
+        let drafts = book.drafts.iter().map(|d| draft_row(&l, d));
+        drafts.chain(book.contacts.iter().map(|c| contact_row(&l, c))).collect()
+    }
+
+    pub(crate) fn chosen(&self) -> Option<Chosen> {
+        let l = self.lex();
+        if let Some(d) = self.draft(&self.chosen) {
+            return Some(Chosen {
+                row: draft_row(&l, d),
+                claims: outside(l.dp_calls, &d.external.name, &d.external.desc),
+                claims_hidden: hides(&d.external.name) || hides(&d.external.desc),
+                prints: vec![print(l.dp_fp, &d.fingerprint)],
+                relays: plain(&d.common.join("\n")),
+                no_relay: d.common.is_empty(),
+                can_verify: self.is_on() && !d.common.is_empty(),
+                ..Chosen::default()
+            });
+        }
+        let c = self.contact(&self.chosen)?;
+        let mut prints: Vec<_> = Some(&c.fingerprint).filter(|f| !f.is_empty()).map(|f| print(l.dp_fp, f)).into_iter().collect();
+        prints.extend(c.new_fingerprint.iter().map(|f| print(l.dp_fp_new, f)));
+        let live = matches!(c.state, ContactState::Active | ContactState::VerifyAgain);
+        let mut notes: Vec<String> = c.limit_ours.iter().map(|b| fill(l.dp_limit_ours, &size(*b))).collect();
+        notes.extend(c.limit_theirs.iter().map(|b| {
+            l.dp_limit_theirs.replace("{b}", &size(*b)).replace("{a}", &one_line(&c.name))
+        }));
+        let kept = separation_of(&self.facts.group, &c.peer) == Some(History::Keep);
+        let purged = self.facts.group.iter().any(|(_, p)| matches!(check(p), Ok(DiplomacyOp::Purge(x)) if x.peer == c.peer));
+        Some(Chosen {
+            row: contact_row(&l, c),
+            claims: c.external.as_ref().map_or_else(String::new, |o| {
+                outside(if o.name == c.name { l.dp_calls } else { l.dp_calls_now }, &o.name, &o.desc)
+            }),
+            claims_hidden: c.external.as_ref().is_some_and(|o| hides(&o.name) || hides(&o.desc)),
+            prints,
+            notes,
+            relays: plain(&c.relays.join("\n")),
+            limit: size(c.limit),
+            no_relay: false,
+            can_write: self.can_write(&c.peer),
+            can_verify: self.is_on() && c.state == ContactState::VerifyAgain,
+            can_limit: self.is_on() && live,
+            can_end: c.state != ContactState::Separated,
+            can_purge: c.state == ContactState::Separated && kept && !purged,
+        })
+    }
+
+    /// What is still missing before a partner can be met ("" = nothing).
+    pub(crate) fn setup(&self) -> String {
+        let l = self.lex();
+        let Some(book) = self.facts.book.as_ref() else { return String::new() };
+        if book.key.is_none() {
+            l.dp_need_key
+        } else if profile_of(&self.facts.group).is_none() {
+            l.dp_need_profile
+        } else if !book.card {
+            l.dp_need_card
+        } else {
+            ""
+        }
+        .to_string()
+    }
+
+    pub(crate) fn links(&self) -> String {
+        let n = self.facts.book.as_ref().map_or(0, |b| b.links);
+        if n == 0 { String::new() } else { fill(self.lex().dp_links_open, &n.to_string()) }
+    }
+
+    /// The generation and reason of the vote whose key is not there yet.
+    fn open_run(&self) -> Option<(u32, KeyReason)> {
+        let gen = key_of(&self.facts.group).map_or(0, |k| k.gen);
+        key_init_of(&self.facts.group).filter(|(_, k)| k.gen > gen).map(|(_, k)| (k.gen, k.reason))
+    }
+
+    /// How far it is; `None` also where this seat has not begun.
+    fn key_run(&self) -> Option<&KeyRunView> {
+        let (gen, _) = self.open_run()?;
+        self.facts.book.as_ref()?.key_run.as_ref().filter(|r| r.gen == gen)
+    }
+
+    pub(crate) fn seat_rows(&self) -> Vec<DiplomacySeat> {
+        let l = self.lex();
+        // between two attempts nobody has taken a step
+        let run = self.key_run().filter(|r| !r.joined.is_empty() || !r.attested.is_empty());
+        let row = |(name, online): &(String, bool)| {
+            let (step, tone) = match run {
+                None => ("", if *online { 3 } else { 1 }),
+                Some(r) if r.attested.contains(name) => (l.dp_step_attested, 3),
+                Some(r) if r.joined.contains(name) => (l.dp_step_joined, 2),
+                Some(_) => (l.dp_step_missing, 1),
+            };
+            DiplomacySeat { name: name.as_str().into(), online: *online, step: step.into(), tone }
+        };
+        self.seats.all.iter().map(row).collect()
+    }
+
+    pub(crate) fn key(&self) -> KeyShown {
+        let l = self.lex();
+        let Some(book) = self.facts.book.as_ref() else { return KeyShown::default() };
+        let group = &self.facts.group;
+        let set = key_of(group);
+        let gen = set.as_ref().map_or(0, |k| k.gen);
+        let run = self.open_run();
+        let running = run.is_some();
+        let far = self.key_run();
+        let stuck = far.is_some_and(|r| r.stuck);
+        let ours = |f: &KeyRunFailure| matches!(f.why, KeyRunFault::NoRoom | KeyRunFault::Displaced);
+        let same_as_trouble = book.key_trouble.is_some() && far.and_then(|r| r.failed.as_ref()).is_some_and(ours);
+        let line_of_run = || {
+            // before the first step nobody is late: only who is offline
+            let Some(r) = far.filter(|r| !r.joined.is_empty()) else {
+                let offline = if far.is_none() { self.seats.missing() } else { String::new() };
+                return if offline.is_empty() { l.dp_key_run.to_string() } else { fill(l.dp_key_missing, &offline) };
+            };
+            let without = |have: &[String]| {
+                let names = self.seats.all.iter().map(|(n, _)| n).filter(|n| !have.contains(n));
+                names.map(String::as_str).collect::<Vec<_>>().join(", ")
+            };
+            let (late, unsigned) = (without(&r.joined), without(&r.attested));
+            match (late.is_empty(), unsigned.is_empty()) {
+                (false, _) => fill(l.dp_key_missing, &late),
+                (_, false) => fill(l.dp_key_unsigned, &unsigned),
+                _ => l.dp_key_run.to_string(),
+            }
+        };
+        let trouble = match book.key_trouble {
+            Some(KeyTrouble::Displaced) => l.dp_key_displaced,
+            Some(KeyTrouble::NoRoom) => l.dp_key_no_room,
+            None => "",
+        };
+        let given_up = dip::is_compromised(group);
+        let mut line = match (&book.key, &set) {
+            _ if stuck => l.dp_key_stuck.to_string(),
+            _ if running => line_of_run(),
+            (Some(k), _) => l.dp_key_no.replace("{a}", &gen.to_string()).replace("{b}", k.get(..8).unwrap_or(k)),
+            (None, Some(_)) => l.dp_key_final.to_string(),
+            (None, None) => l.dp_key_none.to_string(),
+        };
+        if given_up {
+            line = format!("{}\n{line}", l.dp_key_given_up);
+        }
+        let voted = self.facts.open.iter().any(|v| matches!(check(v), Ok(DiplomacyOp::KeyInit(_))));
+        let free = !voted && self.facts.mode.is_some_and(|m| m != ModeValue::Off);
+        KeyShown {
+            line,
+            bad: given_up,
+            running,
+            trouble: trouble.to_string(),
+            fault: far.map(|r| fault_line(&l, r)).filter(|_| !same_as_trouble).unwrap_or_default(),
+            shares: book.key_shares.map(|s| shares_line(&l, s, self.seats.all.len())).unwrap_or_default(),
+            create: match run {
+                // where this seat is in the way, or no key fits, a vote ends the same
+                Some((_, why)) => (stuck && trouble.is_empty() && !far.is_some_and(too_large)).then_some(why),
+                None => set.is_none().then_some(KeyReason::First),
+            }
+            .filter(|_| free),
+            can_renew: set.is_some() && !running && free,
+        }
+    }
+
+    pub(crate) fn profile(&self) -> (String, String) {
+        profile_of(&self.facts.group).map(|p| (one_line(&p.name), plain(&p.desc))).unwrap_or_default()
+    }
+
+    /// What [`Self::profile`] shows leaves characters out.
+    pub(crate) fn profile_hides(&self) -> bool {
+        profile_of(&self.facts.group).is_some_and(|p| hides(&p.desc))
+    }
+}
+
+fn too_large(r: &KeyRunView) -> bool {
+    r.failed.as_ref().is_some_and(|f| f.why == KeyRunFault::TooLarge)
+}
+
+/// The last failure and the seats at fault ("" = none known here).
+fn fault_line(l: &Lexicon, r: &KeyRunView) -> String {
+    let Some(f) = &r.failed else { return String::new() };
+    let why = match f.why {
+        KeyRunFault::TwoFirstSteps => l.dp_kf_two_first_steps,
+        KeyRunFault::BadFirstStep => l.dp_kf_bad_first_step,
+        KeyRunFault::BadShare => l.dp_kf_bad_share,
+        KeyRunFault::Disagree => l.dp_kf_disagree,
+        KeyRunFault::Void => l.dp_kf_void,
+        KeyRunFault::Forgotten => l.dp_kf_forgotten,
+        KeyRunFault::NoRandom => l.dp_kf_no_random,
+        KeyRunFault::TooLarge => l.dp_kf_too_large,
+        KeyRunFault::TooManyRuns => l.dp_kf_too_many_runs,
+        KeyRunFault::NoRoom => l.dp_kf_no_room,
+        KeyRunFault::Displaced => l.dp_kf_displaced,
+    };
+    let why = if f.seats.is_empty() { why.to_string() } else { format!("{why} - {}", f.seats.join(", ")) };
+    // the failure stays on record while the next attempt runs
+    let waits = !r.stuck && r.joined.is_empty();
+    fill(if waits { l.dp_key_failed_next } else { l.dp_key_failed }, &why)
+}
+
+/// Warns from one share above what signing takes, unless every seat has one.
+fn shares_line(l: &Lexicon, s: KeyShares, seats: usize) -> String {
+    let mut lines = Vec::new();
+    if !s.own {
+        lines.push(l.dp_share_none.to_string());
+    }
+    if s.known < s.needed || (s.known < seats && s.known <= s.needed + 1) {
+        let n = |n: usize| n.to_string();
+        lines.push(l.dp_share_low.replace("{a}", &n(s.known)).replace("{n}", &n(seats)).replace("{b}", &n(s.needed)));
+    }
+    lines.join("\n")
+}
+
+fn print(label: &str, digits: &str) -> DiplomacyPrint {
+    DiplomacyPrint { label: label.into(), digits: digits.into() }
+}
+
+fn draft_row(l: &Lexicon, d: &DraftView) -> DiplomacyContactRow {
+    DiplomacyContactRow {
+        id: d.draft.as_str().into(),
+        draft: true,
+        name: one_line(&d.external.name).into(),
+        state: l.dp_c_new.into(),
+        tone: 1,
+    }
+}
+
+fn contact_row(l: &Lexicon, c: &ContactView) -> DiplomacyContactRow {
+    let (state, tone) = contact_word(l, c.state);
+    DiplomacyContactRow { id: c.peer.as_str().into(), draft: false, name: one_line(&c.name).into(), state: state.into(), tone }
+}

@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Diplomacy pane, headless. No republic can enable the feature while
+//! `DIPLOMACY_READY` is false, so the engine's answers are handed in.
+
+use molt_core::diplomacy::*;
+use molt_core::ext_store::MemberSecret;
+use molt_core::{Command, Reply};
+
+use super::super::diplomacy::*;
+use super::*;
+use crate::actions::diplomacy as pane;
+use crate::diplomacy::{Facts, Views};
+use crate::Diplomacy;
+
+thread_local! {
+    static BACKEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn settle() {
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+}
+
+fn bundle(lang: i32, workspace: &str, diplomacy: Facts) -> SurfacesBundle {
+    let mut b = SurfacesBundle { lang, workspace: workspace.to_string(), member: "alice".to_string(), diplomacy, ..Default::default() };
+    b.org_stats.diplomacy_mode = b.diplomacy.mode;
+    b.org_stats.threshold = 2;
+    let seat = |name: &str, state| crate::surfaces::MemberRowData { name: name.into(), state, ..Default::default() };
+    b.members = vec![seat("alice", 0), seat("bob", 2)];
+    b.surfaces = vec![SurfaceData { key: "diplomacy".to_string(), gated: true, ..Default::default() }];
+    b
+}
+
+fn known() -> Facts {
+    facts(
+        vec![contact(PEER, "Harbour", ContactState::Active), contact(OTHER, "Mill", ContactState::WaitingPartner)],
+        vec![draft("d1", "Lighthouse")],
+        vec![contact_op(PEER, 1, 2, "Harbour"), contact_op(OTHER, 1, 4, "Mill"), profile()],
+    )
+}
+
+fn profile() -> serde_json::Value {
+    value(DiplomacyOp::Profile(Profile { rev: 1, name: "Our port".into(), desc: "we load".into(), logo: false }))
+}
+
+/// The window on Diplomacy › `view` in a fresh republic.
+fn screen_with(view: &str, lang: i32, f: Facts) -> (AppWindow, Shown) {
+    if !BACKEND.with(|b| b.replace(true)) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
+    let ui = AppWindow::new().expect("headless window");
+    ui.window().set_size(slint::PhysicalSize::new(1400, 1000));
+    apply_strings(&ui, lang);
+    ui.set_screen(AppScreen::Main);
+    ui.set_surfaces(ModelRc::new(VecModel::from(vec![SurfaceTab {
+        key: "diplomacy".into(),
+        gated: true,
+        ..SurfaceTab::default()
+    }])));
+    pane::wire_local(&ui);
+    let weak = ui.as_weak();
+    ui.on_select_view(move |surface, view| {
+        let ui = weak.upgrade().expect("window");
+        ui.set_selected_surface(surface);
+        ui.set_selected_view(view);
+    });
+    let weak = ui.as_weak();
+    ui.on_select_channel(move |c| weak.upgrade().expect("window").set_selected_channel(c));
+    ui.set_selected_surface("diplomacy".into());
+    ui.set_selected_view(view.into());
+    // each test its own state, whichever thread it gets
+    pane::apply(&ui, &bundle(lang, "other", Facts::default()));
+    pane::apply(&ui, &bundle(lang, "w", f));
+    let shown = show_headless(&ui);
+    settle();
+    (ui, shown)
+}
+
+fn screen(view: &str, lang: i32) -> (AppWindow, Shown) {
+    screen_with(view, lang, known())
+}
+
+fn land(ui: &AppWindow, v: Views) {
+    pane::land(ui, &pane::ask(), v);
+    settle();
+}
+
+/// Fifty messages from `from` on, as page `at` of three.
+fn mail(from: u32, at: usize) -> Views {
+    Views { list: Some(page((from..from + 50).map(|n| inbound(n, &format!("text {n}"))).collect(), at, 3)), ..Views::default() }
+}
+
+fn with_item(v: Views, m: MessageView) -> Views {
+    Views { item: Some(Ok(m)), ..v }
+}
+
+#[test]
+fn the_selection_and_the_scroll_survive_a_live_update() {
+    let (ui, _shown) = screen("inbox", 0);
+    let g = ui.global::<Diplomacy>();
+    land(&ui, mail(50, 1));
+    g.invoke_select(hex(60).into());
+    land(&ui, with_item(mail(50, 1), inbound(60, "text 60")));
+    g.set_list_y(-200.0);
+    g.set_detail_y(-3.0);
+    settle();
+    // two new messages push the rows down
+    land(&ui, with_item(mail(48, 1), inbound(60, "text 60")));
+    pane::apply(&ui, &bundle(0, "w", known()));
+    settle();
+    assert_eq!(g.get_selected().as_str(), hex(60));
+    assert!(g.get_present());
+    assert_eq!((g.get_page(), g.get_list_y(), g.get_detail_y()), (2, -200.0, -3.0));
+}
+
+#[test]
+fn back_returns_to_message_and_page() {
+    let (ui, _shown) = screen("inbox", 0);
+    let g = ui.global::<Diplomacy>();
+    land(&ui, mail(0, 0));
+    g.invoke_turn(1);
+    land(&ui, mail(50, 1));
+    g.invoke_select(hex(60).into());
+    land(&ui, with_item(mail(50, 1), inbound(60, "text 60")));
+    g.set_list_y(-200.0);
+    settle();
+    let there = |g: &Diplomacy| (g.get_page(), g.get_list_y(), g.get_selected().to_string());
+    let left = (2, -200.0, hex(60));
+
+    // the vote's chat
+    g.invoke_discuss_card(5);
+    settle();
+    assert_eq!((ui.get_selected_surface().as_str(), ui.get_selected_channel().as_str()), ("chat", "patch:5"));
+    pane::apply(&ui, &bundle(0, "w", known()));
+    g.invoke_back();
+    settle();
+    assert_eq!((ui.get_selected_surface().as_str(), ui.get_selected_view().as_str()), ("diplomacy", "inbox"));
+    assert_eq!(there(&g), left);
+
+    // the history, and the other folder
+    g.invoke_open_history("".into(), hex(60).into());
+    assert!(g.get_history());
+    assert_eq!(g.get_history_title().as_str(), "History with Harbour");
+    land(&ui, with_item(mail(20, 0), inbound(60, "text 60")));
+    g.invoke_close_history();
+    settle();
+    assert_eq!(there(&g), left);
+    ui.invoke_select_view("diplomacy".into(), "outbox".into());
+    pane::apply(&ui, &bundle(0, "w", known()));
+    settle();
+    assert_eq!((g.get_rows().row_count(), g.get_selected().as_str()), (0, ""));
+    ui.invoke_select_view("diplomacy".into(), "inbox".into());
+    settle();
+    assert_eq!(there(&g), left);
+}
+
+/// The history opens with the message in view.
+#[test]
+fn a_history_opens_at_its_message() {
+    let (ui, _shown) = screen("inbox", 0);
+    let g = ui.global::<Diplomacy>();
+    land(&ui, mail(0, 0));
+    g.invoke_select(hex(3).into());
+    land(&ui, with_item(mail(0, 0), inbound(3, "text 3")));
+    g.invoke_open_history("".into(), hex(140).into());
+    assert_eq!(pane::with(|st| st.spot().and_then(|s| s.query.around.clone())), Some(hex(140)));
+    land(&ui, with_item(mail(100, 2), inbound(140, "text 140")));
+    assert_eq!((g.get_page(), g.get_selected().as_str()), (3, hex(140).as_str()));
+    let (top, room) = (-g.get_list_y(), g.get_list_room());
+    let row = 40.0 * 32.0;
+    assert!(room > 0.0 && top <= row && row + 32.0 <= top + room, "row at {row}, on screen {top} to {}", top + room);
+    assert!(top <= 50.0 * 32.0 - room + 1.0, "not past the end");
+}
+
+#[test]
+fn a_republic_switch_clears_the_pane() {
+    let (ui, _shown) = screen("inbox", 0);
+    let g = ui.global::<Diplomacy>();
+    land(&ui, mail(0, 0));
+    g.set_search("x".into());
+    g.invoke_asked();
+    g.invoke_open_form(13, "".into());
+    g.set_form_text("draft".into());
+    pane::apply(&ui, &bundle(0, "w3", Facts::default()));
+    assert!(!g.get_writable());
+    assert_eq!((g.get_rows().row_count(), g.get_contacts().row_count()), (0, 0));
+    assert_eq!((g.get_search().as_str(), g.get_form(), g.get_form_text().as_str()), ("", 0, ""));
+}
+
+#[test]
+fn a_refusal_keeps_what_was_typed() {
+    let (ui, _shown) = screen("contacts", 0);
+    let g = ui.global::<Diplomacy>();
+    g.invoke_open_form(2, "d1".into());
+    assert_eq!(g.get_form_name().as_str(), "", "its own name is no suggestion");
+    assert_eq!(g.get_form_claims().as_str(), "Calls itself Lighthouse");
+    g.set_form_name("Tower".into());
+    g.set_form_print("123".into());
+    match pane::form_command(&g) {
+        Ok(Command::DiplomacyContactPropose { draft, fingerprint, name, relays }) => {
+            assert_eq!((draft.as_str(), fingerprint.as_str(), name.as_deref()), ("d1", "123", Some("Tower")));
+            assert!(relays.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    pane::settled(&ui, "w", 2, Err(molt_core::MoltError::Diplomacy(DiplomacyRefusal::Fingerprint)));
+    assert_eq!((g.get_form(), g.get_form_print().as_str()), (2, "123"));
+    pane::settled(&ui, "w", 2, Ok(Reply::Ack));
+    assert_eq!((g.get_form(), g.get_form_print().as_str()), (0, ""));
+}
+
+#[test]
+fn a_reply_goes_to_its_sender_and_names_the_message() {
+    let (ui, _shown) = screen("inbox", 0);
+    let g = ui.global::<Diplomacy>();
+    g.invoke_select(hex(3).into());
+    land(&ui, with_item(mail(0, 0), inbound(3, "may we?")));
+    assert!(g.get_can_reply());
+    g.invoke_open_form(13, hex(3).into());
+    assert_eq!(g.get_form_claims().as_str(), "Partner wrote: may we?");
+    g.set_form_text("yes".into());
+    match pane::form_command(&g) {
+        Ok(Command::DiplomacyMessage { peer, text, json: None, reply_to }) => {
+            assert_eq!((peer.as_str(), text.map(|t| t.0).as_deref(), reply_to), (PEER, Some("yes"), Some(hex(3))));
+        }
+        other => panic!("{other:?}"),
+    }
+    g.invoke_close_form();
+    // a new one names nothing, and only partners that take one are offered
+    assert!(g.get_writable());
+    g.invoke_open_form(13, "".into());
+    assert_eq!(g.get_form_names().iter().map(|n| n.to_string()).collect::<Vec<_>>(), ["Harbour"]);
+    g.set_form_text("hello".into());
+    assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacyMessage { reply_to: None, .. })));
+}
+
+#[test]
+fn a_limit_is_a_number_in_range() {
+    let (ui, _shown) = screen("contacts", 0);
+    let g = ui.global::<Diplomacy>();
+    g.invoke_open_form(4, PEER.into());
+    for (typed, want) in [("2000", Some(2_000_000)), ("1", None), ("50001", None), ("x", None), ("", None), ("9999999", None)] {
+        g.set_form_number(typed.into());
+        let got = pane::form_command(&g).ok().map(|c| match c {
+            Command::DiplomacyLimit { peer, bytes } if peer == PEER => bytes,
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(got, want, "{typed:?}");
+    }
+}
+
+#[test]
+fn a_link_leaves_the_model_with_its_dialog() {
+    let (ui, _shown) = screen("contacts", 0);
+    let g = ui.global::<Diplomacy>();
+    pane::show_link(&ui, Reply::DiplomacyLink { link: MemberSecret("invented".into()) });
+    settle();
+    ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+    settle();
+    assert_eq!(g.get_link().as_str(), "invented", "Esc does not lose it");
+    g.invoke_close_link();
+    assert_eq!(g.get_link().as_str(), "");
+}
+
+#[test]
+fn an_imported_link_opens_its_draft() {
+    let (ui, _shown) = screen("contacts", 0);
+    let g = ui.global::<Diplomacy>();
+    g.invoke_open_form(1, "".into());
+    g.set_form_text("invented".into());
+    pane::settled(&ui, "w", 1, Ok(Reply::DiplomacyDraft(Box::new(draft("d1", "Lighthouse")))));
+    assert_eq!((g.get_form(), g.get_form_text().as_str(), g.get_chosen().as_str()), (0, "", "d1"));
+    assert!(g.get_chosen_present());
+}
+
+#[test]
+fn the_ui_snapshot_counts_partners_and_messages() {
+    let (ui, _shown) = screen("inbox", 0);
+    let counts = |ui: &AppWindow| {
+        let s = crate::mirror::build_ui_snapshot(ui);
+        (s.diplomacy_contacts, s.diplomacy_messages)
+    };
+    assert_eq!(counts(&ui), (3, 0));
+    land(&ui, mail(0, 0));
+    assert_eq!(counts(&ui), (3, 50));
+}
+
+#[cfg(feature = "live-preview")]
+mod on_screen {
+    use super::*;
+    use i_slint_backend_testing::{AccessibleRole as Role, ElementHandle as Handle, ElementQuery};
+
+    fn any(ui: &AppWindow, pred: impl Fn(&str) -> bool + 'static) -> bool {
+        ElementQuery::from_root(ui)
+            .match_descendants()
+            .match_predicate(move |d| d.accessible_label().is_some_and(|l| pred(l.as_str())))
+            .find_first()
+            .is_some()
+    }
+
+    fn shown(ui: &AppWindow, label: &str) -> bool {
+        Handle::find_by_accessible_label(ui, label).next().is_some()
+    }
+
+    /// A row by its name, a button (which has no role) by its label.
+    fn press(ui: &AppWindow, row: bool, label: &str) {
+        let e = Handle::find_by_accessible_label(ui, label)
+            .filter(|e| !row || e.accessible_role() == Some(Role::ListItem))
+            .last()
+            .unwrap_or_else(|| panic!("{label:?} on screen"));
+        super::super::click(ui, &e);
+        settle();
+    }
+
+    /// The bundle with these open votes, dressed as the mirror does.
+    fn voting(lang: i32, f: Facts, votes: Vec<molt_core::ProposalView>) -> SurfacesBundle {
+        let snap: molt_core::SurfaceSnapshot = serde_json::from_value(serde_json::json!({
+            "surface": "diplomacy", "gated": true, "applied": [], "pending": votes,
+        }))
+        .expect("snapshot");
+        let mut tab = surface_data(lang, Surface::Diplomacy, &snap, "alice", None, &HashMap::new(), &HashMap::new());
+        crate::diplomacy::dress_tab(lang, &mut tab, &snap, &f);
+        SurfacesBundle { surfaces: vec![tab], ..bundle(lang, "w", f) }
+    }
+
+    #[test]
+    fn a_click_selects_a_message_and_its_text_stays_plain() {
+        let (ui, _shown) = screen("inbox", 0);
+        let text = "[pay](https://example.invalid) **now**";
+        let m = inbound(1, text);
+        land(&ui, Views { list: Some(page(vec![m.clone()], 0, 1)), unread: Some([hex(1)].into()), ..Views::default() });
+        assert!(shown(&ui, "1 unread") && shown(&ui, "Unread"));
+        let row = ElementQuery::from_root(&ui)
+            .match_descendants()
+            .match_accessible_role(Role::ListItem)
+            .find_first()
+            .expect("row");
+        super::super::click(&ui, &row);
+        let g = ui.global::<Diplomacy>();
+        assert_eq!(g.get_selected().as_str(), hex(1));
+        land(&ui, Views { list: Some(page(vec![m.clone()], 0, 1)), item: Some(Ok(m)), unread: Some(Default::default()) });
+        assert_eq!(Handle::find_by_accessible_label(&ui, text).count(), 2, "list and details, as written");
+        assert_eq!(Handle::find_by_accessible_label(&ui, "From outside - not verified").count(), 2, "row and details");
+        assert_eq!(g.get_unread().as_str(), "");
+    }
+
+    /// D12: every approver sees the number, and what to do with it.
+    #[test]
+    fn a_contact_vote_shows_the_fingerprint_and_takes_the_vote() {
+        for (lang, hint, approve) in [
+            (0, "Compare with the partner over a second channel before approving", "Approve"),
+            (1, "Vor dem Zustimmen mit dem Partner über einen zweiten Kanal vergleichen", "Zustimmen"),
+        ] {
+            let (ui, _shown) = screen("proposals", lang);
+            let b = voting(lang, known(), vec![vote(5, contact_op("cccccccccccccccc", 1, 3, "Tower"))]);
+            crate::mirror::apply_surfaces(&ui, &b);
+            ui.set_selected_surface("diplomacy".into());
+            ui.set_selected_view("proposals".into());
+            settle();
+            assert!(shown(&ui, &fingerprint(&hex(1), &hex(3))), "the number");
+            assert!(shown(&ui, hint), "{hint}");
+            let voted = Rc::new(std::cell::Cell::new(0));
+            let v = voted.clone();
+            ui.on_approve(move |id| v.set(id));
+            press(&ui, false, approve);
+            assert_eq!(voted.get(), 5);
+        }
+    }
+
+    #[test]
+    fn a_message_vote_without_its_text_cannot_be_approved() {
+        let (ui, _shown) = screen("proposals", 0);
+        let voted = Rc::new(std::cell::Cell::new(0));
+        let v = voted.clone();
+        ui.on_approve(move |id| v.set(id));
+        let mut f = known();
+        let show = |f: &Facts| {
+            crate::mirror::apply_surfaces(&ui, &voting(0, f.clone(), vec![vote(6, message_op(1, None))]));
+            ui.set_selected_surface("diplomacy".into());
+            ui.set_selected_view("proposals".into());
+            settle();
+        };
+        show(&f);
+        assert!(shown(&ui, "Message to Harbour") && shown(&ui, "Text not here yet"));
+        press(&ui, false, "Approve");
+        assert_eq!(voted.get(), 0);
+        f.said.insert(6, crate::diplomacy::Said { text: "we agree".into(), ..Default::default() });
+        show(&f);
+        assert!(shown(&ui, "we agree"));
+        press(&ui, false, "Approve");
+        assert_eq!(voted.get(), 6);
+        press(&ui, false, "Open");
+        let g = ui.global::<Diplomacy>();
+        assert_eq!((ui.get_selected_view().as_str(), g.get_selected().as_str()), ("outbox", hex(1).as_str()));
+    }
+
+    #[test]
+    fn text_with_invisible_characters_says_so() {
+        use crate::diplomacy::Said;
+        for (lang, warning) in [
+            (0, "Contains invisible characters not shown here"),
+            (1, "Enthält unsichtbare Zeichen, die hier fehlen"),
+        ] {
+            let (ui, _shown) = screen("proposals", lang);
+            let (yes, asked) = (ours(1, MessageState::Proposed, "y\u{200b}es"), inbound(8, "may we\u{200b}?"));
+            let clean = ours(1, MessageState::Proposed, "yes");
+            for (said, want) in [(Said::of(&yes, None), 1), (Said::of(&clean, Some(&asked)), 1), (Said::of(&yes, Some(&asked)), 2), (Said::of(&clean, None), 0)] {
+                let mut f = known();
+                f.said.insert(6, said);
+                crate::mirror::apply_surfaces(&ui, &voting(lang, f, vec![vote(6, message_op(1, Some(8)))]));
+                ui.set_selected_surface("diplomacy".into());
+                ui.set_selected_view("proposals".into());
+                settle();
+                assert!(shown(&ui, "yes"));
+                assert_eq!(Handle::find_by_accessible_label(&ui, warning).count(), want);
+            }
+            // a partner's message in the inbox
+            ui.invoke_select_view("diplomacy".into(), "inbox".into());
+            pane::apply(&ui, &bundle(lang, "w", known()));
+            settle();
+            ui.global::<Diplomacy>().invoke_select(hex(3).into());
+            for (text, want) in [("may we\u{200b}?", true), ("may we?", false)] {
+                land(&ui, with_item(mail(0, 0), inbound(3, text)));
+                assert!(shown(&ui, "may we?"));
+                assert_eq!(shown(&ui, warning), want);
+            }
+        }
+    }
+
+    #[test]
+    fn a_profile_vote_warns_of_characters_it_leaves_out() {
+        let (ui, _shown) = screen("proposals", 0);
+        for (desc, want) in [("we lo\u{200b}ad", true), ("we load", false)] {
+            let p = value(DiplomacyOp::Profile(Profile { rev: 2, name: "Port".into(), desc: desc.into(), logo: false }));
+            crate::mirror::apply_surfaces(&ui, &voting(0, known(), vec![vote(6, p)]));
+            ui.set_selected_surface("diplomacy".into());
+            ui.set_selected_view("proposals".into());
+            settle();
+            assert!(shown(&ui, "Port\nwe load"));
+            assert_eq!(shown(&ui, "Contains invisible characters not shown here"), want);
+        }
+    }
+
+    #[test]
+    fn a_description_says_what_it_leaves_out() {
+        for (lang, warning, ours) in [
+            (0, "Contains invisible characters not shown here", "Our DAO"),
+            (1, "Enthält unsichtbare Zeichen, die hier fehlen", "Unsere DAO"),
+        ] {
+            for odd in [true, false] {
+                let desc = if odd { "we lo\u{200b}ad" } else { "we load" };
+                let (mut c, mut d) = (contact(PEER, "Harbour", ContactState::Active), draft("d1", "Lighthouse"));
+                d.external.desc = desc.into();
+                c.external = Some(d.external.clone());
+                let profile = Profile { rev: 1, name: "Our port".into(), desc: desc.into(), logo: false };
+                let group = vec![contact_op(PEER, 1, 2, "Harbour"), value(DiplomacyOp::Profile(profile))];
+                let (ui, _shown) = screen_with("contacts", lang, facts(vec![c], vec![d], group));
+                for row in ["Harbour", "Lighthouse"] {
+                    press(&ui, true, row);
+                    assert_eq!(shown(&ui, warning), odd, "{row}");
+                }
+                press(&ui, false, ours);
+                assert!(shown(&ui, "we load"));
+                assert_eq!(shown(&ui, warning), odd, "{ours}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_not_final_is_named_beside_the_votes_and_the_partners() {
+        for view in ["proposals", "contacts"] {
+            let mut f = known();
+            f.settling = vec!["Contact Harbour".into()];
+            let (ui, _shown) = screen_with(view, 0, f);
+            assert!(shown(&ui, "Decided - not final yet") && shown(&ui, "Contact Harbour"), "{view}");
+        }
+    }
+
+    #[test]
+    fn the_address_book_holds_many_partners_with_long_names() {
+        let long = "W".repeat(64);
+        let mut all: Vec<_> = (0..60).map(|n| contact(&format!("{n:016x}"), &format!("{long}{n}"), ContactState::Active)).collect();
+        all[0].name = "First".into();
+        let f = facts(all, vec![], vec![]);
+        let (ui, _shown) = screen_with("contacts", 1, f.clone());
+        ui.window().set_size(slint::PhysicalSize::new(1000, 900));
+        settle();
+        press(&ui, true, "First");
+        let g = ui.global::<Diplomacy>();
+        assert_eq!(g.get_chosen().as_str(), "0000000000000000");
+        assert!(shown(&ui, &fingerprint(&hex(1), &hex(2))));
+        g.set_book_y(-300.0);
+        pane::apply(&ui, &bundle(1, "w", f));
+        settle();
+        assert_eq!((g.get_book_y(), g.get_chosen().as_str()), (-300.0, "0000000000000000"));
+        g.invoke_pick("0000000000000005".into());
+        settle();
+        for label in ["Neue Nachricht", "Verlauf", "Größenlimit", "Verbindung beenden", "Link einlesen", "Unsere DAO"] {
+            let e = Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}"));
+            let right = e.absolute_position().x + e.size().width;
+            assert!(right <= 1000.0, "{label} ends at {right}");
+        }
+    }
+
+    #[test]
+    fn a_draft_is_marked_as_from_outside() {
+        let (ui, _shown) = screen("contacts", 0);
+        press(&ui, true, "Lighthouse");
+        assert_eq!(Handle::find_by_accessible_label(&ui, "From outside - not verified").count(), 2, "row and details");
+        assert!(any(&ui, |l| l == "Calls itself Lighthouse\nwe trade"));
+        press(&ui, false, "Propose contact");
+        assert_eq!(ui.global::<Diplomacy>().get_form(), 2);
+        assert!(shown(&ui, "Enter the fingerprint you got from the partner"));
+    }
+
+    #[test]
+    fn a_key_run_names_the_missing_seats_and_keeps_the_app_open() {
+        let mut f = facts(vec![], vec![], vec![key_init(1, KeyReason::First)]);
+        if let Some(b) = f.book.as_mut() {
+            b.key = None;
+        }
+        let (ui, _shown) = screen_with("contacts", 0, f);
+        assert!(shown(&ui, "No DAO key yet"));
+        press(&ui, false, "Our DAO");
+        for want in [
+            "Key being created - missing: bob",
+            "Keep the app open - every seat must be online",
+            "alice · online",
+            "bob · offline",
+        ] {
+            assert!(shown(&ui, want), "{want}");
+        }
+        assert!(!shown(&ui, "New attempt by vote"), "not known to be stuck");
+    }
+
+    #[test]
+    fn a_stuck_key_says_why_and_offers_a_new_vote() {
+        use KeyRunFault::BadShare;
+        let (ui, _shown) = screen_with("contacts", 0, making(run(&["alice"], &[], Some((BadShare, &["bob"])), false)));
+        press(&ui, false, "Our DAO");
+        for want in [
+            "Key being created - missing: bob",
+            "Last attempt failed: invalid share - bob",
+            "alice · online · joined",
+            "bob · offline · missing",
+        ] {
+            assert!(shown(&ui, want), "{want}");
+        }
+        assert!(!shown(&ui, "New attempt by vote"));
+        let mut f = making(run(&[], &[], Some((BadShare, &["bob"])), true));
+        if let Some(b) = f.book.as_mut() {
+            b.key_shares = Some(KeyShares { own: false, known: 1, needed: 2 });
+        }
+        pane::apply(&ui, &bundle(0, "w", f));
+        settle();
+        assert!(shown(&ui, "Key not created"));
+        assert!(shown(&ui, "This seat holds no share\n1 of 2 seats known to hold a share - 2 needed"));
+        press(&ui, false, "New attempt by vote");
+        let g = ui.global::<Diplomacy>();
+        assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacyKeyInit { reason: KeyReason::First })));
+    }
+
+    #[test]
+    fn a_reply_to_an_answered_message_is_warned_about() {
+        let (ui, _shown) = screen("inbox", 0);
+        let g = ui.global::<Diplomacy>();
+        let warning = "Another reply is already approved";
+        g.invoke_select(hex(3).into());
+        let asked = |answered| MessageView { answered, ..inbound(3, "may we?") };
+        land(&ui, with_item(mail(0, 0), asked(true)));
+        g.invoke_open_form(13, hex(3).into());
+        settle();
+        assert!(shown(&ui, warning));
+        g.invoke_close_form();
+        g.invoke_open_form(13, "".into());
+        settle();
+        assert!(!shown(&ui, warning), "a new message");
+        g.invoke_close_form();
+        land(&ui, with_item(mail(0, 0), asked(false)));
+        g.invoke_open_form(13, hex(3).into());
+        settle();
+        assert!(!shown(&ui, warning));
+        land(&ui, with_item(mail(0, 0), asked(true)));
+        assert!(shown(&ui, warning), "decided while it is written");
+    }
+
+    #[test]
+    fn every_dialog_opens_and_makes_its_command() {
+        let (ui, _shown) = screen("contacts", 0);
+        let g = ui.global::<Diplomacy>();
+        for (form, about, title) in [
+            (1, "", "Import link"),
+            (2, "d1", "Propose contact"),
+            (3, PEER, "Verify new key"),
+            (4, PEER, "Size limit"),
+            (5, PEER, "End connection - Harbour"),
+            (6, PEER, "Delete history - Harbour"),
+            (7, "", "Profile for partners"),
+            (9, "", "Renew key"),
+            (10, "", "Key stolen"),
+            (11, "", "Start over"),
+            (12, "", "Diplomacy: switch off"),
+            (13, PEER, "New message"),
+        ] {
+            g.invoke_open_form(form, about.into());
+            settle();
+            assert_eq!(g.get_form(), form);
+            assert!(shown(&ui, title), "{title}");
+            g.set_form_number("2000".into());
+            assert!(pane::form_command(&g).is_ok(), "{title}");
+            ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+            settle();
+            assert_eq!(g.get_form(), 0, "Esc closes {title}");
+        }
+        g.invoke_open_form(5, PEER.into());
+        g.set_form_pick(1);
+        assert!(matches!(pane::form_command(&g), Ok(Command::DiplomacySeparate { history: History::Delete, .. })));
+    }
+
+    #[test]
+    fn german_is_complete() {
+        let english = [
+            "Inbox", "New message", "Newest first", "All partners", "Date", "Message", "Received", "Propose reply", "History",
+            "Unread", "Partners", "Our DAO", "Create link - works once", "Import link", "Active", "Fingerprint", "Size limit",
+            "End connection", "DAO key", "Renew key", "Key stolen", "Edit profile", "Pause", "Switch off", "Address book",
+        ];
+        let (ui, _shown) = screen("inbox", 1);
+        ui.global::<Diplomacy>().invoke_select(hex(1).into());
+        land(&ui, with_item(mail(0, 0), inbound(1, "a")));
+        for want in ["Eingang", "Neue Nachricht", "Empfangen", "Antwort vorschlagen", "Verlauf", "Von außen - ungeprüft"] {
+            assert!(shown(&ui, want), "{want}");
+        }
+        assert!(!any(&ui, move |l| english.contains(&l)));
+        ui.invoke_select_view("diplomacy".into(), "contacts".into());
+        settle();
+        press(&ui, true, "Harbour");
+        assert!(shown(&ui, "Verbindung beenden") && shown(&ui, "Fingerabdruck"));
+        assert!(!any(&ui, move |l| english.contains(&l)));
+        press(&ui, false, "Unsere DAO");
+        assert!(shown(&ui, "Schlüssel gestohlen") || shown(&ui, "Schlüssel erstellen"));
+        assert!(!any(&ui, move |l| english.contains(&l)));
+    }
+
+    #[test]
+    fn every_action_fits_a_narrow_window() {
+        let (ui, _shown) = screen("inbox", 1);
+        ui.window().set_size(slint::PhysicalSize::new(1000, 900));
+        let mut m = inbound(1, &"W".repeat(400));
+        m.reply_to = Some(hex(2));
+        ui.global::<Diplomacy>().invoke_select(hex(1).into());
+        land(&ui, with_item(mail(0, 0), m));
+        for label in ["Antwort vorschlagen", "Verlauf", "Original zeigen", "Neue Nachricht", "Neueste zuerst"] {
+            let e = Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}"));
+            let right = e.absolute_position().x + e.size().width;
+            assert!(right <= 1000.0, "{label} ends at {right}");
+        }
+    }
+
+    /// Header cells start where their columns do.
+    #[test]
+    fn the_header_lines_up_with_the_rows() {
+        let (ui, _shown) = screen("inbox", 0);
+        land(&ui, mail(0, 0));
+        let x = |label: &str| Handle::find_by_accessible_label(&ui, label).last().unwrap_or_else(|| panic!("{label}")).absolute_position().x;
+        assert!((x("Partner") - x("Harbour")).abs() < 1.0, "{} {}", x("Partner"), x("Harbour"));
+        assert!((x("Message") - x("text 0")).abs() < 1.0, "{} {}", x("Message"), x("text 0"));
+    }
+
+    /// The pane is hidden while off, so what can pass then stands under
+    /// Organization; a message's vote cannot.
+    #[test]
+    fn the_votes_that_pass_while_off_stand_under_organization() {
+        let (ui, _shown) = screen("inbox", 0);
+        let snap = |surface: &str, pending: Vec<molt_core::ProposalView>| -> molt_core::SurfaceSnapshot {
+            serde_json::from_value(serde_json::json!({ "surface": surface, "gated": true, "applied": [], "pending": pending })).expect("snapshot")
+        };
+        let on = value(DiplomacyOp::Mode(Mode { rev: 3, value: ModeValue::On, off_rev: 2 }));
+        let end = value(DiplomacyOp::Separate(Separate { peer: PEER.into(), history: History::Keep }));
+        let off = snap("diplomacy", vec![
+            vote(5, on), vote(6, end), vote(7, key_init(2, KeyReason::Compromise)),
+            vote(8, message_op(1, None)), vote(9, key_init(2, KeyReason::Planned)),
+        ]);
+        let mut snaps = vec![(Surface::Organization, snap("organization", vec![]))];
+        crate::surfaces::add_votes_while_off(&mut snaps, off);
+        let mut tab = surface_data(0, Surface::Organization, &snaps[0].1, "a", None, &HashMap::new(), &HashMap::new());
+        let mut f = known();
+        f.mode = Some(ModeValue::Off);
+        crate::diplomacy::dress_tab(0, &mut tab, &snaps[0].1, &f);
+        assert_eq!(tab.pending.iter().map(|p| p.id).collect::<Vec<_>>(), [5, 6, 7]);
+        crate::mirror::apply_surfaces(&ui, &SurfacesBundle { surfaces: vec![tab], ..bundle(0, "w", f) });
+        ui.set_selected_surface("organization".into());
+        ui.set_selected_view("pending".into());
+        settle();
+        assert!(shown(&ui, "Diplomacy: switch on") && shown(&ui, "End the connection with Harbour"));
+    }
+}

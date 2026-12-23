@@ -208,6 +208,8 @@ pub(crate) struct SurfacesBundle {
     pub(crate) board: Option<molt_core::board_view::BoardView>,
     /// The pending `task_ops` packages, by proposal.
     pub(crate) board_pending: std::collections::BTreeMap<u64, serde_json::Value>,
+    /// Diplomacy's switch, partners and decided operations.
+    pub(crate) diplomacy: crate::diplomacy::Facts,
 }
 
 /// Per pending Quests card: this seat's vote and why it may not vote -
@@ -257,6 +259,10 @@ pub(crate) struct OrgStats {
     pub(crate) vault_enable: molt_core::vault::VaultEnable,
     /// The Consulate's switch; `None` = not enabled.
     pub(crate) consulate_mode: Option<molt_core::consulate::ModeValue>,
+    /// Diplomacy's switch; `None` = not enabled.
+    pub(crate) diplomacy_mode: Option<molt_core::diplomacy::ModeValue>,
+    /// Diplomacy's decisions whose block is not final, by proposal.
+    pub(crate) diplomacy_waiting: Vec<u64>,
     /// The rule's m.
     pub(crate) threshold: usize,
     /// The vault is out of reach for want of seats: a majority republic
@@ -630,6 +636,7 @@ pub(crate) fn builds_mixed(seats: &[molt_core::SeatSync]) -> bool {
 }
 
 /// One rendered row of the Organization → Members table.
+#[derive(Default)]
 pub(crate) struct MemberRowData {
     pub(crate) name: String,
     /// Identity-key fingerprint ("" on unanchored/demo workspaces).
@@ -1259,8 +1266,12 @@ pub(crate) struct ProposalRowData {
     pub(crate) patch_op: bool,
     /// A pending `task_ops` package: the card opens it on the board.
     pub(crate) board_op: bool,
-    /// The Consulate's request or message it decides ("" = none).
+    /// The request or message it decides, the Consulate's or Diplomacy's
+    /// ("" = none).
     pub(crate) request: String,
+    pub(crate) dip_op: bool,
+    /// A Diplomacy vote's own part.
+    pub(crate) dip: crate::diplomacy::CardPart,
     pub(crate) wallet_init: bool,
     /// set_relays: the vote card renders the pool DIFF instead of the
     /// generic Ist/Soll pair — one row per union member, marked
@@ -1362,6 +1373,8 @@ pub(crate) async fn gather_surfaces(
                 features: s.features,
                 vault_enable: s.vault_enable,
                 consulate_mode: s.consulate_mode,
+                diplomacy_mode: s.diplomacy_mode,
+                diplomacy_waiting: crate::diplomacy::waiting(&s.effects_waiting),
                 threshold: s.threshold,
                 vault_few_members: {
                     let n = u8::try_from(s.members.len()).unwrap_or(u8::MAX);
@@ -1538,14 +1551,25 @@ pub(crate) async fn gather_surfaces(
             snaps.push((sf, snap));
         }
     }
-    // a Consulate switched off has no pane: the vote that switches it on
-    // stands beside the feature list
-    if org_stats.consulate_mode == Some(molt_core::consulate::ModeValue::Off) {
-        let read = Command::ReadState { surface: Surface::Consulate, channel: None, view: None };
+    // a Consulate or Diplomacy switched off has no pane: the vote that
+    // switches it on stands beside the feature list
+    let mut diplomacy_off = None;
+    for (mode, surface) in [(org_stats.consulate_mode, Surface::Consulate), (org_stats.diplomacy_mode, Surface::Diplomacy)] {
+        if mode != Some(molt_core::consulate::ModeValue::Off) {
+            continue;
+        }
+        let read = Command::ReadState { surface, channel: None, view: None };
         if let Ok(Reply::State(off)) = wallet.execute(read).await {
+            if surface == Surface::Diplomacy {
+                diplomacy_off = Some(off.clone());
+            }
             add_votes_while_off(&mut snaps, off);
         }
     }
+    let diplomacy = match snaps.iter().find(|(sf, _)| *sf == Surface::Diplomacy).map(|(_, s)| s).or(diplomacy_off.as_ref()) {
+        Some(snap) if org_stats.diplomacy_mode.is_some() => crate::diplomacy::gather(wallet, lang, &org_stats, snap).await,
+        _ => crate::diplomacy::Facts::default(),
+    };
     // D2 read-receipts trigger: while the chat surface is the one on screen,
     // confirm the loaded messages of the selected channel as read — every
     // message not mine, live, human, with a real id, and not already read by
@@ -1782,7 +1806,13 @@ pub(crate) async fn gather_surfaces(
                 .iter()
                 .chain(all_declined.iter())
                 .find(|p| p.id == *id)
-                .map(|p| proposal_row(lang, p));
+                .map(|p| {
+                    let mut row = proposal_row(lang, p);
+                    if p.surface == Surface::Diplomacy && p.state == molt_core::ProposalState::Proposed {
+                        crate::diplomacy::dress(lang, &mut row, p, &diplomacy);
+                    }
+                    row
+                });
             match live {
                 Some(row) => row,
                 None => match wallet.execute(Command::ReadProposal { id: id.0 }).await {
@@ -1833,7 +1863,7 @@ pub(crate) async fn gather_surfaces(
         .filter(|p| p.payload.get("op").and_then(serde_json::Value::as_str) == Some(molt_core::board_fold::OP))
         .map(|p| (p.id.0, p.payload.clone()))
         .collect();
-    let surfaces: Vec<SurfaceData> = snaps
+    let mut surfaces: Vec<SurfaceData> = snaps
         .iter()
         .map(|(sf, snap)| {
             surface_data(
@@ -1847,6 +1877,9 @@ pub(crate) async fn gather_surfaces(
             )
         })
         .collect();
+    for (tab, (_, snap)) in surfaces.iter_mut().zip(&snaps) {
+        crate::diplomacy::dress_tab(lang, tab, snap, &diplomacy);
+    }
     let selected_undiscussed = surfaces
         .iter()
         .find(|s| s.key == "chat")
@@ -1884,6 +1917,7 @@ pub(crate) async fn gather_surfaces(
         workspace: active_ws.clone(),
         board,
         board_pending,
+        diplomacy,
     };
     tracing::debug!(
         ws = %active_ws,
@@ -1899,11 +1933,14 @@ pub(crate) async fn gather_surfaces(
     Some((my_gen, bundle))
 }
 
-/// Puts the votes that can pass while the Consulate is off (the engine's
-/// `require_op`) under Organization.
+/// Puts the votes that can pass while the Consulate or Diplomacy is off (the
+/// engine's `require_op`) under Organization.
 pub(crate) fn add_votes_while_off(snaps: &mut [(Surface, SurfaceSnapshot)], off: SurfaceSnapshot) {
     if let Some((_, org)) = snaps.iter_mut().find(|(sf, _)| *sf == Surface::Organization) {
         let passes = |p: &molt_core::ProposalView| {
+            if p.surface == Surface::Diplomacy {
+                return molt_core::diplomacy::check(&p.payload).is_ok_and(|op| op.passes_off());
+            }
             matches!(p.payload.get("op").and_then(serde_json::Value::as_str), Some("mode" | "key_revoke"))
         };
         org.pending.extend(off.pending.into_iter().filter(passes));
@@ -1950,7 +1987,7 @@ pub(crate) fn surface_data(
         .map(|(i, v)| {
             vault
                 .and_then(|ctx| vault_title(lang, v, ctx, applied_replaces(&snap.applied[..i], v)))
-                .unwrap_or_else(|| display_title(lang, v))
+                .unwrap_or_else(|| title_on(lang, sf.as_str(), v))
         })
         .collect();
     let mut log: Vec<LogLineData> = if sf == Surface::Chat {
@@ -2115,7 +2152,7 @@ pub(crate) fn chain_row(lang: i32, r: &molt_core::ChainBlockView) -> ChainRow {
             ),
         ),
         // applied: the payload IS the proposal payload — op-placeholder title
-        _ => (String::new(), display_title(lang, &r.payload)),
+        _ => (String::new(), title_on(lang, &r.surface, &r.payload)),
     };
     ChainRow {
         height: if r.height == 0 && r.kind == "applied" {
@@ -2180,6 +2217,16 @@ pub(crate) fn to_proposal_row(p: &ProposalRowData) -> ProposalRow {
         patch_op: p.patch_op,
         board_op: p.board_op,
         request: p.request.as_str().into(),
+        dip_op: p.dip_op,
+        dip: crate::DiplomacyCard {
+            fingerprint: p.dip.fingerprint.as_str().into(),
+            claims: p.dip.claims.as_str().into(),
+            original: p.dip.original.as_str().into(),
+            text: p.dip.text.as_str().into(),
+            json: p.dip.json.as_str().into(),
+            hidden: p.dip.hidden,
+            outside_hidden: p.dip.outside_hidden,
+        },
         relay_op: !p.relay_changes.is_empty(),
         relay_changes: ModelRc::new(VecModel::from(
             p.relay_changes
@@ -2318,8 +2365,11 @@ fn decided_stamp(p: &molt_core::ProposalView) -> String {
 
 pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRowData {
     let lex = Lexicon::of(lang);
-    let consulate_moot =
-        p.moot.as_deref().filter(|_| p.surface == Surface::Consulate).map(|m| crate::i18n::localize_consulate_moot(lang, m));
+    let outside_moot = p.moot.as_deref().and_then(|m| match p.surface {
+        Surface::Consulate => Some(crate::i18n::localize_consulate_moot(lang, m)),
+        Surface::Diplomacy => Some(crate::i18n::localize_diplomacy_moot(lang, m)),
+        _ => None,
+    });
     let op = p
         .payload
         .get("op")
@@ -2344,7 +2394,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
     };
     ProposalRowData {
         id: p.id.0 as i32,
-        text: display_title(lang, &p.payload),
+        text: title_on(lang, p.surface.as_str(), &p.payload),
         approvals: p.approvals as i32,
         threshold: p.threshold as i32,
         current: if op == "set_chat_retention" || op == "set_thread_retention" {
@@ -2377,7 +2427,14 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
         charter_op: op == "set_charter",
         patch_op: op == "wiki_patch",
         board_op: op == molt_core::board_fold::OP,
-        request: if p.surface == Surface::Consulate { crate::consulate::root_of(&p.payload).unwrap_or_default() } else { String::new() },
+        request: match p.surface {
+            Surface::Consulate => crate::consulate::root_of(&p.payload),
+            Surface::Diplomacy => crate::diplomacy::root_of(&p.payload),
+            _ => None,
+        }
+        .unwrap_or_default(),
+        dip_op: p.surface == Surface::Diplomacy,
+        dip: crate::diplomacy::CardPart::default(),
         wallet_init: p.surface == Surface::Wallet && op == "wallet_init",
         relay_changes: match op {
             "set_relays" => relay_pool_diff(&p.current, &p.proposed),
@@ -2437,7 +2494,7 @@ pub(crate) fn proposal_row(lang: i32, p: &molt_core::ProposalView) -> ProposalRo
             Some("deleted") => lex.pc_moot_deleted,
             Some("persistent") => lex.pc_moot_persistent,
             Some("no_vault") => lex.pc_moot_no_vault,
-            Some(_) if consulate_moot.is_some() => consulate_moot.as_deref().unwrap_or_default(),
+            Some(_) if outside_moot.is_some() => outside_moot.as_deref().unwrap_or_default(),
             Some(other) => other,
             None => "",
         }
@@ -2621,6 +2678,13 @@ pub(crate) fn display_title(lang: i32, v: &serde_json::Value) -> String {
     op.and_then(|o| org_op_label(lang, o))
         .map(str::to_string)
         .unwrap_or_else(|| summarize(v))
+}
+
+/// [`display_title`] where the surface is known: Diplomacy's switch has the
+/// Consulate's payload.
+pub(crate) fn title_on(lang: i32, surface: &str, v: &serde_json::Value) -> String {
+    let own = (surface == Surface::Diplomacy.as_str()).then(|| crate::diplomacy::op_title(lang, v, &[])).flatten();
+    own.unwrap_or_else(|| display_title(lang, v))
 }
 
 /// A vault proposal's title (D8): `deposit <name> (<kind>)`,

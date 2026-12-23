@@ -10,8 +10,8 @@ share (`crates/molt-engine/src/diplomacy/`, frames in
 fingerprint and mutual confirmation over relays; messages with outbox, inbox and
 receipts; taking a message back and ending a connection; size limits; handing
 a renewed key over to partners; the wake reason `external` for partners' news;
-the history with a partner; their MCP tools. Open: fixes from a review, the
-window.**
+the history with a partner; their MCP tools; the window
+(`crates/molt-ui/src/diplomacy.rs`). Open: fixes from a review.**
 
 A surface of its own, separate from the [Consulate](11_consulate.md) and built
 after it.

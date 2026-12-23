@@ -180,6 +180,7 @@ pub fn run_app(
     actions::vault::wire(&ui, &ctx);
     actions::wallet::wire(&ui, &ctx);
     actions::consulate::wire(&ui, &ctx);
+    actions::diplomacy::wire(&ui, &ctx);
     actions::board::wire(&ui);
     actions::board::wire_task_chat(&ui, &ctx);
     actions::board::wire_draft(&ui, &ctx);

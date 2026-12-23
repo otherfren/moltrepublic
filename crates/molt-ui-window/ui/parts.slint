@@ -4,7 +4,7 @@
 // Strings globals and its own properties — no AppWindow state. The window
 // (app.slint) composes these into the actual screens.
 
-import { Theme, Strings, Consulate, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
+import { Theme, Strings, Consulate, Diplomacy, SurfaceTab, ViewItem, LogLine, ReactionItem, ReceiptItem, MemberSync, ProposalRow, HintTip, PatchView, Poke, SeedRow, Board } from "theme.slint";
 import { AppButton, AppField, AppArea, AppCheck, ScrollHint, HoverTip, DotLabel, WordChip, CodeBlock, ProgressBar, FixedWarning } from "components.slint";
 
 // A large clickable option card used on the first-run choice screen. The
@@ -1328,6 +1328,35 @@ export component ChatRow inherits Rectangle {
     } // end card
 }
 
+// The text beside it leaves out characters the message holds.
+export component HiddenNote inherits Text {
+    text: Strings.dp-hidden-chars;
+    color: Theme.warn;
+    font-size: Theme.fs-cap;
+    font-weight: 600;
+    wrap: word-wrap;
+    preferred-width: 0px;
+}
+
+// A partner's own words, plain and marked as such.
+export component OutsideNote inherits VerticalLayout {
+    in property <string> text;
+    spacing: 2px;
+    Text {
+        text: Strings.cs-outside;
+        color: Theme.warn;
+        font-size: Theme.fs-cap;
+        font-weight: 600;
+    }
+    Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: Theme.fs-body;
+        wrap: word-wrap;
+        preferred-width: 0px;
+    }
+}
+
 // A small header status pill: coloured dot + label (daemon / chat / sync).
 export component StatusPill inherits Rectangle {
     in property <string> label;
@@ -2075,6 +2104,37 @@ export component ProposalCard inherits Rectangle {
             font-size: Theme.fs-cap;
             wrap: word-wrap;
         }
+        if root.p.dip.fingerprint != "": VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.p.dip.fingerprint;
+                color: Theme.text;
+                font-family: "DejaVu Sans Mono";
+                font-size: Theme.fs-body;
+                font-weight: 700;
+                wrap: word-wrap;
+                preferred-width: 0px;
+            }
+            Text {
+                text: Strings.dp-fp-compare;
+                color: Theme.warn;
+                font-size: Theme.fs-cap;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+        }
+        if root.p.dip.claims != "": OutsideNote { text: root.p.dip.claims; }
+        if root.p.dip.original != "": OutsideNote { text: Strings.dp-partner-wrote + ": " + root.p.dip.original; }
+        if root.p.dip.outside-hidden: HiddenNote { }
+        if root.p.dip.text != "": Text {
+            text: root.p.dip.text;
+            color: Theme.text;
+            font-size: Theme.fs-body;
+            wrap: word-wrap;
+            preferred-width: 0px;
+        }
+        if root.p.dip.json != "": CodeBlock { text: root.p.dip.json; }
+        if root.p.dip.hidden: HiddenNote { }
         // set_relays / set_features: the set diff — one row per element of
         // the union, + added (good) / - removed (bad) / kept unmarked
         // (a feature diff can only ever show + and kept: enable-only)
@@ -2423,7 +2483,7 @@ export component ProposalCard inherits Rectangle {
             }
             if root.p.request != "" && !root.request-shown: AppButton {
                 emoji: "📨";
-                label: Strings.cs-open-request;
+                label: root.p.dip-op ? Strings.dp-open : Strings.cs-open-request;
                 clicked => {
                     root.open-request();
                 }
@@ -2729,6 +2789,11 @@ export component FeatureTable inherits Rectangle {
             // no founding ratifies it: named here, enabled by a later vote
             if root.editable && Consulate.offered: Row {
                 AppCheck { label: Strings.feat-consulate; checked: false; enabled: false; }
+                DotLabel { tone: Theme.faint; label: Strings.feat-st-off; label-size: Theme.fs-cap; }
+                Text { text: Strings.feat-d-consulate; color: Theme.faint; font-size: Theme.fs-cap; vertical-alignment: center; }
+            }
+            if root.editable && Diplomacy.offered: Row {
+                AppCheck { label: Strings.feat-diplomacy; checked: false; enabled: false; }
                 DotLabel { tone: Theme.faint; label: Strings.feat-st-off; label-size: Theme.fs-cap; }
                 Text { text: Strings.feat-d-consulate; color: Theme.faint; font-size: Theme.fs-cap; vertical-alignment: center; }
             }

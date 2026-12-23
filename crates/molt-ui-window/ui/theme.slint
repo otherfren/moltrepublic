@@ -152,6 +152,17 @@ export struct TalkLine {
     when: string,
 }
 
+// A Diplomacy vote's own part ("" = hidden line).
+export struct DiplomacyCard {
+    fingerprint: string, // computed by this seat
+    claims: string, // from outside: what the partner calls itself
+    original: string, // from outside: the start of what a reply answers
+    text: string, // up for the vote
+    json: string,
+    hidden: bool, // what is voted on holds characters not shown
+    outside-hidden: bool, // so do the partner's words
+}
+
 // A pending proposal on a gated surface, with its approval progress.
 export struct ProposalRow {
     id: int,
@@ -207,6 +218,8 @@ export struct ProposalRow {
     // a board package: its acts and would-void lines; an applied void's reason
     notes: string,
     notes-bad: bool,
+    dip-op: bool, // a Diplomacy vote
+    dip: DiplomacyCard,
 }
 
 // One member of a republic with its last-sync info (mock data).
@@ -2602,6 +2615,146 @@ export global Strings {
     in property <string> cs-t-discard;
     in property <string> cs-t-message;
     in property <string> cs-n-secret;
+    in property <string> feat-diplomacy;
+    in property <string> dp-new-message;
+    in property <string> dp-reply;
+    in property <string> dp-hidden-chars;
+    in property <string> dp-other-reply;
+    in property <string> dp-all-partners;
+    in property <string> dp-newest;
+    in property <string> dp-oldest;
+    in property <string> dp-col-when;
+    in property <string> dp-col-partner;
+    in property <string> dp-col-message;
+    in property <string> dp-unread;
+    in property <string> dp-unread-n;
+    in property <string> dp-unread-1;
+    in property <string> dp-ours;
+    in property <string> dp-st-received;
+    in property <string> dp-st-settling;
+    in property <string> dp-st-signing;
+    in property <string> dp-st-sending;
+    in property <string> dp-st-unconfirmed;
+    in property <string> dp-st-delivered;
+    in property <string> dp-st-cancelled;
+    in property <string> dp-st-held;
+    in property <string> dp-c-new;
+    in property <string> dp-c-waiting;
+    in property <string> dp-c-active;
+    in property <string> dp-c-verify;
+    in property <string> dp-c-relink;
+    in property <string> dp-c-ended;
+    in property <string> dp-c-separated;
+    in property <string> dp-calls;
+    in property <string> dp-calls-now;
+    in property <string> dp-fp;
+    in property <string> dp-fp-new;
+    in property <string> dp-fp-compare;
+    in property <string> dp-fp-how;
+    in property <string> dp-fp-enter;
+    in property <string> dp-fp-none;
+    in property <string> dp-key-unknown;
+    in property <string> dp-no-relay;
+    in property <string> dp-relays;
+    in property <string> dp-text-missing;
+    in property <string> dp-partner-wrote;
+    in property <string> dp-original-missing;
+    in property <string> dp-show-original;
+    in property <string> dp-history;
+    in property <string> dp-history-with;
+    in property <string> dp-take-back;
+    in property <string> dp-paused;
+    in property <string> dp-gone;
+    in property <string> dp-waits-final;
+    in property <string> dp-open;
+    in property <string> dp-tab-book;
+    in property <string> dp-tab-dao;
+    in property <string> dp-link-new;
+    in property <string> dp-link-import;
+    in property <string> dp-link-title;
+    in property <string> dp-link-paste;
+    in property <string> dp-links-open;
+    in property <string> dp-no-partners;
+    in property <string> dp-need-key;
+    in property <string> dp-need-profile;
+    in property <string> dp-need-card;
+    in property <string> dp-propose-contact;
+    in property <string> dp-verify;
+    in property <string> dp-name;
+    in property <string> dp-limit;
+    in property <string> dp-limit-kb;
+    in property <string> dp-limit-ours;
+    in property <string> dp-limit-theirs;
+    in property <string> dp-limit-now;
+    in property <string> dp-end;
+    in property <string> dp-end-body;
+    in property <string> dp-keep;
+    in property <string> dp-delete;
+    in property <string> dp-delete-body;
+    in property <string> dp-key;
+    in property <string> dp-key-none;
+    in property <string> dp-key-no;
+    in property <string> dp-key-run;
+    in property <string> dp-key-missing;
+    in property <string> dp-key-unsigned;
+    in property <string> dp-key-stuck;
+    in property <string> dp-key-failed;
+    in property <string> dp-key-failed-next;
+    in property <string> dp-kf-two-first-steps;
+    in property <string> dp-kf-bad-first-step;
+    in property <string> dp-kf-bad-share;
+    in property <string> dp-kf-disagree;
+    in property <string> dp-kf-void;
+    in property <string> dp-kf-forgotten;
+    in property <string> dp-kf-no-random;
+    in property <string> dp-kf-too-large;
+    in property <string> dp-kf-too-many-runs;
+    in property <string> dp-kf-no-room;
+    in property <string> dp-kf-displaced;
+    in property <string> dp-step-joined;
+    in property <string> dp-step-attested;
+    in property <string> dp-step-missing;
+    in property <string> dp-share-none;
+    in property <string> dp-share-low;
+    in property <string> dp-key-open;
+    in property <string> dp-key-final;
+    in property <string> dp-key-given-up;
+    in property <string> dp-key-displaced;
+    in property <string> dp-key-no-room;
+    in property <string> dp-key-create;
+    in property <string> dp-key-renew;
+    in property <string> dp-key-stolen;
+    in property <string> dp-key-stolen-body;
+    in property <string> dp-key-again;
+    in property <string> dp-online;
+    in property <string> dp-offline;
+    in property <string> dp-book;
+    in property <string> dp-inbox;
+    in property <string> dp-outbox;
+    in property <string> dp-key-restart;
+    in property <string> dp-key-restart-body;
+    in property <string> dp-profile;
+    in property <string> dp-profile-edit;
+    in property <string> dp-profile-name;
+    in property <string> dp-profile-desc;
+    in property <string> dp-switch;
+    in property <string> dp-off-body;
+    in property <string> dp-t-key-new;
+    in property <string> dp-t-key-renew;
+    in property <string> dp-t-key-stolen;
+    in property <string> dp-t-key-set;
+    in property <string> dp-t-on;
+    in property <string> dp-t-paused;
+    in property <string> dp-t-off;
+    in property <string> dp-t-contact;
+    in property <string> dp-t-limit;
+    in property <string> dp-t-message;
+    in property <string> dp-t-reply;
+    in property <string> dp-t-cancel;
+    in property <string> dp-t-separate;
+    in property <string> dp-t-purge;
+    in property <string> dp-n-new-key;
+    in property <string> dp-n-unsent;
 }
 
 export global Board {
@@ -2959,6 +3112,7 @@ export global Consulate {
     in-out property <string> about;
     in-out property <string> text;
     in-out property <string> json;
+    in-out property <bool> hidden-chars; // text or json holds some not shown
     in-out property <string> release;
     in-out property <string> version-line;
     in-out property <string> version-by;
@@ -2967,12 +3121,14 @@ export global Consulate {
     in-out property <bool> version-next;
     in-out property <string> version-text;
     in-out property <string> version-json;
+    in-out property <bool> version-hidden-chars;
     in-out property <bool> version-loading;
     in-out property <[ProposalRow]> cards;
     in-out property <bool> preview;
     in-out property <string> sees;
     in-out property <string> sees-text;
     in-out property <string> sees-json;
+    in-out property <bool> sees-hidden-chars;
     // the chat channel opened from here: it offers the way back
     in-out property <string> channel;
 
@@ -3027,4 +3183,160 @@ export global Consulate {
     callback close-secret();
     callback set-mode(int /* 1 on · 2 paused */);
     callback open-card(string /* the request or message */);
+}
+
+// ---------------------------------------------------------------------------
+// Diplomacy: messages with partner DAOs, the address book and the DAO key.
+// ---------------------------------------------------------------------------
+
+export struct DiplomacyRow {
+    id: string,
+    outgoing: bool, // `false` = the text is from outside
+    unread: bool,
+    partner: string, // our name for it
+    text: string, // the start of the text
+    state: string,
+    tone: int, // 0 quiet · 1 waits · 2 running · 3 good · 4 bad
+    at: string,
+}
+
+export struct DiplomacyContactRow {
+    id: string,
+    draft: bool, // nothing decided; the name is from outside
+    name: string,
+    state: string,
+    tone: int,
+}
+
+export struct DiplomacyPrint {
+    label: string,
+    digits: string,
+}
+
+export struct DiplomacySeat {
+    name: string,
+    online: bool,
+    step: string, // of the key being made ("" = none runs)
+    tone: int,
+}
+
+export global Diplomacy {
+    // this build offers the feature in the feature lists
+    in-out property <bool> offered;
+    // 0 not enabled · 1 on · 2 paused · 3 off
+    in-out property <int> mode;
+    in-out property <bool> synced: true;
+    in-out property <string> unread; // "" = none
+    in-out property <bool> writable; // some partner takes a message now
+    // decided, not final yet: the titles
+    in-out property <[string]> settling;
+
+    // ---- the list: what is asked for ----
+    in-out property <bool> history; // one partner's, over the view it was opened from
+    in-out property <string> history-title;
+    in-out property <int> partner-index; // into partner-names, 0 = all
+    in-out property <string> search;
+    in-out property <bool> oldest-first;
+    // ---- and what the engine answered ----
+    in-out property <bool> loaded;
+    in-out property <[string]> partner-names;
+    in-out property <[DiplomacyRow]> rows;
+    in-out property <int> page: 1;
+    in-out property <int> pages: 1;
+    in-out property <string> range;
+    in-out property <length> list-y;
+    in-out property <length> list-room; // the list's height on screen
+    in-out property <length> detail-y;
+    in-out property <float> split: 0.45;
+
+    // ---- the selected message ----
+    in-out property <string> selected;
+    in-out property <bool> present;
+    in-out property <string> trouble; // why it is not shown
+    in-out property <DiplomacyRow> item;
+    in-out property <string> by;
+    in-out property <string> answers; // the message it answers, "" = none
+    in-out property <string> text;
+    in-out property <string> json;
+    in-out property <bool> hidden-chars; // text or json holds some not shown
+    in-out property <bool> can-reply;
+    in-out property <bool> can-cancel;
+    in-out property <[ProposalRow]> cards;
+    // the chat channel opened from here: it offers the way back
+    in-out property <string> channel;
+
+    // ---- the address book ----
+    in-out property <int> tab; // 0 partners · 1 our DAO
+    in-out property <[DiplomacyContactRow]> contacts;
+    in-out property <string> setup; // what is missing before a partner can be met
+    in-out property <string> links;
+    in-out property <length> book-y;
+    in-out property <length> partner-y;
+    in-out property <string> chosen;
+    in-out property <bool> chosen-present;
+    in-out property <DiplomacyContactRow> partner;
+    in-out property <string> claims; // from outside
+    in-out property <bool> claims-hidden-chars;
+    in-out property <[DiplomacyPrint]> prints;
+    in-out property <[string]> notes;
+    in-out property <string> relays;
+    in-out property <bool> no-relay;
+    in-out property <string> limit;
+    in-out property <bool> can-write;
+    in-out property <bool> can-verify;
+    in-out property <bool> can-limit;
+    in-out property <bool> can-end;
+    in-out property <bool> can-purge;
+
+    // ---- our DAO ----
+    in-out property <string> key-line;
+    in-out property <bool> key-bad;
+    in-out property <bool> key-running;
+    in-out property <string> key-trouble;
+    in-out property <string> key-fault;
+    in-out property <string> key-shares;
+    in-out property <bool> key-create;
+    in-out property <bool> key-renew;
+    in-out property <[DiplomacySeat]> seats;
+    in-out property <string> profile-name;
+    in-out property <string> profile-desc;
+    in-out property <bool> profile-hidden-chars;
+
+    // 0 nothing · 1 import a link · 2 propose a contact · 3 verify a new key · 4 limit
+    // 5 end · 6 delete the history · 7 profile · 8 make the key · 9 renew it · 10 it is stolen
+    // 11 give up shares · 12 off · 13 write · 14 take back
+    in-out property <int> form;
+    in-out property <string> form-title;
+    in-out property <string> form-body;
+    in-out property <string> form-claims; // from outside
+    in-out property <bool> form-answered; // the message has a decided reply
+    in-out property <string> form-name;
+    in-out property <string> form-print;
+    in-out property <string> form-text;
+    in-out property <string> form-json;
+    in-out property <string> form-number;
+    in-out property <int> form-pick;
+    in-out property <[string]> form-names;
+    in-out property <bool> form-bad;
+    in-out property <bool> busy;
+    // shown once; empty as soon as its dialog closes
+    in-out property <string> link;
+
+    callback refresh();
+    callback entered(string /* the view */);
+    callback asked(); // the filter, the search or the order changed
+    callback turn(int);
+    callback select(string);
+    callback open-history(string /* partner */, string /* message to open at */);
+    callback close-history();
+    callback discuss-card(int);
+    callback back();
+    callback open-card(string /* the message */);
+    callback pick(string);
+    callback open-form(int, string /* what it is about */);
+    callback confirm-form();
+    callback close-form();
+    callback make-link();
+    callback close-link();
+    callback set-mode(int /* 1 on · 2 paused */);
 }

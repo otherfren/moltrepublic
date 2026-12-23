@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Diplomacy's view model: no window.
+
+use molt_core::diplomacy::*;
+use molt_core::ext_store::ExtText;
+use molt_core::{ProposalState, ProposalView, Surface};
+use serde_json::Value;
+
+use crate::diplomacy::*;
+use crate::i18n::Lexicon;
+use crate::surfaces::{proposal_row, ProposalRowData};
+
+pub(super) const PEER: &str = "aaaaaaaaaaaaaaaa";
+pub(super) const OTHER: &str = "bbbbbbbbbbbbbbbb";
+
+pub(super) fn hex(n: u32) -> String {
+    format!("{n:064x}")
+}
+
+pub(super) fn value(op: DiplomacyOp) -> Value {
+    let v = serde_json::to_value(op).expect("json");
+    if let Err(e) = check(&v) {
+        panic!("fixture: {e}");
+    }
+    v
+}
+
+pub(super) fn contact_op(peer: &str, rev: u32, pk: u32, name: &str) -> Value {
+    value(DiplomacyOp::Contact(Contact {
+        peer: peer.to_string(),
+        rev,
+        pk: hex(pk),
+        name: name.to_string(),
+        nonce: hex(9),
+        relays: vec!["wss://relay.example".to_string()],
+    }))
+}
+
+pub(super) fn message_op(id: u32, reply_to: Option<u32>) -> Value {
+    value(DiplomacyOp::Message(Message {
+        id: hex(id),
+        peer: PEER.to_string(),
+        reply_to: reply_to.map(hex),
+        version: hex(100 + id),
+        epoch: 0,
+    }))
+}
+
+pub(super) fn key_init(gen: u32, reason: KeyReason) -> Value {
+    value(DiplomacyOp::KeyInit(KeyInit { gen, reason }))
+}
+
+pub(super) fn outside(name: &str) -> Outside {
+    Outside { untrusted: true, name: name.to_string(), desc: "we trade".to_string() }
+}
+
+pub(super) fn contact(peer: &str, name: &str, state: ContactState) -> ContactView {
+    ContactView {
+        peer: peer.to_string(),
+        name: name.to_string(),
+        state,
+        fingerprint: fingerprint(&hex(1), &hex(2)),
+        new_fingerprint: None,
+        limit: LIMIT_DEFAULT,
+        limit_ours: None,
+        limit_theirs: None,
+        relays: vec!["wss://relay.example".to_string()],
+        external: Some(outside(name)),
+    }
+}
+
+pub(super) fn draft(id: &str, name: &str) -> DraftView {
+    DraftView {
+        draft: id.to_string(),
+        imported: true,
+        fingerprint: fingerprint(&hex(1), &hex(3)),
+        common: vec!["wss://relay.example".to_string()],
+        external: outside(name),
+    }
+}
+
+pub(super) fn book(contacts: Vec<ContactView>, drafts: Vec<DraftView>) -> ContactsView {
+    ContactsView { mode: ModeValue::On, key: Some(hex(1)), key_trouble: None, key_shares: None, key_run: None, card: true, links: 0, drafts, contacts }
+}
+
+/// A message of the partner's.
+pub(super) fn inbound(n: u32, text: &str) -> MessageView {
+    MessageView {
+        id: hex(n),
+        peer: PEER.to_string(),
+        state: MessageState::Received,
+        at: 1_700_000_000,
+        by: None,
+        reply_to: None,
+        answered: false,
+        other_reply: false,
+        unconfirmed_since: None,
+        text: None,
+        json: None,
+        external: Some(OutsideText { untrusted: true, text: Some(ExtText(text.to_string())), json: None }),
+    }
+}
+
+pub(super) fn ours(n: u32, state: MessageState, text: &str) -> MessageView {
+    MessageView { state, by: Some("carol".into()), text: Some(ExtText(text.to_string())), external: None, ..inbound(n, "") }
+}
+
+pub(super) fn page(rows: Vec<MessageView>, page: usize, pages: usize) -> MessagesView {
+    MessagesView { mode: ModeValue::On, synced: true, total: 120, page, pages, rows }
+}
+
+pub(super) fn vote(id: u64, payload: Value) -> ProposalView {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "surface": "diplomacy", "state": "proposed", "approvals": 1, "threshold": 2, "payload": payload,
+    }))
+    .expect("vote")
+}
+
+pub(super) fn facts(contacts: Vec<ContactView>, drafts: Vec<DraftView>, group: Vec<Value>) -> Facts {
+    Facts {
+        mode: Some(ModeValue::On),
+        book: Some(book(contacts, drafts)),
+        group: group.into_iter().zip(50..).map(|(v, id)| (id, v)).collect(),
+        ..Facts::default()
+    }
+}
+
+fn dressed(lang: i32, p: &ProposalView, f: &Facts) -> ProposalRowData {
+    let mut row = proposal_row(lang, p);
+    dress(lang, &mut row, p, f);
+    row
+}
+
+fn state(f: Facts) -> DiplomacyUi {
+    DiplomacyUi {
+        facts: f,
+        seats: Seats { m: 2, all: vec![("alice".into(), true), ("bob".into(), false), ("carol".into(), false)] },
+        view: "inbox".into(),
+        ..DiplomacyUi::default()
+    }
+}
+
+/// D12: the number comes from this seat's own key and the key in the card,
+/// whatever the proposer typed or a draft says.
+#[test]
+fn a_contact_card_shows_the_fingerprint_this_seat_computed() {
+    let f = facts(vec![], vec![draft("d", "Harbour")], vec![]);
+    let row = dressed(0, &vote(5, contact_op(PEER, 1, 3, "Our port")), &f);
+    assert_eq!(row.dip.fingerprint, fingerprint(&hex(1), &hex(3)));
+    assert_eq!(row.dip.claims, "Calls itself Harbour\nwe trade");
+    assert_eq!((row.text.as_str(), row.blocked.as_str(), row.notes_bad), ("Contact Our port", "", false));
+
+    // a key nobody here has met
+    let row = dressed(0, &vote(5, contact_op(PEER, 1, 4, "Harbour")), &f);
+    assert_eq!(row.dip.fingerprint, fingerprint(&hex(1), &hex(4)));
+    assert_eq!(row.dip.claims, "");
+    assert!(row.notes_bad && row.notes.starts_with("This seat knows no partner with this key"), "{}", row.notes);
+}
+
+#[test]
+fn without_the_own_key_a_contact_cannot_be_approved() {
+    let mut f = facts(vec![], vec![], vec![]);
+    if let Some(b) = f.book.as_mut() {
+        b.key = None;
+    }
+    let row = dressed(1, &vote(5, contact_op(PEER, 1, 3, "a")), &f);
+    assert_eq!((row.dip.fingerprint.as_str(), row.blocked.as_str()), ("", "Kein DAO-Schlüssel hier - Fingerabdruck unbekannt"));
+    f.book = None;
+    assert_ne!(dressed(0, &vote(5, contact_op(PEER, 1, 3, "a")), &f).blocked, "");
+}
+
+#[test]
+fn a_new_key_of_a_known_partner_warns() {
+    let mut known = contact(PEER, "Harbour", ContactState::VerifyAgain);
+    known.new_fingerprint = Some(fingerprint(&hex(1), &hex(3)));
+    let f = facts(vec![known], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+    let row = dressed(0, &vote(5, contact_op(PEER, 2, 3, "Harbour")), &f);
+    assert!(row.notes_bad && row.notes.starts_with("New key of a known partner"), "{}", row.notes);
+    assert_eq!(row.dip.claims, "Calls itself Harbour\nwe trade");
+    let row = dressed(0, &vote(5, contact_op(PEER, 2, 2, "Harbour")), &f);
+    assert!(!row.notes_bad, "other relays only");
+}
+
+/// A card without its text would be a vote on nothing.
+#[test]
+fn a_message_card_shows_the_voted_text_or_takes_no_approval() {
+    let mut f = facts(vec![contact(PEER, "Harbour", ContactState::Active)], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+    let p = vote(7, message_op(1, Some(8)));
+    let row = dressed(0, &p, &f);
+    assert_eq!((row.text.as_str(), row.blocked.as_str()), ("Reply to Harbour", "Text not here yet"));
+    assert_eq!(row.request, hex(1));
+    f.said.insert(7, crate::diplomacy::Said { text: "yes".into(), json: "{}".into(), original: "may we?".into(), ..Default::default() });
+    let row = dressed(0, &p, &f);
+    assert_eq!((row.dip.text.as_str(), row.dip.json.as_str(), row.dip.original.as_str()), ("yes", "{}", "may we?"));
+    assert_eq!(row.blocked, "");
+}
+
+/// What is signed and sent holds more than the card can show.
+#[test]
+fn a_message_card_says_when_characters_are_not_shown() {
+    use crate::diplomacy::Said;
+    let mut json = ours(1, MessageState::Proposed, "yes");
+    json.json = Some(ExtText("{\"a\":\"b\u{200b}\"}".into()));
+    let (yes, asked) = (ours(1, MessageState::Proposed, "y\u{202e}es"), inbound(8, "may\u{feff} we?"));
+    let clean = ours(1, MessageState::Proposed, "one\n\ttwo äß 🙂");
+    let p = vote(7, message_op(1, Some(8)));
+    for (m, answered, want) in [
+        (&yes, None, (true, false)),
+        (&json, None, (true, false)),
+        (&clean, Some(&asked), (false, true)),
+        (&clean, Some(&clean), (false, false)),
+    ] {
+        let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+        f.said.insert(7, Said::of(m, answered));
+        let row = dressed(0, &p, &f);
+        assert_eq!((row.dip.hidden, row.dip.outside_hidden), want, "{m:?}");
+    }
+}
+
+#[test]
+fn a_profile_card_says_when_characters_are_not_shown() {
+    let f = facts(vec![], vec![], vec![]);
+    for (desc, want) in [("we lo\u{200b}ad", true), ("we load\r\nand sail", false)] {
+        let p = vote(8, value(DiplomacyOp::Profile(Profile { rev: 1, name: "Port".into(), desc: desc.into(), logo: false })));
+        assert_eq!(dressed(0, &p, &f).dip.hidden, want, "{desc:?}");
+    }
+}
+
+#[test]
+fn a_second_reply_is_warned_about() {
+    let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
+    for (other_reply, want) in [(true, "Eine andere Antwort ist schon angenommen"), (false, "")] {
+        let m = MessageView { other_reply, ..ours(2, MessageState::Proposed, "yes") };
+        f.said.insert(7, crate::diplomacy::Said::of(&m, None));
+        let row = dressed(1, &vote(7, message_op(2, Some(8))), &f);
+        assert_eq!((row.notes.as_str(), row.notes_bad), (want, other_reply));
+    }
+}
+
+#[test]
+fn every_vote_has_a_title_in_both_languages() {
+    let group = vec![(1, contact_op(PEER, 1, 2, "Harbour")), (2, message_op(1, None))];
+    let mode = |v| value(DiplomacyOp::Mode(Mode { rev: 2, value: v, off_rev: u32::from(v == ModeValue::Off) * 2 }));
+    let all = [
+        key_init(1, KeyReason::First),
+        key_init(2, KeyReason::Planned),
+        key_init(2, KeyReason::Compromise),
+        value(DiplomacyOp::Profile(Profile { rev: 1, name: "a".into(), desc: "b".into(), logo: false })),
+        mode(ModeValue::On),
+        mode(ModeValue::Paused),
+        mode(ModeValue::Off),
+        contact_op(OTHER, 1, 4, "Mill"),
+        value(DiplomacyOp::Limit(Limit { peer: PEER.into(), rev: 1, bytes: 2_000_000, was: LIMIT_DEFAULT, saw: 0 })),
+        message_op(3, None),
+        message_op(3, Some(4)),
+        value(DiplomacyOp::Cancel(CancelMessage { id: hex(1) })),
+        value(DiplomacyOp::Separate(Separate { peer: PEER.into(), history: History::Keep })),
+        value(DiplomacyOp::Purge(Purge { peer: PEER.into() })),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for v in &all {
+        let (en, de) = (op_title(0, v, &group).expect("en"), op_title(1, v, &group).expect("de"));
+        assert!(!en.contains("{}") && !de.contains("{}"), "{en} {de}");
+        assert!(seen.insert(en.clone()), "{en} twice");
+        if check(v).is_ok_and(|op| !matches!(op, DiplomacyOp::Contact(_) | DiplomacyOp::KeySet(_))) {
+            assert_ne!(en, de);
+        }
+    }
+    assert!(seen.contains("Take back the message to Harbour"), "{seen:?}");
+    assert_eq!(op_title(0, &serde_json::json!({"op": "set_name", "value": "a"}), &group), None);
+    let (off, bad) = op_notes(0, &all[6], &group);
+    assert!(bad && off == "Undelivered messages are cancelled");
+}
+
+/// The Consulate's switch has the same payload.
+#[test]
+fn a_switch_vote_names_its_own_surface() {
+    use crate::surfaces::title_on;
+    let on = value(DiplomacyOp::Mode(Mode { rev: 3, value: ModeValue::On, off_rev: 2 }));
+    assert_eq!(title_on(0, "diplomacy", &on), "Diplomacy: switch on");
+    assert_eq!(title_on(0, "consulate", &on), "Consulate: switch on");
+    assert_eq!(proposal_row(1, &vote(5, on)).text, "Diplomatie: einschalten");
+    assert_eq!(title_on(0, "organization", &serde_json::json!({"op": "set_name"})), "Rename");
+}
+
+#[test]
+fn a_moot_vote_says_why_in_german() {
+    let mut p = vote(5, contact_op(PEER, 1, 3, "a"));
+    p.surface = Surface::Diplomacy;
+    p.moot = Some(DiplomacyRefusal::Void(VoidReason::KeyTaken).to_string());
+    assert_eq!(proposal_row(1, &p).blocked_tip, "Schlüssel schon vergeben");
+    assert_eq!(proposal_row(0, &p).blocked_tip, p.moot.clone().unwrap_or_default());
+}
+
+#[test]
+fn a_message_says_how_it_stands() {
+    let st = state(facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]));
+    let now = 1_700_200_000;
+    let row = |m: &MessageView| st.row(m, now);
+    let r = row(&ours(1, MessageState::Signing, "a"));
+    assert_eq!((r.state.as_str(), r.tone, r.partner.as_str()), ("Waiting for signers - 1 of 2 online", 1, "Harbour"));
+    let mut sent = ours(1, MessageState::Sending, "a");
+    sent.unconfirmed_since = Some(now - 60);
+    assert_eq!(row(&sent).state.as_str(), "Sending", "a receipt takes a while");
+    sent.unconfirmed_since = Some(now - 90_000);
+    assert!(row(&sent).state.starts_with("Unconfirmed since 20"), "{}", row(&sent).state);
+    let r = row(&inbound(2, "one\u{202E}\n two"));
+    assert_eq!((r.text.as_str(), r.outgoing), ("one two", false));
+}
+
+/// One seat of one can never sign: the DAO key needs two.
+#[test]
+fn signing_needs_two_seats_even_where_one_decides() {
+    let mut st = state(facts(vec![], vec![], vec![]));
+    st.seats = Seats { m: 1, all: vec![("alice".into(), true), ("bob".into(), true)] };
+    assert_eq!(st.row(&ours(1, MessageState::Signing, "a"), 0).state.as_str(), "Waiting for signers - 2 of 2 online");
+}
+
+#[test]
+fn only_what_can_still_be_stopped_is_taken_back() {
+    use MessageState as S;
+    for (s, can) in [
+        (S::Received, false), (S::Proposed, false), (S::Settling, true), (S::Signing, true), (S::Sending, true),
+        (S::Held, true), (S::Delivered, false), (S::Cancelled, false),
+    ] {
+        let mut st = state(facts(vec![], vec![], vec![]));
+        st.spots[INBOX].item = Some(ours(1, s, "a"));
+        assert_eq!(st.can_cancel(), can, "{s:?}");
+        st.facts.open.push(value(DiplomacyOp::Cancel(CancelMessage { id: hex(1) })));
+        assert!(!st.can_cancel(), "the vote is open");
+    }
+}
+
+#[test]
+fn a_contact_offers_what_its_state_allows() {
+    use ContactState as C;
+    let chosen = |c: ContactView, group: Vec<Value>| {
+        let mut st = state(facts(vec![c], vec![], group));
+        st.chosen = PEER.into();
+        st.chosen().expect("chosen")
+    };
+    for (s, write, verify, end) in [
+        (C::Settling, false, false, true),
+        (C::WaitingPartner, false, false, true),
+        (C::Active, true, false, true),
+        (C::VerifyAgain, false, true, true),
+        (C::Relink, false, false, true),
+        (C::EndedByPartner, false, false, true),
+        (C::Separated, false, false, false),
+    ] {
+        let c = chosen(contact(PEER, "a", s), vec![]);
+        assert_eq!((c.can_write, c.can_verify, c.can_end, c.can_purge), (write, verify, end, false), "{s:?}");
+    }
+    let ended = |history| value(DiplomacyOp::Separate(Separate { peer: PEER.into(), history }));
+    let gone = || contact(PEER, "a", C::Separated);
+    assert!(chosen(gone(), vec![ended(History::Keep)]).can_purge);
+    assert!(!chosen(gone(), vec![ended(History::Delete)]).can_purge);
+    let purge = value(DiplomacyOp::Purge(Purge { peer: PEER.into() }));
+    assert!(!chosen(gone(), vec![ended(History::Keep), purge]).can_purge);
+}
+
+#[test]
+fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
+    let mut c = contact(PEER, "Harbour", ContactState::VerifyAgain);
+    c.new_fingerprint = Some("1 2".into());
+    (c.limit_ours, c.limit_theirs) = (Some(2_000_000), Some(1_500_000));
+    c.external = Some(outside("Mill"));
+    let mut st = state(facts(vec![c], vec![], vec![]));
+    st.chosen = PEER.into();
+    let c = st.chosen().expect("chosen");
+    assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Fingerprint", "Fingerprint with the new key"]);
+    assert_eq!(c.notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
+    assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
+}
+
+#[test]
+fn a_partners_words_say_when_characters_are_not_shown() {
+    for (desc, want) in [("we tr\u{200b}ade", true), ("we trade\r\n", false)] {
+        let (mut c, mut d) = (contact(PEER, "Harbour", ContactState::Active), draft("d", "Tower"));
+        d.external.desc = desc.into();
+        c.external = Some(d.external.clone());
+        let mut st = state(facts(vec![c], vec![d], vec![]));
+        for chosen in [PEER, "d"] {
+            st.chosen = chosen.into();
+            assert_eq!(st.chosen().expect("chosen").claims_hidden, want, "{chosen} {desc:?}");
+        }
+        let card = dressed(0, &vote(5, contact_op(OTHER, 1, 3, "Tower")), &st.facts);
+        assert_eq!((card.dip.claims.as_str(), card.dip.outside_hidden), ("Calls itself Tower\nwe trade", want));
+    }
+}
+
+#[test]
+fn a_draft_without_a_common_relay_is_no_proposal() {
+    let mut d = draft("d", "Harbour");
+    d.common.clear();
+    let mut st = state(facts(vec![], vec![d], vec![]));
+    st.chosen = "d".into();
+    let c = st.chosen().expect("chosen");
+    assert!(c.no_relay && !c.can_verify && c.row.draft);
+}
+
+#[test]
+fn the_key_says_whom_it_waits_for() {
+    let mut f = facts(vec![], vec![], vec![]);
+    if let Some(b) = f.book.as_mut() {
+        b.key = None;
+    }
+    let mut st = state(f);
+    let k = st.key();
+    assert_eq!((k.line.as_str(), k.create, k.running), ("No key yet", Some(KeyReason::First), false));
+    st.facts.open.push(key_init(1, KeyReason::First));
+    assert_eq!(st.key().create, None, "the vote is open");
+    st.facts.open.clear();
+    st.facts.group.push((9, key_init(1, KeyReason::First)));
+    let k = st.key();
+    assert_eq!((k.line.as_str(), k.create), ("Key being created - missing: bob, carol", None), "offline");
+    assert!(k.running && !k.can_renew);
+    if let Some(b) = st.facts.book.as_mut() {
+        b.key_trouble = Some(KeyTrouble::NoRoom);
+    }
+    assert_eq!(st.key().trouble, "Old unfinished keys take all the room");
+}
+
+/// A key vote is decided and this is how far its key is.
+pub(super) fn making(run: KeyRunView) -> Facts {
+    let mut f = facts(vec![], vec![], vec![key_init(1, KeyReason::First)]);
+    if let Some(b) = f.book.as_mut() {
+        (b.key, b.key_run) = (None, Some(run));
+    }
+    f
+}
+
+pub(super) fn run(joined: &[&str], attested: &[&str], failed: Option<(KeyRunFault, &[&str])>, stuck: bool) -> KeyRunView {
+    let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect();
+    let failed = failed.map(|(why, seats)| KeyRunFailure { why, seats: names(seats) });
+    KeyRunView { gen: 1, joined: names(joined), attested: names(attested), failed, stuck }
+}
+
+#[test]
+fn the_key_run_names_who_is_missing_and_who_was_at_fault() {
+    use KeyRunFault as K;
+    let bad = Some((K::BadShare, &["bob"][..]));
+    for (r, line, fault, again) in [
+        (run(&["alice"], &[], None, false), "Key being created - missing: bob, carol", "", false),
+        (run(&["alice", "bob", "carol"], &["carol"], None, false), "Key being created - not confirmed by: alice, bob", "", false),
+        (run(&["alice", "bob", "carol"], &["alice", "bob", "carol"], None, false), "Key being created", "", false),
+        (run(&[], &[], None, false), "Key being created", "", false),
+        (run(&[], &[], bad, false), "Key being created", "Last attempt failed, another follows: invalid share - bob", false),
+        (run(&["alice"], &[], bad, false), "Key being created - missing: bob, carol", "Last attempt failed: invalid share - bob", false),
+        (run(&[], &[], bad, true), "Key not created", "Last attempt failed: invalid share - bob", true),
+        (run(&[], &[], None, true), "Key not created", "", true),
+        (run(&[], &[], Some((K::TooLarge, &[])), true), "Key not created", "Last attempt failed: too many seats for one key", false),
+    ] {
+        let mut st = state(making(r.clone()));
+        let k = st.key();
+        assert_eq!((k.line.as_str(), k.fault.as_str(), k.create.is_some()), (line, fault, again), "{r:?}");
+        assert!(k.running);
+        // what this seat has to end first is no matter for a vote
+        if let Some(b) = st.facts.book.as_mut() {
+            b.key_trouble = Some(KeyTrouble::NoRoom);
+        }
+        let k = st.key();
+        assert_eq!((k.fault.as_str(), k.create), (fault, None));
+    }
+    let mut full = making(run(&[], &[], Some((K::NoRoom, &[])), true));
+    if let Some(b) = full.book.as_mut() {
+        b.key_trouble = Some(KeyTrouble::NoRoom);
+    }
+    assert_eq!(state(full).key().fault, "", "said once");
+    let mut old = run(&["alice"], &[], bad, true);
+    old.gen = 7;
+    assert_eq!(state(making(old)).key().line, "Key being created - missing: bob, carol", "another vote's");
+}
+
+#[test]
+fn each_seat_shows_its_step() {
+    let steps = |r: KeyRunView| -> Vec<(String, i32)> {
+        state(making(r)).seat_rows().iter().map(|s| (s.step.to_string(), s.tone)).collect()
+    };
+    let s = |t: &str, n| (t.to_string(), n);
+    assert_eq!(steps(run(&["alice", "bob"], &["alice"], None, false)), [s("confirmed", 3), s("joined", 2), s("missing", 1)]);
+    assert_eq!(steps(run(&[], &[], None, false)), [s("", 3), s("", 1), s("", 1)], "between two attempts");
+}
+
+#[test]
+fn every_reason_reads_in_both_languages() {
+    use KeyRunFault as K;
+    let all = [
+        K::TwoFirstSteps, K::BadFirstStep, K::BadShare, K::Disagree, K::Void, K::Forgotten, K::NoRandom, K::TooLarge,
+        K::TooManyRuns, K::NoRoom, K::Displaced,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for lang in [0, 1] {
+        for why in all {
+            let mut st = state(making(run(&[], &[], Some((why, &[])), true)));
+            st.lang = lang;
+            let line = st.key().fault;
+            let start = ["Last attempt failed: ", "Letzter Versuch gescheitert: "][usize::from(lang == 1)];
+            assert!(line.strip_prefix(start).is_some_and(|w| w.len() > 8), "{line}");
+            assert!(seen.insert(line), "{why:?} twice");
+        }
+    }
+}
+
+#[test]
+fn few_known_shares_are_warned_about() {
+    let shares = |own, known, needed| {
+        let mut f = facts(vec![], vec![], vec![]);
+        if let Some(b) = f.book.as_mut() {
+            b.key_shares = Some(KeyShares { own, known, needed });
+        }
+        let mut st = state(f);
+        st.seats.all = ["alice", "bob", "carol", "dave", "erin"].map(|n| (n.to_string(), false)).to_vec();
+        st.key().shares
+    };
+    assert_eq!(shares(true, 5, 3), "");
+    assert_eq!(shares(true, 5, 5), "", "every seat has one");
+    assert_eq!(shares(true, 4, 2), "");
+    assert_eq!(shares(true, 4, 3), "4 of 5 seats known to hold a share - 3 needed");
+    assert_eq!(shares(true, 2, 3), "2 of 5 seats known to hold a share - 3 needed");
+    assert_eq!(shares(false, 4, 2), "This seat holds no share");
+    assert_eq!(shares(false, 1, 2), "This seat holds no share\n1 of 5 seats known to hold a share - 2 needed");
+}
+
+#[test]
+fn a_refresh_lands_only_for_the_question_on_screen() {
+    let mut st = state(facts(vec![], vec![], vec![]));
+    let none = Query::default();
+    let list = |n| Views { list: Some(page(vec![inbound(n, "a")], 0, 1)), ..Views::default() };
+    assert_eq!(st.land(2, Some(INBOX), &none, "", list(1)), (true, false));
+    assert_eq!(st.land(1, Some(INBOX), &none, "", list(2)), (false, false), "older");
+    assert_eq!(st.land(3, Some(OUTBOX), &none, "", list(2)), (false, false), "another list");
+    st.spots[INBOX].query.around = Some(hex(7));
+    assert_eq!(st.land(4, Some(INBOX), &none, "", list(2)), (false, false), "another question");
+    let q = st.spots[INBOX].query.clone();
+    let v = Views { list: Some(page(vec![inbound(7, "a")], 2, 3)), ..Views::default() };
+    assert_eq!(st.land(5, Some(INBOX), &q, "", v), (true, true));
+    assert_eq!((st.spots[INBOX].query.page, st.spots[INBOX].query.around.clone()), (2, None), "the page it found");
+}
+
+#[test]
+fn a_message_without_its_text_says_so() {
+    let mut st = state(facts(vec![], vec![], vec![]));
+    st.spots[INBOX].selected = hex(1);
+    let refused = |r| Views { item: Some(Err(molt_core::MoltError::Diplomacy(r))), ..Views::default() };
+    let none = Query::default();
+    st.land(1, Some(INBOX), &none, &hex(1), refused(DiplomacyRefusal::NoContent));
+    assert_eq!(st.spots[INBOX].trouble, "Text not here yet");
+    st.land(2, Some(INBOX), &none, &hex(1), refused(DiplomacyRefusal::Void(VoidReason::UnknownMessage)));
+    assert_eq!(st.spots[INBOX].trouble, "No longer here");
+}
+
+#[test]
+fn what_waits_for_finality_has_a_title() {
+    use molt_core::{EffectWaiting, GatedEffect as E};
+    let row = |effect, id: &str| EffectWaiting { effect, id: id.into(), height: 3 };
+    let waits = waiting(&[row(E::DiplomacySend, "50"), row(E::Purse, "51"), row(E::DaoKey, "52"), row(E::DiplomacyErase, "x")]);
+    assert_eq!(waits, [50, 52]);
+    let f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), message_op(1, None), key_init(1, KeyReason::First)]);
+    assert_eq!(settling(0, &waits, &f.group), ["Contact Harbour", "Create the DAO key"]);
+}
+
+#[test]
+fn a_size_reads_as_it_was_typed() {
+    for (b, want) in [(5_000_000, "5 MB"), (1_500_000, "1.5 MB"), (1_234_000, "1234 KB"), (200_000, "200 KB"), (1_024, "1024 B")] {
+        assert_eq!(size(b), want);
+    }
+}
+
+#[test]
+fn an_unknown_partner_has_a_number() {
+    let f = Facts::default();
+    assert_eq!(f.name_of(PEER), "#aaaaaaaa");
+    assert_eq!(contact_word(&Lexicon::de(), ContactState::EndedByPartner).0, "Vom Partner beendet");
+    assert_eq!(vote(1, message_op(1, None)).state, ProposalState::Proposed);
+}

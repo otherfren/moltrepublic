@@ -118,6 +118,79 @@ fn text_from_outside_loses_what_hides_or_reorders_it() {
 }
 
 #[test]
+fn line_ends_and_joined_emoji_are_no_hidden_text() {
+    use crate::consulate::hides;
+    for fine in [
+        "one\r\ntwo\r\n",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",
+        "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "\u{2764}\u{FE0F}\u{200D}\u{1F525}",
+        "\u{1F43B}\u{200D}\u{2744}\u{FE0F}",
+        "\u{1F642}\u{200D}\u{2194}\u{FE0F}",
+        "tab\tand\nline",
+    ] {
+        assert!(!hides(fine), "{fine:?}");
+    }
+    for hidden in [
+        "a\rb",
+        "a\r\r\nb",
+        "a\r",
+        "a\u{200D}b",
+        "1\u{200D}2",
+        "\u{1F468}\u{200D}b",
+        "b\u{200D}\u{1F468}",
+        "\u{1F468}\u{200D}",
+        "\u{200D}\u{1F468}",
+        "\u{1F468}\u{200D}\u{200D}\u{1F469}",
+        "\u{1F468} \u{200D}\u{1F469}",
+        "b\u{FE0F}\u{200D}\u{1F469}",
+        "b\u{1F3FD}\u{200D}\u{1F469}",
+        "\u{1F1E9}\u{200D}\u{1F1EA}",
+        "\u{1F468}\u{200B}\u{1F469}",
+        "\u{1F468}\u{200D}\u{1F469}\u{200B}",
+        "a\u{202E}b",
+        "a\u{2066}b",
+        "\u{1F3F4}\u{E0067}\u{E007F}",
+        "\u{FEFF}a",
+        "a\u{0}b",
+    ] {
+        assert!(hides(hidden), "{hidden:?}");
+    }
+}
+
+#[test]
+fn a_variation_selector_stays_only_where_it_picks_a_form() {
+    use crate::consulate::hides;
+    for fine in [
+        "\u{2764}\u{FE0F}",
+        "\u{1F3F3}\u{FE0F}",
+        "\u{A9}\u{FE0F} \u{2122}\u{FE0F}",
+        "1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3} *\u{FE0F}\u{20E3}",
+        "\u{1F17F}\u{FE0F}",
+        "\u{2714}\u{FE0E} \u{21A9}\u{FE0E}",
+    ] {
+        assert_eq!((plain(fine).as_str(), hides(fine)), (fine, false));
+    }
+    for (hidden, left) in [
+        ("a\u{FE0F}b", "ab"),
+        ("a\u{FE0E}b", "ab"),
+        ("\u{FE0F}a", "a"),
+        ("1\u{FE0F}2", "12"),
+        ("1\u{FE0F}", "1"),
+        ("\u{2764}\u{FE0F}\u{FE0F}", "\u{2764}\u{FE0F}"),
+        ("\u{2764}\u{FE0F}\u{FE0E}", "\u{2764}\u{FE0F}"),
+        ("\u{2764}\u{FE00}", "\u{2764}"),
+        ("\u{2764}\u{FE0D}", "\u{2764}"),
+        ("\u{2764}\u{E0100}", "\u{2764}"),
+        ("a\u{E01EF}", "a"),
+        ("\u{1F1E9}\u{FE0F}", "\u{1F1E9}"),
+    ] {
+        assert_eq!((plain(hidden).as_str(), hides(hidden)), (left, true), "{hidden:?}");
+    }
+}
+
+#[test]
 fn an_older_answer_or_one_to_another_question_does_not_land() {
     let mut st = ConsulateUi::default();
     let q = st.query.clone();
@@ -200,8 +273,15 @@ fn the_preview_shows_only_what_the_client_is_told() {
     i.client_sees = sees(None, ExternalStatus::Open);
     let st = state_with(i.clone());
     assert_eq!(st.sees(), ("Open".to_string(), String::new(), String::new()), "decided, not released");
+    i.versions[0].json = Some("\"\u{200b}\"".into());
+    let st = state_with(i.clone());
+    assert!(!st.sees_hides() && st.shown().hidden, "not released");
     i.client_sees = sees(Some("v1"), ExternalStatus::Answered);
-    assert_eq!(state_with(i).sees(), ("Answered".to_string(), "yes".to_string(), String::new()));
+    assert!(state_with(i.clone()).sees_hides());
+    i.versions[0].json = None;
+    let st = state_with(i);
+    assert_eq!(st.sees(), ("Answered".to_string(), "yes".to_string(), String::new()));
+    assert!(!st.sees_hides() && !st.shown().hidden);
 }
 
 #[test]

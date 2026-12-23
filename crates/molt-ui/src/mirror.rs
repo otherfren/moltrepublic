@@ -450,6 +450,8 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
             ui.get_vault_deposits().row_count() + ui.get_vault_grants().row_count(),
         )
         .unwrap_or(u32::MAX),
+        diplomacy_contacts: u32::try_from(ui.global::<crate::Diplomacy>().get_contacts().row_count()).unwrap_or(u32::MAX),
+        diplomacy_messages: u32::try_from(ui.global::<crate::Diplomacy>().get_rows().row_count()).unwrap_or(u32::MAX),
         consulate_rows: u32::try_from(ui.global::<crate::Consulate>().get_rows().row_count()).unwrap_or(u32::MAX),
         consulate_keys: u32::try_from(ui.global::<crate::Consulate>().get_keys().row_count()).unwrap_or(u32::MAX),
     }
@@ -1944,6 +1946,7 @@ pub(crate) fn apply_surfaces(ui: &AppWindow, b: &SurfacesBundle) {
     crate::actions::wake::adopt(&b.workspace, b.lang);
     crate::actions::board::apply(ui, b);
     crate::actions::consulate::apply(ui, b);
+    crate::actions::diplomacy::apply(ui, b);
 }
 
 /// The live-mirror task: the first full session + surfaces push, then a

@@ -60,15 +60,70 @@ pub(crate) struct ConsulateUi {
 /// Text from outside, or from another seat, as the window may draw it:
 /// without control characters and what reorders or hides a line.
 pub(crate) fn plain(text: &str) -> String {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
-    };
-    text.chars().filter(|c| !hidden(*c)).collect()
+    let all: Vec<char> = text.chars().collect();
+    all.iter().enumerate().filter(|(i, _)| !dropped(&all, *i)).map(|(_, c)| *c).collect()
 }
 
-fn one_line(text: &str) -> String {
+fn dropped(all: &[char], i: usize) -> bool {
+    hidden(all[i]) || (matches!(all[i], '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}') && !presents(all, i))
+}
+
+/// A selector that asks for an emoji, or for its text form, where there is
+/// one. Any other says nothing and could carry data.
+fn presents(all: &[char], i: usize) -> bool {
+    let Some(before) = i.checked_sub(1).map(|b| all[b]) else { return false };
+    let keycap = matches!(before, '0'..='9' | '#' | '*') && all.get(i + 1) == Some(&'\u{20E3}');
+    matches!(all[i], '\u{FE0E}' | '\u{FE0F}') && (keycap || emoji(before) || symbol(before))
+}
+
+/// Whether [`plain`] would show less than the text holds.
+pub(crate) fn hides(text: &str) -> bool {
+    let all: Vec<char> = text.chars().collect();
+    (0..all.len()).any(|i| dropped(&all, i) && !harmless(&all, i))
+}
+
+/// A Windows line end, or the joiner inside one emoji: a warning about
+/// these would teach to ignore it.
+fn harmless(all: &[char], i: usize) -> bool {
+    let next = all.get(i + 1).copied();
+    match all[i] {
+        '\r' => next == Some('\n'),
+        '\u{200D}' => {
+            let before = match &all[..i] {
+                [rest @ .., '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}'] => rest,
+                before => before,
+            };
+            before.last().copied().is_some_and(emoji) && next.is_some_and(emoji)
+        }
+        _ => false,
+    }
+}
+
+/// Characters outside [`emoji`]'s blocks that have an emoji form.
+fn symbol(c: char) -> bool {
+    matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2196}'..='\u{2199}'
+        | '\u{21A9}' | '\u{21AA}' | '\u{231A}' | '\u{231B}' | '\u{2328}' | '\u{23CF}' | '\u{23E9}'..='\u{23F3}'
+        | '\u{23F8}'..='\u{23FA}' | '\u{24C2}' | '\u{25AA}' | '\u{25AB}' | '\u{25B6}' | '\u{25C0}' | '\u{25FB}'..='\u{25FE}'
+        | '\u{2934}' | '\u{2935}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F004}' | '\u{1F0CF}'
+        | '\u{1F170}' | '\u{1F171}' | '\u{1F17E}' | '\u{1F17F}' | '\u{1F18E}' | '\u{1F191}'..='\u{1F19A}'
+        | '\u{1F201}' | '\u{1F202}' | '\u{1F21A}' | '\u{1F22F}' | '\u{1F232}'..='\u{1F23A}' | '\u{1F250}' | '\u{1F251}')
+}
+
+/// The blocks joined emoji are made of, without skin tones, digits and
+/// flag letters.
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{2194}' | '\u{2195}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{1F300}'..='\u{1F3FA}'
+        | '\u{1F400}'..='\u{1F64F}' | '\u{1F680}'..='\u{1F6FF}' | '\u{1F7E0}'..='\u{1F7EB}' | '\u{1F900}'..='\u{1F9FF}'
+        | '\u{1FA70}'..='\u{1FAFF}')
+}
+
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
+}
+
+pub(crate) fn one_line(text: &str) -> String {
     let start: String = text.chars().take(ROW_TEXT * 2).collect();
     plain(&start).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(ROW_TEXT).collect()
 }
@@ -238,9 +293,15 @@ pub(crate) struct Shown {
     pub(crate) state: String,
     pub(crate) text: String,
     pub(crate) json: String,
+    /// Text or JSON holds characters not shown.
+    pub(crate) hidden: bool,
     pub(crate) loading: bool,
     pub(crate) older: bool,
     pub(crate) newer: bool,
+}
+
+fn any_hides(parts: [&Option<String>; 2]) -> bool {
+    parts.into_iter().flatten().any(|t| hides(t))
 }
 
 fn loading(v: &VersionView) -> bool {
@@ -349,6 +410,7 @@ impl ConsulateUi {
             state: state.to_string(),
             text: own(&v.text),
             json: own(&v.json),
+            hidden: any_hides([&v.text, &v.json]),
             loading: loading(v),
             older: at > 0,
             newer: at + 1 < item.versions.len(),
@@ -411,6 +473,14 @@ impl ConsulateUi {
         (word.to_string(), part(v.and_then(|v| v.text.as_ref())), part(v.and_then(|v| v.json.as_ref())))
     }
 
+    /// What [`Self::sees`] shows leaves characters out.
+    pub(crate) fn sees_hides(&self) -> bool {
+        let Some(item) = self.item.as_ref() else { return false };
+        let Some(ExternalAnswer::Result(r)) = item.client_sees.as_ref() else { return false };
+        let answer = item.versions.iter().find(|v| r.answer_id.as_ref() == Some(&v.version));
+        answer.is_some_and(|v| any_hides([&v.text, &v.json]))
+    }
+
     /// The note once the selected entry left the filter.
     pub(crate) fn left(&self) -> String {
         match self.item.as_ref() {
@@ -449,6 +519,13 @@ impl ConsulateUi {
         let e = i.row.external.as_ref();
         let part = |own: &Option<String>, out: Option<&String>| own.as_ref().or(out).map(|t| plain(t)).unwrap_or_default();
         (part(&i.text, e.and_then(|e| e.text.as_ref())), part(&i.json, e.and_then(|e| e.json.as_ref())))
+    }
+
+    /// What [`Self::body`] shows leaves characters out.
+    pub(crate) fn body_hides(&self) -> bool {
+        let Some(i) = self.item.as_ref() else { return false };
+        let e = i.row.external.as_ref();
+        any_hides([&i.text, &i.json]) || e.is_some_and(|e| any_hides([&e.text, &e.json]))
     }
 
     pub(crate) fn may_decide(&self) -> bool {
