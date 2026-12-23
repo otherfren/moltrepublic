@@ -309,6 +309,7 @@ pub(crate) struct Consulate;
 
 impl Rules for Consulate {
     const BOOK: Book = Book::Consulate;
+    const NOTES_MISSING: bool = true;
     type Rec = ExtRecord;
     type Life = Life;
     type End = ClosedKind;

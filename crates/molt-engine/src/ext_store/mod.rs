@@ -72,6 +72,8 @@ pub(crate) trait Rules: Sized + 'static {
     const BOOK: Book;
     /// A record can let in what waits for it under another root.
     const OPENS_OTHERS: bool = false;
+    /// What never came in the catch-up is noted: this seat may have signed on it.
+    const NOTES_MISSING: bool = false;
     type Rec: StoreRecord + PartialEq;
     /// Its own state of a root.
     type Life: RootLife;
@@ -411,7 +413,6 @@ impl State {
         };
         match shelf {
             Ok(shelf) => {
-                self.ext.started.get_or_insert_with(Instant::now);
                 B::runtime_mut(self).open = Some(Box::new(Open::new(&rid, shelf)));
             }
             Err(e) => {
@@ -450,6 +451,7 @@ impl State {
 
     /// `false`: the republic does not have the book.
     pub(crate) fn ext_beat<B: Rules>(&mut self, now: u64) -> bool {
+        self.ext.started.get_or_insert_with(Instant::now);
         if !B::enabled(self) {
             // a displaced enabling vote; the files stay for its return
             B::runtime_mut(self).open = None;
@@ -534,7 +536,7 @@ impl State {
         o.shelf.meta.synced = true;
         o.shelf.meta.settle_above = self.chain.head.as_ref().map_or(0, |h| h.height);
         let me = self.member();
-        o.shelf.meta.unheard = self.roster().into_iter().filter(|m| *m != me).collect();
+        o.shelf.meta.unheard = self.roster().into_iter().filter(|m| B::NOTES_MISSING && *m != me).collect();
         for from in self.roster() {
             Self::ext_give_up(o, &from);
         }

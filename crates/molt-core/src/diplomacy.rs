@@ -179,7 +179,7 @@ pub fn threshold(m: u8) -> u16 {
 }
 
 /// What partners see of the DAO.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     /// Counts the changes, from 1.
@@ -192,8 +192,15 @@ pub struct Profile {
     pub logo: bool,
 }
 
+impl std::fmt::Debug for Profile {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile").field("rev", &self.rev).field("logo", &self.logo).finish_non_exhaustive()
+    }
+}
+
 /// A partner, as this DAO voted on it: complete, never a delta.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contact {
     /// Our id for the connection, 16 random hex.
@@ -208,6 +215,13 @@ pub struct Contact {
     pub nonce: String,
     /// Where the partner is met.
     pub relays: Vec<String>,
+}
+
+impl std::fmt::Debug for Contact {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Contact").field("peer", &self.peer).field("rev", &self.rev).field("pk", &self.pk).finish_non_exhaustive()
+    }
 }
 
 /// Our vote for a common size limit.
@@ -906,7 +920,7 @@ pub fn connection(a: &str, b: &str) -> String {
 }
 
 /// What a DAO says of itself; it names no recipient.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Card {
     /// Counts the cards, from 1.
     pub rev: u32,
@@ -924,6 +938,13 @@ pub struct Card {
     pub inbox_not_after: u64,
     /// Where the DAO can be met.
     pub relays: Vec<String>,
+}
+
+impl std::fmt::Debug for Card {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Card").field("rev", &self.rev).field("inbox_epoch", &self.inbox_epoch).field("inbox_pk", &self.inbox_pk).field("inbox_not_after", &self.inbox_not_after).finish_non_exhaustive()
+    }
 }
 
 /// What one DAO says to another.

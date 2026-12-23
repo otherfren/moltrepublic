@@ -95,7 +95,7 @@ impl Desk {
                 heard(st, other, now, now);
             }
             st.dip_tick(now);
-            st.dao_tick(now);
+            st.dao_tick();
         });
         for (from, name) in ABC.iter().enumerate() {
             let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
@@ -277,11 +277,16 @@ fn a_run_waits_for_the_chain_and_not_for_the_clock() {
     d.pass(1);
     assert_eq!(d.seats.iter().map(|(st, _)| st.dao_shape().0).collect::<Vec<_>>(), [1, 1, 0]);
     d.seats[2].0.chain.peer_heights.insert("a".into(), head);
+    // every clock is set back a day, and the running one goes on
+    let running = d.now;
     d.now -= 86_400;
+    d.all(|st| st.ext.mono = Some(running + 1));
     d.pass(1);
     // it hears of the run in seconds, not after that day
+    d.all(|st| st.ext.mono = Some(running + 41));
     d.pass(40);
     assert_eq!(d.seats[2].0.dao_shape().0, 1);
+    d.all(|st| st.ext.mono = Some(running + 441));
     d.pass(400);
     d.record();
 }

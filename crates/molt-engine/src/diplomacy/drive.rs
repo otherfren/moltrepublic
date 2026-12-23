@@ -31,28 +31,11 @@ const QUEUE_RESERVE: usize = 24;
 /// Frames of one seat looked at per minute.
 const FRAMES_PER_MIN: u32 = 240;
 
-/// The time that passed by the wall clock. One that is set back stands still
-/// for a beat: no wait starts over and no nonce lives longer.
-#[derive(Default)]
-struct Clock {
-    wall: u64,
-    run: u64,
-}
-
-impl Clock {
-    fn at(&mut self, wall: u64) -> u64 {
-        self.run = if self.run == 0 { wall } else { self.run.saturating_add(wall.saturating_sub(self.wall)) };
-        self.wall = wall;
-        self.run
-    }
-}
-
 /// The DAO key's place in the engine.
 #[derive(Default)]
 pub(crate) struct DaoRt {
     open: Option<Box<Open>>,
     retry_at: u64,
-    clock: Clock,
     /// Since when a relay is connected.
     heard: Option<u64>,
     /// The DAO's final key and its generation, also where this seat holds no
@@ -341,7 +324,7 @@ impl State {
         let Some(mut o) = self.dao.open.take() else { return };
         f(self, &mut o);
         if o.stale {
-            self.dao.retry_at = self.dao.clock.run.saturating_add(RETRY_SECS);
+            self.dao.retry_at = self.dao_running().saturating_add(RETRY_SECS);
         } else {
             self.dao.open = Some(o);
         }
@@ -355,11 +338,17 @@ impl State {
         self.dao_carry(o, now);
     }
 
-    /// The DAO key's beat.
-    pub(crate) fn dao_tick(&mut self, now: u64) {
+    /// No wait starts over and no nonce lives longer when the clock is set.
+    fn dao_running(&self) -> u64 {
         #[cfg(test)]
-        let now = now + self.dao.ahead;
-        let now = self.dao.clock.at(now);
+        return self.dip_running() + self.dao.ahead;
+        #[cfg(not(test))]
+        self.dip_running()
+    }
+
+    /// The DAO key's beat.
+    pub(crate) fn dao_tick(&mut self) {
+        let now = self.dao_running();
         if self.dao.heard.is_none() && self.dao_hears() {
             self.dao.heard = Some(now);
         }
@@ -644,10 +633,7 @@ impl State {
         if !self.diplomacy_enabled() || from == self.member() {
             return Ok(Reply::Ack);
         }
-        let now = self.presence_now();
-        #[cfg(test)]
-        let now = now + self.dao.ahead;
-        let now = self.dao.clock.at(now);
+        let now = self.dao_running();
         self.with_dao(|st, o| {
             let seat = o.table.iter().position(|r| r.member == from).and_then(|i| u16::try_from(i + 1).ok());
             let Some(seat) = seat.filter(|s| o.admits(*s, now)) else { return };

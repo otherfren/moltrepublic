@@ -42,8 +42,6 @@ const WAIT_LAST_SECS: u64 = 6 * 3_600;
 const OWN_SECS: u64 = 7 * 86_400;
 /// A partner that repeats itself lacks our answer; answered this often.
 const AGAIN_SECS: u64 = 3_600;
-/// A mark further ahead than this is ignored.
-const SKEW_SECS: u64 = 300;
 const LISTENERS: usize = 2;
 const DAY: u64 = 86_400;
 /// After a listener ended or could not start.
@@ -69,6 +67,21 @@ fn pause(root: &str, k: u32) -> u64 {
     let wait = WAIT_FIRST_SECS.checked_shl(k.min(16)).unwrap_or(WAIT_LAST_SECS).min(WAIT_LAST_SECS);
     let roll = u64::from(Sha256::digest(format!("{root}/{k}").as_bytes())[0]);
     wait - wait / 5 + wait * 2 / 5 * roll / 255
+}
+
+/// An attempt as a mark tells of it, and when it was made on the running
+/// clock: older than it says, as far as the other clocks tell when it is seen.
+#[derive(Clone, Copy)]
+struct Tried {
+    sent: Sent,
+    passed: u64,
+}
+
+impl Tried {
+    fn note(old: Option<Self>, sent: Sent, now: u64, passed: u64) -> Self {
+        let new = Self { sent, passed: passed.saturating_sub(now.saturating_sub(sent.at)) };
+        old.filter(|t| t.sent == sent).unwrap_or(new)
+    }
 }
 
 struct Stood {
@@ -113,13 +126,18 @@ pub(super) struct Parcel {
 /// The post's place in the engine.
 #[derive(Default)]
 pub(super) struct Post {
+    /// The last beat, on the running clock, as `first`, `failed` and `ears_at`.
     beat: Option<u64>,
+    /// By proposal: a number alone says nothing, another branch gives it to
+    /// another vote.
     stood: BTreeMap<u64, Stood>,
     /// No time counts and nothing leaves.
     fork: bool,
     /// When a statement was first due here, and until when a failed attempt
     /// keeps this seat from it.
     first: BTreeMap<String, u64>,
+    /// The latest attempt of anybody, and this seat's.
+    tried: BTreeMap<(String, bool), Tried>,
     failed: BTreeMap<String, u64>,
     /// Attempts under way.
     busy: BTreeMap<String, Attempting>,
@@ -133,8 +151,8 @@ pub(super) struct Post {
 }
 
 impl Post {
-    pub(super) fn stood(&self, id: u64) -> bool {
-        !self.fork && self.stood.get(&id).is_some_and(|s| s.secs >= STOOD_SECS)
+    pub(super) fn stood(&self, id: u64, block: &str) -> bool {
+        !self.fork && self.stood.get(&id).is_some_and(|s| s.block == block && s.secs >= STOOD_SECS)
     }
 }
 
@@ -303,6 +321,12 @@ fn envelope(stmt: &str, sig: &str) -> Option<molt_daokey::SecretBytes> {
 }
 
 impl State {
+    /// The running clock, at a height that leaves room for what was before
+    /// the start.
+    pub(super) fn dip_running(&self) -> u64 {
+        self.passed_secs().saturating_add(1 << 40)
+    }
+
     /// The seats heard lately, this one among them.
     pub(super) fn dip_online(&self) -> Vec<String> {
         self.roster().into_iter().filter(|m| self.member_online(m)).collect()
@@ -324,15 +348,16 @@ impl State {
             return;
         }
         self.dip_draw(now);
-        self.dip_count(now);
+        self.dip_count();
         self.dip_stop();
         self.dip_send_due(now);
         self.dip_ears(now);
     }
 
     /// How long each decision that is not final has stood here.
-    fn dip_count(&mut self, now: u64) {
-        let step = self.dip.post.beat.replace(now).map_or(0, |at| now.saturating_sub(at).min(BEAT_MAX_SECS));
+    fn dip_count(&mut self) {
+        let passed = self.dip_running();
+        let step = self.dip.post.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
         let open: BTreeMap<u64, String> = self
             .dip_contacts()
             .iter()
@@ -360,7 +385,7 @@ impl State {
         let (confirm, _) = own(entry)?;
         let card = self.dip_own_card(o, now)?;
         let nonce = link_of(o, c).peer_nonce.map(MemberSecret).or_else(|| token_to(o, &c.pk))?;
-        let sent = |m: &molt_core::ext_store::DipMark| m.sent.filter(|s| s.at <= now.saturating_add(SKEW_SECS));
+        let sent = |m: &molt_core::ext_store::DipMark| m.sent;
         let last = marks(entry).filter_map(sent).max_by_key(|s| (s.k, s.at));
         let mine = marks(entry).find(|m| m.by == self.member()).and_then(sent);
         let parcel = Parcel {
@@ -401,35 +426,44 @@ impl State {
         if self.dip_silent() {
             return;
         }
-        let me = self.member();
+        let (me, passed) = (self.member(), self.dip_running());
         let mut due = Vec::new();
+        let mut tried = BTreeMap::new();
         let mut roots = BTreeSet::new();
         for (id, c) in self.dip_contacts() {
             let Some(o) = self.dip.ext.open.as_ref().filter(|_| self.dip_gate(id) == Gate::Due) else { continue };
             let Some((parcel, last, mine)) = self.dip_parcel(o, &c, now) else { continue };
             roots.insert(parcel.root.clone());
             let post = &self.dip.post;
-            let first = post.first.get(&parcel.root).copied().unwrap_or(now);
+            let first = post.first.get(&parcel.root).copied().unwrap_or(passed);
+            let mut note = |sent: Option<Sent>, own: bool| {
+                let key = (parcel.root.clone(), own);
+                let t = Tried::note(post.tried.get(&key).copied(), sent?, now, passed);
+                tried.insert(key, t);
+                Some(t.passed)
+            };
+            let (last_at, mine_at) = (note(last, false), note(mine, true));
             let seats = order(&parcel.root, &self.dip_near(&c.relays));
             let Some(at) = seats.iter().position(|s| *s == me) else { continue };
             let turn = usize::try_from(parcel.k).unwrap_or(0) % seats.len();
             let place = u64::try_from((at + seats.len() - turn) % seats.len()).unwrap_or(0);
-            let base = last.map_or(first, |s| s.at.saturating_add(pause(&parcel.root, s.k)));
-            let asked = post.again.contains(&c.peer) && last.map_or(true, |s| now >= s.at.saturating_add(AGAIN_SECS));
-            let ready = now >= base.saturating_add(place * STEP_SECS)
-                || now >= mine.map_or(first, |s| s.at).saturating_add(OWN_SECS)
+            let base = last.zip(last_at).map_or(first, |(s, at)| at.saturating_add(pause(&parcel.root, s.k)));
+            let asked = post.again.contains(&c.peer) && last_at.map_or(true, |at| passed >= at.saturating_add(AGAIN_SECS));
+            let ready = passed >= base.saturating_add(place * STEP_SECS)
+                || passed >= mine_at.unwrap_or(first).saturating_add(OWN_SECS)
                 || asked;
-            let held_up = post.busy.contains_key(&c.peer) || post.failed.get(&parcel.root).is_some_and(|until| now < *until);
+            let held_up = post.busy.contains_key(&c.peer) || post.failed.get(&parcel.root).is_some_and(|until| passed < *until);
             if ready && !held_up {
                 due.push(parcel);
             }
         }
         let post = &mut self.dip.post;
         post.again.clear();
+        post.tried = tried;
         post.first.retain(|r, _| roots.contains(r));
         post.failed.retain(|r, _| roots.contains(r));
         for r in roots {
-            post.first.entry(r).or_insert(now);
+            post.first.entry(r).or_insert(passed);
         }
         for parcel in due {
             self.dip_send(parcel);
@@ -467,7 +501,7 @@ impl State {
             self.with_ext::<Diplomacy, _>(|st, o| st.dip_mark(o, &hash_of(root), Some(Sent { k, at: now })));
         } else {
             let wait = pause(root, k.saturating_add(2));
-            self.dip.post.failed.insert(root.to_string(), now.saturating_add(wait));
+            self.dip.post.failed.insert(root.to_string(), self.dip_running().saturating_add(wait));
         }
         Ok(Reply::Ack)
     }
@@ -523,15 +557,16 @@ impl State {
             o.shelf.meta.read = read.clone();
             o.shelf.touch();
         }
+        let passed = self.dip_running();
         let post = &mut self.dip.post;
         post.ears.retain(|m, ear| {
             let ended = ear.task.is_finished();
             if ended {
-                post.ears_at.insert(m.clone(), now.saturating_add(RETRY_SECS));
+                post.ears_at.insert(m.clone(), passed.saturating_add(RETRY_SECS));
             }
             !ended && mine.get(m) == Some(&ear.at)
         });
-        post.ears_at.retain(|_, until| now < *until);
+        post.ears_at.retain(|_, until| passed < *until);
         for ear in post.ears.values() {
             ear.secrets.send_if_modified(|s| {
                 let new = *s != secrets;

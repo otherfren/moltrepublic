@@ -67,7 +67,7 @@ pub struct DipStatement {
 }
 
 /// A partner's statement as it arrived.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inbound {
     /// The [`Statement::to_bytes`], hex.
@@ -83,6 +83,13 @@ pub struct Inbound {
     /// A message's JSON part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json: Option<ExtText>,
+}
+
+impl std::fmt::Debug for Inbound {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inbound").field("sig", &self.sig).field("text", &self.text).field("json", &self.json).finish_non_exhaustive()
+    }
 }
 
 /// Through which seat a statement arrived.

@@ -301,7 +301,7 @@ impl State {
         match self.applied_at(id) {
             AppliedAt::Absent => Gate::Gone,
             AppliedAt::BelowAnchor => Gate::Due,
-            AppliedAt::Held(h) if self.is_final(h) || self.dip.post.stood(id) => Gate::Due,
+            AppliedAt::Held(h) if self.is_final(h) || self.dip.post.stood(id, &self.dip_block(h)) => Gate::Due,
             AppliedAt::Held(h) => Gate::Wait(h),
         }
     }

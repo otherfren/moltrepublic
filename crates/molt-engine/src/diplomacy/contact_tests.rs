@@ -226,6 +226,33 @@ fn nothing_is_sent_before_both_decided() {
     }
 }
 
+/// Ten minutes that passed, not ten minutes by a clock somebody set, and in
+/// the block that carries this vote: its number alone may be another's.
+#[test]
+fn a_decision_waits_for_its_own_block_and_time_that_passed() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    let id = b.apply(vote);
+    b.pass(60);
+    let running = b.d.now;
+    b.d.now += DAY;
+    b.d.all(|st| st.ext.mono = Some(running));
+    b.pass(700);
+    assert!(b.out.is_empty(), "a clock that was set");
+    let now = b.d.now;
+    b.d.all(|st| st.ext.mono = None);
+    b.d.now = now;
+    b.pass(10);
+    b.pass(600);
+    assert_eq!(b.seat().dip_gate(id), super::contact::Gate::Due);
+    let st = b.seat();
+    st.chain.blocks.last_mut().expect("tip").prev = "00".repeat(32);
+    assert!(matches!(st.dip_gate(id), super::contact::Gate::Wait(_)), "another block under that number");
+}
+
 #[test]
 fn an_old_confirm_activates_nothing() {
     let rt = runtime();

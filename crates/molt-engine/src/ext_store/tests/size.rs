@@ -63,7 +63,7 @@ fn what_a_full_store_costs() {
     let mut w = World::new(&seats);
     w.fill(&seats);
     let now = w.now;
-    w.st("a").with_ext(|st, o| {
+    w.st("a").with_ext(|st, o: &mut Open| {
         println!("roots {} tombs {} {:?}", o.shelf.roots().count(), o.shelf.tombs().count(), o.shelf.total());
         o.shelf.touch();
         assert!(st.ext_write(o, now));

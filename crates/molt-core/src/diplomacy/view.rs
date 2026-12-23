@@ -68,7 +68,7 @@ pub fn redact_links(text: &str) -> Option<String> {
 }
 
 /// What a partner calls itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outside {
     /// Always true: it is the partner's own text.
     pub untrusted: bool,
@@ -76,6 +76,13 @@ pub struct Outside {
     pub name: String,
     /// The description.
     pub desc: String,
+}
+
+impl std::fmt::Debug for Outside {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Outside").field("untrusted", &self.untrusted).finish_non_exhaustive()
+    }
 }
 
 /// A partner without a contact of ours yet.
@@ -108,7 +115,7 @@ pub enum ContactState {
 }
 
 /// A contact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactView {
     /// The connection.
     pub peer: String,
@@ -123,6 +130,13 @@ pub struct ContactView {
     /// What it calls itself now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<Outside>,
+}
+
+impl std::fmt::Debug for ContactView {
+    /// Without the texts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContactView").field("peer", &self.peer).field("state", &self.state).finish_non_exhaustive()
+    }
 }
 
 /// The address book ([`crate::Reply::DiplomacyContacts`]).
@@ -156,6 +170,32 @@ mod tests {
         assert!(same_fingerprint(&f.replace(' ', ""), &f) && same_fingerprint(&f.replace(' ', "-\n"), &f));
         assert!(!same_fingerprint(&f[1..], &f) && !same_fingerprint("", &f));
         assert_ne!(f, fingerprint(&a, &"0c".repeat(32)));
+    }
+
+    /// What a partner calls itself, and where it is met.
+    #[test]
+    fn debug_shows_no_text_of_a_partner() {
+        use crate::diplomacy::{Card, Contact, Said, Statement};
+        let (pk, t) = ("0a".repeat(32), "Zebra".to_string());
+        let relays = vec![format!("ws://{t}.example")];
+        let card = Card {
+            rev: 1, name: t.clone(), desc: t.clone(), logo: None, inbox_epoch: 1, inbox_pk: pk.clone(), inbox_not_after: 1,
+            relays: relays.clone(),
+        };
+        let s = Statement::new(&pk, None, None, Said::Card(card)).expect("a card");
+        let stmt = hex::encode(s.to_bytes());
+        let hidden = stmt.clone();
+        let inbound = crate::ext_store::Inbound { stmt, sig: "00".repeat(64), new_sig: None, text: None, json: None };
+        let external = Outside { untrusted: true, name: t.clone(), desc: t.clone() };
+        let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
+        let view = ContactView {
+            peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
+            external: Some(external.clone()),
+        };
+        let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), common: vec![], external };
+        for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {
+            assert!(!shown.contains(&t) && !shown.contains(&hidden), "{shown}");
+        }
     }
 
     #[test]

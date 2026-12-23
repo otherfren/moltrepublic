@@ -65,7 +65,7 @@ pub(super) fn held(o: &Open<Diplomacy>) -> Vec<&InboxKey> {
     all
 }
 
-/// When a secret was first missed here, and for which epoch.
+/// When, on the running clock, a secret was first missed here, and for which epoch.
 #[derive(Default)]
 pub(super) struct Drawing(Option<(u32, u64)>);
 
@@ -118,12 +118,13 @@ impl State {
         if epoch / PER_PERIOD != first / PER_PERIOD {
             return;
         }
-        let since = self.dip.drawing.0.filter(|(e, _)| *e == epoch).map_or(now, |(_, at)| at);
+        let passed = self.dip_running();
+        let since = self.dip.drawing.0.filter(|(e, _)| *e == epoch).map_or(passed, |(_, at)| at);
         self.dip.drawing = Drawing(Some((epoch, since)));
         let me = self.member();
         let Some(turn) = order(&inbox_root(epoch), &self.dip_online()).iter().position(|s| *s == me) else { return };
         let turn = u64::try_from(turn).unwrap_or(u64::MAX);
-        if now < since.saturating_add(turn.saturating_mul(STEP_SECS)) || self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.root(&hash_of(&inbox_root(epoch))).is_some()) {
+        if passed < since.saturating_add(turn.saturating_mul(STEP_SECS)) || self.dip.ext.open.as_ref().is_some_and(|o| o.shelf.root(&hash_of(&inbox_root(epoch))).is_some()) {
             return;
         }
         let (Some(secret), Some(sk)) = (super::drive::random(), self.identity_sk.as_ref()) else { return };
