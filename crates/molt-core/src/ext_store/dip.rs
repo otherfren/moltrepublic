@@ -330,10 +330,17 @@ impl Arrival {
         out
     }
 
+    /// Which of them stay where not all have room: the latest, so that nobody
+    /// ends a statement's time early, and those by a link first.
+    #[must_use]
+    pub fn rank(&self) -> impl Ord + '_ {
+        (self.invite.is_some(), self.at, &self.via, &self.sig)
+    }
+
     /// Whether it wins over `other` for the same statement.
     #[must_use]
     pub fn beats(&self, other: &Self) -> bool {
-        (self.at, &self.via, &self.sig) < (other.at, &other.via, &other.sig)
+        self.rank() > other.rank()
     }
 }
 
@@ -391,6 +398,12 @@ impl DipMark {
         out.push(u8::from(self.released));
         put_u64(&mut out, u64::from(self.held_gen));
         out
+    }
+
+    /// Which of them stay where not all have room: the latest attempts.
+    #[must_use]
+    pub fn rank(&self) -> impl Ord + '_ {
+        (self.sent.map(|s| s.at), &self.by)
     }
 
     /// Whether it replaces `other` of the same seat and root.

@@ -43,6 +43,7 @@ const RIVAL_SECS: u64 = 3_600;
 const CONTENT: Slot = Slot(0, String::new());
 const INBOUND: Slot = Slot(2, String::new());
 const ARRIVAL: u8 = 3;
+const MARK: u8 = 7;
 const INVITE: Slot = Slot(6, String::new());
 
 fn receipt_slot(side: Side) -> Slot {
@@ -71,6 +72,9 @@ pub(crate) struct Life {
     /// none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) unread: bool,
+    /// This seat got it from the partner, not from another seat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) direct: bool,
 }
 
 impl RootLife for Life {
@@ -141,13 +145,13 @@ impl StoreRecord for DipRecord {
             Self::Content(_) => CONTENT,
             Self::Statement(s) => Slot(1, s.key.clone()),
             Self::Inbound(_) => INBOUND,
-            // one per seat: a single one could be displaced by a false time
+            // one per seat, [`FEW`] of them
             Self::Arrival(a) => Slot(ARRIVAL, a.via.clone()),
             Self::Receipt(r) => receipt_slot(r.side),
             // one per seat: a card may name any of them
             Self::InboxKey(k) => Slot(5, k.by.clone()),
             Self::Invite(_) => INVITE,
-            Self::Mark(m) => Slot(7, m.by.clone()),
+            Self::Mark(m) => Slot(MARK, m.by.clone()),
         }
     }
 
@@ -207,6 +211,23 @@ impl StoreRecord for DipRecord {
 
 fn texts_of(seat: &str) -> String {
     format!("{TEXTS}{seat}")
+}
+
+/// The arrivals a root holds, and the marks: any more would make it dearer the
+/// more seats there are.
+const FEW: usize = 3;
+
+/// The small records a root opened by `rec` can come to hold.
+pub(super) fn spots(rec: &DipRecord, seats: usize) -> usize {
+    match rec {
+        // its receipt as well
+        DipRecord::Inbound(_) => 2 * FEW + 1,
+        // the signature of a second key
+        DipRecord::Statement(_) => FEW + 2,
+        // a secret and a mark of each seat
+        DipRecord::InboxKey(_) => 2 * seats + 1,
+        _ => 1,
+    }
 }
 
 /// Who pays for what this partner sends.
@@ -439,8 +460,8 @@ impl State {
                 if ahead(a.at) {
                     return Err(Verdict::No("time"));
                 }
-                if o.shelf.root(&id).is_some() {
-                    return self.dip_add(o, rec, "", now, local);
+                if o.shelf.index().inbound(&id).is_some() {
+                    return self.dip_add_few(o, rec, now, local);
                 }
                 let i = o.waiting.of(&id).find_map(|w| if let DipRecord::Inbound(i) = w { Some(i.clone()) } else { None });
                 let i = i.ok_or(Verdict::Wait)?;
@@ -489,10 +510,13 @@ impl State {
             }
             DipRecord::Mark(m) => {
                 self.dip_seat_signed(&m.by, &m.signed_bytes(&rid), &m.sig)?;
+                if m.sent.is_some_and(|s| ahead(s.at)) {
+                    return Err(Verdict::No("time"));
+                }
                 if o.shelf.root(&id).is_none() {
                     return Err(Verdict::Wait);
                 }
-                self.dip_add(o, rec, &m.by, now, local)
+                self.dip_add_few(o, rec, now, local)
             }
         }
     }
@@ -731,8 +755,8 @@ impl State {
         };
         let verdict = self.dip_add(o, &rec, payer.as_deref().unwrap_or(&by.via), now, local)?;
         for a in found {
-            if let Err(why) = o.shelf.put(DipRecord::Arrival(a.clone()), local) {
-                tracing::debug!(why, "diplomacy_arrival=refused");
+            if let Err(why) = self.dip_add_few(o, &DipRecord::Arrival(a.clone()), now, local) {
+                tracing::debug!(?why, "diplomacy_arrival=refused");
             }
         }
         Ok(verdict)
@@ -754,9 +778,38 @@ impl State {
     /// The partner has said its share for a day. Only the seat that gets the
     /// mail counts, or a seat that catches up would refuse the rest.
     fn dip_day_full(&self, o: &Open<Diplomacy>, conn: &str, now: u64) -> bool {
-        let own = Slot(ARRIVAL, self.member());
-        let held = o.shelf.index().messages_of(conn).filter_map(|r| o.shelf.root(r)).filter(|e| e.at(&own).is_some());
+        let held = o.shelf.index().messages_of(conn).filter_map(|r| o.shelf.root(r)).filter(|e| e.life.direct);
         held.filter(|e| e.life.since > now.saturating_sub(86_400)).count() >= DAY_MESSAGES
+    }
+
+    /// Puts an arrival or a mark into its root. The [`FEW`] of the highest rank
+    /// stay, whatever order they come in; the secrets' marks say who holds a
+    /// share, one per seat.
+    fn dip_add_few(&self, o: &mut Open<Diplomacy>, rec: &DipRecord, now: u64, local: bool) -> Result<Verdict, Verdict> {
+        let (id, slot) = (StoreRecord::root(rec), rec.slot());
+        let ix = o.shelf.index();
+        if ix.told(&id).is_none() && !ix.inbox_keys.contains(&id) {
+            return Err(Verdict::No("kind"));
+        }
+        let e = o.shelf.root(&id).filter(|e| !ix.inbox_keys.contains(&id) && e.at(&slot).is_none());
+        let least = |n: usize, least: Option<(Slot, bool)>| least.filter(|_| n >= FEW);
+        let out = e.and_then(|e| match rec {
+            DipRecord::Arrival(a) => {
+                let last = arrivals(e).min_by(|x, y| x.rank().cmp(&y.rank()));
+                least(arrivals(e).count(), last.map(|x| (Slot(ARRIVAL, x.via.clone()), a.rank() > x.rank())))
+            }
+            DipRecord::Mark(m) => {
+                let last = marks(e).min_by(|x, y| x.rank().cmp(&y.rank()));
+                least(marks(e).count(), last.map(|x| (Slot(MARK, x.by.clone()), m.rank() > x.rank())))
+            }
+            _ => None,
+        });
+        match out {
+            Some((_, false)) => return Ok(Verdict::Known),
+            Some((last, true)) => o.shelf.take_out(&id, &last),
+            None => {}
+        }
+        self.dip_add(o, rec, "", now, local)
     }
 
     /// Opens its root for `owner`, or puts it into the one that is here.
@@ -769,10 +822,10 @@ impl State {
             }
             o.shelf.put(rec.clone(), local).map_err(Verdict::Full)?;
         } else {
-            o.shelf.open_root(rec.clone(), owner, "", self.roster().len(), local).map_err(Verdict::Full)?;
+            o.shelf.open_root(rec.clone(), owner, "", spots(rec, self.roster().len()), local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
             let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
-            o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread });
+            o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });
         }
         o.touched.insert(id);
         Ok(Verdict::Took)
@@ -951,13 +1004,14 @@ impl State {
         if old == Some(&mark) {
             return;
         }
-        mark.n = mark.n.saturating_add(1);
+        // also above one of ours that others had no more room for
+        mark.n = mark.n.saturating_add(1).max(mark.sent.map_or(0, |s| s.at));
         mark.sig = identity_sign(sk, &mark.signed_bytes(&self.republic_id()));
         let rec = DipRecord::Mark(mark);
         let hash = o.shelf.name(&rec);
-        match o.shelf.put(rec, false) {
-            Ok(()) => o.broadcast(hash),
-            Err(why) => tracing::debug!(why, "diplomacy_mark=refused"),
+        match self.dip_add_few(o, &rec, self.presence_now(), false) {
+            Ok(Verdict::Took) => o.broadcast(hash),
+            why => tracing::debug!(?why, "diplomacy_mark=refused"),
         }
     }
 }

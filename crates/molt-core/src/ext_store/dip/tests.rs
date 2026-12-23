@@ -337,7 +337,7 @@ fn diplomacy_merging_does_not_depend_on_the_order() {
         Arrival { sig: low(), ..arrival() },
     ];
     one_wins(&a, Arrival::beats);
-    assert!(a[1].beats(&a[0]) && a[2].beats(&a[0]));
+    assert!(a[0].beats(&a[1]) && a[0].beats(&a[2]));
     one_wins(&[receipt(), Receipt { sig: low(), ..receipt() }], Receipt::beats);
     let k = [
         inbox_key(),

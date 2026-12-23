@@ -604,7 +604,9 @@ impl State {
                 tried.insert(key, t);
                 Some(t.passed)
             };
-            let (last_at, mine_at) = (note(due.last, false), note(due.mine, true));
+            // its mark may have found no room among the others'
+            let mine = due.mine.or_else(|| Some(post.tried.get(&(due.root.clone(), true))?.sent));
+            let (last_at, mine_at) = (note(due.last, false), note(mine, true));
             let failed = post.failed.get(&due.root).is_some_and(|until| passed < *until);
             if failed || post.busy.contains_key(&due.peer) || parcels.contains_key(&due.peer) {
                 continue;
@@ -692,7 +694,9 @@ impl State {
             (e.heard, e.sent) = (false, Some(passed));
         } else if ok {
             tracing::info!(%peer, k, "diplomacy_post=sent");
-            self.with_ext::<Diplomacy, _>(|st, o| st.dip_mark(o, &hash_of(root), Some(Sent { k, at: now })));
+            let sent = Sent { k, at: now };
+            self.dip.post.tried.insert((root.to_string(), true), Tried { sent, passed });
+            self.with_ext::<Diplomacy, _>(|st, o| st.dip_mark(o, &hash_of(root), Some(sent)));
         } else {
             let wait = pause(root, k.saturating_add(2));
             self.dip.post.failed.insert(root.to_string(), passed.saturating_add(wait));

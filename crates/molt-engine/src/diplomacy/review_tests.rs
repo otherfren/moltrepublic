@@ -3,7 +3,7 @@
 //! What one partner, or fewer than m seats, cannot do to the others.
 
 use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
-use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipRecord, ExtText, Inbound, Receipt, Side};
+use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, ExtText, Inbound, Receipt, Sent, Side};
 use molt_core::consulate::ModeValue;
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
@@ -828,4 +828,76 @@ fn off_holds_until_the_pause_after_it_is_settled() {
     a.pass(600);
     assert_eq!(a.seat().dip_mode(), ModeValue::On);
     assert!(count(&a, &p.peer, RECEIPT) > 0);
+}
+
+/// Six seats got one statement and sent its receipt. Each seat of ours hears of
+/// it in another order, and all keep the same few records.
+#[test]
+fn a_root_costs_the_same_however_many_seats_there_are() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let mut a = Dao::of(super::drive_tests::Desk::of(&names, 4, &[molt_core::diplomacy::DIPLOMACY_FEATURE]), "Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let s = p.message(&"aa".repeat(32), "hello");
+    let (id, rid, now) = (hash_of(&s.digest()), a.seat().republic_id(), a.d.now);
+    for seat in 0..6 {
+        p.mail(&mut a.d.seats[seat].0, &s, Some("hello"));
+        let mut others: Vec<(u64, &str)> = (0..).zip(names).collect();
+        others.rotate_left(seat);
+        for (n, by) in others {
+            let at = now - 10 * n;
+            let mut arr = Arrival { digest: s.digest(), via: by.into(), at, invite: None, sig: String::new() };
+            arr.sig = identity_sign(a.d.b.key(by), &arr.signed_bytes(&rid));
+            let mut m = DipMark { root: s.digest(), by: by.into(), n: 1, stored: true, sent: Some(Sent { k: 0, at }), released: false, held_gen: 1, sig: String::new() };
+            m.sig = identity_sign(a.d.b.key(by), &m.signed_bytes(&rid));
+            for rec in [DipRecord::Arrival(arr), DipRecord::Mark(m)] {
+                hand(&mut a.d.seats[seat].0, names[(seat + 1) % 6], &rec);
+            }
+        }
+    }
+    a.pass(120);
+    let held = |st: &State| {
+        let e = st.dip.ext.open.as_ref().expect("open").shelf.root(&id).expect("held");
+        (super::book::arrivals(e).count(), super::book::marks(e).count(), e.digest())
+    };
+    let first = held(&a.d.seats[0].0);
+    assert_eq!((first.0, first.1), (3, 3));
+    assert!(a.d.seats.iter().all(|(st, _)| held(st) == first));
+}
+
+const SIZES: [usize; 5] = [3, 5, 10, 20, 40];
+
+fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, owner: &str, seats: usize) -> Option<molt_net::ext_frames::Hash> {
+    let spots = super::book::spots(&rec, seats);
+    o.shelf.open_root(rec, owner, "", spots, true).ok()
+}
+
+fn told_by(p: &Ghost, n: u64, text: &str) -> (Statement, DipRecord) {
+    let s = p.message(&format!("{n:064x}"), text);
+    let rec = Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText(text.into())), json: None };
+    (s, DipRecord::Inbound(rec))
+}
+
+#[test]
+fn a_partner_has_room_for_its_mail_in_a_dao_of_any_size() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let payer = super::book::partner(&a.seat().dip_contacts()[0].1);
+    let room = SIZES.map(|seats| {
+        let n = a.seat().with_ext::<Diplomacy, _>(|_, o| {
+            let one = |n: u64| {
+                let (s, rec) = told_by(&p, n, &"x".repeat(200));
+                let r = Receipt { digest: s.digest(), side: Side::Ours, sig: "0".repeat(128) };
+                open(o, rec, &payer, seats).filter(|_| o.shelf.put(DipRecord::Receipt(r), true).is_ok())
+            };
+            let ids: Vec<_> = (0..).map_while(one).collect();
+            ids.iter().for_each(|id| o.shelf.discard(id));
+            ids.len()
+        });
+        n.expect("open")
+    });
+    assert!(room.iter().all(|n| *n >= 70), "ten a day: {room:?}");
 }
