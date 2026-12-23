@@ -339,3 +339,30 @@ fn one_text_with_two_signatures_ends_as_one_record() {
     assert_eq!(rows(a.seat(), Folder::Outbox).len(), 1);
     assert_eq!(digest(&a.d.seats[0].0, &id), digest(&a.d.seats[1].0, &id));
 }
+
+/// The place of a small record is paid for when its root opens, whatever the
+/// seat is called.
+#[test]
+fn a_long_name_costs_a_root_nothing_more() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for long in ["n".repeat(64), "ü".repeat(64), "\"".repeat(64)] {
+        let long: &'static str = Box::leak(long.into_boxed_str());
+        let mut a = Dao::of(Desk::of(&["a", "b", long], 2, &[DIPLOMACY_FEATURE]), "Ada");
+        let p = Ghost::new(&mut a, 1, "P");
+        let s = p.message(&"aa".repeat(32), "hello");
+        p.mail(a.seat(), &s, Some("hello"));
+        let load = |a: &mut Dao| a.seat().dip.ext.open.as_ref().expect("open").shelf.total().index;
+        let before = load(&mut a);
+        let at = a.d.now + 3_000;
+        for rec in [
+            arrival(&mut a, &s.digest(), long, at, Some("ab".repeat(32))),
+            mark(&mut a, &s.digest(), long, u64::MAX, Sent { k: u32::MAX, at }),
+        ] {
+            let hash = a.seat().dip.ext.open.as_ref().expect("open").shelf.name(&rec);
+            hand(a.seat(), long, &rec);
+            assert!(a.seat().dip.ext.open.as_ref().expect("open").shelf.holds(&hash), "control");
+        }
+        assert_eq!(load(&mut a), before);
+    }
+}

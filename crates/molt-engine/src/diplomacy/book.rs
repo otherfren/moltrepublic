@@ -20,7 +20,7 @@ use super::inbox_key;
 use super::index::{Index, Told};
 use super::message::Votes;
 use crate::ext_store::consulate::preview;
-use crate::ext_store::shelf::{hash_of, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, PARTNER, TEXTS};
+use crate::ext_store::shelf::{hash_of, json_len, len64, Room, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST, MARK_COST, PARTNER, TEXTS};
 use crate::ext_store::{ExtRuntime, Open, Rules, Verdict};
 use crate::State;
 
@@ -197,6 +197,15 @@ impl StoreRecord for DipRecord {
         }
     }
 
+    fn prepaid(&self) -> u64 {
+        match self {
+            Self::Arrival(a) => small_cost(json_len(&a.via)),
+            Self::InboxKey(k) => small_cost(json_len(&k.by)),
+            Self::Mark(m) => small_cost(json_len(&m.by)),
+            _ => MARK_COST,
+        }
+    }
+
     fn room(&self, payer: &str) -> Room {
         match self {
             _ if payer.starts_with(PARTNER) => Room::Partner,
@@ -220,16 +229,24 @@ fn places(m: usize) -> usize {
     m.clamp(3, 8)
 }
 
-/// The small records a root opened by `rec` can come to hold.
-pub(super) fn spots(rec: &DipRecord, seats: usize, m: usize) -> usize {
+/// An arrival, a mark or an inbox secret at its longest; `name`: its seat's, as
+/// JSON.
+fn small_cost(name: u64) -> u64 {
+    351 + ENTRY_COST + name
+}
+
+/// What the small records may cost that a root opened by `rec` can come to
+/// hold; `name`: the longest of a seat, as JSON.
+pub(super) fn reserve(rec: &DipRecord, seats: usize, m: usize, name: u64) -> u64 {
+    let small = |n: usize| small_cost(name) * len64(n);
     match rec {
         // its receipt as well
-        DipRecord::Inbound(_) => 2 * places(m) + 1,
+        DipRecord::Inbound(_) => small(2 * places(m)) + MARK_COST,
         // the signature of a second key
-        DipRecord::Statement(_) => places(m) + 2,
+        DipRecord::Statement(_) => small(places(m)) + 2 * MARK_COST,
         // a secret and a mark of each seat
-        DipRecord::InboxKey(_) => 2 * seats + 1,
-        _ => 1,
+        DipRecord::InboxKey(_) => small(2 * seats) + MARK_COST,
+        _ => MARK_COST,
     }
 }
 
@@ -831,7 +848,9 @@ impl State {
             }
             o.shelf.put(rec.clone(), local).map_err(Verdict::Full)?;
         } else {
-            o.shelf.open_root(rec.clone(), owner, "", spots(rec, self.roster().len(), self.threshold()), local).map_err(Verdict::Full)?;
+            let seats = self.roster();
+            let name = seats.iter().map(json_len).max().unwrap_or_default();
+            o.shelf.open_paid(rec.clone(), owner, "", reserve(rec, seats.len(), self.threshold(), name), local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
             let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });

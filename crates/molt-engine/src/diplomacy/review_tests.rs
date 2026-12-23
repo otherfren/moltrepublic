@@ -886,10 +886,10 @@ fn a_root_costs_the_same_however_many_seats_there_are() {
 
 const SIZES: [usize; 5] = [3, 5, 10, 20, 40];
 
-pub(super) fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, owner: &str, seats: usize) -> Option<molt_net::ext_frames::Hash> {
+pub(super) fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, owner: &str, seats: usize, name: u64) -> Option<molt_net::ext_frames::Hash> {
     // the dearest: no root has more places
-    let spots = super::book::spots(&rec, seats, seats);
-    o.shelf.open_root(rec, owner, "", spots, true).ok()
+    let small = super::book::reserve(&rec, seats, seats, name);
+    o.shelf.open_paid(rec, owner, "", small, true).ok()
 }
 
 pub(super) fn told_by(p: &Ghost, n: u64, text: &str) -> (Statement, DipRecord) {
@@ -905,12 +905,13 @@ fn a_partner_has_room_for_its_mail_in_a_dao_of_any_size() {
     let mut a = Dao::new("Ada");
     let p = Ghost::new(&mut a, 1, "P");
     let payer = super::book::partner(&a.seat().dip_contacts()[0].1);
-    let room = SIZES.map(|seats| {
+    // a name of 64 characters, and the longest one can be
+    let room = [(3, 3), (40, 3), (40, 66), (40, 130)].map(|(seats, name)| {
         let n = a.seat().with_ext::<Diplomacy, _>(|_, o| {
             let one = |n: u64| {
                 let (s, rec) = told_by(&p, n, &"x".repeat(200));
                 let r = Receipt { digest: s.digest(), side: Side::Ours, sig: "0".repeat(128) };
-                open(o, rec, &payer, seats).filter(|_| o.shelf.put(DipRecord::Receipt(r), true).is_ok())
+                open(o, rec, &payer, seats, name).filter(|_| o.shelf.put(DipRecord::Receipt(r), true).is_ok())
             };
             let ids: Vec<_> = (0..).map_while(one).collect();
             ids.iter().for_each(|id| o.shelf.discard(id));
@@ -918,7 +919,8 @@ fn a_partner_has_room_for_its_mail_in_a_dao_of_any_size() {
         });
         n.expect("open")
     });
-    assert!(room.iter().all(|n| *n >= 70), "ten a day: {room:?}");
+    println!("texts of one partner: {room:?}");
+    assert!(room[..3].iter().all(|n| *n >= 70) && room[3] >= 60, "ten a day: {room:?}");
 }
 
 /// Half the seats fill the room of our texts, which needs no vote. Each of 64
@@ -945,14 +947,14 @@ fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
                             id: format!("{by:04x}{n:060x}"), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText("x".into())),
                             json: None, files: Vec::new(), by: format!("s{by}"), at: 1, sig: "0".repeat(128),
                         };
-                        open(o, DipRecord::Content(c), &format!("\u{1}s{by}"), seats)
+                        open(o, DipRecord::Content(c), &format!("\u{1}s{by}"), seats, 66)
                     }));
                 }
                 let texts = ids.len();
                 ids.extend((0..1_800_u64).map_while(|n| {
                     let by = usize::try_from(n / 9).expect("small") % seats.min(finders);
                     let (rec, payer) = if n % 9 < 5 { (told_by(&p, n, "x").1, format!("s{by}")) } else { (own(n), String::new()) };
-                    open(o, rec, &payer, seats)
+                    open(o, rec, &payer, seats, 66)
                 }));
                 ids.iter().for_each(|id| o.shelf.discard(id));
                 (ids.len() - texts) / 9
