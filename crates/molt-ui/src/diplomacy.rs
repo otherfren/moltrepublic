@@ -226,6 +226,8 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
             }
             None => missing = l.dp_text_missing,
         },
+        // the engine refuses them in the name
+        DiplomacyOp::Profile(p) => row.dip.hidden = hides(&p.desc),
         _ => {}
     }
     if row.blocked.is_empty() {

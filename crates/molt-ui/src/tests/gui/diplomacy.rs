@@ -427,6 +427,20 @@ mod on_screen {
     }
 
     #[test]
+    fn a_profile_vote_warns_of_characters_it_leaves_out() {
+        let (ui, _shown) = screen("proposals", 0);
+        for (desc, want) in [("we lo\u{200b}ad", true), ("we load", false)] {
+            let p = value(DiplomacyOp::Profile(Profile { rev: 2, name: "Port".into(), desc: desc.into(), logo: false }));
+            crate::mirror::apply_surfaces(&ui, &voting(0, known(), vec![vote(6, p)]));
+            ui.set_selected_surface("diplomacy".into());
+            ui.set_selected_view("proposals".into());
+            settle();
+            assert!(shown(&ui, "Port\nwe load"));
+            assert_eq!(shown(&ui, "Contains invisible characters not shown here"), want);
+        }
+    }
+
+    #[test]
     fn what_is_not_final_is_named_beside_the_votes_and_the_partners() {
         for view in ["proposals", "contacts"] {
             let mut f = known();

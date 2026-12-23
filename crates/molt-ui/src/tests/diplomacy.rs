@@ -216,6 +216,15 @@ fn a_message_card_says_when_characters_are_not_shown() {
 }
 
 #[test]
+fn a_profile_card_says_when_characters_are_not_shown() {
+    let f = facts(vec![], vec![], vec![]);
+    for (desc, want) in [("we lo\u{200b}ad", true), ("we load\r\nand sail", false)] {
+        let p = vote(8, value(DiplomacyOp::Profile(Profile { rev: 1, name: "Port".into(), desc: desc.into(), logo: false })));
+        assert_eq!(dressed(0, &p, &f).dip.hidden, want, "{desc:?}");
+    }
+}
+
+#[test]
 fn a_second_reply_is_warned_about_until_the_first_is_taken_back() {
     let first = message_op(1, Some(8));
     let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour"), first]);
