@@ -2125,7 +2125,7 @@ export component ProposalCard inherits Rectangle {
         }
         if root.p.dip.claims != "": OutsideNote { text: root.p.dip.claims; }
         if root.p.dip.original != "": OutsideNote { text: Strings.dp-partner-wrote + ": " + root.p.dip.original; }
-        if root.p.dip.original-hidden: HiddenNote { }
+        if root.p.dip.outside-hidden: HiddenNote { }
         if root.p.dip.text != "": Text {
             text: root.p.dip.text;
             color: Theme.text;

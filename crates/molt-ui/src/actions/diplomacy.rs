@@ -184,6 +184,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let c = chosen.unwrap_or_default();
         g.set_partner(c.row);
         g.set_claims(c.claims.into());
+        g.set_claims_hidden_chars(c.claims_hidden);
         sync_rows(&g.get_prints(), c.prints, |m| g.set_prints(m));
         sync_strings(&g.get_notes(), &c.notes, |m| g.set_notes(m));
         g.set_relays(c.relays.into());
@@ -207,6 +208,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let (name, desc) = st.profile();
         g.set_profile_name(name.into());
         g.set_profile_desc(desc.into());
+        g.set_profile_hidden_chars(st.profile_hides());
     });
 }
 

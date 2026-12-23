@@ -36,7 +36,8 @@ pub(crate) struct CardPart {
     pub(crate) json: String,
     /// The text or JSON holds characters the card does not show.
     pub(crate) hidden: bool,
-    pub(crate) original_hidden: bool,
+    /// So do the partner's words.
+    pub(crate) outside_hidden: bool,
 }
 
 /// What a message's card shows beside its payload.
@@ -205,7 +206,7 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
             if let Some(own) = f.book.as_ref().and_then(|b| b.key.as_ref()) {
                 row.dip.fingerprint = dip::fingerprint(own, &c.pk);
                 match claims(&l, f, &row.dip.fingerprint) {
-                    Some(said) => row.dip.claims = said,
+                    Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
                     None => {
                         row.notes = format!("{}\n{}", l.dp_key_unknown, row.notes);
                         row.notes_bad = true;
@@ -218,7 +219,7 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
         DiplomacyOp::Message(m) => match f.said.get(&p.id.0) {
             Some(s) => {
                 (row.dip.text, row.dip.json) = (s.text.clone(), s.json.clone());
-                (row.dip.hidden, row.dip.original_hidden) = (s.hidden, s.original_hidden);
+                (row.dip.hidden, row.dip.outside_hidden) = (s.hidden, s.original_hidden);
                 row.dip.original = match m.reply_to {
                     Some(_) if s.original.is_empty() => l.dp_original_missing.to_string(),
                     _ => s.original.clone(),
@@ -303,9 +304,10 @@ pub(crate) fn dress_tab(lang: i32, tab: &mut SurfaceData, snap: &SurfaceSnapshot
     }
 }
 
-/// What the partner with this fingerprint calls itself.
+/// What the partner with this fingerprint calls itself, and whether that
+/// leaves characters out.
 /// `None`: this seat has met nobody with that key.
-fn claims(l: &Lexicon, f: &Facts, fingerprint: &str) -> Option<String> {
+fn claims(l: &Lexicon, f: &Facts, fingerprint: &str) -> Option<(String, bool)> {
     let book = f.book.as_ref()?;
     let draft = book.drafts.iter().find(|d| d.fingerprint == fingerprint).map(|d| Some(&d.external));
     let known = || {
@@ -313,7 +315,7 @@ fn claims(l: &Lexicon, f: &Facts, fingerprint: &str) -> Option<String> {
         book.contacts.iter().find(fits).map(|c| c.external.as_ref())
     };
     let o = draft.or_else(known)?;
-    Some(o.map(|o| outside(l.dp_calls, &o.name, &o.desc)).unwrap_or_default())
+    Some(o.map(|o| (outside(l.dp_calls, &o.name, &o.desc), hides(&o.name) || hides(&o.desc))).unwrap_or_default())
 }
 
 fn outside(template: &str, name: &str, desc: &str) -> String {
@@ -404,6 +406,7 @@ pub(crate) fn contact_word(l: &Lexicon, s: ContactState) -> (&'static str, i32) 
 pub(crate) struct Chosen {
     pub(crate) row: DiplomacyContactRow,
     pub(crate) claims: String,
+    pub(crate) claims_hidden: bool,
     pub(crate) prints: Vec<DiplomacyPrint>,
     pub(crate) notes: Vec<String>,
     pub(crate) relays: String,
@@ -677,6 +680,7 @@ impl DiplomacyUi {
             return Some(Chosen {
                 row: draft_row(&l, d),
                 claims: outside(l.dp_calls, &d.external.name, &d.external.desc),
+                claims_hidden: hides(&d.external.name) || hides(&d.external.desc),
                 prints: vec![print(l.dp_fp, &d.fingerprint)],
                 relays: plain(&d.common.join("\n")),
                 no_relay: d.common.is_empty(),
@@ -699,6 +703,7 @@ impl DiplomacyUi {
             claims: c.external.as_ref().map_or_else(String::new, |o| {
                 outside(if o.name == c.name { l.dp_calls } else { l.dp_calls_now }, &o.name, &o.desc)
             }),
+            claims_hidden: c.external.as_ref().is_some_and(|o| hides(&o.name) || hides(&o.desc)),
             prints,
             notes,
             relays: plain(&c.relays.join("\n")),
@@ -772,6 +777,11 @@ impl DiplomacyUi {
 
     pub(crate) fn profile(&self) -> (String, String) {
         profile_of(&self.facts.group).map(|p| (one_line(&p.name), plain(&p.desc))).unwrap_or_default()
+    }
+
+    /// What [`Self::profile`] shows leaves characters out.
+    pub(crate) fn profile_hides(&self) -> bool {
+        profile_of(&self.facts.group).is_some_and(|p| hides(&p.desc))
     }
 }
 

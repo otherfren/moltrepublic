@@ -441,6 +441,31 @@ mod on_screen {
     }
 
     #[test]
+    fn a_description_says_what_it_leaves_out() {
+        for (lang, warning, ours) in [
+            (0, "Contains invisible characters not shown here", "Our DAO"),
+            (1, "Enthält unsichtbare Zeichen, die hier fehlen", "Unsere DAO"),
+        ] {
+            for odd in [true, false] {
+                let desc = if odd { "we lo\u{200b}ad" } else { "we load" };
+                let (mut c, mut d) = (contact(PEER, "Harbour", ContactState::Active), draft("d1", "Lighthouse"));
+                d.external.desc = desc.into();
+                c.external = Some(d.external.clone());
+                let profile = Profile { rev: 1, name: "Our port".into(), desc: desc.into(), logo: false };
+                let group = vec![contact_op(PEER, 1, 2, "Harbour"), value(DiplomacyOp::Profile(profile))];
+                let (ui, _shown) = screen_with("contacts", lang, facts(vec![c], vec![d], group));
+                for row in ["Harbour", "Lighthouse"] {
+                    press(&ui, true, row);
+                    assert_eq!(shown(&ui, warning), odd, "{row}");
+                }
+                press(&ui, false, ours);
+                assert!(shown(&ui, "we load"));
+                assert_eq!(shown(&ui, warning), odd, "{ours}");
+            }
+        }
+    }
+
+    #[test]
     fn what_is_not_final_is_named_beside_the_votes_and_the_partners() {
         for view in ["proposals", "contacts"] {
             let mut f = known();

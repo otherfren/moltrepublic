@@ -160,7 +160,7 @@ export struct DiplomacyCard {
     text: string, // up for the vote
     json: string,
     hidden: bool, // what is voted on holds characters not shown
-    original-hidden: bool,
+    outside-hidden: bool, // so do the partner's words
 }
 
 // A pending proposal on a gated surface, with its approval progress.
@@ -3254,6 +3254,7 @@ export global Diplomacy {
     in-out property <bool> chosen-present;
     in-out property <DiplomacyContactRow> partner;
     in-out property <string> claims; // from outside
+    in-out property <bool> claims-hidden-chars;
     in-out property <[DiplomacyPrint]> prints;
     in-out property <[string]> notes;
     in-out property <string> relays;
@@ -3275,6 +3276,7 @@ export global Diplomacy {
     in-out property <[DiplomacySeat]> seats;
     in-out property <string> profile-name;
     in-out property <string> profile-desc;
+    in-out property <bool> profile-hidden-chars;
 
     // 0 nothing · 1 import a link · 2 propose a contact · 3 verify a new key · 4 limit
     // 5 end · 6 delete the history · 7 profile · 8 make the key · 9 renew it · 10 it is stolen

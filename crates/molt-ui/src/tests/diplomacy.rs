@@ -211,7 +211,7 @@ fn a_message_card_says_when_characters_are_not_shown() {
         let mut f = facts(vec![], vec![], vec![contact_op(PEER, 1, 2, "Harbour")]);
         f.said.insert(7, Said::of(m, answered));
         let row = dressed(0, &p, &f);
-        assert_eq!((row.dip.hidden, row.dip.original_hidden), want, "{m:?}");
+        assert_eq!((row.dip.hidden, row.dip.outside_hidden), want, "{m:?}");
     }
 }
 
@@ -371,6 +371,22 @@ fn a_contact_lists_every_fingerprint_and_both_votes_on_the_limit() {
     assert_eq!(c.prints.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Fingerprint", "Fingerprint with the new key"]);
     assert_eq!(c.notes, ["We proposed 2 MB", "Harbour proposes a limit of 1.5 MB"]);
     assert_eq!((c.limit.as_str(), c.claims.as_str()), ("5 MB", "Now calls itself Mill\nwe trade"));
+}
+
+#[test]
+fn a_partners_words_say_when_characters_are_not_shown() {
+    for (desc, want) in [("we tr\u{200b}ade", true), ("we trade\r\n", false)] {
+        let (mut c, mut d) = (contact(PEER, "Harbour", ContactState::Active), draft("d", "Tower"));
+        d.external.desc = desc.into();
+        c.external = Some(d.external.clone());
+        let mut st = state(facts(vec![c], vec![d], vec![]));
+        for chosen in [PEER, "d"] {
+            st.chosen = chosen.into();
+            assert_eq!(st.chosen().expect("chosen").claims_hidden, want, "{chosen} {desc:?}");
+        }
+        let card = dressed(0, &vote(5, contact_op(OTHER, 1, 3, "Tower")), &st.facts);
+        assert_eq!((card.dip.claims.as_str(), card.dip.outside_hidden), ("Calls itself Tower\nwe trade", want));
+    }
 }
 
 #[test]

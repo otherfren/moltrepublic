@@ -6,7 +6,7 @@
 
 import { Theme, Strings, Diplomacy, DiplomacyRow, DiplomacyContactRow } from "theme.slint";
 import { AppButton, AppField, AppArea, AppDropdown, ConfirmModal } from "components.slint";
-import { StatusPill, ProposalCard, PagerRow, OutsideNote } from "parts.slint";
+import { StatusPill, ProposalCard, PagerRow, OutsideNote, HiddenNote } from "parts.slint";
 import { PaneHeader, PanePanel, VaultNote } from "surfaces.slint";
 import { Tone, Kept, Banner, Content, Labeled } from "consulate.slint";
 
@@ -415,6 +415,7 @@ component PartnerDetails inherits VerticalLayout {
         }
     }
     if Diplomacy.claims != "": OutsideNote { text: Diplomacy.claims; }
+    if Diplomacy.claims-hidden-chars: HiddenNote { }
     if Diplomacy.no-relay: Banner { text: Strings.dp-no-relay; }
     HorizontalLayout {
         alignment: start;
@@ -589,6 +590,7 @@ component OurPane inherits PanePanel {
         title: Strings.dp-profile;
         VaultNote { text: Diplomacy.profile-name == "" ? Strings.dp-need-profile : Diplomacy.profile-name; }
         if Diplomacy.profile-desc != "": VaultNote { text: Diplomacy.profile-desc; }
+        if Diplomacy.profile-hidden-chars: HiddenNote { }
         HorizontalLayout {
             alignment: start;
             AppButton {
