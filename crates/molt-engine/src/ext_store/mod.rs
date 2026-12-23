@@ -13,7 +13,7 @@ pub(crate) mod sync;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use molt_core::consulate::ConsulateRefusal;
 use molt_core::ext_store::{Book, ClosedKind, ExtRecord};
@@ -37,6 +37,10 @@ const FRAMES_PER_BEAT: usize = 8;
 /// Quiet after relays refused a frame, then one more per beat this often.
 const PAUSE_SECS: u64 = 5;
 const FASTER_SECS: u64 = 10;
+/// While the relays are congested, one frame this often; they count as
+/// congested this long after a refusal.
+const YIELD_SECS: u64 = 5;
+const CONGESTED_SECS: u64 = 10;
 /// Slots of the control queue left to everybody else.
 const QUEUE_RESERVE: usize = 24;
 /// Own records waiting to go out; a summary repairs what falls off.
@@ -168,6 +172,8 @@ pub(crate) struct Open {
     pace: usize,
     paced_at: u64,
     failed: u64,
+    /// When the last frame went out.
+    sent_at: u64,
     summary_due: u64,
     summary_sent: u64,
     online: BTreeSet<String>,
@@ -209,6 +215,7 @@ impl Open {
             pace: FRAMES_PER_BEAT,
             paced_at: 0,
             failed: 0,
+            sent_at: 0,
             summary_due: 0,
             summary_sent: 0,
             online: BTreeSet::new(),
@@ -294,6 +301,9 @@ pub(crate) struct ExtRuntime {
     /// And how much of it was refused.
     #[cfg(test)]
     pub(crate) failed: u64,
+    /// The chain wants the relays.
+    #[cfg(test)]
+    pub(crate) congested: bool,
 }
 
 impl State {
@@ -584,6 +594,14 @@ impl State {
         self.group_net.as_ref().map_or(0, |g| g.handle.controls_failed())
     }
 
+    fn ext_congested(&self) -> bool {
+        #[cfg(test)]
+        if self.ext.sent.is_some() {
+            return self.ext.congested;
+        }
+        self.group_net.as_ref().is_some_and(|g| g.handle.congested(Duration::from_secs(CONGESTED_SECS)))
+    }
+
     /// Frames to send on this beat. A relay that limits its rate refuses
     /// what is over: the store backs off, the chain's frames share it.
     fn ext_pace(&self, o: &mut Open, now: u64) -> usize {
@@ -600,6 +618,10 @@ impl State {
         }
         if o.pace < FRAMES_PER_BEAT && now >= o.paced_at + FASTER_SECS {
             (o.pace, o.paced_at) = (o.pace + 1, now);
+        }
+        if self.ext_congested() {
+            // the chain fills a slow relay by itself: never nothing, or it starves the store
+            return usize::from(now.abs_diff(o.sent_at) >= YIELD_SECS);
         }
         o.pace
     }
@@ -633,6 +655,7 @@ impl State {
                 return;
             }
             o.tx.pop_front();
+            o.sent_at = now;
         }
     }
 

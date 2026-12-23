@@ -688,6 +688,13 @@ impl GroupHandle {
         self.controls_failed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether own events wait to go out or no relay took one freely within
+    /// `window`: what can wait yields.
+    #[must_use]
+    pub fn congested(&self, window: Duration) -> bool {
+        *self.busy.borrow() || self.channel.congested(window)
+    }
+
     /// Hand the outbox the engine's reach verdict; `true` when it changed.
     pub fn set_reach(&self, reach: OutboxReach) -> bool {
         self.reach.send_if_modified(|r| {
