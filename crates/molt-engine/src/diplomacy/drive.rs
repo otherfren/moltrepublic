@@ -28,7 +28,7 @@ use crate::State;
 /// How long a seat can hold this one up by claiming a longer chain, unless m do.
 const CLAIM_SECS: u64 = 600;
 /// After a start, or after so long without a relay, this seat says nothing
-/// before it has heard where the others stand, or for [`LEVEL_SECS`].
+/// before it has heard where the others stand, or for [`LEVEL_SECS`] with one.
 const AWAY_SECS: u64 = 300;
 const LEVEL_SECS: u64 = 600;
 /// After a disk that did not answer.
@@ -89,9 +89,12 @@ struct Level {
     /// A relay was connected then, by the clock on the wall: another one stands
     /// still while the machine sleeps.
     hears_at: Option<u64>,
-    /// What had been heard of the others' heads before, and since when it waits.
+    /// What had been heard of the others' heads before.
     heads: u64,
-    since: u64,
+    /// How long a relay was connected since, short losses left out, and the
+    /// last beat if one was.
+    secs: u64,
+    beat: Option<u64>,
     known: bool,
 }
 
@@ -328,16 +331,19 @@ impl State {
     }
 
     fn dao_level(&mut self, now: u64) {
-        let wall = self.presence_now();
-        if self.dao_hears() {
-            if self.dao.level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
+        let (wall, hears, reports) = (self.presence_now(), self.dao_hears(), self.chain.head_reports);
+        let level = &mut self.dao.level;
+        if hears {
+            if level.hears_at.map_or(true, |at| wall > at.saturating_add(AWAY_SECS)) {
                 // at the start all that was heard since the workspace opened counts
-                let heads = self.dao.level.hears_at.map_or(0, |_| self.chain.head_reports);
-                self.dao.level = Level { heads, since: now, ..Level::default() };
+                let heads = level.hears_at.map_or(0, |_| reports);
+                *level = Level { heads, ..Level::default() };
             }
-            self.dao.level.hears_at = Some(wall);
+            level.secs = level.secs.saturating_add(level.beat.map_or(0, |at| now.saturating_sub(at)));
+            level.hears_at = Some(wall);
         }
-        if self.dao.level.known {
+        level.beat = hears.then_some(now);
+        if level.known {
             return;
         }
         let me = self.member();
@@ -345,8 +351,7 @@ impl State {
         let said = |m: &String| self.chain.peer_head_n.get(m).is_some_and(|n| *n > self.dao.level.heads);
         // m of them cannot all lie or be behind
         let enough = others.len() >= self.threshold().min(self.roster().len().saturating_sub(1));
-        let waited = self.dao.heard.is_some_and(|at| now >= at.max(self.dao.level.since).saturating_add(LEVEL_SECS));
-        self.dao.level.known = enough && others.iter().all(said) || waited;
+        self.dao.level.known = enough && others.iter().all(said) || self.dao.level.secs >= LEVEL_SECS;
     }
 
     /// The chain's newest generation, if the store has seen a newer key final:

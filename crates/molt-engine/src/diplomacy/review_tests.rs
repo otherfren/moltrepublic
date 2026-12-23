@@ -736,3 +736,31 @@ fn a_claim_takes_no_time_from_another_seats() {
     a.pass(600);
     assert!(!a.d.seats[2].0.dao_chain_waits(), "it had its time as well");
 }
+
+/// Seconds after a start until a seat speaks, with another one online that
+/// tells no head. The relay is gone for `lost` of every 57 beats.
+fn silent_for(lost: u64) -> Option<u64> {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.d.unsure = vec![2];
+    a.d.seats[2].0.chain.peer_head_n.clear();
+    a.d.reopen_seat(2);
+    (0..720_u64).find_map(|i| {
+        let st = &mut a.d.seats[2].0;
+        st.chain.head_reports += 1;
+        let n = st.chain.head_reports;
+        st.chain.peer_head_n.insert("a".into(), n);
+        st.dao.deaf = i % 57 >= 57 - lost;
+        a.pass(10);
+        (!a.d.seats[2].0.dao_chain_waits()).then_some(i * 10)
+    })
+}
+
+#[test]
+fn a_relay_that_comes_and_goes_silences_no_seat() {
+    let steady = silent_for(0).expect("ten minutes");
+    assert!((580..=620).contains(&steady), "{steady}");
+    let flapping = silent_for(3).expect("the time with a relay adds up");
+    assert!((600..=700).contains(&flapping), "{flapping}");
+}
