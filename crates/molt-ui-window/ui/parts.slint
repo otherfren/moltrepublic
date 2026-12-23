@@ -1328,7 +1328,6 @@ export component ChatRow inherits Rectangle {
     } // end card
 }
 
-// A small header status pill: coloured dot + label (daemon / chat / sync).
 // A partner's own words, plain and marked as such.
 export component OutsideNote inherits VerticalLayout {
     in property <string> text;
@@ -1348,6 +1347,7 @@ export component OutsideNote inherits VerticalLayout {
     }
 }
 
+// A small header status pill: coloured dot + label (daemon / chat / sync).
 export component StatusPill inherits Rectangle {
     in property <string> label;
     in property <color> tone;
