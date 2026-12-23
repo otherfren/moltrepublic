@@ -355,17 +355,17 @@ impl Sync {
         serve.items.insert(root, Item { due: now + rank * STEP_SECS, rank, first, lacks });
     }
 
-    /// The next record to serve, the askers in turn. One that `waits` holds
-    /// up its root alone.
+    /// The next record to serve, the askers in turn. One that `waits` holds up
+    /// no other.
     pub(crate) fn next_serve(&mut self, now: u64, waits: impl Fn(&Hash) -> bool) -> Option<Hash> {
         let after = |m: &String| *m > self.last_served;
         let order: Vec<String> =
             self.serves.keys().filter(|m| after(m)).chain(self.serves.keys().filter(|m| !after(m))).cloned().collect();
         for asker in order {
-            let Some(serve) = self.serves.get_mut(&asker) else { continue };
-            let ready = |i: &&mut Item| i.due <= now && !i.lacks.front().is_some_and(&waits);
-            let next = serve.items.values_mut().filter(ready).min_by_key(|i| (i.rank, i.due));
-            if let Some(hash) = next.and_then(|i| i.lacks.front().copied()) {
+            let Some(serve) = self.serves.get(&asker) else { continue };
+            let ready = |i: &Item| Some(((i.rank, i.due), *i.lacks.iter().find(|h| !waits(h))?));
+            let next = serve.items.values().filter(|i| i.due <= now).filter_map(ready).min_by_key(|(first, _)| *first);
+            if let Some((_, hash)) = next {
                 self.last_served = asker;
                 return Some(hash);
             }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use molt_core::chain::{BLOCK_V2_FEATURE, CONSULATE_FEATURE};
 use molt_core::ext_store::{
-    content_digest, request_id, version_id, Cancel, Closed, ClosedKind, Content, ExtRecord, ExtText, Intake, Mark,
+    content_digest, request_id, version_id, Cancel, Closed, ClosedKind, Confirm, Content, ExtRecord, ExtText, Intake, Mark,
     Request, Role,
 };
 use molt_core::{ChainChange, HeightHash, ProposalId, ProposalRecord, ProposalState, Surface, WorkspaceEvent};
@@ -618,6 +618,46 @@ fn a_flooding_seat_leaves_room_in_the_store() {
     assert!(used <= half && used > half - 100_000, "half of one key's room: {used}");
 }
 
+/// The place of a seat's mark is paid for when its root opens: at its longest,
+/// with the longest name.
+#[test]
+fn a_full_store_takes_the_mark_of_every_seat() {
+    for long in ["n".repeat(64), "ü".repeat(64), "\"".repeat(64)] {
+        let mut w = World::new(&["a", "b", &long]);
+        let id = w.submit("a", "one", "text");
+        w.run(5);
+        let mut r = w.request("i", "t");
+        let shelf = &mut w.open("a").shelf;
+        let mut n = 0;
+        loop {
+            r.id = hex::encode(shelf_id("f", n));
+            if shelf.open_root(ExtRecord::Request(r.clone()), &format!("f{}", n % 40), "k", 3, false).is_err() {
+                break;
+            }
+            n += 1;
+        }
+        loop {
+            let c = Confirm {
+                target: id.clone(), version: format!("{n:064x}"), key: r.key.clone(), gen: 1, key_sig: "0".repeat(128),
+                via: format!("g{n}"), at: T0, sig: "0".repeat(128),
+            };
+            if shelf.put(ExtRecord::Confirm(c), false).is_err() {
+                break;
+            }
+            n += 1;
+        }
+        for by in ["b", &long] {
+            let mut m = Mark {
+                request: id.clone(), by: by.to_string(), n: u64::MAX, stored: true, ack: false,
+                closed: Some(Closed { kind: ClosedKind::Withdrawn, at: w.now }), released: vec!["ab".repeat(32)], sig: String::new(),
+            };
+            m.sig = w.sign(by, &m.signed_bytes(&w.rid()));
+            w.send(by, "a", &[ExtRecord::Mark(m.clone())]);
+            assert_eq!(w.mark("a", &id, by), Some(m));
+        }
+    }
+}
+
 fn shelf_id(via: &str, n: u64) -> Hash {
     let mut h = [0u8; 32];
     h[0] = via.as_bytes()[0];
@@ -1070,6 +1110,18 @@ fn a_seat_serves_only_what_is_on_its_disk() {
     w.run(5);
     let parts = w.log.iter().filter(|(from, f)| from == "a" && matches!(ExtFrame::from_frame(f), Ok(ExtFrame::Part(_))));
     assert!(parts.count() >= 2, "the request and its intake, once they are");
+}
+
+/// Nor does it keep the rest of its request from an asker.
+#[test]
+fn a_record_that_waits_for_the_disk_holds_up_no_other() {
+    let (root, fresh, stored) = ([1; 32], [2; 32], [3; 32]);
+    let mut sync = super::sync::Sync::default();
+    sync.queue("c", root, vec![fresh, stored], T0, "a", &["a".to_string()]);
+    assert_eq!(sync.next_serve(T0, |h| *h == fresh), Some(stored));
+    assert!(sync.served(&stored, None, (1, 1), T0));
+    assert_eq!(sync.next_serve(T0, |h| *h == fresh), None);
+    assert_eq!(sync.next_serve(T0, |_| false), Some(fresh));
 }
 
 // --- closing and deleting ----------------------------------------------------
