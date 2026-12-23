@@ -452,7 +452,8 @@ impl State {
             o.told.current == Some((gen, *run)) || o.shares.get(&gen).is_some_and(|s| s.run == *run)
         });
         let current = facts.past.current;
-        if o.told.current.is_some() && current.map(|(gen, _)| gen) < o.told.current.map(|(gen, _)| gen) {
+        let stands = |(gen, run): (u32, Hash)| current.is_some_and(|(g, r)| g > gen || (g, r) == (gen, run));
+        if !o.told.current.map_or(true, stands) {
             // a human chose another branch
             tracing::warn!("dao_key=displaced");
             o.stale = true;
@@ -482,7 +483,7 @@ impl State {
         }
         let over = |gen: u32, run: &Hash| {
             facts.dropped.is_some_and(|d| gen < d)
-                || current.is_some_and(|(g, r)| gen < g && *run != r) && facts.past.handover != Some(*run)
+                || current.is_some_and(|(g, r)| gen <= g && *run != r) && facts.past.handover != Some(*run)
         };
         let gone: Vec<(u32, Hash)> = o.finals.iter().filter(|(gen, run)| over(**gen, run)).map(|(g, r)| (*g, *r)).collect();
         for (gen, run) in gone {
@@ -558,7 +559,9 @@ impl State {
                 Out::Propose(record) => self.dao_propose(record),
                 Out::Key { gen, run, stage, share: key } => {
                     tracing::info!(gen, "dao_key_share=held");
-                    o.finals.insert(gen, run);
+                    if let Some(old) = o.finals.insert(gen, run).filter(|old| *old != run) {
+                        o.todo.push_back(Out::End { run: old, given_up: true });
+                    }
                     o.shares.insert(gen, Share { run, stage, key, fits: None });
                     self.dao_match(o);
                 }

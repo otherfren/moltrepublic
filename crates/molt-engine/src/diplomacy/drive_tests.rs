@@ -510,6 +510,34 @@ fn a_displaced_key_makes_way_for_a_new_vote() {
     assert!(made > 0, "a new key under the same number");
 }
 
+/// The chosen branch has another key of the same generation.
+#[test]
+fn another_key_of_the_same_generation_takes_its_place() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.held(), [1; 3]);
+    d.all(|st| {
+        let set = &mut st.chain.diplomacy.group.iter_mut().rfind(|(_, p)| p["op"] == "key_set").expect("a key").1;
+        set["run"] = json!("ab".repeat(32));
+        set["dao"][0] = json!(format!("58{}", "66".repeat(31)));
+    });
+    d.pass(1);
+    d.pass(61);
+    let st = &d.seats[0].0;
+    let chain = key_of(&st.chain.diplomacy.group).expect("a key");
+    assert_eq!((st.dao.key(), st.dao.held_gen()), (Some((1, chain.key())), 0));
+    assert_eq!(d.slots(), vec![vec![]; 3], "the displaced share is of no use");
+}
+
 /// Off: no store, no answer, no error.
 #[test]
 fn frames_are_dropped_while_diplomacy_is_off() {
