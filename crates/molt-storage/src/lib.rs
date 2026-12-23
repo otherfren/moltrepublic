@@ -3129,13 +3129,21 @@ pub fn create_workspace(
     })
 }
 
+/// [`molt_core::STORAGE_VERSION_NEWEST`]; tests open every known version,
+/// whatever is switched on.
+const VERSION_NEWEST: u32 = if cfg!(any(test, feature = "test-forge")) {
+    molt_core::STORAGE_VERSION_CONSULATE
+} else {
+    molt_core::STORAGE_VERSION_NEWEST
+};
+
 /// The manifest-level preconditions of opening: version within this
 /// build's ceiling, and not phrase-sealed (S6 — a sealed dir has NO key
 /// material on disk; opening it is impossible by design, not an I/O
 /// accident, and the typed [`StorageError::Sealed`] routes every frontend
 /// to the decrypt flow).
 fn openable_gate(manifest: &WorkspaceManifest) -> Result<(), StorageError> {
-    if manifest.version > molt_core::STORAGE_VERSION_NEWEST {
+    if manifest.version > crate::VERSION_NEWEST {
         return Err(StorageError::NewerVersion(manifest.version));
     }
     // both sealed shapes route to the decrypt flow: S6 (unseal) and the S7
@@ -7767,7 +7775,7 @@ mod tests {
         let mut m = read_manifest(&dir).expect("manifest");
         // one past everything this build understands (S6 raised the ceiling
         // to STORAGE_VERSION_SEALED)
-        m.version = molt_core::STORAGE_VERSION_NEWEST + 1;
+        m.version = crate::VERSION_NEWEST + 1;
         {
             let text = toml::to_string_pretty(&m).expect("render");
             fs::write(dir.join("manifest.toml"), text).expect("write");
@@ -7898,7 +7906,7 @@ mod tests {
         handle.close(None);
         const {
             assert!(molt_core::STORAGE_VERSION_CONSULATE == molt_core::STORAGE_VERSION_FINAL_HOLD + 1);
-            assert!(molt_core::STORAGE_VERSION_NEWEST == molt_core::STORAGE_VERSION_CONSULATE);
+            assert!(crate::VERSION_NEWEST == molt_core::STORAGE_VERSION_CONSULATE);
         }
         assert_eq!(read_manifest(&dir).expect("manifest").version, molt_core::STORAGE_VERSION_CONSULATE);
         open_workspace(&dir).expect("this build opens it");

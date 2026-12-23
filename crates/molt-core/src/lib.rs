@@ -1857,8 +1857,10 @@ pub const STORAGE_VERSION_FINAL_HOLD: u32 = 8;
 /// blocks that follow.
 pub const STORAGE_VERSION_CONSULATE: u32 = 9;
 
-/// The highest manifest version this build opens.
-pub const STORAGE_VERSION_NEWEST: u32 = STORAGE_VERSION_CONSULATE;
+/// The highest manifest version this build opens: a chain its walk refuses
+/// for a feature switched off stays closed.
+pub const STORAGE_VERSION_NEWEST: u32 =
+    if chain::CONSULATE_READY { STORAGE_VERSION_CONSULATE } else { STORAGE_VERSION_FINAL_HOLD };
 
 /// [`CryptoParams::sealed`] marker of the default at-rest state: key material
 /// device-sealed under `~/.moltrepublic/device.key` (`keys/workspace.key` +
@@ -12025,6 +12027,13 @@ mod tests {
         for s in Surface::ALL.into_iter().filter(|s| *s != c) {
             assert_eq!(s.is_founding_feature(), s.is_charter_feature(), "{s:?}");
         }
+    }
+
+    /// A build whose walk refuses a feature's chain must not open the folder.
+    #[test]
+    fn the_newest_version_follows_the_switches() {
+        let want = if crate::chain::CONSULATE_READY { STORAGE_VERSION_CONSULATE } else { STORAGE_VERSION_FINAL_HOLD };
+        assert_eq!(STORAGE_VERSION_NEWEST, want);
     }
 
     /// Shared Files is the seventh surface and a CORE one: never a feature
