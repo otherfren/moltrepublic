@@ -6034,6 +6034,8 @@ mod tests {
         until("the paid-off tail never ended the hold", patience, || __resend_hold(WHO).ended >= 1).await;
         let edges = __resend_hold(WHO);
         assert_eq!((edges.began, edges.ended), (1, 1), "{edges:?}");
+        // the edge is counted before the sink hears of it
+        until("the held note was never cleared", patience, || held.0.lock().expect("held").len() >= 2).await;
         assert_eq!(held.0.lock().expect("held").clone(), vec![vec!["petra".to_string()], Vec::new()]);
         handle.shutdown().await;
     }
