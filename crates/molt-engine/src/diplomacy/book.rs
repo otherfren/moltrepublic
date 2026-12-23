@@ -41,6 +41,7 @@ const RIVAL_SECS: u64 = 3_600;
 
 const CONTENT: Slot = Slot(0, String::new());
 const INBOUND: Slot = Slot(2, String::new());
+const ARRIVAL: u8 = 3;
 const INVITE: Slot = Slot(6, String::new());
 
 fn receipt_slot(side: Side) -> Slot {
@@ -136,7 +137,7 @@ impl StoreRecord for DipRecord {
             Self::Statement(s) => Slot(1, s.key.clone()),
             Self::Inbound(_) => INBOUND,
             // one per seat: a single one could be displaced by a false time
-            Self::Arrival(a) => Slot(3, a.via.clone()),
+            Self::Arrival(a) => Slot(ARRIVAL, a.via.clone()),
             Self::Receipt(r) => receipt_slot(r.side),
             // one per seat: a card may name any of them
             Self::InboxKey(k) => Slot(5, k.by.clone()),
@@ -253,7 +254,8 @@ pub(super) fn held_gens(o: &Open<Diplomacy>) -> BTreeMap<String, u32> {
     out
 }
 
-/// When it reached the DAO, as its seats say; one of them could say anything.
+/// When it reached the DAO, as its seats say, for the eye alone: one of them
+/// could say anything.
 pub(super) fn arrived(e: &Entry) -> u64 {
     arrivals(e).map(|a| a.at).min().unwrap_or(e.life.since)
 }
@@ -702,8 +704,9 @@ impl State {
     /// The partner has said its share for a day. Only the seat that gets the
     /// mail counts, or a seat that catches up would refuse the rest.
     fn dip_day_full(&self, o: &Open<Diplomacy>, conn: &str, now: u64) -> bool {
-        let held = o.shelf.index().messages_of(conn).filter_map(|r| o.shelf.root(r));
-        held.filter(|e| arrived(e) > now.saturating_sub(86_400)).count() >= DAY_MESSAGES
+        let own = Slot(ARRIVAL, self.member());
+        let held = o.shelf.index().messages_of(conn).filter_map(|r| o.shelf.root(r)).filter(|e| e.at(&own).is_some());
+        held.filter(|e| e.life.since > now.saturating_sub(86_400)).count() >= DAY_MESSAGES
     }
 
     /// Opens its root for `owner`, or puts it into the one that is here.

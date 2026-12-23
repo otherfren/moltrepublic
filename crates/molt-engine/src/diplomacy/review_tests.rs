@@ -3,7 +3,7 @@
 //! What one partner, or fewer than m seats, cannot do to the others.
 
 use molt_core::diplomacy::{connection, Card, Folder, MessageState, MessageView, Said, Statement};
-use molt_core::ext_store::{content_digest, Book, DipRecord, ExtText, Receipt, Side};
+use molt_core::ext_store::{content_digest, Arrival, Book, DipRecord, ExtText, Receipt, Side};
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
 use molt_daokey::seal;
@@ -238,6 +238,56 @@ fn a_partner_with_two_texts_blocks_no_other_partners_receipts() {
     // what does not count is gone everywhere
     let held = |st: &State| st.dip.ext.open.as_ref().expect("open").shelf.index().messages_of(&connection(&p.nonce, &p.ours)).count();
     assert_eq!(a.d.seats.iter().map(|(st, _)| held(st)).collect::<Vec<_>>(), [13; 3]);
+}
+
+/// A hostile seat of ours with a partner: the partner's share of a day.
+#[test]
+fn a_false_arrival_time_lifts_no_daily_share() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let rid = a.seat().republic_id();
+    let mut stored = Vec::new();
+    for (first, lie) in [(0_u64, false), (1_000, true)] {
+        a.pass(DAY + 60);
+        let mut held = 0;
+        for i in 0..200_u64 {
+            let s = p.message(&format!("{:064x}", i + first), "x");
+            p.mail(a.seat(), &s, Some("x"));
+            if lie {
+                let mut arr = Arrival { digest: s.digest(), via: "c".into(), at: 1, invite: None, sig: String::new() };
+                arr.sig = identity_sign(a.d.b.key("c"), &arr.signed_bytes(&rid));
+                hand(a.seat(), "c", &DipRecord::Arrival(arr));
+                a.d.now += 1;
+                let now = a.d.now;
+                a.seat().presence.clock_override = Some(now);
+            }
+            held += usize::from(holds(a.seat(), &s));
+        }
+        stored.push(held);
+    }
+    assert_eq!(stored, [60, 60], "of 200, without and with the false times");
+}
+
+/// A seat that catches up takes a partner's mail all the same.
+#[test]
+fn what_others_hand_over_takes_no_daily_share() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let mails: Vec<Statement> = (0..61_u64).map(|i| p.message(&format!("{i:064x}"), "x")).collect();
+    for (i, s) in mails.iter().take(60).enumerate() {
+        p.mail(&mut a.d.seats[1].0, s, Some("x"));
+        if i % 20 == 19 {
+            a.pass(60);
+        }
+    }
+    a.pass(300);
+    assert!(mails.iter().take(60).all(|s| holds(&a.d.seats[0].0, s)), "handed over");
+    p.mail(a.seat(), &mails[60], Some("x"));
+    assert!(holds(a.seat(), &mails[60]));
 }
 
 /// The receipt is one of the partner's key over this very statement.
