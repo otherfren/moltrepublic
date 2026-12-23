@@ -5,7 +5,7 @@
 //! the workspace, and are compared with the peers' by summaries.
 //!
 //! [`shelf`] and [`sync`] serve any book; [`consulate`] holds the rules of
-//! this one, and the driver below runs it.
+//! the Consulate, and the driver below runs any book that states its [`Rules`].
 
 pub(crate) mod consulate;
 pub(crate) mod shelf;
@@ -23,15 +23,16 @@ use molt_net::ext_frames::{
     WANT_IDS_MAX,
 };
 use molt_storage::StorageError;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
-use self::consulate::{refusal, Life};
-use self::shelf::{Shelf, StoreRecord};
+use self::consulate::{refusal, Consulate, Life};
+use self::shelf::{RootLife, Shelf, StoreRecord};
 use self::sync::{Mine, Sync, SUMMARY_MIN_SECS, SUMMARY_SECS};
 use crate::consulate::client::Calls;
 use crate::consulate::release::Release;
 use crate::State;
 
-const BOOK: Book = Book::Consulate;
 /// Frames sent per beat.
 const FRAMES_PER_BEAT: usize = 8;
 /// Quiet after relays refused a frame, then one more per beat this often.
@@ -63,6 +64,37 @@ const AGAIN: u8 = 3;
 
 pub(crate) type Store = Shelf<ExtRecord, Life, ClosedKind>;
 
+type StoreOf<B> = Shelf<<B as Rules>::Rec, <B as Rules>::Life, <B as Rules>::End>;
+
+/// What one book decides for itself.
+pub(crate) trait Rules: Sized + 'static {
+    const BOOK: Book;
+    /// A record can let in what waits for it under another root.
+    const OPENS_OTHERS: bool = false;
+    type Rec: StoreRecord + PartialEq;
+    /// Its own state of a root.
+    type Life: RootLife;
+    /// Why a root is gone.
+    type End: Clone + Serialize + DeserializeOwned;
+    /// The chain and the roster as one sweep needs them.
+    type Facts;
+
+    fn enabled(st: &State) -> bool;
+    fn runtime(st: &State) -> &ExtRuntime<Self>;
+    fn runtime_mut(st: &mut State) -> &mut ExtRuntime<Self>;
+    fn facts(st: &State, o: &mut Open<Self>, now: u64) -> Self::Facts;
+    /// Brings one root up to date.
+    fn judge(st: &State, o: &mut Open<Self>, facts: &Self::Facts, id: &Hash);
+    /// Judges one record and stores it if it may stay.
+    fn place(st: &State, o: &mut Open<Self>, rec: &Self::Rec, now: u64, local: bool) -> Verdict;
+    /// After the roots were judged.
+    fn swept(_: &State, _: &mut Open<Self>, _: u64) {}
+    /// The members hear of its root when this record comes in.
+    fn is_news(_: &Open<Self>, _: &Self::Rec) -> bool {
+        false
+    }
+}
+
 /// What came of a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -81,25 +113,24 @@ pub(crate) enum Verdict {
 }
 
 /// Records that cannot be judged yet, few and not for long.
-#[derive(Default)]
-pub(crate) struct Waiting {
-    list: Vec<Waits>,
+pub(crate) struct Waiting<R = ExtRecord> {
+    list: Vec<Waits<R>>,
 }
 
-struct Waits {
+struct Waits<R> {
     from: String,
     at: u64,
     root: Hash,
     len: usize,
-    rec: ExtRecord,
+    rec: R,
 }
 
-impl Waiting {
-    const ALL: usize = 64;
-    const BYTES: usize = 4 * 1024 * 1024;
-    const SECS: u64 = 300;
+const WAITING_MAX: usize = 64;
+const WAITING_BYTES: usize = 4 * 1024 * 1024;
+const WAITING_SECS: u64 = 300;
 
-    pub(crate) fn of<'a>(&'a self, root: &'a Hash) -> impl Iterator<Item = &'a ExtRecord> {
+impl<R: PartialEq> Waiting<R> {
+    pub(crate) fn of<'a>(&'a self, root: &'a Hash) -> impl Iterator<Item = &'a R> {
         self.list.iter().filter(move |w| w.root == *root).map(|w| &w.rec)
     }
 
@@ -108,16 +139,16 @@ impl Waiting {
     }
 
     /// Keeps one more; over the bound the sender with most loses its oldest.
-    fn add(&mut self, w: Waits) {
+    fn add(&mut self, w: Waits<R>) {
         if self.list.iter().any(|x| x.rec == w.rec) {
             return;
         }
         self.list.push(w);
-        while self.list.len() > Self::ALL || self.bytes() > Self::BYTES {
+        while self.list.len() > WAITING_MAX || self.bytes() > WAITING_BYTES {
             let mut by: BTreeMap<&str, usize> = BTreeMap::new();
             for w in &self.list {
                 // bytes and places weigh alike
-                *by.entry(&w.from).or_default() += w.len + Self::BYTES / Self::ALL;
+                *by.entry(&w.from).or_default() += w.len + WAITING_BYTES / WAITING_MAX;
             }
             let most = by.into_iter().max_by_key(|(_, n)| *n).map(|(m, _)| m.to_string());
             let Some(i) = self.list.iter().position(|w| Some(&w.from) == most.as_ref()) else { return };
@@ -125,7 +156,7 @@ impl Waiting {
         }
     }
 
-    fn take(&mut self, root: Option<&Hash>) -> Vec<Waits> {
+    fn take(&mut self, root: Option<&Hash>) -> Vec<Waits<R>> {
         let (out, keep) = std::mem::take(&mut self.list).into_iter().partition(|w| root.map_or(true, |r| w.root == *r));
         self.list = keep;
         out
@@ -133,11 +164,11 @@ impl Waiting {
 }
 
 /// The store of the open workspace.
-pub(crate) struct Open {
-    pub(crate) shelf: Store,
+pub(crate) struct Open<B: Rules = Consulate> {
+    pub(crate) shelf: StoreOf<B>,
     pub(crate) sync: Sync,
     frames: Assembler,
-    pub(crate) waiting: Waiting,
+    pub(crate) waiting: Waiting<B::Rec>,
     /// Roots to judge on the next beat.
     pub(crate) touched: BTreeSet<Hash>,
     /// Roots refused, until when.
@@ -184,13 +215,13 @@ pub(crate) struct Open {
     pub(crate) gone: bool,
 }
 
-impl Open {
-    fn new(rid: &str, shelf: Store) -> Self {
+impl<B: Rules> Open<B> {
+    fn new(rid: &str, shelf: StoreOf<B>) -> Self {
         Self {
             shelf,
             sync: Sync::default(),
             frames: Assembler::new(rid),
-            waiting: Waiting::default(),
+            waiting: Waiting { list: Vec::new() },
             touched: BTreeSet::new(),
             refused: BTreeMap::new(),
             full: BTreeMap::new(),
@@ -271,7 +302,7 @@ fn asks(gen: u64) -> bool {
 }
 
 /// What the shelf has of a root, for a comparison.
-fn mine(shelf: &Store, refused: &BTreeMap<Hash, u64>, id: &Hash) -> Mine {
+fn mine<B: Rules>(shelf: &StoreOf<B>, refused: &BTreeMap<Hash, u64>, id: &Hash) -> Mine {
     if shelf.tomb(id).is_some() || refused.contains_key(id) {
         return Mine::Settled;
     }
@@ -279,9 +310,8 @@ fn mine(shelf: &Store, refused: &BTreeMap<Hash, u64>, id: &Hash) -> Mine {
 }
 
 /// The store's place in the engine.
-#[derive(Default)]
-pub(crate) struct ExtRuntime {
-    pub(crate) open: Option<Box<Open>>,
+pub(crate) struct ExtRuntime<B: Rules = Consulate> {
+    pub(crate) open: Option<Box<Open<B>>>,
     retry_at: u64,
     /// Where the running clock starts.
     started: Option<Instant>,
@@ -294,6 +324,43 @@ pub(crate) struct ExtRuntime {
     /// And how much of it was refused.
     #[cfg(test)]
     pub(crate) failed: u64,
+}
+
+impl<B: Rules> Default for ExtRuntime<B> {
+    fn default() -> Self {
+        Self {
+            open: None,
+            retry_at: 0,
+            started: None,
+            #[cfg(test)]
+            sent: None,
+            #[cfg(test)]
+            mono: None,
+            #[cfg(test)]
+            failed: 0,
+        }
+    }
+}
+
+/// Why records of this seat were not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotPut {
+    Refused(&'static str),
+    Full(&'static str),
+    Incomplete,
+    Disk,
+    NotOpen,
+}
+
+impl std::fmt::Display for NotPut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Refused(why) | Self::Full(why) => why,
+            Self::Incomplete => "incomplete",
+            Self::Disk => "disk",
+            Self::NotOpen => "store not open",
+        })
+    }
 }
 
 impl State {
@@ -313,29 +380,30 @@ impl State {
     }
 
     /// Runs `f` on the open store with the state beside it.
-    pub(crate) fn with_ext<T>(&mut self, f: impl FnOnce(&mut Self, &mut Open) -> T) -> Option<T> {
-        let mut o = self.ext.open.take()?;
+    pub(crate) fn with_ext<B: Rules, T>(&mut self, f: impl FnOnce(&mut Self, &mut Open<B>) -> T) -> Option<T> {
+        let mut o = B::runtime_mut(self).open.take()?;
         let out = f(self, &mut o);
-        self.ext.open = Some(o);
+        B::runtime_mut(self).open = Some(o);
         Some(out)
     }
 
-    /// Opens the store once the republic has the Consulate. A damaged index
+    /// Opens the store once the republic has the book. A damaged index
     /// starts an empty one; an unreadable disk is tried again.
-    fn ext_open_store(&mut self, now: u64) {
-        if self.ext.open.is_some() || now < self.ext.retry_at {
+    fn ext_open_store<B: Rules>(&mut self, now: u64) {
+        let rt = B::runtime(self);
+        if rt.open.is_some() || now < rt.retry_at {
             return;
         }
         let Some(active) = self.active.as_ref() else { return };
         let rid = self.republic_id();
         let damaged = |why: String| {
             tracing::error!(error = %why, "ext_store=damaged, starting empty");
-            active.handle.reset_ext_blocking(BOOK).map(|()| Store::new(&rid))
+            active.handle.reset_ext_blocking(B::BOOK).map(|()| StoreOf::<B>::new(&rid))
         };
-        let shelf = match active.handle.load_ext_blocking(BOOK) {
+        let shelf = match active.handle.load_ext_blocking(B::BOOK) {
             Ok(l) => match l.index {
-                None => Ok(Store::new(&rid)),
-                Some(index) => Store::load(&rid, &index, &l.missing).or_else(damaged),
+                None => Ok(StoreOf::<B>::new(&rid)),
+                Some(index) => StoreOf::<B>::load(&rid, &index, &l.missing).or_else(damaged),
             },
             Err(e @ (StorageError::Corrupt(_) | StorageError::Crypto(_) | StorageError::TooLarge { .. })) => damaged(e.to_string()),
             Err(e) => Err(e),
@@ -343,11 +411,11 @@ impl State {
         match shelf {
             Ok(shelf) => {
                 self.ext.started.get_or_insert_with(Instant::now);
-                self.ext.open = Some(Box::new(Open::new(&rid, shelf)));
+                B::runtime_mut(self).open = Some(Box::new(Open::new(&rid, shelf)));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "ext_store=unavailable");
-                self.ext.retry_at = now.saturating_add(SWEEP_SECS);
+                B::runtime_mut(self).retry_at = now.saturating_add(SWEEP_SECS);
             }
         }
     }
@@ -356,32 +424,13 @@ impl State {
     pub(crate) fn ext_tick(&mut self, now: u64) {
         #[cfg(test)]
         relay_tests::run_jobs(self);
-        if !self.consulate_enabled() {
-            // a displaced enabling vote; the files stay for its return
-            self.ext.open = None;
+        if !self.ext_beat::<Consulate>(now) {
             return;
         }
-        self.ext_open_store(now);
-        let seen = self.with_ext(|st, o| {
-            o.frames.expire(now);
-            o.sync.prune();
-            o.waiting.list.retain(|w| now.saturating_sub(w.at) < Waiting::SECS);
-            o.refused.retain(|_, until| now < *until);
-            o.full.retain(|_, until| now < *until);
-            if o.beat_at > 0 && now.saturating_sub(o.beat_at) > AWAY_SECS {
-                // who was away asks what it missed
-                (o.summary_due, o.again) = (now, AGAIN);
-                o.heard.clear();
-            }
-            o.beat_at = now;
-            st.ext_sweep(o, now);
-            st.ext_release(o, now);
-            st.ext_settle(o, now);
-            st.ext_write_if_due(o, now);
-            st.ext_plan_summary(o, now);
-            st.ext_send(o, now);
+        let behind = self.chain_behind();
+        let seen = self.with_ext::<Consulate, _>(|_, o| {
             // what closed a request may still come with the chain
-            let news = if st.chain_behind() { BTreeSet::new() } else { std::mem::take(&mut o.news) };
+            let news = if behind { BTreeSet::new() } else { std::mem::take(&mut o.news) };
             (news, std::mem::take(&mut o.gone))
         });
         let (news, gone) = seen.unwrap_or_default();
@@ -398,10 +447,40 @@ impl State {
         }
     }
 
+    /// `false`: the republic does not have the book.
+    pub(crate) fn ext_beat<B: Rules>(&mut self, now: u64) -> bool {
+        if !B::enabled(self) {
+            // a displaced enabling vote; the files stay for its return
+            B::runtime_mut(self).open = None;
+            return false;
+        }
+        self.ext_open_store::<B>(now);
+        self.with_ext::<B, _>(|st, o| {
+            o.frames.expire(now);
+            o.sync.prune();
+            o.waiting.list.retain(|w| now.saturating_sub(w.at) < WAITING_SECS);
+            o.refused.retain(|_, until| now < *until);
+            o.full.retain(|_, until| now < *until);
+            if o.beat_at > 0 && now.saturating_sub(o.beat_at) > AWAY_SECS {
+                // who was away asks what it missed
+                (o.summary_due, o.again) = (now, AGAIN);
+                o.heard.clear();
+            }
+            o.beat_at = now;
+            st.ext_sweep(o, now);
+            B::swept(st, o, now);
+            st.ext_settle(o, now);
+            st.ext_write_if_due(o, now);
+            st.ext_plan_summary(o, now);
+            st.ext_send(o, now);
+        });
+        true
+    }
+
     /// Judges a new head before a client reads between two beats. `false`:
     /// the last write failed, and the beat tries again.
     pub(crate) fn ext_ready_for_client(&mut self, now: u64) -> bool {
-        self.with_ext(|st, o| {
+        self.with_ext::<Consulate, _>(|st, o| {
             Self::ext_written(o, false);
             if o.write_failed {
                 return false;
@@ -416,7 +495,7 @@ impl State {
 
     /// Judges the touched requests, and all of them after a new head or a
     /// minute.
-    fn ext_sweep(&self, o: &mut Open, now: u64) {
+    fn ext_sweep<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         let head = self.chain.head.as_ref().map(|h| h.hash.clone());
         let moved = o.head != head;
         if moved {
@@ -436,17 +515,17 @@ impl State {
         if ids.is_empty() {
             return;
         }
-        let facts = self.ext_facts(o, now);
+        let facts = B::facts(self, o, now);
         for id in &ids {
-            self.ext_judge(o, &facts, id);
+            B::judge(self, o, &facts, id);
         }
     }
 
     /// Whether the store has caught up: what enough others listed is here.
-    fn ext_settle(&self, o: &mut Open, now: u64) {
+    fn ext_settle<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         o.sync.catching_up = !o.shelf.meta.synced;
         let (shelf, refused, full) = (&o.shelf, &o.refused, &o.full);
-        let met = o.sync.settle(now, |id| mine(shelf, refused, id), |id, from| full.contains_key(&(*id, from.to_string())));
+        let met = o.sync.settle(now, |id| mine::<B>(shelf, refused, id), |id, from| full.contains_key(&(*id, from.to_string())));
         let need = self.threshold().min(self.roster().len().saturating_sub(1));
         if o.shelf.meta.synced || met < need || self.chain_behind() {
             return;
@@ -465,7 +544,7 @@ impl State {
 
     /// Notes what `from` listed and this seat lacks at the end of the
     /// catch-up, once per seat.
-    fn ext_give_up(o: &mut Open, from: &str) {
+    fn ext_give_up<B: Rules>(o: &mut Open<B>, from: &str) {
         let Some(missing) = o.sync.missing(from) else { return };
         let meta = &mut o.shelf.meta;
         if !meta.unheard.remove(from) {
@@ -482,7 +561,7 @@ impl State {
     }
 
     /// Notes what came of the step on its way. `wait`: only once it is known.
-    fn ext_written(o: &mut Open, wait: bool) {
+    fn ext_written<B: Rules>(o: &mut Open<B>, wait: bool) {
         let Some(rx) = o.writing.as_ref() else { return };
         let gone = || Err(StorageError::Corrupt("the writer is gone".to_string()));
         let done = if wait {
@@ -505,7 +584,7 @@ impl State {
     }
 
     /// Hands what changed to the writer. One step at a time.
-    fn ext_write_start(&self, o: &mut Open, now: u64) {
+    fn ext_write_start<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         Self::ext_written(o, false);
         if o.writing.is_some() || !o.shelf.dirty() {
             return;
@@ -514,7 +593,7 @@ impl State {
         o.written_at = now;
         match o.shelf.step() {
             Ok(step) => {
-                o.writing = active.handle.apply_ext_later(BOOK, move || Ok(step.build()));
+                o.writing = active.handle.apply_ext_later(B::BOOK, move || Ok(step.build()));
                 if o.writing.is_none() {
                     o.shelf.stepped(false);
                     o.write_failed = true;
@@ -529,7 +608,7 @@ impl State {
 
     /// Makes the disk match and waits for it: for what must not be lost once
     /// it is answered. `false`: it does not.
-    pub(crate) fn ext_write(&self, o: &mut Open, now: u64) -> bool {
+    pub(crate) fn ext_write<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         Self::ext_written(o, true);
         if !o.shelf.dirty() {
             return true;
@@ -543,7 +622,7 @@ impl State {
     }
 
     /// The same without waiting, unless there is little to write.
-    fn ext_write_soon(&self, o: &mut Open, now: u64) {
+    fn ext_write_soon<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         self.ext_write_start(o, now);
         if o.shelf.total().index < o.wait_below {
             Self::ext_written(o, true);
@@ -551,7 +630,7 @@ impl State {
     }
 
     /// A large index is written less often: it is written whole.
-    fn ext_write_if_due(&self, o: &mut Open, now: u64) {
+    fn ext_write_if_due<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         Self::ext_written(o, false);
         let every = 1 + o.shelf.total().index / (1024 * 1024);
         if now >= o.written_at.saturating_add(every) || o.shelf.owed() > OWED_MAX || o.written_at > now {
@@ -559,7 +638,7 @@ impl State {
         }
     }
 
-    fn ext_plan_summary(&self, o: &mut Open, now: u64) {
+    fn ext_plan_summary<B: Rules>(&self, o: &mut Open<B>, now: u64) {
         let me = self.member();
         let online: BTreeSet<String> = self.roster().into_iter().filter(|m| *m != me && self.member_online(m)).collect();
         if online.iter().any(|m| !o.online.contains(m)) {
@@ -576,18 +655,18 @@ impl State {
         }
     }
 
-    fn ext_failed(&self) -> u64 {
+    fn ext_failed<B: Rules>(&self) -> u64 {
         #[cfg(test)]
-        if self.ext.sent.is_some() {
-            return self.ext.failed;
+        if B::runtime(self).sent.is_some() {
+            return B::runtime(self).failed;
         }
         self.group_net.as_ref().map_or(0, |g| g.handle.controls_failed())
     }
 
     /// Frames to send on this beat. A relay that limits its rate refuses
     /// what is over: the store backs off, the chain's frames share it.
-    fn ext_pace(&self, o: &mut Open, now: u64) -> usize {
-        let failed = self.ext_failed();
+    fn ext_pace<B: Rules>(&self, o: &mut Open<B>, now: u64) -> usize {
+        let failed = self.ext_failed::<B>();
         if failed != o.failed {
             // a new runtime counts from zero
             if failed > o.failed {
@@ -604,17 +683,17 @@ impl State {
         o.pace
     }
 
-    fn ext_room(&self) -> usize {
+    fn ext_room<B: Rules>(&self) -> usize {
         #[cfg(test)]
-        if let Some(sent) = self.ext.sent.as_ref() {
+        if let Some(sent) = B::runtime(self).sent.as_ref() {
             return 64usize.saturating_sub(sent.len());
         }
         self.group_net.as_ref().map_or(0, |g| g.handle.control_room())
     }
 
-    fn ext_publish(&mut self, frame: Vec<u8>) -> bool {
+    fn ext_publish<B: Rules>(&mut self, frame: Vec<u8>) -> bool {
         #[cfg(test)]
-        if let Some(sent) = self.ext.sent.as_mut() {
+        if let Some(sent) = B::runtime_mut(self).sent.as_mut() {
             sent.push(frame);
             return true;
         }
@@ -623,13 +702,13 @@ impl State {
 
     /// Sends the beat's frames, one item after the other: own records, a
     /// want, the summary, then what others lack.
-    fn ext_send(&mut self, o: &mut Open, now: u64) {
+    fn ext_send<B: Rules>(&mut self, o: &mut Open<B>, now: u64) {
         for _ in 0..self.ext_pace(o, now) {
-            if self.ext_room() <= QUEUE_RESERVE || (o.tx.is_empty() && !self.ext_next(o, now)) {
+            if self.ext_room::<B>() <= QUEUE_RESERVE || (o.tx.is_empty() && !self.ext_next(o, now)) {
                 return;
             }
             let Some(frame) = o.tx.front().cloned() else { return };
-            if !self.ext_publish(frame) {
+            if !self.ext_publish::<B>(frame) {
                 return;
             }
             o.tx.pop_front();
@@ -637,7 +716,7 @@ impl State {
     }
 
     /// Fills the send queue with the next item. `false`: nothing to say.
-    fn ext_next(&self, o: &mut Open, now: u64) -> bool {
+    fn ext_next<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         // what others hear of must survive a crash here
         while let Some((hash, step)) = o.outbox.front().copied() {
             if !o.shelf.is_durable(step) {
@@ -651,12 +730,12 @@ impl State {
         self.ext_next_want(o, now) || self.ext_next_summary(o, now) || self.ext_next_serve(o, now)
     }
 
-    pub(crate) fn ext_bytes(&self, o: &Open, hash: &Hash) -> Option<Vec<u8>> {
+    pub(crate) fn ext_bytes<B: Rules>(&self, o: &Open<B>, hash: &Hash) -> Option<Vec<u8>> {
         if let Ok(bytes) = o.shelf.bytes(hash)? {
             return Some(bytes);
         }
         let name = hex::encode(hash);
-        match self.active.as_ref()?.handle.load_ext_record_blocking(BOOK, &name) {
+        match self.active.as_ref()?.handle.load_ext_record_blocking(B::BOOK, &name) {
             Ok(bytes) => bytes,
             Err(e) => {
                 tracing::warn!(record = %name, error = %e, "ext_record=unreadable");
@@ -665,13 +744,13 @@ impl State {
         }
     }
 
-    fn ext_record_frames(&self, o: &mut Open, hash: &Hash) -> bool {
-        let frames = self.ext_bytes(o, hash).and_then(|b| record_frames(BOOK, *hash, &b).ok());
+    fn ext_record_frames<B: Rules>(&self, o: &mut Open<B>, hash: &Hash) -> bool {
+        let frames = self.ext_bytes(o, hash).and_then(|b| record_frames(B::BOOK, *hash, &b).ok());
         o.tx.extend(frames.into_iter().flatten());
         !o.tx.is_empty()
     }
 
-    fn ext_next_want(&self, o: &mut Open, now: u64) -> bool {
+    fn ext_next_want<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         // keys and epochs come with the chain
         if self.chain_behind() {
             return false;
@@ -685,11 +764,11 @@ impl State {
             return false;
         }
         let held: BTreeSet<Hash> = ids.iter().flat_map(|id| o.held_of(id)).take(WANT_HELD_MAX).collect();
-        o.tx.extend(want_frame(BOOK, &ids, &held).ok());
+        o.tx.extend(want_frame(B::BOOK, &ids, &held).ok());
         !o.tx.is_empty()
     }
 
-    fn ext_next_summary(&self, o: &mut Open, now: u64) -> bool {
+    fn ext_next_summary<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         if let Some(step) = o.summary_step {
             self.ext_write_soon(o, now);
             return self.ext_say_summary(o, step);
@@ -710,7 +789,7 @@ impl State {
     }
 
     /// The summary, once its number is durable by `step`.
-    fn ext_say_summary(&self, o: &mut Open, step: u64) -> bool {
+    fn ext_say_summary<B: Rules>(&self, o: &mut Open<B>, step: u64) -> bool {
         if !o.shelf.is_durable(step) {
             o.summary_step = Some(step).filter(|_| !o.write_failed);
             return false;
@@ -721,11 +800,11 @@ impl State {
             tracing::error!(rows = rows.len(), "ext_summary=truncated");
             rows = rows.into_iter().take(SUMMARY_ROWS_MAX).collect();
         }
-        o.tx.extend(summary_frames(BOOK, o.shelf.meta.gen, &rows).into_iter().flatten());
+        o.tx.extend(summary_frames(B::BOOK, o.shelf.meta.gen, &rows).into_iter().flatten());
         !o.tx.is_empty()
     }
 
-    fn ext_next_serve(&self, o: &mut Open, now: u64) -> bool {
+    fn ext_next_serve<B: Rules>(&self, o: &mut Open<B>, now: u64) -> bool {
         while let Some(hash) = o.sync.next_serve(now) {
             let Some(bytes) = self.ext_bytes(o, &hash) else {
                 o.sync.forget(&hash);
@@ -733,7 +812,7 @@ impl State {
             };
             let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
             if o.sync.served(&hash, None, (len, o.shelf.total().disk), now) {
-                o.tx.extend(record_frames(BOOK, hash, &bytes).into_iter().flatten());
+                o.tx.extend(record_frames(B::BOOK, hash, &bytes).into_iter().flatten());
                 return !o.tx.is_empty();
             }
         }
@@ -746,7 +825,15 @@ impl State {
         if from == self.member() || !self.roster().iter().any(|m| m == from) {
             return Ok(Reply::Ack);
         }
-        self.with_ext(|st, o| {
+        match ExtFrame::book_of(body) {
+            Some(Book::Consulate) => self.ext_landed::<Consulate>(from, body, now),
+            None => tracing::debug!(%from, "ext_frame=dropped"),
+        }
+        Ok(Reply::Ack)
+    }
+
+    fn ext_landed<B: Rules>(&mut self, from: &str, body: &[u8], now: u64) {
+        self.with_ext::<B, _>(|st, o| {
             if !o.sync.admits(from, now) {
                 return o.note(now, from, "too many frames");
             }
@@ -755,10 +842,9 @@ impl State {
                 Err(e) => tracing::debug!(%from, error = %e, "ext_frame=dropped"),
             }
         });
-        Ok(Reply::Ack)
     }
 
-    fn ext_frame(&self, o: &mut Open, from: &str, frame: ExtFrame, now: u64) {
+    fn ext_frame<B: Rules>(&self, o: &mut Open<B>, from: &str, frame: ExtFrame, now: u64) {
         if let ExtFrame::Part(p) = &frame {
             if o.sync.queued(&p.hash) {
                 let mut sync = std::mem::take(&mut o.sync);
@@ -773,7 +859,7 @@ impl State {
         match o.frames.accept(now, from, frame, |h| shelf.holds(h)) {
             Accepted::Nothing => {}
             Accepted::Bad(why) => o.note(now, from, why),
-            Accepted::Record { bytes, .. } => match ExtRecord::read(&bytes) {
+            Accepted::Record { bytes, .. } => match B::Rec::read(&bytes) {
                 Ok(rec) => {
                     let waits = Waits { from: from.to_string(), at: now, root: rec.root(), len: bytes.len(), rec };
                     self.ext_take(o, waits, now, false);
@@ -784,7 +870,7 @@ impl State {
                 o.heard.insert(from.to_string());
                 let (shelf, refused) = (&o.shelf, &o.refused);
                 let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
-                let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine(shelf, refused, id));
+                let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine::<B>(shelf, refused, id));
                 if shelf.meta.synced && shelf.meta.unheard.contains(from) {
                     Self::ext_give_up(o, from);
                 }
@@ -813,13 +899,13 @@ impl State {
 
     /// Judges one record from a peer; one that opened a request lets in what
     /// waited for it.
-    fn ext_take(&self, o: &mut Open, w: Waits, now: u64, local: bool) -> Verdict {
+    fn ext_take<B: Rules>(&self, o: &mut Open<B>, w: Waits<B::Rec>, now: u64, local: bool) -> Verdict {
         if o.write_failed && !local {
             return Verdict::No("disk");
         }
         let opens = o.shelf.root(&w.root).is_none();
-        let news = opens || (matches!(w.rec, ExtRecord::Cancel(_)) && !o.shelf.root(&w.root).is_some_and(self::consulate::has_cancel));
-        let verdict = self.ext_place(o, &w.rec, now, local);
+        let news = B::is_news(o, &w.rec);
+        let verdict = B::place(self, o, &w.rec, now, local);
         match verdict {
             Verdict::Took => {
                 o.sync.took(now);
@@ -828,7 +914,8 @@ impl State {
                     o.news.insert(w.root);
                 }
                 if opens {
-                    for next in o.waiting.take(Some(&w.root)) {
+                    let root = if B::OPENS_OTHERS { None } else { Some(&w.root) };
+                    for next in o.waiting.take(root) {
                         self.ext_take(o, next, now, local);
                     }
                 }
@@ -857,36 +944,56 @@ impl State {
     ///
     /// # Errors
     /// Why one of them may not stay, or the disk did not take it.
-    pub(crate) fn ext_put_local(&mut self, records: Vec<ExtRecord>) -> Result<(), ConsulateRefusal> {
+    pub(crate) fn ext_put<B: Rules>(&mut self, records: Vec<B::Rec>) -> Result<(), NotPut> {
         let now = self.presence_now();
         let from = self.member();
-        self.with_ext(|st, o| {
+        self.with_ext::<B, _>(|st, o| {
             let names: Vec<Hash> = records.iter().map(|r| o.shelf.name(r)).collect();
             for rec in records {
                 let w = Waits { from: from.clone(), at: now, root: rec.root(), len: rec.write().len(), rec };
                 let root = w.root;
-                let verdict = st.ext_take(o, w, now, true);
-                if let Verdict::No(why) | Verdict::Full(why) | Verdict::Never(why) = verdict {
-                    o.waiting.take(Some(&root));
-                    return Err(refusal(why, matches!(verdict, Verdict::Full(_))));
-                }
+                let why = match st.ext_take(o, w, now, true) {
+                    Verdict::Took | Verdict::Known | Verdict::Wait => continue,
+                    Verdict::No(why) | Verdict::Never(why) => NotPut::Refused(why),
+                    Verdict::Full(why) => NotPut::Full(why),
+                };
+                o.waiting.take(Some(&root));
+                return Err(why);
             }
             if names.iter().any(|h| !o.shelf.holds(h)) {
-                return Err(ConsulateRefusal::Malformed("incomplete".to_string()));
+                return Err(NotPut::Incomplete);
             }
             if !st.ext_write(o, now) {
-                return Err(ConsulateRefusal::NotWritten);
+                return Err(NotPut::Disk);
             }
             for hash in names {
                 o.broadcast(hash);
             }
             Ok(())
         })
-        .unwrap_or(Err(ConsulateRefusal::StoreBehind))
+        .unwrap_or(Err(NotPut::NotOpen))
+    }
+
+    /// [`Self::ext_put`] for the Consulate.
+    pub(crate) fn ext_put_local(&mut self, records: Vec<ExtRecord>) -> Result<(), ConsulateRefusal> {
+        self.ext_put::<Consulate>(records).map_err(|e| match e {
+            NotPut::Refused(why) => refusal(why, false),
+            NotPut::Full(why) => refusal(why, true),
+            NotPut::Incomplete => ConsulateRefusal::Malformed("incomplete".to_string()),
+            NotPut::Disk => ConsulateRefusal::NotWritten,
+            NotPut::NotOpen => ConsulateRefusal::StoreBehind,
+        })
     }
 }
 
 #[cfg(test)]
 mod relay_tests;
+#[cfg(test)]
+const BOOK: Book = Book::Consulate;
+#[cfg(test)]
+impl Waiting {
+    const ALL: usize = WAITING_MAX;
+    const SECS: u64 = WAITING_SECS;
+}
 #[cfg(test)]
 mod tests;

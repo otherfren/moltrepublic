@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::{self, ConsulateOp, ConsulateRefusal, Effect, Mode, DECISIONS_KEPT, MESSAGES_KEPT};
 use molt_core::ext_store::{
-    key_cancel_bytes, key_confirm_bytes, key_request_bytes, Closed, ClosedKind, Confirm, Content, ExtRecord, ExtText,
+    key_cancel_bytes, key_confirm_bytes, key_request_bytes, Book, Closed, ClosedKind, Confirm, Content, ExtRecord, ExtText,
     Intake, Mark, Message, Request, Role, RELEASED_MAX,
 };
 use molt_core::{ChainChange, ProposalState, SupersededKind, Surface};
@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::shelf::{hash_of, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb};
-use super::{Open, Store, Verdict};
+use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
 use crate::State;
 
@@ -302,6 +302,50 @@ pub(crate) fn closed_by_off(mode: &Mode, e: &Entry) -> bool {
 /// No honest seat takes a request in while the Consulate is off.
 fn while_off(mode: &Mode, epoch: u32) -> bool {
     mode.off_rev > 0 && epoch == mode.off_rev
+}
+
+/// The Consulate's book.
+pub(crate) struct Consulate;
+
+impl Rules for Consulate {
+    const BOOK: Book = Book::Consulate;
+    type Rec = ExtRecord;
+    type Life = Life;
+    type End = ClosedKind;
+    type Facts = Facts;
+
+    fn enabled(st: &State) -> bool {
+        st.consulate_enabled()
+    }
+
+    fn runtime(st: &State) -> &ExtRuntime {
+        &st.ext
+    }
+
+    fn runtime_mut(st: &mut State) -> &mut ExtRuntime {
+        &mut st.ext
+    }
+
+    fn facts(st: &State, o: &mut Open, now: u64) -> Facts {
+        st.ext_facts(o, now)
+    }
+
+    fn judge(st: &State, o: &mut Open, facts: &Facts, id: &Hash) {
+        st.ext_judge(o, facts, id);
+    }
+
+    fn place(st: &State, o: &mut Open, rec: &ExtRecord, now: u64, local: bool) -> Verdict {
+        st.ext_place(o, rec, now, local)
+    }
+
+    fn swept(st: &State, o: &mut Open, now: u64) {
+        st.ext_release(o, now);
+    }
+
+    fn is_news(o: &Open, rec: &ExtRecord) -> bool {
+        let root = o.shelf.root(&rec.root());
+        root.is_none() || (matches!(rec, ExtRecord::Cancel(_)) && !root.is_some_and(has_cancel))
+    }
 }
 
 /// What the chain says of a decision noted here.
@@ -949,8 +993,8 @@ impl State {
             _ => return true,
         };
         let now = self.presence_now();
-        self.ext_open_store(now);
-        let noted = self.with_ext(|st, o| {
+        self.ext_open_store::<Consulate>(now);
+        let noted = self.with_ext::<Consulate, _>(|st, o| {
             let old = o.shelf.meta.signed.get(&request).copied();
             if old.is_some_and(|h| h >= height) && o.shelf.is_durable(o.shelf.stamp()) {
                 return true;

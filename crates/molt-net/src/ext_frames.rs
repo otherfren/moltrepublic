@@ -136,6 +136,10 @@ fn book_code(book: Book) -> u8 {
     }
 }
 
+fn book_from(code: u8) -> Option<Book> {
+    (code == book_code(Book::Consulate)).then_some(Book::Consulate)
+}
+
 fn small(n: usize) -> Result<u8, ExtFrameError> {
     u8::try_from(n).map_err(|_| ExtFrameError::TooMuch)
 }
@@ -298,6 +302,14 @@ impl ExtFrame {
         }
     }
 
+    /// The store a plaintext is for, if this build knows it.
+    #[must_use]
+    pub fn book_of(plaintext: &[u8]) -> Option<Book> {
+        let tags: [&[u8]; 3] = [EXT_SUMMARY_TAG, EXT_WANT_TAG, EXT_RECORD_TAG];
+        let body = tags.iter().find_map(|tag| plaintext.strip_prefix(*tag))?;
+        book_from(*body.first()?)
+    }
+
     /// Parses a decrypted plaintext. Lengths are judged before anything is
     /// copied.
     ///
@@ -312,10 +324,8 @@ impl ExtFrame {
             .find_map(|(tag, parse)| Some((plaintext.strip_prefix(*tag)?, parse)))
             .ok_or(ExtFrameError::NotThisFrame)?;
         let (code, body) = body.split_first().ok_or(ExtFrameError::Malformed)?;
-        if *code != book_code(Book::Consulate) {
-            return Err(ExtFrameError::UnknownBook);
-        }
-        parse(Book::Consulate, body).ok_or(ExtFrameError::Malformed)
+        let book = book_from(*code).ok_or(ExtFrameError::UnknownBook)?;
+        parse(book, body).ok_or(ExtFrameError::Malformed)
     }
 }
 

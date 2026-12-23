@@ -1102,7 +1102,7 @@ fn a_repeat_waits_for_the_writer() {
     for ask in [submission("one", "text"), ExternalAsk::Cancel { id: x(&gone) }, ExternalAsk::Confirm { id: x(&version) }] {
         for dirty in [false, true] {
             let (open, held) = std::sync::mpsc::channel::<()>();
-            w.st("a").with_ext(|st, o| {
+            w.st("a").with_ext(|st, o: &mut Open| {
                 assert!(st.ext_write(o, 0), "nothing on its way");
                 o.shelf.touch();
                 let step = o.shelf.step().expect("serialises");

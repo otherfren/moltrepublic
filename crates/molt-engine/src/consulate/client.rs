@@ -207,7 +207,7 @@ impl State {
         }?;
         // a repeat may have met a record still on its way to the disk
         let acknowledges = matches!(ask, ExternalAsk::Submit { .. } | ExternalAsk::Cancel { .. } | ExternalAsk::Confirm { .. });
-        if acknowledges && !self.with_ext(|st, o| st.ext_write(o, now)).unwrap_or(false) {
+        if acknowledges && !self.with_ext(|st, o: &mut Open| st.ext_write(o, now)).unwrap_or(false) {
             return Err(Code::Busy.into());
         }
         Ok(answer)

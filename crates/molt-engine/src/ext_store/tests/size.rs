@@ -69,7 +69,7 @@ fn what_a_full_store_costs() {
         assert!(st.ext_write(o, now));
         let one = *o.shelf.roots().next().expect("a root").0;
         for _ in 0..3 {
-            o.shelf.edit(&one, |l| l.since += 1);
+            o.shelf.edit(&one, |l: &mut Life| l.since += 1);
             let t = std::time::Instant::now();
             st.ext_write_soon(o, now);
             println!("handed over {:?}", t.elapsed());
@@ -81,7 +81,7 @@ fn what_a_full_store_costs() {
         // everything changed at once
         let ids: Vec<Hash> = o.shelf.roots().map(|(id, _)| *id).collect();
         for id in &ids {
-            o.shelf.edit(id, |l| l.since += 1);
+            o.shelf.edit(id, |l: &mut Life| l.since += 1);
         }
         let t = std::time::Instant::now();
         st.ext_write_soon(o, now);
@@ -116,7 +116,7 @@ fn a_store_writes_beside_the_beat() {
     assert!(w.mark("b", &id, "a").is_some());
     // changed while a step is on its way
     let first = w.submit("a", "two", "text");
-    w.st("a").with_ext(|st, o| {
+    w.st("a").with_ext(|st, o: &mut Open| {
         o.shelf.touch();
         st.ext_write_soon(o, 0);
     });
