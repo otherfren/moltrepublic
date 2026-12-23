@@ -3,19 +3,20 @@
 //! What one partner, or fewer than m seats, cannot do to the others.
 
 use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
-use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, ExtText, Inbound, Receipt, Sent, Side};
+use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, ExtText, Inbound, InboxKey, Invite, MemberSecret, Receipt, Sent, Side};
 use molt_core::consulate::ModeValue;
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
 use molt_daokey::seal;
 use molt_net::ext_frames::record_frames;
+use molt_storage::ext_files::INDEX_CAP;
 use molt_storage::{identity_sign, SigningKey};
 use serde_json::{json, Value};
 
 use super::contact_tests::{refusal, said, Dao};
 use super::drive_tests::runtime;
 use super::Diplomacy;
-use crate::ext_store::shelf::{hash_of, StoreRecord};
+use crate::ext_store::shelf::{hash_of, len64, StoreRecord, Tomb, INDEX_MAX, TOMBS_MAX};
 use crate::wallet_run::tests::finalize;
 use crate::State;
 
@@ -987,4 +988,139 @@ fn a_lost_share_holds_up_no_signature() {
     let o = a.seat().dip.ext.open.as_ref().expect("open");
     let signed = all.iter().filter(|s| o.shelf.index().is_receipted(&hash_of(&s.digest()))).count();
     assert_eq!(signed, all.len(), "the others waited for its turn");
+}
+
+/// Opens a root of the kind `n` falls on, with all it can come to hold,
+/// everything at its longest. `false`: no room.
+fn laden(o: &mut crate::ext_store::Open<Diplomacy>, p: &Ghost, n: u64, seats: &[String]) -> bool {
+    let (sig, at, name) = ("f".repeat(128), 9_999_999_999, seats[0].len() + 2 + 62);
+    let own = &seats[usize::try_from(n).expect("small") % seats.len()];
+    let text = "\"".repeat(200);
+    let (s, inbound) = told_by(p, n, &text);
+    let (stmt, id) = (hex::encode(s.to_bytes()), format!("{n:064x}"));
+    let seat = format!("{:03}{}", n / 7 % 300, "\"".repeat(61));
+    let statement = |key: &str| DipRecord::Statement(DipStatement { stmt: stmt.clone(), key: key.repeat(32), sig: sig.clone() });
+    let receipt = |side| DipRecord::Receipt(Receipt { digest: s.digest(), side, sig: sig.clone() });
+    let secret = |by: &String| {
+        let epoch = u32::MAX - u32::try_from(n).expect("small");
+        DipRecord::InboxKey(InboxKey { epoch, secret: MemberSecret(id.clone()), basis: id.clone(), by: by.clone(), sig: sig.clone() })
+    };
+    let (rec, payer) = match n % 7 {
+        0 => (inbound, format!("\0{:016x}", n / 7 % 16)),
+        1 => {
+            let bare = Inbound { stmt: stmt.clone(), sig: sig.clone(), new_sig: Some(sig.clone()), text: None, json: None };
+            (DipRecord::Inbound(bare), seat)
+        }
+        2 => (statement("11"), String::new()),
+        3 => (receipt(Side::Theirs), String::new()),
+        4 => (DipRecord::Invite(Invite { token: MemberSecret(id.clone()), card: Some(id.clone()), by: seat.clone(), at, sig: sig.clone() }), seat),
+        5 => {
+            let c = DipContent {
+                id: id.clone(), peer: "f".repeat(16), reply_to: Some(id.clone()), salt: id.clone(), text: Some(ExtText(text)), json: None,
+                files: Vec::new(), by: seat.clone(), at, sig: sig.clone(),
+            };
+            (DipRecord::Content(c), format!("\u{1}{seat}"))
+        }
+        _ => (secret(own), own.clone()),
+    };
+    let root = StoreRecord::root(&rec);
+    if open(o, rec, &payer, seats.len(), len64(name)).is_none() {
+        return false;
+    }
+    let mut held = Vec::new();
+    let few = &seats[..seats.len().min(8)];
+    if n % 7 == 6 {
+        held.extend(seats.iter().map(secret));
+    }
+    if n % 7 < 2 {
+        held.push(receipt(Side::Ours));
+        held.extend(few.iter().map(|via| DipRecord::Arrival(Arrival { digest: s.digest(), via: via.clone(), at, invite: Some(id.clone()), sig: sig.clone() })));
+    }
+    if n % 7 == 2 {
+        held.push(statement("22"));
+    }
+    let marked = match n % 7 {
+        0..=2 => few,
+        6 => seats,
+        _ => &[],
+    };
+    held.extend(marked.iter().map(|by| {
+        let sent = Some(Sent { k: u32::MAX, at });
+        DipRecord::Mark(DipMark { root: hex::encode(root), by: by.clone(), n: u64::MAX, stored: false, sent, released: false, held_gen: u32::MAX, sig: sig.clone() })
+    }));
+    for rec in held {
+        o.shelf.put(rec, false).expect("its root has paid for it");
+    }
+    o.shelf.edit(&root, |l| *l = super::book::Life { since: at, cd: if n % 7 == 5 { Some(id) } else { None }, taken: Some(at), unread: true, direct: true });
+    true
+}
+
+fn longest_names(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("{i:02}{}", "\"".repeat(62))).collect()
+}
+
+/// The index file a step writes, but for a fixed head.
+fn written(o: &mut crate::ext_store::Open<Diplomacy>) -> u64 {
+    o.shelf.touch();
+    let step = o.shelf.step().expect("serialises").build();
+    o.shelf.stepped(true);
+    len64(step.index.body.len()) + 32 * len64(step.index.records.len())
+}
+
+/// What the store counts for a root of any kind covers what it writes of it.
+#[test]
+fn a_root_counts_all_it_writes() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    for seats in [3, 5, 40] {
+        for kind in 0..7 {
+            let (counts, writes) = a.seat().with_ext::<Diplomacy, _>(|_, o| {
+                let before = (o.shelf.total().index, written(o));
+                assert!(laden(o, &p, 700 + kind, &longest_names(seats)));
+                let after = (o.shelf.total().index, written(o));
+                let id = *o.shelf.roots().find(|(_, e)| e.life.since == 9_999_999_999).expect("it").0;
+                o.shelf.discard(&id);
+                (after.0 - before.0, after.1 - before.1)
+            }).expect("open");
+            assert!(writes <= counts, "{seats} seats, kind {kind}: writes {writes}, counts {counts}");
+        }
+    }
+}
+
+/// A store filled to its bound, with all tombstones and everything at its
+/// longest, can still be written.
+#[test]
+fn a_full_store_can_be_written() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for seats in [3, 5, 10, 40] {
+        let mut a = Dao::new("Ada");
+        let p = Ghost::new(&mut a, 1, "P");
+        let names = longest_names(seats);
+        let now = a.d.now;
+        a.seat().with_ext::<Diplomacy, _>(|st, o| {
+            for n in 0..len64(TOMBS_MAX) {
+                let (_, rec) = told_by(&p, (1 << 40) + n, "x");
+                let id = open(o, rec, "t", 1, 0).expect("room");
+                let kind = super::book::End::Heard { peer: "f".repeat(16), receipt: Some("f".repeat(128)) };
+                let tomb = Tomb { id: hex::encode(id), owner: names[0].clone(), group: String::new(), retry: "f".repeat(64), kind, closed_at: now, deleted_at: now };
+                o.shelf.bury(&id, tomb);
+            }
+            let (mut n, mut refused) = (0, 0);
+            while refused < 2_100 {
+                refused = if laden(o, &p, n, &names) { 0 } else { refused + 1 };
+                n += 1;
+            }
+            o.shelf.meta.read = (0..1_000).map(|n| (format!("{n:064x}"), u64::MAX)).collect();
+            let (roots, counts) = (o.shelf.roots().count(), o.shelf.total().index);
+            let writes = written(o);
+            println!("seats {seats}: roots {roots} counts {counts} writes {writes} of {INDEX_CAP}");
+            assert!(counts <= INDEX_MAX && counts > INDEX_MAX / 100 * 85, "{counts}");
+            assert!(writes + 1_024 <= INDEX_CAP, "seats {seats}: {writes}");
+            o.shelf.touch();
+            assert!(st.ext_write(o, now));
+        }).expect("open");
+    }
 }

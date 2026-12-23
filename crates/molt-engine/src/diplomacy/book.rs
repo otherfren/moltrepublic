@@ -78,6 +78,8 @@ pub(crate) struct Life {
 }
 
 impl RootLife for Life {
+    const LONGEST: u64 = 67;
+
     fn counts(&self) -> bool {
         false
     }
@@ -202,8 +204,14 @@ impl StoreRecord for DipRecord {
             Self::Arrival(a) => small_cost(json_len(&a.via)),
             Self::InboxKey(k) => small_cost(json_len(&k.by)),
             Self::Mark(m) => small_cost(json_len(&m.by)),
-            _ => MARK_COST,
+            Self::Receipt(_) | Self::Statement(_) => MARK_COST,
+            _ => 0,
         }
+    }
+
+    fn beside(&self) -> u64 {
+        // the digest of its parts
+        if matches!(self, Self::Content(_)) { 72 } else { 0 }
     }
 
     fn room(&self, payer: &str) -> Room {
@@ -242,11 +250,12 @@ pub(super) fn reserve(rec: &DipRecord, seats: usize, m: usize, name: u64) -> u64
     match rec {
         // its receipt as well
         DipRecord::Inbound(_) => small(2 * places(m)) + MARK_COST,
-        // the signature of a second key
+        // its signature and that of a second key
         DipRecord::Statement(_) => small(places(m)) + 2 * MARK_COST,
         // a secret and a mark of each seat
-        DipRecord::InboxKey(_) => small(2 * seats) + MARK_COST,
-        _ => MARK_COST,
+        DipRecord::InboxKey(_) => small(2 * seats),
+        DipRecord::Receipt(_) => MARK_COST,
+        _ => 0,
     }
 }
 
