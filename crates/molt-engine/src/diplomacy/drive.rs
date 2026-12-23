@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use molt_core::diplomacy::{
-    is_compromised, key_init_of, key_of, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement,
+    is_compromised, key_init_of, key_of, signing_keys, DaoKeySet, DiplomacyOp, DiplomacyRefusal, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, Said, Statement as DaoStatement,
 };
 use molt_core::ext_store::{DipRecord, DipStatement, Receipt, Side};
 use molt_core::{MemberId, MemberIdentity, MoltError, ProposalState, Reply, Surface};
@@ -569,6 +569,7 @@ impl State {
         for seat in ahead {
             self.dao.claimed.1.entry(seat).or_insert(now);
         }
+        self.dao_list();
         if !self.diplomacy_enabled() {
             // a displaced enabling vote; the file stays for its return
             (self.dao.open, self.dao.key) = (None, None);
@@ -584,6 +585,21 @@ impl State {
                 st.dao_send(o);
             }
         });
+    }
+
+    /// The Open list says whether a share goes with the workspace.
+    fn dao_list(&mut self) {
+        let has = self.diplomacy_enabled() && !signing_keys(&self.chain.diplomacy.group).is_empty();
+        let Some(a) = self.active.as_mut().filter(|_| self.chain.head.is_some()) else { return };
+        if a.prefs.dao_key != has {
+            a.prefs.dao_key = has;
+            a.handle.set_prefs(a.prefs.clone());
+        }
+        let id = &a.id;
+        if let Some(w) = self.session.workspaces.iter_mut().find(|w| w.id == *id && w.dao_key != has) {
+            w.dao_key = has;
+            self.emit_session(crate::SessionScope::Full);
+        }
     }
 
     /// Tells the runs what became final since.

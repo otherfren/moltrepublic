@@ -3789,6 +3789,7 @@ impl ScanEntry {
             backup_copies: 0,
             backup_error: String::new(),
             has_seed: false,
+            dao_key: self.prefs.dao_key,
             // the manifest carries no network label — the caller stamps the
             // effective global setting (`molt_core::effective_net_label`);
             // claiming one here would mislabel every entry after a restart

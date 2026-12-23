@@ -194,6 +194,16 @@ fn a_key_follows_final_blocks_only() {
     let rt = runtime();
     let _guard = rt.enter();
     let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.all(|st| {
+        let a = st.active.as_ref().expect("open");
+        let id = a.id.clone();
+        st.session.workspaces = vec![molt_core::WorkspaceInfo { id, ..molt_core::WorkspaceInfo::demo_set().remove(0) }];
+    });
+    // what the Open list says of a workspace, also once it is closed
+    let listed = |d: &Desk| {
+        let of = |st: &State| (st.session.workspaces[0].dao_key, st.active.as_ref().expect("open").prefs.dao_key);
+        d.seats.iter().map(|(st, _)| of(st)).collect::<Vec<_>>()
+    };
     d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
     d.pass(400);
     assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (0, 0)), "not final, no run");
@@ -201,9 +211,11 @@ fn a_key_follows_final_blocks_only() {
     d.pass(1);
     assert!(d.seats.iter().all(|(st, _)| st.dao_shape() == (1, 0)));
     d.pass(400);
+    assert_eq!(listed(&d), [(false, false); 3], "no key yet");
     let (id, record) = d.record();
     d.commit(id, record);
     d.pass(1);
+    assert_eq!(listed(&d), [(true, true); 3]);
     assert_eq!((d.held(), d.waiting()), (vec![0; 3], vec![id.to_string()]), "applied, not final");
     d.all(finalize);
     d.pass(1);

@@ -377,6 +377,7 @@ export struct WorkspaceItem {
     backup: string, // human "last backup" label, e.g. "30 min ago" / "never"
     encrypted: bool, // at-rest sealed (S6, real): open refuses until unsealed
     has-seed: bool, // this device holds the recovery phrase (reveal-seed pulls it on request)
+    key-loss: string, // what deleting it costs the DAO key ("" = there is none)
     net: string, // effective global anonymity network at founding/join ("tor" | "none"; demo entries may carry legacy values)
     members: [MemberSync], // who is in the DAO + when they last synced
 }
@@ -2676,6 +2677,8 @@ export global Strings {
     in property <string> dp-links-open;
     in property <string> dp-no-partners;
     in property <string> dp-need-key;
+    in property <string> dp-loss;
+    in property <string> dp-loss-all;
     in property <string> dp-need-profile;
     in property <string> dp-need-card;
     in property <string> dp-propose-contact;
@@ -3223,6 +3226,8 @@ export struct DiplomacySeat {
 export global Diplomacy {
     // this build offers the feature in the feature lists
     in-out property <bool> offered;
+    // what a lost seat costs the DAO key ("" = there is none)
+    in-out property <string> key-loss;
     // 0 not enabled · 1 on · 2 paused · 3 off
     in-out property <int> mode;
     in-out property <bool> synced: true;

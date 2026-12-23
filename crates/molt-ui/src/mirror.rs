@@ -71,6 +71,7 @@ fn workspace_item(lang: i32, now: u64, w: &molt_core::WorkspaceInfo) -> Workspac
         backup: backup_state_label(lang, w.last_backup_min, w.backup_checked_min).into(),
         encrypted: w.encrypted,
         has_seed: w.has_seed,
+        key_loss: w.dao_key.then(|| crate::diplomacy::key_loss(lang, w.rule())).unwrap_or_default().into(),
         net: w.net.as_str().into(),
         members: ModelRc::new(VecModel::from(members)),
     }

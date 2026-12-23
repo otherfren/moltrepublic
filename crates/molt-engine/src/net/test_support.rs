@@ -44,6 +44,7 @@ pub(super) fn presence_fixture() -> crate::State {
         backup_copies: 0,
         backup_error: String::new(),
         has_seed: false,
+        dao_key: false,
         net: "none".to_string(),
         encrypted: false,
         restored: false,

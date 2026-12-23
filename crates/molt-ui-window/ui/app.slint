@@ -38,6 +38,13 @@ import { DiplomacyPane, DiplomacyDialogs, DiplomacySettling } from "diplomacy.sl
 
 export { Strings, Theme, WikiState, PatchView, Poke, HintTip, Board, Consulate, Diplomacy, Purse, GraphDrag }
 
+// What a lost seat costs the DAO key.
+component KeyLoss inherits Text {
+    color: Theme.warn;
+    font-size: Theme.fs-cap;
+    wrap: word-wrap;
+}
+
 // A settings form group: caption sitting tight above its control(s), so a
 // label+field pair reads as one unit inside the wider panel rhythm.
 component FieldLabel inherits VerticalLayout {
@@ -2966,6 +2973,7 @@ export component AppWindow inherits Window {
     // the id is what the delete verb actually addresses)
     in-out property <bool> confirm-delete-open: false;
     property <string> delete-id;
+    property <string> delete-loss; // the DAO key's
     in-out property <string> delete-name;
     property <string> delete-typed;
 
@@ -4886,6 +4894,7 @@ export component AppWindow inherits Window {
                                         clicked => {
                                             root.delete-id = w.id;
                                             root.delete-name = w.name;
+                                            root.delete-loss = w.key-loss;
                                             root.delete-typed = "";
                                             root.confirm-delete-open = true;
                                         }
@@ -11029,6 +11038,7 @@ export component AppWindow inherits Window {
             root.deselect-workspace();
             root.delete-workspace(root.delete-id);
         }
+        if root.delete-loss != "": KeyLoss { text: root.delete-loss; }
         // the name stays readable above the field: it is the value to be
         // copied, and the placeholder carrying it vanishes on the first key
         Text {
@@ -13625,6 +13635,7 @@ export component AppWindow inherits Window {
             root.copy-text(root.recovery-link);
             root.show-toast(Strings.toast-copied);
         }
+        if root.recovery-link-error == "" && Diplomacy.key-loss != "": KeyLoss { text: Diplomacy.key-loss; }
         // the failed state: a calm, localized explanation of THIS node's
         // condition (the known mesh reason gets its full text; anything
         // else is wrapped generically)

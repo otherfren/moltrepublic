@@ -1732,6 +1732,7 @@ pub(crate) fn heard(st: &mut crate::State, member: &str, at: u64, now: u64) {
             backup_copies: 0,
             backup_error: String::new(),
             has_seed: false,
+            dao_key: false,
             net: "none".to_string(),
             encrypted: false,
             restored: false,

@@ -391,6 +391,51 @@ mod on_screen {
         assert!(!shown(&ui, "Open"), "the card is all there is");
     }
 
+    /// The dialog of a recovery link, once the DAO has a key.
+    #[test]
+    fn the_link_dialog_says_what_a_restore_costs() {
+        for (lang, [lost, all]) in [0, 1].into_iter().zip(LOSS) {
+            for (key, m, want) in [(false, 2, None), (true, 1, None), (true, 2, Some(all))] {
+                let mut f = known();
+                f.group.extend(key.then(|| (90, key_set())));
+                let (ui, _shown) = screen("proposals", lang);
+                let mut b = bundle(lang, "w", f);
+                b.org_stats.threshold = m;
+                b.members.extend((m == 1).then(|| crate::surfaces::MemberRowData { name: "carol".into(), ..Default::default() }));
+                pane::apply(&ui, &b);
+                ui.set_recover_link_member("bob".into());
+                ui.set_recover_link_open(true);
+                settle();
+                let text = want.map_or_else(|| lost.to_string(), |w| format!("{lost}\n{w}"));
+                assert_eq!(shown(&ui, &text), key, "{lang} {m}");
+                assert_eq!(any(&ui, move |l| l.starts_with(lost)), key);
+            }
+        }
+    }
+
+    /// The dialog that deletes a workspace, open or not.
+    #[test]
+    fn the_delete_dialog_says_what_goes_with_the_folder() {
+        for (lang, [lost, all]) in [0, 1].into_iter().zip(LOSS) {
+            for (dao_key, detail, want) in [(false, "3-of-3", None), (true, "2-of-3", Some(lost.to_string())), (true, "3-of-3", Some(format!("{lost}\n{all}")))] {
+                let (ui, _shown) = screen("proposals", lang);
+                let w = molt_core::WorkspaceInfo { dao_key, detail: detail.into(), ..molt_core::WorkspaceInfo::demo_set().remove(0) };
+                let language = ["en", "de"][usize::from(lang == 1)].to_string();
+                let sv = molt_core::SessionView { language, workspaces: vec![w], ..Default::default() };
+                let chat_ui = std::sync::Arc::new(std::sync::Mutex::new(ChatUiState::default()));
+                crate::mirror::apply_session(&ui, &sv, false, &chat_ui);
+                ui.set_screen(AppScreen::Open);
+                settle();
+                press(&ui, false, ["Delete", "Löschen"][usize::from(lang == 1)]);
+                assert!(ui.get_confirm_delete_open());
+                assert_eq!(any(&ui, move |l| l.starts_with(lost)), dao_key);
+                if let Some(want) = want {
+                    assert!(shown(&ui, &want), "{want}");
+                }
+            }
+        }
+    }
+
     /// A take-back vote stands with its message, which keeps its text.
     #[test]
     fn a_take_back_vote_opens_its_message() {

@@ -935,6 +935,9 @@ pub struct WorkspaceInfo {
     /// who wants it asks, one who wants it out of its logs never sees it.
     #[serde(default)]
     pub has_seed: bool,
+    /// The DAO has a DAO key; this seat's share of it goes with the workspace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dao_key: bool,
     /// The effective global anonymity network (`"tor" | "none"`) when this
     /// entry was founded/joined — a display label (routing always follows
     /// the LIVE global settings); demo entries may carry legacy values.
@@ -1030,6 +1033,12 @@ impl WorkspaceInfo {
         format!("{rule_m}-of-{rule_n}")
     }
 
+    /// The rule behind [`WorkspaceInfo::detail`]: m and n.
+    pub fn rule(&self) -> Option<(usize, usize)> {
+        let (m, n) = self.detail.split_once("-of-")?;
+        Some((m.parse().ok()?, n.parse().ok()?))
+    }
+
     /// TEST FIXTURE ONLY — the demo republics of the first scaffold, kept
     /// `pub` because the engine, MCP and GUI test suites address them by
     /// name. No production constructor lists them (`SessionView::default()`
@@ -1077,6 +1086,7 @@ impl WorkspaceInfo {
                 backup_copies: 0,
                 backup_error: String::new(),
                 has_seed: !seed.is_empty(),
+                dao_key: false,
                 net: net.to_string(),
                 encrypted: false,
                 members,
@@ -2096,6 +2106,9 @@ pub struct WorkspacePrefs {
     /// (gap 22); 0 = founded, joined at the founding, or imported.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub joined_at: u64,
+    /// [`WorkspaceInfo::dao_key`], for a workspace that is not open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dao_key: bool,
 }
 
 /// The record of a confirmed backup upload (`backup_restore_design.md` §6.4a).
@@ -2133,6 +2146,7 @@ impl Default for WorkspacePrefs {
             lock_unknown: false,
             branch_unknown: false,
             joined_at: 0,
+            dao_key: false,
         }
     }
 }

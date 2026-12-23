@@ -265,6 +265,7 @@ pub(crate) struct OrgStats {
     pub(crate) diplomacy_waiting: Vec<u64>,
     /// The rule's m.
     pub(crate) threshold: usize,
+    pub(crate) seats_n: usize,
     /// The vault is out of reach for want of seats: a majority republic
     /// below `VAULT_MIN_SEATS`.
     pub(crate) vault_few_members: bool,
@@ -1376,6 +1377,7 @@ pub(crate) async fn gather_surfaces(
                 diplomacy_mode: s.diplomacy_mode,
                 diplomacy_waiting: crate::diplomacy::waiting(&s.effects_waiting),
                 threshold: s.threshold,
+                seats_n: s.members.len(),
                 vault_few_members: {
                     let n = u8::try_from(s.members.len()).unwrap_or(u8::MAX);
                     let m = u8::try_from(s.threshold).unwrap_or(u8::MAX);
@@ -1570,6 +1572,7 @@ pub(crate) async fn gather_surfaces(
         Some(snap) if org_stats.diplomacy_mode.is_some() => crate::diplomacy::gather(wallet, lang, &org_stats, snap).await,
         _ => crate::diplomacy::Facts::default(),
     };
+    let key_loss = diplomacy.loss(lang, (org_stats.threshold, org_stats.seats_n));
     // D2 read-receipts trigger: while the chat surface is the one on screen,
     // confirm the loaded messages of the selected channel as read — every
     // message not mine, live, human, with a real id, and not already read by
@@ -1808,8 +1811,11 @@ pub(crate) async fn gather_surfaces(
                 .find(|p| p.id == *id)
                 .map(|p| {
                     let mut row = proposal_row(lang, p);
-                    if p.surface == Surface::Diplomacy && p.state == molt_core::ProposalState::Proposed {
-                        crate::diplomacy::dress(lang, &mut row, p, &diplomacy);
+                    if p.state == molt_core::ProposalState::Proposed {
+                        if p.surface == Surface::Diplomacy {
+                            crate::diplomacy::dress(lang, &mut row, p, &diplomacy);
+                        }
+                        crate::diplomacy::warn_restore(&mut row, p, &key_loss);
                     }
                     row
                 });
@@ -1879,6 +1885,11 @@ pub(crate) async fn gather_surfaces(
         .collect();
     for (tab, (_, snap)) in surfaces.iter_mut().zip(&snaps) {
         crate::diplomacy::dress_tab(lang, tab, snap, &diplomacy);
+        for row in &mut tab.pending {
+            if let Some(p) = snap.pending.iter().find(|p| p.id.0 as i32 == row.id) {
+                crate::diplomacy::warn_restore(row, p, &key_loss);
+            }
+        }
     }
     let selected_undiscussed = surfaces
         .iter()

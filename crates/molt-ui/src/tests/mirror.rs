@@ -73,6 +73,7 @@ fn ws(name: &str, minutes: i32) -> WorkspaceItem {
         backup: "".into(),
         encrypted: false,
         has_seed: false,
+        key_loss: "".into(),
         net: "".into(),
         members: ModelRc::new(VecModel::from(Vec::new())),
     }
