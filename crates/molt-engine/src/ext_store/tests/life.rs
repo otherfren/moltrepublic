@@ -592,8 +592,9 @@ fn a_displaced_answer_reopens() {
     w.heads(&ABC);
     w.run(6);
     assert_eq!(w.queue("a").len(), 1);
-    let confirmed = w.call("a", ExternalAsk::Confirm { id: x(&id) }).expect("confirmed");
-    assert_eq!(confirmed.body(), json!({ "id": id }));
+    assert_eq!(code(w.call("a", ExternalAsk::Confirm { id: x(&id) })), Code::NotFound);
+    let confirmed = w.call("a", ExternalAsk::Confirm { id: x(&first) }).expect("confirmed");
+    assert_eq!(confirmed.body(), json!({ "id": first }));
     assert!(w.queue("a").is_empty() && w.state("a", &id) == ItemState::Fetched);
     for name in ABC {
         w.st(name).adopt_chain(without.blocks.clone());
@@ -608,8 +609,12 @@ fn a_displaced_answer_reopens() {
     w.heads(&ABC);
     w.run(1);
     let r = w.result("a", &id);
+    assert_eq!(code(w.call("b", ExternalAsk::Confirm { id: x(&first) })), Code::NotFound, "late receipt");
     assert_eq!((r.answer_id.as_ref(), r.replaces, r.text), (Some(&second), vec![first], Some(x("second"))));
-    assert_eq!(w.queue("a").first().and_then(|e| e.answer_id.clone()), Some(second), "back in the queue");
+    assert_eq!(w.queue("b").first().and_then(|e| e.answer_id.as_ref()), Some(&second), "back in the queue");
+    w.call("b", ExternalAsk::Confirm { id: x(&second) }).expect("current version");
+    w.run(5);
+    assert!(w.queue("a").is_empty());
 }
 
 /// The same decision in another block waits its own ten minutes.
@@ -1086,9 +1091,9 @@ fn a_repeat_waits_for_the_writer() {
     w.commit(answer(&w, &id, &version));
     w.heads(&ABC);
     w.run(3);
-    w.call("b", ExternalAsk::Confirm { id: x(&id) }).expect("confirmed");
+    w.call("b", ExternalAsk::Confirm { id: x(&version) }).expect("confirmed");
     w.run(3);
-    for ask in [submission("one", "text"), ExternalAsk::Cancel { id: x(&gone) }, ExternalAsk::Confirm { id: x(&id) }] {
+    for ask in [submission("one", "text"), ExternalAsk::Cancel { id: x(&gone) }, ExternalAsk::Confirm { id: x(&version) }] {
         for dirty in [false, true] {
             let (open, held) = std::sync::mpsc::channel::<()>();
             w.st("a").with_ext(|st, o| {

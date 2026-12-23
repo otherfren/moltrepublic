@@ -517,13 +517,22 @@ impl State {
 
     fn external_confirm(&mut self, caller: &Caller, id: &ExtText, now: u64) -> Door<ExternalAnswer> {
         let o = self.opened()?;
-        let found = id_of(id).and_then(|h| o.shelf.root(&h)).filter(|e| caller.owns(e));
-        let version = found.and_then(Self::to_confirm).ok_or_else(|| Self::not_here(o))?;
-        if found.is_some_and(|e| confirmed(e, &version).is_none()) {
+        // the answer by its own id: another may have taken its place since
+        let token = id_of(id).ok_or_else(|| Self::not_here(o))?;
+        let direct = o.shelf.root(&token).filter(|e| caller.owns(e) && is_message(e)).map(|e| (token, e));
+        let answer = || {
+            o.shelf.roots().find_map(|(root, e)| {
+                (caller.owns(e) && !is_message(e) && e.life.version.as_ref() == Some(&id.0)).then_some((*root, e))
+            })
+        };
+        let (root, entry) = direct.or_else(answer).ok_or_else(|| Self::not_here(o))?;
+        let version = Self::to_confirm(entry).ok_or_else(|| Self::not_here(o))?;
+        if confirmed(entry, &version).is_none() {
+            let target = hex::encode(root);
             let rid = self.republic_id();
             let mut c = Confirm {
-                target: id.0.clone(),
-                key_sig: caller.key.sign_confirm(&rid, &id.0, &version),
+                key_sig: caller.key.sign_confirm(&rid, &target, &version),
+                target,
                 version,
                 key: caller.key.id().to_string(),
                 gen: caller.gen,

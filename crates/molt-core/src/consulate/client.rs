@@ -123,7 +123,7 @@ pub enum ExternalAsk {
     },
     /// Take an answer or a message off the queue.
     Confirm {
-        /// The request or message.
+        /// The `answer_id`, or the message's id.
         id: ExtText,
     },
 }
@@ -242,7 +242,7 @@ pub struct QueueEntry {
     pub kind: QueueKind,
     /// The request or message.
     pub id: String,
-    /// The answer.
+    /// The answer; what confirms it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_id: Option<String>,
     /// What it refers to.
@@ -299,7 +299,7 @@ pub enum ExternalAnswer {
     },
     /// To [`ExternalAsk::Confirm`].
     Confirmed {
-        /// The request or message.
+        /// What the client named.
         id: String,
     },
 }
