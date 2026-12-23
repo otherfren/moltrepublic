@@ -263,7 +263,17 @@ fn a_request_counts_all_it_writes() {
 /// longest, can still be written.
 #[test]
 fn a_full_store_can_be_written() {
-    for seats in [3, 5, 10, 40] {
+    full_and_written(&[3, 40]);
+}
+
+#[test]
+#[ignore = "slow, the sizes between"]
+fn a_full_store_can_be_written_at_other_sizes() {
+    full_and_written(&[5, 10]);
+}
+
+fn full_and_written(sizes: &[usize]) {
+    for &seats in sizes {
         let mut w = World::new(&ABC);
         let names = seats_of(seats, "\"");
         let now = w.now;

@@ -3211,7 +3211,7 @@ pub fn tools() -> Vec<ToolDef> {
             name: "delete_workspace",
             command: "delete_workspace",
             scope: Scope::Seat,
-            description: "Forget a locally known workspace by its id: its directory moves to the recoverable .trash and the list entry disappears.",
+            description: "Forget a locally known workspace by its id: its directory moves to the recoverable .trash and the list entry disappears. `dao_key` on it (read_session): the DAO has a DAO key, and this seat's share of it goes too.",
             schema: || json!({
                 "type": "object",
                 "properties": { "id": { "type": "string", "description": "the workspace id from read_session" } },
@@ -4350,6 +4350,7 @@ pub(crate) mod tests {
         let mut sv = molt_core::SessionView {
             workspaces: vec![molt_core::WorkspaceInfo {
                 has_seed: true,
+                dao_key: false,
                 ..molt_core::WorkspaceInfo::demo_set().remove(0)
             }],
             create: molt_core::CreateState { seed: phrase.to_string(), ..Default::default() },

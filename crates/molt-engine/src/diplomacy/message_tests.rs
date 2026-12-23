@@ -102,7 +102,15 @@ fn a_message_arrives_and_is_answered() {
     let long = "Good day. ".repeat(3_000);
     let card = put_up(&mut a, &long, None);
     let id = card["id"].as_str().expect("id").to_string();
-    assert_eq!(state(&a, &id), MessageState::Proposed);
+    assert_eq!(read(&mut a, &id).state, MessageState::Proposed);
+    let peer = a.view().contacts[0].peer.clone();
+    for folder in [Folder::Outbox, Folder::History] {
+        for seat in 0..3 {
+            let q = super::Listing { peer: Some(peer.clone()), around: Some(id.clone()), ..listing(folder) };
+            let Ok(Reply::DiplomacyList(v)) = a.d.seats[seat].0.cmd_diplomacy_list(&q) else { panic!("a page") };
+            assert_eq!((v.total, v.rows), (0, vec![]), "an open proposal is in no list");
+        }
+    }
     a.pass(700);
     assert_eq!(messages(&a), 0, "nobody decided");
     a.decide(card);
@@ -373,7 +381,10 @@ fn a_message_is_taken_back_until_it_is_delivered() {
     assert_eq!(refusal(a.seat().cmd_diplomacy_cancel(first)), DiplomacyRefusal::NoChange);
     let id = second["id"].as_str().expect("id").to_string();
     a.decide(second);
-    a.decide(json!({ "op": "cancel", "id": id }));
+    let cancel = json!({ "op": "cancel", "id": id });
+    a.seat().propose_payload(molt_core::Surface::Diplomacy, cancel.clone()).expect("put up");
+    assert_eq!(state(&a, &id), MessageState::Signing, "decided, whatever is voted on it");
+    a.decide(cancel);
     a.pass(3 * 3_600);
     assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Cancelled));
 }
@@ -390,22 +401,22 @@ fn a_second_reply_is_told_apart() {
     let theirs = rows_of(&b, 0, Folder::Inbox).remove(0);
     assert!(!theirs.answered && !theirs.other_reply);
     let answered = |b: &mut Dao| rows_of(b, 0, Folder::Inbox).remove(0).answered && read(b, &theirs.id).answered;
-    let other = |b: &Dao, id: &Value| {
-        let row = rows_of(b, 0, Folder::Outbox).into_iter().find(|r| json!(r.id) == *id).expect("listed");
+    let other = |b: &mut Dao, id: &Value| {
+        let row = read(b, id.as_str().expect("id"));
         assert!(!row.answered, "the partner's to answer");
         row.other_reply
     };
     let (first, second) = (put_up(&mut b, "Yes.", Some(&theirs.id)), put_up(&mut b, "No.", Some(&theirs.id)));
     let (one, two) = (first["id"].clone(), second["id"].clone());
-    assert!(!answered(&mut b) && !other(&b, &one) && !other(&b, &two), "nothing is decided");
+    assert!(!answered(&mut b) && !other(&mut b, &one) && !other(&mut b, &two), "nothing is decided");
     b.decide(first);
-    assert!(answered(&mut b) && !other(&b, &one) && other(&b, &two), "the open card warns");
+    assert!(answered(&mut b) && !other(&mut b, &one) && other(&mut b, &two), "the open card warns");
     b.decide(second);
-    assert!(answered(&mut b) && other(&b, &one) && other(&b, &two));
+    assert!(answered(&mut b) && other(&mut b, &one) && other(&mut b, &two));
     b.decide(json!({ "op": "cancel", "id": one }));
-    assert!(answered(&mut b) && other(&b, &one) && !other(&b, &two));
+    assert!(answered(&mut b) && other(&mut b, &one) && !other(&mut b, &two));
     b.decide(json!({ "op": "cancel", "id": two }));
-    assert!(!answered(&mut b) && !other(&b, &one));
+    assert!(!answered(&mut b) && !other(&mut b, &one));
 }
 
 /// A pause holds messages up; switching off ends them.

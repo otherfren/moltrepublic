@@ -410,6 +410,7 @@ fn the_mint_confirm_names_the_last_sighting() {
             backup_copies: 0,
             backup_error: String::new(),
             has_seed: false,
+            dao_key: false,
             net: "none".into(),
             encrypted: false,
             restored: false,

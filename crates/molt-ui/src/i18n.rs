@@ -2482,6 +2482,8 @@ lexicon! {
     dp_links_open: "Open links: {}", "Offene Links: {}";
     dp_no_partners: "No partners yet", "Noch keine Partner";
     dp_need_key: "No DAO key yet", "Noch kein DAO-Schlüssel";
+    dp_loss: "This seat's share of the DAO key is lost - a new key needs every seat", "Der Anteil dieses Sitzes am DAO-Schlüssel geht verloren - ein neuer Schlüssel braucht alle Sitze";
+    dp_loss_all: "Signing ends at once - every partner must be connected anew", "Signieren endet sofort - jeder Partner muss neu verbunden werden";
     dp_need_profile: "No profile yet", "Noch kein Profil";
     dp_need_card: "Contact card not signed yet", "Kontaktkarte noch nicht signiert";
     dp_propose_contact: "Propose contact", "Kontakt vorschlagen";

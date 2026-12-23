@@ -319,7 +319,7 @@ fn a_vote_shows_the_text_it_is_about() {
     a.pass(60);
     hand(a.seat(), "b", &DipRecord::Content(meant));
     a.pass(60);
-    assert_eq!(shown(&mut a), ["We accept.", "We accept."]);
+    assert_eq!(shown(&mut a), ["We accept."], "on the card, in no list");
 }
 
 /// Two cards of one number.
@@ -1093,9 +1093,19 @@ fn a_root_counts_all_it_writes() {
 /// longest, can still be written.
 #[test]
 fn a_full_store_can_be_written() {
+    full_and_written(&[3, 40]);
+}
+
+#[test]
+#[ignore = "slow, the sizes between"]
+fn a_full_store_can_be_written_at_other_sizes() {
+    full_and_written(&[5, 10]);
+}
+
+fn full_and_written(sizes: &[usize]) {
     let rt = runtime();
     let _guard = rt.enter();
-    for seats in [3, 5, 10, 40] {
+    for &seats in sizes {
         let mut a = Dao::new("Ada");
         let p = Ghost::new(&mut a, 1, "P");
         let names = longest_names(seats);

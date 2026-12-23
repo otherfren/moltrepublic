@@ -188,7 +188,9 @@ fn a_message_card_shows_the_voted_text_or_takes_no_approval() {
     let p = vote(7, message_op(1, Some(8)));
     let row = dressed(0, &p, &f);
     assert_eq!((row.text.as_str(), row.blocked.as_str()), ("Reply to Harbour", "Text not here yet"));
-    assert_eq!(row.request, hex(1));
+    assert_eq!(row.request, "", "in no list before it is decided");
+    let cancel = vote(8, value(DiplomacyOp::Cancel(CancelMessage { id: hex(1) })));
+    assert_eq!(dressed(0, &cancel, &f).request, hex(1));
     f.said.insert(7, crate::diplomacy::Said { text: "yes".into(), json: "{}".into(), original: "may we?".into(), ..Default::default() });
     let row = dressed(0, &p, &f);
     assert_eq!((row.dip.text.as_str(), row.dip.json.as_str(), row.dip.original.as_str()), ("yes", "{}", "may we?"));
@@ -470,6 +472,40 @@ fn the_key_run_names_who_is_missing_and_who_was_at_fault() {
     let mut old = run(&["alice"], &[], bad, true);
     old.gen = 7;
     assert_eq!(state(making(old)).key().line, "Key being created - missing: bob, carol", "another vote's");
+}
+
+pub(super) fn key_set() -> Value {
+    value(DiplomacyOp::KeySet(DaoKeySet { gen: 1, init: 1, run: hex(1), transcript: hex(2), dao: vec![hex(3), hex(4)], attest: vec!["ab".repeat(64)] }))
+}
+
+pub(super) const LOSS: [[&str; 2]; 2] = [
+    ["This seat's share of the DAO key is lost - a new key needs every seat", "Signing ends at once - every partner must be connected anew"],
+    ["Der Anteil dieses Sitzes am DAO-Schlüssel geht verloren - ein neuer Schlüssel braucht alle Sitze", "Signieren endet sofort - jeder Partner muss neu verbunden werden"],
+];
+
+/// D: a lost seat costs a share of the key, where there is one.
+#[test]
+fn a_restore_vote_says_what_it_costs_the_dao_key() {
+    let note = |lang: i32, group: Vec<Value>, rule, op: &str, sole_files| {
+        let mut p = vote(5, serde_json::json!({ "op": op, "member": "bob" }));
+        (p.surface, p.sole_files) = (Surface::Organization, sole_files);
+        let mut row = proposal_row(lang, &p);
+        warn_restore(&mut row, &p, &facts(vec![], vec![], group).loss(lang, rule));
+        (row.notes, row.notes_bad)
+    };
+    let quiet = (String::new(), false);
+    for (lang, [lost, all]) in [0, 1].into_iter().zip(LOSS) {
+        assert_eq!(note(lang, vec![key_set()], (2, 3), "restore_member", 0), (lost.to_string(), true));
+        for rule in [(3, 3), (1, 2)] {
+            assert_eq!(note(lang, vec![key_set()], rule, "restore_member", 0), (format!("{lost}\n{all}"), true));
+        }
+        assert_eq!(note(lang, vec![], (3, 3), "restore_member", 0), quiet, "no key");
+        assert_eq!(note(lang, vec![key_set()], (3, 3), "set_name", 0), quiet);
+        let given_up = vec![key_set(), key_init(2, KeyReason::Compromise)];
+        assert_eq!(note(lang, given_up, (3, 3), "restore_member", 0), quiet);
+    }
+    let both = note(0, vec![key_set()], (2, 3), "restore_member", 1).0;
+    assert_eq!(both, format!("{}\n1 persistent file only on bob", LOSS[0][0]));
 }
 
 #[test]

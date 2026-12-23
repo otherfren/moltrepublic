@@ -168,8 +168,7 @@ component Details inherits VerticalLayout {
         text: Strings.cs-outside;
         font-size: Theme.fs-cap;
     }
-    // a vote on the message shows its text itself
-    if Diplomacy.cards.length == 0: Content {
+    Content {
         text: Diplomacy.text;
         json: Diplomacy.json;
         hidden: Diplomacy.hidden-chars;

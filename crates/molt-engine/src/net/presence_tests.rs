@@ -394,6 +394,7 @@ fn a_switched_away_workspace_ages_out_instead_of_freezing_online() {
         backup_copies: 0,
         backup_error: String::new(),
         has_seed: false,
+        dao_key: false,
         net: "none".to_string(),
         encrypted: false,
         members: molt_core::roster_members(&closed_roster, T, |_| T),

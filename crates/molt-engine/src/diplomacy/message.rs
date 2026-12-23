@@ -270,7 +270,9 @@ impl State {
             rows.extend(ix.all_messages().filter_map(|r| self.dip_inbox_row(o, r)));
         }
         if q.folder != Folder::Inbox {
-            rows.extend(ix.all_contents().filter_map(|r| self.dip_outbox_row(o, r, &open)));
+            let said = ix.all_contents().filter_map(|r| self.dip_outbox_row(o, r, &open));
+            // what is still voted on stands with the proposals
+            rows.extend(said.filter(|r| r.state != MessageState::Proposed));
         }
         let needle = q.search.trim().to_lowercase();
         rows.retain(|r| q.peer.as_ref().map_or(true, |p| r.peer == *p) && (needle.is_empty() || found(r, &needle)));

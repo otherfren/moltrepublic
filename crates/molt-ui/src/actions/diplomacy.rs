@@ -136,6 +136,7 @@ pub(crate) fn render(ui: &AppWindow) {
         let n = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         g.set_mode(mode_index(st.facts.mode));
         g.set_synced(st.synced());
+        g.set_key_loss(st.facts.loss(st.lang, (st.seats.m, st.seats.all.len())).into());
         g.set_writable(st.facts.book.iter().flat_map(|b| &b.contacts).any(|c| st.can_write(&c.peer)));
         g.set_unread(match st.unread.len() {
             0 => "".into(),

@@ -248,6 +248,7 @@ impl SealedPrefs {
             lock_unknown: _,
             branch_unknown: _,
             joined_at: _,
+            dao_key: _,
         } = p;
         std::mem::swap(shared_files, p_shared_files);
         std::mem::swap(shared_file_mtimes, p_shared_file_mtimes);

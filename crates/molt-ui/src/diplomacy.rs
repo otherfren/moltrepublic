@@ -6,11 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
-    self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, threshold, ContactState,
+    self as dip, check, contact_of, key_init_of, key_of, message_of, profile_of, separation_of, signing_keys, threshold, ContactState,
     ContactView, ContactsView, DiplomacyOp, DraftView, Folder, History, KeyReason, KeyRunFailure, KeyRunFault, KeyRunView, KeyShares, KeyTrouble, MessageState,
     MessageView, MessagesView, ModeValue, OutsideText, PAGE_ROWS,
 };
-use molt_core::{Command, MoltError, ProposalView, Reply, SurfaceSnapshot};
+use molt_core::{Command, MoltError, ProposalView, Reply, Surface, SurfaceSnapshot};
 use molt_engine::WalletHandle;
 use serde_json::Value;
 
@@ -91,6 +91,28 @@ impl Facts {
     pub(crate) fn name_of(&self, peer: &str) -> String {
         name_of(&self.group, peer)
     }
+
+    /// [`key_loss`] of the open DAO ("" = it has no key).
+    pub(crate) fn loss(&self, lang: i32, rule: (usize, usize)) -> String {
+        if signing_keys(&self.group).is_empty() { String::new() } else { key_loss(lang, Some(rule)) }
+    }
+}
+
+/// What a lost seat costs the DAO key, under this m and n.
+pub(crate) fn key_loss(lang: i32, rule: Option<(usize, usize)>) -> String {
+    let l = Lexicon::of(lang);
+    let all = rule.is_some_and(|(m, n)| usize::from(threshold(u8::try_from(m).unwrap_or(u8::MAX))) >= n);
+    if all { format!("{}\n{}", l.dp_loss, l.dp_loss_all) } else { l.dp_loss.to_string() }
+}
+
+/// The voters of a restore see what it costs.
+pub(crate) fn warn_restore(row: &mut ProposalRowData, p: &ProposalView, loss: &str) {
+    let restore = p.surface == Surface::Organization && p.payload.get("op").and_then(Value::as_str) == Some("restore_member");
+    if loss.is_empty() || !restore {
+        return;
+    }
+    row.notes = if row.notes.is_empty() { loss.to_string() } else { format!("{loss}\n{}", row.notes) };
+    row.notes_bad = true;
 }
 
 fn name_of(group: &[(u64, Value)], peer: &str) -> String {
@@ -111,10 +133,9 @@ pub(crate) fn size(bytes: u32) -> String {
     }
 }
 
-/// The message a payload is about.
+/// The listed message a vote is about: one still voted on is in no list.
 pub(crate) fn root_of(v: &Value) -> Option<String> {
     match check(v).ok()? {
-        DiplomacyOp::Message(m) => Some(m.id),
         DiplomacyOp::Cancel(c) => Some(c.id),
         _ => None,
     }
