@@ -143,7 +143,7 @@ async fn an_envelope_of_eight_parts_crosses_the_relay() {
         let part = seal::open(std::slice::from_ref(&inbox), &mail.tag, &mail.event).expect("open");
         whole = assembly.add(part, at).expect("part");
     }
-    assert_eq!(whole, Some(envelope));
+    assert_eq!(whole, Some(envelope.into()));
 }
 
 #[tokio::test]

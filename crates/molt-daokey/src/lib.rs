@@ -9,7 +9,8 @@
 //! bytes its encoder writes.
 //!
 //! **What is wiped:** the signing share in [`KeyShare`], the nonces in
-//! [`OnceNonce`], and a run's seed and stored bytes in [`dkg`]. The libraries
+//! [`OnceNonce`], a run's seed and stored bytes in [`dkg`], X25519 private keys,
+//! and opened mail in [`seal`] until [`seal::Envelope::decode`]. The libraries
 //! copy secrets while they compute (stack, heap buffers) and do not wipe them
 //! reliably; they may stay in process memory until reused.
 
@@ -21,10 +22,34 @@ mod sign;
 mod tests;
 
 pub use layout::{Commitment, GroupPublic, Package, SigShare, Signature, MAX_SEATS};
-pub use sign::{aggregate, check_share, commit, digest, verify, KeyShare, OnceNonce};
+pub use sign::{aggregate, check_share, commit, digest, verify, KeyShare, OnceNonce, MESSAGE_MAX};
 
 /// Re-exported so callers pass the same `rand_core` (0.6) the library uses.
 pub use frost_ed25519::rand_core;
+
+/// Secret bytes, wiped on drop and never printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretBytes(pub(crate) zeroize::Zeroizing<Vec<u8>>);
+
+impl std::ops::Deref for SecretBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for SecretBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(zeroize::Zeroizing::new(bytes))
+    }
+}
+
+impl std::fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretBytes({} bytes)", self.len())
+    }
+}
 
 /// Why a signing primitive refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +75,9 @@ pub enum DaoKeyError {
     /// Another session.
     #[error("other session")]
     Session,
+    /// The message is over [`MESSAGE_MAX`].
+    #[error("message too long")]
+    TooLong,
     /// Another message.
     #[error("other message")]
     Digest,

@@ -7,11 +7,10 @@ use frost_ed25519::keys::{KeyPackage, PublicKeyPackage, SigningShare, VerifyingS
 use frost_ed25519::rand_core::{CryptoRng, RngCore};
 use frost_ed25519::{round1, round2, CheaterDetection, Ed25519Sha512, Identifier, SigningPackage, VerifyingKey};
 use molt_core::put_bytes;
-use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::layout::{Points, Reader, FIELD};
-use crate::{Commitment, DaoKeyError, GroupPublic, Package, SigShare, Signature};
+use crate::layout::{tagged_hash, Points, Reader, FIELD};
+use crate::{Commitment, DaoKeyError, GroupPublic, Package, SecretBytes, SigShare, Signature};
 
 type Nonce = frost_core::round1::Nonce<Ed25519Sha512>;
 type NonceCommitment = round1::NonceCommitment;
@@ -19,13 +18,16 @@ type NonceCommitment = round1::NonceCommitment;
 const KEY_SHARE_TAG: &[u8] = b"molt-dao-keyshare-v1";
 const DIGEST_TAG: &[u8] = b"molt-dao-digest-v1";
 
+/// The longest message signed here; a statement is far shorter.
+pub const MESSAGE_MAX: usize = 64 * 1024;
+
 /// `SHA-256(L(tag) ‖ L(message))`: what a session names its message by.
-#[must_use]
-pub fn digest(message: &[u8]) -> [u8; 32] {
-    let mut pre = Vec::new();
-    put_bytes(&mut pre, DIGEST_TAG);
-    put_bytes(&mut pre, message);
-    Sha256::digest(&pre).into()
+/// [`DaoKeyError::TooLong`] over [`MESSAGE_MAX`].
+pub fn digest(message: &[u8]) -> Result<[u8; 32], DaoKeyError> {
+    if message.len() > MESSAGE_MAX {
+        return Err(DaoKeyError::TooLong);
+    }
+    Ok(tagged_hash(DIGEST_TAG, message))
 }
 
 /// Strict Ed25519 verification, the rule of `molt_storage::identity_verify`.
@@ -90,7 +92,7 @@ impl KeyShare {
 
     /// `L(tag) L(public) le16(seat) L(share)`: for this device's own store.
     #[must_use]
-    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+    pub fn encode(&self) -> SecretBytes {
         let mut head = Vec::new();
         put_bytes(&mut head, KEY_SHARE_TAG);
         put_bytes(&mut head, &self.group.encode());
@@ -99,7 +101,7 @@ impl KeyShare {
         let mut out = Zeroizing::new(Vec::with_capacity(head.len() + FIELD));
         out.extend_from_slice(&head);
         put_bytes(&mut out, self.secret.as_slice());
-        out
+        SecretBytes(out)
     }
 
     /// The strict inverse of [`Self::encode`].
@@ -157,7 +159,7 @@ pub struct OnceNonce {
     own: Points,
     session: [u8; 32],
     digest: [u8; 32],
-    group_key: [u8; 32],
+    group: GroupPublic,
     seat: u16,
 }
 
@@ -172,14 +174,14 @@ pub fn commit<R: RngCore + CryptoRng>(
     let package = key.library()?;
     let (nonces, points) = round1::commit(package.signing_share(), rng);
     let own = Points { hiding: point_bytes(points.hiding())?, binding: point_bytes(points.binding())? };
-    let digest = digest(message);
+    let digest = digest(message)?;
     let once = OnceNonce {
         hiding: secret(&Zeroizing::new(nonces.hiding().serialize()))?,
         binding: secret(&Zeroizing::new(nonces.binding().serialize()))?,
         own,
         session,
         digest,
-        group_key: *key.group.key(),
+        group: key.group.clone(),
         seat: key.seat,
     };
     Ok((once, Commitment { session, digest, points: own }))
@@ -190,13 +192,14 @@ impl OnceNonce {
     /// message and holds exactly this seat's commitment. The nonce is gone
     /// either way.
     pub fn sign(self, key: &KeyShare, message: &[u8], package: &Package) -> Result<SigShare, DaoKeyError> {
-        if self.group_key != *key.group.key() || self.seat != key.seat {
+        // the seat's public share is in the group: another share is another key
+        if self.group != key.group || self.seat != key.seat {
             return Err(DaoKeyError::Key);
         }
         if self.session != package.session {
             return Err(DaoKeyError::Session);
         }
-        if self.digest != package.digest || self.digest != digest(message) {
+        if self.digest != package.digest || self.digest != digest(message)? {
             return Err(DaoKeyError::Digest);
         }
         if package.signers.get(&self.seat) != Some(&self.own) {
@@ -300,7 +303,7 @@ fn library_share(package: &Package, share: &SigShare) -> Result<round2::Signatur
 /// The library's package, once the message fits and the signers are at least
 /// `t` seats of the group.
 fn library_package(group: &GroupPublic, message: &[u8], package: &Package) -> Result<SigningPackage, DaoKeyError> {
-    if package.digest != digest(message) {
+    if package.digest != digest(message)? {
         return Err(DaoKeyError::Digest);
     }
     if package.signers.len() < usize::from(group.t()) {

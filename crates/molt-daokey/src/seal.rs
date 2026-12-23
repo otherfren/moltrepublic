@@ -32,8 +32,8 @@ use molt_core::put_bytes;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::layout::Reader;
-use crate::DaoKeyError;
+use crate::layout::{tagged_hash, Reader};
+use crate::{DaoKeyError, SecretBytes};
 
 const ENVELOPE_TAG: &[u8] = b"molt-dip-env-v1";
 const INFO_TAG: &[u8] = b"molt-dip-hpke-v1";
@@ -73,6 +73,8 @@ const MAX_HELD: usize = 16 * MAX_ENVELOPE;
 const OPEN_SECS: u64 = DAY;
 
 pub(crate) type PrivateKey = <X25519HkdfSha256 as Kem>::PrivateKey;
+// wiped on drop
+const _: () = assert!(std::mem::needs_drop::<PrivateKey>());
 type PublicKey = <X25519HkdfSha256 as Kem>::PublicKey;
 type EncappedKey = <X25519HkdfSha256 as Kem>::EncappedKey;
 
@@ -93,7 +95,8 @@ pub(crate) fn box_key(b: [u8; 32]) -> Result<[u8; 32], DaoKeyError> {
     if b.iter().rev().cmp(P.iter().rev()) != std::cmp::Ordering::Less {
         return Err(DaoKeyError::Layout("box key"));
     }
-    // HPKE refuses the all-zero shared secret of a low-order key
+    // HPKE refuses the all-zero shared secret of a low-order key; the sealed
+    // nothing is dropped
     seal_raw(&b, b"", b"", &[], &Zeroizing::new([0; 32])).map_err(|_| DaoKeyError::Layout("box key"))?;
     Ok(b)
 }
@@ -168,8 +171,9 @@ pub(crate) fn open_raw(key: &PrivateKey, info: &[u8], aad: &[u8], sealed: &[u8])
     .map(Zeroizing::new)
 }
 
-/// What a statement travels in. The statement and the texts are opaque here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a statement travels in. The statement and the texts are opaque here,
+/// and not wiped: they go on as the message.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Envelope {
     /// The signed bytes.
     pub statement: Vec<u8>,
@@ -183,23 +187,26 @@ pub struct Envelope {
     pub second: Option<[u8; 64]>,
 }
 
+impl std::fmt::Debug for Envelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (s, t, j) = (self.statement.len(), self.text.len(), self.json.len());
+        write!(f, "Envelope(statement {s}, text {t}, json {j} bytes, second {})", self.second.is_some())
+    }
+}
+
 impl Envelope {
     /// The bytes, unless they are over [`MAX_ENVELOPE`].
-    pub fn encode(&self) -> Result<Vec<u8>, DaoKeyError> {
-        let mut out = Vec::new();
-        for field in [self.statement.as_slice(), &self.signature, &self.text, &self.json] {
-            if field.len() > MAX_ENVELOPE {
-                return Err(DaoKeyError::Layout("envelope size"));
-            }
-            put_bytes(&mut out, field);
-        }
-        if let Some(sig) = &self.second {
-            put_bytes(&mut out, sig);
-        }
-        if out.len() > MAX_ENVELOPE {
+    pub fn encode(&self) -> Result<SecretBytes, DaoKeyError> {
+        let second = self.second.as_ref().map(<[u8; 64]>::as_slice);
+        let fields = [self.statement.as_slice(), &self.signature, &self.text, &self.json].into_iter().chain(second);
+        let len = fields.clone().fold(0_usize, |n, f| n.saturating_add(4).saturating_add(f.len()));
+        if len > MAX_ENVELOPE {
             return Err(DaoKeyError::Layout("envelope size"));
         }
-        Ok(out)
+        // full size at once: growing would leave copies
+        let mut out = Zeroizing::new(Vec::with_capacity(len));
+        fields.for_each(|f| put_bytes(&mut out, f));
+        Ok(SecretBytes(out))
     }
 
     /// The strict inverse of [`Self::encode`].
@@ -276,14 +283,11 @@ pub struct Part {
     hash: [u8; 32],
     index: u8,
     total: u8,
-    bytes: Vec<u8>,
+    bytes: SecretBytes,
 }
 
 fn envelope_hash(envelope: &[u8]) -> [u8; 32] {
-    let mut pre = Vec::new();
-    put_bytes(&mut pre, ENVELOPE_TAG);
-    put_bytes(&mut pre, envelope);
-    Sha256::digest(&pre).into()
+    tagged_hash(ENVELOPE_TAG, envelope)
 }
 
 /// The padded length a part of `len` bytes has: an envelope of several parts
@@ -296,10 +300,10 @@ fn plain_len(total: u8, len: usize) -> Option<usize> {
 }
 
 impl Part {
-    fn encode(&self) -> Result<Vec<u8>, DaoKeyError> {
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>, DaoKeyError> {
         let bad = || DaoKeyError::Layout("part");
         let len = u32::try_from(self.bytes.len()).map_err(|_| bad())?;
-        let mut out = Vec::with_capacity(PLAIN_LEN[2]);
+        let mut out = Zeroizing::new(Vec::with_capacity(PLAIN_LEN[2]));
         out.extend_from_slice(&self.hash);
         out.extend_from_slice(&[self.index, self.total]);
         out.extend_from_slice(&len.to_le_bytes());
@@ -325,7 +329,7 @@ impl Part {
         if !fits {
             return Err(bad());
         }
-        Ok(Self { hash, index, total, bytes: bytes.to_vec() })
+        Ok(Self { hash, index, total, bytes: bytes.to_vec().into() })
     }
 }
 
@@ -348,7 +352,7 @@ pub fn seal<R: RngCore + CryptoRng>(
     (0..total)
         .zip(chunks)
         .map(|(index, bytes)| {
-            let plain = Part { hash, index, total, bytes: bytes.to_vec() }.encode()?;
+            let plain = Part { hash, index, total, bytes: bytes.to_vec().into() }.encode()?;
             let mut ikm = Zeroizing::new([0; 32]);
             rng.fill_bytes(ikm.as_mut());
             let mut event = vec![VERSION];
@@ -459,12 +463,12 @@ impl Mailbox {
 struct Open {
     hash: [u8; 32],
     touched: u64,
-    parts: Vec<Option<Vec<u8>>>,
+    parts: Vec<Option<SecretBytes>>,
 }
 
 impl Open {
     fn held(&self) -> usize {
-        self.parts.iter().flatten().map(Vec::len).sum()
+        self.parts.iter().flatten().map(|p| p.len()).sum()
     }
 }
 
@@ -478,7 +482,7 @@ pub struct Assembly {
 impl Assembly {
     /// Takes one part; the envelope's bytes once it is whole and its hash
     /// fits. Parts of different sendings of one envelope add up.
-    pub fn add(&mut self, part: Part, now: u64) -> Result<Option<Vec<u8>>, DaoKeyError> {
+    pub fn add(&mut self, part: Part, now: u64) -> Result<Option<SecretBytes>, DaoKeyError> {
         // also drops what a clock set back would keep for ever
         self.open.retain(|o| now.abs_diff(o.touched) < OPEN_SECS);
         let total = usize::from(part.total);
@@ -499,9 +503,10 @@ impl Assembly {
             self.open.push(entry);
             return Ok(None);
         }
-        let envelope: Vec<u8> = entry.parts.into_iter().flatten().flatten().collect();
+        let mut envelope = Zeroizing::new(Vec::with_capacity(entry.held()));
+        entry.parts.iter().flatten().for_each(|p| envelope.extend_from_slice(p));
         if envelope_hash(&envelope) == entry.hash {
-            Ok(Some(envelope))
+            Ok(Some(SecretBytes(envelope)))
         } else {
             Err(DaoKeyError::Layout("envelope hash"))
         }

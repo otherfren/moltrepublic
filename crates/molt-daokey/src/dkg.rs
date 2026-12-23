@@ -23,6 +23,13 @@
 //! All secrets of a run are HKDF outputs of one seed, labelled by purpose, run,
 //! seat, transcript and recipient where they apply, and draw number. The same
 //! input gives the same bytes; no other input shares a nonce or an ephemeral key.
+//! So a round-2 frame made again is the same frame: its key and content follow
+//! from the seed, the transcript and the recipient alone.
+//!
+//! Round 1 is compared nowhere by itself: every round-2 frame and attestation
+//! carries the transcript over all of it. **[`Held::finish`] does not check that
+//! all n attested the same one:** the caller finishes only a run whose record
+//! passed [`check_key_set`].
 //!
 //! The seat a frame is from is its authenticated sender. Seats' signatures are
 //! made and checked by the caller, with the roster's identity keys.
@@ -306,6 +313,22 @@ impl Round1 {
 pub struct Unstored<S> {
     state: S,
     bytes: Zeroizing<Vec<u8>>,
+}
+
+impl Unstored<Fixed> {
+    /// As [`Fixed::transcript`], for the store.
+    #[must_use]
+    pub fn transcript(&self) -> &[u8; 32] {
+        self.state.transcript()
+    }
+}
+
+impl Unstored<Held> {
+    /// As [`Held::transcript`], for the store.
+    #[must_use]
+    pub fn transcript(&self) -> &[u8; 32] {
+        self.state.transcript()
+    }
 }
 
 impl<S> Unstored<S> {
@@ -827,7 +850,7 @@ impl Held {
 
     /// The key alone, without the seed: once the key's record is final.
     pub fn finish(self) -> Unstored<KeyShare> {
-        let bytes = self.key.encode();
+        let bytes = self.key.encode().0;
         Unstored::new(self.key, bytes)
     }
 }

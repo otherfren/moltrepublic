@@ -316,7 +316,7 @@ impl Signer {
     /// The statement as this seat would sign it.
     fn truth(&self, statement: &Statement, gen: u32, env: &SignEnv<'_>) -> Option<Truth> {
         let message = (env.statement)(statement)?;
-        let digest = digest(&message);
+        let digest = digest(&message).ok()?;
         let (pin, stands) = match guard(statement, gen, &message)? {
             Guard::Reference => (None, true),
             Guard::Pin(newest) => match (env.pinned)(statement, newest) {
@@ -555,7 +555,7 @@ impl Signer {
         if shares.len() < package.seats().count() {
             return;
         }
-        let Some(message) = (env.statement)(&s.statement).filter(|m| digest(m) == s.digest) else { return };
+        let Some(message) = (env.statement)(&s.statement).filter(|m| digest(m) == Ok(s.digest)) else { return };
         match aggregate(key.group(), &message, package, &shares) {
             Ok(signature) => {
                 let (statement, gen) = (s.statement, s.gen);
@@ -575,7 +575,7 @@ impl Signer {
         let key = self.keys.get(&s.gen);
         match (&s.package, key) {
             (Some((package, _)), Some(key)) => {
-                let message = (env.statement)(&s.statement).filter(|m| digest(m) == s.digest);
+                let message = (env.statement)(&s.statement).filter(|m| digest(m) == Ok(s.digest));
                 for seat in package.seats().filter(|seat| *seat != self.me) {
                     match s.shares.get(&seat) {
                         None => late.push(seat),

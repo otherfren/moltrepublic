@@ -95,6 +95,16 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// `SHA-256(L(tag) L(bytes))`, without a copy of `bytes`. The caller bounds them.
+pub(crate) fn tagged_hash(tag: &[u8], bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for field in [tag, bytes] {
+        h.update(u32::try_from(field.len()).expect("bounded").to_le_bytes());
+        h.update(field);
+    }
+    h.finalize().into()
+}
+
 /// A canonical point of prime order, not the identity.
 pub(crate) fn point(b: [u8; 32]) -> Result<[u8; 32], DaoKeyError> {
     match VerifyingShare::deserialize(&b).and_then(|p| p.serialize()) {
@@ -294,10 +304,12 @@ impl Package {
         &self.digest
     }
 
-    /// Whether `seat` signs with exactly this commitment.
+    /// Whether `seat` signs with exactly this commitment, session and message
+    /// included.
     #[must_use]
     pub fn holds(&self, seat: u16, commitment: &Commitment) -> bool {
-        self.signers.get(&seat) == Some(&commitment.points)
+        (self.session, self.digest) == (commitment.session, commitment.digest)
+            && self.signers.get(&seat) == Some(&commitment.points)
     }
 
     /// The signing seats, ascending.

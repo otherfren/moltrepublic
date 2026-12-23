@@ -69,7 +69,7 @@ fn sizes_fall_into_three_buckets() {
             assert_eq!(whole, None);
             whole = a.add(p, NOW).expect("part");
         }
-        assert_eq!(whole.as_ref(), Some(&e), "{len}");
+        assert_eq!(whole, Some(e.into()), "{len}");
         assert_eq!(a.held(), 0);
     }
     for len in [0, MAX_ENVELOPE + 1] {
@@ -118,7 +118,7 @@ fn the_event_is_pinned() {
 
 #[test]
 fn only_the_one_plaintext_of_a_part_is_taken() {
-    let whole = |p: &Part| p.encode().expect("part");
+    let whole = |p: &Part| p.encode().expect("part").to_vec();
     let two = parts(&bytes(PART_MAX + 9));
     let good = whole(&two[1]);
     assert_eq!(event_of(&good).len(), EVENT_LEN[2]);
@@ -190,9 +190,9 @@ fn envelopes_decode_strictly() {
             let whole = second.is_some() && cut == b.len() - 68;
             assert_eq!(Envelope::decode(&b[..cut]).is_ok(), whole, "{cut}");
         }
-        assert!(Envelope::decode(&[b.as_slice(), &[0]].concat()).is_err());
+        assert!(Envelope::decode(&[&*b, &[0]].concat()).is_err());
         for at in [0, 44, 112] {
-            let mut huge = b.clone();
+            let mut huge = b.to_vec();
             huge[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(Envelope::decode(&huge).is_err(), "{at}");
         }
@@ -214,7 +214,7 @@ fn parts_come_in_any_order_twice_and_from_two_sendings() {
     // the retry six hours later is sealed anew but is the same envelope
     let again = seal(inbox(1).public(), &[9; 32], &e, &mut rng(2)).expect("seal");
     let late = open(&[inbox(1)], &[9; 32], &again[1]).expect("open");
-    assert_eq!(a.add(late, NOW + 6 * 3_600), Ok(Some(e)));
+    assert_eq!(a.add(late, NOW + 6 * 3_600), Ok(Some(e.into())));
     assert_eq!(a.held(), 0);
 }
 
@@ -224,21 +224,21 @@ fn a_flood_of_first_parts_stays_bounded_and_the_newest_survives() {
     // envelopes that lack only their last part, then ones of one last byte
     for i in 0..30u8 {
         for index in 0..7 {
-            let part = Part { hash: [i; 32], index, total: 8, bytes: vec![1; PART_MAX] };
+            let part = Part { hash: [i; 32], index, total: 8, bytes: vec![1; PART_MAX].into() };
             assert_eq!(a.add(part, NOW), Ok(None));
             assert!(a.held() <= MAX_HELD);
         }
     }
     assert!(a.held() > MAX_HELD - MAX_ENVELOPE);
     for i in 100..200u8 {
-        assert_eq!(a.add(Part { hash: [i; 32], index: 7, total: 8, bytes: vec![1] }, NOW), Ok(None));
+        assert_eq!(a.add(Part { hash: [i; 32], index: 7, total: 8, bytes: vec![1].into() }, NOW), Ok(None));
         assert!(a.open.len() <= MAX_OPEN);
     }
     assert_eq!(a.held(), MAX_OPEN);
     let honest = bytes(PART_MAX * 2);
     let p = parts(&honest);
     assert_eq!(a.add(p[0].clone(), NOW), Ok(None));
-    assert_eq!(a.add(p[1].clone(), NOW), Ok(Some(honest)));
+    assert_eq!(a.add(p[1].clone(), NOW), Ok(Some(honest.into())));
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn interleaved_envelopes_all_complete() {
             .map(|i| {
                 let mut e = bytes(size);
                 e[0] = i;
-                e
+                SecretBytes::from(e)
             })
             .collect();
         let sent: Vec<_> = all.iter().map(|e| parts(e)).collect();
@@ -281,12 +281,12 @@ fn a_false_part_costs_that_sending_only() {
     let p = parts(&e);
     let mut a = Assembly::default();
     let mut lie = p[0].clone();
-    lie.bytes[0] ^= 1;
+    lie.bytes.0[0] ^= 1;
     assert_eq!(a.add(lie, NOW), Ok(None));
     assert_eq!(a.add(p[1].clone(), NOW), Err(DaoKeyError::Layout("envelope hash")));
     assert_eq!(a.held(), 0);
     assert_eq!(a.add(p[1].clone(), NOW), Ok(None));
-    assert_eq!(a.add(p[0].clone(), NOW), Ok(Some(e)));
+    assert_eq!(a.add(p[0].clone(), NOW), Ok(Some(e.into())));
 }
 
 #[test]
@@ -353,4 +353,13 @@ fn only_the_nonce_proves_and_only_for_one_author_tag_and_event() {
         assert!(!m.proves(&TAG, &author, &event, &p), "{at}");
     }
     assert!(m.prove(&TAG, &author, &event[1..]).is_err());
+}
+
+#[test]
+fn mail_prints_no_content() {
+    let e = Envelope { statement: vec![201; 3], signature: [0; 64], text: vec![202; 4], json: vec![203; 5], second: None };
+    let whole = e.encode().expect("envelope");
+    let part = parts(&whole).remove(0);
+    let shown = format!("{e:?} {part:?} {whole:?}");
+    assert!(!["201", "202", "203"].iter().any(|b| shown.contains(b)), "{shown}");
 }

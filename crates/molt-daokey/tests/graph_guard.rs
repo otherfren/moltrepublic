@@ -211,6 +211,13 @@ fn the_graph_has_no_ring_c_or_heapless() {
     assert!(bad.is_empty(), "native code or a nonce serializer: {bad:?}");
 }
 
+/// By this crate's own manifest: here no other crate's features count.
+#[test]
+fn x25519_wipes_its_secrets() {
+    let on: Vec<_> = closure().into_iter().filter(|((n, _), _)| n == "x25519-dalek").collect();
+    assert!(on.len() == 1 && on[0].1.contains("zeroize"), "{on:?}");
+}
+
 #[test]
 fn frost_has_no_serializer_and_one_curve() {
     let closure = closure();

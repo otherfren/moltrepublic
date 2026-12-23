@@ -20,6 +20,7 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 hkdf.workspace = true
 hpke.workspace = true
+x25519-dalek.workspace = true # not used here: its `zeroize` wipes hpke's private keys
 zeroize.workspace = true
 thiserror.workspace = true
 

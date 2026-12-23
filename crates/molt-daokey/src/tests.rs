@@ -330,9 +330,9 @@ fn a_changed_package_gets_no_share() {
     let me = &keys[0];
     assert!(sign(&|_| (), me, MSG).is_ok());
     assert_eq!(sign(&|p| p.session = S2, me, MSG), Err(DaoKeyError::Session));
-    assert_eq!(sign(&|p| p.digest = digest(b"other"), me, MSG), Err(DaoKeyError::Digest));
+    assert_eq!(sign(&|p| p.digest = digest(b"other").expect("short"), me, MSG), Err(DaoKeyError::Digest));
     assert_eq!(sign(&|_| (), me, b"other"), Err(DaoKeyError::Digest));
-    assert_eq!(sign(&|p| p.digest = digest(b"other"), me, b"other"), Err(DaoKeyError::Digest));
+    assert_eq!(sign(&|p| p.digest = digest(b"other").expect("short"), me, b"other"), Err(DaoKeyError::Digest));
 
     let own = |f: &dyn Fn(&mut Package)| assert_eq!(sign(f, me, MSG), Err(DaoKeyError::Commitment));
     own(&|p| p.signers.extend([(1, other[&1].points)]));
@@ -504,7 +504,7 @@ mod layouts {
         let (keys, package, s) = signed();
         let group = keys[0].group();
         let l = |b: &[u8]| [&[u8::try_from(b.len()).expect("short"), 0, 0, 0], b].concat();
-        let d = digest(MSG);
+        let d = digest(MSG).expect("short");
 
         let mut want = [head("molt-dao-public-v1"), vec![3, 0, 5, 0], l(group.key())].concat();
         (1..=5).for_each(|i| want.extend(l(group.share(i).expect("seat"))));
@@ -527,7 +527,7 @@ mod layouts {
 
     #[test]
     fn the_digest_is_pinned() {
-        assert_eq!(hex::encode(digest(b"test")), "6ca834f28b6c980ef8caf436a97012b33fbe4ead468fcff86efe23c4e517a778");
+        assert_eq!(hex::encode(digest(b"test").expect("short")), "6ca834f28b6c980ef8caf436a97012b33fbe4ead468fcff86efe23c4e517a778");
     }
 
     #[test]
@@ -658,4 +658,45 @@ mod layouts {
             order[0] += 1;
         }
     }
+}
+
+#[test]
+fn a_share_prints_no_secret() {
+    let key = dealt(2, 3).remove(0);
+    let secret = format!("{:?}", key.secret_bytes());
+    assert!(!format!("{:?}", key.encode()).contains(secret.trim_matches(['[', ']'])));
+}
+
+#[test]
+fn a_package_holds_the_whole_commitment() {
+    let keys = dealt(2, 3);
+    let c = round1(&keys, &[1, 2], S1, MSG, 1).commitments;
+    let package = Package::new(&c).expect("package");
+    assert!(package.holds(1, &c[&1]));
+    assert!(!package.holds(1, &Commitment { session: S2, ..c[&1].clone() }));
+    assert!(!package.holds(1, &Commitment { digest: S2, ..c[&1].clone() }));
+}
+
+#[test]
+fn a_nonce_signs_with_its_own_share_only() {
+    let keys = dealt(2, 3);
+    let mut r = round1(&keys, &[1, 2], S1, MSG, 1);
+    let package = Package::new(&r.commitments).expect("package");
+    // the same key and seat, seat 2's share
+    let group = keys[0].group();
+    let public = |s: u16| *group.share(s).expect("seat");
+    let mixed = GroupPublic::new(2, *group.key(), vec![public(2), public(2), public(3)]).expect("group");
+    let other = KeyShare::new(mixed, 1, &keys[1].secret_bytes()).expect("fits its own group");
+    let got = r.nonces.remove(&1).expect("nonce").sign(&other, MSG, &package);
+    assert_eq!(got.err(), Some(DaoKeyError::Key));
+}
+
+#[test]
+fn a_message_has_a_limit() {
+    let keys = dealt(2, 3);
+    let long = vec![0; MESSAGE_MAX + 1];
+    let to = |m: &[u8]| commit(&keys[0], S1, m, &mut rng(1)).map(drop);
+    assert_eq!(to(&long[1..]), Ok(()));
+    assert_eq!(to(&long), Err(DaoKeyError::TooLong));
+    assert_eq!(digest(&long), Err(DaoKeyError::TooLong));
 }

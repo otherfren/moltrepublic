@@ -197,7 +197,7 @@ impl World {
             kind: SignKind::Message,
             gen: GEN,
             reference: [1; 32],
-            digest: digest(b"we agree"),
+            digest: digest(b"we agree").expect("short"),
         };
         (session, nonce, own, DipFrame::Ask(ask))
     }
@@ -389,7 +389,7 @@ fn a_seat_that_lost_its_pins_signs_nothing_new() {
     // what it still knows it repeats
     let mut w = World::new(2, 2, 17);
     w.nodes[1].silent = true;
-    w.nodes[1].pins.insert(what(1), digest(b"we agree"));
+    w.nodes[1].pins.insert(what(1), digest(b"we agree").expect("short"));
     w.want(1);
     w.pass(300);
     assert_eq!(w.signed().len(), 1);
