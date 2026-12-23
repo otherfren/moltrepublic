@@ -849,9 +849,8 @@ impl State {
             }
             o.shelf.put(rec.clone(), local).map_err(Verdict::Full)?;
         } else {
-            let seats = self.roster();
-            let name = seats.iter().map(json_len).max().unwrap_or_default();
-            o.shelf.open_paid(rec.clone(), owner, "", reserve(rec, seats.len(), self.threshold(), name), local).map_err(Verdict::Full)?;
+            let small = reserve(rec, self.roster().len(), self.threshold(), self.longest_name());
+            o.shelf.open_paid(rec.clone(), owner, "", small, local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
             let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });

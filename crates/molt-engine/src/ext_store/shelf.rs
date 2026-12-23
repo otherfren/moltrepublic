@@ -26,7 +26,7 @@ pub(crate) const INDEX_MAX: u64 = 24 * 1024 * 1024;
 pub(crate) const TOMBS_MAX: usize = 10_000;
 /// How long a tombstone stays.
 pub(crate) const TOMB_SECS: u64 = 400 * 86_400;
-/// Room kept per seat of the roster for its mark, paid by the root.
+/// What a root has paid in advance for a small record without a price of its own.
 pub(crate) const MARK_COST: u64 = 480;
 /// What an index entry costs beside its record.
 pub(crate) const ENTRY_COST: u64 = 96;
@@ -677,16 +677,14 @@ where
         }
     }
 
-    /// Opens a root for `owner` with its first record. `seats`: how many small
-    /// records it pays for at once.
-    ///
-    /// # Errors
-    /// No room for it.
+    /// [`Self::open_paid`] with a flat price for so many small records.
+    #[cfg(test)]
     pub(crate) fn open_root(&mut self, rec: R, owner: &str, group: &str, seats: usize, local: bool) -> Result<Hash, Full> {
         self.open_paid(rec, owner, group, MARK_COST * len64(seats), local)
     }
 
-    /// [`Self::open_root`], with what the small records may cost together.
+    /// Opens a root for `owner` with its first record. `small`: what the small
+    /// records it pays for may cost together.
     ///
     /// # Errors
     /// No room for it.

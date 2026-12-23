@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::shelf::{hash_of, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb};
+use super::shelf::{hash_of, json_len, len64, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb, ENTRY_COST, MARK_COST};
 use super::{ExtRuntime, Open, Rules, Store, Verdict};
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -133,6 +133,14 @@ impl StoreRecord for ExtRecord {
         }
     }
 
+    fn prepaid(&self) -> u64 {
+        match self {
+            Self::Intake(i) => 273 + ENTRY_COST + json_len(&i.via),
+            Self::Mark(m) => mark_cost(json_len(&m.by)),
+            _ => MARK_COST,
+        }
+    }
+
     fn opener(&self) -> Option<&str> {
         match self {
             Self::Intake(i) => Some(&i.via),
@@ -140,6 +148,12 @@ impl StoreRecord for ExtRecord {
             _ => None,
         }
     }
+}
+
+/// A mark at its longest, closed and with one version released; `name`: its
+/// seat's, as JSON. A version released after another is the seat's to pay for.
+fn mark_cost(name: u64) -> u64 {
+    413 + ENTRY_COST + name
 }
 
 /// The start of the text, else of the JSON, for the lists.
@@ -575,6 +589,16 @@ impl State {
         self.ext_add(o, rec, local)
     }
 
+    /// The longest name of a seat, as JSON.
+    pub(crate) fn longest_name(&self) -> u64 {
+        self.roster().iter().map(json_len).max().unwrap_or_default()
+    }
+
+    /// What the marks of all seats on one root may cost.
+    fn ext_marks_cost(&self) -> u64 {
+        mark_cost(self.longest_name()) * len64(self.roster().len())
+    }
+
     /// Opens a request a seat vouches for having received.
     fn ext_open(&self, o: &mut Open, r: &Request, mut found: Vec<Intake>, now: u64, local: bool) -> Verdict {
         let mode = self.consulate_mode();
@@ -589,7 +613,7 @@ impl State {
                 verdict = Verdict::Full("open requests");
                 continue;
             }
-            match o.shelf.open_root(ExtRecord::Request(r.clone()), &i.via, &r.key, self.roster().len(), local) {
+            match o.shelf.open_paid(ExtRecord::Request(r.clone()), &i.via, &r.key, self.ext_marks_cost(), local) {
                 Err(why) => verdict = Verdict::Full(why),
                 Ok(id) => {
                     let (caught, listed) = (forgotten(&o.shelf, &id), o.sync.lists(&id));
@@ -624,7 +648,7 @@ impl State {
             return Verdict::Full(UNDECIDED);
         }
         let rec = ExtRecord::Message(m.clone());
-        match o.shelf.open_root(rec, &m.by, &m.key, self.roster().len(), local) {
+        match o.shelf.open_paid(rec, &m.by, &m.key, self.ext_marks_cost(), local) {
             Err(why) => Verdict::Full(why),
             Ok(id) => {
                 let (caught, listed) = (forgotten(&o.shelf, &id), o.sync.lists(&id));
