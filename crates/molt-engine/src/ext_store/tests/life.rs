@@ -1024,3 +1024,135 @@ fn the_door_opens_for_the_open_republic_only() {
     assert_eq!(door(st).open, None, "no republic open");
     st.active = active;
 }
+
+/// A draft, a foreign and an unknown message are refused alike.
+#[test]
+fn a_client_can_only_reply_to_a_released_message() {
+    let mut w = World::serving(&ABC);
+    let note = w.write("a", 1);
+    w.run(6);
+    let reply = || ExternalAsk::Submit {
+        idempotency_key: x("re"),
+        text: Some(x("reply")),
+        json: None,
+        about: Some(x(&note)),
+    };
+    let other = ConsulateKey::draw().expect("random");
+    w.commit(key_set(&other));
+    w.heads(&ABC);
+    let to = |id: &str| ExternalAsk::Submit { idempotency_key: x("re"), text: Some(x("reply")), json: None, about: Some(x(id)) };
+    let draft = w.call("a", reply());
+    assert_eq!(code(draft.clone()), Code::NotFound);
+    assert_eq!(draft, w.call("a", to(&"77".repeat(32))));
+    assert_eq!(draft, w.call_as(&other, "a", reply()));
+    w.commit(send(&w, &note));
+    w.heads(&["a", "b"]);
+    w.run(1);
+    assert_eq!(code(w.call("a", reply())), Code::NotFound);
+    w.heads(&ABC);
+    w.run(1);
+    assert_eq!(draft, w.call_as(&other, "a", reply()), "nor once it is out");
+    let (first, new) = w.request_call("a", reply());
+    assert!(new);
+    w.now += RETENTION;
+    w.run(3);
+    w.heads(&ABC);
+    assert!(w.life("a", &note).is_none(), "the message is deleted");
+    let (again, new) = w.request_call("a", reply());
+    assert_eq!((again.id, new), (first.id, false), "a repeat keeps its answer");
+    assert_eq!(code(w.call("a", ExternalAsk::Submit { idempotency_key: x("re2"), text: Some(x("reply")), json: None, about: Some(x(&note)) })), Code::NotFound);
+}
+
+/// What a client is told is done is on the disk, also when the record came
+/// from another seat and its write is still on its way.
+#[test]
+fn a_repeat_waits_for_the_writer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("b", "one");
+    let gone = w.take_in("b", "two");
+    w.run(6);
+    w.call("b", ExternalAsk::Cancel { id: x(&gone) }).expect("withdrawn");
+    w.run(2);
+    let version = w.draft(&id, "b", 1, "answer");
+    w.commit(answer(&w, &id, &version));
+    w.heads(&ABC);
+    w.run(3);
+    w.call("b", ExternalAsk::Confirm { id: x(&id) }).expect("confirmed");
+    w.run(3);
+    for ask in [submission("one", "text"), ExternalAsk::Cancel { id: x(&gone) }, ExternalAsk::Confirm { id: x(&id) }] {
+        for dirty in [false, true] {
+            let (open, held) = std::sync::mpsc::channel::<()>();
+            w.st("a").with_ext(|st, o| {
+                assert!(st.ext_write(o, 0), "nothing on its way");
+                o.shelf.touch();
+                let step = o.shelf.step().expect("serialises");
+                let handle = &st.active.as_ref().expect("open").handle;
+                o.writing = handle.apply_ext_later(super::BOOK, move || {
+                    held.recv().ok();
+                    Ok(step.build())
+                });
+                if dirty {
+                    o.shelf.touch();
+                }
+            });
+            w.status("a", &id);
+            assert!(w.open("a").writing.is_some(), "a read does not wait");
+            let written = std::sync::Arc::new(AtomicBool::new(false));
+            let says = written.clone();
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                says.store(true, Ordering::SeqCst);
+                open.send(()).ok();
+            });
+            w.call("a", ask.clone()).expect("a repeat");
+            assert!(written.load(Ordering::SeqCst), "{ask:?} was answered before the write");
+            let o = w.open("a");
+            assert!(o.writing.is_none() && !o.shelf.dirty());
+            writer.join().expect("ran");
+        }
+    }
+}
+
+#[test]
+fn retries_do_not_report_storage_until_the_store_recovers() {
+    let mut w = World::serving(&ABC);
+    let dir = &w.seats[w.at("a")].dir;
+    let (store, aside) = (dir.join("consulate"), dir.join("aside"));
+    std::fs::rename(&store, &aside).expect("moved");
+    std::fs::write(&store, b"temporarily unavailable").expect("blocked");
+    for _ in 0..2 {
+        assert_eq!(code(w.call("a", submission("one", "text"))), Code::Busy);
+    }
+    std::fs::remove_file(&store).expect("unblocked");
+    std::fs::rename(&aside, &store).expect("restored");
+    w.run(3);
+    let (s, _) = w.request_call("a", submission("one", "text"));
+    w.restart("a");
+    w.run(1);
+    assert_eq!(w.status("a", &s.id), Status::Open);
+}
+
+#[test]
+fn an_answer_is_not_read_from_a_displaced_head_between_beats() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    w.run(6);
+    let version = w.draft(&id, "b", 1, "first");
+    let without = w.b.clone();
+    w.commit(answer(&w, &id, &version));
+    w.heads(&ABC);
+    w.run(3);
+    assert_eq!(w.queue("a").len(), 1);
+    for name in ABC {
+        w.st(name).adopt_chain(without.blocks.clone());
+    }
+    w.b = without;
+    w.heads(&ABC);
+    let result = w.call("a", ExternalAsk::Result { id: x(&id) });
+    assert!(match result {
+        Err(_) => true,
+        Ok(ExternalAnswer::Result(r)) => r.answer_id.is_none(),
+        _ => false,
+    });
+}

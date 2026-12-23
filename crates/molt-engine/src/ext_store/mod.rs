@@ -379,6 +379,22 @@ impl State {
         }
     }
 
+    /// Judges a new head before a client reads between two beats. `false`:
+    /// the last write failed, and the beat tries again.
+    pub(crate) fn ext_ready_for_client(&mut self, now: u64) -> bool {
+        self.with_ext(|st, o| {
+            Self::ext_written(o, false);
+            if o.write_failed {
+                return false;
+            }
+            if o.head.as_ref() != st.chain.head.as_ref().map(|h| &h.hash) {
+                st.ext_sweep(o, now);
+            }
+            true
+        })
+        .unwrap_or(false)
+    }
+
     /// Judges the touched requests, and all of them after a new head or a
     /// minute.
     fn ext_sweep(&self, o: &mut Open, now: u64) {

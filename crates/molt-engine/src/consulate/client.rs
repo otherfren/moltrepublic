@@ -158,6 +158,9 @@ impl State {
             ModeValue::Paused if matches!(ask, ExternalAsk::Submit { .. }) => return Err(Code::Paused.into()),
             _ => {}
         }
+        if !self.ext_ready_for_client(now) {
+            return Err(Code::Busy.into());
+        }
         let max = caller.limits.polls_per_min;
         let calls = &mut self.ext.open.as_mut().ok_or(Code::NotSynced)?.calls;
         match ask {
@@ -165,7 +168,7 @@ impl State {
             ExternalAsk::Confirm { .. } => admit(&mut calls.confirms, caller.key.id(), max, now)?,
             _ => admit(&mut calls.polls, caller.key.id(), max, now)?,
         }
-        match ask {
+        let answer = match ask {
             ExternalAsk::Check => Err(Code::BadRequest.into()),
             ExternalAsk::Submit { idempotency_key, text, json, about } => {
                 self.external_submit(&caller, idempotency_key, (text.clone(), json.clone()), about.as_ref(), now)
@@ -179,7 +182,13 @@ impl State {
             ExternalAsk::Queue => self.external_queue(&caller),
             ExternalAsk::Message { id } => self.external_message(&caller, id),
             ExternalAsk::Confirm { id } => self.external_confirm(&caller, id, now),
+        }?;
+        // a repeat may have met a record still on its way to the disk
+        let acknowledges = matches!(ask, ExternalAsk::Submit { .. } | ExternalAsk::Cancel { .. } | ExternalAsk::Confirm { .. });
+        if acknowledges && !self.with_ext(|st, o| st.ext_write(o, now)).unwrap_or(false) {
+            return Err(Code::Busy.into());
         }
+        Ok(answer)
     }
 
     /// Whether this instance may speak for the DAO: with itself, the seats
@@ -292,6 +301,15 @@ impl State {
         let retry = retry_hash(&key, &idem.0);
         if let Some(t) = o.shelf.tombs().find(|t| t.group == key && t.retry == retry) {
             return Ok(ExternalAnswer::Request { status: tomb_status(&t.id, t.kind), created: false });
+        }
+        // after the repeats: the message may be deleted before its reply
+        if let Some(parent) = about.as_deref() {
+            let visible = o.shelf.root(&hash_of(parent)).is_some_and(|e| {
+                caller.owns(e) && is_message(e) && Self::to_confirm(e).is_some()
+            });
+            if !visible {
+                return Err(Self::not_here(o));
+            }
         }
         if text.as_ref().map_or(0, |t| t.0.len()) + json.as_ref().map_or(0, |j| j.0.len())
             > usize::try_from(caller.limits.bytes).unwrap_or(usize::MAX)
