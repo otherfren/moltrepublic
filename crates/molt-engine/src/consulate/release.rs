@@ -139,7 +139,7 @@ impl State {
     }
 
     /// Lets out what is due and here, durably before anybody reads it.
-    fn let_out(&self, o: &mut Open, due: Vec<Hash>, now: u64) -> usize {
+    fn let_out(&self, o: &mut Open, due: Vec<Hash>, now: u64) {
         let mut before = Vec::new();
         for id in due {
             let Some(e) = o.shelf.root(&id).filter(|e| Self::can_leave(e)) else { continue };
@@ -148,19 +148,18 @@ impl State {
             Self::ext_note_released(o, id, version.as_deref(), now);
         }
         if before.is_empty() {
-            return 0;
+            return;
         }
         if !self.ext_write(o, now) {
             for (id, was) in before {
                 o.shelf.edit(&id, |life| *life = was);
             }
-            return 0;
+            return;
         }
         for (id, _) in &before {
             tracing::info!(id = %hex::encode(id), "consulate=released");
         }
         o.changed = true;
-        before.len()
     }
 
     /// `(id, height)` of every decision waiting for its block to be final.
@@ -173,14 +172,6 @@ impl State {
         let fire = self.fire_height();
         let wait = |pid| if let Gate::Wait(h) = self.release_gate(pid, fire) { Some(h) } else { None };
         found.into_iter().filter_map(|(id, pid)| Some((hex::encode(id), wait(pid)?))).collect()
-    }
-
-    /// The operator lets every waiting decision out now, at this seat's
-    /// risk; a pause of the DAO still holds. The caller checked for forks.
-    pub(crate) fn consulate_release(&mut self) -> usize {
-        let due: Vec<Hash> = self.consulate_waiting().iter().map(|(id, _)| hash_of(id)).collect();
-        let now = self.presence_now();
-        self.with_ext(|st, o| st.let_out(o, due, now)).unwrap_or(0)
     }
 
     /// What holds the decision on `id`, for the members.

@@ -569,7 +569,7 @@ fn pause_holds_the_release() {
     assert_eq!(code(w.call("a", ExternalAsk::Message { id: x(&note) })), Code::NotFound);
     assert_eq!(w.read("a", &id).release.and_then(|r| r.held).as_deref(), Some("paused"));
     assert!(w.st("a").effects_waiting().is_empty(), "the operator cannot end the DAO's pause");
-    assert_eq!(w.st("a").consulate_release(), 0);
+    assert!(matches!(w.st("a").cmd_release_effects(), Ok(Reply::Released { count: 0 })));
     w.now += 2 * RETENTION;
     w.run(1);
     w.commit(mode(2, "on", 0));
@@ -634,16 +634,24 @@ fn another_block_starts_the_wait_again() {
 }
 
 #[test]
-fn the_operator_lets_out_what_waits() {
+fn a_seat_cannot_shorten_the_consulates_release_wait() {
     let mut w = World::serving(&ABC);
     let id = w.take_in("a", "one");
+    let note = w.write("b", 1);
     w.run(6);
-    w.commit(discard(&w, &id));
+    let version = w.draft(&id, "b", 1, "answer");
+    w.commit(answer(&w, &id, &version));
+    w.commit(send(&w, &note));
     w.heads(&["a", "b"]);
     w.run(1);
-    assert!(matches!(w.st("a").cmd_release_effects(), Ok(Reply::Released { count: 1 })));
-    assert_eq!(w.status("a", &id), Status::Discarded);
-    assert_eq!(w.status("b", &id), Status::Open, "each instance for itself");
+    assert!(!GatedEffect::ConsulateRelease.releasable());
+    assert!(matches!(w.st("a").cmd_release_effects(), Ok(Reply::Released { count: 0 })));
+    assert!(w.queue("a").is_empty());
+    assert_eq!(w.status("a", &id), Status::Open);
+    w.heads(&ABC);
+    w.run(1);
+    assert_eq!(w.queue("a").len(), 2);
+    assert_eq!(w.status("a", &id), Status::Answered);
 }
 
 /// A release that does not reach the disk did not happen.

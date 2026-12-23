@@ -3,7 +3,8 @@
 //! What the effect gate holds back (`docs_archive/chain/effect_gate_plan.md` §3,
 //! §5: derived, never stored) and the operator release (OD3): every effect
 //! of this seat waiting for final fires now. A retention and a vault erasure
-//! wait but are never released: a block may still need what they drop.
+//! wait but are never released: a block may still need what they drop. Nor is
+//! a Consulate decision: the DAO waits for final or ten minutes.
 
 use molt_core::{EffectWaiting, EffectsWait, GatedEffect, MemberId, MoltError, Reply};
 
@@ -104,7 +105,6 @@ impl crate::State {
             ("purse", self.wallet_release_purse()),
             ("file_forget", forgot),
             ("mirror_drop", dropped),
-            ("consulate_release", self.consulate_release()),
         ];
         let count: usize = released.iter().map(|(_, n)| n).sum();
         let by: Vec<String> = released.iter().filter(|(_, n)| *n > 0).map(|(e, n)| format!("{e}:{n}")).collect();

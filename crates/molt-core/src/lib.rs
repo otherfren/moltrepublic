@@ -5021,16 +5021,17 @@ pub enum GatedEffect {
     Retention,
     /// The undelivered shares of a deposit whose card ended; never released.
     VaultErase,
-    /// A decision the Consulate's clients can read.
+    /// A decision the Consulate's clients can read; never released by hand.
     ConsulateRelease,
 }
 
 impl GatedEffect {
     /// Whether `release_effects` fires it: not one that would drop what a
-    /// block may still need.
+    /// block may still need, nor a Consulate decision, whose wait is the
+    /// DAO's rule.
     #[must_use]
     pub fn releasable(self) -> bool {
-        !matches!(self, GatedEffect::Retention | GatedEffect::VaultErase)
+        !matches!(self, GatedEffect::Retention | GatedEffect::VaultErase | GatedEffect::ConsulateRelease)
     }
 }
 
@@ -6473,8 +6474,8 @@ pub enum Command {
         /// The granted version.
         secret_id: String,
     },
-    /// Fire every effect of this seat still waiting for its block to be
-    /// final, now, at this seat's risk (`Reply::Released`).
+    /// Fire every releasable effect of this seat still waiting for its block
+    /// to be final, now, at this seat's risk (`Reply::Released`).
     ReleaseEffects,
     /// A vault payload file arrived off the actor (engine-internal).
     NetVaultPayloadFetched {

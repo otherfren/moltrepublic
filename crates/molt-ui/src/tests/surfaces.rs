@@ -100,7 +100,7 @@ fn a_release_is_offered_unless_only_a_retention_waits() {
     let row = |effect| EffectWaiting { effect, id: "1".into(), height: 3 };
     let offered = |w: &[EffectWaiting]| crate::surfaces::effects_releasable(w, false);
     assert!(!offered(&[]));
-    assert!(!offered(&[row(E::Retention), row(E::Retention)]));
+    assert!(!offered(&[row(E::Retention), row(E::VaultErase), row(E::ConsulateRelease)]));
     assert!(offered(&[row(E::Retention), row(E::FileForget)]));
     assert!(offered(&[row(E::Purse)]));
     assert!(!crate::surfaces::effects_releasable(&[row(E::FileForget)], true), "a refused release is not offered");
