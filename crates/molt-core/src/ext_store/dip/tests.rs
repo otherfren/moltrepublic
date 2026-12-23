@@ -223,10 +223,13 @@ fn diplomacy_signed_bytes_are_pinned() {
     assert_eq!(unsent.signed_bytes(RID), [head(0), vec![0], u(4)].concat());
     let digest = content_digest(t("one").as_ref(), None, &[]);
     assert_eq!(
-        message_version_bytes(RID, PEER, &h("dd"), None, &h("bb"), &digest),
-        ls(&["molt-dip-version-v1", RID, PEER, &h("dd"), "", &h("bb"), &digest])
+        message_version_bytes(RID, &content(), &digest),
+        [ls(&["molt-dip-version-v2", RID, PEER, &h("dd"), "", &h("bb"), &digest, "b"]), u(7)].concat()
     );
-    assert_eq!(content().derived_version(RID), message_version(RID, PEER, &h("dd"), None, &h("bb"), &digest));
+    assert_eq!(content().derived_version(RID), message_version(RID, &content(), &digest));
+    for other in [DipContent { by: "c".to_string(), ..content() }, DipContent { at: 8, ..content() }] {
+        assert_ne!(other.derived_version(RID), content().derived_version(RID));
+    }
 }
 
 #[test]

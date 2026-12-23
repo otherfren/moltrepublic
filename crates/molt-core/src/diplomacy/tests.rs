@@ -1017,7 +1017,7 @@ fn every_kind_has_its_own_tag() {
     let tags: BTreeSet<&str> = TAGS.into_iter().collect();
     assert_eq!(tags.len(), TAGS.len());
     // no tag of the other hashes either, so no statement reads as their preimage
-    for t in ["molt-dip-conn-v1", "molt-dip-digest-v1", "molt-dip-ref-v1", "molt-dip-version-v1", "molt-dip-table-v1"] {
+    for t in ["molt-dip-conn-v1", "molt-dip-digest-v1", "molt-dip-ref-v1", "molt-dip-version-v2", "molt-dip-table-v1"] {
         assert!(!tags.contains(t));
     }
 }

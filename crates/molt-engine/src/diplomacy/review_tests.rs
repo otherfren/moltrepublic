@@ -764,3 +764,38 @@ fn a_relay_that_comes_and_goes_silences_no_seat() {
     let flapping = silent_for(3).expect("the time with a relay adds up");
     assert!((600..=700).contains(&flapping), "{flapping}");
 }
+
+/// A hostile seat signs our text again as its own, at another time.
+#[test]
+fn a_text_signed_anew_is_not_the_one_voted_on() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    let id = hash_of(card["id"].as_str().expect("id"));
+    a.pass(60);
+    let mut c = {
+        let st = &a.d.seats[1].0;
+        let o = st.dip.ext.open.as_ref().expect("open");
+        let of = o.shelf.root(&id).expect("held").records().find_map(|h| match DipRecord::from_bytes(&st.ext_bytes(o, &h.hash)?) {
+            Ok(DipRecord::Content(c)) => Some(c),
+            _ => None,
+        });
+        of.expect("content")
+    };
+    let rid = a.seat().republic_id();
+    (c.by, c.at) = ("c".into(), c.at - 3_600);
+    c.sig = identity_sign(a.d.b.key("c"), &c.signed_bytes(&rid));
+    a.d.seats[1].0.with_ext::<Diplomacy, _>(|_, o| o.shelf.discard(&id));
+    hand(&mut a.d.seats[1].0, "c", &DipRecord::Content(c));
+    a.decide(card);
+    a.pass_by(DAY, 60, 2);
+    let held = |s: usize| {
+        let st = &a.d.seats[s].0;
+        let digest = st.dip.ext.open.as_ref().expect("open").shelf.rows()[&id];
+        (rows(st, Folder::Outbox).into_iter().map(|r| (r.by, r.at)).collect::<Vec<_>>(), digest)
+    };
+    assert_eq!(held(0).0[0].0.as_deref(), Some("a"));
+    assert_eq!(held(0), held(1));
+}

@@ -417,7 +417,7 @@ impl State {
                 let open = self.dip_open_votes();
                 let fits = |c, cd: &str| self.dip_content_fits(o, &open, c, cd) == Some(true);
                 let held = o.shelf.root(&id).and_then(|e| Some((content(e)?, e.life.cd.as_deref()?)));
-                if held.is_some_and(|(h, old)| old != cd && !fits(h, old)) && fits(c, &cd) {
+                if held.is_some_and(|(h, old)| !fits(h, old)) && fits(c, &cd) {
                     o.shelf.discard(&id);
                 }
                 self.dip_add(o, rec, &texts_of(&c.by), now, local)
