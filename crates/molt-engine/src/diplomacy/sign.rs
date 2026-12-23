@@ -524,11 +524,15 @@ impl Signer {
             self.combine(id, env);
             return;
         }
+        self.answer(id, env);
+    }
+
+    /// This seat's share in answer to the package. What it says may not be on
+    /// its disk yet: the nonce waits for that, as long as the session lasts.
+    fn answer(&mut self, id: Hash, env: &SignEnv<'_>) {
+        let Some(s) = self.sessions.get(&id).filter(|s| s.package.is_some() && s.nonce.is_some() && s.pin.is_none()) else { return };
         let (statement, digest, gen) = (s.statement, s.digest, s.gen);
-        let Some(truth) = self.truth(&statement, gen, env).filter(|t| t.digest == digest) else {
-            self.sessions.remove(&id);
-            return;
-        };
+        let Some(truth) = self.truth(&statement, gen, env).filter(|t| t.digest == digest) else { return };
         let Some(newest) = truth.pin else {
             self.share(id, env);
             return;
@@ -547,8 +551,9 @@ impl Signer {
         let Some(id) = self.sessions.iter().find(|(_, s)| s.pin == Some(op)).map(|(id, _)| *id) else {
             return std::mem::take(&mut self.out);
         };
-        if ok {
-            self.share(id, env);
+        if let Some(s) = self.sessions.get_mut(&id).filter(|_| ok) {
+            s.pin = None;
+            self.answer(id, env);
         } else {
             self.sessions.remove(&id);
         }
@@ -560,17 +565,12 @@ impl Signer {
     fn share(&mut self, id: Hash, env: &SignEnv<'_>) {
         let Some(s) = self.sessions.get(&id) else { return };
         let (statement, digest, gen) = (s.statement, s.digest, s.gen);
-        let truth = self.truth(&statement, gen, env).filter(|t| t.stands && t.digest == digest);
-        let stands = truth.is_some();
-        let share = truth.and_then(|Truth { message, .. }| {
-            let s = self.sessions.get_mut(&id)?;
-            s.pin = None;
+        let Some(Truth { message, .. }) = self.truth(&statement, gen, env).filter(|t| t.stands && t.digest == digest) else { return };
+        self.pinning.remove(&statement);
+        let share = self.sessions.get_mut(&id).and_then(|s| {
             let nonce = s.nonce.take()?;
             nonce.sign(self.keys.get(&s.gen)?, &message, &s.package.as_ref()?.0).ok()
         });
-        if stands {
-            self.pinning.remove(&statement);
-        }
         let Some(share) = share else {
             self.sessions.remove(&id);
             return;
@@ -655,6 +655,11 @@ impl Signer {
         let own: Vec<Hash> = self.sessions.iter().filter(|(_, s)| s.coordinator == self.me).map(|(id, _)| *id).collect();
         for id in own {
             self.pack(id, env);
+        }
+        let named: Vec<Hash> = self.sessions.iter().filter(|(_, s)| s.package.is_some()).map(|(id, _)| *id).collect();
+        for id in named {
+            self.answer(id, env);
+            self.combine(id, env);
         }
         self.lead(env);
         std::mem::take(&mut self.out)

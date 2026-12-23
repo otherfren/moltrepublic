@@ -609,7 +609,8 @@ impl State {
     }
 
     /// The receipt for a partner's statement: of a partner that may hear of
-    /// us, and only for what is on this seat's own disk.
+    /// us, and only for what is on this seat's own disk. Who else heard it is no
+    /// part of that.
     fn dip_receipt(&self, o: &Open<Diplomacy>, root: &Hash, now: u64) -> Option<Statement> {
         let t = o.shelf.index().inbound(root)?;
         let notice = matches!(t.said.said(), Said::Separate);
@@ -625,11 +626,15 @@ impl State {
         if matches!(t.said.said(), Said::Message { id, .. } if o.shelf.index().message(t.said.conn().unwrap_or_default(), id) != Some(root)) {
             return None;
         }
-        // told once it can be answered: the card comes with it
-        if matches!(t.said.said(), Said::Rekey { key, .. } if card_of(o, key).is_none()) {
-            return None;
-        }
-        o.shelf.root(root)?.records().all(|h| o.shelf.on_disk(&h.hash) || matches!(h.rec, DipRecord::Mark(_))).then(|| t.said.receipt())?
+        let stored = |root: &Hash| o.shelf.root(root).is_some_and(|e| e.records().any(|h| matches!(h.rec, DipRecord::Inbound(_)) && o.shelf.on_disk(&h.hash)));
+        // the partner sends the card that comes with these no more
+        let card_of = match t.said.said() {
+            Said::Rekey { key, .. } => Some(key.as_str()),
+            Said::Confirm { .. } => Some(t.said.from()),
+            _ => None,
+        };
+        let card = card_of.map_or(true, |pk| o.shelf.index().cards_of(pk).next_back().is_some_and(|card| stored(&card)));
+        (card && stored(root)).then(|| t.said.receipt())?
     }
 
     /// What the DAO has to sign now. Few of a kind at once: one that finds no

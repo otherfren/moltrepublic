@@ -21,11 +21,11 @@ use crate::State;
 
 const SEATS: [&str; 10] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
 
-fn dao(seats: usize, m: u8) -> Dao {
+pub(super) fn dao(seats: usize, m: u8) -> Dao {
     Dao::of(Desk::of(&SEATS[..seats], m, &[DIPLOMACY_FEATURE]), "Ada")
 }
 
-fn arrival(a: &mut Dao, digest: &str, via: &str, at: u64, invite: Option<String>) -> DipRecord {
+pub(super) fn arrival(a: &mut Dao, digest: &str, via: &str, at: u64, invite: Option<String>) -> DipRecord {
     let rid = a.seat().republic_id();
     let mut arr = Arrival { digest: digest.into(), via: via.into(), at, invite, sig: String::new() };
     arr.sig = identity_sign(a.d.b.key(via), &arr.signed_bytes(&rid));

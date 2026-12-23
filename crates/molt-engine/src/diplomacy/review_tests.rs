@@ -1125,3 +1125,37 @@ fn a_full_store_can_be_written() {
         }).expect("open");
     }
 }
+
+/// Two seats hear a message. The word of the second reaches the others in the
+/// middle of signing the receipt, and is not on their disks yet.
+#[test]
+fn anothers_arrival_holds_up_no_receipt() {
+    use super::hostile_tests::{arrival, dao};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = dao(3, 3);
+    let p = Ghost::new(&mut a, 1, "P");
+    let mut took = Vec::new();
+    for (later, to) in (0..5_u32).flat_map(|later| [(later, 0), (later, 2)]) {
+        let said = p.message(&format!("{:064x}", 200 + 10 * later + u32::try_from(to).expect("small")), "Hello");
+        let id = hash_of(&said.digest());
+        let signed = |a: &Dao| a.d.seats.iter().all(|(st, _)| st.dip.ext.open.as_ref().and_then(|o| o.shelf.root(&id)).is_some_and(|e| super::book::receipt(e, Side::Ours).is_some()));
+        a.pass_by(1, 1, 1);
+        p.mail(&mut a.d.seats[0].0, &said, Some("Hello"));
+        let from = a.d.now;
+        // the disk writes once a second, and frames come faster
+        for beat in 0..5_u32 {
+            a.d.beat();
+            if beat == later {
+                let rec = arrival(&mut a, &said.digest(), "b", from, None);
+                hand(&mut a.d.seats[to].0, "b", &rec);
+            }
+        }
+        while !signed(&a) && a.d.now < from + 400 {
+            a.pass_by(1, 1, 5);
+        }
+        took.push(a.d.now - from);
+    }
+    println!("receipts signed after {took:?} s");
+    assert!(took.iter().all(|s| *s <= 5), "{took:?}");
+}

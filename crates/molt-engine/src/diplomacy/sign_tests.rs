@@ -340,6 +340,49 @@ fn what_no_longer_holds_gets_no_share() {
     assert!(w.nodes[0].pins.is_empty());
 }
 
+/// The write that makes it true was still under way when the package came. One
+/// nonce, one package, one share.
+#[test]
+fn a_package_that_came_early_is_answered_once() {
+    for (wait, shares) in [(10, 1), (110, 1), (125, 0)] {
+        let mut w = World::new(2, 2, 5);
+        let (_, _, own, ask) = w.rogue(2);
+        w.deliver(1, 2, ask);
+        let named = BTreeMap::from([(1, w.commit_of(1)), (2, own)]);
+        let package = DipFrame::Package(Package::new(&named).expect("a package").encode());
+        w.nodes[0].knows.clear();
+        w.deliver(1, 2, package.clone());
+        w.pass(wait);
+        assert_eq!(w.shares_sent(1), 0);
+        w.nodes[0].knows.insert(what(1), b"we agree".to_vec());
+        w.pass(5);
+        assert_eq!(w.shares_sent(1), shares, "after {wait} s");
+        w.deliver(1, 2, package);
+        w.pass(60);
+        assert_eq!(w.shares_sent(1), shares, "never twice");
+    }
+}
+
+/// While it waits, a second package is still a fault.
+#[test]
+fn a_second_package_ends_the_wait() {
+    let mut w = World::new(2, 3, 5);
+    let (session, _, own, ask) = w.rogue(2);
+    w.deliver(1, 2, ask);
+    let (_, third) = commit(&w.keys[2], session, b"we agree", &mut w.rng).expect("commits");
+    let (_, other) = commit(&w.keys[1], session, b"we agree", &mut w.rng).expect("commits");
+    let mine = w.commit_of(1);
+    let pack = |b: (u16, Commitment)| DipFrame::Package(Package::new(&BTreeMap::from([(1, mine.clone()), b])).expect("a package").encode());
+    w.nodes[0].knows.clear();
+    w.deliver(1, 2, pack((2, own)));
+    w.deliver(1, 2, pack((3, third)));
+    assert_eq!(w.nodes[0].faults, [(2, SignFault::TwoPackages)]);
+    w.nodes[0].knows.insert(what(1), b"we agree".to_vec());
+    w.deliver(1, 2, pack((2, other)));
+    w.pass(60);
+    assert_eq!(w.shares_sent(1), 0);
+}
+
 #[test]
 fn pause_between_the_rounds_gives_no_share() {
     for (pause, shares) in [(299, 1), (300, 0)] {
