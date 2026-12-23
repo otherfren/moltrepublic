@@ -2458,7 +2458,6 @@ lexicon! {
     dp_fp_compare: "Compare with the partner over a second channel before approving", "Vor dem Zustimmen mit dem Partner über einen zweiten Kanal vergleichen";
     dp_fp_how: "Compare with the partner over a second channel", "Mit dem Partner über einen zweiten Kanal vergleichen";
     dp_fp_enter: "Enter the fingerprint you got from the partner", "Fingerabdruck eingeben, den der Partner nennt";
-    dp_fp_none: "No DAO key here - fingerprint unknown", "Kein DAO-Schlüssel hier - Fingerabdruck unbekannt";
     dp_key_unknown: "This seat knows no partner with this key", "Dieser Sitz kennt keinen Partner mit diesem Schlüssel";
     dp_no_relay: "No common relay", "Kein gemeinsames Relay";
     dp_relays: "Relays", "Relays";

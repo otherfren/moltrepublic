@@ -205,8 +205,8 @@ pub(crate) fn op_notes(lang: i32, v: &Value, group: &[(u64, Value)]) -> (String,
     }
 }
 
-/// Completes the card of an open Diplomacy vote. Without the fingerprint or
-/// the text there is nothing to agree to, so this seat cannot approve.
+/// Completes the card of an open Diplomacy vote. Without the text there is
+/// nothing to agree to, so this seat cannot approve.
 pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &Facts) {
     let l = Lexicon::of(lang);
     let Ok(op) = check(&p.payload) else { return };
@@ -217,17 +217,13 @@ pub(crate) fn dress(lang: i32, row: &mut ProposalRowData, p: &ProposalView, f: &
     let mut missing = "";
     match op {
         DiplomacyOp::Contact(c) => {
-            if let Some(own) = f.book.as_ref().and_then(|b| b.key.as_ref()) {
-                row.dip.fingerprint = dip::fingerprint(own, &c.pk);
-                match claims(&l, f, &row.dip.fingerprint) {
-                    Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
-                    None => {
-                        row.notes = format!("{}\n{}", l.dp_key_unknown, row.notes);
-                        row.notes_bad = true;
-                    }
+            row.dip.fingerprint = dip::fingerprint(&c.pk);
+            match claims(&l, f, &row.dip.fingerprint) {
+                Some((said, odd)) => (row.dip.claims, row.dip.outside_hidden) = (said, odd),
+                None => {
+                    row.notes = format!("{}\n{}", l.dp_key_unknown, row.notes);
+                    row.notes_bad = true;
                 }
-            } else {
-                missing = l.dp_fp_none;
             }
         }
         DiplomacyOp::Message(m) => match f.said.get(&p.id.0) {

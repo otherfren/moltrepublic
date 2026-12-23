@@ -356,7 +356,7 @@ mod on_screen {
             ui.set_selected_surface("diplomacy".into());
             ui.set_selected_view("proposals".into());
             settle();
-            assert!(shown(&ui, &fingerprint(&hex(1), &hex(3))), "the number");
+            assert!(shown(&ui, &fingerprint(&hex(3))), "the number");
             assert!(shown(&ui, hint), "{hint}");
             let voted = Rc::new(std::cell::Cell::new(0));
             let v = voted.clone();
@@ -552,7 +552,7 @@ mod on_screen {
         press(&ui, true, "First");
         let g = ui.global::<Diplomacy>();
         assert_eq!(g.get_chosen().as_str(), "0000000000000000");
-        assert!(shown(&ui, &fingerprint(&hex(1), &hex(2))));
+        assert!(shown(&ui, &fingerprint(&hex(2))));
         g.set_book_y(-300.0);
         pane::apply(&ui, &bundle(1, "w", f));
         settle();

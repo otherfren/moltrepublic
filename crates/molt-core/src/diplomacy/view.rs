@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the frontends show of the partners, and the number both DAOs
-//! compare over a second channel.
+//! What the frontends show of the partners, and the number of a DAO key,
+//! which is compared over a second channel.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,15 +14,13 @@ const GROUPS: usize = 12;
 /// How an invitation link starts.
 pub const LINK_PREFIX: &str = "molt://diplomacy/";
 
-/// The fingerprint of two DAO keys, the same from either side: 12 groups of 5
-/// digits, the first 199 bits of
-/// `SHA-256(L("molt-dip-fp-v1") L(lower key) L(higher key))`. A relay between
-/// them picks a key for each side and needs a collision only, so half of the
-/// bits count.
+/// The fingerprint of one DAO key: 12 groups of 5 digits, the first 199 bits
+/// of `SHA-256(L("molt-dip-fp-v2") L(key))`. A DAO has its number before it
+/// knows any partner, and reads it out to all of them.
 #[must_use]
-pub fn fingerprint(a: &str, b: &str) -> String {
-    let mut pre = tagged("molt-dip-fp-v1");
-    put_all(&mut pre, &[a.min(b), a.max(b)]);
+pub fn fingerprint(key: &str) -> String {
+    let mut pre = tagged("molt-dip-fp-v2");
+    put_all(&mut pre, &[key]);
     let hash = Sha256::digest(&pre);
     // 25 bytes, one bit to the right
     let mut carry = 0;
@@ -92,7 +90,7 @@ pub struct DraftView {
     pub draft: String,
     /// It came by a link this DAO imported, not by one of ours.
     pub imported: bool,
-    /// To compare over a second channel.
+    /// Of its key, to compare with the number it reads out.
     pub fingerprint: String,
     /// Its relays that two of our seats reach.
     pub common: Vec<String>,
@@ -130,9 +128,9 @@ pub struct ContactView {
     pub name: String,
     /// Where it stands.
     pub state: ContactState,
-    /// The fingerprint of both keys.
+    /// The fingerprint of its key we voted on.
     pub fingerprint: String,
-    /// The fingerprint with the partner's new key, on
+    /// The fingerprint of its new key, on
     /// [`ContactState::VerifyAgain`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_fingerprint: Option<String>,
@@ -165,6 +163,9 @@ pub struct ContactsView {
     pub mode: ModeValue,
     /// The DAO key; `None` until it is final here.
     pub key: Option<String>,
+    /// The key's fingerprint: what a partner asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_fingerprint: Option<String>,
     /// What keeps this seat out of the next key, until its member ends it
     /// ([`crate::Command::DiplomacyKeyRestart`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -370,15 +371,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_fingerprint_is_pinned_and_the_same_from_both_sides() {
-        let (a, b) = ("0a".repeat(32), "0b".repeat(32));
-        let f = fingerprint(&a, &b);
-        assert_eq!(f, fingerprint(&b, &a));
-        assert_eq!(f, "54265 97342 98627 43914 78954 04946 14681 88230 67311 97139 54078 77926");
+    fn the_fingerprint_of_a_key_is_pinned() {
+        let f = fingerprint(&"0a".repeat(32));
+        assert_eq!(f, "07044 28670 30906 44031 15984 86978 05248 23593 88007 71252 47874 91485");
         assert!(f.split(' ').count() == GROUPS && f.split(' ').all(|g| g.len() == 5));
         assert!(same_fingerprint(&f.replace(' ', ""), &f) && same_fingerprint(&f.replace(' ', "-\n"), &f));
         assert!(!same_fingerprint(&f[1..], &f) && !same_fingerprint("", &f));
-        assert_ne!(f, fingerprint(&a, &"0c".repeat(32)));
+        assert_ne!(f, fingerprint(&"0b".repeat(32)));
     }
 
     /// What a partner calls itself, and where it is met.
