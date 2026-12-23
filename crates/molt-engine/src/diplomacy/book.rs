@@ -145,7 +145,7 @@ impl StoreRecord for DipRecord {
             Self::Content(_) => CONTENT,
             Self::Statement(s) => Slot(1, s.key.clone()),
             Self::Inbound(_) => INBOUND,
-            // one per seat, [`FEW`] of them
+            // one per seat, as many as there are [`places`]
             Self::Arrival(a) => Slot(ARRIVAL, a.via.clone()),
             Self::Receipt(r) => receipt_slot(r.side),
             // one per seat: a card may name any of them
@@ -213,17 +213,19 @@ fn texts_of(seat: &str) -> String {
     format!("{TEXTS}{seat}")
 }
 
-/// The arrivals a root holds, and the marks: any more would make it dearer the
-/// more seats there are.
-const FEW: usize = 3;
+/// The arrivals a root holds, and the marks. With m of them fewer than m hostile
+/// seats push out no honest one; more than eight would make a root too dear.
+fn places(m: usize) -> usize {
+    m.clamp(3, 8)
+}
 
 /// The small records a root opened by `rec` can come to hold.
-pub(super) fn spots(rec: &DipRecord, seats: usize) -> usize {
+pub(super) fn spots(rec: &DipRecord, seats: usize, m: usize) -> usize {
     match rec {
         // its receipt as well
-        DipRecord::Inbound(_) => 2 * FEW + 1,
+        DipRecord::Inbound(_) => 2 * places(m) + 1,
         // the signature of a second key
-        DipRecord::Statement(_) => FEW + 2,
+        DipRecord::Statement(_) => places(m) + 2,
         // a secret and a mark of each seat
         DipRecord::InboxKey(_) => 2 * seats + 1,
         _ => 1,
@@ -782,7 +784,7 @@ impl State {
         held.filter(|e| e.life.since > now.saturating_sub(86_400)).count() >= DAY_MESSAGES
     }
 
-    /// Puts an arrival or a mark into its root. The [`FEW`] of the highest rank
+    /// Puts an arrival or a mark into its root. Those of the highest rank
     /// stay, whatever order they come in; the secrets' marks say who holds a
     /// share, one per seat.
     fn dip_add_few(&self, o: &mut Open<Diplomacy>, rec: &DipRecord, now: u64, local: bool) -> Result<Verdict, Verdict> {
@@ -792,7 +794,8 @@ impl State {
             return Err(Verdict::No("kind"));
         }
         let e = o.shelf.root(&id).filter(|e| !ix.inbox_keys.contains(&id) && e.at(&slot).is_none());
-        let least = |n: usize, least: Option<(Slot, bool)>| least.filter(|_| n >= FEW);
+        let places = places(self.threshold());
+        let least = |n: usize, least: Option<(Slot, bool)>| least.filter(|_| n >= places);
         let out = e.and_then(|e| match rec {
             DipRecord::Arrival(a) => {
                 let last = arrivals(e).min_by(|x, y| x.rank().cmp(&y.rank()));
@@ -822,7 +825,7 @@ impl State {
             }
             o.shelf.put(rec.clone(), local).map_err(Verdict::Full)?;
         } else {
-            o.shelf.open_root(rec.clone(), owner, "", spots(rec, self.roster().len()), local).map_err(Verdict::Full)?;
+            o.shelf.open_root(rec.clone(), owner, "", spots(rec, self.roster().len(), self.threshold()), local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
             let unread = o.shelf.meta.synced && Diplomacy::is_message(rec);
             o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None, unread, direct: local });

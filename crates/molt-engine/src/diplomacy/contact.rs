@@ -929,7 +929,10 @@ impl State {
             return Err(refused(DiplomacyRefusal::OwnLink));
         }
         let o = self.dip_store()?;
-        if self.dip_contacts().iter().any(|(_, c)| self.dip_says(o, c, s.from()) || self.dip_announced(o, c).as_deref() == Some(s.from())) {
+        // a contact voted on needs a new one if false arrivals hid its first
+        let cut_off = |c: &Contact| c.pk == s.from() && token_to(o, &c.pk).is_none() && self.dip_link(o, c).peer_nonce.is_none();
+        let is = |c: &Contact| self.dip_says(o, c, s.from()) || self.dip_announced(o, c).as_deref() == Some(s.from());
+        if self.dip_contacts().iter().any(|(_, c)| is(c) && !cut_off(c)) {
             return Err(refused(DiplomacyRefusal::Void(VoidReason::KeyTaken)));
         }
         let i = self.dip_invite(token, Some(card.digest.clone()), now)?;

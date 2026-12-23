@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What up to m-1 hostile seats of ours cannot do with false small records.
+
+use molt_core::diplomacy::DIPLOMACY_FEATURE;
+use molt_core::ext_store::{Arrival, DipMark, DipRecord, Sent};
+use molt_net::ext_frames::Hash;
+use molt_storage::identity_sign;
+use rand_chacha::rand_core::{RngCore, SeedableRng};
+use rand_chacha::ChaCha20Rng;
+
+use super::contact_tests::Dao;
+use super::drive_tests::{runtime, Desk};
+use super::review_tests::{hand, Ghost, DAY};
+use crate::ext_store::shelf::hash_of;
+use crate::wallet_run::tests::finalize;
+use crate::State;
+
+const SEATS: [&str; 10] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+
+fn dao(seats: usize, m: u8) -> Dao {
+    Dao::of(Desk::of(&SEATS[..seats], m, &[DIPLOMACY_FEATURE]), "Ada")
+}
+
+fn arrival(a: &mut Dao, digest: &str, via: &str, at: u64, invite: Option<String>) -> DipRecord {
+    let rid = a.seat().republic_id();
+    let mut arr = Arrival { digest: digest.into(), via: via.into(), at, invite, sig: String::new() };
+    arr.sig = identity_sign(a.d.b.key(via), &arr.signed_bytes(&rid));
+    DipRecord::Arrival(arr)
+}
+
+fn mark(a: &mut Dao, root: &str, by: &str, n: u64, sent: Sent) -> DipRecord {
+    let rid = a.seat().republic_id();
+    let mut m = DipMark { root: root.into(), by: by.into(), n, stored: true, sent: Some(sent), released: false, held_gen: 1, sig: String::new() };
+    m.sig = identity_sign(a.d.b.key(by), &m.signed_bytes(&rid));
+    DipRecord::Mark(m)
+}
+
+fn to_all(a: &mut Dao, from: &str, rec: &DipRecord) {
+    for (st, _) in a.d.seats.iter_mut().filter(|(st, _)| st.member() != from) {
+        hand(st, from, rec);
+    }
+}
+
+fn digest(st: &State, id: &Hash) -> Option<[u8; 16]> {
+    st.dip.ext.open.as_ref().expect("open").shelf.rows().get(id).copied()
+}
+
+/// Each of `by` says the card came by a link nobody has.
+fn false_arrivals(a: &mut Dao, card: &str, by: &[&str]) {
+    let at = a.d.now + 3_000;
+    for by in by {
+        let rec = arrival(a, card, by, at, Some("ff".repeat(32)));
+        to_all(a, by, &rec);
+    }
+}
+
+/// Attempts to reach a contact in two weeks. Three of seven tell of false
+/// arrivals once, after the vote.
+fn reached(attack: bool) -> usize {
+    let (mut a, mut b) = (dao(7, 4), dao(7, 4));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.apply(vote);
+    if attack {
+        false_arrivals(&mut b, &draft.draft, &["e", "f", "g"]);
+    }
+    b.d.all(finalize);
+    b.pass(300);
+    b.pass_by(14 * DAY, 600, 1);
+    b.out.len()
+}
+
+#[test]
+fn false_arrivals_cut_no_contact_off() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    assert!(reached(false) > 0, "control");
+    assert!(reached(true) > 0, "never reached");
+}
+
+#[test]
+fn false_arrivals_remove_no_draft() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (dao(7, 4), dao(3, 2));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(300);
+    a.hear(&mut b);
+    let before = a.view().drafts;
+    assert_eq!(before.len(), 1, "control");
+    false_arrivals(&mut a, &before[0].draft, &["e", "f", "g"]);
+    a.pass(120);
+    assert_eq!(a.view().drafts.len(), 1);
+}
+
+/// All seats lost the way to a contact. Its next link leads there again.
+#[test]
+fn a_new_link_reaches_a_contact_that_was_cut_off() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.apply(vote);
+    false_arrivals(&mut b, &draft.draft, &["a", "b", "c"]);
+    let own = b.d.now + 3_000;
+    let rec = arrival(&mut b, &draft.draft, "a", own, Some("ff".repeat(32)));
+    hand(b.seat(), "b", &rec);
+    b.d.all(finalize);
+    b.pass_by(7_200, 60, 1);
+    assert!(b.out.is_empty(), "control: cut off");
+    let next = a.link();
+    b.import(&next);
+    assert!(b.view().drafts.is_empty(), "still the contact");
+    b.pass(300);
+    assert!(!b.out.is_empty());
+    a.hear(&mut b);
+    assert_eq!(a.view().drafts.len(), 1);
+    // with the way open the key is taken
+    assert!(b.seat().cmd_diplomacy_link_import(&next).is_err());
+}
+
+/// More small records than one root keeps, in another order at each seat.
+fn small_records(marks: bool, seats: usize, m: u8, keeps: usize) {
+    let mut a = dao(seats, m);
+    let p = Ghost::new(&mut a, 1, "P");
+    for seed in 0..2 {
+        let mut rng = ChaCha20Rng::seed_from_u64(seed);
+        let s = p.message(&format!("{seed:064x}"), "hello");
+        p.mail(a.seat(), &s, Some("hello"));
+        a.pass(300);
+        let (root, id) = (s.digest(), hash_of(&s.digest()));
+        let base = a.d.now + 1_000;
+        let mut all = Vec::new();
+        for (i, by) in (0_u64..).zip(&SEATS[1..seats]) {
+            if marks {
+                all.push(mark(&mut a, &root, by, 1 << 60, Sent { k: 1, at: base + 100 * i + 50 }));
+                // the newer one tells of an earlier attempt
+                all.push(mark(&mut a, &root, by, 1 << 61, Sent { k: 1, at: base + 10 * i }));
+            } else {
+                for _ in 0..2 {
+                    let invite = (rng.next_u32() % 3 == 0).then(|| "ab".repeat(32));
+                    let at = base + u64::from(rng.next_u32() % 2_000);
+                    all.push(arrival(&mut a, &root, by, at, invite));
+                }
+            }
+        }
+        for seat in 0..seats {
+            let mut mine: Vec<DipRecord> = all.iter().filter(|_| rng.next_u32() % 4 > 0).cloned().collect();
+            for i in (1..mine.len()).rev() {
+                mine.swap(i, usize::try_from(rng.next_u32()).expect("small") % (i + 1));
+            }
+            let from = if seat == 2 { "b" } else { "c" };
+            mine.iter().for_each(|r| hand(&mut a.d.seats[seat].0, from, r));
+        }
+        a.pass_by(3_600, 60, 2);
+        let first = digest(&a.d.seats[0].0, &id);
+        assert!(a.d.seats.iter().all(|(st, _)| digest(st, &id) == first), "m={m} seed {seed}: the stores differ");
+        a.pass_by(1_800, 60, 2);
+        assert_eq!(digest(&a.d.seats[0].0, &id), first, "m={m} seed {seed}: no end");
+        let e = a.seat().dip.ext.open.as_ref().expect("open").shelf.root(&id).expect("held");
+        let kept = if marks { super::book::marks(e).count() } else { super::book::arrivals(e).count() };
+        assert_eq!(kept, keeps, "m={m}");
+    }
+}
+
+#[test]
+fn small_records_in_any_order_leave_the_same_ones() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for (seats, m, keeps) in [(4, 2, 3), (5, 4, 4), (9, 8, 8), (10, 9, 8)] {
+        small_records(false, seats, m, keeps);
+        small_records(true, seats, m, keeps);
+    }
+}

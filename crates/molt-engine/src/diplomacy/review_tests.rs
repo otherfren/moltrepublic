@@ -3,7 +3,7 @@
 //! What one partner, or fewer than m seats, cannot do to the others.
 
 use molt_core::diplomacy::{connection, Card, DiplomacyRefusal, Folder, MessageState, MessageView, Said, Statement};
-use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, ExtText, Inbound, Receipt, Sent, Side};
+use molt_core::ext_store::{content_digest, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, ExtText, Inbound, Receipt, Sent, Side};
 use molt_core::consulate::ModeValue;
 use molt_core::vault::SecretBytes;
 use molt_core::Reply;
@@ -19,21 +19,21 @@ use crate::ext_store::shelf::{hash_of, StoreRecord};
 use crate::wallet_run::tests::finalize;
 use crate::State;
 
-const RELAY: &str = "ws://relay.example";
-const DAY: u64 = 86_400;
+pub(super) const RELAY: &str = "ws://relay.example";
+pub(super) const DAY: u64 = 86_400;
 
 /// A partner whose DAO key one test holds whole.
-struct Ghost {
-    sk: SigningKey,
-    pk: String,
-    nonce: String,
-    ours: String,
-    peer: String,
-    key: String,
+pub(super) struct Ghost {
+    pub(super) sk: SigningKey,
+    pub(super) pk: String,
+    pub(super) nonce: String,
+    pub(super) ours: String,
+    pub(super) peer: String,
+    pub(super) key: String,
 }
 
 impl Ghost {
-    fn new(a: &mut Dao, n: u8, name: &str) -> Self {
+    pub(super) fn new(a: &mut Dao, n: u8, name: &str) -> Self {
         let sk = SigningKey::from_bytes(&[n; 32]);
         let pk = hex::encode(sk.verifying_key().to_bytes());
         let key = a.view().key.expect("a key");
@@ -50,7 +50,7 @@ impl Ghost {
         g
     }
 
-    fn card(&self, rev: u32, name: &str, not_after: u64) -> Statement {
+    pub(super) fn card(&self, rev: u32, name: &str, not_after: u64) -> Statement {
         let card = Card {
             rev, name: name.into(), desc: String::new(), logo: None, inbox_epoch: 1, inbox_pk: "04".repeat(32),
             inbox_not_after: not_after, relays: vec![RELAY.into()],
@@ -58,25 +58,25 @@ impl Ghost {
         Statement::new(&self.pk, None, None, Said::Card(card)).expect("card")
     }
 
-    fn confirm(&self, rev: u32, card: &Statement) -> Statement {
+    pub(super) fn confirm(&self, rev: u32, card: &Statement) -> Statement {
         let conn = connection(&self.nonce, &self.ours);
         let said = Said::Confirm { rev, nonce: self.nonce.clone(), peer_nonce: Some(self.ours.clone()), card: card.digest() };
         Statement::new(&self.pk, Some(&self.key), Some(&conn), said).expect("confirm")
     }
 
-    fn message(&self, id: &str, text: &str) -> Statement {
+    pub(super) fn message(&self, id: &str, text: &str) -> Statement {
         let conn = connection(&self.nonce, &self.ours);
         let content = content_digest(Some(&ExtText(text.into())), None, &[]);
         Statement::new(&self.pk, Some(&self.key), Some(&conn), Said::Message { id: id.into(), reply_to: None, content }).expect("message")
     }
 
-    fn separate(&self) -> Statement {
+    pub(super) fn separate(&self) -> Statement {
         let conn = connection(&self.nonce, &self.ours);
         Statement::new(&self.pk, Some(&self.key), Some(&conn), Said::Separate).expect("notice")
     }
 
     /// What a listener of ours takes from the relay.
-    fn mail(&self, st: &mut State, s: &Statement, text: Option<&str>) {
+    pub(super) fn mail(&self, st: &mut State, s: &Statement, text: Option<&str>) {
         let mut signature = [0; 64];
         hex::decode_to_slice(identity_sign(&self.sk, &s.to_bytes()), &mut signature).expect("hex");
         let text = text.unwrap_or_default().as_bytes().to_vec();
@@ -86,33 +86,33 @@ impl Ghost {
 }
 
 /// A record as the hostile seat `from` puts it on the group's channel.
-fn hand(st: &mut State, from: &str, rec: &DipRecord) {
+pub(super) fn hand(st: &mut State, from: &str, rec: &DipRecord) {
     let hash = st.dip.ext.open.as_ref().expect("open").shelf.name(rec);
     for f in record_frames(Book::Diplomacy, hash, &rec.to_bytes()).expect("frames") {
         st.cmd_net_ext_frame(from, &f).expect("ack");
     }
 }
 
-fn holds(st: &State, s: &Statement) -> bool {
+pub(super) fn holds(st: &State, s: &Statement) -> bool {
     st.dip.ext.open.as_ref().expect("open").shelf.index().inbound(&hash_of(&s.digest())).is_some()
 }
 
-fn rows(st: &State, folder: Folder) -> Vec<MessageView> {
+pub(super) fn rows(st: &State, folder: Folder) -> Vec<MessageView> {
     match st.cmd_diplomacy_list(&super::message_tests::listing(folder)).expect("a page") {
         Reply::DiplomacyList(v) => v.rows,
         other => panic!("{other:?}"),
     }
 }
 
-fn kind(p: &super::post::Parcel) -> &'static str {
+pub(super) fn kind(p: &super::post::Parcel) -> &'static str {
     said(p).last().expect("said").said().tag()
 }
 
-fn count(d: &Dao, peer: &str, what: &str) -> usize {
+pub(super) fn count(d: &Dao, peer: &str, what: &str) -> usize {
     d.out.iter().filter(|p| p.peer == peer && kind(p) == what).count()
 }
 
-fn put_up(a: &mut Dao, to: &str, text: &str) -> Value {
+pub(super) fn put_up(a: &mut Dao, to: &str, text: &str) -> Value {
     a.seat().cmd_diplomacy_message(to.into(), Some(ExtText(text.into())), None, None).expect("put up");
     let cards = a.seat().proposals.iter().filter(|(_, p)| p.payload["op"] == "message");
     let card = cards.max_by_key(|(id, _)| **id).expect("a card").1.payload.clone();
@@ -120,11 +120,11 @@ fn put_up(a: &mut Dao, to: &str, text: &str) -> Value {
     card
 }
 
-const RECEIPT: &str = "molt-dip-receipt-v1";
-const MESSAGE: &str = "molt-dip-message-v1";
+pub(super) const RECEIPT: &str = "molt-dip-receipt-v1";
+pub(super) const MESSAGE: &str = "molt-dip-message-v1";
 
 /// What `from` has of this message, as `to` gets it from there.
-fn pass_on(a: &mut Dao, from: usize, to: usize, s: &Statement) {
+pub(super) fn pass_on(a: &mut Dao, from: usize, to: usize, s: &Statement) {
     let st = &a.d.seats[from].0;
     let o = st.dip.ext.open.as_ref().expect("open");
     let all: Vec<Vec<u8>> = o.shelf.root(&hash_of(&s.digest())).expect("held").records().filter_map(|h| st.ext_bytes(o, &h.hash)).collect();
@@ -880,18 +880,19 @@ fn a_root_costs_the_same_however_many_seats_there_are() {
         (super::book::arrivals(e).count(), super::book::marks(e).count(), e.digest())
     };
     let first = held(&a.d.seats[0].0);
-    assert_eq!((first.0, first.1), (3, 3));
+    assert_eq!((first.0, first.1), (4, 4), "as many as have to sign");
     assert!(a.d.seats.iter().all(|(st, _)| held(st) == first));
 }
 
 const SIZES: [usize; 5] = [3, 5, 10, 20, 40];
 
-fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, owner: &str, seats: usize) -> Option<molt_net::ext_frames::Hash> {
-    let spots = super::book::spots(&rec, seats);
+pub(super) fn open(o: &mut crate::ext_store::Open<Diplomacy>, rec: DipRecord, owner: &str, seats: usize) -> Option<molt_net::ext_frames::Hash> {
+    // the dearest: no root has more places
+    let spots = super::book::spots(&rec, seats, seats);
     o.shelf.open_root(rec, owner, "", spots, true).ok()
 }
 
-fn told_by(p: &Ghost, n: u64, text: &str) -> (Statement, DipRecord) {
+pub(super) fn told_by(p: &Ghost, n: u64, text: &str) -> (Statement, DipRecord) {
     let s = p.message(&format!("{n:064x}"), text);
     let rec = Inbound { stmt: hex::encode(s.to_bytes()), sig: "0".repeat(128), new_sig: None, text: Some(ExtText(text.into())), json: None };
     (s, DipRecord::Inbound(rec))
@@ -920,8 +921,9 @@ fn a_partner_has_room_for_its_mail_in_a_dao_of_any_size() {
     assert!(room.iter().all(|n| *n >= 70), "ten a day: {room:?}");
 }
 
-/// Half the seats fill the room of our texts, which needs no vote; 64 contacts
-/// need about 600 roots.
+/// Half the seats fill the room of our texts, which needs no vote. Each of 64
+/// contacts then needs five statements of its own, a rekey among them, and four
+/// of ours.
 #[test]
 fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
     let rt = runtime();
@@ -931,6 +933,10 @@ fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
     // found by one seat alone, or by all in turn
     for finders in [1, usize::MAX] {
         let held = SIZES.map(|seats| {
+            let own = |n: u64| {
+                let s = told_by(&p, n, "x").0;
+                DipRecord::Statement(DipStatement { stmt: hex::encode(s.to_bytes()), key: "11".repeat(32), sig: "0".repeat(128) })
+            };
             let n = a.seat().with_ext::<Diplomacy, _>(|_, o| {
                 let mut ids = Vec::new();
                 for by in 0..seats / 2 {
@@ -943,15 +949,17 @@ fn the_reserved_room_holds_what_all_contacts_need_in_a_dao_of_any_size() {
                     }));
                 }
                 let texts = ids.len();
-                ids.extend((0..600_u64).map_while(|n| {
-                    let by = usize::try_from(n).expect("small") % seats.min(finders);
-                    open(o, told_by(&p, n, "x").1, &format!("s{by}"), seats)
+                ids.extend((0..1_800_u64).map_while(|n| {
+                    let by = usize::try_from(n / 9).expect("small") % seats.min(finders);
+                    let (rec, payer) = if n % 9 < 5 { (told_by(&p, n, "x").1, format!("s{by}")) } else { (own(n), String::new()) };
+                    open(o, rec, &payer, seats)
                 }));
                 ids.iter().for_each(|id| o.shelf.discard(id));
-                ids.len() - texts
+                (ids.len() - texts) / 9
             });
             n.expect("open")
         });
-        assert_eq!(held, [600; 5], "at {SIZES:?} seats");
+        println!("contacts: {held:?}");
+        assert!(held.iter().all(|n| *n >= 64), "{held:?} contacts at {SIZES:?} seats");
     }
 }
