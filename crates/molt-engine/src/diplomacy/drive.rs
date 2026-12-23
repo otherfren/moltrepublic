@@ -299,6 +299,12 @@ impl State {
         is_compromised(&self.chain.diplomacy.group) || self.dao_removed().any(|r| r.given_up.is_some())
     }
 
+    /// It was, and no branch choice takes that back.
+    pub(super) fn dao_given_up_for_good(&self) -> bool {
+        let group = &self.chain.diplomacy.group;
+        is_compromised(group) && key_init_of(group).is_some_and(|(id, _)| self.dao_settled(id))
+    }
+
     /// The block an irreversible step of the DAO key waits for: its record's,
     /// or that of the vote that gives a key up.
     pub(crate) fn dao_key_waiting(&self) -> Option<(u64, u64)> {

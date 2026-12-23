@@ -163,6 +163,12 @@ pub(super) fn is_delivered(o: &Open<Diplomacy>, id: &str) -> bool {
     ix.own_message(id).and_then(|root| ix.own(root)).is_some_and(|t| is_acknowledged(o, &t.digest))
 }
 
+/// Our first confirm about this nonce, of those to `to` if given.
+pub(super) fn first_confirm<'a>(o: &'a Open<Diplomacy>, nonce: &str, to: Option<&str>) -> Option<&'a Statement> {
+    let ix = o.shelf.index();
+    ix.own_about(nonce).filter_map(|id| ix.own(id)).map(|t| &t.said).find(|s| to.map_or(true, |to| s.to() == Some(to)))
+}
+
 pub(super) fn refused(r: DiplomacyRefusal) -> MoltError {
     MoltError::Diplomacy(r)
 }
@@ -264,11 +270,39 @@ impl State {
         newest(&c.pk).or_else(before)?.to().map(str::to_string)
     }
 
-    /// The key of ours the partner knows, as far as it or we said so.
-    fn dip_named(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<String> {
+    /// The partner has not answered yet, by any key of its own.
+    fn dip_unanswered(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
+        !self.dip_link(o, c).active && self.dip_priors(o, c).is_empty()
+    }
+
+    /// Our key before is kept for this partner: without end once we replied to
+    /// its answer, else as long as a link works.
+    fn dip_waits_on(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
         let ix = o.shelf.index();
-        let ours = || ix.own_about(&c.nonce).next_back().and_then(|id| ix.own(id)).map(|t| t.said.from().to_string());
-        self.dip_known_as(o, c).or_else(ours)
+        let replied = |t: &Told| matches!(t.said.said(), Said::Confirm { peer_nonce: Some(_), .. });
+        let asked = || first_confirm(o, &c.nonce, None).map(|s| card_time(rev_of(s)));
+        ix.own_about(&c.nonce).filter_map(|id| ix.own(id)).any(replied)
+            || asked().map_or(true, |at| self.presence_now() < at.saturating_add(INVITE_SECS))
+    }
+
+    /// Since when this key of ours is in use: its first card.
+    pub(super) fn dip_key_since(o: &Open<Diplomacy>, key: &str) -> Option<u64> {
+        let ix = o.shelf.index();
+        ix.own_cards_of(key).next().and_then(|id| ix.own(id)).map(|t| card_time(rev_of(&t.said)))
+    }
+
+    /// The key of ours that `pk` compares, not being a contact yet: the one it
+    /// says it knows.
+    fn dip_addressed(&self, o: &Open<Diplomacy>, pk: &str, key: &str) -> String {
+        let ix = o.shelf.index();
+        let to = ix.confirms_of(pk).next_back().and_then(|id| ix.inbound(id)?.said.to());
+        to.filter(|to| self.dip_gen_of(to).is_some()).unwrap_or(key).to_string()
+    }
+
+    /// The same of a contact.
+    fn dip_compared(&self, o: &Open<Diplomacy>, c: &Contact, key: &str) -> String {
+        let known = self.dip_known_as(o, c).filter(|k| self.dip_unanswered(o, c) && self.dip_gen_of(k).is_some());
+        known.unwrap_or_else(|| key.to_string())
     }
 
     /// The key of ours before the one of `gen`, while the chain keeps it.
@@ -277,18 +311,20 @@ impl State {
     }
 
     /// The key we speak to this partner with, and its generation: the one it
-    /// knows. `None`: it knows only one that says nothing any more.
+    /// knows, and the current one while it has said nothing. `None`: it knows
+    /// only one that says nothing any more.
     pub(super) fn dip_key_for(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<(u32, String)> {
         let (gen, key) = self.dao.key()?;
-        match self.dip_named(o, c) {
-            Some(known) if known != key => self.dip_before(gen).filter(|(_, k)| *k == known),
+        match self.dip_known_as(o, c) {
+            Some(known) if known != key => self.dip_before(gen).filter(|(_, k)| *k == known && self.dip_waits_on(o, c)),
             _ => Some((gen, key.to_string())),
         }
     }
 
     /// It knows us by a key that will not speak again.
     fn dip_lost(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
-        self.dao.key().is_some() && self.dip_key_for(o, c).is_none() && !self.dip_named(o, c).is_some_and(|k| self.dao_is_ours(&k))
+        let ours = || self.dip_known_as(o, c).is_some_and(|k| self.dao_is_ours(&k));
+        self.dao.key().is_some() && self.dip_key_for(o, c).is_none() && !(ours() && self.dip_waits_on(o, c))
     }
 
     /// The keys that sign now: the current one, and the one before for
@@ -789,20 +825,26 @@ impl State {
         let Some(set) = super::drive::key_set_of(&self.chain.diplomacy.group, gen) else { return true };
         let now = self.presence_now();
         let Some((_, before)) = self.dip_before(set.gen) else { return false };
+        let ix = o.shelf.index();
+        let link = |i: &Invite| i.key.as_ref() == Some(&before) && now < i.at.saturating_add(INVITE_SECS) && !self.dip_link_dead(o, i);
+        if ix.links.iter().filter_map(|id| invite(o.shelf.root(id)?)).any(link) {
+            return true;
+        }
         self.dip_group().parties().any(|p| {
             let c = p.contact();
             let conn = self.dip_conn(o, c).unwrap_or_default();
-            let ix = o.shelf.index();
             let told_of = |k: &str| {
                 let of = move |id: &&Hash| ix.own(id).is_some_and(|t| matches!(t.said.said(), Said::Rekey { key, .. } if key == k));
                 ix.own_rekeys(&conn).filter(of).filter_map(|id| o.shelf.root(id)).map(|e| e.life.taken).collect::<Vec<_>>()
             };
             // more than one: the partner's key changed as well
             let first = told_of(set.key()).into_iter().min_by_key(|t| t.unwrap_or(u64::MAX));
-            let named = self.dip_named(o, c);
-            // a partner told of the key before may vote on it yet
+            let named = self.dip_known_as(o, c);
+            // a partner told of the key before may vote on it yet, or answer it
             let may = named.as_deref() != Some(set.key()) && !told_of(&before).is_empty();
-            let asks = may || named.as_ref() == Some(&before);
+            let by_it = |id: &Hash| ix.own(id).is_some_and(|t| t.said.from() == before);
+            let asked = named.is_none() && self.dip_unanswered(o, c) && ix.own_about(&c.nonce).any(by_it);
+            let asks = (may || asked || named.as_ref() == Some(&before)) && self.dip_waits_on(o, c);
             match p {
                 // ended for good: only the notice is still to be said
                 Party::Ended(e) if self.dao_settled(e.id) => asks && self.dip_untold(o, p, now),
@@ -851,7 +893,7 @@ impl State {
         DraftView {
             draft: c.digest.clone(),
             imported: token_to(o, pk).is_some(),
-            fingerprint: fingerprint(key, pk),
+            fingerprint: fingerprint(&self.dip_addressed(o, pk, key), pk),
             common: self.dip_common(&c.card),
             external: outside(&c.card),
         }
@@ -899,7 +941,7 @@ impl State {
                 } else {
                     ContactState::WaitingPartner
                 },
-                fingerprint: key.as_ref().map(|k| fingerprint(k, &c.pk)).unwrap_or_default(),
+                fingerprint: key.as_ref().map(|k| fingerprint(&o.map_or(k.clone(), |o| self.dip_compared(o, &c, k)), &c.pk)).unwrap_or_default(),
                 new_fingerprint: key.as_ref().zip(new.as_ref()).map(|(k, new)| fingerprint(k, new)),
                 limit,
                 limit_ours: open(ours),
@@ -910,7 +952,8 @@ impl State {
                 relays: c.relays,
             }})
             .collect();
-        let links = o.map_or(0, |o| o.shelf.index().links.len());
+        let open = |o: &Open<Diplomacy>, id: &Hash| o.shelf.root(id).and_then(invite).is_some_and(|i| !self.dip_link_dead(o, i));
+        let links = o.filter(|_| !self.dao_given_up()).map_or(0, |o| o.shelf.index().links.iter().filter(|id| open(o, id)).count());
         let card = o.is_some_and(|o| self.dip_own_card(o, now).is_some());
         let mode = self.diplomacy_mode().value;
         Ok(Reply::DiplomacyContacts(Box::new(ContactsView { mode, key, key_trouble: self.dao_key_trouble(), card, links, drafts, contacts })))
@@ -918,7 +961,8 @@ impl State {
 
     fn dip_invite(&self, token: MemberSecret, card: Option<String>, now: u64) -> Result<Invite, MoltError> {
         let sk = self.identity_sk.as_ref().ok_or(refused(DiplomacyRefusal::StoreBehind))?;
-        let mut i = Invite { token, card, by: self.member(), at: now, sig: String::new() };
+        let key = if card.is_none() { self.dao.key().map(|(_, k)| k.to_string()) } else { None };
+        let mut i = Invite { token, card, key, by: self.member(), at: now, sig: String::new() };
         i.sig = identity_sign(sk, &i.signed_bytes(&self.republic_id()));
         Ok(i)
     }
@@ -994,7 +1038,8 @@ impl State {
             None => cards(o).find(|(_, s)| s.digest == draft),
         };
         let (pk, card) = found.ok_or(refused(DiplomacyRefusal::UnknownDraft))?;
-        if !same_fingerprint(typed, &fingerprint(&key, &pk)) {
+        let ours = old.as_ref().map_or_else(|| self.dip_addressed(o, &pk, &key), |c| self.dip_compared(o, c, &key));
+        if !same_fingerprint(typed, &fingerprint(&ours, &pk)) {
             return Err(refused(DiplomacyRefusal::Fingerprint));
         }
         let common = self.dip_common(&card.card);

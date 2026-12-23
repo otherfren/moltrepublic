@@ -6,7 +6,7 @@
 use molt_core::diplomacy::{
     fingerprint, Contact, ContactState, ContactView, DiplomacyRefusal, Folder, History, MessageState, Said, Statement, LIMIT_DEFAULT,
 };
-use molt_core::ext_store::{DipRecord, ExtText, Inbound};
+use molt_core::ext_store::{DipRecord, ExtText, Inbound, Invite, MemberSecret};
 use serde_json::{json, Value};
 
 use super::book::End;
@@ -15,6 +15,7 @@ use super::drive_tests::runtime;
 use super::group::{Ended, Party};
 use super::message_tests::{peer, rows_of, say, state, talk};
 use crate::chain::test_support::Builder;
+use crate::wallet_run::tests::finalize;
 
 const DAY: u64 = 86_400;
 
@@ -284,6 +285,117 @@ fn an_end_that_is_not_final_drops_no_share() {
     talk(&mut a, &mut b, 6);
     assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
     delivers(&mut a, &mut b, "after");
+}
+
+/// The partner compares and votes on the key its link names, and hears of the
+/// new one afterwards.
+#[test]
+fn a_link_outlives_a_new_key() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let link = a.link();
+    renew(&mut a, 2);
+    assert_eq!(a.d.held(), [2; 3]);
+    let draft = b.import(&link);
+    let theirs = draft.fingerprint.clone();
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(120);
+    a.hear(&mut b);
+    let draft = a.view().drafts.remove(0);
+    assert_eq!(draft.fingerprint, theirs);
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    talk(&mut a, &mut b, 6);
+    assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::VerifyAgain));
+    verify(&mut b);
+    talk(&mut a, &mut b, 4);
+    assert_eq!(contact(&mut a).fingerprint, contact(&mut b).fingerprint);
+    delivers(&mut a, &mut b, "after");
+}
+
+/// No longer than it works, and not beside a new one.
+#[test]
+fn a_link_of_an_old_key_ends() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    a.link();
+    renew(&mut a, 2);
+    assert_eq!((a.view().links, a.d.held()), (1, vec![2; 3]));
+    // a seat makes one with the old key
+    a.d.now += DAY;
+    a.pass(60);
+    let (now, old) = (a.d.now, a.seat().dip_group().keys[0].1.clone());
+    let st = &mut a.d.seats[1].0;
+    let mut i = Invite { token: MemberSecret("5e".repeat(32)), card: None, key: Some(old), by: st.member(), at: now, sig: String::new() };
+    i.sig = molt_storage::identity_sign(st.identity_sk.as_ref().expect("key"), &i.signed_bytes(&st.republic_id()));
+    assert!(st.ext_put::<super::Diplomacy>(vec![DipRecord::Invite(i)]).is_err());
+    a.d.now += 30 * DAY;
+    a.pass(120);
+    assert_eq!((a.view().links, a.d.held()), (0, vec![1; 3]));
+
+    a.link();
+    assert_eq!(a.view().links, 1);
+    a.apply(json!({ "op": "key_init", "gen": 3, "reason": "compromise" }));
+    assert_eq!(a.view().links, 0, "at once");
+    a.d.all(finalize);
+    a.pass(120);
+    let left = |st: &crate::State| st.dip.ext.open.as_ref().expect("open").shelf.index().links.len();
+    assert!(a.d.seats.iter().all(|(st, _)| left(st) == 0));
+}
+
+/// The partner votes on the key we read out to it.
+#[test]
+fn a_partner_not_heard_yet_gets_the_new_key() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for old in [false, true] {
+        let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+        let draft = b.import(&a.link());
+        let vote = b.propose(&draft);
+        b.decide(vote);
+        b.pass(120);
+        b.out.clear();
+        renew(&mut b, 2);
+        b.pass_by(8 * 3_600, 30, 1);
+        a.hear(&mut b);
+        let v = a.view();
+        let read_out = fingerprint(&v.key.expect("key"), &b.view().key.expect("key"));
+        let draft = v.drafts.iter().find(|d| (d.fingerprint == read_out) != old);
+        let Some(draft) = draft else { continue };
+        let vote = a.propose(draft);
+        a.decide(vote);
+        talk(&mut a, &mut b, 6);
+        let now = if old { ContactState::VerifyAgain } else { ContactState::Active };
+        assert_eq!((contact(&mut a).state, contact(&mut b).state), (now, ContactState::Active));
+        assert!(old || contact(&mut a).fingerprint == contact(&mut b).fingerprint);
+    }
+}
+
+/// A partner that answers the old key too late.
+#[test]
+fn an_unanswered_contact_ends_visibly() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = (Dao::new("Ada"), Dao::new("Ben"));
+    let draft = b.import(&a.link());
+    let vote = b.propose(&draft);
+    b.decide(vote);
+    b.pass(120);
+    a.hear(&mut b);
+    renew(&mut b, 2);
+    assert_eq!(b.d.held(), [2; 3]);
+    b.d.now += 31 * DAY;
+    b.pass(120);
+    assert_eq!(b.d.held(), [1; 3]);
+    let draft = a.view().drafts.remove(0);
+    let vote = a.propose(&draft);
+    a.decide(vote);
+    a.pass(120);
+    b.hear(&mut a);
+    assert_eq!(contact(&mut b).state, ContactState::Relink);
 }
 
 /// An old key given up as compromised tells nobody of the new one.

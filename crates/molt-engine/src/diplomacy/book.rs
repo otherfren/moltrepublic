@@ -524,6 +524,13 @@ impl State {
                 if now >= i.at.saturating_add(INVITE_SECS) || ahead(i.at) {
                     return Err(Verdict::No("time"));
                 }
+                // the block with the key may come later
+                if i.key.as_ref().is_some_and(|k| !self.dao_is_ours(k)) {
+                    return Err(Verdict::Wait);
+                }
+                if self.dip_link_dead(o, i) {
+                    return Err(Verdict::No("a link of an old key"));
+                }
                 let ix = o.shelf.index();
                 let others = ix.links.iter().chain(&ix.taken).filter(|r| **r != id).filter_map(|r| o.shelf.root(r).and_then(invite));
                 if others.filter(|x| x.by == i.by).count() >= LINKS_PER_SEAT {
@@ -860,24 +867,40 @@ impl State {
         Ok(Verdict::Took)
     }
 
+    /// Nobody can meet us by this link of ours: its key is given up or gone, or
+    /// it was made after the next key was in use.
+    pub(super) fn dip_link_dead(&self, o: &Open<Diplomacy>, i: &Invite) -> bool {
+        let Some(key) = &i.key else { return false };
+        let g = self.dip_group();
+        let newest = g.keys.last().filter(|(_, k)| k != key);
+        let since = newest.and_then(|(_, k)| Self::dip_key_since(o, k));
+        !self.dao_is_ours(key) || self.dao_given_up_for_good() || since.is_some_and(|at| i.at > at.saturating_add(SKEW_SECS))
+    }
+
     /// Our own statement is no longer said. It follows from the statement
     /// and the chain, or seats would hand each other what one has dropped.
     /// `new`: it is not in the store.
     fn dip_own_over(&self, o: &Open<Diplomacy>, f: &Facts, s: &Statement, new: bool) -> bool {
+        let ix = o.shelf.index();
         match s.said() {
+            // the first of each key says since when that is in use
+            Said::Card(c) if ix.own_cards_of(s.from()).next().and_then(|r| ix.own(r)).map_or(true, |t| c.rev <= contact::rev_of(&t.said)) => {
+                !self.dao_is_ours(s.from())
+            }
             Said::Card(c) => {
                 let newer = f.own_card.as_ref().filter(|(rev, d)| *d != s.digest() && c.rev < *rev);
                 let replaced = newer.is_some_and(|(rev, _)| f.now >= contact::card_time(*rev).saturating_add(REPLACED_SECS));
                 f.now >= c.inbox_not_after || replaced
             }
-            // the newest stays as long as its contact: the next one counts on
+            // the newest stays as long as its contact: the next one counts on.
+            // The first to each key too: it says since when we know that
             Said::Confirm { rev, nonce, .. } => {
-                let ix = o.shelf.index();
                 let same = |t: &&Told| matches!(t.said.said(), Said::Confirm { nonce: n, .. } if n == nonce);
                 let all = ix.own_confirms_of(s.from(), s.to().unwrap_or_default()).rev().filter_map(|r| ix.own(r));
                 let last = all.into_iter().find(same);
                 let older = last.is_some_and(|t| (contact::rev_of(&t.said), t.said.reference()) > (*rev, s.reference()));
-                older || !f.group.parties().any(|p| p.contact().nonce == *nonce)
+                let first = contact::first_confirm(o, nonce, s.to()).map_or(true, |t| *rev <= contact::rev_of(t));
+                older && !first || !f.group.parties().any(|p| p.contact().nonce == *nonce)
             }
             Said::Message { id, .. } => !new && f.group.message(id).is_none() && o.shelf.root(&hash_of(id)).is_none(),
             Said::Separate => !f.group.ended.iter().any(|e| Some(e.contact.pk.as_str()) == s.to()),
@@ -898,7 +921,8 @@ impl State {
         let ix = o.shelf.index();
         if let Some(i) = invite(e) {
             let used = f.used.contains(&hex::encode(id));
-            return if used { Fate::Ends(End::Used, String::new()) } else { goes(f.now >= i.at.saturating_add(INVITE_SECS)) };
+            let over = f.now >= i.at.saturating_add(INVITE_SECS) || self.dip_link_dead(o, i);
+            return if used { Fate::Ends(End::Used, String::new()) } else { goes(over) };
         }
         if let Some(t) = ix.own(id) {
             return goes(self.dip_own_over(o, f, &t.said, false));
