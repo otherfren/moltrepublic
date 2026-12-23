@@ -770,6 +770,61 @@ fn an_answer_that_never_left_reads_discarded() {
     assert_eq!((s.status, s.expired), (Status::Discarded, true));
 }
 
+/// The retention runs on while off: what is over its time does not come
+/// back with `on`, nor from a seat that slept through it.
+#[test]
+fn the_retention_runs_on_while_off() {
+    let mut w = World::serving(&ABC);
+    let (early, late, open) = (w.take_in("a", "one"), w.take_in("a", "two"), w.take_in("a", "three"));
+    let note = w.write("a", 1);
+    w.run(6);
+    let first = w.draft(&early, "b", 1, "first");
+    let second = w.draft(&late, "b", 2, "second");
+    w.commit(answer(&w, &early, &first));
+    w.commit(send(&w, &note));
+    w.heads(&ABC);
+    w.run(4);
+    w.pass(40_000);
+    w.commit(answer(&w, &late, &second));
+    w.heads(&ABC);
+    w.run(4);
+    let until = w.result("a", &late).available_until.expect("released");
+    w.commit(mode(1, "off", 1));
+    w.heads(&ABC);
+    w.run(4);
+    let c = w.at("c");
+    w.seats[c].up = false;
+    w.skip(RETENTION - 20_000);
+    for name in ["a", "b"] {
+        assert!(w.life(name, &early).is_none() && w.life(name, &note).is_none(), "{name} drops it while off");
+        assert!(w.life(name, &late).is_some());
+    }
+    assert!(w.life("c", &early).is_some(), "it slept");
+    w.commit(mode(2, "on", 1));
+    let on = w.b.blocks.last().expect("a head").clone();
+    w.seats[c].up = true;
+    w.st("c").receive_block(on);
+    w.run(1);
+    w.heads(&ABC);
+    w.run(130);
+    for name in ABC {
+        assert!(w.life(name, &early).is_none() && w.life(name, &note).is_none(), "{name}");
+        let r = w.result(name, &early);
+        assert_eq!((r.status.status, r.status.expired, r.text), (Status::Answered, true, None), "{name}");
+        assert_eq!(code(w.call(name, ExternalAsk::Message { id: x(&note) })), Code::NotFound);
+        let r = w.result(name, &late);
+        assert_eq!((r.text, r.available_until), (Some(x("second")), Some(until)), "{name}: its time did not start again");
+        assert_eq!(w.status(name, &open), Status::Discarded);
+    }
+    w.skip(until - w.now);
+    w.heads(&ABC);
+    w.run(2);
+    for name in ABC {
+        assert!(w.life(name, &late).is_none(), "{name}");
+        assert_eq!(w.result(name, &late).text, None);
+    }
+}
+
 #[test]
 fn a_revoked_key_reads_nothing() {
     let mut w = World::serving(&ABC);
