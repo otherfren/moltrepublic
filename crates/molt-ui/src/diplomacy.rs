@@ -111,10 +111,9 @@ pub(crate) fn size(bytes: u32) -> String {
     }
 }
 
-/// The message a payload is about.
+/// The listed message a vote is about: one still voted on is in no list.
 pub(crate) fn root_of(v: &Value) -> Option<String> {
     match check(v).ok()? {
-        DiplomacyOp::Message(m) => Some(m.id),
         DiplomacyOp::Cancel(c) => Some(c.id),
         _ => None,
     }

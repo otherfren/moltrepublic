@@ -133,8 +133,8 @@ Any member may put a message to a confirmed partner up for vote (1.4).
 
 ### 1.19 Proposals apart
 
-The partner never sees an open proposal. Members see it under **Proposals** and,
-marked as not decided, in the outbox and the history.
+Open proposals appear only in a separate internal area, never in the shared
+history. The partner gets the message only after the decision.
 
 ### 1.20 Mailbox and reply proposals
 
@@ -395,8 +395,9 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 ```
 
 - **Folders:** search, partner filter, order and pages of 50 work alike. Search
-  covers the start of the texts. The outbox adds the delivery state and the open
-  proposals.
+  covers the start of the texts. The outbox adds the delivery state. A message
+  still voted on is in none of them, only under **Proposals**; a vote to take one
+  back also stands with its message.
 - **History:** both directions with one partner, opened at the selected message.
 - **Vote cards:** a message card shows the exact text and JSON, and for a reply the
   original. A contact card shows fingerprint and relays. Without the text or the

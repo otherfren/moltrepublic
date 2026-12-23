@@ -388,9 +388,29 @@ mod on_screen {
         assert!(shown(&ui, "we agree"));
         press(&ui, false, "Approve");
         assert_eq!(voted.get(), 6);
+        assert!(!shown(&ui, "Open"), "the card is all there is");
+    }
+
+    /// A take-back vote stands with its message, which keeps its text.
+    #[test]
+    fn a_take_back_vote_opens_its_message() {
+        let (ui, _shown) = screen("proposals", 0);
+        let mut f = known();
+        f.group.push((9, message_op(1, None)));
+        let cancel = value(DiplomacyOp::Cancel(CancelMessage { id: hex(1) }));
+        f.open = vec![cancel.clone()];
+        crate::mirror::apply_surfaces(&ui, &voting(0, f, vec![vote(7, cancel)]));
+        ui.set_selected_surface("diplomacy".into());
+        ui.set_selected_view("proposals".into());
+        settle();
         press(&ui, false, "Open");
         let g = ui.global::<Diplomacy>();
         assert_eq!((ui.get_selected_view().as_str(), g.get_selected().as_str()), ("outbox", hex(1).as_str()));
+        let m = ours(1, MessageState::Signing, "we agree");
+        land(&ui, with_item(Views { list: Some(page(vec![m.clone()], 0, 1)), ..Views::default() }, m));
+        assert_eq!(Handle::find_by_accessible_label(&ui, "we agree").count(), 2, "list and details");
+        assert!(shown(&ui, "Take back the message to Harbour") && shown(&ui, "Approve"));
+        assert!(!shown(&ui, "Take back"), "asked already");
     }
 
     #[test]

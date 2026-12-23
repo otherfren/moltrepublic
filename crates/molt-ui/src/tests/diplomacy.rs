@@ -188,7 +188,9 @@ fn a_message_card_shows_the_voted_text_or_takes_no_approval() {
     let p = vote(7, message_op(1, Some(8)));
     let row = dressed(0, &p, &f);
     assert_eq!((row.text.as_str(), row.blocked.as_str()), ("Reply to Harbour", "Text not here yet"));
-    assert_eq!(row.request, hex(1));
+    assert_eq!(row.request, "", "in no list before it is decided");
+    let cancel = vote(8, value(DiplomacyOp::Cancel(CancelMessage { id: hex(1) })));
+    assert_eq!(dressed(0, &cancel, &f).request, hex(1));
     f.said.insert(7, crate::diplomacy::Said { text: "yes".into(), json: "{}".into(), original: "may we?".into(), ..Default::default() });
     let row = dressed(0, &p, &f);
     assert_eq!((row.dip.text.as_str(), row.dip.json.as_str(), row.dip.original.as_str()), ("yes", "{}", "may we?"));

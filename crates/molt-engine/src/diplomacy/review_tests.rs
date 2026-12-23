@@ -318,7 +318,7 @@ fn a_vote_shows_the_text_it_is_about() {
     a.pass(60);
     hand(a.seat(), "b", &DipRecord::Content(meant));
     a.pass(60);
-    assert_eq!(shown(&mut a), ["We accept.", "We accept."]);
+    assert_eq!(shown(&mut a), ["We accept."], "on the card, in no list");
 }
 
 /// Two cards of one number.
