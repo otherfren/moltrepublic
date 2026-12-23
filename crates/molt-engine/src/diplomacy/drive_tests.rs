@@ -127,6 +127,7 @@ impl Desk {
             }
             st.dip_tick(now);
             st.dao_tick();
+            st.ext_send(now);
         }
         for (from, name) in names.iter().enumerate() {
             let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();

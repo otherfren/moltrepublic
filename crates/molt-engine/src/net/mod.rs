@@ -1341,6 +1341,8 @@ mod test_support;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
+pub(crate) use delivery_tests::attach_group;
+#[cfg(test)]
 mod demo_mesh_tests;
 #[cfg(test)]
 mod files_tests;

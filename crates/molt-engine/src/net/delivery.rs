@@ -1890,6 +1890,8 @@ impl State {
         self.ext_tick(now);
         self.dip_tick(now);
         self.dao_tick();
+        // after the DAO key's frames: a signature waits for them
+        self.ext_send(now);
         self.retry_settled_restore_approvals();
         // A2.2: held seals land once their round has passed
         self.drain_held_seals();

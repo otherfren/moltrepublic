@@ -49,6 +49,14 @@ impl molt_net::EngineSink for AskSink {
 /// service port): its tasks never deliver, only the control queue takes the
 /// asks. Needs a tokio runtime.
 pub(super) fn attach_dead_group(st: &mut crate::State, replaying: bool) {
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("ws://127.0.0.1:{}", dead.local_addr().expect("addr").port());
+    drop(dead);
+    attach_group(st, &url, replaying);
+}
+
+/// The same on a relay of the test's own.
+pub(crate) fn attach_group(st: &mut crate::State, url: &str, replaying: bool) {
     let (health_tx, health_rx) = tokio::sync::watch::channel(molt_net::group_runtime::GroupHealth {
         subscribed: true,
         replaying,
@@ -59,10 +67,7 @@ pub(super) fn attach_dead_group(st: &mut crate::State, replaying: bool) {
         m.create_group().expect("group");
         m
     }));
-    let dead = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let url = format!("ws://127.0.0.1:{}", dead.local_addr().expect("addr").port());
-    drop(dead);
-    let channel = molt_net::ritual_net::GroupChannel::new(molt_net::dial::Dialer::direct(), vec![url], [7u8; 32]);
+    let channel = molt_net::ritual_net::GroupChannel::new(molt_net::dial::Dialer::direct(), vec![url.to_string()], [7u8; 32]);
     let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
     let handle = molt_net::group_runtime::spawn_group(
         channel.clone(),

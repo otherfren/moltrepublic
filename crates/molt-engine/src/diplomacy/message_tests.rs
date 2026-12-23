@@ -590,6 +590,7 @@ fn one_beat_with_thirty_partners_and_five_thousand_messages() {
         st.presence.clock_override = Some(now + i);
         st.dip_tick(now + i);
         st.dao_tick();
+        st.ext_send(now + i);
         worst = worst.max(one.elapsed());
     }
     let all = start.elapsed();
@@ -742,6 +743,7 @@ fn first_marks_go_before_own_records_but_not_all() {
     for i in 1..=3 {
         st.presence.clock_override = Some(now + i);
         st.dip_tick(now + i);
+        st.ext_send(now + i);
         for f in st.dip.ext.sent.replace(Vec::new()).expect("a test wire") {
             if let Ok(ExtFrame::Part(p)) = ExtFrame::from_frame(&f) {
                 order.push(if matches!(DipRecord::from_bytes(&p.bytes), Ok(DipRecord::Mark(_))) { 'm' } else { 'o' });

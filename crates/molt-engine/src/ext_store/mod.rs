@@ -471,7 +471,7 @@ impl State {
         }
     }
 
-    /// The store's beat.
+    /// The Consulate's beat.
     pub(crate) fn ext_tick(&mut self, now: u64) {
         #[cfg(test)]
         relay_tests::run_jobs(self);
@@ -524,7 +524,6 @@ impl State {
             st.ext_settle(o, now);
             st.ext_write_if_due(o, now);
             st.ext_plan_summary(o, now);
-            st.ext_send(o, now);
         });
         true
     }
@@ -715,18 +714,19 @@ impl State {
         self.group_net.as_ref().map_or(0, |g| g.handle.controls_failed())
     }
 
-    fn ext_congested<B: Rules>(&self) -> bool {
+    fn ext_congested(&self) -> bool {
         #[cfg(test)]
-        if B::runtime(self).sent.is_some() {
-            return B::runtime(self).congested;
+        if self.ext.sent.is_some() {
+            return self.ext.congested;
         }
         self.group_net.as_ref().is_some_and(|g| g.handle.congested(Duration::from_secs(CONGESTED_SECS)))
     }
 
-    /// Frames to send on this beat. A relay that limits its rate refuses
-    /// what is over: the store backs off, the chain's frames share it.
-    fn ext_pace<B: Rules>(&self, o: &mut Open<B>, now: u64) -> usize {
+    /// Frames a book may send on this beat. A relay that limits its rate
+    /// refuses what is over: the store backs off, the chain's frames share it.
+    fn ext_pace<B: Rules>(&mut self, now: u64) -> usize {
         let failed = self.ext_failed::<B>();
+        let Some(o) = B::runtime_mut(self).open.as_mut() else { return 0 };
         if failed != o.failed {
             // a new runtime counts from zero
             if failed > o.failed {
@@ -740,17 +740,14 @@ impl State {
         if o.pace < FRAMES_PER_BEAT && now >= o.paced_at + FASTER_SECS {
             (o.pace, o.paced_at) = (o.pace + 1, now);
         }
-        if self.ext_congested::<B>() {
-            // the chain fills a slow relay by itself: never nothing, or it starves the store
-            return usize::from(now.abs_diff(o.sent_at) >= YIELD_SECS);
-        }
         o.pace
     }
 
-    fn ext_room<B: Rules>(&self) -> usize {
+    fn ext_room(&self) -> usize {
         #[cfg(test)]
-        if let Some(sent) = B::runtime(self).sent.as_ref() {
-            return (64 - QUEUE_RESERVE).saturating_sub(sent.len());
+        if self.ext.sent.is_some() || self.dip.ext.sent.is_some() {
+            let sent = [&self.ext.sent, &self.dip.ext.sent].into_iter().flatten().map(Vec::len).sum();
+            return (64 - QUEUE_RESERVE).saturating_sub(sent);
         }
         self.group_net.as_ref().map_or(0, |g| g.handle.control_room().saturating_sub(QUEUE_RESERVE).min(g.handle.bulk_room()))
     }
@@ -764,20 +761,46 @@ impl State {
         self.group_net.as_ref().is_some_and(|g| g.handle.publish_bulk(frame))
     }
 
-    /// Sends the beat's frames, one item after the other: marks, own records, a
-    /// want, the summary, then what others lack.
-    fn ext_send<B: Rules>(&mut self, o: &mut Open<B>, now: u64) {
-        for _ in 0..self.ext_pace(o, now) {
-            if self.ext_room::<B>() == 0 || (o.tx.is_empty() && !self.ext_next(o, now)) {
-                return;
-            }
-            let Some(frame) = o.tx.front().cloned() else { return };
-            if !self.ext_publish::<B>(frame) {
-                return;
-            }
-            o.tx.pop_front();
-            o.sent_at = now;
+    /// Sends the beat's frames. The books share one budget and take turns
+    /// frame by frame, over the beats too: a busy one leaves the other half.
+    pub(crate) fn ext_send(&mut self, now: u64) {
+        let mut left = [self.ext_pace::<Consulate>(now), self.ext_pace::<Diplomacy>(now)];
+        let mut all = left[0].max(left[1]);
+        if self.ext_congested() {
+            // the chain fills a slow relay by itself: never nothing, or it starves the store
+            let sent = [self.ext.open.as_ref().map(|o| o.sent_at), self.dip.ext.open.as_ref().map(|o| o.sent_at)];
+            all = all.min(usize::from(sent.into_iter().flatten().all(|at| now.abs_diff(at) >= YIELD_SECS)));
         }
+        while all > 0 && left != [0, 0] {
+            let turn = usize::from(self.ext_dip_next);
+            let book = if left[turn] > 0 { turn } else { 1 - turn };
+            let sent = if book == 0 { self.ext_send_one::<Consulate>(now) } else { self.ext_send_one::<Diplomacy>(now) };
+            if sent {
+                left[book] -= 1;
+                all -= 1;
+                self.ext_dip_next = book == 0;
+            } else {
+                left[book] = 0;
+            }
+        }
+    }
+
+    /// Sends a book's next frame, one item after the other: marks, own
+    /// records, a want, the summary, then what others lack.
+    fn ext_send_one<B: Rules>(&mut self, now: u64) -> bool {
+        self.with_ext::<B, _>(|st, o| {
+            if st.ext_room() == 0 || (o.tx.is_empty() && !st.ext_next(o, now)) {
+                return false;
+            }
+            let Some(frame) = o.tx.front().cloned() else { return false };
+            let sent = st.ext_publish::<B>(frame);
+            if sent {
+                o.tx.pop_front();
+                o.sent_at = now;
+            }
+            sent
+        })
+        .unwrap_or(false)
     }
 
     /// Fills the send queue with the next item. `false`: nothing to say.

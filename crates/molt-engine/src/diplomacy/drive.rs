@@ -36,8 +36,9 @@ const RETRY_SECS: u64 = 60;
 /// Frames waiting for the group; every one is said again later.
 const TX_MAX: usize = 64;
 const FRAMES_PER_BEAT: usize = 8;
-/// Slots of the control queue left to everybody else.
-const QUEUE_RESERVE: usize = 24;
+/// Slots of the control queue left to everybody else, eight of them to the
+/// two books.
+const QUEUE_RESERVE: usize = 32;
 /// Frames of one seat looked at per minute.
 const FRAMES_PER_MIN: u32 = 240;
 
@@ -844,6 +845,12 @@ impl State {
 
     pub(super) fn dao_heard(&self) -> Option<u64> {
         self.dao.heard
+    }
+
+    /// The `n`th of the frames of `len` bytes this seat says for a test.
+    pub(super) fn dao_say(&mut self, n: u8, len: usize) {
+        let o = self.dao.open.as_mut().expect("open");
+        o.queue(DipFrame::Round1([n; 32], vec![0; len]));
     }
 
     /// Runs this seat is in, and steps that wait for the store.

@@ -155,6 +155,7 @@ impl World {
         let mut out = Vec::new();
         for s in self.seats.iter_mut().filter(|s| s.up) {
             s.st.ext_tick(self.now);
+            s.st.ext_send(self.now);
             let sent = s.st.ext.sent.replace(Vec::new()).expect("a test wire");
             assert!(sent.len() <= FRAMES_PER_BEAT, "{} sent {}", s.name, sent.len());
             out.extend(sent.into_iter().map(|f| (s.name.clone(), f)));
