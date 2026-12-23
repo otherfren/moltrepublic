@@ -657,3 +657,19 @@ fn a_partner_fills_no_other_partners_echoes() {
 fn control_a_partner_fills_no_other_partners_echoes() {
     a_partner_fills_no_other_partners_echoes_when(false);
 }
+
+/// A deletion voted after the end takes the place of the vote that ended it,
+/// so the notice waits for the later one (design 12).
+#[test]
+fn a_purge_delays_the_notice_and_loses_it_not() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    a.decide(json!({ "op": "separate", "peer": p.peer, "history": "keep" }));
+    a.apply(json!({ "op": "purge", "peer": p.peer }));
+    a.pass(400);
+    assert_eq!(count(&a, &p.peer, "molt-dip-separate-v1"), 0);
+    a.pass(600);
+    assert!(count(&a, &p.peer, "molt-dip-separate-v1") > 0, "ten minutes, or once it is final");
+}
