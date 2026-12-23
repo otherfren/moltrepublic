@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What one partner, or fewer than m seats, cannot do to the others.
+
+use molt_core::diplomacy::{connection, Card, Folder, MessageState, MessageView, Said, Statement};
+use molt_core::ext_store::{content_digest, Book, DipRecord, ExtText, Receipt, Side};
+use molt_core::vault::SecretBytes;
+use molt_core::Reply;
+use molt_daokey::seal;
+use molt_net::ext_frames::record_frames;
+use molt_storage::{identity_sign, SigningKey};
+use serde_json::{json, Value};
+
+use super::contact_tests::{said, Dao};
+use super::drive_tests::runtime;
+use super::Diplomacy;
+use crate::ext_store::shelf::hash_of;
+use crate::State;
+
+const RELAY: &str = "ws://relay.example";
+const DAY: u64 = 86_400;
+
+/// A partner whose DAO key one test holds whole.
+struct Ghost {
+    sk: SigningKey,
+    pk: String,
+    nonce: String,
+    ours: String,
+    peer: String,
+    key: String,
+}
+
+impl Ghost {
+    fn new(a: &mut Dao, n: u8, name: &str) -> Self {
+        let sk = SigningKey::from_bytes(&[n; 32]);
+        let pk = hex::encode(sk.verifying_key().to_bytes());
+        let key = a.view().key.expect("a key");
+        let g = Self { sk, pk, nonce: format!("{n:02x}").repeat(32), ours: format!("{:02x}", n + 100).repeat(32), peer: format!("{n:02x}").repeat(8), key };
+        a.decide(json!({ "op": "contact", "peer": g.peer, "rev": 1, "pk": g.pk, "name": name, "nonce": g.ours, "relays": [RELAY] }));
+        let card = g.card(1, name, a.d.now + 300 * DAY);
+        let confirm = g.confirm(1, &card);
+        for i in 0..3 {
+            g.mail(&mut a.d.seats[i].0, &card, None);
+            g.mail(&mut a.d.seats[i].0, &confirm, None);
+        }
+        a.pass(300);
+        a.out.clear();
+        g
+    }
+
+    fn card(&self, rev: u32, name: &str, not_after: u64) -> Statement {
+        let card = Card {
+            rev, name: name.into(), desc: String::new(), logo: None, inbox_epoch: 1, inbox_pk: "04".repeat(32),
+            inbox_not_after: not_after, relays: vec![RELAY.into()],
+        };
+        Statement::new(&self.pk, None, None, Said::Card(card)).expect("card")
+    }
+
+    fn confirm(&self, rev: u32, card: &Statement) -> Statement {
+        let conn = connection(&self.nonce, &self.ours);
+        let said = Said::Confirm { rev, nonce: self.nonce.clone(), peer_nonce: Some(self.ours.clone()), card: card.digest() };
+        Statement::new(&self.pk, Some(&self.key), Some(&conn), said).expect("confirm")
+    }
+
+    fn message(&self, id: &str, text: &str) -> Statement {
+        let conn = connection(&self.nonce, &self.ours);
+        let content = content_digest(Some(&ExtText(text.into())), None, &[]);
+        Statement::new(&self.pk, Some(&self.key), Some(&conn), Said::Message { id: id.into(), reply_to: None, content }).expect("message")
+    }
+
+    fn separate(&self) -> Statement {
+        let conn = connection(&self.nonce, &self.ours);
+        Statement::new(&self.pk, Some(&self.key), Some(&conn), Said::Separate).expect("notice")
+    }
+
+    /// What a listener of ours takes from the relay.
+    fn mail(&self, st: &mut State, s: &Statement, text: Option<&str>) {
+        let mut signature = [0; 64];
+        hex::decode_to_slice(identity_sign(&self.sk, &s.to_bytes()), &mut signature).expect("hex");
+        let text = text.unwrap_or_default().as_bytes().to_vec();
+        let e = seal::Envelope { statement: s.to_bytes(), signature, text, json: Vec::new(), second: None };
+        st.cmd_net_dip_mail(&self.peer, &SecretBytes(e.encode().expect("fits").to_vec()), None).expect("ack");
+    }
+}
+
+/// A record as the hostile seat `from` puts it on the group's channel.
+fn hand(st: &mut State, from: &str, rec: &DipRecord) {
+    let hash = st.dip.ext.open.as_ref().expect("open").shelf.name(rec);
+    for f in record_frames(Book::Diplomacy, hash, &rec.to_bytes()).expect("frames") {
+        st.cmd_net_ext_frame(from, &f).expect("ack");
+    }
+}
+
+fn holds(st: &State, s: &Statement) -> bool {
+    st.dip.ext.open.as_ref().expect("open").shelf.index().inbound(&hash_of(&s.digest())).is_some()
+}
+
+fn rows(st: &State, folder: Folder) -> Vec<MessageView> {
+    match st.cmd_diplomacy_list(folder, None, 0).expect("a page") {
+        Reply::DiplomacyList(v) => v.rows,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn kind(p: &super::post::Parcel) -> &'static str {
+    said(p).last().expect("said").said().tag()
+}
+
+fn count(d: &Dao, peer: &str, what: &str) -> usize {
+    d.out.iter().filter(|p| p.peer == peer && kind(p) == what).count()
+}
+
+fn put_up(a: &mut Dao, to: &str, text: &str) -> Value {
+    a.seat().cmd_diplomacy_message(to.into(), Some(ExtText(text.into())), None, None).expect("put up");
+    let cards = a.seat().proposals.iter().filter(|(_, p)| p.payload["op"] == "message");
+    let card = cards.max_by_key(|(id, _)| **id).expect("a card").1.payload.clone();
+    a.pass(10);
+    card
+}
+
+const RECEIPT: &str = "molt-dip-receipt-v1";
+const MESSAGE: &str = "molt-dip-message-v1";
+
+/// What `from` has of this message, as `to` gets it from there.
+fn pass_on(a: &mut Dao, from: usize, to: usize, s: &Statement) {
+    let st = &a.d.seats[from].0;
+    let o = st.dip.ext.open.as_ref().expect("open");
+    let all: Vec<Vec<u8>> = o.shelf.root(&hash_of(&s.digest())).expect("held").records().filter_map(|h| st.ext_bytes(o, &h.hash)).collect();
+    let name = a.d.seats[from].0.member();
+    for bytes in all {
+        hand(&mut a.d.seats[to].0, &name, &DipRecord::from_bytes(&bytes).expect("a record"));
+    }
+}
+
+/// A partner alone, without a hostile seat of ours: its two texts split four
+/// seats in halves, and three have to sign.
+#[test]
+fn a_partner_alone_blocks_no_receipt_in_three_of_four() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::of(super::drive_tests::Desk::of(&["a", "b", "c", "d"], 3, &[molt_core::diplomacy::DIPLOMACY_FEATURE]), "Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let first = p.message(&"aa".repeat(32), "first");
+    p.mail(a.seat(), &first, Some("first"));
+    a.pass(900);
+    assert!(count(&a, &p.peer, RECEIPT) > 0, "control: a receipt with three of four");
+    a.out.clear();
+    let id = "bb".repeat(32);
+    let two = [p.message(&id, "one"), p.message(&id, "two")];
+    for (i, s) in two.iter().enumerate() {
+        p.mail(&mut a.d.seats[i].0, s, Some(["one", "two"][i]));
+        pass_on(&mut a, i, i + 2, s);
+    }
+    a.pass_by(6 * 3_600, 20, 2);
+    let texts: Vec<_> = (0..4).map(|s| rows(&a.d.seats[s].0, Folder::Inbox)[0].external.as_ref().and_then(|e| e.text.clone()).map(|t| t.0)).collect();
+    assert!(count(&a, &p.peer, RECEIPT) > 0, "never acknowledged");
+    assert!(texts.iter().all(|t| *t == texts[0]), "{texts:?}");
+}
+
+/// No m seats could sign its receipt in all that time. It goes, no seat hands
+/// it back to another, and the partner may say it again.
+#[test]
+fn a_message_never_acknowledged_goes_and_may_come_again() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let head = a.d.b.blocks.last().expect("tip").height;
+    let others = |st: &State| super::drive_tests::ABC.into_iter().filter(|s| *s != st.member()).map(|s| (s.to_string(), head + 1)).collect();
+    a.d.all(|st| st.chain.peer_heights = others(st));
+    let m = p.message(&"aa".repeat(32), "hello");
+    p.mail(a.seat(), &m, Some("hello"));
+    a.pass(120);
+    assert!(a.d.seats.iter().all(|(st, _)| holds(st, &m)), "control");
+    a.pass_by(8 * DAY, 600, 1);
+    assert!(!a.d.seats.iter().any(|(st, _)| holds(st, &m)), "it stays");
+    a.d.all(|st| st.chain.peer_heights.clear());
+    p.mail(a.seat(), &m, Some("hello"));
+    a.pass(900);
+    assert!(a.d.seats.iter().all(|(st, _)| holds(st, &m)), "said again, and refused");
+    assert!(count(&a, &p.peer, RECEIPT) > 0);
+}
+
+/// Twenty partners, one of them with far too much: each comes up.
+#[test]
+fn partners_take_turns() {
+    let all = || (0..100).map(|n| (0, n)).chain((1..20).map(|p| (p, 1_000 * p)));
+    let of = |turn| super::contact::in_turns(all(), turn, |n| (n != 1_000).then_some(n));
+    let mut seen = std::collections::BTreeSet::new();
+    for turn in 0..100 {
+        let now = of(turn);
+        assert_eq!(now.len(), 12);
+        assert!(now.iter().filter(|n| **n < 100).count() <= 1, "{now:?}");
+        seen.extend(now);
+    }
+    assert_eq!(seen.iter().filter(|n| **n >= 1_000).count(), 18, "all but the one that is not due");
+    let few = super::contact::in_turns(all().filter(|(p, _)| *p < 3), 0, Some);
+    assert_eq!(few.iter().filter(|n| **n < 100).count(), 10, "free places are used");
+}
+
+/// One partner says different things under one id to different
+/// seats; the others' receipts must still go out.
+#[test]
+fn a_partner_with_two_texts_blocks_no_other_partners_receipts() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let (p, q) = (Ghost::new(&mut a, 1, "P"), Ghost::new(&mut a, 2, "Q"));
+    let first = q.message(&"aa".repeat(32), "first");
+    q.mail(a.seat(), &first, Some("first"));
+    a.pass(600);
+    assert!(count(&a, &q.peer, RECEIPT) > 0, "control: a receipt within ten minutes");
+
+    for i in 0..13_u64 {
+        let id = format!("{i:064x}");
+        for seat in 0..3 {
+            let low = |n: &u32| p.message(&id, &format!("{seat}/{n}")).digest().starts_with("00");
+            let text = format!("{seat}/{}", (0..).find(low).expect("some"));
+            p.mail(&mut a.d.seats[seat].0, &p.message(&id, &text), Some(&text));
+        }
+    }
+    a.out.clear();
+    let next = q.message(&"bb".repeat(32), "next");
+    assert!(!next.digest().starts_with("00"));
+    q.mail(a.seat(), &next, Some("next"));
+    a.pass_by(6 * 3_600, 20, 2);
+    assert!((0..3).all(|s| holds(&a.d.seats[s].0, &next)), "all seats have it");
+    assert!(count(&a, &q.peer, RECEIPT) > 0, "Q is not acknowledged");
+    let texts = |i: usize| {
+        let of = rows(&a.d.seats[i].0, Folder::Inbox).into_iter().filter(|r| r.peer == p.peer);
+        let mut t: Vec<String> = of.filter_map(|r| Some(r.external?.text?.0)).collect();
+        t.sort();
+        t
+    };
+    assert_eq!(texts(0).len(), 13, "one text under each id");
+    assert_eq!((texts(0), texts(0)), (texts(1), texts(2)));
+    assert!(count(&a, &p.peer, RECEIPT) >= 13, "P gets its own as well");
+    // what does not count is gone everywhere
+    let held = |st: &State| st.dip.ext.open.as_ref().expect("open").shelf.index().messages_of(&connection(&p.nonce, &p.ours)).count();
+    assert_eq!(a.d.seats.iter().map(|(st, _)| held(st)).collect::<Vec<_>>(), [13; 3]);
+}
+
+/// The receipt is one of the partner's key over this very statement.
+#[test]
+fn a_receipt_of_another_statement_delivers_nothing() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let cards = [put_up(&mut a, &p.peer, "One"), put_up(&mut a, &p.peer, "Two")];
+    for c in cards {
+        a.decide(c);
+    }
+    a.pass(900);
+    let sent: Vec<Statement> = a.out.iter().filter(|x| kind(x) == MESSAGE).map(|x| said(x).remove(0)).collect();
+    let (one, two) = (sent[0].clone(), sent.iter().find(|s| **s != sent[0]).expect("two").clone());
+    let good = one.receipt().expect("a receipt");
+    let sig = identity_sign(&p.sk, &good.to_bytes());
+    // the first one's signature under the second one's digest
+    hand(a.seat(), "c", &DipRecord::Receipt(Receipt { digest: two.digest(), side: Side::Theirs, sig: sig.clone() }));
+    // our own seat's word for the partner's
+    let own = identity_sign(a.d.b.key("c"), &two.receipt().expect("one").to_bytes());
+    hand(a.seat(), "c", &DipRecord::Receipt(Receipt { digest: two.digest(), side: Side::Theirs, sig: own }));
+    let delivered = |a: &mut Dao| rows(a.seat(), Folder::Outbox).iter().filter(|r| r.state == MessageState::Delivered).count();
+    assert_eq!(delivered(&mut a), 0);
+    p.mail(a.seat(), &good, None);
+    assert_eq!(delivered(&mut a), 1);
+}

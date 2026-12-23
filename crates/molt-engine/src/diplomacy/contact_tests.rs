@@ -31,9 +31,12 @@ pub(super) struct Dao {
 
 impl Dao {
     pub(super) fn new(name: &str) -> Self {
-        let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+        Self::of(Desk::new(&[DIPLOMACY_FEATURE]), name)
+    }
+
+    pub(super) fn of(mut d: Desk, name: &str) -> Self {
         d.all(|st| {
-            for seat in super::drive_tests::ABC {
+            for seat in st.roster() {
                 st.chain.member_relays.insert(seat.to_string(), vec![RELAY.to_string()]);
             }
         });

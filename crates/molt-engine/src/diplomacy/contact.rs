@@ -7,7 +7,7 @@
 //! The card and each confirm follow from the chain and the store, so any seat
 //! writes the same bytes and signs nothing it is handed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use base64::Engine as _;
 use molt_core::diplomacy::{
@@ -36,6 +36,8 @@ pub(super) const INVITE_SECS: u64 = 30 * 86_400;
 const LINGER_SECS: u64 = 30 * 86_400;
 /// Statements of one kind that wait for signers at once.
 const WANTS_OF_KIND: usize = 12;
+/// How long those stay the same ones, time enough to get a signature.
+const TURN_SECS: u64 = 1_800;
 /// How long the key before is still heard and still signs, after a partner
 /// took the new one: something may be under way.
 const GRACE_SECS: u64 = 14 * 86_400;
@@ -53,6 +55,29 @@ const RELAY_SEATS: usize = 2;
 /// When the card of this number was signed.
 pub(super) fn card_time(rev: u32) -> u64 {
     u64::from(rev).saturating_mul(CARD_SLOT_SECS)
+}
+
+/// The first [`WANTS_OF_KIND`] of what waits, one partner after the other: what
+/// one of them brings on itself costs its own places only.
+pub(super) fn in_turns<K: Ord, T, U>(all: impl Iterator<Item = (K, T)>, turn: u64, wanted: impl Fn(T) -> Option<U>) -> Vec<U> {
+    let mut by: BTreeMap<K, VecDeque<T>> = BTreeMap::new();
+    for (partner, one) in all {
+        by.entry(partner).or_default().push_back(one);
+    }
+    let at = |n: usize| usize::try_from(turn).unwrap_or(0) % n.max(1);
+    let mut queues: VecDeque<VecDeque<T>> = by.into_values().collect();
+    queues.rotate_left(at(queues.len()));
+    for q in &mut queues {
+        q.rotate_left(at(q.len()));
+    }
+    let mut out = Vec::new();
+    while let Some(mut q) = queues.pop_front().filter(|_| out.len() < WANTS_OF_KIND) {
+        if let Some(one) = std::iter::from_fn(|| q.pop_front()).find_map(&wanted) {
+            out.push(one);
+            queues.push_back(q);
+        }
+    }
+    out
 }
 
 /// Whether the key before the one taken into use at `taken` still counts.
@@ -557,6 +582,10 @@ impl State {
             Party::Live(id, _) => self.dip_gate(*id) == Gate::Due,
             Party::Ended(_) => self.dip_lingers(o, *p, now),
         })?;
+        // one of two texts under an id
+        if matches!(t.said.said(), Said::Message { id, .. } if o.shelf.index().message(t.said.conn().unwrap_or_default(), id) != Some(root)) {
+            return None;
+        }
         // told once it can be answered: the card comes with it
         if matches!(t.said.said(), Said::Rekey { key, .. } if card_of(o, key).is_none()) {
             return None;
@@ -565,19 +594,22 @@ impl State {
     }
 
     /// What the DAO has to sign now. Few of a kind at once: one that finds no
-    /// signers must not keep another kind from them.
+    /// signers must not keep another kind from them, nor another partner.
     pub(super) fn dip_wants(&self, now: u64) -> Vec<(sign::Statement, u32)> {
         let Some(o) = self.dip.ext.open.as_ref().filter(|_| !self.dip_mute()) else { return Vec::new() };
         let g = self.dip_group();
         let mut out: Vec<(sign::Statement, u32)> = Vec::new();
+        let turn = now / TURN_SECS;
         // each with the key that says it
         let ask = |kind, s: &Statement| s.signers().into_iter().filter_map(|k| Some((named(kind, s), self.dip_gen_of(k)?))).collect::<Vec<_>>();
         let missing = |s: &Statement| o.shelf.root(&hash_of(&s.reference())).is_none();
         let ended = g.ended.iter().filter(|e| self.dip_gate(e.id) == Gate::Due);
-        let notices = ended.filter_map(|e| self.dip_notice(o, &e.contact)).filter(|s| missing(s));
-        out.extend(notices.take(WANTS_OF_KIND).flat_map(|s| ask(SignKind::Separate, &s)));
-        let receipts = o.shelf.index().owed.iter().filter_map(|root| self.dip_receipt(o, root, now));
-        out.extend(receipts.take(WANTS_OF_KIND).flat_map(|s| ask(SignKind::Receipt, &s)));
+        let notices = in_turns(ended.map(|e| (&e.contact.peer, e)), turn, |e| self.dip_notice(o, &e.contact).filter(missing));
+        out.extend(notices.iter().flat_map(|s| ask(SignKind::Separate, s)));
+        let ix = o.shelf.index();
+        let owed = ix.owed.iter().filter_map(|root| Some((ix.inbound(root)?.said.from(), root)));
+        let receipts = in_turns(owed, turn, |root| self.dip_receipt(o, root, now));
+        out.extend(receipts.iter().flat_map(|s| ask(SignKind::Receipt, s)));
         if self.diplomacy_mode().value != ModeValue::On {
             return out;
         }
@@ -585,16 +617,16 @@ impl State {
             let slot = u32::try_from(now / CARD_SLOT_SECS).ok();
             out.extend(slot.and_then(|rev| self.dip_card(o, rev, now)).into_iter().flat_map(|s| ask(SignKind::Card, &s)));
         }
-        let due = g.contacts.iter().filter(|(id, _)| self.dip_gate(*id) == Gate::Due);
-        let confirms = due.filter_map(|(_, c)| self.dip_confirm(o, c, now)).filter(|s| missing(s));
-        out.extend(confirms.take(WANTS_OF_KIND).flat_map(|s| ask(SignKind::Confirm, &s)));
-        let rekeys = self.dip_rekeys(o, &g).filter(|s| self.dip_unsigned(o, s));
-        out.extend(rekeys.take(WANTS_OF_KIND).flat_map(|s| ask(SignKind::Rekey, &s)));
-        let limits = g.contacts.iter().filter_map(|(_, c)| self.dip_limit(o, c)).filter(|s| missing(s));
-        out.extend(limits.take(WANTS_OF_KIND).flat_map(|s| ask(SignKind::Limit, &s)));
-        let unsigned = g.messages.iter().filter(|d| !d.cancelled && o.shelf.index().own_message(&d.message.id).is_none());
-        let messages = unsigned.filter_map(|d| self.dip_message_due(o, &g, d));
-        out.extend(messages.take(WANTS_OF_KIND).flat_map(|s| ask(SignKind::Message, &s)));
+        let due = || g.contacts.iter().filter(|(id, _)| self.dip_gate(*id) == Gate::Due).map(|(_, c)| (&c.peer, c));
+        let confirms = in_turns(due(), turn, |c| self.dip_confirm(o, c, now).filter(missing));
+        out.extend(confirms.iter().flat_map(|s| ask(SignKind::Confirm, s)));
+        let rekeys = in_turns(due(), turn, |c| self.dip_rekey(o, c).filter(|s| self.dip_unsigned(o, s)));
+        out.extend(rekeys.iter().flat_map(|s| ask(SignKind::Rekey, s)));
+        let limits = in_turns(g.contacts.iter().map(|(_, c)| (&c.peer, c)), turn, |c| self.dip_limit(o, c).filter(missing));
+        out.extend(limits.iter().flat_map(|s| ask(SignKind::Limit, s)));
+        let unsigned = g.messages.iter().filter(|d| !d.cancelled && ix.own_message(&d.message.id).is_none());
+        let messages = in_turns(unsigned.map(|d| (&d.message.peer, d)), turn, |d| self.dip_message_due(o, &g, d));
+        out.extend(messages.iter().flat_map(|s| ask(SignKind::Message, s)));
         out
     }
 

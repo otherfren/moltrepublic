@@ -44,7 +44,8 @@ pub(crate) struct Index {
     confirms: BTreeMap<String, Newest>,
     /// These by their connection: the partner's key can change.
     separates: BTreeMap<String, BTreeSet<Hash>>,
-    messages: BTreeMap<String, BTreeMap<String, Hash>>,
+    /// A partner can say two things under one id.
+    messages: BTreeMap<String, BTreeMap<String, BTreeSet<Hash>>>,
     limits: BTreeMap<String, Newest>,
     rekeys: BTreeMap<String, Newest>,
     own_cards: BTreeMap<String, Newest>,
@@ -169,9 +170,11 @@ impl Index {
             Said::Separate if add => drop(self.separates.entry(conn.to_string()).or_default().insert(*id)),
             Said::Separate => cut(&mut self.separates, &conn.to_string(), |s| s.remove(id), BTreeSet::is_empty),
             Said::Message { id: m, .. } if add => {
-                self.messages.entry(conn.to_string()).or_default().insert(m.clone(), *id);
+                self.messages.entry(conn.to_string()).or_default().entry(m.clone()).or_default().insert(*id);
             }
-            Said::Message { id: m, .. } => cut(&mut self.messages, &conn.to_string(), |s| s.remove(m), BTreeMap::is_empty),
+            Said::Message { id: m, .. } => {
+                cut(&mut self.messages, &conn.to_string(), |s| cut(s, m, |s| s.remove(id), BTreeSet::is_empty), BTreeMap::is_empty);
+            }
             _ => {}
         }
         let Some(receipt) = t.said.receipt().map(|r| hash_of(&r.reference())) else { return };
@@ -239,16 +242,28 @@ impl Index {
         self.own_about.get(nonce).into_iter().flatten().map(|(_, id)| id)
     }
 
+    /// The one of a partner's texts under this id that counts: with our
+    /// receipt before without, then the lowest digest. Every seat that has the
+    /// same records takes the same.
     pub(super) fn message(&self, conn: &str, id: &str) -> Option<&Hash> {
-        self.messages.get(conn)?.get(id)
+        self.counts(self.messages.get(conn)?.get(id)?)
     }
 
+    fn counts<'a>(&self, texts: &'a BTreeSet<Hash>) -> Option<&'a Hash> {
+        texts.iter().min_by_key(|r| (!self.is_receipted(r), **r))
+    }
+
+    pub(super) fn is_receipted(&self, id: &Hash) -> bool {
+        self.inbound(id).is_some_and(|t| t.receipted)
+    }
+
+    /// Also those that do not count.
     pub(super) fn messages_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {
-        self.messages.get(conn).into_iter().flat_map(BTreeMap::values)
+        self.messages.get(conn).into_iter().flat_map(BTreeMap::values).flatten()
     }
 
     pub(super) fn all_messages(&self) -> impl Iterator<Item = &Hash> {
-        self.messages.values().flat_map(BTreeMap::values)
+        self.messages.values().flat_map(BTreeMap::values).filter_map(|texts| self.counts(texts))
     }
 
     pub(super) fn all_contents(&self) -> impl Iterator<Item = &Hash> {

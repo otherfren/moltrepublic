@@ -45,6 +45,10 @@ pub(super) struct Desk {
     pub(super) b: Builder,
     pub(super) seats: Vec<(State, tempfile::TempDir)>,
     pub(super) now: u64,
+    names: Vec<&'static str>,
+    m: u8,
+    /// Seats that have not heard where the others stand.
+    pub(super) unsure: Vec<usize>,
 }
 
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
@@ -59,21 +63,30 @@ impl Desk {
     }
 
     pub(super) fn new(features: &[&str]) -> Self {
-        let mut b = Builder::new_with_features(&ABC, 2, &["block-v2"], false);
+        Self::of(&ABC, 2, features)
+    }
+
+    pub(super) fn of(names: &[&'static str], m: u8, features: &[&str]) -> Self {
+        let mut b = Builder::new_with_features(names, m, &["block-v2"], false);
         for f in features {
-            b.commit_org(1, "set_features", f, &["a", "b"]);
+            b.commit_org(1, "set_features", f, &names[..usize::from(m)]);
         }
-        let seats = ABC
+        let seats = names
             .iter()
             .map(|s| {
-                let (mut st, tmp, _) = crate::tests::stored_chain_signer(&b, s, &ABC);
+                let (mut st, tmp, _) = crate::tests::stored_chain_signer(&b, s, names);
+                st.replica.as_mut().expect("a genesis").rule_m = m;
                 still(&mut st);
                 (st, tmp)
             })
             .collect();
-        let mut d = Self { b, seats, now: 1_800_000_000 };
+        let mut d = Self { b, seats, now: 1_800_000_000, names: names.to_vec(), m, unsure: Vec::new() };
         d.pass(1);
         d
+    }
+
+    fn signers(&self) -> Vec<&'static str> {
+        self.names[..usize::from(self.m)].to_vec()
     }
 
     pub(super) fn all(&mut self, f: impl Fn(&mut State)) {
@@ -82,14 +95,14 @@ impl Desk {
 
     pub(super) fn commit(&mut self, id: u64, payload: Value) {
         let change = molt_core::ChainChange::Applied { proposal_id: id, surface: Surface::Diplomacy, payload };
-        let block = self.b.commit(change, &["a", "b"]);
+        let block = self.b.commit(change, &self.signers());
         self.all(|st| {
             st.receive_block(block.clone());
         });
     }
 
     pub(super) fn org(&mut self, id: u64, op: &str, value: &str) {
-        let block = self.b.commit_org_block(id, op, value, &["a", "b"]);
+        let block = self.b.commit_org_block(id, op, value, &self.signers());
         self.all(|st| {
             st.receive_block(block.clone());
         });
@@ -104,16 +117,21 @@ impl Desk {
     }
 
     pub(super) fn beat(&mut self) {
-        let now = self.now;
-        self.all(|st| {
+        let (now, names) = (self.now, self.names.clone());
+        let unsure = self.unsure.clone();
+        for (i, (st, _)) in self.seats.iter_mut().enumerate() {
             let me = st.member();
-            for other in ABC.iter().filter(|s| **s != me) {
+            for other in names.iter().filter(|s| **s != me) {
                 heard(st, other, now, now);
+                if !unsure.contains(&i) {
+                    st.chain.head_reports += 1;
+                    st.chain.peer_head_n.insert((*other).to_string(), st.chain.head_reports);
+                }
             }
             st.dip_tick(now);
             st.dao_tick();
-        });
-        for (from, name) in ABC.iter().enumerate() {
+        }
+        for (from, name) in names.iter().enumerate() {
             let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
             for frame in frames {
                 for to in (0..self.seats.len()).filter(|to| *to != from) {
@@ -130,10 +148,13 @@ impl Desk {
     }
 
     pub(super) fn reopen(&mut self) {
-        self.all(|st| {
-            (st.dao, st.dip) = Default::default();
-            still(st);
-        });
+        (0..self.seats.len()).for_each(|i| self.reopen_seat(i));
+    }
+
+    pub(super) fn reopen_seat(&mut self, i: usize) {
+        let st = &mut self.seats[i].0;
+        (st.dao, st.dip) = Default::default();
+        still(st);
     }
 
     pub(super) fn held(&self) -> Vec<usize> {

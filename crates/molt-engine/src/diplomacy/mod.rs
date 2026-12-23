@@ -49,4 +49,6 @@ mod message_tests;
 #[cfg(test)]
 mod rekey_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod sign_tests;

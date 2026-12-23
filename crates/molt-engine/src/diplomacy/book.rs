@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use molt_core::diplomacy::{connection, Contact, History, Said, Statement};
+use molt_core::diplomacy::{connection, key_of, Contact, History, Said, Statement};
 use molt_core::ext_store::{
     content_digest, inbox_root, Arrival, Book, DipContent, DipMark, DipRecord, DipStatement, Inbound, Invite, Receipt, Sent, Side,
 };
@@ -35,6 +35,9 @@ const UNDECIDED_SECS: u64 = 86_400;
 const DAY_MESSAGES: usize = 60;
 /// A clock this much ahead is taken.
 const SKEW_SECS: u64 = 3_600;
+/// How long a partner's other text under an id is held: until every seat had
+/// the chance to see both.
+const RIVAL_SECS: u64 = 3_600;
 
 const CONTENT: Slot = Slot(0, String::new());
 const INBOUND: Slot = Slot(2, String::new());
@@ -86,6 +89,14 @@ pub(crate) enum End {
         /// Our receipt.
         receipt: Option<String>,
     },
+}
+
+/// How a partner's statement comes in.
+#[derive(Clone, Copy)]
+struct Came {
+    local: bool,
+    /// Our DAO has signed for it.
+    receipted: bool,
 }
 
 enum Fate {
@@ -247,6 +258,11 @@ pub(super) fn arrived(e: &Entry) -> u64 {
     arrivals(e).map(|a| a.at).min().unwrap_or(e.life.since)
 }
 
+/// The last seat's word on that. No single one shortens it.
+fn last_arrival(e: &Entry) -> u64 {
+    arrivals(e).map(|a| a.at).max().unwrap_or(e.life.since)
+}
+
 /// The chain and the shelf as one sweep needs them.
 pub(crate) struct Facts {
     now: u64,
@@ -318,9 +334,13 @@ impl State {
             own_card: self.dip_own_card(o, now).map(|c| (c.card.rev, c.digest)),
             used,
             epoch: self.dip_epoch(o, now),
-            retention: self.compaction_windows().0.saturating_mul(86_400),
+            retention: self.dip_retention(),
             open: self.dip_open_votes(),
         }
+    }
+
+    fn dip_retention(&self) -> u64 {
+        self.compaction_windows().0.saturating_mul(86_400)
     }
 
     fn dip_seat_signed(&self, seat: &str, bytes: &[u8], sig: &str) -> Result<(), Verdict> {
@@ -337,6 +357,9 @@ impl State {
         }
         let rid = self.republic_id();
         let ahead = |at: u64| at > now.saturating_add(SKEW_SECS);
+        let found = |o: &Open<Diplomacy>| -> Vec<Arrival> {
+            o.waiting.of(&id).filter_map(|w| if let DipRecord::Arrival(a) = w { Some(a.clone()) } else { None }).collect()
+        };
         match rec {
             DipRecord::Statement(s) => self.dip_place_own(o, rec, s, now, local),
             DipRecord::Content(c) => {
@@ -357,9 +380,8 @@ impl State {
                 if !both || !identity_verify(st.from(), &st.to_bytes(), &i.sig) {
                     return Err(Verdict::No("signature"));
                 }
-                let found = o.waiting.of(&id).filter_map(|w| if let DipRecord::Arrival(a) = w { Some(a.clone()) } else { None });
-                let found: Vec<Arrival> = found.collect();
-                self.dip_admit(o, i, &st, &found, now, local)
+                let found = found(o);
+                self.dip_admit(o, i, &st, &found, now, Came { local, receipted: false })
             }
             DipRecord::Arrival(a) => {
                 self.dip_seat_signed(&a.via, &a.signed_bytes(&rid), &a.sig)?;
@@ -372,20 +394,28 @@ impl State {
                 let i = o.waiting.of(&id).find_map(|w| if let DipRecord::Inbound(i) = w { Some(i.clone()) } else { None });
                 let i = i.ok_or(Verdict::Wait)?;
                 let st = i.statement().map_err(|_| Verdict::No("shape"))?;
-                self.dip_admit(o, &i, &st, std::slice::from_ref(a), now, local)
+                self.dip_admit(o, &i, &st, std::slice::from_ref(a), now, Came { local, receipted: false })
             }
             DipRecord::Receipt(r) => {
                 let ix = o.shelf.index();
+                let waits = || o.waiting.of(&id).find_map(|w| if let DipRecord::Inbound(i) = w { Some(i.clone()) } else { None });
+                // a text that alone would not come in any more: its receipt lets it in
+                let late = if r.side == Side::Ours && ix.inbound(&id).is_none() { waits() } else { None };
                 let said = match r.side {
-                    Side::Ours => ix.inbound(&id),
-                    Side::Theirs => ix.own_said(&r.digest).and_then(|root| ix.own(root)),
+                    Side::Ours => ix.inbound(&id).map(|t| t.said.clone()).or_else(|| late.as_ref()?.statement().ok()),
+                    Side::Theirs => ix.own_said(&r.digest).and_then(|root| ix.own(root)).map(|t| t.said.clone()),
                 };
-                let said = said.ok_or(Verdict::Wait)?.said.receipt().ok_or(Verdict::No("not to be acknowledged"))?;
+                let st = said.ok_or(Verdict::Wait)?;
+                let said = st.receipt().ok_or(Verdict::No("not to be acknowledged"))?;
                 if r.side == Side::Ours && !self.dao_is_ours(said.from()) {
                     return Err(Verdict::Wait);
                 }
                 if !identity_verify(said.from(), &said.to_bytes(), &r.sig) {
                     return Err(Verdict::No("signature"));
+                }
+                if let Some(i) = late {
+                    let found = found(o);
+                    self.dip_admit(o, &i, &st, &found, now, Came { local, receipted: true })?;
                 }
                 self.dip_add(o, rec, "", now, local)
             }
@@ -506,7 +536,7 @@ impl State {
         st: &Statement,
         found: &[Arrival],
         now: u64,
-        local: bool,
+        Came { local, receipted }: Came,
     ) -> Result<Verdict, Verdict> {
         let rec = DipRecord::Inbound(i.clone());
         let id = StoreRecord::root(&rec);
@@ -592,8 +622,18 @@ impl State {
                 }
                 let gone = |t: &Tomb<End>| t.retry == *m && matches!(&t.kind, End::Heard { peer, .. } if *peer == c.peer);
                 let conn = st.conn().unwrap_or_default();
-                if o.shelf.index().message(conn, m).is_some() || o.shelf.tombs().any(gone) {
+                if o.shelf.tombs().any(gone) {
                     return Err(Verdict::Never("another text under this id"));
+                }
+                let ix = o.shelf.index();
+                let rival = ix.message(conn, m).copied().filter(|r| ix.is_receipted(r) || *r < id);
+                if rival.is_some() && local {
+                    return Err(Verdict::No("another text under this id"));
+                }
+                // or seats would hand each other for good what each lets go
+                let term = if rival.is_some() { RIVAL_SECS } else { self.dip_unheard_secs(st) };
+                if !receipted && !found.iter().any(|a| now < a.at.saturating_add(term)) {
+                    return Err(Verdict::Wait);
                 }
                 let bytes = [&i.text, &i.json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>();
                 if local && u32::try_from(bytes).map_or(true, |b| b > self.dip_takes(o, c)) {
@@ -650,6 +690,13 @@ impl State {
         let theirs = self.dip_link(o, c).peer_nonce.ok_or(Verdict::Wait)?;
         let fits = st.conn() == Some(connection(&c.nonce, &theirs).as_str());
         fits.then_some(()).ok_or(Verdict::No("another connection"))
+    }
+
+    /// How long a message waits for our receipt. One to a key we replaced may
+    /// have had to wait for a block first.
+    fn dip_unheard_secs(&self, s: &Statement) -> u64 {
+        let newest = key_of(&self.chain.diplomacy.group).is_some_and(|k| s.to() == Some(k.key()));
+        self.dip_retention().saturating_mul(if newest { 1 } else { 2 })
     }
 
     /// The partner has said its share for a day. Only the seat that gets the
@@ -782,10 +829,18 @@ impl State {
                     return Fate::Goes;
                 }
                 let receipt = receipt(e, Side::Ours).map(|r| r.sig.clone());
-                let over = !party.is_live() || self.dip_ended_by_partner(o, party.contact());
-                let signs = t.said.to().is_some_and(|to| self.dao_is_ours(to));
-                let owed = receipt.is_none() && !over && signs;
-                if owed || f.now < e.life.since.saturating_add(f.retention) {
+                if receipt.is_none() {
+                    // no trace: the partner may say it again
+                    let counts = ix.message(t.said.conn().unwrap_or_default(), m) == Some(id);
+                    let to = t.said.to().unwrap_or_default();
+                    if counts && !f.group.own_keys.contains(to) && self.dao_is_ours(to) {
+                        // the key may come back, and with it the receipt
+                        return Fate::Stays;
+                    }
+                    let term = if counts { self.dip_unheard_secs(&t.said) } else { RIVAL_SECS };
+                    return goes(f.now >= last_arrival(e).saturating_add(term));
+                }
+                if f.now < e.life.since.saturating_add(f.retention) {
                     return Fate::Stays;
                 }
                 Fate::Ends(End::Heard { peer: party.contact().peer.clone(), receipt }, m.clone())
