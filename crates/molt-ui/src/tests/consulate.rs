@@ -196,6 +196,7 @@ fn the_preview_shows_only_what_the_client_is_told() {
             available_until: None,
         })))
     };
+    assert_eq!(state_with(i.clone()).sees().0, "Not synchronised", "this seat sends the client on");
     i.client_sees = sees(None, ExternalStatus::Open);
     let st = state_with(i.clone());
     assert_eq!(st.sees(), ("Open".to_string(), String::new(), String::new()), "decided, not released");

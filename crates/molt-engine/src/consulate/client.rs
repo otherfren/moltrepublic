@@ -136,12 +136,6 @@ fn is_open(s: ExternalStatus) -> bool {
     matches!(s, ExternalStatus::Open | ExternalStatus::CancelRequested)
 }
 
-/// Whether the client is told that its request is open: what its limit
-/// counts.
-pub(super) fn client_open(mode: &Mode, e: &Entry) -> bool {
-    !is_message(e) && status_of(e, closed_by_off(mode, e)).is_some_and(is_open)
-}
-
 /// When it was taken in; a time ahead of this seat's counts as the moment
 /// it came here.
 fn taken_in(e: &Entry) -> impl Iterator<Item = u64> + '_ {
@@ -330,7 +324,7 @@ impl State {
             hash_of(&request_id(&rid, &key, &idem.0, about.as_deref(), &r.salt, &digest)) == **id
         });
         if let Some((id, e, _)) = again {
-            return Ok(ExternalAnswer::Request { status: self.held_status(id, e)?, created: false });
+            return Ok(ExternalAnswer::Request { status: self.held_status(o, id, e)?, created: false });
         }
         if !same.is_empty() {
             return Err(Code::Conflict.into());
@@ -356,7 +350,7 @@ impl State {
         }
         let own = || o.shelf.roots().map(|(_, e)| e).filter(|e| caller.owns(e) && !is_message(e));
         let mode = self.consulate_mode();
-        let open = own().filter(|e| client_open(&mode, e)).count();
+        let open = o.shelf.roots().filter(|(id, e)| caller.owns(e) && self.client_open(o, &mode, id, e)).count();
         if open >= usize::try_from(caller.limits.open).unwrap_or(usize::MAX) {
             return Err(Code::LimitOpen.into());
         }
@@ -395,9 +389,18 @@ impl State {
         Ok(ExternalAnswer::Request { status, created: true })
     }
 
+    /// Whether the client is told that its request is open: what its limit
+    /// counts.
+    pub(super) fn client_open(&self, o: &Open, mode: &Mode, id: &Hash, e: &Entry) -> bool {
+        !is_message(e) && status_of(e, closed_by_off(mode, e)).is_some_and(is_open) && !self.behind(o, id, e)
+    }
+
     /// The status of a held request.
-    fn held_status(&self, id: &Hash, e: &Entry) -> Door<RequestStatus> {
+    fn held_status(&self, o: &Open, id: &Hash, e: &Entry) -> Door<RequestStatus> {
         let status = status_of(e, closed_by_off(&self.consulate_mode(), e)).ok_or(Code::NotSynced)?;
+        if is_open(status) && self.behind(o, id, e) {
+            return Err(Code::NotSynced.into());
+        }
         let roster = self.roster();
         let me = self.member();
         let elsewhere = marks(e).any(|m| m.stored && m.by != me && roster.contains(&m.by));
@@ -425,7 +428,7 @@ impl State {
             return Ok(tomb_status(&t.id, t.kind));
         }
         let (id, e) = self.own(o, caller, id, false)?;
-        self.held_status(&id, e)
+        self.held_status(o, &id, e)
     }
 
     fn external_cancel(&mut self, caller: &Caller, id: &ExtText, now: u64) -> Door<ExternalAnswer> {
@@ -579,8 +582,8 @@ impl State {
     }
 
     /// What this seat tells the client of `id` now, for the members.
-    pub(super) fn client_sees(&self, id: &Hash, e: &Entry) -> Option<ExternalAnswer> {
-        let status = self.held_status(id, e).ok()?;
+    pub(super) fn client_sees(&self, o: &Open, id: &Hash, e: &Entry) -> Option<ExternalAnswer> {
+        let status = self.held_status(o, id, e).ok()?;
         let version = e.life.version.clone().filter(|_| status.status == ExternalStatus::Answered);
         let content = version.as_ref().and_then(|v| contents(e).find(|(_, c)| c.version == *v));
         Some(ExternalAnswer::Result(Box::new(RequestResult {

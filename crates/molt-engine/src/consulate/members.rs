@@ -11,7 +11,7 @@ use molt_core::consulate::view::{
     CardView, Direction, External, ItemRow, ItemState, ItemView, ListQuery, ListView, SeatView, SortBy, Tile, Tiles,
     VersionView, PAGE_DEFAULT, PAGE_MAX,
 };
-use molt_core::consulate::{key_of, ConsulateRefusal, Discard, Mode, Send, VersionVote};
+use molt_core::consulate::{decision_of, key_of, ConsulateRefusal, Discard, Mode, Send, VersionVote};
 use molt_core::ext_store::{
     content_digest, message_id, version_id, ClosedKind, Content, ExtRecord, ExtText, Message, Role, CONTENT_MAX,
 };
@@ -20,7 +20,7 @@ use molt_net::ext_frames::Hash;
 use molt_storage::identity_sign;
 use serde_json::Value;
 
-use super::client::{client_open, parts, Parts};
+use super::client::{parts, Parts};
 use super::*;
 use crate::ext_store::consulate::{
     closed_by_off, confirmed, contents, has_cancel, intakes, is_message, marks, messages, request_of, Entry,
@@ -99,6 +99,7 @@ impl<'a> Look<'a> {
             Some(ClosedKind::Sent) => ItemState::Sent,
             None if closed_by_off(&self.mode, e) => ItemState::Discarded,
             None if message && e.life.decided.is_some() => ItemState::Decided,
+            None if self.st.ext.open.as_ref().is_some_and(|o| self.st.behind(o, id, e)) => ItemState::Decided,
             None if self.cards_of(id).iter().any(|(_, p)| p.state == ProposalState::Proposed) => ItemState::Vote,
             None if message || thread > 0 => ItemState::Discussion,
             None => ItemState::Waiting,
@@ -109,7 +110,10 @@ impl<'a> Look<'a> {
         let name = hex::encode(id);
         let (count, last) = self.threads.get(request_topic(&name).as_str()).copied().unwrap_or_default();
         let state = self.state(id, e, count);
-        let refuses = e.life.closed.is_some_and(|c| c.kind == ClosedKind::Discard);
+        let refuses = e.life.closed.map_or_else(
+            || decision_of(&self.st.chain.consulate.group, &name).is_some_and(|(_, p)| p.get("version").is_none()),
+            |c| c.kind == ClosedKind::Discard,
+        );
         let tile = match state {
             ItemState::Waiting => Tile::Waiting,
             ItemState::Discussion | ItemState::Vote => Tile::Discussion,
@@ -176,11 +180,11 @@ fn count(n: usize) -> u32 {
 
 impl State {
     /// The open requests of each key, against its limit.
-    pub(super) fn open_per_key(&self) -> BTreeMap<String, u32> {
+    pub(crate) fn open_per_key(&self) -> BTreeMap<String, u32> {
         let mode = self.consulate_mode();
         let mut out: BTreeMap<String, u32> = BTreeMap::new();
-        for (_, e) in self.ext.open.iter().flat_map(|o| o.shelf.roots()) {
-            if client_open(&mode, e) {
+        for (o, (id, e)) in self.ext.open.iter().flat_map(|o| o.shelf.roots().map(move |r| (o, r))) {
+            if self.client_open(o, &mode, id, e) {
                 *out.entry(e.group.clone()).or_default() += 1;
             }
         }
@@ -309,7 +313,7 @@ impl State {
             cards: cards.collect(),
             seats: seats.collect(),
             release: self.release_view(&hash),
-            client_sees: if is_message(e) { None } else { self.client_sees(&hash, e) },
+            client_sees: if is_message(e) { None } else { self.client_sees(o, &hash, e) },
             row,
         };
         Ok(Reply::ConsulateItem(Box::new(view)))

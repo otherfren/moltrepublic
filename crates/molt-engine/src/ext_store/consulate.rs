@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use super::shelf::{hash_of, Held, RootEntry, RootLife, Slot, StoreRecord, Tomb};
 use super::{Open, Store, Verdict};
 use crate::chain::finality::AppliedAt;
+use crate::consulate::release::TEXTLESS_SECS;
 use crate::State;
 
 /// Versions one seat may put to one request.
@@ -833,18 +834,22 @@ impl State {
                 life.version = f.decisions.get(&name).and_then(|d| d.2.clone());
             }
         }
+        let over = |c: &Closed| f.now >= c.at.saturating_add(f.retention);
+        // it cannot leave here any more
+        let textless = self.lacks_its_text(o, id, TEXTLESS_SECS);
         let gone = life.closed.filter(|c| {
-            let held_back = is_decision(c.kind)
+            let held_back = !textless
+                && is_decision(c.kind)
                 && life.decided.is_some()
                 && !life.let_out
                 && f.mode.value != consulate::ModeValue::Off
                 && !f.revoked.contains(&e.group);
-            f.now >= c.at.saturating_add(f.retention) && !held_back
+            over(c) && !held_back
         });
         if let Some(c) = gone {
             let retry = request_of(e).map(|r| retry_hash(&r.key, &r.idem.0)).unwrap_or_default();
             // decided, but the off came before it left
-            let kind = if is_decision(c.kind) && life.decided.is_some() && !life.let_out { ClosedKind::Off } else { c.kind };
+            let kind = if is_decision(c.kind) && life.decided.is_some() && !life.let_out && !textless { ClosedKind::Off } else { c.kind };
             let tomb = Tomb {
                 id: name,
                 owner: e.owner.clone(),

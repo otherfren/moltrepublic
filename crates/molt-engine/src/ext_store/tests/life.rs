@@ -118,6 +118,17 @@ impl World {
         }
     }
 
+    /// Until `name` holds `ids` again and is caught up.
+    fn until_held(&mut self, name: &str, ids: &[&String]) {
+        for _ in 0..200 {
+            self.run(1);
+            if self.st(name).ext_synced() && ids.iter().all(|id| self.life(name, id).is_some()) {
+                return;
+            }
+        }
+        panic!("{name} never caught up");
+    }
+
     fn list(&mut self, name: &str, query: &ListQuery) -> ListView {
         match self.st(name).cmd_consulate_list(query).expect("a list") {
             Reply::ConsulateList(v) => *v,
@@ -794,6 +805,127 @@ fn a_late_release_does_not_start_the_retention_again() {
     w.skip(ends[0] + RETENTION - w.now);
     for name in ABC {
         assert!(w.life(name, &one).is_none(), "{name}");
+    }
+}
+
+/// A seat that lost its store waits a minute for the others' marks: until
+/// its own release it sends a client on for what they have answered.
+#[test]
+fn a_seat_that_rejoined_sends_the_client_on() {
+    let mut w = World::serving(&ABC);
+    let (one, two, open) = (w.take_in("a", "one"), w.take_in("a", "two"), w.take_in("a", "three"));
+    w.run(6);
+    let version = w.draft(&one, "b", 1, "answer");
+    w.commit(answer(&w, &one, &version));
+    w.commit(discard(&w, &two));
+    w.heads(&ABC);
+    w.run(4);
+    w.pass(1_200);
+    w.lose_store("c");
+    w.heads(&ABC);
+    w.until_held("c", &[&one, &two, &open]);
+    w.heads(&ABC);
+    for id in [&one, &two] {
+        assert!(w.closed("c", id).is_none(), "still waits for the marks");
+        assert_eq!(code(w.call("c", ExternalAsk::Status { id: x(id) })), Code::NotSynced);
+        assert_eq!(code(w.call("c", ExternalAsk::Result { id: x(id) })), Code::NotSynced);
+        assert_eq!(code(w.call("c", ExternalAsk::Cancel { id: x(id) })), Code::NotSynced);
+        let view = w.read("c", id);
+        assert!(view.row.state == ItemState::Decided && view.client_sees.is_none());
+    }
+    assert_eq!((w.read("c", &one).row.tile, w.read("c", &two).row.tile), (Tile::Done, Tile::Discarded));
+    assert_eq!(w.status("c", &open), Status::Open);
+    let key = w.key.id().to_string();
+    assert_eq!(w.st("c").open_per_key().get(&key), Some(&1), "the others count one");
+    w.take_in("c", "four");
+    w.run(60);
+    w.heads(&ABC);
+    w.run(3);
+    assert_eq!((w.status("c", &one), w.status("c", &two)), (Status::Answered, Status::Discarded));
+}
+
+/// A seat still waiting for finality says `open`, also just after the others
+/// released, and whatever one seat says; long after enough of them it sends
+/// the client on.
+#[test]
+fn a_seat_behind_the_others_release_sends_the_client_on() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    w.run(6);
+    let version = w.draft(&id, "b", 1, "answer");
+    w.commit(answer(&w, &id, &version));
+    w.heads(&["b"]);
+    w.run(1);
+    for name in ["a", "c"] {
+        assert_eq!(w.status(name, &id), Status::Open, "{name}");
+    }
+    for from in ["c", "b"] {
+        w.pass(120);
+        assert_eq!(w.status("a", &id), Status::Open, "one seat's word is not enough");
+        w.seats.iter_mut().for_each(|s| s.up = s.name == from);
+        w.heads(&ABC);
+        w.run(1);
+        w.seats.iter_mut().for_each(|s| s.up = true);
+        w.run(6);
+        assert_eq!(w.mark("a", &id, from).expect("a mark").released, std::slice::from_ref(&version));
+    }
+    assert_eq!((w.status("a", &id), w.status("b", &id)), (Status::Open, Status::Answered));
+    w.pass(120);
+    assert_eq!(code(w.call("a", ExternalAsk::Status { id: x(&id) })), Code::NotSynced);
+    let view = w.read("a", &id);
+    assert!(view.row.state == ItemState::Decided && view.client_sees.is_none());
+    w.heads(&ABC);
+    w.run(1);
+    assert_eq!(w.status("a", &id), Status::Answered);
+}
+
+/// Nobody released it, so a seat that rejoined says what the others say.
+#[test]
+fn a_seat_that_rejoined_in_a_pause_says_open() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    w.run(6);
+    w.commit(mode(1, "paused", 0));
+    w.commit(discard(&w, &id));
+    w.heads(&ABC);
+    w.pass(1_200);
+    w.lose_store("c");
+    w.heads(&ABC);
+    w.until_held("c", &[&id]);
+    for _ in 0..5 {
+        w.run(20);
+        w.heads(&ABC);
+        assert_eq!((w.status("a", &id), w.status("c", &id)), (Status::Open, Status::Open));
+    }
+}
+
+/// An answer whose text nobody holds: not for ever `not_synced`, and every
+/// seat ends alike.
+#[test]
+fn an_answer_whose_text_is_gone_ends() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    w.run(6);
+    let c = w.content(&id, "b", 1, "answer");
+    w.commit(mode(1, "paused", 0));
+    w.commit(answer(&w, &id, &c.version));
+    w.heads(&ABC);
+    w.run(3);
+    w.skip(2 * RETENTION);
+    w.heads(&ABC);
+    assert_eq!(w.status("a", &id), Status::Open, "a pause holds it back");
+    w.commit(mode(2, "on", 0));
+    w.heads(&ABC);
+    w.run(3);
+    assert_eq!(w.status("a", &id), Status::Open, "the text may be on its way");
+    w.pass(120);
+    w.heads(&ABC);
+    assert_eq!(code(w.call("a", ExternalAsk::Status { id: x(&id) })), Code::NotSynced);
+    w.pass(3_600);
+    w.heads(&ABC);
+    for name in ABC {
+        let (s, _) = w.request_call(name, ExternalAsk::Status { id: x(&id) });
+        assert_eq!((s.status, s.expired), (Status::Answered, true), "{name}");
     }
 }
 

@@ -396,11 +396,7 @@ impl ConsulateUi {
         let (status, answer) = match item.client_sees.as_ref() {
             Some(ExternalAnswer::Result(r)) => (&r.status, r.answer_id.as_ref()),
             Some(ExternalAnswer::Request { status, .. }) => (status, None),
-            _ => {
-                let gone = item.release.as_ref().is_some_and(|r| r.held.as_deref() == Some(FORGOTTEN));
-                let word = if gone { l.cs_not_synced } else { l.cs_loading };
-                return (word.to_string(), String::new(), String::new());
-            }
+            _ => return (l.cs_not_synced.to_string(), String::new(), String::new()),
         };
         let word = match status.status {
             _ if status.expired => l.cs_expired,

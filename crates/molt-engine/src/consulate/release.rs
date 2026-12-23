@@ -23,6 +23,10 @@ use crate::State;
 pub(crate) const RELEASE_WAIT_SECS: u64 = 600;
 /// One beat counts at most this much.
 const BEAT_MAX_SECS: u64 = 60;
+/// The others' release, or a text missing here, is no delay after this.
+const BEHIND_SECS: u64 = 60;
+/// A text missing this long, past the retention, is gone everywhere.
+pub(crate) const TEXTLESS_SECS: u64 = 3_600;
 /// The waiting reaches the disk every so often: the index is written whole.
 const SAVE_SECS: u64 = 60;
 
@@ -36,6 +40,8 @@ pub(crate) struct Release {
     /// The last beat, on the running clock.
     beat: Option<u64>,
     waits: BTreeMap<Hash, Waited>,
+    /// Due, but the text is not here: since when, on the running clock.
+    textless: BTreeMap<Hash, u64>,
     /// Open cards on requests and messages.
     cards: usize,
 }
@@ -123,6 +129,39 @@ impl State {
         is_message(e) || e.life.version.as_ref().map_or(true, |v| holds_version(e, Role::Answer, v))
     }
 
+    /// Due for `secs`, but its text did not come.
+    pub(crate) fn lacks_its_text(&self, o: &Open, id: &Hash, secs: u64) -> bool {
+        o.release.textless.get(id).is_some_and(|at| self.passed_secs().saturating_sub(*at) >= secs)
+    }
+
+    fn is_due(&self, pid: u64) -> bool {
+        matches!(Self::release_gate(pid, &self.heights(BTreeSet::from([pid])), self.fire_height()), Gate::Due)
+    }
+
+    /// Whether the DAO has let out a decision on this request that this seat
+    /// has not: another seat can tell more. A decision that merely waits is
+    /// none, it waits everywhere.
+    pub(super) fn behind(&self, o: &Open, id: &Hash, e: &Entry) -> bool {
+        if is_message(e) || e.life.let_out || e.life.closed.is_some_and(|c| !is_decision(c.kind)) {
+            return false;
+        }
+        let (now, group) = (self.presence_now(), &self.chain.consulate.group);
+        let Some((pid, p)) = decision_of(group, &hex::encode(id)) else { return false };
+        let version = p.get("version").and_then(Value::as_str);
+        let (me, roster) = (self.member(), self.roster());
+        // a mark does not tell that a discard left
+        let let_out = |m: &&Mark| {
+            let this = version.is_some_and(|v| m.released.iter().any(|r| r == v));
+            let long_ago = m.closed.is_some_and(|c| is_decision(c.kind) && now >= c.at.saturating_add(BEHIND_SECS));
+            m.by != me && roster.contains(&m.by) && this && long_ago
+        };
+        if marks(e).filter(let_out).count() >= vouchers(self.threshold(), roster.len()) {
+            return true;
+        }
+        e.life.late == Some(true) && self.release_held().is_none() && self.is_due(*pid)
+            || self.lacks_its_text(o, id, BEHIND_SECS)
+    }
+
     /// The gate's beat.
     pub(crate) fn ext_release(&self, o: &mut Open, now: u64) {
         if !o.shelf.meta.synced {
@@ -134,6 +173,7 @@ impl State {
         let passed = self.passed_secs();
         let step = o.release.beat.replace(passed).map_or(0, |at| passed.saturating_sub(at).min(BEAT_MAX_SECS));
         if found.is_empty() || self.release_held().is_some() {
+            o.release.textless.clear();
             return;
         }
         let (fire, heights) = (self.fire_height(), self.heights(found.iter().map(|(_, pid)| *pid).collect()));
@@ -148,6 +188,9 @@ impl State {
                 }
             }
         }
+        let lacking = due.iter().filter(|id| o.shelf.root(id).is_some_and(|e| !Self::can_leave(e)));
+        let since = |id: &Hash| o.release.textless.get(id).copied().unwrap_or(passed);
+        o.release.textless = lacking.map(|id| (*id, since(id))).collect();
         self.let_out(o, due, now);
     }
 
