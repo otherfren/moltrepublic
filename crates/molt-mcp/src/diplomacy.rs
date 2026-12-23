@@ -3,6 +3,7 @@
 //! Diplomacy's member tools (`docs/12_dao_chat.md`): the DAO key, what
 //! partners see, links, contacts and messages. All on the seat key.
 
+use molt_core::diplomacy::LIMIT_BYTES;
 use molt_core::ext_store::{ExtText, MemberSecret};
 use molt_core::Command;
 use serde_json::{from_value, json, Value};
@@ -147,6 +148,19 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "diplomacy_limit",
+            command: "diplomacy_limit",
+            scope: Scope::Seat,
+            description: "Propose a size limit for messages with one partner. It holds once both DAOs voted for the same number; until then the old one does.",
+            schema: || json!({
+                "type": "object",
+                "properties": { "peer": { "type": "string", "description": "`peer` of a contact (diplomacy_contacts)" },
+                    "bytes": { "type": "integer", "minimum": LIMIT_BYTES.start(), "maximum": LIMIT_BYTES.end(), "description": "per message" } },
+                "required": ["peer", "bytes"]
+            }),
+            build: |args| Ok(Command::DiplomacyLimit { peer: str_arg(args, "peer")?, bytes: typed(from_value(args["bytes"].clone()), "bytes")? }),
+        },
+        ToolDef {
             name: "diplomacy_cancel",
             command: "diplomacy_cancel",
             scope: Scope::Seat,
@@ -230,7 +244,7 @@ mod tests {
         let h = wallet();
         for t in tools() {
             assert_eq!(t.scope, Scope::Seat, "{}", t.name);
-            let args = json!({ "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "value": "off", "reason": "first", "confirm": true, "peer": "a", "text": "a", "id": "a", "history": "keep", "folder": "inbox" });
+            let args = json!({ "link": "a", "draft": "a", "fingerprint": "a", "name": "a", "value": "off", "reason": "first", "confirm": true, "peer": "a", "bytes": 5_000, "text": "a", "id": "a", "history": "keep", "folder": "inbox" });
             let called = dispatch_tool(&h, t.name, &args, Scope::Read).await;
             assert!(matches!(called, Called::Refused), "{} reached the read key", t.name);
         }

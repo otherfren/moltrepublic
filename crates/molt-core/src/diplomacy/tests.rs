@@ -94,7 +94,7 @@ fn new_contact(p: u64) -> Value {
 }
 
 fn limit(p: u64, rev: u32, bytes: u32) -> Value {
-    json!({"op": "limit", "peer": peer(p), "rev": rev, "bytes": bytes})
+    json!({"op": "limit", "peer": peer(p), "rev": rev, "bytes": bytes, "was": 5_000_000, "saw": 0})
 }
 
 fn message(id: u64, p: u64, epoch: u32) -> Value {
@@ -184,7 +184,7 @@ fn payload_bytes_are_pinned() {
             z(15),
             z(63)
         ),
-        format!("{{\"bytes\":5000000,\"op\":\"limit\",\"peer\":\"{}1\",\"rev\":1}}", z(15)),
+        format!("{{\"bytes\":5000000,\"op\":\"limit\",\"peer\":\"{}1\",\"rev\":1,\"saw\":0,\"was\":5000000}}", z(15)),
         format!(
             "{{\"epoch\":0,\"id\":\"{}1\",\"op\":\"message\",\"peer\":\"{}1\",\"reply_to\":null,\"version\":\"{}3\"}}",
             z(63),
@@ -957,7 +957,7 @@ fn all_statements() -> Vec<Statement> {
         stmt(confirm(Some(2))),
         stmt(told(None)),
         stmt(told(Some(2))),
-        stmt(Said::Limit { rev: 1, bytes: 5_000_000 }),
+        stmt(Said::Limit { rev: 1, bytes: 5_000_000, was: 5_000_000, saw: 0 }),
         stmt(Said::Separate),
         stmt(Said::Rekey { gen: 2, key: h(0xc) }),
         stmt(Said::Receipt { digest: h(9) }),
@@ -992,7 +992,7 @@ fn statement_bytes_are_pinned() {
         framed("molt-dip-confirm-v1", &to, &c, [le(7), ls(&[&h(1), &h(2), &h(8)])].concat()),
         framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), "", &h(3)])),
         framed("molt-dip-message-v1", &to, &c, ls(&[&h(1), &h(2), &h(3)])),
-        framed("molt-dip-limit-v1", &to, &c, [le(1), le(5_000_000)].concat()),
+        framed("molt-dip-limit-v1", &to, &c, [le(1), le(5_000_000), le(5_000_000), le(0)].concat()),
         framed("molt-dip-separate-v1", &to, &c, vec![]),
         framed("molt-dip-rekey-v1", &to, &c, [le(2), l(&h(0xc))].concat()),
         framed("molt-dip-receipt-v1", &to, &c, l(&h(9))),
@@ -1070,8 +1070,8 @@ fn every_part_moves_the_bytes() {
             new(TO, FROM, &conn(), Said::Separate),
             stmt(Said::Message { id: h(1), reply_to: None, content: h(4) }),
             stmt(Said::Confirm { rev: 8, nonce: h(1), peer_nonce: None, card: h(8) }),
-            stmt(Said::Limit { rev: 2, bytes: 5_000_000 }),
-            stmt(Said::Limit { rev: 1, bytes: 5_000_001 }),
+            stmt(Said::Limit { rev: 2, bytes: 5_000_000, was: 5_000_000, saw: 0 }),
+            stmt(Said::Limit { rev: 1, bytes: 5_000_001, was: 5_000_000, saw: 0 }),
             stmt(Said::Card(Card { name: "onet".to_string(), desc: "wo".to_string(), ..card() })),
             stmt(Said::Card(Card { inbox_epoch: 6, ..card() })),
             stmt(Said::Card(Card { inbox_not_after: 8, ..card() })),
@@ -1094,7 +1094,7 @@ fn a_statement_that_binds_too_little_is_refused() {
         (&a, Some(&b), None, told(None)),
         (&a, Some(&a), Some(&c), told(None)),
         (&a, Some(&b), None, Said::Separate),
-        (&a, Some(&b), None, Said::Limit { rev: 1, bytes: 5_000 }),
+        (&a, Some(&b), None, Said::Limit { rev: 1, bytes: 5_000, was: 5_000_000, saw: 0 }),
         (&a, Some(&b), None, Said::Rekey { gen: 2, key: h(9) }),
         (&a, None, None, Said::Receipt { digest: h(9) }),
         (&a, Some(&b), None, Said::Card(card())),
@@ -1107,7 +1107,7 @@ fn a_statement_that_binds_too_little_is_refused() {
         (&a, Some(&b), Some(&c), told(Some(1))),
         (&a, Some(&b), Some(&c), Said::Rekey { gen: 2, key: a.clone() }),
         (&a, Some(&b), Some(&c), Said::Rekey { gen: 2, key: b.clone() }),
-        (&a, Some(&b), Some(&c), Said::Limit { rev: 0, bytes: 5_000 }),
+        (&a, Some(&b), Some(&c), Said::Limit { rev: 0, bytes: 5_000, was: 5_000_000, saw: 0 }),
         (&a, None, None, Said::Card(Card { rev: 0, ..card() })),
         (&a, None, None, Said::Card(Card { name: String::new(), ..card() })),
         (&a, None, None, Said::Card(Card { relays: vec![], ..card() })),
@@ -1137,10 +1137,10 @@ fn a_statement_has_one_receipt() {
 fn a_reference_is_what_is_said_once() {
     let same = |a: Said, b: Said| stmt(a).reference() == stmt(b).reference();
     assert!(same(told(None), Said::Message { id: h(1), reply_to: Some(h(2)), content: h(4) }));
-    assert!(same(Said::Limit { rev: 1, bytes: 5_000 }, Said::Limit { rev: 1, bytes: 6_000 }));
+    assert!(same(Said::Limit { rev: 1, bytes: 5_000, was: 5_000_000, saw: 0 }, Said::Limit { rev: 1, bytes: 6_000, was: 5_000_000, saw: 0 }));
     assert!(same(Said::Rekey { gen: 2, key: h(5) }, Said::Rekey { gen: 2, key: h(6) }));
     assert!(same(Said::Card(card()), Said::Card(Card { inbox_pk: h(9), ..card() })));
-    assert!(!same(Said::Limit { rev: 1, bytes: 5_000 }, Said::Limit { rev: 2, bytes: 5_000 }));
+    assert!(!same(Said::Limit { rev: 1, bytes: 5_000, was: 5_000_000, saw: 0 }, Said::Limit { rev: 2, bytes: 5_000, was: 5_000_000, saw: 0 }));
     assert!(!same(confirm(Some(2)), Said::Confirm { rev: 7, nonce: h(1), peer_nonce: Some(h(2)), card: h(9) }));
     assert!(!same(confirm(Some(2)), Said::Confirm { rev: 8, nonce: h(1), peer_nonce: Some(h(2)), card: h(8) }));
     let refs: BTreeSet<String> = all_statements().iter().map(Statement::reference).collect();
@@ -1190,4 +1190,39 @@ fn a_kept_key_that_proves_nothing_is_seen() {
         short[at].1["attest"].as_array_mut().expect("a list").pop();
         assert!(!keys_proven(&short, &rule()), "{at}: a seat is missing");
     }
+}
+
+/// Two DAOs vote in any order, and each hears of the other at once: the limit
+/// is the last number both stood behind, and both compute it.
+#[test]
+fn the_limit_is_the_last_one_agreed() {
+    let mut r = 7_u64;
+    let mut roll = |n: u64| {
+        r = r.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (r >> 33) % n
+    };
+    for _ in 0..400 {
+        let mut said: [Option<LimitTerms>; 2] = [None, None];
+        let mut agreed = LIMIT_DEFAULT;
+        for _ in 0..12 {
+            let me = usize::from(roll(2) == 0);
+            let bytes = 1_024 + u32::try_from(roll(3)).expect("small");
+            let rev = |t: Option<LimitTerms>| t.map_or(0, |t| t.rev);
+            said[me] = Some(LimitTerms { rev: rev(said[me]) + 1, bytes, was: agreed, saw: rev(said[1 - me]) });
+            if said[1 - me].is_some_and(|t| t.bytes == bytes) {
+                agreed = bytes;
+            }
+            assert_eq!([agreed_limit(said[0], said[1]), agreed_limit(said[1], said[0])], [agreed; 2], "{said:?}");
+        }
+    }
+}
+
+/// Two votes that cross change nothing.
+#[test]
+fn crossing_limits_change_nothing() {
+    let t = |rev, bytes, was, saw| Some(LimitTerms { rev, bytes, was, saw });
+    let (a, b) = (t(1, 2_000, LIMIT_DEFAULT, 0), t(1, 3_000, LIMIT_DEFAULT, 0));
+    assert_eq!([agreed_limit(a, b), agreed_limit(b, a)], [LIMIT_DEFAULT; 2]);
+    let (a, b) = (t(3, 2_000, 9_000, 1), t(3, 3_000, 9_000, 1));
+    assert_eq!([agreed_limit(a, b), agreed_limit(b, a)], [9_000; 2]);
 }

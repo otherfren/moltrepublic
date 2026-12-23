@@ -3392,6 +3392,7 @@ impl State {
             Command::DiplomacyKeyInit { reason } => self.cmd_diplomacy_key_init(reason),
             Command::DiplomacyKeyRestart { confirm } => self.cmd_diplomacy_key_restart(confirm),
             Command::DiplomacyMessage { peer, text, json, reply_to } => self.cmd_diplomacy_message(peer, text, json, reply_to.as_deref()),
+            Command::DiplomacyLimit { peer, bytes } => self.cmd_diplomacy_limit(peer, bytes),
             Command::DiplomacyCancel { id } => self.cmd_diplomacy_cancel(id),
             Command::DiplomacySeparate { peer, history } => self.cmd_diplomacy_separate(peer, history),
             Command::DiplomacyPurge { peer } => self.cmd_diplomacy_purge(peer),
@@ -3741,6 +3742,7 @@ fn needs_the_group(cmd: &Command) -> bool {
                 | Command::DiplomacyMode { .. }
                 | Command::DiplomacyKeyInit { .. }
                 | Command::DiplomacyMessage { .. }
+                | Command::DiplomacyLimit { .. }
                 | Command::DiplomacyCancel { .. }
                 | Command::DiplomacySeparate { .. }
                 | Command::DiplomacyPurge { .. }

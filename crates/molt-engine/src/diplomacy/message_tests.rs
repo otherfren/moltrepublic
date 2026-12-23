@@ -17,7 +17,7 @@ use crate::ext_store::shelf::hash_of;
 
 const DAY: u64 = 86_400;
 
-fn peer(d: &mut Dao) -> String {
+pub(super) fn peer(d: &mut Dao) -> String {
     d.view().contacts[0].peer.clone()
 }
 
@@ -31,20 +31,20 @@ fn put_up(d: &mut Dao, text: &str, reply_to: Option<&str>) -> Value {
     card
 }
 
-fn say(d: &mut Dao, text: &str) -> String {
+pub(super) fn say(d: &mut Dao, text: &str) -> String {
     let card = put_up(d, text, None);
     d.decide(card.clone());
     card["id"].as_str().expect("id").to_string()
 }
 
-fn rows_of(d: &Dao, seat: usize, folder: Folder) -> Vec<MessageView> {
+pub(super) fn rows_of(d: &Dao, seat: usize, folder: Folder) -> Vec<MessageView> {
     match d.d.seats[seat].0.cmd_diplomacy_list(folder, None, 0).expect("a page") {
         Reply::DiplomacyList(v) => v.rows,
         other => panic!("{other:?}"),
     }
 }
 
-fn state(d: &Dao, id: &str) -> MessageState {
+pub(super) fn state(d: &Dao, id: &str) -> MessageState {
     rows_of(d, 0, Folder::Outbox).iter().find(|r| r.id == id).expect("listed").state
 }
 
@@ -56,7 +56,7 @@ fn read(d: &mut Dao, id: &str) -> MessageView {
 }
 
 /// Both send what is due and hear each other, `rounds` times.
-fn talk(a: &mut Dao, b: &mut Dao, rounds: usize) {
+pub(super) fn talk(a: &mut Dao, b: &mut Dao, rounds: usize) {
     for _ in 0..rounds {
         a.pass(70);
         b.hear(a);
@@ -277,6 +277,10 @@ fn a_separation_stops_a_message_under_way() {
     a.out.clear();
     a.pass_by(DAY, 60, 1);
     assert!(a.out.is_empty(), "the notice was acknowledged");
+    // nobody waits for it any more: it goes with the history
+    a.d.now += (a.seat().compaction_windows().0 + 1) * DAY;
+    a.pass(60);
+    assert!(rows_of(&a, 0, Folder::Outbox).is_empty());
 }
 
 #[test]

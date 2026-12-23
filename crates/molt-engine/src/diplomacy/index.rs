@@ -42,11 +42,18 @@ pub(crate) struct Index {
     rows: BTreeMap<Hash, Row>,
     cards: BTreeMap<String, Newest>,
     confirms: BTreeMap<String, Newest>,
+    /// These by their connection: the partner's key can change.
     separates: BTreeMap<String, BTreeSet<Hash>>,
     messages: BTreeMap<String, BTreeMap<String, Hash>>,
+    limits: BTreeMap<String, Newest>,
+    rekeys: BTreeMap<String, Newest>,
     own_cards: BTreeMap<String, Newest>,
     own_confirms: BTreeMap<(String, String), Newest>,
+    /// Every one by our nonce, whatever key said it to whom.
+    own_about: BTreeMap<String, Newest>,
     own_messages: BTreeMap<String, Hash>,
+    own_limits: BTreeMap<String, Newest>,
+    own_rekeys: BTreeMap<String, Newest>,
     own_digests: BTreeMap<String, Hash>,
     contents: BTreeSet<Hash>,
     pub(super) inbox_keys: BTreeSet<Hash>,
@@ -128,7 +135,7 @@ impl Index {
                 cut(map, &key.to_string(), |s| s.remove(&(rev, *id)), BTreeSet::is_empty);
             }
         };
-        let (from, to) = (t.said.from(), t.said.to().unwrap_or_default());
+        let (from, to, conn) = (t.said.from(), t.said.to().unwrap_or_default(), t.said.conn().unwrap_or_default());
         if t.ours {
             if add {
                 self.own_digests.insert(t.digest.clone(), *id);
@@ -137,7 +144,8 @@ impl Index {
             }
             match t.said.said() {
                 Said::Card(c) => newest(&mut self.own_cards, from, c.rev),
-                Said::Confirm { rev, .. } => {
+                Said::Confirm { rev, nonce, .. } => {
+                    newest(&mut self.own_about, nonce, *rev);
                     let key = (from.to_string(), to.to_string());
                     if add {
                         self.own_confirms.entry(key).or_default().insert((*rev, *id));
@@ -147,6 +155,8 @@ impl Index {
                 }
                 Said::Message { id: m, .. } if add => drop(self.own_messages.insert(m.clone(), *id)),
                 Said::Message { id: m, .. } => drop(self.own_messages.remove(m)),
+                Said::Limit { rev, .. } => newest(&mut self.own_limits, conn, *rev),
+                Said::Rekey { gen, .. } => newest(&mut self.own_rekeys, conn, *gen),
                 _ => {}
             }
             return;
@@ -154,12 +164,14 @@ impl Index {
         match t.said.said() {
             Said::Card(c) => newest(&mut self.cards, from, c.rev),
             Said::Confirm { rev, .. } => newest(&mut self.confirms, from, *rev),
-            Said::Separate if add => drop(self.separates.entry(from.to_string()).or_default().insert(*id)),
-            Said::Separate => cut(&mut self.separates, &from.to_string(), |s| s.remove(id), BTreeSet::is_empty),
+            Said::Limit { rev, .. } => newest(&mut self.limits, conn, *rev),
+            Said::Rekey { gen, .. } => newest(&mut self.rekeys, conn, *gen),
+            Said::Separate if add => drop(self.separates.entry(conn.to_string()).or_default().insert(*id)),
+            Said::Separate => cut(&mut self.separates, &conn.to_string(), |s| s.remove(id), BTreeSet::is_empty),
             Said::Message { id: m, .. } if add => {
-                self.messages.entry(from.to_string()).or_default().insert(m.clone(), *id);
+                self.messages.entry(conn.to_string()).or_default().insert(m.clone(), *id);
             }
-            Said::Message { id: m, .. } => cut(&mut self.messages, &from.to_string(), |s| s.remove(m), BTreeMap::is_empty),
+            Said::Message { id: m, .. } => cut(&mut self.messages, &conn.to_string(), |s| s.remove(m), BTreeMap::is_empty),
             _ => {}
         }
         let Some(receipt) = t.said.receipt().map(|r| hash_of(&r.reference())) else { return };
@@ -207,16 +219,32 @@ impl Index {
         self.confirms.get(pk).into_iter().flatten().map(|(_, id)| id)
     }
 
-    pub(super) fn separates_of(&self, pk: &str) -> impl Iterator<Item = &Hash> {
-        self.separates.get(pk).into_iter().flatten()
+    /// The notices of one connection.
+    pub(super) fn separates_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {
+        self.separates.get(conn).into_iter().flatten()
     }
 
-    pub(super) fn message(&self, pk: &str, id: &str) -> Option<&Hash> {
-        self.messages.get(pk)?.get(id)
+    /// The partner's newest limit.
+    pub(super) fn limit_of(&self, conn: &str) -> Option<&Hash> {
+        self.limits.get(conn)?.last().map(|(_, id)| id)
     }
 
-    pub(super) fn messages_of(&self, pk: &str) -> impl Iterator<Item = &Hash> {
-        self.messages.get(pk).into_iter().flat_map(BTreeMap::values)
+    /// The partner's newest word on a new key.
+    pub(super) fn rekey_of(&self, conn: &str) -> Option<&Hash> {
+        self.rekeys.get(conn)?.last().map(|(_, id)| id)
+    }
+
+    /// Our confirms that name this nonce of ours, the newest last.
+    pub(super) fn own_about(&self, nonce: &str) -> impl DoubleEndedIterator<Item = &Hash> {
+        self.own_about.get(nonce).into_iter().flatten().map(|(_, id)| id)
+    }
+
+    pub(super) fn message(&self, conn: &str, id: &str) -> Option<&Hash> {
+        self.messages.get(conn)?.get(id)
+    }
+
+    pub(super) fn messages_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {
+        self.messages.get(conn).into_iter().flat_map(BTreeMap::values)
     }
 
     pub(super) fn all_messages(&self) -> impl Iterator<Item = &Hash> {
@@ -239,6 +267,21 @@ impl Index {
     /// Our message as signed.
     pub(super) fn own_message(&self, id: &str) -> Option<&Hash> {
         self.own_messages.get(id)
+    }
+
+    /// Our newest limit on this connection, as signed.
+    pub(super) fn own_limit(&self, conn: &str) -> Option<&Hash> {
+        self.own_limits.get(conn)?.last().map(|(_, id)| id)
+    }
+
+    /// Our word on this connection of a new key of ours.
+    pub(super) fn own_rekeys(&self, conn: &str) -> impl Iterator<Item = &Hash> {
+        self.own_rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
+    }
+
+    /// The partner's word on this connection of new keys.
+    pub(super) fn rekeys_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {
+        self.rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
     }
 
     /// Our statement of this digest.

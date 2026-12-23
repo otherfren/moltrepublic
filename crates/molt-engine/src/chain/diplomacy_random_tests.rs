@@ -355,7 +355,7 @@ impl Draw<'_> {
             }
             _ => {
                 let rev = self.g.near(m.limits.get(peer).map_or(0, |l| l.1) + 1);
-                json!({ "op": "limit", "peer": peer, "rev": rev, "bytes": 2_048 })
+                json!({ "op": "limit", "peer": peer, "rev": rev, "bytes": 2_048, "was": 5_000_000, "saw": 0 })
             }
         }
     }
@@ -550,7 +550,7 @@ fn hostile_json_has_one_verdict() {
         mode(1, "off", 1),
         message(1, 0),
         json!({ "op": "contact", "peer": one, "rev": 1, "pk": two, "name": "é", "nonce": two, "relays": ["wss://a"] }),
-        json!({ "op": "limit", "peer": one, "rev": 1, "bytes": 1024 }),
+        json!({ "op": "limit", "peer": one, "rev": 1, "bytes": 1024, "was": 5_000_000, "saw": 0 }),
         json!({ "op": "separate", "peer": one, "history": "keep" }),
         json!({ "op": "purge", "peer": one }),
         json!({ "op": "cancel", "id": two }),

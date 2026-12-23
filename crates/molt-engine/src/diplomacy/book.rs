@@ -58,6 +58,10 @@ pub(crate) struct Life {
     /// The digest of the parts of our message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cd: Option<String>,
+    /// When this seat first saw a new key in use, a partner's or ours: the one
+    /// before ends some time after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) taken: Option<u64>,
 }
 
 impl RootLife for Life {
@@ -181,6 +185,12 @@ pub(super) fn own(e: &Entry) -> Option<&DipStatement> {
     e.records().find_map(|h| if let DipRecord::Statement(s) = &h.rec { Some(s) } else { None })
 }
 
+/// The one signed by this key: a new key is signed by two.
+pub(super) fn own_by<'a>(e: &'a Entry, key: &str) -> Option<&'a DipStatement> {
+    let all = e.records().filter_map(|h| if let DipRecord::Statement(s) = &h.rec { Some(s) } else { None });
+    all.into_iter().find(|s| s.key == key)
+}
+
 /// The partner's record, its text cut.
 pub(super) fn inbound(e: &Entry) -> Option<&Inbound> {
     match &e.at(&INBOUND)?.rec {
@@ -241,7 +251,8 @@ pub(super) fn arrived(e: &Entry) -> u64 {
 pub(crate) struct Facts {
     now: u64,
     group: Arc<Group>,
-    key: Option<String>,
+    /// Ours that sign now; none until they are loaded.
+    keys: Vec<(u32, String)>,
     own_card: Option<(u32, String)>,
     /// Links that led to a contact.
     used: BTreeSet<String>,
@@ -306,7 +317,7 @@ impl State {
         Facts {
             now,
             group,
-            key: self.dao.key().map(|(_, k)| k.to_string()),
+            keys: self.dip_signing_keys(),
             own_card: self.dip_own_card(o, now).map(|c| (c.card.rev, c.digest)),
             used,
             epoch: self.dip_epoch(o, now),
@@ -342,7 +353,11 @@ impl State {
             }
             DipRecord::Inbound(i) => {
                 let st = i.statement().map_err(|_| Verdict::No("shape"))?;
-                if !identity_verify(st.from(), &st.to_bytes(), &i.sig) {
+                let both = match (st.said(), &i.new_sig) {
+                    (Said::Rekey { key, .. }, Some(sig)) => identity_verify(key, &st.to_bytes(), sig),
+                    _ => true,
+                };
+                if !both || !identity_verify(st.from(), &st.to_bytes(), &i.sig) {
                     return Err(Verdict::No("signature"));
                 }
                 let found = o.waiting.of(&id).filter_map(|w| if let DipRecord::Arrival(a) = w { Some(a.clone()) } else { None });
@@ -414,8 +429,22 @@ impl State {
         if !identity_verify(&s.key, &st.to_bytes(), &s.sig) {
             return Err(Verdict::No("signature"));
         }
+        let of_conn = |c: &Contact| self.dip_conn(o, c).as_deref() == st.conn();
         match st.said() {
             Said::Card(_) => {}
+            // the vote may come later
+            Said::Limit { rev, .. } => {
+                let voted = |c: &Contact| facts.group.limit(&c.peer).is_some_and(|(_, l)| l.rev >= *rev);
+                if !facts.group.contacts.iter().any(|(_, c)| of_conn(c) && voted(c)) {
+                    return Err(Verdict::Wait);
+                }
+            }
+            Said::Rekey { gen, key } => {
+                let known = facts.group.keys.contains(&(*gen, key.clone()));
+                if !known || !facts.group.contacts.iter().any(|(_, c)| of_conn(c)) {
+                    return Err(Verdict::Wait);
+                }
+            }
             Said::Confirm { nonce, .. } if !facts.group.parties().any(|p| p.contact().nonce == *nonce) => return Err(Verdict::Wait),
             Said::Confirm { .. } => {}
             Said::Message { id, content, .. } => {
@@ -435,9 +464,9 @@ impl State {
             }
             Said::Separate if !facts.group.ended.iter().any(|e| Some(e.contact.pk.as_str()) == st.to()) => return Err(Verdict::Wait),
             Said::Separate => {}
-            _ => return Err(Verdict::No("kind")),
+            Said::Receipt { .. } => return Err(Verdict::No("kind")),
         }
-        if Self::dip_own_over(o, &facts, &st, true) {
+        if self.dip_own_over(o, &facts, &st, true) {
             return Err(Verdict::No("replaced"));
         }
         self.dip_add(o, rec, "", now, local)
@@ -494,8 +523,10 @@ impl State {
         if st.to().is_some_and(|to| !g.own_keys.contains(to)) {
             return Err(Verdict::No("not to us"));
         }
-        let contact = g.live(st.from());
-        let party = g.parties().find(|p| p.contact().pk == st.from() && (p.is_live() || self.dip_remembered(o, *p, now)));
+        let card = matches!(st.said(), Said::Card(_));
+        let is = |c: &Contact| self.dip_says(o, c, st.from()) || card && self.dip_announced(o, c).as_deref() == Some(st.from());
+        let contact = g.contacts.iter().map(|(_, c)| c).find(|c| is(c));
+        let party = g.parties().find(|p| is(p.contact()) && (p.is_live() || self.dip_remembered(o, *p, now)));
         let by = match st.said() {
             Said::Card(c) => {
                 let old = contact::card_of(o, st.from());
@@ -548,7 +579,7 @@ impl State {
                 // the same key may have had a connection before
                 let mut why = Verdict::Wait;
                 let mut found_in = None;
-                for p in g.parties().filter(|p| p.contact().pk == st.from()) {
+                for p in g.parties().filter(|p| self.dip_says(o, p.contact(), st.from())) {
                     match self.dip_conn_fits(o, p.contact(), st) {
                         Ok(()) => found_in = Some(p),
                         Err(Verdict::Wait) => {}
@@ -563,23 +594,51 @@ impl State {
                     return Err(Verdict::Never("connection ended"));
                 }
                 let gone = |t: &Tomb<End>| t.retry == *m && matches!(&t.kind, End::Heard { peer, .. } if *peer == c.peer);
-                if o.shelf.index().message(st.from(), m).is_some() || o.shelf.tombs().any(gone) {
+                let conn = st.conn().unwrap_or_default();
+                if o.shelf.index().message(conn, m).is_some() || o.shelf.tombs().any(gone) {
                     return Err(Verdict::Never("another text under this id"));
                 }
-                if local && self.dip_day_full(o, &c.pk, now) {
+                let bytes = [&i.text, &i.json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>();
+                if local && u32::try_from(bytes).map_or(true, |b| b > self.dip_takes(o, c)) {
+                    return Err(Verdict::Never("over the limit"));
+                }
+                if local && self.dip_day_full(o, conn, now) {
                     return Err(Verdict::Full("messages of a day"));
                 }
                 found.first().ok_or(Verdict::Wait)?
             }
             Said::Separate => {
                 // also one that crossed ours, which is over by now for all else
-                let of = |p: &Party<'_>| p.contact().pk == st.from() && self.dip_conn_fits(o, p.contact(), st).is_ok();
+                let of = |p: &Party<'_>| self.dip_says(o, p.contact(), st.from()) && self.dip_conn_fits(o, p.contact(), st).is_ok();
                 if !g.parties().any(|p| of(&p)) {
                     return Err(Verdict::Wait);
                 }
                 found.first().ok_or(Verdict::Wait)?
             }
-            _ => return Err(Verdict::No("kind")),
+            Said::Limit { rev, .. } => {
+                self.dip_conn_fits(o, contact.ok_or(Verdict::Wait)?, st)?;
+                let ix = o.shelf.index();
+                let newest = ix.limit_of(st.conn().unwrap_or_default()).copied();
+                if newest.and_then(|r| Some((contact::rev_of(&ix.inbound(&r)?.said), r))).is_some_and(|of| (*rev, id) < of) {
+                    return Err(Verdict::Never("an older limit"));
+                }
+                o.touched.extend(newest);
+                found.first().ok_or(Verdict::Wait)?
+            }
+            Said::Rekey { gen, key } => {
+                self.dip_conn_fits(o, contact.ok_or(Verdict::Wait)?, st)?;
+                if g.own_keys.contains(key) || g.contacts.iter().any(|(_, c)| c.pk == *key && !is(c)) {
+                    return Err(Verdict::No("a key somebody has"));
+                }
+                let ix = o.shelf.index();
+                let newest = ix.rekey_of(st.conn().unwrap_or_default()).copied();
+                if newest.and_then(|r| ix.inbound(&r)).is_some_and(|t| contact::rev_of(&t.said) > *gen) {
+                    return Err(Verdict::Never("an older key"));
+                }
+                o.touched.extend(newest);
+                found.first().ok_or(Verdict::Wait)?
+            }
+            Said::Receipt { .. } => return Err(Verdict::No("kind")),
         };
         let verdict = self.dip_add(o, &rec, &by.via, now, local)?;
         for a in found {
@@ -598,8 +657,8 @@ impl State {
 
     /// The partner has said its share for a day. Only the seat that gets the
     /// mail counts, or a seat that catches up would refuse the rest.
-    fn dip_day_full(&self, o: &Open<Diplomacy>, pk: &str, now: u64) -> bool {
-        let held = o.shelf.index().messages_of(pk).filter_map(|r| o.shelf.root(r));
+    fn dip_day_full(&self, o: &Open<Diplomacy>, conn: &str, now: u64) -> bool {
+        let held = o.shelf.index().messages_of(conn).filter_map(|r| o.shelf.root(r));
         held.filter(|e| arrived(e) > now.saturating_sub(86_400)).count() >= DAY_MESSAGES
     }
 
@@ -615,7 +674,7 @@ impl State {
         } else {
             o.shelf.open_root(rec.clone(), owner, "", self.roster().len(), local).map_err(Verdict::Full)?;
             let cd = if let DipRecord::Content(c) = rec { Some(content_digest(c.text.as_ref(), c.json.as_ref(), &c.files)) } else { None };
-            o.shelf.edit(&id, |l| *l = Life { since: now, cd });
+            o.shelf.edit(&id, |l| *l = Life { since: now, cd, taken: None });
         }
         o.touched.insert(id);
         Ok(Verdict::Took)
@@ -624,7 +683,7 @@ impl State {
     /// Our own statement is no longer said. It follows from the statement
     /// and the chain, or seats would hand each other what one has dropped.
     /// `new`: it is not in the store.
-    fn dip_own_over(o: &Open<Diplomacy>, f: &Facts, s: &Statement, new: bool) -> bool {
+    fn dip_own_over(&self, o: &Open<Diplomacy>, f: &Facts, s: &Statement, new: bool) -> bool {
         match s.said() {
             Said::Card(c) => {
                 let newer = f.own_card.as_ref().filter(|(rev, d)| *d != s.digest() && c.rev < *rev);
@@ -642,7 +701,15 @@ impl State {
             }
             Said::Message { id, .. } => !new && f.group.message(id).is_none() && o.shelf.root(&hash_of(id)).is_none(),
             Said::Separate => !f.group.ended.iter().any(|e| Some(e.contact.pk.as_str()) == s.to()),
-            _ => true,
+            Said::Limit { rev, .. } => {
+                let voted = |c: &Contact| f.group.limit(&c.peer).is_some_and(|(_, l)| l.rev == *rev);
+                !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn() && voted(c))
+            }
+            Said::Rekey { key, .. } => {
+                let newest = f.group.keys.last().is_some_and(|(_, k)| k == key);
+                !newest || !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn())
+            }
+            Said::Receipt { .. } => true,
         }
     }
 
@@ -653,7 +720,7 @@ impl State {
             return if used { Fate::Ends(End::Used, String::new()) } else { goes(f.now >= i.at.saturating_add(INVITE_SECS)) };
         }
         if let Some(t) = ix.own(id) {
-            return goes(Self::dip_own_over(o, f, &t.said, false));
+            return goes(self.dip_own_over(o, f, &t.said, false));
         }
         if let Some(c) = content(e) {
             return self.dip_content_fate(o, f, c, e);
@@ -690,8 +757,10 @@ impl State {
     fn dip_inbound_fate(&self, o: &Open<Diplomacy>, f: &Facts, id: &Hash, e: &Entry, t: &Told) -> Fate {
         let ix = o.shelf.index();
         let pk = t.said.from();
-        let live = f.group.live(pk);
-        let lingers = || f.group.parties().any(|p| p.contact().pk == pk && self.dip_remembered(o, p, f.now));
+        let is = |c: &Contact| self.dip_says(o, c, pk);
+        let live = f.group.contacts.iter().map(|(_, c)| c).find(|c| is(c) || self.dip_announced(o, c).as_deref() == Some(pk));
+        let of_conn = || f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == t.said.conn());
+        let lingers = || f.group.parties().any(|p| is(p.contact()) && self.dip_remembered(o, p, f.now));
         match t.said.said() {
             Said::Card(_) => {
                 let link = |r: &String| ix.links.contains(&hash_of(r)) || ix.taken.contains(&hash_of(r));
@@ -707,9 +776,9 @@ impl State {
                 goes(ix.confirms_of(pk).next_back() != Some(id) || other || unknown)
             }
             Said::Message { id: m, .. } => {
-                let Some(party) = f.group.parties().find(|p| p.contact().pk == pk && self.dip_conn_fits(o, p.contact(), &t.said).is_ok()) else {
+                let Some(party) = f.group.parties().find(|p| is(p.contact()) && self.dip_conn_fits(o, p.contact(), &t.said).is_ok()) else {
                     // without the partner's nonce nothing says whose it is
-                    return goes(!f.group.parties().any(|p| p.contact().pk == pk));
+                    return goes(!f.group.parties().any(|p| is(p.contact())));
                 };
                 if self.dip_erased(party) {
                     return Fate::Goes;
@@ -717,20 +786,27 @@ impl State {
                 let receipt = receipt(e, Side::Ours).map(|r| r.sig.clone());
                 let over = !party.is_live() || self.dip_ended_by_partner(o, party.contact());
                 // no key: it is not loaded yet
-                let owed = receipt.is_none() && !over && f.key.as_deref().map_or(true, |k| t.said.to() == Some(k));
+                let signs = f.keys.is_empty() || f.keys.iter().any(|(_, k)| Some(k.as_str()) == t.said.to());
+                let owed = receipt.is_none() && !over && signs;
                 if owed || f.now < e.life.since.saturating_add(f.retention) {
                     return Fate::Stays;
                 }
                 Fate::Ends(End::Heard { peer: party.contact().peer.clone(), receipt }, m.clone())
             }
-            Said::Separate => goes(!f.group.parties().any(|p| p.contact().pk == pk)),
-            _ => Fate::Goes,
+            Said::Separate => goes(!f.group.parties().any(|p| is(p.contact()))),
+            Said::Limit { .. } => goes(ix.limit_of(t.said.conn().unwrap_or_default()) != Some(id) || !of_conn()),
+            Said::Rekey { gen, .. } => {
+                let newest = ix.rekey_of(t.said.conn().unwrap_or_default()).and_then(|r| ix.inbound(r));
+                goes(newest.is_some_and(|n| contact::rev_of(&n.said) > *gen) || !of_conn())
+            }
+            Said::Receipt { .. } => Fate::Goes,
         }
     }
 
     fn dip_judge(&self, o: &mut Open<Diplomacy>, f: &Facts, id: &Hash) {
         let Some(e) = o.shelf.root(id) else { return };
         match self.dip_fate(o, f, id, e) {
+            Fate::Stays if e.life.taken.is_none() && self.dip_taken(o, id) => o.shelf.edit(id, |l| l.taken = Some(f.now)),
             Fate::Stays => {}
             Fate::Goes => return o.shelf.discard(id),
             Fate::Ends(kind, retry) => {

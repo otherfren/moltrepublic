@@ -76,6 +76,10 @@ impl State {
                 Parts::Malformed(why) => why,
             }))
         })?;
+        let (bytes, limit) = ([&text, &json].into_iter().flatten().map(|t| t.0.len()).sum::<usize>(), self.dip_agreed(o, c));
+        if u32::try_from(bytes).map_or(true, |b| b > limit) {
+            return Err(refused(DiplomacyRefusal::OverLimit(limit)));
+        }
         self.open_cap_gate()?;
         let dry = || MoltError::Engine("no random numbers".into());
         let (id, salt) = (super::drive::random().ok_or_else(dry)?, super::drive::random().ok_or_else(dry)?);
@@ -124,18 +128,18 @@ impl State {
         let root = hash_of(row);
         if let Some(t) = o.shelf.index().inbound(&root) {
             let g = self.dip_group();
-            let pk = &g.peer(peer)?.contact().pk;
+            let c = g.peer(peer)?.contact();
             return match t.said.said() {
-                Said::Message { id, .. } if t.said.from() == pk => Some(id.clone()),
+                Said::Message { id, .. } if self.dip_conn_fits(o, c, &t.said).is_ok() => Some(id.clone()),
                 _ => None,
             };
         }
         o.shelf.root(&root).and_then(content).filter(|c| c.peer == peer && c.id == row).map(|c| c.id.clone())
     }
 
-    /// The row of message `id` exchanged with `pk`.
-    fn dip_row_of(o: &Open<Diplomacy>, pk: &str, id: &str) -> Option<String> {
-        let theirs = o.shelf.index().message(pk, id).map(hex::encode);
+    /// The row of message `id` on the connection `conn`.
+    fn dip_row_of(o: &Open<Diplomacy>, conn: &str, id: &str) -> Option<String> {
+        let theirs = o.shelf.index().message(conn, id).map(hex::encode);
         theirs.or_else(|| o.shelf.root(&hash_of(id)).and_then(content).map(|c| c.id.clone()))
     }
 
@@ -143,7 +147,7 @@ impl State {
         let (t, e) = (o.shelf.index().inbound(root)?, o.shelf.root(root)?);
         let Said::Message { reply_to, .. } = t.said.said() else { return None };
         let g = self.dip_group();
-        let party = g.parties().find(|p| p.contact().pk == t.said.from() && self.dip_conn_fits(o, p.contact(), &t.said).is_ok())?;
+        let party = g.parties().find(|p| self.dip_conn_fits(o, p.contact(), &t.said).is_ok())?;
         let i = inbound(e)?;
         let (text, json) = preview(i.text.clone(), i.json.clone());
         Some(MessageView {
@@ -152,7 +156,7 @@ impl State {
             state: MessageState::Received,
             at: arrived(e),
             by: None,
-            reply_to: reply_to.as_ref().and_then(|r| Self::dip_row_of(o, t.said.from(), r)),
+            reply_to: reply_to.as_ref().and_then(|r| Self::dip_row_of(o, t.said.conn()?, r)),
             unconfirmed_since: None,
             text: None,
             json: None,
@@ -186,7 +190,7 @@ impl State {
             state,
             at: c.at,
             by: Some(c.by.clone()),
-            reply_to: c.reply_to.as_ref().and_then(|r| Self::dip_row_of(o, &party.contact().pk, r)),
+            reply_to: c.reply_to.as_ref().and_then(|r| Self::dip_row_of(o, &self.dip_conn(o, party.contact())?, r)),
             unconfirmed_since: since,
             text,
             json,

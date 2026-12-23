@@ -13,7 +13,7 @@
 //!              le64(inbox not_after) le16(count) count * L(relay)
 //! confirm    = le32(rev) L(nonce) L(peer's nonce or "") L(card statement's digest)
 //! message    = L(id) L(reply_to or "") L(content digest)
-//! limit      = le32(rev) le32(bytes)
+//! limit      = le32(rev) le32(bytes) le32(bytes in force) le32(peer's rev)
 //! separate   = nothing
 //! rekey      = le32(generation) L(new key)
 //! receipt    = L(statement digest)
@@ -67,7 +67,8 @@ pub const LIMIT_DEFAULT: u32 = 5_000_000;
 /// The longest statement, bytes.
 pub const STATEMENT_MAX: usize = 2_048;
 
-const LIMIT_BYTES: std::ops::RangeInclusive<u32> = 1_024..=50_000_000;
+/// Bytes per message a limit may name.
+pub const LIMIT_BYTES: std::ops::RangeInclusive<u32> = 1_024..=50_000_000;
 /// `rule_n` is a `u8`.
 const SEATS_MAX: usize = 255;
 
@@ -234,6 +235,43 @@ pub struct Limit {
     pub rev: u32,
     /// Bytes per message.
     pub bytes: u32,
+    /// What was in force when this was put up.
+    pub was: u32,
+    /// The partner's `rev` seen then, 0 for none: with it both DAOs know who
+    /// voted last.
+    pub saw: u32,
+}
+
+/// What one DAO says about the common limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitTerms {
+    /// [`Limit::rev`].
+    pub rev: u32,
+    /// [`Limit::bytes`].
+    pub bytes: u32,
+    /// [`Limit::was`].
+    pub was: u32,
+    /// [`Limit::saw`].
+    pub saw: u32,
+}
+
+/// The limit in force, the same from either side: the number both last agreed
+/// on.
+#[must_use]
+pub fn agreed_limit(ours: Option<LimitTerms>, theirs: Option<LimitTerms>) -> u32 {
+    let rev = |t: Option<LimitTerms>| t.map_or(0, |t| t.rev);
+    if let (Some(a), Some(b)) = (ours, theirs) {
+        if a.bytes == b.bytes {
+            return a.bytes;
+        }
+    }
+    // who saw the other's last vote knows what was in force after it
+    let last = [(ours, theirs), (theirs, ours)].map(|(t, other)| t.filter(|t| t.saw == rev(other)));
+    let was = |t: Option<LimitTerms>| t.map(|t| t.was);
+    match last {
+        [Some(t), None] | [None, Some(t)] => t.was,
+        _ => was(ours).into_iter().chain(was(theirs)).min().unwrap_or(LIMIT_DEFAULT),
+    }
 }
 
 /// The decision to send one message.
@@ -463,6 +501,12 @@ pub enum DiplomacyRefusal {
     /// Too many undelivered ones for this partner.
     #[error("too many undelivered messages")]
     Undelivered,
+    /// More than both DAOs agreed on.
+    #[error("over the agreed {0} bytes")]
+    OverLimit(u32),
+    /// A limit vote that rests on numbers no longer in force.
+    #[error("the limit has moved: propose again")]
+    LimitMoved,
     /// Starting over without the word that says what it costs.
     #[error("a key made of the shares given up can never be used: confirm")]
     ConfirmRestart,
@@ -588,6 +632,7 @@ pub fn check(payload: &Value) -> Result<DiplomacyOp, String> {
             hex_field("peer", &l.peer, 16)?;
             from_one("rev", l.rev)?;
             limit_ok(l.bytes)?;
+            limit_ok(l.was)?;
         }
         DiplomacyOp::Message(m) => {
             hex_field("peer", &m.peer, 16)?;
@@ -1058,6 +1103,10 @@ pub enum Said {
         rev: u32,
         /// Bytes per message.
         bytes: u32,
+        /// [`Limit::was`].
+        was: u32,
+        /// [`Limit::saw`].
+        saw: u32,
     },
     /// It ended the connection.
     Separate,
@@ -1163,9 +1212,10 @@ impl Statement {
                 message_ids_ok(id, reply_to.as_deref())?;
                 hex_field("content", content, 64)?;
             }
-            Said::Limit { rev, bytes } => {
+            Said::Limit { rev, bytes, was, .. } => {
                 from_one("rev", *rev)?;
                 limit_ok(*bytes)?;
+                limit_ok(*was)?;
             }
             Said::Separate => {}
             Said::Rekey { gen, key } => {
@@ -1240,9 +1290,10 @@ impl Statement {
                 put_opt(&mut out, reply_to.as_deref());
                 put_bytes(&mut out, content.as_bytes());
             }
-            Said::Limit { rev, bytes } => {
-                out.extend_from_slice(&rev.to_le_bytes());
-                out.extend_from_slice(&bytes.to_le_bytes());
+            Said::Limit { rev, bytes, was, saw } => {
+                for n in [rev, bytes, was, saw] {
+                    out.extend_from_slice(&n.to_le_bytes());
+                }
             }
             Said::Separate => {}
             Said::Rekey { gen, key } => {
@@ -1386,7 +1437,7 @@ impl<'a> Reader<'a> {
             }
             1 => Said::Confirm { rev: self.u32()?, nonce: self.string()?, peer_nonce: owned(self.opt()?), card: self.string()? },
             2 => Said::Message { id: self.string()?, reply_to: owned(self.opt()?), content: self.string()? },
-            3 => Said::Limit { rev: self.u32()?, bytes: self.u32()? },
+            3 => Said::Limit { rev: self.u32()?, bytes: self.u32()?, was: self.u32()?, saw: self.u32()? },
             4 => Said::Separate,
             5 => Said::Rekey { gen: self.u32()?, key: self.string()? },
             6 => Said::Receipt { digest: self.string()? },

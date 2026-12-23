@@ -47,4 +47,6 @@ mod keyrun_tests;
 #[cfg(test)]
 mod message_tests;
 #[cfg(test)]
+mod rekey_tests;
+#[cfg(test)]
 mod sign_tests;

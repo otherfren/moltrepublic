@@ -66,7 +66,7 @@ fn separate(p: u64) -> Value {
 }
 
 fn limit(p: u64) -> Value {
-    json!({ "op": "limit", "peer": format!("{p:016x}"), "rev": 1, "bytes": 2_000_000 })
+    json!({ "op": "limit", "peer": format!("{p:016x}"), "rev": 1, "bytes": 2_000_000, "was": 5_000_000, "saw": 0 })
 }
 
 fn bytes32(hex_text: &str) -> [u8; 32] {

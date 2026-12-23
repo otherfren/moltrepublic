@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use molt_core::diplomacy::{self as dip, Contact, DiplomacyOp, History, Message, Mode};
+use molt_core::diplomacy::{self as dip, Contact, DiplomacyOp, History, Limit, Message, Mode};
 
 use crate::chain::finality::AppliedAt;
 use crate::State;
@@ -35,6 +35,10 @@ pub(super) struct Group {
     pub(super) messages: Vec<Decided>,
     /// Every DAO key of ours that the chain still names.
     pub(super) own_keys: BTreeSet<String>,
+    /// The same with their generations, the newest last.
+    pub(super) keys: Vec<(u32, String)>,
+    /// Our latest vote on each connection's size limit.
+    pub(super) limits: Vec<(u64, Limit)>,
     /// Where each decision stands, and its block.
     at: BTreeMap<u64, (AppliedAt, String)>,
 }
@@ -74,6 +78,10 @@ impl Group {
         self.parties().find(|p| p.contact().peer == peer)
     }
 
+    pub(super) fn limit(&self, peer: &str) -> Option<&(u64, Limit)> {
+        self.limits.iter().find(|(_, l)| l.peer == peer)
+    }
+
     pub(super) fn message(&self, id: &str) -> Option<&Decided> {
         self.messages.iter().find(|m| m.message.id == id)
     }
@@ -105,7 +113,7 @@ impl State {
     fn dip_read_group(&self) -> Group {
         let list = &self.chain.diplomacy.group;
         let mode: Mode = dip::mode_of(list);
-        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), own_keys: BTreeSet::new(), at: BTreeMap::new() };
+        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), at: BTreeMap::new() };
         let mut cancels = BTreeSet::new();
         let mut ends: BTreeMap<String, (u64, History)> = BTreeMap::new();
         for (id, p) in list {
@@ -118,10 +126,15 @@ impl State {
                     g.messages.push(Decided { id: *id, message, cancelled });
                 }
                 Ok(DiplomacyOp::Cancel(c)) => drop(cancels.insert(c.id)),
-                Ok(DiplomacyOp::KeySet(k)) => drop(g.own_keys.insert(k.key().to_string())),
+                Ok(DiplomacyOp::KeySet(k)) => {
+                    g.own_keys.insert(k.key().to_string());
+                    g.keys.push((k.gen, k.key().to_string()));
+                }
+                Ok(DiplomacyOp::Limit(l)) => g.limits.push((*id, l)),
                 _ => {}
             }
         }
+        g.keys.sort();
         for m in &mut g.messages {
             m.cancelled |= cancels.contains(&m.message.id) || ends.contains_key(&m.message.peer);
         }
@@ -129,7 +142,7 @@ impl State {
         g.contacts = live;
         let end = |(_, contact): (u64, Contact)| ends.get(&contact.peer).map(|(id, history)| Ended { id: *id, history: *history, contact });
         g.ended = Vec::from_iter::<Vec<_>>(gone).into_iter().filter_map(end).collect();
-        let ids = g.contacts.iter().map(|(id, _)| *id).chain(g.ended.iter().map(|e| e.id)).chain(g.messages.iter().map(|m| m.id));
+        let ids = g.contacts.iter().map(|(id, _)| *id).chain(g.ended.iter().map(|e| e.id)).chain(g.messages.iter().map(|m| m.id)).chain(g.limits.iter().map(|(id, _)| *id));
         g.at = ids
             .map(|id| {
                 let at = self.applied_at(id);

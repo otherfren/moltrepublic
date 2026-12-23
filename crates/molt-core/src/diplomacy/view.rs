@@ -110,6 +110,11 @@ pub enum ContactState {
     WaitingPartner,
     /// Both DAOs decided.
     Active,
+    /// The partner has a new key: compare the fingerprint and vote on it.
+    VerifyAgain,
+    /// The partner does not know our new key and the old one cannot say it:
+    /// end this and connect anew.
+    Relink,
     /// The partner ended it; a vote of ours files it away.
     EndedByPartner,
     /// We ended it.
@@ -127,6 +132,18 @@ pub struct ContactView {
     pub state: ContactState,
     /// The fingerprint of both keys.
     pub fingerprint: String,
+    /// The fingerprint with the partner's new key, on
+    /// [`ContactState::VerifyAgain`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_fingerprint: Option<String>,
+    /// Bytes per message both DAOs agreed on.
+    pub limit: u32,
+    /// What ours voted for, while it is not agreed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ours: Option<u32>,
+    /// What the partner's voted for, while it is not agreed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_theirs: Option<u32>,
     /// Where the partner is met.
     pub relays: Vec<String>,
     /// What it calls itself now.
@@ -302,7 +319,7 @@ mod tests {
         let contact = Contact { peer: "01".repeat(8), rev: 1, pk: pk.clone(), name: t.clone(), nonce: pk.clone(), relays: relays.clone() };
         let view = ContactView {
             peer: "01".repeat(8), name: t.clone(), state: ContactState::Active, fingerprint: String::new(), relays: relays.clone(),
-            external: Some(external.clone()),
+            new_fingerprint: None, limit: 1, limit_ours: None, limit_theirs: None, external: Some(external.clone()),
         };
         let draft = DraftView { draft: pk, imported: true, fingerprint: String::new(), common: vec![], external };
         for shown in [format!("{s:?}"), format!("{inbound:?}"), format!("{contact:?}"), format!("{view:?}"), format!("{draft:?}")] {

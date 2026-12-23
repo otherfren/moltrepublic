@@ -6775,6 +6775,14 @@ pub enum Command {
         #[serde(default)]
         reply_to: Option<String>,
     },
+    /// Propose a size limit with one partner; it holds once both DAOs voted
+    /// for the same number.
+    DiplomacyLimit {
+        /// The connection.
+        peer: String,
+        /// Bytes per message.
+        bytes: u32,
+    },
     /// Propose to stop a message that is not delivered.
     DiplomacyCancel {
         /// The message.

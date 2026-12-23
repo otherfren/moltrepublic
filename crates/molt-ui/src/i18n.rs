@@ -118,6 +118,8 @@ fn diplomacy_refusal_de(r: &molt_core::diplomacy::DiplomacyRefusal) -> String {
         D::EndedByPartner => "vom Partner beendet".into(),
         D::NoContent => "der Text ist noch nicht hier".into(),
         D::Undelivered => "zu viele unzugestellte Nachrichten".into(),
+        D::OverLimit(n) => format!("über den vereinbarten {n} Bytes"),
+        D::LimitMoved => "die Grenze hat sich geändert: neu vorschlagen".into(),
         D::ConfirmRestart => "ein Schlüssel aus den aufgegebenen Anteilen ist nie nutzbar: bestätigen".into(),
         D::Malformed(t) => format!("ungültig: {t}"),
         D::Void(v) => match v {

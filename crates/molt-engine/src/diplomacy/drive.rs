@@ -571,9 +571,7 @@ impl State {
         if self.dip_mute() {
             o.signer.drop_sessions();
         }
-        let gen = self.dao.key().map(|(gen, _)| gen);
-        let wants = |gen| self.dip_wants(self.presence_now()).into_iter().map(move |s| (s, gen));
-        let due: BTreeSet<_> = gen.into_iter().flat_map(wants).collect();
+        let due: BTreeSet<_> = self.dip_wants(self.presence_now()).into_iter().collect();
         for (s, gen) in o.wanted.difference(&due) {
             o.signer.done(*s, *gen);
         }
@@ -626,7 +624,7 @@ impl State {
     }
 
     fn dao_signed(&mut self, gen: u32, message: &[u8], sig: String) {
-        let Some(key) = self.dao.key().filter(|(g, _)| *g == gen).map(|(_, k)| k.to_string()) else { return };
+        let Some(key) = self.dip_signing_keys().into_iter().find(|(g, _)| *g == gen).map(|(_, k)| k) else { return };
         let Ok(said) = DaoStatement::from_bytes(message) else { return };
         let record = match said.said() {
             Said::Receipt { digest } => DipRecord::Receipt(Receipt { digest: digest.clone(), side: Side::Ours, sig }),

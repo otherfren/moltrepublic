@@ -22,8 +22,8 @@ use molt_net::dip_lane::{DipLane, Mail, Partner};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::book::{content_hash, invite, marks, own, receipt, Diplomacy, End};
-use super::contact::{card_of, is_acknowledged, refused, token_to, Gate};
+use super::book::{content_hash, invite, marks, own, own_by, receipt, Diplomacy, End};
+use super::contact::{is_acknowledged, refused, token_to, Gate};
 use super::group::Party;
 use super::inbox_key::{self, held};
 use crate::chain::finality::AppliedAt;
@@ -119,8 +119,10 @@ impl Drop for Ear {
 enum What {
     /// The card, and the confirm that names it.
     Confirm,
-    /// One of our statements, alone.
+    /// One of our statements, alone: an end, or a limit.
     Notice,
+    /// Our new key and its card.
+    Rekey,
     /// Our message of this id.
     Message(String),
     /// The receipt for the partner's statement under this root.
@@ -365,11 +367,15 @@ impl Listening {
     }
 }
 
-fn envelope(stmt: Vec<u8>, sig: &str, text: Option<ExtText>, json: Option<ExtText>) -> Option<molt_daokey::SecretBytes> {
-    let mut signature = [0; 64];
-    hex::decode_to_slice(sig, &mut signature).ok()?;
+fn envelope(stmt: Vec<u8>, sig: &str, second: Option<&str>, text: Option<ExtText>, json: Option<ExtText>) -> Option<molt_daokey::SecretBytes> {
+    let bytes64 = |sig: &str| {
+        let mut out = [0; 64];
+        hex::decode_to_slice(sig, &mut out).ok().map(|()| out)
+    };
+    let signature = bytes64(sig)?;
+    let second = second.map(|s| bytes64(s).ok_or(())).transpose().ok()?;
     let bytes = |t: Option<ExtText>| t.map(|t| t.0.into_bytes()).unwrap_or_default();
-    seal::Envelope { statement: stmt, signature, text: bytes(text), json: bytes(json), second: None }.encode().ok()
+    seal::Envelope { statement: stmt, signature, text: bytes(text), json: bytes(json), second }.encode().ok()
 }
 
 impl State {
@@ -457,7 +463,7 @@ impl State {
                 Party::Live(id, _) => self.dip_gate(id) == Gate::Due,
                 Party::Ended(_) => self.dip_lingers(o, p, now),
             };
-            let Some(theirs) = card_of(o, &c.pk).filter(|t| heard && now < t.card.inbox_not_after) else { continue };
+            let Some(theirs) = self.dip_card_of(o, c).filter(|t| heard && now < t.card.inbox_not_after) else { continue };
             let link = self.dip_link(o, c);
             let Some(nonce) = link.peer_nonce.clone().map(MemberSecret).or_else(|| token_to(o, &c.pk).filter(|_| p.is_live())) else {
                 continue;
@@ -472,14 +478,20 @@ impl State {
                 let notice = self.dip_notice(o, c).filter(|_| self.dip_gate(e.id) == Gate::Due);
                 items.extend(notice.and_then(|s| open(&s)).map(|root| (root, What::Notice)));
             } else if mode == ModeValue::On && !self.dip_ended_by_partner(o, c) {
+                // first: the card that comes next is of the key it tells of
+                let rekey = self.dip_rekey(o, c).filter(|s| heard && !self.dip_unsigned(o, s) && self.dip_own_card(o, now).is_some());
+                items.extend(rekey.and_then(|s| open(&s)).map(|root| (root, What::Rekey)));
                 let said = self.dip_confirm(o, c, now).map(|s| (s.reference(), is_acknowledged(o, &s.digest())));
                 let said = said.filter(|(root, known)| o.shelf.root(&hash_of(root)).is_some() && !(*known && link.active));
                 items.extend(said.map(|(root, _)| (root, What::Confirm)));
             }
-            items.extend(receipts.remove(c.pk.as_str()).unwrap_or_default());
+            for pk in self.dip_priors(o, c).iter().chain([&c.pk]) {
+                items.extend(receipts.remove(pk.as_str()).unwrap_or_default());
+            }
             let echoes = self.dip.post.echoes.iter().filter(|(_, e)| e.peer == c.peer && e.heard && mode != ModeValue::Off);
             items.extend(echoes.map(|(root, _)| (root.clone(), What::Echo)));
             if mode == ModeValue::On && p.is_live() {
+                items.extend(self.dip_limit(o, c).and_then(|s| open(&s)).map(|root| (root, What::Notice)));
                 let to = g.messages.iter().filter(|d| d.message.peer == c.peer);
                 let said = to.filter_map(|d| Some((self.dip_message_due(o, &g, d)?, d)));
                 items.extend(said.filter_map(|(s, d)| Some((open(&s)?, What::Message(d.message.id.clone())))));
@@ -513,12 +525,22 @@ impl State {
             let s = own(o.shelf.root(&root)?)?;
             Some((hex::decode(&s.stmt).ok()?, s.sig.clone()))
         };
-        let alone = |(stmt, sig): (Vec<u8>, String)| Some(vec![envelope(stmt, &sig, None, None)?]);
+        let alone = |(stmt, sig): (Vec<u8>, String)| Some(vec![envelope(stmt, &sig, None, None, None)?]);
         let envelopes = match &due.what {
             What::Notice => alone(ours()?)?,
+            What::Rekey => {
+                let (e, card) = (o.shelf.root(&root)?, self.dip_own_card(o, now)?);
+                let said = &o.shelf.index().own(&root)?.said;
+                let sigs: Vec<&str> = said.signers().into_iter().filter_map(|k| Some(own_by(e, k)?.sig.as_str())).collect();
+                let [old, new] = sigs.as_slice() else { return None };
+                vec![
+                    envelope(said.to_bytes(), old, Some(new), None, None)?,
+                    envelope(hex::decode(&card.stmt).ok()?, &card.sig, None, None, None)?,
+                ]
+            }
             What::Confirm => {
                 let card = self.dip_own_card(o, now)?;
-                let mut both = vec![envelope(hex::decode(&card.stmt).ok()?, &card.sig, None, None)?];
+                let mut both = vec![envelope(hex::decode(&card.stmt).ok()?, &card.sig, None, None, None)?];
                 both.extend(alone(ours()?)?);
                 both
             }
@@ -526,7 +548,7 @@ impl State {
                 let bytes = self.ext_bytes(o, &content_hash(o.shelf.root(&hash_of(id))?)?)?;
                 let DipRecord::Content(c) = DipRecord::from_bytes(&bytes).ok()? else { return None };
                 let (stmt, sig) = ours()?;
-                vec![envelope(stmt, &sig, c.text, c.json)?]
+                vec![envelope(stmt, &sig, None, c.text, c.json)?]
             }
             What::Receipt => {
                 let sig = receipt(o.shelf.root(&root)?, Side::Ours)?.sig.clone();
@@ -817,7 +839,7 @@ impl State {
         let g = self.dip_group();
         let contact = g.peer(mailbox).map(|p| p.contact());
         let link = o.shelf.index().links.contains(&hash_of(mailbox));
-        if contact.is_some_and(|c| c.pk != said.from()) || contact.is_none() && !link {
+        if contact.is_some_and(|c| !self.dip_heard(o, c, &said, now)) || contact.is_none() && !link {
             tracing::debug!("diplomacy_mail=another_sender");
             return Ok(Reply::Ack);
         }
