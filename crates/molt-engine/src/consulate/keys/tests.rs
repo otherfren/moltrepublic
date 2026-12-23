@@ -364,7 +364,12 @@ fn the_old_secret_works_for_the_overlap() {
     let mut s = s.reopened(false);
     assert_eq!(s.view().keys[0].overlap_until, Some(until));
     assert_eq!([until - 1, until].map(|t| s.check(&old, t)), [Some(KeyMatch::Previous), None]);
-    assert_eq!(s.check(&old, until - 3_601), None, "a clock set back does not reopen it");
+    for back in [1, 3_601] {
+        assert_eq!(s.check(&old, until - back), None, "a clock set back does not reopen it");
+    }
+    s.run(Command::Status).expect("any command");
+    let mut s = s.reopened(false);
+    assert_eq!(s.check(&old, until - 1), None, "nor after a restart");
     assert_eq!(s.check(&new, until), Some(KeyMatch::Current));
 
     // the one before the last is out at once

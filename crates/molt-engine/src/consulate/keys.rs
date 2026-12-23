@@ -4,7 +4,8 @@
 //! shown once after the vote, erased when the card cannot pass any more;
 //! and which keys this seat serves now.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::consulate::{
     redact_keys, settings_of, KeyLimits, KeyRevoke, KeySet, KeyText, KeyView, KeysView, OVERLAP_DEFAULT_SECS,
@@ -42,6 +43,10 @@ struct KeysFile {
     /// Public key -> when its renewal applied here. A restored seat has
     /// none, so an overlap is over there.
     renewed: BTreeMap<String, u64>,
+    /// Those of them whose overlap was seen to be over: a clock set back
+    /// does not start it again.
+    #[serde(default)]
+    over: BTreeSet<String>,
 }
 
 impl KeysFile {
@@ -50,7 +55,7 @@ impl KeysFile {
             return Some(Zeroizing::default());
         }
         // full size at once: a grown buffer leaves the old one behind
-        let size = 64 + self.sealed.len() * 320 + self.renewed.len() * 96;
+        let size = 64 + self.sealed.len() * 320 + (self.renewed.len() + self.over.len()) * 96;
         let mut out = Zeroizing::new(Vec::with_capacity(size));
         serde_json::to_writer(&mut *out, self).ok()?;
         Some(out)
@@ -65,6 +70,9 @@ pub(crate) struct KeysRuntime {
     unread: bool,
     /// The disk still holds an erased secret; when to try again.
     retry_at: Option<u64>,
+    /// Seen to be over, not in the file yet; when to try to write it.
+    over: RefCell<BTreeSet<String>>,
+    over_at: u64,
 }
 
 enum Fate {
@@ -127,7 +135,8 @@ impl crate::State {
             None => true,
         });
         if written {
-            self.consulate_keys = KeysRuntime { file, ..KeysRuntime::default() };
+            let over = self.consulate_keys.over.take();
+            self.consulate_keys = KeysRuntime { file, over: RefCell::new(over), ..KeysRuntime::default() };
         }
         written
     }
@@ -299,6 +308,7 @@ impl crate::State {
     /// After every command: erases the secrets whose card was rejected,
     /// withdrawn, superseded or void.
     pub(crate) fn settle_consulate_keys(&mut self) {
+        self.settle_overlaps();
         let rt = &self.consulate_keys;
         let retry = rt.retry_at.is_some_and(|at| at <= molt_storage::now_secs());
         if (rt.file.sealed.is_empty() && !retry) || !self.is_chain_governed() {
@@ -308,6 +318,32 @@ impl crate::State {
             rt.file.sealed.iter().filter(|s| matches!(self.sealed_fate(s), Fate::Erase)).map(|s| s.pk.clone()).collect();
         if retry || !gone.is_empty() {
             self.erase_sealed(|s| gone.contains(&s.pk));
+        }
+    }
+
+    /// Notes every overlap that is over, for good.
+    fn settle_overlaps(&mut self) {
+        let rt = &self.consulate_keys;
+        let now = molt_storage::now_secs();
+        let waits = rt.over_at.saturating_sub(RETRY_SECS) <= now && now < rt.over_at;
+        if rt.file.renewed.len() == rt.file.over.len() || waits || !self.consulate_enabled() {
+            return;
+        }
+        for (_, p) in &self.chain.consulate.group {
+            let id = p.get("key").and_then(Value::as_str).filter(|_| key_set(p).is_some());
+            if let Some(k) = id.and_then(|id| key_of(&self.chain.consulate.group, id)) {
+                self.overlap_until(&k, now);
+            }
+        }
+        if self.consulate_keys.over.borrow().is_empty() {
+            return;
+        }
+        let mut file = self.consulate_keys.file.clone();
+        file.over.append(&mut self.consulate_keys.over.borrow().clone());
+        if self.put_consulate_keys(file) {
+            self.consulate_keys.over.take();
+        } else {
+            self.consulate_keys.over_at = now.saturating_add(RETRY_SECS);
         }
     }
 
@@ -341,13 +377,19 @@ impl crate::State {
         let mut file = self.consulate_keys.file.clone();
         file.renewed.retain(|k, at| now.abs_diff(*at) <= u64::from(OVERLAP_MAX_SECS) || current.contains(&k.as_str()));
         file.renewed.insert(pk.to_string(), now);
+        file.over.retain(|k| file.renewed.contains_key(k));
         self.put_consulate_keys(file);
     }
 
     fn overlap_until(&self, k: &KeySet, now: u64) -> Option<u64> {
-        let from = *self.consulate_keys.file.renewed.get(&k.pk)?;
+        let rt = &self.consulate_keys;
+        let from = *rt.file.renewed.get(&k.pk)?;
         let until = from.saturating_add(u64::from(k.overlap_secs));
-        (from..until).contains(&now).then_some(until)
+        if now >= until && !rt.file.over.contains(&k.pk) {
+            rt.over.borrow_mut().insert(k.pk.clone());
+        }
+        let over = rt.file.over.contains(&k.pk) || rt.over.borrow().contains(&k.pk);
+        (!over && now >= from).then_some(until)
     }
 
     /// This seat approved an open revoke of `key`.
