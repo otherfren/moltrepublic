@@ -277,7 +277,8 @@ released like a message (1.4).
   old key.
 - **Stolen key.** The old key signs nothing from that vote on and cannot vouch for
   the new one. The contact says so: end the connection, then connect anew. Until
-  then a message to that partner cannot be proposed.
+  then no message and no limit can be proposed to that partner. A message decided
+  before cannot be sent; propose it again on the new connection.
 - **Starting over.** Unfinished shares of old votes, or a key of an abandoned
   branch, can keep a seat out of the next key. Its member gives them up; a key
   made of them can never be used.
@@ -374,7 +375,7 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 
 | Tool | Effect |
 |---|---|
-| `diplomacy_contacts` | contacts, drafts, key, shares, switch, limits |
+| `diplomacy_contacts` | contacts, drafts, key, shares, switch, limits, what this seat waits for |
 | `diplomacy_link_create`, `diplomacy_link_import` | invitation links |
 | `diplomacy_contact_propose` | new contact; a contact's new key, name or relays |
 | `diplomacy_list`, `diplomacy_read` | inbox, outbox, history; one message |
@@ -404,6 +405,9 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
   covers the start of the texts. The outbox adds the delivery state. A message
   still voted on is in none of them, only under **Proposals**; a vote to take one
   back also stands with its message.
+- **Waiting:** a line says when this seat waits by design, for whom and for how long
+  at most: after a start it signs nothing before it has heard where the others
+  stand, or for ten minutes; a new key needs a step of every seat.
 - **History:** both directions with one partner, opened at the selected message.
 - **Vote cards:** a message card shows the exact text and JSON, and for a reply the
   original. A contact card shows the partner's number and relays. Without the

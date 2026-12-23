@@ -203,7 +203,7 @@ pub struct WaitView {
     pub secs: Option<u64>,
 }
 
-/// The reasons; the first four hold up all signing here.
+/// The reasons; up to [`Self::Relay`] they hold up all signing here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
@@ -223,6 +223,9 @@ pub enum WaitReason {
     KeySeats,
     /// After a start: what the others know of a key begun before.
     KeyStart,
+    /// The partner lost our key: end the connection, connect anew and propose
+    /// the message again.
+    Relink,
 }
 
 /// The shares of the current key.
@@ -374,6 +377,9 @@ pub struct MessageView {
     /// Since when it is under way without a receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unconfirmed_since: Option<u64>,
+    /// Why one of ours that is not signed yet waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<WaitView>,
     /// Our text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<ExtText>,

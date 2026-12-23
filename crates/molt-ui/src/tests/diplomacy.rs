@@ -95,6 +95,7 @@ pub(super) fn inbound(n: u32, text: &str) -> MessageView {
         answered: false,
         other_reply: false,
         unconfirmed_since: None,
+        waits: vec![],
         text: None,
         json: None,
         external: Some(OutsideText { untrusted: true, text: Some(ExtText(text.to_string())), json: None }),
@@ -289,6 +290,13 @@ fn a_message_says_how_it_stands() {
     let row = |m: &MessageView| st.row(m, now);
     let r = row(&ours(1, MessageState::Signing, "a"));
     assert_eq!((r.state.as_str(), r.tone, r.partner.as_str()), ("Waiting for signers - 1 of 2 online", 1, "Harbour"));
+    for state in [MessageState::Settling, MessageState::Signing, MessageState::Held] {
+        let mut m = ours(1, state, "a");
+        m.waits = vec![WaitView { why: WaitReason::Relink, seats: vec![], secs: None }];
+        assert_eq!((row(&m).state.as_str(), row(&m).tone), ("Cannot be sent - connect anew", 4), "{state:?}");
+        m.waits[0].why = WaitReason::Heads;
+        assert_ne!(row(&m).tone, 4, "it goes out later");
+    }
     let mut sent = ours(1, MessageState::Sending, "a");
     sent.unconfirmed_since = Some(now - 60);
     assert_eq!(row(&sent).state.as_str(), "Sending", "a receipt takes a while");

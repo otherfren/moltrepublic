@@ -2444,6 +2444,7 @@ lexicon! {
     dp_st_unconfirmed: "Unconfirmed since {}", "Unbestätigt seit {}";
     dp_st_delivered: "Delivered", "Zugestellt";
     dp_st_cancelled: "Cancelled", "Abgebrochen";
+    dp_st_relink: "Cannot be sent - connect anew", "Nicht sendbar - neu verbinden";
     dp_st_held: "Held - paused", "Angehalten - pausiert";
     dp_c_new: "New - not decided", "Neu - nicht entschieden";
     dp_c_waiting: "Waiting for the partner's approval", "Wartet auf Zustimmung des Partners";

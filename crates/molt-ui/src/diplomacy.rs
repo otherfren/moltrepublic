@@ -357,6 +357,9 @@ impl Seats {
 
 /// A message state's word and tone (0 quiet, 1 waits, 2 running, 3 good, 4 bad).
 fn state_word(l: &Lexicon, m: &MessageView, seats: &Seats, now: u64) -> (String, i32) {
+    if m.waits.iter().any(|w| w.why == WaitReason::Relink) {
+        return (l.dp_st_relink.to_string(), 4);
+    }
     let (word, tone) = match m.state {
         MessageState::Received => (l.dp_st_received, 0),
         MessageState::Proposed => (l.cs_st_vote, 2),
@@ -892,7 +895,7 @@ fn wait_line(l: &Lexicon, w: &WaitView) -> Option<String> {
         WaitReason::KeyFinal => l.dp_w_key_final,
         WaitReason::KeyStart => l.dp_w_key_start,
         // the key's own line names them
-        WaitReason::KeySeats => return None,
+        WaitReason::KeySeats | WaitReason::Relink => return None,
     }
     .to_string();
     if !w.seats.is_empty() {

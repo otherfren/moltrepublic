@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{
     CancelMessage, DiplomacyOp, DiplomacyRefusal, Folder, History, Message, MessageState, MessageView, MessagesView, ModeValue,
-    OutsideText, Purge, Said, Separate, VoidReason, PAGE_ROWS,
+    OutsideText, Purge, Said, Separate, VoidReason, WaitReason, PAGE_ROWS,
 };
 use molt_core::ext_store::{DipContent, DipRecord, ExtText, CONTENT_MAX};
 use molt_core::{MoltError, ProposalState, Reply, Surface};
@@ -18,6 +18,7 @@ use serde_json::Value;
 use super::book::{arrived, content, content_hash, inbound, inbound_hash, Diplomacy};
 use super::contact::{is_delivered, not_put, refused, Gate};
 use super::group::Party;
+use super::waits::wait;
 use crate::consulate::client::{parts, Parts};
 use crate::ext_store::consulate::preview;
 use crate::ext_store::shelf::hash_of;
@@ -182,6 +183,7 @@ impl State {
             answered: g.is_answered(&party.contact().peer, id, None),
             other_reply: false,
             unconfirmed_since: None,
+            waits: Vec::new(),
             text: None,
             json: None,
             external: Some(OutsideText { untrusted: true, text, json }),
@@ -213,6 +215,13 @@ impl State {
             Some(_) if signed.is_some() => MessageState::Sending,
             Some(_) => MessageState::Signing,
         };
+        let waits = match state {
+            MessageState::Settling | MessageState::Held | MessageState::Signing if self.dip_lost(o, party.contact()) => {
+                vec![wait(WaitReason::Relink, Vec::new(), None)]
+            }
+            MessageState::Signing => self.dip_sign_wait().into_iter().collect(),
+            _ => Vec::new(),
+        };
         let since = signed.filter(|_| state == MessageState::Sending).and_then(|r| o.shelf.root(r)).map(|e| e.life.since);
         let (text, json) = if self.dip_shows(o, root, open) { preview(c.text.clone(), c.json.clone()) } else { (None, None) };
         Some(MessageView {
@@ -225,6 +234,7 @@ impl State {
             answered: g.is_answered(&c.peer, &c.id, None),
             other_reply: c.reply_to.as_ref().is_some_and(|to| g.is_answered(&c.peer, to, Some(&c.id))),
             unconfirmed_since: since,
+            waits,
             text,
             json,
             external: None,

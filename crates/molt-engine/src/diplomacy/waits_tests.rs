@@ -2,12 +2,13 @@
 
 //! A wait that is meant is said, with who and how long as far as that is known.
 
-use molt_core::diplomacy::{WaitReason, WaitView, DIPLOMACY_FEATURE};
+use molt_core::diplomacy::{Folder, MessageState, WaitReason, WaitView, DIPLOMACY_FEATURE};
 use molt_core::Event;
 use serde_json::json;
 
-use super::contact_tests::Dao;
+use super::contact_tests::{connected, Dao};
 use super::drive_tests::{runtime, Desk};
+use super::message_tests::{rows_of, say, talk};
 use crate::wallet_run::tests::finalize;
 use crate::State;
 
@@ -141,6 +142,41 @@ fn a_new_key_says_whom_it_waits_for() {
     d.all(finalize);
     d.pass(1);
     assert_eq!(said(&d.seats[0].0), []);
+}
+
+/// A message signed by nobody says why: for now, or for good.
+#[test]
+fn a_message_says_what_it_waits_for() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let early = say(&mut b, "early");
+    b.d.unsure = vec![0, 1, 2];
+    b.d.all(|st| st.chain.peer_head_n.clear());
+    b.d.reopen();
+    b.pass(20);
+    let of = |b: &Dao, id: &str| {
+        let row = rows_of(b, 0, Folder::Outbox).into_iter().find(|r| r.id == id).expect("listed");
+        (row.state, row.waits.iter().map(|w| w.why).collect::<Vec<_>>())
+    };
+    assert_eq!(of(&b, &early), (MessageState::Signing, vec![WaitReason::Heads]));
+    b.d.unsure.clear();
+    talk(&mut a, &mut b, 3);
+    assert_eq!(of(&b, &early), (MessageState::Delivered, vec![]));
+
+    let late = say(&mut b, "late");
+    b.decide(json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    b.d.pass(400);
+    b.d.pass(400);
+    let set = b.seat().proposals.values().find(|p| p.payload["op"] == "key_set" && p.payload["gen"] == 2).expect("put up").payload.clone();
+    b.decide(set);
+    b.pass(300);
+    assert_eq!(of(&b, &late), (MessageState::Signing, vec![WaitReason::Relink]));
+    let peer = b.view().contacts[0].peer.clone();
+    b.decide(json!({ "op": "separate", "peer": peer, "history": "keep" }));
+    b.pass(60);
+    assert_eq!(of(&b, &late), (MessageState::Cancelled, vec![]));
 }
 
 /// The window reads again when a wait begins, ends, or has a minute less.
