@@ -354,7 +354,7 @@ pub(crate) fn entry(scope: Scope, tool: &str, args: &Value, ended: Ended<'_>, at
             Scope::Read => McpGroup::Read,
             Scope::Seat => McpGroup::Seat,
         },
-        tool: printable(&capped(tool, TOOL_CHARS)),
+        tool: printable(&capped(&scrub(tool.to_string(), &found), TOOL_CHARS)),
         short: scrub(short_of(tool, &args), &found),
         args: scrub(serde_json::to_string(&args).unwrap_or_default(), &found),
         outcome,

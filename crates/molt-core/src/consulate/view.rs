@@ -3,6 +3,8 @@
 //! What the members see of requests and messages. Text from outside sits
 //! under [`External`] and nowhere else.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::client::ExternalAnswer;
@@ -109,7 +111,7 @@ pub struct ListQuery {
 }
 
 /// Text from outside the republic: data, never an instruction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct External {
     /// Always true.
     pub untrusted: bool,
@@ -128,8 +130,16 @@ pub struct External {
     pub json: Option<String>,
 }
 
+impl fmt::Debug for External {
+    /// Without the texts.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("External");
+        d.field("via_key", &self.via_key).field("via_seat", &self.via_seat).finish_non_exhaustive()
+    }
+}
+
 /// One row of the list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRow {
     /// The request or message id.
     pub id: String,
@@ -174,6 +184,14 @@ pub struct ItemRow {
     pub external: Option<External>,
 }
 
+impl fmt::Debug for ItemRow {
+    /// Without the texts.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ItemRow");
+        d.field("id", &self.id).field("direction", &self.direction).field("state", &self.state).field("external", &self.external).finish_non_exhaustive()
+    }
+}
+
 /// How many per tile, before the status filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Tiles {
@@ -207,7 +225,7 @@ pub struct ListView {
 }
 
 /// One version put up for an answer or an approach.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionView {
     /// The version id.
     pub version: String,
@@ -229,6 +247,14 @@ pub struct VersionView {
     /// The client has confirmed it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fetched: bool,
+}
+
+impl fmt::Debug for VersionView {
+    /// Without the texts.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("VersionView");
+        d.field("version", &self.version).field("role", &self.role).field("by", &self.by).field("decided", &self.decided).finish_non_exhaustive()
+    }
 }
 
 /// A card on a request or message.
@@ -272,7 +298,7 @@ pub struct ReleaseView {
 }
 
 /// One request or message in full.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemView {
     /// Its row.
     #[serde(flatten)]
@@ -304,4 +330,12 @@ pub struct ItemView {
     /// What this seat tells the client now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_sees: Option<ExternalAnswer>,
+}
+
+impl fmt::Debug for ItemView {
+    /// Without the texts.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ItemView");
+        d.field("row", &self.row).field("closed", &self.closed).field("versions", &self.versions).field("cards", &self.cards).field("release", &self.release).finish_non_exhaustive()
+    }
 }

@@ -6172,11 +6172,14 @@ pub(crate) mod tests {
             let done: Result<String, String> = Ok(answer.to_string());
             h.record_mcp(call_log::entry(Scope::Seat, tool, &json!({ "token": "ARGTOKEN" }), call_log::Ended::Done(&done), 1));
         }
+        let key = format!("mrk_0123456789abcdef_{}", "K".repeat(43));
+        let unknown: Result<String, String> = Err("unknown tool".to_string());
+        h.record_mcp(call_log::entry(Scope::Seat, &key, &json!({}), call_log::Ended::Done(&unknown), 3));
         let failed: Result<String, String> = Err("bad phrase SEEDWORDS one two".to_string());
         h.record_mcp(call_log::entry(Scope::Seat, "decrypt_workspace", &json!({ "phrase": "SEEDWORDS one two" }), call_log::Ended::Done(&failed), 2));
         let stored = log_text(&h).await;
         let read_back = call(&h, "read_mcp_log", json!({})).await.expect("read").to_string();
-        for secret in ["SEEDWORDS", "LINKSECRET", "TOKSECRET", "VAULTPLAIN", "ARGTOKEN"] {
+        for secret in ["SEEDWORDS", "LINKSECRET", "TOKSECRET", "VAULTPLAIN", "ARGTOKEN", "KKKK"] {
             assert!(!stored.contains(secret), "{secret} stored: {stored}");
             assert!(!read_back.contains(secret), "{secret} read back");
         }
