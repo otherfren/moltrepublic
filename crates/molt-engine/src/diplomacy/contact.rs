@@ -559,9 +559,23 @@ impl State {
         self.dao_given_up() || self.branch_abandoned() || !caught_up
     }
 
+    /// The mode as far as something may leave: `paused` and `off` count
+    /// at once, `on` like any other decision.
+    pub(super) fn dip_mode(&self) -> ModeValue {
+        let m = self.diplomacy_mode();
+        let settled = self.dip_group().mode.map_or(true, |id| self.dip_gate(id) == Gate::Due);
+        match m.value {
+            ModeValue::On if settled => ModeValue::On,
+            // it was off right before
+            ModeValue::On if m.off_rev.checked_add(1) == Some(m.rev) && m.off_rev > 0 => ModeValue::Off,
+            ModeValue::On => ModeValue::Paused,
+            held => held,
+        }
+    }
+
     /// Nothing of what a pause holds up is signed or sent.
     pub(super) fn dip_silent(&self) -> bool {
-        self.diplomacy_mode().value != ModeValue::On || self.dip_mute()
+        self.dip_mode() != ModeValue::On || self.dip_mute()
     }
 
     /// Whether a message may go to `c`: both decided and nobody took it back.
@@ -574,7 +588,7 @@ impl State {
     fn dip_receipt(&self, o: &Open<Diplomacy>, root: &Hash, now: u64) -> Option<Statement> {
         let t = o.shelf.index().inbound(root)?;
         let notice = matches!(t.said.said(), Said::Separate);
-        if !notice && self.diplomacy_mode().value == ModeValue::Off || t.said.to().and_then(|to| self.dip_gen_of(to)).is_none() {
+        if !notice && self.dip_mode() == ModeValue::Off || t.said.to().and_then(|to| self.dip_gen_of(to)).is_none() {
             return None;
         }
         let g = self.dip_group();
@@ -610,7 +624,7 @@ impl State {
         let owed = ix.owed.iter().filter_map(|root| Some((ix.inbound(root)?.said.from(), root)));
         let receipts = in_turns(owed, turn, |root| self.dip_receipt(o, root, now));
         out.extend(receipts.iter().flat_map(|s| ask(SignKind::Receipt, s)));
-        if self.diplomacy_mode().value != ModeValue::On {
+        if self.dip_mode() != ModeValue::On {
             return out;
         }
         if self.dip_card_due(o, now) {
@@ -653,7 +667,7 @@ impl State {
     /// `None`: the DAO does not say it, or not now.
     pub(super) fn dip_truth(&self, st: &sign::Statement, now: u64) -> Option<Vec<u8>> {
         let o = self.dip.ext.open.as_ref().filter(|_| !self.dip_mute())?;
-        let on = self.diplomacy_mode().value == ModeValue::On;
+        let on = self.dip_mode() == ModeValue::On;
         let fits = |s: &Statement| hash_of(&s.reference()) == st.reference;
         let g = self.dip_group();
         let said = match st.kind {
@@ -692,12 +706,14 @@ impl State {
     }
 
     /// The decisions a partner hears of, the undelivered ones among the
-    /// messages, and which of them end a connection.
+    /// messages, and which of them count in every mode: an end of a connection,
+    /// and that of a pause.
     pub(super) fn dip_decisions(&self) -> Vec<(u64, bool)> {
         let g = self.dip_group();
         let done = |id: &str| self.dip.ext.open.as_ref().is_some_and(|o| is_delivered(o, id));
         let messages = g.messages.iter().filter(|d| !d.cancelled && !done(&d.message.id)).map(|d| (d.id, false));
-        let ends = g.ended.iter().map(|e| (e.id, true));
+        let on = g.mode.filter(|_| self.diplomacy_mode().value == ModeValue::On);
+        let ends = g.ended.iter().map(|e| e.id).chain(on).map(|id| (id, true));
         let limits = g.limits.iter().map(|(id, _)| (*id, false));
         g.contacts.iter().map(|(id, _)| (*id, false)).chain(limits).chain(ends).chain(messages).collect()
     }
@@ -705,7 +721,7 @@ impl State {
     /// `(proposal, height)` of each decision whose block is not final yet and
     /// that has not stood for ten minutes.
     pub(crate) fn dip_waiting(&self) -> Vec<(u64, u64)> {
-        let on = self.diplomacy_mode().value == ModeValue::On;
+        let on = self.dip_mode() == ModeValue::On;
         let wait = |(id, _)| if let Gate::Wait(h) = self.dip_gate(id) { Some((id, h)) } else { None };
         self.dip_decisions().into_iter().filter(|(_, ends)| on || *ends).filter_map(wait).collect()
     }

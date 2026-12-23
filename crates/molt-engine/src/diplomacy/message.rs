@@ -188,7 +188,7 @@ impl State {
             None => return None,
             Some(d) if d.cancelled || !party.is_live() || self.dip_ended_by_partner(o, party.contact()) => MessageState::Cancelled,
             Some(d) if self.dip_gate(d.id) != Gate::Due => MessageState::Settling,
-            Some(_) if self.diplomacy_mode().value != ModeValue::On => MessageState::Held,
+            Some(_) if self.dip_mode() != ModeValue::On => MessageState::Held,
             Some(_) if signed.is_some() => MessageState::Sending,
             Some(_) => MessageState::Signing,
         };

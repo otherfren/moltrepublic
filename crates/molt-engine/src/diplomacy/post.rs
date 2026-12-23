@@ -433,7 +433,6 @@ impl State {
         let step = if self.dip.post.fork || self.dip_mute() { 0 } else { step };
         let paused = self.dip_silent();
         for (id, (block, ends)) in open {
-            // an end is told in every mode
             let step = if paused && !ends { 0 } else { step };
             let s = self.dip.post.stood.entry(id);
             // the beat before did not see a new one
@@ -450,7 +449,7 @@ impl State {
         if self.dip_mute() || self.dao_chain_waits() {
             return out;
         }
-        let (g, ix, mode) = (self.dip_group(), o.shelf.index(), self.diplomacy_mode().value);
+        let (g, ix, mode) = (self.dip_group(), o.shelf.index(), self.dip_mode());
         let mut receipts: BTreeMap<&str, Vec<(String, What)>> = BTreeMap::new();
         let again = self.dip.post.again.keys().map(|r| hash_of(r)).filter(|r| !ix.unsaid.contains(r));
         for root in ix.unsaid.iter().copied().chain(again) {

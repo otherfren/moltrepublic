@@ -352,6 +352,24 @@ fn what_others_hand_over_takes_no_daily_share() {
     assert!(holds(a.seat(), &mails[60]));
 }
 
+/// The vote that ends a pause is not final.
+#[test]
+fn the_end_of_a_pause_waits_like_any_decision() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let card = put_up(&mut a, &p.peer, "Hello");
+    a.mode("paused");
+    a.decide(card);
+    a.pass(900);
+    assert_eq!(count(&a, &p.peer, MESSAGE), 0, "held");
+    let rev = a.seat().diplomacy_mode().rev + 1;
+    a.apply(json!({ "op": "mode", "rev": rev, "value": "on", "off_rev": 0 }));
+    a.pass(300);
+    assert_eq!(count(&a, &p.peer, MESSAGE), 0, "sent on a vote that is neither final nor ten minutes old");
+}
+
 /// A seat that was away does not know of the cancel yet.
 #[test]
 fn a_seat_that_is_behind_sends_nothing() {
