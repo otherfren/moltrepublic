@@ -249,6 +249,13 @@ impl Sync {
         self.peers.values().filter(|p| p.met).count()
     }
 
+    /// The roots `from` listed that are not here; `None`: it listed nothing
+    /// yet.
+    pub(crate) fn missing(&self, from: &str) -> Option<Vec<Hash>> {
+        let rows = &self.peers.get(from)?.diff;
+        Some(rows.iter().filter(|(_, r)| r.mine == Mine::None).map(|(id, _)| *id).collect())
+    }
+
     /// Whether a peer listed `id` as this seat lacked it.
     pub(crate) fn lists(&self, id: &Hash) -> bool {
         self.peers.values().any(|p| p.diff.get(id).is_some_and(|r| r.mine == Mine::None))

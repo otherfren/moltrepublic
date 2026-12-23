@@ -50,6 +50,8 @@ const REFUSED_SECS: u64 = 86_400;
 const FULL_SECS: u64 = 3_600;
 const FULL_AGAIN_SECS: u64 = 300;
 const REFUSED_MAX: usize = 4_096;
+/// Roots remembered that never came in a catch-up.
+const GIVEN_UP_MAX: usize = 1_024;
 /// This seat was away when a beat is this late.
 const AWAY_SECS: u64 = 30;
 /// Its first summaries follow each other soon: one may get lost.
@@ -404,9 +406,32 @@ impl State {
         }
         o.shelf.meta.synced = true;
         o.shelf.meta.settle_above = self.chain.head.as_ref().map_or(0, |h| h.height);
+        let me = self.member();
+        o.shelf.meta.unheard = self.roster().into_iter().filter(|m| *m != me).collect();
+        for from in self.roster() {
+            Self::ext_give_up(o, &from);
+        }
         o.shelf.touch();
         o.swept_at = 0;
         tracing::info!(peers = met, "ext_store=caught_up");
+    }
+
+    /// Notes what `from` listed and this seat lacks at the end of the
+    /// catch-up, once per seat.
+    fn ext_give_up(o: &mut Open, from: &str) {
+        let Some(missing) = o.sync.missing(from) else { return };
+        let meta = &mut o.shelf.meta;
+        if !meta.unheard.remove(from) {
+            return;
+        }
+        for id in missing {
+            if meta.given_up.len() >= GIVEN_UP_MAX {
+                meta.given_up_more = true;
+                break;
+            }
+            meta.given_up.insert(hex::encode(id));
+        }
+        o.shelf.touch();
     }
 
     /// Makes the disk match. `false`: it does not.
@@ -649,6 +674,9 @@ impl State {
                 let (shelf, refused) = (&o.shelf, &o.refused);
                 let held: BTreeSet<Hash> = shelf.roots().map(|(id, _)| *id).collect();
                 let differs = o.sync.listing(from, (gen, rows), now, &held, |id| mine(shelf, refused, id));
+                if shelf.meta.synced && shelf.meta.unheard.contains(from) {
+                    Self::ext_give_up(o, from);
+                }
                 match differs {
                     Some(true) => {
                         o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now + 1));

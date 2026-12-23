@@ -368,6 +368,12 @@ impl State {
             o.shelf.meta.signed.retain(|_, h| *h > fire);
             o.shelf.touch();
         }
+        let settled = fire > o.shelf.meta.settle_above;
+        let meta = &mut o.shelf.meta;
+        if settled && meta.synced && (meta.given_up_more || !meta.given_up.is_empty() || !meta.unheard.is_empty()) {
+            (meta.given_up_more, meta.given_up, meta.unheard) = (false, BTreeSet::new(), BTreeSet::new());
+            o.shelf.touch();
+        }
         Facts {
             now,
             me: self.member(),
@@ -379,7 +385,7 @@ impl State {
             cards: self.message_cards(),
             revoked,
             signed: o.shelf.meta.signed.keys().cloned().collect(),
-            settled: fire > o.shelf.meta.settle_above,
+            settled,
             retention: self.ext_retention(o),
         }
     }
@@ -526,7 +532,7 @@ impl State {
             match o.shelf.open_root(ExtRecord::Request(r.clone()), &i.via, &r.key, self.roster().len(), local) {
                 Err(why) => verdict = Verdict::Full(why),
                 Ok(id) => {
-                    let (caught, listed) = (!o.shelf.meta.synced, o.sync.lists(&id));
+                    let (caught, listed) = (forgotten(&o.shelf, &id), o.sync.lists(&id));
                     o.shelf.edit(&id, |life| (life.since, life.caught, life.missed) = (now, caught, caught || listed));
                     for i in &found {
                         if let Err(why) = o.shelf.put(ExtRecord::Intake(i.clone()), local) {
@@ -561,7 +567,7 @@ impl State {
         match o.shelf.open_root(rec, &m.by, &m.key, self.roster().len(), local) {
             Err(why) => Verdict::Full(why),
             Ok(id) => {
-                let (caught, listed) = (!o.shelf.meta.synced, o.sync.lists(&id));
+                let (caught, listed) = (forgotten(&o.shelf, &id), o.sync.lists(&id));
                 o.shelf.edit(&id, |life| (life.since, life.caught, life.missed) = (now, caught, caught || listed));
                 o.touched.insert(id);
                 Verdict::Took
@@ -971,6 +977,12 @@ impl State {
         let held = self.ext_caught_up()?.root(&hash_of(&request)).is_some_and(|e| holds_version(e, role, &version));
         (!held).then_some(ConsulateRefusal::VersionUnknown)
     }
+}
+
+/// Whether this seat may have signed on `id` and lost the note of it.
+fn forgotten(shelf: &Store, id: &Hash) -> bool {
+    let meta = &shelf.meta;
+    !meta.synced || meta.given_up_more || meta.given_up.contains(&hex::encode(id))
 }
 
 /// Whether the chain answered or discarded `request`.

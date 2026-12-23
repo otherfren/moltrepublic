@@ -180,6 +180,13 @@ pub(crate) struct Meta {
     pub(crate) synced: bool,
     /// The head when it became so; earlier signatures die above it.
     pub(crate) settle_above: u64,
+    /// Until such a block: requests the others listed that never came, whose
+    /// signatures this seat may have forgotten.
+    pub(crate) given_up: BTreeSet<String>,
+    /// There were more: any may be one.
+    pub(crate) given_up_more: bool,
+    /// Seats whose first listing is still to come.
+    pub(crate) unheard: BTreeSet<String>,
     /// The last summary's number.
     pub(crate) gen: u64,
     /// The retention the last final settings gave.
