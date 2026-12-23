@@ -504,7 +504,7 @@ impl State {
                 };
                 let st = said.ok_or(Verdict::Wait)?;
                 let said = st.receipt().ok_or(Verdict::No("not to be acknowledged"))?;
-                if r.side == Side::Ours && !self.dao_is_ours(said.from()) {
+                if r.side == Side::Ours && !self.dip_was_ours(o, said.from()) {
                     return Err(Verdict::Wait);
                 }
                 if !identity_verify(said.from(), &said.to_bytes(), &r.sig) {
@@ -557,7 +557,7 @@ impl State {
         let st = s.statement().map_err(|_| Verdict::No("shape"))?;
         let facts = self.dip_facts(o, now);
         // the block with the key may come later
-        if !self.dao_is_ours(&s.key) {
+        if !(self.dao_is_ours(&s.key) || self.dip_was_ours(o, &s.key) && self.dip_told(o, &st)) {
             return Err(Verdict::Wait);
         }
         if !identity_verify(&s.key, &st.to_bytes(), &s.sig) {
@@ -574,7 +574,7 @@ impl State {
                 }
             }
             Said::Rekey { gen, key } => {
-                let known = facts.group.keys.contains(&(*gen, key.clone()));
+                let known = facts.group.keys.contains(&(*gen, key.clone())) || self.dip_was_ours(o, key);
                 if !known || !facts.group.parties().any(|p| of_conn(p.contact())) {
                     return Err(Verdict::Wait);
                 }
@@ -630,10 +630,23 @@ impl State {
         matches!(party, Party::Ended(e) if e.history == History::Delete && self.dao_settled(e.id))
     }
 
+    /// What a key we had before may still bring into a store: its word of the
+    /// next, and what the partner's receipt waits for.
+    fn dip_told(&self, o: &Open<Diplomacy>, st: &Statement) -> bool {
+        if matches!(st.said(), Said::Rekey { .. }) {
+            return true;
+        }
+        let Some(said) = st.receipt().filter(|_| matches!(st.said(), Said::Message { .. } | Said::Limit { .. })) else { return false };
+        let g = self.dip_group();
+        let theirs = |c: &Contact| self.dip_says(o, c, said.from()) && self.dip_conn(o, c).as_deref() == st.conn();
+        let signed = |w: &DipRecord| matches!(w, DipRecord::Receipt(r) if r.side == Side::Theirs && identity_verify(said.from(), &said.to_bytes(), &r.sig));
+        g.parties().any(|p| theirs(p.contact())) && o.waiting.of(&hash_of(&st.digest())).any(signed)
+    }
+
     /// Our receipt for this waits beside it: m of us have it, so whether it came
     /// in time is settled.
     fn dip_vouched(&self, o: &Open<Diplomacy>, id: &Hash, st: &Statement) -> bool {
-        let Some(said) = st.receipt().filter(|s| self.dao_is_ours(s.from())) else { return false };
+        let Some(said) = st.receipt().filter(|s| self.dip_was_ours(o, s.from())) else { return false };
         let signed = |w: &DipRecord| matches!(w, DipRecord::Receipt(r) if r.side == Side::Ours && identity_verify(said.from(), &said.to_bytes(), &r.sig));
         o.waiting.of(id).any(signed)
     }
@@ -665,8 +678,14 @@ impl State {
         if self.dao_is_ours(st.from()) {
             return Err(Verdict::No("our own"));
         }
-        if st.to().is_some_and(|to| !self.dao_is_ours(to)) {
-            return Err(Verdict::No("not to us"));
+        if let Some(to) = st.to().filter(|to| !self.dao_is_ours(to)) {
+            // a confirm to an old key says nothing any more
+            if local || matches!(st.said(), Said::Confirm { .. }) {
+                return Err(Verdict::No("not to us"));
+            }
+            if !receipted || !self.dip_was_ours(o, to) {
+                return Err(Verdict::Wait);
+            }
         }
         let card = matches!(st.said(), Said::Card(_));
         if !matches!(st.said(), Said::Card(_) | Said::Rekey { .. }) && !self.dip_counts(o, st, receipted, now) {
@@ -933,8 +952,9 @@ impl State {
                 !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn() && voted(c))
             }
             Said::Rekey { key, .. } => {
-                // of an older one the partner may still vote on it
-                let named = f.group.keys.iter().any(|(_, k)| k == key);
+                // of an older one the partner may still vote on it, and it proves
+                // the key before
+                let named = f.group.keys.iter().any(|(_, k)| k == key) || self.dip_was_ours(o, key);
                 !named || !f.group.parties().any(|p| self.dip_conn(o, p.contact()).as_deref() == s.conn())
             }
             Said::Receipt { .. } => true,

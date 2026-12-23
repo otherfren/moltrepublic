@@ -13,7 +13,7 @@ use base64::Engine as _;
 use molt_core::diplomacy::{
     agreed_limit, connection, contact_of, fingerprint, key_of, profile_of, same_fingerprint, separation_of, Card, Contact,
     ContactState, ContactView, ContactsView, DiplomacyOp, DiplomacyRefusal, DraftView, History, KeyInit, KeyReason, Limit, LimitTerms, Message,
-    Mode, ModeValue, Outside, Profile, Said, Statement, VoidReason, LIMIT_DEFAULT, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
+    Mode, ModeValue, Outside, Profile, Said, Statement, VoidReason, LINK_PREFIX, RELAYS_MAX, RELAY_LEN_MAX,
 };
 use molt_core::ext_store::{invite_root, Arrival, DipRecord, Inbound, Invite, MemberSecret, Side};
 use molt_core::{MoltError, Reply, Surface};
@@ -399,6 +399,25 @@ impl State {
     /// The generation that signs what `from` says now.
     fn dip_gen_of(&self, from: &str) -> Option<u32> {
         self.dip_signing_keys().into_iter().find(|(_, k)| k == from).map(|(gen, _)| gen)
+    }
+
+    /// It is or was ours, though the chain names it no more: it told of the next
+    /// key, and that one signed it too.
+    pub(super) fn dip_was_ours(&self, o: &Open<Diplomacy>, key: &str) -> bool {
+        if self.dao_is_ours(key) {
+            return true;
+        }
+        let ix = o.shelf.index();
+        let told = ix.all_own_rekeys().filter_map(|id| ix.own(id)).map(|t| &t.said);
+        let mut steps: Vec<_> = told.filter_map(|s| if let Said::Rekey { gen, key } = s.said() { Some((*gen, s.from(), key.as_str())) } else { None }).collect();
+        steps.sort_unstable();
+        let mut known = BTreeSet::new();
+        for (_, from, next) in steps.into_iter().rev() {
+            if known.contains(next) || self.dao_is_ours(next) {
+                known.insert(from);
+            }
+        }
+        known.contains(key)
     }
 
     /// Our word to a partner that knows us by the key before: the new one.

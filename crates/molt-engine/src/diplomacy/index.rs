@@ -313,6 +313,9 @@ impl Index {
         self.own_rekeys.get(conn).into_iter().flatten().map(|(_, id)| id)
     }
 
+    pub(super) fn all_own_rekeys(&self) -> impl Iterator<Item = &Hash> {
+        self.own_rekeys.values().flatten().map(|(_, id)| id)
+    }
     /// The partner's word on this connection of new keys, the lowest number
     /// first.
     pub(super) fn rekeys_of(&self, conn: &str) -> impl Iterator<Item = &Hash> {

@@ -573,7 +573,7 @@ fn a_false_announcement_stands_beside_the_true_one() {
     talk(&mut a, &mut b, 2);
     let old = shares_of(&b);
     let from = key_hex(&old);
-    let mut tell = |a: &mut Dao, i: u8, gen: u32, seat: usize| {
+    let tell = |a: &mut Dao, i: u8, gen: u32, seat: usize| {
         let (sign, key) = new_key(i);
         let s = says(a, &from, Said::Rekey { gen, key });
         let second = sign(&s.to_bytes());
@@ -641,7 +641,7 @@ fn a_partner_alone_moves_no_limit() {
     vote_limit(&mut a, 2_000);
     talk(&mut a, &mut b, 3);
     assert_eq!(contact(&mut a).limit, 2_000);
-    let mut send = |a: &mut Dao, id: &str, len: usize| {
+    let send = |a: &mut Dao, id: &str, len: usize| {
         let text = "x".repeat(len);
         let content = content_digest(Some(&ExtText(text.clone())), None, &[]);
         let s = says(a, &from, Said::Message { id: id.repeat(32), reply_to: None, content });
@@ -728,6 +728,48 @@ fn a_limit_can_be_voted_on_again() {
     talk(&mut a, &mut b, 2);
     assert_eq!((contact(&mut a).limit, contact(&mut b).limit), (2_000, 2_000));
     assert!(a.seat().cmd_diplomacy_limit(to, 2_000).is_err());
+}
+
+/// What the first key said and heard comes back, though the chain names it no
+/// more, and nobody is asked to sign it again.
+#[test]
+fn a_new_store_takes_what_a_key_no_longer_named_said() {
+    new_store_after(&[2, 3]);
+}
+
+/// The same while the chain still names it, and with one more between.
+#[test]
+fn a_new_store_after_other_numbers_of_new_keys() {
+    new_store_after(&[2]);
+    new_store_after(&[2, 3, 4]);
+}
+
+fn new_store_after(gens: &[u32]) {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let (x, _) = (say(&mut a, "from a"), say(&mut b, "from b"));
+    talk(&mut a, &mut b, 4);
+    assert_eq!(state(&a, &x), MessageState::Delivered);
+    for gen in gens.iter().copied() {
+        renew(&mut a, gen);
+        talk(&mut a, &mut b, 2);
+        verify(&mut b);
+        talk(&mut a, &mut b, 6);
+    }
+    assert_eq!((a.state(), b.state()), (ContactState::Active, ContactState::Active));
+    assert_eq!((state(&a, &x), rows_of(&a, 2, Folder::Inbox).len()), (MessageState::Delivered, 1));
+    std::fs::remove_dir_all(find(a.d.seats[2].1.path(), "diplomacy")).expect("lost");
+    a.d.reopen();
+    a.pass(600);
+    let of = |i: usize| {
+        let out = rows_of(&a, i, Folder::Outbox).iter().find(|r| r.id == x).map(|r| r.state);
+        (out, rows_of(&a, i, Folder::Inbox).len())
+    };
+    let now = a.d.now;
+    let wants = a.d.seats[2].0.dip_wants(now).len();
+    assert_eq!((of(2), wants), (of(0), 0));
 }
 
 /// An old key given up as compromised tells nobody of the new one.
