@@ -302,3 +302,47 @@ fn a_full_store_can_be_written() {
         }).expect("open"));
     }
 }
+
+/// An index that is refused leaves the last one standing. Until what fills it
+/// has aged out, nobody hears that this seat stored anything since.
+#[test]
+fn a_refused_index_is_answered_to_nobody() {
+    let mut w = World::new(&ABC);
+    let old = w.submit("b", "old", "text");
+    w.run(5);
+    let cancel = w.cancel(&old, "b");
+    w.st("b").ext_put_local(vec![cancel]).expect("taken in");
+    w.run(5);
+    assert!(w.closed("a", &old).is_some());
+    let i = w.at("a");
+    let file = w.seats[i].dir.join("consulate/index.state");
+    let before = std::fs::read(&file).expect("an index");
+    let huge = usize::try_from(INDEX_CAP).expect("fits");
+    w.open("a").shelf.edit(&hash_of(&old), |l| l.waited = Some(super::super::consulate::Waited { block: "f".repeat(huge), secs: 0 }));
+    let id = w.submit("b", "new", "text");
+    let new = [ExtRecord::Request(w.request("new", "text")), w.intake(&id, "b", w.now, 0)];
+    w.send("b", "a", &new);
+    w.run(5);
+    assert!(w.open("a").write_failed && w.life("a", &id).is_some(), "here, and not on the disk");
+    let asked = want_frame(BOOK, &BTreeSet::from([hash_of(&id)]), &BTreeSet::new()).expect("fits");
+    w.st("a").cmd_net_ext_frame("b", &asked).expect("acks");
+    w.log.clear();
+    w.run(30);
+    assert_eq!(w.mark("b", &id, "a"), None, "it does not say that it stored it");
+    assert_eq!(w.frames_of("a").0, 0);
+    let now = w.now;
+    assert!(!w.st("a").ext_ready_for_client(now), "no client is answered");
+    let third = w.request("third", "text");
+    let mine = w.intake(&third.id, "a", now, 0);
+    assert_eq!(w.st("a").ext_put_local(vec![ExtRecord::Request(third), mine]), Err(Why::NotWritten));
+    assert!(std::fs::read(&file).expect("an index") == before, "the older one stands");
+    w.skip(RETENTION + 60);
+    w.run(60);
+    assert!(w.life("a", &old).is_none() && !w.open("a").write_failed);
+    assert!(w.mark("b", &id, "a").is_some(), "now it is stored");
+    let now = w.now;
+    assert!(w.st("a").ext_ready_for_client(now));
+    w.restart("a");
+    w.run(2);
+    assert!(w.life("a", &id).is_some());
+}

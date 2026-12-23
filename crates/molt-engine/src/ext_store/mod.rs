@@ -902,7 +902,8 @@ impl State {
                     if o.shelf.root(id).is_none() {
                         continue;
                     }
-                    let lacks: Vec<Hash> = o.held_of(id).filter(|h| !w.held.contains(h)).collect();
+                    // what a crash here could lose is not told, or a mark says stored too early
+                    let lacks: Vec<Hash> = o.held_of(id).filter(|h| !w.held.contains(h) && o.shelf.on_disk(h)).collect();
                     o.sync.queue(from, *id, lacks, now, &self.member(), &online);
                 }
             }
