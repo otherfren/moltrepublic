@@ -863,6 +863,10 @@ impl State {
         if *from == self.member() || !self.roster().contains(from) {
             return Ok(Reply::Ack);
         }
+        // an unstamped one (an older build) may be backlog
+        if at > 0 {
+            self.note_frame_heard(from, at);
+        }
         let newer = self.files.mirror.decls.get(from).map_or(true, |d| rev >= d.rev);
         if newer {
             self.files.mirror.decls.insert(from.clone(), MirrorDecl { on, quota, rev });
