@@ -325,6 +325,12 @@ pub struct MessageView {
     /// The message it answers, where that is here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// A decided reply of ours to it stands.
+    #[serde(default)]
+    pub answered: bool,
+    /// On a reply of ours: another decided one to the same message stands.
+    #[serde(default)]
+    pub other_reply: bool,
     /// Since when it is under way without a receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unconfirmed_since: Option<u64>,

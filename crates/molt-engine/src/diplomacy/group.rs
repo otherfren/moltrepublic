@@ -35,6 +35,8 @@ pub(super) struct Group {
     pub(super) contacts: Vec<(u64, Contact)>,
     pub(super) ended: Vec<Ended>,
     pub(super) messages: Vec<Decided>,
+    /// Our replies that stand, by the message they answer: partner and id.
+    replies: BTreeMap<String, Vec<(String, String)>>,
     /// Every DAO key of ours that the chain still names.
     pub(super) own_keys: BTreeSet<String>,
     /// The same with their generations, the newest last.
@@ -87,6 +89,12 @@ impl Group {
         self.limits.iter().find(|(_, l)| l.peer == peer)
     }
 
+    /// Whether a decided reply to message `to` of the connection `peer`
+    /// stands, `but` left out.
+    pub(super) fn is_answered(&self, peer: &str, to: &str, but: Option<&str>) -> bool {
+        self.replies.get(to).is_some_and(|all| all.iter().any(|(p, id)| p == peer && but != Some(id.as_str())))
+    }
+
     pub(super) fn message(&self, id: &str) -> Option<&Decided> {
         self.messages.iter().find(|m| m.message.id == id)
     }
@@ -118,7 +126,7 @@ impl State {
     fn dip_read_group(&self) -> Group {
         let list = &self.chain.diplomacy.group;
         let mode: Mode = dip::mode_of(list);
-        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), modes: self.dip_modes(&mode), at: BTreeMap::new() };
+        let mut g = Group { contacts: Vec::new(), ended: Vec::new(), messages: Vec::new(), replies: BTreeMap::new(), own_keys: BTreeSet::new(), keys: Vec::new(), limits: Vec::new(), modes: self.dip_modes(&mode), at: BTreeMap::new() };
         let mut cancels = BTreeSet::new();
         let mut ends: BTreeMap<String, (u64, History)> = BTreeMap::new();
         for (id, p) in list {
@@ -142,6 +150,11 @@ impl State {
         g.keys.sort();
         for m in &mut g.messages {
             m.cancelled |= cancels.contains(&m.message.id) || ends.contains_key(&m.message.peer);
+        }
+        for m in g.messages.iter().filter(|m| !m.cancelled).map(|m| &m.message) {
+            if let Some(to) = &m.reply_to {
+                g.replies.entry(to.clone()).or_default().push((m.peer.clone(), m.id.clone()));
+            }
         }
         let (gone, live) = std::mem::take(&mut g.contacts).into_iter().partition(|(_, c)| ends.contains_key(&c.peer));
         g.contacts = live;

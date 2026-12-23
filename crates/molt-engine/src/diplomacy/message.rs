@@ -164,7 +164,7 @@ impl State {
 
     fn dip_inbox_row(&self, o: &Open<Diplomacy>, root: &Hash) -> Option<MessageView> {
         let (t, e) = (o.shelf.index().inbound(root)?, o.shelf.root(root)?);
-        let Said::Message { reply_to, .. } = t.said.said() else { return None };
+        let Said::Message { id, reply_to, .. } = t.said.said() else { return None };
         let g = self.dip_group();
         let party = g.parties().find(|p| self.dip_conn_fits(o, p.contact(), &t.said).is_ok())?;
         let i = inbound(e)?;
@@ -176,6 +176,8 @@ impl State {
             at: arrived(e),
             by: None,
             reply_to: reply_to.as_ref().and_then(|r| Self::dip_row_of(o, t.said.conn()?, r)),
+            answered: g.is_answered(&party.contact().peer, id, None),
+            other_reply: false,
             unconfirmed_since: None,
             text: None,
             json: None,
@@ -217,6 +219,8 @@ impl State {
             at: c.at,
             by: Some(c.by.clone()),
             reply_to: c.reply_to.as_ref().and_then(|r| Self::dip_row_of(o, &self.dip_conn(o, party.contact())?, r)),
+            answered: g.is_answered(&c.peer, &c.id, None),
+            other_reply: c.reply_to.as_ref().is_some_and(|to| g.is_answered(&c.peer, to, Some(&c.id))),
             unconfirmed_since: since,
             text,
             json,

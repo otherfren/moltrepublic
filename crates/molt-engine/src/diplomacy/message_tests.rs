@@ -378,6 +378,36 @@ fn a_message_is_taken_back_until_it_is_delivered() {
     assert_eq!((messages(&a), state(&a, &id)), (0, MessageState::Cancelled));
 }
 
+/// Members see that a message has its answer before they decide on another.
+#[test]
+fn a_second_reply_is_told_apart() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    say(&mut a, "One");
+    talk(&mut a, &mut b, 2);
+    let theirs = rows_of(&b, 0, Folder::Inbox).remove(0);
+    assert!(!theirs.answered && !theirs.other_reply);
+    let answered = |b: &mut Dao| rows_of(b, 0, Folder::Inbox).remove(0).answered && read(b, &theirs.id).answered;
+    let other = |b: &Dao, id: &Value| {
+        let row = rows_of(b, 0, Folder::Outbox).into_iter().find(|r| json!(r.id) == *id).expect("listed");
+        assert!(!row.answered, "the partner's to answer");
+        row.other_reply
+    };
+    let (first, second) = (put_up(&mut b, "Yes.", Some(&theirs.id)), put_up(&mut b, "No.", Some(&theirs.id)));
+    let (one, two) = (first["id"].clone(), second["id"].clone());
+    assert!(!answered(&mut b) && !other(&b, &one) && !other(&b, &two), "nothing is decided");
+    b.decide(first);
+    assert!(answered(&mut b) && !other(&b, &one) && other(&b, &two), "the open card warns");
+    b.decide(second);
+    assert!(answered(&mut b) && other(&b, &one) && other(&b, &two));
+    b.decide(json!({ "op": "cancel", "id": one }));
+    assert!(answered(&mut b) && other(&b, &one) && !other(&b, &two));
+    b.decide(json!({ "op": "cancel", "id": two }));
+    assert!(!answered(&mut b) && !other(&b, &one));
+}
+
 /// A pause holds messages up; switching off ends them.
 #[test]
 fn the_switch_holds_messages_up_or_ends_them() {
