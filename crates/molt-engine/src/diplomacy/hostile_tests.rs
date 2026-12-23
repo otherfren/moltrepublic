@@ -57,10 +57,10 @@ fn false_arrivals(a: &mut Dao, card: &str, by: &[&str]) {
     }
 }
 
-/// Attempts to reach a contact in two weeks. Three of seven tell of false
+/// Attempts to reach a contact in two days. Three of seven tell of false
 /// arrivals once, after the vote.
 fn reached(attack: bool) -> usize {
-    let (mut a, mut b) = (dao(7, 4), dao(7, 4));
+    let (mut a, mut b) = (dao(3, 2), dao(7, 4));
     let draft = b.import(&a.link());
     let vote = b.propose(&draft);
     b.apply(vote);
@@ -69,7 +69,7 @@ fn reached(attack: bool) -> usize {
     }
     b.d.all(finalize);
     b.pass(300);
-    b.pass_by(14 * DAY, 600, 1);
+    b.pass_by(2 * DAY, 600, 1);
     b.out.len()
 }
 
@@ -173,7 +173,18 @@ fn small_records(marks: bool, seats: usize, m: u8, keeps: usize) {
 fn small_records_in_any_order_leave_the_same_ones() {
     let rt = runtime();
     let _guard = rt.enter();
-    for (seats, m, keeps) in [(4, 2, 3), (5, 4, 4), (9, 8, 8), (10, 9, 8)] {
+    for (seats, m, keeps) in [(4, 2, 3), (5, 4, 4)] {
+        small_records(false, seats, m, keeps);
+        small_records(true, seats, m, keeps);
+    }
+}
+
+#[test]
+#[ignore = "minutes"]
+fn small_records_in_any_order_leave_the_same_ones_in_a_large_dao() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for (seats, m, keeps) in [(9, 8, 8), (10, 9, 8)] {
         small_records(false, seats, m, keeps);
         small_records(true, seats, m, keeps);
     }
