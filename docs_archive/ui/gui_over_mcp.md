@@ -95,6 +95,7 @@ What a test needs to assert, not a widget tree:
 - pending decisions: count and quorum text;
 - the vault pane: `vault_rows`, the deposit and grant rows its models hold;
 - the Diplomacy pane: `diplomacy_contacts` (partners and drafts) and `diplomacy_messages` on its page;
+- the Consulate pane: `consulate_rows` on its page and `consulate_keys`;
 - the wizards: which step/phase, which fields are armed;
 - the topmost toast, if any.
 

@@ -218,7 +218,7 @@ pub(crate) struct Open<B: Rules = Consulate> {
     failed: u64,
     /// When the last frame went out.
     sent_at: u64,
-    summary_due: u64,
+    pub(crate) summary_due: u64,
     summary_sent: u64,
     online: BTreeSet<String>,
     noted_at: u64,
@@ -731,6 +731,8 @@ impl State {
             // a new runtime counts from zero
             if failed > o.failed {
                 (o.pace, o.paced_at) = (1, now + PAUSE_SECS);
+                // nobody else tells of what was lost
+                o.summary_due = o.summary_due.min(o.summary_sent.saturating_add(SUMMARY_MIN_SECS).max(now));
             }
             o.failed = failed;
         }

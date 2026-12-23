@@ -8378,6 +8378,12 @@ pub struct UiSnapshot {
     /// Messages on the Diplomacy pane's page.
     #[serde(default)]
     pub diplomacy_messages: u32,
+    /// Requests and messages on the Consulate pane's page.
+    #[serde(default)]
+    pub consulate_rows: u32,
+    /// API keys the Consulate pane lists.
+    #[serde(default)]
+    pub consulate_keys: u32,
     /// The GUI's own monotonically increasing publish counter — lets an
     /// agent await "the click landed" (`ui_action` bumps it on perform).
     #[serde(default)]

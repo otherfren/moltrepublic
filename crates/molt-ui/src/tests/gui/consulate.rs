@@ -99,6 +99,18 @@ fn keys() -> KeysView {
 }
 
 #[test]
+fn the_ui_snapshot_counts_requests_and_keys() {
+    let (ui, _shown) = screen("requests", 0);
+    let counts = |ui: &AppWindow| {
+        let s = crate::mirror::build_ui_snapshot(ui);
+        (s.consulate_rows, s.consulate_keys)
+    };
+    assert_eq!(counts(&ui), (0, 0));
+    land(&ui, Views { list: Some(page(0, 0)), item: None, keys: Some(keys()) });
+    assert_eq!(counts(&ui), (50, 1));
+}
+
+#[test]
 fn selection_survives_a_live_update() {
     let (ui, _shown) = screen("requests", 0);
     let g = ui.global::<Consulate>();

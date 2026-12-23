@@ -452,6 +452,8 @@ pub(crate) fn build_ui_snapshot(ui: &AppWindow) -> molt_core::UiSnapshot {
         .unwrap_or(u32::MAX),
         diplomacy_contacts: u32::try_from(ui.global::<crate::Diplomacy>().get_contacts().row_count()).unwrap_or(u32::MAX),
         diplomacy_messages: u32::try_from(ui.global::<crate::Diplomacy>().get_rows().row_count()).unwrap_or(u32::MAX),
+        consulate_rows: u32::try_from(ui.global::<crate::Consulate>().get_rows().row_count()).unwrap_or(u32::MAX),
+        consulate_keys: u32::try_from(ui.global::<crate::Consulate>().get_keys().row_count()).unwrap_or(u32::MAX),
     }
 }
 

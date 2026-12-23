@@ -689,6 +689,37 @@ fn settings_and_the_switch_are_votes() {
     assert_eq!(refused, "consulate: not enabled", "off leaves the switch and a revoke");
 }
 
+/// No limit is put up or shown that this build cannot send.
+#[test]
+fn a_request_is_no_larger_than_this_build_sends() {
+    const MAX: u32 = molt_core::ext_store::CONTENT_MAX;
+    let over = "consulate: bytes: 1024 to 65536";
+    let mut s = Seat::new();
+    let (key, _) = s.key();
+    let own = KeyLimits { bytes: Some(MAX + 1), ..KeyLimits::default() };
+    let all = Limits { bytes: MAX + 1, ..Limits::default() };
+    for cmd in [
+        Command::ConsulateKeyCreate { desc: String::new(), limits: own },
+        Command::ConsulateKeyEdit { key: key.clone(), desc: None, limits: Some(own) },
+        Command::ConsulateSettings { limits: Some(all), retention_secs: None },
+    ] {
+        assert_eq!(s.refusal(cmd), over);
+    }
+    assert_eq!(s.sealed(), 0, "no secret for a refused card");
+    assert_eq!(s.view().settings.limits.bytes, MAX, "the default");
+    // a block that says more is valid and shown as what holds
+    let mut record = s.st.consulate_key(&key).expect("held");
+    (record.rev, record.limits) = (2, own);
+    let settings = Settings { rev: 1, limits: all, ..Settings::default() };
+    for (id, op) in [(900, ConsulateOp::KeySet(record)), (901, ConsulateOp::Settings(settings))] {
+        let block = s.b.commit(change(id, payload(&op).expect("json")), &["a", "b"]);
+        s.receives(block);
+    }
+    let v = s.view();
+    assert_eq!((v.settings.rev, v.settings.limits.bytes), (1, MAX));
+    assert_eq!((v.keys[0].rev, v.keys[0].limits.bytes, v.keys[0].effective.bytes), (2, Some(MAX), MAX));
+}
+
 /// While off a revoke passes, a new key does not, and none is drawn for it.
 #[test]
 fn while_off_a_key_can_only_be_revoked() {

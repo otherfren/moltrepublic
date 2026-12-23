@@ -20,7 +20,7 @@ fn limits(what: &str, required: bool) -> Value {
         "description": what,
         "properties": {
             "open": n("open requests, 1..=100"),
-            "bytes": n("bytes per request, 1024..=50000000"),
+            "bytes": n("bytes per request, 1024..=65536"),
             "per_min": n("new requests per 60 s, 1..=1000"),
             "per_hour": n("new requests per 60 min, 1..=1000"),
             "polls_per_min": n("status and result reads per 60 s, 1..=6000")

@@ -32,7 +32,10 @@ pub const RETENTION_DEFAULT_SECS: u32 = 259_200;
 
 const RETENTION_SECS: std::ops::RangeInclusive<u32> = 3_600..=7_776_000;
 const OPEN: std::ops::RangeInclusive<u32> = 1..=100;
-const BYTES: std::ops::RangeInclusive<u32> = 1_024..=50_000_000;
+/// The smallest limit on a request's bytes.
+pub const BYTES_MIN: u32 = 1_024;
+// wider than a build can send: narrowing it later would split the chain
+const BYTES: std::ops::RangeInclusive<u32> = BYTES_MIN..=50_000_000;
 const SUBMITS: std::ops::RangeInclusive<u32> = 1..=1_000;
 const POLLS: std::ops::RangeInclusive<u32> = 1..=6_000;
 
@@ -54,7 +57,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { open: 5, bytes: 5_000_000, per_min: 5, per_hour: 20, polls_per_min: 60 }
+        Self { open: 5, bytes: crate::ext_store::CONTENT_MAX, per_min: 5, per_hour: 20, polls_per_min: 60 }
     }
 }
 
@@ -314,7 +317,10 @@ pub enum ConsulateRefusal {
     /// The same of a message.
     #[error("message closed")]
     MessageClosed,
-    /// The text to vote on is not here.
+    /// The card came before what it names.
+    #[error("content still on its way")]
+    ContentAwaited,
+    /// No such text to vote on, of that kind.
     #[error("version not held")]
     VersionUnknown,
     /// This seat approved the key's revocation.
@@ -471,6 +477,9 @@ fn check_key_set(k: &KeySet) -> Result<(), String> {
     range("overlap_secs", k.overlap_secs, &(0..=OVERLAP_MAX_SECS))?;
     if k.desc.len() > DESC_MAX {
         return Err(format!("desc: at most {DESC_MAX} bytes"));
+    }
+    if k.desc.chars().any(|c| c != '\n' && crate::operator::hidden(c)) {
+        return Err("desc: no invisible characters".to_string());
     }
     check_limits(&k.limits)
 }
