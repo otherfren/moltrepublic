@@ -251,8 +251,6 @@ pub(super) fn arrived(e: &Entry) -> u64 {
 pub(crate) struct Facts {
     now: u64,
     group: Arc<Group>,
-    /// Ours that sign now; none until they are loaded.
-    keys: Vec<(u32, String)>,
     own_card: Option<(u32, String)>,
     /// Links that led to a contact.
     used: BTreeSet<String>,
@@ -317,7 +315,6 @@ impl State {
         Facts {
             now,
             group,
-            keys: self.dip_signing_keys(),
             own_card: self.dip_own_card(o, now).map(|c| (c.card.rev, c.digest)),
             used,
             epoch: self.dip_epoch(o, now),
@@ -384,7 +381,7 @@ impl State {
                     Side::Theirs => ix.own_said(&r.digest).and_then(|root| ix.own(root)),
                 };
                 let said = said.ok_or(Verdict::Wait)?.said.receipt().ok_or(Verdict::No("not to be acknowledged"))?;
-                if r.side == Side::Ours && !self.dip_group().own_keys.contains(said.from()) {
+                if r.side == Side::Ours && !self.dao_is_ours(said.from()) {
                     return Err(Verdict::Wait);
                 }
                 if !identity_verify(said.from(), &said.to_bytes(), &r.sig) {
@@ -423,7 +420,7 @@ impl State {
         let st = s.statement().map_err(|_| Verdict::No("shape"))?;
         let facts = self.dip_facts(o, now);
         // the block with the key may come later
-        if !facts.group.own_keys.contains(&s.key) {
+        if !self.dao_is_ours(&s.key) {
             return Err(Verdict::Wait);
         }
         if !identity_verify(&s.key, &st.to_bytes(), &s.sig) {
@@ -517,10 +514,10 @@ impl State {
             return self.dip_add(o, &rec, "", now, local);
         }
         let g = self.dip_group();
-        if g.own_keys.contains(st.from()) {
+        if self.dao_is_ours(st.from()) {
             return Err(Verdict::No("our own"));
         }
-        if st.to().is_some_and(|to| !g.own_keys.contains(to)) {
+        if st.to().is_some_and(|to| !self.dao_is_ours(to)) {
             return Err(Verdict::No("not to us"));
         }
         let card = matches!(st.said(), Said::Card(_));
@@ -706,8 +703,9 @@ impl State {
                 !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn() && voted(c))
             }
             Said::Rekey { key, .. } => {
-                let newest = f.group.keys.last().is_some_and(|(_, k)| k == key);
-                !newest || !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn())
+                // of an older one the partner may still vote on it
+                let named = f.group.keys.iter().any(|(_, k)| k == key);
+                !named || !f.group.contacts.iter().any(|(_, c)| self.dip_conn(o, c).as_deref() == s.conn())
             }
             Said::Receipt { .. } => true,
         }
@@ -785,8 +783,7 @@ impl State {
                 }
                 let receipt = receipt(e, Side::Ours).map(|r| r.sig.clone());
                 let over = !party.is_live() || self.dip_ended_by_partner(o, party.contact());
-                // no key: it is not loaded yet
-                let signs = f.keys.is_empty() || f.keys.iter().any(|(_, k)| Some(k.as_str()) == t.said.to());
+                let signs = t.said.to().is_some_and(|to| self.dao_is_ours(to));
                 let owed = receipt.is_none() && !over && signs;
                 if owed || f.now < e.life.since.saturating_add(f.retention) {
                     return Fate::Stays;

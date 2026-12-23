@@ -252,6 +252,11 @@ impl State {
         }
     }
 
+    /// It knows us by a key that will not speak again.
+    fn dip_lost(&self, o: &Open<Diplomacy>, c: &Contact) -> bool {
+        self.dao.key().is_some() && self.dip_key_for(o, c).is_none() && !self.dip_named(o, c).is_some_and(|k| self.dao_is_ours(&k))
+    }
+
     /// The keys that sign now: the current one, and the one before for
     /// partners that know no other.
     pub(super) fn dip_signing_keys(&self) -> Vec<(u32, String)> {
@@ -516,8 +521,7 @@ impl State {
     /// forget the partner over that.
     pub(super) fn dip_remembered(&self, o: &Open<Diplomacy>, party: Party<'_>, now: u64) -> bool {
         let Party::Ended(e) = party else { return true };
-        let unheard = self.dao.key().is_some() && self.dip_key_for(o, &e.contact).is_none();
-        if unheard || self.dip_link(o, &e.contact).peer_nonce.is_none() {
+        if self.dip_lost(o, &e.contact) || self.dip_link(o, &e.contact).peer_nonce.is_none() {
             return false;
         }
         let notice = self.dip_notice(o, &e.contact).and_then(|s| o.shelf.root(&hash_of(&s.reference())));
@@ -693,10 +697,17 @@ impl State {
         let Some((_, before)) = self.dip_before(set.gen) else { return false };
         self.dip_group().contacts.iter().any(|(_, c)| {
             let conn = self.dip_conn(o, c).unwrap_or_default();
-            let told = o.shelf.index().own_rekeys(&conn).filter_map(|id| o.shelf.root(id));
+            let ix = o.shelf.index();
+            let told_of = |k: &str| {
+                let of = move |id: &&Hash| ix.own(id).is_some_and(|t| matches!(t.said.said(), Said::Rekey { key, .. } if key == k));
+                ix.own_rekeys(&conn).filter(of).filter_map(|id| o.shelf.root(id)).map(|e| e.life.taken).collect::<Vec<_>>()
+            };
             // more than one: the partner's key changed as well
-            let first = told.map(|e| e.life.taken).min_by_key(|t| t.unwrap_or(u64::MAX));
-            self.dip_named(o, c).as_ref() == Some(&before) || first.is_some_and(|taken| in_grace(taken, now))
+            let first = told_of(set.key()).into_iter().min_by_key(|t| t.unwrap_or(u64::MAX));
+            let named = self.dip_named(o, c);
+            // a partner told of the key before may vote on it yet
+            let may = named.as_deref() != Some(set.key()) && !told_of(&before).is_empty();
+            may || named.as_ref() == Some(&before) || first.is_some_and(|taken| in_grace(taken, now))
         })
     }
 
@@ -779,7 +790,7 @@ impl State {
                     ContactState::Settling
                 } else if o.is_some_and(|o| self.dip_ended_by_partner(o, &c)) {
                     ContactState::EndedByPartner
-                } else if key.is_some() && o.is_some_and(|o| self.dip_key_for(o, &c).is_none()) {
+                } else if o.is_some_and(|o| self.dip_lost(o, &c)) {
                     ContactState::Relink
                 } else if new.is_some() {
                     ContactState::VerifyAgain

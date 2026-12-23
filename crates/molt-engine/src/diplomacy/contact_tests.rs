@@ -681,7 +681,7 @@ fn the_old_share_goes_with_the_last_handover() {
 }
 
 /// Votes for the planned key `gen` and returns the record its run put up.
-fn next_key(a: &mut Dao, gen: u32) -> Value {
+pub(super) fn next_key(a: &mut Dao, gen: u32) -> Value {
     a.decide(json!({ "op": "key_init", "gen": gen, "reason": "planned" }));
     a.d.pass(400);
     a.d.pass(400);
@@ -706,6 +706,7 @@ fn a_displaced_key_brings_the_older_share_back() {
 
     let stored = vec![vec![(1, true), (2, true), (3, false)]; 3];
     let id = a.apply(record.clone());
+    a.d.stays_open(90);
     a.pass(60);
     assert_eq!((a.d.slots(), a.d.waiting()), (stored.clone(), vec![id.to_string()]), "not final");
     assert_eq!(a.d.held(), [1; 3], "kept, but not to sign with");

@@ -252,6 +252,12 @@ impl State {
         self.chain.diplomacy.removed.iter().filter(|r| !self.dao_settled(r.by))
     }
 
+    /// The chain names `key` as this DAO's, or may again.
+    pub(super) fn dao_is_ours(&self, key: &str) -> bool {
+        let named = |r: &RemovedKey| serde_json::from_value(r.entry.1.clone()).is_ok_and(|op| matches!(op, DiplomacyOp::KeySet(k) if k.key() == key));
+        self.dip_group().own_keys.contains(key) || self.dao_removed().any(named)
+    }
+
     fn dao_entry_run(&self, p: &serde_json::Value) -> Option<Hash> {
         match serde_json::from_value(p.clone()) {
             Ok(DiplomacyOp::KeySet(k)) => self.dao_run_of(&k),
@@ -519,9 +525,9 @@ impl State {
             o.told.vote = Some(vote);
             self.dao_step(o, now, |runs, env| runs.vote(vote, env));
         }
+        let kept: Vec<Hash> = self.dao_removed().filter_map(|r| self.dao_entry_run(&r.entry.1)).chain(facts.past.handover).collect();
         let over = |gen: u32, run: &Hash| {
-            facts.dropped.is_some_and(|d| gen < d)
-                || current.is_some_and(|(g, r)| gen <= g && *run != r) && facts.past.handover != Some(*run)
+            facts.dropped.is_some_and(|d| gen < d) || current.is_some_and(|(g, r)| gen <= g && *run != r) && !kept.contains(run)
         };
         let gone: Vec<(u32, Hash)> = o.finals.iter().filter(|(gen, run)| over(**gen, run)).map(|(g, r)| (*g, *r)).collect();
         for (gen, run) in gone {

@@ -4,13 +4,15 @@
 //! limit, and a new key.
 
 use molt_core::diplomacy::{
-    fingerprint, Contact, ContactState, ContactView, DiplomacyRefusal, Folder, MessageState, Said, Statement, LIMIT_DEFAULT,
+    fingerprint, Contact, ContactState, ContactView, DiplomacyRefusal, Folder, History, MessageState, Said, Statement, LIMIT_DEFAULT,
 };
 use molt_core::ext_store::{DipRecord, ExtText, Inbound};
 use serde_json::{json, Value};
 
-use super::contact_tests::{connected, refusal, said, Dao};
+use super::book::End;
+use super::contact_tests::{connected, next_key, refusal, said, Dao};
 use super::drive_tests::runtime;
+use super::group::{Ended, Party};
 use super::message_tests::{peer, rows_of, say, state, talk};
 
 const DAY: u64 = 86_400;
@@ -250,4 +252,66 @@ fn a_compromised_key_needs_a_new_link() {
     b.pass(900);
     let from: Vec<_> = b.out.iter().flat_map(said).map(|s| s.said().tag()).collect();
     assert!(from.is_empty(), "{from:?}");
+}
+
+/// The partner writes to the first key while the third has pushed that out in a
+/// block that is not final: the receipt waits for what becomes of the block.
+#[test]
+fn a_receipt_waits_for_a_key_that_may_come_back() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    renew(&mut a, 2);
+    let late = say(&mut b, "late");
+    let record = next_key(&mut a, 3);
+    let before = a.d.b.clone();
+    a.apply(record);
+    a.pass(60);
+    talk(&mut a, &mut b, 3);
+    assert_ne!(state(&b, &late), MessageState::Delivered, "nothing signs with that key now");
+
+    let owed = |a: &Dao| -> Vec<usize> { a.d.seats.iter().map(|(st, _)| st.dip.ext.open.as_ref().expect("open").shelf.index().owed.len()).collect() };
+    a.d.now += (a.seat().compaction_windows().0 + 1) * DAY;
+    a.pass(120);
+    assert_eq!(owed(&a), [1; 3], "it outlives the history");
+    assert_ne!(contact(&mut a).state, ContactState::Relink);
+    let root = *a.seat().dip.ext.open.as_ref().expect("open").shelf.index().owed.first().expect("owed");
+    let (_, c) = a.seat().dip_contacts()[0].clone();
+    let ended = Ended { id: 1, history: History::Keep, contact: c };
+    let now = a.d.now;
+    let st = a.seat();
+    assert!(st.dip_remembered(st.dip.ext.open.as_ref().expect("open"), Party::Ended(&ended), now));
+
+    a.d.b = before;
+    let chosen = a.d.b.blocks.clone();
+    a.d.all(|st| st.adopt_chain(chosen.clone()));
+    a.decide(json!({ "op": "profile", "rev": 2, "name": "Ada", "desc": "", "logo": false }));
+    a.pass(300);
+    assert_eq!(owed(&a), [0; 3], "signed after all");
+    let o = a.d.seats[0].0.dip.ext.open.as_ref().expect("open");
+    let end = &o.shelf.tomb(&root).expect("its time was over");
+    assert_eq!(end.retry, late);
+    assert!(matches!(end.kind, End::Heard { receipt: Some(_), .. }), "{:?}", end.kind);
+}
+
+/// A partner that votes on our second key when we already have a third.
+#[test]
+fn a_late_vote_on_a_key_leads_to_the_next() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    renew(&mut a, 2);
+    talk(&mut a, &mut b, 2);
+    renew(&mut a, 3);
+    assert_eq!(a.d.held(), [2; 3]);
+    verify(&mut b);
+    talk(&mut a, &mut b, 4);
+    verify(&mut b);
+    talk(&mut a, &mut b, 6);
+    assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::Active));
+    assert_eq!(contact(&mut a).fingerprint, contact(&mut b).fingerprint);
+    delivers(&mut a, &mut b, "after");
+    delivers(&mut b, &mut a, "after");
 }

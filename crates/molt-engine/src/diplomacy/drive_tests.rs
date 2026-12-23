@@ -50,6 +50,14 @@ pub(super) struct Desk {
 pub(super) const ABC: [&str; 3] = ["a", "b", "c"];
 
 impl Desk {
+    /// No seat takes the key it holds for displaced and reads its store again.
+    pub(super) fn stays_open(&mut self, secs: u64) {
+        for _ in 0..secs {
+            self.pass(1);
+            assert!(self.seats.iter().all(|(st, _)| st.dao_is_open()));
+        }
+    }
+
     pub(super) fn new(features: &[&str]) -> Self {
         let mut b = Builder::new_with_features(&ABC, 2, &["block-v2"], false);
         for f in features {
@@ -284,6 +292,7 @@ fn a_stolen_key_stays_unusable_behind_its_successor() {
         assert_eq!(d.slots(), vec![vec![(1, true)]; 3], "neither block is final");
         assert_eq!((d.held(), d.waiting()), (vec![0; 3], vec![(vote + 1).to_string()]));
         assert!(d.seats.iter().all(|(st, _)| st.dao.key().is_none() && st.dip_mute()));
+        d.stays_open(90);
     }
     d.all(finalize);
     d.pass(1);
