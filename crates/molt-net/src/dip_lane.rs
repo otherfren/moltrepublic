@@ -37,7 +37,7 @@ pub const EVENT_LEN: [usize; 3] = [4_145, 16_433, 41_009];
 const PROOF_LEN: usize = 32;
 /// How long a relay is asked to keep an event.
 pub const EXPIRY_SECS: u64 = 14 * 86_400;
-/// Clock tolerance used when selecting the mailbox's daily tags.
+/// How far two clocks may be apart (`molt_daokey::seal::SKEW_SECS`).
 pub const SKEW_SECS: u64 = 3_600;
 /// The most relays of one partner.
 pub const MAX_RELAYS: usize = 4;
@@ -223,11 +223,10 @@ fn event(tag: &[u8; 32], now: u64, sealed: &[u8], prove: &Prove) -> Result<Event
 fn sealed_of(event: &Event, tags: &[[u8; 32]], proves: &Proves, now: u64) -> Option<([u8; 32], Vec<u8>)> {
     let raw: Vec<Vec<String>> = event.tags.iter().take(3).map(|t| t.as_slice().to_vec()).collect();
     let (h, expiration) = parse_445_tags(&raw).ok()?;
-    // A relay may keep an event past its requested lifetime. Only the
-    // sender's fixed window applies; bound future timestamps as for tags.
+    // a relay may keep an event for longer; the clocks may be apart either way
     let created = event.created_at.as_secs();
     let expires = expiration?;
-    if expires <= now || created > now.saturating_add(SKEW_SECS) || created.checked_add(EXPIRY_SECS)? != expires {
+    if expires.saturating_add(SKEW_SECS) <= now || created > now.saturating_add(SKEW_SECS) || created.checked_add(EXPIRY_SECS)? != expires {
         return None;
     }
     let tag = tags.iter().find(|t| hex::encode(t) == h)?;
@@ -423,8 +422,8 @@ mod tests {
         }
         let plain = made(&[&["h", &h], &["expiration", &expiry]], body);
         assert!(sealed_of(&plain, &[tag], &proves, now).is_some());
-        assert!(sealed_of(&good, &[tag], &proves, now + EXPIRY_SECS - 1).is_some());
-        assert!(sealed_of(&good, &[tag], &proves, now + EXPIRY_SECS).is_none());
+        assert!(sealed_of(&good, &[tag], &proves, now + EXPIRY_SECS + SKEW_SECS - 1).is_some());
+        assert!(sealed_of(&good, &[tag], &proves, now + EXPIRY_SECS + SKEW_SECS).is_none());
         assert!(sealed_of(&good, &[tag], &proves, now - SKEW_SECS).is_some());
         assert!(sealed_of(&good, &[tag], &proves, now - SKEW_SECS - 1).is_none());
     }
