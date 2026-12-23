@@ -66,6 +66,8 @@ molt-treasury = { workspace = true, features = ["test-blocks"] }
 molt-storage = { workspace = true, features = ["test-forge"] }
 tempfile.workspace = true
 safetensors.workspace = true
+# a second valid signature of one text
+curve25519-dalek.workspace = true
 # make WARN/DEBUG from the engine + net visible in the ignored live-server
 # tests (a silent tracing::warn is how the 2026-07-19 mesh stall hid)
 tracing-subscriber.workspace = true

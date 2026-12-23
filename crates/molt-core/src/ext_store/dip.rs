@@ -267,6 +267,13 @@ impl DipContent {
         self.derived_version_of(rid, &content_digest(self.text.as_ref(), self.json.as_ref(), &self.files))
     }
 
+    /// Whether it wins over `other` of the same version: its seat can sign one
+    /// text in more than one way. Both must be verified first.
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        self.sig < other.sig
+    }
+
     /// The same for a cut copy, whose parts have this [`content_digest`].
     #[must_use]
     pub fn derived_version_of(&self, rid: &str, digest: &str) -> String {

@@ -157,6 +157,7 @@ impl StoreRecord for DipRecord {
 
     fn beats(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Content(a), Self::Content(b)) => a.beats(b),
             (Self::Statement(a), Self::Statement(b)) => a.beats(b),
             (Self::Inbound(a), Self::Inbound(b)) => a.beats(b),
             (Self::Arrival(a), Self::Arrival(b)) => a.beats(b),
@@ -442,6 +443,8 @@ impl State {
                 let held = o.shelf.root(&id).and_then(|e| Some((content(e)?, e.life.cd.as_deref()?)));
                 if held.is_some_and(|(h, old)| !fits(h, old)) && fits(c, &cd) {
                     o.shelf.discard(&id);
+                } else if held.is_some_and(|(h, old)| h.derived_version_of(&rid, old) != c.derived_version_of(&rid, &cd)) {
+                    return Ok(Verdict::Known);
                 }
                 self.dip_add(o, rec, &texts_of(&c.by), now, local)
             }

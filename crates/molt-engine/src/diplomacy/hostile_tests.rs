@@ -307,3 +307,35 @@ fn long_losses_silence_no_seat_for_good() {
     assert!((900 + 400..=900 + 440).contains(&long), "{long}");
     assert_eq!(speaks_after(30, 36), None, "a newer head may have come in every gap");
 }
+
+/// The hostile author of a text signs it twice.
+#[test]
+fn one_text_with_two_signatures_ends_as_one_record() {
+    use curve25519_dalek::{edwards::EdwardsPoint, scalar::Scalar};
+    use molt_core::ext_store::{DipContent, ExtText};
+    use sha2::{Digest, Sha512};
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut a = Dao::new("Ada");
+    let p = Ghost::new(&mut a, 1, "P");
+    let (rid, now) = (a.seat().republic_id(), a.d.now);
+    let mut c = DipContent {
+        id: "ee".repeat(32), peer: p.peer.clone(), reply_to: None, salt: "11".repeat(32), text: Some(ExtText("Hello".into())), json: None,
+        files: Vec::new(), by: "c".into(), at: now, sig: String::new(),
+    };
+    let (sk, msg) = (a.d.b.key("c").clone(), c.signed_bytes(&rid));
+    c.sig = identity_sign(&sk, &msg);
+    let vk = sk.verifying_key().to_bytes();
+    let r = Scalar::from(987_654_321_u64);
+    let big_r = EdwardsPoint::mul_base(&r).compress().to_bytes();
+    let k = Scalar::from_bytes_mod_order_wide(&Sha512::new().chain_update(big_r).chain_update(vk).chain_update(&msg).finalize().into());
+    let second = DipContent { sig: hex::encode([big_r, (r + k * sk.to_scalar()).to_bytes()].concat()), ..c.clone() };
+    assert!(molt_storage::identity_verify(&hex::encode(vk), &msg, &second.sig) && second.sig != c.sig);
+    hand(&mut a.d.seats[0].0, "c", &DipRecord::Content(c.clone()));
+    hand(&mut a.d.seats[1].0, "c", &DipRecord::Content(second));
+    a.decide(json!({ "op": "message", "id": c.id, "peer": p.peer, "reply_to": null, "version": c.derived_version(&rid), "epoch": 0 }));
+    a.pass_by(6 * 3_600, 60, 2);
+    let id = hash_of(&c.id);
+    assert_eq!(rows(a.seat(), Folder::Outbox).len(), 1);
+    assert_eq!(digest(&a.d.seats[0].0, &id), digest(&a.d.seats[1].0, &id));
+}
