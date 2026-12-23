@@ -30,6 +30,8 @@ use crate::State;
 /// A head report older than this says nothing about now: two beacons, so
 /// one lost frame does not stop the service.
 const HEAD_FRESH_SECS: u64 = 720;
+/// When to ask again if only the others' word on a new block is missing.
+const NEXT_REPORT_SECS: u64 = 5;
 const MINUTE: u64 = 60;
 const HOUR: u64 = 3_600;
 
@@ -161,7 +163,11 @@ impl State {
         // first: a stranger learns nothing of how this instance stands
         let caller = self.caller(call)?;
         if !self.consulate_serves(now) {
-            return Err(Code::NotSynced.into());
+            let mut e = ExternalError::from(Code::NotSynced);
+            if self.seats_meet(now, 1) {
+                e.retry_after_seconds = Some(NEXT_REPORT_SECS);
+            }
+            return Err(e);
         }
         let ask = &call.ask;
         if matches!(ask, ExternalAsk::Check) {
@@ -216,6 +222,12 @@ impl State {
     /// Whether this instance may speak for the DAO: with itself, the seats
     /// at this head meet every set that could have decided something else.
     pub(crate) fn consulate_serves(&self, now: u64) -> bool {
+        self.seats_meet(now, 0)
+    }
+
+    /// [`Self::consulate_serves`], the others at most `behind` blocks below
+    /// this head: with 1, only their word on the newest block is missing.
+    fn seats_meet(&self, now: u64, behind: u64) -> bool {
         if !self.consulate_enabled()
             || self.seat_stop_error().is_some()
             || self.branch_abandoned()
@@ -232,7 +244,7 @@ impl State {
         let roster = self.roster();
         let here = |m: &String| {
             let fresh = self.chain.peer_on_branch.get(m).is_some_and(|(_, _, _, at)| now.abs_diff(*at) <= HEAD_FRESH_SECS);
-            fresh && self.on_branch_height(m) == Some(head)
+            fresh && self.on_branch_height(m).is_some_and(|h| h <= head && head - h <= behind)
         };
         let with = roster.iter().filter(|m| **m != me && here(m)).count();
         with >= roster.len().saturating_sub(self.threshold()).max(1)

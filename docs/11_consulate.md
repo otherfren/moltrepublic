@@ -206,7 +206,9 @@ The DAO may combine the votes.
   has none and applies at once, without waiting for finality.
 - An instance serves a key only if it recently matched heads with n-m other
   seats, otherwise `not_synced`. With itself that set overlaps the m signers of
-  a revocation. An isolated instance therefore serves nobody.
+  a revocation. An isolated instance therefore serves nobody. Right after a
+  block only the others' reports on it are missing: `Retry-After` is then 5
+  seconds, otherwise 60.
 - The **API keys** view lists short id, status, description and load ("3 of 5
   open"), linking to the key's open requests. The secret never appears in queue
   or vote history.

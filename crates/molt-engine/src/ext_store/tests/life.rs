@@ -275,6 +275,31 @@ fn unknown_and_foreign_read_alike() {
     assert_eq!(code(w.call("a", ExternalAsk::Message { id: x(&request) })), Code::NotFound);
 }
 
+/// Right after a block only the others' reports on it are missing.
+#[test]
+fn after_a_block_the_client_comes_back_soon() {
+    let mut w = World::serving(&ABC);
+    let id = w.take_in("a", "one");
+    let retry = |w: &mut World| {
+        let e = w.call("a", ExternalAsk::Queue).expect_err("refused");
+        assert_eq!(e.code, Code::NotSynced);
+        e.retry_after_seconds
+    };
+    w.commit(discard(&w, &id));
+    assert_eq!(retry(&mut w), Some(5));
+    let rival = w.b.blocks[1].clone();
+    w.st("a").chain.fork_candidates.insert(9, rival);
+    assert_eq!(retry(&mut w), Some(60), "a fork is open");
+    w.st("a").chain.fork_candidates.clear();
+    w.commit(mode(1, "paused", 0));
+    assert_eq!(retry(&mut w), Some(60), "two blocks nobody showed");
+    w.heads(&ABC);
+    assert!(w.call("a", ExternalAsk::Queue).is_ok());
+    w.commit(mode(2, "on", 0));
+    w.pass(780);
+    assert_eq!(retry(&mut w), Some(60), "nobody heard for 12 minutes");
+}
+
 /// What a peer lists and this seat lacks may be the one asked for.
 #[test]
 fn an_id_that_may_be_on_its_way_is_not_unknown() {
