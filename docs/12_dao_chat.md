@@ -416,6 +416,8 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 - With m = n the first lost share ends signing. The old key then cannot vouch for
   the new one, and every connection has to be made anew. Restore, move or wipe a
   seat only with that in mind.
+- A seat's machine must not be cloned, nor continued twice from one saved state:
+  that can expose its key share.
 - With fewer than m seats online nothing is signed, receipts included: the partner
   then sees its message as unconfirmed.
 - Unconfirmed has several causes that look alike: the partner is offline, has too
