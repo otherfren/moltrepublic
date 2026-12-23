@@ -1845,7 +1845,11 @@ impl State {
         let Some(group) = self.group_net.as_ref() else {
             return false;
         };
-        let rekey = match nostr_rekey(&group.mls, member, key_package, stamp) {
+        // before the commit: a re-key merging in between only leaves a flag
+        let mls = group.mls.clone();
+        self.drain_rekeys(&mls);
+        let rekeyed = self.rekeyed_seats(member);
+        let rekey = match nostr_rekey(&mls, member, key_package, stamp) {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!(%member, error = %e, "the Nostr re-key failed - the returning seat gets no welcome");
@@ -1854,7 +1858,6 @@ impl State {
         };
         // the re-key merged: forget the seat's old window BEFORE anything
         // records - a record may persist the ratchet (§11)
-        let mls = group.mls.clone();
         self.drain_rekeys(&mls);
         let payload = molt_net::welcome::WelcomePayload {
             welcome: rekey.welcome.clone(),
@@ -1862,6 +1865,7 @@ impl State {
             relays: ratified,
             founded_ts: self.replica.as_ref().map_or(0, |r| r.founded_ts),
             block_v2: self.block_v2_from().is_some(),
+            rekeyed,
         };
         // the commit goes into the LOG too (review M8): the delivery task
         // publishes it a few times now, the outbox re-offers it from here
@@ -1899,6 +1903,7 @@ impl State {
             link_relays: link_relays.to_vec(),
             founded_ts: payload.founded_ts,
             block_v2: payload.block_v2,
+            rekeyed: payload.rekeyed.clone(),
         });
         if !self.record_own_rekey(commit_env, &mls, Some(welcomes)) {
             tracing::warn!(%member, "rekey_persist=unconfirmed");

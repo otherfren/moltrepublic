@@ -2065,6 +2065,7 @@ mod ritual_ops {
                 founded_ts: 0,
                 // the charter says it
                 block_v2: false,
+                rekeyed: Vec::new(),
             };
             let mut tasks = Vec::new();
             for npub in targets {

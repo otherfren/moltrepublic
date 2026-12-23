@@ -2659,6 +2659,7 @@ async fn recovery_completes_end_to_end_and_the_rejoiner_materializes() {
         rotation_seed: String::new(),
         founded_ts: 0,
         block_v2: false,
+        rekeyed: Vec::new(),
         generation: Some(1),
     })
     .await
@@ -2719,6 +2720,7 @@ async fn recovery_completes_end_to_end_and_the_rejoiner_materializes() {
         rotation_seed: String::new(),
         founded_ts: 0,
         block_v2: false,
+        rekeyed: Vec::new(),
         generation: Some(1),
     })
     .await
@@ -3032,6 +3034,7 @@ async fn a_second_recovery_round_after_a_dead_first_attempt_succeeds() {
         rotation_seed: String::new(),
         founded_ts: 0,
         block_v2: false,
+        rekeyed: Vec::new(),
         generation: Some(1),
     })
     .await

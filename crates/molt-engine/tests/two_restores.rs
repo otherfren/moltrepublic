@@ -518,8 +518,7 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
     trace();
     let (_relay, url) = relay().await;
     let tmp = tempfile::tempdir().expect("tmp");
-    let mut r = found(tmp.path(), &url, OWN, Gate::Seam).await;
-    r.flags = false;
+    let r = found(tmp.path(), &url, OWN, Gate::Seam).await;
     let (ace, fay, gus) = (&r.s[0], &r.s[1], &r.s[2]);
     for w in [ace, fay, gus] {
         w.__hold_restore_seals(true);
@@ -611,4 +610,51 @@ async fn a_restore_whose_rekey_lost_the_digest_race_heals_on_the_same_link() {
             status(w).await.member
         );
     }
+}
+
+/// Case 6: dov's block seals first, but its device is gone before the
+/// Welcome; cai is restored meanwhile. The next run on dov's link joins
+/// past cai's re-key and catches up cai's block above its own: no flag
+/// stays, and the device takes cai's capabilities.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_welcomed_past_another_seats_rekey_keeps_no_flag() {
+    trace();
+    let (_relay, url) = relay().await;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let r = found(tmp.path(), &url, MIDDLE, Gate::Seam).await;
+    let (ana, ben) = (&r.s[0], &r.s[1]);
+    let run = |w: &WalletHandle, link: &str, phrase: &str| {
+        let (w, link, phrase) = (w.clone(), link.to_string(), phrase.to_string());
+        async move { w.execute(Command::RecoverStart { link, phrase, relays: Vec::new() }).await.expect("recover start") }
+    };
+    let link = mint(ana, "dov").await;
+    let to = run_anchor(&link, &r.phrases[1]);
+    WalletHandle::__hold_rekey_delivery(&to, true);
+    let gone = new_device(tmp.path(), "dov", &url).await;
+    run(&gone, &link, &r.phrases[1]).await;
+    for w in r.survivors() {
+        common::eventually("dov's block", STEP_SECS, || async { !restored_at(w, "dov").await.is_empty() }).await;
+    }
+    drop(gone);
+    let cai_link = mint(ben, "cai").await;
+    let cai = new_device(tmp.path(), "cai", &url).await;
+    run(&cai, &cai_link, &r.phrases[0]).await;
+    opened(&cai, "cai restored").await;
+    WalletHandle::__hold_rekey_delivery(&to, false);
+    let dov = new_device(tmp.path(), "dov-again", &url).await;
+    run(&dov, &link, &r.phrases[1]).await;
+    opened(&dov, "dov restored").await;
+
+    let mut nodes = r.survivors();
+    nodes.extend([&cai, &dov]);
+    await_level(&nodes, &r).await;
+    let (dov_at, cai_at) = (restored_at(&dov, "dov").await, restored_at(&dov, "cai").await);
+    assert!(dov_at < cai_at, "cai's block lies above dov's: {dov_at:?} {cai_at:?}");
+    let mut features = status(&dov).await.features;
+    features.push(molt_core::chain::RANK_FEATURE.to_string());
+    let payload = serde_json::json!({ "op": "set_features", "value": features.join(" ") });
+    common::eventually("dov may enable a feature", STEP_SECS, || async {
+        dov.execute(Command::Propose { surface: Surface::Organization, payload: payload.clone() }).await.is_ok()
+    })
+    .await;
 }

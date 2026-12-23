@@ -7109,6 +7109,7 @@ mod tests {
             link_relays: Vec::new(),
             founded_ts: 0,
             block_v2: false,
+            rekeyed: Vec::new(),
         };
         let mut env = founded(9);
         env.seq = 2;

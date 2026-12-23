@@ -2914,6 +2914,9 @@ pub struct PendingRekeyWelcome {
     /// The coordinator's chain runs the new block format.
     #[serde(default)]
     pub block_v2: bool,
+    /// [`Self::block_v2`]'s sibling: the seats its epoch already re-keyed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed: Vec<(MemberId, String)>,
 }
 
 /// One relay's unfinished stored-replay walk: valid only for the same
@@ -4108,6 +4111,9 @@ pub struct EngineStateDump {
     /// first: the evidence a returned restore re-seals on (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekeyed_anchors: Vec<(MemberId, String)>,
+    /// Restores this device's Welcome already held the re-key of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed_before_join: Vec<(MemberId, String)>,
     /// `(seat, re-keys owed, anchors, tainted)` of each seat whose applied
     /// restores still owe a re-key here (C.10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -7489,6 +7495,9 @@ pub enum Command {
         /// the manifest wall; false from an older coordinator.
         #[serde(default)]
         block_v2: bool,
+        /// Restored seats the Welcome's epoch already re-keyed, by anchor.
+        #[serde(default)]
+        rekeyed: Vec<(MemberId, String)>,
         /// Recovery incarnation (a superseded recovery drops stale results).
         #[serde(default)]
         generation: Option<u64>,
@@ -11440,6 +11449,7 @@ mod tests {
                 link_relays: vec!["ws://a.example".to_string()],
                 founded_ts: 1,
                 block_v2: true,
+                rekeyed: Vec::new(),
             }],
             ..TransportState::default()
         };
