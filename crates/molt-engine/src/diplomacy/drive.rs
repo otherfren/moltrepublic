@@ -739,11 +739,17 @@ impl State {
             let here = table.iter().zip(1_u16..).filter(|(r, _)| self.member_online(&r.member) && holds(&r.member, gen));
             here.map(|(_, seat)| seat).collect()
         };
+        let wall = self.presence_now();
+        let silence = |seat: u16| {
+            let row = usize::from(seat).checked_sub(1).and_then(|i| table.get(i));
+            row.map_or(u64::MAX, |r| wall.saturating_sub(self.member_last_seen(&r.member)))
+        };
         f(&mut o.signer, &SignEnv {
             now,
             statement: &|s| self.dip_truth(s, self.presence_now()).filter(|_| !waits),
             pinned: &|s, newest| pins.look(s, newest),
             present: &present,
+            silence: &silence,
             random: &random,
         })
     }

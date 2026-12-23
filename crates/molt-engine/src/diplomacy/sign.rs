@@ -16,7 +16,7 @@
 //! seats, no more than n-t of its sessions in a row fail. Fault and line are each
 //! seat's own view and never sent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::diplomacy::{self as dip, Said};
 use molt_core::put_bytes;
@@ -33,7 +33,7 @@ const SESSION_SECS: u64 = 300;
 const TURN_SECS: u64 = 150;
 const TURN_DOUBLINGS: u32 = 5;
 /// From the package to the last share, and from the ask to a package with
-/// seats that kept a share back before.
+/// seats that kept a share back before while enough others may still come.
 const SHARE_SECS: u64 = 120;
 /// A seat at fault is left out this long.
 const FAULT_SECS: u64 = 24 * 3_600;
@@ -43,6 +43,8 @@ const LATE_NOTE_SECS: u64 = 3_600;
 const PER_COORDINATOR: usize = 2;
 /// A coordinator gets a new session in place of one this old.
 const REPLACE_SECS: u64 = 20;
+/// An ask is this old before a seat that is heard gets it again.
+const ASK_AGAIN_SECS: u64 = 20;
 /// Statements worked on at once; the rest waits outside.
 pub(crate) const JOBS_MAX: usize = 64;
 
@@ -135,6 +137,8 @@ pub(crate) struct SignEnv<'a> {
     pub(crate) pinned: &'a dyn Fn(&Statement, u32) -> Pinned,
     /// Seats heard lately that hold a share of this generation.
     pub(crate) present: &'a dyn Fn(u32) -> Vec<u16>,
+    /// Seconds since a seat was heard.
+    pub(crate) silence: &'a dyn Fn(u16) -> u64,
     /// From the operating system; `None` when it fails.
     pub(crate) random: &'a dyn Fn() -> Option<Zeroizing<Hash>>,
 }
@@ -194,6 +198,8 @@ struct Session {
     gen: u32,
     digest: Hash,
     opened: u64,
+    /// Seats that were heard after the ask and got it once more.
+    again: BTreeSet<u16>,
     nonce: Option<OnceNonce>,
     own: Commitment,
     commits: BTreeMap<u16, Commitment>,
@@ -372,6 +378,7 @@ impl Signer {
             gen: ask.gen,
             digest,
             opened: env.now,
+            again: BTreeSet::new(),
             nonce: Some(nonce),
             commits: BTreeMap::from([(self.me, own.clone())]),
             own,
@@ -473,13 +480,35 @@ impl Signer {
         }
     }
 
+    /// A seat that is heard and has not committed may have been away when the
+    /// ask went out.
+    fn ask_again(&mut self, id: &Hash, env: &SignEnv<'_>) {
+        let me = self.me;
+        let Some(s) = self.sessions.get_mut(id).filter(|s| s.package.is_none()) else { return };
+        let age = env.now.saturating_sub(s.opened);
+        if age < ASK_AGAIN_SECS {
+            return;
+        }
+        let missed = |seat: &u16| *seat != me && !s.commits.contains_key(seat) && !s.again.contains(seat) && (env.silence)(*seat) < age;
+        let seats: Vec<u16> = (env.present)(s.gen).into_iter().filter(missed).collect();
+        if seats.is_empty() {
+            return;
+        }
+        s.again.extend(seats);
+        let ask = SignAsk { session: *id, kind: s.statement.kind, gen: s.gen, reference: s.statement.reference, digest: s.digest };
+        self.out.push(SignOut::Send(DipFrame::Ask(ask)));
+        self.send_commit(id);
+    }
+
     /// The coordinator names t signers once it has enough.
     fn pack(&mut self, id: Hash, env: &SignEnv<'_>) {
         let Some(s) = self.sessions.get(&id).filter(|s| s.coordinator == self.me && s.package.is_none()) else { return };
         let Some(t) = self.keys.get(&s.gen).map(|k| usize::from(k.group().t())) else { return };
         let mut seats: Vec<u16> = s.commits.keys().copied().filter(|seat| !self.faulty(*seat, env.now)).collect();
-        let prompt = seats.iter().filter(|seat| !self.late.contains_key(seat)).count();
-        if seats.len() < t || prompt < t && env.now < s.opened.saturating_add(SHARE_SECS) {
+        let prompt = |seat: &u16| !self.late.contains_key(seat) && !self.faulty(*seat, env.now);
+        let has = seats.iter().filter(|seat| prompt(seat)).count();
+        let may_come = || (env.present)(s.gen).iter().filter(|seat| prompt(seat) && !s.commits.contains_key(seat)).count();
+        if seats.len() < t || has < t && env.now < s.opened.saturating_add(SHARE_SECS) && has + may_come() >= t {
             return;
         }
         seats.sort_by_key(|seat| (*seat != self.me, self.late.get(seat), rank(&s.statement, *seat)));
@@ -654,6 +683,7 @@ impl Signer {
         self.on_early(env);
         let own: Vec<Hash> = self.sessions.iter().filter(|(_, s)| s.coordinator == self.me).map(|(id, _)| *id).collect();
         for id in own {
+            self.ask_again(&id, env);
             self.pack(id, env);
         }
         let named: Vec<Hash> = self.sessions.iter().filter(|(_, s)| s.package.is_some()).map(|(id, _)| *id).collect();

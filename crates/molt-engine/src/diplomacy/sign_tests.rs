@@ -48,6 +48,8 @@ struct Node {
     sent: Vec<DipFrame>,
     /// Sends no shares.
     mute: bool,
+    /// When it was last there.
+    heard: u64,
 }
 
 type Turn<'a> = Box<dyn FnOnce(&mut Signer, &SignEnv<'_>) -> Vec<SignOut> + 'a>;
@@ -95,6 +97,7 @@ impl World {
             .filter(|s| *s == seat || self.stale || self.nodes[s - 1].signer.is_some())
             .map(|s| u16::try_from(s).expect("small"))
             .collect();
+        let heard: Vec<u64> = self.nodes.iter().map(|n| n.heard).collect();
         let random = std::cell::RefCell::new(&mut self.rng);
         let node = &self.nodes[seat - 1];
         let env = SignEnv {
@@ -106,6 +109,7 @@ impl World {
                 None => Pinned::Nothing,
             },
             present: &|_| up.clone(),
+            silence: &|s| self.now.saturating_sub(heard[usize::from(s) - 1]),
             random: &|| {
                 let mut out = Zeroizing::new([0; 32]);
                 random.borrow_mut().fill_bytes(out.as_mut());
@@ -171,6 +175,8 @@ impl World {
     fn pass(&mut self, secs: u64) {
         for _ in 0..secs.div_ceil(5) {
             self.now += 5;
+            let now = self.now;
+            self.nodes.iter_mut().filter(|n| n.signer.is_some()).for_each(|n| n.heard = now);
             (1..=self.nodes.len()).for_each(|s| self.with(s, |k, env| k.tick(env)));
             self.settle();
         }
@@ -313,7 +319,7 @@ fn a_signer_refuses_what_its_chain_lacks() {
 /// The ask outran the record it speaks of: it waits, and no turn is lost.
 #[test]
 fn an_early_ask_is_answered_once_the_record_is_here() {
-    for (late, signed) in [(100, 1), (130, 0)] {
+    for (late, signed) in [(100, 1), (140, 0)] {
         let mut w = World::new(3, 3, 4);
         let first = w.first_in_line();
         let slow = first % 3 + 1;
@@ -594,6 +600,58 @@ fn a_silent_seat_is_named_only_when_no_other_is_left() {
     w.with(lead, |k, env| k.tick(env));
     assert_eq!(answer(&mut w, silent), [true], "it waits for another");
     assert_eq!(answer(&mut w, other), [true, false]);
+}
+
+/// Two of two: the other kept a share back once. Nobody else could answer, so
+/// nothing is waited for the next time.
+#[test]
+fn a_late_seat_that_is_the_only_other_is_named_at_once() {
+    for (t, n) in [(2, 2), (3, 3)] {
+        let mut w = World::new(t, n, 18);
+        let lead = w.first_in_line();
+        let other = lead % usize::from(n) + 1;
+        w.nodes[other - 1].mute = true;
+        w.want(1);
+        w.pass(130);
+        assert!(w.nodes[lead - 1].late.iter().any(|(s, _)| usize::from(*s) == other));
+        w.nodes[other - 1].mute = false;
+        let i = (2..50).find(|i| usize::from((1..=n).min_by_key(|s| rank(&what(*i), *s)).expect("seats")) == lead).expect("one it leads");
+        w.nodes.iter_mut().for_each(|n| drop(n.knows.insert(what(i), b"we agree".to_vec())));
+        let from = w.now;
+        w.want(i);
+        w.settle();
+        while !w.nodes[lead - 1].signed.iter().any(|(s, _)| *s == what(i)) && w.now < from + 1_000 {
+            w.pass(5);
+        }
+        println!("{t} of {n}: signed after {} s", w.now - from);
+        assert!(w.now - from <= 5, "{t} of {n}");
+    }
+}
+
+/// Two of two, and the other starts a minute after the ask.
+#[test]
+fn a_seat_that_comes_back_is_asked_again() {
+    let mut w = World::new(2, 2, 18);
+    let lead = w.first_in_line();
+    let other = 3 - lead;
+    w.nodes[other - 1].signer = None;
+    w.stale = true;
+    w.want(1);
+    w.pass(60);
+    let asks = |w: &World| w.nodes[lead - 1].sent.iter().filter(|f| matches!(f, DipFrame::Ask(_))).count();
+    assert_eq!(asks(&w), 1, "nobody is there to hear another");
+    let mut signer = Signer::new(u16::try_from(other).expect("small"), 2);
+    signer.set_key(GEN, Some(copy(&w.keys[other - 1])));
+    w.nodes[other - 1].signer = Some(signer);
+    w.want(1);
+    let back = w.now;
+    while w.signed().is_empty() && w.now < back + 1_000 {
+        w.pass(5);
+    }
+    println!("signed {} s after it is back", w.now - back);
+    assert!(w.now - back <= 10);
+    assert_eq!(asks(&w), 2);
+    assert!(w.nodes.iter().all(|n| n.faults.is_empty()));
 }
 
 #[test]
