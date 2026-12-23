@@ -56,6 +56,10 @@ const LIVE_SKEW_SECS: u64 = 120;
 /// a paged mirror status must fit whole (mirroring §3.4), a poke is worth
 /// one attempt anyway.
 const CONTROL_QUEUE: usize = 64;
+/// How many of them may be bulk ([`GroupHandle::publish_bulk`]).
+const BULK_QUEUED: usize = 8;
+/// A control frame, with its place when it is bulk.
+type Control = (Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>);
 
 /// Re-offer rounds after a runtime start that go out even to peers the
 /// engine calls silent: a fresh node's stamps come from its last session,
@@ -544,7 +548,9 @@ pub struct GroupHandle {
     /// must both go out, so a newer one may never supersede an unsent one.
     /// Bounded and dropped-when-full, because each is worth exactly one
     /// best-effort attempt.
-    controls: mpsc::Sender<Vec<u8>>,
+    controls: mpsc::Sender<Control>,
+    /// The places of the bulk frames among them.
+    bulk: std::sync::Arc<tokio::sync::Semaphore>,
     /// Control frames no relay took.
     controls_failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Gap wants addressed at this node, awaiting their answer.
@@ -661,15 +667,31 @@ impl GroupHandle {
     /// non-blocking, like a poke); `false` = dropped, the queue is full or
     /// closed.
     pub fn publish_control(&self, frame: Vec<u8>) -> bool {
+        self.queue_control(frame, None)
+    }
+
+    fn queue_control(&self, frame: Vec<u8>, bulk: Option<tokio::sync::OwnedSemaphorePermit>) -> bool {
         if self.muted() {
             tracing::debug!("muted - control frame dropped");
             return false;
         }
-        let queued = self.controls.try_send(frame).is_ok();
+        let queued = self.controls.try_send((frame, bulk)).is_ok();
         if !queued {
             tracing::debug!("the control queue is full or closed - frame dropped");
         }
         queued
+    }
+
+    /// The same for a sender of many: at most [`BULK_QUEUED`] of its frames
+    /// wait or are on their way, so a slow relay shows before more follow.
+    pub fn publish_bulk(&self, frame: Vec<u8>) -> bool {
+        self.bulk.clone().try_acquire_owned().is_ok_and(|place| self.queue_control(frame, Some(place)))
+    }
+
+    /// How many bulk frames may follow now.
+    #[must_use]
+    pub fn bulk_room(&self) -> usize {
+        self.control_room().min(self.bulk.available_permits())
     }
 
     /// How many control frames the queue still takes; 0 when muted.
@@ -1062,6 +1084,7 @@ where
         drain,
         acks,
         controls,
+        bulk: std::sync::Arc::new(tokio::sync::Semaphore::new(BULK_QUEUED)),
         controls_failed,
         gaps,
         reach,
@@ -1275,14 +1298,15 @@ async fn publish_gap_answer(channel: &GroupChannel, mls: &MlsChannel, ans: crate
 async fn control_loop(
     channel: GroupChannel,
     mls: MlsChannel,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<Control>,
     failed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     mut stop: watch::Receiver<bool>,
 ) {
     loop {
-        let plaintext = tokio::select! {
+        // a bulk frame keeps its place until a relay took it
+        let (plaintext, _place) = tokio::select! {
             got = rx.recv() => match got {
-                Some(p) => p,
+                Some(c) => c,
                 None => return, // the handle is gone
             },
             _ = stop.changed() => return,
@@ -7595,6 +7619,27 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while count(&sink) <= before {
             assert!(tokio::time::Instant::now() < deadline, "unmuting did not resume the outbox");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        walter.shutdown().await;
+        petra.shutdown().await;
+    }
+
+    /// A sender of many has eight frames under way at once, everybody else
+    /// the whole queue; what went out makes room.
+    #[tokio::test]
+    async fn bulk_frames_leave_the_queue_to_others() {
+        let Trio { walter, petra, _keep, .. } = trio(Duration::from_millis(50), Duration::from_millis(200)).await;
+        // one thread: nothing leaves the queue before the next await
+        for _ in 0..BULK_QUEUED {
+            assert!(walter.publish_bulk(b"x".to_vec()));
+        }
+        assert_eq!(walter.bulk_room(), 0);
+        assert!(!walter.publish_bulk(b"x".to_vec()), "a ninth waits");
+        assert!(walter.publish_control(b"y".to_vec()), "nobody else is limited");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while walter.bulk_room() < BULK_QUEUED {
+            assert!(tokio::time::Instant::now() < deadline, "room {}", walter.bulk_room());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         walter.shutdown().await;

@@ -629,9 +629,9 @@ impl State {
     fn ext_room(&self) -> usize {
         #[cfg(test)]
         if let Some(sent) = self.ext.sent.as_ref() {
-            return 64usize.saturating_sub(sent.len());
+            return (64 - QUEUE_RESERVE).saturating_sub(sent.len());
         }
-        self.group_net.as_ref().map_or(0, |g| g.handle.control_room())
+        self.group_net.as_ref().map_or(0, |g| g.handle.control_room().saturating_sub(QUEUE_RESERVE).min(g.handle.bulk_room()))
     }
 
     fn ext_publish(&mut self, frame: Vec<u8>) -> bool {
@@ -640,14 +640,14 @@ impl State {
             sent.push(frame);
             return true;
         }
-        self.group_net.as_ref().is_some_and(|g| g.handle.publish_control(frame))
+        self.group_net.as_ref().is_some_and(|g| g.handle.publish_bulk(frame))
     }
 
     /// Sends the beat's frames, one item after the other: own records, a
     /// want, the summary, then what others lack.
     fn ext_send(&mut self, o: &mut Open, now: u64) {
         for _ in 0..self.ext_pace(o, now) {
-            if self.ext_room() <= QUEUE_RESERVE || (o.tx.is_empty() && !self.ext_next(o, now)) {
+            if self.ext_room() == 0 || (o.tx.is_empty() && !self.ext_next(o, now)) {
                 return;
             }
             let Some(frame) = o.tx.front().cloned() else { return };
