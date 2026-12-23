@@ -102,7 +102,7 @@ impl StoreRecord for ExtRecord {
             (Self::Cancel(a), Self::Cancel(b)) => a.beats(b),
             (Self::Content(a), Self::Content(b)) => (a.at, &a.sig) < (b.at, &b.sig),
             (Self::Mark(a), Self::Mark(b)) => a.beats(b),
-            (Self::Message(a), Self::Message(b)) => (a.at, a.epoch, &a.sig) < (b.at, b.epoch, &b.sig),
+            (Self::Message(a), Self::Message(b)) => a.beats(b),
             (Self::Confirm(a), Self::Confirm(b)) => a.beats(b),
             _ => false,
         }

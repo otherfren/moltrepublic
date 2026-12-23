@@ -473,11 +473,12 @@ impl Intake {
         out
     }
 
-    /// Whether it wins over `other` for the same request. The later terms
-    /// settle two records one seat signed for the same second.
+    /// Whether it wins over `other` for the same request. The lowest epoch
+    /// does, so no seat raises its own; the later terms settle two records
+    /// of one epoch.
     #[must_use]
     pub fn beats(&self, other: &Self) -> bool {
-        let rank = |i: &Self| (i.at, i.via.clone(), i.epoch, i.sig.clone());
+        let rank = |i: &Self| (i.epoch, i.at, i.via.clone(), i.sig.clone());
         rank(self) < rank(other)
     }
 }
@@ -542,6 +543,15 @@ impl Message {
         put_bytes(&mut out, self.by.as_bytes());
         put_u64(&mut out, self.at);
         out
+    }
+}
+
+impl Message {
+    /// Whether it wins over `other` of the same seat; see [`Intake::beats`].
+    #[must_use]
+    pub fn beats(&self, other: &Self) -> bool {
+        let rank = |m: &Self| (m.epoch, m.at, m.sig.clone());
+        rank(self) < rank(other)
     }
 }
 
