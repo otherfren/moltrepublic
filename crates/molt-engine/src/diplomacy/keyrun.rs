@@ -581,6 +581,8 @@ pub(crate) struct KeyRuns {
     n: u16,
     fits: bool,
     vote: Option<Vote>,
+    /// It was told of a vote, or that there is none.
+    voted: bool,
     /// Since when a new start is wanted.
     since: u64,
     /// The store was lost and no key is final since.
@@ -622,6 +624,7 @@ impl KeyRuns {
             n,
             fits: true,
             vote: None,
+            voted: false,
             since: 0,
             challenge: None,
             fresh: BTreeMap::new(),
@@ -809,9 +812,11 @@ impl KeyRuns {
     /// The open vote, or `None` when there is none.
     pub(crate) fn vote(&mut self, vote: Option<Vote>, env: &Env<'_>) -> Vec<Out> {
         let vote = vote.filter(|v| Some(v.gen) > self.floor);
-        if vote == self.vote {
+        // a run read from the disk ends also when no vote is left
+        if vote == self.vote && std::mem::replace(&mut self.voted, true) {
             return Vec::new();
         }
+        self.voted = true;
         self.vote = vote;
         self.since = env.now;
         self.current = None;

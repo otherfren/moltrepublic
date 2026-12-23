@@ -83,17 +83,21 @@ impl Desk {
     fn pass(&mut self, secs: u64) {
         self.now += secs;
         for _ in 0..12 {
-            let now = self.now;
-            self.all(|st| {
-                st.presence.clock_override = Some(now);
-                st.dao_tick(now);
-            });
-            for (from, name) in ABC.iter().enumerate() {
-                let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
-                for frame in frames {
-                    for to in (0..self.seats.len()).filter(|to| *to != from) {
-                        self.seats[to].0.cmd_net_dip_frame(name, &frame).expect("ack");
-                    }
+            self.beat();
+        }
+    }
+
+    fn beat(&mut self) {
+        let now = self.now;
+        self.all(|st| {
+            st.presence.clock_override = Some(now);
+            st.dao_tick(now);
+        });
+        for (from, name) in ABC.iter().enumerate() {
+            let frames = self.seats[from].0.dao.sent.replace(Vec::new()).unwrap_or_default();
+            for frame in frames {
+                for to in (0..self.seats.len()).filter(|to| *to != from) {
+                    self.seats[to].0.cmd_net_dip_frame(name, &frame).expect("ack");
                 }
             }
         }
@@ -175,6 +179,71 @@ fn a_key_follows_final_blocks_only() {
     assert_eq!(d.held(), [0; 3]);
     assert!(d.slots().iter().flatten().all(|(gen, fin)| (*gen, *fin) == (2, false)), "the old share is erased");
     assert!(d.waiting().is_empty());
+}
+
+/// A disk that failed once costs the seat a minute, not its share: a step, the
+/// share of the final key, and the end of one that was given up.
+#[test]
+fn a_failed_write_is_made_up_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    let mode = |d: &Desk, mode| {
+        let dir = store_dir(d.seats[2].1.path());
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    d.pass(400);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    while d.slots()[2].is_empty() {
+        d.beat();
+    }
+    mode(&d, 0o500);
+    d.pass(1);
+    d.pass(400);
+    assert!(d.seats[0].0.proposals.values().all(|p| p.payload["op"] != "key_set"), "one seat is missing");
+    mode(&d, 0o700);
+    d.pass(61);
+    d.pass(400);
+    d.pass(400);
+    let (id, record) = d.record();
+
+    mode(&d, 0o500);
+    d.commit(id, record);
+    d.all(finalize);
+    d.pass(1);
+    assert_eq!(d.held(), [1, 1, 0]);
+    mode(&d, 0o700);
+    d.pass(1);
+    d.pass(61);
+    assert_eq!(d.held(), [1; 3]);
+
+    mode(&d, 0o500);
+    let next = d.b.blocks.last().expect("tip").height + 100;
+    d.commit(next, json!({ "op": "key_init", "gen": 2, "reason": "compromise" }));
+    d.all(finalize);
+    d.pass(1);
+    assert!(d.slots()[2].contains(&(1, true)));
+    mode(&d, 0o700);
+    d.pass(61);
+    assert!(d.slots().iter().flatten().all(|(gen, _)| *gen == 2), "erased after all");
+}
+
+/// A run of a vote that a restart no longer finds ends, seed and all.
+#[test]
+fn a_run_without_its_vote_ends_after_a_restart() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let mut d = Desk::new(&[DIPLOMACY_FEATURE]);
+    d.commit(2, json!({ "op": "key_init", "gen": 1, "reason": "first" }));
+    d.all(finalize);
+    d.beat();
+    assert_eq!(d.slots()[0], [(1, false)]);
+    d.all(|st| st.chain.diplomacy.group.retain(|(_, p)| p["op"] != "key_init"));
+    d.reopen();
+    d.pass(1);
+    assert_eq!(d.slots(), vec![vec![]; 3]);
 }
 
 /// Lost on one seat after the key was final: it says so and holds no share.

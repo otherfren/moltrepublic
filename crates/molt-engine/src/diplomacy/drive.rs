@@ -45,7 +45,8 @@ pub(crate) struct DaoRt {
 #[derive(Default)]
 struct Told {
     current: Option<(u32, Hash)>,
-    vote: Option<Vote>,
+    /// `None`: nothing yet.
+    vote: Option<Option<Vote>>,
 }
 
 /// What the chain says, as far as it is final.
@@ -176,7 +177,7 @@ impl State {
         let group = &self.chain.diplomacy.group;
         let told = &self.dao.open.as_ref()?.told;
         let id = if is_compromised(group) {
-            key_init_of(group).filter(|(id, _)| told.vote.map(|v| v.init) != Some(*id))?.0
+            key_init_of(group).filter(|(id, _)| told.vote.flatten().map(|v| v.init) != Some(*id))?.0
         } else {
             let gen = key_of(group)?.gen;
             group.iter().rfind(|(_, p)| is_key_set(p)).filter(|_| told.current.map_or(true, |(g, _)| g < gen))?.0
@@ -312,8 +313,8 @@ impl State {
             o.told.current = current;
             self.dao_step(o, now, |runs, env| runs.key_final(gen, run, env));
         }
-        if let Some(vote) = facts.vote.filter(|v| *v != o.told.vote) {
-            o.told.vote = vote;
+        if let Some(vote) = facts.vote.filter(|v| Some(*v) != o.told.vote) {
+            o.told.vote = Some(vote);
             self.dao_step(o, now, |runs, env| runs.vote(vote, env));
         }
         let over = |gen: u32, run: &Hash| {
@@ -330,6 +331,8 @@ impl State {
     }
 
     /// In order; a busy store stops here and is asked again on the next beat.
+    /// After any other error the disk may hold either state: all is dropped,
+    /// and what is owed follows anew from the disk and the chain.
     fn dao_carry(&mut self, o: &mut Open, now: u64) {
         while let Some(out) = o.todo.pop_front() {
             let Some(handle) = self.active.as_ref().map(|a| a.handle.clone()) else { return };
@@ -339,21 +342,21 @@ impl State {
                 Out::End { run, given_up } => handle.end_dao_run_blocking(*run, *given_up),
                 _ => Ok(()),
             };
-            match &done {
+            match done {
                 Err(StorageError::Busy(_)) => {
                     o.todo.push_front(out);
                     return;
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "dao_key=not_stored");
-                    // the store wants its loss accepted first
-                    o.stale |= matches!(e, StorageError::DaoKeyLost);
+                    o.stale = true;
+                    return;
                 }
                 Ok(()) => {}
             }
             match out {
                 Out::Store { op, .. } | Out::Finish { op, .. } => {
-                    let more = self.dao_env(&o.table, now, |env| o.runs.stored(op, done.is_ok(), env));
+                    let more = self.dao_env(&o.table, now, |env| o.runs.stored(op, true, env));
                     o.todo.extend(more.into_iter().flatten());
                 }
                 Out::End { .. } => {}
