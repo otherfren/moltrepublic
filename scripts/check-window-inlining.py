@@ -23,12 +23,12 @@ MAX_PALETTE_EXPANSIONS = 2
 
 
 def newest_module() -> pathlib.Path:
-    # target/dev-ui holds the live-preview stub, not the module
+    # a live-preview build leaves a stub of under 2 MB, not the module
     found = [
         p
         for pat in ("*/build/molt-ui-window-*/out/app.rs", "*/*/build/molt-ui-window-*/out/app.rs")
         for p in pathlib.Path("target").glob(pat)
-        if p.parts[1] != "dev-ui"
+        if p.stat().st_size > 10_000_000
     ]
     if not found:
         sys.exit("no generated app.rs under target/: build molt-ui-window first")
