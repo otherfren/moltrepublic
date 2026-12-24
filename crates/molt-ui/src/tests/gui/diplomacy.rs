@@ -693,7 +693,7 @@ mod on_screen {
                 assert_eq!(shown(&ui, copy), want.is_some());
                 if let Some((number, _)) = want {
                     press(&ui, false, copy);
-                    assert_eq!(*copied.borrow(), [number.clone()]);
+                    assert_eq!(copied.borrow().as_slice(), std::slice::from_ref(number));
                 }
             }
             let mut d = draft("d1", "Lighthouse");
