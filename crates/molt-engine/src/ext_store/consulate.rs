@@ -210,6 +210,9 @@ pub(crate) struct Judged {
     pub(crate) digest: String,
     pub(crate) word: Word,
     pub(crate) at: u64,
+    /// The agent's wake for it is still owed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) untold: bool,
 }
 
 /// What this seat knows of a request beside its records.
@@ -253,7 +256,7 @@ impl Life {
             since: 9_999_999_999, caught: false, missed: false, late: Some(false), closed: Some(Closed { kind: ClosedKind::Withdrawn, at: 9_999_999_999 }),
             decided: Some(u64::MAX), version: Some(id.clone()), acked: false, released, let_out: false, revised: false,
             waited: Some(Waited { block: id.clone(), secs: u64::MAX }),
-            check: Some(Judged { digest: id, word: Word::Rejected, at: 9_999_999_999 }),
+            check: Some(Judged { digest: id, word: Word::Rejected, at: 9_999_999_999, untold: true }),
         }
     }
 
@@ -277,7 +280,7 @@ pub(crate) struct OpenRequest {
 }
 
 impl RootLife for Life {
-    const LONGEST: u64 = 577;
+    const LONGEST: u64 = 591;
 
     /// Open and undecided. One that came closed only waits for the others'
     /// marks.

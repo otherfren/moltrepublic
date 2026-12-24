@@ -283,6 +283,7 @@ pub(crate) fn refusal_de(t: &str) -> String {
 /// The engine's refusals of `check_release`, the one door the window has.
 fn check_refusal_de(t: &str) -> &str {
     match t {
+        "not saved, try again" => "nicht gespeichert, noch einmal versuchen",
         "no such text here" => "dieser Text ist hier nicht vorhanden",
         "only a rejected or failed text is released" => "nur ein abgelehnter oder nicht geprüfter Text lässt sich freigeben",
         t => t,

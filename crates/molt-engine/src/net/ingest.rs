@@ -440,7 +440,9 @@ impl State {
                     );
                     // wake a sleeping agent harness if this seat's vote is
                     // now awaited (debounced; no-op without a wake command)
-                    if !external {
+                    if self.proposals.get(&id.0).is_some_and(|p| self.vote_withheld(p)) {
+                        self.hold_vote(id.0);
+                    } else if !external {
                         self.maybe_wake_pending(&from);
                     } else if self.external_vote_waits(id.0) {
                         self.wake_trigger(molt_core::wake::EXTERNAL_REASON, "");

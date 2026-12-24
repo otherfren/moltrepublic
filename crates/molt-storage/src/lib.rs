@@ -4463,9 +4463,10 @@ impl StorageHandle {
     }
 
     /// Persist the fired `wait_due` keys (fire-and-forget like prefs: a
-    /// lost save can only refire a due time conditional once).
-    pub fn save_board_wakes(&self, keys: Vec<String>) {
-        let _ = self.try_queue(WriterMsg::SaveBoardWakes(keys), "board wakes save");
+    /// lost save can only refire a due time conditional once). Whether it
+    /// was queued.
+    pub fn save_board_wakes(&self, keys: Vec<String>) -> bool {
+        self.try_queue(WriterMsg::SaveBoardWakes(keys), "board wakes save")
     }
 
     /// Persist the board draft (fire-and-forget like the wakes).

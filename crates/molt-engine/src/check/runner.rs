@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use molt_net::ext_frames::Hash;
 
+use super::process::Job;
 use crate::State;
 
 /// How long one run may take.
 const RUN_SECS: u64 = 120;
-/// Runs a UTC day.
+/// Texts handed to the checker a UTC day.
 pub(crate) const DAILY_MAX: u64 = 200;
 /// The key that carries their count among the fired wake keys.
 pub(crate) const BUDGET: &str = "client_check:";
@@ -25,7 +26,7 @@ const PAUSE_MAX_SECS: u64 = 3_600;
 
 /// The run under way.
 struct Run {
-    /// What waited when it began.
+    /// What was due when it began.
     queue: Vec<Hash>,
     /// The texts it was given.
     served: BTreeSet<Hash>,
@@ -40,6 +41,8 @@ pub(crate) struct Runner {
     running: Arc<AtomicBool>,
     /// How it ended.
     ended: Arc<Mutex<Option<String>>>,
+    /// The process of the last run.
+    job: Arc<Job>,
     /// None once the workspace it began for was left.
     run: Option<Run>,
     /// Runs in a row without a word, and when the next may begin.
@@ -57,11 +60,26 @@ fn pause(n: u32) -> u64 {
 
 impl Runner {
     pub(super) fn reset_workspace(&mut self) {
-        self.run = None;
+        self.cancel();
         self.retry_now();
     }
 
-    pub(super) fn retry_now(&mut self) {
+    /// Ends the run under way, which then says nothing about any text.
+    pub(super) fn cancel(&mut self) {
+        self.job.cancel();
+        self.run = None;
+    }
+
+    /// The process of a run that was cancelled is not gone yet.
+    pub(super) fn left_over(&self) -> bool {
+        self.run.is_none() && self.running.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn pauses(&self, now: u64) -> bool {
+        now < self.not_before
+    }
+
+    pub(crate) fn retry_now(&mut self) {
         (self.fruitless, self.not_before) = (0, 0);
     }
 
@@ -84,12 +102,23 @@ impl Runner {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_running(&self, on: bool) {
+        self.running.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
     pub(crate) fn await_idle(&self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while self.running.load(Ordering::SeqCst) {
             assert!(std::time::Instant::now() < deadline, "the check never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.job.cancel();
     }
 }
 
@@ -101,6 +130,7 @@ impl State {
         if let Some(outcome) = ended {
             self.check_ended(&outcome, now);
         }
+        self.check_wakes();
         self.check_pump(now);
     }
 
@@ -130,17 +160,13 @@ impl State {
         let r = &self.check.runner;
         // one that ended just now is settled first
         let busy = r.running.load(Ordering::SeqCst) || r.ended.lock().map_or(true, |e| e.is_some());
-        if busy || !self.check_ready() || now < r.not_before || !self.wake.check_budget.admits(now, 0, DAILY_MAX) {
+        if busy || !self.check_ready() {
             return;
         }
-        let queue = self.check_queue();
-        let due = |id: &Hash| self.check.failed.get(id).map_or(true, |f| now >= f.1);
-        if !queue.iter().any(due) {
+        let queue = self.check_due(now);
+        if queue.is_empty() {
             return;
         }
-        // counted before it runs
-        self.wake.check_budget = self.wake.check_budget.spend(now);
-        self.save_fired();
         tracing::info!(waiting = queue.len(), "check=spawned");
         let cmd = self.session.settings.consulate_check_command.trim().to_string();
         let r = &mut self.check.runner;
@@ -150,7 +176,8 @@ impl State {
         }
         r.run = Some(Run { queue, served: BTreeSet::new(), judged: false });
         r.running.store(true, Ordering::SeqCst);
-        let (running, ended) = (r.running.clone(), r.ended.clone());
+        r.job = Arc::default();
+        let (running, ended, job) = (r.running.clone(), r.ended.clone(), r.job.clone());
         let end = move |outcome: String| {
             if let Ok(mut slot) = ended.lock() {
                 *slot = Some(outcome);
@@ -161,7 +188,7 @@ impl State {
         // `Builder::spawn`: `thread::spawn` panics when the OS refuses a thread
         let spawned = std::thread::Builder::new()
             .name("molt-check".to_string())
-            .spawn(move || end(crate::wake::run_silent(&cmd, Duration::from_secs(RUN_SECS))));
+            .spawn(move || end(job.run(&cmd, Duration::from_secs(RUN_SECS))));
         if let Err(e) = spawned {
             refused(format!("error: {e}"));
         }

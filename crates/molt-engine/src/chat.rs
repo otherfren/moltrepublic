@@ -1119,11 +1119,12 @@ impl State {
     /// vote on a request from outside is `external`'s.
     pub(crate) fn maybe_wake_pending(&mut self, by: &str) {
         let me = self.member();
-        let waiting = self
-            .proposals
-            .iter()
-            .any(|(id, p)| self.waits_on(*id, p, &me) && !molt_core::wake::is_external_vote(p.surface, &p.payload));
-        if waiting {
+        let mine = self.proposals.iter().filter(|(id, p)| self.waits_on(**id, p, &me) && !molt_core::wake::is_external_vote(p.surface, &p.payload));
+        let (held, waiting): (Vec<_>, Vec<_>) = mine.map(|(id, p)| (*id, self.vote_withheld(p))).partition(|(_, held)| *held);
+        for (id, _) in held {
+            self.hold_vote(id);
+        }
+        if !waiting.is_empty() {
             self.wake_trigger("vote_pending", by);
         }
     }

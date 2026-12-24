@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_core::check::{check_digest, CheckItem, CheckResult, CheckState};
 use molt_core::ext_store::{Book, ExtRecord};
+use molt_core::wake::EXTERNAL_REASON;
 use molt_core::{MoltError, Reply};
 use molt_net::ext_frames::Hash;
 
-use super::runner::Runner;
+use super::runner::{Runner, DAILY_MAX};
 use super::Caller;
 use crate::ext_store::consulate::{request_of, Entry, Judged, Word};
 use crate::ext_store::shelf::hash_of;
@@ -26,6 +27,8 @@ const UNKNOWN: &str = "no such text here";
 const OTHER_CONTENT: &str = "the digest is not this content's";
 const JUDGED: &str = "already judged";
 const NOT_RELEASABLE: &str = "only a rejected or failed text is released";
+const NOT_WAITING: &str = "this text waits for no check";
+const NOT_KEPT: &str = "not saved, try again";
 
 /// What this seat remembers of the check beside its verdicts.
 #[derive(Default)]
@@ -37,6 +40,10 @@ pub(crate) struct Checks {
     pub(crate) runner: Runner,
     /// Key, command and switch as last seen.
     seen: Option<(String, String, bool)>,
+    /// Votes nobody was woken for: a withheld text is behind them.
+    pub(super) held_votes: BTreeSet<u64>,
+    /// The wakes a former session still owed were looked for.
+    pub(super) owed_seen: bool,
 }
 
 impl Checks {
@@ -44,6 +51,8 @@ impl Checks {
     pub(crate) fn reset_workspace(&mut self) {
         self.served.clear();
         self.failed.clear();
+        self.held_votes.clear();
+        self.owed_seen = false;
         self.runner.reset_workspace();
     }
 }
@@ -56,9 +65,10 @@ impl State {
         if key == s.mcp_token || key == s.mcp_read_token { "" } else { key }
     }
 
-    /// A checker's key and its command are there.
+    /// A checker's key and its command are there, and the seat key without
+    /// which no endpoint listens.
     pub(crate) fn check_ready(&self) -> bool {
-        !self.check_key().is_empty() && !self.session.settings.consulate_check_command.trim().is_empty()
+        !self.session.settings.mcp_token.is_empty() && !self.check_key().is_empty() && !self.session.settings.consulate_check_command.trim().is_empty()
     }
 
     /// Logs who changed what of the check, without a value.
@@ -74,6 +84,7 @@ impl State {
         if old == now {
             return;
         }
+        self.check.runner.cancel();
         // a new command is tried at once
         self.check.runner.retry_now();
         self.check.failed.values_mut().for_each(|f| f.1 = 0);
@@ -113,6 +124,32 @@ impl State {
         out.into_iter().map(|(_, _, id)| id).collect()
     }
 
+    /// What the checker may be given now: a failed text rests, a run without
+    /// a word holds all of them up, and the day has its cap.
+    pub(super) fn check_due(&self, now: u64) -> Vec<Hash> {
+        if self.check.runner.pauses(now) || !self.wake.check_budget.admits(now, 0, DAILY_MAX) {
+            return Vec::new();
+        }
+        let mut due = self.check_queue();
+        due.retain(|id| self.check.failed.get(id).map_or(true, |f| now >= f.1));
+        due
+    }
+
+    /// Counts a text about to be handed out; `false`: the count could not be
+    /// passed to the writer.
+    pub(crate) fn check_spend(&mut self, now: u64) -> bool {
+        let before = self.wake.check_budget;
+        self.wake.check_budget = before.spend(now);
+        if !self.save_fired() {
+            self.wake.check_budget = before;
+            return false;
+        }
+        if !self.wake.check_budget.admits(now, 0, DAILY_MAX) {
+            tracing::warn!(texts = DAILY_MAX, "check=daily_cap");
+        }
+        true
+    }
+
     /// Request `id` as the checker gets it.
     fn check_item(&self, o: &Open, id: &Hash) -> Option<CheckItem> {
         let e = o.shelf.root(id)?;
@@ -130,15 +167,21 @@ impl State {
     /// [`molt_core::Command::CheckNext`].
     pub(crate) fn cmd_check_next(&mut self) -> Result<Reply, MoltError> {
         self.require_checker()?;
+        if self.check.runner.left_over() {
+            return Ok(Reply::CheckItem { item: None });
+        }
         let now = self.presence_now();
         self.check.served.retain(|_, at| now.saturating_sub(*at) < SERVE_AGAIN_SECS);
-        for id in self.check_queue() {
+        for id in self.check_due(now) {
             if self.check.runner.gave(&id).unwrap_or_else(|| self.check.served.contains_key(&id)) {
                 continue;
             }
             let item = self.ext.open.as_ref().and_then(|o| self.check_item(o, &id));
             // its file may not be readable now: the next one
             if let Some(item) = item {
+                if !self.check_spend(now) {
+                    break;
+                }
                 self.check.served.insert(id, now);
                 self.check.runner.note_served(id);
                 return Ok(Reply::CheckItem { item: Some(Box::new(item)) });
@@ -158,14 +201,24 @@ impl State {
         item.map(|i| (hash, i)).ok_or(unknown)
     }
 
-    /// Keeps `word` on the content of `digest`.
+    /// Keeps `word` on the content of `digest`: on the disk before anybody
+    /// hears of it, or not at all.
     fn judge(&mut self, id: Hash, digest: String, word: Word) -> Result<Reply, MoltError> {
         let at = self.presence_now();
-        let kept = self.with_ext(|_, o: &mut Open| {
-            o.shelf.edit(&id, |l| l.check = Some(Judged { digest, word, at }));
-            o.changed = true;
+        let untold = word != Word::Rejected && self.wake_armed(EXTERNAL_REASON);
+        let kept = self.with_ext(|st, o: &mut Open| {
+            let before = o.shelf.root(&id)?.life.check.clone();
+            o.shelf.edit(&id, |l| l.check = Some(Judged { digest, word, at, untold }));
+            let kept = st.ext_write(o, at);
+            if !kept {
+                o.shelf.edit(&id, |l| l.check = before);
+            }
+            o.changed |= kept;
+            Some(kept)
         });
-        kept.ok_or(MoltError::Check(UNKNOWN))?;
+        if !kept.flatten().ok_or(MoltError::Check(UNKNOWN))? {
+            return Err(MoltError::Check(NOT_KEPT));
+        }
         self.check.served.remove(&id);
         self.check.failed.remove(&id);
         self.check.runner.note_judged();
@@ -189,6 +242,10 @@ impl State {
         if self.judged(&hash) {
             return Err(MoltError::Check(JUDGED));
         }
+        // a block since the last beat may have closed it
+        if !self.session.settings.consulate_check || !self.ext_ready_for_client(self.presence_now()) || !self.ext_request_open(id) {
+            return Err(MoltError::Check(NOT_WAITING));
+        }
         self.judge(hash, item.digest, if result == CheckResult::Ok { Word::Ok } else { Word::Rejected })
     }
 
@@ -204,5 +261,51 @@ impl State {
         let reply = self.judge(hash, item.digest, Word::Released)?;
         tracing::info!(store = store.as_str(), %id, "check=released");
         Ok(reply)
+    }
+
+    /// Notes card `id` as one whose wake waits for a check.
+    pub(crate) fn hold_vote(&mut self, id: u64) {
+        self.check.held_votes.insert(id);
+    }
+
+    /// The beat: wakes for the votes whose text passed since, and for what a
+    /// former session let through and told nobody.
+    pub(super) fn check_wakes(&mut self) {
+        let me = self.member();
+        let mut held = std::mem::take(&mut self.check.held_votes);
+        let mut by = None;
+        held.retain(|id| {
+            let Some(p) = self.proposals.get(id).filter(|p| self.waits_on(*id, p, &me)) else { return false };
+            let still = self.vote_withheld(p);
+            if !still {
+                by = Some(p.by.clone());
+            }
+            still
+        });
+        self.check.held_votes = held;
+        if let Some(by) = by {
+            self.wake_trigger("vote_pending", &by);
+        }
+        if !self.check.owed_seen && self.ext_caught_up().is_some() {
+            self.check.owed_seen = true;
+            if !self.untold().is_empty() {
+                self.wake_trigger(EXTERNAL_REASON, "");
+            }
+        }
+    }
+
+    fn untold(&self) -> Vec<Hash> {
+        let roots = self.ext.open.iter().flat_map(|o| o.shelf.roots());
+        roots.filter(|(_, e)| e.life.check.as_ref().is_some_and(|j| j.untold)).map(|(id, _)| *id).collect()
+    }
+
+    /// The agent is being woken for what passed.
+    pub(crate) fn note_told(&mut self) {
+        let ids = self.untold();
+        self.with_ext(|_, o: &mut Open| {
+            for id in ids {
+                o.shelf.edit(&id, |l| l.check.iter_mut().for_each(|j| j.untold = false));
+            }
+        });
     }
 }

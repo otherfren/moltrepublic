@@ -11,9 +11,9 @@ use super::*;
 use crate::Caller;
 
 const ABC: [&str; 3] = ["a", "b", "c"];
-const MARK: &str = "zebra-marker";
+pub(super) const MARK: &str = "zebra-marker";
 /// Every caller that is not the window.
-const OTHERS: [Caller; 4] = [Caller::Internal, Caller::Seat, Caller::Read, Caller::Checker];
+pub(super) const OTHERS: [Caller; 4] = [Caller::Internal, Caller::Seat, Caller::Read, Caller::Checker];
 
 impl State {
     /// `cmd` as `caller` gives it.
@@ -109,15 +109,15 @@ pub(super) fn thread(id: &str) -> ChannelRef {
     ChannelRef::Topic { name: molt_core::board_view::request_topic(id) }
 }
 
-fn chat(channel: Option<ChannelRef>) -> Command {
+pub(super) fn chat(channel: Option<ChannelRef>) -> Command {
     Command::ReadState { surface: Surface::Chat, channel, view: None }
 }
 
-fn receipted(st: &State, id: MessageId) -> bool {
+pub(super) fn receipted(st: &State, id: MessageId) -> bool {
     st.chat.iter().any(|m| m.id == id && m.read_by.contains("a"))
 }
 
-/// The thread, a card's discussion and a vote note, which is a message there.
+/// The thread and a card's discussion.
 #[test]
 fn what_is_said_of_a_withheld_request_is_withheld() {
     let mut w = World::new(&ABC);
@@ -140,6 +140,27 @@ fn what_is_said_of_a_withheld_request_is_withheld() {
     let seen = body(w.st("a").ask(Caller::Window, chat(None)));
     assert!(seen.matches(MARK).count() == 2 && !seen.contains("withheld"), "{seen}");
     assert!(said.iter().all(|m| receipted(w.st("a"), *m)));
+}
+
+/// A vote's note, as the vote itself files it.
+#[test]
+fn a_vote_note_on_a_withheld_request_is_withheld() {
+    let mut w = World::new(&ABC);
+    w.set_up("a");
+    let id = w.marked("a", 1);
+    w.run(3);
+    let vote = w.answered(&id);
+    let card = w.propose("b", &vote);
+    let approve = Command::Approve { proposal: ProposalId(card), note: Some(format!("it says {MARK}")) };
+    w.st("a").ask(Caller::Window, approve).expect("a vote");
+    assert!(body(w.st("a").ask(Caller::Window, chat(None))).contains(MARK), "filed");
+    for caller in OTHERS {
+        let got = body(w.st("a").ask(caller, chat(None)));
+        assert!(!got.contains(MARK) && got.contains("\"withheld\":true"), "{caller:?} {got}");
+    }
+    let item = w.next("a").expect("one");
+    w.submit_word("a", &item, CheckResult::Ok).expect("taken");
+    assert!(body(w.st("a").ask(Caller::Seat, chat(None))).contains(MARK));
 }
 
 #[test]
@@ -169,6 +190,8 @@ fn drafts_and_the_answer_go_with_the_request() {
     w.commit(payload);
     w.finalize();
     w.run(400);
+    let life = w.life("a", &id).expect("held");
+    assert!(life.let_out && life.closed.is_some_and(|c| c.kind == ClosedKind::Answer), "the answer is out: {life:?}");
     let read = Command::ConsulateRead { id: id.clone() };
     let seen = body(w.st("a").ask(Caller::Window, read.clone()));
     assert_eq!(seen.matches(MARK).count(), 4, "request and draft: {seen}");
@@ -225,6 +248,7 @@ impl World {
     /// `name` has a checker.
     pub(super) fn set_up(&mut self, name: &str) {
         let s = &mut self.st(name).session.settings;
+        s.mcp_token = "s".repeat(32);
         s.mcp_check_token = "k".repeat(32);
         s.consulate_check_command = "true".to_string();
     }
@@ -354,9 +378,7 @@ fn verdict_and_queue_survive_a_restart_and_go_with_the_request() {
     w.set_up("a");
     let x = w.next("a").expect("it was there before the check was set up");
     w.submit_word("a", &x, CheckResult::Ok).expect("taken");
-    w.run(3);
-    w.restart("a");
-    w.run(3);
+    w.reopen("a");
     let left = if x.id == one { &two } else { &one };
     assert_eq!((w.state_of("a", &x.id), w.state_of("a", left)), (CheckState::Ok, CheckState::Waiting));
     w.pass_secs(200);
@@ -416,7 +438,7 @@ fn v0_2_0_reads_an_index_with_a_verdict_and_keeps_the_request() {
         revised: bool,
         waited: Option<Value>,
     }
-    let judged = Judged { digest: "a".repeat(64), word: Word::Ok, at: 1 };
+    let judged = Judged { digest: "a".repeat(64), word: Word::Ok, at: 1, untold: true };
     let mut new = Life::default();
     (new.since, new.check) = (7, Some(judged));
     let old: Life020 = serde_json::from_str(&serde_json::to_string(&new).expect("json")).expect("v0.2.0 reads it");
@@ -433,7 +455,7 @@ fn v0_2_0_reads_an_index_with_a_verdict_and_keeps_the_request() {
 impl World {
     /// Beats of the runner until nothing more begins at this moment; the runs
     /// begun.
-    fn checks(&mut self, name: &str) -> usize {
+    pub(super) fn checks(&mut self, name: &str) -> usize {
         let now = self.now;
         let st = self.st(name);
         st.presence.clock_override = Some(now);
@@ -465,8 +487,9 @@ fn a_text_runs_the_checker_and_a_failure_pauses_longer_each_time() {
         assert_eq!(w.checks("a"), 1, "{pause}");
     }
     // a word ends it
-    w.now += 200;
-    let item = w.next("a").expect("still served");
+    w.now += 3_600;
+    w.run(1);
+    let item = w.next("a").expect("served again");
     w.submit_word("a", &item, CheckResult::Ok).expect("taken");
     w.now += 10_000;
     assert_eq!(w.checks("a"), 0, "nothing waits");
@@ -526,7 +549,7 @@ fn one_run_at_a_time_and_each_text_once_per_run() {
     w.st("a").check_tick();
     assert_eq!(w.st("a").check.runner.runs, 2);
     assert_eq!(w.next("a").map(|i| i.id), Some(third));
-    assert_eq!(w.next("a").map(|i| i.id), Some(first));
+    assert_eq!(w.next("a"), None, "the first rests");
     w.st("a").check.runner.await_idle();
 }
 
@@ -543,32 +566,6 @@ fn a_run_without_a_word_holds_the_next_text_up_too() {
     assert_eq!(w.checks("a"), 0);
     w.now += 60;
     assert_eq!(w.checks("a"), 1);
-}
-
-/// The day's count is its own, and on the disk.
-#[test]
-fn the_daily_cap_holds_over_a_restart_and_spares_the_wake() {
-    let mut w = World::new(&ABC);
-    w.arm("a", &["external"]);
-    w.st("a").session.settings.consulate_check = true;
-    w.set_up("a");
-    w.marked("a", 1);
-    w.run(3);
-    assert_eq!(w.checks("a"), 1);
-    assert_eq!(w.st("a").wake.budget, Default::default(), "no wake was spent");
-    let now = w.now;
-    let st = w.st("a");
-    for _ in 1..crate::check::runner::DAILY_MAX {
-        st.wake.check_budget = st.wake.check_budget.spend(now);
-    }
-    let keys: Vec<String> = st.wake.check_budget.key(crate::check::runner::BUDGET).into_iter().collect();
-    st.wake.reset_workspace();
-    st.wake.adopt_fired(keys);
-    assert!(st.wake.fired.is_empty(), "no time conditional's key");
-    w.now += 7_200;
-    assert_eq!(w.checks("a"), 0, "used up");
-    w.now += 86_400;
-    assert_eq!(w.checks("a"), 1, "a new day");
 }
 
 /// A run that began for another workspace says nothing about this one.

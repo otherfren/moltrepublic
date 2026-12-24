@@ -3,6 +3,7 @@
 //! The pre-check of client text (`docs/13_client_text_precheck.md`): who
 //! asks, and what is kept from them.
 
+mod process;
 pub(crate) mod runner;
 pub(crate) mod verdict;
 
@@ -10,9 +11,10 @@ use std::collections::HashMap;
 
 use molt_core::board_view::request_of_topic;
 use molt_core::check::CheckState;
-use molt_core::{ChannelRef, MessageId, ProposalId, Surface, UiSnapshot};
+use molt_core::{ChannelRef, MessageId, ProposalId, ProposalRecord, Surface, UiSnapshot};
 use molt_net::ext_frames::Hash;
 
+use crate::chain::finality::AppliedAt;
 use crate::consulate::root_of;
 use crate::consulate::thread::half_of;
 use crate::ext_store::consulate::{messages, request_of};
@@ -108,12 +110,31 @@ impl State {
                 Some(p) => root_of(&p.payload).map_or(About::Nothing, |r| half(r.get(..32))),
                 None => match self.chain.consulate.group.iter().find(|(pid, _)| pid == id) {
                     Some((_, p)) => root_of(p).map_or(About::Nothing, |r| half(r.get(..32))),
-                    // its card may come yet
-                    None if self.consulate_enabled() => About::Unknown,
-                    None => About::Nothing,
+                    None if self.no_request_card(*id) => About::Nothing,
+                    // its card may come yet, and the vote that opens the
+                    // Consulate with it
+                    None => About::Unknown,
                 },
             },
         }
+    }
+
+    /// Whether card `id`, not held here, is known to be on no request: the
+    /// check and the Consulate are off, or it was decided on a chain without
+    /// an API key.
+    fn no_request_card(&self, id: u64) -> bool {
+        if !self.session.settings.consulate_check && !self.consulate_enabled() {
+            return true;
+        }
+        let retired = || self.retired.contains(&id) && !self.chain_behind();
+        self.chain.consulate.group.is_empty() && (self.applied_at(id) == AppliedAt::BelowAnchor || retired())
+    }
+
+    /// Whether `p` is a vote on a message that follows up a withheld text, or
+    /// on one not here yet.
+    pub(crate) fn vote_withheld(&self, p: &ProposalRecord) -> bool {
+        let message = p.surface == Surface::Consulate && p.payload.get("op").and_then(|o| o.as_str()) == Some("message");
+        message && root_of(&p.payload).is_some_and(|r| !self.check_passed(r))
     }
 
     /// [`State::withholds`] for what is said in `channel`.

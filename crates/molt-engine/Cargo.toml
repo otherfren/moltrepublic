@@ -26,7 +26,7 @@ molt-core.workspace = true
 molt-config.workspace = true
 molt-storage.workspace = true
 zeroize.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 molt-net.workspace = true
 molt-vault.workspace = true
 molt-treasury.workspace = true

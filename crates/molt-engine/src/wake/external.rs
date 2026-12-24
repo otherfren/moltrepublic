@@ -140,5 +140,6 @@ impl State {
     pub(super) fn external_spend(&mut self, now: u64) {
         self.wake.budget = self.wake.budget.spend(now);
         self.save_fired();
+        self.note_told();
     }
 }

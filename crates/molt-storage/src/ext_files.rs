@@ -339,6 +339,13 @@ impl StorageHandle {
         self.ext_blocking(move |ws| ws.reset_ext(book))
     }
 
+    /// Test seam: the wake keys as they are on the disk after the queued
+    /// writes.
+    #[doc(hidden)]
+    pub fn __board_wakes_on_disk(&self) -> Result<Vec<String>, StorageError> {
+        self.ext_blocking(OpenedWorkspace::read_board_wakes)
+    }
+
     /// [`OpenedWorkspace::read_ext_keys`].
     ///
     /// # Errors

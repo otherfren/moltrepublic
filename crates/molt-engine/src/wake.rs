@@ -80,7 +80,7 @@ pub(crate) struct WakeState {
     pub(crate) fired: BTreeSet<String>,
     /// What `external` used up; saved beside `fired`.
     pub(crate) budget: external::Budget,
-    /// The day's runs of the checker; the same.
+    /// The texts the checker was given today; the same.
     pub(crate) check_budget: external::Budget,
     /// Every reason string fired, in order (tests only).
     #[cfg(test)]
@@ -133,7 +133,7 @@ impl State {
 
     /// Whether a `reason` trigger would wake: a command is set and `wake_on`
     /// holds the reason (test and chain-stuck wakes ignore `wake_on`).
-    fn wake_armed(&self, reason: &str) -> bool {
+    pub(crate) fn wake_armed(&self, reason: &str) -> bool {
         let s = &self.session.settings;
         reason == TEST_REASON
             || (!s.poke_wake_command.trim().is_empty()
@@ -298,11 +298,12 @@ impl State {
         }
     }
 
-    pub(crate) fn save_fired(&self) {
-        if let Some(active) = self.active.as_ref() {
+    /// Whether the writer took it.
+    pub(crate) fn save_fired(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| {
             let budgets = [self.wake.budget.key(external::KEY), self.wake.check_budget.key(BUDGET)];
-            active.handle.save_board_wakes(self.wake.fired.iter().cloned().chain(budgets.into_iter().flatten()).collect());
-        }
+            active.handle.save_board_wakes(self.wake.fired.iter().cloned().chain(budgets.into_iter().flatten()).collect())
+        })
     }
 
     /// `board` (C§8): the applied Quests package `id` started or stopped a
@@ -351,7 +352,7 @@ impl State {
         let mut out: Vec<WakeAction> = self
             .proposals
             .iter()
-            .filter(|(id, p)| self.waits_on(**id, p, &me))
+            .filter(|(id, p)| self.waits_on(**id, p, &me) && !self.vote_withheld(p))
             .map(|(id, p)| (id, p, is_external_vote(p.surface, &p.payload)))
             .filter(|(id, _, external)| self.lists_vote(**id, *external))
             .map(|(id, p, external)| WakeAction::Vote {
@@ -512,12 +513,6 @@ fn run_wake(cmd: &str, env: Vec<(&str, String)>, timeout: Duration, test: bool) 
     };
     let stderr = tail.map(Tail::take).unwrap_or_default();
     WakeEnd { outcome, check: String::new(), stderr }
-}
-
-/// Runs `cmd` with nothing added to its environment and its output closed;
-/// how it ended.
-pub(crate) fn run_silent(cmd: &str, timeout: Duration) -> String {
-    run_wake(cmd, Vec::new(), timeout, false).outcome
 }
 
 /// The last bytes of a child's stderr, read beside it.
