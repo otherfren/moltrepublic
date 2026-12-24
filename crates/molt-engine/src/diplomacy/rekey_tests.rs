@@ -227,7 +227,7 @@ fn a_partner_key_waits_for_our_vote() {
     assert_eq!(contact(&mut b).fingerprint, theirs, "our own renewal changes no partner's number");
     assert_eq!(b.d.held(), [2; 3]);
     assert_eq!((contact(&mut a).knows_old_key, contact(&mut b).knows_old_key), (false, true));
-    assert_eq!((contact(&mut a).our_fingerprint, contact(&mut b).our_fingerprint), (None, Some(old.clone())));
+    assert_eq!((contact(&mut a).our_fingerprint, contact(&mut b).our_fingerprint), (None, None), "the new one is to be compared");
     let c = contact(&mut a);
     let key = b.seat().dao.key().expect("a key").1.to_string();
     assert_eq!((c.state, c.fingerprint.as_str()), (ContactState::VerifyAgain, old.as_str()));
@@ -404,9 +404,12 @@ fn a_link_outlives_a_new_key() {
     a.pass(20);
     let c = contact(&mut a);
     assert_eq!((c.our_fingerprint, Some(c.fingerprint)), (first.clone(), read_out));
+    assert_eq!((c.state, c.knows_old_key), (ContactState::WaitingPartner, false), "nothing new to compare before both are connected");
     assert_eq!(Some(contact(&mut b).fingerprint), first);
     talk(&mut a, &mut b, 6);
     assert_eq!((contact(&mut a).state, contact(&mut b).state), (ContactState::Active, ContactState::VerifyAgain));
+    let c = contact(&mut a);
+    assert_eq!((c.our_fingerprint, c.knows_old_key), (None, true));
     assert_eq!(a.view().old_fingerprint, None, "the link is used");
     assert_eq!(contact(&mut b).new_fingerprints, [a.view().own_fingerprint.expect("key")]);
     verify(&mut b);

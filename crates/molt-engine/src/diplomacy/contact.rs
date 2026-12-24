@@ -366,17 +366,17 @@ impl State {
         self.dip_older(ix.confirms_of(pk).next_back().and_then(|id| ix.inbound(id)?.said.to())?)
     }
 
-    /// The same of a contact. One that has not answered may vote on the key that
-    /// asked it.
+    /// The same of a contact, until it is connected: then the new one is to be
+    /// compared. One that has not answered may vote on the key that asked it.
     fn dip_compared(&self, o: &Open<Diplomacy>, c: &Contact) -> Option<String> {
-        if self.dip_relinks(o, c) {
+        if self.dip_relinks(o, c) || !self.dip_unanswered(o, c) || !self.dip_announced(o, c).is_empty() {
             return None;
         }
         let ix = o.shelf.index();
         let asked = || {
             let (_, before) = self.dip_before(self.dao.key()?.0)?;
             let by_it = |id: &Hash| ix.own(id).is_some_and(|t| t.said.from() == before);
-            (self.dip_unanswered(o, c) && self.dip_waits_on(o, c) && ix.own_about(&c.nonce).any(by_it)).then_some(before)
+            (self.dip_waits_on(o, c) && ix.own_about(&c.nonce).any(by_it)).then_some(before)
         };
         self.dip_older(&self.dip_known_as(o, c).or_else(asked)?)
     }
@@ -1053,6 +1053,7 @@ impl State {
                 let new = o.map(|o| self.dip_announced(o, &c)).unwrap_or_default();
                 let [ours, theirs] = o.map_or([None, None], |o| self.dip_terms(o, &c));
                 let limit = agreed_limit(ours, theirs);
+                let our_fingerprint = o.and_then(|o| self.dip_compared(o, &c));
                 let open = |t: Option<LimitTerms>| t.map(|t| t.bytes).filter(|b| *b != limit);
                 ContactView {
                 state: if separation_of(group, &c.peer).is_some() {
@@ -1072,8 +1073,8 @@ impl State {
                 },
                 fingerprint: fingerprint(&c.pk),
                 new_fingerprints: new.iter().map(|k| fingerprint(k)).collect(),
-                knows_old_key: key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
-                our_fingerprint: o.and_then(|o| self.dip_compared(o, &c)),
+                knows_old_key: our_fingerprint.is_none() && key.is_some() && o.is_some_and(|o| self.dip_known_as(o, &c).is_some_and(|k| key.as_ref() != Some(&k))),
+                our_fingerprint,
                 limit,
                 limit_ours: open(ours),
                 limit_theirs: open(theirs),

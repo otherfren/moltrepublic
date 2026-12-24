@@ -139,12 +139,12 @@ pub struct ContactView {
     /// key, and only the partner can say which is right.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_fingerprints: Vec<String>,
-    /// The partner still knows our key before the current one: it has to compare
-    /// and vote.
+    /// The partner knows our key before the current one: it has to compare
+    /// [`ContactsView::own_fingerprint`] and vote. Never beside
+    /// `our_fingerprint`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub knows_old_key: bool,
-    /// As [`DraftView::our_fingerprint`]. A new key of ours it compares by
-    /// [`ContactsView::own_fingerprint`].
+    /// As [`DraftView::our_fingerprint`], only until both are connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub our_fingerprint: Option<String>,
     /// Bytes per message both DAOs agreed on.
