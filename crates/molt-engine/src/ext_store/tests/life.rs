@@ -1305,26 +1305,33 @@ fn the_door_opens_for_the_open_republic_only() {
     st.active = active;
 }
 
-/// `null` is a value to the client, the store and the members.
+/// In both directions: alone it is no content, beside a text it is absent.
 #[test]
-fn a_json_null_is_an_answer() {
+fn a_json_null_is_nothing_sent() {
     let mut w = World::serving(&ABC);
-    let ask = ExternalAsk::Submit { idempotency_key: x("one"), text: None, json: Some(x(" null ")), about: None };
-    let (s, created) = w.request_call("a", ask);
+    let ask = |text: Option<&str>| ExternalAsk::Submit {
+        idempotency_key: x("one"),
+        text: text.map(x),
+        json: Some(x(" null ")),
+        about: None,
+    };
+    let refused = w.call("a", ask(None)).expect_err("nothing sent");
+    assert_eq!((refused.code, refused.message.as_str()), (Code::BadRequest, "text or json is required"));
+    let (s, created) = w.request_call("a", ask(Some("t")));
     assert!(created);
-    w.run(6);
-    assert_eq!(w.read("b", &s.id).row.external.and_then(|e| e.json).as_deref(), Some("null"));
-    let put = w.st("b").cmd_consulate_answer(s.id.clone(), Role::Answer, None, Some("null".to_string()));
-    let Ok(Reply::Proposed { .. }) = put else { panic!("{put:?}") };
-    w.run(4);
-    let version = w.read("b", &s.id).versions[0].version.clone();
-    w.commit(answer(&w, &s.id, &version));
-    w.heads(&ABC);
-    w.run(3);
-    let r = w.result("a", &s.id);
-    assert_eq!((r.status.status, r.json.as_ref().map(|j| j.0.as_str())), (Status::Answered, Some("null")));
-    let body = ExternalAnswer::Result(Box::new(r)).body();
-    assert!(body.as_object().is_some_and(|b| b.get("json") == Some(&serde_json::Value::Null)), "{body}");
+    assert_eq!(w.read("a", &s.id).row.external.map(|e| (e.text, e.json)), Some((Some("t".to_string()), None)));
+    let (again, created) = w.request_call("a", submission("one", "t"));
+    assert_eq!((again.id, created), (s.id.clone(), false), "the same content");
+
+    let null = || Some("null".to_string());
+    let nothing = "consulate: text or json is required";
+    let key = w.key.id().to_string();
+    assert_eq!(refusal(w.st("a").cmd_consulate_answer(s.id.clone(), Role::Answer, None, null())), nothing);
+    assert_eq!(refusal(w.st("a").cmd_consulate_send(key, None, None, null())), nothing);
+    let put = w.st("a").cmd_consulate_answer(s.id.clone(), Role::Answer, Some("yes".into()), null());
+    assert!(matches!(put, Ok(Reply::Proposed { .. })), "{put:?}");
+    let version = w.read("a", &s.id).versions[0].clone();
+    assert_eq!((version.text.as_deref(), version.json), (Some("yes"), None));
 }
 
 /// A draft, a foreign and an unknown message are refused alike.

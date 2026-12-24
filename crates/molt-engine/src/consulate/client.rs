@@ -82,7 +82,7 @@ impl Caller {
     }
 }
 
-/// Text and JSON as they are stored.
+/// Text and JSON as they are stored; an empty text and a `null` are none.
 pub(crate) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> Result<(Option<ExtText>, Option<ExtText>), Parts> {
     let len = |p: Option<&ExtText>| p.map_or(0, |p| p.0.len());
     let max = usize::try_from(max.min(CONTENT_MAX)).unwrap_or(usize::MAX);
@@ -91,7 +91,8 @@ pub(crate) fn parts(text: Option<ExtText>, json: Option<ExtText>, max: u32) -> R
     if len(text.as_ref()) > max || len(json.as_ref()) > 8 * max {
         return Err(Parts::TooLarge);
     }
-    let json = json.map(|j| canonical_json(&j.0)).transpose().map_err(|e| Parts::Malformed(format!("json: {e}")))?.map(ExtText);
+    let json = json.map(|j| canonical_json(&j.0)).transpose().map_err(|e| Parts::Malformed(format!("json: {e}")))?;
+    let json = json.filter(|j| j != "null").map(ExtText);
     if text.is_none() && json.is_none() {
         return Err(Parts::Malformed("text or json is required".to_string()));
     }
