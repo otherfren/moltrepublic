@@ -297,6 +297,12 @@ unaudited, `blst` is C and assembly.
 - External content is handled as in the Consulate:
   [marked untrusted](11_consulate.md#external-content).
 
+### Known limits
+
+- A partner's former key is heard for 14 days after we confirmed the new one, so
+  that nothing under way is lost. If we were paused meanwhile, these days begin
+  only when we resume: whoever stole that key could still end the contact then.
+
 ### What stays visible
 
 The privacy promise covers the proof, not traffic. Relays see subscription

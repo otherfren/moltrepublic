@@ -517,6 +517,76 @@ fn a_key_before_says_nothing_after_its_time() {
     assert_eq!(contact(&mut a).state, ContactState::VerifyAgain, "the third key is told");
 }
 
+/// `a` votes on the new key of `b` in a pause, so it signs no confirm.
+fn voted_in_a_pause() -> (Dao, Dao, Vec<KeyShare>) {
+    let (mut a, mut b) = connected();
+    talk(&mut a, &mut b, 2);
+    let old = shares_of(&b);
+    renew(&mut b, 2);
+    talk(&mut a, &mut b, 2);
+    let c = contact(&mut a);
+    a.seat().cmd_diplomacy_contact_propose(&c.peer, &c.new_fingerprints[0], None, Vec::new()).expect("put up");
+    let vote = card(&mut a, "contact");
+    a.mode("paused");
+    a.decide(vote);
+    a.out.clear();
+    (a, b, old)
+}
+
+/// Its time has not begun then, and does not go on for good.
+#[test]
+fn a_key_before_says_nothing_while_no_confirm_is_signed() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    let (mut a, mut b, old) = voted_in_a_pause();
+    for _ in 0..8 {
+        a.d.now += 5 * DAY;
+        b.d.now += 5 * DAY;
+        talk(&mut a, &mut b, 2);
+    }
+    for said in [Said::Separate, Said::Limit { rev: u32::MAX, bytes: 1_024, was: 1_024, saw: 0 }] {
+        let s = says(&mut a, &key_hex(&old), said);
+        hand_on(&mut a, &s, forge(&old, &s), None);
+        let c = contact(&mut a);
+        assert_ne!(c.state, ContactState::EndedByPartner);
+        assert_eq!((c.limit, c.limit_theirs), (LIMIT_DEFAULT, None));
+    }
+    a.d.now += DAY;
+    b.d.now += DAY;
+    a.mode("on");
+    talk(&mut a, &mut b, 6);
+    delivers(&mut a, &mut b, "resumed");
+    delivers(&mut b, &mut a, "resumed");
+}
+
+/// What the partner itself said by it meanwhile comes in after the confirm.
+#[test]
+fn a_word_of_the_key_before_waits_for_the_confirm() {
+    let rt = runtime();
+    let _guard = rt.enter();
+    for ends in [false, true] {
+        let (mut a, mut b, _) = voted_in_a_pause();
+        let id = say(&mut b, "under way");
+        if ends {
+            let to = peer(&mut b);
+            b.decide(json!({ "op": "separate", "peer": to, "history": "keep" }));
+        }
+        talk(&mut a, &mut b, 3);
+        assert_ne!(contact(&mut a).state, ContactState::EndedByPartner);
+        assert_eq!(rows_of(&a, 0, Folder::Inbox).len(), 0);
+        a.d.now += DAY;
+        b.d.now += DAY;
+        a.mode("on");
+        talk(&mut a, &mut b, 6);
+        if ends {
+            assert_eq!(contact(&mut a).state, ContactState::EndedByPartner);
+        } else {
+            assert_eq!(state(&b, &id), MessageState::Delivered);
+            assert_eq!(rows_of(&a, 0, Folder::Inbox).len(), 1);
+        }
+    }
+}
+
 /// What it said in its time and we signed for stays, also for a new store.
 #[test]
 fn a_new_store_takes_what_a_key_before_said_in_time() {
