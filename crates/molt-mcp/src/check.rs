@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The checker's two tools (`docs/13_client_text_precheck.md`): all its key
+//! The checker's two tools (`docs_archive/consulate/client_text_precheck.md`): all its key
 //! carries. No refusal here quotes an argument: the checker has read a
 //! stranger's text.
 

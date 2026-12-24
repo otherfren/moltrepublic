@@ -1,9 +1,9 @@
 # Pre-check of client text
 
-Status: PLAN, decided 2026-12-24. S1-S6 are built (specs:
-[Consulate](../docs_archive/consulate/consulate.md), "Pre-check", and
-[MCP security](../docs_archive/security/mcp-security.md), "The checker's key"),
-S7 too ([setup](../docs_archive/consulate/precheck_setup.md)); S8 is open.
+Status: PARTLY EXECUTED (S1-S8, 2026-12-24). The specs are
+[Consulate](consulate.md), "Pre-check", [MCP security](../security/mcp-security.md),
+"The checker's key", and the [setup](precheck_setup.md). S9 is open:
+[remainder](../../docs/13_client_text_precheck_remainder.md).
 
 A sandboxed model without tools judges the text of an external client before an
 agent sees it, and answers OK or rejected. moltd calls no model itself.
@@ -58,6 +58,7 @@ S1-S5 land together: a partial gate would look like protection.
 | S6 | Window: release and new check of a rejected or failed text, key, command, request state, German and English |
 | S7 | Checker program |
 | S8 | Specs, setup and wake guides |
+| S9 | Partner texts in Diplomacy |
 
 First red tests: a marker planted in all three fields is returned by no seat-key
 tool over TCP, HTTP and stdio while the window shows it; seat-key search does

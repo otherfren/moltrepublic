@@ -172,7 +172,8 @@ stdio lists or calls them.
   the digest or a length would confirm a guess at a withheld text. Names of
   shared files are left out of every entry.
 * The engine learns who asks (`molt_engine::Caller`) and withholds the text
-  itself; a caller nobody named is withheld from.
+  itself; a caller nobody named is withheld from. A withheld file is answered
+  like one that never was. Known limit: `read_mirror.used` counts its bytes.
 * Changes of key, command and switch are logged (`check=settings_changed`),
   without a value.
 * **No boundary against the seat key**, which sets key, command and switch

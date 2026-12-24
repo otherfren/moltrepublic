@@ -91,8 +91,9 @@ of it; step 4 tests that.
 
 ## 3. Key and config
 
-Make a checker key, for instance with `openssl rand -hex 32`. It must differ
-from the other two MCP keys. Write the config, mode 0600, owned by the user the
+In the window: Settings, MCP, "Checker key", "Issue", then "Copy". Without the
+window make one, for instance with `openssl rand -hex 32`; it must differ from
+the other two MCP keys. Write the config, mode 0600, owned by the user the
 program runs as. A wider mode is refused.
 
 ```json
@@ -153,8 +154,17 @@ A good result here is no proof: attackers do not use these examples.
 
 ## 5. Switch it on
 
-Stop moltd and add to its config, or set `mcp_check_token` and
-`consulate_check_command` with `patch_settings`:
+In the window: Settings, Agent. "Check client texts before agents see
+them" is on by default. Enter the "Check command", save, then "Test check": it
+runs the command once with a harmless sample, after any text that waits and at
+most once a minute. Both groups are there once the DAO has the Consulate.
+
+```
+python3 -I /opt/molt-check/molt-check.py --config /opt/molt-check/check.json
+```
+
+Without the window set `mcp_check_token` and `consulate_check_command` with
+`patch_settings` and call `test_check`; or stop moltd and add to its config:
 
 ```toml
 [mcp]
@@ -164,8 +174,25 @@ check_token = "<checker key>"
 check_command = "python3 -I /opt/molt-check/molt-check.py --config /opt/molt-check/check.json"
 ```
 
-No key belongs in the command. The state of a request then goes from
-`not_set_up` to `waiting` and to `ok` or `rejected`.
+No key belongs in the command. The state of a request then goes from "Check: not
+set up" to "Check: waiting" and to "Check: OK" or "Check: rejected". v0.2.0 does
+not start with a config that holds one of these keys; `moltd --repair-config <config>`
+drops them.
+
+What the window says when no text is checked:
+
+| Window | `check_status` | What to do |
+|---|---|---|
+| Not set up | `not_set_up` | set the checker key or the command |
+| The MCP port is not open | `no_port` | set the seat key and a free port |
+| Today's checks are used up | `daily_cap` | wait until 00:00 UTC |
+| Today's count is unreadable | `count_unreadable` | wait until 00:00 UTC |
+| Today's count cannot be saved | `count_unsaved` | make room on the disk |
+| The check command asks for no text | `silent` | "Test check", then run it by hand |
+
+A rejected or failed text shows "Release" and, while the request is open, "Check
+again". To do without the check, switch it off: agents then read what strangers
+write.
 
 ## The better setup: another user
 

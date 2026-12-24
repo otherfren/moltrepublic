@@ -486,8 +486,8 @@ clients.
 A model without tools judges a client's text before an agent sees it
 (`engine/check.rs`, `engine/check/`, `mcp/check.rs`). On by default
 (`[consulate] check`), also after an update. The reference checker program is
-`scripts/molt-check.py`: [setup](precheck_setup.md). The wake guide is open:
-[the plan](../../docs/13_client_text_precheck.md).
+`scripts/molt-check.py`: [setup](precheck_setup.md). Partner texts in Diplomacy
+are not checked yet: [remainder](../../docs/13_client_text_precheck_remainder.md).
 
 - **Withheld** from every MCP key until it passed: text, JSON and idempotency
   key, the drafts and answers on it, messages that follow it up, and the
@@ -505,26 +505,35 @@ A model without tools judges a client's text before an agent sees it
   durable here tells a consumed request card from an ordinary one. A withheld
   discussion cannot be marked read past.
 - **Files** shared where a request is discussed are withheld with it: rows,
-  bytes, the name in votes, the mirror list, wiki reads, notices and
-  `support_dump`. The filter sits where a reply leaves the engine; mirroring does not see it. A persisted
-  file outlives its message, so its origin is noted locally; one of unknown
-  origin is withheld where the Consulate ever was, unless it was shared before
-  v0.2.0.
+  bytes, the name in votes, the discussions of those votes, the mirror list and
+  `support_dump`. To the wiki tools its checksum is as unknown as an invented
+  one. The filter sits where a reply leaves the engine; mirroring does not see
+  it, so `read_mirror.used` still counts its bytes. A persisted file outlives its
+  message, so its origin is noted locally; one of unknown origin is withheld
+  where the Consulate ever was, unless the chain kept it before the first API
+  key.
+- **Notice and toast:** where the Consulate ever was an MCP client gets
+  `share-failed` without the file's name, and of the window's toasts only the
+  fixed texts (`toast_plain`). Both go when the workspace closes.
+- **Read marks:** the window marks a withheld discussion as read only where a
+  member chose it; one a `ui_action` opened stays unread and gives no receipt.
 - **States:** `not_set_up` (no key, command, seat key or bound MCP port),
   `waiting`, `failed` (no word came; it outlives a restart and the end of the
   request), `rejected`, `ok`, `released`, `not_checked` (closed before it was
   checked). `session.check_status` says how the checker stands: `ready`,
-  `not_set_up`, `no_port`, `daily_cap`, `count_unreadable`, `silent`.
+  `not_set_up`, `no_port`, `daily_cap`, `count_unreadable`, `count_unsaved`,
+  `silent`.
 - **Verdict:** kept per seat in `checks.state` beside the store
   (`engine/check/kept.rs`), for the digest `molt-check-digest-v1` over store,
   id, text, JSON and idempotency key. Never in the store's index, whose count
   decides what a seat accepts, nor in a block, a peer frame or an export. It is
   on the disk before it is acknowledged, shown or woken for; the engine goes on
   meanwhile, and one that is not written is refused. It counts only while the
-  check is on, the store is caught up and the request is open.
+  check is on, the store is caught up and the request is open; for a text that
+  stopped after three tries only within the third one's 120 s.
 - **Release:** a member lets a rejected or failed text through in the window, on
   this seat only, logged, a closed request too. No later verdict replaces it.
-  While the request is open a member can have the text checked again instead.
+  Only while the request is open a member can have the text checked again instead.
   No `ui_action` leads to either.
 - **Runner:** `[consulate] check_command` runs while a text is due: one run at a
   time, 120 s, a pause of 60 s after a failure that doubles to an hour, for the
@@ -533,12 +542,14 @@ A model without tools judges a client's text before an agent sees it
 - **Fair use:** the API keys take turns. A text without a word three times stays
   `failed` until a member acts, or another key or command is set. Of the day's
   200 one API key gets at most 100 while there are several.
-- **Test:** `test_check` runs a command once with an invented sample; the
-  outcome is `session.check_test`.
+- **Test:** `test_check` runs a command once with an invented sample, after the
+  texts that are due and at most once a minute; the outcome is
+  `session.check_test`.
 - **Daily cap:** 200 texts handed out a UTC day, a repeated one counting again:
   it bounds what the model reads. The count is queued for the disk before the
   text goes out; a run that takes no text costs none. What is over waits for
-  the next day, and so does everything if the count does not read.
+  the next day, and so does everything if the count does not read. After a failed
+  write nothing goes out until one succeeds (`count_unsaved`).
 - **Process:** a process group of its own, ended whole when the command ends,
   at the timeout, when key, command or switch change, and when the workspace or
   the node closes. What leaves the group (`setsid`) is not held, nor is
