@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The files of the replicated store for content from outside
-//! (`docs/11_consulate.md`): an index, one file per record, and the API keys
+//! (`docs_archive/consulate/consulate.md`): an index, one file per record, and the API keys
 //! not shown yet. Sealed under the workspace key, never exported.
 //!
 //! The index is the only list. A record is written before the index that

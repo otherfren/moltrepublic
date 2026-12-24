@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Diplomacy on the chain (`docs/12_dao_chat.md`), as `consulate.rs` has it
+//! Diplomacy on the chain (`docs_archive/diplomacy/diplomacy.md`), as `consulate.rs` has it
 //! for the Consulate, and the one check of a DAO key's record.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Consulate's own commands (`docs/11_consulate.md`): each opens an
+//! The Consulate's own commands (`docs_archive/consulate/consulate.md`): each opens an
 //! ordinary card; what a block does is `chain/consulate.rs`.
 
 use molt_core::consulate::{

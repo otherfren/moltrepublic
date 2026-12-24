@@ -111,8 +111,10 @@ and the user-owned relay pool), `transport/delivery_guarantee.md`,
 elected reader), `robo_scrum/robo_scrum_concept.md` (the gated board: boards
 of tasks in a voted order, time conditionals, marks, the task graph, agent wakes),
 `chain/wallet_treasury_design.md` (the treasury: Stage 1 Monero purse,
-founded by an m-of-n DKG, receive and watch only), `build/reproducible-builds.md`,
-and the ADRs under `adr/`.
+founded by an m-of-n DKG, receive and watch only), `consulate/consulate.md`
+(requests from external clients, work in progress), `diplomacy/diplomacy.md`
+(messages between DAOs and the DAO key, work in progress),
+`build/reproducible-builds.md`, and the ADRs under `adr/`.
 
 After moving or renaming any document run **`python3
 scripts/check-doc-refs.py`** (exit 0 = clean). Code comments cite doc paths

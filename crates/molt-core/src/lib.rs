@@ -6633,7 +6633,7 @@ pub enum Command {
         generation: Option<u64>,
     },
 
-    // --- the Consulate (docs/11_consulate.md) ---
+    // --- the Consulate (docs_archive/consulate/consulate.md) ---
     /// The API keys, the settings and the switch as this seat sees them.
     ConsulateKeys,
     /// Propose an API key; its secret waits on this seat until the vote
@@ -6741,7 +6741,7 @@ pub enum Command {
     /// member tool: a member could act as a client.
     ConsulateExternal(consulate::client::ExternalCall),
 
-    // --- Diplomacy (docs/12_dao_chat.md) ---
+    // --- Diplomacy (docs_archive/diplomacy/diplomacy.md) ---
     /// The partners, the drafts and the DAO key as this seat sees them.
     DiplomacyContacts,
     /// Make an invitation link; it works once.

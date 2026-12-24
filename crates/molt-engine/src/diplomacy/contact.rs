@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Contacts (`docs/12_dao_chat.md`): the DAO's card, invitation links, and
+//! Contacts (`docs_archive/diplomacy/diplomacy.md`): the DAO's card, invitation links, and
 //! how a connection stands. A connection is active once both DAOs voted: our
 //! block, and the partner's confirm that names our nonce.
 //!

@@ -656,7 +656,7 @@ this seat (`chain/finality.rs`, `effects.rs`; plan and residuals in
   `released {count}`, logs `effects=released count= by=`. It fires only
   what is listed: never a displaced decision, never an orphaned mirror
   job, nothing twice. It never releases a `retention`, a `vault_erase` or a
-  `consulate_release` (final or ten minutes, `docs/11_consulate.md`). Refused while
+  `consulate_release` (final or ten minutes, `docs_archive/consulate/consulate.md`). Refused while
   `fork_open` (`a fork is open`), on an abandoned branch, and on an
   evicted seat. The GUI hides the button when only those wait or
   a release would be refused.

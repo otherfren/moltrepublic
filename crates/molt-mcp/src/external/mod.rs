@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The external listener (`docs/11_consulate.md`): REST and MCP for clients
+//! The external listener (`docs_archive/consulate/consulate.md`): REST and MCP for clients
 //! that are no members, on localhost and a port of its own. Nothing here
 //! reaches a member tool; the one command it sends is
 //! [`Command::ConsulateExternal`].

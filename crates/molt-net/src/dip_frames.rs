@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The control frames of the DAO key (`docs/12_dao_chat.md`): its generation
+//! The control frames of the DAO key (`docs_archive/diplomacy/diplomacy.md`): its generation
 //! and its signing sessions. Ephemeral and MLS-authenticated: the seat a frame
 //! is from is the MLS sender, never a field.
 //!

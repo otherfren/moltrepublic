@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The three control frames of the store for content from outside
-//! (`docs/11_consulate.md`): what a seat holds, what it wants, and one part
+//! (`docs_archive/consulate/consulate.md`): what a seat holds, what it wants, and one part
 //! of a record; and the bounded assembly of parts.
 //!
 //! Binary, not JSON: a summary row is 48 bytes instead of about 105, and an

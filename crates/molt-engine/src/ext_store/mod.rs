@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The replicated store for content from outside (`docs/11_consulate.md`):
+//! The replicated store for content from outside (`docs_archive/consulate/consulate.md`):
 //! records come in over control frames or from this seat, are kept beside
 //! the workspace, and are compared with the peers' by summaries.
 //!

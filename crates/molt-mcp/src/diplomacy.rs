@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Diplomacy's member tools (`docs/12_dao_chat.md`): the DAO key, what
+//! Diplomacy's member tools (`docs_archive/diplomacy/diplomacy.md`): the DAO key, what
 //! partners see, links, contacts and messages. All on the seat key.
 
 use molt_core::diplomacy::LIMIT_BYTES;

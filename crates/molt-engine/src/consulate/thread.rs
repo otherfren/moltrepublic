@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The discussion of a request (`docs/11_consulate.md`): the topic
+//! The discussion of a request (`docs_archive/consulate/consulate.md`): the topic
 //! `request:<half its id>` and the vote chats of its cards live as long as
 //! the store holds the request and go with it, whatever their age.
 

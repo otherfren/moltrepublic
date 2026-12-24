@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The Consulate's API keys: text form, what is derived from the secret, and
-//! the check of a presented one (`docs/11_consulate.md`).
+//! the check of a presented one (`docs_archive/consulate/consulate.md`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;

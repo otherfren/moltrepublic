@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One seat's part in the DAO key (`docs/12_dao_chat.md`): making it and
+//! One seat's part in the DAO key (`docs_archive/diplomacy/diplomacy.md`): making it and
 //! signing with it, as state machines without I/O, and the driver that runs
 //! them in the engine. And the partners: the store's rules, card, links and
 //! contacts, and the post.

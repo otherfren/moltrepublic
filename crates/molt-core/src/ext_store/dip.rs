@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Diplomacy's records in the store (`docs/12_dao_chat.md`). A type of its
+//! Diplomacy's records in the store (`docs_archive/diplomacy/diplomacy.md`). A type of its
 //! own: `content` and `mark` mean other fields here than in [`ExtRecord`],
 //! and a frame of the Consulate's book never yields one of these.
 //!

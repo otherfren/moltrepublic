@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Consulate's chain operations (`docs/11_consulate.md`): the payload
+//! The Consulate's chain operations (`docs_archive/consulate/consulate.md`): the payload
 //! types, their pure shape check, and the fold every seat runs over them.
 
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The replicated store for content from outside (`docs/11_consulate.md`):
+//! The replicated store for content from outside (`docs_archive/consulate/consulate.md`):
 //! ids, record types and the bytes their signatures cover.
 //!
 //! Every id, hash, key and signature enters a preimage as its lowercase hex

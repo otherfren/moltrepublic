@@ -1,6 +1,8 @@
 # Diplomacy: communication between DAOs
 
-**Status: PARTLY BUILT, 2026-12-23. Built: the surface on
+**Status: PARTLY EXECUTED. Shipped in v0.2.0, marked work in progress; this is
+the current specification. What is not built is in
+[the remainder](../../docs/12_diplomacy_remainder.md). Built: the surface on
 the chain (`core/diplomacy.rs`, `engine/chain/diplomacy.rs`), enabled by a vote
 once every seat's build has it; the DAO key (`daokey/`,
 `storage/dao_key.rs`), how the seats make it and sign with it
@@ -11,10 +13,10 @@ messages, receipts, the two folders and the history
 separation, size limits, the hand-over to a new key; the wake reason `external`
 (`engine/diplomacy/news.rs`, `engine/wake/external.rs`); the member tools
 (`mcp/diplomacy.rs`); the window (`ui/diplomacy.rs`, `ui/actions/diplomacy.rs`,
-`ui-window/ui/diplomacy.slint`). Not built: see [Open](#open).**
+`ui-window/ui/diplomacy.slint`).**
 
 The members of one DAO exchange messages with other DAOs. A surface of its own,
-separate from the [Consulate](11_consulate.md).
+separate from the [Consulate](../consulate/consulate.md).
 
 ## Decided
 
@@ -120,7 +122,7 @@ interval and budget. Repeated delivery of one message wakes only once.
 
 Each DAO enables Diplomacy by charter consensus. A vote can pause it or switch
 it off again, a departure from the enable-only rule in
-[charter features](../docs_archive/ritual/charter_features.md) for this surface
+[charter features](../ritual/charter_features.md) for this surface
 and the Consulate only.
 
 Every DAO may take part (decided 2026-12-22), also with m = n. There the first
@@ -490,16 +492,6 @@ All need the seat key; none is on the read-only key. Votes use the common tools.
 - **Navigation.** Open the history or a reply from a filtered inbox; going back
   lands on the same message and page.
 
-## Open
-
-- Files. They need the file plane and a check whether a relay still holds the
-  parts: 5 MB takes about 29 minutes per hop at the default pace.
-- The logo in the profile.
-- Renaming a contact and changing its relays in the window.
-- An outside review of the DAO key is recommended; it is no condition for
-  shipping.
-- Whether partners should be told of a pause or a switch-off.
-
 ## Release rule
 
-As in the [Consulate](11_consulate.md#release-rule).
+As in the [Consulate](../consulate/consulate.md#release-rule).

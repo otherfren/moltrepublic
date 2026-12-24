@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The wake reason `external` (`docs/11_consulate.md`, `docs/12_dao_chat.md`): what comes from
+//! The wake reason `external` (`docs_archive/consulate/consulate.md`, `docs_archive/diplomacy/diplomacy.md`): what comes from
 //! outside the republic wakes a seat only where its member asked for it,
 //! under an interval and a daily budget of its own.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Diplomacy's chain operations and the statements a DAO makes to a partner
-//! (`docs/12_dao_chat.md`): payload types, their pure shape check, the fold
+//! (`docs_archive/diplomacy/diplomacy.md`): payload types, their pure shape check, the fold
 //! every seat runs over them, and the bytes the DAO key signs.
 //!
 //! **Off until complete:** no republic can enable it while

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Consulate's member tools (`docs/11_consulate.md`): requests and
+//! The Consulate's member tools (`docs_archive/consulate/consulate.md`): requests and
 //! messages, keys, settings and the switch. All on the seat key.
 
 use molt_core::consulate::view::ListQuery;

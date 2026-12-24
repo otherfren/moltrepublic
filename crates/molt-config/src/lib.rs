@@ -54,7 +54,7 @@ pub struct Config {
     /// This seat's wiki search (`[wiki]`, `docs_archive/wiki/wiki_search.md` §6).
     #[serde(default)]
     pub wiki: WikiConfig,
-    /// The door for external clients (`[consulate]`, `docs/11_consulate.md`).
+    /// The door for external clients (`[consulate]`, `docs_archive/consulate/consulate.md`).
     #[serde(default)]
     pub consulate: ConsulateConfig,
 }

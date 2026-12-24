@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Consulate on the chain (`docs/11_consulate.md`): its blocks in the
+//! The Consulate on the chain (`docs_archive/consulate/consulate.md`): its blocks in the
 //! walk and in the live projection, the enabling gate, and the checks before
 //! this seat puts up, keeps or signs an operation.
 

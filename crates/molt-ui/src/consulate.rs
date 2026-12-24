@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Consulate on screen (`docs/11_consulate.md`): from the engine's lists
+//! The Consulate on screen (`docs_archive/consulate/consulate.md`): from the engine's lists
 //! to rows, the selected entry and the key cards. Pure; the window wiring is
 //! `actions/consulate.rs`.
 

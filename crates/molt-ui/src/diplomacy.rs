@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Diplomacy on screen (`docs/12_dao_chat.md`): from the engine's lists to
+//! Diplomacy on screen (`docs_archive/diplomacy/diplomacy.md`): from the engine's lists to
 //! rows, contacts, the DAO key and vote cards. Pure; the window wiring is
 //! `actions/diplomacy.rs`.
 

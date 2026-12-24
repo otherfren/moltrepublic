@@ -1,6 +1,8 @@
 # Consulate: requests from external clients
 
-**Status: PARTLY BUILT, 2026-12-23. Built: the surface on the chain
+**Status: PARTLY EXECUTED. Shipped in v0.2.0, marked work in progress; this is
+the current specification. What is not built is in
+[the remainder](../../docs/11_consulate_remainder.md). Built: the surface on the chain
 (`core/consulate.rs`, `engine/chain/consulate.rs`), enabled by a vote
 once every seat's build has it; API keys, settings and the switch as votes
 (`engine/consulate/`, `mcp/consulate.rs`); ids and record types, key
@@ -12,8 +14,7 @@ the client's call to the released result, with the members' commands and tools
 (`engine/consulate/thread.rs`) and the wake reason `external`
 (`engine/wake/external.rs`); the clients' listener with REST and MCP
 (`mcp/external/`, `[consulate]` in the config); the pane (`ui/consulate.rs`,
-`ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`). Not built:
-files.**
+`ui/actions/consulate.rs`, `ui-window/ui/consulate.slint`).**
 
 External clients send requests to a DAO over MCP or REST. Members discuss and
 decide. The client reads status and result with its API key at any
@@ -21,7 +22,7 @@ participating instance.
 
 **Scope:** requests from clients, and messages the DAO sends to a client on its
 own. Messages between DAOs are
-[Diplomacy](12_dao_chat.md); commissioning other DAOs is out of scope. The
+[Diplomacy](../diplomacy/diplomacy.md); commissioning other DAOs is out of scope. The
 Consulate is built first.
 
 ## Decided
@@ -51,7 +52,7 @@ Consulate is built first.
   decides locally which external interfaces it opens.
 - **Pause and switch off.** A vote can pause the surface or switch it off again.
   This departs from the enable-only rule in
-  [charter features](../docs_archive/ritual/charter_features.md), for the
+  [charter features](../ritual/charter_features.md), for the
   Consulate and Diplomacy only. *(revised 2026-12-22)* Switching off discards
   every open request. A pause also holds back decided answers not yet released.
 - **Revoked key.** Its open requests close, and it no longer reads old results.
@@ -258,7 +259,7 @@ tool catalogue with their own connection pool.
 - Files, **not built**: over REST a multipart upload and a separate download,
   over MCP base64 in the call; point large files to REST.
 - The member port is not reused: it operates the machine
-  ([ADR-0007](../docs_archive/adr/0007-agent-operates-the-machine.md)), and its
+  ([ADR-0007](../adr/0007-agent-operates-the-machine.md)), and its
   request line is capped at 1 MiB (`crates/molt-mcp/src/lib.rs:610`), while 5 MB
   in base64 is about 6.7 MB. The body cap follows the key's limit and applies
   after authentication.
@@ -551,41 +552,11 @@ Sample data:
   before a decision until after its retention period releases it on waking and
   keeps it for one more period.
 
-## Build order
-
-1. State and wire specification, including the release rule.
-2. Core (large): surface, pause, key records, store with catch-up,
-   first-terminal-wins, checkpoint rule, `external` wake reason.
-3. First usable version: text and JSON up to about 64 KiB, REST, member MCP,
-   soft limits, release rule.
-4. External MCP adapter.
-5. Files.
-6. GUI; statistics and live polish last.
-7. Later: answer proofs a client can check.
-
 ## Release rule
 
 An answer leaves when its block is final, or after a bounded wait of about 10
 minutes, counted only while the seat runs and no fork is open. Also governs
-[Diplomacy](12_dao_chat.md). If the block is displaced after that, the decision
+[Diplomacy](../diplomacy/diplomacy.md). If the block is displaced after that, the decision
 returns to the vote and the client may hold an answer the chain no longer
 carries. The vault bounds a comparable wait at 24 h
 (`crates/molt-engine/src/vault/grant.rs:29`).
-
-## Open technical questions
-
-- What a client is shown when a released answer is displaced and another one is
-  decided.
-- Who executes an action with outside effect, and which decision authorises it?
-  Suggested: v1 delivers answers only, later a decision names one seat. Any
-  agent acting risks duplicates.
-- One identical reply for unknown, foreign and not-synchronised ids, or a
-  separate `not_synced`?
-- The `not_synced` rule narrows when limits can be exceeded: is n-m the right
-  bound?
-- Should results be signed so a client can check them (the Diplomacy DAO key
-  would fit)?
-- How does a client learn the endpoint URLs? A list also exposes which seats
-  serve.
-- How does a rejoined seat get an open request's discussion, given that chat is
-  not backfilled?

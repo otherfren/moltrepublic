@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Diplomacy's rules for the store (`docs/12_dao_chat.md`): what may come in
+//! Diplomacy's rules for the store (`docs_archive/diplomacy/diplomacy.md`): what may come in
 //! and when it goes. Every seat judges each record itself, whoever brought it.
 
 use std::collections::{BTreeMap, BTreeSet};
