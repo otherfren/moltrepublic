@@ -969,11 +969,19 @@ fn tool_defs(scope: Scope) -> Vec<Value> {
         .collect()
 }
 
+/// A required argument that `kind` does not read: absent, or of another type.
+fn unread(args: &Value, key: &str, kind: &str, is: &str) -> String {
+    match args.get(key) {
+        None | Some(Value::Null) => format!("missing {kind} argument `{key}`"),
+        Some(_) => format!("argument `{key}` must be {is}"),
+    }
+}
+
 fn str_arg(args: &Value, key: &str) -> Result<String, String> {
     args.get(key)
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| format!("missing string argument `{key}`"))
+        .ok_or_else(|| unread(args, key, "string", "a string"))
 }
 
 /// An optional string: absent or null = none, a non-string is a typo the
@@ -1112,7 +1120,7 @@ fn nullable_u64_arg(args: &Value, key: &str) -> Result<Option<u64>, String> {
 fn u64_arg(args: &Value, key: &str) -> Result<u64, String> {
     args.get(key)
         .and_then(Value::as_u64)
-        .ok_or_else(|| format!("missing integer argument `{key}`"))
+        .ok_or_else(|| unread(args, key, "integer", "a non-negative integer"))
 }
 
 fn u8_arg(args: &Value, key: &str) -> Result<u8, String> {
